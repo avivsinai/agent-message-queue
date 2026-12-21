@@ -163,16 +163,21 @@ type TeamCoordinator struct {
 // NewTeamView is the shared projection. A repository is a configured choice,
 // not evidence that its provider or launcher is available.
 type NewTeamView struct {
-	Coordinator       *TeamCoordinator    `json:"coordinator,omitempty"`
-	CoordinatorCount  int                 `json:"coordinator_count"`
-	Available         bool                `json:"available"`
-	Reason            string              `json:"reason,omitempty"`
-	MaxCoders         int                 `json:"max_coders"`
-	MissionCharacters int                 `json:"mission_max_characters"`
-	NameBytes         int                 `json:"name_max_bytes"`
-	NamePattern       string              `json:"name_pattern"`
-	ReservedNames     map[string]string   `json:"reserved_names"`
-	Repositories      []newTeamRepository `json:"repositories"`
+	Coordinator        *TeamCoordinator          `json:"coordinator,omitempty"`
+	CoordinatorCount   int                       `json:"coordinator_count"`
+	Available          bool                      `json:"available"`
+	Reason             string                    `json:"reason,omitempty"`
+	MaxCoders          int                       `json:"max_coders"`
+	MissionCharacters  int                       `json:"mission_max_characters"`
+	NameBytes          int                       `json:"name_max_bytes"`
+	NamePattern        string                    `json:"name_pattern"`
+	ReservedNames      map[string]string         `json:"reserved_names"`
+	Repositories       []newTeamRepository       `json:"repositories"`
+	WriterAvailable    bool                      `json:"writer_available"`
+	WriterReason       string                    `json:"writer_reason,omitempty"`
+	SeatTypes          []string                  `json:"seat_types"`
+	MaxFollowers       int                       `json:"max_followers"`
+	WriterRepositories []newTeamWriterRepository `json:"writer_repositories"`
 }
 
 // newTeamRepository is a public choice. Repository paths and launch
@@ -190,6 +195,21 @@ type newTeamRepository struct {
 type newTeamDefaultCoder struct {
 	Alias  string
 	Number int
+}
+
+type newTeamWriterRepository struct {
+	Name             string                `json:"name"`
+	DefaultHarness   string                `json:"default_harness"`
+	DefaultModel     string                `json:"default_model"`
+	DefaultCoders    []string              `json:"default_coders"`
+	DefaultCoderRows []newTeamDefaultCoder `json:"-"`
+	Launchers        []string              `json:"launchers"`
+	Harnesses        []newTeamHarness      `json:"harnesses"`
+}
+
+type newTeamHarness struct {
+	Harness string         `json:"harness"`
+	Models  []newTeamModel `json:"models"`
 }
 
 type newTeamModel struct {
@@ -312,7 +332,49 @@ func TeamCoordinatorFromRoster(roster []RosterSession) (TeamCoordinator, int) {
 	return coordinator, count
 }
 
+func newTeamWriterRepositories(repositories []TeamRepository) []newTeamWriterRepository {
+	rows := make([]newTeamWriterRepository, 0, len(repositories))
+	for _, repository := range repositories {
+		row := newTeamWriterRepository{Name: repository.Name, DefaultHarness: repository.Harness, DefaultModel: repository.LeadModel(),
+			DefaultCoders: append([]string{}, repository.DefaultCoders...), Harnesses: []newTeamHarness{}}
+		for index, alias := range repository.DefaultCoders {
+			row.DefaultCoderRows = append(row.DefaultCoderRows, newTeamDefaultCoder{Alias: alias, Number: index + 1})
+		}
+		for _, launcher := range repository.LauncherPreference {
+			if launcher != launch.LauncherCommands {
+				row.Launchers = append(row.Launchers, launcher)
+			}
+		}
+		harnesses := []string{repository.Harness}
+		for harness := range repository.HarnessModels {
+			if harness != repository.Harness {
+				harnesses = append(harnesses, harness)
+			}
+		}
+		slices.Sort(harnesses)
+		for _, harness := range harnesses {
+			catalog := repository.HarnessModels[harness]
+			if harness == repository.Harness {
+				catalog = repository.Models
+			}
+			aliases := make([]string, 0, len(catalog))
+			for alias := range catalog {
+				aliases = append(aliases, alias)
+			}
+			slices.Sort(aliases)
+			models := make([]newTeamModel, 0, len(aliases))
+			for _, alias := range aliases {
+				models = append(models, newTeamModel{Alias: alias, ID: catalog[alias]})
+			}
+			row.Harnesses = append(row.Harnesses, newTeamHarness{Harness: harness, Models: models})
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
 func newTeam(repositories []TeamRepository, roster []RosterSession) NewTeamView {
+	writerRepositories := slices.Clone(repositories)
 	// The schema-1 faces cannot create an agy team. Keep those roots in Config
 	// for schema-2 planning, but never offer a choice that always refuses.
 	repositories = slices.DeleteFunc(slices.Clone(repositories), func(repository TeamRepository) bool {
@@ -322,21 +384,31 @@ func newTeam(repositories []TeamRepository, roster []RosterSession) NewTeamView 
 		Available: len(repositories) > 0, MaxCoders: newTeamMaxCoders,
 		MissionCharacters: newTeamMissionCharacters, NameBytes: newTeamNameMaxBytes,
 		NamePattern: newTeamNamePattern, ReservedNames: maps.Clone(newTeamReservedNames),
-		Repositories: []newTeamRepository{},
+		Repositories: []newTeamRepository{}, WriterAvailable: len(writerRepositories) > 0,
+		SeatTypes: []string{"lead", "coder"}, MaxFollowers: newTeamMaxCoders,
+		WriterRepositories: newTeamWriterRepositories(writerRepositories),
 	}
 	if coordinator, count := TeamCoordinatorFromRoster(roster); count == 1 && coordinator.Session != "" {
 		view.Coordinator, view.CoordinatorCount = &coordinator, 1
 	} else if count == 1 {
-		view.Available = false
+		view.Available, view.WriterAvailable = false, false
 		view.Reason = "The published coordinator has no named session. Use a coordinator in a named hub session for the relay."
+		view.WriterReason = view.Reason
 		view.CoordinatorCount = count
 	} else if count > 1 {
-		view.Available = false
+		view.Available, view.WriterAvailable = false, false
 		view.Reason = "More than one coordinator is published. Resolve the coordinator role before starting a team."
+		view.WriterReason = view.Reason
 		view.CoordinatorCount = count
 	}
 	if len(repositories) == 0 {
 		view.Reason = "No repositories are configured. Add one: amq-board team roots add /absolute/path/to/repo --name my-repo --harness claude --launcher tmux --model opus=claude-opus-5-5 --default-coder opus"
+	}
+	if len(writerRepositories) == 0 {
+		view.WriterReason = view.Reason
+		return view
+	}
+	if len(repositories) == 0 {
 		return view
 	}
 	for _, repo := range repositories {

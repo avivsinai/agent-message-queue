@@ -136,7 +136,10 @@ Inline disclosures reveal context in place. Source-quote line breaks and tabs ar
   choices. Recent folders use radio rows with optional Git markers. Choose
   another folder opens breadcrumbs, a bounded folder list, Up/Open/Use, and a
   typed path with prefix completion. Unconfigured roots show terminal guidance
-  instead of an enabled launch. Unsupported seat controls stay absent.
+  instead of an enabled launch. Unsupported seat controls stay absent. Lead and
+  follower rows select type, provider, and full model independently. Check and
+  start reveals the server-prepared commands and trust facts. Start this team
+  uses that exact confirmation and the shared passkey Undo flow when required.
 - Work has three ordinary panels: Work, Done, and Retro. Done rows retain
   evidence and commands inside closed disclosures. Retro places schedule and
   Run now above measured rows; missing runs and errors remain written states.

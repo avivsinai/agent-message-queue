@@ -254,9 +254,12 @@ Team panel behavior, interaction, accessibility, and fallbacks follow the
 ## New team
 
 New team creates one AMQ session per team under the shared hub base:
-`<hub>/<team>`. Its form keeps the schema-1 payload: a configured repository
-alias and coder model aliases, with no unsupported per-seat agent, consultant,
-permission, or saved-default controls. **Recent and detected** uses the
+`<hub>/<team>`. Its form sends schema-2 seats. The lead and every follower have
+independent type, harness, and full-model choices. Lead and coder types are
+available on claude, codex, agy, and pi when the repository configures their
+catalogs. Consultant remains unavailable until its writer lands. The launcher
+choice comes from the repository's managed launcher preference. The form has
+no arbitrary executable, permission, or saved-default controls. **Recent and detected** uses the
 authenticated `GET /<token>/folders` endpoint. A configured folder selects its
 repository by name. An unconfigured folder shows the existing `amq-board team
 roots add <path> ...` guidance and never adds a root. Browser paths are
@@ -331,18 +334,23 @@ lead worktree.
 
 Configure at least one launcher per repository. Setup picks the first
 configured available managed launcher. `commands` alone is refused. Up to six
-coders are admitted. Name and Mission are required; Mission is limited to 4000
-characters. The browser sends only these owner choices and model aliases,
+followers are admitted. Name and Mission are required; Mission is limited to 4000
+characters. The browser sends only these owner choices and full model IDs,
 never project paths, worktree paths, a roster, arbitrary harness arguments,
-or trust digests. It uses the existing authenticated `/actions` endpoint.
+or trust decisions. Preview and Start use the existing authenticated
+`/actions` endpoint.
 Entry calls `internal/ownerproof.GuardWrite` on both the base and the new
 session root before any lookup, reservation, or write. A marked agent session
 or conflicting root pin gets HTTP 403 before mutation.
 
-One Start confirms setup and the exact initial launch trust subject. The New
-team form sends schema-1 requests. A schema-2 team starts only with exact
+Check and start prepares a read-only Preview. The form displays the returned
+project root, launcher, handles, models, executable identities, complete argv,
+worktrees, wrappers, reviewers, and terminal-only facts without computing
+them. Start this team sends the exact confirmation envelope. A passkey is
+required when the prepared facts require one. A schema-2 team starts only with exact
 preview trust: the confirmed browser Start described above (signed when its
-facts require a passkey), or `amq team new`. Any other schema-2 request
+facts require a passkey), or `amq team new`. Released tabs can still send
+schema-1 requests to the unchanged server route. Any other schema-2 request
 refuses before reservation, and a saved schema-2 action refuses to continue;
 only `amq team new --action-id <id>` resumes it, and a custom mission is given
 again with `--mission`. Before

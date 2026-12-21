@@ -1,8 +1,10 @@
 package board
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -76,6 +78,15 @@ func TestSignoffPageHoldAndUndo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	startPayload, err := json.Marshal(TeamCreateBrowserStart{Version: 1, ActionID: "A-01234567-fedcba098765",
+		PreviewedAt: "2026-12-20T00:00:00Z", ConfirmationDigest: strings.Repeat("d", 64),
+		Request: `{"schema_version":2,"name":"mixed","repository":"example","mission":"Read.","seats":[{"type":"lead","harness":"claude","model":"claude-opus-5-5"}],"launcher":"tmux"}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodeTeamCreateBrowserStartPayload(string(startPayload)); err != nil {
+		t.Fatal(err)
+	}
 	preserveAt := strings.Index(string(page), "amqSignoffPreserveRows(view, nextView)")
 	replaceAt := strings.Index(string(page), "view.replaceWith(nextView)")
 	if preserveAt < 0 || replaceAt < preserveAt || !strings.Contains(string(page), "pagehide\", function () {\n    if (typeof amqSignoffCancelAll") {
@@ -131,6 +142,19 @@ row.closest = function (selector) { if (selector === "[data-write-token]") { ret
   var signed = await pending;
   if (!signed || success.answers.length !== 1 || success.answers[0].nonce !== "nonce" || success.answers[0].text !== "Ship it" || success.cancels.length !== 0) { throw new Error("hold did not post exactly once with exact text and no cancel"); }
   if (success.verifications[0].expect !== "sha256:dialog" || success.answers[0].expect !== "sha256:dialog") { throw new Error("dialog digest did not reach verify and final answer"); }
+  if ("action_id" in success.answers[0] || "payload" in success.answers[0]) { throw new Error("ordinary answer gained team fields"); }
+
+  var team = fixture();
+  flow = amqSignoffFlow(team.deps);
+  var teamPayload = ` + strconv.Quote(string(startPayload)) + `;
+  pending = flow(row, {action: "team.create", action_id: "A-01234567-fedcba098765", payload: teamPayload}, function (message) { team.reports.push(message); });
+  await flush();
+  team.timers[0].fn();
+  if (!await pending || team.answers.length !== 1 || team.verifications.length !== 1) { throw new Error("team signoff did not complete"); }
+  for (const body of [team.verifications[0], team.answers[0]]) {
+    if (body.action_id !== "A-01234567-fedcba098765" || body.payload !== teamPayload) { throw new Error("team envelope changed in signoff"); }
+  }
+  if (!team.reports.some(function (message) { return message.includes("the team has not started"); })) { throw new Error("team hold used answer-oriented text"); }
 
   var undone = fixture();
   flow = amqSignoffFlow(undone.deps);

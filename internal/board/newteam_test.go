@@ -64,6 +64,49 @@ func TestTeamRepositoryAgyRootLoads(t *testing.T) {
 	}
 }
 
+func TestNewTeamWriterProjectionOffersEveryConfiguredProvider(t *testing.T) {
+	repository := newTeamTestRepositories()[0]
+	repository.HarnessModels = map[string]map[string]string{
+		"codex": {"gpt": "gpt-5.5"},
+		"agy":   {"pro": "gemini-3-pro"},
+		"pi":    {"gpt": "openai/gpt-5.5:high"},
+	}
+	agy := TeamRepository{Name: "agy-root", ProjectRoot: "/srv/agy", Harness: "agy",
+		Models: map[string]string{"pro": "gemini-3-pro"}, LauncherPreference: []string{"tmux", "commands"}}
+	for index, root := range []TeamRepository{repository, agy} {
+		validated, err := ValidateSchema2TeamRepository(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if index == 0 {
+			repository = validated
+		} else {
+			agy = validated
+		}
+	}
+	view := newTeam([]TeamRepository{repository, agy}, nil)
+	if !view.WriterAvailable || len(view.WriterRepositories) != 2 || len(view.Repositories) != 1 {
+		t.Fatalf("writer/legacy repositories = %+v", view)
+	}
+	if strings.Join(view.SeatTypes, ",") != "lead,coder" || view.MaxFollowers != newTeamMaxCoders {
+		t.Fatalf("writer seat contract = %+v", view)
+	}
+	if got := view.WriterRepositories[0]; len(got.Harnesses) != 4 || got.Harnesses[0].Harness != "agy" ||
+		len(got.Launchers) != 1 || got.Launchers[0] != "ghostty" {
+		t.Fatalf("writer catalogs or launchers = %+v", got)
+	}
+	if got := view.WriterRepositories[1]; len(got.Harnesses) != 1 || got.Harnesses[0].Harness != "agy" || got.Harnesses[0].Models[0].ID != "gemini-3-pro" {
+		t.Fatalf("agy writer root = %+v", got)
+	}
+	legacy, err := json.Marshal(view.Repositories)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(legacy), "agy-root") || !strings.Contains(string(legacy), `"lead_model":"claude-opus-5-5"`) {
+		t.Fatalf("legacy projection changed: %s", legacy)
+	}
+}
+
 func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.TeamRoots = newTeamTestRepositories()
@@ -96,14 +139,14 @@ func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {
 		}
 	}
 	at := -1
-	for _, want := range []string{"New team", ">Team name<", ">What should the team do?<", ">Code folder<", "Recent and detected", "Choose another folder", "<legend>Who is on the team</legend>", "Add a coder", "Check and start", "<button type=\"button\" class=\"newteam-cancel\""} {
+	for _, want := range []string{"New team", ">Team name<", ">What should the team do?<", ">Code folder<", "Recent and detected", "Choose another folder", "<legend>Who is on the team</legend>", "Add a seat", "Check and start", "<button type=\"button\" class=\"newteam-cancel\""} {
 		next := strings.Index(section, want)
 		if next <= at {
 			t.Fatalf("New team section order is wrong near %q", want)
 		}
 		at = next
 	}
-	for _, want := range []string{"Your words go to the lead as its first message.", "data-folder-browser", "data-folder-recent", "data-folder-root-command", "Coder 1", "Model of coder 1", "claude-sonnet-example", "No coordinator is published.", "0 / 4000 characters", "the lead has your ask. It stays on Requests until the lead closes it.", "The provider does not support this launch."} {
+	for _, want := range []string{"Your words go to the lead as its first message.", "data-folder-browser", "data-folder-recent", "data-folder-root-command", "Coder 1", "Model of follower 1", "claude-sonnet-example", "No coordinator is published.", "0 / 4000 characters", "the lead has your ask. It stays on Requests until the lead closes it."} {
 		if !strings.Contains(section+pageJS, want) {
 			t.Errorf("New team is missing %q", want)
 		}
