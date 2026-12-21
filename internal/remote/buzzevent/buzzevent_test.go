@@ -76,6 +76,7 @@ func TestVerifySignedChannelMessage(t *testing.T) {
 	}{
 		{name: "case-variant key CONTENT", raw: []byte(strings.Replace(goldenRaw, `"content":`, `"CONTENT":`, 1))},
 		{name: "case-variant key Kind", raw: []byte(strings.Replace(goldenRaw, `"kind":`, `"Kind":`, 1))},
+		{name: "escaped key name", raw: []byte(strings.Replace(goldenRaw, `"id":`, `"\u0069d":`, 1))},
 		{name: "extra unknown key", raw: []byte(strings.TrimSuffix(goldenRaw, "}") + `,"extra":1}`)},
 		{name: "duplicate key", raw: []byte(strings.TrimSuffix(goldenRaw, "}") + `,"kind":9}`)},
 		{name: "null tag", raw: []byte(strings.Replace(emptyTagRaw, `[["h","chan-1"],[]]`, `[["h","chan-1"],null]`, 1))},

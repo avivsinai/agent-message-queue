@@ -75,6 +75,7 @@ func Parse(raw []byte) (Event, error) {
 	const requiredKeys = 7
 	seen := make(map[string]bool, requiredKeys)
 	for dec.More() {
+		before := dec.InputOffset()
 		keyTok, err := dec.Token()
 		if err != nil {
 			return Event{}, err
@@ -82,6 +83,11 @@ func Parse(raw []byte) (Event, error) {
 		key, ok := keyTok.(string)
 		if !ok {
 			return Event{}, errors.New("buzz event key is not a string")
+		}
+		after := dec.InputOffset()
+		rawKey := bytes.TrimSpace(bytes.TrimLeft(trimmed[before:after], " \t\r\n,"))
+		if !bytes.Equal(rawKey, []byte(`"`+key+`"`)) {
+			return Event{}, errors.New("buzz event key must not be escaped")
 		}
 		if seen[key] {
 			return Event{}, errors.New("buzz event repeats key " + key)
