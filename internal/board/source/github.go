@@ -891,17 +891,7 @@ func sharedLoginReviewer(body string) string {
 
 type ghFailedCheck struct{ name, url string }
 
-type ghStatusContext struct {
-	IsRequired                   *bool
-	Name, DetailsURL, Conclusion string
-	Context, TargetURL, State    string
-	StartedAt, CreatedAt         time.Time
-	DatabaseID                   int64
-	CheckSuite                   struct {
-		App         struct{ Slug string }
-		WorkflowRun struct{ Workflow struct{ ID string } }
-	}
-}
+type ghStatusContext = boardcontract.GitHubStatusContext
 
 func githubCommitChecks(slug string, pr ghPR) board.CommitChecks {
 	result := board.CommitChecks{Repository: slug, Runs: []board.CheckRun{}}
@@ -932,26 +922,12 @@ func githubCommitChecks(slug string, pr ghPR) board.CommitChecks {
 	return result
 }
 
-// A workflow and an external publisher can use the same check name on the same commit.
-func (c ghStatusContext) supersedes(old ghStatusContext) bool {
-	if c.Context != "" {
-		return c.Context == old.Context && c.CreatedAt.After(old.CreatedAt)
-	}
-	if c.Name == "" || c.Name != old.Name || c.CheckSuite != old.CheckSuite {
-		return false
-	}
-	if !c.StartedAt.IsZero() && !old.StartedAt.IsZero() && !c.StartedAt.Equal(old.StartedAt) {
-		return c.StartedAt.After(old.StartedAt)
-	}
-	return c.DatabaseID > 0 && old.DatabaseID > 0 && c.DatabaseID > old.DatabaseID
-}
-
 func projectHeadChecks(state string, nodes []ghStatusContext, truncated bool) (string, ghFailedCheck) {
 	// GitHub's aggregate may count a cancelled or superseded run as a failure.
 	// Only a complete set of contexts can establish a replacement aggregate.
 	reassess, pending := false, false
 	for _, c := range nodes {
-		if slices.ContainsFunc(nodes, func(other ghStatusContext) bool { return other.supersedes(c) }) {
+		if slices.ContainsFunc(nodes, func(other ghStatusContext) bool { return other.Supersedes(c) }) {
 			reassess = true
 			continue
 		}

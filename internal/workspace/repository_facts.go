@@ -12,9 +12,15 @@ import (
 	"time"
 )
 
-// OriginURL returns the configured URL of the origin remote in cwd.
+// OriginURL returns the configured URL of the origin remote in cwd using the
+// workspace Git config (ignoring global/system insteadOf rewrites), matching
+// SyncMerged.
 func OriginURL(ctx context.Context, cwd string) (string, error) {
-	return gitText(ctx, cwd, "remote", "get-url", "origin")
+	data, err := runGitDiagnostic(ctx, cwd, gitWorkspaceConfig, "remote", "get-url", "origin")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(data)), nil
 }
 
 // PushTarget is the remote and branch selected by @{push}.

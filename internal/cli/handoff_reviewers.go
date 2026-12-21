@@ -2,7 +2,6 @@ package cli
 
 import (
 	"cmp"
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -218,9 +217,11 @@ func (h *handoff) reviewerExclusion(model boardcontract.ReviewerCapacityResponse
 }
 
 func (h *handoff) reviewerCapacity(authority *fsq.DeliveryRoot, sourceSession string) (boardcontract.ReviewerCapacityResponse, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	model, err := boardQueries.reviewerCapacity(ctx, authority.Base())
+	identity, err := fsq.StableTreeIdentityInfo(authority.FileInfo())
+	if err != nil {
+		return boardcontract.ReviewerCapacityResponse{}, WithExitCode(ExitActionRequired, fmt.Errorf("reviewer capacity: %w", err))
+	}
+	model, err := execQueryReviewerCapacity(authority.Base(), identity)
 	if err != nil {
 		return boardcontract.ReviewerCapacityResponse{}, WithExitCode(ExitActionRequired, fmt.Errorf("reviewer capacity: %w", err))
 	}

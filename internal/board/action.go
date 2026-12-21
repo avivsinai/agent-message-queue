@@ -381,7 +381,7 @@ func ShowBeadProject(sessionRoot, session string, item Item, projectDatabase str
 	if !validBeadDatabase(item, projectDatabase) || !validProjectRoute(sessionRoot, session) {
 		return Action{}, false
 	}
-	if _, ok := known[id]; !ok || !beadShapeRe.MatchString(id) {
+	if _, ok := known[id]; !ok || !boardcontract.IsBeadID(id) {
 		return Action{}, false
 	}
 	argv := []string{"bd", "--readonly", "--sandbox", "show", id}
@@ -397,7 +397,7 @@ func ClaimBeadProject(sessionRoot, session string, item Item, projectDatabase st
 	if !validBeadDatabase(item, projectDatabase) || !validProjectRoute(sessionRoot, session) {
 		return Action{}, false
 	}
-	if _, ok := known[id]; !ok || !beadShapeRe.MatchString(id) {
+	if _, ok := known[id]; !ok || !boardcontract.IsBeadID(id) {
 		return Action{}, false
 	}
 	suffix := []string{"update", id, "--claim"}

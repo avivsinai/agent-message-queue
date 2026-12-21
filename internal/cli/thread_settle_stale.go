@@ -1,13 +1,13 @@
 package cli
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 const staleSettledSchema = "amq/thread-settle-stale-resolved/v1"
@@ -70,9 +70,11 @@ func runStaleResolvedSettlements(common *commonFlags, rawOwedBy string, dryRun b
 	if pin.Present && isPinnedBaseRootWithPin(root, pin) {
 		base = root
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), boardQueryTimeout(dryRun))
-	defer cancel()
-	resp, err := boardQueries.staleSettled(ctx, base, me, session, root, owedBy, dryRun)
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		return err
+	}
+	resp, err := execQueryStaleSettled(base, identity, me, session, root, owedBy, dryRun)
 	if err != nil {
 		return err
 	}
@@ -153,9 +155,22 @@ func deliverStaleSettlement(common *commonFlags, settlement *boardcontract.Settl
 	if settlement == nil {
 		return "", UsageError("settlement plan is missing")
 	}
-	finalRoot := absPath(settlement.Root)
-	if !sameTreeIdentity(finalRoot, absPath(common.Root)) {
-		return "", ContextMismatchError("settlement root %s differs from caller root %s", finalRoot, common.Root)
+	callerRoot := absPath(common.Root)
+	var finalRoot string
+	switch {
+	case settlement.Root != "":
+		finalRoot = absPath(settlement.Root)
+		if !sameTreeIdentity(finalRoot, callerRoot) {
+			return "", ContextMismatchError("settlement root %s differs from caller root %s", finalRoot, common.Root)
+		}
+	case settlement.RootIdentity != "":
+		callerID, idErr := fsq.StableTreeIdentity(callerRoot)
+		if idErr != nil || callerID != settlement.RootIdentity {
+			return "", ContextMismatchError("settlement root identity differs from caller root %s", common.Root)
+		}
+		finalRoot = callerRoot
+	default:
+		return "", ContextMismatchError("settlement root identity is missing for caller root %s", common.Root)
 	}
 	actor := settlement.OwedBy
 	if common.Me != "" {

@@ -340,6 +340,7 @@ func staleInboxIDs(t *testing.T, root, agent string) []string {
 
 func staleBoardStore(t *testing.T, root string) board.Store {
 	t.Helper()
+	useTestBoardCompanion(t)
 	identity, err := fsq.StableTreeIdentity(root)
 	if err != nil {
 		t.Fatal(err)

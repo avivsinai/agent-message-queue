@@ -2,6 +2,10 @@ package boardcontract
 
 import "time"
 
+// QuerySchemaV1 is the versioned JSON contract shared by amq and amq-board
+// query responses. Callers require this exact value and refuse mismatches.
+const QuerySchemaV1 = "amq/board-query/v1"
+
 // Station states checked by reviewer capacity selection.
 const (
 	StationDialog     = "waits_on_dialog"
@@ -26,12 +30,13 @@ type Participant struct {
 
 // Settlement is the exact reply plan for one stale-resolved request.
 type Settlement struct {
-	RequestID string `json:"request_id"`
-	Root      string `json:"root"`
-	Session   string `json:"session,omitempty"`
-	OwedBy    string `json:"owed_by"`
-	Requester string `json:"requester,omitempty"`
-	Reason    string `json:"reason"`
+	RequestID    string `json:"request_id"`
+	Root         string `json:"root,omitempty"`
+	RootIdentity string `json:"root_identity,omitempty"`
+	Session      string `json:"session,omitempty"`
+	OwedBy       string `json:"owed_by"`
+	Requester    string `json:"requester,omitempty"`
+	Reason       string `json:"reason"`
 }
 
 // ReviewModelEvent identifies one seat action whose model needs confirmation.
@@ -51,6 +56,7 @@ type ReviewModelResult struct {
 // ReviewModelsResponse is the published board evidence needed by dispatch land
 // to verify different-model reviews.
 type ReviewModelsResponse struct {
+	Schema         string              `json:"schema"`
 	AMQComplete    bool                `json:"amq_complete"`
 	AMQObservedAt  time.Time           `json:"amq_observed_at,omitzero"`
 	SnapshotNow    time.Time           `json:"snapshot_now,omitzero"`
@@ -74,6 +80,7 @@ type ReviewerStation struct {
 // ReviewerCapacityResponse is the published board capacity snapshot returned by
 // amq-board query reviewer-capacity.
 type ReviewerCapacityResponse struct {
+	Schema        string            `json:"schema"`
 	Stale         bool              `json:"stale"`
 	AMQReady      bool              `json:"amq_ready"`
 	AMQObservedAt time.Time         `json:"amq_observed_at,omitzero"`
@@ -93,5 +100,40 @@ type StaleSettledCandidate struct {
 
 // StaleSettledResponse is the response returned by amq-board query stale-settled.
 type StaleSettledResponse struct {
+	Schema     string                  `json:"schema"`
 	Candidates []StaleSettledCandidate `json:"candidates"`
+}
+
+// ReviewModelsArgv builds the amq-board argv for query review-models.
+func ReviewModelsArgv(baseRoot, identity string) []string {
+	args := []string{"query", "review-models", "--root", baseRoot}
+	if identity != "" {
+		args = append(args, "--identity", identity)
+	}
+	return args
+}
+
+// ReviewerCapacityArgv builds the amq-board argv for query reviewer-capacity.
+func ReviewerCapacityArgv(baseRoot, identity string) []string {
+	args := []string{"query", "reviewer-capacity", "--root", baseRoot}
+	if identity != "" {
+		args = append(args, "--identity", identity)
+	}
+	return args
+}
+
+// StaleSettledArgv builds the amq-board argv for query stale-settled.
+func StaleSettledArgv(baseRoot, identity, me, session, callerRoot string, owedBy []string, dryRun bool) []string {
+	args := []string{"query", "stale-settled", "--root", baseRoot}
+	if identity != "" {
+		args = append(args, "--identity", identity)
+	}
+	args = append(args, "--me", me, "--session", session, "--target-root", callerRoot)
+	if dryRun {
+		args = append(args, "--dry-run")
+	}
+	for _, h := range owedBy {
+		args = append(args, "--owed-by", h)
+	}
+	return args
 }

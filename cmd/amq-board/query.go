@@ -19,7 +19,7 @@ var queryCommands = []string{"review-models", "reviewer-capacity", "stale-settle
 
 func runBoardQuery(args []string, stdin io.Reader, stdout io.Writer) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprintln(os.Stderr, "Usage: amq-board query <review-models|reviewer-capacity|stale-settled> --root DIR [options]")
+		fmt.Fprintf(os.Stderr, "Usage: amq-board query <%s> --root DIR [options]\n", strings.Join(queryCommands, "|"))
 		if len(args) == 0 {
 			return exitUsage
 		}
@@ -44,6 +44,7 @@ func runQueryReviewModels(args []string, stdin io.Reader, stdout io.Writer) int 
 	fs := flag.NewFlagSet("amq-board query review-models", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	root := fs.String("root", "", "canonical base AMQ root")
+	identity := fs.String("identity", "", "expected physical identity of --root")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -70,7 +71,7 @@ func runQueryReviewModels(args []string, stdin io.Reader, stdout io.Writer) int 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	resp, err := board.QueryReviewModels(ctx, *root, events)
+	resp, err := board.QueryReviewModels(ctx, *root, *identity, events)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return exitGeneral
@@ -86,6 +87,7 @@ func runQueryReviewerCapacity(args []string, stdout io.Writer) int {
 	fs := flag.NewFlagSet("amq-board query reviewer-capacity", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	root := fs.String("root", "", "canonical base AMQ root")
+	identity := fs.String("identity", "", "expected physical identity of --root")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -98,7 +100,7 @@ func runQueryReviewerCapacity(args []string, stdout io.Writer) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	resp, err := board.QueryReviewerCapacity(ctx, *root)
+	resp, err := board.QueryReviewerCapacity(ctx, *root, *identity)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return exitGeneral
@@ -114,6 +116,7 @@ func runQueryStaleSettled(args []string, stdout io.Writer) int {
 	fs := flag.NewFlagSet("amq-board query stale-settled", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	root := fs.String("root", "", "canonical base AMQ root")
+	identity := fs.String("identity", "", "expected physical identity of --root")
 	me := fs.String("me", "", "caller handle")
 	session := fs.String("session", "", "caller session")
 	targetRoot := fs.String("target-root", "", "caller queue root")
@@ -139,7 +142,7 @@ func runQueryStaleSettled(args []string, stdout io.Writer) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
-	resp, err := board.QueryStaleSettled(ctx, *root, *me, *session, *targetRoot, owedBy, *dryRun)
+	resp, err := board.QueryStaleSettled(ctx, *root, *identity, *me, *session, *targetRoot, owedBy, *dryRun)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return exitGeneral

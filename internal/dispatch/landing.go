@@ -6,33 +6,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 )
-
-type landingStatusContext struct {
-	IsRequired                   *bool
-	Name, DetailsURL, Conclusion string
-	Context, TargetURL, State    string
-	StartedAt, CreatedAt         time.Time
-	DatabaseID                   int64
-	CheckSuite                   struct {
-		App         struct{ Slug string }
-		WorkflowRun struct{ Workflow struct{ ID string } }
-	}
-}
-
-func (c landingStatusContext) supersedes(old landingStatusContext) bool {
-	if c.Context != "" {
-		return c.Context == old.Context && c.CreatedAt.After(old.CreatedAt)
-	}
-	if c.Name == "" || c.Name != old.Name || c.CheckSuite != old.CheckSuite {
-		return false
-	}
-	if !c.StartedAt.IsZero() && !old.StartedAt.IsZero() && !c.StartedAt.Equal(old.StartedAt) {
-		return c.StartedAt.After(old.StartedAt)
-	}
-	return c.DatabaseID > 0 && old.DatabaseID > 0 && c.DatabaseID > old.DatabaseID
-}
 
 // ReadLandingChecks reads required contexts and their commit in the same GitHub snapshot.
 func ReadLandingChecks(run func([]string) ([]byte, error), pr DispatchPR) error {
@@ -70,7 +46,7 @@ func ReadLandingChecks(run func([]string) ([]byte, error), pr DispatchPR) error 
 									Contexts struct {
 										TotalCount int
 										PageInfo   struct{ HasNextPage bool }
-										Nodes      []landingStatusContext
+										Nodes      []boardcontract.GitHubStatusContext
 									}
 								}
 							}
@@ -114,7 +90,9 @@ func ReadLandingChecks(run func([]string) ([]byte, error), pr DispatchPR) error 
 		if c.IsRequired == nil {
 			return fmt.Errorf("unreadable required check evidence")
 		}
-		if !*c.IsRequired || slices.ContainsFunc(contexts.Nodes, func(n landingStatusContext) bool { return n.IsRequired != nil && *n.IsRequired && n.supersedes(c) }) {
+		if !*c.IsRequired || slices.ContainsFunc(contexts.Nodes, func(n boardcontract.GitHubStatusContext) bool {
+			return n.IsRequired != nil && *n.IsRequired && n.Supersedes(c)
+		}) {
 			continue
 		}
 		name, state := c.Name, c.Conclusion

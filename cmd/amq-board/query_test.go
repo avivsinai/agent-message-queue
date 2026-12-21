@@ -14,7 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
-func TestBoardQuerySubcommandsEmitJSON(t *testing.T) {
+func TestBoardQuerySubcommandsEmitVersionedJSON(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	base := filepath.Join(t.TempDir(), "queue")
@@ -62,35 +62,44 @@ func TestBoardQuerySubcommandsEmitJSON(t *testing.T) {
 	}
 
 	var capOut bytes.Buffer
-	if code := runWithIO([]string{"query", "reviewer-capacity", "--root", base}, nil, &capOut); code != 0 {
+	if code := runWithIO(boardcontract.ReviewerCapacityArgv(base, identity), nil, &capOut); code != 0 {
 		t.Fatalf("query reviewer-capacity exit = %d", code)
 	}
 	var capResp boardcontract.ReviewerCapacityResponse
 	if err := json.Unmarshal(capOut.Bytes(), &capResp); err != nil {
 		t.Fatalf("decode reviewer-capacity: %v (%s)", err, capOut.String())
 	}
-	if capResp.Stale || !capResp.AMQReady {
-		t.Fatalf("reviewer-capacity = %+v, want fresh and AMQReady", capResp)
+	if capResp.Schema != boardcontract.QuerySchemaV1 || capResp.Stale || !capResp.AMQReady {
+		t.Fatalf("reviewer-capacity = %+v, want schema %q fresh AMQReady", capResp, boardcontract.QuerySchemaV1)
 	}
 
 	var settledOut bytes.Buffer
-	if code := runWithIO([]string{"query", "stale-settled", "--root", base, "--me", "lead", "--target-root", base, "--dry-run"}, nil, &settledOut); code != 0 {
+	if code := runWithIO(boardcontract.StaleSettledArgv(base, identity, "lead", "", base, nil, true), nil, &settledOut); code != 0 {
 		t.Fatalf("query stale-settled exit = %d", code)
 	}
 	var settledResp boardcontract.StaleSettledResponse
 	if err := json.Unmarshal(settledOut.Bytes(), &settledResp); err != nil {
 		t.Fatalf("decode stale-settled: %v (%s)", err, settledOut.String())
 	}
+	if settledResp.Schema != boardcontract.QuerySchemaV1 {
+		t.Fatalf("stale-settled schema = %q, want %q", settledResp.Schema, boardcontract.QuerySchemaV1)
+	}
 
 	var modelsOut bytes.Buffer
-	if code := runWithIO([]string{"query", "review-models", "--root", base}, bytes.NewBufferString("[]"), &modelsOut); code != 0 {
+	if code := runWithIO(boardcontract.ReviewModelsArgv(base, identity), bytes.NewBufferString("[]"), &modelsOut); code != 0 {
 		t.Fatalf("query review-models exit = %d", code)
 	}
 	var modelsResp boardcontract.ReviewModelsResponse
 	if err := json.Unmarshal(modelsOut.Bytes(), &modelsResp); err != nil {
 		t.Fatalf("decode review-models: %v (%s)", err, modelsOut.String())
 	}
-	if !modelsResp.AMQComplete {
-		t.Fatalf("review-models = %+v, want AMQComplete", modelsResp)
+	if modelsResp.Schema != boardcontract.QuerySchemaV1 || !modelsResp.AMQComplete {
+		t.Fatalf("review-models = %+v, want schema %q AMQComplete", modelsResp, boardcontract.QuerySchemaV1)
+	}
+
+	// Root identity mismatch must fail closed.
+	var mismatchOut bytes.Buffer
+	if code := runWithIO(boardcontract.ReviewerCapacityArgv(base, "wrong-identity"), nil, &mismatchOut); code == 0 {
+		t.Fatalf("query reviewer-capacity accepted wrong identity: %s", mismatchOut.String())
 	}
 }

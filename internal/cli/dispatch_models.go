@@ -1,11 +1,9 @@
 package cli
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
-	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/dispatch"
@@ -52,10 +50,15 @@ func loadDispatchReviewModels(root *fsq.DeliveryRoot, events []boardcontract.Rev
 	if !required {
 		return nil, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	resp, err := boardQueries.reviewModels(ctx, root.Base(), events)
+	identity, err := fsq.StableTreeIdentityInfo(root.FileInfo())
 	if err != nil {
+		return nil, &dispatch.ModelRefusal{Reason: "review_model_source_unavailable", Detail: err.Error()}
+	}
+	resp, err := execQueryReviewModels(root.Base(), identity, events)
+	if err != nil {
+		if GetExitCode(err) == ExitActionRequired {
+			return nil, err
+		}
 		return nil, &dispatch.ModelRefusal{Reason: "review_model_source_unavailable", Detail: err.Error()}
 	}
 	if err := root.VerifyBase(); err != nil {

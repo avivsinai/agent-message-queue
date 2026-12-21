@@ -29,8 +29,19 @@ func readBoardHostIDFile(path string) (string, error) {
 	return identity, nil
 }
 
-func openVerifiedBoardView(ctx context.Context, baseRoot string) (Snapshot, Config, Freshness, error) {
+func verifyBaseRootIdentity(baseRoot, expected string) (string, error) {
 	identity, err := fsq.StableTreeIdentity(baseRoot)
+	if err != nil {
+		return "", err
+	}
+	if expected != "" && identity != expected {
+		return "", fmt.Errorf("board root identity mismatch: %s changed since open", baseRoot)
+	}
+	return identity, nil
+}
+
+func openVerifiedBoardView(ctx context.Context, baseRoot, expectedIdentity string) (Snapshot, Config, Freshness, error) {
+	identity, err := verifyBaseRootIdentity(baseRoot, expectedIdentity)
 	if err != nil {
 		return Snapshot{}, Config{}, Freshness{}, err
 	}
@@ -54,6 +65,9 @@ func openVerifiedBoardView(ctx context.Context, baseRoot string) (Snapshot, Conf
 	if err != nil {
 		return Snapshot{}, Config{}, Freshness{}, fmt.Errorf("read board publication: %w; refresh the board and retry", err)
 	}
+	if _, err := verifyBaseRootIdentity(baseRoot, identity); err != nil {
+		return Snapshot{}, Config{}, Freshness{}, err
+	}
 	freshness := store.Freshness()
 	if err := CheckFreshnessAt(s, cfg.Board, time.Now(), freshness); err != nil {
 		return Snapshot{}, Config{}, Freshness{}, err
@@ -63,12 +77,13 @@ func openVerifiedBoardView(ctx context.Context, baseRoot string) (Snapshot, Conf
 
 // QueryReviewModels reads the published board view for baseRoot and evaluates
 // source coverage plus ModelAt for each requested seat event.
-func QueryReviewModels(ctx context.Context, baseRoot string, events []boardcontract.ReviewModelEvent) (boardcontract.ReviewModelsResponse, error) {
-	s, _, _, err := openVerifiedBoardView(ctx, baseRoot)
+func QueryReviewModels(ctx context.Context, baseRoot, expectedIdentity string, events []boardcontract.ReviewModelEvent) (boardcontract.ReviewModelsResponse, error) {
+	s, _, _, err := openVerifiedBoardView(ctx, baseRoot, expectedIdentity)
 	if err != nil {
 		return boardcontract.ReviewModelsResponse{}, err
 	}
 	resp := boardcontract.ReviewModelsResponse{
+		Schema:      boardcontract.QuerySchemaV1,
 		SnapshotNow: s.Input.Now,
 		Events:      make([]boardcontract.ReviewModelResult, len(events)),
 	}
@@ -120,8 +135,8 @@ func QueryReviewModels(ctx context.Context, baseRoot string, events []boardcontr
 
 // QueryReviewerCapacity reads the published board view for baseRoot and
 // projects station readiness for automatic reviewer selection.
-func QueryReviewerCapacity(ctx context.Context, baseRoot string) (boardcontract.ReviewerCapacityResponse, error) {
-	s, cfg, freshness, err := openVerifiedBoardView(ctx, baseRoot)
+func QueryReviewerCapacity(ctx context.Context, baseRoot, expectedIdentity string) (boardcontract.ReviewerCapacityResponse, error) {
+	s, cfg, freshness, err := openVerifiedBoardView(ctx, baseRoot, expectedIdentity)
 	if err != nil {
 		return boardcontract.ReviewerCapacityResponse{}, err
 	}
@@ -131,6 +146,7 @@ func QueryReviewerCapacity(ctx context.Context, baseRoot string) (boardcontract.
 		return boardcontract.ReviewerCapacityResponse{}, err
 	}
 	resp := boardcontract.ReviewerCapacityResponse{
+		Schema:   boardcontract.QuerySchemaV1,
 		Stale:    model.Stale,
 		Stations: make([]boardcontract.ReviewerStation, 0, len(model.Stations)),
 	}
@@ -158,8 +174,8 @@ func QueryReviewerCapacity(ctx context.Context, baseRoot string) (boardcontract.
 
 // QueryStaleSettled reads the published board request projection for baseRoot
 // and selects stale-resolved obligations matching me/session/callerRoot/owedBy.
-func QueryStaleSettled(ctx context.Context, baseRoot, me, session, callerRoot string, owedBy []string, dryRun bool) (boardcontract.StaleSettledResponse, error) {
-	identity, err := fsq.StableTreeIdentity(baseRoot)
+func QueryStaleSettled(ctx context.Context, baseRoot, expectedIdentity, me, session, callerRoot string, owedBy []string, dryRun bool) (boardcontract.StaleSettledResponse, error) {
+	identity, err := verifyBaseRootIdentity(baseRoot, expectedIdentity)
 	if err != nil {
 		return boardcontract.StaleSettledResponse{}, err
 	}
@@ -186,6 +202,9 @@ func QueryStaleSettled(ctx context.Context, baseRoot, me, session, callerRoot st
 	if err != nil {
 		return boardcontract.StaleSettledResponse{}, fmt.Errorf("read the board request projection (%s): %w; run amq-board sync to refresh it", read, err)
 	}
+	if _, err := verifyBaseRootIdentity(baseRoot, identity); err != nil {
+		return boardcontract.StaleSettledResponse{}, err
+	}
 	now := time.Now().UTC()
 	boardCfg := DefaultConfig()
 	if loaded, warnings := LoadConfig(filepath.Join(home, ConfigFile), ""); len(warnings) == 0 {
@@ -203,15 +222,29 @@ func QueryStaleSettled(ctx context.Context, baseRoot, me, session, callerRoot st
 	}
 	selected := SettledRequests(snapshot.RequestViewWithConfig(boardCfg, now), me, session, callerRoot, owedBy)
 	resp := boardcontract.StaleSettledResponse{
+		Schema:     boardcontract.QuerySchemaV1,
 		Candidates: make([]boardcontract.StaleSettledCandidate, 0, len(selected)),
 	}
 	for _, c := range selected {
+		var settlement *boardcontract.Settlement
+		if c.Settlement != nil {
+			plan := *c.Settlement
+			// Never emit a raw local root path on the public query boundary;
+			// carry the opaque physical identity so amq verifies callerRoot.
+			if plan.Root != "" {
+				if rootID, idErr := fsq.StableTreeIdentity(plan.Root); idErr == nil {
+					plan.RootIdentity = rootID
+				}
+			}
+			plan.Root = ""
+			settlement = &plan
+		}
 		resp.Candidates = append(resp.Candidates, boardcontract.StaleSettledCandidate{
 			Thread:        c.Request.Message.Thread,
 			Reason:        c.Reason,
 			SettleCommand: c.Request.SettleCommand,
 			SettleBy:      c.Request.SettleBy,
-			Settlement:    c.Settlement,
+			Settlement:    settlement,
 			NotYours:      c.NotYours,
 		})
 	}

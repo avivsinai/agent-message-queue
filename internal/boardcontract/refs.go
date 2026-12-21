@@ -24,6 +24,17 @@ func IsBeadID(id string) bool {
 	return beadShapeRe.MatchString(id)
 }
 
+// IsForgeName reports whether name matches a canonical forge host, owner, or
+// repository component.
+func IsForgeName(name string) bool {
+	return forgeNameRe.MatchString(name)
+}
+
+// IsRepoSlug reports whether slug matches an owner/repo repository slug.
+func IsRepoSlug(slug string) bool {
+	return repoSlugRe.MatchString(slug)
+}
+
 // BeadTrailer reads the pull request body's "Bead: <id>" lines at column 0 and
 // returns the first two distinct valid bead IDs in body order.
 func BeadTrailer(body string) (string, string) {
@@ -60,11 +71,10 @@ func GitHubRemoteRepo(url string) (string, bool) {
 
 // CanonicalRepoSlug normalizes a GitHub owner/repo slug to lowercase when valid.
 func CanonicalRepoSlug(repository string) (string, bool) {
-	trimmed := strings.ToLower(strings.TrimSpace(repository))
-	if !repoSlugRe.MatchString(trimmed) {
+	if !repoSlugRe.MatchString(repository) {
 		return "", false
 	}
-	return trimmed, true
+	return strings.ToLower(repository), true
 }
 
 // DispatchCardHeld reports whether a beads tracker card is actively held by seat.
