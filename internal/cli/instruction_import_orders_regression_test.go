@@ -4,12 +4,15 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
 func standingOrderCurNotices(t *testing.T, root, seat string) int {
@@ -145,5 +148,118 @@ func TestStandingOrderImportReplayReportsNoSentNotices(t *testing.T) {
 	// Review finding: replay counted an already delivered notice as newly sent.
 	if counts := runStandingOrderImportCounts(t, root, bundlePath, digest); counts["notices"] != 0 {
 		t.Fatalf("replay notice counts = %#v, want zero sent", counts)
+	}
+}
+
+func TestStandingOrderImportConcurrentNoticeDeliverySendsOnce(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	rootPath := newCLIStandingOrderRoot(t)
+	bundle := syntheticStandingOrderBundle()
+	bundlePath, digest := writeCLIStandingOrderBundle(t, bundle)
+	root := reopenCLIImportRoot(t, rootPath)
+	importStamp := time.Now().UTC()
+	plan, err := instruction.PlanImportAt(root, bundle, importStamp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := instruction.CommitImport(root, plan); err != nil {
+		t.Fatal(err)
+	}
+	secondPlan, err := instruction.PlanImportAt(root, bundle, importStamp.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Overlapping imports both checked for a copy before either send completed,
+	// which duplicated notices and made every later import conflict.
+	previousHook := standingOrderNoticeDeliveryHookForTest
+	t.Cleanup(func() { standingOrderNoticeDeliveryHookForTest = previousHook })
+	var checked sync.WaitGroup
+	checked.Add(2)
+	standingOrderNoticeDeliveryHookForTest = func() {
+		probe, err := os.OpenFile(filepath.Join(rootPath, "agents", "user", standingOrderNoticeDeliveryLockFile), os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			panic(err)
+		}
+		held, err := lock.TryLock(probe)
+		if held {
+			_ = lock.Unlock(probe)
+		}
+		_ = probe.Close()
+		if err != nil {
+			panic(err)
+		}
+		if !held {
+			return
+		}
+		checked.Done()
+		checked.Wait()
+	}
+	errs := make(chan error, 2)
+	for _, current := range []instruction.ImportPlan{plan, secondPlan} {
+		go func() {
+			_, err := deliverStandingOrderNotices(rootPath, current, bundle, "add")
+			errs <- err
+		}()
+	}
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	standingOrderNoticeDeliveryHookForTest = nil
+	if got := standingOrderOutboxNotices(t, rootPath); got != 1 {
+		t.Fatalf("owner-outbox notices = %d, want 1", got)
+	}
+	if got := standingOrderInboxMessages(t, rootPath, "synthetic-lead"); got != 1 {
+		t.Fatalf("lead-inbox notices = %d, want 1", got)
+	}
+	if got := standingOrderInboxMessages(t, rootPath, "synthetic-coder"); got != 0 {
+		t.Fatalf("coder-inbox notices = %d, want 0", got)
+	}
+	runCLIStandingOrderImport(t, rootPath, bundlePath, digest, false)
+	if got := standingOrderOutboxNotices(t, rootPath); got != 1 {
+		t.Fatalf("owner-outbox notices after replay = %d, want 1", got)
+	}
+}
+
+func TestStandingOrderImportNoticeDeliveryLockBusyIsRetryable(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	rootPath := newCLIStandingOrderRoot(t)
+	bundle := syntheticStandingOrderBundle()
+	bundlePath, digest := writeCLIStandingOrderBundle(t, bundle)
+	runCLIStandingOrderImport(t, rootPath, bundlePath, digest, false)
+	root := reopenCLIImportRoot(t, rootPath)
+	defer func() { _ = root.Close() }()
+	file, err := root.OpenLockFile("agents/user", standingOrderNoticeDeliveryLockFile, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	held, err := lock.TryLock(file)
+	if err != nil || !held {
+		t.Fatalf("notice-delivery lock held = %t, %v", held, err)
+	}
+	defer func() { _ = lock.Unlock(file) }()
+
+	// A second import must refuse with a retryable error while another run owns
+	// delivery; proceeding can create another notice generation.
+	before := cliImportFileList(t, rootPath)
+	var runErr error
+	stdout, _ := captureOutput(t, func() error {
+		runErr = runInstruction([]string{"import", "--root", rootPath, "--from", bundlePath, "--expect-sha256", digest, "--json"})
+		return runErr
+	})
+	if runErr == nil || GetExitCode(runErr) != ExitActionRequired ||
+		!strings.Contains(runErr.Error(), "another import is delivering notices; run the import again") {
+		t.Fatalf("busy-lock import = %v, stdout %q", runErr, stdout)
+	}
+	if after := cliImportFileList(t, rootPath); after != before {
+		t.Fatal("busy-lock import changed the root")
 	}
 }

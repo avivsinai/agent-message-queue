@@ -66,6 +66,21 @@ func standingOrderInboxMessages(t *testing.T, root, seat string) int {
 	return count
 }
 
+func standingOrderOutboxNotices(t *testing.T, root string) int {
+	t.Helper()
+	count := 0
+	for _, entry := range mustReadDir(t, fsq.AgentOutboxSent(root, "user")) {
+		message, err := format.ReadMessageFile(filepath.Join(fsq.AgentOutboxSent(root, "user"), entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if message.Header.Thread == "standing-orders" && message.Header.Kind == format.KindStatus {
+			count++
+		}
+	}
+	return count
+}
+
 func runCLIStandingOrderImport(t *testing.T, root, bundlePath, digest string, dryRun bool) {
 	t.Helper()
 	args := []string{"import", "--root", root, "--from", bundlePath, "--expect-sha256", digest, "--json"}
@@ -442,6 +457,15 @@ func TestStandingOrderImportDryRunDoesNotRepairNoticeOutbox(t *testing.T) {
 	if noticePath == "" {
 		t.Fatal("imported notice outbox copy is missing")
 	}
+	var deliveredID string
+	for _, message := range rulesChangeInboxMessages(t, root, "synthetic-lead") {
+		if message.Header.Thread == "standing-orders" && message.Header.Kind == format.KindStatus {
+			deliveredID = message.Header.ID
+		}
+	}
+	if deliveredID == "" {
+		t.Fatal("imported notice inbox copy is missing")
+	}
 	if err := os.Remove(noticePath); err != nil {
 		t.Fatal(err)
 	}
@@ -459,6 +483,10 @@ func TestStandingOrderImportDryRunDoesNotRepairNoticeOutbox(t *testing.T) {
 		}
 		if message.Header.Thread == "standing-orders" && message.Header.Kind == format.KindStatus {
 			repaired++
+			// Repair created a second message identity instead of restoring the delivered copy.
+			if message.Header.ID != deliveredID {
+				t.Fatalf("repaired outbox ID = %q, inbox ID = %q", message.Header.ID, deliveredID)
+			}
 		}
 	}
 	if repaired != 1 {

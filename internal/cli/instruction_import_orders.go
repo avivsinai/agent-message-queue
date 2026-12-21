@@ -14,8 +14,16 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
+
+const (
+	standingOrderNoticeDeliveryLockFile = ".standing-order-notice-delivery.lock"
+	standingOrderNoticeDeliveryLockWait = 750 * time.Millisecond
+)
+
+var standingOrderNoticeDeliveryHookForTest func()
 
 type standingOrderNotice struct {
 	recordIndex int
@@ -23,7 +31,6 @@ type standingOrderNotice struct {
 	session     string
 	recipient   string
 	message     format.Message
-	data        []byte
 }
 
 type standingOrderRosterSeat struct {
@@ -95,12 +102,11 @@ func standingOrderNotices(rootPath string, plan instruction.ImportPlan, bundle i
 				Notify: format.NotifyPassive, Priority: format.PriorityLow, Kind: format.KindStatus, Labels: labels,
 				Context: map[string]any{historicalKey: historicalAt},
 			}, Body: body}
-			data, err := message.Marshal()
-			if err != nil {
+			if _, err := message.Marshal(); err != nil {
 				return nil, err
 			}
 			notices = append(notices, standingOrderNotice{recordIndex: index, action: action, session: target.session,
-				recipient: target.handle, message: message, data: data})
+				recipient: target.handle, message: message})
 		}
 	}
 	return notices, nil
@@ -113,7 +119,7 @@ func planStandingOrderNotices(rootPath string, plan instruction.ImportPlan, bund
 	}
 	pending := notices[:0]
 	for _, notice := range notices {
-		committed, err := standingOrderNoticeCommitted(rootPath, notice)
+		_, committed, err := standingOrderNoticeCommitted(rootPath, notice)
 		if err != nil {
 			return nil, err
 		}
@@ -182,50 +188,76 @@ func deliverStandingOrderNotices(rootPath string, plan instruction.ImportPlan, b
 	if err != nil {
 		return 0, err
 	}
-	sent := 0
-	for _, notice := range notices {
-		if notice.action != action {
-			continue
-		}
-		committed, err := standingOrderNoticeCommitted(rootPath, notice)
-		if err != nil {
-			return sent, err
-		}
-		if committed {
-			if err := repairStandingOrderNoticeOutbox(rootPath, notice); err != nil {
-				return sent, err
-			}
-			continue
-		}
-		if err := sendStandingOrderNotice(rootPath, notice); err != nil {
-			committed, checkErr := standingOrderNoticeCommitted(rootPath, notice)
-			if checkErr != nil {
-				return sent, errors.Join(err, checkErr)
-			}
-			if !committed {
-				return sent, err
-			}
-			if repairErr := repairStandingOrderNoticeOutbox(rootPath, notice); repairErr != nil {
-				return sent, repairErr
-			}
-			continue
-		}
-		plan.Records[notice.recordIndex].NoticeCount++
-		sent++
+	if !slices.ContainsFunc(notices, func(notice standingOrderNotice) bool { return notice.action == action }) {
+		return 0, nil
 	}
-	return sent, nil
+	source, err := openStandingOrderImportRoot(rootPath)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = source.Close() }()
+	file, err := source.OpenLockFile("agents/user", standingOrderNoticeDeliveryLockFile, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = file.Close() }()
+
+	sent := 0
+	deliver := func() error {
+		for _, notice := range notices {
+			if notice.action != action {
+				continue
+			}
+			stored, committed, err := standingOrderNoticeCommitted(rootPath, notice)
+			if err != nil {
+				return err
+			}
+			if committed {
+				if err := repairStandingOrderNoticeOutbox(rootPath, notice, stored); err != nil {
+					return err
+				}
+				continue
+			}
+			if standingOrderNoticeDeliveryHookForTest != nil {
+				standingOrderNoticeDeliveryHookForTest()
+			}
+			if err := sendStandingOrderNotice(rootPath, notice); err != nil {
+				stored, committed, checkErr := standingOrderNoticeCommitted(rootPath, notice)
+				if checkErr != nil {
+					return errors.Join(err, checkErr)
+				}
+				if !committed {
+					return err
+				}
+				if repairErr := repairStandingOrderNoticeOutbox(rootPath, notice, stored); repairErr != nil {
+					return repairErr
+				}
+				continue
+			}
+			plan.Records[notice.recordIndex].NoticeCount++
+			sent++
+		}
+		return nil
+	}
+	// Send takes owner-evidence locks after this lock, never in the reverse order.
+	deadline := time.Now().Add(standingOrderNoticeDeliveryLockWait)
+	err = lock.WithExclusiveFileLockUntilFile(file, func() bool { return time.Now().After(deadline) }, deliver)
+	if errors.Is(err, lock.ErrStopped) {
+		return 0, errors.New("another import is delivering notices; run the import again")
+	}
+	return sent, err
 }
 
-func standingOrderNoticeCommitted(base string, notice standingOrderNotice) (bool, error) {
+func standingOrderNoticeCommitted(base string, notice standingOrderNotice) (format.Message, bool, error) {
 	source, err := openStandingOrderImportRoot(base)
 	if err != nil {
-		return false, err
+		return format.Message{}, false, err
 	}
 	defer func() { _ = source.Close() }()
 	outbox := filepath.Join("agents", thread.HumanHandle, "outbox", "sent")
-	_, _, found, err := standingOrderNoticeCopy(source, outbox, notice.message)
+	stored, _, found, err := standingOrderNoticeCopy(source, outbox, notice.message)
 	if err != nil || found {
-		return found, err
+		return stored, found, err
 	}
 	targetPath := base
 	if notice.session != "" {
@@ -233,20 +265,20 @@ func standingOrderNoticeCommitted(base string, notice standingOrderNotice) (bool
 	}
 	target, err := openStandingOrderImportRoot(targetPath)
 	if err != nil {
-		return false, err
+		return format.Message{}, false, err
 	}
 	defer func() { _ = target.Close() }()
 	for _, leaf := range []string{"new", "cur"} {
 		dir := filepath.Join("agents", notice.recipient, "inbox", leaf)
-		_, _, found, err := standingOrderNoticeCopy(target, dir, notice.message)
+		stored, _, found, err := standingOrderNoticeCopy(target, dir, notice.message)
 		if err != nil || found {
-			return found, err
+			return stored, found, err
 		}
 	}
-	return false, nil
+	return format.Message{}, false, nil
 }
 
-func repairStandingOrderNoticeOutbox(base string, notice standingOrderNotice) error {
+func repairStandingOrderNoticeOutbox(base string, notice standingOrderNotice, stored format.Message) error {
 	source, err := openStandingOrderImportRoot(base)
 	if err != nil {
 		return err
@@ -257,7 +289,14 @@ func repairStandingOrderNoticeOutbox(base string, notice standingOrderNotice) er
 	if err != nil || found {
 		return err
 	}
-	if err := source.WriteFileWholeExclusive(outbox, notice.message.Header.ID+".md", notice.data, 0o600); err != nil && !errors.Is(err, os.ErrExist) {
+	expected := notice.message
+	expected.Header.ID = stored.Header.ID
+	expected.Header.Created = stored.Header.Created
+	data, err := expected.Marshal()
+	if err != nil {
+		return err
+	}
+	if err := source.WriteFileWholeExclusive(outbox, expected.Header.ID+".md", data, 0o600); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
 	_, _, found, err = standingOrderNoticeCopy(source, outbox, notice.message)
@@ -265,7 +304,7 @@ func repairStandingOrderNoticeOutbox(base string, notice standingOrderNotice) er
 		return err
 	}
 	if !found {
-		return fmt.Errorf("committed notice %s has no owner-outbox copy after repair", notice.message.Header.ID)
+		return fmt.Errorf("committed notice %s has no owner-outbox copy after repair", expected.Header.ID)
 	}
 	return nil
 }
