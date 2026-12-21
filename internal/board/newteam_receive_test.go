@@ -333,15 +333,39 @@ if (!confirm.disabled) throw new Error("change left the stale confirmed Start en
 func TestNewTeamCreatesSignoffBeforeInitialization(t *testing.T) {
 	// PR #2816 review: creating the signoff flow inside the Inbox branch made
 	// passkey Start unavailable when the configured pages omitted Inbox.
-	block := pageScriptBlock(t, "  var signoff = null;", "\n  try { initializeNewTeam(); }")
+	initialization := pageScriptBlock(t, "  function initializeNewTeam() {", "\n\n  if (!live)")
+	listener := pageScriptBlock(t, `    var confirmStart = page.querySelector("[data-new-team-confirm-start]");`, "\n    var saved = readStore()")
 	program := `
-var created=0;
+var signoffCalls=0,received=null,uncertain="";
 var navigator={credentials:{}};
 var window={setTimeout:function(){},clearTimeout:function(){}};
+var document={getElementById:function(){return null;}};
 function fetch(){}
-function amqSignoffFlow(){created++;return function(){};}
-` + block + `
-if (created !== 1 || typeof signoff !== "function") throw new Error("New team has no signoff flow without Inbox");
+function amqSignoffFlow(){return async function(){
+  signoffCalls++;
+  return {response:{ok:true,status:200},reply:{action_id:"A-01234567-fedcba098765"}};
+};}
+` + initialization + `
+var prepared={action_id:"A-01234567-fedcba098765",passkey_required:true},pending=false,pendingChoice=null;
+var value={name:"example-team"};
+var confirmStart={addEventListener:function(kind,listener){this.listener=listener;},setAttribute:function(){},removeAttribute:function(){}};
+var page={dataset:{writeToken:"fixture-writer"},querySelector:function(){return confirmStart;}};
+function draft(){return value;}
+function startPayload(){return "payload";}
+function startEnvelope(){return {action:"team.create"};}
+function lockForm(){}
+function showResult(){}
+function receiveTeam(value,id,outcome){received=outcome;}
+function markUncertain(value,id,text){uncertain=text;}
+function updateEmpty(){}
+function update(){}
+` + listener + `
+(async function(){
+  await confirmStart.listener();
+  if (signoffCalls !== 1 || !received || received.status !== 200) {
+    throw new Error("passkey Start did not reach signoff without Inbox: "+JSON.stringify({signoffCalls,received,uncertain}));
+  }
+})()
 `
 	runNewTeamNode(t, program)
 }
