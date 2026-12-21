@@ -110,21 +110,39 @@ func TestZapfenceImportsOnlyFSQAndExitcode(t *testing.T) {
 	}
 }
 
-// TestQueueWritingMainsRegisterZapfence ensures every binary that reaches
-// internal/fsq directly imports internal/zapfence and registers the storage
-// write guard. Any exception must be listed explicitly with its reason.
+// TestQueueWritingMainsRegisterZapfence ensures every main package that
+// reaches internal/fsq directly imports internal/zapfence and calls
+// zapfence.Register() directly in func init() or func main(). Any exception
+// must be listed explicitly with its reason.
 func TestQueueWritingMainsRegisterZapfence(t *testing.T) {
 	exceptions := map[string]string{
-		module + "/cmd/amq-owner-sign": "only calls unguarded WriteFileAtomicFollowLinks for owner grant/bundle files; never writes queue slots",
+		module + "/cmd/amq-owner-sign":                      "only calls unguarded WriteFileAtomicFollowLinks for owner grant/bundle files; never writes queue slots",
+		module + "/scripts/amq-bot-envelope-hop-probe-tool": "only calls fsq.ValidateHandle; performs no guarded fsq write",
 	}
 	graph := loadImportGraph(t)
 	root := filepath.Join("..", "..")
 	fsqPkg := module + "/internal/fsq"
 	zapfencePkg := module + "/internal/zapfence"
-	for pkg := range graph.deps {
-		if !strings.HasPrefix(pkg, module+"/cmd/") {
+
+	mainFiles := map[string][]string{}
+	for _, path := range graph.files {
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, filepath.Join(root, path), nil, parser.PackageClauseOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if file.Name.Name != "main" {
 			continue
 		}
+		relDir := filepath.ToSlash(filepath.Dir(path))
+		pkg := module
+		if relDir != "." {
+			pkg = module + "/" + relDir
+		}
+		mainFiles[pkg] = append(mainFiles[pkg], path)
+	}
+
+	for pkg, files := range mainFiles {
 		if graph.chain(pkg, fsqPkg) == nil {
 			continue
 		}
@@ -135,12 +153,8 @@ func TestQueueWritingMainsRegisterZapfence(t *testing.T) {
 			t.Errorf("%s reaches internal/fsq without directly importing internal/zapfence", pkg)
 			continue
 		}
-		relDir := strings.TrimPrefix(pkg, module+"/")
 		registered := false
-		for _, path := range graph.files {
-			if filepath.ToSlash(filepath.Dir(path)) != relDir {
-				continue
-			}
+		for _, path := range files {
 			fset := token.NewFileSet()
 			file, err := parser.ParseFile(fset, filepath.Join(root, path), nil, 0)
 			if err != nil {
@@ -150,23 +164,32 @@ func TestQueueWritingMainsRegisterZapfence(t *testing.T) {
 			if len(names) == 0 {
 				continue
 			}
-			ast.Inspect(file, func(node ast.Node) bool {
-				call, ok := node.(*ast.CallExpr)
-				if !ok {
-					return true
+			for _, decl := range file.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok || fn.Recv != nil || fn.Body == nil || (fn.Name.Name != "init" && fn.Name.Name != "main") {
+					continue
 				}
-				sel, ok := call.Fun.(*ast.SelectorExpr)
-				if !ok || sel.Sel.Name != "Register" {
-					return true
+				for _, stmt := range fn.Body.List {
+					exprStmt, ok := stmt.(*ast.ExprStmt)
+					if !ok {
+						continue
+					}
+					call, ok := exprStmt.X.(*ast.CallExpr)
+					if !ok || len(call.Args) != 0 {
+						continue
+					}
+					sel, ok := call.Fun.(*ast.SelectorExpr)
+					if !ok || sel.Sel.Name != "Register" {
+						continue
+					}
+					if id, ok := sel.X.(*ast.Ident); ok && names[id.Name] {
+						registered = true
+					}
 				}
-				if id, ok := sel.X.(*ast.Ident); ok && names[id.Name] {
-					registered = true
-				}
-				return true
-			})
+			}
 		}
 		if !registered {
-			t.Errorf("%s imports internal/zapfence without calling zapfence.Register()", pkg)
+			t.Errorf("%s imports internal/zapfence without calling zapfence.Register() directly in func init() or func main()", pkg)
 		}
 	}
 }
