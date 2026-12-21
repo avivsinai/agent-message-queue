@@ -85,7 +85,7 @@ main:focus{outline:none}
 .btn.ghost:not(:disabled):hover{background:var(--teal-wash);color:var(--teal-hover)}
 .btn.small{min-height:34px;padding:5px 10px;font-size:15px}
 .btn.is-failed,.btn.is-failed:not(:disabled):hover{background:var(--paper);color:var(--red-ink);border-color:var(--red-ink)}
-.btn:disabled,.btn.primary:disabled,.btn.ghost:disabled,.btn.is-failed:disabled{color:var(--muted);background:var(--subtle);border-color:var(--line);cursor:not-allowed}
+.btn:disabled{color:var(--muted);background:var(--subtle);border-color:var(--line);cursor:not-allowed}
 .btn[aria-busy="true"]{cursor:wait}
 .btn svg{width:16px;height:16px}
 .linkish{border:0;background:transparent;padding:0;color:var(--teal);text-decoration:underline;text-underline-offset:.18em;cursor:pointer;text-align:left}
@@ -353,6 +353,7 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
 .review-body { white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; font: 1rem/1.6 var(--font-mono); }
 .audit-choices, .audit-batch-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
 .audit-choices .btn[aria-pressed="true"]:not(:disabled) { background: var(--selected); color: var(--accent); border-color: var(--accent); }
+.audit-choices .btn[aria-pressed="true"]:disabled { border-color: var(--accent); font-weight: 700; }
 .audit-choice-status { flex-basis: 100%; margin: .25rem 0 0; color: var(--muted); font-size: .875rem; }
 @media (max-width: 600px) {
   .audit-choices, .audit-choices .btn.small, .audit-batch-actions .btn { width: 100%; min-height: 44px; }

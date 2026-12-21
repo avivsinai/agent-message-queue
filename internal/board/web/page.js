@@ -2400,6 +2400,8 @@
   }
   function applyFreshPage(page) {
     var scrollAnchor = captureSnapshotScrollAnchor();
+    var detailPanel = document.querySelector("[data-team-detail]");
+    var detailScrollTop = detailPanel && !detailPanel.hidden ? detailPanel.scrollTop : null;
     page.views.forEach(function (view) { serverViews[view.dataset.view] = view.cloneNode(true); });
     var currentViews = Array.prototype.slice.call(document.querySelectorAll("main#content > section.view"));
     var cards = Array.prototype.slice.call(document.querySelectorAll("#inbox [data-question]"));
@@ -2477,9 +2479,15 @@
     restoreReplacedControls();
     restoreReplacedInbox(focusIndex, armedAnswers, deliveryStates);
     restoreContentState(true);
+    function restoreDetailScroll() {
+      if (detailScrollTop === null) { return; }
+      var nextDetail = document.querySelector("[data-team-detail]");
+      if (nextDetail && !nextDetail.hidden) { nextDetail.scrollTop = detailScrollTop; }
+    }
+    restoreDetailScroll();
     restoreSnapshotScrollAnchor(scrollAnchor);
     // selectView also restores the saved viewport on the next turn.
-    window.setTimeout(function () { restoreSnapshotScrollAnchor(scrollAnchor); }, 0);
+    window.setTimeout(function () { restoreDetailScroll(); restoreSnapshotScrollAnchor(scrollAnchor); }, 0);
     syncOwnerNoticeButton();
     notifyOwnerItems();
     tick();
@@ -2490,7 +2498,7 @@
     var anchor = {x:window.scrollX || window.pageXOffset || 0, y:window.scrollY || window.pageYOffset || 0, id:"", top:0};
     var best = null;
     document.querySelectorAll(".view:not([hidden]) [id]").forEach(function (node) {
-      if (!node.id || typeof node.getBoundingClientRect !== "function" || node.closest("[data-team-org-stage]")) { return; }
+      if (!node.id || typeof node.getBoundingClientRect !== "function" || node.closest("[data-team-org-stage]") || node.closest("[data-team-detail]")) { return; }
       if (typeof node.getClientRects === "function" && !node.getClientRects().length) { return; }
       var top = node.getBoundingClientRect().top;
       if (top <= 0 && (!best || top > best.top)) { best = {node:node, top:top}; }
