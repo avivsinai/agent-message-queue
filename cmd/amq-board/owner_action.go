@@ -66,12 +66,13 @@ func execPinnedOwnerAMQ(ctx context.Context, pinned board.Env, dir string, argv 
 }
 
 // allowlistedOwnerArgv verifies that an owner action executes only a fixed,
-// non-shell AMQ subcommand acting as the reserved human owner (--me user).
+// non-shell AMQ subcommand. Message actions act as --me user; seat replacement
+// uses the checked root and launch generation instead of an actor flag.
 func allowlistedOwnerArgv(argv []string) bool {
-	if len(argv) == 15 && argv[0] == "amq" && argv[1] == "launch" && argv[2] == "seat" && argv[3] == "replace" &&
-		argv[4] == "--session" && argv[5] != "" && argv[6] == "--handle" && argv[7] != "" &&
+	if len(argv) == 17 && argv[0] == "amq" && argv[1] == "launch" && argv[2] == "seat" && argv[3] == "replace" &&
+		argv[4] == "--root" && argv[5] != "" && argv[6] == "--handle" && argv[7] != "" &&
 		argv[8] == "--model" && argv[9] != "" && argv[10] == "--keep-conversation" && argv[11] == "--stop" &&
-		argv[12] == "--wait" && argv[13] == "15s" && argv[14] == "--json" {
+		argv[12] == "--wait" && argv[13] == "15s" && argv[14] == "--if-generation" && argv[15] != "" && argv[16] == "--json" {
 		return true
 	}
 	if len(argv) < 4 || argv[0] != "amq" {

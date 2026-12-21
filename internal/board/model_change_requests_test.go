@@ -16,7 +16,7 @@ func TestModelChangeDecoderAndAliasValidation(t *testing.T) {
 		t.Fatal("a fixed-form change was rejected")
 	}
 	execution := valid
-	execution.Action, execution.Kind = ActionChangeModelExecute, "execute"
+	execution.Action, execution.Kind, execution.Generation = ActionChangeModelExecute, "execute", "generation-1"
 	if !ValidateModelChangeExecution(execution) {
 		t.Fatal("a fixed-form replacement was rejected")
 	}

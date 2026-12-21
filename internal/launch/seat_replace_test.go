@@ -643,7 +643,7 @@ func TestReplaceSeatModelStopPlansNativePiShutdown(t *testing.T) {
 
 // Review finding: a wake-retirement failure after native shutdown left the old
 // seat stopped while the result looked like an ordinary pre-stop refusal.
-func TestReplaceSeatModelStopReportsStoppedNotReplaced(t *testing.T) {
+func TestReplaceSeatModelStopPreservesWakeFailureReason(t *testing.T) {
 	testReplaceSeatModelStopNativePi(t, "wake")
 }
 
@@ -719,6 +719,7 @@ func testReplaceSeatModelStopNativePi(t *testing.T, mode string) {
 	f.req.KeepConversation, f.req.Stop = true, true
 	planned, stopped := false, false
 	previousInspect := inspectProcess
+	t.Cleanup(func() { inspectProcess = previousInspect })
 	defaultRespawn := f.onRespawn
 	f.onRespawn = func(pane, nonce string) string {
 		inspectProcess = previousInspect
@@ -763,7 +764,7 @@ func testReplaceSeatModelStopNativePi(t *testing.T, mode string) {
 		return
 	}
 	if mode == "wake" {
-		if !planned || !stopped || result.ExitCode != 6 || result.Reason != "seat_stopped_not_replaced" ||
+		if !planned || !stopped || result.ExitCode != 6 || result.Reason != "wake_unverified" ||
 			result.Target.StopState != "stopped" || result.Target.StopSeam != "pi_bridge_shutdown" {
 			t.Fatalf("stopped wake failure = %+v, planned=%t, stopped=%t", result, planned, stopped)
 		}

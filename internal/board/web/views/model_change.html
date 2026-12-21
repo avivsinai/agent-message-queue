@@ -11,7 +11,7 @@
   <div data-model-change-area>
     <div id="{{.ChangeID}}" class="coders-change-panel" hidden>
       {{$current := .ModelAlias}}{{$alternates := false}}{{range .ModelChoices}}{{if ne . $current}}{{$alternates = true}}{{end}}{{end}}
-      {{if $alternates}}<form id="{{.ChangeID}}-form" class="coders-change-form" data-panel="{{.ChangeID}}" data-model-change data-session="{{.Session}}" data-handle="{{.Handle}}" data-current-model="{{.ModelAlias}}" data-view-current-model="{{.ModelAlias}}" data-lead-name="{{.TeamLead}}" hidden method="post">
+      {{if $alternates}}<form id="{{.ChangeID}}-form" class="coders-change-form" data-panel="{{.ChangeID}}" data-model-change data-session="{{.Session}}" data-handle="{{.Handle}}" data-current-model="{{.ModelAlias}}" data-view-current-model="{{.ModelAlias}}" data-generation="{{.Generation}}" data-lead-name="{{.TeamLead}}" hidden method="post">
         <label class="coders-change-label">New model for {{.Handle}}<select class="coders-change-target" data-model-target>{{range .DeclaredModels}}{{if ne .Alias $current}}<option value="{{.Alias}}">{{.Alias}}{{with .ModelIDs}} · {{range $i, $id := .}}{{if $i}}, {{end}}{{$id}}{{end}}{{end}}</option>{{end}}{{end}}</select></label>
         <p class="coders-change-explanation">This stops an idle supported seat and resumes its saved conversation with the new model. Busy and unsupported seats refuse.</p>
         <button class="coders-change-submit primary" type="submit" hidden>Change model</button>

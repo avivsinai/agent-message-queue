@@ -36,6 +36,7 @@ type CoderRow struct {
 	// DeclaredModels pairs permitted aliases with reported ids for the shared
 	// selector. The action still validates the declared alias strings.
 	DeclaredModels []CoderModel           `json:"-"`
+	Generation     string                 `json:"-"`
 	TeamName       string                 `json:"team"`
 	TeamHref       string                 `json:"team_href"`
 	TeamLead       string                 `json:"team_lead,omitempty"`
@@ -327,6 +328,12 @@ func readCoders(m Model, teams TeamView, messages map[string]Message) CodersView
 	links := map[usage.RosterKey]usage.RosterKey{}
 	leads := map[string]usage.RosterKey{}
 	modelUsage := indexCoderModels(m.Usage)
+	launchGenerations := make(map[string]string, len(m.LaunchSessions))
+	for _, sessionLaunch := range m.LaunchSessions {
+		if sessionLaunch.Close != nil {
+			launchGenerations[sessionLaunch.Name] = sessionLaunch.Close.Generation
+		}
+	}
 	view := CodersView{Rows: []CoderRow{}, Models: []CoderModel{}, ReadNotes: coderReadNotes(m.Sources)}
 	for _, team := range teams.Sessions {
 		var lead usage.RosterKey
@@ -349,7 +356,7 @@ func readCoders(m Model, teams TeamView, messages map[string]Message) CodersView
 			state, class := coderState(seat, waiting[key])
 			row := CoderRow{
 				Session: seat.Session, Handle: seat.Handle, Role: seat.Role, Cwd: seat.Cwd,
-				ModelAlias: seat.Model, TeamName: SessionLabel(team.Session),
+				ModelAlias: seat.Model, TeamName: SessionLabel(team.Session), Generation: launchGenerations[team.Session],
 				FloorState: seat.State, Activity: seat.Activity, Spend: seat.Spend,
 				State: state, StateClass: class, StateWhy: seat.StateWhy,
 			}

@@ -75,11 +75,15 @@ func validModelChangeExecutionShape(q AnswerRequest) bool {
 }
 
 func validModelChangeAction(q AnswerRequest, action, kind string) bool {
+	generationValid := q.Generation == ""
+	if action == ActionChangeModelExecute {
+		generationValid = validModelAlias(q.Generation)
+	}
 	return q.Action == action && q.Item == "" && q.Option == "" && validOwnerActionID(q.ActionID) &&
 		q.Kind == kind && validHandle(q.Handle) && q.Handle != reservedHuman &&
 		(q.Session == "" || validHandle(q.Session)) && validModelAlias(q.Model) &&
 		(q.CurrentModel == "" || validModelAlias(q.CurrentModel)) &&
-		q.Text == "" && q.Generation == "" && q.Payload == "" &&
+		q.Text == "" && generationValid && q.Payload == "" &&
 		q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
 }
 
@@ -104,7 +108,8 @@ func modelChangeFingerprint(q AnswerRequest) string {
 		Action, Session, Handle string
 		Kind, Text              string
 		Model, CurrentModel     string
-	}{ownerActionRecordVersion, q.Action, q.Session, q.Handle, q.Kind, q.Text, q.Model, q.CurrentModel})
+		Generation              string `json:",omitempty"`
+	}{ownerActionRecordVersion, q.Action, q.Session, q.Handle, q.Kind, q.Text, q.Model, q.CurrentModel, q.Generation})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }

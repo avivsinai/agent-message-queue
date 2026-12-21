@@ -386,7 +386,7 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 			l.Logf("team-create action=%s team=%s step=%s cause=%s", request.ActionID, result.Session, result.LogStep, result.LogCause)
 		}
 	}
-	if request.Action == ActionChangeModel && result.Indeterminate && l.Logf != nil {
+	if (request.Action == ActionChangeModel || request.Action == ActionChangeModelExecute) && result.Indeterminate && l.Logf != nil {
 		// The question body and its command error never enter this diagnostic.
 		l.Logf("model-change action=%s coder=%s reason=indeterminate-delivery", request.ActionID, request.Handle)
 	}

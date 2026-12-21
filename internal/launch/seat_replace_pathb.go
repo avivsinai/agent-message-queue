@@ -277,7 +277,7 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 			if state == LeaseStale {
 				continue
 			}
-			if state == LeaseValid && !req.nativeModelStop(priorTicket) {
+			if state == LeaseValid {
 				reason := "seat_live_or_unverified"
 				if req.Stop {
 					reason = StopLiveSeatReason(priorTicket.Provider)
@@ -286,9 +286,6 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 				r.Target.StopState = "still_running"
 				r.refuse(reason, fmt.Sprintf("seat %s process is still live (%s); exit it gracefully before replacing", req.Handle, why))
 				return r
-			}
-			if state == LeaseValid {
-				continue
 			}
 			r.Target.StopState = "unknown"
 			r.refuse("seat_ownership_unverified", fmt.Sprintf("seat %s process state could not be verified (%s)", req.Handle, why))

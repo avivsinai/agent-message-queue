@@ -970,16 +970,18 @@ only aliases declared in the same team. Owner prose and arbitrary metadata
 are refused. If there is no alternate, the panel points to the team's launch
 declaration. Another model alias can be added to the declaration in the
 project's `.amq/launch.json`. The action rechecks the exact
-coder, session, current alias and one declared lead, then rechecks both coder
-and lead in the exact queue root's live roster and identity records before reserving
-an action. An open team record supplies the displayed current alias through
+coder, session, current alias, declared choices and launch generation, then
+rechecks the coder in the exact queue root's live roster before reserving an
+action. The legacy lead-question action also rechecks the live team lead. An
+open team record supplies the displayed current alias through
 `team.ModelAt`; launch identity aliases remain the fallback when no record
 applies. A missing, closed or changed declaration refuses with HTTP 409 before
 a journal reservation exists.
 
-The action runs one `amq launch seat replace --session <session> --handle
-<handle> --model <alias> --keep-conversation --stop --wait 15s --json`. It does
-not send the lead a model-change question. After a confirmed replacement, it
+The action runs one `amq launch seat replace --root <session-root> --handle
+<handle> --model <alias> --keep-conversation --stop --wait 15s
+--if-generation <generation> --json`. It does not send the lead a model-change
+question. After a confirmed replacement, it
 updates only that seat's `Seat.Model` through `team.EnsureRecord`, which
 appends the change to `team.ModelAt` history. The old model remains in force
 before the change time. Clearing a model is not offered. A definite refusal
@@ -991,12 +993,11 @@ idle TUI, empty editor, no extension prompt, and a fresh recheck immediately
 before shutdown. A wake that starts a turn returns `seat_busy_in_turn` without
 stopping Pi. An external inject-via wake refuses before shutdown. The
 replacement also requires a dead old pane and stale old-holder leases before
-it resumes the saved conversation. A pre-dispatch failure after a proven stop
-is indeterminate with `seat_stopped_not_replaced`; the board says to run Change
-model again rather than reporting a definite refusal. Post-dispatch failures
-keep their specific outcome. Other live providers
-keep their existing refusals; exited supported seats use the ordinary exact-ID
-resume path.
+it resumes the saved conversation. Every failure after a proven stop keeps its
+specific reason and stays indeterminate. Only allowlisted refusals before the
+native stop are definite. An already-applied model refuses before another
+stop. Other live providers and path B live holders keep their existing
+refusals; exited supported seats use the ordinary exact-ID resume path.
 
 A committed result shows `Replaced with <alias>; conversation resumed`; an
 identical replay does not run the command again. A definite refusal also

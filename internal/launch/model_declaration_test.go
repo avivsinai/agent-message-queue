@@ -190,6 +190,30 @@ func TestReplaceSeatModelSwapDryRun(t *testing.T) {
 	}
 }
 
+// Review finding: PR 2818 review found that retrying an already-applied model
+// could stop and restart the seat again.
+func TestReplaceSeatModelAlreadyAppliedDoesNotStop(t *testing.T) {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	path := filepath.Join(t.TempDir(), "launch.json")
+	data := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["claude","--model","new-model"]}]}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.req.DeclarationPath, f.req.Model = path, "new-model"
+	f.req.Config.Agents[1].Command = []string{ClaudeProvider, "--model", "new-model"}
+	f.req.ReloadConfig = func() (ProjectConfig, error) { return ParseProjectConfig(path, data) }
+	f.req.KeepConversation, f.req.Stop = true, true
+	planned := false
+	f.req.PlanStopSeats = func(StopSeatsRequest) (StopSeatPlan, string, string, error) {
+		planned = true
+		return nil, "", "", errors.New("an applied model must not plan a stop")
+	}
+	result := ReplaceSeat(f.req)
+	if planned || len(f.respawned) != 0 || result.ExitCode != 6 || result.Reason != "model_already_applied" {
+		t.Fatalf("already-applied model replacement = %+v, stop planned = %t, respawned = %v", result, planned, f.respawned)
+	}
+}
+
 func TestReplaceSeatModelSwapRefusalRestoresDeclaration(t *testing.T) {
 	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
 	path := filepath.Join(t.TempDir(), "launch.json")

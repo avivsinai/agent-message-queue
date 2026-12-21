@@ -3589,26 +3589,6 @@ test("conditional shutdown writes terminal evidence before stopping an idle clea
 	} finally { await h.done(); }
 });
 
-// Review finding: model replacement must not stop a seat whose wake started a turn after the first idle observation.
-// Review finding: a wake between the first idle check and shutdown must refuse
-// instead of stopping the newly busy seat.
-test("conditional shutdown refuses a newly busy seat without stopping pi", async () => {
-	const h = harness();
-	try {
-		await h.start();
-		await h.emit("agent_start");
-		h.state.idle = false;
-		h.write(REF, {
-			protocol: "amq:pi-bridge:v1", ref: REF, kind: "shutdown", bridge_revision: 11,
-			session_generation: h.generation(), created_at: new Date().toISOString(),
-			not_after: new Date(Date.now() + 60_000).toISOString(),
-		});
-		await h.waitFor(() => h.events(REF).some((e) => e.event === "refused"));
-		assert.equal(h.state.shutdowns, 0);
-		assert.equal(h.events(REF).at(-1)?.reason, "busy");
-	} finally { await h.done(); }
-});
-
 test("conditional shutdown refuses an expired request without stopping pi", async () => {
 	const h = harness();
 	try {

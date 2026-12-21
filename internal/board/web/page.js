@@ -1178,7 +1178,7 @@
     });
     function modelKey(form) { return storageKey + ":model:" + form.dataset.session + "/" + form.dataset.handle; }
     function modelSignature(form) {
-      return JSON.stringify([form.dataset.session || "", form.dataset.handle || "", form.dataset.currentModel || "", form.querySelector("[data-model-target]").value]);
+      return JSON.stringify([form.dataset.session || "", form.dataset.handle || "", form.dataset.currentModel || "", form.dataset.generation || "", form.querySelector("[data-model-target]").value]);
     }
     function readModel(form) {
       try { return JSON.parse(window.sessionStorage.getItem(modelKey(form)) || "{}"); } catch (e) { return {}; }
@@ -1267,7 +1267,7 @@
       button.setAttribute("aria-busy", "true");
       form.querySelectorAll("button, select, textarea").forEach(function (node) { node.disabled = true; });
       var requested = target.value;
-      var payload = {action: "model.change.execute", action_id: form.dataset.actionId, handle: form.dataset.handle, kind: "execute", model: target.value};
+      var payload = {action: "model.change.execute", action_id: form.dataset.actionId, handle: form.dataset.handle, kind: "execute", model: target.value, generation: form.dataset.generation || ""};
       if (form.dataset.session) { payload.session = form.dataset.session; }
       if (form.dataset.currentModel) { payload.current_model = form.dataset.currentModel; }
       report("Sending request…", false);

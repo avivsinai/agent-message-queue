@@ -1591,7 +1591,7 @@ Usage:
   amq launch seat <subcommand> [options]
 
 Manage one seat of a running managed launch without restarting surviving sibling seats.
-Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).
+Live seats are refused except for an idle Pi model-only replacement with --keep-conversation and --stop. Other live seats must exit first; --stop also retires a leftover wake on an already-exited seat.
 
 
 Subcommands:
@@ -3765,8 +3765,8 @@ $ amq launch seat replace --help
 Usage:
   amq launch seat replace (--session NAME | --root PATH) --handle HANDLE [--model ID] [--keep-conversation] [--stop] [--wait DURATION] [--abandon-failed] [--dry-run] [--if-generation TOKEN] [--json]
 
-Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation. With --model ID, replace the declared model. Add --keep-conversation to resume the saved conversation without touching surviving sibling seats. Run from outside the target session.
-Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).
+Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation. With --model ID, replace the declared model. Add --keep-conversation to resume the saved conversation without touching surviving sibling seats. For an idle Pi seat on a retained tmux pane, --model ID --keep-conversation --stop performs a model-only live stop and replacement. Run from outside the target session.
+Live seats are refused; exit the seat first. The only exception is the Pi model-only stop above. Path B and non-Pi replacements do not stop a live holder. --stop also retires a leftover wake on an already-exited seat.
 Trust confirmation is scoped to the selected session: unchanged declarations keep other sessions trusted; after editing .amq/launch.json, each session of the project confirms the edited declaration once when it next launches or replaces a seat.
 
 Options:
@@ -3789,9 +3789,9 @@ Options:
   -session string
         Existing session under the current project
   -stop
-        Retire or recover a leftover wake on an already-exited seat before replacing
+        Retire a leftover wake, or stop an idle Pi seat for a --model --keep-conversation replacement
   -wait duration
-        Wait deadline for --stop wake retirement and recovery (1s..120s) (default 15s)
+        Wait deadline for --stop wake retirement, native Pi stop, and recovery (1s..120s) (default 15s)
 ```
 
 ## amq launch seat remove

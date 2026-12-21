@@ -103,7 +103,6 @@ type SeatReplaceResult struct {
 	Warning             string            `json:"warning,omitempty"`
 	Remedy              *string           `json:"remedy"`
 	declarationEdit     *ModelDeclarationEdit
-	nativeStopCompleted bool
 }
 
 // nativeModelStop admits only the existing Pi bridge conditional-shutdown path.
@@ -276,14 +275,10 @@ func seatLeaseErrorRemedy(err error) string {
 	return err.Error()
 }
 
-// ReplaceSeat executes Slice 1 of `amq launch seat replace` for an exited
-// retained tmux pane, reusing the tmux_recover_seat.go respawn + ack pipeline.
+// ReplaceSeat replaces an exited retained seat. A model-only Pi replacement
+// can first stop an idle retained tmux seat through the native bridge. Path B
+// and other providers keep the live-holder refusal.
 func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
-	defer func() {
-		if r.ExitCode != 0 && r.Reason != "declaration_rollback_required" && r.nativeStopCompleted {
-			r.refuse(SeatStoppedNotReplacedReason, "the seat stopped but replacement did not complete; inspect the retained seat and launch journal before retrying")
-		}
-	}()
 	r = replaceSeat(req)
 	if r.ExitCode == 0 || r.declarationEdit == nil || !r.declarationEdit.Written {
 		return r
@@ -321,6 +316,10 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		req.Config = req.ModelEdit.Config
 	}
 	r.applyModelEdit(req)
+	if req.Model != "" && req.ModelEdit != nil && len(req.ModelEdit.Command) > 0 && slices.Equal(req.ModelEdit.OriginalCommand, req.ModelEdit.Command) {
+		r.refuse("model_already_applied", "the seat declaration already names the requested model; refresh before replacing again")
+		return r
+	}
 	if req.Root == nil {
 		r.refuse("runtime_unverified", "missing pinned session root")
 		return r
@@ -803,7 +802,6 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		_, wakeReason, wakeErr := stopPlan.Apply(stopCtx, stopTargets, checkState)
 		r.Target.StopState = stopTargets[0].StopState
 		r.Target.WakeState = stopTargets[0].WakeState
-		r.nativeStopCompleted = req.nativeModelStop(priorTicket) && r.Target.StopState == "stopped"
 		if wakeErr != nil {
 			if wakeReason == "" {
 				wakeReason = "wake_retire_failed"
@@ -814,14 +812,12 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		if req.nativeModelStop(priorTicket) {
 			view, viewErr = tmuxBackend.seatView(req.Context, paneID)
 			if viewErr != nil || !view.dead || view.handle != req.Handle || view.layout != binding.LaunchNonce || strconv.Itoa(view.serverPID) != parseTmuxEpoch(binding) {
-				r.nativeStopCompleted = false
 				r.refuse("stop_indeterminate", fmt.Sprintf("native stop for %s did not prove the retained pane exited", req.Handle))
 				return r
 			}
 			for _, holder := range []*HolderIdentity{priorTicket.SeatExecHolder(), priorTicket.ProviderProcess} {
 				if holder != nil {
 					if state, why := InspectHolder(*holder); state != LeaseStale {
-						r.nativeStopCompleted = false
 						r.refuse("stop_indeterminate", fmt.Sprintf("native stop for %s did not prove process exit (%s)", req.Handle, why))
 						return r
 					}
@@ -896,7 +892,10 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 	pendingConv := targetPlanned.record
 	if err := writeReplacementConversation(req, lease, pendingConv); err != nil {
 		// Ticket is already on disk with PriorTicket/PriorConversation; attempt clean restore.
-		_ = restoreExecutionTicketSnapshot(req.Root, lease, req.Handle, seatNonce, &priorTicketCopy)
+		if restoreErr := restoreExecutionTicketSnapshot(req.Root, lease, req.Handle, seatNonce, &priorTicketCopy); restoreErr != nil {
+			r.refuse("seat_rollback_conflict", restoreErr.Error())
+			return r
+		}
 		r.refuse("conversation_write_failed", err.Error())
 		return r
 	}
@@ -910,8 +909,6 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 	r.SeatGeneration = seatNonce
 	// Dispatch atomic server-side respawnRetained. Later failures may belong to
 	// the new generation, so they must keep their specific outcome and remedy.
-	nativeStopCompleted := r.nativeStopCompleted
-	r.nativeStopCompleted = false
 	cmd := agentCommand(CreateRequest{AMQPath: reloadedAMQ, Root: req.Root}, targetPlanned.plan)
 	if err := tmuxBackend.respawnRetained(req.Context, view, seatNonce, cmd); err != nil {
 		var stateChanged *seatPaneStateChangedError
@@ -920,7 +917,6 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 				r.refuse("seat_rollback_conflict", rbErr.Error())
 				return r
 			}
-			r.nativeStopCompleted = nativeStopCompleted
 			r.refuse("seat_state_changed", stateChanged.Error())
 			return r
 		}
