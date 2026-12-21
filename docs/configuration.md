@@ -448,21 +448,24 @@ remote snapshot. Transcript history lives under `history-v1/`:
   those outcomes; an unreadable or unwritable journal is not replaced. A failed
   document write retains the last good document; the pass summary always comes
   from the journal. Serving anchors the projection at the later of the
-  document's source time and the last healthy publication, without rewriting
-  the document. A failed write or a failed document read drops that anchor back
-  to the document time; when only the journal read fails, serving projects the
-  valid document with the last good journal pass and publication while still
-  marking retained figures STALE and recording the read failure.
+  document's source time and the last healthy publication read together with a
+  valid document, without rewriting the document. A later failed write, corrupt
+  document read, or failed journal read keeps that last verified publication
+  anchor (without advancing to a failed attempt or to a newer journal read next
+  to an unreadable document) while marking retained figures STALE and recording
+  the failure. A server that cold-starts during a failure has no earlier
+  verified publication and anchors at the document's `source_time`, marked
+  STALE.
   Serving also detects journal changes through a size/nanosecond timestamp
   probe and reads the bounded metadata when needed. A validated document whose
   stamp is unchanged is reused, not decoded again. The rendered view carries
   publication age and error state. An attempt older than twice the ten-minute
   publication cadence is overdue, while a failed write/read reports its
-  normalized error code. After a failed write or document read, the displayed
-  age comes from the retained document's `source_time`; the journal attempt
-  time remains separate. Either marks retained figures STALE and records the
-  cause in History status. These history-local states never change plan-facts
-  results.
+  normalized error code. After a failed write or read, the displayed age comes
+  from that retained verified anchor (or the document's `source_time` on a cold
+  start); the journal attempt time remains separate. Either marks retained
+  figures STALE and records the cause in History status. These history-local
+  states never change plan-facts results.
 - To clear derived history, stop usage collectors and remove `history-v1/`.
   The next watch pass rebuilds it from surviving source transcripts, capped as
   above. This reset permanently discards retained history for deleted
