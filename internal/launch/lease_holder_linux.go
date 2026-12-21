@@ -37,13 +37,35 @@ func inspectProcessStatAt(proc string, pid int, info processInfo, data []byte) p
 		return info
 	}
 	if state == "Z" || state == "X" {
-		info.StartToken = token
 		live, err := linuxAnyTaskLive(proc, pid)
 		if err != nil {
 			info.InspectError = err
+			info.StartToken = ""
 			return info
 		}
-		info.Running = live
+		if !live {
+			info.Running = false
+			info.StartToken = token
+			return info
+		}
+		leader, err := os.ReadFile(filepath.Join(proc, strconv.Itoa(pid), "stat"))
+		if errors.Is(err, os.ErrNotExist) {
+			info.Running = false
+			info.StartToken = token
+			return info
+		}
+		if err != nil {
+			info.InspectError = err
+			info.StartToken = ""
+			return info
+		}
+		token, _, err = linuxProcIdentity(string(leader))
+		if err != nil {
+			info.InspectError = err
+			info.StartToken = ""
+			return info
+		}
+		info.StartToken = token
 		return info
 	}
 	info.StartToken = token
@@ -52,6 +74,9 @@ func inspectProcessStatAt(proc string, pid int, info processInfo, data []byte) p
 
 func linuxAnyTaskLive(proc string, pid int) (bool, error) {
 	dir, err := os.Open(filepath.Join(proc, strconv.Itoa(pid), "task"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
