@@ -61,8 +61,9 @@ func TestWorkPanelsRetroAndRulesRenderRealData(t *testing.T) {
 		{name: "next run uses schedule zone", zone: time.FixedZone("JST", 9*3600), want: "Dec 13, 06:30 JST"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			monday := time.Date(2026, 12, 7, 6, 30, 0, 0, test.zone)
-			page := buildRetroPage(Model{Retro: &RetroScheduleData{LastSlot: &monday}}, monday.Add(24*time.Hour), test.zone)
+			slot := time.Date(2026, 12, 7, 6, 30, 0, 0, test.zone)
+			lastSlot := slot.UTC()
+			page := buildRetroPage(Model{Retro: &RetroScheduleData{LastSlot: &lastSlot}}, slot.Add(24*time.Hour), test.zone)
 			if page.Next != test.want {
 				t.Fatalf("Next = %q, want %q", page.Next, test.want)
 			}
