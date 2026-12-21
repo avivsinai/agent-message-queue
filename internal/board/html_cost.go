@@ -78,6 +78,7 @@ type pageCostRow struct {
 	Name, Meta, Harness, Cost, Share string
 	Fresh, Cached, Output            string
 	Cost5h, Context, CacheShare      string
+	CacheWrites                      string
 	OrMore, OrMore5h                 bool
 	Other                            bool
 }
@@ -236,7 +237,7 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		if splitsUsageKinds(u) {
 			meta += " · " + kindPhrase(s.kind) + " · " + s.account
 		}
-		row := pageCostRow{Name: clean(s.key.Handle), Meta: meta, OrMore: w.Partial && w.CostUSD != nil && (!usesListPrice(s.kind) || !hasRecordedCost(w))}
+		row := pageCostRow{Name: clean(s.key.Handle), Meta: meta, CacheWrites: clean(cacheWriteSplitText(w, s.kind)), OrMore: w.Partial && w.CostUSD != nil && (!usesListPrice(s.kind) || !hasRecordedCost(w))}
 		if s.kind == usage.KindInternal && splitsUsageKinds(u) {
 			row.Cost = tokenFigure(s.usage)
 			row.OrMore = false
@@ -270,7 +271,7 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		w, _ := windowOf(a.Other, longest.Window)
 		// The harness word stays in the row: accounts of different harnesses
 		// are otherwise indistinguishable lines of "N sessions".
-		row := pageCostRow{Name: "Other sessions", Meta: harnessLabel(a.Harness) + " · " + strconv.Itoa(a.OtherSessions) + " session" + plural(a.OtherSessions), Cost: costRowForKind(a.Kind, w, true), OrMore: w.Partial && w.CostUSD != nil && (!usesListPrice(a.Kind) || !hasRecordedCost(w)), Other: true}
+		row := pageCostRow{Name: "Other sessions", Meta: harnessLabel(a.Harness) + " · " + strconv.Itoa(a.OtherSessions) + " session" + plural(a.OtherSessions), Cost: costRowForKind(a.Kind, w, true), CacheWrites: clean(cacheWriteSplitText(w, a.Kind)), OrMore: w.Partial && w.CostUSD != nil && (!usesListPrice(a.Kind) || !hasRecordedCost(w)), Other: true}
 		if a.Kind == usage.KindInternal {
 			row.Cost = "tokens only"
 			row.Cost5h = "tokens only"
@@ -483,6 +484,7 @@ func faceAccounts(accounts []AccountUsage) []AccountUsage {
 			for k := range u {
 				u[k].CostUSD, u[k].CostKind = nil, ""
 				u[k].ListPriceUSD, u[k].ListPriceKind = nil, ""
+				u[k].CacheWrite5mListPriceUSD, u[k].CacheWrite1hListPriceUSD = nil, nil
 			}
 			a.Workers[j].Usage = u
 		}
@@ -490,6 +492,7 @@ func faceAccounts(accounts []AccountUsage) []AccountUsage {
 		for k := range a.Other {
 			a.Other[k].CostUSD, a.Other[k].CostKind = nil, ""
 			a.Other[k].ListPriceUSD, a.Other[k].ListPriceKind = nil, ""
+			a.Other[k].CacheWrite5mListPriceUSD, a.Other[k].CacheWrite1hListPriceUSD = nil, nil
 		}
 	}
 	return out
