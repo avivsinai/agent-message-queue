@@ -1068,7 +1068,7 @@ func PrepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 }
 
 // PrepareExecutionOnTerminal also passes the operator terminal through to a
-// provider's failed identity acquisition. Diagnostics never enter launch values.
+// provider's failed identity acquisition.
 func PrepareExecutionOnTerminal(root *fsq.DeliveryRoot, handle, nonce string, envelope ExecutionEnvelope, terminalStderr io.Writer) (ticket ExecutionTicket, returnErr error) {
 	return prepareExecution(root, handle, nonce, envelope, executionIdentityAcquirer(envelope), nil, terminalStderr)
 }

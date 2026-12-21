@@ -1857,14 +1857,12 @@ func applySettlingAbsentSteps(req SeatReplaceRequest, tmuxBackend *TmuxBackend, 
 // journal to the Abandon disposition when the operator reruns with
 // --abandon-failed. The consent is written under the lease before the
 // post-lease artifact recheck, so every later check and the ticket unlink read
-// consent from the journal only. It returns the journal to use downstream.
-// recordSettlingAbsentAbandonConsent records the operator's Abandon decision in
-// the settling journal under the lease. Consent outlives a refused run: if a
-// later check in this run refuses (conversation load, holder liveness, wake),
-// the consent stays in the journal and the next plain rerun finishes the
-// abandon. This matches the accepted crash case between the consent write and
-// the ticket unlink. The settlement is copied from the journal's own settlement
-// so it cannot drift from the creator; only Disposition is set to Abandon.
+// consent from the journal only. Consent outlives a refused or interrupted run:
+// if a later check in this run refuses (conversation load, holder liveness,
+// wake) or the run crashes before the ticket unlink, the consent stays in the
+// journal and the next plain rerun finishes the abandon. The settlement is
+// copied from the journal's own settlement so it cannot drift from the creator;
+// only Disposition is set to Abandon. It returns the journal to use downstream.
 func recordSettlingAbsentAbandonConsent(req SeatReplaceRequest, lease *Lease, liveJournal LaunchJournal) (LaunchJournal, error) {
 	if !req.AbandonFailed || liveJournal.SeatOp.abandonConsented() {
 		return liveJournal, nil
