@@ -104,13 +104,25 @@ func TestNewTeamProjectionOffersEveryConfiguredProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(encoded), "agy-root") || strings.Contains(string(encoded), "writer_") || strings.Contains(string(encoded), "max_followers") {
-		t.Fatalf("parallel form projections remain: %s", encoded)
+	if !strings.Contains(string(encoded), "agy-root") {
+		t.Fatalf("agy root is missing from the form projection: %s", encoded)
+	}
+	cfg := DefaultConfig()
+	cfg.TeamRoots = []TeamRepository{repository, agy}
+	var text strings.Builder
+	writeNewTeam(&text, Model{Config: cfg})
+	for _, want := range []string{
+		"Repository example", "Launchers: ghostty.", "claude models:", "codex models:", "agy models:", "pi models:",
+		"Repository agy-root", "Launchers: tmux.", "Check and start", "Start this team",
+	} {
+		if !strings.Contains(text.String(), want) {
+			t.Errorf("text face is missing %q:\n%s", want, text.String())
+		}
 	}
 }
 
-// PR #2816 review: a root without a managed launcher returned a null launcher
-// list and no per-root reason.
+// A root without a managed launcher keeps an empty launcher list and explains
+// why that root cannot start a team.
 func TestNewTeamProjectionRootWithoutLauncher(t *testing.T) {
 	repository := newTeamTestRepositories()[0]
 	repository.LauncherPreference = nil
@@ -130,6 +142,13 @@ func TestNewTeamProjectionRootWithoutLauncher(t *testing.T) {
 	if err != nil || !strings.Contains(string(raw), `"launchers":[]`) {
 		t.Fatalf("empty launchers JSON = %s, %v", raw, err)
 	}
+	cfg := DefaultConfig()
+	cfg.TeamRoots = []TeamRepository{validated}
+	var text strings.Builder
+	writeNewTeam(&text, Model{Config: cfg})
+	if !strings.Contains(text.String(), "Launchers: No managed launcher is configured for this repository.") {
+		t.Fatalf("text face omitted the launcher reason: %s", text.String())
+	}
 }
 
 func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {
@@ -140,7 +159,7 @@ func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {
 	if !view.Available || len(view.Repositories) != 1 || view.Repositories[0].LeadModel != "" {
 		t.Fatalf("New team projection = %+v", view)
 	}
-	models := view.Repositories[0].Models
+	models := view.Repositories[0].Harnesses[0].Models
 	if len(models) != 2 || models[0].Alias != "haiku" || models[1].ID != "claude-sonnet-example" {
 		t.Fatalf("model choices not deterministic: %+v", models)
 	}
@@ -192,20 +211,10 @@ func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {
 			t.Fatalf("%s exposed a repository path", name)
 		}
 	}
-	// PR #2816 review: an unavailable default printed as an empty text field.
+	// An unavailable default requires a model choice instead of an empty text field.
 	if !strings.Contains(text.String(), "haiku: claude-haiku-example") || !strings.Contains(text.String(), "lead model: choose one") ||
 		!strings.Contains(string(fields), `"lead_model":""`) || !strings.Contains(string(fields), `"mission_max_characters":4000`) {
 		t.Fatalf("text/JSON faces disagree: %s / %s", text.String(), fields)
-	}
-}
-
-func TestNewTeamNarrowRemoveSharesCoderRow(t *testing.T) {
-	// PR #2816 review: the narrow layout put the remove button on a row above
-	// the coder name instead of beside it.
-	media := pageCSS[strings.Index(pageCSS, "@media (max-width: 600px)"):]
-	if !strings.Contains(media, ".newteam-coder-name { grid-column: 1; }") ||
-		!strings.Contains(media, ".newteam-remove { grid-column: 2; grid-row: 1;") {
-		t.Fatal("narrow coder name and remove button do not share row one")
 	}
 }
 

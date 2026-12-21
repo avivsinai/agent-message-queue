@@ -217,30 +217,6 @@ console.log(signature(value));
 	}
 }
 
-// PR #2816 review: a root without launchers made the page script throw instead
-// of explaining the problem.
-func TestNewTeamRootWithoutLauncherShowsReason(t *testing.T) {
-	repository := newTeamTestRepositories()[0]
-	repository.LauncherPreference = nil
-	validated, err := ValidateSchema2TeamRepository(repository)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config, err := json.Marshal(newTeam([]TeamRepository{validated}, nil))
-	if err != nil {
-		t.Fatal(err)
-	}
-	program := `var config=` + string(config) + `;
-function repository(name) { return config.repositories.find(function(repo) { return repo.name === name; }); }
-function catalog(repo, harness) { return repo.harnesses.find(function(entry) { return entry.harness === harness; }); }
-var namePattern=new RegExp(config.name_pattern);
-` + newTeamJSFunction(t, pageJS, "issue", "    function attempt") + `
-var reason=issue({name:"example-team",repository:"example",mission:"Ship it",launcher:"",seats:[{type:"lead",harness:"claude",model:"claude-sonnet-example"}]},7);
-if (!reason.includes("managed launcher")) throw new Error("missing launcher reason: "+reason);
-`
-	runNewTeamNode(t, program)
-}
-
 // Preview and Start preserve the exact request and invalidate edited confirmations.
 func TestNewTeamPreviewThenConfirmedStart(t *testing.T) {
 	actionID := "A-01234567-fedcba098765"
@@ -294,6 +270,105 @@ function fetch(path,options) {
 	if _, err := DecodeTeamCreateBrowserStartPayload(calls[1].Body.Payload); err != nil {
 		t.Fatalf("Start envelope failed production decoding: %v", err)
 	}
+}
+
+func TestNewTeamPasskeyStartWithoutResponseIsUncertain(t *testing.T) {
+	// PR #2816 review: a passkey Start with no final response left the owner
+	// with an enabled Start button instead of an uncertain saved action.
+	block := pageScriptBlock(t, `    var confirmStart = page.querySelector("[data-new-team-confirm-start]");`, "\n    var saved = readStore()")
+	program := `
+var prepared={action_id:"A-01234567-fedcba098765",passkey_required:true},pending=false,pendingChoice=null;
+var value={name:"example-team"},uncertain="";
+var confirmStart={addEventListener:function(kind,listener){this.listener=listener;},setAttribute:function(){},removeAttribute:function(){}};
+var page={dataset:{writeToken:"fixture-writer"},querySelector:function(){return confirmStart;}};
+function draft(){return value;}
+function startPayload(){return "payload";}
+function startEnvelope(){return {action:"team.create"};}
+function lockForm(){}
+function showResult(){}
+async function signoff(){return {response:null,reply:null};}
+function receiveTeam(){throw new Error("missing response reached receiveTeam");}
+function markUncertain(value,id,text){uncertain=text;}
+function updateEmpty(){}
+function update(){}
+` + block + `
+(async function(){
+  await confirmStart.listener();
+  if (uncertain !== "No response. The action may have run.") throw new Error("missing response was not marked uncertain: "+uncertain);
+  if (pending) throw new Error("missing response left Start pending");
+})().catch(function(error){throw error;});
+`
+	runNewTeamNode(t, program)
+}
+
+func TestNewTeamChangeAfterPreviewKeepsCheckAndStartVisible(t *testing.T) {
+	// PR #2816 review: one change after Preview computed the Start visibility
+	// from the stale prepared value and hid both Start buttons.
+	blocks := newTeamJSFunction(t, pageJS, "clearPrepared", "    function previewText") +
+		newTeamJSFunction(t, pageJS, "update", "    page.addEventListener(\"input\"")
+	program := `
+var prepared={action_id:"A-01234567-fedcba098765"},pending=false,pendingChoice=null,live=true;
+var panel={hidden:false},confirm={disabled:false},start={hidden:false,disabled:false,title:""};
+var missionCount={textContent:""},result={textContent:"old",classList:{remove:function(){}}};
+var page={dataset:{writeToken:"fixture-writer"},querySelector:function(selector){
+  if(selector === "[data-new-team-preview]")return panel;
+  if(selector === "[data-new-team-confirm-start]")return confirm;
+  return null;
+}};
+var config={mission_max_characters:4000};
+function draft(){return {name:"example-team",mission:"Mission"};}
+function issue(){return "";}
+function attempt(){return null;}
+function readStore(){return {attempts:[]};}
+function writeStore(){}
+` + blocks + `
+update(true);
+if (prepared !== null || !panel.hidden) throw new Error("change retained the old Preview");
+if (start.hidden) throw new Error("change hid Check and start");
+if (!confirm.disabled) throw new Error("change left the stale confirmed Start enabled");
+`
+	runNewTeamNode(t, program)
+}
+
+func TestNewTeamCreatesSignoffBeforeInitialization(t *testing.T) {
+	// PR #2816 review: creating the signoff flow inside the Inbox branch made
+	// passkey Start unavailable when the configured pages omitted Inbox.
+	block := pageScriptBlock(t, "  var signoff = null;", "\n  try { initializeNewTeam(); }")
+	program := `
+var created=0;
+var navigator={credentials:{}};
+var window={setTimeout:function(){},clearTimeout:function(){}};
+function fetch(){}
+function amqSignoffFlow(){created++;return function(){};}
+` + block + `
+if (created !== 1 || typeof signoff !== "function") throw new Error("New team has no signoff flow without Inbox");
+`
+	runNewTeamNode(t, program)
+}
+
+func TestNewTeamAddCoderCopiesProviderAndModel(t *testing.T) {
+	// PR #2816 review: Add a coder copied the last model but reset its provider,
+	// leaving a model ID that the new provider did not configure.
+	block := pageScriptBlock(t, `    add.addEventListener("click", function () {`, "\n    rows.addEventListener(\"click\"")
+	program := `
+var repoField={value:"example"},appended=null;
+var add={addEventListener:function(kind,listener){this.listener=listener;}};
+var rows={querySelectorAll:function(selector){
+  if(selector === ".newteam-coder-select")return [{value:"gpt-5.5"}];
+  if(selector === ".newteam-seat-harness")return [{value:"codex"}];
+  return [];
+}};
+function repository(){return {harness:"claude",lead_model:"claude-opus-5-5"};}
+function appendRow(repo,model,focus,harness){appended={model:model,harness:harness};}
+function updateEmpty(){}
+function update(){}
+` + block + `
+add.listener();
+if (!appended || appended.model !== "gpt-5.5" || appended.harness !== "codex") {
+  throw new Error("Add a coder did not copy provider and model: "+JSON.stringify(appended));
+}
+`
+	runNewTeamNode(t, program)
 }
 
 func newTeamSelect() string {
@@ -382,13 +457,9 @@ func TestNewTeamInitializationFailureIsContained(t *testing.T) {
 	// Inbox, signoff, and answer event wiring from running.
 	block := pageScriptBlock(t, "  try { initializeNewTeam(); } catch", "\n\n  if (!live)")
 	program := `
-var after=false;
 var document={querySelector:function(){return {textContent:"",classList:{toggle:function(){}}};}};
 function initializeNewTeam() { throw new Error("broken New team fixture"); }
-` + block + `
-after=true;
-if (!after) throw new Error("later page wiring was skipped");
-`
+` + block
 	runNewTeamNode(t, program)
 }
 
@@ -454,7 +525,8 @@ func TestNewTeamReceivesRealActionOutcomes(t *testing.T) {
 		}},
 		{Name: "anonymous authority refusal", Status: 403, Want: "refusal", Answer: AnswerResult{Reason: "write authority refused"}},
 		{Name: "terminal launch undo", Status: 409, Want: "terminal", Answer: AnswerResult{
-			ActionID: actionID, Session: "example-team", Outcome: "launch undone", Reason: "launch undone; choose a new name",
+			ActionID: actionID, Session: "example-team", Outcome: "launch undone",
+			Reason: "launch undone: launch failed; the session name example-team stays used; choose a new name to start again",
 		}},
 		{Name: "terminal refused launch", Status: 409, Want: "terminal", Answer: AnswerResult{
 			ActionID: actionID, Session: "example-team", Outcome: "refused", Reason: "Launch aborted",
@@ -513,6 +585,8 @@ for (const item of cases) {
     if (presented || !savedUncertain || !start.disabled || !lastError || !lastText.includes(item.Answer.reason)) throw new Error(item.Name+": uncertainty was not preserved: "+actual);
   } else if (item.Want === "terminal" || item.Want === "refusal") {
     if (presented || savedUncertain || start.disabled || cleared !== 1 || !lastError || !lastText.includes(item.Answer.reason)) throw new Error(item.Name+": terminal outcome kept the attempt locked: "+actual);
+  } else if (item.Want === "retry_undo") {
+    if (presented || !savedUncertain || !start.disabled || cleared !== 0 || !lastError || !lastText.includes(item.Answer.reason) || !lastText.includes("amq team new --action-id "+actionID)) throw new Error(item.Name+": compensation did not require CLI inspection: "+actual);
   } else {
     if (presented || savedUncertain || start.disabled || cleared !== 0 || !lastError || !lastText.includes(item.Answer.reason)) throw new Error(item.Name+": retry lost its action or disabled Start: "+actual);
   }

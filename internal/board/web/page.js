@@ -778,11 +778,9 @@
       var number = current.length + 1;
       harness = harness || repo.harness;
       var row = document.createElement("div");
-      row.className = "newteam-coder"; row.dataset.newTeamSeat = "";
+      row.className = "newteam-coder";
       var label = document.createElement("span");
       label.className = "newteam-coder-name"; label.textContent = "Coder " + number;
-      var typeText = document.createElement("span");
-      typeText.className = "newteam-seat-type"; typeText.textContent = "coder";
       var harnessSelect = document.createElement("select");
       harnessSelect.className = "newteam-seat-harness"; harnessSelect.setAttribute("aria-label", "Provider of coder " + number);
       repo.harnesses.forEach(function (entry) {
@@ -793,7 +791,7 @@
       var remove = document.createElement("button");
       remove.type = "button"; remove.className = "newteam-remove"; remove.textContent = "×";
       remove.setAttribute("aria-label", "Remove coder " + number);
-      row.appendChild(label); row.appendChild(typeText); row.appendChild(harnessSelect); row.appendChild(select); row.appendChild(remove);
+      row.appendChild(label); row.appendChild(harnessSelect); row.appendChild(select); row.appendChild(remove);
       rows.appendChild(row);
       if (focus) { harnessSelect.focus({preventScroll:true}); }
     }
@@ -1039,9 +1037,8 @@
       }
       if (reply.indeterminate) {
         if (reply.outcome === "compensating") {
-          pendingChoice = null; renderChoices();
-          saveAttempt(value, id, false);
-          showResult(reply.reason || "Launch undo did not complete. Retry this action.", true);
+          markUncertain(value, id, (reply.reason || "Launch undo did not complete.") +
+            " Next step: amq team new --action-id " + id);
         } else {
           markUncertain(value, id, reply.reason || "The team action is uncertain.");
         }
@@ -1080,13 +1077,13 @@
       }
     }
     function update(clearResult) {
+      if (clearResult) { clearPrepared(); }
       var value = draft(), characters = Array.from(value.mission).length;
       var problem = issue(value, characters), prior = attempt(value);
       if (missionCount) { missionCount.textContent = characters + " / " + config.mission_max_characters + " characters"; }
       if (start) { start.hidden = !!prepared || !!pendingChoice; start.disabled = pending || !!pendingChoice || !!(prior && prior.uncertain) || !live || !page.dataset.writeToken; start.title = prior && prior.uncertain ? "Inspect this saved action before retrying." : ""; }
       var confirm = page.querySelector("[data-new-team-confirm-start]");
       if (confirm) { confirm.disabled = pending || !!pendingChoice || !prepared || !!(prior && prior.uncertain); }
-      if (clearResult) { clearPrepared(); }
       if (clearResult && result) { result.textContent = ""; result.classList.remove("is-error"); }
       var store = readStore(); writeStore(value, store.attempts);
     }
@@ -1127,7 +1124,9 @@
     });
     add.addEventListener("click", function () {
       var repo = repository(repoField.value), before = rows.querySelectorAll(".newteam-coder-select");
-      appendRow(repo, before.length ? before[before.length - 1].value : repo.lead_model, true);
+      var harnesses = rows.querySelectorAll(".newteam-seat-harness");
+      appendRow(repo, before.length ? before[before.length - 1].value : repo.lead_model, true,
+        harnesses.length ? harnesses[harnesses.length - 1].value : repo.harness);
       updateEmpty(); update(true);
     });
     rows.addEventListener("click", function (event) {
@@ -1201,7 +1200,9 @@
           if (prepared.passkey_required) {
             if (!signoff) { showResult("Passkey support is unavailable. Use amq team new.", true); return; }
             var signed = await signoff(page, startEnvelope(value), function (message, error) { showResult(message, error); });
-            if (signed && signed.response) { receiveTeam(value, id, {ok:signed.response.ok, status:signed.response.status, reply:signed.reply}); }
+            if (!signed) { return; }
+            if (!signed.response) { markUncertain(value, id, "No response. The action may have run."); return; }
+            receiveTeam(value, id, {ok:signed.response.ok, status:signed.response.status, reply:signed.reply});
           } else {
             receiveTeam(value, id, await requestStart(value));
           }
@@ -1228,6 +1229,8 @@
     update(false);
     if (live && page.dataset.writeToken) { loadFolders("~", "", false); }
   }
+  var signoff = null;
+  if (typeof amqSignoffFlow === "function") { signoff = amqSignoffFlow({fetch: fetch.bind(window), credentials: navigator.credentials, setTimeout: window.setTimeout.bind(window), clearTimeout: window.clearTimeout.bind(window)}); }
   try { initializeNewTeam(); } catch (error) {
     console.error("New team initialization failed", error);
     var newTeamResult = document.querySelector("#new-team .newteam-result");
@@ -1927,8 +1930,6 @@
     }
     restoreAwayControls();
     var auditChoices = new WeakMap();
-    var signoff = null;
-    if (typeof amqSignoffFlow === "function") { signoff = amqSignoffFlow({fetch: fetch.bind(window), credentials: navigator.credentials, setTimeout: window.setTimeout.bind(window), clearTimeout: window.clearTimeout.bind(window)}); }
     var validAuditDispositions = ["agree", "false_alarm", "not_worth_it"];
     var content = document.getElementById("content");
     function rows() { return content.querySelectorAll("[data-question], [data-overrule], [data-tool-approval], [data-dialog-item]"); }

@@ -183,7 +183,6 @@ type newTeamRepository struct {
 	Harness          string                `json:"harness"`
 	Base             string                `json:"base,omitempty"`
 	LeadModel        string                `json:"lead_model"`
-	Models           []newTeamModel        `json:"models"`
 	DefaultCoders    []string              `json:"default_coders"`
 	DefaultCoderRows []newTeamDefaultCoder `json:"-"`
 	Reason           string                `json:"reason,omitempty"`
@@ -335,8 +334,8 @@ func newTeamRepositories(repositories []TeamRepository) []newTeamRepository {
 	rows := make([]newTeamRepository, 0, len(repositories))
 	for _, repository := range repositories {
 		row := newTeamRepository{Name: repository.Name, Harness: repository.Harness, Base: repository.Base,
-			LeadModel: newTeamFormLeadModel(repository), Models: []newTeamModel{},
-			DefaultCoders: append([]string{}, repository.DefaultCoders...), Launchers: []string{}, Harnesses: []newTeamHarness{}}
+			LeadModel: newTeamFormLeadModel(repository), DefaultCoders: append([]string{}, repository.DefaultCoders...),
+			Launchers: []string{}, Harnesses: []newTeamHarness{}}
 		for index, alias := range repository.DefaultCoders {
 			row.DefaultCoderRows = append(row.DefaultCoderRows, newTeamDefaultCoder{Alias: alias, Number: index + 1})
 		}
@@ -370,9 +369,6 @@ func newTeamRepositories(repositories []TeamRepository) []newTeamRepository {
 				models = append(models, newTeamModel{Alias: alias, ID: catalog[alias]})
 			}
 			row.Harnesses = append(row.Harnesses, newTeamHarness{Harness: harness, Models: models})
-			if harness == repository.Harness {
-				row.Models = models
-			}
 		}
 		rows = append(rows, row)
 	}
@@ -438,8 +434,16 @@ func writeNewTeam(b *strings.Builder, m Model) {
 			fmt.Fprintf(b, " · base %s", repo.Base)
 		}
 		b.WriteByte('\n')
-		for _, model := range repo.Models {
-			fmt.Fprintf(b, "  %s: %s\n", model.Alias, model.ID)
+		if len(repo.Launchers) == 0 {
+			fmt.Fprintf(b, "  Launchers: %s\n", repo.Reason)
+		} else {
+			fmt.Fprintf(b, "  Launchers: %s.\n", strings.Join(repo.Launchers, ", "))
+		}
+		for _, harness := range repo.Harnesses {
+			fmt.Fprintf(b, "  %s models:\n", harness.Harness)
+			for _, model := range harness.Models {
+				fmt.Fprintf(b, "    %s: %s\n", model.Alias, model.ID)
+			}
 		}
 		if len(repo.DefaultCoders) == 0 {
 			b.WriteString("  Default coders: not recorded.\n")
@@ -452,5 +456,5 @@ func writeNewTeam(b *strings.Builder, m Model) {
 	} else if view.CoordinatorCount == 0 {
 		b.WriteString("No coordinator is published; the lead brief has no upward relay command.\n")
 	}
-	b.WriteString("Start applies setup and launch after validating the selected choices. Worktrees are per coder.\n")
+	b.WriteString("Check and start validates the selected choices and prepares the team. Start this team applies the confirmed setup and launch. Worktrees are per coder.\n")
 }

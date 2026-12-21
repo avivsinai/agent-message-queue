@@ -24,8 +24,8 @@ func teamNewBrowserPageFunction(t *testing.T, source, name, next string) string 
 	return source[start:end]
 }
 
-// PR #2816 review: a hand-copied Preview fixture accepted values the producer
-// cannot write and could not detect renamed display keys or missing authority.
+// Building the Preview through the producer rejects impossible fixture values
+// and detects renamed display keys or missing authority.
 func TestTeamNewBrowserPreviewRendersProducerFacts(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -89,9 +89,6 @@ func TestTeamNewBrowserPreviewRendersProducerFacts(t *testing.T) {
 			if fact.value != "" {
 				expected = append(expected, fact.prefix+fact.value)
 			}
-		}
-		if len(seat.EnvOverlayKeys) != 0 {
-			expected = append(expected, "Environment keys: "+strings.Join(seat.EnvOverlayKeys, ", "))
 		}
 		if len(seat.BypassArgs) != 0 {
 			expected = append(expected, "Approval bypass: "+strings.Join(seat.BypassArgs, " "))
