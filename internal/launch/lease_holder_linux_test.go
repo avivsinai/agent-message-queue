@@ -43,13 +43,11 @@ func TestHolderSurvivesDeadLeaderWithLiveTask(t *testing.T) {
 			if test.leader == nil {
 				test.leader = stat("Z")
 			}
-			if test.leader != nil {
-				if err := os.MkdirAll(filepath.Join(proc, "4242"), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(proc, "4242", "stat"), test.leader, 0o600); err != nil {
-					t.Fatal(err)
-				}
+			if err := os.MkdirAll(filepath.Join(proc, "4242"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(proc, "4242", "stat"), test.leader, 0o600); err != nil {
+				t.Fatal(err)
 			}
 			info := inspectProcessStatAt(proc, pid, processInfo{PID: pid, Running: true, BootID: "boot-test"}, stat("Z"))
 			state, detail := classifyHolder(HolderIdentity{PID: pid, ProcessStart: "123456", BootID: "boot-test"}, info)
