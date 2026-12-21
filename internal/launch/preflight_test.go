@@ -83,10 +83,12 @@ func TestApplyPreflightRunsBeforeSessionPublication(t *testing.T) {
 
 func TestApplyPreflightRunsUnderExistingSessionLease(t *testing.T) {
 	request, dependencies, backend, _ := committedRunnableApplyFixture(t)
-	_ = attachApplyChildAcknowledgement(t, backend, true)
+	children := attachApplyChildAcknowledgement(t, backend, true)
 	if _, err := Apply(t.Context(), request, dependencies); err != nil {
 		t.Fatalf("initial Apply = %v", err)
 	}
+	// The acknowledgement holds the existing-session lease until it finishes.
+	children.Wait()
 	backend.mu.Lock()
 	backend.inspect = InspectAbsent
 	backend.mu.Unlock()
