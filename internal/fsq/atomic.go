@@ -13,6 +13,72 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
+// StateFile describes one durable file in a batch.
+type StateFile struct {
+	Name string
+	Data []byte
+	Perm os.FileMode
+}
+
+// StateBatchPathError rejects a path reserved for an independently guarded
+// single-file write. Content-addressed batches never disable the fence guard.
+type StateBatchPathError struct {
+	Name string
+}
+
+func (e *StateBatchPathError) Error() string {
+	return fmt.Sprintf("state batch contains exempt path %q", e.Name)
+}
+
+// WriteStateFiles writes independent files in one directory through one pinned
+// root. Each file's contents are synced before it is renamed, then the parent
+// directory is synced once after every file reaches its final name.
+func WriteStateFiles(root string, files []StateFile) error {
+	if len(files) == 0 {
+		return nil
+	}
+	dir, _ := filepath.Split(files[0].Name)
+	dir = filepath.Clean(dir)
+	for _, file := range files {
+		fileDir, fileName := filepath.Split(file.Name)
+		if !filepath.IsLocal(file.Name) || fileName == "." || fileName == ".." || fileName != filepath.Base(file.Name) {
+			return fmt.Errorf("state file %q has no local final name", file.Name)
+		}
+		if filepath.Clean(fileDir) != dir {
+			return fmt.Errorf("state batch spans directories %q and %q", dir, filepath.Clean(fileDir))
+		}
+		if exemptStatePath(filepath.Clean(fileDir), fileName) {
+			return &StateBatchPathError{Name: file.Name}
+		}
+	}
+	committed := false
+	return withStateDir(root, files[0].Name, func(r *DeliveryRoot, dir, name string) error {
+		var writeErr error
+		for _, file := range files {
+			_, fileName := filepath.Split(file.Name)
+			if err := r.writeFileAtomicBatchFile(dir, fileName, file.Perm, func(w io.Writer) error {
+				return writeAll(w, file.Data)
+			}); err != nil {
+				writeErr = err
+				break
+			}
+			committed = true
+		}
+		syncErr := r.syncDir(dir)
+		committedPath := r.displayPath(dir)
+		if writeErr != nil {
+			if syncErr != nil && committed {
+				return &CommittedDurabilityError{FinalPath: committedPath, Err: errors.Join(writeErr, syncErr)}
+			}
+			return writeErr
+		}
+		if syncErr != nil && committed {
+			return &CommittedDurabilityError{FinalPath: committedPath, Err: syncErr}
+		}
+		return nil
+	})
+}
+
 // WriteStateFile atomically replaces root/rel with data. root is the trust
 // anchor: it is created 0700 when missing, and links in its own path are the
 // caller's choice. Every directory below root is checked without following a
@@ -49,12 +115,17 @@ func WriteStateFileUnsynced(root, rel string, data []byte, perm os.FileMode) err
 
 // Presence and its lock describe the local seat. Only the two exact
 // agent paths are local, even when a portable file has the same basename.
+func exemptStatePath(dir, name string) bool {
+	if name != "presence.json" && name != ".presence.lock" {
+		return false
+	}
+	handle := filepath.Base(dir)
+	return dir == filepath.Join("agents", handle) && ValidateHandle(handle) == nil
+}
+
 func guardStateFile(root, base, dir, name string) (func(), error) {
-	if base == root && (name == "presence.json" || name == ".presence.lock") {
-		handle := filepath.Base(dir)
-		if dir == filepath.Join("agents", handle) && ValidateHandle(handle) == nil {
-			return func() {}, nil
-		}
+	if base == root && exemptStatePath(dir, name) {
+		return func() {}, nil
 	}
 	return zapfence.Guard(root)
 }
