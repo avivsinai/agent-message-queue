@@ -208,10 +208,15 @@ func teamFleetSchema2(request board.TeamCreateRequest, repository board.TeamRepo
 }
 
 func teamFleetSchema2Recovery(request board.TeamCreateRequest, repository board.TeamRepository, recoverExited bool) (internallaunch.ProjectConfig, []byte, error) {
+	allocations, err := allocateTeamCreateSeats(request)
+	if err != nil {
+		return internallaunch.ProjectConfig{}, nil, err
+	}
 	named := true
 	fleet := internallaunch.ProjectConfig{Schema: internallaunch.ProjectConfigSchema, DefaultSession: request.Name, Named: &named, RecoverExitedSeats: recoverExited,
 		Layout: internallaunch.LayoutIntent{Type: internallaunch.LayoutMain}, Agents: make([]internallaunch.ProjectAgentConfig, 0, len(request.Seats))}
-	for i, seat := range request.Seats {
+	for _, allocation := range allocations {
+		seat := allocation.Seat
 		catalog := repository.HarnessModels[seat.Harness]
 		if seat.Harness == repository.Harness {
 			catalog = repository.Models
@@ -223,13 +228,13 @@ func teamFleetSchema2Recovery(request board.TeamCreateRequest, repository board.
 		if !configured {
 			return internallaunch.ProjectConfig{}, nil, fmt.Errorf("%s model is not configured for harness %s", seat.Type, seat.Harness)
 		}
-		handle := fmt.Sprintf("%s-%d", request.Name, i)
-		if i == 0 {
-			handle = request.Name + "-lead"
+		if seat.Type == "consultant" {
+			fleet.Consultants = append(fleet.Consultants, internallaunch.ProjectConsultantConfig{N: allocation.ConsultantN, Program: seat.Harness, Model: seat.Model})
+			continue
 		}
-		agent := internallaunch.ProjectAgentConfig{Handle: handle, Command: []string{seat.Harness, "--model", seat.Model}, Named: &named, ResumePolicy: internallaunch.ResumeFresh}
-		if i > 0 {
-			agent.Worktree = &internallaunch.WorktreeDeclaration{Path: filepath.ToSlash(filepath.Join(".worktrees", request.Name+"-coder-"+strconv.Itoa(i))), Base: repository.Base}
+		agent := internallaunch.ProjectAgentConfig{Handle: allocation.Handle, Command: []string{seat.Harness, "--model", seat.Model}, Named: &named, ResumePolicy: internallaunch.ResumeFresh}
+		if allocation.WorktreePath != "" {
+			agent.Worktree = &internallaunch.WorktreeDeclaration{Path: allocation.WorktreePath, Base: repository.Base}
 		}
 		fleet.Agents = append(fleet.Agents, agent)
 	}
@@ -883,9 +888,15 @@ func prepareTeamSetup(ctx context.Context, env board.Env, plan teamCreatePlan) (
 		preview.RecoverExitedSeats != plan.Fleet.RecoverExitedSeats || preview.Named != nil && !*preview.Named {
 		return teamSetupPreviewResult{}, "", errors.New("team setup identity differs from the approved request")
 	}
+	expectedAgents := slices.Clone(plan.Fleet.Agents)
+	for i := range expectedAgents {
+		// LaunchRole is derived from the declaration and is not serialized in
+		// the setup preview. Handles, argv, cwd and worktrees remain exact.
+		expectedAgents[i].LaunchRole = ""
+	}
 	_, err := hex.DecodeString(strings.TrimPrefix(preview.Digest, "sha256:"))
 	if !strings.HasPrefix(preview.Digest, "sha256:") || len(preview.Digest) != len("sha256:")+sha256.Size*2 || err != nil ||
-		!reflect.DeepEqual(preview.Agents, plan.Fleet.Agents) || preview.Layout.Type != internallaunch.LayoutMain ||
+		!reflect.DeepEqual(preview.Agents, expectedAgents) || preview.Layout.Type != internallaunch.LayoutMain ||
 		!slices.Equal(preview.LauncherPreference, plan.Repository.LauncherPreference) {
 		return teamSetupPreviewResult{}, "", errors.New("team setup preview differs from the approved declaration")
 	}
@@ -1277,8 +1288,23 @@ const teamLeadQualityBar = `- Idiomatic and best practice for the language, the 
 - Docs: update the README, docs and wiki pages the change affects, in the same change.
 Quality is not optional: a change that misses one of these is not done.`
 
-func teamLeadBrief(request board.TeamCreateRequest, coordinator board.TeamCoordinator) string {
+func teamLeadBrief(request board.TeamCreateRequest, coordinator board.TeamCoordinator) (string, error) {
 	brief := request.Mission + "\n\n"
+	var consultantHandles []string
+	if request.SchemaVersion == 2 {
+		allocations, err := allocateTeamCreateSeats(request)
+		if err != nil {
+			return "", err
+		}
+		for _, allocation := range allocations {
+			if allocation.Seat.Type == "consultant" {
+				consultantHandles = append(consultantHandles, allocation.Handle)
+			}
+		}
+	}
+	if len(consultantHandles) != 0 {
+		brief += "Consultants: " + strings.Join(consultantHandles, ", ") + ". Send them design questions over AMQ. Do not assign implementation work or file edits. Treat their answers as advice, not approvals.\n\n"
+	}
 	if coordinator.Handle != "" && coordinator.Session != "" {
 		target := "--session " + coordinator.Session
 		brief += "Team operating rule:\n"
@@ -1289,20 +1315,47 @@ func teamLeadBrief(request board.TeamCreateRequest, coordinator board.TeamCoordi
 	} else {
 		brief += "No coordinator was present when this team was created. No upward relay command was included.\n\n"
 	}
-	return brief + "Engineering quality bar (every change):\n" + teamLeadQualityBar + "\n\nTask tags:\n" + teamLeadTagRule
+	return brief + "Engineering quality bar (every change):\n" + teamLeadQualityBar + "\n\nTask tags:\n" + teamLeadTagRule, nil
 }
 
-func committedTeamRecord(plan teamCreatePlan) team.Record {
+func committedTeamRecord(plan teamCreatePlan) (team.Record, error) {
 	root := plan.Repository.ProjectRoot
+	var allocations []teamCreateSeatAllocation
+	if plan.Request.SchemaVersion == 2 {
+		var err error
+		allocations, err = allocateTeamCreateSeats(plan.Request)
+		if err != nil {
+			return team.Record{}, err
+		}
+		if len(plan.Fleet.Agents) != len(allocations) {
+			return team.Record{}, errors.New("team record does not match the allocated fleet")
+		}
+	}
 	lead := plan.Fleet.Agents[0]
 	record := team.Record{Schema: team.SchemaVersion, Name: plan.Request.Name, Repo: root, Session: plan.Request.Name, State: "open",
 		SubjectDigest: plan.SubjectDigest, CreatedUTC: plan.Created.UTC().Format(time.RFC3339),
 		Lead: team.Seat{Handle: lead.Handle, Program: lead.Command[0], Model: lead.Command[2], Worktree: root}, Coders: []team.Seat{}}
-	for _, coder := range plan.Fleet.Agents[1:] {
-		record.Coders = append(record.Coders, team.Seat{Handle: coder.Handle, Program: coder.Command[0], Model: coder.Command[2],
-			Worktree: filepath.Join(root, filepath.FromSlash(coder.Worktree.Path))})
+	if plan.Request.SchemaVersion != 2 {
+		for _, coder := range plan.Fleet.Agents[1:] {
+			record.Coders = append(record.Coders, team.Seat{Handle: coder.Handle, Program: coder.Command[0], Model: coder.Command[2],
+				Worktree: filepath.Join(root, filepath.FromSlash(coder.Worktree.Path))})
+		}
+		return record, nil
 	}
-	return record
+	for i, allocation := range allocations[1:] {
+		agent := plan.Fleet.Agents[i+1]
+		if agent.Handle != allocation.Handle || (allocation.Seat.Type == "consultant") != (agent.LaunchRole == "consultant") {
+			return team.Record{}, errors.New("team record does not match the allocated fleet")
+		}
+		seat := team.Seat{Handle: agent.Handle, Program: agent.Command[0], Model: agent.Command[2], Worktree: root}
+		if allocation.Seat.Type == "consultant" {
+			seat.Role = "consultant"
+		} else {
+			seat.Worktree = filepath.Join(root, filepath.FromSlash(agent.Worktree.Path))
+		}
+		record.Coders = append(record.Coders, seat)
+	}
+	return record, nil
 }
 
 func runTeamMission(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord, q board.AnswerRequest, plan teamCreatePlan, operations teamCreateOperations) board.AnswerResult {
@@ -1345,7 +1398,11 @@ func runTeamMission(ctx context.Context, store board.Store, env board.Env, recor
 		if operations.exec == nil {
 			operations.exec = execPinnedOwnerAMQ
 		}
-		sent := deliverOwnerMessageWithExec(sendCtx, child, plan.SessionRoot, plan.Request.Name, lead, "todo", teamLeadBrief(request, plan.Coordinator), operations.exec)
+		brief, err := teamLeadBrief(request, plan.Coordinator)
+		if err != nil {
+			return teamIndeterminate(result, store, plan.Request, teamApplied, "Mission could not be prepared; no message was sent", err)
+		}
+		sent := deliverOwnerMessageWithExec(sendCtx, child, plan.SessionRoot, plan.Request.Name, lead, "todo", brief, operations.exec)
 		if sent.ID == "" || sent.Thread == "" || sent.Reason != "" {
 			result.CheckThread = sent.CheckThread
 			if result.CheckThread == "" {
@@ -1366,7 +1423,11 @@ func runTeamMission(ctx context.Context, store board.Store, env board.Env, recor
 	if record.State != teamMissionSent || plan.Mission.ID == "" || plan.Mission.Thread == "" || plan.Mission.Recipient != plan.Request.Name+"-lead" {
 		return teamIndeterminate(result, store, plan.Request, teamMissionSent, "the saved Mission result is invalid; inspect the exact outbox before completion", nil)
 	}
-	if err := team.EnsureRecord(store.BaseRoot, committedTeamRecord(plan)); err != nil {
+	teamRecord, err := committedTeamRecord(plan)
+	if err == nil {
+		err = team.EnsureRecord(store.BaseRoot, teamRecord)
+	}
+	if err != nil {
 		return teamIndeterminate(result, store, plan.Request, teamMissionSent, "Mission was sent but the Team record could not be written; do not resend it", err)
 	}
 	plan.Mission.Outcome = "done"
