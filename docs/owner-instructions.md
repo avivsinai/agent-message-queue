@@ -455,17 +455,21 @@ and scope `all`, `role:<name>`, or `session:<name>`. A replaced record names
 its successor in the same bundle. Its exact words, timestamps, source record,
 and digest remain in the bundle and the dry-run or result JSON.
 
-Supported records use the native standing-order shape: an owner decision in
-`standing-orders`, the `standing-order` label, and the existing role or session
-audience context. `context.standing_order_import` records the source system
-and exact bundle SHA-256 as `source` and `bundle_digest`. This separate key
-lets released readers keep treating `owner_import` as owner-record evidence.
-Withdrawals use `standing-order-withdrawn` and `refs`. S
-aliases target the canonical order. Current native readers therefore read
-active orders, replacements, and withdrawals without a format migration.
-Canonical owner copies are outbox-only. Unlike an interactive self-send, the
-import creates no owner inbox copy or unread owner mail. Board prune retains
-imported orders so a later replay can reserve their existing aliases.
+Supported records use the native standing-order shape: an owner decision
+in `standing-orders`, the `standing-order` label, and the existing role or
+session audience context. `context.standing_order_import` records the source
+system as `source` and the SHA-256 of the first importing bundle as
+`bundle_digest`. Later replays keep that digest. This separate key lets
+released readers keep treating `owner_import` as owner-record evidence.
+Withdrawals use `standing-order-withdrawn` and `refs`. S aliases target the
+canonical order. Current native readers therefore read active orders,
+replacements, and withdrawals without a format migration. Canonical owner
+copies are outbox-only. Unlike an interactive self-send, the import creates
+no owner inbox copy or unread owner mail. Board prune retains imported orders
+so a later replay can reserve their existing aliases. A board downgraded to
+v0.287.0 can prune a withdrawn imported order with its withdrawal, and the
+next import then fails at `Reserve`; reinstall the current board before you
+import again.
 
 The explicit digest-checked import from an owner terminal is the owner act,
 with the same authority as `amq send --me user`. The board can withdraw or
