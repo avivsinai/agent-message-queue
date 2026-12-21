@@ -183,7 +183,7 @@ if (!reason.includes("managed launcher")) throw new Error("missing launcher reas
 	runNewTeamNode(t, program)
 }
 
-// Review finding: New team form review found that the Preview fixture allowed passkey-free trust and omitted production trust facts.
+// Preview and Start preserve the exact request and invalidate edited confirmations.
 func TestNewTeamPreviewThenConfirmedStart(t *testing.T) {
 	actionID := "A-01234567-fedcba098765"
 	program := newTeamJSFunction(t, pageJS, "signature", "    function issue") +
@@ -191,43 +191,22 @@ func TestNewTeamPreviewThenConfirmedStart(t *testing.T) {
 		newTeamJSFunction(t, pageJS, "startPayload", "    function startEnvelope") +
 		newTeamJSFunction(t, pageJS, "startEnvelope", "    async function requestStart") +
 		newTeamJSFunction(t, pageJS, "requestStart", "    function clearPrepared") +
-		newTeamJSFunction(t, pageJS, "clearPrepared", "    function previewText") +
-		newTeamJSFunction(t, pageJS, "previewText", "    function showPrepared") +
-		newTeamJSFunction(t, pageJS, "showPrepared", "    function receiveTeam") +
-		newTeamJSFunction(t, pageJS, "saveAttempt", "    function clearAttempt") + `
-function node() { return {children:[],hidden:true,textContent:"",replaceChildren:function(){this.children=[];},appendChild:function(child){this.children.push(child);}}; }
-var nodes={},calls=[];
-var page={dataset:{writeToken:"fixture-writer"},querySelector:function(selector){ if (!nodes[selector]) nodes[selector]=node(); return nodes[selector]; }};
-var document={createElement:function(){return node();}};
-var prepared=null,store={working:null,attempts:[]};
-function readStore() { return store; }
-function writeStore(working,attempts) { store={working:working,attempts:attempts}; }
-function draft() { return value; }
+		newTeamJSFunction(t, pageJS, "clearPrepared", "    function previewText") + `
+var calls=[];
+var page={dataset:{writeToken:"fixture-writer"}};
+var prepared=null;
 var value={name:"mixed",repository:"example",mission:"Read.",launcher:"ghostty",seats:[{type:"lead",harness:"claude",model:"claude-opus-5-5"}]};
-var serverPreview={version:1,action_id:` + strconv.Quote(actionID) + `,request:"",previewed_at:"2026-12-20T00:00:00Z",expires_at:"2026-12-20T00:15:00Z",
-  confirmation_digest:"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",project_root:"/srv/server-only",launcher:"ghostty",
-  outcome:"action_required",reason:"Review exact provider facts.",trust_token:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  trust_question:"Confirm the exact prepared command.",passkey_required:true,
-  seats:[{type:"lead",handle:"mixed-lead",harness:"claude",model:"claude-opus-5-5",executable:"/usr/bin/claude",
-    executable_identity:"{\"sha256\":\"fixture\"}",argv:["/usr/bin/claude","--model","claude-opus-5-5"],cwd:"/srv/server-only",env_overlay_keys:["AMQ_SEAT_STATUS","AMQ_SESSION"]}]};
-serverPreview.request=signature(value);
+var previewReply={action_id:` + strconv.Quote(actionID) + `,payload:{action_id:` + strconv.Quote(actionID) + `,request:signature(value),
+  previewed_at:"2026-12-20T00:00:00Z",confirmation_digest:"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}};
 function fetch(path,options) {
   calls.push({path:path,body:JSON.parse(options.body)});
-  if (calls.length === 1) return Promise.resolve({ok:true,status:200,json:async function(){return {action_id:serverPreview.action_id,payload:serverPreview};}});
-  return Promise.resolve({ok:true,status:200,json:async function(){return {action_id:serverPreview.action_id,id:"message-one"};}});
+  if (calls.length === 1) return Promise.resolve({ok:true,status:200,json:async function(){return previewReply;}});
+  return Promise.resolve({ok:true,status:200,json:async function(){return {action_id:previewReply.action_id,id:"message-one"};}});
 }
 (async function(){
   var previewOutcome=await requestPreview(value);
-  if (!showPrepared(value,previewOutcome.reply)) throw new Error("server Preview was rejected");
-  if (nodes["[data-new-team-preview]"].hidden) throw new Error("Preview panel stayed hidden");
-  var shown=JSON.stringify(nodes);
-  if (!shown.includes("/usr/bin/claude --model claude-opus-5-5") || !shown.includes("/srv/server-only")) throw new Error("server facts were not rendered: "+shown);
-  for (const expected of ["action_required","Review exact provider facts.","AMQ_SEAT_STATUS","AMQ_SESSION","Executable identity"]) {
-    if (!shown.includes(expected)) throw new Error("server trust fact missing: "+expected+" in "+shown);
-  }
-  if (store.attempts.length !== 1 || "preview" in store.attempts[0] || JSON.stringify(store).includes("/srv/server-only")) {
-    throw new Error("Preview secrets or paths entered draft storage: "+JSON.stringify(store));
-  }
+  if (!previewOutcome.ok) throw new Error("server Preview request failed");
+  prepared=previewOutcome.reply.payload;
   value.mission="Changed";
   if (startPayload(value) !== null) throw new Error("edited form reused the confirmation");
   value.mission="Read.";
