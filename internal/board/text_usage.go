@@ -163,12 +163,15 @@ func writeCost(b *strings.Builder, u *UsageView) {
 	}
 	type seat struct {
 		key  usage.RosterKey
+		kind usage.AccountKind
 		cost Usage
 	}
 	var seats []seat
 	index := map[usage.RosterKey]int{}
 	handles := map[string]map[string]bool{}
 	var other []Usage
+	otherKind := usage.KindUnknown
+	otherKindSet := false
 	others := 0
 	for _, a := range faceAccounts(u.Accounts) {
 		for _, wk := range a.Workers {
@@ -184,13 +187,20 @@ func writeCost(b *strings.Builder, u *UsageView) {
 			if !ok {
 				i = len(seats)
 				index[key] = i
-				seats = append(seats, seat{key: key})
+				seats = append(seats, seat{key: key, kind: a.Kind})
+			} else if seats[i].kind != a.Kind {
+				seats[i].kind = usage.KindUnknown
 			}
 			seats[i].cost = sumUsage([]Usage{seats[i].cost}, wk.Usage[last:last+1])[0]
 		}
 		if last < len(a.Other) {
 			other = sumUsage(other, a.Other[last:last+1])
 			others += a.OtherSessions
+			if !otherKindSet {
+				otherKind, otherKindSet = a.Kind, true
+			} else if otherKind != a.Kind {
+				otherKind = usage.KindUnknown
+			}
 		}
 	}
 	sort.SliceStable(seats, func(i, j int) bool { return dollarsOf(seats[i].cost) > dollarsOf(seats[j].cost) })
@@ -211,7 +221,7 @@ func writeCost(b *strings.Builder, u *UsageView) {
 	}
 	var cwParts []string
 	for _, st := range seats {
-		split := cacheWriteSplitText(st.cost, usage.KindUnknown)
+		split := cacheWriteSplitText(st.cost, st.kind)
 		if split == "" {
 			continue
 		}
@@ -222,7 +232,7 @@ func writeCost(b *strings.Builder, u *UsageView) {
 		cwParts = append(cwParts, name+" "+split)
 	}
 	if len(other) > 0 && others > 0 {
-		if split := cacheWriteSplitText(other[0], usage.KindUnknown); split != "" {
+		if split := cacheWriteSplitText(other[0], otherKind); split != "" {
 			cwParts = append(cwParts, "other sessions ("+strconv.Itoa(others)+") "+split)
 		}
 	}
@@ -550,7 +560,7 @@ func cacheWriteSplitText(u Usage, kind usage.AccountKind) string {
 	tokensOnly := kind == usage.KindInternal
 	var parts []string
 	hasListDollars := false
-	addBucket := func(label string, tokens int64, usd *float64) {
+	addBucket := func(label string, tokens, unpriced int64, usd *float64) {
 		if tokens <= 0 {
 			return
 		}
@@ -560,13 +570,17 @@ func cacheWriteSplitText(u Usage, kind usage.AccountKind) string {
 		}
 		if usd != nil {
 			hasListDollars = true
+			if unpriced > 0 {
+				parts = append(parts, label+" "+si(tokens)+" ("+dollars(*usd)+" + "+si(unpriced)+" not priced)")
+				return
+			}
 			parts = append(parts, label+" "+si(tokens)+" ("+dollars(*usd)+")")
 			return
 		}
 		parts = append(parts, label+" "+si(tokens)+" (not priced)")
 	}
-	addBucket("5m", w5m, u.CacheWrite5mListPriceUSD)
-	addBucket("1h", w1h, u.CacheWrite1hListPriceUSD)
+	addBucket("5m", w5m, u.CacheWrite5mUnpriced, u.CacheWrite5mListPriceUSD)
+	addBucket("1h", w1h, u.CacheWrite1hUnpriced, u.CacheWrite1hListPriceUSD)
 	if wUnk > 0 {
 		parts = append(parts, "unknown TTL "+si(wUnk))
 	}

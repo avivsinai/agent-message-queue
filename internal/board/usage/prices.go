@@ -323,11 +323,15 @@ func (p Prices) price(ev event) (Counts, bool) {
 	c := ev.Counts
 	if c.Unpriced != 0 {
 		c.ListPriceUnpriced = c.Unpriced
+		c.CacheWrite5mUnpriced = c.CacheWrite5m
+		c.CacheWrite1hUnpriced = c.CacheWrite1h
 		return c, true
 	}
 	e, ok := p.lookup(ev.model)
 	if !ok || ev.model == "" {
 		c.ListPriceUnpriced = c.In + c.CacheRead + c.CacheWrite + c.Out
+		c.CacheWrite5mUnpriced = c.CacheWrite5m
+		c.CacheWrite1hUnpriced = c.CacheWrite1h
 		if c.Cost == nil {
 			c.Unpriced = c.ListPriceUnpriced
 		}
@@ -335,6 +339,8 @@ func (p Prices) price(ev event) (Counts, bool) {
 	}
 	if e.Over != nil && ev.incrementInput > e.OverPromptTokens {
 		c.ListPriceUnpriced = c.In + c.CacheRead + c.CacheWrite + c.Out
+		c.CacheWrite5mUnpriced = c.CacheWrite5m
+		c.CacheWrite1hUnpriced = c.CacheWrite1h
 		if c.Cost == nil {
 			c.Unpriced = c.ListPriceUnpriced
 		}

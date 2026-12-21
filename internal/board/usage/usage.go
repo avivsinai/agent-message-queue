@@ -157,6 +157,10 @@ type Counts struct {
 	// table-derived costs for the recorded 5m and 1h cache-write subsets.
 	CacheWrite5mListPrice *float64
 	CacheWrite1hListPrice *float64
+	// CacheWrite5mUnpriced and CacheWrite1hUnpriced count explicitly recorded
+	// 5m and 1h cache-write tokens whose events had no list-price table row.
+	CacheWrite5mUnpriced int64
+	CacheWrite1hUnpriced int64
 	// Unpriced retains its native meaning: tokens with neither a recorded
 	// cost nor a table price.
 	Unpriced int64
@@ -1395,23 +1399,17 @@ func splitCacheWrite(total int64, fiveMin, oneHour *int64) (w5m, w1h, wUnk int64
 	if total <= 0 {
 		return 0, 0, 0
 	}
-	switch {
-	case fiveMin == nil && oneHour == nil:
-		return 0, 0, total
-	case fiveMin != nil && oneHour != nil:
+	if oneHour != nil {
 		w1h = min(max(*oneHour, 0), total)
-		w5m = min(max(*fiveMin, 0), total-w1h)
-		return w5m, w1h, total - w5m - w1h
-	case oneHour != nil:
-		w1h = min(max(*oneHour, 0), total)
-		return total - w1h, w1h, 0
-	default:
-		w5m = min(max(*fiveMin, 0), total)
-		return w5m, 0, total - w5m
 	}
+	if fiveMin != nil {
+		w5m = min(max(*fiveMin, 0), total-w1h)
+	}
+	return w5m, w1h, total - w5m - w1h
 }
 
-func addOptFloat(a, b *float64) *float64 {
+// AddOptFloat sums two optional float64 pointers, returning nil when both are nil.
+func AddOptFloat(a, b *float64) *float64 {
 	if b == nil {
 		return a
 	}
@@ -1429,6 +1427,8 @@ func add(a, b Counts) Counts {
 	a.CacheWrite5m += b.CacheWrite5m
 	a.CacheWrite1h += b.CacheWrite1h
 	a.CacheWriteUnknownTTL += b.CacheWriteUnknownTTL
+	a.CacheWrite5mUnpriced += b.CacheWrite5mUnpriced
+	a.CacheWrite1hUnpriced += b.CacheWrite1hUnpriced
 	a.Out += b.Out
 	a.Unpriced += b.Unpriced
 	a.ListPriceUnpriced += b.ListPriceUnpriced
@@ -1448,8 +1448,8 @@ func add(a, b Counts) Counts {
 		a.ListPrice = &sum
 		a.ListPriceKind = mergeKind(a.ListPriceKind, b.ListPriceKind)
 	}
-	a.CacheWrite5mListPrice = addOptFloat(a.CacheWrite5mListPrice, b.CacheWrite5mListPrice)
-	a.CacheWrite1hListPrice = addOptFloat(a.CacheWrite1hListPrice, b.CacheWrite1hListPrice)
+	a.CacheWrite5mListPrice = AddOptFloat(a.CacheWrite5mListPrice, b.CacheWrite5mListPrice)
+	a.CacheWrite1hListPrice = AddOptFloat(a.CacheWrite1hListPrice, b.CacheWrite1hListPrice)
 	return a
 }
 

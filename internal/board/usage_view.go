@@ -33,6 +33,8 @@ type Usage struct {
 	CacheWriteUnknownTTL     int64    `json:"cache_write_unknown_ttl,omitempty"`
 	CacheWrite5mListPriceUSD *float64 `json:"cache_write_5m_list_price_usd,omitempty"`
 	CacheWrite1hListPriceUSD *float64 `json:"cache_write_1h_list_price_usd,omitempty"`
+	CacheWrite5mUnpriced     int64    `json:"cache_write_5m_unpriced_tokens,omitempty"`
+	CacheWrite1hUnpriced     int64    `json:"cache_write_1h_unpriced_tokens,omitempty"`
 	Out                      int64    `json:"output"`
 	Fresh                    int64    `json:"fresh"`
 	// CostUSD preserves the harness-supplied amount and kind when present,
@@ -226,11 +228,13 @@ type WorkerUsage struct {
 // belongs on the owner's JSON faces. A new field needs an explicit public
 // projection instead of becoming public by default.
 func publicUsage(row Usage) Usage {
+	w5m, w1h, wUnk := cacheWriteBreakdown(row)
 	return Usage{
 		Window: row.Window, WindowFrom: row.WindowFrom, WindowTo: row.WindowTo,
 		Label: row.Label, In: row.In, CacheRead: row.CacheRead, CacheWrite: row.CacheWrite,
-		CacheWrite5m: row.CacheWrite5m, CacheWrite1h: row.CacheWrite1h, CacheWriteUnknownTTL: row.CacheWriteUnknownTTL,
+		CacheWrite5m: w5m, CacheWrite1h: w1h, CacheWriteUnknownTTL: wUnk,
 		CacheWrite5mListPriceUSD: row.CacheWrite5mListPriceUSD, CacheWrite1hListPriceUSD: row.CacheWrite1hListPriceUSD,
+		CacheWrite5mUnpriced: row.CacheWrite5mUnpriced, CacheWrite1hUnpriced: row.CacheWrite1hUnpriced,
 		Out: row.Out, Fresh: row.Fresh, CostUSD: row.CostUSD, CostKind: row.CostKind,
 		ListPriceUSD: row.ListPriceUSD, ListPriceKind: row.ListPriceKind,
 		Unpriced: row.Unpriced, ListPriceUnpriced: row.ListPriceUnpriced,
@@ -803,6 +807,7 @@ func makeUsage(w window, c usage.Counts, asOf time.Time, partial bool, unknown s
 		In: c.In, CacheRead: c.CacheRead, CacheWrite: c.CacheWrite,
 		CacheWrite5m: c.CacheWrite5m, CacheWrite1h: c.CacheWrite1h, CacheWriteUnknownTTL: c.CacheWriteUnknownTTL,
 		CacheWrite5mListPriceUSD: c.CacheWrite5mListPrice, CacheWrite1hListPriceUSD: c.CacheWrite1hListPrice,
+		CacheWrite5mUnpriced: c.CacheWrite5mUnpriced, CacheWrite1hUnpriced: c.CacheWrite1hUnpriced,
 		Out: c.Out, Fresh: c.Fresh(),
 		CostUSD: c.Cost, CostKind: c.CostKind, ListPriceUSD: c.ListPrice, ListPriceKind: c.ListPriceKind,
 		Unpriced: c.Unpriced, ListPriceUnpriced: c.ListPriceUnpricedTokens(), AsOf: asOf, Partial: partial || unknown != "", Unknown: unknown,
@@ -906,8 +911,10 @@ func sumUsage(a, b []Usage) []Usage {
 		x.CacheWrite5m += y.CacheWrite5m
 		x.CacheWrite1h += y.CacheWrite1h
 		x.CacheWriteUnknownTTL += y.CacheWriteUnknownTTL
-		x.CacheWrite5mListPriceUSD = addOptUSD(x.CacheWrite5mListPriceUSD, y.CacheWrite5mListPriceUSD)
-		x.CacheWrite1hListPriceUSD = addOptUSD(x.CacheWrite1hListPriceUSD, y.CacheWrite1hListPriceUSD)
+		x.CacheWrite5mUnpriced += y.CacheWrite5mUnpriced
+		x.CacheWrite1hUnpriced += y.CacheWrite1hUnpriced
+		x.CacheWrite5mListPriceUSD = usage.AddOptFloat(x.CacheWrite5mListPriceUSD, y.CacheWrite5mListPriceUSD)
+		x.CacheWrite1hListPriceUSD = usage.AddOptFloat(x.CacheWrite1hListPriceUSD, y.CacheWrite1hListPriceUSD)
 		x.Out += y.Out
 		x.Fresh += y.Fresh
 		x.Unpriced += y.Unpriced
@@ -950,17 +957,6 @@ func sumUsage(a, b []Usage) []Usage {
 		a[i] = x
 	}
 	return a
-}
-
-func addOptUSD(a, b *float64) *float64 {
-	if b == nil {
-		return a
-	}
-	sum := *b
-	if a != nil {
-		sum += *a
-	}
-	return &sum
 }
 
 func later(a, b time.Time) time.Time {
