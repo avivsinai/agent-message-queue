@@ -98,6 +98,11 @@ func SetPackageSyncDirFaultForTest(fn func(dir string) error) (restore func()) {
 	return func() { packageSyncDirFaultForTest = prev }
 }
 
+// stateBatchOpenCollisionForTest rejects one staged temp open after its name
+// is selected. The test owns a file at that name and proves cleanup does not
+// remove a file this batch never created.
+var stateBatchOpenCollisionForTest func(name string) error
+
 // packageFileSyncFaultForTest, when set, makes every file-content sync in this
 // package (syncFile) fail with the injected error (out-of-package regression hook
 // for durability barriers that must prove a claim file is fsynced before
@@ -965,12 +970,18 @@ func (r *DeliveryRoot) replaceInExistingDir(dir, filename string, perm os.FileMo
 // writeStateBatchFile stages a file without publishing it. The caller owns
 // the batch-wide durability barrier and temporary-file cleanup.
 func (r *DeliveryRoot) writeStateBatchFile(dir, filename string, perm os.FileMode, write func(io.Writer) error) (tmpName string, err error) {
-	tmpName = fmt.Sprintf(".%s.tmp-%d", filename, time.Now().UnixNano())
-	tmpPath := filepath.Join(dir, tmpName)
+	name := fmt.Sprintf(".%s.tmp-%d", filename, time.Now().UnixNano())
+	if stateBatchOpenCollisionForTest != nil {
+		if err := stateBatchOpenCollisionForTest(name); err != nil {
+			return "", err
+		}
+	}
+	tmpPath := filepath.Join(dir, name)
 	file, err := r.root.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
-		return tmpName, err
+		return "", err
 	}
+	tmpName = name
 	defer func() {
 		if closeErr := file.Close(); closeErr != nil && err == nil {
 			err = closeErr
@@ -1494,4 +1505,20 @@ func (r *DeliveryRoot) SyncRegularNoFollow(name string) error {
 		return syncErr
 	}
 	return closeErr
+}
+
+// fullFlushStateBatchFile is the fallback when a filesystem cannot flush the
+// batch directory. It restores the per-file durability guarantee before any
+// staged file is published.
+func (r *DeliveryRoot) fullFlushStateBatchFile(path string) (err error) {
+	file, err := r.root.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := file.Close(); closeErr != nil && err == nil {
+			err = closeErr
+		}
+	}()
+	return syncFile(file)
 }

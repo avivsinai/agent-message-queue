@@ -3,6 +3,7 @@
 package fsq
 
 import (
+	"errors"
 	"os"
 	"syscall"
 )
@@ -13,5 +14,10 @@ func flushStateBatchFile(file *os.File) error {
 	if packageFileSyncFaultForTest != nil {
 		return packageFileSyncFaultForTest()
 	}
-	return syscall.Fsync(int(file.Fd()))
+	for {
+		err := syscall.Fsync(int(file.Fd()))
+		if !errors.Is(err, syscall.EINTR) {
+			return err
+		}
+	}
 }

@@ -70,13 +70,23 @@ func WriteStateFiles(root string, files []StateFile) error {
 			tmpName, err := r.writeStateBatchFile(dir, fileName, file.Perm, func(w io.Writer) error {
 				return writeAll(w, file.Data)
 			})
-			staged[i] = tmpName
 			if err != nil {
 				return cleanupStaged(err)
 			}
+			staged[i] = tmpName
 		}
-		if err := r.syncDir(dir); err != nil {
-			return cleanupStaged(err)
+		// Darwin's initial fsync needs this full-flush barrier. Linux and
+		// Windows already full-flushed each file; the barrier also protects
+		// their batch directory entries before publication.
+		if err := r.syncStateBatchBarrier(dir); err != nil {
+			if !isStateBatchBarrierUnsupported(err) {
+				return cleanupStaged(err)
+			}
+			for i := range staged {
+				if err := r.fullFlushStateBatchFile(filepath.Join(dir, staged[i])); err != nil {
+					return cleanupStaged(err)
+				}
+			}
 		}
 		var writeErr error
 		for i, file := range files {
