@@ -31,8 +31,7 @@ func ValidOrderAudience(value string) bool {
 		!strings.ContainsFunc(value, format.IsControl) && !strings.ContainsFunc(value, format.IsBidiControl))
 }
 
-// NormalizeOrderAudience trims and sanitizes a standing-order audience value.
-func NormalizeOrderAudience(value string) string {
+func normalizeOrderAudience(value string) string {
 	value = strings.TrimSpace(value)
 	if len(value) > orderAudienceMaxBytes {
 		return ""
@@ -89,9 +88,9 @@ func ProjectStandingOrders(messages []OrderMessage) []StandingOrder {
 			}
 		case slices.Contains(m.Labels, StandingOrderLabel):
 			role, _ := m.Context[OrderAudienceRoleKey].(string)
-			role = NormalizeOrderAudience(role)
+			role = normalizeOrderAudience(role)
 			session, _ := m.Context[OrderAudienceSessionKey].(string)
-			session = NormalizeOrderAudience(session)
+			session = normalizeOrderAudience(session)
 			if role != "" {
 				session = ""
 			}

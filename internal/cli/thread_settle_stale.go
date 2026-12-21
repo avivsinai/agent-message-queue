@@ -156,21 +156,12 @@ func deliverStaleSettlement(common *commonFlags, settlement *boardcontract.Settl
 		return "", UsageError("settlement plan is missing")
 	}
 	callerRoot := absPath(common.Root)
-	var finalRoot string
-	switch {
-	case settlement.Root != "":
-		finalRoot = absPath(settlement.Root)
-		if !sameTreeIdentity(finalRoot, callerRoot) {
-			return "", ContextMismatchError("settlement root %s differs from caller root %s", finalRoot, common.Root)
-		}
-	case settlement.RootIdentity != "":
-		callerID, idErr := fsq.StableTreeIdentity(callerRoot)
-		if idErr != nil || callerID != settlement.RootIdentity {
-			return "", ContextMismatchError("settlement root identity differs from caller root %s", common.Root)
-		}
-		finalRoot = callerRoot
-	default:
+	if settlement.RootIdentity == "" {
 		return "", ContextMismatchError("settlement root identity is missing for caller root %s", common.Root)
+	}
+	callerID, idErr := fsq.StableTreeIdentity(callerRoot)
+	if idErr != nil || callerID != settlement.RootIdentity {
+		return "", ContextMismatchError("settlement root identity differs from caller root %s", common.Root)
 	}
 	actor := settlement.OwedBy
 	if common.Me != "" {
@@ -179,7 +170,7 @@ func deliverStaleSettlement(common *commonFlags, settlement *boardcontract.Settl
 		}
 	}
 	err = runReplyStep([]string{
-		"--root", finalRoot,
+		"--root", callerRoot,
 		"--me", actor,
 		"--id", settlement.RequestID,
 		"--kind", "status",

@@ -17,9 +17,11 @@ import (
 )
 
 const (
-	maxBoardQueryStdout = 8 << 20
-	maxBoardQueryStderr = 64 << 10
-	boardUpgradeHint    = "run `amq upgrade --all` or upgrade amq-board with your package manager"
+	maxBoardQueryStdout   = 8 << 20
+	maxBoardQueryStderr   = 64 << 10
+	boardQueryParentGrace = 2 * time.Second
+	boardMissingHint      = "install it with amq (see INSTALL.md)"
+	boardUpgradeHint      = "run `amq upgrade --all` or upgrade amq-board with your package manager"
 )
 
 type limitedBuffer struct {
@@ -41,47 +43,73 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func findBoardCompanion() (string, error) {
-	name := "amq-board"
-	if executable, err := os.Executable(); err == nil {
-		if strings.EqualFold(filepath.Ext(executable), ".exe") {
-			name += ".exe"
+func companionFileName(baseName, executable string) string {
+	if strings.EqualFold(filepath.Ext(executable), ".exe") {
+		return baseName + ".exe"
+	}
+	return baseName
+}
+
+// findCompanion resolves a companion binary next to the running amq executable
+// (including its symlink target directory), then falls back to PATH.
+func findCompanion(baseName string) (string, bool, error) {
+	executable, _ := os.Executable()
+	return findCompanionFrom(baseName, executable, exec.LookPath)
+}
+
+func findCompanionFrom(baseName, executable string, lookPath func(string) (string, error)) (string, bool, error) {
+	lookupName := baseName
+	if executable != "" {
+		lookupName = companionFileName(baseName, executable)
+		candidates := []string{executable}
+		if resolved, err := filepath.EvalSymlinks(executable); err == nil && filepath.Dir(resolved) != filepath.Dir(executable) {
+			candidates = append(candidates, resolved)
 		}
-		sibling := filepath.Join(filepath.Dir(executable), name)
-		info, statErr := os.Stat(sibling)
-		if statErr == nil && info.Mode().IsRegular() {
-			return sibling, nil
-		}
-		if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
-			return "", fmt.Errorf("inspect amq-board next to amq: %w", statErr)
+		for _, exe := range candidates {
+			name := companionFileName(baseName, exe)
+			sibling := filepath.Join(filepath.Dir(exe), name)
+			info, statErr := os.Stat(sibling)
+			if statErr == nil && info.Mode().IsRegular() {
+				return sibling, true, nil
+			}
+			if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+				return "", false, fmt.Errorf("inspect %s next to amq: %w", baseName, statErr)
+			}
 		}
 	}
-	path, err := exec.LookPath(name)
+	if path, err := lookPath(lookupName); err == nil {
+		return path, true, nil
+	}
+	return "", false, nil
+}
+
+func findBoardCompanion() (string, error) {
+	path, found, err := findCompanion("amq-board")
 	if err != nil {
-		return "", ActionRequiredError("amq-board is required to read board projections; %s", boardUpgradeHint)
+		return "", err
+	}
+	if !found {
+		return "", ActionRequiredError("amq-board is required to read board projections; %s", boardMissingHint)
 	}
 	return path, nil
 }
 
 func classifyBoardQueryError(subcommand string, timeout time.Duration, ctxErr, runErr error, stderr string) error {
-	if ctxErr != nil {
-		if errors.Is(ctxErr, context.DeadlineExceeded) {
-			secs := int(timeout.Seconds())
-			if secs < 1 {
-				secs = 1
-			}
-			return fmt.Errorf("amq-board query %s did not finish within %ds", subcommand, secs)
-		}
-		return fmt.Errorf("amq-board query %s: %w", subcommand, ctxErr)
+	if errors.Is(ctxErr, context.DeadlineExceeded) {
+		return TimeoutError("amq-board query %s did not finish within %ds", subcommand, int(timeout.Seconds()))
 	}
-	msg := sanitizeForTTY(strings.TrimSpace(stderr))
 	var exitErr *exec.ExitError
-	if errors.As(runErr, &exitErr) && exitErr.ExitCode() == ExitUsage {
-		if msg != "" {
-			return ActionRequiredError("installed amq-board does not support query %s (%s); %s", subcommand, msg, boardUpgradeHint)
+	if !errors.As(runErr, &exitErr) {
+		var pathErr *fs.PathError
+		if errors.As(runErr, &pathErr) && pathErr.Err != nil {
+			return ActionRequiredError("amq-board could not be started (%s); %s", sanitizeForTTY(pathErr.Err.Error()), boardUpgradeHint)
 		}
+		return ActionRequiredError("amq-board could not be started; %s", boardUpgradeHint)
+	}
+	if exitErr.ExitCode() == ExitUsage {
 		return ActionRequiredError("installed amq-board does not support query %s; %s", subcommand, boardUpgradeHint)
 	}
+	msg := sanitizeForTTY(strings.TrimSpace(stderr))
 	if msg == "" {
 		msg = sanitizeForTTY(runErr.Error())
 	}
@@ -134,7 +162,7 @@ func execQueryReviewModels(baseRoot, identity string, events []boardcontract.Rev
 	}
 	var resp boardcontract.ReviewModelsResponse
 	argv := boardcontract.ReviewModelsArgv(baseRoot, identity)
-	if err := runBoardCompanionJSON(10*time.Second, argv, payload, &resp, func() string { return resp.Schema }); err != nil {
+	if err := runBoardCompanionJSON(10*time.Second+boardQueryParentGrace, argv, payload, &resp, func() string { return resp.Schema }); err != nil {
 		return boardcontract.ReviewModelsResponse{}, err
 	}
 	return resp, nil
@@ -143,7 +171,7 @@ func execQueryReviewModels(baseRoot, identity string, events []boardcontract.Rev
 func execQueryReviewerCapacity(baseRoot, identity string) (boardcontract.ReviewerCapacityResponse, error) {
 	var resp boardcontract.ReviewerCapacityResponse
 	argv := boardcontract.ReviewerCapacityArgv(baseRoot, identity)
-	if err := runBoardCompanionJSON(10*time.Second, argv, nil, &resp, func() string { return resp.Schema }); err != nil {
+	if err := runBoardCompanionJSON(10*time.Second+boardQueryParentGrace, argv, nil, &resp, func() string { return resp.Schema }); err != nil {
 		return boardcontract.ReviewerCapacityResponse{}, err
 	}
 	return resp, nil
@@ -160,7 +188,7 @@ func execQueryStaleSettled(baseRoot, identity, me, session, callerRoot string, o
 
 func boardQueryTimeout(dryRun bool) time.Duration {
 	if dryRun {
-		return 10 * time.Second
+		return 10*time.Second + boardQueryParentGrace
 	}
-	return 60 * time.Second
+	return 60*time.Second + boardQueryParentGrace
 }

@@ -19,7 +19,7 @@ import (
 func readBoardHostIDFile(path string) (string, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return "", fmt.Errorf("board host identity: %w; run amq-board sync to initialize it", err)
+		return "", errors.New(PublicCommandDetail("board host identity", err) + "; run amq-board sync to initialize it")
 	}
 	identity := strings.TrimSpace(string(raw))
 	decoded, err := hex.DecodeString(identity)
@@ -29,13 +29,20 @@ func readBoardHostIDFile(path string) (string, error) {
 	return identity, nil
 }
 
+func publicBoardReadError(prefix string, err error) string {
+	if err != nil && strings.Contains(err.Error(), "evidence recovery required") {
+		return PublicCommandDetail(prefix+": evidence recovery required", err)
+	}
+	return PublicCommandDetail(prefix, err)
+}
+
 func verifyBaseRootIdentity(baseRoot, expected string) (string, error) {
 	identity, err := fsq.StableTreeIdentity(baseRoot)
 	if err != nil {
-		return "", err
+		return "", errors.New(PublicCommandDetail("board root identity", err))
 	}
 	if expected != "" && identity != expected {
-		return "", fmt.Errorf("board root identity mismatch: %s changed since open", baseRoot)
+		return "", errors.New("board root identity mismatch: root directory changed since open")
 	}
 	return identity, nil
 }
@@ -47,7 +54,7 @@ func openVerifiedBoardView(ctx context.Context, baseRoot, expectedIdentity strin
 	}
 	home, err := amqhome.Dir()
 	if err != nil {
-		return Snapshot{}, Config{}, Freshness{}, err
+		return Snapshot{}, Config{}, Freshness{}, errors.New(PublicCommandDetail("resolve AMQ home", err))
 	}
 	host, err := readBoardHostIDFile(filepath.Join(home, "board-host-id"))
 	if err != nil {
@@ -55,15 +62,15 @@ func openVerifiedBoardView(ctx context.Context, baseRoot, expectedIdentity strin
 	}
 	store, err := NewStore(baseRoot, identity, host)
 	if err != nil {
-		return Snapshot{}, Config{}, Freshness{}, err
+		return Snapshot{}, Config{}, Freshness{}, errors.New(PublicCommandDetail("open board store", err))
 	}
 	cfg, warnings := LoadConfig(filepath.Join(home, ConfigFile), "")
 	if len(warnings) > 0 {
-		return Snapshot{}, Config{}, Freshness{}, fmt.Errorf("board config: %s", strings.Join(warnings, ", "))
+		return Snapshot{}, Config{}, Freshness{}, errors.New("board config has invalid settings")
 	}
 	s, err := store.ReadView(ctx)
 	if err != nil {
-		return Snapshot{}, Config{}, Freshness{}, fmt.Errorf("read board publication: %w; refresh the board and retry", err)
+		return Snapshot{}, Config{}, Freshness{}, errors.New(publicBoardReadError("read board publication", err) + "; refresh the board and retry")
 	}
 	if _, err := verifyBaseRootIdentity(baseRoot, identity); err != nil {
 		return Snapshot{}, Config{}, Freshness{}, err
@@ -143,7 +150,7 @@ func QueryReviewerCapacity(ctx context.Context, baseRoot, expectedIdentity strin
 	now := time.Now().UTC()
 	model := s.ProjectCheck(cfg, now, freshness)
 	if err := s.EvidenceError(); err != nil {
-		return boardcontract.ReviewerCapacityResponse{}, err
+		return boardcontract.ReviewerCapacityResponse{}, errors.New(publicBoardReadError("read board projection", err))
 	}
 	resp := boardcontract.ReviewerCapacityResponse{
 		Schema:   boardcontract.QuerySchemaV1,
@@ -181,7 +188,7 @@ func QueryStaleSettled(ctx context.Context, baseRoot, expectedIdentity, me, sess
 	}
 	home, err := amqhome.Dir()
 	if err != nil {
-		return boardcontract.StaleSettledResponse{}, err
+		return boardcontract.StaleSettledResponse{}, errors.New(PublicCommandDetail("resolve AMQ home", err))
 	}
 	hostID, err := readBoardHostIDFile(filepath.Join(home, "board-host-id"))
 	if err != nil {
@@ -189,7 +196,7 @@ func QueryStaleSettled(ctx context.Context, baseRoot, expectedIdentity, me, sess
 	}
 	store, err := NewStore(baseRoot, identity, hostID)
 	if err != nil {
-		return boardcontract.StaleSettledResponse{}, err
+		return boardcontract.StaleSettledResponse{}, errors.New(PublicCommandDetail("open board store", err))
 	}
 	var snapshot Snapshot
 	read := "verified publication"
@@ -200,7 +207,7 @@ func QueryStaleSettled(ctx context.Context, baseRoot, expectedIdentity, me, sess
 		snapshot, err = store.ReadPublication(ctx, Snapshot{})
 	}
 	if err != nil {
-		return boardcontract.StaleSettledResponse{}, fmt.Errorf("read the board request projection (%s): %w; run amq-board sync to refresh it", read, err)
+		return boardcontract.StaleSettledResponse{}, errors.New(publicBoardReadError("read the board request projection ("+read+")", err) + "; run amq-board sync to refresh it")
 	}
 	if _, err := verifyBaseRootIdentity(baseRoot, identity); err != nil {
 		return boardcontract.StaleSettledResponse{}, err
@@ -210,14 +217,14 @@ func QueryStaleSettled(ctx context.Context, baseRoot, expectedIdentity, me, sess
 	if loaded, warnings := LoadConfig(filepath.Join(home, ConfigFile), ""); len(warnings) == 0 {
 		boardCfg = loaded.Board
 	} else if !dryRun {
-		return boardcontract.StaleSettledResponse{}, fmt.Errorf("board configuration cannot authorize settlement: %s", strings.Join(warnings, "; "))
+		return boardcontract.StaleSettledResponse{}, errors.New("board configuration cannot authorize settlement: config has invalid settings")
 	}
 	if !dryRun {
 		if err := CheckFreshnessAt(snapshot, boardCfg, now, store.Freshness()); err != nil {
 			return boardcontract.StaleSettledResponse{}, fmt.Errorf("refuse stale-resolved settlement: %w", err)
 		}
 		if err := snapshot.EvidenceError(); err != nil {
-			return boardcontract.StaleSettledResponse{}, fmt.Errorf("refuse stale-resolved settlement from unreadable board evidence: %w; run amq-board sync", err)
+			return boardcontract.StaleSettledResponse{}, errors.New(publicBoardReadError("refuse stale-resolved settlement", err) + "; run amq-board sync")
 		}
 	}
 	selected := SettledRequests(snapshot.RequestViewWithConfig(boardCfg, now), me, session, callerRoot, owedBy)

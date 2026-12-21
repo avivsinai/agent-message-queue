@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,11 +16,38 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 )
 
-var queryCommands = []string{"review-models", "reviewer-capacity", "stale-settled"}
+const maxBoardQueryStdin = 1 << 20
+
+type boardQueryCommand struct {
+	name string
+	run  func(args []string, stdin io.Reader, stdout, stderr io.Writer) int
+}
+
+var boardQueryCommands = []boardQueryCommand{
+	{name: "review-models", run: runQueryReviewModels},
+	{name: "reviewer-capacity", run: func(args []string, _ io.Reader, stdout, stderr io.Writer) int {
+		return runQueryReviewerCapacity(args, stdout, stderr)
+	}},
+	{name: "stale-settled", run: func(args []string, _ io.Reader, stdout, stderr io.Writer) int {
+		return runQueryStaleSettled(args, stdout, stderr)
+	}},
+}
+
+func boardQueryUsageList() string {
+	names := make([]string, len(boardQueryCommands))
+	for i, cmd := range boardQueryCommands {
+		names[i] = cmd.name
+	}
+	return strings.Join(names, "|")
+}
 
 func runBoardQuery(args []string, stdin io.Reader, stdout io.Writer) int {
+	return runBoardQueryIO(args, stdin, stdout, os.Stderr)
+}
+
+func runBoardQueryIO(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprintf(os.Stderr, "Usage: amq-board query <%s> --root DIR [options]\n", strings.Join(queryCommands, "|"))
+		_, _ = fmt.Fprintf(stderr, "Usage: amq-board query <%s> --root DIR [options]\n", boardQueryUsageList())
 		if len(args) == 0 {
 			return exitUsage
 		}
@@ -27,22 +55,18 @@ func runBoardQuery(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 	sub := args[0]
 	rest := args[1:]
-	switch sub {
-	case "review-models":
-		return runQueryReviewModels(rest, stdin, stdout)
-	case "reviewer-capacity":
-		return runQueryReviewerCapacity(rest, stdout)
-	case "stale-settled":
-		return runQueryStaleSettled(rest, stdout)
-	default:
-		fmt.Fprintf(os.Stderr, "amq-board query: unknown query %q\n", sub)
-		return exitUsage
+	for _, cmd := range boardQueryCommands {
+		if cmd.name == sub {
+			return cmd.run(rest, stdin, stdout, stderr)
+		}
 	}
+	_, _ = fmt.Fprintf(stderr, "amq-board query: unknown query %q\n", sub)
+	return exitUsage
 }
 
-func runQueryReviewModels(args []string, stdin io.Reader, stdout io.Writer) int {
+func runQueryReviewModels(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("amq-board query review-models", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
+	fs.SetOutput(stderr)
 	root := fs.String("root", "", "canonical base AMQ root")
 	identity := fs.String("identity", "", "expected physical identity of --root")
 	if err := fs.Parse(args); err != nil {
@@ -52,20 +76,24 @@ func runQueryReviewModels(args []string, stdin io.Reader, stdout io.Writer) int 
 		return exitUsage
 	}
 	if strings.TrimSpace(*root) == "" {
-		fmt.Fprintln(os.Stderr, "amq-board query review-models: --root is required")
+		_, _ = fmt.Fprintln(stderr, "amq-board query review-models: --root is required")
 		return exitUsage
 	}
 	var events []boardcontract.ReviewModelEvent
 	if stdin != nil {
-		raw, err := io.ReadAll(io.LimitReader(stdin, 1<<20))
+		raw, err := io.ReadAll(io.LimitReader(stdin, maxBoardQueryStdin+1))
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "amq-board query review-models: read stdin: %v\n", err)
+			_, _ = fmt.Fprintln(stderr, board.PublicCommandDetail("amq-board query review-models: read stdin", err))
 			return exitGeneral
 		}
-		if len(strings.TrimSpace(string(raw))) > 0 {
+		if len(raw) > maxBoardQueryStdin {
+			_, _ = fmt.Fprintf(stderr, "amq-board query review-models: stdin exceeds %d bytes\n", maxBoardQueryStdin)
+			return exitGeneral
+		}
+		if len(bytes.TrimSpace(raw)) > 0 {
 			if err := json.Unmarshal(raw, &events); err != nil {
-				fmt.Fprintf(os.Stderr, "amq-board query review-models: parse events: %v\n", err)
-				return exitUsage
+				_, _ = fmt.Fprintln(stderr, "amq-board query review-models: invalid JSON input")
+				return exitGeneral
 			}
 		}
 	}
@@ -73,19 +101,19 @@ func runQueryReviewModels(args []string, stdin io.Reader, stdout io.Writer) int 
 	defer cancel()
 	resp, err := board.QueryReviewModels(ctx, *root, *identity, events)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		_, _ = fmt.Fprintln(stderr, err)
 		return exitGeneral
 	}
 	if err := json.NewEncoder(stdout).Encode(resp); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		_, _ = fmt.Fprintln(stderr, board.PublicCommandDetail("amq-board query review-models: write output", err))
 		return exitGeneral
 	}
 	return 0
 }
 
-func runQueryReviewerCapacity(args []string, stdout io.Writer) int {
+func runQueryReviewerCapacity(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("amq-board query reviewer-capacity", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
+	fs.SetOutput(stderr)
 	root := fs.String("root", "", "canonical base AMQ root")
 	identity := fs.String("identity", "", "expected physical identity of --root")
 	if err := fs.Parse(args); err != nil {
@@ -95,26 +123,26 @@ func runQueryReviewerCapacity(args []string, stdout io.Writer) int {
 		return exitUsage
 	}
 	if strings.TrimSpace(*root) == "" {
-		fmt.Fprintln(os.Stderr, "amq-board query reviewer-capacity: --root is required")
+		_, _ = fmt.Fprintln(stderr, "amq-board query reviewer-capacity: --root is required")
 		return exitUsage
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	resp, err := board.QueryReviewerCapacity(ctx, *root, *identity)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		_, _ = fmt.Fprintln(stderr, err)
 		return exitGeneral
 	}
 	if err := json.NewEncoder(stdout).Encode(resp); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		_, _ = fmt.Fprintln(stderr, board.PublicCommandDetail("amq-board query reviewer-capacity: write output", err))
 		return exitGeneral
 	}
 	return 0
 }
 
-func runQueryStaleSettled(args []string, stdout io.Writer) int {
+func runQueryStaleSettled(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("amq-board query stale-settled", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
+	fs.SetOutput(stderr)
 	root := fs.String("root", "", "canonical base AMQ root")
 	identity := fs.String("identity", "", "expected physical identity of --root")
 	me := fs.String("me", "", "caller handle")
@@ -133,7 +161,7 @@ func runQueryStaleSettled(args []string, stdout io.Writer) int {
 		return exitUsage
 	}
 	if strings.TrimSpace(*root) == "" || strings.TrimSpace(*me) == "" || strings.TrimSpace(*targetRoot) == "" {
-		fmt.Fprintln(os.Stderr, "amq-board query stale-settled: --root, --me, and --target-root are required")
+		_, _ = fmt.Fprintln(stderr, "amq-board query stale-settled: --root, --me, and --target-root are required")
 		return exitUsage
 	}
 	budget := 60 * time.Second
@@ -144,11 +172,11 @@ func runQueryStaleSettled(args []string, stdout io.Writer) int {
 	defer cancel()
 	resp, err := board.QueryStaleSettled(ctx, *root, *identity, *me, *session, *targetRoot, owedBy, *dryRun)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		_, _ = fmt.Fprintln(stderr, err)
 		return exitGeneral
 	}
 	if err := json.NewEncoder(stdout).Encode(resp); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		_, _ = fmt.Fprintln(stderr, board.PublicCommandDetail("amq-board query stale-settled: write output", err))
 		return exitGeneral
 	}
 	return 0

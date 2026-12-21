@@ -1,15 +1,5 @@
 package cli
 
-import (
-	"errors"
-	"fmt"
-	"io/fs"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"strings"
-)
-
 // Front-door discovery uses the process executable and PATH directly.
 const zapHelp = `Usage:
   amq zap ARGS...
@@ -33,20 +23,12 @@ func runZap(args []string) error {
 }
 
 func findZapCompanion() (string, error) {
-	if executable, err := os.Executable(); err == nil {
-		name := "amq-zap"
-		if strings.EqualFold(filepath.Ext(executable), ".exe") {
-			name += ".exe"
-		}
-		candidate := filepath.Join(filepath.Dir(executable), name)
-		if info, statErr := os.Stat(candidate); statErr == nil && info.Mode().IsRegular() {
-			return candidate, nil
-		} else if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
-			return "", fmt.Errorf("inspect amq-zap next to amq: %w", statErr)
-		}
+	path, found, err := findCompanion("amq-zap")
+	if err != nil {
+		return "", err
 	}
-	if path, err := exec.LookPath("amq-zap"); err == nil {
-		return path, nil
+	if !found {
+		return "", ActionRequiredError("COMPANION_MISSING: amq-zap not found next to amq or on PATH; install it with amq (see INSTALL.md)")
 	}
-	return "", ActionRequiredError("COMPANION_MISSING: amq-zap not found next to amq or on PATH; install it with amq (see INSTALL.md)")
+	return path, nil
 }

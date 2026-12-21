@@ -348,8 +348,6 @@ func SessionList(baseRoot, session string) (Action, bool) {
 	return newProjectAction(filepath.Join(baseRoot, session), session, "", "session list", "amq", "session", "list", "--json"), true
 }
 
-var repoSlugActionRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
-
 // OpenPR builds `gh pr view` for a GitHub pull request ref.
 func OpenPR(ref Ref) (Action, bool) {
 	rest, ok := strings.CutPrefix(ref.ID, "github.com/")
@@ -357,7 +355,7 @@ func OpenPR(ref Ref) (Action, bool) {
 		return Action{}, false
 	}
 	repo, n, ok := strings.Cut(rest, "#")
-	if !ok || !repoSlugActionRe.MatchString(repo) || strings.Trim(n, "0123456789") != "" || n == "" {
+	if !ok || !boardcontract.IsRepoSlug(repo) || strings.Trim(n, "0123456789") != "" || n == "" {
 		return Action{}, false
 	}
 	return newAction("open PR", "gh", "pr", "view", n, "--repo", repo, "--web"), true

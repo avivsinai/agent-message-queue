@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,11 +34,6 @@ var (
 func useTestBoardCompanion(t *testing.T) {
 	t.Helper()
 	testBoardBinOnce.Do(func() {
-		repo, err := cliTestRepoRoot()
-		if err != nil {
-			testBoardBinErr = err
-			return
-		}
 		dir, err := os.MkdirTemp(cliSecureTempRoot, "amq-board-bin-")
 		if err != nil {
 			testBoardBinErr = err
@@ -48,14 +44,10 @@ func useTestBoardCompanion(t *testing.T) {
 			name += ".exe"
 		}
 		bin := filepath.Join(dir, name)
-		cmd := exec.Command("go", "build", "-o", bin, "./cmd/amq-board")
-		cmd.Dir = repo
-		cmd.Env = cliTestBuildEnv
-		if out, err := cmd.CombinedOutput(); err != nil {
-			testBoardBinErr = errors.New(string(out))
-			return
+		buildSharedTestBinary(t, bin, "./cmd/amq-board", &testBoardBinErr)
+		if testBoardBinErr == nil {
+			testBoardBinDir = dir
 		}
-		testBoardBinDir = dir
 	})
 	if testBoardBinErr != nil {
 		t.Fatalf("build amq-board companion: %v", testBoardBinErr)
@@ -72,8 +64,45 @@ func TestBoardCompanionMissingRefusesWithExit6(t *testing.T) {
 	if code := GetExitCode(err); code != ExitActionRequired {
 		t.Fatalf("exit code = %d, want %d (err=%v)", code, ExitActionRequired, err)
 	}
-	if !strings.Contains(err.Error(), "amq upgrade --all") {
-		t.Fatalf("refusal %q does not name amq upgrade --all", err.Error())
+	if !strings.Contains(err.Error(), boardMissingHint) {
+		t.Fatalf("refusal %q does not name %q", err.Error(), boardMissingHint)
+	}
+}
+
+// PR #2827 r2 finding 6: a symlinked amq executable must find its companion
+// beside the resolved binary target when the symlink directory has no sibling.
+func TestFindCompanionResolvesSymlinkedExecutableDir(t *testing.T) {
+	base := t.TempDir()
+	realDir := filepath.Join(base, "real")
+	linkDir := filepath.Join(base, "link")
+	for _, dir := range []string{realDir, linkDir} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	realAMQ := filepath.Join(realDir, "amq")
+	realBoard := filepath.Join(realDir, "amq-board")
+	for _, p := range []string{realAMQ, realBoard} {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	linkAMQ := filepath.Join(linkDir, "amq")
+	if err := os.Symlink(realAMQ, linkAMQ); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	got, found, err := findCompanionFrom("amq-board", linkAMQ, func(string) (string, error) {
+		return "", exec.ErrNotFound
+	})
+	if err != nil || !found {
+		t.Fatalf("findCompanionFrom(symlink) = (%q, %v, %v), want found", got, found, err)
+	}
+	wantReal, err := filepath.EvalSymlinks(realBoard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != wantReal {
+		t.Fatalf("findCompanionFrom(symlink) = %q, want %q", got, wantReal)
 	}
 }
 
@@ -99,17 +128,48 @@ func TestBoardQueryContractClassification(t *testing.T) {
 			t.Fatalf("err = %v (exit %d), want exit 6", err, code)
 		}
 	})
-	t.Run("deadline formats typed timeout", func(t *testing.T) {
-		err := classifyBoardQueryError("reviewer-capacity", 10*time.Second, context.DeadlineExceeded, errors.New("signal: killed"), "")
-		want := "amq-board query reviewer-capacity did not finish within 10s"
-		if err == nil || err.Error() != want {
-			t.Fatalf("err = %v, want %q", err, want)
+	t.Run("deadline returns exit 4 timeout", func(t *testing.T) {
+		err := classifyBoardQueryError("reviewer-capacity", 12*time.Second, context.DeadlineExceeded, errors.New("signal: killed"), "")
+		want := "amq-board query reviewer-capacity did not finish within 12s"
+		if code := GetExitCode(err); code != ExitTimeout || err == nil || err.Error() != want {
+			t.Fatalf("err = %v (exit %d), want %q (exit %d)", err, code, want, ExitTimeout)
+		}
+	})
+	t.Run("unstartable companion returns exit 6 without leaking path", func(t *testing.T) {
+		secretPath := "/private/local/dir/amq-board"
+		err := classifyBoardQueryError("stale-settled", 12*time.Second, nil, &fs.PathError{Op: "fork/exec", Path: secretPath, Err: fs.ErrPermission}, "")
+		if code := GetExitCode(err); code != ExitActionRequired || !strings.Contains(err.Error(), "amq upgrade --all") {
+			t.Fatalf("err = %v (exit %d), want exit 6 naming amq upgrade --all", err, code)
+		}
+		if strings.Contains(err.Error(), secretPath) {
+			t.Fatalf("start error leaked local path: %q", err.Error())
+		}
+	})
+	t.Run("exit 2 refuses with exit 6 and hides child stderr paths", func(t *testing.T) {
+		useTestBoardCompanion(t)
+		secretRoot := filepath.Join(t.TempDir(), "private-board-root")
+		var resp boardcontract.ReviewerCapacityResponse
+		err := runBoardCompanionJSON(12*time.Second, []string{"unexpected-old-board-arg", secretRoot}, nil, &resp, func() string { return resp.Schema })
+		if code := GetExitCode(err); code != ExitActionRequired || !strings.Contains(err.Error(), "amq upgrade --all") {
+			t.Fatalf("err = %v (exit %d), want exit 6 naming amq upgrade --all", err, code)
+		}
+		if strings.Contains(err.Error(), secretRoot) {
+			t.Fatalf("exit-2 refusal leaked child argv path: %q", err.Error())
 		}
 	})
 	t.Run("stderr is tty-sanitized", func(t *testing.T) {
-		err := classifyBoardQueryError("stale-settled", 10*time.Second, nil, errors.New("exit 1"), "bad\x1b]0;owned\x07output")
-		if err == nil || strings.Contains(err.Error(), "\x1b") {
-			t.Fatalf("err = %q still contains escape sequence", err)
+		useTestBoardCompanion(t)
+		bin, err := findBoardCompanion()
+		if err != nil {
+			t.Fatal(err)
+		}
+		exit1Err := exec.Command(bin, "query", "reviewer-capacity", "--root", filepath.Join(t.TempDir(), "missing")).Run()
+		if exit1Err == nil {
+			t.Fatal("expected exit 1 from missing board root")
+		}
+		err = classifyBoardQueryError("stale-settled", 12*time.Second, nil, exit1Err, "bad\x1b]0;owned\x07output")
+		if err == nil || strings.Contains(err.Error(), "\x1b") || !strings.Contains(err.Error(), "bad") {
+			t.Fatalf("err = %q, want sanitized stderr without escape sequence", err)
 		}
 	})
 }

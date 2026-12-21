@@ -1056,7 +1056,9 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 			nested = append(nested, serviceCommands...)
 		}
 		if name == "query" {
-			nested = append(nested, queryCommands...)
+			for _, q := range boardQueryCommands {
+				nested = append(nested, q.name)
+			}
 		}
 		for _, child := range nested {
 			spec, known := sweep.commandSpec(name, child)

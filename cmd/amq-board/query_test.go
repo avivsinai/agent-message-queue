@@ -97,9 +97,29 @@ func TestBoardQuerySubcommandsEmitVersionedJSON(t *testing.T) {
 		t.Fatalf("review-models = %+v, want schema %q AMQComplete", modelsResp, boardcontract.QuerySchemaV1)
 	}
 
-	// Root identity mismatch must fail closed.
-	var mismatchOut bytes.Buffer
-	if code := runWithIO(boardcontract.ReviewerCapacityArgv(base, "wrong-identity"), nil, &mismatchOut); code == 0 {
+	// Root identity mismatch must fail closed without leaking the local path.
+	var mismatchOut, mismatchErr bytes.Buffer
+	if code := runBoardQueryIO(boardcontract.ReviewerCapacityArgv(base, "wrong-identity")[1:], nil, &mismatchOut, &mismatchErr); code == 0 {
 		t.Fatalf("query reviewer-capacity accepted wrong identity: %s", mismatchOut.String())
+	} else if bytes.Contains(mismatchErr.Bytes(), []byte(base)) {
+		t.Fatalf("identity mismatch leaked root path %q in stderr %q", base, mismatchErr.String())
+	}
+
+	// Oversized or malformed stdin returns exitGeneral (1), not exitUsage (2).
+	for _, tc := range []struct {
+		name    string
+		input   []byte
+		wantErr string
+	}{
+		{name: "oversized", input: append(append([]byte("["), bytes.Repeat([]byte(" "), maxBoardQueryStdin)...), ']'), wantErr: "exceeds"},
+		{name: "malformed", input: []byte("{not-json"), wantErr: "invalid JSON"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var outBuf, errBuf bytes.Buffer
+			code := runBoardQueryIO(boardcontract.ReviewModelsArgv(base, identity)[1:], bytes.NewReader(tc.input), &outBuf, &errBuf)
+			if code != exitGeneral || !bytes.Contains(errBuf.Bytes(), []byte(tc.wantErr)) {
+				t.Fatalf("query review-models (%s) exit = %d, stderr = %q, want exit %d containing %q", tc.name, code, errBuf.String(), exitGeneral, tc.wantErr)
+			}
+		})
 	}
 }

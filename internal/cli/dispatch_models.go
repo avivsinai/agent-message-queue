@@ -56,9 +56,6 @@ func loadDispatchReviewModels(root *fsq.DeliveryRoot, events []boardcontract.Rev
 	}
 	resp, err := execQueryReviewModels(root.Base(), identity, events)
 	if err != nil {
-		if GetExitCode(err) == ExitActionRequired {
-			return nil, err
-		}
 		return nil, &dispatch.ModelRefusal{Reason: "review_model_source_unavailable", Detail: err.Error()}
 	}
 	if err := root.VerifyBase(); err != nil {
