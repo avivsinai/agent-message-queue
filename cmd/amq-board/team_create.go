@@ -419,19 +419,9 @@ func teamRepository(roots []board.TeamRepository, name string) (board.TeamReposi
 func teamCreateAdmissionPlan(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, cfg board.FileConfig,
 	request board.TeamCreateRequest, repository board.TeamRepository, browser bool,
 	resolve func(context.Context, board.Env, boardSelection) (board.Store, board.Env, error)) (teamCreatePlan, board.Env, error) {
-	healthy := map[string]bool{}
-	for _, source := range state.Input.Results {
-		healthy[source.Name] = source.Result.Status == board.StatusOK && !source.Result.ReadFailed
-	}
-	if !healthy["amq"] || !healthy["amq-history"] {
-		return teamCreatePlan{}, env, errors.New("published AMQ sources are unavailable or degraded")
-	}
-	if err := board.CheckFreshnessAt(state, cfg.Board, env.Now(), store.Freshness()); err != nil {
-		return teamCreatePlan{}, env, errors.New("update first: the published view is stale")
-	}
-	coordinator, coordinatorCount := board.TeamCoordinatorFromRoster(state.ProjectFresh(cfg.Board, env.Now(), version, store.Freshness()).Roster)
-	if coordinatorCount > 1 || (coordinatorCount == 1 && (coordinator.Session == "" || fsq.ValidateHandle(coordinator.Handle) != nil || fsq.ValidateHandle(coordinator.Session) != nil)) {
-		return teamCreatePlan{}, env, errors.New("the published coordinator route is missing, ambiguous, or invalid")
+	coordinator, _, err := board.PublishedCoordinator(state, cfg.Board, env.Now(), version, store.Freshness())
+	if err != nil {
+		return teamCreatePlan{}, env, err
 	}
 	plan, err := makeTeamCreatePlan(request, repository, store, env.Now())
 	if err != nil {
