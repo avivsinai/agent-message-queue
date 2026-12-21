@@ -244,6 +244,7 @@
         "kind": {"enum": ["trust_confirmation", "stale_conversation_decision", "rebind_confirmation", "unsupported_capability_ack"]},
         "handles": {"type": "array", "items": {"$ref": "#/$defs/Handle"}},
         "resources": {"type": "array", "items": {"type": "string"}},
+        "authority": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
         "allowed_decisions": {
           "type": "array",
           "minItems": 1,
@@ -296,6 +297,7 @@
         "target": {"$ref": "#/$defs/TargetV1"},
         "backend": {"type": "string"},
         "profile": {"type": "string"},
+        "authority": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
         "participants": {"type": "array", "items": {"$ref": "#/$defs/ParticipantPreviewV1"}},
         "roster": {"$ref": "#/$defs/RosterDriftV1"},
         "capabilities": {"type": "array", "items": {"$ref": "#/$defs/ProviderCapabilitiesV1"}},

@@ -507,6 +507,7 @@ func NewLaunchJournal(request ReconcileRequest, backend string, detect DetectRes
 	plan.Agents = slices.Clone(plan.Agents)
 	for i := range plan.Agents {
 		plan.Agents[i].SeatStatusWarning = ""
+		plan.Agents[i].Provider = ""
 	}
 	projectIdentity, err := canonicalIdentity(request.ProjectRoot)
 	if err != nil {
