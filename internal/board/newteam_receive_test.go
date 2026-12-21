@@ -527,7 +527,7 @@ func TestNewTeamReceivesRealActionOutcomes(t *testing.T) {
 	// PR #2816 review: the confirmed-Start rewrite dropped coverage for the
 	// receiveTeam success, refusal, uncertain, and retry outcomes.
 	actionID := "A-01234567-fedcba098765"
-	shellMission := "Keep \"double quotes\", 'single quotes', $HOME, and `backticks` literal"
+	shellMission := "Keep \"double quotes\", 'single quotes', $HOME,\nand `backticks` literal"
 	cases := []struct {
 		Name     string
 		Status   int
@@ -568,7 +568,7 @@ func TestNewTeamReceivesRealActionOutcomes(t *testing.T) {
 				Reason: "launch undo did not complete; retry this action to finish closing the session and removing only this team's files",
 			}},
 		{Name: "retryable failed undo quotes Mission", Status: 502, Want: "retry_undo", Mission: shellMission,
-			WantText: "Launch undo did not complete. Resume it in the owner terminal: amq team new --action-id " + actionID + " --mission 'Keep \"double quotes\", '\\''single quotes'\\'', $HOME, and `backticks` literal'",
+			WantText: "Launch undo did not complete. Resume it in the owner terminal: amq team new --action-id " + actionID + " --mission 'Keep \"double quotes\", '\\''single quotes'\\'', $HOME,\nand `backticks` literal'",
 			Answer: AnswerResult{
 				ActionID: actionID, Session: "example-team", Outcome: "compensating", Indeterminate: true,
 				Reason: "launch undo did not complete; retry this action to finish closing the session and removing only this team's files",

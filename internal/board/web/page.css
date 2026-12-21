@@ -594,7 +594,7 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
 .newteam-start:not(:disabled):hover, .newteam-start:not(:disabled):active { border-color: var(--ink); background: var(--ink); color: var(--page); }
 .newteam-start:disabled { border-color: var(--line); background: var(--subtle); color: var(--muted); }
 .newteam-cancel { display: inline-flex; align-items: center; justify-content: center; min-width: 2.75rem; min-height: 2.75rem; padding: .625rem .875rem; border: 1px solid var(--control); border-radius: .625rem; background: var(--surface); color: var(--accent); }
-.newteam-result { overflow-wrap: anywhere; }
+.newteam-result { overflow-wrap: anywhere; white-space: pre-wrap; }
 .newteam-result.is-error { color: var(--error); }
 .newteam-result:empty { display: none; }
 .newteam-lead { padding-bottom: .875rem; border-bottom: 1px solid var(--line); }
