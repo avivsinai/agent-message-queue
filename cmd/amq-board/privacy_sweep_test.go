@@ -27,6 +27,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
 
@@ -81,6 +82,70 @@ func buildPrivacyBoard() string {
 		privacyBoardExe = boardExe
 	})
 	return privacyBoardExe
+}
+
+func newTaskRecoverySweep(t *testing.T) privacySweep {
+	return newTaskRecoverySweepForSources(t, "claude-tasks", "codex-goals")
+}
+
+func newTaskRecoverySweepForSources(t *testing.T, sources ...string) privacySweep {
+	t.Helper()
+	buildAMQTestBinary()
+	rootDir, projectDir, home := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", "board-label-key"), testLabelKey, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	tools := t.TempDir()
+	if err := os.Symlink(amqTestExe, filepath.Join(tools, "amq")); err != nil {
+		t.Fatal(err)
+	}
+	environment := []string{"HOME=" + home, "USERPROFILE=" + home, "PATH=" + tools, "AM_ROOT=" + rootDir, "AMQ_NO_UPDATE_CHECK=1", "SystemRoot=" + os.Getenv("SystemRoot")}
+	runner := execRunner{amqExe: amqTestExe, amqEnv: environment}
+	if out, err := runner.Run(t.Context(), projectDir, []string{"amq", "init", "--root", rootDir, "--agents", "user"}); err != nil {
+		t.Fatalf("init recovery fixture: %v: %s", err, out)
+	}
+	hostID, err := boardHostID(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.StableTreeIdentity(rootDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(rootDir, identity, hostID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	claudeHome := filepath.Join(projectDir, "claude")
+	claudeList := "11111111-2222-4333-8444-555555555555"
+	claude := board.Result{Status: board.StatusOK, Items: []board.Item{{Source: "claude-tasks", Ref: board.Ref{Kind: "claude-task", ID: "native-task"}, Container: claudeList, Namespace: board.ClaudeListKey(claudeHome, claudeList), Title: "Native task", State: board.StateActive, Structural: true, UpdatedAt: time.Now()}}, NativeScopes: map[string]board.NativeScope{board.ClaudeListKey(claudeHome, claudeList): {Complete: true}}}
+	codexHome := filepath.Join(projectDir, "codex")
+	codex := board.Result{Status: board.StatusOK, Items: []board.Item{{Source: "codex-goals", Ref: board.Ref{Kind: "codex-goal", ID: "31111111-2222-4333-8444-555555555555"}, Container: "21111111-2222-4333-8444-555555555555", Namespace: codexHome, Title: "Native goal", State: board.StateActive, Structural: true, UpdatedAt: time.Now()}}, NativeScopes: map[string]board.NativeScope{codexHome: {Complete: true}}}
+	results := []board.NamedResult{}
+	if slices.Contains(sources, "claude-tasks") {
+		results = append(results, board.NamedResult{Name: "claude-tasks", Result: claude})
+	}
+	if slices.Contains(sources, "codex-goals") {
+		results = append(results, board.NamedResult{Name: "codex-goals", Result: codex})
+	}
+	state, err = store.CommitStateFrom(t.Context(), board.Acquisition{ProjectID: state.ProjectID, Input: board.Input{Dir: projectDir, Now: time.Now(), Results: results}}, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	environment = append(environment, "AM_ME=user", "AMQ_NO_SELF_UPGRADE=1")
+	return privacySweep{exe: buildPrivacyBoard(), dir: projectDir, env: environment, model: state.ProjectFresh(board.DefaultConfig(), time.Now(), "recovery", store.Freshness()), catalogue: state.Catalogue(), store: store, knownHits: map[knownPrivacyLeak]int{}, knownMu: &sync.Mutex{}, markers: map[string]string{}}
 }
 
 func newPrivacySweep(t *testing.T) privacySweep {
@@ -808,7 +873,35 @@ func checkCommandRegistry(t *testing.T) {
 	}
 }
 
-func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
+func TestEveryPublicOutputHidesPrivateHarnessIdentifiersViews(t *testing.T) {
+	testEveryPublicOutputHidesPrivateHarnessIdentifiers(t, "root and views")
+}
+
+func TestEveryPublicOutputHidesPrivateHarnessIdentifiersCards(t *testing.T) {
+	testEveryPublicOutputHidesPrivateHarnessIdentifiers(t, "selected cards")
+}
+
+func TestEveryPublicOutputHidesPrivateHarnessIdentifiersRoutes(t *testing.T) {
+	testEveryPublicOutputHidesPrivateHarnessIdentifiers(t, "served routes")
+}
+
+func TestEveryPublicOutputHidesPrivateHarnessIdentifiersCommands(t *testing.T) {
+	testEveryPublicOutputHidesPrivateHarnessIdentifiers(t, "commands")
+}
+
+func TestEveryPublicOutputHidesPrivateHarnessIdentifiersBindings(t *testing.T) {
+	testEveryPublicOutputHidesPrivateHarnessIdentifiers(t, "bindings")
+}
+
+func TestEveryPublicOutputHidesPrivateHarnessIdentifiersMessageRefs(t *testing.T) {
+	testEveryPublicOutputHidesPrivateHarnessIdentifiers(t, "printed message ref round trip")
+}
+
+func TestEveryPublicOutputHidesPrivateHarnessIdentifiersLegacy(t *testing.T) {
+	testEveryPublicOutputHidesPrivateHarnessIdentifiers(t, "legacy check commands and notification")
+}
+
+func testEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T, group string) {
 	fakeTools := t.TempDir()
 	fakeAMQ := "#!/bin/sh\necho 'privacy sweep executed fake PATH amq' >&2\nexit 97\n"
 	if err := os.WriteFile(filepath.Join(fakeTools, "amq"), []byte(fakeAMQ), 0o700); err != nil {
@@ -819,6 +912,11 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 	if len(knownPrivacyLeaks) != knownPrivacyLeakEntries {
 		t.Fatalf("known privacy leak count = %d, want %d; shrink the list and its count together", len(knownPrivacyLeaks), knownPrivacyLeakEntries)
 	}
+	run := func(name string, test func(*testing.T)) {
+		if group == name {
+			t.Run(name, test)
+		}
+	}
 	sweep := newPrivacySweep(t)
 	t.Cleanup(func() {
 		for _, leak := range knownPrivacyLeaks {
@@ -827,7 +925,7 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 			}
 		}
 	})
-	t.Run("root and views", func(t *testing.T) {
+	run("root and views", func(t *testing.T) {
 		expectedByView := map[string]string{
 			"inbox": "When?", "home": "question from asker in source", "decisions": "Concise",
 			"flow": "Unclaimed task", "floor": "worker", "team": "worker", "coders": "worker", "status": "worker", "models": "model", "cost": "privacy-model",
@@ -886,7 +984,7 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 			})
 		}
 	})
-	t.Run("selected cards", func(t *testing.T) {
+	run("selected cards", func(t *testing.T) {
 		if len(sweep.catalogue) < 4 {
 			t.Fatalf("selected-card fixture has %d catalogue entries", len(sweep.catalogue))
 		}
@@ -924,7 +1022,7 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 			}
 		}
 	})
-	t.Run("served routes", func(t *testing.T) {
+	run("served routes", func(t *testing.T) {
 		submitted := make(chan board.AnswerRequest, 1)
 		live := board.Live{
 			Load:  func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
@@ -1007,52 +1105,54 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 			})
 		}
 	})
-	var publicBindingKey string
-	for _, command := range boardCommands {
-		name := command.name
-		nested := []string{""}
-		if name == "service" {
-			nested = append(nested, serviceCommands...)
-		}
-		for _, child := range nested {
-			spec, known := sweep.commandSpec(name, child)
-			if !known {
-				t.Fatalf("live command %q has no output contract", name)
+	if group == "commands" || group == "bindings" {
+		var publicBindingKey string
+		for _, command := range boardCommands {
+			name := command.name
+			nested := []string{""}
+			if name == "service" {
+				nested = append(nested, serviceCommands...)
 			}
-			if name == "unbind-claude-list" {
-				if publicBindingKey == "" {
-					t.Fatal("bind command did not print a public binding key")
+			for _, child := range nested {
+				spec, known := sweep.commandSpec(name, child)
+				if !known {
+					t.Fatalf("live command %q has no output contract", name)
 				}
-				spec.args, spec.expected = []string{"--binding-key", publicBindingKey}, publicBindingKey
+				if name == "unbind-claude-list" {
+					if publicBindingKey == "" {
+						t.Fatal("bind command did not print a public binding key")
+					}
+					spec.args, spec.expected = []string{"--binding-key", publicBindingKey}, publicBindingKey
+				}
+				t.Run(strings.TrimSpace(name+" "+child), func(t *testing.T) {
+					args := append([]string{name}, spec.args...)
+					out, code := sweep.runInput(t, spec.stdin, args...)
+					if !slices.Contains(spec.exit, code) {
+						t.Fatalf("%v exited %d, want %v: %s", args, code, spec.exit, out)
+					}
+					expectPublicContent(t, strings.Join(args, " "), out, spec.expected, spec.allowEmpty)
+					if name == "bind-claude-list" {
+						publicBindingKey = strings.TrimSpace(string(out))
+					}
+					if !spec.json {
+						t.Log("skip --json and --html: this command does not advertise those output formats")
+						return
+					}
+					args = append(args, "--json")
+					out, code = sweep.runInput(t, spec.stdin, args...)
+					if !slices.Contains(spec.exit, code) {
+						t.Fatalf("%v exited %d, want %v: %s", args, code, spec.exit, out)
+					}
+					expected := spec.jsonOutput
+					if expected == "" {
+						expected = spec.expected
+					}
+					expectPublicContent(t, strings.Join(args, " "), out, expected, spec.allowEmpty)
+				})
 			}
-			t.Run(strings.TrimSpace(name+" "+child), func(t *testing.T) {
-				args := append([]string{name}, spec.args...)
-				out, code := sweep.runInput(t, spec.stdin, args...)
-				if !slices.Contains(spec.exit, code) {
-					t.Fatalf("%v exited %d, want %v: %s", args, code, spec.exit, out)
-				}
-				expectPublicContent(t, strings.Join(args, " "), out, spec.expected, spec.allowEmpty)
-				if name == "bind-claude-list" {
-					publicBindingKey = strings.TrimSpace(string(out))
-				}
-				if !spec.json {
-					t.Log("skip --json and --html: this command does not advertise those output formats")
-					return
-				}
-				args = append(args, "--json")
-				out, code = sweep.runInput(t, spec.stdin, args...)
-				if !slices.Contains(spec.exit, code) {
-					t.Fatalf("%v exited %d, want %v: %s", args, code, spec.exit, out)
-				}
-				expected := spec.jsonOutput
-				if expected == "" {
-					expected = spec.expected
-				}
-				expectPublicContent(t, strings.Join(args, " "), out, expected, spec.allowEmpty)
-			})
 		}
 	}
-	t.Run("printed message ref round trip", func(t *testing.T) {
+	run("printed message ref round trip", func(t *testing.T) {
 		runAt := func(dir string, args ...string) []byte {
 			t.Helper()
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -1176,7 +1276,7 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 			t.Fatalf("source anchor --task resolution = %q, %v, want %q", selected.Task.ID, err, sourceTask)
 		}
 	})
-	t.Run("legacy check commands and notification", func(t *testing.T) {
+	run("legacy check commands and notification", func(t *testing.T) {
 		raw, err := os.ReadFile(filepath.Join("..", "..", "internal", "board", "testdata", "legacy-claude-publication.json"))
 		if err != nil {
 			t.Fatal(err)
