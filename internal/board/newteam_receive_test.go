@@ -296,7 +296,7 @@ function update(){}
   await confirmStart.listener();
   if (uncertain !== "No response. The action may have run.") throw new Error("missing response was not marked uncertain: "+uncertain);
   if (pending) throw new Error("missing response left Start pending");
-})().catch(function(error){throw error;});
+})()
 `
 	runNewTeamNode(t, program)
 }
@@ -503,11 +503,14 @@ func TestNewTeamReceivesRealActionOutcomes(t *testing.T) {
 	// PR #2816 review: the confirmed-Start rewrite dropped coverage for the
 	// receiveTeam success, refusal, uncertain, and retry outcomes.
 	actionID := "A-01234567-fedcba098765"
+	shellMission := "Keep \"double quotes\", 'single quotes', $HOME, and `backticks` literal"
 	cases := []struct {
-		Name   string
-		Status int
-		Answer AnswerResult
-		Want   string
+		Name     string
+		Status   int
+		Answer   AnswerResult
+		Want     string
+		Mission  string
+		WantText string
 	}{
 		{Name: "confirmed controller success", Status: 200, Want: "success", Answer: AnswerResult{
 			ActionID: actionID, Recipient: "example-team-lead", ID: "real-controller-message", Thread: "p2p/example-team-lead__user", Outcome: "done",
@@ -534,16 +537,25 @@ func TestNewTeamReceivesRealActionOutcomes(t *testing.T) {
 		{Name: "non-final setup failure", Status: 409, Want: "nonfinal", Answer: AnswerResult{
 			ActionID: actionID, Session: "example-team", Reason: "setup preview failed",
 		}},
-		{Name: "retryable failed undo", Status: 502, Want: "retry_undo", Answer: AnswerResult{
-			ActionID: actionID, Session: "example-team", Outcome: "compensating", Indeterminate: true,
-			Reason: "launch undo did not complete; retry this action to finish closing the session and removing only this team's files",
-		}},
+		{Name: "retryable failed undo", Status: 502, Want: "retry_undo", Mission: "Ship the release",
+			WantText: "Launch undo did not complete. Resume it in the owner terminal: amq team new --action-id " + actionID + " --mission 'Ship the release'",
+			Answer: AnswerResult{
+				ActionID: actionID, Session: "example-team", Outcome: "compensating", Indeterminate: true,
+				Reason: "launch undo did not complete; retry this action to finish closing the session and removing only this team's files",
+			}},
+		{Name: "retryable failed undo quotes Mission", Status: 502, Want: "retry_undo", Mission: shellMission,
+			WantText: "Launch undo did not complete. Resume it in the owner terminal: amq team new --action-id " + actionID + " --mission 'Keep \"double quotes\", '\\''single quotes'\\'', $HOME, and `backticks` literal'",
+			Answer: AnswerResult{
+				ActionID: actionID, Session: "example-team", Outcome: "compensating", Indeterminate: true,
+				Reason: "launch undo did not complete; retry this action to finish closing the session and removing only this team's files",
+			}},
 	}
 	raw, err := json.Marshal(cases)
 	if err != nil {
 		t.Fatal(err)
 	}
-	blocks := newTeamJSFunction(t, pageJS, "markUncertain", "    async function requestPreview") +
+	blocks := pageScriptBlock(t, "  function quoteArg(", "  document.addEventListener(\"input\"") +
+		newTeamJSFunction(t, pageJS, "markUncertain", "    async function requestPreview") +
 		newTeamJSFunction(t, pageJS, "receiveTeam", "    function update") +
 		newTeamJSFunction(t, pageJS, "update", "    page.addEventListener(\"input\"")
 	program := `
@@ -575,7 +587,7 @@ function presentChoices(value,id,choices) {
 for (const item of cases) {
   savedUncertain=false;lastText="";lastError=false;presented=null;pendingChoice=null;prepared=null;pending=false;cleared=0;
   nameField.value="original";missionField.value="original";start.disabled=false;start.hidden=false;
-  receiveTeam({name:"example-team"},actionID,{ok:item.Status>=200 && item.Status<300,status:item.Status,reply:item.Answer});
+  receiveTeam({name:"example-team",mission:item.Mission},actionID,{ok:item.Status>=200 && item.Status<300,status:item.Status,reply:item.Answer});
   update(false);
   const actual=JSON.stringify({savedUncertain,lastText,lastError,presented,cleared,disabled:start.disabled,hidden:start.hidden});
   if (item.Want === "success") {
@@ -587,8 +599,7 @@ for (const item of cases) {
   } else if (item.Want === "terminal" || item.Want === "refusal") {
     if (presented || savedUncertain || start.disabled || cleared !== 1 || !lastError || !lastText.includes(item.Answer.reason)) throw new Error(item.Name+": terminal outcome kept the attempt locked: "+actual);
   } else if (item.Want === "retry_undo") {
-    const wanted=item.Answer.reason+" Next step: amq team new --action-id "+actionID+".";
-    if (presented || !savedUncertain || !start.disabled || cleared !== 0 || !lastError || lastText !== wanted) throw new Error(item.Name+": compensation did not show one readable retry command: "+actual);
+    if (presented || !savedUncertain || !start.disabled || cleared !== 0 || !lastError || lastText !== item.WantText) throw new Error(item.Name+": compensation did not show one readable resume command: "+actual);
   } else {
     if (presented || savedUncertain || start.disabled || cleared !== 0 || !lastError || !lastText.includes(item.Answer.reason)) throw new Error(item.Name+": retry lost its action or disabled Start: "+actual);
   }

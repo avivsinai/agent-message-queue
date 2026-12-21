@@ -1039,8 +1039,8 @@
         if (reply.outcome === "compensating") {
           pendingChoice = null; renderChoices();
           saveAttempt(value, id, true);
-          showResult((reply.reason || "Launch undo did not complete.") +
-            " Next step: amq team new --action-id " + id + ".", true);
+          showResult("Launch undo did not complete. Resume it in the owner terminal: amq team new --action-id " + id +
+            " --mission " + quoteArg(value.mission), true);
         } else {
           markUncertain(value, id, reply.reason || "The team action is uncertain.");
         }
