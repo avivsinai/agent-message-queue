@@ -171,8 +171,8 @@ if (futureButtons.length !== 1 || futureButtons[0].dataset.newTeamDecision !== "
 if (text.includes("future_reason") || text.includes("future_decision_z") || text.includes("_") || text.includes("board log")) throw new Error("unmapped code or a missing log was shown: "+text);
 `
 	runNewTeamNode(t, program)
-	if !strings.Contains(pageCSS, ".newteam-start:not(:disabled):hover, .newteam-start:not(:disabled):active { border-color: var(--ink); background: var(--ink); color: var(--page); }") {
-		t.Fatal("Start hover does not preserve its contrasting colors")
+	if !strings.Contains(pageCSS, ".btn.primary:not(:disabled):hover{background:var(--teal-hover);border-color:var(--teal-hover);color:#fff}") {
+		t.Fatal("Primary button hover does not preserve its contrasting colors")
 	}
 }
 

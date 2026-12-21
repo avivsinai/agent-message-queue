@@ -34,7 +34,6 @@
 .team-org-target { position: relative; z-index: 2; display: inline-flex; align-items: center; min-height: 2.75rem; margin-top: 2px; font-size: 12px; text-decoration: underline; }
 .team-org-workspace { min-width: 0; }
 .team-detail { min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
-.team-detail:focus { outline: none; }
 .team-detail-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .team-detail-bar h2 { margin: 0; }
 .team-agent.is-selected { border-radius: 8px; background: var(--tint); }
@@ -73,7 +72,7 @@
 
 .team-org-controls, .team-org-canvas-hint { display: none; }
 .team-org-controls { align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
-.team-org-controls .btn[aria-pressed="true"] { background: var(--teal-wash); border-color: var(--teal); color: var(--teal); font-weight: 700; }
+.team-org-controls .btn[aria-pressed="true"]:not(:disabled) { background: var(--teal-wash); border-color: var(--teal); color: var(--teal); font-weight: 700; }
 .team-org-percent { min-width: 48px; color: var(--muted); text-align: center; font-variant-numeric: tabular-nums; }
 .team-org-canvas-hint { margin-bottom: 8px; color: var(--muted); font-size: 13px; }
 .team-org-stage { transform-origin: 0 0; }

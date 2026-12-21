@@ -25,7 +25,7 @@
       <nav aria-label="Folder path"><ol class="crumbs-path" data-folder-crumbs></ol></nav>
       <ul class="flist" aria-label="Folders" data-folder-list></ul>
       <p class="newteam-note" data-folder-truncated hidden>More folders not shown.</p>
-      <div class="newteam-actions"><button type="button" class="btn small" data-folder-up>Up</button><button type="button" class="btn small" data-folder-open disabled>Open</button><button type="button" class="btn small newteam-start" data-folder-use>Use this folder</button></div>
+      <div class="newteam-actions"><button type="button" class="btn small" data-folder-up>Up</button><button type="button" class="btn small" data-folder-open disabled>Open</button><button type="button" class="btn small primary newteam-start" data-folder-use>Use this folder</button></div>
       <div class="path-go"><label class="newteam-field"><span>Or paste a path</span><small class="newteam-note">Start with ~ for your home folder. Suggestions appear as you type.</small><input type="text" autocomplete="off" spellcheck="false" data-folder-path-input></label><button type="button" class="btn small" data-folder-path-go>Go</button></div>
     </section>
     <fieldset class="newteam-coders"><legend>Who is on the team</legend>
@@ -41,7 +41,7 @@
       {{else}}<p class="newteam-none">No coders: the team lead works alone.</p>{{end}}</div>
       <button type="button" class="btn small newteam-add{{if ge (len $repository.DefaultCoders) .MaxCoders}} is-limit{{end}}"{{if ge (len $repository.DefaultCoders) .MaxCoders}} disabled{{end}}>Add a coder</button>
     </fieldset>
-    {{if $.WriteToken}}<div class="newteam-actions"><button type="button" class="btn primary newteam-start" data-new-team-start>Check and start</button><button type="button" class="newteam-cancel" data-view-href="#inbox" data-view-link="inbox">Cancel</button></div>
+    {{if $.WriteToken}}<div class="newteam-actions"><button type="button" class="btn primary newteam-start" data-new-team-start>Check and start</button><button type="button" class="btn newteam-cancel" data-view-href="#inbox" data-view-link="inbox">Cancel</button></div>
       <section class="newteam-preview" aria-labelledby="newteam-preview-title" data-new-team-preview hidden>
         <h2 id="newteam-preview-title">Review the prepared team</h2>
         <p class="newteam-note" data-new-team-preview-root></p>
