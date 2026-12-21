@@ -249,6 +249,7 @@ func standingOrderImportMessages(bundle ImportBundle, record ImportRecord, prede
 		Schema: format.CurrentSchema, ID: withdrawalID, From: thread.HumanHandle, To: []string{thread.HumanHandle},
 		Thread: "standing-orders", Created: closed.UTC().Format(time.RFC3339Nano), Refs: []string{id}, Notify: format.NotifyPassive,
 		Priority: format.PriorityNormal, Kind: format.KindDecision, Labels: []string{"standing-order-withdrawn"},
+		Context: map[string]any{StandingOrderImportContext: context[StandingOrderImportContext]},
 	}, Body: "Standing order withdrawn."}
 	withdrawalData, err := withdrawal.Marshal()
 	if err != nil {
@@ -311,6 +312,17 @@ func readStandingOrderImportState(root *fsq.DeliveryRoot) (standingOrderImportSt
 		}
 		if hasLabel(message.Header.Labels, "standing-order") {
 			state.raw[message.Header.ID] = data
+			for _, ref := range message.Header.Refs {
+				if _, suffix, found := strings.Cut(ref, "_import_"); found {
+					suffix = "_import_" + suffix
+					if previous := state.imported[suffix]; previous != "" && previous != ref {
+						return state, fmt.Errorf("standing-order import identity %s has multiple timestamps", suffix)
+					}
+					// A stored successor preserves its predecessor's identity for
+					// the resume that completes the replacement pair.
+					state.imported[suffix] = ref
+				}
+			}
 		}
 	}
 	return state, nil
@@ -354,6 +366,23 @@ func commitStandingOrderImport(root *fsq.DeliveryRoot, plan ImportPlan) error {
 	if err != nil {
 		return err
 	}
+	for _, record := range plan.Records {
+		if record.record.Kind != ImportKindStandingOrder || record.Disposition == "source_only" {
+			continue
+		}
+		for _, role := range []string{importRoleRecord, importRoleWithdrawal} {
+			id := record.message.Header.ID
+			if role == importRoleWithdrawal {
+				if record.withdrawal == nil {
+					continue
+				}
+				id = record.withdrawal.Header.ID
+			}
+			if committed := state.imported[importSuffix(record.source.System, record.record, role)]; committed != "" && committed != id {
+				return fmt.Errorf("%w: another import committed %s; rerun the same bundle", ErrImportConflict, record.LegacyID)
+			}
+		}
+	}
 	dir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
 	for _, record := range plan.Records {
 		if record.record.Kind != ImportKindStandingOrder {
@@ -376,7 +405,7 @@ func commitStandingOrderImport(root *fsq.DeliveryRoot, plan ImportPlan) error {
 		if record.withdrawal != nil {
 			withdrawalID := record.withdrawal.Header.ID
 			withdrawalStored, withdrawalExists := state.withdrawalRaw[withdrawalID]
-			if withdrawalExists && !bytes.Equal(withdrawalStored, record.withdrawalData) {
+			if withdrawalExists && !sameStandingOrderImportFacts(withdrawalStored, record.withdrawalData) {
 				return fmt.Errorf("%w: %s withdrawal changed during import", ErrImportConflict, record.LegacyID)
 			}
 			if !withdrawalExists {
@@ -481,7 +510,7 @@ func planStandingOrderImportRecord(bundle ImportBundle, record ImportRecord, sta
 		}
 		planned.withdrawal, planned.withdrawalData = withdrawal, withdrawalData
 		planned.WithdrawalID = withdrawal.Header.ID
-		if withdrawalExists && !bytes.Equal(withdrawalStored, withdrawalData) {
+		if withdrawalExists && !sameStandingOrderImportFacts(withdrawalStored, withdrawalData) {
 			return ImportPlanRecord{}, fmt.Errorf("%w: %s withdrawal already has different stored facts", ErrImportConflict, record.LegacyID)
 		}
 		planned.Write = planned.Write || !withdrawalExists

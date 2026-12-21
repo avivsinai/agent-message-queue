@@ -77,6 +77,10 @@ func TestStandingOrderImportReplacementActivatesOnlySuccessor(t *testing.T) {
 	if plan.Records[0].noticeAction != "" || plan.Records[1].noticeAction != "add" {
 		t.Fatalf("replacement notices = %q, %q", plan.Records[0].noticeAction, plan.Records[1].noticeAction)
 	}
+	provenance, ok := plan.Records[0].withdrawal.Header.Context[StandingOrderImportContext].(map[string]any)
+	if !ok || provenance["source"] != bundle.Source.System || provenance["bundle_digest"] != importBundleDigest(bundle) {
+		t.Fatalf("withdrawal import provenance = %#v", plan.Records[0].withdrawal.Header.Context)
+	}
 	if err := CommitImport(fixture.root, plan); err != nil {
 		t.Fatal(err)
 	}

@@ -5,6 +5,9 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func TestStandingOrderImportChainedReplacementKeepsStoredFacts(t *testing.T) {
@@ -71,6 +74,80 @@ func TestStandingOrderImportSourceOnlyPredecessorReplays(t *testing.T) {
 	replay, err := PlanImportAt(fixture.root, bundle, time.Now().Add(time.Second).UTC())
 	if err != nil || replay.Created != 0 || replay.Skipped != 1 || replay.SourceOnly != 1 {
 		t.Fatalf("source-only predecessor replay = %#v, %v", replay, err)
+	}
+}
+
+func TestStandingOrderImportOverlappingCommitRefusesSecondIdentity(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		state       string
+		closedAt    string
+		withdrawals int
+	}{
+		{name: "active order", state: "active"},
+		{name: "withdrawal only", state: "withdrawn", closedAt: "2026-01-02T00:00:00Z", withdrawals: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newImportFixture(t)
+			other := reopenImportRoot(t, fixture.root.Base())
+			bundle := testStandingOrderBundle()
+			bundle.Records[0].State = test.state
+			bundle.Records[0].ClosedAt = test.closedAt
+			stamp := time.Now().UTC().Truncate(time.Millisecond)
+			first, err := PlanImportAt(fixture.root, bundle, stamp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(2 * time.Millisecond) // Distinct ID times model two overlapping runs.
+			second, err := PlanImportAt(other, bundle, stamp.Add(time.Millisecond))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if first.Records[0].CanonicalID == second.Records[0].CanonicalID {
+				t.Fatal("overlapping plans shared one ID time")
+			}
+			if err := CommitImport(fixture.root, first); err != nil {
+				t.Fatal(err)
+			}
+			// Review finding: overlapping imports committed two IDs for one stable order identity.
+			if err := CommitImport(other, second); !errors.Is(err, ErrImportConflict) {
+				t.Fatalf("second overlapping commit = %v, want ErrImportConflict", err)
+			}
+			state, err := readStandingOrderImportState(fixture.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(state.raw) != 1 || len(state.withdrawalRaw) != test.withdrawals || state.raw[first.Records[0].CanonicalID] == nil {
+				t.Fatalf("overlapping commit files = %d orders, %d withdrawals", len(state.raw), len(state.withdrawalRaw))
+			}
+		})
+	}
+}
+
+func TestStandingOrderImportSuccessorFirstResumesPredecessorIdentity(t *testing.T) {
+	fixture := newImportFixture(t)
+	bundle := testStandingOrderBundle()
+	previous := bundle.Records[0]
+	previous.State, previous.SuccessorLegacyID, previous.ClosedAt = "replaced", "S8", "2026-01-02T00:00:00Z"
+	successor := bundle.Records[0]
+	successor.LegacyID, successor.Number = "S8", 8
+	successor.Words = "Keep every diff and its tests."
+	bundle.Records = []ImportRecord{successor, previous}
+	first, err := PlanImportAt(fixture.root, bundle, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
+	if err := writeStandingOrderImportMessage(fixture.root, dir, first.Records[0].CanonicalID, first.Records[0].data); err != nil {
+		t.Fatal(err)
+	}
+	// Review finding: a successor written before its predecessor lost the predecessor's import ID on resume.
+	resumed, err := PlanImportAt(fixture.root, bundle, time.Now().Add(time.Second).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CommitImport(fixture.root, resumed); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -466,15 +466,17 @@ canonical order. Current native readers therefore read active orders,
 replacements, and withdrawals without a format migration. Canonical owner
 copies are outbox-only. Unlike an interactive self-send, the import creates
 no owner inbox copy or unread owner mail. Board prune retains imported orders
-so a later replay can reserve their existing aliases. A board downgraded to
-v0.287.0 can prune a withdrawn imported order with its withdrawal, and the
-next import then fails at `Reserve`; reinstall the current board before you
-import again.
+so a later replay can reserve their existing aliases. A board from a release
+without this change can prune a withdrawn imported order with its withdrawal,
+and the next import then fails at `Reserve`; reinstall the current board
+before you import again.
 
 The explicit digest-checked import from an owner terminal is the owner act,
 with the same authority as `amq send --me user`. The board can withdraw or
-change an imported order. Its import provenance remains on the canonical
-record. Delivery is advisory only. Each matching seat receives its own
+change an imported order. A later snapshot that lists a withdrawn or changed
+order as active fails the whole import; this fail-closed check leaves the
+queue unchanged. Its import provenance remains on the canonical record.
+Delivery is advisory only. Each matching seat receives its own
 low-priority passive status notice and sees the exact order in its next
 SessionStart. A successor's notice references its predecessor. There is no
 wake, phone post, request, receipt, reminder, promotion, or execution

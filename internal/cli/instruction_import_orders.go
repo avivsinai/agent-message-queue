@@ -32,7 +32,7 @@ type standingOrderRosterSeat struct {
 	role    string
 }
 
-func planStandingOrderNotices(rootPath string, plan instruction.ImportPlan, bundle instruction.ImportBundle) ([]standingOrderNotice, error) {
+func standingOrderNotices(rootPath string, plan instruction.ImportPlan, bundle instruction.ImportBundle) ([]standingOrderNotice, error) {
 	needed := false
 	for _, record := range plan.Records {
 		needed = needed || record.NoticeAction() != ""
@@ -103,6 +103,14 @@ func planStandingOrderNotices(rootPath string, plan instruction.ImportPlan, bund
 				recipient: target.handle, message: message, data: data})
 		}
 	}
+	return notices, nil
+}
+
+func planStandingOrderNotices(rootPath string, plan instruction.ImportPlan, bundle instruction.ImportBundle) ([]standingOrderNotice, error) {
+	notices, err := standingOrderNotices(rootPath, plan, bundle)
+	if err != nil {
+		return nil, err
+	}
 	pending := notices[:0]
 	for _, notice := range notices {
 		committed, err := standingOrderNoticeCommitted(rootPath, notice)
@@ -170,7 +178,7 @@ func standingOrderNoticeTargets(roster []standingOrderRosterSeat, scope string) 
 }
 
 func deliverStandingOrderNotices(rootPath string, plan instruction.ImportPlan, bundle instruction.ImportBundle, action string) (int, error) {
-	notices, err := planStandingOrderNotices(rootPath, plan, bundle)
+	notices, err := standingOrderNotices(rootPath, plan, bundle)
 	if err != nil {
 		return 0, err
 	}
@@ -184,6 +192,9 @@ func deliverStandingOrderNotices(rootPath string, plan instruction.ImportPlan, b
 			return sent, err
 		}
 		if committed {
+			if err := repairStandingOrderNoticeOutbox(rootPath, notice); err != nil {
+				return sent, err
+			}
 			continue
 		}
 		if err := sendStandingOrderNotice(rootPath, notice); err != nil {
@@ -193,6 +204,9 @@ func deliverStandingOrderNotices(rootPath string, plan instruction.ImportPlan, b
 			}
 			if !committed {
 				return sent, err
+			}
+			if repairErr := repairStandingOrderNoticeOutbox(rootPath, notice); repairErr != nil {
+				return sent, repairErr
 			}
 			continue
 		}
@@ -224,22 +238,36 @@ func standingOrderNoticeCommitted(base string, notice standingOrderNotice) (bool
 	defer func() { _ = target.Close() }()
 	for _, leaf := range []string{"new", "cur"} {
 		dir := filepath.Join("agents", notice.recipient, "inbox", leaf)
-		stored, data, found, err := standingOrderNoticeCopy(target, dir, notice.message)
-		if err != nil {
-			return false, err
-		}
-		if found {
-			if err := source.WriteFileWholeExclusive(outbox, stored.Header.ID+".md", data, 0o600); err != nil {
-				if !errors.Is(err, os.ErrExist) {
-					return false, err
-				}
-				_, _, found, err := standingOrderNoticeCopy(source, outbox, notice.message)
-				return found, err
-			}
-			return true, nil
+		_, _, found, err := standingOrderNoticeCopy(target, dir, notice.message)
+		if err != nil || found {
+			return found, err
 		}
 	}
 	return false, nil
+}
+
+func repairStandingOrderNoticeOutbox(base string, notice standingOrderNotice) error {
+	source, err := openStandingOrderImportRoot(base)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = source.Close() }()
+	outbox := filepath.Join("agents", thread.HumanHandle, "outbox", "sent")
+	_, _, found, err := standingOrderNoticeCopy(source, outbox, notice.message)
+	if err != nil || found {
+		return err
+	}
+	if err := source.WriteFileWholeExclusive(outbox, notice.message.Header.ID+".md", notice.data, 0o600); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	_, _, found, err = standingOrderNoticeCopy(source, outbox, notice.message)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("committed notice %s has no owner-outbox copy after repair", notice.message.Header.ID)
+	}
+	return nil
 }
 
 func standingOrderNoticeCopy(root *fsq.DeliveryRoot, dir string, expected format.Message) (format.Message, []byte, bool, error) {

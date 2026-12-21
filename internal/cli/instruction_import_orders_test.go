@@ -315,63 +315,67 @@ func TestStandingOrderImportSuccessorNoticeReferencesPredecessor(t *testing.T) {
 	t.Fatal("successor notice is missing")
 }
 
-func TestStandingOrderImportSessionScopeDeliversOnlyToNamedSession(t *testing.T) {
-	setOptionalEnv(t, envMe, "", false)
-	clearInstructionAgentMarkers(t)
-	root := newCLIStandingOrderRoot(t)
-	_, stderr := captureOutput(t, func() error {
-		return runSession([]string{"create", "alpha", "--root", root, "--json"})
-	})
-	if stderr != "" {
-		t.Fatalf("session create stderr = %q", stderr)
-	}
-	sessionRoot := filepath.Join(root, "alpha")
-	configureSendTestRoot(t, sessionRoot, "user", "synthetic-alpha")
-	if err := fsq.EnsureAgentDirs(sessionRoot, "synthetic-alpha"); err != nil {
-		t.Fatal(err)
-	}
-	writeRulesChangeIdentity(t, sessionRoot, "synthetic-alpha", "lead")
-	bundle := syntheticStandingOrderBundle()
-	bundle.Records[0].Scope = "session:alpha"
-	bundlePath, digest := writeCLIStandingOrderBundle(t, bundle)
-	runCLIStandingOrderImport(t, root, bundlePath, digest, false)
-	if got := standingOrderInboxMessages(t, sessionRoot, "synthetic-alpha"); got != 1 {
-		t.Fatalf("session notices = %d, want 1", got)
-	}
-	if got := standingOrderInboxMessages(t, root, "synthetic-lead"); got != 0 {
-		t.Fatalf("base notices = %d, want 0", got)
-	}
-	setOptionalEnv(t, envBaseRoot, root, true)
-	read, err := readStandingOrders(sessionRoot, "synthetic-alpha", "alpha", time.Now(), false)
-	if err != nil || len(read.orders) != 1 || read.orders[0].AudienceSession != "alpha" {
-		t.Fatalf("session SessionStart orders = %#v, %v", read.orders, err)
-	}
-	setOptionalEnv(t, envBaseRoot, "", false)
-	beforeReplay := cliImportFileList(t, root)
-	runCLIStandingOrderImport(t, root, bundlePath, digest, false)
-	if after := cliImportFileList(t, root); after != beforeReplay || standingOrderInboxMessages(t, sessionRoot, "synthetic-alpha") != 1 {
-		t.Fatal("session replay created a file or duplicate notice")
-	}
-}
-
-func TestStandingOrderImportMissingSessionWritesWithoutNotices(t *testing.T) {
-	setOptionalEnv(t, envMe, "", false)
-	clearInstructionAgentMarkers(t)
-	root := newCLIStandingOrderRoot(t)
-	bundle := syntheticStandingOrderBundle()
-	bundle.Records[0].Scope = "session:missing"
-	bundlePath, digest := writeCLIStandingOrderBundle(t, bundle)
-	runCLIStandingOrderImport(t, root, bundlePath, digest, false)
-	if got := standingOrderInboxMessages(t, root, "synthetic-lead"); got != 0 {
-		t.Fatalf("missing-session notices = %d, want 0", got)
-	}
-	entries := mustReadDir(t, fsq.AgentOutboxSent(root, "user"))
-	if len(entries) != 1 {
-		t.Fatalf("missing-session canonical writes = %d, want 1", len(entries))
-	}
-	message, err := format.ReadMessageFile(filepath.Join(fsq.AgentOutboxSent(root, "user"), entries[0].Name()))
-	if err != nil || message.Header.Context["order_audience_session"] != "missing" {
-		t.Fatalf("missing-session order = %#v, %v", message.Header.Context, err)
+func TestStandingOrderImportSessionScope(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		session   string
+		delivered bool
+	}{
+		{name: "delivers only to named session", session: "alpha", delivered: true},
+		{name: "missing session writes without notices", session: "missing"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			setOptionalEnv(t, envMe, "", false)
+			clearInstructionAgentMarkers(t)
+			root := newCLIStandingOrderRoot(t)
+			sessionRoot := root
+			if test.delivered {
+				_, stderr := captureOutput(t, func() error {
+					return runSession([]string{"create", test.session, "--root", root, "--json"})
+				})
+				if stderr != "" {
+					t.Fatalf("session create stderr = %q", stderr)
+				}
+				sessionRoot = filepath.Join(root, test.session)
+				configureSendTestRoot(t, sessionRoot, "user", "synthetic-alpha")
+				if err := fsq.EnsureAgentDirs(sessionRoot, "synthetic-alpha"); err != nil {
+					t.Fatal(err)
+				}
+				writeRulesChangeIdentity(t, sessionRoot, "synthetic-alpha", "lead")
+			}
+			bundle := syntheticStandingOrderBundle()
+			bundle.Records[0].Scope = "session:" + test.session
+			bundlePath, digest := writeCLIStandingOrderBundle(t, bundle)
+			runCLIStandingOrderImport(t, root, bundlePath, digest, false)
+			if got := standingOrderInboxMessages(t, root, "synthetic-lead"); got != 0 {
+				t.Fatalf("base notices = %d, want 0", got)
+			}
+			if test.delivered {
+				if got := standingOrderInboxMessages(t, sessionRoot, "synthetic-alpha"); got != 1 {
+					t.Fatalf("session notices = %d, want 1", got)
+				}
+				setOptionalEnv(t, envBaseRoot, root, true)
+				read, err := readStandingOrders(sessionRoot, "synthetic-alpha", test.session, time.Now(), false)
+				if err != nil || len(read.orders) != 1 || read.orders[0].AudienceSession != test.session {
+					t.Fatalf("session SessionStart orders = %#v, %v", read.orders, err)
+				}
+				setOptionalEnv(t, envBaseRoot, "", false)
+				beforeReplay := cliImportFileList(t, root)
+				runCLIStandingOrderImport(t, root, bundlePath, digest, false)
+				if after := cliImportFileList(t, root); after != beforeReplay || standingOrderInboxMessages(t, sessionRoot, "synthetic-alpha") != 1 {
+					t.Fatal("session replay created a file or duplicate notice")
+				}
+				return
+			}
+			entries := mustReadDir(t, fsq.AgentOutboxSent(root, "user"))
+			if len(entries) != 1 {
+				t.Fatalf("missing-session canonical writes = %d, want 1", len(entries))
+			}
+			message, err := format.ReadMessageFile(filepath.Join(fsq.AgentOutboxSent(root, "user"), entries[0].Name()))
+			if err != nil || message.Header.Context["order_audience_session"] != test.session {
+				t.Fatalf("missing-session order = %#v, %v", message.Header.Context, err)
+			}
+		})
 	}
 }
 
@@ -412,6 +416,53 @@ func TestStandingOrderImportSourceOnlyRecordsAdvanceNumberingWithoutDelivery(t *
 	}
 	if err := json.Unmarshal([]byte(stdout), &show); err != nil || show.Record.MessageID != sent["id"] {
 		t.Fatalf("next native standing order = %s, sent %v", stdout, sent["id"])
+	}
+}
+
+func TestStandingOrderImportDryRunDoesNotRepairNoticeOutbox(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	root := newCLIStandingOrderRoot(t)
+	bundle := syntheticStandingOrderBundle()
+	bundlePath, digest := writeCLIStandingOrderBundle(t, bundle)
+	runCLIStandingOrderImport(t, root, bundlePath, digest, false)
+	outbox := fsq.AgentOutboxSent(root, "user")
+	var noticePath string
+	for _, entry := range mustReadDir(t, outbox) {
+		path := filepath.Join(outbox, entry.Name())
+		message, err := format.ReadMessageFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if message.Header.Thread == "standing-orders" && message.Header.Kind == format.KindStatus {
+			noticePath = path
+			break
+		}
+	}
+	if noticePath == "" {
+		t.Fatal("imported notice outbox copy is missing")
+	}
+	if err := os.Remove(noticePath); err != nil {
+		t.Fatal(err)
+	}
+	// Review finding: a dry run repaired a missing owner-outbox notice copy.
+	runCLIStandingOrderImport(t, root, bundlePath, digest, true)
+	if _, err := os.Stat(noticePath); !os.IsNotExist(err) {
+		t.Fatalf("dry-run restored the owner-outbox notice: %v", err)
+	}
+	runCLIStandingOrderImport(t, root, bundlePath, digest, false)
+	repaired := 0
+	for _, entry := range mustReadDir(t, outbox) {
+		message, err := format.ReadMessageFile(filepath.Join(outbox, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if message.Header.Thread == "standing-orders" && message.Header.Kind == format.KindStatus {
+			repaired++
+		}
+	}
+	if repaired != 1 {
+		t.Fatalf("real import repaired %d owner-outbox notices, want 1", repaired)
 	}
 }
 

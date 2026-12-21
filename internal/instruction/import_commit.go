@@ -73,9 +73,10 @@ func ImportAssignments(plan ImportPlan) ([]displayid.Assignment, error) {
 	return assignments, nil
 }
 
-// CommitImport writes only immutable owner-outbox status records. The whole
-// batch is checked under the lock before the first write. A replay never
-// replaces a file; an identical race winner is equivalent to a skip.
+// CommitImport writes immutable owner-outbox status and decision records.
+// Owner-record batches are checked under the lock before the first write.
+// Standing-order checks interleave with their writes. A replay never replaces
+// a file; an identical race winner is equivalent to a skip.
 func CommitImport(root *fsq.DeliveryRoot, plan ImportPlan) error {
 	if err := root.EnsureAgentDirsSynced(thread.HumanHandle); err != nil {
 		return err
