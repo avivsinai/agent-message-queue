@@ -20,7 +20,7 @@ func TestBeadCommandsRequireMatchingSyncDirectory(t *testing.T) {
 	t.Parallel()
 	buildAMQTestBinary()
 	bin := t.TempDir()
-	boardExe, _, err := buildTeamBoardCLI(t.Context(), t)
+	boardExe, _, err := buildTeamBoardCLI(t.Context())
 	if err != nil {
 		t.Fatalf("build amq-board: %v", err)
 	}

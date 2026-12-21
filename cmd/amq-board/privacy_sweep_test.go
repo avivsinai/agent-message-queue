@@ -81,10 +81,10 @@ func addPrivacyMarker(class string) {
 	privacyMarkers[class] = struct{}{}
 }
 
-func buildPrivacyBoard() string {
+func buildPrivacyBoard(ctx context.Context) string {
 	buildAMQTestBinary()
 	privacyBoardOnce.Do(func() {
-		boardExe, _, err := buildTeamBoardCLI(context.Background(), &testing.T{})
+		boardExe, _, err := buildTeamBoardCLI(ctx)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "build amq-board for privacy test: %v\n", err)
 			os.Exit(1)
@@ -155,12 +155,12 @@ func newTaskRecoverySweepForSources(t *testing.T, sources ...string) privacySwee
 		t.Fatal(err)
 	}
 	environment = append(environment, "AM_ME=user", "AMQ_NO_SELF_UPGRADE=1")
-	return privacySweep{exe: buildPrivacyBoard(), dir: projectDir, env: environment, model: state.ProjectFresh(board.DefaultConfig(), time.Now(), "recovery", store.Freshness()), catalogue: state.Catalogue(), store: store, knownHits: map[knownPrivacyLeak]int{}, knownMu: &sync.Mutex{}, markers: map[string]string{}}
+	return privacySweep{exe: buildPrivacyBoard(t.Context()), dir: projectDir, env: environment, model: state.ProjectFresh(board.DefaultConfig(), time.Now(), "recovery", store.Freshness()), catalogue: state.Catalogue(), store: store, knownHits: map[knownPrivacyLeak]int{}, knownMu: &sync.Mutex{}, markers: map[string]string{}}
 }
 
 func newPrivacySweep(t *testing.T) privacySweep {
 	t.Helper()
-	bin := buildPrivacyBoard()
+	bin := buildPrivacyBoard(t.Context())
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	f.env = f.store.LabelEnv(f.env)
 	if err := os.WriteFile(filepath.Join(f.projectDir, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
