@@ -496,7 +496,7 @@ func TestReplaceSeatPathBRefusesNonSessionLayoutAndLiveDefaultSeat(t *testing.T)
 	}
 }
 
-// Review finding: PR 2818 review found that path B admitted a live holder
+// Review finding: PR #2818 review found that path B admitted a live holder
 // when the native Pi model-stop request was set.
 func TestReplaceSeatPathBRefusesLiveHolderWithNativeModelStop(t *testing.T) {
 	f := newPathBSeatFixture(t, false)
@@ -523,7 +523,20 @@ func TestReplaceSeatPathBRefusesLiveHolderWithNativeModelStop(t *testing.T) {
 	}
 	req := f.req
 	req.Stop, req.KeepConversation = true, true
-	req.ModelEdit = &ModelDeclarationEdit{Config: req.Config}
+	declarationPath := filepath.Join(t.TempDir(), "launch.json")
+	declaration := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["pi","--model","old"],"resume_policy":"resume"}]}`)
+	if err := os.WriteFile(declarationPath, declaration, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := ParseProjectConfig(declarationPath, declaration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit, updated, err := PlanModelDeclaration(declarationPath, "coder", "provider/new-model", cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Model, req.ModelEdit, req.Config, req.DeclarationPath = "provider/new-model", &edit, updated, declarationPath
 	planned := false
 	req.PlanStopSeats = func(StopSeatsRequest) (StopSeatPlan, string, string, error) {
 		planned = true

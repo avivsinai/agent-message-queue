@@ -18,10 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
-const (
-	SeatSchema                   = "amq/launch-seat/v1"
-	SeatStoppedNotReplacedReason = "seat_stopped_not_replaced"
-)
+const SeatSchema = "amq/launch-seat/v1"
 
 // SeatReplaceRequest replaces one exited retained tmux seat with a fresh
 // conversation without touching surviving sibling seats.

@@ -84,12 +84,14 @@ func TestModelReplacementOutcome(t *testing.T) {
 	result := func(reason string) launch.SeatReplaceResult {
 		rawRemedy := "raw launch failure"
 		return launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: launch.SeatOpReplace, Outcome: "action_required",
-			ExitCode: 6, Reason: reason, Remedy: &rawRemedy, Session: q.Session, Handle: q.Handle, Model: q.Model}
+			ExitCode: 6, Reason: reason, Remedy: &rawRemedy, Session: q.Session, Handle: q.Handle, Model: q.Model, Stop: true, WaitSeconds: 15}
 	}
 	success := result("")
 	success.Outcome, success.ExitCode, success.Remedy = "replaced", 0, nil
-	success.SeatGeneration, success.DeclarationReplaced = "sg-2", true
+	success.SeatGeneration, success.DeclarationReplaced = "01a4655d-6b95-4538-8fba-9cb388c5a059", true
 	success.Target.ConversationDisposition = string(launch.DispositionResumed)
+	stoppedRefusal := result("seat_live_or_unverified")
+	stoppedRefusal.Target.StopState = "stopped"
 	type outcomeCase struct {
 		name              string
 		result            launch.SeatReplaceResult
@@ -103,7 +105,7 @@ func TestModelReplacementOutcome(t *testing.T) {
 		wantID            string
 	}
 	tests := []outcomeCase{
-		{name: "success", result: success, wantState: board.OwnerActionDone, wantTerminal: true, wantCommit: true, wantID: "sg-2"},
+		{name: "success", result: success, wantState: board.OwnerActionDone, wantTerminal: true, wantCommit: true, wantID: "01a4655d-6b95-4538-8fba-9cb388c5a059"},
 		{name: "success output with command error", result: success, commandErr: errors.New("raw command failure"), wantIndeterminate: true, wantReason: uncertainText},
 		{name: "malformed output with command error", raw: "not json", commandErr: errors.New("raw command failure"), wantIndeterminate: true, wantReason: uncertainText},
 		{name: "busy before stop", result: result("seat_busy_in_turn"), wantState: board.OwnerActionRefused, wantTerminal: true, wantCommit: true,
@@ -126,10 +128,9 @@ func TestModelReplacementOutcome(t *testing.T) {
 			wantReason: "This seat's program cannot be stopped from the board. Exit the seat, then retry."},
 		{name: "live holder", result: result("seat_live_or_unverified"), wantState: board.OwnerActionRefused, wantTerminal: true, wantCommit: true,
 			wantReason: "This seat is still running. Exit the seat, then retry."},
+		{name: "allowlisted refusal after stop", result: stoppedRefusal, wantIndeterminate: true, wantReason: uncertainText},
 		{name: "stop timeout", result: result("stop_timed_out"), wantIndeterminate: true,
 			wantReason: "The seat stop timed out. Inspect the seat, then retry."},
-		{name: "stopped without replacement", result: result("seat_stopped_not_replaced"), wantIndeterminate: true,
-			wantReason: "The seat stopped but the new model did not start. Run Change model again."},
 		{name: "unknown reason", result: result("reason_from_a_future_launch"), wantIndeterminate: true, wantReason: uncertainText},
 		{name: "indeterminate reason hides launch detail", result: result("seat_replace_indeterminate"), wantIndeterminate: true, wantReason: uncertainText},
 	}
@@ -176,8 +177,8 @@ func TestOwnerModelReplacementHTTPCommitsResult(t *testing.T) {
 	}
 	f.model = state.Project(board.DefaultConfig(), time.Now(), "test")
 	replacement := launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: launch.SeatOpReplace, Outcome: "replaced",
-		Session: "source", Handle: "source-1", Model: "fast", SeatGeneration: "sg-2", DeclarationReplaced: true,
-		Target: launch.SeatReplaceTarget{ConversationDisposition: string(launch.DispositionResumed)}}
+		Session: "source", Handle: "source-1", Model: "fast", SeatGeneration: "01a4655d-6b95-4538-8fba-9cb388c5a059", DeclarationReplaced: true,
+		Stop: true, WaitSeconds: 15, Target: launch.SeatReplaceTarget{ConversationDisposition: string(launch.DispositionResumed)}}
 	raw, err := json.Marshal(replacement)
 	if err != nil {
 		t.Fatal(err)
@@ -208,7 +209,7 @@ func TestOwnerModelReplacementHTTPCommitsResult(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if response.Code != http.StatusOK || result.ID != "sg-2" || result.Recipient != "source-1" || result.Indeterminate {
+	if response.Code != http.StatusOK || result.ID != "01a4655d-6b95-4538-8fba-9cb388c5a059" || result.Recipient != "source-1" || result.Indeterminate {
 		t.Fatalf("replacement result: HTTP %d, %+v", response.Code, result)
 	}
 	if len(ownerModelInbox(t, f)) != 0 {

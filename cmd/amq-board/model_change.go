@@ -316,8 +316,6 @@ func modelReplacementOutcome(q board.AnswerRequest, raw []byte, cmdErr error) ow
 		return uncertain(modelReplacementUncertainText)
 	}
 	switch replaced.Reason {
-	case launch.SeatStoppedNotReplacedReason:
-		return uncertain("The seat stopped but the new model did not start. Run Change model again.")
 	case "stop_timed_out":
 		return uncertain("The seat stop timed out. Inspect the seat, then retry.")
 	case "declaration_rollback_required":

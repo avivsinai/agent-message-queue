@@ -960,9 +960,8 @@ func TestGhosttyRemoveSeatCrashRecovery(t *testing.T) {
 	}
 }
 
-// Regression test from Slice 3b prepub review: enforce foreground idle check at
-// the last practical point before input dispatch on both new-split and retained
-// paths, preserving the mutated journal without sending keys to a busy pane.
+// Review finding: PR #2818 review found that a busy pane after durable
+// replacement writes returned a definite refusal on both Ghostty write paths.
 func TestGhosttyReplaceSeatRefusesDispatchWhenPaneBecomesBusy(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -983,7 +982,7 @@ func TestGhosttyReplaceSeatRefusesDispatchWhenPaneBecomesBusy(t *testing.T) {
 				return nil
 			}
 			res := ReplaceSeat(req)
-			if res.ExitCode != 6 || res.Reason != "seat_live_or_unverified" {
+			if res.ExitCode != 6 || res.Reason != "seat_replace_indeterminate" {
 				t.Fatalf("busy at %s = %+v", tc.stage, res)
 			}
 			for _, op := range f.base.fake.ops()[beforeOps:] {
