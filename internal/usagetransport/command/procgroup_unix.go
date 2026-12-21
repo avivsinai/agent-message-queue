@@ -67,6 +67,9 @@ func killGroup(ctx context.Context, cmd *exec.Cmd) error {
 			case <-ctx.Done():
 				return err
 			case <-time.After(killGroupRetryDelay):
+				if ctx.Err() != nil {
+					return err
+				}
 			}
 		}
 	}
