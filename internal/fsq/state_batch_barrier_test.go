@@ -4,7 +4,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -52,19 +54,15 @@ func TestWriteStateFilesOpenCollisionPreservesOtherWriter(t *testing.T) {
 	if err := os.Mkdir(parent, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	collision := errors.New("injected O_EXCL collision")
 	previous := stateBatchOpenCollisionForTest
 	stateBatchOpenCollisionForTest = func(name string) error {
 		stateBatchOpenCollisionForTest = nil
-		if err := os.WriteFile(filepath.Join(parent, name), []byte("other writer"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return collision
+		return os.WriteFile(filepath.Join(parent, name), []byte("other writer"), 0o600)
 	}
 	t.Cleanup(func() { stateBatchOpenCollisionForTest = previous })
 	err = WriteStateFiles(root, []StateFile{{Name: "evidence/one.json", Data: []byte("one"), Perm: 0o600}})
-	if !errors.Is(err, collision) {
-		t.Fatalf("WriteStateFiles error = %v, want collision", err)
+	if err == nil {
+		t.Fatal("WriteStateFiles error = nil, want real O_EXCL collision")
 	}
 	entries, err := os.ReadDir(parent)
 	if err != nil {
@@ -80,6 +78,9 @@ func TestWriteStateFilesOpenCollisionPreservesOtherWriter(t *testing.T) {
 }
 
 func TestWriteStateFilesUnsupportedBarrierFullFlushesEveryFile(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("darwin uses the real FcntlInt errno regression")
+	}
 	// Review #2812 r1 item 2: an unsupported directory barrier must not drop
 	// the per-file full flush that protected batch state before this change.
 	root, err := filepath.EvalSymlinks(t.TempDir())
@@ -91,7 +92,7 @@ func TestWriteStateFilesUnsupportedBarrierFullFlushesEveryFile(t *testing.T) {
 	restoreDir := SetPackageSyncDirFaultForTest(func(dir string) error {
 		if dir == parent && barrierCalls == 0 {
 			barrierCalls++
-			return errStateBatchBarrierUnsupported
+			return syscall.EINVAL
 		}
 		return nil
 	})

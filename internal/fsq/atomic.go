@@ -70,10 +70,10 @@ func WriteStateFiles(root string, files []StateFile) error {
 			tmpName, err := r.writeStateBatchFile(dir, fileName, file.Perm, func(w io.Writer) error {
 				return writeAll(w, file.Data)
 			})
+			staged[i] = tmpName
 			if err != nil {
 				return cleanupStaged(err)
 			}
-			staged[i] = tmpName
 		}
 		// Darwin's initial fsync needs this full-flush barrier. Linux and
 		// Windows already full-flushed each file; the barrier also protects
@@ -97,7 +97,10 @@ func WriteStateFiles(root string, files []StateFile) error {
 			}
 			published[i] = true
 		}
-		syncErr := r.syncDir(dir)
+		syncErr := r.syncStateBatchBarrier(dir)
+		if isStateBatchBarrierUnsupported(syncErr) {
+			syncErr = nil
+		}
 		committedPath := r.displayPath(dir)
 		if writeErr != nil {
 			writeErr = cleanupStaged(writeErr)

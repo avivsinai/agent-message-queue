@@ -2,14 +2,11 @@
 
 package fsq
 
-// Windows directory syncs retain their existing error mapping. Unsupported
-// directory flushes are detected by the same errno set as the platform helper.
+// Windows full-flushes every staged file before this barrier. The ordinary
+// directory sync treats an unsupported directory handle as a no-op, so the
+// barrier adds no independent error classification here.
 func (r *DeliveryRoot) syncStateBatchBarrier(dir string) error {
-	if r.syncDirForTest != nil {
-		return r.syncDirForTest(dir)
-	}
-	if packageSyncDirFaultForTest != nil {
-		return packageSyncDirFaultForTest(r.displayPath(dir))
-	}
-	return r.syncDirPlatform(dir)
+	return r.syncDir(dir)
 }
+
+func isStateBatchBarrierUnsupported(error) bool { return false }
