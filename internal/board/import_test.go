@@ -42,3 +42,24 @@ func TestImportedHistoryRetainedForBoardRefresh(t *testing.T) {
 		t.Fatal("import-only message does not trigger instruction evidence refresh")
 	}
 }
+
+func TestImportedWithdrawnOrderIsNotPruneEligible(t *testing.T) {
+	provenance := map[string]any{instruction.StandingOrderImportContext: map[string]any{"source": "example", "bundle_digest": "digest"}}
+	order := Message{Namespace: "base", Key: "base#2026-01-01T00-00-00.000Z_pid1_order", ID: "2026-01-01T00-00-00.000Z_pid1_order",
+		From: "user", Kind: "decision", Labels: []string{StandingOrderLabel}, Context: provenance}
+	withdrawal := Message{Namespace: "base", Key: "base#2026-01-02T00-00-00.000Z_pid1_withdrawal", ID: "2026-01-02T00-00-00.000Z_pid1_withdrawal",
+		From: "user", Kind: "decision", Labels: []string{WithdrawOrderLabel}, Refs: []string{order.ID}}
+	state := Snapshot{Messages: map[string]Message{order.Key: order, withdrawal.Key: withdrawal}}
+	// Review finding: board prune deleted a withdrawn imported order and blocked every later import at alias reservation.
+	if !state.heldMessages()[order.Key] {
+		t.Fatal("full snapshot made an imported order prune-eligible")
+	}
+	history := newMockWatchHistory(state.Messages, nil)
+	held, err := state.heldMessagesWithHistory(t.Context(), history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !held[order.Key] {
+		t.Fatal("watch history made an imported order prune-eligible")
+	}
+}

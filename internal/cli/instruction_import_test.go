@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -199,7 +200,7 @@ func TestInstructionImportCleanupKeepsPinnedHistory(t *testing.T) {
 			Words: "keep this history", SourceRecord: `{"source":true}`, SourceRecordSHA256: instruction.Digest(`{"source":true}`),
 		}},
 	}
-	plan, err := instruction.PlanImport(root, bundle)
+	plan, err := instruction.PlanImportAt(root, bundle, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}

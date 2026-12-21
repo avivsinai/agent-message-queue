@@ -90,8 +90,7 @@ func TestStandingOrderImportLaterSnapshotWithdrawsWithPassiveNotice(t *testing.T
 	bundlePath, digest := writeCLIStandingOrderBundle(t, bundle)
 	runCLIStandingOrderImport(t, root, bundlePath, digest, false)
 	// Review finding: released-reader proof pruned a new historical withdrawal at the incremental cache cutoff.
-	time.Sleep(1100 * time.Millisecond)
-	cacheTime := time.Now()
+	cacheTime := time.Now().UTC().Add(2 * time.Second)
 	active, err := readStandingOrders(root, "synthetic-lead", "", cacheTime, false)
 	if err != nil || len(active.orders) != 1 {
 		t.Fatalf("active orders before withdrawal = %#v, %v", active.orders, err)
@@ -105,7 +104,7 @@ func TestStandingOrderImportLaterSnapshotWithdrawsWithPassiveNotice(t *testing.T
 	if got := standingOrderInboxMessages(t, root, "synthetic-lead"); got != 2 {
 		t.Fatalf("notices after withdrawal = %d, want add and withdrawal", got)
 	}
-	read, err := readStandingOrders(root, "synthetic-lead", "", cacheTime, false)
+	read, err := readStandingOrders(root, "synthetic-lead", "", cacheTime.Add(2*time.Second), false)
 	if err != nil || len(read.orders) != 0 {
 		t.Fatalf("orders after withdrawal = %#v, %v", read.orders, err)
 	}
@@ -128,7 +127,7 @@ func TestStandingOrderImportLaterSnapshotWithdrawsWithPassiveNotice(t *testing.T
 		t.Fatal("withdrawal replay created a file or duplicate notice")
 	}
 
-	// Review finding: the standing-order import review found that fresh closed history sent withdrawal notices again on rerun.
+	// Review finding: fresh closed history sent withdrawal notices again on rerun.
 	for _, test := range []struct {
 		name     string
 		snapshot string

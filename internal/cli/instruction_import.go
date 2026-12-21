@@ -68,9 +68,12 @@ func runInstructionImport(args []string) error {
 	if err != nil {
 		return err
 	}
-	for _, notice := range notices {
-		plan.Records[notice.recordIndex].NoticeCount++
+	if *dryRun {
+		for _, notice := range notices {
+			plan.Records[notice.recordIndex].NoticeCount++
+		}
 	}
+	sentNotices := 0
 	if !*dryRun {
 		assignments, err := instruction.ImportAssignments(plan)
 		if err != nil {
@@ -106,16 +109,24 @@ func runInstructionImport(args []string) error {
 			return ActionRequiredError("commit owner-history aliases; rerun the same bundle to resume: %v", err)
 		}
 		release()
-		if err := deliverStandingOrderNotices(rootPath, plan, bundle, "withdraw"); err != nil {
+		sent, err := deliverStandingOrderNotices(rootPath, plan, bundle, "withdraw")
+		sentNotices += sent
+		if err != nil {
 			return ActionRequiredError("deliver standing-order withdrawals; rerun the same bundle to resume: %v", err)
 		}
-		if err := deliverStandingOrderNotices(rootPath, plan, bundle, "add"); err != nil {
+		sent, err = deliverStandingOrderNotices(rootPath, plan, bundle, "add")
+		sentNotices += sent
+		if err != nil {
 			return ActionRequiredError("deliver standing orders; rerun the same bundle to resume: %v", err)
 		}
 	}
 	resultSchema := "amq/owner-history-import-result/v1"
 	if *dryRun {
 		resultSchema = "amq/owner-history-import-plan/v1"
+	}
+	noticeCount := sentNotices
+	if *dryRun {
+		noticeCount = len(notices)
 	}
 	result := struct {
 		Schema  string                         `json:"schema"`
@@ -125,7 +136,7 @@ func runInstructionImport(args []string) error {
 		Records []instruction.ImportPlanRecord `json:"records"`
 	}{
 		Schema: resultSchema, DryRun: *dryRun, Source: bundle.Source,
-		Counts:  map[string]int{"records": len(bundle.Records), "created": plan.Created, "skipped": plan.Skipped, "source_only": plan.SourceOnly, "notices": len(notices)},
+		Counts:  map[string]int{"records": len(bundle.Records), "created": plan.Created, "skipped": plan.Skipped, "source_only": plan.SourceOnly, "notices": noticeCount},
 		Records: plan.Records,
 	}
 	return writeJSON(os.Stdout, result)

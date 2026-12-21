@@ -159,6 +159,9 @@ func (s *Snapshot) heldMessages() map[string]bool {
 	}
 	// A retained order must not reappear when its withdrawal ages out.
 	for key, message := range s.Messages {
+		if _, imported := message.Context[instruction.StandingOrderImportContext]; imported && ownerDecision(message) {
+			held[key] = true
+		}
 		if hasInstructionLifecycle(message) {
 			held[key] = true
 		}
@@ -2163,6 +2166,10 @@ func (s *Snapshot) heldMessagesWithHistory(ctx context.Context, p HistoryReader)
 		}
 		if !ownerDecision(full) {
 			return true
+		}
+		if _, imported := full.Context[instruction.StandingOrderImportContext]; imported {
+			// Imported orders remain replayable after their withdrawal ages out.
+			held[full.Key] = true
 		}
 		switch {
 		case slices.Contains(full.Labels, WithdrawOrderLabel):

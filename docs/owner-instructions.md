@@ -417,28 +417,31 @@ JSON text with a separate SHA-256; AMQ does not interpret source-specific
 fields. The dry run lists source-open words and canonical IDs without writing
 queue files, caches, locks, aliases, or reservations.
 
-A real import reserves the exact digest and maxima, commits canonical records,
-then writes aliases and clears the reservation in one atomic sidecar write.
-Targeted standing-order notices follow those commits. This starts numbering
-on an existing root. The next native number is the
-highest imported number plus one. Rerun the same bundle after an interrupted
-import: committed messages and aliases are idempotent, and the numbers do not
-change.
+A real import reserves the exact digest and maxima, commits canonical
+records, then writes aliases and clears the reservation in one atomic sidecar
+write. A closed standing-order pair publishes its withdrawal before its
+canonical order, so an interrupted pair cannot expose an active order that is
+already withdrawn in the bundle. Targeted standing-order notices follow those
+commits. This starts numbering on an existing root. The next native number is
+the highest imported number plus one. Rerun the same bundle after an
+interrupted import: committed messages and aliases are idempotent, and the
+numbers do not change.
 
-The reader accepts immutable imported records from the owner's
-`outbox/sent`. They use native kind `status`, low priority, passive notice, the
-`pinned` label, and `context.owner_import`. The typed import evidence supplies
-the historical record kind and state. The canonical ID ends in `_import_<hash>`.
-An identical replay is a skip. Changed words, timestamps, or source facts are
-conflicts. Normal cleanup retains the pinned history.
+For `kind: "owner_record"`, the reader accepts immutable imported records
+from the owner's `outbox/sent`. They use native kind `status`, low priority,
+passive notice, the `pinned` label, and `context.owner_import`. The typed
+import evidence supplies the historical record kind and state. The canonical
+ID ends in `_import_<hash>`. An identical replay is a skip. Changed words,
+timestamps, or source facts are conflicts. Normal cleanup retains the pinned
+history.
 
-A stored row with invalid import evidence shows `invalid_proof`; a foreign
-sender shows `not_owner`. These bad rows do not hide other valid rows, and
-`ProjectAll` reports the same codes as open mode. A row with a future import
-evidence schema is skipped by design. A missing owner outbox fails the plan
-with a typed error instead of creating one.
+A stored owner-record row with invalid import evidence shows `invalid_proof`;
+a foreign sender shows `not_owner`. These bad rows do not hide other valid
+rows, and `ProjectAll` reports the same codes as open mode. A row with a
+future import evidence schema is skipped by design. A missing owner outbox
+fails the plan with a typed error instead of creating one.
 
-Imported evidence is not a native owner capture or promotion. It has no
+Owner-record evidence is not a native owner capture or promotion. It has no
 assignee, execution permission, owner approval, lifecycle clock, unread mail,
 receipt, wake, phone post, promise alert, floor notice, digest entry, or
 Requests row. Board actions and native lifecycle writes refuse it. A later
@@ -450,45 +453,54 @@ A bundle record with `kind: "standing_order"` keeps its S number and uses
 `record_kind: "standing_order"`, state `active`, `withdrawn`, or `replaced`,
 and scope `all`, `role:<name>`, or `session:<name>`. A replaced record names
 its successor in the same bundle. Its exact words, timestamps, source record,
-and digest remain in the bundle and the dry-run or result JSON. AMQ does not
-persist a new source-metadata field.
+and digest remain in the bundle and the dry-run or result JSON.
 
 Supported records use the native standing-order shape: an owner decision in
 `standing-orders`, the `standing-order` label, and the existing role or session
-audience context. Withdrawals use `standing-order-withdrawn` and `refs`.
-S aliases target the canonical order. Current native readers therefore read
+audience context. `context.standing_order_import` records the source system
+and exact bundle SHA-256 as `source` and `bundle_digest`. This separate key
+lets released readers keep treating `owner_import` as owner-record evidence.
+Withdrawals use `standing-order-withdrawn` and `refs`. S
+aliases target the canonical order. Current native readers therefore read
 active orders, replacements, and withdrawals without a format migration.
 Canonical owner copies are outbox-only. Unlike an interactive self-send, the
-import creates no owner inbox copy or unread owner mail.
+import creates no owner inbox copy or unread owner mail. Board prune retains
+imported orders so a later replay can reserve their existing aliases.
 
-The explicit owner import command authorizes advisory delivery only. Each
-matching seat receives its own low-priority passive status notice and sees the
-exact order in its next SessionStart. A successor's notice references its
-predecessor. There is no wake, phone post, request, receipt, reminder,
-promotion, or execution permission. Fresh closed history sends no notice. A
-later snapshot withdraws an order activated by an earlier import. A session
-scope absent from the current roster writes the order with zero notices.
+The explicit digest-checked import from an owner terminal is the owner act,
+with the same authority as `amq send --me user`. The board can withdraw or
+change an imported order. Its import provenance remains on the canonical
+record. Delivery is advisory only. Each matching seat receives its own
+low-priority passive status notice and sees the exact order in its next
+SessionStart. A successor's notice references its predecessor. There is no
+wake, phone post, request, receipt, reminder, promotion, or execution
+permission. Fresh closed history sends no notice. A later snapshot withdraws
+an order activated by an earlier import. A session scope absent from the
+current roster writes the order with zero notices.
 
 Records with a nonempty `gate` or a `project:<key>` scope stay source-only:
 no message, alias, notice, or authority is created. Their S numbers still
 advance the counter so later native orders cannot collide with them. Source
 fields never prove owner authority.
 
-Deterministic message IDs make canonical writes and per-recipient notices
-resumable without duplicates. Fresh-history withdrawals carry
+Deterministic identity suffixes make canonical writes and per-recipient
+notices resumable without duplicates. Fresh-history withdrawals carry
 `standing-order-fresh-history`; later imports read that stored marker instead
 of deriving the decision again. The reservation timestamp classifies a
-withdrawal only when it is first written. Each run gives new files a current ID
+withdrawal only when it is first written. Each new file gets a current ID
 time, including a delayed resume; existing files keep their IDs through stable
-suffixes. Historical `created` values are normalized to UTC RFC3339Nano and
-remain separate from ID time, so incremental caches see new files. A later
-snapshot with identical facts is a no-op; changed stored facts are a conflict.
+suffixes. Canonical historical `created` values are normalized to UTC
+RFC3339Nano. Notice `created` is the send time, with the historical order time
+in `order_created_at` or `order_closed_at` context. Incremental caches
+therefore see new files. Notices carry the standing-order retention labels,
+so cleanup does not make a later replay deliver them again. A later snapshot
+with identical facts is a no-op; changed stored facts are a conflict.
 
 The bundle additions are `kind: "standing_order"`, `scope`, and `gate`.
 Dry-run and result records add `scope`, `disposition` (`active`, `history`, or
 `source_only`), `withdrawal_id`, and `notice_count`. The result's `counts`
-adds `source_only` and `notices`. These are the only machine-readable output
-additions.
+adds `source_only` and `notices`. A dry run reports pending notices; a real
+run reports the notices it sent.
 
 ## Promises and due times
 

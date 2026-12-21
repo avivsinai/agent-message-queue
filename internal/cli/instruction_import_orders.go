@@ -1,11 +1,11 @@
 package cli
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -14,7 +14,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
-	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -70,28 +69,31 @@ func planStandingOrderNotices(rootPath string, plan instruction.ImportPlan, bund
 			return nil, fmt.Errorf("standing-order plan %s has no source record", record.LegacyID)
 		}
 		targets := standingOrderNoticeTargets(roster, record.Scope)
-		createdAt := sourceRecord.CreatedAt
+		noticeAt, err := record.NoticeTimestamp()
+		if err != nil {
+			return nil, err
+		}
+		historicalKey, historicalAt := "order_created_at", sourceRecord.CreatedAt
 		subject, body, refs, role := "Standing order", sourceRecord.Words, []string(nil), "add"
+		labels := []string{"standing-order"}
 		if predecessor := predecessorIDs[record.LegacyID]; predecessor != "" {
 			refs = []string{predecessor}
 		}
 		if action == "withdraw" {
-			createdAt = sourceRecord.ClosedAt
+			historicalKey, historicalAt = "order_closed_at", sourceRecord.ClosedAt
 			subject = "Standing order withdrawn"
 			body = "Standing order withdrawn.\n\n" + sourceRecord.Words
 			refs = []string{record.CanonicalID}
 			role = "withdraw"
+			labels = []string{"standing-order-withdrawn"}
 		}
 		for _, target := range targets {
-			id := instruction.CanonicalImportID(bundle.Source.System, sourceRecord, "notice/"+role+"/"+target.session+"/"+target.handle, record.NoticeTimestamp().Format(time.RFC3339Nano))
-			created, err := time.Parse(time.RFC3339Nano, createdAt)
-			if err != nil {
-				return nil, err
-			}
+			id := instruction.CanonicalImportID(bundle.Source.System, sourceRecord, "notice/"+role+"/"+target.session+"/"+target.handle, noticeAt.Format(time.RFC3339Nano))
 			message := format.Message{Header: format.Header{
 				Schema: format.CurrentSchema, ID: id, From: thread.HumanHandle, To: []string{target.handle},
-				Thread: "standing-orders", Subject: subject, Created: created.UTC().Format(time.RFC3339Nano), Refs: refs,
-				Notify: format.NotifyPassive, Priority: format.PriorityLow, Kind: format.KindStatus,
+				Thread: "standing-orders", Subject: subject, Created: noticeAt.UTC().Format(time.RFC3339Nano), Refs: refs,
+				Notify: format.NotifyPassive, Priority: format.PriorityLow, Kind: format.KindStatus, Labels: labels,
+				Context: map[string]any{historicalKey: historicalAt},
 			}, Body: body}
 			data, err := message.Marshal()
 			if err != nil {
@@ -101,51 +103,49 @@ func planStandingOrderNotices(rootPath string, plan instruction.ImportPlan, bund
 				recipient: target.handle, message: message, data: data})
 		}
 	}
-	return notices, nil
+	pending := notices[:0]
+	for _, notice := range notices {
+		committed, err := standingOrderNoticeCommitted(rootPath, notice)
+		if err != nil {
+			return nil, err
+		}
+		if !committed {
+			pending = append(pending, notice)
+		}
+	}
+	return pending, nil
 }
 
 func readStandingOrderImportRoster(base string) ([]standingOrderRosterSeat, error) {
-	type scope struct{ root, session string }
-	scopes := []scope{{root: base}}
-	entries, err := os.ReadDir(base)
+	scopes, err := inventoryProject(base, true)
 	if err != nil {
 		return nil, err
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() || !isCanonicalSessionName(entry.Name()) {
-			continue
-		}
-		path := filepath.Join(base, entry.Name())
-		if err := route.ValidateSessionRoot(path); err != nil {
-			continue
-		}
-		scopes = append(scopes, scope{root: path, session: entry.Name()})
 	}
 	seen := map[string]bool{}
 	var seats []standingOrderRosterSeat
 	for _, scope := range scopes {
-		handles, err := standingOrderImportAgentHandles(scope.root)
-		if err != nil {
-			return nil, err
+		if scope.Err != nil {
+			return nil, scope.Err
 		}
-		for _, handle := range handles {
+		for _, agent := range opsAgentRows(scope.Root, scope) {
+			handle := agent.Handle
 			if handle == thread.HumanHandle {
 				continue
 			}
-			key := scope.session + "\x00" + handle
+			key := scope.Session + "\x00" + handle
 			if seen[key] {
 				continue
 			}
 			seen[key] = true
 			role := ""
-			identity, err := agentidentity.Read(scope.root, handle)
+			identity, err := agentidentity.Read(scope.Root, handle)
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return nil, err
 			}
 			if err == nil && identity.Launch != nil {
 				role = identity.Launch.Role
 			}
-			seats = append(seats, standingOrderRosterSeat{session: scope.session, handle: handle, role: role})
+			seats = append(seats, standingOrderRosterSeat{session: scope.Session, handle: handle, role: role})
 		}
 	}
 	slices.SortFunc(seats, func(a, b standingOrderRosterSeat) int {
@@ -155,28 +155,6 @@ func readStandingOrderImportRoster(base string) ([]standingOrderRosterSeat, erro
 		return strings.Compare(a.handle, b.handle)
 	})
 	return seats, nil
-}
-
-func standingOrderImportAgentHandles(root string) ([]string, error) {
-	entries, err := os.ReadDir(filepath.Join(root, "agents"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	handles := []string{}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		if err := fsq.ValidateHandle(entry.Name()); err != nil {
-			return nil, err
-		}
-		handles = append(handles, entry.Name())
-	}
-	slices.Sort(handles)
-	return handles, nil
 }
 
 func standingOrderNoticeTargets(roster []standingOrderRosterSeat, scope string) []standingOrderRosterSeat {
@@ -191,18 +169,19 @@ func standingOrderNoticeTargets(roster []standingOrderRosterSeat, scope string) 
 	return targets
 }
 
-func deliverStandingOrderNotices(rootPath string, plan instruction.ImportPlan, bundle instruction.ImportBundle, action string) error {
+func deliverStandingOrderNotices(rootPath string, plan instruction.ImportPlan, bundle instruction.ImportBundle, action string) (int, error) {
 	notices, err := planStandingOrderNotices(rootPath, plan, bundle)
 	if err != nil {
-		return err
+		return 0, err
 	}
+	sent := 0
 	for _, notice := range notices {
 		if notice.action != action {
 			continue
 		}
 		committed, err := standingOrderNoticeCommitted(rootPath, notice)
 		if err != nil {
-			return err
+			return sent, err
 		}
 		if committed {
 			continue
@@ -210,14 +189,17 @@ func deliverStandingOrderNotices(rootPath string, plan instruction.ImportPlan, b
 		if err := sendStandingOrderNotice(rootPath, notice); err != nil {
 			committed, checkErr := standingOrderNoticeCommitted(rootPath, notice)
 			if checkErr != nil {
-				return errors.Join(err, checkErr)
+				return sent, errors.Join(err, checkErr)
 			}
 			if !committed {
-				return err
+				return sent, err
 			}
+			continue
 		}
+		plan.Records[notice.recordIndex].NoticeCount++
+		sent++
 	}
-	return nil
+	return sent, nil
 }
 
 func standingOrderNoticeCommitted(base string, notice standingOrderNotice) (bool, error) {
@@ -226,8 +208,8 @@ func standingOrderNoticeCommitted(base string, notice standingOrderNotice) (bool
 		return false, err
 	}
 	defer func() { _ = source.Close() }()
-	outbox := filepath.Join("agents", thread.HumanHandle, "outbox", "sent", notice.message.Header.ID+".md")
-	found, err := standingOrderNoticeCopyMatches(source, outbox, notice.data)
+	outbox := filepath.Join("agents", thread.HumanHandle, "outbox", "sent")
+	_, _, found, err := standingOrderNoticeCopy(source, outbox, notice.message)
 	if err != nil || found {
 		return found, err
 	}
@@ -241,17 +223,18 @@ func standingOrderNoticeCommitted(base string, notice standingOrderNotice) (bool
 	}
 	defer func() { _ = target.Close() }()
 	for _, leaf := range []string{"new", "cur"} {
-		path := filepath.Join("agents", notice.recipient, "inbox", leaf, notice.message.Header.ID+".md")
-		found, err := standingOrderNoticeCopyMatches(target, path, notice.data)
+		dir := filepath.Join("agents", notice.recipient, "inbox", leaf)
+		stored, data, found, err := standingOrderNoticeCopy(target, dir, notice.message)
 		if err != nil {
 			return false, err
 		}
 		if found {
-			if err := source.WriteFileWholeExclusive(filepath.Dir(outbox), filepath.Base(outbox), notice.data, 0o600); err != nil {
+			if err := source.WriteFileWholeExclusive(outbox, stored.Header.ID+".md", data, 0o600); err != nil {
 				if !errors.Is(err, os.ErrExist) {
 					return false, err
 				}
-				return standingOrderNoticeCopyMatches(source, outbox, notice.data)
+				_, _, found, err := standingOrderNoticeCopy(source, outbox, notice.message)
+				return found, err
 			}
 			return true, nil
 		}
@@ -259,18 +242,59 @@ func standingOrderNoticeCommitted(base string, notice standingOrderNotice) (bool
 	return false, nil
 }
 
-func standingOrderNoticeCopyMatches(root *fsq.DeliveryRoot, path string, expected []byte) (bool, error) {
-	data, err := root.ReadRegularNoFollow(path)
+func standingOrderNoticeCopy(root *fsq.DeliveryRoot, dir string, expected format.Message) (format.Message, []byte, bool, error) {
+	entries, err := root.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return format.Message{}, nil, false, nil
 	}
 	if err != nil {
-		return false, err
+		return format.Message{}, nil, false, err
 	}
-	if !bytes.Equal(data, expected) {
-		return false, fmt.Errorf("%w: notice %s has different stored facts", instruction.ErrImportConflict, strings.TrimSuffix(filepath.Base(path), ".md"))
+	_, suffix, found := strings.Cut(expected.Header.ID, "_import_")
+	if !found {
+		return format.Message{}, nil, false, fmt.Errorf("notice %s has no import identity", expected.Header.ID)
 	}
-	return true, nil
+	suffix = "_import_" + suffix + ".md"
+	var stored format.Message
+	var storedData []byte
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), suffix) {
+			continue
+		}
+		if storedData != nil {
+			return format.Message{}, nil, false, fmt.Errorf("%w: multiple notices share %s", instruction.ErrImportConflict, strings.TrimSuffix(suffix, ".md"))
+		}
+		data, err := root.ReadRegularNoFollow(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			return format.Message{}, nil, false, err
+		}
+		stored, err = format.ParseMessage(data)
+		if err != nil {
+			return format.Message{}, nil, false, err
+		}
+		if stored.Header.ID+".md" != entry.Name() {
+			return format.Message{}, nil, false, fmt.Errorf("notice ID changed while being read")
+		}
+		if !sameStandingOrderNoticeFacts(stored, expected) {
+			return format.Message{}, nil, false, fmt.Errorf("%w: notice %s has different stored facts", instruction.ErrImportConflict, stored.Header.ID)
+		}
+		storedData = data
+	}
+	return stored, storedData, storedData != nil, nil
+}
+
+func sameStandingOrderNoticeFacts(stored, expected format.Message) bool {
+	data, err := expected.Marshal()
+	if err != nil {
+		return false
+	}
+	expected, err = format.ParseMessage(data)
+	if err != nil {
+		return false
+	}
+	stored.Header.ID, expected.Header.ID = "", ""
+	stored.Header.Created, expected.Header.Created = "", ""
+	return reflect.DeepEqual(stored, expected)
 }
 
 func sendStandingOrderNotice(base string, notice standingOrderNotice) error {
@@ -290,6 +314,8 @@ func sendStandingOrderNotice(base string, notice standingOrderNotice) error {
 	return planSendStep(args, nil, false, true, base, func(m outgoingMessage) error {
 		return withOutgoingAdmission(m, func(m outgoingMessage) error {
 			m.body = notice.message.Body
+			m.labels = slices.Clone(notice.message.Header.Labels)
+			m.context = notice.message.Header.Context
 			m.importID = notice.message.Header.ID
 			m.importCreated = created
 			m.silent = true

@@ -32,7 +32,7 @@ func TestImportCompletionAfterCrashMatchesCleanRun(t *testing.T) {
 	clean := newImportFixture(t)
 	crashed := newImportFixture(t)
 	bundle := testImportBundle(t)
-	plan, err := PlanImport(clean.root, bundle)
+	plan, err := PlanImportAt(clean.root, bundle, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestImportCompletionAfterCrashMatchesCleanRun(t *testing.T) {
 	if err := CommitImport(crashed.root, plan); err != nil {
 		t.Fatal(err)
 	}
-	resumed, err := PlanImport(crashed.root, bundle)
+	resumed, err := PlanImportAt(crashed.root, bundle, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,11 +111,11 @@ func TestImportORConcurrentIdenticalCommitWritesOneCopy(t *testing.T) {
 	fixture := newImportFixture(t)
 	other := reopenImportRoot(t, fixture.root.Base())
 	bundle := testImportBundle(t)
-	first, err := PlanImport(fixture.root, bundle)
+	first, err := PlanImportAt(fixture.root, bundle, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := PlanImport(other, bundle)
+	second, err := PlanImportAt(other, bundle, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}

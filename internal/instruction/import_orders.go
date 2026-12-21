@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -200,7 +201,10 @@ func standingOrderImportMessageID(state standingOrderImportState, system string,
 }
 
 func standingOrderImportMessages(bundle ImportBundle, record ImportRecord, predecessors map[uint64]uint64, state standingOrderImportState, importStamp time.Time) (format.Message, []byte, *format.Message, []byte, error) {
-	context := map[string]any{}
+	context := map[string]any{StandingOrderImportContext: map[string]any{
+		"source":        bundle.Source.System,
+		"bundle_digest": importBundleDigest(bundle),
+	}}
 	if role, found := strings.CutPrefix(record.Scope, "role:"); found {
 		context["order_audience_role"] = role
 	} else if session, found := strings.CutPrefix(record.Scope, "session:"); found {
@@ -220,9 +224,11 @@ func standingOrderImportMessages(bundle ImportBundle, record ImportRecord, prede
 		Priority: format.PriorityNormal, Kind: format.KindDecision, Labels: []string{"standing-order"}, Context: context,
 	}, Body: record.Words}
 	number, _ := importRecordNumber(record)
-	if predecessor, found := predecessors[number]; found && record.State == "active" {
+	if predecessor, found := predecessors[number]; found {
 		previous := standingOrderImportRecordByNumber(bundle, predecessor)
-		message.Header.Refs = []string{standingOrderImportMessageID(state, bundle.Source.System, previous, importRoleRecord, importStamp)}
+		if !standingOrderSourceOnly(previous) {
+			message.Header.Refs = []string{standingOrderImportMessageID(state, bundle.Source.System, previous, importRoleRecord, importStamp)}
+		}
 	}
 	data, err := message.Marshal()
 	if err != nil {
@@ -291,6 +297,15 @@ func readStandingOrderImportState(root *fsq.DeliveryRoot) (standingOrderImportSt
 			state.freshHistory[message.Header.ID] = hasLabel(message.Header.Labels, standingOrderFreshHistoryLabel)
 			for _, ref := range message.Header.Refs {
 				state.withdrawn[ref] = true
+				if _, suffix, found := strings.Cut(ref, "_import_"); found {
+					suffix = "_import_" + suffix
+					if previous := state.imported[suffix]; previous != "" && previous != ref {
+						return state, fmt.Errorf("standing-order import identity %s has multiple timestamps", suffix)
+					}
+					// A withdrawal published before its order preserves the order's
+					// identity for the resume that completes the pair.
+					state.imported[suffix] = ref
+				}
 			}
 			continue
 		}
@@ -310,6 +325,30 @@ func hasLabel(labels []string, wanted string) bool {
 	return false
 }
 
+func sameStandingOrderImportFacts(stored, expected []byte) bool {
+	left, err := format.ParseMessage(stored)
+	if err != nil {
+		return false
+	}
+	right, err := format.ParseMessage(expected)
+	if err != nil {
+		return false
+	}
+	for _, message := range []*format.Message{&left, &right} {
+		provenance, ok := message.Header.Context[StandingOrderImportContext].(map[string]any)
+		if ok {
+			// A later export has a new digest. The first imported digest remains
+			// provenance; it is not a change to the order's source facts.
+			delete(provenance, "bundle_digest")
+		}
+	}
+	return reflect.DeepEqual(left, right)
+}
+
+// standingOrderImportBetweenWritesForTest stops a closed import between its
+// two canonical writes. Production leaves it nil.
+var standingOrderImportBetweenWritesForTest func() error
+
 func commitStandingOrderImport(root *fsq.DeliveryRoot, plan ImportPlan) error {
 	state, err := readStandingOrderImportState(root)
 	if err != nil {
@@ -328,30 +367,33 @@ func commitStandingOrderImport(root *fsq.DeliveryRoot, plan ImportPlan) error {
 			}
 			continue
 		}
-		if exists && !bytes.Equal(stored, record.data) {
+		if exists && !sameStandingOrderImportFacts(stored, record.data) {
 			return fmt.Errorf("%w: %s changed during import", ErrImportConflict, record.LegacyID)
 		}
 		if record.record.State == "active" && state.withdrawn[id] {
 			return fmt.Errorf("%w: %s is active in the bundle but withdrawn in the queue", ErrImportConflict, record.LegacyID)
 		}
-		if !exists {
-			if err := writeStandingOrderImportMessage(root, dir, record.message.Header.ID, record.data); err != nil {
+		if record.withdrawal != nil {
+			withdrawalID := record.withdrawal.Header.ID
+			withdrawalStored, withdrawalExists := state.withdrawalRaw[withdrawalID]
+			if withdrawalExists && !bytes.Equal(withdrawalStored, record.withdrawalData) {
+				return fmt.Errorf("%w: %s withdrawal changed during import", ErrImportConflict, record.LegacyID)
+			}
+			if !withdrawalExists {
+				if err := writeStandingOrderImportMessage(root, dir, withdrawalID, record.withdrawalData); err != nil {
+					return err
+				}
+			}
+		}
+		// A closed pair publishes its withdrawal first. A crash can leave an
+		// unresolved withdrawal, never an active order awaiting withdrawal.
+		if standingOrderImportBetweenWritesForTest != nil && !exists && record.withdrawal != nil {
+			if err := standingOrderImportBetweenWritesForTest(); err != nil {
 				return err
 			}
 		}
-		if record.withdrawal == nil {
-			continue
-		}
-		withdrawalID := record.withdrawal.Header.ID
-		withdrawalStored, withdrawalExists := state.withdrawalRaw[withdrawalID]
-		if withdrawalExists && !bytes.Equal(withdrawalStored, record.withdrawalData) {
-			return fmt.Errorf("%w: %s withdrawal changed during import", ErrImportConflict, record.LegacyID)
-		}
-		if !exists && withdrawalExists {
-			return fmt.Errorf("%w: %s withdrawal exists without its order", ErrImportConflict, record.LegacyID)
-		}
-		if !withdrawalExists {
-			if err := writeStandingOrderImportMessage(root, dir, withdrawalID, record.withdrawalData); err != nil {
+		if !exists {
+			if err := writeStandingOrderImportMessage(root, dir, record.message.Header.ID, record.data); err != nil {
 				return err
 			}
 		}
@@ -375,11 +417,19 @@ func writeStandingOrderImportMessage(root *fsq.DeliveryRoot, dir, id string, dat
 	return nil
 }
 
+func standingOrderSourceOnly(record ImportRecord) bool {
+	return record.Gate != "" || strings.HasPrefix(record.Scope, "project:")
+}
+
 func planStandingOrderImportRecord(bundle ImportBundle, record ImportRecord, state standingOrderImportState, predecessors map[uint64]uint64, reservedStamp, writeStamp time.Time) (ImportPlanRecord, error) {
 	planned := ImportPlanRecord{LegacyID: record.LegacyID, RecordKind: record.RecordKind, State: record.State,
-		Words: record.Words, Scope: record.Scope, source: bundle.Source, record: record}
-	if record.Gate != "" || strings.HasPrefix(record.Scope, "project:") {
-		id := standingOrderImportMessageID(state, bundle.Source.System, record, importRoleRecord, writeStamp)
+		Words: record.Words, Scope: record.Scope, source: bundle.Source, record: record,
+		noticeStamp: writeStamp.UTC().Format(fsq.IDStampLayout)}
+	if standingOrderSourceOnly(record) {
+		id := CanonicalImportID(bundle.Source.System, record, importRoleRecord, record.CreatedAt)
+		if imported := state.imported[importSuffix(bundle.Source.System, record, importRoleRecord)]; imported != "" {
+			id = imported
+		}
 		if _, exists := state.raw[id]; exists {
 			return ImportPlanRecord{}, fmt.Errorf("%w: source-only %s already has a native order", ErrImportConflict, record.LegacyID)
 		}
@@ -397,7 +447,7 @@ func planStandingOrderImportRecord(bundle ImportBundle, record ImportRecord, sta
 	planned.message, planned.data = message, data
 	planned.CanonicalID = message.Header.ID
 	stored, exists := state.raw[message.Header.ID]
-	if exists && !bytes.Equal(stored, data) {
+	if exists && !sameStandingOrderImportFacts(stored, data) {
 		return ImportPlanRecord{}, fmt.Errorf("%w: %s already has different stored facts", ErrImportConflict, record.LegacyID)
 	}
 	withdrawn := state.withdrawn[message.Header.ID]
@@ -433,9 +483,6 @@ func planStandingOrderImportRecord(bundle ImportBundle, record ImportRecord, sta
 		planned.WithdrawalID = withdrawal.Header.ID
 		if withdrawalExists && !bytes.Equal(withdrawalStored, withdrawalData) {
 			return ImportPlanRecord{}, fmt.Errorf("%w: %s withdrawal already has different stored facts", ErrImportConflict, record.LegacyID)
-		}
-		if !exists && withdrawalExists {
-			return ImportPlanRecord{}, fmt.Errorf("%w: %s withdrawal exists without its order", ErrImportConflict, record.LegacyID)
 		}
 		planned.Write = planned.Write || !withdrawalExists
 	}

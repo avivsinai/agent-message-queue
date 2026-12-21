@@ -23,15 +23,16 @@ import (
 )
 
 const (
-	ImportSchemaV2          = "amq/owner-history-import/v2"
-	importIdentityNamespace = "amq/owner-history-identity/v1"
-	ImportContext           = "owner_import"
-	ImportKindOwnerRecord   = "owner_record"
-	ImportKindStandingOrder = "standing_order"
-	importEvidenceSchema    = 1
-	importRoleRecord        = "record"
-	maxImportBundleBytes    = 64 << 20
-	maxImportRecords        = 10000
+	ImportSchemaV2             = "amq/owner-history-import/v2"
+	importIdentityNamespace    = "amq/owner-history-identity/v1"
+	ImportContext              = "owner_import"
+	StandingOrderImportContext = "standing_order_import"
+	ImportKindOwnerRecord      = "owner_record"
+	ImportKindStandingOrder    = "standing_order"
+	importEvidenceSchema       = 1
+	importRoleRecord           = "record"
+	maxImportBundleBytes       = 64 << 20
+	maxImportRecords           = 10000
 )
 
 var (
@@ -55,6 +56,8 @@ type ImportBundle struct {
 	Schema  string         `json:"schema"`
 	Source  ImportSource   `json:"source"`
 	Records []ImportRecord `json:"records"`
+
+	digest string
 }
 
 // ImportRecord contains only typed, source-neutral facts used by AMQ.
@@ -147,22 +150,21 @@ type ImportPlanRecord struct {
 	withdrawal     *format.Message
 	withdrawalData []byte
 	noticeAction   string
+	noticeStamp    string
 }
 
 // NoticeAction reports the live notice this standing-order record needs.
 // It is empty for OR records, source-only records, and closed fresh history.
 func (r ImportPlanRecord) NoticeAction() string { return r.noticeAction }
 
-// NoticeTimestamp returns the reserved ID timestamp shared by this record's
-// notices. It is separate from the historical Created timestamp.
-func (r ImportPlanRecord) NoticeTimestamp() time.Time {
-	id := r.CanonicalID
-	if r.noticeAction == "withdraw" {
-		id = r.WithdrawalID
+// NoticeTimestamp returns the current run's ID timestamp shared by this
+// record's notices. It is separate from the historical Created timestamp.
+func (r ImportPlanRecord) NoticeTimestamp() (time.Time, error) {
+	parsed, err := time.Parse(fsq.IDStampLayout, r.noticeStamp)
+	if err != nil {
+		return time.Time{}, err
 	}
-	stamp, _, _ := strings.Cut(id, "_import_")
-	parsed, _ := time.Parse(fsq.IDStampLayout, stamp)
-	return parsed.UTC()
+	return parsed.UTC(), nil
 }
 
 // ReadImportDigest authenticates the exact bundle selected by the owner
@@ -182,7 +184,20 @@ func ReadImportDigest(r io.Reader, expectedSHA256 string) (ImportBundle, error) 
 	if hex.EncodeToString(digest[:]) != strings.ToLower(expectedSHA256) {
 		return ImportBundle{}, fmt.Errorf("%w: bundle SHA-256 does not match --expect-sha256", ErrImportConflict)
 	}
-	return readImportBytes(data, nil)
+	bundle, err := readImportBytes(data, nil)
+	if err != nil {
+		return ImportBundle{}, err
+	}
+	bundle.digest = strings.ToLower(expectedSHA256)
+	return bundle, nil
+}
+
+func importBundleDigest(bundle ImportBundle) string {
+	if bundle.digest != "" {
+		return bundle.digest
+	}
+	encoded, _ := json.Marshal(bundle)
+	return Digest(string(encoded))
 }
 
 func readImportBytes(data []byte, readErr error) (ImportBundle, error) {
@@ -229,13 +244,9 @@ func importSuffix(system string, record ImportRecord, role string) string {
 	return id[strings.Index(id, "_import_"):]
 }
 
-// PlanImport validates the full bundle and compares existing stored facts.
+// PlanImportAt validates the full bundle and compares existing stored facts.
 // It takes no locks and writes no files, cache entries, or reservations.
-func PlanImport(root *fsq.DeliveryRoot, bundle ImportBundle) (ImportPlan, error) {
-	return PlanImportAt(root, bundle, time.Now().UTC())
-}
-
-// PlanImportAt uses reservedStamp only to classify a newly written withdrawal.
+// It uses reservedStamp only to classify a newly written withdrawal.
 // Stored withdrawals keep their fresh-history decision. New files get the
 // current run's ID time; existing files keep their IDs through stable suffixes.
 func PlanImportAt(root *fsq.DeliveryRoot, bundle ImportBundle, reservedStamp time.Time) (ImportPlan, error) {
