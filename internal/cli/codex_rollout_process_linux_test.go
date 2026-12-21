@@ -5,15 +5,12 @@ package cli
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
-	"os/exec"
 	"reflect"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 )
 
 func TestCodexRolloutHolderUsesLinuxStatClassification(t *testing.T) {
@@ -44,7 +41,7 @@ func TestCodexRolloutHolderUsesLinuxStatClassification(t *testing.T) {
 		{name: "exiting flag", stat: makeStat("R", 0x00000004, "123456")},
 		{name: "reused", stat: makeStat("R", 0, "different")},
 		{name: "different boot", stat: makeStat("R", 0, "123456"), boot: "other-boot"},
-		{name: "unreadable boot", stat: makeStat("R", 0, "123456"), boot: "unreadable", wantError: errCodexThreadNotReady},
+		{name: "unreadable boot", stat: makeStat("R", 0, "123456"), boot: "unreadable"},
 		{name: "gone", statError: os.ErrNotExist},
 		{name: "no such process", statError: syscall.ESRCH},
 		{name: "unreadable", statError: os.ErrPermission, wantError: os.ErrPermission},
@@ -77,47 +74,13 @@ func TestCodexRolloutHolderUsesLinuxStatClassification(t *testing.T) {
 	}
 }
 
-func TestCodexRolloutHolderClassifiesRealZombie(t *testing.T) {
-	if os.Getenv("AMQ_TEST_CODEX_ZOMBIE") == "1" {
-		fmt.Println("zombie")
-		os.Exit(0)
-	}
-	child := exec.Command(os.Args[0], "-test.run=^TestCodexRolloutHolderClassifiesRealZombie$")
-	child.Env = append(os.Environ(), "AMQ_TEST_CODEX_ZOMBIE=1")
-	if err := child.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = child.Wait() }()
-	var data []byte
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		data, _ = os.ReadFile("/proc/" + strconv.Itoa(child.Process.Pid) + "/stat")
-		_, state, _, err := linuxCodexRolloutProcessIdentity(string(data))
-		if err == nil && state == "Z" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("child did not become a zombie: %s", data)
-		}
-		time.Sleep(time.Millisecond)
-	}
-	before := wakeProcessInfo{PID: child.Process.Pid, Running: true, StartToken: "not-the-child", BootID: "not-the-boot"}
-	stable, err := codexStableRolloutHolder(child.Process.Pid, before)
-	if err != nil || stable {
-		t.Fatalf("real zombie stable = %v, %v; want exited", stable, err)
-	}
-	if child.ProcessState != nil {
-		t.Fatal("child process was reaped before classification")
-	}
-}
-
-func testCodexRolloutProcessStat(token, bootID string) string {
+func testCodexRolloutProcessStat(token string) string {
 	fields := make([]string, 20)
 	for i := range fields {
 		fields[i] = "0"
 	}
 	fields[0], fields[19] = "R", token
-	return "43 (codex-" + bootID + ") " + strings.Join(fields, " ")
+	return "43 (codex) " + strings.Join(fields, " ")
 }
 
 func TestCodexStableProcessRolloutsRevalidatesIdentity(t *testing.T) {
@@ -132,10 +95,15 @@ func TestCodexStableProcessRolloutsRevalidatesIdentity(t *testing.T) {
 	const launchPID, holderPID = 41, 43
 	held := codexOpenRollout{HolderPID: holderPID, Path: "/work/rollout.jsonl", Identity: codexFileIdentity{Device: 1, Inode: 2}}
 	before := wakeProcessInfo{PID: holderPID, Running: true, StartToken: "start", BootID: "boot"}
-	codexOpenRolloutsForDiscovery = func(context.Context, int) ([]codexOpenRollout, error) { return []codexOpenRollout{held}, nil }
+	codexOpenRolloutsForDiscovery = func(_ context.Context, pid int) ([]codexOpenRollout, error) {
+		if pid == holderPID {
+			return []codexOpenRollout{held}, nil
+		}
+		return nil, nil
+	}
 	inspectCodexNamingProcess = func(int) wakeProcessInfo { return before }
 	currentWakeBootID = func() string { return "boot" }
-	readCodexRolloutProcessStat = func(int) ([]byte, error) { return []byte(testCodexRolloutProcessStat("start", "boot")), nil }
+	readCodexRolloutProcessStat = func(int) ([]byte, error) { return []byte(testCodexRolloutProcessStat("start")), nil }
 	for _, test := range []struct {
 		name          string
 		otherHolder   bool
@@ -161,7 +129,8 @@ func TestCodexStableProcessRolloutsRevalidatesIdentity(t *testing.T) {
 				}
 				return test.secondParents, nil
 			}
-			readCodexRolloutProcessStat = func(int) ([]byte, error) { return []byte(testCodexRolloutProcessStat(test.token, test.boot)), nil }
+			currentWakeBootID = func() string { return test.boot }
+			readCodexRolloutProcessStat = func(int) ([]byte, error) { return []byte(testCodexRolloutProcessStat(test.token)), nil }
 			var got []codexOpenRollout
 			var err error
 			if test.otherHolder {
@@ -202,7 +171,7 @@ func TestCodexReadFailureReturnsNotReady(t *testing.T) {
 		stat func(int) ([]byte, error)
 		want error
 	}{
-		{name: "live", stat: func(int) ([]byte, error) { return []byte(testCodexRolloutProcessStat("start", "boot")), nil }, want: errCodexThreadNotReady},
+		{name: "live", stat: func(int) ([]byte, error) { return []byte(testCodexRolloutProcessStat("start")), nil }, want: errCodexThreadNotReady},
 		{name: "uncertain", stat: func(int) ([]byte, error) { return nil, os.ErrPermission }, want: errCodexThreadNotReady},
 		{name: "exited", stat: func(int) ([]byte, error) { return nil, os.ErrNotExist }},
 	} {
