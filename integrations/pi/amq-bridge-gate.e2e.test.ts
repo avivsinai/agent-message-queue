@@ -6,9 +6,6 @@ import * as path from "node:path";
 import { test } from "node:test";
 import { registerAmqBridge } from "./amq-bridge.ts";
 
-// This crosses the extension's real child-process boundary. The unit tests
-// stub the helper; here the committed Go helper reads a real native policy.
-// The older-helper fixture fails if called and records that call on disk.
 function reportCleanupFailure(directory: string): void {
 	const walk = (parent: string): void => {
 		for (const entry of fs.readdirSync(parent, { withFileTypes: true })) {
@@ -16,7 +13,8 @@ function reportCleanupFailure(directory: string): void {
 			const relative = path.relative(directory, file);
 			try {
 				const stat = fs.lstatSync(file);
-				console.error("Pi gate cleanup leftover", { path: relative, type: entry.isDirectory() ? "directory" : entry.isSymbolicLink() ? "symlink" : "file", size: stat.size, mtime: stat.mtime.toISOString() });
+				const type = entry.isDirectory() ? "directory" : entry.isSymbolicLink() ? "symlink" : entry.isSocket() ? "socket" : entry.isFIFO() ? "fifo" : entry.isFile() ? "file" : "other";
+				console.error("Pi gate cleanup leftover", { path: relative, type, size: stat.size, mtime: stat.mtime.toISOString() });
 				if (entry.isDirectory()) walk(file);
 			} catch (statError) {
 				console.error("Pi gate cleanup leftover stat failed", { path: relative, error: statError });
@@ -30,6 +28,9 @@ function reportCleanupFailure(directory: string): void {
 	}
 }
 
+// This crosses the extension's real child-process boundary. The unit tests
+// stub the helper; here the committed Go helper reads a real native policy.
+// The older-helper fixture fails if called and records that call on disk.
 test("Pi applies the real helper denial before a selected tool can run", async (t) => {
 	const repository = path.resolve(import.meta.dirname, "../..");
 	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "amq-pi-gate-e2e-"));
