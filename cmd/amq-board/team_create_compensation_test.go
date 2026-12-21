@@ -116,8 +116,11 @@ func TestTeamCreateMissionSentDoesNotUndoWhenLeadDisappears(t *testing.T) {
 	}
 }
 
-func TestTeamCreateRollsBackRefusedApply(t *testing.T) {
-	for _, mode := range []string{"error", "not_applied", "subject_changed", "empty_identity"} {
+func testTeamCreateRollsBackRefusedApply(t *testing.T, mode string) {
+	for _, mode := range []string{mode} {
+		if mode != "error" && mode != "not_applied" && mode != "subject_changed" && mode != "empty_identity" {
+			continue
+		}
 		t.Run(mode, func(t *testing.T) {
 			f, q, request, operations := realTeamRecoveryFixture(t)
 			operations.apply = func(_ context.Context, request launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
@@ -154,7 +157,10 @@ func TestTeamCreateRollsBackRefusedApply(t *testing.T) {
 			}
 		})
 	}
-	for _, mode := range []string{"uncertain_result", "error_with_result"} {
+	for _, mode := range []string{mode} {
+		if mode != "uncertain_result" && mode != "error_with_result" {
+			continue
+		}
 		t.Run(mode, func(t *testing.T) {
 			f, q, request, operations := realTeamRecoveryFixture(t)
 			operations.apply = func(_ context.Context, request launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
@@ -244,8 +250,17 @@ func TestTeamCreateCompensationNeverClosesAnotherGeneration(t *testing.T) {
 	}
 }
 
-func TestTeamCreateCompensationCrashResumesExactlyOnce(t *testing.T) {
-	for _, point := range []string{"after-close", "mid-rollback-amqrc", "mid-rollback-dir"} {
+func TestTeamCreateCompensationCrashAfterCloseResumesExactlyOnce(t *testing.T) {
+	testTeamCreateCompensationCrashResumesExactlyOnce(t, "after-close")
+}
+func TestTeamCreateCompensationCrashMidRollbackAMQRCResumesExactlyOnce(t *testing.T) {
+	testTeamCreateCompensationCrashResumesExactlyOnce(t, "mid-rollback-amqrc")
+}
+func TestTeamCreateCompensationCrashMidRollbackDirResumesExactlyOnce(t *testing.T) {
+	testTeamCreateCompensationCrashResumesExactlyOnce(t, "mid-rollback-dir")
+}
+func testTeamCreateCompensationCrashResumesExactlyOnce(t *testing.T, point string) {
+	for _, point := range []string{point} {
 		t.Run(point, func(t *testing.T) {
 			f, q, request, operations := realTeamRecoveryFixture(t)
 			operations = teamOperationsWithoutRealLead(t, f, request, operations)
@@ -283,4 +298,23 @@ func TestTeamCreateCompensationCrashResumesExactlyOnce(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTeamCreateRollsBackRefusedApplyError(t *testing.T) {
+	testTeamCreateRollsBackRefusedApply(t, "error")
+}
+func TestTeamCreateRollsBackRefusedApplyNotApplied(t *testing.T) {
+	testTeamCreateRollsBackRefusedApply(t, "not_applied")
+}
+func TestTeamCreateRollsBackRefusedApplySubjectChanged(t *testing.T) {
+	testTeamCreateRollsBackRefusedApply(t, "subject_changed")
+}
+func TestTeamCreateRollsBackRefusedApplyEmptyIdentity(t *testing.T) {
+	testTeamCreateRollsBackRefusedApply(t, "empty_identity")
+}
+func TestTeamCreateRollsBackRefusedApplyUncertainResult(t *testing.T) {
+	testTeamCreateRollsBackRefusedApply(t, "uncertain_result")
+}
+func TestTeamCreateRollsBackRefusedApplyErrorWithResult(t *testing.T) {
+	testTeamCreateRollsBackRefusedApply(t, "error_with_result")
 }

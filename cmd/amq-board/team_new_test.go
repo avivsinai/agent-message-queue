@@ -470,7 +470,13 @@ func TestTeamNewPreviewPrintsDetailedTrustFacts(t *testing.T) {
 }
 
 func TestTeamNewTrustDriftRefusesBeforeApply(t *testing.T) {
-	for _, test := range []struct {
+	testTeamNewTrustDriftRefusesBeforeApply(t, 0, 4)
+}
+func TestTeamNewTrustDriftRefusesBeforeApplyParticipant(t *testing.T) {
+	testTeamNewTrustDriftRefusesBeforeApply(t, 4, 8)
+}
+func testTeamNewTrustDriftRefusesBeforeApply(t *testing.T, first, last int) {
+	for i, test := range []struct {
 		name, fact          string
 		withoutInitialTrust bool
 		mutate              func(*launchapi.PrepareResultV1, *launchapi.PrepareParticipantDetails)
@@ -499,6 +505,9 @@ func TestTeamNewTrustDriftRefusesBeforeApply(t *testing.T) {
 			participant.BypassArgs = []string{"--changed"}
 		}},
 	} {
+		if i < first || i >= last {
+			continue
+		}
 		t.Run(test.name, func(t *testing.T) {
 			fixture, repository, request := teamNewPreviewFixture(t)
 			cfg, _ := loadConfig(fixture.project)
