@@ -154,7 +154,7 @@ var (
 	repoSlugRe     = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 )
 
-// LoadConfig reads the user file and then the project file. A missing file
+// LoadConfig reads the user file and then a distinct project file. A missing file
 // is not an error. The project file may set only display and scope keys and
 // enable or disable providers the user file registers; anything else in it
 // is refused with one warning line and dropped. An unreadable or invalid
@@ -169,6 +169,11 @@ func LoadConfig(userPath, projectPath string) (FileConfig, []string) {
 		cfg.RejectedKeys = append(cfg.RejectedKeys, raw.RejectedKeys...)
 	} else {
 		cfg.ReadFailed = raw.ReadFailed
+	}
+	userInfo, userStatErr := os.Stat(userPath)
+	projectInfo, projectStatErr := os.Stat(projectPath)
+	if userStatErr == nil && projectStatErr == nil && os.SameFile(userInfo, projectInfo) {
+		return cfg, warnings
 	}
 	if raw, ok := readRawConfig(projectPath, warn); ok {
 		applyProject(&cfg, raw, projectPath, warn)
