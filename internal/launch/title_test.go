@@ -45,6 +45,7 @@ func TestTmuxWindowTitle(t *testing.T) {
 	}
 }
 
+// CI run 50418143615: runtime provider identity must not block journal clear.
 func TestReconcileCarriesSeatTitles(t *testing.T) {
 	backend := &reconcileBackend{name: "test"}
 	req := reconcileFixture(t, backend)

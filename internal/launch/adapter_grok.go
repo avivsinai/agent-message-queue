@@ -85,7 +85,7 @@ func (adapter *GrokAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) {
 		LaunchNonce: request.LaunchNonce, ConversationID: id,
 		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}},
 	}
-	if err := appendInitialInput(&plan, request.InitialInput); err != nil {
+	if err := appendInitialInput(&plan, request.InitialInput, InputSourceInitial); err != nil {
 		return AgentPlan{}, err
 	}
 	if err := ValidateAdapterPlan(adapter, plan); err != nil {

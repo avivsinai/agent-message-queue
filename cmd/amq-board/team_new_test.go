@@ -566,6 +566,7 @@ func testTeamNewTrustDriftRefusesBeforeApply(t *testing.T, selected ...string) {
 			applyCalls := 0
 			operations := newTeamTestOperations(t, fixture.base, false, &applyCalls)
 			operations.expectedTrust = &preview.Expected
+			operations.confirmedTrust = true
 			operations.prepareDetailed = func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
 				prepared, detailed, err := fakeTeamNewPrepare(fixture.project)(ctx, request)
 				prepared.RequiredActions = []launchapi.RequiredActionV1{{ActionID: "sha256:" + strings.Repeat("1", 64),

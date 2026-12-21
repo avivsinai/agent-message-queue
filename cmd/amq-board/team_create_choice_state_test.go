@@ -51,8 +51,7 @@ func testTeamCreateChoiceStateMatrix(t *testing.T, group string) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				applyCalls := 0
-				operations := newTeamTestOperations(t, f.base, true, &applyCalls)
+				operations := newTeamTestOperations(t, f.base, true, &f.applyCall)
 				f.plan.Launcher = "tmux"
 				if state == teamLaunchPrepared || state == teamLaunchAborting {
 					request, err := teamPrepareRequest(f.plan, f.store, f.env)
@@ -63,7 +62,7 @@ func testTeamCreateChoiceStateMatrix(t *testing.T, group string) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					preparedChoices, _, err := teamLaunchChoices(prepared)
+					preparedChoices, err := teamLaunchChoices(prepared)
 					if err != nil || len(preparedChoices) != 1 {
 						t.Fatalf("prepared choices = %+v, error=%v", preparedChoices, err)
 					}
@@ -71,18 +70,19 @@ func testTeamCreateChoiceStateMatrix(t *testing.T, group string) {
 					f.plan.Choices = preparedChoices
 					answer.Item = preparedChoices[0].ActionID
 				}
+				applyCallsBefore := f.applyCall
 				result := continueTeamCreate(t.Context(), f.store, f.env, before, answer, f.plan, operations)
 				after, _, _ := f.store.LookupOwnerAction(answer)
 				allowed := state == teamLaunchPrepared && (choice == "accept_degraded" || choice == "abort") || state == teamLaunchAborting && choice == "abort"
 				if !allowed {
 					afterEvidence, readErr := os.ReadFile(evidencePath)
-					if result.Reason == "" || !reflect.DeepEqual(after, before) || applyCalls != 0 || readErr != nil || !bytes.Equal(afterEvidence, beforeEvidence) {
-						t.Fatalf("refusal wrote: result=%+v before=%+v after=%+v applies=%d evidence changed=%t read=%v", result, before, after, applyCalls, !bytes.Equal(afterEvidence, beforeEvidence), readErr)
+					if result.Reason == "" || !reflect.DeepEqual(after, before) || f.applyCall != applyCallsBefore || readErr != nil || !bytes.Equal(afterEvidence, beforeEvidence) {
+						t.Fatalf("refusal wrote: result=%+v before=%+v after=%+v applies=%d evidence changed=%t read=%v", result, before, after, f.applyCall-applyCallsBefore, !bytes.Equal(afterEvidence, beforeEvidence), readErr)
 					}
 					return
 				}
-				if choice == "accept_degraded" && applyCalls != 1 {
-					t.Fatalf("allowed choice did not apply: %+v, applies=%d", result, applyCalls)
+				if choice == "accept_degraded" && f.applyCall != applyCallsBefore+1 {
+					t.Fatalf("allowed choice did not apply: %+v, applies=%d", result, f.applyCall-applyCallsBefore)
 				}
 				if choice == "abort" && (after.State != teamRefused || !after.Terminal) {
 					t.Fatalf("allowed Abort state = %+v, result=%+v", after, result)
