@@ -30,7 +30,8 @@ it with `--no-verify`. If you installed an older hook, rerun the script with
 guard checks the current branch and the staged diff. It scans added lines in
 each commit selected by `git log HEAD --not --remotes`, so a commit on any
 remote-tracking ref counts as published. It also scans commit messages and
-checks author, committer and `Co-authored-by` addresses. Without remote-tracking
+checks author, committer and `Co-authored-by` addresses, and scans author and
+committer names for configured terms. Without remote-tracking
 refs it refuses to run rather than scanning the whole history. It makes no
 network requests and runs only locally: CI runs its synthetic tests but never
 the live scan, because only the local user knows which terms and work domains
@@ -42,7 +43,7 @@ and is never committed:
 
 ```sh
 git config --add amq.publicSource.privateTerm local-project-label
-git config --add amq.publicSource.workDomain public-example.org
+git config --add amq.publicSource.workDomain work-example.invalid
 ```
 
 A work-domain match includes subdomains. The gate also matches the current
