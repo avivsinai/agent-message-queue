@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+	"time"
 )
 
 // groups reports whether the child can run in a process group the runner
@@ -26,15 +27,36 @@ func ownGroup(cmd *exec.Cmd) {
 	}
 }
 
+const (
+	killGroupAttempts   = 20
+	killGroupRetryDelay = 10 * time.Millisecond
+)
+
+var killProcessGroup = func(pgid int) error {
+	return syscall.Kill(-pgid, syscall.SIGKILL)
+}
+
 // killGroup kills what is left of the child's process group after the
 // child was reaped. A process group id stays reserved while any member
 // lives, so the signal reaches only descendants still in the child's group;
 // an empty group answers ESRCH, which is success. Descendants are not the
 // runner's children: their parent of last resort reaps them.
 func killGroup(cmd *exec.Cmd) error {
-	err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	if errors.Is(err, syscall.ESRCH) {
-		return nil
+	var err error
+	for attempt := 0; attempt < killGroupAttempts; attempt++ {
+		err = killProcessGroup(cmd.Process.Pid)
+		if errors.Is(err, syscall.ESRCH) {
+			return nil
+		}
+		if !errors.Is(err, syscall.EPERM) {
+			return err
+		}
+		// macOS can return EPERM while only exiting members remain. Give
+		// those members a short bound to leave the group before reporting
+		// uncertain descendants.
+		if attempt < killGroupAttempts-1 {
+			time.Sleep(killGroupRetryDelay)
+		}
 	}
 	return err
 }
