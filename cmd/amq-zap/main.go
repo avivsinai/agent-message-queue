@@ -52,9 +52,9 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/keepalive/registry"
-	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
+	"github.com/avivsinai/agent-message-queue/internal/zapworktree"
 )
 
 // version is set at build time with -X main.version; go build without it
@@ -66,7 +66,7 @@ func main() {
 }
 
 func zapCommandContext() context.Context {
-	return workspace.WithZapGitConfig(context.Background())
+	return zapworktree.WithZapGitConfig(context.Background())
 }
 
 func run(args []string) int {
@@ -244,7 +244,7 @@ func zapRunExport(args []string, jsonOut bool) int {
 		return 2
 	}
 	artifact := fs.Arg(0)
-	manifest, err := workspace.ZapWorktreeExport(zapCommandContext(), *repo, worktrees, artifact)
+	manifest, err := zapworktree.ZapWorktreeExport(zapCommandContext(), *repo, worktrees, artifact)
 	if err != nil {
 		return zapReportError(err)
 	}
@@ -283,7 +283,7 @@ func zapRunImport(args []string, jsonOut bool) int {
 		zapUsage()
 		return 2
 	}
-	manifest, err := workspace.ZapWorktreeImport(zapCommandContext(), *repo, fs.Arg(0), worktrees, placements)
+	manifest, err := zapworktree.ZapWorktreeImport(zapCommandContext(), *repo, fs.Arg(0), worktrees, placements)
 	if err != nil {
 		return zapReportError(err)
 	}
@@ -298,7 +298,7 @@ func zapRunImport(args []string, jsonOut bool) int {
 
 // zapPrintImported prints one line per imported worktree at its actual
 // destination path.
-func zapPrintImported(w io.Writer, entries []workspace.ZapWorktreeEntry) {
+func zapPrintImported(w io.Writer, entries []zapworktree.ZapWorktreeEntry) {
 	for _, entry := range entries {
 		_, _ = fmt.Fprintf(w, "imported %s (head %s)\n", entry.Path, shortOID(entry.HeadOID))
 	}
@@ -333,10 +333,10 @@ func zapPrintJSON(value any) int {
 
 func zapReportError(err error) int {
 	fmt.Fprintln(os.Stderr, err)
-	if workspace.ZapUsage(err) {
+	if zapworktree.ZapUsage(err) {
 		return exitcode.ExitUsage
 	}
-	if workspace.ZapActionRequired(err) {
+	if zapworktree.ZapActionRequired(err) {
 		return exitcode.ExitActionRequired
 	}
 	return 1

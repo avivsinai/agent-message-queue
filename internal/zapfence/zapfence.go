@@ -12,11 +12,23 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
+
+type unadmittedError struct{}
+
+func (unadmittedError) Error() string { return "ZAP_UNADMITTED" }
+
+func (unadmittedError) Is(target error) bool { return target == fsq.ErrWriteUnadmitted }
 
 // ErrUnadmitted is returned when a write targets a registered zap slot
 // but the calling process holds no admission for that slot's family base.
-var ErrUnadmitted = errors.New("ZAP_UNADMITTED")
+var ErrUnadmitted error = unadmittedError{}
+
+func init() {
+	fsq.RegisterWriteGuard(Guard)
+}
 
 // FamilyBase follows an existing alias before classifying its physical name.
 // For a child that has not yet been created, inspect its existing parent.

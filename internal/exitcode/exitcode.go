@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/avivsinai/agent-message-queue/internal/zapfence"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 // Exit codes for CLI commands.
@@ -78,7 +78,7 @@ func GetExitCode(err error) int {
 	if err == nil {
 		return ExitSuccess
 	}
-	if errors.Is(err, zapfence.ErrUnadmitted) {
+	if errors.Is(err, fsq.ErrWriteUnadmitted) {
 		return ExitActionRequired
 	}
 	var silentExit *SilentExitError

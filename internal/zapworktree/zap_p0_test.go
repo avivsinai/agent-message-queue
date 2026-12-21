@@ -1,4 +1,4 @@
-package workspace
+package zapworktree
 
 // Regression tests for the crafted-artifact P0s from the import review: a
 // malicious manifest must never write outside the destination, never write

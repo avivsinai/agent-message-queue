@@ -1,4 +1,4 @@
-package workspace
+package zapworktree
 
 // Zap worktree export: package the selected worktrees of one repository,
 // with all uncommitted work, into one artifact file. Refusals fire before
@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -78,15 +79,15 @@ func ZapWorktreeExport(ctx context.Context, repo string, selected []string, arti
 		entries = append(entries, *entry)
 	}
 	// Linked worktrees share the common Git directory. Their .git is a file.
-	admin, err := worktreeGitIdentity(ctx, repoRoot)
+	admin, err := workspace.WorktreeGitIdentity(ctx, repoRoot)
 	if err != nil {
 		return nil, zapRefuse("WORKTREE_UNREADABLE", "cannot resolve the common Git directory: %v", err)
 	}
-	omitted, err := zapReportOmissions(ctx, repoRoot, admin.commonDir, worktrees, entries)
+	omitted, err := zapReportOmissions(ctx, repoRoot, admin.CommonDir, worktrees, entries)
 	if err != nil {
 		return nil, err
 	}
-	bundle, err := zapCreateBundle(ctx, repoRoot, admin.commonDir, tx, entries)
+	bundle, err := zapCreateBundle(ctx, repoRoot, admin.CommonDir, tx, entries)
 	if err != nil {
 		return nil, err
 	}

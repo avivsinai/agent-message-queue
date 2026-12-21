@@ -16,8 +16,7 @@ var layerMembers = map[string]string{
 	"bus": `
 		internal/agentidentity internal/amqhome internal/config internal/exitcode internal/followup
 		internal/displayid internal/format internal/fsq internal/jsonkeys internal/lock internal/machineid internal/ownedfile internal/picture internal/presence
-		internal/receipt internal/reviewaudit internal/roster internal/route internal/sessionpin internal/thread
-		internal/zapfence internal/zapgate internal/zapstate internal/zaptx`,
+		internal/receipt internal/reviewaudit internal/roster internal/route internal/sessionpin internal/thread`,
 	"runtime": `
 		internal/acp internal/acp/acpwire internal/acp/host internal/actiongate internal/agyidentity internal/bridge
 		internal/bridge/xferv3 internal/bridge/xferv3/internal/canon internal/chatwatch internal/claudeidentity internal/commanddial
@@ -39,9 +38,9 @@ var layerMembers = map[string]string{
 		internal/remote/requests internal/remote/sender internal/remote/sharestate
 		internal/remote/turn internal/seatstatus internal/selfupgrade internal/semver internal/sessionguard
 		internal/ownerproof internal/permlearn internal/terminalrelay internal/update internal/usagecache internal/usageformat/codexrpc
-		internal/remote/adoption internal/zapprocess
+		internal/remote/adoption internal/zapfence internal/zapgate internal/zapprocess internal/zapstate internal/zaptx
 		internal/usagehold internal/usagenormalize/claude internal/usagenormalize/codex
-		internal/zapslot internal/zapwire
+		internal/zapslot internal/zapwire internal/zapworktree
 		internal/usagetransport/command internal/wakecmd internal/wakelock internal/writerlock
 		launchapi usage usage/collect usage/edge usage/taskcost`,
 	"workspace": `
@@ -101,9 +100,10 @@ func TestJSONKeysHasNoModuleDependencies(t *testing.T) {
 	}
 }
 
-func TestZapfenceHasNoModuleDependencies(t *testing.T) {
-	if deps := loadImportGraph(t).deps[module+"/internal/zapfence"]; len(deps) != 0 {
-		t.Errorf("internal/zapfence must use only the standard library, imports %v", deps)
+func TestZapfenceImportsOnlyFSQ(t *testing.T) {
+	deps := loadImportGraph(t).deps[module+"/internal/zapfence"]
+	if len(deps) != 1 || deps[0] != module+"/internal/fsq" {
+		t.Errorf("internal/zapfence must import only internal/fsq, imports %v", deps)
 	}
 }
 

@@ -1,9 +1,11 @@
-package workspace
+package zapworktree
 
 import (
 	"context"
 	"path/filepath"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
 // ZapWorktreeIdentity is the complete recorded state of one linked checkout.
@@ -33,19 +35,19 @@ func VerifyZapWorktreeIdentity(ctx context.Context, expected ZapWorktreeIdentity
 			return ZapWorktreeIdentity{}, zapRefuse("REPAIR_REQUIRED", "cannot resolve worktree %s: %v", item.name, err)
 		}
 	}
-	actual, err := worktreeGitIdentity(ctx, expected.Path)
+	actual, err := workspace.WorktreeGitIdentity(ctx, expected.Path)
 	if err != nil {
 		return ZapWorktreeIdentity{}, err
 	}
-	if err := verifyLinkedWorktreeIdentity(expected.Path, actual); err != nil {
+	if err := workspace.VerifyLinkedWorktreeIdentity(expected.Path, actual); err != nil {
 		return ZapWorktreeIdentity{}, err
 	}
 	result := expected
-	result.AdminDir, result.CommonDir = actual.gitDir, actual.commonDir
-	if expected.AdminDir != "" && filepath.Clean(actual.gitDir) != filepath.Clean(expected.AdminDir) {
+	result.AdminDir, result.CommonDir = actual.GitDir, actual.CommonDir
+	if expected.AdminDir != "" && filepath.Clean(actual.GitDir) != filepath.Clean(expected.AdminDir) {
 		return ZapWorktreeIdentity{}, zapRefuse("PLAN_MISMATCH", "worktree admin dir differs at %s", expected.Path)
 	}
-	if expected.CommonDir != "" && filepath.Clean(actual.commonDir) != filepath.Clean(expected.CommonDir) {
+	if expected.CommonDir != "" && filepath.Clean(actual.CommonDir) != filepath.Clean(expected.CommonDir) {
 		return ZapWorktreeIdentity{}, zapRefuse("PLAN_MISMATCH", "worktree common dir differs at %s", expected.Path)
 	}
 	head, err := runZapGit(ctx, expected.Path, "rev-parse", "--verify", "HEAD")
@@ -58,7 +60,7 @@ func VerifyZapWorktreeIdentity(ctx context.Context, expected ZapWorktreeIdentity
 	}
 	result.Branch = ""
 	branch, branchErr := runZapGit(ctx, expected.Path, "symbolic-ref", "--quiet", "HEAD")
-	if branchErr != nil && !gitExitOne(branchErr) {
+	if branchErr != nil && !workspace.GitExitOne(branchErr) {
 		return ZapWorktreeIdentity{}, zapRefuse("REPAIR_REQUIRED", "cannot inspect symbolic HEAD at %s: %v", expected.Path, branchErr)
 	}
 	if branchErr == nil {
