@@ -149,16 +149,16 @@ structured identity controls how source records are grouped.
   in each row's closed details. At most 25 rows appear, with the total named
   when history is larger. The CLI-only History machine view retains every
   record. Requests remain distinct from tasks.
-- Work → Retro stores measured request timings, open counts, owner wait, and
-  AMQ/dialog totals. It invents no overall median, reply time, or earlier run.
-  The schedule runs on every second Monday at 06:30 in the owner's time zone,
-  at the first production sync or board read after the slot, and only when the
-  last stored run is at least 13 days old. Static HTML reads stored state
-  without running it. Scheduled owner mail requires `retro_mail: true` and is
-  off by default. Run now uses the authenticated POST path, sends no mail, and
-  leaves the schedule anchor unchanged. Boards without full owner-write
-  authority hide it and refuse direct POSTs. A busy run reports that a retro
-  run is in progress. Corrupt
+- Work → Retro stores measured request timings, open counts, owner wait,
+  and AMQ/dialog totals from the previous seven days. It invents no overall
+  median, reply time, or earlier run. The schedule runs every Sunday at
+  06:30 in the owner's time zone, at the first production sync or board
+  read after the slot. The first Sunday after a stored Monday slot is due.
+  Static HTML reads stored state without running it. Scheduled owner mail
+  requires `retro_mail: true` and is off by default. Run now uses the
+  authenticated POST path, sends no mail, and leaves the schedule anchor
+  unchanged. Boards without full owner-write authority hide it and refuse
+  direct POSTs. A busy run reports that a retro run is in progress. Corrupt
   state and claims remain visible as sanitized errors.
 - Rules → Tool permissions lists applied rule-written rows only. Pending
   permission questions stay in Inbox → Waiting. Forget uses the existing
