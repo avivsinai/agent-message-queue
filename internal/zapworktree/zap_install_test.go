@@ -1,4 +1,4 @@
-package workspace
+package zapworktree
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 )
 
@@ -255,7 +256,7 @@ func TestZapInstallWorktreesResumesMoveBeforeLock(t *testing.T) {
 func priorBranch(t *testing.T, path string) string {
 	t.Helper()
 	out, err := runZapGit(context.Background(), path, "symbolic-ref", "--quiet", "HEAD")
-	if gitExitOne(err) {
+	if workspace.GitExitOne(err) {
 		return ""
 	}
 	if err != nil {
@@ -389,7 +390,7 @@ func TestZapInstallWorktreesDetachedReturnRoundTrip(t *testing.T) {
 	}
 	for _, path := range []string{plan.Target, plan.Displaced} {
 		out, err := runZapGit(context.Background(), path, "symbolic-ref", "--quiet", "HEAD")
-		if !gitExitOne(err) {
+		if !workspace.GitExitOne(err) {
 			t.Fatalf("%s is not detached: %q %v", path, out.String(), err)
 		}
 	}

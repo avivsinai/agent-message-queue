@@ -20,7 +20,12 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/sender"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
+
+func init() {
+	zapfence.Register()
+}
 
 var version = "dev"
 

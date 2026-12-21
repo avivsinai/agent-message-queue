@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
@@ -33,13 +32,13 @@ func runConfirmedRecovery(args []string, in io.Reader, out io.Writer) int {
 		env = args[1]
 	case len(args) == 4 && args[0] == "reclaim" && args[1] == "--root" && args[2] != "":
 		root, env = args[2], args[3]
-	case len(args) == 6 && args[0] == "fork" && args[1] == "--root" && args[2] != "" && args[4] == "--as" && amqhome.ValidateZapEnv(args[5]) == nil:
+	case len(args) == 6 && args[0] == "fork" && args[1] == "--root" && args[2] != "" && args[4] == "--as" && zapslot.ValidateEnv(args[5]) == nil:
 		root, env, newEnv = args[2], args[3], args[5]
 	default:
 		zapUsage()
 		return exitcode.ExitUsage
 	}
-	if amqhome.ValidateZapEnv(env) != nil || env == newEnv || strings.HasPrefix(root, "-") {
+	if zapslot.ValidateEnv(env) != nil || env == newEnv || strings.HasPrefix(root, "-") {
 		zapUsage()
 		return exitcode.ExitUsage
 	}

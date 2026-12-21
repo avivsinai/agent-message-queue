@@ -8,7 +8,12 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
+
+func init() {
+	zapfence.Register()
+}
 
 var version = "dev"
 

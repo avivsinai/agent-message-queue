@@ -1,4 +1,4 @@
-package workspace
+package zapworktree
 
 // Zap worktree import: restore worktrees from a zap artifact into a
 // repository. The import is all-or-nothing: every path, digest, and size is

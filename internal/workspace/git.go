@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/route"
@@ -46,6 +48,60 @@ func List(cwd string) ([]string, error) {
 		}
 	}
 	return worktrees, nil
+}
+
+type gitFilterCacheKey struct{}
+
+type gitFilterCache struct {
+	mu      sync.Mutex
+	filters map[string][]string
+}
+
+// WithGitFilterCache scopes worktree filter discovery for metadata Git calls
+// to one command context. A later command gets a fresh context so it observes
+// updated user and repository configuration.
+func WithGitFilterCache(ctx context.Context) context.Context {
+	return context.WithValue(ctx, gitFilterCacheKey{}, &gitFilterCache{
+		filters: make(map[string][]string),
+	})
+}
+
+// WorktreeFilterOverridesForArgs returns neutralized Git config overrides for
+// dir, reusing cached metadata discovery when ctx carries a filter cache.
+func WorktreeFilterOverridesForArgs(ctx context.Context, dir string, args []string) ([]string, error) {
+	c, _ := ctx.Value(gitFilterCacheKey{}).(*gitFilterCache)
+	if c == nil || len(args) == 0 {
+		return worktreeFilterOverrides(ctx, dir)
+	}
+	// Only reuse discovery for metadata commands. Commands that can convert
+	// files (including status) must see current branch and worktree filters,
+	// even if a checkout is replaced during the command.
+	switch args[0] {
+	case "rev-parse", "config", "ls-files", "ls-tree", "for-each-ref", "symbolic-ref", "check-ref-format", "check-attr",
+		"write-tree", "update-ref", "bundle", "log", "cat-file":
+	case "stash", "worktree":
+		if len(args) < 2 || args[1] != "list" {
+			return worktreeFilterOverrides(ctx, dir)
+		}
+	default:
+		return worktreeFilterOverrides(ctx, dir)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if overrides, ok := c.filters[dir]; ok {
+		return overrides, nil
+	}
+	overrides, err := worktreeFilterOverrides(ctx, dir)
+	if err == nil {
+		c.filters[dir] = overrides
+	}
+	return overrides, err
+}
+
+// GitCommand builds a context-bound Git subprocess invocation. All literal
+// Git command construction stays inside package workspace.
+func GitCommand(ctx context.Context, args ...string) *exec.Cmd {
+	return exec.CommandContext(ctx, "git", args...)
 }
 
 func runGitDiagnostic(ctx context.Context, cwd string, mode gitConfigMode, args ...string) ([]byte, error) {

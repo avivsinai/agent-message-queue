@@ -14,11 +14,11 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zapstate"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
+	"github.com/avivsinai/agent-message-queue/internal/zapworktree"
 )
 
 // planAbsentEntry is the digest sentinel for a side of a tuple that does not
@@ -389,17 +389,17 @@ func checkTargetSafety(target string) error {
 // Stage, Target and Displaced are absolute worktree paths that activation feeds
 // to git worktree move; no branch is created here. Entries are sorted by id so
 // the plan digest is deterministic.
-func (p *realPreparer) readPriorWorktrees(seal *zaptx.SourceSeal) (map[string]workspace.ZapWorktreeEntry, error) {
-	result := map[string]workspace.ZapWorktreeEntry{}
+func (p *realPreparer) readPriorWorktrees(seal *zaptx.SourceSeal) (map[string]zapworktree.ZapWorktreeEntry, error) {
+	result := map[string]zapworktree.ZapWorktreeEntry{}
 	if seal == nil {
 		return result, nil
 	}
 	for _, artifact := range seal.Artifacts[1:] {
-		entries, err := workspace.ZapReadWorktreeArtifact(filepath.Join(p.slot.Control, "seal-"+seal.Tx, artifact.Name))
+		entries, err := zapworktree.ZapReadWorktreeArtifact(filepath.Join(p.slot.Control, "seal-"+seal.Tx, artifact.Name))
 		if err != nil {
 			return nil, fmt.Errorf("PARKED_DIVERGED: retained worktree artifact %s is unreadable: %v", artifact.Name, err)
 		}
-		byID := make(map[string]workspace.ZapWorktreeEntry, len(entries))
+		byID := make(map[string]zapworktree.ZapWorktreeEntry, len(entries))
 		for _, entry := range entries {
 			if byID[entry.ID].ID != "" {
 				return nil, fmt.Errorf("PARKED_DIVERGED: duplicate retained worktree identity %s", entry.ID)
@@ -452,14 +452,14 @@ func (p *realPreparer) buildWorktreePlans(ctx context.Context, id prepareIdentit
 	}
 	type target struct {
 		repoID    string
-		entry     workspace.ZapWorktreeEntry
+		entry     zapworktree.ZapWorktreeEntry
 		artifact  string
 		repoRoot  string
 		stageRoot string
 		target    string
 		stage     string
 		displaced string
-		parked    workspace.ZapWorktreeIdentity
+		parked    zapworktree.ZapWorktreeIdentity
 	}
 	targets := make([]target, 0)
 	for i := range bound {
@@ -472,11 +472,11 @@ func (p *realPreparer) buildWorktreePlans(ctx context.Context, id prepareIdentit
 		stageRoot := filepath.Join(commonDir, "amq-zap-stage-"+id.Tx)
 		displacedRoot := filepath.Join(commonDir, "amq-zap-displaced-"+id.Tx)
 		artifactPath := filepath.Join(staging, "artifact-"+artifact.Artifact.Name)
-		entries, err := workspace.ZapReadWorktreeArtifact(artifactPath)
+		entries, err := zapworktree.ZapReadWorktreeArtifact(artifactPath)
 		if err != nil {
 			return nil, err
 		}
-		byID := make(map[string]workspace.ZapWorktreeEntry, len(entries))
+		byID := make(map[string]zapworktree.ZapWorktreeEntry, len(entries))
 		for _, entry := range entries {
 			if byID[entry.ID].ID != "" {
 				return nil, errors.New("UNSUPPORTED_LAYOUT: duplicate worktree entry identity")
@@ -500,7 +500,7 @@ func (p *realPreparer) buildWorktreePlans(ctx context.Context, id prepareIdentit
 	}
 	for i := range targets {
 		a := &targets[i]
-		parkedContent, _, err := workspace.ZapInspectWorktreeAgainst(ctx, a.target, prior[a.repoID+"\x00"+pathRelative(p.slot.Workspace, a.target)].IndexTree, a.entry.IndexTree)
+		parkedContent, _, err := zapworktree.ZapInspectWorktreeAgainst(ctx, a.target, prior[a.repoID+"\x00"+pathRelative(p.slot.Workspace, a.target)].IndexTree, a.entry.IndexTree)
 		if err != nil {
 			return nil, err
 		}
@@ -512,25 +512,25 @@ func (p *realPreparer) buildWorktreePlans(ctx context.Context, id prepareIdentit
 			if !ok {
 				return nil, fmt.Errorf("PARKED_DIVERGED: retained worktree %s/%s is absent from the previous seal", a.repoID, a.entry.ID)
 			}
-			sealedContent, err := workspace.DigestWorktreeFiles(sealed)
+			sealedContent, err := zapworktree.DigestWorktreeFiles(sealed)
 			if err != nil {
 				return nil, fmt.Errorf("PARKED_DIVERGED: parked worktree %s has unreadable sealed evidence", a.target)
 			}
-			identity, err := workspace.VerifyZapWorktreeIdentity(ctx, workspace.ZapWorktreeIdentity{Path: a.target, Head: sealed.HeadOID, Branch: sealed.Branch, ContentDigest: sealedContent, IndexTree: sealed.IndexTree})
+			identity, err := zapworktree.VerifyZapWorktreeIdentity(ctx, zapworktree.ZapWorktreeIdentity{Path: a.target, Head: sealed.HeadOID, Branch: sealed.Branch, ContentDigest: sealedContent, IndexTree: sealed.IndexTree})
 			if err != nil {
 				return nil, fmt.Errorf("PARKED_DIVERGED: parked worktree %s differs from the previous seal: %v", a.target, err)
 			}
 			a.parked = identity
 		}
-		if err := workspace.ZapCheckPrepareTarget(a.repoRoot, a.target, p.slot.Root, p.slot.Control); err != nil {
+		if err := zapworktree.ZapCheckPrepareTarget(a.repoRoot, a.target, p.slot.Root, p.slot.Control); err != nil {
 			return nil, err
 		}
 		for j := range targets {
 			b := targets[j]
-			if i != j && workspace.ZapPortablePathsCollide(a.target, b.target) {
+			if i != j && zapworktree.ZapPortablePathsCollide(a.target, b.target) {
 				return nil, errors.New("UNSUPPORTED_LAYOUT: worktree targets overlap")
 			}
-			if workspace.ZapPortablePathsCollide(a.stage, b.target) || workspace.ZapPortablePathsCollide(a.displaced, b.target) {
+			if zapworktree.ZapPortablePathsCollide(a.stage, b.target) || zapworktree.ZapPortablePathsCollide(a.displaced, b.target) {
 				return nil, errors.New("UNSUPPORTED_LAYOUT: worktree staging or displacement overlaps a target")
 			}
 		}
@@ -543,11 +543,11 @@ func (p *realPreparer) buildWorktreePlans(ctx context.Context, id prepareIdentit
 		}
 		artifact.RepoRoot, artifact.CommonDir = checkout, commonDir
 		if priorSeal == nil {
-			entries, readErr := workspace.ZapReadWorktreeArtifact(filepath.Join(staging, "artifact-"+artifact.Artifact.Name))
+			entries, readErr := zapworktree.ZapReadWorktreeArtifact(filepath.Join(staging, "artifact-"+artifact.Artifact.Name))
 			if readErr != nil {
 				return nil, readErr
 			}
-			if err := workspace.ZapPrepareBranchTargets(ctx, checkout, entries); err != nil {
+			if err := zapworktree.ZapPrepareBranchTargets(ctx, checkout, entries); err != nil {
 				return nil, err
 			}
 		}
@@ -555,40 +555,40 @@ func (p *realPreparer) buildWorktreePlans(ctx context.Context, id prepareIdentit
 		if err := os.MkdirAll(stageRoot, 0o700); err != nil {
 			return nil, err
 		}
-		if _, err := workspace.ZapPrepareWorktrees(ctx, artifact.RepoRoot, filepath.Join(staging, "artifact-"+artifact.Artifact.Name), stageRoot); err != nil {
+		if _, err := zapworktree.ZapPrepareWorktrees(ctx, artifact.RepoRoot, filepath.Join(staging, "artifact-"+artifact.Artifact.Name), stageRoot); err != nil {
 			return nil, err
 		}
 	}
 	plans := []zaptx.PlanWorktree{}
 	for _, item := range targets {
 		entry := item.entry
-		contentDigest, err := workspace.DigestWorktreeFiles(entry)
+		contentDigest, err := zapworktree.DigestWorktreeFiles(entry)
 		if err != nil {
 			return nil, err
 		}
-		finalCommon, err := workspace.ZapGitCommonDir(ctx, item.stage)
+		finalCommon, err := zapworktree.ZapGitCommonDir(ctx, item.stage)
 		if err != nil {
 			return nil, err
 		}
-		finalContent, finalIndex, err := workspace.ZapInspectWorktreeAgainst(ctx, item.stage, entry.IndexTree, entry.IndexTree)
+		finalContent, finalIndex, err := zapworktree.ZapInspectWorktreeAgainst(ctx, item.stage, entry.IndexTree, entry.IndexTree)
 		if err != nil {
 			return nil, err
 		}
 		if finalContent != contentDigest || finalIndex != entry.IndexTree {
 			return nil, errors.New("DIGEST_MISMATCH: staged worktree content or index differs from its descriptor")
 		}
-		head, err := workspace.ZapPrepareHead(ctx, item.stage)
+		head, err := zapworktree.ZapPrepareHead(ctx, item.stage)
 		if err != nil || head != entry.HeadOID {
 			return nil, errors.New("DIGEST_MISMATCH: staged worktree HEAD differs from its descriptor")
 		}
-		if err := workspace.ZapLinkedWorktreeIdentity(ctx, item.stage, finalCommon); err != nil {
+		if err := zapworktree.ZapLinkedWorktreeIdentity(ctx, item.stage, finalCommon); err != nil {
 			return nil, err
 		}
-		w := zaptx.PlanWorktree{Stage: item.stage, Target: item.target, Head: entry.HeadOID, Branch: entry.Branch, BranchOld: "absent", FinalCommonDir: finalCommon, FinalAdminDir: workspace.ZapWorktreeAdminDir(item.stage), PriorContentDigest: "absent", PriorIndexDigest: "absent", PriorHead: "absent", PriorBranch: "", FinalContentDigest: finalContent, FinalIndexDigest: finalIndex}
+		w := zaptx.PlanWorktree{Stage: item.stage, Target: item.target, Head: entry.HeadOID, Branch: entry.Branch, BranchOld: "absent", FinalCommonDir: finalCommon, FinalAdminDir: zapworktree.ZapWorktreeAdminDir(item.stage), PriorContentDigest: "absent", PriorIndexDigest: "absent", PriorHead: "absent", PriorBranch: "", FinalContentDigest: finalContent, FinalIndexDigest: finalIndex}
 		if item.parked.Path != "" {
 			w.PriorContentDigest, w.PriorIndexDigest, w.PriorHead, w.PriorBranch = item.parked.ContentDigest, item.parked.IndexTree, item.parked.Head, item.parked.Branch
 			w.Displaced, w.CommonDir, w.AdminDir = item.displaced, item.parked.CommonDir, item.parked.AdminDir
-			w.BranchOld, err = workspace.ZapWorktreeBranchOld(ctx, item.target, entry.Branch)
+			w.BranchOld, err = zapworktree.ZapWorktreeBranchOld(ctx, item.target, entry.Branch)
 			if err != nil {
 				return nil, err
 			}
@@ -596,7 +596,7 @@ func (p *realPreparer) buildWorktreePlans(ctx context.Context, id prepareIdentit
 		plans = append(plans, w)
 	}
 	for _, item := range targets {
-		if err := workspace.ZapSyncTree(item.stageRoot); err != nil {
+		if err := zapworktree.ZapSyncTree(item.stageRoot); err != nil {
 			return nil, err
 		}
 	}

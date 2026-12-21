@@ -1,4 +1,4 @@
-package workspace
+package zapworktree
 
 import (
 	"crypto/sha256"

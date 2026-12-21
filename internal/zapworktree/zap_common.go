@@ -1,4 +1,4 @@
-package workspace
+package zapworktree
 
 // Shared plumbing for the zap worktree export/import (slice Z1). All Git
 // plumbing runs with hooks and filters disabled and never touches the user's
@@ -15,11 +15,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
+
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
 // zapActionRequired is the typed refusal the zap commands print. The command
@@ -164,46 +165,15 @@ type zapGitConfigKey struct{}
 
 type zapGitConfig struct {
 	excludes func() string
-	mu       sync.Mutex
-	filters  map[string][]string
 }
 
 // WithZapGitConfig scopes Git discovery to one zap command. A later command
 // in the same process must observe new user and repository configuration.
 func WithZapGitConfig(ctx context.Context) context.Context {
+	ctx = workspace.WithGitFilterCache(ctx)
 	return context.WithValue(ctx, zapGitConfigKey{}, &zapGitConfig{
 		excludes: sync.OnceValue(zapUserExcludesFile),
-		filters:  make(map[string][]string),
 	})
-}
-
-func (c *zapGitConfig) overrides(ctx context.Context, dir string, args []string) ([]string, error) {
-	if c == nil {
-		return worktreeFilterOverrides(ctx, dir)
-	}
-	// Only reuse discovery for metadata commands. Commands that can convert
-	// files (including status) must see current branch and worktree filters,
-	// even if a checkout was replaced during a transfer.
-	switch args[0] {
-	case "rev-parse", "config", "ls-files", "ls-tree", "for-each-ref", "symbolic-ref", "check-ref-format", "check-attr",
-		"write-tree", "update-ref", "bundle", "log", "cat-file":
-	case "stash", "worktree":
-		if len(args) < 2 || args[1] != "list" {
-			return worktreeFilterOverrides(ctx, dir)
-		}
-	default:
-		return worktreeFilterOverrides(ctx, dir)
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if overrides, ok := c.filters[dir]; ok {
-		return overrides, nil
-	}
-	overrides, err := worktreeFilterOverrides(ctx, dir)
-	if err == nil {
-		c.filters[dir] = overrides
-	}
-	return overrides, err
 }
 
 // runZapGit runs one Git command in dir with hooks disabled and conversion
@@ -218,7 +188,7 @@ func runZapGitEnv(ctx context.Context, dir string, env map[string]string, args .
 
 func runZapGitStdin(ctx context.Context, dir string, env map[string]string, stdin []byte, args ...string) (*bytes.Buffer, error) {
 	cfg, _ := ctx.Value(zapGitConfigKey{}).(*zapGitConfig)
-	overrides, err := cfg.overrides(ctx, dir, args)
+	overrides, err := workspace.WorktreeFilterOverridesForArgs(ctx, dir, args)
 	if err != nil {
 		return nil, err
 	}
@@ -240,8 +210,8 @@ func runZapGitStdin(ctx context.Context, dir string, env map[string]string, stdi
 	}
 	argv = append(argv, overrides...)
 	argv = append(argv, args...)
-	cmd := exec.CommandContext(ctx, "git", argv...)
-	cmd.Env = append(StableGitEnvironment(os.Environ()),
+	cmd := workspace.GitCommand(ctx, argv...)
+	cmd.Env = append(workspace.StableGitEnvironment(os.Environ()),
 		"LC_ALL=C", "GIT_ATTR_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
 	for key, value := range env {
 		cmd.Env = append(cmd.Env, key+"="+value)
@@ -414,7 +384,7 @@ func zapRefCommands(creates [][2]string, deletes []string) []byte {
 // zapUserExcludesFile resolves the user's core.excludesFile from their real
 // global Git config (GIT_CONFIG_GLOBAL is neutralized in zap's Git calls).
 func zapUserExcludesFile() string {
-	cmd := exec.Command("git", "config", "--global", "--get", "core.excludesFile")
+	cmd := workspace.GitCommand(context.Background(), "config", "--global", "--get", "core.excludesFile")
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	out, err := cmd.Output()
 	if err != nil {

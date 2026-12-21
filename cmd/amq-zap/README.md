@@ -78,12 +78,12 @@ entry on a fresh destination, even an empty roster. The incoming records
 supply the roster and mail. Keep the same seats and sessions in B's
 scope so B can send them back later.
 
-Both workspaces need a [committed scope matching the file on disk](../../internal/workspace/zap_plan.go).
+Both workspaces need a [committed scope matching the file on disk](../../internal/zapworktree/zap_plan.go).
 They can have different absolute paths. For each [repository ID and set
 of worktree paths](prepare_binding.go), B needs its own [local Git anchor](prepare_anchor.go).
 Here `.` means the main checkout. Leave `trees/app` absent on B, on the
 same filesystem as the anchor's Git directory. Keep the incoming branch
-free of [branch conflicts](../../internal/workspace/zap_prepare.go).
+free of [branch conflicts](../../internal/zapworktree/zap_prepare.go).
 
 ### Share open Beads work
 
@@ -116,7 +116,7 @@ Check that the expected open items appear. Repeat the tracker push and
 pull in the direction of each move. Zap does no tracker sync. Its
 [tracker checks](plan_tracker.go) require a local `.beads` directory in
 the registered workspace, inspect `bd --readonly --sandbox --json dolt remote list`
-and check the receiving host's [noninteractive Git access](../../internal/workspace/zap_plan.go).
+and check the receiving host's [noninteractive Git access](../../internal/zapworktree/zap_plan.go).
 Use `git+ssh://`, `ssh://` or `https://` with no password, query or
 fragment. A successful probe alone cannot prove both databases agree.
 
@@ -692,7 +692,7 @@ original paths on the host that surrendered ownership. After the push,
 that is A's `$root` and `$workspace/trees/app`. The separate
 [retained seal](prepare_seal.go) in `$control/seal-TX` records what A
 sent, where `TX` is the push ID. A return checks the portable queue, [worktree set](prepare_return_set.go),
-[HEAD, branch, index and files](../../internal/workspace/zap_identity.go)
+[HEAD, branch, index and files](../../internal/zapworktree/zap_identity.go)
 against that evidence. Restore the exact state at the time of the push,
 including any staged and unstaged changes.
 
@@ -954,14 +954,14 @@ amq-zap worktree import --repo DIR [--worktree ID ...] --at ID=PATH [--at ID=PAT
 ```
 
 Both commands accept `--json` (manifest on stdout). Flags come before the
-artifact path. Without `--worktree`, [export](../../internal/workspace/zap_export.go)
+artifact path. Without `--worktree`, [export](../../internal/zapworktree/zap_export.go)
 includes the main checkout and every registered worktree. It carries each
 selected checkout's committed HEAD, staged index, and working files,
 including untracked files that are not ignored. Selecting `--worktree PATH`
 limits export to the named checkout; repeat the flag to select more than one.
 The source checkouts stay in place. Export prints each worktree's ID and path.
 
-Without `--worktree`, [import](../../internal/workspace/zap_import.go)
+Without `--worktree`, [import](../../internal/zapworktree/zap_import.go)
 processes every entry in the manifest. Select entries by ID or recorded path
 and specify `--at ID=PATH` for **each** selected worktree. The summary prints
 the actual repository-relative destination paths. These standalone commands
