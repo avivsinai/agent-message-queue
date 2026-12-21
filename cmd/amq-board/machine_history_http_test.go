@@ -24,6 +24,17 @@ func mustReadHistoryFixture(t *testing.T) []byte {
 	return data
 }
 
+func historyFixturePass(t *testing.T) *edge.HistoryPass {
+	t.Helper()
+	var legacy struct {
+		Pass *edge.HistoryPass `json:"pass"`
+	}
+	if err := json.Unmarshal(mustReadHistoryFixture(t), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	return legacy.Pass
+}
+
 func TestServeMachineHistoryProjectsVerifiedView(t *testing.T) {
 	t.Parallel()
 	testHTTP := newHistoryViewHTTPTest(t, func(store edge.HistoryViewPersistence) (edge.HistoryViewPersistence, error) {
@@ -33,11 +44,16 @@ func TestServeMachineHistoryProjectsVerifiedView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	pass := historyFixturePass(t)
+	view.Pass = nil
 	data, err := boardusage.EncodeHistoryView(view)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := testHTTP.store.SaveHistoryView(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := testHTTP.store.SaveJournal(edge.Journal{History: pass}); err != nil {
 		t.Fatal(err)
 	}
 	testHTTP.decorate = func(model board.Model) board.Model {

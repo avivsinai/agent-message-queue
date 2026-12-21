@@ -142,11 +142,16 @@ func newHistoryViewHTTPTest(t *testing.T, open func(edge.HistoryViewPersistence)
 	}
 	store := &historyViewReadCounter{HistoryViewPersistence: history.(edge.HistoryViewPersistence), t: t}
 	view := testHistoryView(t, 42)
-	data, err := boardusage.EncodeHistoryView(view)
+	diskView := view
+	diskView.Pass = nil
+	data, err := boardusage.EncodeHistoryView(diskView)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := store.SaveHistoryView(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveJournal(edge.Journal{History: view.Pass}); err != nil {
 		t.Fatal(err)
 	}
 	clock := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
@@ -265,7 +270,9 @@ func TestServeHistoryViewRefreshesByStampAndKeepsLastGood(t *testing.T) {
 	}
 	view.Merge.Stats.Revision++
 	view.SourceTime = view.SourceTime.Add(time.Minute)
-	data, err := boardusage.EncodeHistoryView(*view)
+	diskView := *view
+	diskView.Pass = nil
+	data, err := boardusage.EncodeHistoryView(diskView)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,6 +312,58 @@ func TestServeHistoryViewRefreshesByStampAndKeepsLastGood(t *testing.T) {
 	}
 	if got := historyOpens.Load(); got != 1 {
 		t.Fatalf("history store opened %d times across HTTP reads, want one", got)
+	}
+}
+
+// Regression for PR #2750 review: the watch's steady-state view must not
+// change with pass times, while its consumer must project the newer journal
+// pass onto the retained view.
+func TestHistoryViewIgnoresLegacyPassAndProjectsJournalPass(t *testing.T) {
+	started := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	finished := started.Add(2 * time.Second)
+	legacy := []byte(`{"schema":1,"merge":{"Buckets":[],"Stats":{"Rows":0}},"pass":{"state":"complete","started_at":"2026-12-09T11:00:00Z","finished_at":"2026-12-09T11:00:01Z"},"source_time":"2026-12-09T12:00:00Z","error_codes":[]}`)
+	view, err := boardusage.DecodeHistoryView(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Pass != nil {
+		t.Fatalf("legacy pass survived decode: %+v", view.Pass)
+	}
+	root, err := usagecache.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := root.History()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := history.(edge.HistoryViewPersistence)
+	if err := store.SaveHistoryView(legacy); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveJournal(edge.Journal{History: &edge.HistoryPass{
+		State: "complete", StartedAt: started, FinishedAt: finished,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := loadHistoryView(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Pass == nil || !loaded.Pass.StartedAt.Equal(started) || !loaded.Pass.FinishedAt.Equal(finished) {
+		t.Fatalf("journal pass not projected: %+v", loaded.Pass)
+	}
+	if err := store.SaveJournal(edge.Journal{History: &edge.HistoryPass{
+		State: "partial", StartedAt: started.Add(time.Minute), FinishedAt: finished.Add(time.Minute),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = loadHistoryView(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Pass == nil || loaded.Pass.State != "partial" || !loaded.Pass.FinishedAt.Equal(finished.Add(time.Minute)) {
+		t.Fatalf("updated journal pass not projected: %+v", loaded.Pass)
 	}
 }
 

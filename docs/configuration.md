@@ -434,7 +434,9 @@ remote snapshot. Transcript history lives under `history-v1/`:
   can be retried by a later HTTP probe. The view uses its size and nanosecond
   modification time to avoid unchanged reads and repeated directory opens.
   It never reads transcripts, history indexes, prices, or provider processes
-  for this view.
+  for this view. Collection-pass metadata stays in the history journal, not
+  the view; serving joins it to the verified document. Older views containing
+  a pass remain readable, but their embedded pass is ignored.
   The derived document is not a plan-facts result, project snapshot, or
   sync/remote payload.
 - The independent history journal records `history_publish.at` for each

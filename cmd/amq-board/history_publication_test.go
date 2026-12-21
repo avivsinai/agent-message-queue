@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -149,9 +150,18 @@ func (s *historySpliceCountStore) SaveHistoryViewStream(write func(io.Writer) er
 type countingHistoryStore struct {
 	edge.HistoryViewPersistence
 	recordLoads  int
+	viewReads    int
 	viewSaves    int
 	journalSaves int
 	failSave     bool
+}
+
+func (s *countingHistoryStore) LoadHistoryView() ([]byte, bool, error) {
+	data, found, err := s.HistoryViewPersistence.LoadHistoryView()
+	if err == nil && found {
+		s.viewReads++
+	}
+	return data, found, err
 }
 
 // historyByteStore deliberately exposes only HistoryViewPersistence. The real
@@ -268,18 +278,19 @@ func TestHistoryPublicationVerifiesOnDiskViewWithoutRetainingBuckets(t *testing.
 
 	// 2. Second publish with unchanged index/prices skips record rescan even
 	// when pass timestamps advance.
-	store.recordLoads, store.viewSaves = 0, 0
+	store.recordLoads, store.viewReads, store.viewSaves = 0, 0, 0
 	at = at.Add(time.Minute)
 	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 		t.Fatal(err)
 	}
-	if store.recordLoads != 0 {
-		t.Fatalf("unchanged publish rescanned %d history records; expected 0", store.recordLoads)
+	if store.recordLoads != 0 || store.viewReads != 1 || store.viewSaves != 0 {
+		t.Fatalf("unchanged byte-store publish did work: records=%d reads=%d saves=%d; want one compare read", store.recordLoads, store.viewReads, store.viewSaves)
 	}
 
 	// 3. Externally replaced valid view.json with same revision but wrong buckets
 	// must be detected via raw digest and repaired via fresh merge.
 	tampered := *view
+	tampered.Pass = nil
 	tampered.Merge.Buckets = []boardusage.HistoryBucket{}
 	tampered.Merge.Stats.Rows = 0
 	tamperedBytes, err := boardusage.EncodeHistoryView(tampered)
@@ -457,9 +468,31 @@ func TestHistoryPublicationReleasesMergerBuckets(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.idle {
+				before, found, err := base.LoadHistoryView()
+				if err != nil || !found {
+					t.Fatalf("first view: found=%v err=%v", found, err)
+				}
 				at = at.Add(time.Minute)
 				if err := publisher.publishHistoryView(context.Background(), cfg, fx, publishStore); err != nil {
 					t.Fatal(err)
+				}
+				after, found, err := base.LoadHistoryView()
+				if err != nil || !found || !bytes.Equal(before, after) {
+					t.Fatalf("idle publication rewrote the view: found=%v equal=%v err=%v", found, bytes.Equal(before, after), err)
+				}
+				projected, err := loadHistoryView(base)
+				if err != nil {
+					t.Fatal(err)
+				}
+				journal, err := base.LoadJournal()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if projected.Pass == nil || !reflect.DeepEqual(projected.Pass, journal.History) {
+					t.Fatalf("idle publication projected pass = %+v; journal pass = %+v", projected.Pass, journal.History)
+				}
+				if journal.HistoryPublish == nil || !journal.HistoryPublish.At.Equal(at) {
+					t.Fatalf("idle publication heartbeat = %+v; want %v", journal.HistoryPublish, at)
 				}
 			}
 			if tc.changed {
@@ -537,11 +570,13 @@ func TestHistoryPublicationReleasesMergerBuckets(t *testing.T) {
 						t.Fatal(err)
 					}
 					view.Merge.Stats.Elapsed, full.Stats.Elapsed = 0, 0
-					gotJSON, err := boardusage.EncodeHistoryView(*view)
+					diskView := *view
+					diskView.Pass = nil
+					gotJSON, err := boardusage.EncodeHistoryView(diskView)
 					if err != nil {
 						t.Fatal(err)
 					}
-					fullJSON, err := boardusage.EncodeHistoryView(boardusage.HistoryViewSnapshot{Schema: boardusage.HistoryViewSchema, SourceTime: view.SourceTime, Merge: full, Pass: view.Pass, ErrorCodes: view.ErrorCodes})
+					fullJSON, err := boardusage.EncodeHistoryView(boardusage.HistoryViewSnapshot{Schema: boardusage.HistoryViewSchema, SourceTime: view.SourceTime, Merge: full, ErrorCodes: view.ErrorCodes})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -744,13 +779,16 @@ func TestHistoryPublicationStreamingStoreVerifiesAndRepairsView(t *testing.T) {
 	if secondView.Pass == nil {
 		t.Fatalf("second streamed view missing Pass: %+v", secondView)
 	}
-	wantPass := *secondView.Pass
 
 	// 3. Revision advance with hash-verified on-disk view and LoadJournal failure
-	// skips decoding the previous view yet must still preserve the last good Pass,
+	// skips decoding the previous view yet must still join the journal pass,
 	// publish the new buckets, and record collection_error.
 	line3 := `{"type":"assistant","timestamp":"2026-12-12T10:10:00Z","sessionId":"s1","cwd":"/work/repo","requestId":"req-3","message":{"id":"msg-3","model":"claude-opus-4-6","usage":{"input_tokens":250,"output_tokens":50}}}` + "\n"
 	if err := os.WriteFile(sessionPath, []byte(line1+line2+line3), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	journalBeforeFailure, err := base.LoadJournal()
+	if err != nil {
 		t.Fatal(err)
 	}
 	store.failJournalLoad = true
@@ -766,8 +804,12 @@ func TestHistoryPublicationStreamingStoreVerifiesAndRepairsView(t *testing.T) {
 	if afterJournalFail.Merge.Stats.Revision <= secondView.Merge.Stats.Revision {
 		t.Fatalf("revision did not advance: got %d want > %d", afterJournalFail.Merge.Stats.Revision, secondView.Merge.Stats.Revision)
 	}
-	if afterJournalFail.Pass == nil || !reflect.DeepEqual(*afterJournalFail.Pass, wantPass) {
-		t.Fatalf("view after journal failure lost last good Pass: got=%+v want=%+v", afterJournalFail.Pass, wantPass)
+	journalAfterFailure, err := base.LoadJournal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterJournalFail.Pass == nil || !reflect.DeepEqual(afterJournalFail.Pass, journalAfterFailure.History) || reflect.DeepEqual(afterJournalFail.Pass, journalBeforeFailure.History) {
+		t.Fatalf("view after journal failure did not join the new journal pass: got=%+v journal=%+v previous=%+v", afterJournalFail.Pass, journalAfterFailure.History, journalBeforeFailure.History)
 	}
 	if !slices.Contains(afterJournalFail.ErrorCodes, "collection_error") {
 		t.Fatalf("view after journal failure error codes = %v, want collection_error", afterJournalFail.ErrorCodes)

@@ -104,19 +104,11 @@ func historyPublicationStamp(store edge.HistoryViewPersistence) (historyViewStam
 	return historyViewStamp{present: true, size: size, mtime: mtime}, nil
 }
 
-func readHistoryPublication(store edge.HistoryViewPersistence) (*edge.HistoryPublishAttempt, error) {
+func readHistoryJournal(store edge.HistoryViewPersistence) (edge.Journal, error) {
 	if store == nil {
-		return nil, nil
+		return edge.Journal{}, nil
 	}
-	journal, err := store.LoadJournal()
-	if err != nil {
-		return nil, err
-	}
-	if journal.HistoryPublish == nil {
-		return nil, nil
-	}
-	status := *journal.HistoryPublish
-	return &status, nil
+	return store.LoadJournal()
 }
 
 func (c *serveSnapshot) historyMatches() bool {
@@ -264,9 +256,13 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 				snapshot = c.model.MachineHistoryData
 			}
 		}
-		publication, publicationErr := readHistoryPublication(store)
+		journal, publicationErr := readHistoryJournal(store)
+		publication := journal.HistoryPublish
 		if publicationErr == nil && store != nil {
 			c.historyPublication = publication
+			if snapshot != nil {
+				snapshot.Pass = journal.History
+			}
 		} else if publication == nil {
 			publication = c.historyPublication
 		}

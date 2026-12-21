@@ -108,6 +108,11 @@ func loadHistoryView(store edge.HistoryViewPersistence) (*boardusage.HistoryView
 	if err != nil {
 		return nil, errors.New("history view is invalid")
 	}
+	journal, err := store.LoadJournal()
+	if err != nil {
+		return nil, err
+	}
+	view.Pass = journal.History
 	return &view, nil
 }
 
@@ -142,7 +147,7 @@ func historyViewUnchanged(previous *boardusage.HistoryViewSnapshot, next boardus
 	a, b := previous.Merge.Stats, next.Merge.Stats
 	return a.Revision == b.Revision && a.Rows == b.Rows && a.Pending == b.Pending && a.More == b.More &&
 		a.Full == b.Full && a.UnindexedFiles == b.UnindexedFiles &&
-		reflect.DeepEqual(previous.Merge.Buckets, next.Merge.Buckets) && reflect.DeepEqual(previous.Pass, next.Pass) &&
+		reflect.DeepEqual(previous.Merge.Buckets, next.Merge.Buckets) &&
 		slices.Equal(previous.ErrorCodes, next.ErrorCodes)
 }
 
@@ -229,7 +234,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	if verifiedOnDisk && indexUnchanged && journalErr == nil {
 		pass := journal.History
 		codes := historyPublicationCodes(pass, nil, nil, nil)
-		if reflect.DeepEqual(p.lastPass, pass) && slices.Equal(p.lastCodes, codes) {
+		if slices.Equal(p.lastCodes, codes) {
 			p.commitMerger(p.lastStats.Revision)
 			return recordHistoryPublishAttempt(store, journal, nil, at, nil)
 		}
@@ -341,7 +346,6 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	next := boardusage.HistoryViewSnapshot{
 		Schema:     boardusage.HistoryViewSchema,
 		Merge:      merge,
-		Pass:       pass,
 		SourceTime: at,
 		ErrorCodes: historyPublicationCodes(pass, mergeErr, journalErr, previousErr),
 	}

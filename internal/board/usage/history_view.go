@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	HistoryViewSchema = 1
+	HistoryViewSchema = 2
 	// HistoryPublishInterval is the idle watch's history publication cadence.
 	HistoryPublishInterval = 10 * time.Minute
 )
@@ -22,11 +22,12 @@ const (
 // HistoryViewSnapshot is the derived local document shared by watch and
 // serve processes. It is not a project snapshot or plan-facts payload.
 // Cwd and Session stay inside the private history store; board projections
-// replace them with project labels, seat labels, and opaque IDs.
+// replace them with project labels, seat labels, and opaque IDs. Pass is
+// journal-owned and joined by the consumer; it is never persisted in a view.
 type HistoryViewSnapshot struct {
 	Schema     int               `json:"schema"`
 	Merge      HistoryMerge      `json:"merge"`
-	Pass       *edge.HistoryPass `json:"pass,omitempty"`
+	Pass       *edge.HistoryPass `json:"-"`
 	SourceTime time.Time         `json:"source_time"`
 	ErrorCodes []string          `json:"error_codes"`
 }
@@ -34,6 +35,9 @@ type HistoryViewSnapshot struct {
 // ValidateHistoryView rejects a partial or invalid view before it replaces a
 // last-good file. It does not scan records or alter the index.
 func ValidateHistoryView(view HistoryViewSnapshot) error {
+	if view.Pass != nil {
+		return errors.New("history view: pass belongs in the journal")
+	}
 	if view.Schema != HistoryViewSchema {
 		return errors.New("history view: unknown schema")
 	}
@@ -42,11 +46,6 @@ func ValidateHistoryView(view HistoryViewSnapshot) error {
 	}
 	if view.Merge.Stats.Rows < 0 || view.Merge.Stats.Rows > 0 && len(view.Merge.Buckets) == 0 {
 		return errors.New("history view: invalid response count")
-	}
-	if view.Pass != nil {
-		if err := view.Pass.Validate(); err != nil {
-			return err
-		}
 	}
 	for _, code := range view.ErrorCodes {
 		switch code {
@@ -81,6 +80,21 @@ func DecodeHistoryView(data []byte) (HistoryViewSnapshot, error) {
 	if err := json.Unmarshal(data, &view); err != nil {
 		return HistoryViewSnapshot{}, err
 	}
+	if view.Schema == 1 {
+		var legacy struct {
+			Pass *edge.HistoryPass `json:"pass"`
+		}
+		if err := json.Unmarshal(data, &legacy); err != nil {
+			return HistoryViewSnapshot{}, err
+		}
+		view.Pass = legacy.Pass
+	}
+	if view.Schema != HistoryViewSchema && view.Schema != 1 {
+		return HistoryViewSnapshot{}, errors.New("history view: unknown schema")
+	}
+	view.Schema = HistoryViewSchema
+	// The journal owns pass state, including state read from legacy views.
+	view.Pass = nil
 	if err := ValidateHistoryView(view); err != nil {
 		return HistoryViewSnapshot{}, err
 	}
