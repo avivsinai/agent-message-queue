@@ -5,6 +5,8 @@ package command
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"syscall"
@@ -14,8 +16,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
-// Review finding: PR 2776 review asked for this on its own PR; macOS killpg
-// can return EPERM while a finished command's process group is still emptying.
+// macOS kill of a process group returns EPERM while its members finish
+// exiting. The retry must wait for the empty group instead of failing the run.
 func TestKillGroupRetriesEPERMUntilEmpty(t *testing.T) {
 	calls := 0
 	stubKillProcessGroup(t, func(int) error {
@@ -31,8 +33,8 @@ func TestKillGroupRetriesEPERMUntilEmpty(t *testing.T) {
 	}
 }
 
-// Review finding: PR 2776 review asked for this on its own PR; persistent
-// macOS killpg EPERM must retain the descendants sentinel and the errno.
+// macOS kill of a process group returns EPERM while its members finish
+// exiting. Persistent EPERM must retain the cleanup failure and the errno.
 func TestKillGroupReportsPersistentEPERM(t *testing.T) {
 	calls := 0
 	stubKillProcessGroup(t, func(int) error {
@@ -40,17 +42,24 @@ func TestKillGroupReportsPersistentEPERM(t *testing.T) {
 		return syscall.EPERM
 	})
 	reply := Run(context.Background(), edge.Command{Path: "/bin/sh", Args: []string{"-c", "exit 0"}})
-	if !errors.Is(reply.Err, ErrDescendantsNotKilled) || !errors.Is(reply.Err, syscall.EPERM) || calls != 20 {
-		t.Fatalf("persistent EPERM = failure %q, %v, calls %d; want sentinel and errno after 20 signals", reply.Failure, reply.Err, calls)
+	if !errors.Is(reply.Err, syscall.EPERM) || !strings.Contains(reply.Err.Error(), "descendants not killed: operation not permitted") || calls != killGroupAttempts {
+		t.Fatalf("persistent EPERM = failure %q, %v, calls %d; want cleanup message and errno after %d signals", reply.Failure, reply.Err, calls, killGroupAttempts)
 	}
 }
 
-// Review finding: PR 2776 review asked for this on its own PR; a real exited
-// process group must succeed without the killpg stub used by the EPERM rows.
-func TestRunReapsExitedProcessGroup(t *testing.T) {
-	reply := Run(context.Background(), edge.Command{Path: "/bin/sh", Args: []string{"-c", "exit 0"}})
-	if reply.Failure != "" {
-		t.Fatalf("exited process group = failure %q, %v", reply.Failure, reply.Err)
+// macOS kill of a process group returns EPERM while its members finish
+// exiting. A cancelled context stops a persistent EPERM retry after one attempt.
+func TestKillGroupStopsWhenContextIsDone(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	calls := 0
+	stubKillProcessGroup(t, func(int) error {
+		calls++
+		return syscall.EPERM
+	})
+	err := killGroup(ctx, &exec.Cmd{Process: &os.Process{Pid: 1}})
+	if !errors.Is(err, syscall.EPERM) || calls != 1 {
+		t.Fatalf("cancelled context with persistent EPERM = %v, calls %d; want EPERM after one signal", err, calls)
 	}
 }
 

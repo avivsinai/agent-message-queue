@@ -3,6 +3,7 @@
 package command
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -32,6 +33,7 @@ const (
 	killGroupRetryDelay = 10 * time.Millisecond
 )
 
+// killProcessGroup is a fault seam that only tests replace.
 var killProcessGroup = func(pgid int) error {
 	return syscall.Kill(-pgid, syscall.SIGKILL)
 }
@@ -40,8 +42,10 @@ var killProcessGroup = func(pgid int) error {
 // child was reaped. A process group id stays reserved while any member
 // lives, so the signal reaches only descendants still in the child's group;
 // an empty group answers ESRCH, which is success. Descendants are not the
-// runner's children: their parent of last resort reaps them.
-func killGroup(cmd *exec.Cmd) error {
+// runner's children: their parent of last resort reaps them. On macOS, EPERM
+// is retried for up to killGroupAttempts attempts with killGroupRetryDelay
+// between attempts while exiting members leave.
+func killGroup(ctx context.Context, cmd *exec.Cmd) error {
 	var err error
 	for attempt := 0; attempt < killGroupAttempts; attempt++ {
 		err = killProcessGroup(cmd.Process.Pid)
@@ -55,7 +59,11 @@ func killGroup(cmd *exec.Cmd) error {
 		// those members a short bound to leave the group before reporting
 		// uncertain descendants.
 		if attempt < killGroupAttempts-1 {
-			time.Sleep(killGroupRetryDelay)
+			select {
+			case <-ctx.Done():
+				return err
+			case <-time.After(killGroupRetryDelay):
+			}
 		}
 	}
 	return err
