@@ -95,7 +95,9 @@ func runCoopPromptCodex(stdin io.Reader, w io.Writer) error {
 	if err != nil {
 		return nil
 	}
-	_ = writeCodexSeatStatus(root, me, in.SessionID, "running")
+	if in.AgentID == "" && in.AgentType == "" {
+		_ = writeCodexSeatStatus(root, me, in.SessionID, "running")
+	}
 	publishCodexLaunchThread(ownIdentity, in.SessionID, in.AgentID, in.AgentType, nil)
 	writeCoopPromptFor(w, in.Prompt, root, me, session)
 	return nil

@@ -207,7 +207,9 @@ output, setup preview digests, plan digests, and trust digests do not change.
   Codex uses the existing user-level co-op prompt and Stop hooks. Those hooks
   must already be installed and approved in `$CODEX_HOME/hooks.json`; without
   them Codex reports no seat status. The switch changes no hook bytes, hook
-  trust, or provider argv.
+  trust, or provider argv. Adding it changes `env_overlay` and the plan trust
+  digest, so the first unattended launch returns `untrusted_config_digest`
+  until the owner confirms the declaration.
 - `features` may request `seat_status_warning_v1`. With that feature,
   `observations[].warning` reports a turn-status activation failure. Without
   it, the field is absent so released strict readers keep the same result

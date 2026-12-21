@@ -505,8 +505,8 @@ status. The switch does not change the hook commands, hook trust, provider
 argv, or launch plan arguments. A prompt marks the seat running and Stop marks
 it idle.
 
-Adding the opt-in key changes the Claude launch plan and requires trust
-confirmation for that declaration. An unattended launch returns
+Adding the opt-in key changes the Claude or Codex launch plan and requires
+trust confirmation for that declaration. The first unattended launch returns
 `untrusted_config_digest` until the owner confirms it. See
 [Claude launch plan trust](launch-api.md#claude-launch-plan-trust-and-preview-placeholder).
 
