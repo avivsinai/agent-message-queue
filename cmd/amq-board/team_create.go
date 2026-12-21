@@ -1252,7 +1252,6 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 			return result
 		}
 		var refused bool
-		decisions = nil
 		decisions, refused, err = teamDecisions(prepared, q)
 		if err != nil {
 			return teamCreateFailure(result, teamLaunchPrepared, err.Error(), err)
