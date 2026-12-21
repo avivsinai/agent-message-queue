@@ -1,13 +1,6 @@
 package fsq
 
-import (
-	"errors"
-	"sync"
-)
-
-// ErrWriteUnadmitted is returned by a registered write guard when a queue
-// write targets a fenced root without admission.
-var ErrWriteUnadmitted = errors.New("write unadmitted")
+import "sync"
 
 // WriteGuardFunc gates a queue write under root and returns a release hook
 // invoked after the durable mutation finishes.
@@ -18,12 +11,19 @@ var (
 	writeGuardFn WriteGuardFunc
 )
 
-// RegisterWriteGuard installs a process-wide write guard checked before queue
-// mutations. Passing nil clears the guard.
+// RegisterWriteGuard installs the process-wide write guard checked before queue
+// mutations. It may be called at most once with a non-nil guard; passing nil or
+// calling it twice panics. If no guard is registered, writes are not fenced.
 func RegisterWriteGuard(fn WriteGuardFunc) {
+	if fn == nil {
+		panic("fsq: RegisterWriteGuard guard is nil")
+	}
 	writeGuardMu.Lock()
+	defer writeGuardMu.Unlock()
+	if writeGuardFn != nil {
+		panic("fsq: RegisterWriteGuard called twice")
+	}
 	writeGuardFn = fn
-	writeGuardMu.Unlock()
 }
 
 func noWriteGuardRelease() {}

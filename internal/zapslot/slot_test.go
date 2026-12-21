@@ -186,7 +186,7 @@ func TestSlotRemoveRetainsReplacementIndex(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- Remove(s.Env) }()
 	// A restored index is not the record Remove originally loaded.
-	index, err := SlotIndex(s.Env)
+	index, err := slotIndex(s.Env)
 	if err != nil {
 		t.Fatal(err)
 	}

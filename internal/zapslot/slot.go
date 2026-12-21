@@ -145,7 +145,7 @@ func loadControl(control string) (Slot, error) {
 
 // List returns registered environments in stable name order.
 func List() ([]Slot, error) {
-	dir, exists, err := SlotsDir()
+	dir, exists, err := slotsDir()
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +186,7 @@ func publishIndex(env, control string, retired bool) error {
 	if err != nil {
 		return err
 	}
-	return WriteIndex(env, entry)
+	return writeIndex(env, entry)
 }
 
 // Add writes the slot before the binding commit and its index afterward,
@@ -268,10 +268,10 @@ func Remove(env string) error {
 			if _, err := zaptx.Observe(marker, g); err != nil {
 				return fmt.Errorf("SLOT_NOT_REMOVABLE: a transaction is in flight or its journal is unreadable: %w", err)
 			}
-			if err := RemoveIndex(env); err != nil {
+			if err := removeIndex(env); err != nil {
 				return err
 			}
-			index, err := SlotIndex(env)
+			index, err := slotIndex(env)
 			if err != nil {
 				return err
 			}

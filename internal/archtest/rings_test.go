@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -100,16 +101,84 @@ func TestJSONKeysHasNoModuleDependencies(t *testing.T) {
 	}
 }
 
-func TestZapfenceImportsOnlyFSQ(t *testing.T) {
-	deps := loadImportGraph(t).deps[module+"/internal/zapfence"]
-	if len(deps) != 1 || deps[0] != module+"/internal/fsq" {
-		t.Errorf("internal/zapfence must import only internal/fsq, imports %v", deps)
+func TestZapfenceImportsOnlyFSQAndExitcode(t *testing.T) {
+	deps := slices.Clone(loadImportGraph(t).deps[module+"/internal/zapfence"])
+	slices.Sort(deps)
+	want := []string{module + "/internal/exitcode", module + "/internal/fsq"}
+	if !slices.Equal(deps, want) {
+		t.Errorf("internal/zapfence must import only %v, imports %v", want, deps)
 	}
 }
 
-// Literal Git commands use os/exec or the board's argv-based runner. Limit
-// the board to the read operations it needs to discover repository facts.
+// TestQueueWritingMainsRegisterZapfence ensures every binary that reaches
+// internal/fsq directly imports internal/zapfence and registers the storage
+// write guard. Any exception must be listed explicitly with its reason.
+func TestQueueWritingMainsRegisterZapfence(t *testing.T) {
+	exceptions := map[string]string{
+		module + "/cmd/amq-owner-sign": "only calls unguarded WriteFileAtomicFollowLinks for owner grant/bundle files; never writes queue slots",
+	}
+	graph := loadImportGraph(t)
+	root := filepath.Join("..", "..")
+	fsqPkg := module + "/internal/fsq"
+	zapfencePkg := module + "/internal/zapfence"
+	for pkg := range graph.deps {
+		if !strings.HasPrefix(pkg, module+"/cmd/") {
+			continue
+		}
+		if graph.chain(pkg, fsqPkg) == nil {
+			continue
+		}
+		if _, exempt := exceptions[pkg]; exempt {
+			continue
+		}
+		if !slices.Contains(graph.deps[pkg], zapfencePkg) {
+			t.Errorf("%s reaches internal/fsq without directly importing internal/zapfence", pkg)
+			continue
+		}
+		relDir := strings.TrimPrefix(pkg, module+"/")
+		registered := false
+		for _, path := range graph.files {
+			if filepath.ToSlash(filepath.Dir(path)) != relDir {
+				continue
+			}
+			fset := token.NewFileSet()
+			file, err := parser.ParseFile(fset, filepath.Join(root, path), nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			names := importLocalNames(file, zapfencePkg)
+			if len(names) == 0 {
+				continue
+			}
+			ast.Inspect(file, func(node ast.Node) bool {
+				call, ok := node.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "Register" {
+					return true
+				}
+				if id, ok := sel.X.(*ast.Ident); ok && names[id.Name] {
+					registered = true
+				}
+				return true
+			})
+		}
+		if !registered {
+			t.Errorf("%s imports internal/zapfence without calling zapfence.Register()", pkg)
+		}
+	}
+}
+
+// Literal Git commands use os/exec or the board's argv-based runner, and
+// workspace.GitCommand is reserved for internal/zapworktree. Limit the board
+// to the read operations it needs to discover repository facts.
 func TestGitCommandsBelongToWorkspace(t *testing.T) {
+	workspacePkg := module + "/internal/workspace"
+	gitRunnerAllowlist := map[string]bool{
+		"internal/zapworktree": true,
+	}
 	root := filepath.Join("..", "..")
 	for _, path := range loadImportGraph(t).files {
 		pkg := filepath.ToSlash(filepath.Dir(path))
@@ -121,7 +190,18 @@ func TestGitCommandsBelongToWorkspace(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		workspaceNames := importLocalNames(file, workspacePkg)
+		for _, spec := range file.Imports {
+			if imp, err := strconv.Unquote(spec.Path.Value); err == nil && imp == workspacePkg && spec.Name != nil && spec.Name.Name == "." && !gitRunnerAllowlist[pkg] {
+				t.Errorf("%s: dot-import of internal/workspace outside internal/zapworktree", fset.Position(spec.Pos()))
+			}
+		}
 		ast.Inspect(file, func(node ast.Node) bool {
+			if sel, ok := node.(*ast.SelectorExpr); ok && sel.Sel.Name == "GitCommand" {
+				if id, ok := sel.X.(*ast.Ident); ok && workspaceNames[id.Name] && !gitRunnerAllowlist[pkg] {
+					t.Errorf("%s: workspace.GitCommand outside internal/zapworktree", fset.Position(node.Pos()))
+				}
+			}
 			var argv []ast.Expr
 			switch n := node.(type) {
 			case *ast.CallExpr:
@@ -160,6 +240,24 @@ func TestGitCommandsBelongToWorkspace(t *testing.T) {
 			return true
 		})
 	}
+}
+
+func importLocalNames(file *ast.File, target string) map[string]bool {
+	names := map[string]bool{}
+	for _, spec := range file.Imports {
+		imp, err := strconv.Unquote(spec.Path.Value)
+		if err != nil || imp != target {
+			continue
+		}
+		if spec.Name != nil {
+			if spec.Name.Name != "_" && spec.Name.Name != "." {
+				names[spec.Name.Name] = true
+			}
+			continue
+		}
+		names[filepath.Base(target)] = true
+	}
+	return names
 }
 
 func literalString(expr ast.Expr) string {

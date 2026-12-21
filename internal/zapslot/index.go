@@ -11,9 +11,9 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
-// SlotsDir returns the host's slot registry. The boolean is false when
+// slotsDir returns the host's slot registry. The boolean is false when
 // AMQ's home is absent; listing does not create it.
-func SlotsDir() (string, bool, error) {
+func slotsDir() (string, bool, error) {
 	dir, err := amqhome.Dir()
 	if err != nil {
 		return "", false, err
@@ -28,12 +28,12 @@ func SlotsDir() (string, bool, error) {
 	return filepath.Join(dir, "zap", "slots"), true, nil
 }
 
-// SlotIndex is the host-local index entry for one named zap environment.
-func SlotIndex(env string) (string, error) {
+// slotIndex is the host-local index entry for one named zap environment.
+func slotIndex(env string) (string, error) {
 	if err := ValidateEnv(env); err != nil {
 		return "", err
 	}
-	dir, exists, err := SlotsDir()
+	dir, exists, err := slotsDir()
 	if err != nil || !exists {
 		return "", err
 	}
@@ -93,7 +93,7 @@ func zapStateRoot() (*fsq.DeliveryRoot, error) {
 
 // ReadIndex reads a bounded no-follow index and reports its presence.
 func ReadIndex(env string) (data []byte, present bool, err error) {
-	path, err := SlotIndex(env)
+	path, err := slotIndex(env)
 	if err != nil {
 		return nil, false, err
 	}
@@ -104,8 +104,8 @@ func ReadIndex(env string) (data []byte, present bool, err error) {
 	return raw, err == nil, err
 }
 
-// WriteIndex atomically publishes through a no-follow state root.
-func WriteIndex(env string, data []byte) error {
+// writeIndex atomically publishes through a no-follow state root.
+func writeIndex(env string, data []byte) error {
 	if err := ValidateEnv(env); err != nil {
 		return err
 	}
@@ -118,9 +118,9 @@ func WriteIndex(env string, data []byte) error {
 	return err
 }
 
-// RemoveIndex removes the current index. The caller holds the environment
+// removeIndex removes the current index. The caller holds the environment
 // lock and has revalidated its identity before removal.
-func RemoveIndex(env string) error {
+func removeIndex(env string) error {
 	if err := ValidateEnv(env); err != nil {
 		return err
 	}

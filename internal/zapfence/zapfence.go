@@ -13,6 +13,7 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
@@ -20,13 +21,15 @@ type unadmittedError struct{}
 
 func (unadmittedError) Error() string { return "ZAP_UNADMITTED" }
 
-func (unadmittedError) Is(target error) bool { return target == fsq.ErrWriteUnadmitted }
+func (unadmittedError) Is(target error) bool { return target == exitcode.ErrWriteUnadmitted }
 
 // ErrUnadmitted is returned when a write targets a registered zap slot
 // but the calling process holds no admission for that slot's family base.
 var ErrUnadmitted error = unadmittedError{}
 
-func init() {
+// Register installs Guard as the process-wide fsq write guard. Every binary
+// that writes to a queue calls Register explicitly during startup.
+func Register() {
 	fsq.RegisterWriteGuard(Guard)
 }
 

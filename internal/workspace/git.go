@@ -75,7 +75,7 @@ func WorktreeFilterOverridesForArgs(ctx context.Context, dir string, args []stri
 	}
 	// Only reuse discovery for metadata commands. Commands that can convert
 	// files (including status) must see current branch and worktree filters,
-	// even if a checkout was replaced during a transfer.
+	// even if a checkout is replaced during the command.
 	switch args[0] {
 	case "rev-parse", "config", "ls-files", "ls-tree", "for-each-ref", "symbolic-ref", "check-ref-format", "check-attr",
 		"write-tree", "update-ref", "bundle", "log", "cat-file":

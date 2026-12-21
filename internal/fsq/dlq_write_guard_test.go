@@ -27,12 +27,16 @@ func TestMoveToDLQHoldsWriteGuardAcrossSourceRemove(t *testing.T) {
 	heldAtRemove := false
 	writeGuardMu.Lock()
 	prevGuard := writeGuardFn
-	writeGuardMu.Unlock()
-	RegisterWriteGuard(func(string) (func(), error) {
+	writeGuardFn = func(string) (func(), error) {
 		depth++
 		return func() { depth-- }, nil
+	}
+	writeGuardMu.Unlock()
+	t.Cleanup(func() {
+		writeGuardMu.Lock()
+		writeGuardFn = prevGuard
+		writeGuardMu.Unlock()
 	})
-	t.Cleanup(func() { RegisterWriteGuard(prevGuard) })
 
 	old := removeDLQSource
 	t.Cleanup(func() { removeDLQSource = old })
