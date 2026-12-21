@@ -113,7 +113,7 @@ func seedAdditionalDeliveryPromise(t *testing.T, root, eventID string) (string, 
 
 func TestInstructionPromiseEvidenceProposesLandedCommit(t *testing.T) {
 	t.Setenv("AM_ME", "")
-	root, id, _ := seedInstructionPromiseCLI(t)
+	root, id, current := seedInstructionPromiseCLI(t)
 	repo := newDeliveryEvidenceRepo(t)
 	delivered := commitDeliveryEvidence(t, repo, "feat: standing delivery", id)
 	runDeliveryEvidenceGit(t, repo, "checkout", "--quiet", "-b", "merge-side")
@@ -166,9 +166,19 @@ func TestInstructionPromiseEvidenceProposesLandedCommit(t *testing.T) {
 	runDeliveryEvidenceGit(t, sha256Repo, "config", "user.name", "Delivery Test")
 	runDeliveryEvidenceGit(t, sha256Repo, "config", "user.email", "delivery@example.invalid")
 	runDeliveryEvidenceGit(t, sha256Repo, "config", "maintenance.auto", "false")
-	commitDeliveryEvidence(t, sha256Repo, "sha256 base", "")
+	sha256Commit := commitDeliveryEvidence(t, sha256Repo, "sha256 base", "")
 	if _, err := runDeliveryEvidenceList(t, root, sha256Repo); err == nil || !strings.Contains(err.Error(), "uses SHA-256 commits") {
 		t.Fatalf("SHA-256 repository error = %v", err)
+	}
+	if _, _, err := captureEnvOutput(t, func() error {
+		return runInstruction([]string{"promise", "close", "--root", root, "--me", "lead", "--expected", current,
+			"--repo", sha256Repo, "--base", "main", "--delivers", sha256Commit, "--json", id, "1"})
+	}); err == nil || !strings.Contains(err.Error(), "uses SHA-256 commits") {
+		t.Fatalf("SHA-256 close error = %v", err)
+	}
+	_, lifecycle, err := instruction.Project(openInstructionTestRoot(t, root), "", id)
+	if err != nil || lifecycle.CurrentID != current || lifecycle.Promises[0].State != instruction.PromiseStateOpen {
+		t.Fatalf("SHA-256 close changed lifecycle: %#v, %v", lifecycle, err)
 	}
 
 	// Review finding: PR 2794 review found every Git failure became
@@ -289,6 +299,30 @@ func TestInstructionPromiseCloseRevalidatesDelivery(t *testing.T) {
 	}
 	if result.Lifecycle.State != instruction.StateOpen {
 		t.Fatalf("closing a promise resolved the instruction: %q", result.Lifecycle.State)
+	}
+}
+
+// Review finding: PR 2794 review found that an oversized valid subject made
+// close exceed the promise text limit instead of recording bounded evidence.
+func TestInstructionPromiseCloseBoundsLongSubjectProof(t *testing.T) {
+	t.Setenv("AM_ME", "")
+	fixture := newDeliveryCloseFixture(t)
+	sha := commitDeliveryEvidence(t, fixture.repo, strings.Repeat("e", 70<<10), fixture.id)
+	stdout, _, err := captureEnvOutput(t, func() error {
+		return runInstruction([]string{"promise", "close", "--root", fixture.root, "--me", "lead", "--expected", fixture.current,
+			"--repo", fixture.repo, "--base", "main", "--delivers", sha, "--json", fixture.id, "1"})
+	})
+	if err != nil {
+		t.Fatalf("close with oversized subject: %v", err)
+	}
+	var result instructionMutationResult
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatal(err)
+	}
+	reason := result.Lifecycle.Promises[0].CloseReason
+	if len(reason) > 64<<10 || !strings.HasSuffix(reason, "…\"") ||
+		!strings.Contains(reason, sha) || !strings.Contains(reason, "on main") {
+		t.Fatalf("bounded close reason has %d bytes and suffix %q", len(reason), reason[len(reason)-8:])
 	}
 }
 

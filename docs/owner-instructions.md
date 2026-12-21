@@ -474,8 +474,10 @@ The assignee confirms a proposal with `promise close --delivers
 are valid only with `--delivers`. The writer revalidates the commit, trailer,
 reachability, later reverts, and single open promise before the normal
 lifecycle compare-and-swap. `close_reason` stores the full commit ID, base name,
-and whole subject as the assignee's delivery claim, not independent proof that the
-work landed. No automatic close path exists.
+and subject as the assignee's delivery claim, not independent proof that the
+work landed. A subject stays whole unless it would exceed the 64 KiB promise
+text limit; a longer subject ends at a rune boundary with `…`. No automatic
+close path exists.
 
 Each re-date requires a reason and appends the previous due time to history.
 From the third re-date onward, the reader requires a non-empty escalation ID

@@ -93,6 +93,9 @@ func ResolveDeliveryCommit(ctx context.Context, repo, ref string) (string, error
 
 // ReadDeliveryCommit reads the exact metadata used to evaluate a Delivers trailer.
 func ReadDeliveryCommit(ctx context.Context, repo, ref string) (DeliveryCommit, error) {
+	if len(ref) == 64 && validWorktreeCommit(ref) {
+		return DeliveryCommit{}, &WorktreeError{Code: DeliverySHA256Unsupported, Detail: "SHA-256 delivery commits are unsupported"}
+	}
 	if !validDeliveryCommit(ref) {
 		return DeliveryCommit{}, &WorktreeError{Code: DeliveryCommitInvalid, Detail: "delivery commit must be a full SHA-1 commit ID"}
 	}

@@ -68,12 +68,29 @@ func deliveryCommitMatches(commit workspace.DeliveryCommit, base, instructionID 
 }
 
 func deliveryProof(commit workspace.DeliveryCommit, base string) string {
-	return fmt.Sprintf("commit %s on %s %q", commit.SHA, base, strings.Map(func(r rune) rune {
+	subject := strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return ' '
 		}
 		return r
-	}, commit.Subject))
+	}, commit.Subject)
+	format := func(value string) string {
+		return fmt.Sprintf("commit %s on %s %q", commit.SHA, base, value)
+	}
+	if proof := format(subject); len(proof) <= instruction.MaxPromiseTextBytes {
+		return proof
+	}
+	runes := []rune(subject)
+	low, high := 0, len(runes)
+	for low < high {
+		middle := (low + high + 1) / 2
+		if len(format(string(runes[:middle])+"…")) <= instruction.MaxPromiseTextBytes {
+			low = middle
+		} else {
+			high = middle - 1
+		}
+	}
+	return format(string(runes[:low]) + "…")
 }
 
 func verifyDeliveryClose(root *fsq.DeliveryRoot, namespace, id string, number int, delivery instructionPromiseDelivery) (string, error) {
