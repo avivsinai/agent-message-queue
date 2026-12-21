@@ -48,6 +48,9 @@ type NotifyPlan struct {
 	// SuppressPRReadiness holds merge-readiness alerts while a queued source
 	// acquisition can change terminal PR state. Other floor checks still run.
 	SuppressPRReadiness bool
+	// EvaluateOnly produces the floor report without delivering notices or
+	// changing the delivered-notice ledger. The daily digest uses this path.
+	EvaluateOnly bool
 	// DispatchNext is the command layer's fresh project dispatch.lead fact.
 	// It selects only the idle-seat remedy, not the availability of work.
 	DispatchNext bool
@@ -183,6 +186,9 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				report.Problems, report.Err = CheckDispatchWithDisk(report.Model, plan.Config, report.Model.GeneratedAt, plan.DispatchNext, plan.DiskFree(plan.Store.BaseRoot))
 			}
 			report.Evaluated = readErr == nil
+		}
+		if plan.EvaluateOnly {
+			return nil
 		}
 		delivered, err := plan.Store.readDelivered()
 		if err != nil {

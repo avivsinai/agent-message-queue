@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -79,11 +80,28 @@ func newDailyDigestTestNotifier(t *testing.T, session ...string) (*dailyDigestNo
 	if len(session) > 0 {
 		queueRoot = filepath.Join(root, session[0])
 	}
-	environment := []string{"HOME=" + home, "USERPROFILE=" + home, "PATH=" + os.Getenv("PATH"), "AM_ROOT=" + queueRoot, "AMQ_NO_UPDATE_CHECK=1"}
-	cmd := exec.Command(exe, "init", "--root", queueRoot, "--agents", "observer,lead")
+	environment := []string{"HOME=" + home, "USERPROFILE=" + home, "PATH=" + os.Getenv("PATH"), "AM_ROOT=" + root, "AMQ_NO_UPDATE_CHECK=1"}
+	cmd := exec.Command(exe, "init", "--root", root, "--agents", "observer,lead,dispatch")
 	cmd.Env = environment
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("init digest queue: %v: %s", err, out)
+	}
+	if len(session) > 0 {
+		cmd = exec.Command(exe, "session", "create", session[0], "--root", root)
+		cmd.Env = environment
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("create digest session: %v: %s", err, out)
+		}
+		for i, entry := range environment {
+			if strings.HasPrefix(entry, "AM_ROOT=") {
+				environment[i] = "AM_ROOT=" + queueRoot
+			}
+		}
+		cmd = exec.Command(exe, "init", "--root", queueRoot, "--agents", "observer,lead,dispatch")
+		cmd.Env = environment
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("init digest child queue: %v: %s", err, out)
+		}
 	}
 	storeDir := filepath.Join(queueRoot, "board-test")
 	if err := os.Mkdir(storeDir, 0o700); err != nil {
@@ -155,6 +173,72 @@ func TestDailyDigestRealSendDedupesAcrossRestart(t *testing.T) {
 	}
 }
 
+func TestDailyDigestInfersCoordinatorAcrossSessions(t *testing.T) {
+	team := newTeamCreateTestEnvWithMode(t, "")
+	n, _, log := newDailyDigestTestNotifier(t, "source")
+	n.recipients = nil
+	runner := n.env.Run.(execRunner)
+	hub := filepath.Join(n.store.BaseRoot, "operations")
+	cmd := exec.Command(runner.amqExe, "session", "create", "operations", "--root", n.store.BaseRoot)
+	cmd.Env = runner.amqEnv
+	for i, entry := range cmd.Env {
+		if strings.HasPrefix(entry, "AM_ROOT=") {
+			cmd.Env[i] = "AM_ROOT=" + n.store.BaseRoot
+		}
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("create coordinator session: %v: %s", err, out)
+	}
+	cmd = exec.Command(runner.amqExe, "init", "--root", hub, "--agents", "dispatch")
+	cmd.Env = runner.amqEnv
+	for i, entry := range cmd.Env {
+		if strings.HasPrefix(entry, "AM_ROOT=") {
+			cmd.Env[i] = "AM_ROOT=" + hub
+		}
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("init coordinator queue: %v: %s", err, out)
+	}
+	sourceID, err := fsq.StableTreeIdentity(digestOutboxRoot(n))
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseID, err := fsq.StableTreeIdentity(n.store.BaseRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.amqEnv = append(runner.amqEnv, "AM_ROOT="+digestOutboxRoot(n), "AM_ROOT_ID="+sourceID,
+		"AM_BASE_ROOT="+n.store.BaseRoot, "AM_BASE_ROOT_ID="+baseID, "AM_SESSION=source", "AM_ME=observer")
+	n.env.Run = runner
+	cfg := board.Config{DailyDigest: "06:30"}
+	report := board.NotifyReport{Evaluated: true, State: team.state, Problems: []board.Problem{{Kind: board.ProblemPromiseOverdue, Text: "PROMISE OVERDUE demo-1 promise 1 due 06:00"}}}
+	n.after(t.Context(), cfg, report)
+	entries := digestOutbox(t, n)
+	if len(entries) != 1 {
+		t.Fatalf("inferred digest sent files = %d, log = %s", len(entries), log.String())
+	}
+	message, err := format.ReadMessageFile(filepath.Join(fsq.AgentOutboxSent(digestOutboxRoot(n), n.observer), entries[0].Name()))
+	if err != nil || len(message.Header.To) != 1 || message.Header.To[0] != "dispatch" {
+		t.Fatalf("inferred digest recipients = %+v, err = %v", message.Header.To, err)
+	}
+	inbox, err := filepath.Glob(filepath.Join(fsq.AgentInboxNew(hub, "dispatch"), "*.md"))
+	if err != nil || len(inbox) != 1 {
+		t.Fatalf("coordinator inbox = %v, err = %v", inbox, err)
+	}
+	n.after(t.Context(), cfg, report)
+	if got := len(digestOutbox(t, n)); got != 1 || !strings.Contains(log.String(), "published_role") {
+		t.Fatalf("inferred digest retry files = %d, log = %s", got, log.String())
+	}
+	route, err := resolveDailyDigestRoute(team.state, cfg, n.env.Now(), n.store.Freshness(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(route)
+	if err != nil || string(raw) != `{"recipients":["dispatch"],"session":"operations","source":"published_role"}` {
+		t.Fatalf("digest route JSON = %s, err = %v", raw, err)
+	}
+}
+
 func TestDailyDigestSessionSendDedupesAcrossRestart(t *testing.T) {
 	n, _, _ := newDailyDigestTestNotifier(t, "source")
 	cfg := board.Config{DailyDigest: "06:30"}
@@ -213,7 +297,7 @@ func TestDailyDigestConfigAndLocalTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, _ := loadConfigFiles(dir, "")
-	if cfg.Board.DailyDigest != "06:30" || validateDailyDigestRecipients(cfg.Board, nil) == nil || validateDailyDigestRecipients(cfg.Board, []string{"lead"}) != nil {
+	if cfg.Board.DailyDigest != "06:30" || validateDailyDigestRecipients(cfg.Board, nil, "") == nil || validateDailyDigestRecipients(cfg.Board, []string{"lead"}, "observer") != nil || validateDailyDigestRecipients(cfg.Board, nil, "observer") != nil {
 		t.Fatalf("daily digest config/recipient validation = %+v", cfg.Board)
 	}
 	if err := os.WriteFile(path, []byte(`{"daily_digest":"25:00"}`), 0o600); err != nil {

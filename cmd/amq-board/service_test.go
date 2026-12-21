@@ -57,6 +57,21 @@ func TestBoardStableExecutableWarningLabelsEveryBinaryPath(t *testing.T) {
 	}
 }
 
+func TestBoardServiceDigestOnlyWatch(t *testing.T) {
+	recipients, err := watchRecipients("", "floor")
+	if err != nil || len(recipients) != 0 {
+		t.Fatalf("digest-only recipients = %v, err = %v", recipients, err)
+	}
+	if _, err := watchRecipients("lead", ""); err == nil {
+		t.Fatal("explicit recipients still require an observer")
+	}
+	unit := boardServiceUnit(strings.Repeat("a", 64))
+	configureWatch(&unit, "/repo", "/bin/amq-board", "", "", "floor", "")
+	if got := strings.Join(unit.Args, " "); got != "sync --watch --as floor" {
+		t.Fatalf("digest-only service args = %q", got)
+	}
+}
+
 func TestBoardServiceUnit(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix service paths")

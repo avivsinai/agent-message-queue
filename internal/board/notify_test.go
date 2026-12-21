@@ -821,6 +821,21 @@ func TestNotifyAbsentStoreDoesNotBlockInitialization(t *testing.T) {
 	}
 }
 
+func TestNotifyEvaluateOnlyDoesNotDeliver(t *testing.T) {
+	plan, runner := noticeTestPlan(t, noticeStore(t))
+	plan.Recipients = []string{"alt"}
+	publishNotificationNews(t, t.Context(), plan.Store, "digest-only")
+	plan.EvaluateOnly = true
+	report := Notify(t.Context(), plan)
+	if !report.Evaluated || len(report.Problems) == 0 || len(runner.calls) != 0 {
+		t.Fatalf("evaluate-only report = %+v, calls = %+v", report, runner.calls)
+	}
+	plan.EvaluateOnly = false
+	if report := Notify(t.Context(), plan); len(runner.calls) == 0 {
+		t.Fatalf("ordinary floor control sent nothing: %+v", report)
+	}
+}
+
 func TestNotifyRetriesOnlyFailedRecipientAndScopesSessions(t *testing.T) {
 	plan, r := noticeTestPlan(t, noticeStore(t))
 	publishNotificationNews(t, context.Background(), plan.Store, "request-retry")

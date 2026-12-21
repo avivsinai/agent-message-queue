@@ -153,8 +153,8 @@ func runSyncWithContext(parent context.Context, args []string) int {
 	init := flags.Bool("init", false, "initialize the project store for the first time")
 	watch := flags.Bool("watch", false, "react to queue/read requests; otherwise acquire every ten minutes")
 	session := sessionFlag(flags, "resolve the board and floor notices in this AMQ session")
-	notify := flags.String("notify", "", "send new floor problems to these comma-separated handles after each pass (with --watch)")
-	as := flags.String("as", "", "dedicated observer handle for floor notices (with --watch)")
+	notify := flags.String("notify", "", "send floor problems to these handles and override the digest recipient (with --watch)")
+	as := flags.String("as", "", "observer for floor notices and the daily digest (with --watch)")
 	// --suggestions was retired in this release; the flag is accepted for
 	// compatibility but prints a deprecation warning when set.
 	suggestions := flags.Bool("suggestions", false, "deprecated; fails with exit 2")
@@ -231,7 +231,7 @@ func runSyncWithContext(parent context.Context, args []string) int {
 	store.ProjectID = initial.ProjectID
 	// Reuse the view's last-good configuration rule, without running a view.
 	loader := &board.Live{Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: func(f string, a ...any) { _, _ = fmt.Fprintf(log, f+"\n", a...) }}
-	if err := validateDailyDigestRecipients(loader.ReloadConfig().Board, recipients); *watch && err != nil {
+	if err := validateDailyDigestRecipients(loader.ReloadConfig().Board, recipients, *as); *watch && err != nil {
 		_, _ = fmt.Fprintln(log, "amq-board sync: daily digest is off:", err)
 	}
 	token := &ghToken{}
@@ -254,14 +254,17 @@ func runSyncWithContext(parent context.Context, args []string) int {
 
 // watchRecipients validates the arguments both ways of starting a watch accept.
 func watchRecipients(notify, observer string) ([]string, error) {
-	if (notify == "") != (observer == "") {
-		return nil, errors.New("--notify and --as are required together")
-	}
-	if notify == "" {
+	if observer == "" {
+		if notify != "" {
+			return nil, errors.New("--notify and --as are required together")
+		}
 		return nil, nil
 	}
 	if fsq.ValidateHandle(observer) != nil {
 		return nil, fmt.Errorf("invalid observer %q", observer)
+	}
+	if notify == "" {
+		return nil, nil
 	}
 	handles := strings.Split(notify, ",")
 	for i, h := range handles {

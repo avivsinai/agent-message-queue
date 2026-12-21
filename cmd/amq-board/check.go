@@ -134,10 +134,10 @@ func floorNotice(ctx context.Context, store board.Store, env board.Env, session 
 	return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: env, Session: session, Store: store, Config: cfg, Published: published, DispatchNext: dispatchNext, PullWork: floorPullWork(store, env, session, roster), PRHeadOpen: currentPRHeadOpen(env), RemoteOpenDialogs: floorRemoteOpenDialogs(env)})
 }
 
-// floorStep builds the watch loop's floor step. With no recipients it
-// returns nil and the loop runs without floor notices.
+// floorStep builds the watch loop's floor step. An observer without
+// recipients evaluates for the daily digest without delivering floor notices.
 func floorStep(run *syncRun, observer string, recipients []string, log io.Writer) *floorNotifier {
-	if len(recipients) == 0 {
+	if observer == "" {
 		return nil
 	}
 	obligations := board.NewObligationState()
@@ -162,7 +162,7 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 			memo = board.NewRequestMemo()
 			memoConfig = cfg
 		}
-		report := board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published, Obligations: obligations, Memo: memo, AfterServiceGap: afterGap, SuppressPRReadiness: !includeReadiness, DispatchNext: dispatchNext, PullWork: floorPullWork(run.store, run.env, session, roster), PRHeadOpen: currentPRHeadOpen(run.env), RemoteOpenDialogs: floorRemoteOpenDialogs(run.env)})
+		report := board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published, Obligations: obligations, Memo: memo, AfterServiceGap: afterGap, SuppressPRReadiness: !includeReadiness, DispatchNext: dispatchNext, PullWork: floorPullWork(run.store, run.env, session, roster), PRHeadOpen: currentPRHeadOpen(run.env), RemoteOpenDialogs: floorRemoteOpenDialogs(run.env), EvaluateOnly: len(recipients) == 0})
 		daily.after(ctx, cfg, report)
 		return report, nil
 	}, log: log}

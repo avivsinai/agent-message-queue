@@ -130,6 +130,29 @@ func dailyDigestAlreadySent(root, observer string, recipients []string, day stri
 	return false, nil
 }
 
+type dailyDigestRoute struct {
+	Recipients []string `json:"recipients"`
+	Session    string   `json:"session,omitempty"`
+	Source     string   `json:"source"`
+}
+
+func resolveDailyDigestRoute(state board.Snapshot, cfg board.Config, now time.Time, fresh board.Freshness, explicit []string) (dailyDigestRoute, error) {
+	if len(explicit) > 0 {
+		return dailyDigestRoute{Recipients: slices.Clone(explicit), Source: "flag"}, nil
+	}
+	coordinator, count, err := board.PublishedCoordinator(state, cfg, now, version, fresh)
+	if err == nil {
+		err = state.EvidenceError()
+	}
+	if err == nil && count != 1 {
+		err = errors.New("no unique published coordinator")
+	}
+	if err != nil {
+		return dailyDigestRoute{}, fmt.Errorf("published coordinator route is unavailable: %w; start the board, or pass --to", err)
+	}
+	return dailyDigestRoute{Recipients: []string{coordinator.Handle}, Session: coordinator.Session, Source: "published_role"}, nil
+}
+
 type dailyDigestNotifier struct {
 	store      board.Store
 	env        board.Env
@@ -190,12 +213,17 @@ func (n *dailyDigestNotifier) after(ctx context.Context, cfg board.Config, repor
 		n.decision(day, "skipped-healthy")
 		return
 	}
+	route, err := resolveDailyDigestRoute(report.State, cfg, now, n.store.Freshness(), n.recipients)
+	if err != nil {
+		n.decision(day, "failed: "+err.Error())
+		return
+	}
 	root := n.store.BaseRoot
 	if n.session != "" {
 		root = filepath.Join(root, n.session)
 	}
-	err := lock.WithExclusiveFileLockUntil(filepath.Join(n.store.Dir, "notify.lock"), func() bool { return ctx.Err() != nil }, func() error {
-		already, err := dailyDigestAlreadySent(root, n.observer, n.recipients, day, now.Location())
+	err = lock.WithExclusiveFileLockUntil(filepath.Join(n.store.Dir, "notify.lock"), func() bool { return ctx.Err() != nil }, func() error {
+		already, err := dailyDigestAlreadySent(root, n.observer, route.Recipients, day, now.Location())
 		if err != nil {
 			return err
 		}
@@ -209,17 +237,20 @@ func (n *dailyDigestNotifier) after(ctx context.Context, cfg board.Config, repor
 		if !ok {
 			return errors.New("daily digest runner does not support stdin")
 		}
-		argv := []string{"amq", "send", "--me", n.observer, "--to", strings.Join(n.recipients, ","),
+		argv := []string{"amq", "send", "--me", n.observer, "--to", strings.Join(route.Recipients, ","),
 			"--kind", "status", "--priority", "normal", "--notify", "wake",
 			"--subject", "Daily owner digest " + day, "--labels", "daily-digest:" + day, "--body", "-"}
-		if len(n.recipients) > 1 {
+		if route.Session != "" && route.Session != n.session {
+			argv = append(argv, "--session", route.Session)
+		}
+		if len(route.Recipients) > 1 {
 			argv = append(argv, "--thread", "daily-digest/"+day)
 		}
 		if _, err := in.WithInput(strings.NewReader(body)).Run(ctx, n.env.Dir, argv); err != nil {
 			return err
 		}
 		n.sentDay = day
-		n.decision(day, "sent")
+		n.decision(day, "sent to "+strings.Join(route.Recipients, ",")+" ("+route.Source+")")
 		return nil
 	})
 	if err != nil {
@@ -227,8 +258,11 @@ func (n *dailyDigestNotifier) after(ctx context.Context, cfg board.Config, repor
 	}
 }
 
-func validateDailyDigestRecipients(cfg board.Config, recipients []string) error {
-	if cfg.DailyDigest != "" && len(recipients) == 0 {
+func validateDailyDigestRecipients(cfg board.Config, recipients []string, observer string) error {
+	if cfg.DailyDigest != "" && observer == "" {
+		if len(recipients) == 0 {
+			return errors.New("daily_digest requires --as; without --notify it uses the unique published coordinator")
+		}
 		return errors.New("daily_digest requires --notify and --as")
 	}
 	return nil
