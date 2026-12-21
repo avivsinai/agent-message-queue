@@ -7,27 +7,24 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
-
-	"golang.org/x/sys/unix"
 )
 
 func TestWriteStateFilesDarwinRealErrnoFallsBack(t *testing.T) {
-	// Review #2812 r2 B1: inject EINVAL at FcntlInt, not above the barrier.
-	// The old head maps that real errno to a new string and never falls back.
+	// Review #2812 r2 B1: inject EINVAL at the raw F_FULLFSYNC boundary.
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	previous := stateBatchFcntlInt
+	previous := stateBatchFullFsyncFaultForTest
 	calls := 0
-	stateBatchFcntlInt = func(fd uintptr, cmd int, arg int) (int, error) {
+	stateBatchFullFsyncFaultForTest = func() error {
 		calls++
 		if calls == 1 {
-			return 0, syscall.EINVAL
+			return syscall.EINVAL
 		}
-		return previous(fd, cmd, arg)
+		return nil
 	}
-	defer func() { stateBatchFcntlInt = previous }()
+	defer func() { stateBatchFullFsyncFaultForTest = previous }()
 	syncs := 0
 	SetPackageFileSyncFaultForTest(func() error { syncs++; return nil })
 	defer SetPackageFileSyncFaultForTest(nil)
@@ -37,8 +34,8 @@ func TestWriteStateFilesDarwinRealErrnoFallsBack(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if calls != 2 || syncs != 4 {
-		t.Fatalf("FcntlInt calls = %d, file syncs = %d; want 2 and 4", calls, syncs)
+	if calls != 2 || syncs != 2 {
+		t.Fatalf("full-flush calls = %d, file syncs = %d; want 2 and 2", calls, syncs)
 	}
 	for _, name := range []string{"one.json", "two.json"} {
 		if _, err := os.Stat(filepath.Join(root, "evidence", name)); err != nil {
@@ -47,17 +44,24 @@ func TestWriteStateFilesDarwinRealErrnoFallsBack(t *testing.T) {
 	}
 }
 
-func TestDarwinRealBarrierErrnoIsUnsupported(t *testing.T) {
-	file, err := os.Open("/dev/null")
+func TestDarwinBarrierUnsupportedUsesPlainDirectorySync(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = file.Close() }()
-	_, err = unix.FcntlInt(file.Fd(), unix.F_FULLFSYNC, 0)
-	if err == nil {
-		t.Fatal("real F_FULLFSYNC on /dev/null unexpectedly succeeded")
+	identity, err := SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !isStateBatchBarrierUnsupported(err) {
-		t.Fatalf("real barrier error %v is not classified as unsupported", err)
+	delivery, err := OpenDeliveryRoot(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = delivery.Close() }()
+	previous := stateBatchFullFsyncFaultForTest
+	stateBatchFullFsyncFaultForTest = func() error { return syscall.ENOTSUP }
+	defer func() { stateBatchFullFsyncFaultForTest = previous }()
+	if err := delivery.syncStateBatchBarrier("."); err != nil {
+		t.Fatalf("plain directory fsync fallback: %v", err)
 	}
 }

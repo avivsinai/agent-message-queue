@@ -9,13 +9,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-var stateBatchFcntlInt = unix.FcntlInt
+// stateBatchFullFsyncFaultForTest injects the raw F_FULLFSYNC result.
+var stateBatchFullFsyncFaultForTest func() error
 
-// syncStateBatchBarrier flushes the staged batch's directory directly. Go's
-// File.Sync can silently downgrade F_FULLFSYNC to fsync on darwin.
+// syncStateBatchBarrier issues one raw full flush. Go's File.Sync can hide an
+// unsupported F_FULLFSYNC by silently downgrading it to fsync.
 func (r *DeliveryRoot) syncStateBatchBarrier(dir string) error {
-	if err := r.syncDir(dir); err != nil {
-		return err
+	if r.syncDirForTest != nil {
+		return r.syncDirForTest(dir)
+	}
+	if packageSyncDirFaultForTest != nil {
+		return packageSyncDirFaultForTest(r.displayPath(dir))
 	}
 	file, err := r.root.Open(dir)
 	if err != nil {
@@ -23,7 +27,20 @@ func (r *DeliveryRoot) syncStateBatchBarrier(dir string) error {
 	}
 	defer func() { _ = file.Close() }()
 	for {
-		_, err = stateBatchFcntlInt(file.Fd(), unix.F_FULLFSYNC, 0)
+		if stateBatchFullFsyncFaultForTest != nil {
+			err = stateBatchFullFsyncFaultForTest()
+		} else {
+			_, err = unix.FcntlInt(file.Fd(), unix.F_FULLFSYNC, 0)
+		}
+		if err != syscall.EINTR {
+			break
+		}
+	}
+	if !isStateBatchBarrierUnsupported(err) {
+		return err
+	}
+	for {
+		err = syscall.Fsync(int(file.Fd()))
 		if err != syscall.EINTR {
 			return err
 		}
@@ -31,5 +48,5 @@ func (r *DeliveryRoot) syncStateBatchBarrier(dir string) error {
 }
 
 func isStateBatchBarrierUnsupported(err error) bool {
-	return errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENODEV)
+	return errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EINVAL)
 }

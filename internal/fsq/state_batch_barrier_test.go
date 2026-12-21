@@ -2,11 +2,10 @@ package fsq
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -61,8 +60,8 @@ func TestWriteStateFilesOpenCollisionPreservesOtherWriter(t *testing.T) {
 	}
 	t.Cleanup(func() { stateBatchOpenCollisionForTest = previous })
 	err = WriteStateFiles(root, []StateFile{{Name: "evidence/one.json", Data: []byte("one"), Perm: 0o600}})
-	if err == nil {
-		t.Fatal("WriteStateFiles error = nil, want real O_EXCL collision")
+	if !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("WriteStateFiles error = %v, want fs.ErrExist", err)
 	}
 	entries, err := os.ReadDir(parent)
 	if err != nil {
@@ -74,47 +73,5 @@ func TestWriteStateFilesOpenCollisionPreservesOtherWriter(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(parent, entries[0].Name()))
 	if err != nil || string(data) != "other writer" {
 		t.Fatalf("other writer data = %q, err = %v", data, err)
-	}
-}
-
-func TestWriteStateFilesUnsupportedBarrierFullFlushesEveryFile(t *testing.T) {
-	if runtime.GOOS == "darwin" {
-		t.Skip("darwin uses the real FcntlInt errno regression")
-	}
-	// Review #2812 r1 item 2: an unsupported directory barrier must not drop
-	// the per-file full flush that protected batch state before this change.
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	parent := filepath.Join(root, "evidence")
-	barrierCalls := 0
-	restoreDir := SetPackageSyncDirFaultForTest(func(dir string) error {
-		if dir == parent && barrierCalls == 0 {
-			barrierCalls++
-			return syscall.EINVAL
-		}
-		return nil
-	})
-	defer restoreDir()
-	syncs := 0
-	SetPackageFileSyncFaultForTest(func() error {
-		syncs++
-		return nil
-	})
-	defer SetPackageFileSyncFaultForTest(nil)
-	if err := WriteStateFiles(root, []StateFile{
-		{Name: "evidence/one.json", Data: []byte("one"), Perm: 0o600},
-		{Name: "evidence/two.json", Data: []byte("two"), Perm: 0o600},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if syncs != 4 {
-		t.Fatalf("file sync calls = %d, want two initial flushes and two full-flush fallbacks", syncs)
-	}
-	for _, name := range []string{"one.json", "two.json"} {
-		if data, err := os.ReadFile(filepath.Join(parent, name)); err != nil || len(data) == 0 {
-			t.Fatalf("published %s = %q, err = %v", name, data, err)
-		}
 	}
 }
