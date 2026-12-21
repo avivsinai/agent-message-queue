@@ -32,8 +32,9 @@ func (e *StateBatchPathError) Error() string {
 
 // WriteStateFiles writes independent files in one directory through one pinned
 // root. Stage all temporary files, apply one pre-publish durability barrier,
-// rename in order, then sync the parent once. A final name never points at
-// data that is not durable. Readers see only whole files.
+// rename in order, then sync the parent once. A successful barrier commits the
+// batch: every later failure reports CommittedDurabilityError. A final name
+// never points at data that is not durable. Readers see only whole files.
 func WriteStateFiles(root string, files []StateFile) error {
 	if len(files) == 0 {
 		return nil
@@ -52,7 +53,6 @@ func WriteStateFiles(root string, files []StateFile) error {
 			return &StateBatchPathError{Name: file.Name}
 		}
 	}
-	committed := false
 	return withStateDir(root, files[0].Name, func(r *DeliveryRoot, dir, name string) error {
 		staged := make([]string, len(files))
 		published := make([]bool, len(files))
@@ -86,21 +86,17 @@ func WriteStateFiles(root string, files []StateFile) error {
 				break
 			}
 			published[i] = true
-			committed = true
 		}
 		syncErr := r.syncDir(dir)
 		committedPath := r.displayPath(dir)
 		if writeErr != nil {
 			writeErr = cleanupStaged(writeErr)
-			if syncErr != nil && committed {
-				return &CommittedDurabilityError{FinalPath: committedPath, Err: errors.Join(writeErr, syncErr)}
-			}
-			return writeErr
+			return &CommittedDurabilityError{FinalPath: committedPath, Err: errors.Join(writeErr, syncErr)}
 		}
-		if syncErr != nil && committed {
+		if syncErr != nil {
 			return &CommittedDurabilityError{FinalPath: committedPath, Err: syncErr}
 		}
-		return syncErr
+		return nil
 	})
 }
 

@@ -50,7 +50,7 @@ func TestSaveEvidenceNoWriteRetrySyncsEvidence(t *testing.T) {
 			return nil
 		}
 		calls++
-		if fail {
+		if fail && calls == 2 {
 			return fmt.Errorf("injected evidence sync failure")
 		}
 		return nil
