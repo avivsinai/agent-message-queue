@@ -14,22 +14,18 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
-// Regression (post-merge audit of #2782): a crash that leaves an ordinary settling_absent journal,
-// followed by a spawn_failed ticket, must let a rerun with --abandon-failed
-// retire the failed evidence. Request consent is recorded into the journal
+// Regression (post-merge audit of #2782): a crash that leaves an ordinary
+// settling_absent journal, followed by a spawn_failed ticket, must let a rerun
+// with --abandon-failed retire the failed evidence. Request consent is recorded into the journal
 // under the lease before the post-lease recheck; the plain rerun still refuses
 // and preserves ticket, binding, and conversation.
 func TestSettlingAbsentReplayRexRecordsAbandonConsent(t *testing.T) {
 	f := newRexSeatFixture(t, []string{"lead", "coder"}, "coder", false)
 	f.base.wrapper = func(_, _ string) {}
-	j := writeSettlingAbsentJournal(t, f.replace.Root, f.replace, "seat_rex_mutated", "seat_rex_settling_written",
-		func(t *testing.T, j LaunchJournal) {
-			tab := f.base.fake.launched()
-			target := "block:" + strings.TrimPrefix(j.SeatOp.NewResource, rexBlockPrefix)
-			tab.Panes = slices.DeleteFunc(tab.Panes, func(p fakeRexPane) bool { return p.ID == target })
-		})
+	j := writeSettlingAbsentJournal(t, f.replace, "seat_rex_mutated", "seat_rex_settling_written",
+		removeRexSettlingTarget(f))
 	failProviderExecForTest(t, f.replace.Root, "coder", j.SeatOp.SeatNonce)
-	assertPlainRerunRefusesAndPreserves(t, f.replace.Root, f.replace, j.SeatOp.SeatNonce)
+	assertPlainRerunRefusesAndPreserves(t, f.replace, j.SeatOp.SeatNonce)
 
 	// The abandon dry-run must report would_abandon_failed, matching the
 	// real abandon run (the request consent must reach the dry-run branch).
@@ -58,9 +54,9 @@ func TestSettlingAbsentReplayRexRecordsAbandonConsent(t *testing.T) {
 	}
 }
 
-// Regression (post-merge audit of #2782): a crash that leaves an ordinary settling_absent journal,
-// followed by a spawn_failed ticket, must let a rerun with --abandon-failed
-// retire the failed evidence. Request consent is recorded into the journal
+// Regression (post-merge audit of #2782): a crash that leaves an ordinary
+// settling_absent journal, followed by a spawn_failed ticket, must let a rerun
+// with --abandon-failed retire the failed evidence. Request consent is recorded into the journal
 // under the lease before the post-lease recheck; the plain rerun still refuses
 // and preserves ticket, binding, and conversation.
 func TestSettlingAbsentReplayRexPendingSpawnFailed(t *testing.T) {
@@ -69,14 +65,10 @@ func TestSettlingAbsentReplayRexPendingSpawnFailed(t *testing.T) {
 	// consent; the abandon rerun recovers it.
 	f := newRexSeatFixture(t, []string{"lead", "coder"}, "coder", false)
 	f.base.wrapper = func(_, _ string) {}
-	j := writeSettlingAbsentJournal(t, f.replace.Root, f.replace, "seat_rex_mutated", "seat_rex_settling_written",
-		func(t *testing.T, j LaunchJournal) {
-			tab := f.base.fake.launched()
-			target := "block:" + strings.TrimPrefix(j.SeatOp.NewResource, rexBlockPrefix)
-			tab.Panes = slices.DeleteFunc(tab.Panes, func(p fakeRexPane) bool { return p.ID == target })
-		})
+	j := writeSettlingAbsentJournal(t, f.replace, "seat_rex_mutated", "seat_rex_settling_written",
+		removeRexSettlingTarget(f))
 	recordPendingSpawnFailedTicket(t, f.replace.Root, "coder", j.SeatOp.SeatNonce)
-	assertPlainRerunRefusesAndPreserves(t, f.replace.Root, f.replace, j.SeatOp.SeatNonce)
+	assertPlainRerunRefusesAndPreserves(t, f.replace, j.SeatOp.SeatNonce)
 	// The abandon rerun recovers the pending/spawn_failed ticket.
 	abandon := f.replace
 	abandon.AbandonFailed = true
@@ -92,20 +84,20 @@ func TestSettlingAbsentReplayRexPendingSpawnFailed(t *testing.T) {
 	}
 }
 
-// Regression (post-merge audit of #2782): a crash that leaves an ordinary settling_absent journal,
-// followed by a spawn_failed ticket, must let a rerun with --abandon-failed
-// retire the failed evidence. Request consent is recorded into the journal
+// Regression (post-merge audit of #2782): a crash that leaves an ordinary
+// settling_absent journal, followed by a spawn_failed ticket, must let a rerun
+// with --abandon-failed retire the failed evidence. Request consent is recorded into the journal
 // under the lease before the post-lease recheck; the plain rerun still refuses
 // and preserves ticket, binding, and conversation.
 func TestSettlingAbsentReplayCmuxRecordsAbandonConsent(t *testing.T) {
 	f := newCmuxSeatFixture(t, []string{"lead", "coder"}, "coder", true)
-	j := writeSettlingAbsentJournal(t, f.root, f.replace, "seat_cmux_mutated", "seat_cmux_settling_written",
+	j := writeSettlingAbsentJournal(t, f.replace, "seat_cmux_mutated", "seat_cmux_settling_written",
 		func(t *testing.T, j LaunchJournal) {
 			newID, _ := parseCmuxSurfaceResource(j.SeatOp.NewResource)
 			f.srv.closeSurface(newID)
 		})
 	failProviderExecForTest(t, f.root, "coder", j.SeatOp.SeatNonce)
-	assertPlainRerunRefusesAndPreserves(t, f.root, f.replace, j.SeatOp.SeatNonce)
+	assertPlainRerunRefusesAndPreserves(t, f.replace, j.SeatOp.SeatNonce)
 	abandon := f.replace
 	abandon.AbandonFailed = true
 	if got := ReplaceSeat(abandon); got.ExitCode != 0 || got.Outcome != "abandoned_failed" {
@@ -123,14 +115,14 @@ func TestSettlingAbsentReplayCmuxRecordsAbandonConsent(t *testing.T) {
 	}
 }
 
-// Regression (post-merge audit of #2782): a crash that leaves an ordinary settling_absent journal,
-// followed by a spawn_failed ticket, must let a rerun with --abandon-failed
-// retire the failed evidence. Request consent is recorded into the journal
+// Regression (post-merge audit of #2782): a crash that leaves an ordinary
+// settling_absent journal, followed by a spawn_failed ticket, must let a rerun
+// with --abandon-failed retire the failed evidence. Request consent is recorded into the journal
 // under the lease before the post-lease recheck; the plain rerun still refuses
 // and preserves ticket, binding, and conversation.
 func TestSettlingAbsentReplayGhosttyRecordsAbandonConsent(t *testing.T) {
 	f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", true)
-	j := writeSettlingAbsentJournal(t, f.replace.Root, f.replace, "seat_ghostty_mutated", "seat_ghostty_settling_written",
+	j := writeSettlingAbsentJournal(t, f.replace, "seat_ghostty_mutated", "seat_ghostty_settling_written",
 		func(t *testing.T, j LaunchJournal) {
 			newID, _ := parseGhosttyTerminalResource(j.SeatOp.NewResource)
 			if _, err := f.base.fake.run(f.replace.Context, "close-terminal", newID); err != nil {
@@ -143,7 +135,7 @@ func TestSettlingAbsentReplayGhosttyRecordsAbandonConsent(t *testing.T) {
 			ticket.GhosttySeat.Holder.ProcessStart = "other-seat-start"
 		}
 	})
-	assertPlainRerunRefusesAndPreserves(t, f.replace.Root, f.replace, j.SeatOp.SeatNonce)
+	assertPlainRerunRefusesAndPreserves(t, f.replace, j.SeatOp.SeatNonce)
 	abandon := f.replace
 	abandon.AbandonFailed = true
 	if got := ReplaceSeat(abandon); got.ExitCode != 0 || got.Outcome != "abandoned_failed" {
@@ -168,53 +160,17 @@ func TestSettlingAbsentReplayGhosttyRecordsAbandonConsent(t *testing.T) {
 func TestSettlingAbsentReplayConsentOutlivesInterruptedAbandon(t *testing.T) {
 	f := newRexSeatFixture(t, []string{"lead", "coder"}, "coder", false)
 	f.base.wrapper = func(_, _ string) {}
-	crashMutated := f.replace
-	crashMutated.CrashHook = func(stage string) error {
-		if stage == "seat_rex_mutated" {
-			return errors.New("crash at mutated")
-		}
-		return nil
-	}
-	if res := ReplaceSeat(crashMutated); res.Reason != "crash_injected" {
-		t.Fatalf("setup = %+v", res)
-	}
-	j, err := LoadJournal(f.replace.Root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tab := f.base.fake.launched()
-	target := "block:" + strings.TrimPrefix(j.SeatOp.NewResource, rexBlockPrefix)
-	tab.Panes = slices.DeleteFunc(tab.Panes, func(p fakeRexPane) bool { return p.ID == target })
-
-	settlingReq := f.replace
-	settlingReq.CrashHook = func(stage string) error {
-		if stage == "seat_rex_settling_written" {
-			return errors.New("crash after settling journal")
-		}
-		return nil
-	}
-	if res := ReplaceSeat(settlingReq); res.ExitCode != 6 || res.Reason != "crash_injected" {
-		t.Fatalf("settling setup = %+v", res)
-	}
-	j, err = LoadJournal(f.replace.Root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	j := writeSettlingAbsentJournal(t, f.replace, "seat_rex_mutated", "seat_rex_settling_written", removeRexSettlingTarget(f))
 	failProviderExecForTest(t, f.replace.Root, "coder", j.SeatOp.SeatNonce)
 
 	// The abandon run writes consent, then crashes before the unlink.
 	abandonCrash := f.replace
 	abandonCrash.AbandonFailed = true
-	abandonCrash.CrashHook = func(stage string) error {
-		if stage == "seat_settling_conv_restored" {
-			return errors.New("crash after consent write")
-		}
-		return nil
-	}
+	abandonCrash.CrashHook = crashAt("seat_settling_conv_restored")
 	if res := ReplaceSeat(abandonCrash); res.ExitCode != 6 || res.Reason != "crash_injected" {
 		t.Fatalf("interrupted abandon = %+v", res)
 	}
-	j, err = LoadJournal(f.replace.Root)
+	j, err := LoadJournal(f.replace.Root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,38 +199,7 @@ func TestSettlingAbsentReplayConsentOutlivesInterruptedAbandon(t *testing.T) {
 func TestSettlingAbsentReplayAbandonRefusalKeepsConsent(t *testing.T) {
 	f := newRexSeatFixture(t, []string{"lead", "coder"}, "coder", false)
 	f.base.wrapper = func(_, _ string) {}
-	crashMutated := f.replace
-	crashMutated.CrashHook = func(stage string) error {
-		if stage == "seat_rex_mutated" {
-			return errors.New("crash at mutated")
-		}
-		return nil
-	}
-	if res := ReplaceSeat(crashMutated); res.Reason != "crash_injected" {
-		t.Fatalf("setup = %+v", res)
-	}
-	j, err := LoadJournal(f.replace.Root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tab := f.base.fake.launched()
-	target := "block:" + strings.TrimPrefix(j.SeatOp.NewResource, rexBlockPrefix)
-	tab.Panes = slices.DeleteFunc(tab.Panes, func(p fakeRexPane) bool { return p.ID == target })
-
-	settlingReq := f.replace
-	settlingReq.CrashHook = func(stage string) error {
-		if stage == "seat_rex_settling_written" {
-			return errors.New("crash after settling journal")
-		}
-		return nil
-	}
-	if res := ReplaceSeat(settlingReq); res.ExitCode != 6 || res.Reason != "crash_injected" {
-		t.Fatalf("settling setup = %+v", res)
-	}
-	j, err = LoadJournal(f.replace.Root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	j := writeSettlingAbsentJournal(t, f.replace, "seat_rex_mutated", "seat_rex_settling_written", removeRexSettlingTarget(f))
 	failProviderExecForTest(t, f.replace.Root, "coder", j.SeatOp.SeatNonce)
 
 	// The abandon run writes consent, then the conversation file is swapped
@@ -298,12 +223,12 @@ func TestSettlingAbsentReplayAbandonRefusalKeepsConsent(t *testing.T) {
 	if res := ReplaceSeat(abandon); res.ExitCode != 6 || res.Reason != "seat_rollback_conflict" {
 		t.Fatalf("abandon with unsafe conversation = exit=%d reason=%s", res.ExitCode, res.Reason)
 	}
-	j, err = LoadJournal(f.replace.Root)
+	j2, err := LoadJournal(f.replace.Root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !j.SeatOp.abandonConsented() {
-		t.Fatalf("consent was not persisted after refusal: %+v", j.SeatOp)
+	if !j2.SeatOp.abandonConsented() {
+		t.Fatalf("consent was not persisted after refusal: %+v", j2.SeatOp)
 	}
 
 	// Remove the symlink so the plain rerun can finish the abandon.
@@ -322,9 +247,10 @@ func TestSettlingAbsentReplayAbandonRefusalKeepsConsent(t *testing.T) {
 	}
 }
 
-// Regression (post-merge audit of #2782): a tmux / Path B crash that leaves an ordinary settling_absent
-// journal, followed by a spawn_failed ticket, must let a rerun with
-// --abandon-failed retire the failed evidence. The plain rerun refuses for
+// Regression (post-merge audit of #2782): a tmux / Path B crash that leaves an
+// ordinary settling_absent journal, followed by a spawn_failed ticket, must let
+// a rerun with --abandon-failed retire the failed evidence. The plain rerun
+// refuses for
 // consent; the abandon dry-run previews would_abandon_failed; the abandon rerun
 // ends abandoned_failed and retires the ticket.
 func TestSettlingAbsentReplayTmuxRecordsAbandonConsent(t *testing.T) {
@@ -341,12 +267,7 @@ func TestSettlingAbsentReplayTmuxRecordsAbandonConsent(t *testing.T) {
 	// A plain rerun writes an ordinary (non-Abandon) settling journal, then
 	// crashes before applying the settling steps.
 	crash := f.req
-	crash.CrashHook = func(stage string) error {
-		if stage == "seat_settling_journal_written" {
-			return errors.New("crash after ordinary settling journal")
-		}
-		return nil
-	}
+	crash.CrashHook = crashAt("seat_settling_journal_written")
 	if res := ReplaceSeat(crash); res.ExitCode != 6 || res.Reason != "crash_injected" {
 		t.Fatalf("settling crash = %+v", res)
 	}
@@ -426,17 +347,28 @@ func crashAt(stage string) func(string) error {
 	}
 }
 
+// removeRexSettlingTarget returns the target-removal closure for a rex fixture:
+// it deletes the new block's pane from the launched tab so the settling pass
+// sees an absent target.
+func removeRexSettlingTarget(f *rexSeatFixture) func(t *testing.T, j LaunchJournal) {
+	return func(t *testing.T, j LaunchJournal) {
+		tab := f.base.fake.launched()
+		target := "block:" + strings.TrimPrefix(j.SeatOp.NewResource, rexBlockPrefix)
+		tab.Panes = slices.DeleteFunc(tab.Panes, func(p fakeRexPane) bool { return p.ID == target })
+	}
+}
+
 // writeSettlingAbsentJournal drives a replacement through the mutated crash and
 // the settling-journal-written crash, removing the target between them, and
 // returns the resulting ordinary (non-Abandon) settling_absent journal.
-func writeSettlingAbsentJournal(t *testing.T, root *fsq.DeliveryRoot, req SeatReplaceRequest, mutatedStage, settlingStage string, removeTarget func(t *testing.T, j LaunchJournal)) LaunchJournal {
+func writeSettlingAbsentJournal(t *testing.T, req SeatReplaceRequest, mutatedStage, settlingStage string, removeTarget func(t *testing.T, j LaunchJournal)) LaunchJournal {
 	t.Helper()
 	crashMutated := req
 	crashMutated.CrashHook = crashAt(mutatedStage)
 	if res := ReplaceSeat(crashMutated); res.Reason != "crash_injected" {
 		t.Fatalf("mutated setup = %+v", res)
 	}
-	j, err := LoadJournal(root)
+	j, err := LoadJournal(req.Root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,7 +379,7 @@ func writeSettlingAbsentJournal(t *testing.T, root *fsq.DeliveryRoot, req SeatRe
 	if res := ReplaceSeat(settlingReq); res.ExitCode != 6 || res.Reason != "crash_injected" {
 		t.Fatalf("settling setup = %+v", res)
 	}
-	j, err = LoadJournal(root)
+	j, err = LoadJournal(req.Root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -460,13 +392,13 @@ func writeSettlingAbsentJournal(t *testing.T, root *fsq.DeliveryRoot, req SeatRe
 // assertPlainRerunRefusesAndPreserves asserts that a plain rerun with an
 // abandonable failed ticket and no recorded consent refuses with
 // seat_replace_unfinished and preserves the ticket, binding, and conversation.
-func assertPlainRerunRefusesAndPreserves(t *testing.T, root *fsq.DeliveryRoot, req SeatReplaceRequest, seatNonce string) {
+func assertPlainRerunRefusesAndPreserves(t *testing.T, req SeatReplaceRequest, seatNonce string) {
 	t.Helper()
-	beforeBinding, err := LoadBinding(root)
+	beforeBinding, err := LoadBinding(req.Root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	beforeConversation, err := LoadConversation(root, "coder")
+	beforeConversation, err := LoadConversation(req.Root, req.Handle)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -474,12 +406,12 @@ func assertPlainRerunRefusesAndPreserves(t *testing.T, root *fsq.DeliveryRoot, r
 	if plain.ExitCode != 6 || plain.Reason != "seat_replace_unfinished" {
 		t.Fatalf("plain settling rerun = %+v", plain)
 	}
-	after, loadErr := LoadExecutionTicket(root, "coder")
+	after, loadErr := LoadExecutionTicket(req.Root, req.Handle)
 	if loadErr != nil || !FailedSeatTicketAbandonable(after, seatNonce) {
 		t.Fatalf("failed evidence after plain rerun = %+v, %v", after, loadErr)
 	}
-	afterBinding, _ := LoadBinding(root)
-	afterConversation, _ := LoadConversation(root, "coder")
+	afterBinding, _ := LoadBinding(req.Root)
+	afterConversation, _ := LoadConversation(req.Root, req.Handle)
 	if !reflect.DeepEqual(beforeBinding, afterBinding) || !reflect.DeepEqual(beforeConversation, afterConversation) {
 		t.Fatalf("plain rerun mutated binding or conversation")
 	}

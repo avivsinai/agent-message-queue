@@ -96,8 +96,9 @@ func TestFailedProviderExecCanBeAbandoned(t *testing.T) {
 		t.Fatalf("abandon-failed after provider exec failure = %+v", got)
 	}
 
-	// Regression (post-merge audit of #2782): a plain settling replay refuses progressed
-	// artifacts before closing the pane or rewriting the conversation.
+	// Regression (post-merge audit of #2782): a plain settling replay refuses
+	// progressed artifacts before closing the pane or rewriting the
+	// conversation.
 	f.panes["%11"] = &tmuxSeatView{
 		session: "$1", window: "@1", pane: "%11", handle: "coder",
 		layout: testLaunchNonce, generation: nonce, epoch: "1",
@@ -167,10 +168,11 @@ func TestFailedProviderExecCanBeAbandoned(t *testing.T) {
 	}
 }
 
-// Regression (post-merge audit of #2782): each of the two tmux settling-resume
-// artifact-admission calls is pinned independently. The dry-run row exercises
-// only the pre-dry-run check; the preflight row progresses artifacts after the
-// pre-lock check passes, so only the under-lock recheck can catch them.
+// Regression (dropping either tmux settling-resume admission call kept the
+// suite green): each of the two tmux settling-resume artifact-admission calls
+// is pinned independently. The dry-run row exercises only the pre-dry-run
+// check; the preflight row progresses artifacts after the pre-lock check
+// passes, so only the under-lock recheck can catch them.
 func TestSettlingAbsentArtifactAdmissionCalls(t *testing.T) {
 	for _, row := range []struct {
 		name      string
