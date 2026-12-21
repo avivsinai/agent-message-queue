@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -117,10 +118,12 @@ func TestTeamCreateMissionSentDoesNotUndoWhenLeadDisappears(t *testing.T) {
 }
 
 func testTeamCreateRollsBackRefusedApply(t *testing.T, mode string) {
+	matched := 0
 	for _, mode := range []string{mode} {
 		if mode != "error" && mode != "not_applied" && mode != "subject_changed" && mode != "empty_identity" {
 			continue
 		}
+		matched++
 		t.Run(mode, func(t *testing.T) {
 			f, q, request, operations := realTeamRecoveryFixture(t)
 			operations.apply = func(_ context.Context, request launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
@@ -161,6 +164,7 @@ func testTeamCreateRollsBackRefusedApply(t *testing.T, mode string) {
 		if mode != "uncertain_result" && mode != "error_with_result" {
 			continue
 		}
+		matched++
 		t.Run(mode, func(t *testing.T) {
 			f, q, request, operations := realTeamRecoveryFixture(t)
 			operations.apply = func(_ context.Context, request launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
@@ -188,6 +192,9 @@ func testTeamCreateRollsBackRefusedApply(t *testing.T, mode string) {
 				t.Fatalf("uncertain Apply reservation = %+v, found=%t, error=%v", saved, found, err)
 			}
 		})
+	}
+	if matched != 1 {
+		t.Fatalf("rollback selector %q matched %d rows", mode, matched)
 	}
 }
 
@@ -260,6 +267,9 @@ func TestTeamCreateCompensationCrashMidRollbackDirResumesExactlyOnce(t *testing.
 	testTeamCreateCompensationCrashResumesExactlyOnce(t, "mid-rollback-dir")
 }
 func testTeamCreateCompensationCrashResumesExactlyOnce(t *testing.T, point string) {
+	if !slices.Contains([]string{"after-close", "mid-rollback-amqrc", "mid-rollback-dir"}, point) {
+		t.Fatalf("unknown compensation crash point %q", point)
+	}
 	for _, point := range []string{point} {
 		t.Run(point, func(t *testing.T) {
 			f, q, request, operations := realTeamRecoveryFixture(t)

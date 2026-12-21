@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"strings"
-	"sync"
 	"testing"
 )
 
@@ -24,45 +22,32 @@ func legacyNativeAliasForTest(raw string) (string, bool) {
 	return source + ":" + hex.EncodeToString(sum[:6]) + rest[separator:], true
 }
 
-var (
-	legacyAliasCoverage   = map[string]bool{}
-	legacyAliasCoverageMu sync.Mutex
-)
-
-func checkLegacyAliasCoverage() error {
-	legacyAliasCoverageMu.Lock()
-	defer legacyAliasCoverageMu.Unlock()
-	if len(legacyAliasCoverage) == 0 {
-		return nil
-	}
-	for _, source := range []string{"claude-tasks", "codex-goals"} {
-		if !legacyAliasCoverage[source] {
-			return errors.New("no " + source + " legacy alias checked")
-		}
-	}
-	return nil
-}
-
-func testLegacyTaskRefreshCommandFindsCurrentAlias(t *testing.T) {
-	selectedSource := map[string]string{"TestLegacyTaskRefreshCommandFindsCurrentAliasForClaude": "claude-tasks", "TestLegacyTaskRefreshCommandFindsCurrentAliasForCodex": "codex-goals"}[t.Name()]
-	sweep := newTaskRecoverySweepForSources(t, selectedSource)
+func TestLegacyTaskRefreshCommandFindsCurrentAlias(t *testing.T) {
+	sweep := newTaskRecoverySweep(t)
 	state, err := sweep.store.Read()
 	if err != nil {
 		t.Fatal(err)
 	}
-	catalogue := sweep.run(t, "catalogue")
+	catalogue := sweep.runRaw(t, "catalogue")
+	// Native IDs are the public aliases under test. Private paths and controls stay forbidden.
+	check := func(label string, output []byte) {
+		t.Helper()
+		sweep.checkExcept(t, label, output, "native-task", "claude-list", "codex-goal", "codex-thread")
+		for _, class := range []string{"native-task", "claude-list", "codex-goal", "codex-thread"} {
+			checkPrivacyMarker(class)
+		}
+	}
+	check("amq-board catalogue", catalogue)
 	checked := map[string]bool{}
 	for id, task := range state.Tasks {
 		for _, raw := range task.Aliases {
 			source, _, _ := strings.Cut(raw, ":")
-			if source != selectedSource {
-				continue
-			}
 			legacy, ok := legacyNativeAliasForTest(raw)
 			if !ok {
 				continue
 			}
-			out, code := sweep.runInput(t, "", "--task", legacy, "--json")
+			out, code := sweep.runInputRaw(t, "", "--task", legacy, "--json")
+			check("legacy "+legacy, out)
 			if code != 2 || !strings.Contains(string(out), "this ID is from an older board version; run amq-board catalogue to get the current one") {
 				t.Fatalf("legacy %s exited %d: %s", source, code, out)
 			}
@@ -80,22 +65,13 @@ func testLegacyTaskRefreshCommandFindsCurrentAlias(t *testing.T) {
 			if current == "" || !bytes.Contains(catalogue, []byte(current)) {
 				t.Fatalf("printed refresh command did not find current %s alias %q", source, current)
 			}
-			sweep.run(t, "--task", current, "--json")
+			check("current "+current, sweep.runRaw(t, "--task", current, "--json"))
 			checked[source] = true
 		}
 	}
-	if !checked[selectedSource] {
-		t.Errorf("no %s legacy alias checked", selectedSource)
+	for _, source := range []string{"claude-tasks", "codex-goals"} {
+		if !checked[source] {
+			t.Errorf("no %s legacy alias checked", source)
+		}
 	}
-	legacyAliasCoverageMu.Lock()
-	legacyAliasCoverage[selectedSource] = true
-	legacyAliasCoverageMu.Unlock()
-}
-
-func TestLegacyTaskRefreshCommandFindsCurrentAliasForClaude(t *testing.T) {
-	testLegacyTaskRefreshCommandFindsCurrentAlias(t)
-}
-
-func TestLegacyTaskRefreshCommandFindsCurrentAliasForCodex(t *testing.T) {
-	testLegacyTaskRefreshCommandFindsCurrentAlias(t)
 }

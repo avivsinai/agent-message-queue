@@ -18,6 +18,7 @@ func TestRecoverDryRunApplyAndReadback(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("recover dry run exited %d: %s", code, out)
 	}
+	p.check(t, "recover dry run", out)
 	var plan struct {
 		Apply         bool   `json:"apply"`
 		JournalAction string `json:"journal_action"`
@@ -35,6 +36,7 @@ func TestRecoverDryRunApplyAndReadback(t *testing.T) {
 	if err := json.Unmarshal(out, &plan); err != nil || !plan.Apply {
 		t.Fatalf("recover apply plan = %+v, %v: %s", plan, err, out)
 	}
+	p.check(t, "recover apply", out)
 	if _, err := os.Lstat(markerPath); !os.IsNotExist(err) {
 		t.Fatalf("recovery left marker: %v", err)
 	}
@@ -54,4 +56,5 @@ func TestRecoverDryRunApplyAndReadback(t *testing.T) {
 	if err := json.Unmarshal(out, &refusal); err != nil || refusal.Error != "recovery_refused" || refusal.Reason != "not_interrupted" {
 		t.Fatalf("second recovery refusal = %+v, %v: %s", refusal, err, out)
 	}
+	p.check(t, "recover refusal", out)
 }

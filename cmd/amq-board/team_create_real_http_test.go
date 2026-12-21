@@ -22,12 +22,7 @@ import (
 // The controller proof replaces only typed launch operations. Queue init,
 // session creation, setup, setup apply, and owner delivery use the real CLI.
 // No provider or terminal process is started.
-func realTeamCreateProof(ctx context.Context, t *testing.T, fixtureDir string) (serverURL, readToken string) {
-	t.Helper()
-	return realTeamCreateProofWithFixture(ctx, t, newTeamRealCLIFixture(t), fixtureDir)
-}
-
-func realTeamCreateProofWithFixture(ctx context.Context, t *testing.T, f teamRealCLIFixture, fixtureDir string) (serverURL, readToken string) {
+func realTeamCreateProof(ctx context.Context, t *testing.T, f teamRealCLIFixture, fixtureDir string) (serverURL, readToken string) {
 	t.Helper()
 	f.state.Input.Results[0].Result.AMQ = &board.AMQContext{Sessions: []board.SessionInfo{{Name: "operations"}}}
 	f.state.Input.Results[0].Result.Roster = []board.RosterEntry{{Session: "operations", Handle: "dispatch", Role: "coordinator", ValidHandle: true}}
@@ -260,17 +255,6 @@ func runRealTeamCLI(ctx context.Context, t *testing.T, f teamRealCLIFixture, arg
 	return out
 }
 
-func TestTeamCreateRealCLIAndHTTPBrowserFixture(t *testing.T) {
-	if os.Getenv("AMQ_NEWTEAM_REAL_PROOF_DIR") == "" {
-		t.Skip("set AMQ_NEWTEAM_REAL_PROOF_DIR to retain a real browser fixture")
-	}
-	// Fail inside the real fixture before the package timeout loses the step.
-	ctx, cancel := context.WithTimeout(t.Context(), 9*time.Minute)
-	t.Cleanup(cancel)
-	f := newTeamRealCLIFixture(t)
-	realTeamCreateProofWithFixture(ctx, t, f, os.Getenv("AMQ_NEWTEAM_REAL_PROOF_DIR"))
-}
-
 func writeTeamProof(t *testing.T, dir, name string, data []byte) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -309,11 +293,8 @@ func waitForRealTeamBrowser(t *testing.T, dir string) {
 }
 
 func TestTeamCreateRealCLIAndHTTP(t *testing.T) {
-	if os.Getenv("AMQ_NEWTEAM_BROWSER_FIXTURE_ONLY") == "1" {
-		t.Skip("serving an already-proven real controller fixture for the browser")
-	}
 	// Fail inside the real fixture before the package timeout loses the step.
 	ctx, cancel := context.WithTimeout(t.Context(), 9*time.Minute)
 	t.Cleanup(cancel)
-	realTeamCreateProof(ctx, t, os.Getenv("AMQ_NEWTEAM_REAL_PROOF_DIR"))
+	realTeamCreateProof(ctx, t, newTeamRealCLIFixture(t), os.Getenv("AMQ_NEWTEAM_REAL_PROOF_DIR"))
 }

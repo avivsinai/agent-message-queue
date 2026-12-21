@@ -45,7 +45,6 @@ type privacySweep struct {
 	key        string
 	claudeHome string
 	knownHits  map[knownPrivacyLeak]int
-	knownMu    *sync.Mutex
 }
 
 // privacyMissingBodyRunner makes the real history reader observe an empty
@@ -155,7 +154,16 @@ func newTaskRecoverySweepForSources(t *testing.T, sources ...string) privacySwee
 		t.Fatal(err)
 	}
 	environment = append(environment, "AM_ME=user", "AMQ_NO_SELF_UPGRADE=1")
-	return privacySweep{exe: buildPrivacyBoard(t.Context()), dir: projectDir, env: environment, model: state.ProjectFresh(board.DefaultConfig(), time.Now(), "recovery", store.Freshness()), catalogue: state.Catalogue(), store: store, knownHits: map[knownPrivacyLeak]int{}, knownMu: &sync.Mutex{}, markers: map[string]string{}}
+	return privacySweep{
+		exe: buildPrivacyBoard(t.Context()), dir: projectDir, env: environment, model: state.ProjectFresh(board.DefaultConfig(), time.Now(), "recovery", store.Freshness()), catalogue: state.Catalogue(), store: store, knownHits: map[knownPrivacyLeak]int{},
+		markers: map[string]string{
+			"native-task": "native-task", "claude-list": claudeList,
+			"codex-goal": "31111111-2222-4333-8444-555555555555", "codex-thread": "21111111-2222-4333-8444-555555555555",
+			"claude-home": claudeHome, "codex-home": codexHome,
+			"project-dir": projectDir, "actual-home": home,
+			"home-folder": filepath.Base(home), "native-control": "\x1b",
+		},
+	}
 }
 
 func newPrivacySweep(t *testing.T) privacySweep {
@@ -522,7 +530,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	for _, list := range boundLists {
 		markers[list] = list
 	}
-	return privacySweep{exe: bin, dir: f.projectDir, env: env, model: model, catalogue: state.Catalogue(), store: f.store, key: f.key, claudeHome: claudeHome, knownHits: map[knownPrivacyLeak]int{}, knownMu: &sync.Mutex{}, markers: markers}
+	return privacySweep{exe: bin, dir: f.projectDir, env: env, model: model, catalogue: state.Catalogue(), store: f.store, key: f.key, claudeHome: claudeHome, knownHits: map[knownPrivacyLeak]int{}, markers: markers}
 }
 
 const (
@@ -655,10 +663,24 @@ func privacyLeakFollowUp(face, field, class string) string {
 	return privacyFollowPlanPaths
 }
 
+func checkPrivacyMarker(class string) {
+	privacyMarkerMu.Lock()
+	privacyMarkers[class] = struct{}{}
+	privacyMarkerMu.Unlock()
+}
+
 func (p privacySweep) check(t *testing.T, label string, output []byte) {
+	t.Helper()
+	p.checkExcept(t, label, output)
+}
+
+func (p privacySweep) checkExcept(t *testing.T, label string, output []byte, publicClasses ...string) {
 	t.Helper()
 	face := privacyLeakFace(t.Name())
 	for class, marker := range p.markers {
+		if slices.Contains(publicClasses, class) {
+			continue
+		}
 		addPrivacyMarker(class)
 		fields := privacyLeakLocations(output, marker, class)
 		if len(fields) == 0 && bytes.Contains(output, []byte(marker)) {
@@ -667,10 +689,10 @@ func (p privacySweep) check(t *testing.T, label string, output []byte) {
 		for _, field := range fields {
 			leak := knownPrivacyLeak{face: face, field: field, class: class, followUp: privacyLeakFollowUp(face, field, class)}
 			if slices.Contains(knownPrivacyLeaks, leak) {
-				p.knownMu.Lock()
+				privacyMarkerMu.Lock()
 				p.knownHits[leak]++
 				privacyLeakHits[leak]++
-				p.knownMu.Unlock()
+				privacyMarkerMu.Unlock()
 				continue
 			}
 			t.Logf("LEAK face=%q class=%q field=%q followUp=%q", face, class, field, privacyLeakFollowUp(face, field, class))
@@ -681,7 +703,14 @@ func (p privacySweep) check(t *testing.T, label string, output []byte) {
 
 func (p privacySweep) run(t *testing.T, args ...string) []byte {
 	t.Helper()
-	out, code := p.runInput(t, "", args...)
+	out := p.runRaw(t, args...)
+	p.check(t, "amq-board "+strings.Join(args, " "), out)
+	return out
+}
+
+func (p privacySweep) runRaw(t *testing.T, args ...string) []byte {
+	t.Helper()
+	out, code := p.runInputRaw(t, "", args...)
 	if code != 0 {
 		t.Fatalf("amq-board %s exited %d: %s", args, code, out)
 	}
@@ -706,6 +735,13 @@ func (p privacySweep) commandEnvironment(args []string) []string {
 
 func (p privacySweep) runInput(t *testing.T, input string, args ...string) ([]byte, int) {
 	t.Helper()
+	out, code := p.runInputRaw(t, input, args...)
+	p.check(t, "amq-board "+strings.Join(args, " "), out)
+	return out, code
+}
+
+func (p privacySweep) runInputRaw(t *testing.T, input string, args ...string) ([]byte, int) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, p.exe, args...)
@@ -722,7 +758,6 @@ func (p privacySweep) runInput(t *testing.T, input string, args ...string) ([]by
 	if ctx.Err() != nil {
 		t.Fatalf("amq-board %s exceeded its privacy sweep bound", args)
 	}
-	p.check(t, "amq-board "+strings.Join(args, " "), out)
 	return out, code
 }
 
@@ -901,10 +936,6 @@ func validateCommandRegistry() error {
 }
 
 func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
-	testEveryPublicOutputHidesPrivateHarnessIdentifiers(t, "")
-}
-
-func testEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T, group string) {
 	// The privacy process and fake CLI setup below replace HOME and PATH.
 	fakeTools := t.TempDir()
 	fakeAMQ := "#!/bin/sh\necho 'privacy sweep executed fake PATH amq' >&2\nexit 97\n"
@@ -916,12 +947,8 @@ func testEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T, group str
 	if len(knownPrivacyLeaks) != knownPrivacyLeakEntries {
 		t.Fatalf("known privacy leak count = %d, want %d; shrink the list and its count together", len(knownPrivacyLeaks), knownPrivacyLeakEntries)
 	}
-	selected := false
 	run := func(name string, test func(*testing.T)) {
-		if group == "" || group == name {
-			selected = true
-			t.Run(name, test)
-		}
+		t.Run(name, test)
 	}
 	sweep := newPrivacySweep(t)
 	privacyMarkerMu.Lock()
@@ -1107,56 +1134,49 @@ func testEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T, group str
 			})
 		}
 	})
-	if group == "" || group == "commands" || group == "bindings" {
-		selected = true
-		var publicBindingKey string
-		for _, command := range boardCommands {
-			name := command.name
-			isBinding := name == "bind-claude-list" || name == "unbind-claude-list"
-			if group != "" && (group == "bindings") != isBinding {
-				continue
+	var publicBindingKey string
+	for _, command := range boardCommands {
+		name := command.name
+		nested := []string{""}
+		if name == "service" {
+			nested = append(nested, serviceCommands...)
+		}
+		for _, child := range nested {
+			spec, known := sweep.commandSpec(name, child)
+			if !known {
+				t.Fatalf("live command %q has no output contract", name)
 			}
-			nested := []string{""}
-			if name == "service" {
-				nested = append(nested, serviceCommands...)
-			}
-			for _, child := range nested {
-				spec, known := sweep.commandSpec(name, child)
-				if !known {
-					t.Fatalf("live command %q has no output contract", name)
+			if name == "unbind-claude-list" {
+				if publicBindingKey == "" {
+					t.Fatal("bind command did not print a public binding key")
 				}
-				if name == "unbind-claude-list" {
-					if publicBindingKey == "" {
-						t.Fatal("bind command did not print a public binding key")
-					}
-					spec.args, spec.expected = []string{"--binding-key", publicBindingKey}, publicBindingKey
-				}
-				t.Run(strings.TrimSpace(name+" "+child), func(t *testing.T) {
-					args := append([]string{name}, spec.args...)
-					out, code := sweep.runInput(t, spec.stdin, args...)
-					if !slices.Contains(spec.exit, code) {
-						t.Fatalf("%v exited %d, want %v: %s", args, code, spec.exit, out)
-					}
-					expectPublicContent(t, strings.Join(args, " "), out, spec.expected, spec.allowEmpty)
-					if name == "bind-claude-list" {
-						publicBindingKey = strings.TrimSpace(string(out))
-					}
-					if !spec.json {
-						t.Log("skip --json and --html: this command does not advertise those output formats")
-						return
-					}
-					args = append(args, "--json")
-					out, code = sweep.runInput(t, spec.stdin, args...)
-					if !slices.Contains(spec.exit, code) {
-						t.Fatalf("%v exited %d, want %v: %s", args, code, spec.exit, out)
-					}
-					expected := spec.jsonOutput
-					if expected == "" {
-						expected = spec.expected
-					}
-					expectPublicContent(t, strings.Join(args, " "), out, expected, spec.allowEmpty)
-				})
+				spec.args, spec.expected = []string{"--binding-key", publicBindingKey}, publicBindingKey
 			}
+			t.Run(strings.TrimSpace(name+" "+child), func(t *testing.T) {
+				args := append([]string{name}, spec.args...)
+				out, code := sweep.runInput(t, spec.stdin, args...)
+				if !slices.Contains(spec.exit, code) {
+					t.Fatalf("%v exited %d, want %v: %s", args, code, spec.exit, out)
+				}
+				expectPublicContent(t, strings.Join(args, " "), out, spec.expected, spec.allowEmpty)
+				if name == "bind-claude-list" {
+					publicBindingKey = strings.TrimSpace(string(out))
+				}
+				if !spec.json {
+					t.Log("skip --json and --html: this command does not advertise those output formats")
+					return
+				}
+				args = append(args, "--json")
+				out, code = sweep.runInput(t, spec.stdin, args...)
+				if !slices.Contains(spec.exit, code) {
+					t.Fatalf("%v exited %d, want %v: %s", args, code, spec.exit, out)
+				}
+				expected := spec.jsonOutput
+				if expected == "" {
+					expected = spec.expected
+				}
+				expectPublicContent(t, strings.Join(args, " "), out, expected, spec.allowEmpty)
+			})
 		}
 	}
 	run("printed message ref round trip", func(t *testing.T) {
@@ -1332,8 +1352,9 @@ func testEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T, group str
 		}
 		assertClean := func(label string, output []byte) {
 			t.Helper()
-			for _, class := range []string{"actual-home", "legacy-codex-home", "legacy-account-home", "claude-version", "unbound-list", "native-control"} {
-				addPrivacyMarker(class)
+			sweep.check(t, label, output)
+			for _, class := range []string{"legacy-codex-home", "legacy-account-home", "claude-version", "unbound-list"} {
+				checkPrivacyMarker(class)
 			}
 			for _, value := range rawValues {
 				if bytes.Contains(output, []byte(value)) {
@@ -1393,9 +1414,6 @@ func testEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T, group str
 			t.Fatalf("worker inbox has no Claude floor notice: %s", delivered)
 		}
 	})
-	if !selected {
-		t.Fatalf("unknown privacy sweep group %q", group)
-	}
 }
 
 func checkPrivacyRatchet() error {

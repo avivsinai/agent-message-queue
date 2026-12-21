@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -119,6 +120,36 @@ func boardTestEnvironmentWithoutProviders(t *testing.T) []string {
 	return append(environment, "PATH="+boardTestPathWithoutProviders(t))
 }
 
+var answerSessionProvisionMu sync.Mutex
+
+func provisionAnswerSession(t *testing.T, base, name string, agents []string) {
+	t.Helper()
+	answerSessionProvisionMu.Lock()
+	defer answerSessionProvisionMu.Unlock()
+	identity, err := fsq.SnapshotDeliveryRoot(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseRoot, err := fsq.OpenDeliveryRoot(base, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = baseRoot.Close() }()
+	root, err := baseRoot.CreateDirectChildExclusive(name, 0o700)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if err := root.EnsureRootDirs(); err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range agents {
+		if err := root.EnsureAgentDirs(agent); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func provisionAnswerQueue(t *testing.T, root string, agents []string) {
 	t.Helper()
 	if err := fsq.EnsureRootDirs(root); err != nil {
@@ -189,11 +220,15 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	if baseMode {
 		f.rootDir = base
 	} else {
-		f.run("session", "create", "owner")
+		provisionAnswerSession(t, base, "owner", strings.Split(agents, ","))
 		if scenario == "single_launch_worker" {
 			configureSingleWorkerLaunch(t, dir)
 		}
-		f.run("session", "create", "source")
+		if sourceOnlyWorker || scenario == "single_launch_worker" {
+			f.run("session", "create", "source")
+		} else {
+			provisionAnswerSession(t, base, "source", strings.Split(agents, ","))
+		}
 	}
 	var sent struct{ ID string }
 	var openerArgs []string
@@ -629,6 +664,7 @@ func testOwnerAnswerDeliversInTheOriginalThread(t *testing.T, selected string) {
 		testOwnerAnswerDisconnect(t)
 		return
 	}
+	matched := 0
 	for _, tc := range []struct{ name, field, body string }{
 		{"option", "option", "Later"},
 		{"own words", "text", "@neither: choose another time"},
@@ -639,6 +675,7 @@ func testOwnerAnswerDeliversInTheOriginalThread(t *testing.T, selected string) {
 		if tc.name != selected {
 			continue
 		}
+		matched++
 		t.Run(tc.name, func(t *testing.T) {
 			f := newAnswerFixture(t, buildAnswerCLI(t), "")
 			body, err := json.Marshal(tc.body)
@@ -659,6 +696,9 @@ func testOwnerAnswerDeliversInTheOriginalThread(t *testing.T, selected string) {
 				t.Fatalf("reply %+v, delivered %+v", result, e)
 			}
 		})
+	}
+	if matched != 1 {
+		t.Fatalf("owner answer selector %q matched %d rows", selected, matched)
 	}
 }
 
@@ -822,7 +862,7 @@ func sendPeerDecisionForOwner(t *testing.T, project, base string, runner execRun
 		return out
 	}
 	run("init", "--root", peerBase, "--agents", "asker,user")
-	run("session", "create", "owner")
+	provisionAnswerSession(t, peerBase, "owner", []string{"asker", "user"})
 	r := runner
 	r.amqEnv = envFor(filepath.Join(peerBase, "owner"))
 	out, err := r.Run(t.Context(), peer, []string{"amq", "send", "--project", "local-probe", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "decision", "--thread", "publish", "--body", "Went with Later", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}],"decided":"Later","door":"two-way","undo":"move the date back"}}`, "--json"})
@@ -856,6 +896,7 @@ func TestOverruleFindsTheDeciderPeerProject(t *testing.T) {
 	testOverruleFindsTheDecider(t, "peer_project")
 }
 func testOverruleFindsTheDecider(t *testing.T, selected string) {
+	matched := 0
 	for _, tc := range []struct {
 		name         string
 		expectedRoot func(*answerFixture) string
@@ -869,6 +910,7 @@ func testOverruleFindsTheDecider(t *testing.T, selected string) {
 		if tc.name != selected {
 			continue
 		}
+		matched++
 		t.Run(tc.name, func(t *testing.T) {
 			f := newDecisionRecordScenario(t, buildAnswerCLI(t), tc.name)
 			expectedRoot := tc.expectedRoot(f)
@@ -900,6 +942,9 @@ func testOverruleFindsTheDecider(t *testing.T, selected string) {
 				t.Fatalf("stale second click: HTTP %d, %d right todos, %d wrong todos: %s", w.Code, len(auditTodos(t, f, expectedRoot)), len(auditTodos(t, f, wrongRoot)), w.Body.String())
 			}
 		})
+	}
+	if matched != 1 {
+		t.Fatalf("overrule scenario selector %q matched %d rows", selected, matched)
 	}
 }
 

@@ -60,6 +60,7 @@ printf 'actor=%s\n' "${AM_ME-}" >> "$FAKEBD_LOG"
 		{name: "hostile sync beads environment", hostileSync: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			work := t.TempDir()
 			home := filepath.Join(work, "home")
 			project := filepath.Join(work, "proj")

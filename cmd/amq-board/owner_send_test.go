@@ -464,8 +464,8 @@ func TestOwnerSendDeliversToAPublishedChildSession(t *testing.T) {
 	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	otherRoot := filepath.Join(filepath.Dir(f.rootDir), "other")
-	f.run("init", "--root", otherRoot, "--agents", "other-only,user")
-	f.run("init", "--root", f.rootDir, "--agents", ownerTestLead+","+ownerTestCoder+",user")
+	provisionAnswerQueue(t, otherRoot, []string{"other-only", "user"})
+	provisionAnswerQueue(t, f.rootDir, []string{ownerTestLead, ownerTestCoder, "user"})
 	openOwnerTestTeam(t, f)
 	publishOwnerSendRoster(t, f)
 	sourceRoot := f.rootDir
@@ -494,7 +494,7 @@ func TestOwnerSendDeliversToAPublishedChildSession(t *testing.T) {
 
 	// A real child is still outside the owner action's published session set.
 	laterRoot := filepath.Join(filepath.Dir(f.rootDir), "later")
-	f.run("init", "--root", laterRoot, "--agents", "later-user,user")
+	provisionAnswerQueue(t, laterRoot, []string{"later-user", "user"})
 	unpublished := ownerSessionSendBody("A-def123456789", "later", "later-user", "Must stay outside the published roster")
 	w = f.serve(f.request(unpublished))
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "owner mailbox route changed") || len(ownerChildSends(t, f, laterRoot, "later-user")) != 0 {
@@ -539,7 +539,7 @@ func testOwnerSendRequiresTheSelectedTeamLead(t *testing.T, selected string) {
 		t.Run(test.name, func(t *testing.T) {
 			f := newAnswerFixture(t, buildAnswerCLI(t), "")
 			if test.name != "published non-team session" {
-				f.run("init", "--root", f.rootDir, "--agents", ownerTestLead+","+ownerTestCoder+",user")
+				provisionAnswerQueue(t, f.rootDir, []string{ownerTestLead, ownerTestCoder, "user"})
 				openOwnerTestTeam(t, f)
 			}
 			publishOwnerSendRoster(t, f)
@@ -573,10 +573,10 @@ func testOwnerSendRequiresTheSelectedTeamLead(t *testing.T, selected string) {
 func TestOwnerSendIsolatesAnUnreadableTeamRecord(t *testing.T) {
 	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
-	f.run("init", "--root", f.rootDir, "--agents", ownerTestLead+","+ownerTestCoder+",user")
+	provisionAnswerQueue(t, f.rootDir, []string{ownerTestLead, ownerTestCoder, "user"})
 	openOwnerTestTeam(t, f)
 	otherRoot := filepath.Join(f.store.BaseRoot, "other")
-	f.run("init", "--root", otherRoot, "--agents", "other-lead,other-1,user")
+	provisionAnswerQueue(t, otherRoot, []string{"other-lead", "other-1", "user"})
 	declareOwnerTestRole(t, otherRoot, "other-lead", "lead")
 	declareOwnerTestRole(t, otherRoot, "other-1", "coder")
 	if err := teamlayer.EnsureRecord(f.store.BaseRoot, teamlayer.Record{
