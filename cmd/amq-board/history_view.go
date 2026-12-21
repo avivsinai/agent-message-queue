@@ -31,9 +31,6 @@ type historyPublisher struct {
 }
 
 func (p *historyPublisher) setLast(rawHash [32]byte, priceHash string, snap boardusage.HistoryViewSnapshot) {
-	if snap.HasLegacyPass {
-		return
-	}
 	p.hasLast = true
 	p.lastRawHash = rawHash
 	p.lastPriceHash = priceHash

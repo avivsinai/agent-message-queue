@@ -413,9 +413,38 @@ func TestServeHistoryJournalReadFailureKeepsLastGoodPassAndPublication(t *testin
 		t.Fatalf("journal read failure did not set failure flag: stale=%t code=%q unavailable=%t", afterJournalFail.Stale, afterJournalFail.PublicationErrorCode, testHTTP.cache.historyUnavailable)
 	}
 
+	// Retain a failed document write attempt (history_write), then fail the
+	// journal read again: the retained publication attempt time and error code
+	// must survive the failure flag instead of being overwritten by cache_read
+	// and the document time.
+	writeFailTime := pubTime.Add(90 * time.Second)
+	if err := testHTTP.store.SaveJournal(edge.Journal{
+		History:        &edge.HistoryPass{State: "complete", StartedAt: pubTime.Add(-time.Second), FinishedAt: pubTime},
+		HistoryPublish: &edge.HistoryPublishAttempt{At: writeFailTime, ErrorCode: "history_write"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	*testHTTP.clock = writeFailTime
+	afterWriteFail := readPublishedMachineHistory(t, testHTTP)
+	if !afterWriteFail.Stale || afterWriteFail.PublicationErrorCode != "history_write" || afterWriteFail.PublishedAt == nil || !afterWriteFail.PublishedAt.Equal(writeFailTime) {
+		t.Fatalf("retained write failure = stale:%t code:%q at:%v", afterWriteFail.Stale, afterWriteFail.PublicationErrorCode, afterWriteFail.PublishedAt)
+	}
+	*testHTTP.clock = writeFailTime.Add(time.Minute)
+	faultStore.journalFailures = 1
+	afterWriteThenJournalFail := readPublishedMachineHistory(t, testHTTP)
+	if !afterWriteThenJournalFail.Stale || afterWriteThenJournalFail.PublicationErrorCode != "history_write" || afterWriteThenJournalFail.PublishedAt == nil || !afterWriteThenJournalFail.PublishedAt.Equal(writeFailTime) {
+		t.Fatalf("journal read failure overwrote retained publication: stale=%t code=%q at=%v want code=history_write at=%v", afterWriteThenJournalFail.Stale, afterWriteThenJournalFail.PublicationErrorCode, afterWriteThenJournalFail.PublishedAt, writeFailTime)
+	}
+
 	// Now corrupt the document itself while the journal is healthy again: the
 	// failed-document guard must still drop the anchor back to docTime (12:00).
-	*testHTTP.clock = pubTime.Add(2 * time.Minute)
+	if err := testHTTP.store.SaveJournal(edge.Journal{
+		History:        &edge.HistoryPass{State: "complete", StartedAt: pubTime.Add(-time.Second), FinishedAt: pubTime},
+		HistoryPublish: &edge.HistoryPublishAttempt{At: pubTime},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	*testHTTP.clock = writeFailTime.Add(2 * time.Minute)
 	if err := os.WriteFile(testHTTP.path, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +456,7 @@ func TestServeHistoryJournalReadFailureKeepsLastGoodPassAndPublication(t *testin
 	if afterDocFail.To == nil || !afterDocFail.To.Equal(docTime) {
 		t.Fatalf("document read failure kept advanced window %v, want %v", afterDocFail.To, docTime)
 	}
-	wantDocAge := int64(pubTime.Add(2*time.Minute).Sub(docTime) / time.Second)
+	wantDocAge := int64(writeFailTime.Add(2*time.Minute).Sub(docTime) / time.Second)
 	if afterDocFail.PublishedAgeSeconds == nil || *afterDocFail.PublishedAgeSeconds != wantDocAge {
 		t.Fatalf("document read failure age = %v, want %ds", afterDocFail.PublishedAgeSeconds, wantDocAge)
 	}

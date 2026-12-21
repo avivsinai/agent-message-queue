@@ -133,7 +133,7 @@ func TestServeMachineHistoryProjectsVerifiedView(t *testing.T) {
 	}
 	updated := read()
 	if updated == nil || updated.Pass.State != "partial" || updated.Pass.FinishedAt == nil || !updated.Pass.FinishedAt.Equal(journal.History.FinishedAt) {
-		t.Fatalf("served pass did not reflect journal update: got=%+v want state=partial finished_at=%v", updated.Pass, journal.History.FinishedAt)
+		t.Fatalf("served pass did not reflect journal update: got=%+v want state=partial finished_at=%v", updated, journal.History.FinishedAt)
 	}
 	if retained.Pass != nil {
 		t.Fatalf("journal join mutated the retained snapshot: %+v", retained.Pass)

@@ -444,15 +444,15 @@ remote snapshot. Transcript history lives under `history-v1/`:
 - The independent history journal records `history_publish.at` for each
   publication attempt, including a healthy refresh that leaves `view.json`
   unchanged. Its `error_code` is `history_write` after a failed document
-  write and empty after a successful attempt. A failed document write retains
-  the last good document; the pass summary always comes from the journal.
-  Serving anchors the projection at the later of the document's source time and
-  the last healthy publication, without rewriting the document. A failed write
-  or a failed document read drops that anchor back to the document time; when
-  only the journal read fails, serving projects the valid document with the
-  last good journal pass and publication while still marking retained figures
-  STALE and recording the read failure. Journal validation admits only those
-  outcomes; an unreadable or unwritable journal is not replaced.
+  write and empty after a successful attempt. Journal validation admits only
+  those outcomes; an unreadable or unwritable journal is not replaced. A failed
+  document write retains the last good document; the pass summary always comes
+  from the journal. Serving anchors the projection at the later of the
+  document's source time and the last healthy publication, without rewriting
+  the document. A failed write or a failed document read drops that anchor back
+  to the document time; when only the journal read fails, serving projects the
+  valid document with the last good journal pass and publication while still
+  marking retained figures STALE and recording the read failure.
   Serving also detects journal changes through a size/nanosecond timestamp
   probe and reads the bounded metadata when needed. A validated document whose
   stamp is unchanged is reused, not decoded again. The rendered view carries

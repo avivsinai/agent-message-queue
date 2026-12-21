@@ -215,9 +215,6 @@ func SpliceHistoryView(w io.Writer, old io.Reader, head HistoryViewSnapshot, del
 		if !ok {
 			return errors.New("history view: invalid splice object")
 		}
-		if key == "pass" {
-			return errors.New("history view: legacy view cannot be spliced")
-		}
 		if key == "merge" {
 			break
 		}
