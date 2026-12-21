@@ -31,12 +31,11 @@ func TestTeamNewBrowserPreviewRendersProducerFacts(t *testing.T) {
 	}
 	fixture, _, request := newTeamNewBrowserFixture(t)
 	authority := &teamNewBrowserAuthority{prepareDetailed: func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
-		prepared, details, err := prepareTeamNewBrowserHTTP(ctx, request)
-		prepared.Reason = "Review exact provider facts."
-		for i := range prepared.Preview.Participants {
-			prepared.Preview.Participants[i].Command.EnvOverlay = map[string]string{"AMQ_SEAT_STATUS": "active", "AMQ_SESSION": "fixture"}
+		for i := range request.Intent.Participants {
+			request.Intent.Participants[i].EnvOverlay = map[string]string{"AMQ_SEAT_STATUS": "1"}
 		}
-		return prepared, details, err
+		request.Intent.Participants[0].Args = append(request.Intent.Participants[0].Args, "--dangerously-skip-permissions")
+		return launchapi.PrepareDetailed(ctx, request)
 	}}
 	actionID, err := newBoardActionID(fixture.env.Now())
 	if err != nil {
@@ -49,12 +48,42 @@ func TestTeamNewBrowserPreviewRendersProducerFacts(t *testing.T) {
 	if !preview.PasskeyRequired || len(preview.Seats) < 2 {
 		t.Fatalf("producer Preview = %+v", preview)
 	}
-	expected := []string{preview.Outcome, preview.Reason, preview.TrustQuestion}
+	expected := []string{strings.Join([]string{preview.ProjectRoot, preview.Launcher, preview.Outcome}, " · "), preview.TrustQuestion}
+	if preview.Reason != "" {
+		expected = append(expected, preview.Reason)
+	}
+	if len(preview.Seats[0].BypassArgs) == 0 {
+		t.Fatalf("producer Preview has no approval bypass: %+v", preview.Seats[0])
+	}
 	for _, seat := range preview.Seats {
 		if len(seat.EnvOverlayKeys) == 0 || seat.ExecutableIdentity == "" || len(seat.Argv) == 0 {
 			t.Fatalf("producer seat facts = %+v", seat)
 		}
-		expected = append(expected, strings.Join(seat.Argv, " "), seat.ExecutableIdentity, strings.Join(seat.EnvOverlayKeys, ", "))
+		expected = append(expected,
+			strings.Join([]string{seat.Type, seat.Handle, seat.Harness, seat.Model}, " · "),
+			strings.Join(seat.Argv, " "), "Executable identity: "+seat.ExecutableIdentity)
+		optional := []struct {
+			value  string
+			prefix string
+		}{
+			{seat.Cwd, "Working directory: "},
+			{seat.Worktree, "Worktree: "},
+			{seat.Wrapper, "Wrapper: "},
+			{seat.WrapperIdentity, "Wrapper identity: "},
+			{seat.ApprovalReviewer, "Approvals reviewer: "},
+			{seat.TerminalOnlyReason, "Terminal only: "},
+		}
+		for _, fact := range optional {
+			if fact.value != "" {
+				expected = append(expected, fact.prefix+fact.value)
+			}
+		}
+		if len(seat.EnvOverlayKeys) != 0 {
+			expected = append(expected, "Environment keys: "+strings.Join(seat.EnvOverlayKeys, ", "))
+		}
+		if len(seat.BypassArgs) != 0 {
+			expected = append(expected, "Approval bypass: "+strings.Join(seat.BypassArgs, " "))
+		}
 	}
 	rawPreview, err := json.Marshal(preview)
 	if err != nil {
@@ -83,6 +112,7 @@ function draft(){return value;}
 var serverPreview=` + string(rawPreview) + `;
 var value=JSON.parse(serverPreview.request);
 if(!showPrepared(value,{action_id:serverPreview.action_id,payload:serverPreview}))throw new Error("producer Preview was rejected");
+if(nodes["[data-new-team-preview]"].hidden)throw new Error("producer Preview panel is hidden");
 var shown=Object.values(nodes).map(text).join("\n");
 for(const expected of ` + string(rawExpected) + `){
   if(!shown.includes(expected))throw new Error("producer fact missing: "+expected+" in "+shown);
