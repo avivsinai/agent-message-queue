@@ -17,7 +17,8 @@ import (
 
 const teamNewHelp = `Usage:
   amq team new [--repo NAME|PATH] [--lead [harness:]model] [--coders N]
-               [--harness HARNESS] [--coder-model MODEL] [--launcher LAUNCHER]
+               [--harness HARNESS] [--coder-model MODEL]
+               [--consultant harness:model] [--launcher LAUNCHER]
                [--name NAME] [--mission TEXT] [--dry-run|--plan]
   amq team new --yes --trust sha256:TRUST_TOKEN [options]
   amq team new --action-id A-... [--choice ITEM=OPTION] [--mission TEXT]
@@ -32,15 +33,17 @@ greater than 0 when there are no saved coder defaults, saved defaults are
 lead-only, or --coders 0 would remove every coder.
 --dry-run and --plan stop after the preview and write nothing.
 --yes requires the exact preview Trust token, covering the plan and trust
-facts. --mission - requires --yes --trust.
+facts. Repeat --consultant to replace saved consultant rows in flag order;
+--consultant none clears them. --mission - requires --yes --trust.
 Windows is unsupported: https://github.com/avivsinai/agent-message-queue/issues/891.
 Resume fills the default mission; a custom mission must be given again.`
 
 const teamDefaultsHelp = `Usage:
-  amq team defaults --lead [harness:]model --coders N:harness:model --launcher LAUNCHER
+  amq team defaults --lead [harness:]model --coders N:harness:model [--consultant harness:model] --launcher LAUNCHER
   amq team defaults --reset
 
-Save or remove owner defaults in ~/.amq/team-defaults.json.`
+Save or remove owner defaults in ~/.amq/team-defaults.json. Repeat --consultant
+for multiple saved consultant rows.`
 
 func runTeamNew(args []string) error {
 	if len(args) == 1 && isHelp(args[0]) {
