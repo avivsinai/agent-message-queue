@@ -128,7 +128,7 @@ func TestStandingOrderImportLaterSnapshotWithdrawsWithPassiveNotice(t *testing.T
 		t.Fatal("withdrawal replay created a file or duplicate notice")
 	}
 
-	// Fresh closed history stays silent when the same or a later closed snapshot is imported again.
+	// Review finding: the standing-order import review found that fresh closed history sent withdrawal notices again on rerun.
 	for _, test := range []struct {
 		name     string
 		snapshot string

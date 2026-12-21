@@ -106,7 +106,7 @@ func TestStandingOrderImportFreshClosedCrashStaysSilent(t *testing.T) {
 	if err := writeStandingOrderImportMessage(fixture.root, dir, record.message.Header.ID, record.data); err != nil {
 		t.Fatal(err)
 	}
-	// A partial fresh closed write stays silent after a delayed resume and on rerun.
+	// Review finding: the standing-order import review found that a partial fresh closed write sent a withdrawal notice after a delayed resume or rerun.
 	resumed, err := PlanImportAt(fixture.root, bundle, reservedAt)
 	if err != nil {
 		t.Fatal(err)
