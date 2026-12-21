@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,10 +9,34 @@ import { registerAmqBridge } from "./amq-bridge.ts";
 // This crosses the extension's real child-process boundary. The unit tests
 // stub the helper; here the committed Go helper reads a real native policy.
 // The older-helper fixture fails if called and records that call on disk.
+function reportCleanupFailure(directory: string): void {
+	const walk = (parent: string): void => {
+		for (const entry of fs.readdirSync(parent, { withFileTypes: true })) {
+			const file = path.join(parent, entry.name);
+			const relative = path.relative(directory, file);
+			try {
+				const stat = fs.lstatSync(file);
+				console.error("Pi gate cleanup leftover", { path: relative, type: entry.isDirectory() ? "directory" : entry.isSymbolicLink() ? "symlink" : "file", size: stat.size, mtime: stat.mtime.toISOString() });
+				if (entry.isDirectory()) walk(file);
+			} catch (statError) {
+				console.error("Pi gate cleanup leftover stat failed", { path: relative, error: statError });
+			}
+		}
+	};
+	try { walk(directory); } catch (walkError) { console.error("Pi gate cleanup listing failed", walkError); }
+	if (process.platform !== "win32") {
+		const result = spawnSync("lsof", ["-nP", "+D", directory], { encoding: "utf8", timeout: 5000 });
+		console.error("Pi gate cleanup processes", { status: result.status, error: result.error, stdout: result.stdout, stderr: result.stderr });
+	}
+}
+
 test("Pi applies the real helper denial before a selected tool can run", async (t) => {
 	const repository = path.resolve(import.meta.dirname, "../..");
 	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "amq-pi-gate-e2e-"));
-	t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+	t.after(() => {
+		try { fs.rmSync(directory, { recursive: true, force: true }); }
+		catch (error) { reportCleanupFailure(directory); throw error; }
+	});
 	const binary = path.join(directory, "amq");
 	execFileSync("go", ["build", "-o", binary, "./cmd/amq"], { cwd: repository, stdio: "pipe", timeout: 30_000 });
 	const home = path.join(directory, "home");
