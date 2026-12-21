@@ -288,7 +288,8 @@ func progressedSettlingTicket(t *testing.T, req SeatReplaceRequest, retained Exe
 	return progressed
 }
 
-// writeProgressedSettlingTicket persists the progressed ticket under a fresh lease.
+// writeProgressedSettlingTicket persists the progressed ticket under a fresh
+// lease.
 func writeProgressedSettlingTicket(t *testing.T, req SeatReplaceRequest, retained ExecutionTicket) {
 	t.Helper()
 	progressed := progressedSettlingTicket(t, req, retained)

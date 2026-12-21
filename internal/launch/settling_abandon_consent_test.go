@@ -16,8 +16,9 @@ import (
 
 // Regression (post-merge audit of #2782): a crash that leaves an ordinary
 // settling_absent journal, followed by a spawn_failed ticket, must let a rerun
-// with --abandon-failed retire the failed evidence. Request consent is recorded into the journal
-// under the lease before the post-lease recheck; the plain rerun still refuses
+// with --abandon-failed retire the failed evidence. Request consent is recorded
+// into the journal under the lease before the post-lease recheck; the plain
+// rerun still refuses
 // and preserves ticket, binding, and conversation.
 func TestSettlingAbsentReplayRexRecordsAbandonConsent(t *testing.T) {
 	f := newRexSeatFixture(t, []string{"lead", "coder"}, "coder", false)
@@ -56,8 +57,9 @@ func TestSettlingAbsentReplayRexRecordsAbandonConsent(t *testing.T) {
 
 // Regression (post-merge audit of #2782): a crash that leaves an ordinary
 // settling_absent journal, followed by a spawn_failed ticket, must let a rerun
-// with --abandon-failed retire the failed evidence. Request consent is recorded into the journal
-// under the lease before the post-lease recheck; the plain rerun still refuses
+// with --abandon-failed retire the failed evidence. Request consent is recorded
+// into the journal under the lease before the post-lease recheck; the plain
+// rerun still refuses
 // and preserves ticket, binding, and conversation.
 func TestSettlingAbsentReplayRexPendingSpawnFailed(t *testing.T) {
 	// A capture provider that is not pre-spawn leaves a pending/spawn_failed
@@ -86,8 +88,9 @@ func TestSettlingAbsentReplayRexPendingSpawnFailed(t *testing.T) {
 
 // Regression (post-merge audit of #2782): a crash that leaves an ordinary
 // settling_absent journal, followed by a spawn_failed ticket, must let a rerun
-// with --abandon-failed retire the failed evidence. Request consent is recorded into the journal
-// under the lease before the post-lease recheck; the plain rerun still refuses
+// with --abandon-failed retire the failed evidence. Request consent is recorded
+// into the journal under the lease before the post-lease recheck; the plain
+// rerun still refuses
 // and preserves ticket, binding, and conversation.
 func TestSettlingAbsentReplayCmuxRecordsAbandonConsent(t *testing.T) {
 	f := newCmuxSeatFixture(t, []string{"lead", "coder"}, "coder", true)
@@ -117,8 +120,9 @@ func TestSettlingAbsentReplayCmuxRecordsAbandonConsent(t *testing.T) {
 
 // Regression (post-merge audit of #2782): a crash that leaves an ordinary
 // settling_absent journal, followed by a spawn_failed ticket, must let a rerun
-// with --abandon-failed retire the failed evidence. Request consent is recorded into the journal
-// under the lease before the post-lease recheck; the plain rerun still refuses
+// with --abandon-failed retire the failed evidence. Request consent is recorded
+// into the journal under the lease before the post-lease recheck; the plain
+// rerun still refuses
 // and preserves ticket, binding, and conversation.
 func TestSettlingAbsentReplayGhosttyRecordsAbandonConsent(t *testing.T) {
 	f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", true)
