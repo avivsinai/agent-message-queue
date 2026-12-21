@@ -77,8 +77,8 @@ func newModelChangeFixture(t *testing.T, options ...func(*answerFixture)) *answe
 	return f
 }
 
-// Model replacement runs the existing replacement command once instead of
-// sending a lead question.
+// Review finding: the board model-change gap sent a lead question instead of
+// running the existing replacement command once.
 func TestOwnerModelReplacementRunsAtMostOnce(t *testing.T) {
 	wakeRemedy := "model replacement for source-1 requires a bridge-owned wake; retire the external inject-via wake, then retry"
 	providerRemedy := "live acp seat source-1 has no native conditional stop seam yet (holder valid); exit it gracefully, then retry"

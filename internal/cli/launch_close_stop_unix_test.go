@@ -355,8 +355,8 @@ func TestRecoverOwnerWakeIfMatchEnforcesOwnerAndGenerationCAS(t *testing.T) {
 	}
 }
 
-// An external inject-via wake can write while the Pi bridge shuts down, so
-// model-only replacement refuses before native stop.
+// Review finding: an external inject-via wake can write while the Pi bridge
+// shuts down, so model-only replacement must refuse before native stop.
 func TestPlanModelReplacementRefusesExternalInjectViaWake(t *testing.T) {
 	backend := &fakeCloseStopBackend{}
 	root, pinned, binding := setupCloseStopSession(t, "collab", "coder", backend)

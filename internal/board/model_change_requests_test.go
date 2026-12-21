@@ -89,7 +89,7 @@ func TestModelChangeJournalChecksRecipientAndSeparatesRequestFromModel(t *testin
 	}
 }
 
-// Execution records use the existing generic payload without changing the
+// Review finding: execution records must remain readable without changing the
 // released model-request reader's journal contract.
 func TestModelReplacementJournalUsesGenericPayload(t *testing.T) {
 	store := Store{BaseRoot: "/authenticated/base", Dir: t.TempDir()}
