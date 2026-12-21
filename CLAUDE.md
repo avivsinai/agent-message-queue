@@ -21,9 +21,11 @@ builds on the bus.
   typed refusal that names the reason; there is no silent fallback.
 - **Harness-agnostic.** AMQ works the same across harnesses and terminals
   through the seams they already expose. It starts a harness only on the
-  user's explicit launch command, and never restarts or reconfigures a user's
-  harness. When a capability is missing, it falls back and prints a one-line
-  reason.
+  user's explicit launch command, never restarts a user's harness, and never
+  changes a harness permission mode: it may add allow rules that a mode needs
+  (such as owner-consented `autoMode.allow` entries), but never sets or
+  changes the mode or its flags. When a capability is missing, it falls back
+  and prints a one-line reason.
 - **Portable.** AMQ runs the same on macOS, Linux, and Windows, on a laptop,
   an on-premises host, or a cloud machine, for any team. Code, docs, and tests
   assume no particular site, host, or deployment; a deployment-specific fact
@@ -100,10 +102,15 @@ checks production imports across build targets.
 | Tool leaf | `internal/workspace` owns Git worktree operations and may depend on the bus. The board's runner may issue read-only Git queries. |
 | Entry points | `cmd/*` and the AMQ command dispatcher in `internal/cli` wire the layers. Only `cmd/amq` links `internal/cli`. The remote-control packages stay independent of the ACP companion. |
 
-Harness one-way-action policy and fact discovery are part of seat runtime:
-`internal/{gate,gateconfig,gatefacts,gatelog}`. The policy package stays free of
-filesystem, process, and remote-session imports. Fact discovery delegates Git
-reads to `internal/workspace`.
+Harness one-way-action policy, approval state, and permission learning are part
+of seat runtime: `internal/{gate,gateconfig,gatefacts,gatelog}` (stateless
+policy and fact discovery; `internal/gate` stays free of filesystem, process,
+and remote-session imports, and fact discovery delegates Git reads to
+`internal/workspace`), `internal/actiongate` (persisted per-request owner
+approval state under `extensions/actiongate/state.json`), and
+`internal/permlearn` (sanitized permission-prompt learning and owner-consented
+`autoMode.allow` entries, never setting or changing `defaultMode` or
+permission-mode flags).
 
 Mailbox layout:
 
@@ -195,8 +202,13 @@ Mailbox layout:
   (`.amqrc`, `.amq/launch.json`), and user (`~/.amq/` via `internal/amqhome`;
   no feature joins its own home path).
 - The one-way-action gate uses root `one_way_actions` or shared
-  `~/.amq/one-way-actions.json`; see [one-way actions](docs/one-way-actions.md).
-  Missing policy is disabled, and approval state is never cached by the gate.
+  `~/.amq/one-way-actions.json`; see [one-way actions](docs/one-way-actions.md)
+  and [permission learning](docs/permission-learning.md). Missing policy is
+  disabled. `internal/gate` stays stateless, `internal/actiongate` stores
+  bounded per-request owner approval state under
+  `extensions/actiongate/state.json`, and `internal/permlearn` writes only
+  owner-consented `autoMode.allow` entries without setting or changing any
+  harness permission mode.
 - **Hot-reload rule**: every long-running process must hot-reload its
   configuration without restart, keep the last good value on a refused edit,
   and keep identity bound into locks, targets, or resume state (`--me`,
@@ -217,9 +229,10 @@ Use [docs/cli.md](docs/cli.md) or `amq <command> --help` for exact flags.
 
 | Area | Commands |
 | --- | --- |
-| Onboarding & sessions | `setup`, `launch`, `session create\|list\|resume`, `env`, `who`, `shell-setup`, `completion` |
-| Messaging & threads | `send`, `reply`, `handoff`, `list`, `read`, `drain`, `thread [open\|list\|settle]`, `trace`, `receipts list\|wait`, `watch`, `monitor`, `instruction [show\|configure\|answer\|promote\|resolve\|supersede]` |
-| Work items | `dispatch assign\|move\|finish\|land` |
+| Onboarding & sessions | `setup`, `launch`, `team new\|defaults\|declare\|list\|close\|open`, `session create\|list\|resume`, `env`, `who`, `shell-setup` (opt-in; `amx` runs Codex with approvals and sandbox bypassed), `completion` |
+| Messaging & threads | `send`, `reply`, `handoff`, `list`, `read`, `drain`, `thread [open\|list\|settle]`, `trace`, `receipts list\|wait`, `watch`, `monitor`, `instruction [list\|show\|configure\|answer\|promote\|resolve\|accept\|supersede\|promise\|import]` |
+| Work items | `dispatch next\|assign\|move\|finish\|land` |
+| Policy & permissions | `gate check\|status`, `permissions status\|list\|show\|decide\|forget\|reset` |
 | Routing & presence | `route explain\|peers`, `peer pair`, `presence set\|list` |
 | Health, wake & DLQ | `doctor`, `cleanup`, `upgrade`, `wake [check\|config\|repair\|restart\|recover-owner\|retire\|dialog\|install-dialog-hook\|uninstall-dialog-hook]`, `dlq list\|read\|retry\|purge` |
 | Provisioning & extras | `init`, `coop init\|exec\|join\|leave\|install-hooks\|uninstall-hooks\|hook\|parent-start`, `swarm ...` (bridge to Claude Code Agent Teams; a teammate still needs the team leader to relay AMQ messages) |

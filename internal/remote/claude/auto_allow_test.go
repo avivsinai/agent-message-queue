@@ -133,6 +133,58 @@ func TestEnsureAutoAllowCreatesListWithDefaults(t *testing.T) {
 	}
 }
 
+func TestEnsureAutoAllowNeverSetsOrChangesDefaultMode(t *testing.T) {
+	// Regression: creep-audit S1.1 — autoMode.allow writes may only add allow
+	// rules and must never introduce or alter defaultMode / permissions.defaultMode.
+	cases := []struct {
+		name      string
+		initial   string
+		wantSub   []string
+		forbidSub []string
+	}{
+		{
+			name:      "empty settings stay without defaultMode",
+			initial:   `{}`,
+			wantSub:   []string{`"autoMode": {"allow": ["$defaults", ` + strconvQuote(testAutoAllowRule) + `]}`},
+			forbidSub: []string{`"defaultMode"`, `"permissions"`},
+		},
+		{
+			name:    "existing permissions.defaultMode stays intact",
+			initial: "{\n  \"permissions\": {\n    \"defaultMode\": \"bypassPermissions\"\n  }\n}",
+			wantSub: []string{`"defaultMode": "bypassPermissions"`, strconvQuote(testAutoAllowRule)},
+		},
+		{
+			name:    "existing top-level defaultMode stays intact",
+			initial: "{\n  \"defaultMode\": \"default\",\n  \"autoMode\": {\n    \"allow\": [\"$defaults\"]\n  }\n}",
+			wantSub: []string{`"defaultMode": "default"`, strconvQuote(testAutoAllowRule)},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "settings.json")
+			writeAutoAllowFixture(t, path, tc.initial)
+			if _, err := ensureAutoAllowForTest(t, path, testAutoAllowRule, nil); err != nil {
+				t.Fatalf("ensureAutoAllowForTest() error = %v", err)
+			}
+			got, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := string(got)
+			for _, sub := range tc.wantSub {
+				if !strings.Contains(text, sub) {
+					t.Fatalf("settings missing %q:\n%s", sub, text)
+				}
+			}
+			for _, sub := range tc.forbidSub {
+				if strings.Contains(text, sub) {
+					t.Fatalf("settings unexpectedly contains %q:\n%s", sub, text)
+				}
+			}
+		})
+	}
+}
+
 func TestAutoAllowSymlinkUsesSameTarget(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "target.json")

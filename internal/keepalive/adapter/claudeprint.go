@@ -24,13 +24,12 @@ import (
 const (
 	claudePrintName                = "claude-print"
 	claudePrintTargetSessionPrefix = "claude-print:session:"
-	// Verified live on Claude Code 2.1.246: dontAsk denies Bash even
-	// with --allowedTools Bash. auto + scoped allow lets the doorbell run
-	// `amq drain` without --dangerously-skip-permissions.
-	claudePrintPermissionMode = "auto"
-	claudePrintAllowedTools   = "Bash(amq *)"
-	claudePrintAckWait        = 60 * time.Second
-	claudePrintJSONLCwdTail   = 1 << 20
+	// Pass only the scoped AMQ tool allow-list; never pass --permission-mode
+	// or --dangerously-skip-permissions so the resumed session preserves the
+	// user's configured permission mode.
+	claudePrintAllowedTools = "Bash(amq *)"
+	claudePrintAckWait      = 60 * time.Second
+	claudePrintJSONLCwdTail = 1 << 20
 )
 
 // ClaudePrint is the honest submitted seat into an existing Claude Code
@@ -192,7 +191,6 @@ func claudePrintArgv(uuid string) []string {
 		"--input-format", "stream-json",
 		"--replay-user-messages",
 		"--resume", uuid,
-		"--permission-mode", claudePrintPermissionMode,
 		"--allowedTools", claudePrintAllowedTools,
 	}
 }
