@@ -70,7 +70,8 @@ const (
 	InputSourceResume  InputSource = "resume"
 )
 
-// ValidateInputSource refuses unknown non-empty values.
+// ValidateInputSource accepts an absent source for compatibility with
+// hand-built plans, but refuses unknown non-empty sources.
 func ValidateInputSource(s InputSource) error {
 	switch s {
 	case "", InputSourceInitial, InputSourceResume:
@@ -85,7 +86,6 @@ type PlannedInitialInput struct {
 	SHA256    string           `json:"sha256"`
 	ArgvIndex int              `json:"argv_index"`
 	// Source records which declared input the adapter appended.
-	// Empty (pre-Source journal) keeps the earlier ResumePolicy-based label.
 	Source InputSource `json:"source,omitempty"`
 }
 
@@ -277,6 +277,12 @@ func (a AgentPlan) validate() error {
 		}
 	}
 	if a.InitialInput != nil {
+		if err := ValidateInputSource(a.InitialInput.Source); err != nil {
+			return err
+		}
+		if a.ResumePolicy == ResumeFresh && a.InitialInput.Source == InputSourceResume {
+			return fmt.Errorf("fresh plan cannot contain resume input")
+		}
 		if a.InitialInput.Kind != InitialInputArgument {
 			return fmt.Errorf("invalid initial input kind %q", a.InitialInput.Kind)
 		}

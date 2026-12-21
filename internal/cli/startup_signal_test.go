@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -549,6 +550,7 @@ func TestCodexRolloutScanResumesAndSkipsOversizedLines(t *testing.T) {
 }
 
 // Use real descriptors and process identity for rollout evidence.
+// The dedicated launch root keeps the descendant scan within this fixture's own children.
 func TestCodexEmbeddedTurnEvidenceUsesRealProcessInputs(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		if _, err := exec.LookPath("lsof"); err != nil {
@@ -590,14 +592,54 @@ func TestCodexEmbeddedTurnEvidenceUsesRealProcessInputs(t *testing.T) {
 	if !codexEmbeddedStartupReady(fresh) {
 		t.Fatalf("fresh launch did not bind its rollout session_meta: %+v", codexTurnScanForMarker(fresh))
 	}
-	parentHolder, err := launch.HolderOf(os.Getppid())
-	if err != nil {
+	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	descendant := marker
-	descendant.Launch = &parentHolder
-	if !codexEmbeddedStartupReady(descendant) {
-		t.Fatal("a rollout held by the launch PID's descendant did not release Startup")
+	func() {
+		fixture := t.TempDir()
+		pidFile := filepath.Join(fixture, "child.pid")
+		readyFile := filepath.Join(fixture, "ready")
+		root := exec.Command("/bin/sh", "-c", `trap 'kill "$child" 2>/dev/null; wait "$child" 2>/dev/null' TERM INT EXIT
+			/bin/sh -c 'exec 3<"$1"; echo ready > "$2"; exec sleep 30 <&3' sh "$1" "$2" &
+			child=$!
+			echo "$child" > "$3"
+			wait "$child"`, "sh", path, readyFile, pidFile)
+		var rootStderr bytes.Buffer
+		root.Stderr = &rootStderr
+		if err := root.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			_ = root.Process.Signal(syscall.SIGTERM)
+			_, _ = root.Process.Wait()
+		}()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			rawPID, _ := os.ReadFile(pidFile)
+			ready, _ := os.ReadFile(readyFile)
+			childPID, pidErr := strconv.Atoi(strings.TrimSpace(string(rawPID)))
+			if pidErr == nil && childPID > 0 && string(ready) == "ready\n" {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("descendant fixture was not ready: pid=%q ready=%q stderr=%q", rawPID, ready, rootStderr.String())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		parentHolder, err := launch.HolderOf(root.Process.Pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		descendant := marker
+		descendant.Launch = &parentHolder
+		if !codexEmbeddedStartupReady(descendant) {
+			locatedPath, identity, locateErr := codexEmbeddedRollout(descendant)
+			t.Fatalf("a rollout held by the launch PID's descendant did not release Startup: locate=%s %#v %v state=%+v", locatedPath, identity, locateErr, codexTurnScanForMarker(descendant))
+		}
+	}()
+	file, err = os.Open(path)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if runtime.GOOS == "darwin" {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

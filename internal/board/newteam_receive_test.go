@@ -29,10 +29,15 @@ func TestNewTeamDraftPreservesMissionVerbatim(t *testing.T) {
 	if err != nil {
 		t.Fatal("Node.js is required to exercise the New team draft")
 	}
+	config, err := json.Marshal(newTeam(newTeamTestRepositories(), nil))
+	if err != nil {
+		t.Fatal(err)
+	}
 	program := `
 var nameField={value:"example-team"},repoField={value:"example"},missionField={value:"    preserve indentation\n"};
 function aliases() { return []; }
-var config={mission_max_characters:4000};
+var config=` + string(config) + `;
+var namePattern=new RegExp(config.name_pattern);
 function repository() { return {models:[]}; }
 ` + newTeamJSFunction(t, pageJS, "draft", "    function signature") +
 		newTeamJSFunction(t, pageJS, "signature", "    function issue") +
@@ -49,6 +54,72 @@ if (issue(Object.assign({},value,{mission:" \n\t"}),3) === "") throw new Error("
 	cmd.Stdin = strings.NewReader(harness)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("New team Mission draft: %v\n%s", err, output)
+	}
+}
+
+func TestNewTeamNameRuleUsesServerProjection(t *testing.T) {
+	// Regression for agent-message-queue-9xe4 and PR #2802 review: the browser
+	// repeated the length rule, omitted reserved names, and changed error text.
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal("Node.js is required to exercise the New team name rule")
+	}
+	cfg := DefaultConfig()
+	cfg.TeamRoots = newTeamTestRepositories()
+	model := Model{Config: cfg}
+	rawConfig, err := json.Marshal(newTeam(cfg.TeamRoots, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type nameCase struct {
+		Name string `json:"name"`
+		Want string `json:"want"`
+	}
+	invalidName := "Name must use 1–" + strconv.Itoa(newTeamNameMaxBytes) + " lowercase letters, digits, or internal hyphens."
+	cases := []nameCase{
+		{Name: "example-team"}, {Name: "constructor"},
+		{Name: strings.Repeat("a", newTeamNameMaxBytes)},
+		{Name: strings.Repeat("a", newTeamNameMaxBytes+1), Want: invalidName},
+		{Name: "invalid-", Want: invalidName},
+	}
+	for name, message := range newTeamReservedNames {
+		err := ValidateTeamName(name)
+		if err == nil {
+			t.Fatalf("Go validator accepted reserved name %q", name)
+		}
+		if err.Error() != message {
+			t.Fatalf("reserved-name messages differ for %q: validator %q, projection %q", name, err, message)
+		}
+		cases = append(cases, nameCase{Name: name, Want: message})
+	}
+	rawCases, err := json.Marshal(cases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	program := `
+var config=` + string(rawConfig) + `;
+var namePattern=new RegExp(config.name_pattern);
+function repository(name) { return config.repositories.find(function(repo) { return repo.name === name; }); }
+` + newTeamJSFunction(t, pageJS, "issue", "    function attempt") + `
+var cases=` + string(rawCases) + `;
+cases.forEach(function(test) {
+  var got=issue({name:test.name,repository:"example",mission:"Ship it",coders:[]},7);
+  if (got !== test.want) throw new Error(JSON.stringify(test.name)+": got "+JSON.stringify(got)+", want "+JSON.stringify(test.want));
+});
+try { new RegExp("^(?:"+config.name_pattern+")$", "v"); }
+catch (error) { throw new Error("HTML pattern is invalid under the browser v flag: "+error.message); }
+`
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader("const vm=require('vm');const context={console};vm.createContext(context);vm.runInContext(" + strconv.Quote(program) + ",context);")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("New team browser and Go name rules disagree: %v\n%s", err, output)
+	}
+	var page strings.Builder
+	if err := writeLiveHTML(&page, model, "test-authority", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(page.String(), `pattern="`+newTeamNamePattern+`"`) {
+		t.Fatalf("HTML did not use the server name pattern %q", newTeamNamePattern)
 	}
 }
 

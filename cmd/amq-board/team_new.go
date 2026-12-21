@@ -433,6 +433,8 @@ func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
 			return err
 		}
 	}
+	// The preview owns the full authority block. Required actions carry the
+	// same lines for transport; printing both would duplicate them.
 	authority := preview.Prepared.Preview.Authority
 	if len(authority) == 0 {
 		for _, action := range preview.Prepared.RequiredActions {

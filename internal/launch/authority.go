@@ -21,6 +21,9 @@ func AuthorityLines(config ProjectAgentConfig, planned *AgentPlan) []string {
 	}
 	wrapper := config.Wrapper
 	reviewer := ""
+	if planned != nil && ValidateInputSource(plannedInputSource(planned)) != nil {
+		return []string{fmt.Sprintf("%s: input source is unknown; review the launch plan", config.Handle)}
+	}
 	var initial, resume *InitialInputRequest
 	if planned != nil {
 		args = planned.Argv
@@ -42,9 +45,15 @@ func AuthorityLines(config ProjectAgentConfig, planned *AgentPlan) []string {
 	return lines
 }
 
+func plannedInputSource(plan *AgentPlan) InputSource {
+	if plan.InitialInput != nil {
+		return plan.InitialInput.Source
+	}
+	return InputSourceInitial
+}
+
 // plannedInputByKind converts a planned input to the initial or resume slot
-// based on the Source the adapter recorded. Without a Source (pre-Source
-// journal), the input is initial.
+// based on the Source the adapter recorded.
 func plannedInputByKind(input *PlannedInitialInput) (initial, resume *InitialInputRequest) {
 	if input == nil {
 		return nil, nil
@@ -74,6 +83,10 @@ func PlanAuthorityLines(plan Plan) ([]string, error) {
 		}
 		lines = append(lines, authorityWrapperLines(agent.Handle, agent.Wrapper, agent.Provider == ACPProvider)...)
 		lines = append(lines, authorityProviderLines(agent.Handle, agent.Provider, authorityFinalArgs(agent), agent.ApprovalReviewer)...)
+		if err := ValidateInputSource(plannedInputSource(&agent)); err != nil {
+			lines = append(lines, fmt.Sprintf("%s: input source is unknown; review the launch plan", agent.Handle))
+			continue
+		}
 		initial, resume := plannedInputByKind(agent.InitialInput)
 		lines = append(lines, authorityInputLines(agent.Handle, agent.Provider, initial, resume)...)
 	}

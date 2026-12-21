@@ -113,7 +113,8 @@ type HistoryRecordVersion struct {
 	Versioned bool
 }
 
-// HistoryRecordVersioner is optional. Stores without it use content validation.
+// HistoryRecordVersioner is optional for stores. Incremental history merging
+// requires it; stores without it take the full content-validation path.
 type HistoryRecordVersioner interface {
 	VersionRecord(path string) (HistoryRecordVersion, error)
 }

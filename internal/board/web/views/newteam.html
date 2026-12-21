@@ -4,7 +4,7 @@
   {{if not .Available}}<p class="read-error">The form is off: {{.Reason}}</p>
   {{else}}{{with .Coordinator}}<p class="newteam-note" data-newteam-coordinator>Coordinator: {{.Handle}}{{if .Session}} in session {{.Session}}{{end}}. Relay qualifying direct owner messages upward.</p>{{else}}<p class="newteam-note" data-newteam-coordinator>No coordinator is published. The lead brief has no upward relay command.</p>{{end}}
   <div class="newteam-form form-card" role="group" aria-label="New team configuration">
-    <label class="newteam-field" for="newteam-name"><span>Team name</span><small class="newteam-note">Short, lowercase, with dashes. For example: payments-web.</small><input id="newteam-name" type="text" maxlength="{{.NameBytes}}" pattern="[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?" placeholder="payments-web" autocomplete="off" required></label>
+    <label class="newteam-field" for="newteam-name"><span>Team name</span><small class="newteam-note">Short, lowercase, with dashes. For example: payments-web.</small><input id="newteam-name" type="text" maxlength="{{.NameBytes}}" pattern="{{.NamePattern}}" placeholder="payments-web" autocomplete="off" required></label>
     <label class="newteam-field" for="newteam-mission"><span>What should the team do?</span><small class="newteam-note">Your words go to the lead as its first message. Say what done looks like.</small><textarea id="newteam-mission" rows="4" maxlength="{{.MissionCharacters}}" required></textarea><small class="newteam-note" data-new-team-mission-count>0 / {{.MissionCharacters}} characters</small></label>
     {{$repository := index .Repositories 0}}
     <select id="newteam-repo" hidden aria-hidden="true">{{range .Repositories}}<option value="{{.Name}}">{{.Name}}</option>{{end}}</select>

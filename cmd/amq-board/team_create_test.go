@@ -902,6 +902,78 @@ func TestTeamCreateIndependentLaunchDecisionsAndDeny(t *testing.T) {
 	}
 }
 
+func TestTeamCreateSignedStartConfirmsOnlyTrust(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	trust := launchapi.RequiredActionV1{ActionID: "sha256:" + strings.Repeat("1", 64), Kind: launchapi.RequiredActionTrustConfirmation,
+		AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject, launchapi.DecisionDeny}}
+	ack := launchapi.RequiredActionV1{ActionID: "sha256:" + strings.Repeat("2", 64), Kind: launchapi.RequiredActionUnsupportedCapability,
+		AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionAcceptDegraded, launchapi.DecisionAbort}}
+	if _, found, err := f.store.ReserveOwnerAction(f.answer, teamSetupApplied); err != nil || found {
+		t.Fatalf("reserve = %v, %t", err, found)
+	}
+	f.plan.Launcher = "tmux"
+	record, _, _ := f.store.LookupOwnerAction(f.answer)
+	ops := newTeamTestOperationsForRecovery(t, f.base, false, &f.applyCall, true)
+	ops.confirmedTrust = true
+	ops.prepare = func(_ context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
+		return launchapi.PrepareResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
+			Outcome: launchapi.PrepareOutcomeActionRequired, SubjectDigest: "sha256:" + strings.Repeat("4", 64),
+			Preview: launchapi.PreviewV1{Target: request.Target, Backend: "tmux"}, RequiredActions: []launchapi.RequiredActionV1{trust, ack}}, nil
+	}
+	result := runTeamLaunch(t.Context(), f.store, f.env, record, f.answer, f.plan, ops)
+	if len(result.Choices) != 1 || result.Choices[0].ActionID != ack.ActionID || result.Reason != "" || f.applyCall != 0 {
+		t.Fatalf("signed Start mixed choices = %+v, applies = %d", result, f.applyCall)
+	}
+	savedRecord, _, _ := f.store.LookupOwnerAction(f.answer)
+	saved, err := decodeTeamCreatePlan(savedRecord.Payload, f.request, f.store)
+	if err != nil || len(saved.Decisions) != 1 || saved.Decisions[0].ActionID != trust.ActionID {
+		t.Fatalf("signed Start saved decisions = %+v, err = %v", saved.Decisions, err)
+	}
+	answer := f.answer
+	answer.Item, answer.Option = ack.ActionID, string(launchapi.DecisionAcceptDegraded)
+	var appliedDecisions []launchapi.DecisionV1
+	ops.apply = func(ctx context.Context, request launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
+		appliedDecisions = slices.Clone(request.Decisions)
+		return launchapi.ApplyResultV1{}, errors.New("stop after recording the apply request")
+	}
+	_ = runTeamLaunch(t.Context(), f.store, f.env, savedRecord, answer, saved, ops)
+	if len(appliedDecisions) != 2 || f.applyCall != 0 {
+		t.Fatalf("saved trust plus unrelated answer: apply decisions = %+v", appliedDecisions)
+	}
+	f = newTeamCreateTestEnvWithMode(t, "")
+	if _, found, err := f.store.ReserveOwnerAction(f.answer, teamSetupApplied); err != nil || found {
+		t.Fatalf("reserve mixed continuation = %v, %t", err, found)
+	}
+	f.plan.Launcher = "tmux"
+	record, _, _ = f.store.LookupOwnerAction(f.answer)
+	ops = newTeamTestOperationsForRecovery(t, f.base, false, &f.applyCall, true)
+	ops.prepare = func(_ context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
+		return launchapi.PrepareResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
+			Outcome: launchapi.PrepareOutcomeActionRequired, SubjectDigest: "sha256:" + strings.Repeat("4", 64),
+			Preview: launchapi.PreviewV1{Target: request.Target, Backend: "tmux"}, RequiredActions: []launchapi.RequiredActionV1{trust, ack}}, nil
+	}
+	result = runTeamLaunch(t.Context(), f.store, f.env, record, f.answer, f.plan, ops)
+	if len(result.Choices) != 2 {
+		t.Fatalf("initial mixed choices = %+v", result)
+	}
+	savedRecord, _, _ = f.store.LookupOwnerAction(f.answer)
+	saved, err = decodeTeamCreatePlan(savedRecord.Payload, f.request, f.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer = f.answer
+	answer.Item, answer.Option = ack.ActionID, string(launchapi.DecisionAcceptDegraded)
+	result = runTeamLaunch(t.Context(), f.store, f.env, savedRecord, answer, saved, ops)
+	if len(result.Choices) != 1 || result.Choices[0].ActionID != trust.ActionID || result.Reason != "" || f.applyCall != 0 {
+		t.Fatalf("unrelated answer auto-confirmed trust = %+v, applies = %d", result, f.applyCall)
+	}
+	answer.Item, answer.Option = "sha256:"+strings.Repeat("f", 64), string(launchapi.DecisionAcceptDegraded)
+	result = runTeamLaunch(t.Context(), f.store, f.env, savedRecord, answer, saved, ops)
+	if result.Reason != "the launch choice is unknown; review the current choices" || f.applyCall != 0 {
+		t.Fatalf("unknown answer = %+v, applies = %d", result, f.applyCall)
+	}
+}
+
 // Review finding: deny rolls back the prepared launch without applying.
 func TestTeamCreateTrustDenyRefusesAndRollsBack(t *testing.T) {
 	f := newTeamCreateTestEnvWithMode(t, "")

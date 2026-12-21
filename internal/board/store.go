@@ -1514,6 +1514,8 @@ func (s Store) saveEvidence(ctx context.Context, blobs [][]byte, pruned map[stri
 	budget.mu.Lock()
 	defer budget.mu.Unlock()
 	used := int64(-1)
+	var files []fsq.StateFile
+	queued := map[string]bool{}
 	for i, b := range blobs {
 		if ctx.Err() != nil {
 			return written, ctx.Err()
@@ -1523,9 +1525,10 @@ func (s Store) saveEvidence(ctx context.Context, blobs [][]byte, pruned map[stri
 		}
 		sum := sha256.Sum256(b)
 		hash := hex.EncodeToString(sum[:])
-		if pruned[hash] {
+		if pruned[hash] || queued[hash] {
 			continue
 		}
+		queued[hash] = true
 		name := hash + ".json"
 		// The name is the content hash and a read re-hashes the file whenever it changes, so
 		// an existing regular file of the same size holds this blob.
@@ -1550,6 +1553,10 @@ func (s Store) saveEvidence(ctx context.Context, blobs [][]byte, pruned map[stri
 			// disk, not pruned, not repeated.
 			excess := used - evidenceLimit
 			counted := map[string]bool{}
+			for hash := range queued {
+				counted[hash] = true
+			}
+			delete(counted, hash)
 			for _, rest := range blobs[i:] {
 				sum := sha256.Sum256(rest)
 				h := hex.EncodeToString(sum[:])
@@ -1564,14 +1571,35 @@ func (s Store) saveEvidence(ctx context.Context, blobs [][]byte, pruned map[stri
 			}
 			return written, evidenceBoundError{excess: excess}
 		}
-		if _, err := s.writeFile(filepath.Join("evidence", name), b, 0o600); err != nil {
-			return written, err
-		}
-		written[name] = true
+		files = append(files, fsq.StateFile{Name: filepath.Join(filepath.Base(s.Dir), "evidence", name), Data: b, Perm: 0o600})
 		used += int64(len(b))
 	}
-	if err := fsq.SyncDir(s.Dir); err != nil {
-		return written, err
+	for len(files) > 0 {
+		if err := ctx.Err(); err != nil {
+			return written, err
+		}
+		if err := s.safeDirectory(); err != nil {
+			return written, err
+		}
+		if err := s.validateIdentity(ctx); err != nil {
+			return written, err
+		}
+		chunk := files
+		if len(chunk) > 1024 {
+			chunk = chunk[:1024]
+		}
+		if err := fsq.WriteStateFiles(filepath.Dir(s.Dir), chunk); err != nil {
+			return written, err
+		}
+		for _, file := range chunk {
+			written[filepath.Base(file.Name)] = true
+		}
+		files = files[len(chunk):]
+	}
+	if len(written) == 0 {
+		if err := fsq.SyncDir(dir); err != nil {
+			return written, err
+		}
 	}
 	if used >= 0 && s.evidenceBudget != nil {
 		budget.remember(dir, directory, used)

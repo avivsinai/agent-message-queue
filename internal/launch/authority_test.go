@@ -299,8 +299,8 @@ func TestPlanAuthorityLinesOmitsACPHostWrapper(t *testing.T) {
 	}
 }
 
-// Regression (r5 should-fix 1): fresh and resume plans must label inputs by
-// adapter source, not by ResumePolicy inference. RED on aebbd3359.
+// Input authority comes from the input the adapter actually appended, not
+// from a policy or digest match.
 func TestAdapterInputSourceLabels(t *testing.T) {
 	project, executable := testExecutable(t, ClaudeProvider)
 	adapter := NewClaudeAdapter(executable)
