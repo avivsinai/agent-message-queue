@@ -164,7 +164,7 @@ func TestLoadConfigTeamRootsAreUserOwned(t *testing.T) {
 	body := `{
 	  "team": {"roots": [{
 	    "name":"example", "project_root":"/srv/example/", "base":"refs/remotes/origin/HEAD",
-	    "harness":"claude", "models":{"sonnet":"claude-sonnet-example","haiku":"claude-haiku-example"},
+	    "harness":"claude", "models":{"sonnet":"claude-sonnet-example","haiku":"claude-haiku-example","opus":"claude-opus-5-5"},
 	    "default_coders":["sonnet"], "launcher_preference":["ghostty","commands"]
 	  }]}
 	}`

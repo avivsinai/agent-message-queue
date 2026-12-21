@@ -39,6 +39,7 @@ type teamNewBrowserPreview struct {
 	Launcher           string               `json:"launcher"`
 	Outcome            string               `json:"outcome"`
 	Reason             string               `json:"reason,omitempty"`
+	Authority          []string             `json:"authority,omitempty"`
 	TrustToken         string               `json:"trust_token"`
 	TrustQuestion      string               `json:"trust_question,omitempty"`
 	PasskeyRequired    bool                 `json:"passkey_required"`
@@ -125,6 +126,7 @@ func teamNewBrowserPreviewDisplaySafe(preview teamNewPreview) bool {
 	}
 	values := []string{preview.Request.Name, preview.Request.Repository, preview.Request.Launcher,
 		preview.ProjectRoot, preview.Launcher, preview.Outcome, preview.Reason}
+	values = append(values, preview.Prepared.Preview.Authority...)
 	for _, seat := range preview.Seats {
 		values = append(values, seat.Type, seat.Handle, seat.Harness, seat.Model, seat.Executable, seat.Cwd, seat.Worktree,
 			seat.ExecutableIdentity, seat.Wrapper, seat.WrapperIdentity, seat.ApprovalReviewer, seat.TerminalOnlyReason)
@@ -182,7 +184,7 @@ func (authority *teamNewBrowserAuthority) buildPreview(ctx context.Context, stor
 	preview := teamNewBrowserPreview{Version: 1, ActionID: actionID, Request: string(rawRequest),
 		PreviewedAt: confirmation.PreviewedAt, ExpiresAt: previewedAt.Add(teamNewBrowserPreviewTTL).Format(time.RFC3339Nano),
 		ConfirmationDigest: digest, ProjectRoot: created.ProjectRoot, Launcher: created.Launcher, Outcome: created.Outcome,
-		Reason: created.Reason, TrustToken: created.TrustToken,
+		Reason: created.Reason, Authority: created.Prepared.Preview.Authority, TrustToken: created.TrustToken,
 		PasskeyRequired: created.Expected.TrustRequired, Seats: created.Seats}
 	if preview.PasskeyRequired {
 		preview.TrustQuestion = "Create this team only with the exact prepared commands and approval behavior shown. Any change requires a new preview."
