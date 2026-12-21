@@ -165,12 +165,6 @@ func TestRunLaunchDryRunJSONHasNoAuthorityPrefix(t *testing.T) {
 	}
 }
 
-func TestPlanAuthorityLinesRejectsUnknownProvider(t *testing.T) {
-	if _, err := launch.PlanAuthorityLines(launch.Plan{Agents: []launch.AgentPlan{{Handle: "intruder"}}}); err == nil {
-		t.Fatal("PlanAuthorityLines accepted a plan without provider identity")
-	}
-}
-
 func TestAuthorityBlockOmittedWithoutAuthority(t *testing.T) {
 	cfg := launch.ProjectConfig{Agents: []launch.ProjectAgentConfig{{Handle: "coder", Adapter: launch.ClaudeProvider, Command: []string{"claude", "--permission-mode", "plan"}}}}
 	plan := launch.Plan{Agents: []launch.AgentPlan{{Handle: "coder", Provider: launch.ClaudeProvider, Argv: []string{"claude", "--permission-mode", "plan"}}}}

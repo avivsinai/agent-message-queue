@@ -146,7 +146,7 @@ func teamNewBrowserPreviewDisplaySafe(preview teamNewPreview) bool {
 }
 
 func (authority *teamNewBrowserAuthority) buildPreview(ctx context.Context, store board.Store, env board.Env, state board.Snapshot,
-	request board.TeamCreateRequest, actionID string, previewedAt time.Time, savedLaunchPrepared bool) (teamNewBrowserPreview, teamNewPreview, error) {
+	request board.TeamCreateRequest, actionID string, previewedAt time.Time) (teamNewBrowserPreview, teamNewPreview, error) {
 	cfg, warnings := loadConfig(env.Dir)
 	if len(warnings) != 0 {
 		return teamNewBrowserPreview{}, teamNewPreview{}, errors.New("board configuration could not be read")
@@ -159,11 +159,9 @@ func (authority *teamNewBrowserAuthority) buildPreview(ctx context.Context, stor
 	if err != nil {
 		return teamNewBrowserPreview{}, teamNewPreview{}, err
 	}
-	if !savedLaunchPrepared {
-		for _, action := range created.Prepared.RequiredActions {
-			if action.Kind != launchapi.RequiredActionTrustConfirmation {
-				return teamNewBrowserPreview{}, teamNewPreview{}, errors.New("launch preparation requires a terminal decision")
-			}
+	for _, action := range created.Prepared.RequiredActions {
+		if action.Kind != launchapi.RequiredActionTrustConfirmation {
+			return teamNewBrowserPreview{}, teamNewPreview{}, errors.New("launch preparation requires a terminal decision")
 		}
 	}
 	if !teamNewBrowserPreviewDisplaySafe(created) {
@@ -205,7 +203,7 @@ func (authority *teamNewBrowserAuthority) preview(ctx context.Context, store boa
 	if err != nil {
 		return board.AnswerResult{Reason: "team creation preview is unavailable"}
 	}
-	preview, _, err := authority.buildPreview(ctx, store, env, state, request, actionID, env.Now(), false)
+	preview, _, err := authority.buildPreview(ctx, store, env, state, request, actionID, env.Now())
 	if err != nil {
 		return board.AnswerResult{ActionID: actionID, Reason: err.Error()}
 	}
@@ -304,7 +302,7 @@ func (authority *teamNewBrowserAuthority) start(ctx context.Context, store board
 	if err != nil {
 		return board.AnswerResult{ActionID: q.ActionID, Reason: err.Error()}
 	}
-	_, created, err := authority.buildPreview(ctx, store, env, state, request, start.ActionID, previewedAt, found && saved.State == teamLaunchPrepared)
+	_, created, err := authority.buildPreview(ctx, store, env, state, request, start.ActionID, previewedAt)
 	if err != nil {
 		return board.AnswerResult{ActionID: q.ActionID, Reason: teamNewBrowserChangedRefusal, LogCause: teamCreateLogCause(err, teamNewBrowserChangedRefusal)}
 	}
@@ -353,7 +351,7 @@ func (authority *teamNewBrowserAuthority) signoffDigest(ctx context.Context, sto
 	if err != nil {
 		return "", errors.New("the published board is unavailable")
 	}
-	preview, _, err := authority.buildPreview(ctx, store, env, state, request, start.ActionID, previewedAt, false)
+	preview, _, err := authority.buildPreview(ctx, store, env, state, request, start.ActionID, previewedAt)
 	if err != nil {
 		return "", errors.New(teamNewBrowserChangedRefusal)
 	}

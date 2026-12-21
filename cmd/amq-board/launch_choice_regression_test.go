@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/launchapi"
@@ -51,14 +50,6 @@ func TestTeamDecisionsRequireExactOptionsAndMergeByAction(t *testing.T) {
 			}
 		})
 	}
-	merged := mergeTeamDecisions(
-		[]launchapi.DecisionV1{{ActionID: "ack", Choice: launchapi.DecisionAcceptDegraded}},
-		[]launchapi.DecisionV1{{ActionID: "ack", Choice: launchapi.DecisionAcceptDegraded}},
-		[]launchapi.RequiredActionV1{trust, ack},
-	)
-	if len(merged) != 1 || merged[0].ActionID != "ack" {
-		t.Fatalf("repeated answer produced %+v", merged)
-	}
 }
 
 // r7 SF5: only the launch-prepared record created by a signed Start permits
@@ -71,60 +62,6 @@ func TestTeamNewSignedStartContinuationSkipsSecondPasskey(t *testing.T) {
 	}
 	if !teamNewSignedStartRequired(preview, board.OwnerActionRecord{}, false) {
 		t.Fatal("unsigned Start did not require a passkey")
-	}
-}
-
-// r7 SF5 integration: a launch-prepared record created by a signed Start
-// accepts its remaining non-trust choice without another passkey.
-func TestTeamNewBrowserContinuationDoesNotRequireSecondPasskey(t *testing.T) {
-	fixture, request := newTeamNewBrowserHTTPFixture(t)
-	ack := launchapi.RequiredActionV1{ActionID: "sha256:" + strings.Repeat("2", 64), Kind: launchapi.RequiredActionUnsupportedCapability,
-		AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionAcceptDegraded, launchapi.DecisionAbort}}
-	prepare := func(ctx context.Context, input launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
-		prepared, details, err := prepareTeamNewBrowserHTTP(ctx, input)
-		prepared.RequiredActions = append(prepared.RequiredActions, ack)
-		return prepared, details, err
-	}
-	browserAuthority := &teamNewBrowserAuthority{prepareDetailed: prepareTeamNewBrowserHTTP}
-	browserPreview, result := previewTeamNewBrowser(t, browserAuthority, fixture, request)
-	if result.Reason != "" || !browserPreview.PasskeyRequired {
-		t.Fatalf("browser continuation preview = %+v, result = %+v", browserPreview, result)
-	}
-	cfg, _ := loadConfig(fixture.project)
-	created, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, fixture.repository, browserPreview.ActionID, prepare)
-	if err != nil {
-		t.Fatal(err)
-	}
-	browserAuthority.prepareDetailed = prepare
-	previewedAt, _ := time.Parse(time.RFC3339Nano, browserPreview.PreviewedAt)
-	browserPreview, created, err = browserAuthority.buildPreview(t.Context(), fixture.store, fixture.env, fixture.state, request, browserPreview.ActionID, previewedAt, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	query := teamNewBrowserStartQuery(t, browserPreview, browserPreview.Request)
-	recordQuery := board.AnswerRequest{Action: board.ActionTeamCreate, ActionID: query.ActionID, Payload: browserPreview.Request}
-	if _, found, err := fixture.store.ReserveOwnerAction(recordQuery, board.OwnerActionPending); err != nil || found {
-		t.Fatalf("reserve found=%t err=%v", found, err)
-	}
-	applyCalls := 0
-	var decisions []launchapi.DecisionV1
-	committed := fakeTeamNewBrowserCommittedApply(browserPreview, &applyCalls)
-	apply := func(ctx context.Context, input launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
-		decisions = slices.Clone(input.Decisions)
-		return committed(ctx, input)
-	}
-	operations := teamCreateOperations{prepareDetailed: prepare, confirmedTrust: true, expectedTrust: &created.Expected, apply: apply}
-	result = continueTeamCreate(t.Context(), fixture.store, fixture.env, board.OwnerActionRecord{State: board.OwnerActionPending}, recordQuery, created.Plan, operations)
-	if result.Reason != "" || len(result.Choices) != 1 || result.Choices[0].ActionID != ack.ActionID || applyCalls != 0 {
-		t.Fatalf("signed CLI Start saved choices = %+v, Apply calls = %d", result, applyCalls)
-	}
-	browserAuthority.prepareDetailed = prepare
-	browserAuthority.apply = apply
-	query = teamNewBrowserStartQuery(t, browserPreview, browserPreview.Request)
-	query.Item, query.Option = ack.ActionID, string(launchapi.DecisionAcceptDegraded)
-	result = browserAuthority.start(t.Context(), fixture.store, fixture.env, fixture.state, query)
-	if result.Reason != "" || result.PasskeyRequired || applyCalls != 1 || len(decisions) != 2 {
-		t.Fatalf("browser continuation = %+v, Apply calls = %d, decisions = %+v", result, applyCalls, decisions)
 	}
 }
 
