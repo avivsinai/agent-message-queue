@@ -960,8 +960,11 @@ func TestGhosttyRemoveSeatCrashRecovery(t *testing.T) {
 	}
 }
 
-// Review finding: PR #2818 review found that a busy pane after durable
-// replacement writes returned a definite refusal on both Ghostty write paths.
+// Regression test from Slice 3b prepub review: enforce foreground idle check at
+// the last practical point before input dispatch on both new-split and retained
+// paths, preserving the mutated journal without sending keys to a busy pane.
+// A busy pane after the durable replacement writes must return
+// seat_replace_indeterminate on both Ghostty write paths.
 func TestGhosttyReplaceSeatRefusesDispatchWhenPaneBecomesBusy(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
