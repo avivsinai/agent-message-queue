@@ -23,13 +23,13 @@ func isolateSetupAmqrc(t *testing.T) string {
 	return dir
 }
 
-func TestSetupSendPeersUsesExplicitLeadAndClearsRemovedRules(t *testing.T) {
+func TestSetupSendPeersUsesFirstAgentAndClearsRemovedRules(t *testing.T) {
 	isolateSetupAmqrc(t)
 	project := launch.ProjectConfig{
 		DefaultSession: "team",
 		Agents: []launch.ProjectAgentConfig{
-			{Handle: "team-coder"},
 			{Handle: "team-lead", Role: "lead"},
+			{Handle: "team-coder"},
 		},
 		Consultants: []launch.ProjectConsultantConfig{{N: 1}, {N: 2}},
 	}
@@ -76,18 +76,15 @@ func TestSetupSendPeersUsesDispatchLead(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(peers["team-consultant-1"], []string{"declared-lead"}) {
 		t.Fatalf("dispatch lead peers = %+v, err=%v", peers, err)
 	}
-}
-
-func TestSetupSendPeersRequiresOneExplicitLead(t *testing.T) {
-	isolateSetupAmqrc(t)
-	for _, agents := range [][]launch.ProjectAgentConfig{
-		{{Handle: "team-coder"}},
-		{{Handle: "team-lead-a", Role: "lead"}, {Handle: "team-lead-b", Role: "lead"}},
-	} {
-		project := launch.ProjectConfig{DefaultSession: "team", Agents: agents, Consultants: []launch.ProjectConsultantConfig{{N: 1}}}
-		if _, err := setupSendPeers(project, ""); err == nil || !strings.Contains(err.Error(), "lead") {
-			t.Fatalf("agents without exactly one lead: err=%v agents=%+v", err, agents)
-		}
+	project.Agents = []launch.ProjectAgentConfig{{Handle: "team-coder"}, {Handle: "team-lead", Role: "lead"}}
+	peers, err = setupSendPeers(project, "team-lead")
+	if err != nil || !reflect.DeepEqual(peers["team-consultant-1"], []string{"team-lead"}) {
+		t.Fatalf("non-first dispatch lead peers = %+v, err=%v", peers, err)
+	}
+	project.Agents = []launch.ProjectAgentConfig{{Handle: "team-lead", Role: "lead"}, {Handle: "other-lead"}}
+	peers, err = setupSendPeers(project, "other-lead")
+	if err != nil || !reflect.DeepEqual(peers["team-consultant-1"], []string{"other-lead"}) {
+		t.Fatalf("explicit dispatch overrides first role lead: peers = %+v, err=%v", peers, err)
 	}
 }
 
@@ -98,7 +95,7 @@ func TestSetupSendPeersRejectsInvalidDispatchLead(t *testing.T) {
 	}{
 		{name: "missing", lead: "ghost", want: "declared non-consultant", agents: []launch.ProjectAgentConfig{{Handle: "team-lead"}}},
 		{name: "consultant", lead: "team-consultant-1", want: "declared non-consultant", agents: []launch.ProjectAgentConfig{{Handle: "team-lead"}}},
-		{name: "role mismatch", lead: "other-lead", want: "differs from role lead", agents: []launch.ProjectAgentConfig{{Handle: "team-lead", Role: "lead"}, {Handle: "other-lead"}}},
+		{name: "role lead after first without dispatch", lead: "", want: "move that seat first", agents: []launch.ProjectAgentConfig{{Handle: "team-coder"}, {Handle: "team-lead", Role: "lead"}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			project := launch.ProjectConfig{DefaultSession: "team", Agents: test.agents, Consultants: []launch.ProjectConsultantConfig{{N: 1}}}

@@ -361,7 +361,7 @@ func validateImportPromises(record ImportRecord, createdAt, exportedAt time.Time
 		return fmt.Errorf("%s: promises belong to an instruction or decision", record.LegacyID)
 	}
 	for index, promise := range record.Promises {
-		if promise.Number != index+1 || strings.TrimSpace(promise.Text) == "" || len(promise.Text) > maxPromiseTextBytes || len(promise.Trigger) > maxPromiseTextBytes {
+		if promise.Number != index+1 || strings.TrimSpace(promise.Text) == "" || len(promise.Text) > MaxPromiseTextBytes || len(promise.Trigger) > MaxPromiseTextBytes {
 			return fmt.Errorf("%s: invalid promise number or text", record.LegacyID)
 		}
 		if _, err := importTime(promise.Due); err != nil {

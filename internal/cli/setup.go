@@ -41,6 +41,7 @@ type setupPreview struct {
 	QueueRoot          string                      `json:"queue_root"`
 	DefaultSession     string                      `json:"default_session"`
 	Agents             []launch.ProjectAgentConfig `json:"agents"`
+	Authority          []string                    `json:"authority,omitempty"`
 	External           []string                    `json:"external,omitempty"`
 	Roles              []launch.RoleSource         `json:"roles,omitempty"`
 	Layout             launch.LayoutIntent         `json:"layout"`
@@ -561,6 +562,27 @@ func (state setupState) preview() (setupPreview, error) {
 		Explanations:       append([]string(nil), state.explanations...),
 		Changes:            append(make([]setupChange, 0, len(state.changes)), state.changes...),
 	}
+	authorityAgents := slices.Clone(preview.Agents)
+	for i := range authorityAgents {
+		if authorityAgents[i].Adapter != "" {
+			authorityAgents[i].Adapter = setupAdapterIdentity(authorityAgents[i].Adapter)
+		}
+		if len(authorityAgents[i].Command) == 0 || authorityAgents[i].Adapter == launch.ACPProvider {
+			continue
+		}
+		provider := authorityAgents[i].Adapter
+		if provider == "" {
+			var err error
+			provider, err = launch.ManagedProvider(authorityAgents[i].Command[0])
+			if err != nil {
+				return setupPreview{}, ActionRequiredError("authority for %s: %v", authorityAgents[i].Handle, err)
+			}
+		}
+		if _, _, err := launch.PartitionStaticProviderArgs(provider, authorityAgents[i].Command[1:]); err != nil {
+			return setupPreview{}, ActionRequiredError("authority for %s: %v", authorityAgents[i].Handle, err)
+		}
+	}
+	preview.Authority = projectAuthorityLines(launch.ProjectConfig{Agents: authorityAgents})
 	digest, err := setupPreviewDigest(preview)
 	if err != nil {
 		return setupPreview{}, err
@@ -612,7 +634,7 @@ func printSetupPreview(preview setupPreview) error {
 	if err := writeStdout("Set up AMQ in %s\n\n", preview.ProjectRoot); err != nil {
 		return err
 	}
-	if err := printAuthorityBlock(projectAuthorityLines(launch.ProjectConfig{Agents: preview.Agents})); err != nil {
+	if err := printAuthorityBlock(preview.Authority); err != nil {
 		return err
 	}
 	if err := writeStdout("Agents:\n"); err != nil {
@@ -1214,25 +1236,23 @@ func setupSendPeers(project launch.ProjectConfig, dispatchLead string) (config.S
 	if len(project.Consultants) == 0 {
 		return nil, nil
 	}
-	roleLead := ""
-	for _, agent := range project.Agents {
-		if agent.Role != "lead" {
-			continue
+	first := ""
+	if len(project.Agents) != 0 {
+		first = project.Agents[0].Handle
+		if dispatchLead == "" {
+			for i, agent := range project.Agents {
+				if i > 0 && agent.Role == "lead" {
+					return nil, fmt.Errorf("consultant role lead %q must be the first declared agent; move that seat first", agent.Handle)
+				}
+			}
 		}
-		if roleLead != "" {
-			return nil, fmt.Errorf("consultants require no more than one agent with role %q", "lead")
-		}
-		roleLead = agent.Handle
-	}
-	if dispatchLead != "" && roleLead != "" && dispatchLead != roleLead {
-		return nil, fmt.Errorf("consultant lead %q from .amqrc dispatch.lead differs from role lead %q", dispatchLead, roleLead)
 	}
 	lead := dispatchLead
 	if lead == "" {
-		lead = roleLead
+		lead = first
 	}
 	if lead == "" {
-		return nil, fmt.Errorf("consultants require .amqrc dispatch.lead or exactly one agent with role %q", "lead")
+		return nil, errors.New("consultants require .amqrc dispatch.lead or a first declared agent")
 	}
 	peers := make(config.SendPeers, len(project.Consultants))
 	for _, consultant := range project.Consultants {

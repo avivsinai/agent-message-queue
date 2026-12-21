@@ -47,7 +47,20 @@ func realTeamCreateProof(ctx context.Context, t *testing.T, fixtureDir string) (
 			_ = json.Unmarshal([]byte(q.Payload), &selection)
 			var result board.AnswerResult
 			err := f.store.WithAnswerSnapshot(ctx, func(state board.Snapshot) {
-				result = submitTeamCreate(ctx, f.store, f.env, state, q, newTeamTestOperations(t, f.base, selection.Repository == "choice" || selection.Repository == "ui-choice" || selection.Repository == "ui-abort", new(int)), versionMatches)
+				operations := newTeamTestOperations(t, f.base, selection.Repository == "choice" || selection.Repository == "ui-choice" || selection.Repository == "ui-abort", new(int))
+				operations.confirmedTrust = false
+				prepare := operations.prepare
+				operations.prepare = func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error) {
+					prepared, err := prepare(ctx, request)
+					if err == nil && request.Target.Session == "alpha-real" {
+						prepared.RequiredActions = []launchapi.RequiredActionV1{{ActionID: "sha256:" + strings.Repeat("1", 64),
+							Kind: launchapi.RequiredActionTrustConfirmation, ReasonCode: "trust_confirmation_required",
+							AllowedDecisions: []launchapi.DecisionChoiceV1{launchapi.DecisionTrustExactSubject, launchapi.DecisionDeny}}}
+						prepared.Outcome = teamTestPrepareOutcome(prepared.RequiredActions)
+					}
+					return prepared, err
+				}
+				result = submitTeamCreate(ctx, f.store, f.env, state, q, operations, versionMatches)
 			})
 			if err != nil {
 				return board.AnswerResult{Reason: "the published board or action lock is unavailable"}
@@ -129,9 +142,14 @@ func realTeamCreateProof(ctx context.Context, t *testing.T, fixtureDir string) (
 		return board.AnswerRequest{Action: board.ActionTeamCreate, ActionID: fmt.Sprintf("A-%08x-%012x", start, n), Payload: string(payload)}
 	}
 	first := makeRequest("alpha-real", "example", 1)
-	firstResult := post(first, http.StatusOK)
+	firstResult := post(first, http.StatusConflict)
+	if len(firstResult.Choices) != 1 || firstResult.Indeterminate {
+		t.Fatalf("real Start choices = %+v", firstResult)
+	}
+	first.Item, first.Option = firstResult.Choices[0].ActionID, string(launchapi.DecisionTrustExactSubject)
+	firstResult = post(first, http.StatusOK)
 	if firstResult.ID == "" || firstResult.Recipient != "alpha-real-lead" || firstResult.Indeterminate {
-		t.Fatalf("real Start = %+v", firstResult)
+		t.Fatalf("real trusted Start = %+v", firstResult)
 	}
 	if replay := post(first, http.StatusOK); !replay.Replayed || replay.ID != firstResult.ID || replay.Thread != firstResult.Thread {
 		t.Fatalf("real replay = %+v, first = %+v", replay, firstResult)
@@ -144,7 +162,11 @@ func realTeamCreateProof(ctx context.Context, t *testing.T, fixtureDir string) (
 	if err := json.Unmarshal([]byte(first.Payload), &firstRequest); err != nil {
 		t.Fatal(err)
 	}
-	brief, _ := json.Marshal(teamLeadBrief(firstRequest, board.TeamCoordinator{Session: "operations", Handle: "dispatch"}))
+	briefText, briefErr := teamLeadBrief(firstRequest, board.TeamCoordinator{Session: "operations", Handle: "dispatch"})
+	if briefErr != nil {
+		t.Fatal(briefErr)
+	}
+	brief, _ := json.Marshal(briefText)
 	mission, err := f.env.Run.Run(ctx, f.base, []string{"amq", "read", "--root", filepath.Join(f.base, "alpha-real"), "--me", "alpha-real-lead", "--id", firstResult.ID, "--json"})
 	if err != nil || !bytes.Contains(mission, brief[1:len(brief)-1]) {
 		t.Fatalf("real Mission read = %s, error=%v", mission, err)

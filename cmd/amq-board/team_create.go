@@ -75,6 +75,7 @@ type teamCreatePlan struct {
 	SubjectDigest         string                       `json:"subject_digest,omitempty"`
 	LaunchGeneration      string                       `json:"launch_generation,omitempty"`
 	Choices               []board.TeamCreateChoice     `json:"choices,omitempty"`
+	Decisions             []launchapi.DecisionV1       `json:"decisions,omitempty"`
 	Mission               board.AnswerResult           `json:"mission,omitempty"`
 }
 
@@ -114,6 +115,7 @@ type teamCreateOperations struct {
 	prepare            func(context.Context, launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error)
 	prepareDetailed    teamNewDetailedPrepareFunc
 	expectedTrust      *teamNewExpectedTrust
+	confirmedTrust     bool
 	apply              func(context.Context, launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error)
 	exec               ownerCommandFunc
 	closeRunner        board.Runner
@@ -208,10 +210,15 @@ func teamFleetSchema2(request board.TeamCreateRequest, repository board.TeamRepo
 }
 
 func teamFleetSchema2Recovery(request board.TeamCreateRequest, repository board.TeamRepository, recoverExited bool) (internallaunch.ProjectConfig, []byte, error) {
+	allocations, err := allocateTeamCreateSeats(request)
+	if err != nil {
+		return internallaunch.ProjectConfig{}, nil, err
+	}
 	named := true
 	fleet := internallaunch.ProjectConfig{Schema: internallaunch.ProjectConfigSchema, DefaultSession: request.Name, Named: &named, RecoverExitedSeats: recoverExited,
 		Layout: internallaunch.LayoutIntent{Type: internallaunch.LayoutMain}, Agents: make([]internallaunch.ProjectAgentConfig, 0, len(request.Seats))}
-	for i, seat := range request.Seats {
+	for _, allocation := range allocations {
+		seat := allocation.Seat
 		catalog := repository.HarnessModels[seat.Harness]
 		if seat.Harness == repository.Harness {
 			catalog = repository.Models
@@ -223,13 +230,13 @@ func teamFleetSchema2Recovery(request board.TeamCreateRequest, repository board.
 		if !configured {
 			return internallaunch.ProjectConfig{}, nil, fmt.Errorf("%s model is not configured for harness %s", seat.Type, seat.Harness)
 		}
-		handle := fmt.Sprintf("%s-%d", request.Name, i)
-		if i == 0 {
-			handle = request.Name + "-lead"
+		if seat.Type == "consultant" {
+			fleet.Consultants = append(fleet.Consultants, internallaunch.ProjectConsultantConfig{N: allocation.ConsultantN, Program: seat.Harness, Model: seat.Model})
+			continue
 		}
-		agent := internallaunch.ProjectAgentConfig{Handle: handle, Command: []string{seat.Harness, "--model", seat.Model}, Named: &named, ResumePolicy: internallaunch.ResumeFresh}
-		if i > 0 {
-			agent.Worktree = &internallaunch.WorktreeDeclaration{Path: filepath.ToSlash(filepath.Join(".worktrees", request.Name+"-coder-"+strconv.Itoa(i))), Base: repository.Base}
+		agent := internallaunch.ProjectAgentConfig{Handle: allocation.Handle, Command: []string{seat.Harness, "--model", seat.Model}, Named: &named, ResumePolicy: internallaunch.ResumeFresh}
+		if allocation.WorktreePath != "" {
+			agent.Worktree = &internallaunch.WorktreeDeclaration{Path: allocation.WorktreePath, Base: repository.Base}
 		}
 		fleet.Agents = append(fleet.Agents, agent)
 	}
@@ -893,9 +900,15 @@ func prepareTeamSetup(ctx context.Context, env board.Env, plan teamCreatePlan) (
 		preview.RecoverExitedSeats != plan.Fleet.RecoverExitedSeats || preview.Named != nil && !*preview.Named {
 		return teamSetupPreviewResult{}, "", errors.New("team setup identity differs from the approved request")
 	}
+	expectedAgents := slices.Clone(plan.Fleet.Agents)
+	for i := range expectedAgents {
+		// LaunchRole is derived from the declaration and is not serialized in
+		// the setup preview. Handles, argv, cwd and worktrees remain exact.
+		expectedAgents[i].LaunchRole = ""
+	}
 	_, err := hex.DecodeString(strings.TrimPrefix(preview.Digest, "sha256:"))
 	if !strings.HasPrefix(preview.Digest, "sha256:") || len(preview.Digest) != len("sha256:")+sha256.Size*2 || err != nil ||
-		!reflect.DeepEqual(preview.Agents, plan.Fleet.Agents) || preview.Layout.Type != internallaunch.LayoutMain ||
+		!reflect.DeepEqual(preview.Agents, expectedAgents) || preview.Layout.Type != internallaunch.LayoutMain ||
 		!slices.Equal(preview.LauncherPreference, plan.Repository.LauncherPreference) {
 		return teamSetupPreviewResult{}, "", errors.New("team setup preview differs from the approved declaration")
 	}
@@ -993,66 +1006,132 @@ func teamChoice(action launchapi.RequiredActionV1) board.TeamCreateChoice {
 	for _, choice := range action.AllowedDecisions {
 		allowed = append(allowed, string(choice))
 	}
-	return board.TeamCreateChoice{ActionID: action.ActionID, Kind: string(action.Kind), ReasonCode: action.ReasonCode, AllowedDecisions: allowed}
+	return board.TeamCreateChoice{ActionID: action.ActionID, Kind: string(action.Kind), ReasonCode: action.ReasonCode, Authority: slices.Clone(action.Authority), AllowedDecisions: allowed}
+}
+
+func allTrustChoices(choices []board.TeamCreateChoice) bool {
+	for _, choice := range choices {
+		if choice.Kind != string(launchapi.RequiredActionTrustConfirmation) {
+			return false
+		}
+	}
+	return len(choices) > 0
+}
+
+func teamChoicePresent(choices []board.TeamCreateChoice, actionID string) bool {
+	for _, choice := range choices {
+		if choice.ActionID == actionID {
+			return true
+		}
+	}
+	return false
+}
+
+// teamChoicesMatch compares decision identity (action, kind, reason, allowed
+// decisions) without comparing the authority display text. A wording-only
+// change must not lock a record at launch-prepared.
+func teamChoicesMatch(saved, current []board.TeamCreateChoice) bool {
+	if len(saved) != len(current) {
+		return false
+	}
+	for i := range saved {
+		s, c := saved[i], current[i]
+		if s.ActionID != c.ActionID || s.Kind != c.Kind || s.ReasonCode != c.ReasonCode {
+			return false
+		}
+		if !slices.Equal(s.AllowedDecisions, c.AllowedDecisions) {
+			return false
+		}
+	}
+	return true
 }
 
 func teamDecisions(prepared launchapi.PrepareResultV1, q board.AnswerRequest) ([]launchapi.DecisionV1, bool, error) {
-	decisions := make([]launchapi.DecisionV1, 0, len(prepared.RequiredActions))
+	var selected *launchapi.RequiredActionV1
+	if q.Item != "" {
+		for i := range prepared.RequiredActions {
+			if prepared.RequiredActions[i].ActionID == q.Item {
+				selected = &prepared.RequiredActions[i]
+				break
+			}
+		}
+		if selected == nil {
+			return nil, false, errors.New("the selected choice is not available")
+		}
+		if q.Option == string(launchapi.DecisionAbort) {
+			return nil, true, nil
+		}
+		if q.Option == string(launchapi.DecisionDeny) {
+			if selected.Kind == launchapi.RequiredActionTrustConfirmation {
+				return nil, true, nil
+			}
+			return nil, false, errors.New("the selected choice is not allowed for this launch action")
+		}
+		if !slices.Contains(selected.AllowedDecisions, launchapi.DecisionChoiceV1(q.Option)) {
+			return nil, false, errors.New("the selected choice is not allowed for this launch action")
+		}
+	}
+	if selected == nil {
+		return nil, false, nil
+	}
+	decisions := make([]launchapi.DecisionV1, 0, 1)
 	for _, action := range prepared.RequiredActions {
-		if action.Kind == launchapi.RequiredActionTrustConfirmation {
+		if action.Kind == launchapi.RequiredActionTrustConfirmation && action.ActionID == q.Item {
 			if !slices.Contains(action.AllowedDecisions, launchapi.DecisionTrustExactSubject) {
 				return nil, false, errors.New("exact-subject trust is unavailable")
 			}
-			decisions = append(decisions, launchapi.DecisionV1{ActionID: action.ActionID, Choice: launchapi.DecisionTrustExactSubject})
-			continue
 		}
-		if q.Item != action.ActionID {
-			return nil, false, errors.New("a real launch choice is still required")
-		}
-		allowed := false
-		for _, choice := range action.AllowedDecisions {
-			allowed = allowed || string(choice) == q.Option
-		}
-		if !allowed {
-			return nil, false, errors.New("the selected choice is not allowed for this launch action")
-		}
-		if q.Option == string(launchapi.DecisionDeny) || q.Option == string(launchapi.DecisionAbort) {
-			return nil, true, nil
-		}
-		decisions = append(decisions, launchapi.DecisionV1{ActionID: action.ActionID, Choice: launchapi.DecisionChoiceV1(q.Option)})
-	}
-	if q.Item != "" && len(decisions) > 1 {
-		found := false
-		for _, decision := range decisions {
-			if decision.ActionID == q.Item && string(decision.Choice) == q.Option {
-				found = true
-			}
-		}
-		if !found {
-			return nil, false, errors.New("the selected choice was not consumed")
+		if action.ActionID == q.Item {
+			decisions = append(decisions, launchapi.DecisionV1{ActionID: action.ActionID, Choice: launchapi.DecisionChoiceV1(q.Option)})
 		}
 	}
 	return decisions, false, nil
 }
 
-func teamLaunchChoices(prepared launchapi.PrepareResultV1) (choices []board.TeamCreateChoice, decisions []launchapi.DecisionV1, err error) {
+// confirmedTrustDecisions selects only the exact trust decision that Prepare
+// offered. It never invents a decision for a different action kind or option.
+func confirmedTrustDecisions(prepared launchapi.PrepareResultV1) []launchapi.DecisionV1 {
+	decisions := make([]launchapi.DecisionV1, 0, len(prepared.RequiredActions))
+	for _, action := range prepared.RequiredActions {
+		if action.Kind == launchapi.RequiredActionTrustConfirmation && slices.Contains(action.AllowedDecisions, launchapi.DecisionTrustExactSubject) {
+			decisions = append(decisions, launchapi.DecisionV1{ActionID: action.ActionID, Choice: launchapi.DecisionTrustExactSubject})
+		}
+	}
+	return decisions
+}
+
+// mergeTeamDecisions replaces a prior answer to the same action and preserves
+// the required-action order. Completeness uses action identities, not counts.
+func mergeTeamDecisions(saved, fresh []launchapi.DecisionV1, actions []launchapi.RequiredActionV1) []launchapi.DecisionV1 {
+	byID := make(map[string]launchapi.DecisionV1, len(saved)+len(fresh))
+	for _, decision := range slices.Concat(saved, fresh) {
+		byID[decision.ActionID] = decision
+	}
+	merged := make([]launchapi.DecisionV1, 0, len(byID))
+	for _, action := range actions {
+		if decision, ok := byID[action.ActionID]; ok {
+			merged = append(merged, decision)
+		}
+	}
+	return merged
+}
+
+func teamLaunchChoices(prepared launchapi.PrepareResultV1) (choices []board.TeamCreateChoice, err error) {
 	seen := map[string]bool{}
 	for _, action := range prepared.RequiredActions {
 		if action.ActionID == "" || len(action.ActionID) > 256 || seen[action.ActionID] || len(action.AllowedDecisions) == 0 ||
 			!slices.Contains([]launchapi.RequiredActionKindV1{launchapi.RequiredActionTrustConfirmation, launchapi.RequiredActionStaleConversation, launchapi.RequiredActionRebindConfirmation, launchapi.RequiredActionUnsupportedCapability}, action.Kind) {
-			return nil, nil, errors.New("launch returned an invalid required action")
+			return nil, errors.New("launch returned an invalid required action")
 		}
 		seen[action.ActionID] = true
 		if action.Kind == launchapi.RequiredActionTrustConfirmation {
 			if !slices.Contains(action.AllowedDecisions, launchapi.DecisionTrustExactSubject) {
-				return nil, nil, errors.New("exact-subject trust is unavailable")
+				return nil, errors.New("exact-subject trust is unavailable")
 			}
-			decisions = append(decisions, launchapi.DecisionV1{ActionID: action.ActionID, Choice: launchapi.DecisionTrustExactSubject})
-			continue
 		}
 		choices = append(choices, teamChoice(action))
 	}
-	return choices, decisions, nil
+	return choices, nil
 }
 
 func teamRosterMatches(plan teamCreatePlan, roster launchapi.RosterDriftV1) bool {
@@ -1107,12 +1186,12 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 			return result
 		}
 	}
-	choices, initialDecisions, err := teamLaunchChoices(prepared)
+	choices, err := teamLaunchChoices(prepared)
 	if err != nil {
 		result.Reason = err.Error()
 		return result
 	}
-	decisions := initialDecisions
+	decisions := slices.Clone(plan.Decisions)
 	if (record.State == teamLaunchPrepared || record.State == teamLaunchAborting) && plan.SubjectDigest != prepared.SubjectDigest {
 		return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "the prepared launch subject changed; the previous choice cannot authorize it", nil)
 	}
@@ -1122,38 +1201,67 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 				result.Reason = "a launch choice was not yet available for this action"
 				return result
 			}
-			plan.SubjectDigest = prepared.SubjectDigest
-			plan.Choices = choices
-			if err := teamSaveProgress(store, q, teamSetupApplied, teamLaunchPrepared, result, plan); err != nil {
-				return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "the required launch choice could not be saved", err)
+			// A signed Start confirmed trust. Auto-approve trust choices.
+			// If only trust choices exist, proceed to apply. If non-trust
+			// choices remain, return them for the owner's decision.
+			if operations.confirmedTrust {
+				decisions = mergeTeamDecisions(decisions, confirmedTrustDecisions(prepared), prepared.RequiredActions)
+				plan.SubjectDigest = prepared.SubjectDigest
+				plan.Choices = choices
+				plan.Decisions = decisions
+				if err := teamSaveProgress(store, q, teamSetupApplied, teamLaunchPrepared, result, plan); err != nil {
+					return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "the required launch choice could not be saved", err)
+				}
+				record.State = teamLaunchPrepared
+				if !allTrustChoices(choices) {
+					// Return only the non-trust choices.
+					nonTrust := make([]board.TeamCreateChoice, 0)
+					for _, choice := range choices {
+						if choice.Kind != string(launchapi.RequiredActionTrustConfirmation) {
+							nonTrust = append(nonTrust, choice)
+						}
+					}
+					result.Choices = nonTrust
+					return result
+				}
+			} else {
+				plan.SubjectDigest = prepared.SubjectDigest
+				plan.Choices = choices
+				if err := teamSaveProgress(store, q, teamSetupApplied, teamLaunchPrepared, result, plan); err != nil {
+					return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "the required launch choice could not be saved", err)
+				}
+				result.Choices = choices
+				return result
 			}
-			result.Choices = choices
-			return result
 		}
 		if q.Item == "" || q.Option == "" {
-			result.Choices = choices
-			return result
-		}
-		decisions = decisions[:0]
-		for _, action := range prepared.RequiredActions {
-			if action.Kind == launchapi.RequiredActionTrustConfirmation {
-				decisions = append(decisions, launchapi.DecisionV1{ActionID: action.ActionID, Choice: launchapi.DecisionTrustExactSubject})
+			if !operations.confirmedTrust {
+				result.Choices = choices
+				return result
 			}
+			decisions = mergeTeamDecisions(decisions, confirmedTrustDecisions(prepared), prepared.RequiredActions)
+			plan.Decisions = decisions
 		}
 	}
 	if len(choices) == 0 && (record.State == teamLaunchPrepared || record.State == teamLaunchAborting) && (q.Item != "" || q.Option != "") {
 		result.Reason = "the saved launch action does not accept a choice"
 		return result
 	}
+	if q.Item != "" && !teamChoicePresent(choices, q.Item) {
+		result.Reason = "the launch choice is unknown; review the current choices"
+		return result
+	}
 	if len(choices) != 0 {
-		if !reflect.DeepEqual(plan.Choices, choices) {
+		// Compare decision identity, not display text — authority wording
+		// changes must not lock a record at launch-prepared.
+		if !teamChoicesMatch(plan.Choices, choices) {
 			result.Reason = "the launch choices changed; review them again"
 			return result
 		}
 		var refused bool
-		decisions, refused, err = teamDecisions(prepared, q)
-		if err != nil {
-			return teamCreateFailure(result, teamLaunchPrepared, err.Error(), err)
+		answerDecisions, refused, answerErr := teamDecisions(prepared, q)
+		if answerErr != nil {
+			return teamCreateFailure(result, teamLaunchPrepared, answerErr.Error(), answerErr)
 		}
 		if refused {
 			rollback := rollbackTeamDeclaration(plan)
@@ -1169,6 +1277,25 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 			if err := teamSaveProgress(store, q, record.State, next, result, plan); err != nil {
 				return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "the launch refusal could not be saved", err)
 			}
+			return result
+		}
+		decisions = mergeTeamDecisions(decisions, answerDecisions, prepared.RequiredActions)
+		if len(decisions) != len(prepared.RequiredActions) {
+			remaining := make([]board.TeamCreateChoice, 0)
+			decided := make(map[string]bool, len(decisions))
+			for _, d := range decisions {
+				decided[d.ActionID] = true
+			}
+			for _, choice := range choices {
+				if !decided[choice.ActionID] {
+					remaining = append(remaining, choice)
+				}
+			}
+			plan.Decisions = decisions
+			if err := teamSaveProgress(store, q, record.State, teamLaunchPrepared, result, plan); err != nil {
+				return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "the launch decisions could not be saved", err)
+			}
+			result.Choices = remaining
 			return result
 		}
 	}
@@ -1287,8 +1414,23 @@ const teamLeadQualityBar = `- Idiomatic and best practice for the language, the 
 - Docs: update the README, docs and wiki pages the change affects, in the same change.
 Quality is not optional: a change that misses one of these is not done.`
 
-func teamLeadBrief(request board.TeamCreateRequest, coordinator board.TeamCoordinator) string {
+func teamLeadBrief(request board.TeamCreateRequest, coordinator board.TeamCoordinator) (string, error) {
 	brief := request.Mission + "\n\n"
+	var consultantHandles []string
+	if request.SchemaVersion == 2 {
+		allocations, err := allocateTeamCreateSeats(request)
+		if err != nil {
+			return "", err
+		}
+		for _, allocation := range allocations {
+			if allocation.Seat.Type == "consultant" {
+				consultantHandles = append(consultantHandles, allocation.Handle)
+			}
+		}
+	}
+	if len(consultantHandles) != 0 {
+		brief += "Consultants: " + strings.Join(consultantHandles, ", ") + ". Send them design questions over AMQ. Do not assign implementation work or file edits. Treat their answers as advice, not approvals.\n\n"
+	}
 	if coordinator.Handle != "" && coordinator.Session != "" {
 		target := "--session " + coordinator.Session
 		brief += "Team operating rule:\n"
@@ -1299,20 +1441,47 @@ func teamLeadBrief(request board.TeamCreateRequest, coordinator board.TeamCoordi
 	} else {
 		brief += "No coordinator was present when this team was created. No upward relay command was included.\n\n"
 	}
-	return brief + "Engineering quality bar (every change):\n" + teamLeadQualityBar + "\n\nTask tags:\n" + teamLeadTagRule
+	return brief + "Engineering quality bar (every change):\n" + teamLeadQualityBar + "\n\nTask tags:\n" + teamLeadTagRule, nil
 }
 
-func committedTeamRecord(plan teamCreatePlan) team.Record {
+func committedTeamRecord(plan teamCreatePlan) (team.Record, error) {
 	root := plan.Repository.ProjectRoot
+	var allocations []teamCreateSeatAllocation
+	if plan.Request.SchemaVersion == 2 {
+		var err error
+		allocations, err = allocateTeamCreateSeats(plan.Request)
+		if err != nil {
+			return team.Record{}, err
+		}
+		if len(plan.Fleet.Agents) != len(allocations) {
+			return team.Record{}, errors.New("team record does not match the allocated fleet")
+		}
+	}
 	lead := plan.Fleet.Agents[0]
 	record := team.Record{Schema: team.SchemaVersion, Name: plan.Request.Name, Repo: root, Session: plan.Request.Name, State: "open",
 		SubjectDigest: plan.SubjectDigest, CreatedUTC: plan.Created.UTC().Format(time.RFC3339),
 		Lead: team.Seat{Handle: lead.Handle, Program: lead.Command[0], Model: lead.Command[2], Worktree: root}, Coders: []team.Seat{}}
-	for _, coder := range plan.Fleet.Agents[1:] {
-		record.Coders = append(record.Coders, team.Seat{Handle: coder.Handle, Program: coder.Command[0], Model: coder.Command[2],
-			Worktree: filepath.Join(root, filepath.FromSlash(coder.Worktree.Path))})
+	if plan.Request.SchemaVersion != 2 {
+		for _, coder := range plan.Fleet.Agents[1:] {
+			record.Coders = append(record.Coders, team.Seat{Handle: coder.Handle, Program: coder.Command[0], Model: coder.Command[2],
+				Worktree: filepath.Join(root, filepath.FromSlash(coder.Worktree.Path))})
+		}
+		return record, nil
 	}
-	return record
+	for i, allocation := range allocations[1:] {
+		agent := plan.Fleet.Agents[i+1]
+		if agent.Handle != allocation.Handle || (allocation.Seat.Type == "consultant") != (agent.LaunchRole == "consultant") {
+			return team.Record{}, errors.New("team record does not match the allocated fleet")
+		}
+		seat := team.Seat{Handle: agent.Handle, Program: agent.Command[0], Model: agent.Command[2], Worktree: root}
+		if allocation.Seat.Type == "consultant" {
+			seat.Role = "consultant"
+		} else {
+			seat.Worktree = filepath.Join(root, filepath.FromSlash(agent.Worktree.Path))
+		}
+		record.Coders = append(record.Coders, seat)
+	}
+	return record, nil
 }
 
 func runTeamMission(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord, q board.AnswerRequest, plan teamCreatePlan, operations teamCreateOperations) board.AnswerResult {
@@ -1355,7 +1524,11 @@ func runTeamMission(ctx context.Context, store board.Store, env board.Env, recor
 		if operations.exec == nil {
 			operations.exec = execPinnedOwnerAMQ
 		}
-		sent := deliverOwnerMessageWithExec(sendCtx, child, plan.SessionRoot, plan.Request.Name, lead, "todo", teamLeadBrief(request, plan.Coordinator), operations.exec)
+		brief, err := teamLeadBrief(request, plan.Coordinator)
+		if err != nil {
+			return teamIndeterminate(result, store, plan.Request, teamApplied, "Mission could not be prepared; no message was sent", err)
+		}
+		sent := deliverOwnerMessageWithExec(sendCtx, child, plan.SessionRoot, plan.Request.Name, lead, "todo", brief, operations.exec)
 		if sent.ID == "" || sent.Thread == "" || sent.Reason != "" {
 			result.CheckThread = sent.CheckThread
 			if result.CheckThread == "" {
@@ -1376,7 +1549,11 @@ func runTeamMission(ctx context.Context, store board.Store, env board.Env, recor
 	if record.State != teamMissionSent || plan.Mission.ID == "" || plan.Mission.Thread == "" || plan.Mission.Recipient != plan.Request.Name+"-lead" {
 		return teamIndeterminate(result, store, plan.Request, teamMissionSent, "the saved Mission result is invalid; inspect the exact outbox before completion", nil)
 	}
-	if err := team.EnsureRecord(store.BaseRoot, committedTeamRecord(plan)); err != nil {
+	teamRecord, err := committedTeamRecord(plan)
+	if err == nil {
+		err = team.EnsureRecord(store.BaseRoot, teamRecord)
+	}
+	if err != nil {
 		return teamIndeterminate(result, store, plan.Request, teamMissionSent, "Mission was sent but the Team record could not be written; do not resend it", err)
 	}
 	plan.Mission.Outcome = "done"
