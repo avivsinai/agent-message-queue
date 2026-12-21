@@ -288,10 +288,10 @@ AMQ executes this argv, without a shell:
 wrapper executable + wrapper args + resolved provider executable + provider args
 ```
 
-A wrapper must `exec` the provider when seat status is enabled. Hook ownership
-accepts the recorded provider and its descendants, so a provider forked into a
-different PID can write hook activity while it remains under that process. The
-exact Codex process-chain proof waits on a live check.
+A wrapper must `exec` the provider when seat status is enabled. Claude hook
+ownership requires the exact provider process. Codex hook ownership accepts
+the provider and its descendants until a live check of how Codex starts a
+hook settles the exact chain.
 
 The wrapper path and arguments enter the plan, trust, subject, ticket, and
 command preview. An argument-carrier initial input stays the final

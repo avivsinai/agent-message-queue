@@ -17,8 +17,9 @@ func codexSeatStatusFence(thread string) string {
 
 // codexSeatStatusHostAllowed accepts activity only when the hook shell runs
 // under the recorded provider. An ownerless wake lock instead proves the wake
-// against the provider that spawned that shell. The direct no-wake environment
-// is only a fallback.
+// against the hook command's grandparent (the provider, when the hook runs
+// through the provider's shell). The direct no-wake environment is only a
+// fallback.
 func codexSeatStatusHostAllowed(root, me string) bool {
 	host := wakeDialogHookHost(os.Getppid())
 	if host == nil {
