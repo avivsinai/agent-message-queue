@@ -8,6 +8,45 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.288.0](https://github.com/avivsinai/agent-message-queue/compare/v0.287.0...v0.288.0) (2026-12-21)
+
+
+### Features
+
+* **board:** redesign the board as one shell with Inbox, Teams, Work, Rules, Health and Usage ([#2767](https://github.com/avivsinai/agent-message-queue/issues/2767)) ([473451c](https://github.com/avivsinai/agent-message-queue/commit/473451cdf169405bc27dc57a284b5068bfff7348))
+* **instruction:** propose promise closes from Delivers commit trailers ([#2794](https://github.com/avivsinai/agent-message-queue/issues/2794)) ([b6e878e](https://github.com/avivsinai/agent-message-queue/commit/b6e878ee8a91dd0cbf794b3ebf98af73c2f91efc))
+* **launch:** add one seat to a running team with amq launch seat add ([#2770](https://github.com/avivsinai/agent-message-queue/issues/2770)) ([9dec5e5](https://github.com/avivsinai/agent-message-queue/commit/9dec5e57ab2dfc940e58c4cfa2e75e6ec9833ce6))
+* **launch:** adopt an existing agy conversation with file and process proof ([#2702](https://github.com/avivsinai/agent-message-queue/issues/2702)) ([6c761f0](https://github.com/avivsinai/agent-message-queue/commit/6c761f0413e6f59fd61357033bd16b09b083529c))
+* **team:** declare consultant seats with amq team new --consultant ([#2793](https://github.com/avivsinai/agent-message-queue/issues/2793)) ([f34d976](https://github.com/avivsinai/agent-message-queue/commit/f34d976e81bd9a0be96c2fc1376afac2ac71423c))
+
+
+### Bug Fixes
+
+* **board:** authenticate retained history record identity ([#2800](https://github.com/avivsinai/agent-message-queue/issues/2800)) ([f89f150](https://github.com/avivsinai/agent-message-queue/commit/f89f1506f858d7e11a248308b3e779fef5549c16))
+* **board:** batch evidence directory syncs ([#2803](https://github.com/avivsinai/agent-message-queue/issues/2803)) ([9fa3e4a](https://github.com/avivsinai/agent-message-queue/commit/9fa3e4add38a6c3bbb43716108739f54708c5460))
+* **board:** do not cache a failed request index ([#2788](https://github.com/avivsinai/agent-message-queue/issues/2788)) ([ae6be09](https://github.com/avivsinai/agent-message-queue/commit/ae6be09de18c39e8c498c2cd077ee432f6bdceb2))
+* **board:** hide signed Allow once when the board cannot sign ([#2792](https://github.com/avivsinai/agent-message-queue/issues/2792)) ([6d6d0c9](https://github.com/avivsinai/agent-message-queue/commit/6d6d0c92e416755fa5c8e551619006d6c4dd3f10))
+* **board:** read the user config once when the project path is the same file ([#2810](https://github.com/avivsinai/agent-message-queue/issues/2810)) ([9fbdd1d](https://github.com/avivsinai/agent-message-queue/commit/9fbdd1d7404ee3602751027fe319e7c58b41b624))
+* **board:** require the trust check to resume a saved team Start ([#2787](https://github.com/avivsinai/agent-message-queue/issues/2787)) ([44726f8](https://github.com/avivsinai/agent-message-queue/commit/44726f8c856a1e67991689337508e9c749e9002e))
+* **board:** retry missing floor evidence ([#2781](https://github.com/avivsinai/agent-message-queue/issues/2781)) ([9af5b66](https://github.com/avivsinai/agent-message-queue/commit/9af5b667e49bf69ac4f6f45948c4e10b4c5405d1))
+* **board:** reuse floor request evidence across quiet ticks ([#2780](https://github.com/avivsinai/agent-message-queue/issues/2780)) ([d72c1a7](https://github.com/avivsinai/agent-message-queue/commit/d72c1a7cadf37310950387900f389676783e0149))
+* **board:** share the New team name rule ([#2802](https://github.com/avivsinai/agent-message-queue/issues/2802)) ([c824ee2](https://github.com/avivsinai/agent-message-queue/commit/c824ee28ad1389c03b30058398f4df823f4dc91c))
+* **cli:** name owner capture setup in configure guidance ([#2809](https://github.com/avivsinai/agent-message-queue/issues/2809)) ([a67caed](https://github.com/avivsinai/agent-message-queue/commit/a67caed8ce9fe9d575127281e9b264909ae32880))
+* **coop:** Codex seats ring at once when the version cache rules out the update prompt ([#2785](https://github.com/avivsinai/agent-message-queue/issues/2785)) ([9d7d8dc](https://github.com/avivsinai/agent-message-queue/commit/9d7d8dc92e005e4695c14f362cde6d115300ebea))
+* **fsq:** batch macOS state durability barriers ([#2812](https://github.com/avivsinai/agent-message-queue/issues/2812)) ([4e95383](https://github.com/avivsinai/agent-message-queue/commit/4e95383e8cbebcbf15e18f7c0d4589606534b2f7))
+* **launch:** disclose granted provider authority ([#2759](https://github.com/avivsinai/agent-message-queue/issues/2759)) ([9b7335a](https://github.com/avivsinai/agent-message-queue/commit/9b7335a0e7e430c7cdefcc82a8ceacf214432dca))
+* **launch:** name amq launch resume --all in the reboot remedy ([#2795](https://github.com/avivsinai/agent-message-queue/issues/2795)) ([4e83567](https://github.com/avivsinai/agent-message-queue/commit/4e83567493b36ee06a7d516ffebd29e94aee9917))
+* **launch:** rebind refusals name the real cause and apply only to close ([#2786](https://github.com/avivsinai/agent-message-queue/issues/2786)) ([7287da6](https://github.com/avivsinai/agent-message-queue/commit/7287da6032c81697d5459a1f982095fb89c676d8))
+* **launch:** recognize live tasks during Linux exec ([#2808](https://github.com/avivsinai/agent-message-queue/issues/2808)) ([83b768a](https://github.com/avivsinai/agent-message-queue/commit/83b768a7048a05cf39f5b445c1fe94a7ca406558))
+* **launch:** settle acknowledged agy exec failures like mint ([#2784](https://github.com/avivsinai/agent-message-queue/issues/2784)) ([cd0eb39](https://github.com/avivsinai/agent-message-queue/commit/cd0eb3934ae8412284872173c3eddf0eccea987a))
+* **launch:** settle provider execution outcomes safely ([#2782](https://github.com/avivsinai/agent-message-queue/issues/2782)) ([92aa463](https://github.com/avivsinai/agent-message-queue/commit/92aa463d6fc57356282bb5c422a7fcc7efedcf3c))
+* **pi:** keep the bridge off pi's main thread for activity, heartbeats and the start token ([#2789](https://github.com/avivsinai/agent-message-queue/issues/2789)) ([958e9a3](https://github.com/avivsinai/agent-message-queue/commit/958e9a326a88a157882fd5203f715b3a9065e67f))
+* **team:** derive a valid default team name and refuse ignored flags ([#2791](https://github.com/avivsinai/agent-message-queue/issues/2791)) ([7e1d88e](https://github.com/avivsinai/agent-message-queue/commit/7e1d88e45bf6012c96d60d7193180a0aabd8c96e))
+* **team:** reject reserved session directory name ([#2798](https://github.com/avivsinai/agent-message-queue/issues/2798)) ([c9da033](https://github.com/avivsinai/agent-message-queue/commit/c9da033c2a0a1982945bd8dafe5ddab5a9a8bd9f))
+* **usage:** retry the macOS permission error while an exited command's process group empties ([#2814](https://github.com/avivsinai/agent-message-queue/issues/2814)) ([43ac42a](https://github.com/avivsinai/agent-message-queue/commit/43ac42a76f7eee8756974abdcb9cb5b634bd2cfa))
+* **wake:** ignore exited Codex rollout holders ([#2804](https://github.com/avivsinai/agent-message-queue/issues/2804)) ([83e9617](https://github.com/avivsinai/agent-message-queue/commit/83e96174cdc26c1e04dcf97e91d7f23310f1c411))
+* **wake:** preserve provider identity and bound Startup holds ([3214da8](https://github.com/avivsinai/agent-message-queue/commit/3214da86d4fe4910b86b0fbbf3fb1a55fb48a73e))
+
 ## [0.287.0](https://github.com/avivsinai/agent-message-queue/compare/v0.286.0...v0.287.0) (2026-12-19)
 
 
