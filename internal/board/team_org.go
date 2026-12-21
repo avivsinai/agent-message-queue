@@ -32,6 +32,7 @@ type TeamOrgNode struct {
 	Session      string `json:"session"`
 	Handle       string `json:"handle"`
 	Model        string `json:"model,omitempty"`
+	ModelLabel   string `json:"model_label,omitempty"`
 	State        string `json:"state"`
 	StateWord    string `json:"state_word"`
 	WaitingCount int    `json:"waiting_count"`
@@ -218,12 +219,12 @@ func teamOrgRoot(index teamOrgIndex, conversation TeamConversation) *TeamOrgNode
 }
 
 func teamOrgNodeFromFace(index teamOrgIndex, session string, face teamAgentFace) TeamOrgNode {
-	model := face.modelDisplay
-	if model == "" {
-		model = face.Model
+	model := face.Model
+	if model == "" && face.ObservedModel != nil {
+		model = face.ObservedModel.Model
 	}
 	node := TeamOrgNode{
-		Session: session, Handle: clean(face.Handle), Model: clean(model),
+		Session: session, Handle: clean(face.Handle), Model: clean(model), ModelLabel: clean(face.modelDisplay),
 		State: string(face.State), StateWord: teamAgentStateWord(face),
 		WaitingCount: len(face.Waiting), PromptNote: "prompt state not reported", questions: face.Waiting,
 	}

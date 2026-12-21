@@ -306,3 +306,15 @@ func TestHTMLCostListsEachModelWithCostAndShare(t *testing.T) {
 		t.Error("model rows lack their cost or share")
 	}
 }
+
+func TestHTMLCostProjectHistoryWithoutUsageShowsNote(t *testing.T) {
+	m := WithMachineHistoryStatus(Model{GeneratedAt: time.Now(), UsageState: "ready"}, true, false)
+	var page strings.Builder
+	if err := WriteHTML(&page, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	// Project history must not hide the empty-usage explanation.
+	if !strings.Contains(page.String(), `<p class="request-note">No token usage is recorded in this snapshot.</p>`) {
+		t.Fatal("project-history Usage view has no empty-usage note")
+	}
+}

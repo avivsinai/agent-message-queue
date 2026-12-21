@@ -180,8 +180,31 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 	}
 	var text strings.Builder
 	writeTeam(&text, m.TeamPage)
-	if !strings.Contains(text.String(), "Team chart") || !strings.Contains(text.String(), "alpha-consultant-2 · consultant-two-model requested · not yet reported — waits for you — 1 question") {
+	if !strings.Contains(text.String(), "Team chart") || !strings.Contains(text.String(), "alpha-consultant-2 · consultant-two-model — waits for you — 1 question") {
 		t.Fatalf("text chart does not agree: %s", text.String())
+	}
+}
+
+func TestTeamOrgPreservesRawModelWithDisplayLabel(t *testing.T) {
+	face := teamAgentFace{Handle: "alpha-lead", Model: "declared/raw-model", modelDisplay: "declared display label",
+		ObservedModel: &ObservedModel{Model: "observed/raw-model"}}
+	node := teamOrgNodeFromFace(teamOrgIndex{}, "alpha", face)
+	// The published model field keeps its released meaning; the label is additive.
+	if node.Model != "declared/raw-model" {
+		t.Fatalf("chart model = %q, want declared raw model", node.Model)
+	}
+	raw, err := json.Marshal(node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil || fields["model_label"] != "declared display label" {
+		t.Fatalf("chart JSON = %s, %v", raw, err)
+	}
+	face.Model = ""
+	node = teamOrgNodeFromFace(teamOrgIndex{}, "alpha", face)
+	if node.Model != "observed/raw-model" {
+		t.Fatalf("chart model without declaration = %q, want observed raw model", node.Model)
 	}
 }
 

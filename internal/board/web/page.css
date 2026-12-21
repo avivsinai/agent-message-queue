@@ -28,6 +28,7 @@ input,select,textarea{font:inherit;color:inherit}
 h1,h2,h3,p,ul,dl{margin:0}
 button{min-height:2.75rem;padding:.625rem .875rem;border:1px solid var(--control);border-radius:var(--r-s);background:var(--paper);color:var(--teal);font:inherit;font-weight:500;line-height:1.2;cursor:pointer}
 button:where(:hover){background:var(--teal-wash)}
+button:where(:active){background:var(--wash)}
 button:where(:disabled){background:var(--wash);color:var(--muted);cursor:not-allowed}
 button[aria-busy="true"]{cursor:wait}
 .linkish,.team-org-card-open,.team-org-name-toggle{min-height:0}
@@ -41,7 +42,7 @@ button[aria-busy="true"]{cursor:wait}
 
 /* ---------- shell ---------- */
 .app{display:grid;grid-template-columns:252px minmax(0,1fr);min-height:100vh}
-.scrim{display:none}
+.scrim{display:none;border:0;border-radius:0;padding:0}
 .sidebar{position:sticky;top:0;height:100vh;overflow-y:auto;background:var(--pine);color:var(--on-pine);display:flex;flex-direction:column;padding:18px 12px 16px;gap:4px}
 .sidebar :focus-visible{outline-color:var(--mint)}
 .brand{display:flex;align-items:center;gap:10px;padding:4px 10px 14px;color:var(--on-pine);text-decoration:none}

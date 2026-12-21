@@ -185,6 +185,7 @@ The shell aligns the sidebar, top bar, and page content. The reading lane is at 
 At 860px and below, the sidebar becomes a menu and the top bar stays compact. Snapshot age remains visible. At 600px and below, work rows become one column; copy actions keep their natural width. Metadata wraps and definition lists stack. Work rows use 1.25rem by 1.5rem padding on wide screens and 1rem on small screens. Shared spacing steps are in the frontmatter.
 
 Flow dedicates one row to each stage and lays cards in columns beside its stage name. Floor groups seat plates by session. Inbox groups Waiting, Mail, Answered, and Between agents under its own tabs.
+Chat and card layouts stack when a Teams session container is narrower than 40rem.
 
 Without script, all views remain readable in document order. With script, one destination is shown at a time. Print shows all views and removes navigation and controls.
 

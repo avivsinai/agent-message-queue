@@ -98,6 +98,37 @@ run("#team/beta", true, true);
 	runPageScript(t, harness, block)
 }
 
+func TestPageScriptKeepsTeamIndexMarkersWithTeamScript(t *testing.T) {
+	block := pageScriptBlock(t, "  function selectView(focus, preserveScroll) {", "\n  function restoreFocus() {")
+	harness := `
+const vm = require("vm");
+function link(index) {
+  return {dataset:{viewLink:"teams"}, attrs:{},
+    closest(selector){return selector === ".team-index" && index ? {} : null;},
+    setAttribute(name,value){this.attrs[name]=value;},
+    removeAttribute(name){delete this.attrs[name];}};
+}
+const sidebar=link(false),first=link(true),second=link(true),links=[sidebar,first,second];
+const team={dataset:{view:"teams"},hidden:false};
+const work={dataset:{view:"work"},hidden:false};
+const root={setAttribute(){}};
+const context={
+  views:[work,team],links,root,current:undefined,keyboardNav:false,olderToggle:null,olderGroup:null,
+  document:{body:{dataset:{defaultView:"work"}},activeElement:null,getElementById(){return null;}},
+  window:{location:{hash:"#teams"},amqRestoreTeamChat(){first.setAttribute("aria-current","page");second.removeAttribute("aria-current");},scrollTo(){},setTimeout(fn){fn();}},
+  saved:{view:"work"},hashTarget(){return null;},filter(){},save(){},say(){}
+};
+vm.createContext(context);
+vm.runInContext(SOURCE,context);
+context.selectView(false);
+const current=links.filter(link => link.attrs["aria-current"] === "page");
+if (current.length !== 2 || sidebar.attrs["aria-current"] !== "page" || first.attrs["aria-current"] !== "page" || second.attrs["aria-current"]) {
+  throw new Error("view selection overwrote Team index markers: "+JSON.stringify(links.map(link => link.attrs)));
+}
+`
+	runPageScript(t, harness, block)
+}
+
 func TestTeamScriptSelectsLiteralAndEncodedSessionFragments(t *testing.T) {
 	data, err := os.ReadFile("web/team.js")
 	if err != nil {
@@ -130,7 +161,7 @@ assert.strictEqual(beta.hidden, false, "beta hidden");
 assert.strictEqual(links[1].attrs["aria-current"], "page", "beta aria-current");
 assert.strictEqual(links[0].attrs["aria-current"], undefined, "alpha aria-current");
 assert.strictEqual(links[2].href, "#team/beta", "top-level Teams link");
-assert.strictEqual(links[2].attrs["aria-current"], undefined, "team script owns the sidebar marker");
+assert.strictEqual(links[2].attrs["aria-current"], undefined, "page script owns the sidebar marker");
 assert.strictEqual(chartSelections.at(-1), "beta", "valid team chart selection");
 context.window.location.hash = "#team/missing";
 context.window.amqRestoreTeamChat(view);

@@ -10,6 +10,7 @@
   <section class="cost-summary{{if .ProjectSource}} plan-limits-card{{end}}">
       {{with .WindowNotice}}<p class="cost-note">{{.}}</p>{{end}}
       {{if .ProjectSource}}<p class="cost-note project-facts-source">{{.ProjectSource}}</p>
+        {{if not .HasUsage}}<p class="request-note">No token usage is recorded in this snapshot.</p>{{end}}
         {{with .Headline}}<p class="cost-headline project-cost-line">{{.}}</p>{{end}}
         {{range .Notes}}<p class="cost-note">{{.}}</p>{{end}}
         {{range .Limits}}<section class="plan-limit-account">

@@ -264,6 +264,7 @@
     if (current === "rules") { applyPermissionFilter(chosen, permissionFilter); }
     if (current === "teams" && typeof window.amqRestoreTeamChat === "function") { window.amqRestoreTeamChat(chosen); }
     links.forEach(function (link) {
+      if (link.closest(".team-index")) { return; }
       if (link.dataset.viewLink === current) { link.setAttribute("aria-current", "page"); }
       else { link.removeAttribute("aria-current"); }
     });
