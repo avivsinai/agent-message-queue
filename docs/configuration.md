@@ -444,28 +444,33 @@ remote snapshot. Transcript history lives under `history-v1/`:
 - The independent history journal records `history_publish.at` for each
   publication attempt, including a healthy refresh that leaves `view.json`
   unchanged. Its `error_code` is `history_write` after a failed document
-  write and empty after a successful attempt. Journal validation admits only
-  those outcomes; an unreadable or unwritable journal is not replaced. A failed
+  write and empty after a successful attempt. On a failed attempt,
+  `history_publish.verified_at` carries forward the last healthy publication
+  time (from the previous healthy `at` or previous failed `verified_at`) so
+  serving keeps that anchor across consecutive failed passes and restarts; a
+  healthy attempt omits `verified_at`. Journal validation admits only those
+  outcomes; an unreadable or unwritable journal is not replaced. A failed
   document write retains the last good document; the pass summary always comes
   from the journal. Serving anchors the projection at the later of the
-  document's source time and the last healthy publication read together with a
-  valid document, without rewriting the document. A later failed write, corrupt
-  document read, or failed journal read keeps that last verified publication
-  anchor (without advancing to a failed attempt or to a newer journal read next
-  to an unreadable document) while marking retained figures STALE and recording
-  the failure. A server that cold-starts during a failure has no earlier
-  verified publication and anchors at the document's `source_time`, marked
-  STALE.
+  document's source time and the last healthy publication verified together
+  with a valid document, without rewriting the document. A later failed write,
+  corrupt document read, or failed journal read keeps that last verified
+  publication anchor (without advancing to a failed attempt or to a newer
+  journal read next to an unreadable document) while marking retained figures
+  STALE and recording the failure. The one cold-start exception is an
+  unreadable journal when `serve` had no request since the last healthy
+  publication: serving then anchors at the document's `source_time`, marked
+  STALE (an unreadable document with no cached snapshot produces no figures).
   Serving also detects journal changes through a size/nanosecond timestamp
   probe and reads the bounded metadata when needed. A validated document whose
   stamp is unchanged is reused, not decoded again. The rendered view carries
   publication age and error state. An attempt older than twice the ten-minute
   publication cadence is overdue, while a failed write/read reports its
   normalized error code. After a failed write or read, the displayed age comes
-  from that retained verified anchor (or the document's `source_time` on a cold
-  start); the journal attempt time remains separate. Either marks retained
-  figures STALE and records the cause in History status. These history-local
-  states never change plan-facts results.
+  from that retained verified anchor (or the document's `source_time` on that
+  unreadable-journal cold start); the journal attempt time remains separate.
+  Either marks retained figures STALE and records the cause in History status.
+  These history-local states never change plan-facts results.
 - To clear derived history, stop usage collectors and remove `history-v1/`.
   The next watch pass rebuilds it from surviving source transcripts, capped as
   above. This reset permanently discards retained history for deleted

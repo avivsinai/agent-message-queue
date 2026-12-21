@@ -273,11 +273,11 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 			publication = c.historyPublication
 			pass = c.historyPass
 		}
-		if docErr == nil && publicationErr == nil && snapshot != nil && store != nil {
-			if publication != nil && publication.ErrorCode == "" {
+		if docErr == nil && publicationErr == nil && snapshot != nil && store != nil && publication != nil {
+			if publication.ErrorCode == "" {
 				c.historyVerifiedAt = publication.At
-			} else if publication == nil {
-				c.historyVerifiedAt = time.Time{}
+			} else if publication.VerifiedAt != nil {
+				c.historyVerifiedAt = *publication.VerifiedAt
 			}
 		}
 		if snapshot != nil && (pass != nil || (!c.historyVerifiedAt.IsZero() && c.historyVerifiedAt.After(snapshot.SourceTime))) {

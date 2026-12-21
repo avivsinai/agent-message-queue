@@ -583,6 +583,137 @@ func TestServeHistoryIdleFailureKeepsVerifiedWindow(t *testing.T) {
 			t.Fatalf("corrupt document age = %v, want 60s", got.PublishedAgeSeconds)
 		}
 	})
+
+	t.Run("journal without publish attempt then failed write keeps 22:10 window", func(t *testing.T) {
+		testHTTP := setupIdle(t)
+		noAttemptAt := verifiedAt.Add(time.Minute)
+		if err := testHTTP.store.SaveJournal(edge.Journal{
+			History: &edge.HistoryPass{State: "complete", StartedAt: noAttemptAt.Add(-time.Second), FinishedAt: noAttemptAt},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		*testHTTP.clock = noAttemptAt
+		mid := read5h(t, testHTTP)
+		if mid.To == nil || !mid.To.Equal(verifiedAt) {
+			t.Fatalf("journal without publish attempt window end = %v, want %v", mid.To, verifiedAt)
+		}
+		if mid.TokenTotal != nil {
+			t.Fatalf("journal without publish attempt resurrected old usage in 5h window: %+v", mid.TokenTotal)
+		}
+
+		failAt := verifiedAt.Add(10 * time.Minute)
+		if err := testHTTP.store.SaveJournal(edge.Journal{
+			History:        &edge.HistoryPass{State: "complete", StartedAt: noAttemptAt.Add(-time.Second), FinishedAt: noAttemptAt},
+			HistoryPublish: &edge.HistoryPublishAttempt{At: failAt, ErrorCode: "history_write"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		*testHTTP.clock = failAt
+		afterFail := read5h(t, testHTTP)
+		if !afterFail.Stale || afterFail.PublicationErrorCode != "history_write" {
+			t.Fatalf("write failure after missing attempt status = stale:%t code:%q", afterFail.Stale, afterFail.PublicationErrorCode)
+		}
+		if afterFail.To == nil || !afterFail.To.Equal(verifiedAt) {
+			t.Fatalf("write failure after missing attempt window end = %v, want %v", afterFail.To, verifiedAt)
+		}
+		if afterFail.TokenTotal != nil {
+			t.Fatalf("write failure after missing attempt resurrected old usage in 5h window: %+v", afterFail.TokenTotal)
+		}
+		if afterFail.PublishedAgeSeconds == nil || *afterFail.PublishedAgeSeconds != 600 {
+			t.Fatalf("write failure after missing attempt age = %v, want 600s", afterFail.PublishedAgeSeconds)
+		}
+	})
+
+	t.Run("cold start after consecutive failed writes keeps 22:10 window", func(t *testing.T) {
+		// Write view.json and run healthy -> fail #1 -> fail #2 through
+		// recordHistoryPublishAttempt before serve reads the store for the
+		// first time.
+		testHTTP := newHistoryViewHTTPTest(t, func(store edge.HistoryViewPersistence) (edge.HistoryViewPersistence, error) {
+			return store, nil
+		})
+		doc := boardusage.HistoryViewSnapshot{
+			Schema:     boardusage.HistoryViewSchema,
+			SourceTime: docTime,
+			Merge: boardusage.HistoryMerge{
+				Stats: boardusage.HistoryMergeStats{Revision: 1, Rows: 1},
+				Buckets: []boardusage.HistoryBucket{{
+					Time:    usageTime,
+					Model:   "demo",
+					Harness: "pi",
+					Counts:  boardusage.Counts{In: 120},
+				}},
+			},
+		}
+		data, err := boardusage.EncodeHistoryView(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := testHTTP.store.SaveHistoryView(data); err != nil {
+			t.Fatal(err)
+		}
+		baseJournal := edge.Journal{
+			History: &edge.HistoryPass{State: "complete", StartedAt: verifiedAt.Add(-time.Second), FinishedAt: verifiedAt},
+		}
+		if err := recordHistoryPublishAttempt(testHTTP.store, baseJournal, nil, verifiedAt, nil); err != nil {
+			t.Fatal(err)
+		}
+		fail1At := verifiedAt.Add(10 * time.Minute)
+		journalAfterHealthy, err := testHTTP.store.LoadJournal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := recordHistoryPublishAttempt(testHTTP.store, journalAfterHealthy, nil, fail1At, errors.New("disk full")); err != nil {
+			t.Fatal(err)
+		}
+		fail2At := verifiedAt.Add(20 * time.Minute)
+		journalAfterFail1, err := testHTTP.store.LoadJournal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := recordHistoryPublishAttempt(testHTTP.store, journalAfterFail1, nil, fail2At, errors.New("disk full")); err != nil {
+			t.Fatal(err)
+		}
+		// First serve read happens after both failed passes (cold start).
+		*testHTTP.clock = fail2At
+		got := read5h(t, testHTTP)
+		if !got.Stale || got.PublicationErrorCode != "history_write" {
+			t.Fatalf("cold-start failed writes status = stale:%t code:%q", got.Stale, got.PublicationErrorCode)
+		}
+		if got.To == nil || !got.To.Equal(verifiedAt) {
+			t.Fatalf("cold-start failed writes window end = %v, want %v", got.To, verifiedAt)
+		}
+		if got.TokenTotal != nil {
+			t.Fatalf("cold-start failed writes resurrected old usage in 5h window: %+v", got.TokenTotal)
+		}
+		if got.PublishedAt == nil || !got.PublishedAt.Equal(fail2At) {
+			t.Fatalf("cold-start failed writes attempt time = %v, want %v", got.PublishedAt, fail2At)
+		}
+		if got.PublishedAgeSeconds == nil || *got.PublishedAgeSeconds != 1200 {
+			t.Fatalf("cold-start failed writes age = %v, want 1200s", got.PublishedAgeSeconds)
+		}
+	})
+
+	t.Run("healthy publication after clock correction steps back without mutating cached snapshot", func(t *testing.T) {
+		testHTTP := setupIdle(t)
+		correctedAt := docTime.Add(4 * time.Hour) // 16:00 UTC: earlier than 22:10, 5h window [11:00, 16:00] includes 11:30 usage
+		if err := testHTTP.store.SaveJournal(edge.Journal{
+			History:        &edge.HistoryPass{State: "complete", StartedAt: correctedAt.Add(-time.Second), FinishedAt: correctedAt},
+			HistoryPublish: &edge.HistoryPublishAttempt{At: correctedAt},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		*testHTTP.clock = correctedAt
+		got := read5h(t, testHTTP)
+		if got.Stale || got.PublicationErrorCode != "" {
+			t.Fatalf("clock-corrected healthy status = stale:%t code:%q", got.Stale, got.PublicationErrorCode)
+		}
+		if got.To == nil || !got.To.Equal(correctedAt) {
+			t.Fatalf("clock-corrected window end = %v, want %v", got.To, correctedAt)
+		}
+		if got.TokenTotal == nil || got.TokenTotal.Total != 120 {
+			t.Fatalf("clock-corrected 5h TokenTotal = %+v, want Total=120", got.TokenTotal)
+		}
+	})
 }
 
 func TestServeHistoryOpenRetriesAfterFailure(t *testing.T) {

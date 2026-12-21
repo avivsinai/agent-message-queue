@@ -414,11 +414,20 @@ func recordHistoryPublishAttempt(store edge.HistoryViewPersistence, journal edge
 	if journalErr != nil {
 		return journalErr
 	}
-	code := ""
+	attempt := &edge.HistoryPublishAttempt{At: at.UTC()}
 	if writeErr != nil {
-		code = "history_write"
+		attempt.ErrorCode = "history_write"
+		if prev := journal.HistoryPublish; prev != nil {
+			if prev.ErrorCode == "" && !prev.At.IsZero() {
+				verified := prev.At.UTC()
+				attempt.VerifiedAt = &verified
+			} else if prev.VerifiedAt != nil && !prev.VerifiedAt.IsZero() {
+				verified := prev.VerifiedAt.UTC()
+				attempt.VerifiedAt = &verified
+			}
+		}
 	}
-	journal.HistoryPublish = &edge.HistoryPublishAttempt{At: at.UTC(), ErrorCode: code}
+	journal.HistoryPublish = attempt
 	if err := store.SaveJournal(journal); err != nil {
 		return fmt.Errorf("history publication journal: %w", err)
 	}
