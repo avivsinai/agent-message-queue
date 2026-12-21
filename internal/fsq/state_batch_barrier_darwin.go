@@ -14,7 +14,7 @@ var stateBatchFullFsyncFaultForTest func() error
 
 // syncStateBatchBarrier issues one raw full flush. Go's File.Sync can hide an
 // unsupported F_FULLFSYNC by silently downgrading it to fsync.
-func (r *DeliveryRoot) syncStateBatchBarrier(dir string) error {
+func (r *DeliveryRoot) syncStateBatchBarrier(dir string) (err error) {
 	if r.syncDirForTest != nil {
 		return r.syncDirForTest(dir)
 	}
@@ -25,23 +25,18 @@ func (r *DeliveryRoot) syncStateBatchBarrier(dir string) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = file.Close() }()
+	defer func() {
+		if closeErr := file.Close(); err == nil {
+			err = closeErr
+		}
+	}()
 	for {
 		if stateBatchFullFsyncFaultForTest != nil {
 			err = stateBatchFullFsyncFaultForTest()
 		} else {
 			_, err = unix.FcntlInt(file.Fd(), unix.F_FULLFSYNC, 0)
 		}
-		if err != syscall.EINTR {
-			break
-		}
-	}
-	if !isStateBatchBarrierUnsupported(err) {
-		return err
-	}
-	for {
-		err = syscall.Fsync(int(file.Fd()))
-		if err != syscall.EINTR {
+		if !errors.Is(err, syscall.EINTR) {
 			return err
 		}
 	}

@@ -97,7 +97,7 @@ func WriteStateFiles(root string, files []StateFile) error {
 			}
 			published[i] = true
 		}
-		syncErr := r.syncStateBatchBarrier(dir)
+		syncErr := r.syncDir(dir)
 		committedPath := r.displayPath(dir)
 		if writeErr != nil {
 			writeErr = cleanupStaged(writeErr)

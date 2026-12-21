@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
-func TestWriteStateFilesSyncsParentBeforeAndAfterPublication(t *testing.T) {
-	// The first board pass synced the evidence directory once per evidence file.
-	// One barrier now precedes publication and one commit follows it.
+func TestWriteStateFilesSyncsParentAfterPublication(t *testing.T) {
+	// Every platform syncs final directory entries after publication.
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -24,6 +24,10 @@ func TestWriteStateFilesSyncsParentBeforeAndAfterPublication(t *testing.T) {
 		}
 	}
 	parent := filepath.Join(root, "evidence")
+	wantCalls := 1
+	if runtime.GOOS == "darwin" {
+		wantCalls = 2
+	}
 	calls := 0
 	restore := SetPackageSyncDirFaultForTest(func(dir string) error {
 		if dir == parent {
@@ -35,8 +39,8 @@ func TestWriteStateFilesSyncsParentBeforeAndAfterPublication(t *testing.T) {
 	if err := WriteStateFiles(root, files); err != nil {
 		t.Fatal(err)
 	}
-	if calls != 2 {
-		t.Fatalf("evidence parent directory syncs = %d, want 2", calls)
+	if calls != wantCalls {
+		t.Fatalf("evidence parent directory syncs = %d, want %d", calls, wantCalls)
 	}
 	for _, file := range files {
 		data, err := os.ReadFile(filepath.Join(root, file.Name))
@@ -54,11 +58,15 @@ func TestWriteStateFilesDirectorySyncFailureNamesParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	parent := filepath.Join(root, "evidence")
+	failCall := 1
+	if runtime.GOOS == "darwin" {
+		failCall = 2
+	}
 	calls := 0
 	restore := SetPackageSyncDirFaultForTest(func(dir string) error {
 		if dir == parent {
 			calls++
-			if calls == 2 {
+			if calls == failCall {
 				return errors.New("sync failed")
 			}
 		}
@@ -86,6 +94,10 @@ func TestWriteStateFilesSyncsParentAfterLaterRenameFailure(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(parent, "two.json", "x"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	wantCalls := 1
+	if runtime.GOOS == "darwin" {
+		wantCalls = 2
+	}
 	calls := 0
 	restoreSync := SetPackageSyncDirFaultForTest(func(dir string) error {
 		if dir == parent {
@@ -101,8 +113,8 @@ func TestWriteStateFilesSyncsParentAfterLaterRenameFailure(t *testing.T) {
 	if err := WriteStateFiles(root, files); err == nil {
 		t.Fatal("WriteStateFiles error = nil, want second rename failure")
 	}
-	if calls != 2 {
-		t.Fatalf("evidence parent directory syncs = %d, want 2 after failed rename", calls)
+	if calls != wantCalls {
+		t.Fatalf("evidence parent directory syncs = %d, want %d after failed rename", calls, wantCalls)
 	}
 }
 

@@ -2,10 +2,8 @@
 
 package fsq
 
-// syncStateBatchBarrier adds a directory sync after the existing per-file
-// flush on platforms whose ordinary file sync is already a full flush.
-func (r *DeliveryRoot) syncStateBatchBarrier(dir string) error {
-	return r.syncDir(dir)
-}
+// Files already receive a full sync; temporary names need no pre-publish
+// directory barrier before their atomic rename.
+func (r *DeliveryRoot) syncStateBatchBarrier(string) error { return nil }
 
 func isStateBatchBarrierUnsupported(error) bool { return false }
