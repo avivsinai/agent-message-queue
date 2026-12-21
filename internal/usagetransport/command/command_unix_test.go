@@ -5,7 +5,6 @@ package command
 import (
 	"context"
 	"errors"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -49,6 +48,8 @@ func TestKillGroupReportsPersistentEPERM(t *testing.T) {
 
 // macOS kill of a process group returns EPERM while its members finish
 // exiting. A cancelled context stops a persistent EPERM retry after one attempt.
+// The exited child's own group is empty, so a missed signal stub gets ESRCH
+// without signaling any process outside this test.
 func TestKillGroupStopsWhenContextIsDone(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -57,7 +58,15 @@ func TestKillGroupStopsWhenContextIsDone(t *testing.T) {
 		calls++
 		return syscall.EPERM
 	})
-	err := killGroup(ctx, &exec.Cmd{Process: &os.Process{Pid: 1}})
+	cmd := exec.CommandContext(context.Background(), "/bin/sh", "-c", "exit 0")
+	ownGroup(cmd)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start child: %v", err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("wait for child: %v", err)
+	}
+	err := killGroup(ctx, cmd)
 	if !errors.Is(err, syscall.EPERM) || calls != 1 {
 		t.Fatalf("cancelled context with persistent EPERM = %v, calls %d; want EPERM after one signal", err, calls)
 	}
