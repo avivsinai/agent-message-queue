@@ -19,7 +19,7 @@ func historyEntries(count int, reason string) []PromiseRedate {
 // candidate entry, exceeds the count or the total reason size. Readers
 // accept any length, so nothing else calls this.
 func TestCheckPromiseHistoryBound(t *testing.T) {
-	long := strings.Repeat("r", maxPromiseTextBytes)
+	long := strings.Repeat("r", MaxPromiseTextBytes)
 	for name, tt := range map[string]struct {
 		promises []Promise
 		number   int

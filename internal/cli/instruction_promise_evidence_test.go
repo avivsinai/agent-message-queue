@@ -143,24 +143,6 @@ func TestInstructionPromiseEvidenceProposesLandedCommit(t *testing.T) {
 		t.Fatalf("--days limit error = %v", err)
 	}
 
-	// A later real revert of the older commit withdraws its proposal too.
-	runDeliveryEvidenceGit(t, repo, "revert", "--no-edit", delivered)
-	if rows, err := runDeliveryEvidenceList(t, root, ""); err != nil || len(rows) != 0 {
-		t.Fatalf("evidence after later reverts = %#v, %v", rows, err)
-	}
-
-	// Review finding: PR 2794 review found delivery overflow was detected by
-	// matching an error string instead of a typed code.
-	largeMessage := filepath.Join(repo, "large-message.txt")
-	if err := os.WriteFile(largeMessage, []byte(strings.Repeat("x", 2<<20)+"\n\nbody\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runDeliveryEvidenceGit(t, repo, "commit", "--quiet", "--allow-empty", "-F", largeMessage)
-	if _, err := runDeliveryEvidenceList(t, root, ""); err == nil || !strings.Contains(err.Error(), "read bound") ||
-		!strings.Contains(err.Error(), "narrow --days") {
-		t.Fatalf("Git output limit error = %v", err)
-	}
-
 	// Review finding: PR 2794 review found a SHA-256 repository was reported
 	// as a missing base instead of an unsupported object format.
 	sha256Repo := t.TempDir()
@@ -175,18 +157,53 @@ func TestInstructionPromiseEvidenceProposesLandedCommit(t *testing.T) {
 	if _, _, err := captureEnvOutput(t, func() error {
 		return runInstruction([]string{"promise", "close", "--root", root, "--me", "lead", "--expected", current,
 			"--repo", sha256Repo, "--base", "main", "--delivers", sha256Commit, "--json", id, "1"})
-	}); err == nil || !strings.Contains(err.Error(), "uses SHA-256 commits") {
+	}); err == nil || !strings.Contains(err.Error(), "--delivers is a SHA-256 commit ID") {
 		t.Fatalf("SHA-256 close error = %v", err)
 	}
 	_, lifecycle, err := instruction.Project(openInstructionTestRoot(t, root), "", id)
 	if err != nil || lifecycle.CurrentID != current || lifecycle.Promises[0].State != instruction.PromiseStateOpen {
 		t.Fatalf("SHA-256 close changed lifecycle: %#v, %v", lifecycle, err)
 	}
+}
 
+func TestInstructionPromiseEvidenceWithdrawsLaterRevert(t *testing.T) {
+	t.Setenv("AM_ME", "")
+	root, id, _ := seedInstructionPromiseCLI(t)
+	repo := newDeliveryEvidenceRepo(t)
+	delivered := commitDeliveryEvidence(t, repo, "feat: standing delivery", id)
+	// Review finding: PR 2794 review found a later real revert did not
+	// withdraw the original delivery because the revert has no Delivers trailer.
+	runDeliveryEvidenceGit(t, repo, "revert", "--no-edit", delivered)
+	if rows, err := runDeliveryEvidenceList(t, root, repo); err != nil || len(rows) != 0 {
+		t.Fatalf("evidence after later revert = %#v, %v", rows, err)
+	}
+}
+
+func TestInstructionPromiseEvidenceBoundsGitOutput(t *testing.T) {
+	t.Setenv("AM_ME", "")
+	root, _, _ := seedInstructionPromiseCLI(t)
+	repo := newDeliveryEvidenceRepo(t)
+	// Review finding: PR 2794 review found delivery overflow was detected by
+	// matching an error string instead of a typed code.
+	largeMessage := filepath.Join(repo, "large-message.txt")
+	if err := os.WriteFile(largeMessage, []byte(strings.Repeat("x", 2<<20)+"\n\nbody\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runDeliveryEvidenceGit(t, repo, "commit", "--quiet", "--allow-empty", "-F", largeMessage)
+	if _, err := runDeliveryEvidenceList(t, root, repo); err == nil || !strings.Contains(err.Error(), "read bound") ||
+		!strings.Contains(err.Error(), "narrow --days") {
+		t.Fatalf("Git output limit error = %v", err)
+	}
+}
+
+func TestInstructionPromiseEvidencePreservesGitLookupFailure(t *testing.T) {
+	t.Setenv("AM_ME", "")
+	root, _, _ := seedInstructionPromiseCLI(t)
+	repo := newDeliveryEvidenceRepo(t)
 	// Review finding: PR 2794 review found every Git failure became
 	// "repository not found", including an executable lookup failure.
 	t.Setenv("PATH", filepath.Join(repo, "missing-bin"))
-	_, err = runDeliveryEvidenceList(t, root, "")
+	_, err := runDeliveryEvidenceList(t, root, repo)
 	if err == nil || !strings.Contains(err.Error(), "executable file not found") || strings.Contains(err.Error(), "not available") {
 		t.Fatalf("Git lookup error = %v", err)
 	}
@@ -281,6 +298,14 @@ func TestInstructionPromiseCloseRevalidatesDelivery(t *testing.T) {
 		t.Fatalf("empty --delivers error = %v", err)
 	}
 	t.Chdir(repo)
+	// Review finding: PR 2794 review found a 64-hex input on a SHA-1
+	// repository falsely claimed that the repository used SHA-256.
+	if _, _, err := captureEnvOutput(t, func() error {
+		return runInstruction([]string{"promise", "close", "--root", root, "--me", "lead", "--expected", current,
+			"--base", "main", "--delivers", sha + strings.Repeat("0", 24), "--json", id, "1"})
+	}); err == nil || !strings.Contains(err.Error(), "--delivers is a SHA-256 commit ID") {
+		t.Fatalf("64-hex input on SHA-1 error = %v", err)
+	}
 	stdout, stderr, err := captureEnvOutput(t, func() error {
 		return runInstruction([]string{"promise", "close", "--root", root, "--me", "lead", "--expected", current,
 			"--base", "main", "--delivers", sha, "--json", id, "1"})
@@ -307,6 +332,8 @@ func TestInstructionPromiseCloseRevalidatesDelivery(t *testing.T) {
 // Review finding: PR 2794 review found that an oversized valid subject made
 // close exceed the promise text limit instead of recording bounded evidence.
 func TestInstructionPromiseCloseBoundsLongSubjectProof(t *testing.T) {
+	t.Setenv("AM_ME", "")
+	repo := newDeliveryEvidenceRepo(t)
 	for _, test := range []struct {
 		name, subject string
 	}{
@@ -316,12 +343,11 @@ func TestInstructionPromiseCloseBoundsLongSubjectProof(t *testing.T) {
 		{name: "quoting and runes", subject: strings.Repeat("é\"", 20<<10)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			t.Setenv("AM_ME", "")
-			fixture := newDeliveryCloseFixture(t)
-			sha := commitDeliveryEvidence(t, fixture.repo, test.subject, fixture.id)
+			root, id, current := seedInstructionPromiseCLI(t)
+			sha := commitDeliveryEvidence(t, repo, test.subject, id)
 			stdout, _, err := captureEnvOutput(t, func() error {
-				return runInstruction([]string{"promise", "close", "--root", fixture.root, "--me", "lead", "--expected", fixture.current,
-					"--repo", fixture.repo, "--base", "main", "--delivers", sha, "--json", fixture.id, "1"})
+				return runInstruction([]string{"promise", "close", "--root", root, "--me", "lead", "--expected", current,
+					"--repo", repo, "--base", "main", "--delivers", sha, "--json", id, "1"})
 			})
 			if err != nil {
 				t.Fatalf("close with oversized subject: %v", err)

@@ -100,6 +100,9 @@ func verifyDeliveryClose(root *fsq.DeliveryRoot, namespace, id string, number in
 	if workspace.ErrorCode(err) == workspace.DeliveryCommitInvalid {
 		return "", UsageError("--delivers must be a full 40-character commit SHA")
 	}
+	if workspace.ErrorCode(err) == workspace.DeliverySHA256Unsupported && len(delivery.Commit) == 64 {
+		return "", UsageError("--delivers is a SHA-256 commit ID; only SHA-1 repositories are supported")
+	}
 	if err != nil {
 		return "", deliveryResolveError(delivery.Repo, delivery.Commit, err)
 	}

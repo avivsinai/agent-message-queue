@@ -16,7 +16,6 @@ const (
 
 	// MaxPromiseTextBytes is the writer's byte limit for promise text and evidence.
 	MaxPromiseTextBytes = 64 << 10
-	maxPromiseTextBytes = MaxPromiseTextBytes
 	// The writer bounds one promise's re-date history so that it cannot
 	// displace other instructions in the owner view; readers accept any length.
 	maxPromiseRedateCount        = 64
