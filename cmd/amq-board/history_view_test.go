@@ -315,9 +315,8 @@ func TestServeHistoryViewRefreshesByStampAndKeepsLastGood(t *testing.T) {
 	}
 }
 
-// Regression for PR #2750 review: the watch's steady-state view must not
-// change with pass times, while its consumer must project the newer journal
-// pass onto the retained view.
+// Legacy embedded pass metadata is ignored. A later healthy publication
+// advances the served history window through the journal projection.
 func TestHistoryViewIgnoresLegacyPassAndProjectsJournalPass(t *testing.T) {
 	started := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	finished := started.Add(2 * time.Second)

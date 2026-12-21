@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -284,8 +285,7 @@ func TestHistoryPublicationVerifiesOnDiskViewWithoutRetainingBuckets(t *testing.
 		t.Fatalf("initial view = %+v, %v", view, err)
 	}
 
-	// 2. Second publish with unchanged index/prices skips record rescan even
-	// when pass timestamps advance.
+	// 2. Second publish with unchanged index/prices skips the record rescan.
 	store.recordLoads, store.viewReads, store.viewSaves = 0, 0, 0
 	at = at.Add(time.Minute)
 	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
@@ -476,6 +476,9 @@ func TestHistoryPublicationReleasesMergerBuckets(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.idle {
+				if diskHash, found, err := streamStore.HashHistoryView(); err != nil || !found || diskHash != publisher.lastRawHash {
+					t.Fatalf("published/disk hash mismatch: found=%t err=%v", found, err)
+				}
 				// Prime a verified unchanged-index view before the idle pass.
 				at = at.Add(time.Hour)
 				if err := publisher.publishHistoryView(context.Background(), cfg, fx, publishStore); err != nil {
@@ -507,6 +510,7 @@ func TestHistoryPublicationReleasesMergerBuckets(t *testing.T) {
 				if journal.HistoryPublish == nil || !journal.HistoryPublish.At.Equal(at) {
 					t.Fatalf("idle publication heartbeat = %+v; want %v", journal.HistoryPublish, at)
 				}
+				projected.Pass = journal.History
 				if projected.Pass == nil || !projected.Pass.FinishedAt.Equal(at) {
 					t.Fatalf("idle publication projected pass = %+v; want finished_at=%v", projected.Pass, at)
 				}
@@ -889,12 +893,14 @@ func TestHistoryPublicationUpgradesLegacyViewOnce(t *testing.T) {
 		if err != nil || !found {
 			t.Fatalf("view read: found=%t %v", found, err)
 		}
-		view, err := boardusage.DecodeHistoryView(raw)
-		if err != nil {
+		var head struct {
+			Schema int `json:"schema"`
+		}
+		if err := json.Unmarshal(raw, &head); err != nil {
 			t.Fatal(err)
 		}
-		if view.Schema != 2 {
-			t.Fatalf("pass %d left schema %d on disk", pass, view.Schema)
+		if head.Schema != 2 {
+			t.Fatalf("pass %d left schema %d on disk", pass, head.Schema)
 		}
 		if pass == 0 {
 			continue

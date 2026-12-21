@@ -445,7 +445,8 @@ remote snapshot. Transcript history lives under `history-v1/`:
   write and empty after a successful attempt. A failed document write retains
   the last good document; the pass summary always comes from the journal.
   Serving anchors the projection at the later of the document's source time and
-  the last healthy publication, without rewriting the document. Journal
+  the last healthy publication, without rewriting the document. A failed write
+  after a healthy publication drops that anchor back to the document time. Journal
   validation admits only
   those outcomes; an unreadable or unwritable journal is not replaced.
   Serving also detects journal changes through a size/nanosecond timestamp

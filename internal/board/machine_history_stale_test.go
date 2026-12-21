@@ -30,6 +30,18 @@ func TestMachineHistoryHealthyPublicationWithinCadence(t *testing.T) {
 	}
 }
 
+func TestMachineHistoryReadFailureKeepsDocumentWindow(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	document := usage.HistoryViewSnapshot{Schema: usage.HistoryViewSchema, SourceTime: now.Add(-2 * time.Hour), Pass: completeHistoryPass(now.Add(-2 * time.Hour))}
+	model := WithMachineHistorySnapshot(Model{labelKey: testLabelKey, GeneratedAt: now, UsageState: "ready"}, &document)
+	model = WithMachineHistoryStatus(model, true, true)
+	model = WithMachineHistoryPublication(model, now.Add(-time.Minute), "")
+	history := machineHistoryFields(model)
+	if history.To == nil || !history.To.Equal(document.SourceTime) || history.PublishedAgeSeconds == nil || *history.PublishedAgeSeconds != 7200 {
+		t.Fatalf("healthy publication replaced a failed document window: %+v", history)
+	}
+}
+
 func TestMachineHistoryPublicationReachesHTMLAndText(t *testing.T) {
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	cost := 3.5
