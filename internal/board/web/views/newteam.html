@@ -37,11 +37,11 @@
       </div>
       <label class="newteam-field" for="newteam-launcher"><span>Launcher</span><select id="newteam-launcher">{{range $repository.Launchers}}<option value="{{.}}">{{.}}</option>{{end}}</select></label>
       <div class="newteam-coder-list" data-new-team-coders>{{range $coder := $repository.DefaultCoderRows}}{{$number := $coder.Number}}{{$alias := $coder.Alias}}
-        <div class="newteam-coder"><span class="newteam-coder-name">Coder {{$number}}</span><select class="newteam-seat-harness" aria-label="Provider of coder {{$number}}">{{range $harness := $repository.Harnesses}}<option value="{{$harness.Harness}}"{{if eq $harness.Harness $repository.Harness}} selected{{end}}>{{$harness.Harness}}</option>{{end}}</select><select class="newteam-coder-select" aria-label="Model of coder {{$number}}"><option value="">Choose a model</option>{{range $harness := $repository.Harnesses}}{{if eq $harness.Harness $repository.Harness}}{{range $model := $harness.Models}}<option value="{{$model.ID}}"{{if eq $model.Alias $alias}} selected{{end}}>{{$model.Alias}} · {{$model.ID}}</option>{{end}}{{end}}{{end}}</select><button type="button" class="newteam-remove" aria-label="Remove coder {{$number}}">×</button></div>
+        <div class="newteam-coder"><span class="newteam-coder-name">Coder {{$number}}</span><select class="newteam-seat-harness" aria-label="Provider of coder {{$number}}">{{range $harness := $repository.Harnesses}}<option value="{{$harness.Harness}}"{{if eq $harness.Harness $repository.Harness}} selected{{end}}>{{$harness.Harness}}</option>{{end}}</select><select class="newteam-coder-select" aria-label="Model of coder {{$number}}"><option value="">Choose a model</option>{{range $harness := $repository.Harnesses}}{{if eq $harness.Harness $repository.Harness}}{{range $model := $harness.Models}}<option value="{{$model.ID}}"{{if eq $model.Alias $alias}} selected{{end}}>{{$model.Alias}} · {{$model.ID}}</option>{{end}}{{end}}{{end}}</select><button type="button" class="btn small newteam-remove" aria-label="Remove coder {{$number}}">×</button></div>
       {{else}}<p class="newteam-none">No coders: the team lead works alone.</p>{{end}}</div>
-      <button type="button" class="newteam-add{{if ge (len $repository.DefaultCoders) .MaxCoders}} is-limit{{end}}"{{if ge (len $repository.DefaultCoders) .MaxCoders}} disabled{{end}}>Add a coder</button>
+      <button type="button" class="btn small newteam-add{{if ge (len $repository.DefaultCoders) .MaxCoders}} is-limit{{end}}"{{if ge (len $repository.DefaultCoders) .MaxCoders}} disabled{{end}}>Add a coder</button>
     </fieldset>
-    {{if $.WriteToken}}<div class="newteam-actions"><button type="button" class="newteam-start" data-new-team-start>Check and start</button><button type="button" class="newteam-cancel" data-view-href="#inbox" data-view-link="inbox">Cancel</button></div>
+    {{if $.WriteToken}}<div class="newteam-actions"><button type="button" class="btn primary newteam-start" data-new-team-start>Check and start</button><button type="button" class="newteam-cancel" data-view-href="#inbox" data-view-link="inbox">Cancel</button></div>
       <section class="newteam-preview" aria-labelledby="newteam-preview-title" data-new-team-preview hidden>
         <h2 id="newteam-preview-title">Review the prepared team</h2>
         <p class="newteam-note" data-new-team-preview-root></p>
@@ -49,7 +49,7 @@
         <div class="newteam-note" data-new-team-authority hidden></div>
         <div class="newteam-preview-seats" data-new-team-preview-seats></div>
         <p class="newteam-note" data-new-team-trust-question></p>
-        <div class="newteam-actions"><button type="button" class="newteam-start" data-new-team-confirm-start>Start this team</button></div>
+        <div class="newteam-actions"><button type="button" class="btn primary newteam-start" data-new-team-confirm-start>Start this team</button></div>
         <div class="answer-controls" data-new-team-signoff-controls></div>
       </section>
       <section class="newteam-decisions" aria-labelledby="newteam-decisions-title" hidden>

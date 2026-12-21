@@ -3,6 +3,8 @@ package board
 import (
 	"encoding/xml"
 	"io"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -45,6 +47,91 @@ func TestBoardPageLayout(t *testing.T) {
 		for _, node := range boardHTMLDescendants(root) {
 			if node.tag == "section" && (boardHTMLAttrHas(node, "class", "view") || node.attr("data-inbox-panel") != "") && !boardHTMLWithin(node, content) {
 				t.Errorf("%s is outside main#content", boardHTMLNodeName(node))
+			}
+		}
+	})
+
+	// Regression for bead agent-message-queue-kufz: the narrow desktop Teams
+	// detail panel must stack into one column and every board button must use a
+	// shared board button class instead of falling back to native OS styling.
+	t.Run("teams detail panel stacks and buttons use shared classes", func(t *testing.T) {
+		teamCSS, err := os.ReadFile(filepath.Join("web", "team.css"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(teamCSS), `.team-detail .team-body { grid-template-columns: minmax(0, 1fr);`) {
+			t.Fatalf("web/team.css does not stack .team-detail .team-body into one column")
+		}
+		teamOrgJS, err := os.ReadFile(filepath.Join("web", "team_org.js"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(teamOrgJS), `"button button-subtle"`) || !strings.Contains(string(teamOrgJS), `close.className = "btn `) {
+			t.Fatalf("web/team_org.js detail Close button does not use shared .btn class")
+		}
+		model := boardLayoutModel(t)
+		var out strings.Builder
+		if err := WriteLiveHTML(&out, model); err != nil {
+			t.Fatal(err)
+		}
+		root, err := parseBoardHTML(out.String())
+		if err != nil {
+			t.Fatalf("parse rendered page: %v", err)
+		}
+		styledClasses := map[string]bool{
+			"btn": true, "chip": true, "linkish": true, "scrim": true,
+			"picker-more": true, "newteam-cancel": true,
+			"team-org-card-open": true, "team-org-name-toggle": true,
+		}
+		hasStyledClass := func(node *boardHTMLNode) bool {
+			for _, cls := range strings.Fields(node.attr("class")) {
+				if styledClasses[cls] {
+					return true
+				}
+			}
+			return false
+		}
+		buttonCount := 0
+		for _, node := range boardHTMLDescendants(root) {
+			if node.tag != "button" {
+				continue
+			}
+			buttonCount++
+			if !hasStyledClass(node) {
+				t.Errorf("unstyled rendered <button> without shared class: attrs=%v", node.attrs)
+			}
+		}
+		if buttonCount == 0 {
+			t.Fatal("rendered board fixture contained zero <button> elements")
+		}
+		templates, err := filepath.Glob(filepath.Join("web", "views", "*.html"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		templates = append(templates, filepath.Join("web", "page.html"))
+		buttonRe := regexp.MustCompile(`<button\b([^>]*)>`)
+		classRe := regexp.MustCompile(`class="([^"]*)"`)
+		tplExprRe := regexp.MustCompile(`\{\{[^}]*\}\}`)
+		for _, path := range templates {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, match := range buttonRe.FindAllStringSubmatch(string(raw), -1) {
+				cm := classRe.FindStringSubmatch(match[1])
+				ok := false
+				if len(cm) == 2 {
+					clean := tplExprRe.ReplaceAllString(cm[1], " ")
+					for _, cls := range strings.Fields(clean) {
+						if styledClasses[cls] {
+							ok = true
+							break
+						}
+					}
+				}
+				if !ok {
+					t.Errorf("%s has <button> without shared board class: %s", path, match[0])
+				}
 			}
 		}
 	})

@@ -789,7 +789,7 @@
       });
       var select = modelSelect(repo, model, number, harness);
       var remove = document.createElement("button");
-      remove.type = "button"; remove.className = "newteam-remove"; remove.textContent = "×";
+      remove.type = "button"; remove.className = "btn small newteam-remove"; remove.textContent = "×";
       remove.setAttribute("aria-label", "Remove coder " + number);
       row.appendChild(label); row.appendChild(harnessSelect); row.appendChild(select); row.appendChild(remove);
       rows.appendChild(row);
@@ -928,7 +928,7 @@
           button.type = "button";
           button.dataset.newTeamChoiceIndex = index;
           button.dataset.newTeamDecision = decision;
-          if (decision === "abort" || decision === "deny") { button.className = "newteam-cancel-choice"; }
+          button.className = (decision === "abort" || decision === "deny") ? "btn small newteam-cancel-choice" : "btn small";
           button.textContent = kind(choice) + ": " + (labels[decision] || "A launch choice this board does not know. Update AMQ, or abort.");
           list.appendChild(button);
         });

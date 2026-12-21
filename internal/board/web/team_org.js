@@ -335,7 +335,7 @@
     if (!close) {
       close = document.createElement("button");
       close.type = "button";
-      close.className = "button button-subtle";
+      close.className = "btn small ghost";
       close.setAttribute("data-team-detail-close", "");
       close.textContent = "Close";
       parts.panel.querySelector(".team-detail-bar").appendChild(close);

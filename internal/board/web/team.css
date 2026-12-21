@@ -88,6 +88,10 @@
 .team-compose .composer-send:hover { border-color: var(--ink); background: var(--ink); }
 .team-compose .check-thread { margin-top: .5rem; }
 @media (max-width: 520px) { .team-question { margin-inline-start: 0; } }
+.team-detail .team-body { grid-template-columns: minmax(0, 1fr); grid-template-areas: "card" "chat"; gap: 1.5rem; }
+.team-detail .team-card { padding: 0 0 1.25rem; border-left: 0; border-bottom: 1px solid var(--row-line); }
+.team-detail .team-thread { height: auto; }
+.team-detail .team-chat { overflow: visible; padding: 0; }
 @media (max-width: 860px) {
   .team-body { grid-template-columns: minmax(0, 1fr); grid-template-areas: "card" "chat"; gap: 1.5rem; }
   .team-card { padding: 0 0 1.25rem; border-left: 0; border-bottom: 1px solid var(--row-line); }
