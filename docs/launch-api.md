@@ -290,8 +290,9 @@ wrapper executable + wrapper args + resolved provider executable + provider args
 
 A wrapper must `exec` the provider when seat status is enabled. Claude hook
 ownership requires the exact provider process. Codex hook ownership requires
-the hook shell's parent to be the provider process, or the pinned Codex binary
-under a Node launcher.
+the hook shell's parent to be the provider process. Under a Node without
+`process.execve`, `codex.js` starts Codex as a child, and seat status stays off
+for that seat.
 
 The wrapper path and arguments enter the plan, trust, subject, ticket, and
 command preview. An argument-carrier initial input stays the final

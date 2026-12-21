@@ -85,17 +85,15 @@ func TestCodexSeatStatusPromptAndStop(t *testing.T) {
 }
 
 // Review finding: PR #2815 review found that ownerless wake proof must accept
-// a wake at the native provider or at the supported Node launcher.
+// a wake only at the native provider.
 func TestCodexSeatStatusOwnerlessWakeLock(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
-		nodeLauncher     bool
 		wakeOutsideOwner bool
 		wantRefusal      bool
 	}{
 		{name: "native provider"},
-		{name: "Node launcher", nodeLauncher: true},
-		{name: "wake outside Node launcher", nodeLauncher: true, wakeOutsideOwner: true, wantRefusal: true},
+		{name: "wake outside native provider", wakeOutsideOwner: true, wantRefusal: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const thread = "019a1166-dd8e-77c0-bc3b-a4b7e24e91f1"
@@ -106,17 +104,6 @@ func TestCodexSeatStatusOwnerlessWakeLock(t *testing.T) {
 				t.Fatal("no proven Codex hook shell and provider")
 			}
 			owner := ancestors[1]
-			if tc.nodeLauncher {
-				if len(ancestors) < 3 {
-					t.Skip("test needs a Node launcher above the provider")
-				}
-				owner = ancestors[2]
-				provider, err := os.Executable()
-				if err != nil {
-					t.Fatal(err)
-				}
-				stubCodexSeatStatusProcessShape(t, provider, true, []string{"node", provider})
-			}
 			wakeOwner := owner
 			if tc.wakeOutsideOwner {
 				wakeOwner = launch.HolderIdentity{PID: 1}
@@ -170,14 +157,15 @@ func TestCodexSeatStatusOwnerlessWakeLock(t *testing.T) {
 }
 
 // Review finding: PR #2815 review found that a nested Codex inherited the
-// seat's authority. A Node owner is valid only with the pinned Codex below it.
+// seat's authority. Older Node launchers spawn Codex as a child, so they do
+// not prove the hook shell's parent.
 func TestCodexSeatStatusRefusesUnprovenProcessChain(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		nodeLauncher bool
 	}{
 		{name: "nested Codex"},
-		{name: "Node launcher with wrong child", nodeLauncher: true},
+		{name: "older Node launcher", nodeLauncher: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const mainThread = "019a1166-dd8e-77c0-bc3b-a4b7e24e91f1"
@@ -191,7 +179,22 @@ func TestCodexSeatStatusRefusesUnprovenProcessChain(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			stubCodexSeatStatusProcessShape(t, provider, tc.nodeLauncher, []string{"node", filepath.Join(t.TempDir(), "other-codex")})
+			var nodeArgs []string
+			if tc.nodeLauncher {
+				packageRoot := t.TempDir()
+				provider = filepath.Join(packageRoot, "vendor", "test-triple", "bin", "codex")
+				launcher := filepath.Join(packageRoot, "bin", "codex.js")
+				for _, path := range []string{provider, launcher} {
+					if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				nodeArgs = []string{"node", launcher}
+			}
+			stubCodexSeatStatusProcessShape(t, provider, tc.nodeLauncher, nodeArgs)
 			raw, err := json.Marshal(seatHostOwner{Root: root, Handle: "codex", Holder: ancestors[2]})
 			if err != nil {
 				t.Fatal(err)

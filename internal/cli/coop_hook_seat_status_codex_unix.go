@@ -16,8 +16,7 @@ func codexSeatStatusFence(thread string) string {
 }
 
 // codexSeatStatusHostAllowed accepts activity only for the exact provider
-// chain. A Node launcher must own the pinned Codex binary directly below it.
-// The direct no-wake environment is only a fallback.
+// chain. The direct no-wake environment is only a fallback.
 func codexSeatStatusHostAllowed(root, me string) bool {
 	host := wakeDialogHookHost(os.Getppid())
 	if host == nil {
@@ -54,38 +53,10 @@ func codexSeatStatusHookOwner(host *launch.HolderIdentity, expected *launch.Hold
 	if len(ancestors) < 2 || ancestors[0] != *host {
 		return launch.HolderIdentity{}, false
 	}
-	if expected != nil && ancestors[1] == *expected {
-		return ancestors[1], true
+	if expected != nil && ancestors[1] != *expected {
+		return launch.HolderIdentity{}, false
 	}
-	if len(ancestors) >= 3 && (expected == nil || ancestors[2] == *expected) && codexSeatStatusNodeLauncher(ancestors[1], ancestors[2]) {
-		return ancestors[2], true
-	}
-	if expected == nil {
-		return ancestors[1], true
-	}
-	return launch.HolderIdentity{}, false
-}
-
-func codexSeatStatusNodeLauncher(provider, launcher launch.HolderIdentity) bool {
-	info := inspectCodexNamingProcess(provider.PID)
-	if !info.Running || info.InspectError != nil || info.StartToken != provider.ProcessStart || info.BootID != provider.BootID {
-		return false
-	}
-	executable := info.ExecutablePath
-	if executable == "" {
-		executable = info.Executable
-	}
-	providerID, err := fileIdentity(executable)
-	if err != nil {
-		return false
-	}
-	// A native parent has the provider identity and is not a launcher. Only
-	// validateCodexNamingTarget's Node branch can prove the extra hop.
-	valid, err := validateCodexNamingTarget(codexNamingTarget{
-		PID: launcher.PID, ProcessStart: launcher.ProcessStart, BootID: launcher.BootID,
-		InitialIdentity: providerID, ProviderBinary: executable, ProviderIdentity: providerID,
-	})
-	return err == nil && valid
+	return ancestors[1], true
 }
 
 func writeCodexSeatStatus(root, me, thread, state string) error {
