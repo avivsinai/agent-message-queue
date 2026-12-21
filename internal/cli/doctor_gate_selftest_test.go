@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,6 +46,7 @@ func writeDoctorGatePolicyValue(t *testing.T, home, policy string) {
 var (
 	doctorGateRemoteOnce sync.Once
 	doctorGateRemoteBin  string
+	doctorGateRemoteErr  error
 )
 
 func buildDoctorGateRemote(t *testing.T) string {
@@ -52,16 +54,20 @@ func buildDoctorGateRemote(t *testing.T) string {
 	doctorGateRemoteOnce.Do(func() {
 		repo, err := cliTestRepoRoot()
 		if err != nil {
-			t.Fatal(err)
+			doctorGateRemoteErr = err
+			return
 		}
 		doctorGateRemoteBin = filepath.Join(cliSecureTempRoot, "doctor-gate-amq-remote")
 		command := exec.Command("go", "build", "-o", doctorGateRemoteBin, "./cmd/amq-remote")
 		command.Dir = repo
 		command.Env = cliTestBuildEnv
 		if output, err := command.CombinedOutput(); err != nil {
-			t.Fatalf("build amq-remote: %v\n%s", err, output)
+			doctorGateRemoteErr = fmt.Errorf("build amq-remote: %w\n%s", err, output)
 		}
 	})
+	if doctorGateRemoteErr != nil {
+		t.Fatal(doctorGateRemoteErr)
+	}
 	return doctorGateRemoteBin
 }
 
