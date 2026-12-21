@@ -208,9 +208,9 @@ every Sunday at 06:30 in the owner's time zone, on the first production sync
 or board read after the slot. The first Sunday after a stored Monday slot is
 due. After an upgrade, the latest Sunday slot can be due at once, so a Retro
 and enabled mail can arrive immediately. Static HTML never runs the scheduler.
-Scheduled runs send owner mail only with `retro_mail: true`.
-the default is off. The authenticated **Run now** POST computes without sending
-mail and does not move the schedule anchor. A board without full owner-write
+Scheduled runs send owner mail only with `retro_mail: true`. The default is off.
+The authenticated **Run now** POST computes without sending mail and does not
+move the schedule anchor. A board without full owner-write
 authority, including a seat pin, agent environment, or failed owner guard, hides
 Run now and refuses its direct POST before the run starts. A held claim reports `a retro
 run is in progress`. In serve, corrupt schedule state and claims appear on Retro

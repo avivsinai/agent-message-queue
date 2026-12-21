@@ -9,7 +9,7 @@ import (
 
 func TestWorkPanelsRetroAndRulesRenderRealData(t *testing.T) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
-	slot := now.AddDate(0, 0, -7)
+	slot := now.AddDate(0, 0, -9)
 	m := Model{GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(), RetroRunEnabled: true,
 		Historical: []Card{{ID: "done-1", Title: "Finished work"}},
 		Retro: &RetroScheduleData{LastSlot: &slot, RanAt: now, View: &RetroView{
@@ -57,7 +57,7 @@ func TestWorkPanelsRetroAndRulesRenderRealData(t *testing.T) {
 		want string
 	}{
 		{name: "old Monday slot shows following Sunday", zone: time.UTC, want: "Dec 13, 06:30 UTC"},
-		// The page computes and prints the next run in the schedule zone, not the machine zone.
+		// Review finding: PR #2806 review found that the next run was computed in the schedule zone but printed in the machine zone.
 		{name: "next run uses schedule zone", zone: time.FixedZone("JST", 9*3600), want: "Dec 13, 06:30 JST"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

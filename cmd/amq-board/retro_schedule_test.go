@@ -104,7 +104,7 @@ func TestRetroDueSlot(t *testing.T) {
 		{name: "small clock rollback", last: [6]int{2026, 12, 6, 6, 30, 0}, now: [6]int{2026, 12, 6, 5, 0, 0}, hasLast: true},
 		{name: "far future anchor", last: [6]int{2026, 12, 20, 6, 30, 0}, now: [6]int{2026, 12, 6, 6, 30, 0}, want: [6]int{2026, 12, 6, 6, 30, 0}, hasLast: true, due: true},
 		{name: "seven day future anchor", last: [6]int{2026, 12, 13, 6, 30, 0}, now: [6]int{2026, 12, 6, 6, 30, 0}, hasLast: true},
-		// Review finding: PR 2806 review found that a Sunday DST gap at midnight gave a Saturday slot.
+		// Review finding: PR #2806 review found that a Sunday DST gap at midnight gave a Saturday slot.
 		{name: "Sunday midnight DST gap", zone: "America/Santiago", now: [6]int{2026, 9, 7, 0, 30, 0}, want: [6]int{2026, 9, 6, 6, 30, 0}, due: true},
 		// Review finding: PR #2767 review found that a zone move must still run this local slot once, although less than six elapsed days passed.
 		{name: "large move east runs once", zone: "Pacific/Kiritimati", lastZone: "Etc/GMT+12", last: [6]int{2026, 12, 13, 6, 30, 0}, now: [6]int{2026, 12, 20, 6, 30, 0}, want: [6]int{2026, 12, 20, 6, 30, 0}, hasLast: true, due: true, repeat: true, elapsed: 5*24*time.Hour + 22*time.Hour},
