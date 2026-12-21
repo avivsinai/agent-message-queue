@@ -26,6 +26,25 @@ CLI-doc checks); if it fails, fix the issues before pushing and never bypass
 it with `--no-verify`. If you installed an older hook, rerun the script with
 `--force` to replace it.
 
+`make check` also runs `scripts/check_public_source.py`. This local-only check
+scans added staged-diff lines and commit messages in `origin/main..HEAD` for
+personal home paths and configured site-private terms. It also requires author
+and `Co-authored-by` addresses to use GitHub noreply or a recognized public mail
+domain. It makes no network requests. Fetch `origin/main` before running it.
+
+An optional ignored `.amq/public-source-hygiene.json` file holds one JSON object
+with `private_terms` (literal strings) and `public_email_domains` (lowercase
+domain names) arrays. Both fields are optional; unknown fields, blank terms and
+malformed JSON are errors. Do not commit this file or put real private terms in
+tests or documentation. For example:
+
+```json
+{
+  "private_terms": ["local-project-label"],
+  "public_email_domains": ["public-example.org"]
+}
+```
+
 Then build and test:
 
 ```bash
