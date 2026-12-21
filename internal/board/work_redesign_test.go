@@ -57,7 +57,7 @@ func TestWorkPanelsRetroAndRulesRenderRealData(t *testing.T) {
 		want string
 	}{
 		{name: "old Monday slot shows following Sunday", zone: time.UTC, want: "Dec 13, 06:30 UTC"},
-		// Review finding: PR 2806 review found that the Retro page computed the next run in the schedule zone but printed it in the machine zone.
+		// The page computes and prints the next run in the schedule zone, not the machine zone.
 		{name: "next run uses schedule zone", zone: time.FixedZone("JST", 9*3600), want: "Dec 13, 06:30 JST"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
