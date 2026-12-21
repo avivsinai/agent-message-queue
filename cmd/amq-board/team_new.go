@@ -90,6 +90,7 @@ type teamNewPreview struct {
 	Expected    teamNewExpectedTrust      `json:"-"`
 
 	trustConfirmation         bool
+	confirmedTrust            bool
 	prepareDetailed           teamNewDetailedPrepareFunc
 	browserConfirmationDigest string
 	afterCommit               func()
@@ -459,6 +460,17 @@ func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
 	if preview.trustConfirmation {
 		if _, err := fmt.Fprintln(writer, "Trust: exact launch subject confirmation required"); err != nil {
 			return err
+		}
+	}
+	authority := preview.Prepared.Preview.Authority
+	if len(authority) > 0 {
+		if _, err := fmt.Fprintln(writer, "Authority:"); err != nil {
+			return err
+		}
+		for _, line := range authority {
+			if _, err := fmt.Fprintf(writer, "  %s\n", line); err != nil {
+				return err
+			}
 		}
 	}
 	for _, seat := range preview.Seats {

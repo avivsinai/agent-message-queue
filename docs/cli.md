@@ -2068,11 +2068,13 @@ Options:
 $ amq instruction promise --help
 Usage:
   amq instruction promise list [--instruction <id>] [--all] --json
+  amq instruction promise evidence [--repo .] [--base main] [--days 14] [--max-commits 1000] --json
   amq instruction promise add <instruction-id> --expected <current-id> --text <text> --due <RFC3339> [--trigger <text>] --json
   amq instruction promise redate <instruction-id> <number> --expected <current-id> --due <RFC3339> --reason <text> [--escalation <question-id>] --json
-  amq instruction promise close <instruction-id> <number> --expected <current-id> [--reason <text>] --json
+  amq instruction promise close <instruction-id> <number> --expected <current-id> [--reason <text> | --delivers <full-sha> [--repo .] [--base main]] --json
 
 List shows open promises by default. Promise text stays at the owner instruction boundary.
+Evidence lists commit-backed close proposals and never closes a promise.
 Add, re-date and close require the assignee and the exact --expected action ID.
 From the third re-date, --escalation must name the doer's unanswered, unsettled owner question with context.task_ref equal to the instruction ID. Its options are exactly GO and NO GO; indeterminate question history is refused.
 ```

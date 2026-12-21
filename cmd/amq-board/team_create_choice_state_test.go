@@ -34,7 +34,7 @@ func TestTeamCreateChoiceStateMatrix(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				operations := newTeamTestOperations(t, f.base, true, &f.applyCall)
+				operations := newTeamTestOperationsForRecovery(t, f.base, true, &f.applyCall, true)
 				f.plan.Launcher = "tmux"
 				answer := f.answer
 				answer.Item = "launch-choice"
@@ -48,7 +48,7 @@ func TestTeamCreateChoiceStateMatrix(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					preparedChoices, _, err := teamLaunchChoices(prepared)
+					preparedChoices, err := teamLaunchChoices(prepared)
 					if err != nil || len(preparedChoices) != 1 {
 						t.Fatalf("prepared choices = %+v, error=%v", preparedChoices, err)
 					}

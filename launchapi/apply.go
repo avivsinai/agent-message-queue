@@ -102,6 +102,7 @@ func fromInternalApplyResult(result internallaunch.ApplyResult) ApplyResultV1 {
 		public.FollowUps = append(public.FollowUps, RequiredActionV1{
 			ActionID: action.ActionID, Kind: RequiredActionKindV1(action.Kind), Handles: slices.Clone(action.Handles),
 			Resources: slices.Clone(action.Resources), AllowedDecisions: choices, ReasonCode: action.ReasonCode, Detail: action.Detail,
+			Authority: slices.Clone(action.Authority),
 		})
 	}
 	return public

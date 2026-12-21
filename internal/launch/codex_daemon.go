@@ -86,10 +86,12 @@ func (adapter *CodexAdapter) planDaemon(request PlanRequest, thread, socket stri
 		PreSpawnAcquire: true, DynamicArgv: []DynamicArg{{Index: identityIndex, Kind: DynamicArgConversationID}},
 	}
 	input := request.ResumeInput
+	inputSource := InputSourceResume
 	if thread == "" {
 		input = request.InitialInput
+		inputSource = InputSourceInitial
 	}
-	if err := appendInitialInput(&plan, input); err != nil {
+	if err := appendInitialInput(&plan, input, inputSource); err != nil {
 		return AgentPlan{}, err
 	}
 	return plan, ValidateAdapterPlan(adapter, plan)

@@ -196,6 +196,7 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		_, err = fmt.Fprintln(stdout, "Dry run: no team action was reserved and no project files were changed.")
 		return err
 	}
+	preview.confirmedTrust = preview.trustConfirmation && options.yes && options.trust == preview.TrustToken
 	if options.yes {
 		if options.trust == preview.PlanDigest {
 			return exitcode.ActionRequiredError("PlanDigest is not the trust token; copy the Trust token value printed by team new")
@@ -214,6 +215,7 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 			_, err = fmt.Fprintln(stdout, "Declined: no team action was reserved and no project files were changed.")
 			return err
 		}
+		preview.confirmedTrust = preview.trustConfirmation
 	}
 	deadline := hooks.now().Add(teamNewCreationTimeout)
 	unprotect := func() {}
@@ -288,10 +290,27 @@ func submitTeamNewAction(ctx context.Context, store board.Store, env board.Env, 
 	return submitTeamNewActionWithApply(ctx, store, env, preview, q, launchapi.Apply)
 }
 
+func teamNewSignedStartRequired(preview teamNewPreview, saved board.OwnerActionRecord, found bool) bool {
+	return preview.browserConfirmationDigest != "" && preview.Expected.TrustRequired && (!found || saved.State != teamLaunchPrepared)
+}
+
 func submitTeamNewActionWithApply(ctx context.Context, store board.Store, env board.Env, preview teamNewPreview, q board.AnswerRequest,
 	apply func(context.Context, launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error)) board.AnswerResult {
 	if result, done := ownerAnswerPreflight(store, env, q); done {
 		return result
+	}
+	lookupQuery := q
+	if preview.browserConfirmationDigest != "" {
+		if start, err := board.DecodeTeamCreateBrowserStartPayload(q.Payload); err == nil && q.ActionID == start.ActionID {
+			lookupQuery.Payload = start.Request
+		}
+	}
+	saved, found, lookupErr := store.LookupOwnerAction(lookupQuery)
+	if errors.Is(lookupErr, board.ErrOwnerActionConflict) {
+		return board.AnswerResult{ActionID: q.ActionID, Reason: "action id already names another request"}
+	}
+	if lookupErr != nil {
+		return board.AnswerResult{ActionID: q.ActionID, Reason: "the saved team action is unavailable"}
 	}
 	prepareDetailed := preview.prepareDetailed
 	if prepareDetailed == nil {
@@ -301,8 +320,16 @@ func submitTeamNewActionWithApply(ctx context.Context, store board.Store, env bo
 		result, _, err := prepareDetailed(ctx, request)
 		return result, err
 	}
+	confirmedTrust := preview.confirmedTrust || q.Item != "" && q.Option != "" && slices.ContainsFunc(preview.Prepared.RequiredActions, func(action launchapi.RequiredActionV1) bool {
+		if action.Kind != launchapi.RequiredActionTrustConfirmation || action.ActionID != q.Item {
+			return false
+		}
+		// A record created by a signed Start lets every allowed choice
+		// through without a second passkey — Deny must not be harder than Trust.
+		return slices.Contains(action.AllowedDecisions, launchapi.DecisionChoiceV1(q.Option))
+	})
 	operations := teamCreateOperations{prepare: prepare, prepareDetailed: prepareDetailed,
-		apply: apply, expectedTrust: &preview.Expected, afterLaunchCommit: preview.afterCommit, afterUndo: preview.afterUndo}
+		apply: apply, expectedTrust: &preview.Expected, confirmedTrust: confirmedTrust, afterLaunchCommit: preview.afterCommit, afterUndo: preview.afterUndo}
 	versionMatches := func(ctx context.Context) bool {
 		return validateTeamNewSiblingVersion(ctx, env.Run.(execRunner).amqExe) == nil
 	}
@@ -313,7 +340,7 @@ func submitTeamNewActionWithApply(ctx context.Context, store board.Store, env bo
 			result.MarkOwnerIdentityRefusal()
 			return
 		}
-		if preview.browserConfirmationDigest != "" && preview.Expected.TrustRequired {
+		if teamNewSignedStartRequired(preview, saved, found) {
 			signedDigest, credential := q.SignoffProof()
 			expected := board.TeamCreateSignoffDigest(credential, q.ActionID, preview.browserConfirmationDigest)
 			if credential == "" || subtle.ConstantTimeCompare([]byte(expected), []byte(signedDigest)) != 1 {
@@ -324,6 +351,7 @@ func submitTeamNewActionWithApply(ctx context.Context, store board.Store, env bo
 				result = board.AnswerResult{ActionID: q.ActionID, Reason: err.Error(), PasskeyRequired: true}
 				return
 			}
+			operations.confirmedTrust = true
 		}
 		result = submitTeamCreate(ctx, store, env, state, q, operations, versionMatches)
 	})
