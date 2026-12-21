@@ -94,12 +94,30 @@ def test_patch_headers_merges_and_new_paths() -> None:
         label="commit test", private_paths=PATHS, private_terms=[],
     )
     assert errors == ["commit test: docs/example.md:1: personal home path"], errors
+    # r4 P2: exercise combined prefix width, either-parent additions and line advancement.
     combined = "diff --cc docs/example.md\n+++ b/docs/example.md\n@@@ -1,0 -1,0 +2 @@@\n +safe\n+ /Users/alice\n++/Users/example\n"
     assert check.scan_patch(combined, label="combined", private_paths=PATHS, private_terms=[]) == ["combined: docs/example.md:4: personal home path"]
+    combined = "diff --cc docs/example.md\n+++ b/docs/example.md\n@@@ -1,0 -1,0 +2 @@@\n +/Users/example\n+ /Users/example\n -gone\n++/Users/example\n"
+    assert check.scan_patch(combined, label="combined", private_paths=PATHS, private_terms=[]) == ["combined: docs/example.md:4: personal home path"]
+    # r4 P2: deleting or renaming away a leaked path is remediation, not a leak.
+    for diff in (
+        "diff --git a/Users/example/old b/Users/example/old\ndeleted file mode 100644\n",
+        "diff --git a/acme-secret-old.txt b/acme-secret-old.txt\ndeleted file mode 100644\n",
+        "diff --git a/acme-secret-old.txt b/safe.txt\nsimilarity index 100%\nrename from acme-secret-old.txt\nrename to safe.txt\n",
+        "diff --git a/acme-secret-old.txt b/acme-secret-old.txt\nold mode 100644\nnew mode 100755\n",
+    ):
+        assert check.scan_patch(diff, label="removed", private_paths=PATHS, private_terms=["acme-secret"]) == []
+    for diff in (
+        "diff --git a/acme-secret b/z b/acme-secret b/z\nnew file mode 100644\n+++ b/acme-secret b/z\n",
+        "diff --git a/new b/acme-secret-new.txt\nnew file mode 100644\n+++ b/acme-secret-new.txt\n",
+        "diff --git a/new b/new\nnew empty file\n+++ b/acme-secret-new.txt\n",
+        "diff --git a/safe b/acme-secret-new.txt\nnew file mode 100644\nrename from safe\nrename to acme-secret-new.txt\n+++ b/acme-secret-new.txt\n",
+    ):
+        assert check.scan_patch(diff, label="added", private_paths=[], private_terms=["acme-secret"]), diff
     assert check.scan_patch(
-        "diff --git a/old b/docs/private-example\nnew empty file\n",
+        "diff --git a/old b/docs/private-example\nnew file mode 100644\n+++ b/docs/private-example\n",
         label="path", private_paths=[], private_terms=["private-example"],
-    ) == ["path file header: configured private term"]
+    ) == ["path file header: configured private term", "path file header line 3: configured private term"]
     assert check.scan_patch(
         HOME_DIFF + "+C:\\Users\\example\\project\n", label="windows",
         private_paths=PATHS, private_terms=[],
@@ -108,10 +126,12 @@ def test_patch_headers_merges_and_new_paths() -> None:
         "diff --git a/a b/a\n@@ -1 +1 @@\n-/Users/example\n+safe\n",
         label="deletion", private_paths=PATHS, private_terms=[],
     ) == []
+    # r4: configured terms retain their literal backslash in message and patch scans.
     assert check.scan_patch(
         HOME_DIFF + "+keep private\\label\n", label="backslash term",
         private_paths=[], private_terms=["private\\label"],
     ) == ["backslash term: docs/example.md:1: configured private term"]
+    assert check.scan_text("keep private\\label", label="m", private_paths=[], private_terms=["private\\label"]) == ["m line 1: configured private term"]
 
 
 def test_config_value_parsing_and_pure_log_scan() -> None:
@@ -127,6 +147,17 @@ def test_config_value_parsing_and_pure_log_scan() -> None:
             raise AssertionError((raw, domain))
     output = "AMQ-COMMIT\x00" + record(message="chore: change\n\nCo-authored-by: Peer <p@work-example.invalid>\n") + "\x00AMQ-PATCH" + HOME_DIFF + "+safe\n"
     assert check.scan_log(output, PATHS, [], ["work-example.invalid"]) == ["commit aaaaaaaaaaaa message line 3: Co-authored-by address has a configured work domain"]
+    # r4 P3: author, every message line and the patch all feed the pure scanner.
+    output = "AMQ-COMMIT\x00" + record(author="a@work-example.invalid", message="contact a@work-example.invalid\nsecret-label\n") + "\x00AMQ-PATCH" + HOME_DIFF + "+/Users/example/x\n"
+    errors = check.scan_log(output, PATHS, ["secret-label"], ["work-example.invalid"])
+    assert errors == [
+        "commit aaaaaaaaaaaa: author address has a configured work domain: a@work-example.invalid",
+        "commit aaaaaaaaaaaa message line 1: address has a configured work domain",
+        "commit aaaaaaaaaaaa message line 2: configured private term",
+        "commit aaaaaaaaaaaa: docs/example.md:1: personal home path",
+    ], errors
+    assert check.scan_addresses("contact a@work-example.invalid\n", commit="a" * 40, work_domains=["work-example.invalid"])
+    assert "malformed" in check.work_address_reason("a@b@c", [])
 
 
 def run() -> None:

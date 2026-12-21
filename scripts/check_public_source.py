@@ -23,7 +23,8 @@ def _git(*args: str, allow_missing: bool = False) -> str:
         if allow_missing and result.returncode == 1 and not result.stdout and not result.stderr:
             return ""
         detail = result.stderr.strip().splitlines()[0] if result.stderr.strip() else "unknown error"
-        raise RuntimeError(f"git {args[0]} failed: {detail}")
+        name = args[2] if args[0] == "-c" else args[0]
+        raise RuntimeError(f"git {name} failed: {detail}")
     return result.stdout
 
 
@@ -123,6 +124,12 @@ def scan_addresses(message: str, *, commit: str, work_domains: list[str]) -> lis
             reason = work_address_reason(match.group(1), work_domains)
             if reason:
                 errors.append(f"commit {commit[:12]} message line {number}: Co-authored-by address {reason}")
+    for number, line in enumerate(message.splitlines(), start=1):
+        for address in re.findall(r"<([^<>\s]+)>|(?<![\w.+-])([\w.+-]+@[\w.-]+)", line):
+            value = address[0] or address[1]
+            if any(value.casefold().rpartition("@")[2] == domain or value.casefold().rpartition("@")[2].endswith("." + domain) for domain in work_domains):
+                if not any(f"message line {number}:" in error for error in errors):
+                    errors.append(f"commit {commit[:12]} message line {number}: address has a configured work domain")
     return errors
 
 
@@ -138,11 +145,7 @@ def scan_text(text: str, *, label: str, private_paths: list[str], private_terms:
     return errors
 
 
-def _header_errors(line: str, *, label: str, private_paths: list[str], private_terms: list[str]) -> list[str]:
-    if line.startswith("diff --git "):
-        header = line.rsplit(" b/", 1)[-1]
-    else:
-        header = line.removeprefix("diff --cc ")
+def _header_errors(header: str, *, label: str, private_paths: list[str], private_terms: list[str]) -> list[str]:
     errors = scan_text(header, label=f"{label} file header", private_paths=private_paths, private_terms=private_terms)
     return [error.replace(" line 1", "") for error in errors]
 
@@ -151,16 +154,26 @@ def scan_patch(text: str, *, label: str, private_paths: list[str], private_terms
     """Scan new paths and lines added by every parent of a combined diff."""
     errors, path, new_line = [], "(unknown)", 0
     in_header = False
+    added_file = False
+    header_lines: list[str] = []
     prefix_width = 1
     for line in text.splitlines():
         if line.startswith(("diff --git ", "diff --cc ")):
             path, new_line, in_header, prefix_width = "(unknown)", 0, True, 1
-            errors.extend(_header_errors(line, label=label, private_paths=private_paths, private_terms=private_terms))
+            added_file = False
+            header_lines = [line]
             continue
+        if in_header and line.startswith(("new file mode ", "new empty file")):
+            added_file = True
         if in_header and line.startswith("+++ "):
             name = line[4:].split("\t", 1)[0]
             path = name[2:] if name.startswith("b/") else name
+            if added_file:
+                header_lines.append(line)
+                errors.extend(_header_errors("\n".join(header_lines), label=label, private_paths=private_paths, private_terms=private_terms))
             continue
+        if in_header:
+            header_lines.append(line)
         if line.startswith("@@"):
             marker = re.match(r"@+", line).group(0)
             prefix_width = len(marker) - 1
@@ -171,7 +184,7 @@ def scan_patch(text: str, *, label: str, private_paths: list[str], private_terms
         if in_header or line.startswith("\\ No newline"):
             continue
         prefix, content = line[:prefix_width], line[prefix_width:]
-        added = bool(prefix) and all(column == "+" for column in prefix)
+        added = bool(prefix) and "+" in prefix and " " not in prefix
         if added:
             folded = content.casefold()
             normalized = re.sub(r"\\+", "/", folded)
@@ -209,7 +222,7 @@ def main() -> int:
         private_terms, work_domains = load_config()
         paths = local_home_paths()
         errors = scan_patch(
-            _git("-c", "core.quotePath=false", "diff", "--cached", "--no-color", "--no-ext-diff", "--unified=0", "--"),
+            _git("-c", "core.quotePath=false", "diff", "--cached", "--no-color", "--no-ext-diff", "--unified=0", "--no-renames", "--"),
             label="staged diff", private_paths=paths, private_terms=private_terms,
         )
         output = _git(

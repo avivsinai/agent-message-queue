@@ -32,7 +32,10 @@ each commit selected by `git log HEAD --not --remotes`, so a commit on any
 remote-tracking ref counts as published. It also scans commit messages and
 checks author, committer and `Co-authored-by` addresses, and scans author and
 committer names for configured terms. Without remote-tracking
-refs it refuses to run rather than scanning the whole history. It makes no
+refs it refuses to run rather than scanning the whole history. Paths are
+scanned only for files added by a commit or the staged diff; deleting or
+renaming away a private path is allowed. Every message line is scanned for
+work-domain addresses. The check makes no
 network requests and runs only locally: CI runs its synthetic tests but never
 the live scan, because only the local user knows which terms and work domains
 must stay private.
