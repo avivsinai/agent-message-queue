@@ -111,9 +111,11 @@ and remote-session imports, and fact discovery delegates Git reads to
 `internal/workspace`), `internal/actiongate` (persisted per-request owner
 approval state under `extensions/actiongate/state.json`), `internal/permlearn`
 (sanitized permission-prompt learning, consent, and rule registry), and
-`internal/remote/claude` (`ApplyLearningAutoAllow`, which adds or removes
-owner-consented `autoMode.allow` entries via `permissions decide`/`forget`
-without setting or changing `defaultMode` or permission-mode flags).
+`internal/remote/claude` (`ApplyLearningAutoAllow`, which adds an
+owner-consented `autoMode.allow` entry when the owner answers a learning
+question on the board or through remote control, and removes it on
+`permissions forget`, without setting or changing `defaultMode` or
+permission-mode flags).
 
 Mailbox layout:
 
@@ -210,8 +212,9 @@ Mailbox layout:
   disabled. `internal/gate` stays stateless, `internal/actiongate` stores
   bounded per-request owner approval state under
   `extensions/actiongate/state.json`, `internal/permlearn` owns consent and
-  the rule registry, and `internal/remote/claude` adds or removes
-  owner-consented `autoMode.allow` entries (via `permissions decide`/`forget`)
+  the rule registry, and `internal/remote/claude` adds an owner-consented
+  `autoMode.allow` entry when the owner answers a learning question on the
+  board or through remote control, and removes it on `permissions forget`,
   without setting or changing any harness permission mode.
 - **Hot-reload rule**: every long-running process must hot-reload its
   configuration without restart, keep the last good value on a refused edit,
