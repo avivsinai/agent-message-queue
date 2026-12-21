@@ -15,11 +15,9 @@ func codexSeatStatusFence(thread string) string {
 	return seatStatusFence("codex", thread)
 }
 
-// codexSeatStatusHostAllowed accepts activity only when the hook shell runs
-// under the recorded provider. An ownerless wake lock instead proves the wake
-// against the hook command's grandparent (the provider, when the hook runs
-// through the provider's shell). The direct no-wake environment is only a
-// fallback.
+// codexSeatStatusHostAllowed accepts activity only for the exact provider
+// chain. A Node launcher must own the pinned Codex binary directly below it.
+// The direct no-wake environment is only a fallback.
 func codexSeatStatusHostAllowed(root, me string) bool {
 	host := wakeDialogHookHost(os.Getppid())
 	if host == nil {
@@ -30,15 +28,13 @@ func codexSeatStatusHostAllowed(root, me string) bool {
 		if inspection.Status != wakeLockValid {
 			return false
 		}
-		if owner := inspection.Lock.ResumeOwner; owner != nil {
-			expected := launch.LocalHolder(owner.PID, owner.ProcessStart, owner.BootID)
-			return launch.ProcessRunsUnder(host.PID, expected)
+		if recorded := inspection.Lock.ResumeOwner; recorded != nil {
+			expected := launch.LocalHolder(recorded.PID, recorded.ProcessStart, recorded.BootID)
+			_, allowed := codexSeatStatusHookOwner(host, &expected)
+			return allowed
 		}
-		ancestors := wakeDialogAncestors()
-		if len(ancestors) < 2 || ancestors[0] != *host {
-			return false
-		}
-		return inspection.Lock.PID > 0 && launch.ProcessRunsUnder(inspection.Lock.PID, ancestors[1])
+		owner, allowed := codexSeatStatusHookOwner(host, nil)
+		return allowed && inspection.Lock.PID > 0 && launch.ProcessRunsUnder(inspection.Lock.PID, owner)
 	}
 	var owner seatHostOwner
 	if json.Unmarshal([]byte(os.Getenv(envSeatHostOwner)), &owner) != nil || owner.Handle != me {
@@ -49,7 +45,47 @@ func codexSeatStatusHostAllowed(root, me string) bool {
 		return false
 	}
 	ownerRoot, err := canonicalizeWakeRoot(owner.Root)
-	return err == nil && ownerRoot == canonicalRoot && launch.ProcessRunsUnder(host.PID, owner.Holder)
+	_, allowed := codexSeatStatusHookOwner(host, &owner.Holder)
+	return err == nil && ownerRoot == canonicalRoot && allowed
+}
+
+func codexSeatStatusHookOwner(host *launch.HolderIdentity, expected *launch.HolderIdentity) (launch.HolderIdentity, bool) {
+	ancestors := wakeDialogAncestors()
+	if len(ancestors) < 2 || ancestors[0] != *host {
+		return launch.HolderIdentity{}, false
+	}
+	if expected != nil && ancestors[1] == *expected {
+		return ancestors[1], true
+	}
+	if len(ancestors) >= 3 && (expected == nil || ancestors[2] == *expected) && codexSeatStatusNodeLauncher(ancestors[1], ancestors[2]) {
+		return ancestors[2], true
+	}
+	if expected == nil {
+		return ancestors[1], true
+	}
+	return launch.HolderIdentity{}, false
+}
+
+func codexSeatStatusNodeLauncher(provider, launcher launch.HolderIdentity) bool {
+	info := inspectCodexNamingProcess(provider.PID)
+	if !info.Running || info.InspectError != nil || info.StartToken != provider.ProcessStart || info.BootID != provider.BootID {
+		return false
+	}
+	executable := info.ExecutablePath
+	if executable == "" {
+		executable = info.Executable
+	}
+	providerID, err := fileIdentity(executable)
+	if err != nil {
+		return false
+	}
+	// A native parent has the provider identity and is not a launcher. Only
+	// validateCodexNamingTarget's Node branch can prove the extra hop.
+	valid, err := validateCodexNamingTarget(codexNamingTarget{
+		PID: launcher.PID, ProcessStart: launcher.ProcessStart, BootID: launcher.BootID,
+		InitialIdentity: providerID, ProviderBinary: executable, ProviderIdentity: providerID,
+	})
+	return err == nil && valid
 }
 
 func writeCodexSeatStatus(root, me, thread, state string) error {

@@ -207,10 +207,10 @@ output, setup preview digests, plan digests, and trust digests do not change.
   Codex uses the existing user-level co-op prompt and Stop hooks. Those hooks
   must already be installed in `$CODEX_HOME/hooks.json` and approved in Codex
   `/hooks`; without them Codex reports no seat status. Launch warns when the
-  entries are absent. The switch changes no hook bytes, hook trust, or provider
-  argv. Adding it changes `env_overlay` and the
-  plan trust digest, so the first unattended launch returns
-  `untrusted_config_digest` until the owner confirms the declaration.
+  entries are absent. The switch changes no hook bytes, hook trust, or
+  provider argv. Adding it changes `env_overlay` and the plan trust digest,
+  so the first unattended launch returns `untrusted_config_digest` until the
+  owner confirms the declaration.
 - `features` may request `seat_status_warning_v1`. With that feature,
   `observations[].warning` reports a turn-status activation failure. Without
   it, the field is absent so released strict readers keep the same result
@@ -289,9 +289,9 @@ wrapper executable + wrapper args + resolved provider executable + provider args
 ```
 
 A wrapper must `exec` the provider when seat status is enabled. Claude hook
-ownership requires the exact provider process. Codex hook ownership accepts
-the provider and its descendants until a live check of how Codex starts a
-hook settles the exact chain.
+ownership requires the exact provider process. Codex hook ownership requires
+the hook shell's parent to be the provider process, or the pinned Codex binary
+under a Node launcher.
 
 The wrapper path and arguments enter the plan, trust, subject, ticket, and
 command preview. An argument-carrier initial input stays the final

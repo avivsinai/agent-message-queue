@@ -175,9 +175,12 @@ func validateCodexNamingTarget(target codexNamingTarget) (bool, error) {
 	if base != "node" && base != "nodejs" {
 		return false, fmt.Errorf("spawned process executable %q is not the pinned Codex binary", executable)
 	}
-	args, err := launch.ProcessArgs(target.PID)
-	if err != nil {
-		return false, fmt.Errorf("inspect Codex Node launcher arguments: %w", err)
+	args := info.Args
+	if len(args) == 0 {
+		args, err = launch.ProcessArgs(target.PID)
+		if err != nil {
+			return false, fmt.Errorf("inspect Codex Node launcher arguments: %w", err)
+		}
 	}
 	if len(args) == 0 {
 		return false, errors.New("codex Node launcher has no arguments")
