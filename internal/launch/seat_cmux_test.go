@@ -884,9 +884,20 @@ func TestCmuxReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 		newID, _ := parseCmuxSurfaceResource(j.SeatOp.NewResource)
 		f.srv.closeSurface(newID)
 
-		res := ReplaceSeat(abandon)
+		failProviderExecForTest(t, f.root, "coder", j.SeatOp.SeatNonce)
+
+		abandon.CrashHook = func(stage string) error {
+			if stage == "seat_cmux_settling_written" {
+				return errors.New("crash after Abandon journal")
+			}
+			return nil
+		}
+		if res := ReplaceSeat(abandon); res.ExitCode != 6 || res.Reason != "crash_injected" {
+			t.Fatalf("Abandon journal crash = %+v", res)
+		}
+		res := ReplaceSeat(f.replace)
 		if res.ExitCode != 0 || res.Outcome != "abandoned_failed" || res.Binding != "updated" {
-			t.Fatalf("abandon closed split = %+v", res)
+			t.Fatalf("plain Abandon resume = %+v", res)
 		}
 		if b := loadCmuxBinding(t, f.root); !slices.Equal(boundHandlesSorted(b), []string{"lead"}) {
 			t.Fatalf("settled binding = %+v", b)
