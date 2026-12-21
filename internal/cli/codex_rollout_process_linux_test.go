@@ -28,12 +28,13 @@ func TestCodexRolloutHolderUsesLinuxStatClassification(t *testing.T) {
 		return "43 (codex ) with spaces) " + strings.Join(fields, " ")
 	}
 	for _, test := range []struct {
-		name      string
-		stat      string
-		statError error
-		boot      string
-		want      bool
-		wantError error
+		name         string
+		stat         string
+		statError    error
+		boot         string
+		want         bool
+		wantError    error
+		wantAnyError bool
 	}{
 		{name: "live", stat: makeStat("R", 0, "123456"), want: true},
 		{name: "zombie", stat: makeStat("Z", 0, "123456")},
@@ -41,11 +42,11 @@ func TestCodexRolloutHolderUsesLinuxStatClassification(t *testing.T) {
 		{name: "exiting flag", stat: makeStat("R", 0x00000004, "123456")},
 		{name: "reused", stat: makeStat("R", 0, "different")},
 		{name: "different boot", stat: makeStat("R", 0, "123456"), boot: "other-boot"},
-		{name: "unreadable boot", stat: makeStat("R", 0, "123456"), boot: "unreadable"},
+		{name: "unreadable boot", stat: makeStat("R", 0, "123456"), boot: "unreadable", wantError: errCodexThreadNotReady},
 		{name: "gone", statError: os.ErrNotExist},
 		{name: "no such process", statError: syscall.ESRCH},
 		{name: "unreadable", statError: os.ErrPermission, wantError: os.ErrPermission},
-		{name: "malformed", stat: "bad", wantError: errCodexThreadNotReady},
+		{name: "malformed", stat: "bad", wantAnyError: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			bootID = test.boot
@@ -63,7 +64,7 @@ func TestCodexRolloutHolderUsesLinuxStatClassification(t *testing.T) {
 			if got != test.want {
 				t.Fatalf("stable = %v, want %v (error %v)", got, test.want, err)
 			}
-			if test.name == "malformed" {
+			if test.wantAnyError {
 				if err == nil {
 					t.Fatal("malformed stat returned no error")
 				}
