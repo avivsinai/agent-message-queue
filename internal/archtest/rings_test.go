@@ -199,11 +199,14 @@ func TestQueueWritingMainsRegisterZapfence(t *testing.T) {
 
 func matchesSupportedTargets(dir, name string) bool {
 	for _, goos := range []string{"darwin", "linux", "windows"} {
-		ctx := build.Default
-		ctx.GOOS = goos
-		ok, err := ctx.MatchFile(dir, name)
-		if err != nil || !ok {
-			return false
+		for _, goarch := range []string{"amd64", "arm64"} {
+			ctx := build.Default
+			ctx.GOOS = goos
+			ctx.GOARCH = goarch
+			ok, err := ctx.MatchFile(dir, name)
+			if err != nil || !ok {
+				return false
+			}
 		}
 	}
 	return true
