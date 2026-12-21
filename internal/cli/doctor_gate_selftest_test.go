@@ -137,29 +137,14 @@ func TestDoctorGateSelfTestRealInstalledHookIsReadOnly(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses the installed Unix hook command")
 	}
-	bin := buildDoctorGateRemote(t)
 	home := t.TempDir()
+	setDoctorGateSelfTestHome(t, home)
 	writeDoctorGatePolicy(t, home)
+	bin := buildDoctorGateRemote(t)
 	if _, err := claude.OptInGateHook(home, claude.SettingsPath(home), bin); err != nil {
 		t.Fatal(err)
 	}
-	// The installed-hook proof needs a real process boundary so the prepared
-	// HOME survives TestMain's isolation. One child runs both phases serially.
-	command := exec.Command(os.Args[0], "-test.run=^TestDoctorGateSelfTestReadOnlyHelper$")
-	command.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home, "AMQ_TEST_DOCTOR_READ_ONLY=1")
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("read-only helper: %v\n%s", err, output)
-	}
-}
 
-func TestDoctorGateSelfTestReadOnlyHelper(t *testing.T) {
-	if os.Getenv("AMQ_TEST_DOCTOR_READ_ONLY") == "" {
-		t.Skip("subprocess helper")
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatal(err)
-	}
 	before := doctorGateTree(t, home)
 	check := checkGateHookSelfTest()
 	if check.Status != "ok" || !strings.Contains(check.Message, "6 canned calls passed") {
@@ -245,7 +230,7 @@ func TestDoctorGateSelfTestTimeoutIncludesPipeDescendants(t *testing.T) {
 	setDoctorGateSelfTestHome(t, home)
 	writeDoctorGatePolicy(t, home)
 	bin := filepath.Join(home, "slow-amq-remote")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\nsleep 25\n"), 0o700); err != nil {
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nsleep 25 &\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := claude.OptInGateHook(home, claude.SettingsPath(home), bin); err != nil {

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -58,11 +59,20 @@ func sharedTestAMQ(t *testing.T) string {
 		cmd.Dir = repo
 		cmd.Env = cliTestBuildEnv
 		output, err := cmd.CombinedOutput()
+		if ctx.Err() != nil {
+			sharedTestAMQErr = fmt.Errorf("build shared test amq timed out: %w\n%s", ctx.Err(), output)
+			return
+		}
 		if err != nil {
 			sharedTestAMQErr = fmt.Errorf("build shared test amq: %w\n%s", err, output)
 			return
 		}
+		sharedTestAMQErr = errors.New("sign shared test amq did not complete")
 		signTestAMQ(t, sharedTestAMQPath)
+		sharedTestAMQErr = nil
+		if err := os.Chmod(sharedTestAMQPath, 0o555); err != nil {
+			sharedTestAMQErr = fmt.Errorf("make shared test amq read-only: %w", err)
+		}
 	})
 	if sharedTestAMQErr != nil {
 		t.Fatal(sharedTestAMQErr)
