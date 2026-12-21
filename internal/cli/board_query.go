@@ -93,7 +93,7 @@ func findBoardCompanion() (string, error) {
 }
 
 func isGoRuntimeCrash(stderr string) bool {
-	return strings.Contains(stderr, "panic:") || strings.Contains(stderr, "fatal error:")
+	return strings.Contains(stderr, "panic:") || strings.Contains(stderr, "fatal error:") || strings.Contains(stderr, "\ngoroutine ")
 }
 
 func classifyBoardQueryError(subcommand string, timeout time.Duration, ctxErr, runErr error, stderr string) error {

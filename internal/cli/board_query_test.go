@@ -186,15 +186,30 @@ func TestBoardQueryContractClassification(t *testing.T) {
 			t.Fatalf("err = %v (exit %d), want exit 6 naming query failure and retry hint", err, code)
 		}
 	})
-	t.Run("go panic on exit 2 reports crash without leaking trace", func(t *testing.T) {
+	t.Run("go panic and runtime signal on exit 2 report crash without leaking trace", func(t *testing.T) {
 		exit2Err := runHelperExit(t, "2")
-		secretTrace := "panic: boom\n\ngoroutine 1 [running]:\nmain.main()\n\t/private/local/src/board.go:42\n"
-		err := classifyBoardQueryError("reviewer-capacity", 12*time.Second, nil, exit2Err, secretTrace)
-		if code := GetExitCode(err); code != ExitActionRequired || !strings.Contains(err.Error(), "amq-board query reviewer-capacity failed") {
-			t.Fatalf("err = %v (exit %d), want exit 6 naming query failure", err, code)
-		}
-		if strings.Contains(err.Error(), "does not support") || strings.Contains(err.Error(), "/private/local/src") {
-			t.Fatalf("panic classification misreported or leaked trace: %q", err.Error())
+		for _, tc := range []struct {
+			name  string
+			trace string
+		}{
+			{
+				name:  "panic",
+				trace: "panic: boom\n\ngoroutine 1 [running]:\nmain.main()\n\t/private/local/src/board.go:42\n",
+			},
+			{
+				name:  "sigsegv",
+				trace: "SIGSEGV: segmentation violation\nPC=0x104000000 m=0 sigcode=2\n\ngoroutine 1 [running]:\nmain.main()\n\t/private/local/src/board.go:42\n",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				err := classifyBoardQueryError("reviewer-capacity", 12*time.Second, nil, exit2Err, tc.trace)
+				if code := GetExitCode(err); code != ExitActionRequired || !strings.Contains(err.Error(), "amq-board query reviewer-capacity failed") {
+					t.Fatalf("err = %v (exit %d), want exit 6 naming query failure", err, code)
+				}
+				if strings.Contains(err.Error(), "does not support") || strings.Contains(err.Error(), "/private/local/src") {
+					t.Fatalf("crash classification misreported or leaked trace: %q", err.Error())
+				}
+			})
 		}
 	})
 	t.Run("unstartable companion returns exit 6 without leaking path", func(t *testing.T) {

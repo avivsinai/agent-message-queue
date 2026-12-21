@@ -294,6 +294,8 @@ func runNativeWorktreeGit(ctx context.Context, projectRoot string, mode gitConfi
 		// partial checkout. Let this already-authorized Git mutation finish;
 		// subsequent read-only checks still honor the canceled context.
 		cmd.Cancel = func() error { return nil }
+	} else {
+		cmd.WaitDelay = time.Second
 	}
 	// Stable diagnostic tokens support the typed offline-fetch refusal.
 	environment := StableGitEnvironment(os.Environ())

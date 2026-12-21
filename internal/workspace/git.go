@@ -124,7 +124,13 @@ func runGitWithBudget(ctx context.Context, cwd string, mode gitConfigMode, budge
 		root = dir
 	}
 	// Diagnostic probes get their own short budget so a slow config probe does
-	// not starve the command; callers with budget == 0 keep the caller's deadline.
+	// not starve the command; callers with budget == 0 keep their deadline, or
+	// fall back to the default diagnostic limit when no deadline is set.
+	if budget <= 0 {
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			budget = gitDiagnosticTimeout
+		}
+	}
 	probeCtx := ctx
 	if budget > 0 {
 		var probeCancel context.CancelFunc
