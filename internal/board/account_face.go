@@ -290,6 +290,7 @@ func quotaItems(accounts []AccountUsage, now time.Time) []quotaItem {
 func writeTypedBreakdown(b *strings.Builder, u *UsageView) {
 	window := longestWindow(u)
 	var seats strings.Builder
+	var cacheWrites strings.Builder
 	for _, a := range orderedAccounts(u.Accounts) {
 		label := accountProvider(a) + " [" + a.Key + "]"
 		for _, wk := range a.Workers {
@@ -302,6 +303,9 @@ func writeTypedBreakdown(b *strings.Builder, u *UsageView) {
 			} else {
 				fmt.Fprintf(&seats, "    %s %s: %s\n", label, wk.Handle, textCostRowForKind(a.Kind, w, true))
 			}
+			if split := cacheWriteSplitText(w, a.Kind); split != "" {
+				fmt.Fprintf(&cacheWrites, "    %s %s: %s\n", label, wk.Handle, clean(split))
+			}
 		}
 		if a.Kind == usage.KindInternal && a.OtherSessions > 0 {
 			fmt.Fprintf(&seats, "    %s other sessions: %s\n", label, tokenFigure(a.Other))
@@ -310,6 +314,10 @@ func writeTypedBreakdown(b *strings.Builder, u *UsageView) {
 	if seats.Len() > 0 {
 		fmt.Fprintf(b, "  by seat (%s, account-local facts):\n", windowName(window))
 		b.WriteString(seats.String())
+	}
+	if cacheWrites.Len() > 0 {
+		fmt.Fprintf(b, "  cache writes by seat (%s, account-local facts):\n", windowName(window))
+		b.WriteString(cacheWrites.String())
 	}
 	models := trailingModels(u)
 	if len(models) > 0 {

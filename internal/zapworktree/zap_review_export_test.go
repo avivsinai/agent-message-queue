@@ -1,4 +1,4 @@
-package workspace
+package zapworktree
 
 // Regression tests for the agy PR #2234 review findings on the zap export
 // identity scan and the omissions report: a 'bridge' path component

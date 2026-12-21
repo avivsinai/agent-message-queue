@@ -5,9 +5,11 @@ package exitcode
 import (
 	"errors"
 	"fmt"
-
-	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
+
+// ErrWriteUnadmitted identifies a queue write refused because the caller holds
+// no admission for a fenced root.
+var ErrWriteUnadmitted = errors.New("write unadmitted")
 
 // Exit codes for CLI commands.
 // These provide semantic meaning for scripting and automation.
@@ -78,7 +80,7 @@ func GetExitCode(err error) int {
 	if err == nil {
 		return ExitSuccess
 	}
-	if errors.Is(err, zapfence.ErrUnadmitted) {
+	if errors.Is(err, ErrWriteUnadmitted) {
 		return ExitActionRequired
 	}
 	var silentExit *SilentExitError

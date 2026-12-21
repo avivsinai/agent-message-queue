@@ -1,4 +1,4 @@
-package workspace
+package zapworktree
 
 // Regression tests for agy's PR #2234 review: manifest-controlled Git
 // fields, destination relationships, rollback cleanup, and linked roots.

@@ -1,4 +1,4 @@
-package workspace
+package zapworktree
 
 // ZapVerifyClosure tests (slice Z4 prepare): the artifact is verified in a
 // private scratch repository, touching no live repository. A good artifact

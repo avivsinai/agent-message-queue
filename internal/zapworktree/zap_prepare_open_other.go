@@ -1,6 +1,6 @@
 //go:build !darwin && !linux
 
-package workspace
+package zapworktree
 
 import (
 	"fmt"

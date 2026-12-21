@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/avivsinai/agent-message-queue/internal/workspace"
+	"github.com/avivsinai/agent-message-queue/internal/zapworktree"
 )
 
 // resolveRepositoryAnchor proves the local repository common dir from the
@@ -30,7 +30,7 @@ func resolveRepositoryAnchor(ctx context.Context, root string, repo planReposito
 	}
 	common := ""
 	for _, candidate := range candidates {
-		resolved, err := workspace.ZapGitCommonDir(ctx, candidate)
+		resolved, err := zapworktree.ZapGitCommonDir(ctx, candidate)
 		if err != nil {
 			if repo.Anchor != "" && candidate == candidates[0] {
 				return "", "", fmt.Errorf("UNSUPPORTED_LAYOUT: repo %s anchor is not a Git checkout: %v", repo.ID, err)

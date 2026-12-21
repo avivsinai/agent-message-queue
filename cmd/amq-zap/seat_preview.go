@@ -15,11 +15,11 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zapstate"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
+	"github.com/avivsinai/agent-message-queue/internal/zapworktree"
 )
 
 type seatWorktreePreview struct {
@@ -145,7 +145,7 @@ func seatPreview(ctx context.Context, env, seat, alias, repoID, worktreeKey stri
 	if err != nil {
 		return report, err
 	}
-	plans, err := workspace.ZapPlanWorktrees(ctx, paths[0], paths)
+	plans, err := zapworktree.ZapPlanWorktrees(ctx, paths[0], paths)
 	if err != nil {
 		return report, err
 	}
