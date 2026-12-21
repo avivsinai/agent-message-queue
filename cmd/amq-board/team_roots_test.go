@@ -38,6 +38,33 @@ func runTeamRootsCommand(t *testing.T, args ...string) (code int, stdout, stderr
 	return code, out.String(), stderr
 }
 
+// User report: running from HOME read the user file again as a project file and warned about team.roots.
+func TestLoadConfigReadsUserFileOnceForSameProjectFile(t *testing.T) {
+	home, repo := teamRootsFixture(t)
+	if code, _, stderr := runTeamRootsCommand(t, validTeamRootsArgs(repo)...); code != 0 || stderr != "" {
+		t.Fatalf("roots add exit=%d stderr=%q", code, stderr)
+	}
+	userPath := filepath.Join(home, ".amq", board.ConfigFile)
+	symlinkPath := filepath.Join(home, "project-board.json")
+	if err := os.Symlink(userPath, symlinkPath); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	for _, test := range []struct {
+		name        string
+		projectPath string
+	}{{name: "HOME project", projectPath: userPath}, {name: "symlinked project", projectPath: symlinkPath}} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg, warnings := board.LoadConfig(userPath, test.projectPath)
+			if len(warnings) != 0 {
+				t.Fatalf("same file warnings = %v", warnings)
+			}
+			if len(cfg.Board.TeamRoots) != 1 || cfg.Board.TeamRoots[0].Name != "demo" {
+				t.Fatalf("same file team roots = %+v", cfg.Board.TeamRoots)
+			}
+		})
+	}
+}
+
 func TestTeamRootsAddCreatesLegacyRoot(t *testing.T) {
 	home, repo := teamRootsFixture(t)
 	code, stdout, stderr := runTeamRootsCommand(t, validTeamRootsArgs(repo)...)
