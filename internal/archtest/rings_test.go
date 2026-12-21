@@ -2,7 +2,7 @@ package archtest
 
 import (
 	"go/ast"
-	"go/build/constraint"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"path/filepath"
@@ -157,16 +157,13 @@ func TestQueueWritingMainsRegisterZapfence(t *testing.T) {
 		}
 		registered := false
 		for _, path := range files {
-			if hasTargetFilenameSuffix(filepath.Base(path)) {
+			if !matchesSupportedTargets(filepath.Join(root, filepath.Dir(path)), filepath.Base(path)) {
 				continue
 			}
 			fset := token.NewFileSet()
-			file, err := parser.ParseFile(fset, filepath.Join(root, path), nil, parser.ParseComments)
+			file, err := parser.ParseFile(fset, filepath.Join(root, path), nil, 0)
 			if err != nil {
 				t.Fatal(err)
-			}
-			if hasBuildConstraint(file) {
-				continue
 			}
 			names := importLocalNames(file, zapfencePkg)
 			if len(names) == 0 {
@@ -200,49 +197,16 @@ func TestQueueWritingMainsRegisterZapfence(t *testing.T) {
 	}
 }
 
-func hasBuildConstraint(file *ast.File) bool {
-	for _, group := range file.Comments {
-		if group.Pos() >= file.Package {
-			break
-		}
-		for _, c := range group.List {
-			if constraint.IsGoBuild(c.Text) || constraint.IsPlusBuild(c.Text) {
-				return true
-			}
+func matchesSupportedTargets(dir, name string) bool {
+	for _, goos := range []string{"darwin", "linux", "windows"} {
+		ctx := build.Default
+		ctx.GOOS = goos
+		ok, err := ctx.MatchFile(dir, name)
+		if err != nil || !ok {
+			return false
 		}
 	}
-	return false
-}
-
-func hasTargetFilenameSuffix(base string) bool {
-	stem := strings.TrimSuffix(base, ".go")
-	parts := strings.Split(stem, "_")
-	if len(parts) < 2 {
-		return false
-	}
-	last := parts[len(parts)-1]
-	if isTargetToken(last) {
-		return true
-	}
-	if len(parts) >= 3 && isTargetToken(parts[len(parts)-2]) {
-		return true
-	}
-	return false
-}
-
-func isTargetToken(tok string) bool {
-	switch tok {
-	case "aix", "android", "darwin", "dragonfly", "freebsd", "hurd", "illumos",
-		"ios", "js", "linux", "nacl", "netbsd", "openbsd", "plan9", "solaris",
-		"unix", "wasip1", "windows", "zos",
-		"386", "amd64", "amd64p32", "arm", "arm64", "arm64be", "armbe",
-		"loong64", "mips", "mips64", "mips64le", "mips64p32", "mips64p32le",
-		"mipsle", "ppc", "ppc64", "ppc64le", "riscv", "riscv64", "s390",
-		"s390x", "sparc", "sparc64", "wasm":
-		return true
-	default:
-		return false
-	}
+	return true
 }
 
 // Literal Git commands use os/exec or the board's argv-based runner, and
