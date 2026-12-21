@@ -122,6 +122,10 @@ type SeatOpSettlement struct {
 	SettledBinding *BindingRecord `json:"settled_binding,omitempty"`
 }
 
+func (s *SeatOpIntent) abandonConsented() bool {
+	return s != nil && s.Settlement != nil && s.Settlement.Disposition == SeatSettlementAbandon
+}
+
 func (s *SeatOpIntent) validate(j LaunchJournal) error {
 	if s.Operation != SeatOpReplace && s.Operation != SeatOpRemove {
 		return fmt.Errorf("unsupported seat operation %q", s.Operation)
