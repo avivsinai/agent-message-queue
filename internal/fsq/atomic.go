@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,8 +32,12 @@ func (e *StateBatchPathError) Error() string {
 }
 
 // WriteStateFiles writes independent files in one directory through one pinned
-// root. Each file's contents are synced before it is renamed, then the parent
-// directory is synced once after every file reaches its final name.
+// root. Stage one file with a full flush, or stage several files with plain
+// fsync and one Darwin-only pre-publish barrier, rename in order, then sync
+// the parent once. A rename failure before any final name is published is a
+// plain error. A later rename or directory-sync failure reports
+// CommittedDurabilityError. A final name never points at data that is not
+// durable. Readers see only whole files.
 func WriteStateFiles(root string, files []StateFile) error {
 	if len(files) == 0 {
 		return nil
@@ -51,28 +56,65 @@ func WriteStateFiles(root string, files []StateFile) error {
 			return &StateBatchPathError{Name: file.Name}
 		}
 	}
-	committed := false
 	return withStateDir(root, files[0].Name, func(r *DeliveryRoot, dir, name string) error {
-		var writeErr error
-		for _, file := range files {
+		staged := make([]string, len(files))
+		published := make([]bool, len(files))
+		cleanupStaged := func(primary error) error {
+			for i := range files {
+				if staged[i] == "" || published[i] {
+					continue
+				}
+				primary = r.cleanupTemp(filepath.Join(dir, staged[i]), primary)
+			}
+			return primary
+		}
+		stageFlush := func(file *os.File) error { return syncFile(file) }
+		if len(files) > 1 {
+			stageFlush = flushStateBatchFile
+		}
+		for i, file := range files {
 			_, fileName := filepath.Split(file.Name)
-			if err := r.writeFileAtomicBatchFile(dir, fileName, file.Perm, func(w io.Writer) error {
+			tmpName, err := r.writeStateBatchFile(dir, fileName, file.Perm, func(w io.Writer) error {
 				return writeAll(w, file.Data)
-			}); err != nil {
+			}, stageFlush)
+			staged[i] = tmpName
+			if err != nil {
+				return cleanupStaged(err)
+			}
+		}
+		// One file needs no additional barrier: its staging sync is a full flush.
+		// Larger Darwin batches need one full-flush barrier after plain fsync.
+		if len(files) > 1 {
+			if err := r.syncStateBatchBarrier(dir); err != nil {
+				if !isStateBatchBarrierUnsupported(err) {
+					return cleanupStaged(err)
+				}
+				for i := range staged {
+					if err := r.fullFlushStateBatchFile(filepath.Join(dir, staged[i])); err != nil {
+						return cleanupStaged(err)
+					}
+				}
+			}
+		}
+		var writeErr error
+		for i, file := range files {
+			_, fileName := filepath.Split(file.Name)
+			if err := r.root.Rename(filepath.Join(dir, staged[i]), filepath.Join(dir, fileName)); err != nil {
 				writeErr = err
 				break
 			}
-			committed = true
+			published[i] = true
 		}
 		syncErr := r.syncDir(dir)
 		committedPath := r.displayPath(dir)
 		if writeErr != nil {
-			if syncErr != nil && committed {
+			writeErr = cleanupStaged(writeErr)
+			if slices.Contains(published, true) {
 				return &CommittedDurabilityError{FinalPath: committedPath, Err: errors.Join(writeErr, syncErr)}
 			}
-			return writeErr
+			return errors.Join(writeErr, syncErr)
 		}
-		if syncErr != nil && committed {
+		if syncErr != nil {
 			return &CommittedDurabilityError{FinalPath: committedPath, Err: syncErr}
 		}
 		return nil
