@@ -179,7 +179,7 @@ func Apply(ctx context.Context, request ApplyRequest, dependencies ApplyDependen
 		}
 		return applyActionResult(current, "launch_lease_unavailable"), nil
 	}
-	defer func() { releaseApplyLease(lease, &result, &returnErr) }()
+	defer func() { releaseApplyLease(lease, state.sessionRoot, &result, &returnErr) }()
 	if dependencies.Preflight != nil {
 		if err := dependencies.Preflight(); err != nil {
 			return ApplyResult{}, err
@@ -307,7 +307,7 @@ func applyPreparedUnderAuthority(ctx context.Context, request ApplyRequest, depe
 				}
 				defer func() { _ = root.Close() }()
 				lease = stagedLease
-				defer func() { releaseApplyLease(lease, &result, &returnErr) }()
+				defer func() { releaseApplyLease(lease, root, &result, &returnErr) }()
 				return result, nil
 			}
 			if stagedLease != nil {
@@ -330,7 +330,7 @@ func applyPreparedUnderAuthority(ctx context.Context, request ApplyRequest, depe
 		}
 		state.sessionRoot = root
 		lease = stagedLease
-		defer func() { releaseApplyLease(lease, &result, &returnErr) }()
+		defer func() { releaseApplyLease(lease, root, &result, &returnErr) }()
 	} else {
 		if err := provisionExistingApplyRoster(root, lease, handles); err != nil {
 			var committed *applyCommittedMutationError
@@ -403,7 +403,7 @@ func applyPreparedUnderAuthority(ctx context.Context, request ApplyRequest, depe
 	}
 	defer func() {
 		beforeRelease := returnErr
-		releaseApplyLease(lease, &result, &returnErr)
+		releaseApplyLease(lease, root, &result, &returnErr)
 		if returnErr == nil && beforeRelease == nil && result.ReasonCode != "post_commit_evidence_failed" {
 			*pending = &executionOutcomeReport{root: root, result: &reconciled}
 		}
@@ -948,7 +948,7 @@ func applyCreationLockPath(session string) string {
 // after a launch commit or uncertain mutation must not discard the result:
 // it becomes an action-required result that keeps the disposition and
 // binding generation. When nothing was mutated, the failure is a plain error.
-func releaseApplyLease(lease *Lease, result *ApplyResult, returnErr *error) {
+func releaseApplyLease(lease *Lease, root *fsq.DeliveryRoot, result *ApplyResult, returnErr *error) {
 	releaseErr := lease.Release()
 	if releaseErr == nil {
 		return
@@ -956,6 +956,16 @@ func releaseApplyLease(lease *Lease, result *ApplyResult, returnErr *error) {
 	if *returnErr != nil || result.Disposition == "" || result.Disposition == MutationNotApplied {
 		*returnErr = errors.Join(*returnErr, releaseErr)
 		return
+	}
+	if result.ReasonCode != "post_commit_evidence_failed" {
+		evidence, evidenceErr := collectApplyEvidenceRefs(root, observationHandles(result.Observations))
+		if evidenceErr != nil {
+			result.Outcome = ApplyOutcomeActionRequired
+			result.ReasonCode = "lease_release_failed"
+			result.FailureDetail = errors.Join(releaseErr, evidenceErr).Error()
+			return
+		}
+		result.Evidence = evidence
 	}
 	result.Outcome = ApplyOutcomeActionRequired
 	result.ReasonCode = "lease_release_failed"

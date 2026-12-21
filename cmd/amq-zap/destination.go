@@ -14,11 +14,11 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
-	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 	"github.com/avivsinai/agent-message-queue/internal/zapwire"
+	"github.com/avivsinai/agent-message-queue/internal/zapworktree"
 )
 
 // destinationPreparer is the prepare seam. It runs
@@ -353,7 +353,7 @@ func (d *destination) Activated(act zaptx.Activated) (zaptx.Activated, error) {
 	if begin != d.begin || prepared != d.prepared || phase != "granted" && phase != "active" {
 		return zaptx.Activated{}, zaptx.ErrConflict
 	}
-	if err := zaptx.Activate(d.ctx, d.slot.Root, d.tx, zaptx.ActivationOptions{InstallWorktrees: workspace.InstallWorktrees}); err != nil {
+	if err := zaptx.Activate(d.ctx, d.slot.Root, d.tx, zaptx.ActivationOptions{InstallWorktrees: zapworktree.InstallWorktrees}); err != nil {
 		return zaptx.Activated{}, err
 	}
 	return act, nil

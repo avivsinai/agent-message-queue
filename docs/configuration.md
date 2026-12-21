@@ -220,10 +220,12 @@ each refresh; a refused edit keeps the last good value.
 
 `retro_mail` in `~/.amq/board.json` or `.amq/board.json` controls owner mail
 for a scheduled Retro. The default is `false`. Set it to `true` to send one
-notice after a successful scheduled run. Manual **Run now** requests never
-send mail and never move the schedule anchor. Board sync and serve reload this
-setting with the rest of the board configuration. A `retro_mail` value refused
-at start leaves mail off. A refused later edit keeps the last good value.
+notice after a successful scheduled run. The schedule runs every Sunday at
+06:30 in the owner's time zone and measures the previous seven days. Manual
+**Run now** requests never send mail and never move the schedule anchor. Board
+sync and serve reload this setting with the rest of the board configuration. A
+`retro_mail` value refused at start leaves mail off. A refused later edit
+keeps the last good value.
 Retro configuration warnings appear on **Work > Retro** under serve. Under
 `sync --watch`, each changed warning produces one log line.
 
@@ -434,14 +436,20 @@ remote snapshot. Transcript history lives under `history-v1/`:
   can be retried by a later HTTP probe. The view uses its size and nanosecond
   modification time to avoid unchanged reads and repeated directory opens.
   It never reads transcripts, history indexes, prices, or provider processes
-  for this view.
+  for this view. Collection-pass metadata stays in the history journal, not
+  the view; serving joins it to the verified document. Older views containing
+  a pass remain readable, but their embedded pass is ignored.
   The derived document is not a plan-facts result, project snapshot, or
   sync/remote payload.
 - The independent history journal records `history_publish.at` for each
   publication attempt, including a healthy refresh that leaves `view.json`
   unchanged. Its `error_code` is `history_write` after a failed document
   write and empty after a successful attempt. A failed document write retains
-  the last good document and last-pass summary. Journal validation admits only
+  the last good document; the pass summary always comes from the journal.
+  Serving anchors the projection at the later of the document's source time and
+  the last healthy publication, without rewriting the document. A failed write
+  after a healthy publication drops that anchor back to the document time. Journal
+  validation admits only
   those outcomes; an unreadable or unwritable journal is not replaced.
   Serving also detects journal changes through a size/nanosecond timestamp
   probe and reads the bounded metadata when needed. A validated document whose
