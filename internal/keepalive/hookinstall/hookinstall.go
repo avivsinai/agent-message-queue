@@ -741,36 +741,6 @@ func StaleSessionStartHooks(configPath, agent string) ([]StaleSessionStartHook, 
 	return stale, nil
 }
 
-// OwnedSessionStartHooks returns the AMQ-owned SessionStart hook commands in
-// a Claude or Codex hook config that it can parse. It does not modify the
-// file; a missing file has none.
-func OwnedSessionStartHooks(configPath string) ([]HookCommand, error) {
-	doc, err := loadJSONObject(configPath)
-	if err != nil {
-		return nil, err
-	}
-	hooks, _ := doc["hooks"].(map[string]interface{})
-	sessionStart, _ := hooks["SessionStart"].([]interface{})
-	var owned []HookCommand
-	for _, entry := range sessionStart {
-		obj, ok := entry.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		for _, hook := range interfaceArray(obj["hooks"]) {
-			hookObj, ok := hook.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			command := strings.TrimSpace(fmt.Sprint(hookObj["command"]))
-			if parsed, ok := parseHookCommand(command); ok && isAMQOwnedCommand(command) {
-				owned = append(owned, parsed)
-			}
-		}
-	}
-	return owned, nil
-}
-
 // OutdatedSessionStartHook is an AMQ-owned SessionStart hook that a rerun of
 // install-hook rewrites. Reason is "old form" when its group differs from what
 // this version writes for the same binary, script and timeout (an ungated

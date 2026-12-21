@@ -351,13 +351,6 @@ func (s *Store) WithRegistrationLockContext(ctx context.Context, fn func() error
 	return fn()
 }
 
-// WithExclusive runs fn under the registration lock and then the write lock,
-// the order an attach takes them, so no attach, reattach or registry write
-// runs during fn.
-func (s *Store) WithExclusive(fn func() error) error {
-	return s.WithRegistrationLock(func() error { return s.withLock(fn) })
-}
-
 func (s *Store) loadUnlocked() (File, error) {
 	data, err := os.ReadFile(s.Path)
 	if errors.Is(err, os.ErrNotExist) {
