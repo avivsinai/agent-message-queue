@@ -73,7 +73,7 @@ func Run(parent context.Context, c edge.Command) edge.CommandReply {
 		}
 	}()
 	waitErr := cmd.Wait()
-	groupErr := killGroup(cmd)
+	groupErr := killGroup(parent, cmd)
 	stdout, over, done := out.result()
 
 	reply := edge.CommandReply{Stdout: stdout}

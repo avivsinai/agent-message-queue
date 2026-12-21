@@ -98,6 +98,15 @@ func SetPackageSyncDirFaultForTest(fn func(dir string) error) (restore func()) {
 	return func() { packageSyncDirFaultForTest = prev }
 }
 
+// stateBatchOpenCollisionForTest prepares one staged temp name so its real
+// O_EXCL open fails. The test owns that file and proves cleanup does not
+// remove a file this batch never created.
+var stateBatchOpenCollisionForTest func(name string) error
+
+// syncDirPlatformFaultForTest overrides DeliveryRoot platform directory syncs
+// before unsupported-error mapping; tests save and restore the nil default.
+var syncDirPlatformFaultForTest func() error
+
 // packageFileSyncFaultForTest, when set, makes every file-content sync in this
 // package (syncFile) fail with the injected error (out-of-package regression hook
 // for durability barriers that must prove a claim file is fsynced before
@@ -962,20 +971,33 @@ func (r *DeliveryRoot) replaceInExistingDir(dir, filename string, perm os.FileMo
 	return committedPath, nil
 }
 
-// writeFileAtomicBatchFile syncs the file's data before its rename. Its batch
-// caller syncs the directory once after all renames, so no pre-rename directory
-// barrier is needed.
-func (r *DeliveryRoot) writeFileAtomicBatchFile(dir, filename string, perm os.FileMode, write func(io.Writer) error) error {
-	tmpName := fmt.Sprintf(".%s.tmp-%d", filename, time.Now().UnixNano())
-	tmpPath := filepath.Join(dir, tmpName)
-	finalPath := filepath.Join(dir, filename)
-	if err := r.writeStreamAndSync(tmpPath, perm, write); err != nil {
-		return err
+// writeStateBatchFile stages a file without publishing it. The caller owns
+// the batch-wide durability barrier and temporary-file cleanup.
+func (r *DeliveryRoot) writeStateBatchFile(dir, filename string, perm os.FileMode, write func(io.Writer) error, flush func(*os.File) error) (tmpName string, err error) {
+	name := fmt.Sprintf(".%s.tmp-%d", filename, time.Now().UnixNano())
+	if stateBatchOpenCollisionForTest != nil {
+		if err := stateBatchOpenCollisionForTest(name); err != nil {
+			return "", err
+		}
 	}
-	if err := r.root.Rename(tmpPath, finalPath); err != nil {
-		return r.cleanupTemp(tmpPath, err)
+	tmpPath := filepath.Join(dir, name)
+	file, err := r.root.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return "", err
 	}
-	return nil
+	tmpName = name
+	defer func() {
+		if closeErr := file.Close(); closeErr != nil && err == nil {
+			err = closeErr
+		}
+	}()
+	if err = write(file); err != nil {
+		return tmpName, err
+	}
+	if err = flush(file); err != nil {
+		return tmpName, err
+	}
+	return tmpName, nil
 }
 
 // WriteHeartbeatFile replaces a root-relative heartbeat: a file its writer
@@ -1487,4 +1509,20 @@ func (r *DeliveryRoot) SyncRegularNoFollow(name string) error {
 		return syncErr
 	}
 	return closeErr
+}
+
+// fullFlushStateBatchFile is the fallback when a filesystem cannot flush the
+// batch directory. It restores the per-file durability guarantee before any
+// staged file is published.
+func (r *DeliveryRoot) fullFlushStateBatchFile(path string) (err error) {
+	file, err := r.root.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := file.Close(); closeErr != nil && err == nil {
+			err = closeErr
+		}
+	}()
+	return syncFile(file)
 }
