@@ -215,7 +215,7 @@ floor pass at or after that time. This form sends no floor notices. Explicit
 `--notify HANDLES --as OBSERVER` keeps floor notices and uses those recipients
 for the digest instead. A watch without the observer logs that the digest is
 off and continues. A missing, ambiguous, stale, or degraded inferred route
-refuses the digest with `start the board, or pass --to`.
+refuses the digest with `keep the board fresh, or pass --notify <handle>`.
 A restarted watch catches up later that day. A skipped local time can fire
 early; a doubled local time sends once. The watch reloads this setting on
 each refresh; a refused edit keeps the last good value.
