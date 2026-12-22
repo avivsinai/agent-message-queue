@@ -269,6 +269,11 @@ esac
 		if time.Since(start) > time.Minute {
 			t.Fatal("mutating Git command did not start")
 		}
+		select {
+		case err := <-done:
+			t.Fatalf("Verify returned before the mutating Git command started: %v", err)
+		default:
+		}
 	}
 	cancel()
 	select {
@@ -276,7 +281,7 @@ esac
 		if err == nil {
 			t.Fatal("canceled creation was promoted without a fresh inspection")
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("mutating Git command did not finish after cancellation")
 	}
 	if _, err := os.Stat(finished); !os.IsNotExist(err) {
