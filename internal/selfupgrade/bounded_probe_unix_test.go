@@ -63,10 +63,16 @@ func TestRunBoundedProbeIncludesTrimmedStderrInError(t *testing.T) {
 }
 
 func runBoundedProbeShellTest(t *testing.T, script string) (int, []byte, error) {
-	return runBoundedProbeShellTestWithDelay(t, script, boundedProbeWaitDelay)
+	t.Helper()
+	return runBoundedProbeShell(t, script, 0)
 }
 
 func runBoundedProbeShellTestWithDelay(t *testing.T, script string, waitDelay time.Duration) (int, []byte, error) {
+	t.Helper()
+	return runBoundedProbeShell(t, script, waitDelay)
+}
+
+func runBoundedProbeShell(t *testing.T, script string, waitDelay time.Duration) (int, []byte, error) {
 	t.Helper()
 	shell, err := exec.LookPath("sh")
 	if err != nil {
@@ -77,13 +83,13 @@ func runBoundedProbeShellTestWithDelay(t *testing.T, script string, waitDelay ti
 	env := append(os.Environ(), boundedProbeTestPIDEnv+"="+pidPath)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	output, err := runBoundedProbe(
-		ctx,
-		shell,
-		[]string{"-c", script},
-		BoundedProbeOptions{Env: env},
-		waitDelay,
-	)
+	opts := BoundedProbeOptions{Env: env}
+	var output []byte
+	if waitDelay == 0 {
+		output, err = RunBoundedProbe(ctx, shell, []string{"-c", script}, opts)
+	} else {
+		output, err = runBoundedProbe(ctx, shell, []string{"-c", script}, opts, waitDelay)
+	}
 	data, readErr := os.ReadFile(pidPath)
 	if readErr != nil {
 		t.Fatalf("read child PID: %v", readErr)

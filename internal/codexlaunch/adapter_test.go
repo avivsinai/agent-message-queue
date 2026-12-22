@@ -372,17 +372,14 @@ func sharedDaemonDir(t *testing.T) {
 var sharedDaemonDirs = map[*testing.T]string{}
 
 func TestMain(m *testing.M) {
-	code := 1
-	defer func() {
-		nativeProviders.Range(func(_, cached any) bool {
-			if executable, err := cached.(func() (string, error))(); err == nil {
-				_ = os.RemoveAll(filepath.Dir(executable))
-			}
-			return true
-		})
-		os.Exit(code)
-	}()
-	code = m.Run()
+	code := m.Run()
+	nativeProviders.Range(func(_, cached any) bool {
+		if executable, err := cached.(func() (string, error))(); err == nil {
+			_ = os.RemoveAll(filepath.Dir(executable))
+		}
+		return true
+	})
+	os.Exit(code)
 }
 
 type recordedDaemonCall struct {

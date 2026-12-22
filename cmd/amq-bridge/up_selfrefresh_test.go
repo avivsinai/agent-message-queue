@@ -198,8 +198,8 @@ func TestUpIdleRefreshNeverChecksAfterCancel(t *testing.T) {
 	t.Cleanup(func() { newUpWatcher = originalFactory })
 	// Regression for the macOS CI select race: many rounds make a ready
 	// refresh tick and cancellation repeatedly race at the same select.
-	// The watcher and dialer only read this empty tree, so recreating its
-	// directories adds filesystem work without changing the race.
+	// The watcher is a no-op fake and the dialer only reads this tree;
+	// recreating directories after watchUpPass creates them adds no race coverage.
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "bridge", "tx"), 0o700); err != nil {
 		t.Fatal(err)

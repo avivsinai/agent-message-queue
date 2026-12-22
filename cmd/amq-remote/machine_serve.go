@@ -130,12 +130,9 @@ type selfAnswer struct {
 // machineSet follows the enrolled machine credential while serve runs. One
 // goroutine, serve's tick, changes it; mu serializes that with close.
 type machineSet struct {
-	home   string // the AMQ home; "" when it cannot be resolved
-	ctx    context.Context
-	stderr io.Writer
-	// inboundEvery overrides the route/cursor poll in tests. Zero uses the
-	// production interval; serve's behavior and every relay interaction stay
-	// unchanged.
+	home         string // the AMQ home; "" when it cannot be resolved
+	ctx          context.Context
+	stderr       io.Writer
 	inboundEvery time.Duration
 
 	mu     sync.Mutex
@@ -165,7 +162,7 @@ func newMachineSet(ctx context.Context, stderr io.Writer) *machineSet {
 		say(stderr, "machine agent: no AMQ home: %v", err)
 		home = ""
 	}
-	return &machineSet{home: home, ctx: ctx, stderr: stderr, selfDone: make(chan selfAnswer, 1), said: map[string]string{}, creds: machinecred.NewMemo(home)}
+	return &machineSet{home: home, ctx: ctx, stderr: stderr, inboundEvery: machineInboundEvery, selfDone: make(chan selfAnswer, 1), said: map[string]string{}, creds: machinecred.NewMemo(home)}
 }
 
 // tick reconciles the machine agent with the enrolled credential and the
@@ -768,9 +765,6 @@ func (run *machineRun) inbound(ctx context.Context, conn *relay.Conn) {
 		}
 	}
 	every := run.inboundEvery
-	if every <= 0 {
-		every = machineInboundEvery
-	}
 	tick := time.NewTicker(every)
 	defer tick.Stop()
 	for {
@@ -985,9 +979,6 @@ func (run *machineRun) settle(now time.Time) {
 		}
 	}
 	every := run.inboundEvery
-	if every <= 0 {
-		every = machineInboundEvery
-	}
 	if in.cursor == in.written || now.Sub(in.writtenAt) < every {
 		return
 	}
