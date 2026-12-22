@@ -200,11 +200,15 @@ Useful overrides include `AMQ_KEEPALIVE_BIN`, `AMQ_KEEPALIVE_ADAPTER`,
 `AMQ_KEEPALIVE_ME`, `AMQ_KEEPALIVE_TIMEOUT_SECONDS`, and
 `AMQ_KEEPALIVE_WAKE_TIMEOUT_MILLISECONDS`.
 
-Keepalive runtime environment variables:
+Keepalive runtime and hook environment variables:
 
-- `AMQ_CACHE_DIR` overrides the default cache directory (including wake readiness
-  files). `AMQ_KEEPALIVE_CACHE_DIR` is a legacy alias consulted first for
-  keepalive wake readiness.
+- `AMQ_KEEPALIVE_CACHE_DIR` moves keepalive readiness files; without it, the
+  platform cache directory is used (separate from `AMQ_CACHE_DIR`, which moves
+  only `amq`'s update-check cache and requires an absolute path).
+- `AMQ_KEEPALIVE_NO_START=1` makes the SessionStart hook pass `--no-start` to
+  `amq-keepalive reattach`.
+- `AMQ_KEEPALIVE_SELF` makes the SessionStart hook pass `--self <path>` to
+  `amq-keepalive reattach`.
 - `AMQ_KEEPALIVE_BASELINE_EXISTING=1` (also `true`/`yes`/`on`) suppresses inbox
   mail that was already queued before a replacement wake starts.
 - `AMQ_NO_SELF_UPGRADE=1` disables automatic self-upgrade at process start.

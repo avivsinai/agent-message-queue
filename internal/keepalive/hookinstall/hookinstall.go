@@ -45,6 +45,7 @@ ADAPTER="${AMQ_KEEPALIVE_ADAPTER:-}"
 TARGET="${AMQ_KEEPALIVE_TARGET:-}"
 REGISTRY="${AMQ_KEEPALIVE_REGISTRY:-}"
 AMQ_BIN="${AMQ_KEEPALIVE_AMQ:-amq}"
+SELF_BIN="${AMQ_KEEPALIVE_SELF:-$BIN}"
 ROOT="${AMQ_KEEPALIVE_ROOT:-}"
 BASE_ROOT="${AMQ_KEEPALIVE_BASE_ROOT:-}"
 SESSION_NAME="${AMQ_KEEPALIVE_SESSION:-}"
@@ -163,12 +164,14 @@ if ! command -v "$BIN" >/dev/null 2>&1; then
 fi
 
 args=(reattach --adapter "$ADAPTER" --amq "$AMQ_BIN" --wake-ready-timeout "${WAKE_TIMEOUT_MILLISECONDS}ms" --retire-detached)
+[[ -n "${AMQ_KEEPALIVE_SELF:-}" ]] && args+=(--self "$SELF_BIN")
 args+=(--target "$TARGET")
 [[ -n "$REGISTRY" ]] && args+=(--registry "$REGISTRY")
 [[ -n "$ROOT" ]] && args+=(--root "$ROOT")
 [[ -n "$BASE_ROOT" ]] && args+=(--base-root "$BASE_ROOT")
 [[ -n "$SESSION_NAME" ]] && args+=(--session "$SESSION_NAME")
 [[ -n "$ME" ]] && args+=(--me "$ME")
+[[ "${AMQ_KEEPALIVE_NO_START:-0}" == "1" ]] && args+=(--no-start)
 
 # A lifecycle hook never spends its startup on a stale release-check cache.
 export AMQ_NO_UPDATE_CHECK=1

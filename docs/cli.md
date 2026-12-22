@@ -181,7 +181,7 @@ Environment:
   AM_SESSION          Pinned session identity (empty means exact-root context)
   AMQ_GLOBAL_ROOT     Global root fallback (for agents spawned by external orchestrators)
   AMQ_NO_UPDATE_CHECK  Disable update check (1/true/yes/on)
-  AMQ_WAKE_NO_SELF_UPGRADE  Disable automatic wake self-upgrade (1/true/yes/on)
+  AMQ_NO_SELF_UPGRADE  Disable automatic self-upgrade (1/true/yes/on; legacy wake alias: AMQ_WAKE_NO_SELF_UPGRADE)
 
 Exit codes:
   0  Success
@@ -1087,9 +1087,9 @@ Safety: raw, paste, --inject-cmd, --inject-via, and opt-in interrupt Ctrl+C
 Self-upgrade: eligible co-op wakes observe their stable launch symlink and
   replace the running image only with a strictly newer installed AMQ while
   preserving PID, terminal ownership, and unread work. Disable at start with
-  --no-self-upgrade or AMQ_WAKE_NO_SELF_UPGRADE=1, or live with amq wake config
-  --self-upgrade=false (--machine for every wake). A live true does not enable
-  a wake started with --no-self-upgrade; restart it to enable.
+  --no-self-upgrade, AMQ_NO_SELF_UPGRADE=1 (or legacy AMQ_WAKE_NO_SELF_UPGRADE=1),
+  or live with amq wake config --self-upgrade=false (--machine for every wake).
+  A live true does not enable a wake started with --no-self-upgrade; restart it to enable.
 
 EXPERIMENTAL: Uses TIOCSTI ioctl (macOS/Linux). May not work on all systems.
 

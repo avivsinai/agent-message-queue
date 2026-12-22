@@ -712,7 +712,9 @@ legacy aliases remain supported so existing environments keep their behavior.
 | --- | --- | --- |
 | `AMQ_NO_SELF_UPGRADE` | All self-upgrading processes | Disables automatic self-upgrade at process start (`1`/`true`/`yes`/`on`). |
 | `AMQ_WAKE_NO_SELF_UPGRADE` | Legacy alias of `AMQ_NO_SELF_UPGRADE` (`amq wake`) | Disables automatic wake self-upgrade at process start (`1`/`true`/`yes`/`on`). |
-| `AMQ_CACHE_DIR` | `amq` and companions | Overrides the default cache directory (update-check cache and keepalive wake readiness). |
-| `AMQ_KEEPALIVE_CACHE_DIR` | Legacy alias of `AMQ_CACHE_DIR` (`amq-keepalive`) | Overrides the cache directory used for keepalive wake readiness files before falling back to `AMQ_CACHE_DIR`. |
-| `AMQ_COOP_NAMED` | `amq coop exec` | Sets whether `amq coop exec` stamps the session and `AM_ME` onto the spawned harness session name (`0` or `1`, overriding `.amq/launch.json` `"named"`). |
+| `AMQ_CACHE_DIR` | `amq` update check | Moves the update-check cache directory; must be an absolute path. |
+| `AMQ_KEEPALIVE_CACHE_DIR` | `amq-keepalive` | Moves keepalive readiness files; when unset, the platform cache directory is used. |
+| `AMQ_KEEPALIVE_NO_START` | Keepalive SessionStart hook | When set to `1`, passes `--no-start` to `amq-keepalive reattach`. |
+| `AMQ_KEEPALIVE_SELF` | Keepalive SessionStart hook | When non-empty, passes `--self <path>` to `amq-keepalive reattach`. |
+| `AMQ_COOP_NAMED` | `amq coop exec` | Sets whether `amq coop exec` stamps the session and `AM_ME` onto the spawned harness session name (`1`/`0`, `true`/`false`, `on`/`off`, `yes`/`no`, overriding `.amq/launch.json` `"named"`; an explicit `--named` flag wins over it). |
 | `AMQ_KEEPALIVE_BASELINE_EXISTING` | `amq-keepalive` | When set (`1`/`true`/`yes`/`on`), suppresses inbox mail that was already queued before a replacement wake starts. |

@@ -18,9 +18,13 @@ import (
 )
 
 const (
-	tmuxProfileVersion           = 1
-	tmuxProfileVersionRange      = ">=3.2 <4.0"
-	tmuxNonceEnvironment         = InternalLaunchNonceEnv
+	tmuxProfileVersion      = 1
+	tmuxProfileVersionRange = ">=3.2 <4.0"
+	// tmuxNonceEnvironment tags a managed tmux session via new-session -e so
+	// ownership queries can identify sessions from this launch generation.
+	// Every later pane and window in the session inherits it, so it stays
+	// separate from per-command InternalLaunchNonceEnv.
+	tmuxNonceEnvironment         = "AMQ_LAUNCH_NONCE"
 	tmuxPaneNonceOption          = "@amq_launch_nonce"
 	tmuxEpochPrefix              = "tmux:v1:epoch:"
 	ownedPaneIdentityUnavailable = "owned_pane_identity_unavailable"
