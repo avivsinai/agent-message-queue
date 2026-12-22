@@ -636,7 +636,7 @@ func executionOptionsOnlyName(options *PrepareExecutionOptions) bool {
 	return !options.RequireWake && !options.NoGitignore &&
 		(options.WakeMode == "" || options.WakeMode == "enabled") && options.AuditReason == "" &&
 		(options.InjectorMode == "" || options.InjectorMode == "none") && options.InjectorVia == "" &&
-		len(options.InjectorArgs) == 0
+		len(options.InjectorArgs) == 0 && len(options.SymphonyEvents) == 0 && options.SymphonyWorkspaceKey == ""
 }
 
 func writeJournalReplacing(root *fsq.DeliveryRoot, lease *Lease, record LaunchJournal, expected []byte) error {

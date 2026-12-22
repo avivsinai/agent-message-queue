@@ -1,8 +1,10 @@
 package launch
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -157,4 +159,100 @@ func renumberedDevice(token string) string {
 	parts := strings.Split(token, ":")
 	parts[2] = "fffe"
 	return strings.Join(parts, ":")
+}
+
+// Regression for PR #2843 r1 finding 1: saved execution tickets and launch
+// journals written by older releases can carry legacy symphony_events and
+// symphony_workspace_key fields. Both must still decode under
+// DisallowUnknownFields and preserve those fields for plan-digest continuity.
+func TestLegacySymphonyFieldsDecodeInTicketAndJournal(t *testing.T) {
+	legacy := &PrepareExecutionOptions{
+		RequireWake: true, WakeMode: "enabled",
+		SymphonyEvents:       []string{"started"},
+		SymphonyWorkspaceKey: "ws-1",
+	}
+
+	// Legacy execution ticket on disk.
+	fixture := newExecutionFixture(t)
+	lease, err := AcquireLease(fixture.root, "11111111-1111-4111-8111-111111111111")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("claude"); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := NewExecutionTicket(ExecutionTicketRequest{
+		Handle: "claude", LaunchNonce: lease.LaunchNonce(), Mode: AdapterModeMint,
+		Provider: ClaudeProvider, ConversationID: lease.LaunchNonce(),
+		ProjectRoot: fixture.project, SessionRoot: fixture.session, Cwd: fixture.cwd,
+		ProviderExecutable: fixture.provider, AMQExecutable: fixture.amq,
+		TargetArgv: []string{fixture.provider, "--session-id", lease.LaunchNonce()},
+		Execution:  legacy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteExecutionTicket(fixture.root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	rawTicket, err := os.ReadFile(filepath.Join(fixture.session, executionDirectory, "claude.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawTicket), `"symphony_events"`) || !strings.Contains(string(rawTicket), `"symphony_workspace_key"`) {
+		t.Fatalf("persisted legacy ticket omitted symphony fields: %s", rawTicket)
+	}
+	loadedTicket, err := LoadExecutionTicket(fixture.root, "claude")
+	if err != nil {
+		t.Fatalf("LoadExecutionTicket with legacy symphony fields: %v", err)
+	}
+	if loadedTicket.Execution == nil || !reflect.DeepEqual(loadedTicket.Execution.SymphonyEvents, []string{"started"}) ||
+		loadedTicket.Execution.SymphonyWorkspaceKey != "ws-1" {
+		t.Fatalf("loaded ticket execution = %#v, want legacy symphony fields preserved", loadedTicket.Execution)
+	}
+
+	// Legacy launch journal on disk.
+	backend := &reconcileBackend{name: "test", inspect: InspectAbsent}
+	request := reconcileFixture(t, backend)
+	nonce := "019c8a2f-2b13-7000-8000-000000000099"
+	plan, agents, conversations := journalFixturePlan(nonce)
+	plan.Agents[0].Provider = ClaudeProvider
+	plan.Agents[0].Execution = clonePrepareExecutionOptions(legacy)
+	digest, err := plan.SemanticDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := NewLaunchJournal(request, backend.name, backend.Detect(), plan, digest, nonce, agents, conversations, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	jLease, err := AcquireLease(request.Root, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteJournal(request.Root, jLease, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := jLease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	loadedJournal, err := LoadJournal(request.Root)
+	if err != nil {
+		t.Fatalf("LoadJournal with legacy symphony fields: %v", err)
+	}
+	if got := loadedJournal.Plan.Agents[0].Execution; got == nil ||
+		!reflect.DeepEqual(got.SymphonyEvents, []string{"started"}) || got.SymphonyWorkspaceKey != "ws-1" {
+		t.Fatalf("loaded journal execution = %#v, want legacy symphony fields preserved", got)
+	}
+	// Verify JSON round-trip preserves exact plan digest.
+	roundTripDigest, err := loadedJournal.Plan.SemanticDigest()
+	if err != nil || roundTripDigest != digest {
+		t.Fatalf("journal digest after load = %q (%v), want %q", roundTripDigest, err, digest)
+	}
+	if _, err := json.Marshal(loadedJournal); err != nil {
+		t.Fatal(err)
+	}
 }

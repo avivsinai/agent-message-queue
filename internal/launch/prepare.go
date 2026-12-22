@@ -137,6 +137,10 @@ type PrepareExecutionOptions struct {
 	InjectorMode string   `json:"injector_mode,omitempty"`
 	InjectorVia  string   `json:"injector_via,omitempty"`
 	InjectorArgs []string `json:"injector_args,omitempty"`
+	// Legacy read-only fields retained so tickets and journals written by older
+	// releases decode under DisallowUnknownFields and keep their plan digest.
+	SymphonyEvents       []string `json:"symphony_events,omitempty"`
+	SymphonyWorkspaceKey string   `json:"symphony_workspace_key,omitempty"`
 }
 
 type PrepareParticipant struct {
@@ -1311,6 +1315,7 @@ func clonePrepareExecutionOptions(options *PrepareExecutionOptions) *PrepareExec
 	}
 	cloned := *options
 	cloned.InjectorArgs = slices.Clone(options.InjectorArgs)
+	cloned.SymphonyEvents = slices.Clone(options.SymphonyEvents)
 	return &cloned
 }
 
