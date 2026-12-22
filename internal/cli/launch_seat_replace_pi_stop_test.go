@@ -93,7 +93,7 @@ func TestLaunchSeatReplaceNativePiStopUsesProductionPlanner(t *testing.T) {
 		Resources: launch.ResourceIdentitySet{Version: launch.ResourceSetVersion, Resources: []launch.ResourceIdentity{
 			{OpaqueID: "tmux:v1:session:$1:collab"},
 			{OpaqueID: fmt.Sprintf("tmux:v1:epoch:%d", self.PID)},
-			{OpaqueID: "tmux:v1:start:1000"},
+			{OpaqueID: "tmux:v1:server-start:1000"},
 			{OpaqueID: "tmux:v1:pane:%1", Agent: "coder"},
 		}},
 	}
