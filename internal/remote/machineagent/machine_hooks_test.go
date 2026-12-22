@@ -31,14 +31,13 @@ func hookWatchSession(t *testing.T, optIn bool) (f *standaloneFixture, settings 
 	activeChannel(t, s, b, machineChanA)
 	settings = filepath.Join(b.ConfigDir, "settings.json")
 	bin := filepath.Join(home, "Cellar", "1.0", "amq-remote")
-	var err error
-	if optIn {
-		_, err = claude.OptInPermissionHook(home, settings, bin)
-	} else {
-		_, err = claude.InstallPermissionHookAt(home, settings, bin)
-	}
-	if err != nil {
+	if _, err := claude.OptInPermissionHook(home, settings, bin); err != nil {
 		t.Fatal(err)
+	}
+	if !optIn {
+		if err := os.RemoveAll(filepath.Join(home, ".amq", "remote", "hooks")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return f, settings, func() []string {
 		var sent []string
