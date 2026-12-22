@@ -307,9 +307,12 @@ prompt, a changed session generation, or an expired request without stopping
 the seat. Its dialog check covers only extension `ctx.ui` select, confirm,
 input, and editor prompts; built-in pi selectors hold no session work and are
 not refusal reasons. A live pi seat is stopped only in tmux or Rex, and only
-when the launch recorded its process, as it does with `recover_exited_seats`;
-otherwise it stays refused. Other live providers remain refused until they expose a
-native conditional stop seam. `--wait` is one absolute deadline for wake
+when AMQ recorded the seat's own terminal process: a launch does so with
+`recover_exited_seats`, and `amq launch seat replace` always does. Otherwise it
+stays refused. Other live providers remain refused until they expose a native
+conditional stop seam. Seats stop one after another, so an earlier seat can
+already be stopped when a later one refuses. The layout then stays open, and a
+second run continues with the seats that still run. `--wait` is one absolute deadline for wake
 retirement, stop dispatch, exit observation, and owner-bound wake recovery.
 AMQ closes the layout and releases the binding only after every seat has
 exited and every wake is absent, retired, or recovered.

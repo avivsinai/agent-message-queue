@@ -20,7 +20,7 @@ func TestShutdownAcceptsMatchingTerminalEvidence(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	resultCh := make(chan ShutdownResult, 1)
-	go func() { resultCh <- Shutdown(ctx, root, "seat", time.Now().Add(time.Second)) }()
+	go func() { resultCh <- Shutdown(ctx, root, "seat", os.Getpid(), time.Now().Add(time.Second)) }()
 
 	var ref string
 	deadline := time.Now().Add(time.Second)
@@ -106,7 +106,7 @@ func TestShutdownExpiredRequestProducesNoTerminalProof(t *testing.T) {
 	root := t.TempDir()
 	dir := bridgePath(root, "seat", piWire)
 	writeTestLiveness(t, dir, "4e357c5d-876b-453b-b521-cce00a49c6ad", ShutdownBridgeRevision)
-	result := Shutdown(context.Background(), root, "seat", time.Now().Add(-time.Second))
+	result := Shutdown(context.Background(), root, "seat", os.Getpid(), time.Now().Add(-time.Second))
 	if result.Reason != "stop_timed_out" {
 		t.Fatalf("result = %+v", result)
 	}
@@ -142,6 +142,20 @@ func TestShutdownPreflightReportsOpenPromptWithoutRequest(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "requests")); !os.IsNotExist(err) {
 		t.Fatalf("preflight sent a request: %v", err)
+	}
+}
+
+// Review finding on PR 2859: the bridge that the preflight proved was not tied
+// to the bridge that got the request.
+func TestShutdownRefusesBridgeOfAnotherProcess(t *testing.T) {
+	root := t.TempDir()
+	dir := bridgePath(root, "seat", piWire)
+	writeTestLiveness(t, dir, "4e357c5d-876b-453b-b521-cce00a49c6ad", ShutdownBridgeRevision)
+	if got := Shutdown(context.Background(), root, "seat", os.Getpid()+1, time.Now().Add(-time.Second)); got.Reason != "stale_epoch" {
+		t.Fatalf("result = %+v", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "requests")); !os.IsNotExist(err) {
+		t.Fatalf("sent a request to an unproven bridge: %v", err)
 	}
 }
 

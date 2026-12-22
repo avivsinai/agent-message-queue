@@ -437,14 +437,12 @@ func (req LayoutCloseRequest) checkSeat(b BindingRecord, t LayoutCloseTarget, pl
 	if layout != b.LaunchNonce || !strings.EqualFold(resource, t.Resource) {
 		return "ticket_unverified", fmt.Errorf("execution generation differs for %s", t.Handle)
 	}
-	for _, holder := range []*HolderIdentity{ticket.SeatExecHolder(), ticket.ProviderProcess} {
-		if holder == nil {
-			continue
-		}
-		if RunsUnderProcess(*holder) {
+	for _, holder := range ticket.seatProcesses() {
+		if RunsUnderProcess(holder) {
 			return "caller_in_target_session", errors.New("run close outside the targeted seat")
 		}
-		if state, why := InspectHolder(*holder); state != LeaseStale {
+		if state, why := InspectHolder(holder); state != LeaseStale {
+			why = fmt.Sprintf("pid %d: %s", holder.PID, why)
 			if planStop && state == LeaseValid && ticket.Provider == PiProvider {
 				continue
 			}
@@ -601,7 +599,7 @@ func recordStopPreview(r *LayoutCloseResult, result CloseResult, err error, indi
 		if slices.Contains(result.Occupied, id) {
 			r.Targets[i].StopState = "still_running"
 			if unrecorded && err == nil {
-				r.refuse("seat_ownership_unverified", fmt.Sprintf("%s, and the launch recorded no process for seat %s; exit it, then retry", result.Reason, r.Targets[i].Handle))
+				r.refuse("seat_ownership_unverified", fmt.Sprintf("%s, and no launch record names the process of seat %s; exit it, then retry", result.Reason, r.Targets[i].Handle))
 			}
 		}
 	}

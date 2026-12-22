@@ -74,13 +74,18 @@ func shutdownBridge(root, handle string) (livenessState, ShutdownResult) {
 	return live, ShutdownResult{}
 }
 
-// Shutdown conditionally stops the live bridge generation. The bridge writes
+// Shutdown conditionally stops the live generation of the bridge process pid,
+// which the caller proved to be the seat's. Another process that took over the
+// bridge since then gets no request. The bridge writes
 // terminal evidence before it invokes pi's native shutdown. An absent or
 // unreadable terminal record is indeterminate, never a reason to close.
-func Shutdown(ctx context.Context, root, handle string, deadline time.Time) ShutdownResult {
+func Shutdown(ctx context.Context, root, handle string, pid int, deadline time.Time) ShutdownResult {
 	live, result := shutdownBridge(root, handle)
 	if result.Reason != "" {
 		return result
+	}
+	if live.pid != pid {
+		return ShutdownResult{Reason: "stale_epoch", Err: fmt.Errorf("the live pi bridge for %s is now process %d, not the verified process %d; retry", handle, live.pid, pid)}
 	}
 	dir := bridgePath(root, handle, piWire)
 	ref, err := newShutdownRef()
