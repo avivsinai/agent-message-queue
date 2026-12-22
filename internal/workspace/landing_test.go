@@ -33,8 +33,6 @@ func TestSyncMergedReportsPostValidationBranchSwitch(t *testing.T) {
 		t.Fatalf("clone: %v %s", err, out)
 	}
 	shared := seed.At(primary)
-	shared.Run(t, "config", "user.name", "Fixture")
-	shared.Run(t, "config", "user.email", "fixture@example.invalid")
 	shared.Run(t, "branch", "unrelated", "main")
 	author := seed.At(filepath.Join(root, "author"))
 	cmd = exec.Command("git", "clone", "--quiet", "--branch", "main", origin, author.Dir)
@@ -42,8 +40,6 @@ func TestSyncMergedReportsPostValidationBranchSwitch(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("author clone: %v %s", err, out)
 	}
-	author.Run(t, "config", "user.name", "Fixture")
-	author.Run(t, "config", "user.email", "fixture@example.invalid")
 	if err := os.WriteFile(filepath.Join(author.Dir, "merged.txt"), []byte("merged\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

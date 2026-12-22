@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -435,7 +436,7 @@ func newPublicPrepareFixture(t *testing.T, existingSession bool) publicPrepareFi
 			t.Fatal(err)
 		}
 	}
-	executable := buildPrepareTestProvider(t, root)
+	executable := prepareTestProvider(t)
 	home := filepath.Join(root, "home")
 	if err := os.Mkdir(home, 0o700); err != nil {
 		t.Fatal(err)
@@ -465,11 +466,35 @@ func newPublicPrepareFixture(t *testing.T, existingSession bool) publicPrepareFi
 	}
 }
 
-func buildPrepareTestProvider(t *testing.T, root string) string {
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if sharedPrepareTestProvider.path != "" {
+		_ = os.RemoveAll(filepath.Dir(sharedPrepareTestProvider.path))
+	}
+	os.Exit(code)
+}
+
+var sharedPrepareTestProvider struct {
+	once sync.Once
+	path string
+	err  error
+}
+
+func prepareTestProvider(t *testing.T) string {
 	t.Helper()
-	dir := filepath.Join(root, "provider")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
+	sharedPrepareTestProvider.once.Do(func() {
+		sharedPrepareTestProvider.path, sharedPrepareTestProvider.err = buildPrepareTestProvider()
+	})
+	if sharedPrepareTestProvider.err != nil {
+		t.Fatal(sharedPrepareTestProvider.err)
+	}
+	return sharedPrepareTestProvider.path
+}
+
+func buildPrepareTestProvider() (string, error) {
+	dir, err := os.MkdirTemp("", "amq-launchapi-provider-")
+	if err != nil {
+		return "", err
 	}
 	source := filepath.Join(dir, "main.go")
 	program := `package main
@@ -481,7 +506,8 @@ func main() {
 	os.Exit(2)
 }`
 	if err := os.WriteFile(source, []byte(program), 0o600); err != nil {
-		t.Fatal(err)
+		_ = os.RemoveAll(dir)
+		return "", err
 	}
 	name := "claude"
 	if runtime.GOOS == "windows" {
@@ -490,9 +516,10 @@ func main() {
 	executable := filepath.Join(dir, name)
 	command := exec.Command("go", "build", "-o", executable, source)
 	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("build provider helper: %v\n%s", err, output)
+		_ = os.RemoveAll(dir)
+		return "", fmt.Errorf("build provider helper: %w\n%s", err, output)
 	}
-	return executable
+	return executable, nil
 }
 
 func writePublicTestWrapper(t *testing.T) string {

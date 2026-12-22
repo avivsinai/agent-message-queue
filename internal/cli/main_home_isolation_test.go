@@ -72,10 +72,11 @@ func TestTestHomeIsIsolatedFromRealHome(t *testing.T) {
 // loads the marker as project config; with it, the boundary is skipped
 // exactly like a home stop.
 func TestWalkCeilingStopsAncestorEscapes(t *testing.T) {
-	if walkCeilingForTests == "" {
+	ceiling := os.Getenv(cliTestWalkCeilingEnv)
+	if ceiling == "" {
 		t.Fatal("walk ceiling not set by TestMain")
 	}
-	boundary := filepath.Join(walkCeilingForTests, ".amqrc")
+	boundary := filepath.Join(ceiling, ".amqrc")
 	if err := os.WriteFile(boundary, []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}

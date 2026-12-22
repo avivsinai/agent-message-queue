@@ -254,6 +254,9 @@ func (c ownedTerminalClose) run() (result CloseResult) {
 					return result
 				}
 				if err := c.checkVacant(ctx, id); err != nil {
+					if errors.Is(err, errTerminalOccupied) && c.vacant.endsBeforeClose(id) {
+						continue
+					}
 					result.Reason = err.Error()
 					result.Refused = []string{id}
 					if errors.Is(err, errTerminalOccupied) {
