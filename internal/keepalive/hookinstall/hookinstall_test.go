@@ -128,8 +128,8 @@ func TestUninstallRemovesOnlyOwnedEntries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dry-run Uninstall() error = %v", err)
 	}
-	if dry.Configs[AgentClaude].Changed || dry.Configs[AgentCodex].Changed {
-		t.Fatal("dry-run reported a change")
+	if !dry.Configs[AgentClaude].Changed || !dry.Configs[AgentCodex].Changed {
+		t.Fatal("dry-run must report changed as what the real run would change")
 	}
 	for _, path := range []string{claudeConfig, codexConfig} {
 		doc := readJSON(t, path)
@@ -138,6 +138,8 @@ func TestUninstallRemovesOnlyOwnedEntries(t *testing.T) {
 		}
 	}
 
+	// The file holds only the original foreign hooks plus the owned entry,
+	// so removing the owned entry must restore the original bytes exactly.
 	result, err := Uninstall(UninstallOptions{Agent: AgentBoth, ClaudeConfig: claudeConfig, CodexConfig: codexConfig})
 	if err != nil {
 		t.Fatalf("Uninstall() error = %v", err)
@@ -150,12 +152,8 @@ func TestUninstallRemovesOnlyOwnedEntries(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(raw), amqOwnedCommandPrefix) {
-			t.Fatalf("owned entry survived in %s:\n%s", path, raw)
-		}
-		doc := readJSON(t, path)
-		if !strings.Contains(mustMarshal(t, doc), `"existing"`) || !strings.Contains(mustMarshal(t, doc), `"keep-me"`) {
-			t.Fatalf("foreign hooks changed in %s:\n%s", path, raw)
+		if string(raw) != other {
+			t.Fatalf("file after uninstall differs from its original bytes in %s:\n%s", path, raw)
 		}
 	}
 	if _, err := os.Stat(scriptPath); err != nil {

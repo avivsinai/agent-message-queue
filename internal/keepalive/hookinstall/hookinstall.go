@@ -370,104 +370,104 @@ func Install(opts Options) (Result, error) {
 	return result, nil
 }
 
+// uninstallSpec matches every AMQ-owned SessionStart entry for both the
+// removal edit and the dry-run scan.
+func uninstallSpec() hookfile.Spec {
+	return hookfile.Spec{Event: "SessionStart", Marker: amqOwnedCommandPrefix, Match: isAMQOwnedCommand}
+}
+
 // Uninstall removes every AMQ-owned SessionStart entry from the selected
 // configs: current, legacy and stale forms, alone or in a mixed group. Every
 // other byte of each file stays. All selected files pass the writer's own
 // check before the first edit, so --agent both never stops half way on a
 // file it cannot parse. A missing file and a file without an owned entry
-// are not written and report Changed false. DryRun reports the selected
-// files and writes nothing.
+// are not written and report Changed false. DryRun writes nothing and
+// reports Changed as what the real run would change.
 func Uninstall(opts UninstallOptions) (UninstallResult, error) {
-	normalized, err := NormalizeUninstallOptions(opts)
+	agent, claudeConfig, codexConfig, err := normalizeAgentConfigs(opts.Agent, opts.ClaudeConfig, opts.CodexConfig)
 	if err != nil {
 		return UninstallResult{}, err
 	}
 	result := UninstallResult{
-		Agent:   normalized.Agent,
+		Agent:   agent,
 		Configs: map[string]FileResult{},
-		DryRun:  normalized.DryRun,
+		DryRun:  opts.DryRun,
 		Notes:   []string{ScriptKeptNote},
 	}
-	targets := map[string]string{}
-	if normalized.Agent == AgentClaude || normalized.Agent == AgentBoth {
-		targets[AgentClaude] = normalized.ClaudeConfig
-	}
-	if normalized.Agent == AgentCodex || normalized.Agent == AgentBoth {
-		targets[AgentCodex] = normalized.CodexConfig
-	}
-	if err := preflightUninstallConfigs(normalized); err != nil {
+	if err := preflightHookConfigs(Options{Agent: agent, ClaudeConfig: claudeConfig, CodexConfig: codexConfig}); err != nil {
 		return UninstallResult{}, err
 	}
-	for _, agent := range []string{AgentClaude, AgentCodex} {
-		path, selected := targets[agent]
-		if !selected {
-			continue
-		}
-		fileResult := FileResult{Path: path}
-		if !normalized.DryRun {
-			changed, err := hookfile.Edit(path, nil, hookfile.RemoveEdit(hookfile.Spec{
-				Event:  "SessionStart",
-				Marker: amqOwnedCommandPrefix,
-				Match:  isAMQOwnedCommand,
-			}))
+	targets := []struct {
+		agent string
+		path  string
+	}{}
+	if agent == AgentClaude || agent == AgentBoth {
+		targets = append(targets, struct {
+			agent string
+			path  string
+		}{AgentClaude, claudeConfig})
+	}
+	if agent == AgentCodex || agent == AgentBoth {
+		targets = append(targets, struct {
+			agent string
+			path  string
+		}{AgentCodex, codexConfig})
+	}
+	for _, target := range targets {
+		fileResult := FileResult{Path: target.path}
+		if opts.DryRun {
+			commands, err := hookfile.InstalledCommands(target.path, uninstallSpec())
 			if err != nil {
+				return result, err
+			}
+			fileResult.Changed = len(commands) > 0
+		} else {
+			changed, err := hookfile.Edit(target.path, nil, hookfile.RemoveEdit(uninstallSpec()))
+			if err != nil {
+				if target.agent == AgentCodex && result.Configs[AgentClaude].Changed {
+					return result, fmt.Errorf("partial hookinstall uninstall: %s updated; %s failed: %w", AgentClaude, AgentCodex, err)
+				}
 				return result, err
 			}
 			fileResult.Changed = changed
 		}
-		result.Configs[agent] = fileResult
+		result.Configs[target.agent] = fileResult
 	}
 	return result, nil
 }
 
-// NormalizeUninstallOptions resolves the selected configs to absolute
-// paths, defaulting each to its harness location.
-func NormalizeUninstallOptions(opts UninstallOptions) (UninstallOptions, error) {
-	switch opts.Agent {
+// normalizeAgentConfigs resolves the agent selection and the two config
+// paths shared by Install and Uninstall.
+func normalizeAgentConfigs(agent, claudeConfig, codexConfig string) (string, string, string, error) {
+	switch agent {
 	case "", AgentBoth:
-		opts.Agent = AgentBoth
+		agent = AgentBoth
 	case AgentClaude, AgentCodex:
 	default:
-		return UninstallOptions{}, fmt.Errorf("--agent must be one of %s, %s, %s", AgentClaude, AgentCodex, AgentBoth)
+		return "", "", "", fmt.Errorf("--agent must be one of %s, %s, %s", AgentClaude, AgentCodex, AgentBoth)
 	}
 	var err error
-	if opts.ClaudeConfig == "" {
-		opts.ClaudeConfig, err = DefaultClaudeConfig()
+	if claudeConfig == "" {
+		claudeConfig, err = DefaultClaudeConfig()
 		if err != nil {
-			return UninstallOptions{}, err
+			return "", "", "", err
 		}
 	}
-	opts.ClaudeConfig, err = absPath(opts.ClaudeConfig)
+	claudeConfig, err = absPath(claudeConfig)
 	if err != nil {
-		return UninstallOptions{}, fmt.Errorf("resolve Claude config: %w", err)
+		return "", "", "", fmt.Errorf("resolve Claude config: %w", err)
 	}
-	if opts.CodexConfig == "" {
-		opts.CodexConfig, err = DefaultCodexConfig()
+	if codexConfig == "" {
+		codexConfig, err = DefaultCodexConfig()
 		if err != nil {
-			return UninstallOptions{}, err
+			return "", "", "", err
 		}
 	}
-	opts.CodexConfig, err = absPath(opts.CodexConfig)
+	codexConfig, err = absPath(codexConfig)
 	if err != nil {
-		return UninstallOptions{}, fmt.Errorf("resolve Codex config: %w", err)
+		return "", "", "", fmt.Errorf("resolve Codex config: %w", err)
 	}
-	return opts, nil
-}
-
-// preflightUninstallConfigs checks every selected file before any edit so
-// an uninstall over both configs cannot commit one and refuse the other.
-func preflightUninstallConfigs(opts UninstallOptions) error {
-	if opts.Agent == AgentClaude || opts.Agent == AgentBoth {
-		if err := hookfile.Check(opts.ClaudeConfig, "SessionStart"); err != nil {
-			return err
-		}
-	}
-	if opts.Agent == AgentCodex || opts.Agent == AgentBoth {
-		if err := hookfile.Check(opts.CodexConfig, "SessionStart"); err != nil {
-			return err
-		}
-	}
-	return nil
+	return agent, claudeConfig, codexConfig, nil
 }
 
 // preflightHookConfigs refuses, before any write, a config the settings
@@ -487,13 +487,14 @@ func preflightHookConfigs(opts Options) error {
 }
 
 func NormalizeOptions(opts Options) (Options, error) {
-	switch opts.Agent {
-	case "", AgentBoth:
-		opts.Agent = AgentBoth
-	case AgentClaude, AgentCodex:
-	default:
-		return Options{}, fmt.Errorf("--agent must be one of %s, %s, %s", AgentClaude, AgentCodex, AgentBoth)
+	agent, claudeConfig, codexConfig, err := normalizeAgentConfigs(opts.Agent, opts.ClaudeConfig, opts.CodexConfig)
+	if err != nil {
+		return Options{}, err
 	}
+	opts.Agent = agent
+	opts.ClaudeConfig = claudeConfig
+	opts.CodexConfig = codexConfig
+
 	if opts.ScriptPath == "" {
 		path, err := defaultScriptPath()
 		if err != nil {
@@ -516,29 +517,6 @@ func NormalizeOptions(opts Options) (Options, error) {
 	}
 	opts.BinaryPath = binaryPath
 
-	if opts.ClaudeConfig == "" {
-		path, err := DefaultClaudeConfig()
-		if err != nil {
-			return Options{}, err
-		}
-		opts.ClaudeConfig = path
-	}
-	opts.ClaudeConfig, err = absPath(opts.ClaudeConfig)
-	if err != nil {
-		return Options{}, fmt.Errorf("resolve Claude config: %w", err)
-	}
-
-	if opts.CodexConfig == "" {
-		path, err := DefaultCodexConfig()
-		if err != nil {
-			return Options{}, err
-		}
-		opts.CodexConfig = path
-	}
-	opts.CodexConfig, err = absPath(opts.CodexConfig)
-	if err != nil {
-		return Options{}, fmt.Errorf("resolve Codex config: %w", err)
-	}
 	if opts.Timeout <= 0 {
 		opts.Timeout = DefaultTimeout
 	}

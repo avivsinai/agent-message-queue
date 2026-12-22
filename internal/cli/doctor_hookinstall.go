@@ -101,10 +101,11 @@ func checkHookConfigs() doctorCheck {
 	if len(agents) > 1 {
 		remedyAgent = hookinstall.AgentBoth
 	}
-	message := strings.Join(findings, "; ") + "; remedy: amq-keepalive install-hook --agent " + remedyAgent + "; to remove the hook instead: amq-keepalive uninstall-hook --agent " + remedyAgent
+	message := strings.Join(findings, "; ") + "; remedy: amq-keepalive install-hook --agent " + remedyAgent
 	if slices.Contains(agents, hookinstall.AgentCodex) {
 		message += " (" + hookinstall.CodexRetrustNote + ")"
 	}
+	message += "; to remove the hook instead: amq-keepalive uninstall-hook --agent " + remedyAgent
 	// Surface config warnings alongside the findings rather than hiding them
 	// when one agent's config is corrupt and another needs a rewrite.
 	if len(warnings) > 0 {

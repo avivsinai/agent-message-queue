@@ -205,8 +205,8 @@ The uninstaller removes only the AMQ-owned SessionStart entries — current,
 legacy, stale, or duplicated forms — and keeps every other byte of each
 config file. All selected files are checked before the first edit, so
 `--agent both` never stops half way on a file it cannot parse. A missing
-file, or one without an AMQ entry, is left untouched. `--dry-run` prints the
-plan and writes nothing. The hook script under the keepalive home stays on
+file, or one without an AMQ entry, is left untouched. With `--dry-run`,
+`changed` means would change, and nothing is written. The hook script under the keepalive home stays on
 disk, because another agent's or a custom config may still reference it;
 remove it only when no config references it.
 
