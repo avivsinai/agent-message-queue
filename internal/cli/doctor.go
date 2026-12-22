@@ -16,8 +16,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
+	"github.com/avivsinai/agent-message-queue/internal/semver"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
-	"github.com/avivsinai/agent-message-queue/internal/update"
 )
 
 type doctorCheck struct {
@@ -1323,7 +1323,7 @@ func skillCandidatesResult(check doctorCheck, candidates []string, install strin
 		if fileExists(path) {
 			local := strings.HasPrefix(dir, ".")
 			v := skillVersion(path)
-			if cmp, ok := update.CompareVersions(v, cliVersion); ok && cmp < 0 {
+			if cmp, ok := semver.Compare(v, cliVersion); ok && cmp < 0 {
 				check.Status = "warn"
 				if local {
 					check.Message = fmt.Sprintf("installed (project-local), but its version %s is older than amq %s; update the project's copy, then restart the agent", v, cliVersion)
