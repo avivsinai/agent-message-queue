@@ -53,6 +53,7 @@ type teamOrgSeatKey struct {
 
 type teamOrgIndex struct {
 	stations     map[teamOrgSeatKey]Station
+	modelLabels  map[teamOrgSeatKey]string
 	coordinators map[string][]RosterAgent
 	inboxLinks   map[string]string
 	inboxView    bool
@@ -78,6 +79,7 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 	}
 	index := teamOrgIndex{
 		stations:     make(map[teamOrgSeatKey]Station, len(m.Stations)),
+		modelLabels:  map[teamOrgSeatKey]string{},
 		coordinators: map[string][]RosterAgent{},
 		inboxLinks:   make(map[string]string, len(m.Inbox.Items)),
 		inboxView:    teamOrgViewEnabled(m.Config, "inbox"),
@@ -86,6 +88,11 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 	}
 	for _, station := range m.Stations {
 		index.stations[teamOrgSeatKey{session: station.Session, handle: station.Handle}] = station
+	}
+	for _, session := range sessions {
+		for _, agent := range session.Agents {
+			index.modelLabels[teamOrgSeatKey{session: session.Session, handle: agent.Handle}] = agent.modelDisplay
+		}
 	}
 	for _, group := range m.Roster {
 		for _, agents := range [][]RosterAgent{group.Agents, group.Quiet} {
@@ -213,6 +220,7 @@ func teamOrgRoot(index teamOrgIndex, conversation TeamConversation) *TeamOrgNode
 		return nil
 	}
 	face := faces[0]
+	face.modelDisplay = index.modelLabels[key]
 	face.Waiting = conversation.waitingFor(agent.Session, agent.Handle)
 	node := teamOrgNodeFromFace(index, agent.Session, face)
 	return &node

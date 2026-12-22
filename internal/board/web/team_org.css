@@ -86,11 +86,11 @@
 .team-list [data-team-list-row]:has(button[aria-expanded="true"]) { background: var(--teal-wash); }
 .team-list .cell-sub { display: block; margin-top: 3px; }
 @media screen and (min-width: 1200px) {
-  .team-detail-bar { position: sticky; top: 0; z-index: 1; background: var(--surface); }
-  .team-org-workspace.is-panel-open { display: grid; grid-template-columns: minmax(0,1fr) minmax(280px,360px); align-items: start; gap: 16px; }
-  .team-org-workspace.is-panel-open .team-detail { max-height: clamp(420px,65vh,760px); overflow: auto; }
+  .team-detail-bar { position: sticky; top: -12px; z-index: 1; margin: -12px -12px 0; padding: 12px; background: var(--surface); }
 }
 @media screen and (min-width: 601px) {
+  .team-org-workspace.is-panel-open { display: grid; grid-template-columns: minmax(0,1fr) minmax(280px,360px); align-items: start; gap: 16px; }
+  .team-org-workspace.is-panel-open .team-detail { max-height: clamp(420px,65vh,760px); overflow: auto; }
   .team-org[data-team-org-enhanced="true"] .team-org-controls { display: flex; }
   .team-org[data-team-org-enhanced="true"].is-canvas .team-org-canvas-hint { display: block; }
   .team-org.is-list .team-org-canvas-frame { display: none; }

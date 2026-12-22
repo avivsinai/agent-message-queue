@@ -522,7 +522,7 @@ func writeOverviewText(w io.Writer, m Model, columns int, notice string) error {
 	writeFlowOverview(&b, m)
 	headline := fleetCostHeadline(m.Usage, m.GeneratedAt)
 	if headline == "" {
-		headline = "No token usage is recorded in this snapshot."
+		headline = noTokenUsageNote
 	}
 	fmt.Fprintln(&b, headline)
 	var gaps []string

@@ -307,14 +307,40 @@ func TestHTMLCostListsEachModelWithCostAndShare(t *testing.T) {
 	}
 }
 
-func TestHTMLCostProjectHistoryWithoutUsageShowsNote(t *testing.T) {
-	m := WithMachineHistoryStatus(Model{GeneratedAt: time.Now(), UsageState: "ready"}, true, false)
-	var page strings.Builder
-	if err := WriteHTML(&page, m, ""); err != nil {
-		t.Fatal(err)
-	}
-	// Project history must not hide the empty-usage explanation.
-	if !strings.Contains(page.String(), `<p class="request-note">No token usage is recorded in this snapshot.</p>`) {
-		t.Fatal("project-history Usage view has no empty-usage note")
+func TestHTMLCostEmptyUsageNote(t *testing.T) {
+	const sentence = "No token usage is recorded in this snapshot."
+	for _, test := range []struct {
+		name  string
+		model func(t *testing.T) Model
+		want  int
+	}{
+		{
+			name: "30 d window with 7 d usage",
+			// Review finding: PR #2837 review item 2: an unsupported window must not claim that the board has no usage.
+			model: func(t *testing.T) Model {
+				m, _ := machineHistoryFixtureModel(t)
+				m.Usage = &UsageView{Fleet: []Usage{{Window: usage.Window7d}}}
+				return WithMachineHistoryWindow(m, "30d")
+			},
+			want: 0,
+		},
+		{
+			name: "project history without usage",
+			// Review finding: PR #2837 review item 9: project history keeps one plain empty-usage explanation.
+			model: func(t *testing.T) Model {
+				return WithMachineHistoryStatus(Model{GeneratedAt: time.Now(), UsageState: "ready"}, true, false)
+			},
+			want: 1,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var page strings.Builder
+			if err := WriteHTML(&page, test.model(t), ""); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Count(page.String(), sentence); got != test.want {
+				t.Fatalf("empty-usage sentence count = %d, want %d", got, test.want)
+			}
+		})
 	}
 }

@@ -55,6 +55,51 @@ func TestTeamOrgModelLabelUsesObservationWithoutDeclaration(t *testing.T) {
 	if got, want := coder.ModelLabel, "claude-opus-5-5"; got != want {
 		t.Fatalf("chart model label = %q, want observed model %q", got, want)
 	}
+	// Review finding: PR #2837 review item 6: static Team and List views drop the observed model label.
+	rows, _ := buildTeamListRows(Model{}, org)
+	if len(rows) != 1 || rows[0].Model != "claude-opus-5-5" {
+		t.Errorf("List model label = %+v, want observed model", rows)
+	}
+	var html strings.Builder
+	m := Model{TeamPage: TeamViewPage{Sessions: []TeamSessionPage{page}, Org: org}}
+	if err := WriteHTML(&html, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(html.String(), `<span class="team-org-model">claude-opus-5-5</span>`) {
+		t.Error("static Team chart drops the observed model label")
+	}
+}
+
+func TestTeamOrgCoordinatorUsesSessionModelLabel(t *testing.T) {
+	session := TeamSessionPage{
+		Session:      "alpha",
+		Conversation: TeamConversation{Coordinator: "hub", CoordinatorStatus: "recorded", CoordinatorCount: 1},
+		Agents:       []teamAgentFace{{Handle: "hub", Role: "coordinator", ObservedModel: &ObservedModel{Model: "claude-opus-5-5"}}},
+	}
+	updateSeatModelLabels(&session, "")
+	m := Model{
+		Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{{RosterEntry: RosterEntry{
+			Session: "alpha", Handle: "hub", Role: "coordinator",
+		}}}}},
+		TeamPage: TeamViewPage{Sessions: []TeamSessionPage{session}},
+	}
+	org := buildTeamOrg(m)
+	if org == nil || org.Root == nil {
+		t.Fatalf("coordinator is missing: %+v", org)
+	}
+	// Review finding: PR #2837 review item 7: the coordinator card drops the matching session agent's model label.
+	if got, want := org.Root.ModelLabel, "claude-opus-5-5"; got != want {
+		t.Errorf("coordinator model label = %q, want %q", got, want)
+	}
+	m.TeamPage.Org = org
+	var html strings.Builder
+	if err := WriteHTML(&html, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	// Review finding: PR #2837 review item 6: the static Coordinator details drop the observed model label.
+	if !strings.Contains(html.String(), "Head of the fleet · hub · claude-opus-5-5 · alpha") {
+		t.Error("static Coordinator details drop the observed model label")
+	}
 }
 
 func TestTeamModelLabelsShareTextAndHTML(t *testing.T) {

@@ -201,23 +201,6 @@ func TestTeamOrgPreservesRawModelWithDisplayLabel(t *testing.T) {
 	if err := json.Unmarshal(raw, &fields); err != nil || fields["model_label"] != "declared display label" {
 		t.Fatalf("chart JSON = %s, %v", raw, err)
 	}
-	face.Model = ""
-	face.modelDisplay = DeclaredModelLabel(face.Model, face.ObservedModel)
-	node = teamOrgNodeFromFace(teamOrgIndex{}, "alpha", face)
-	if node.Model != "" {
-		t.Fatalf("chart model without declaration = %q, want empty", node.Model)
-	}
-	raw, err = json.Marshal(node)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fields = nil
-	if err := json.Unmarshal(raw, &fields); err != nil || fields["model_label"] != "observed/raw-model" {
-		t.Fatalf("chart JSON without declaration = %s, %v", raw, err)
-	}
-	if _, ok := fields["model"]; ok {
-		t.Fatalf("chart JSON without declaration contains model: %s", raw)
-	}
 }
 
 func TestTeamOrgUsesOneRecordedRootForAllSessions(t *testing.T) {
