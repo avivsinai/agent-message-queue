@@ -1303,7 +1303,7 @@
       if (newTeamResult) {
         newTeamResult.textContent = "New team could not be loaded. Reload the board or use amq team new.";
         newTeamResult.classList.toggle("is-error", true);
-        newTeamResult.dataset.loadFailed = "";
+        newTeamResult.classList.toggle("is-load-failure", true);
       }
     }
   }
@@ -2493,7 +2493,7 @@
     });
     var replacedNewTeam = false;
     // The outcome of a start stays readable. The note of a preview goes with the preview.
-    var teamOutcome = document.querySelector("#new-team .newteam-result:not([data-load-failed])");
+    var teamOutcome = document.querySelector("#new-team .newteam-result:not(.is-load-failure)");
     if (teamOutcome && !teamOutcome.classList.contains("is-error") && document.querySelector("#new-team [data-new-team-preview]:not([hidden])")) { teamOutcome = null; }
     currentViews.forEach(function (view, i) {
       var nextView = page.views[i];
