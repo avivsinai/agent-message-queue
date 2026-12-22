@@ -3755,7 +3755,7 @@ Options:
   -session string
         Existing session under the current project
   -stop
-        Retire a leftover wake, or stop an idle Pi seat for a --model --keep-conversation replacement
+        Retire or recover a leftover wake, or stop an idle Pi seat for a --model --keep-conversation replacement
   -wait duration
         Wait deadline for --stop wake retirement, native Pi stop, and recovery (1s..120s) (default 15s)
 ```
