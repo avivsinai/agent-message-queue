@@ -360,7 +360,7 @@ func TestEmbeddedCodexReadinessRequiresProviderExec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity, err := probeExecutableIdentityJSON(amqPath)
+	amqPath, identity, err := canonicalFile(amqPath)
 	if err != nil {
 		t.Fatal(err)
 	}
