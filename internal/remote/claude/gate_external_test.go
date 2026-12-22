@@ -11,6 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/remote/bodykey"
+	"github.com/avivsinai/agent-message-queue/internal/remote/buzzevent"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 	"github.com/avivsinai/agent-message-queue/internal/remote/machinecred"
 )
@@ -70,7 +71,15 @@ func TestExternalApprovalPairingCheckedAtSignatureReceiptAndRetry(t *testing.T) 
 			if err := event.Sign(owner); err != nil {
 				t.Fatal(err)
 			}
-			err := verify(request, dialogRequest, event, base.Add(test.received), base.Add(test.retry))
+			rawEvt, err := event.MarshalJSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			parsedEvt, err := buzzevent.Parse(rawEvt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = verify(request, dialogRequest, parsedEvt, base.Add(test.received), base.Add(test.retry))
 			if (err == nil) != test.valid {
 				t.Fatalf("verification error = %v, want valid %t", err, test.valid)
 			}
