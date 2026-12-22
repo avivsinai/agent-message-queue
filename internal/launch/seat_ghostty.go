@@ -733,7 +733,7 @@ func proveGhosttySeatReplacement(ctx context.Context, req SeatReplaceRequest, gh
 	if tErr != nil || ticket.LaunchNonce != op.SeatNonce {
 		return false, false, "", nil
 	}
-	if ticket.State != ExecutionAcknowledged {
+	if !executionProviderReady(ticket) {
 		if cnt, cErr := ghosttyBackend.countLiveTerminals(ctx, []string{newTermID}); cErr == nil && cnt == 0 {
 			return false, false, "seat_replace_exited_unconfirmed",
 				fmt.Errorf("replacement ghostty terminal %s vanished before acknowledgement (ticket=%s); rerun amq launch seat replace --session %s --handle %s to settle absent",
@@ -818,7 +818,7 @@ func finishGhosttySeatReplacement(req SeatReplaceRequest, ghosttyBackend *Ghostt
 			break
 		}
 		if ghosttyBackend.doSleep(ctx, poll) != nil || ctx.Err() != nil {
-			if ticket, tErr := LoadExecutionTicket(req.Root, op.Handle); tErr == nil && ticket.LaunchNonce == op.SeatNonce && ticket.State != ExecutionAcknowledged {
+			if ticket, tErr := LoadExecutionTicket(req.Root, op.Handle); tErr == nil && ticket.LaunchNonce == op.SeatNonce && !executionProviderReady(ticket) {
 				if idleErr := ghosttyBackend.verifyPaneIdle(req.Context, op.Handle, newTermID); idleErr == nil {
 					r.refuse("seat_replace_exited_unconfirmed",
 						fmt.Sprintf("replacement in ghostty terminal %s returned to an idle shell before acknowledgement (ticket=%s); inspect terminal %s and run amq launch seat replace --session %s --handle %s --abandon-failed if unprogressed",
@@ -870,7 +870,7 @@ func publishGhosttySeatReplacement(req SeatReplaceRequest, ghosttyBackend *Ghost
 		return r
 	}
 	ticket, tErr := LoadExecutionTicket(req.Root, op.Handle)
-	if tErr != nil || ticket.LaunchNonce != op.SeatNonce || ticket.State != ExecutionAcknowledged {
+	if tErr != nil || ticket.LaunchNonce != op.SeatNonce || !executionProviderReady(ticket) {
 		r.refuse("seat_replace_unconfirmed", "replacement execution ticket is not acknowledged")
 		return r
 	}
@@ -1070,7 +1070,7 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 			return r
 		}
 		ticket, hasTicket, tErr := loadOptionalExecutionTicket(req.Root, op.Handle)
-		if tErr != nil || !hasTicket || ticket.LaunchNonce != op.SeatNonce || ticket.State != ExecutionAcknowledged ||
+		if tErr != nil || !hasTicket || ticket.LaunchNonce != op.SeatNonce || !executionProviderReady(ticket) ||
 			ticket.GhosttySeat == nil || ticket.GhosttySeat.Layout != op.Baseline.LaunchNonce ||
 			ticket.GhosttySeat.Terminal != newTermID || ticket.GhosttySeat.Holder == nil {
 			r.refuse("seat_replace_unfinished", "published seat replacement ticket is not acknowledged; inspect execution state")
@@ -1335,7 +1335,7 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 	}
 
 	// Ticket for SeatNonce IS on disk and newTermID is in the bound window.
-	if curTicket.State == ExecutionAcknowledged {
+	if executionProviderReady(curTicket) {
 		if req.AbandonFailed {
 			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its new conversation; rerun without --abandon-failed to finalize")
 			return r

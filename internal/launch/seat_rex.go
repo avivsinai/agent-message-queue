@@ -824,7 +824,7 @@ func finishRexSeatReplacement(req SeatReplaceRequest, rexBackend *RexBackend, jo
 		ticket, tErr := LoadExecutionTicket(req.Root, op.Handle)
 		panes, pErr := rexBackend.paneProcesses(ctx, instance, session, []string{newBlockID})
 		if tErr == nil && ticket.LaunchNonce == op.SeatNonce {
-			if ticket.State == ExecutionAcknowledged {
+			if executionProviderReady(ticket) {
 				if ticket.RexSeat == nil || ticket.RexSeat.Layout != op.Baseline.LaunchNonce ||
 					ticket.RexSeat.Window != windowID || ticket.RexSeat.Block != newBlockID || ticket.RexSeat.Instance != instance {
 					r.refuse("seat_replace_unconfirmed", "replacement execution ticket rex anchor does not match replacement pane")
@@ -923,7 +923,7 @@ func publishRexSeatReplacement(req SeatReplaceRequest, rexBackend *RexBackend, j
 		return r
 	}
 	ticket, tErr := LoadExecutionTicket(req.Root, op.Handle)
-	if tErr != nil || ticket.LaunchNonce != op.SeatNonce || ticket.State != ExecutionAcknowledged {
+	if tErr != nil || ticket.LaunchNonce != op.SeatNonce || !executionProviderReady(ticket) {
 		r.refuse("seat_replace_unconfirmed", "replacement execution ticket is not acknowledged")
 		return r
 	}
@@ -1112,7 +1112,7 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 			return r
 		}
 		ticket, hasTicket, tErr := loadOptionalExecutionTicket(req.Root, op.Handle)
-		if tErr != nil || !hasTicket || ticket.LaunchNonce != op.SeatNonce || ticket.State != ExecutionAcknowledged {
+		if tErr != nil || !hasTicket || ticket.LaunchNonce != op.SeatNonce || !executionProviderReady(ticket) {
 			r.refuse("seat_replace_unfinished", "published seat replacement ticket is not acknowledged; inspect execution state")
 			return r
 		}
@@ -1345,7 +1345,7 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 	}
 
 	// newBlockID exited inside bound tab.
-	if curTicket.State == ExecutionAcknowledged {
+	if executionProviderReady(curTicket) {
 		if req.AbandonFailed {
 			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its new conversation; rerun without --abandon-failed to finalize")
 			return r

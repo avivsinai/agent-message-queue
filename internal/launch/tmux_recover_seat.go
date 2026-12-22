@@ -19,13 +19,13 @@ func embeddedCodexExecutionProven(ticket ExecutionTicket) bool {
 		return false
 	}
 	holder := ticket.SeatExecHolder()
-	return holder != nil && sameProcessHolder(*holder, *ticket.ProviderProcess)
+	return holder == nil || sameProcessHolder(*holder, *ticket.ProviderProcess)
 }
 
 // Embedded Codex has no wrapper to acknowledge after its provider exec. Its
-// matching provider and backend holders prove the same successful boundary.
+// matching holders identify its provider process, which must have left AMQ.
 func executionProviderReady(ticket ExecutionTicket) bool {
-	return ticket.State == ExecutionAcknowledged || embeddedCodexExecutionProven(ticket)
+	return ticket.State == ExecutionAcknowledged || embeddedCodexExecutionProven(ticket) && captureProviderExecConfirmed(ticket)
 }
 
 // SeatRuntimeState selects the independent evidence needed from the wake

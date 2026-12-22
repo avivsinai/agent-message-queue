@@ -581,14 +581,18 @@ func finishPathBSeatReplacement(req SeatReplaceRequest, tmuxBackend *TmuxBackend
 		return r
 	}
 
-	ctx, cancel := context.WithTimeout(req.Context, backendHealthTimeout)
+	timeout := tmuxBackend.healthTimeout
+	if timeout <= 0 {
+		timeout = backendHealthTimeout
+	}
+	ctx, cancel := context.WithTimeout(req.Context, timeout)
 	defer cancel()
 	exitedAfterAck := false
 	for {
 		ticket, tErr := LoadExecutionTicket(req.Root, op.Handle)
 		pv, pErr := tmuxBackend.paneInspection(ctx, newPaneID)
 		if tErr == nil && ticket.LaunchNonce == op.SeatNonce {
-			if ticket.State == ExecutionAcknowledged {
+			if executionProviderReady(ticket) {
 				if ticket.TmuxPane != nil && (ticket.TmuxPane.LayoutNonce != op.Baseline.LaunchNonce || ticket.TmuxPane.Pane != newPaneID) {
 					r.refuse("seat_replace_unconfirmed", "replacement execution ticket tmux anchor does not match replacement pane")
 					return r
@@ -686,7 +690,7 @@ func publishPathBSeatReplacement(req SeatReplaceRequest, tmuxBackend *TmuxBacken
 		return r
 	}
 	ticket, tErr := LoadExecutionTicket(req.Root, op.Handle)
-	if tErr != nil || ticket.LaunchNonce != op.SeatNonce || ticket.State != ExecutionAcknowledged {
+	if tErr != nil || ticket.LaunchNonce != op.SeatNonce || !executionProviderReady(ticket) {
 		r.refuse("seat_replace_unconfirmed", "replacement execution ticket is not acknowledged")
 		return r
 	}
@@ -883,7 +887,7 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 			return r
 		}
 		ticket, hasTicket, tErr := loadOptionalExecutionTicket(req.Root, op.Handle)
-		if tErr != nil || !hasTicket || ticket.LaunchNonce != op.SeatNonce || ticket.State != ExecutionAcknowledged {
+		if tErr != nil || !hasTicket || ticket.LaunchNonce != op.SeatNonce || !executionProviderReady(ticket) {
 			r.refuse("seat_replace_unfinished", "published seat replacement ticket is not acknowledged; inspect execution state")
 			return r
 		}
@@ -1072,7 +1076,7 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 		r.refuse("ticket_unverified", tErr.Error())
 		return r
 	}
-	if hasTicket && ticket.LaunchNonce == op.SeatNonce && ticket.State == ExecutionAcknowledged {
+	if hasTicket && ticket.LaunchNonce == op.SeatNonce && executionProviderReady(ticket) {
 		if req.AbandonFailed {
 			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its conversation; rerun without --abandon-failed to finalize")
 			return r
