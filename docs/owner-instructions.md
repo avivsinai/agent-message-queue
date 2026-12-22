@@ -470,8 +470,7 @@ replacements, and withdrawals without a format migration. Canonical owner
 copies are outbox-only. Unlike an interactive self-send, the import creates
 no owner inbox copy or unread owner mail. An import reads the mailbox files,
 not the board snapshot, so a prune on the board does not change a later
-replay. When the mailbox no longer has the stored order but its S number is
-still taken, the import refuses with `duplicate_number` and writes nothing.
+replay.
 
 The explicit digest-checked import from an owner terminal is the owner act,
 with the same authority as `amq send --me user`. The board can withdraw or
