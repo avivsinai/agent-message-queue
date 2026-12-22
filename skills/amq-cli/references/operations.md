@@ -403,7 +403,7 @@ quiescent boundary, preserving PID, terminal ownership, and unread messages.
 Use `wake check --json --json-schema=2` to inspect `self_upgrade`; a failed
 upgrade candidate is attempted at most once per candidate within one wake
 generation, bounded to the 8 most recent distinct candidates, and a new
-generation resets that refusal memory. `--no-self-upgrade` and `AMQ_WAKE_NO_SELF_UPGRADE=1` disable
+generation resets that refusal memory. `--no-self-upgrade`, `AMQ_NO_SELF_UPGRADE=1`, and legacy `AMQ_WAKE_NO_SELF_UPGRADE=1` disable
 this only for the launched wake. Ownerless, keepalive, repair, destructive
 interrupt, arbitrary-inject, and pinned-path wakes remain manual.
 
