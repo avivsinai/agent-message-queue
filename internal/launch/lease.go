@@ -535,7 +535,7 @@ func InspectHolder(h HolderIdentity) (LeaseState, string) {
 	if h.PID <= 0 {
 		return LeaseUnverified, "holder has no pid"
 	}
-	if h.PIDNamespace != pidNamespace() {
+	if HolderFromOtherNamespace(h) {
 		return LeaseUnverified, "holder pid was read in another pid namespace"
 	}
 	return classifyHolder(h, inspectProcess(h.PID))

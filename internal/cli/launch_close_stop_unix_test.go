@@ -492,10 +492,11 @@ func TestLaunchCloseRefusesSeatThatOutlivedItsPane(t *testing.T) {
 func TestLaunchCloseOtherNamespaceNamesContainer(t *testing.T) {
 	backend := &fakeCloseStopBackend{}
 	root, pinned, binding := setupCloseStopSession(t, "collab", "coder", backend)
-	holder, _ := startCloseStopSeat(t)
-	// Force the holder into another pid namespace: InspectHolder then reports
-	// unverified ("holder pid was read in another pid namespace"), never stale.
-	holder.PIDNamespace = holder.PIDNamespace + "-other"
+	// A fixed holder in another pid namespace: InspectHolder returns at the
+	// namespace gate without inspecting the pid, so no live process is needed.
+	// The namespace value differs from any real one (a Linux inode number, or
+	// empty on macOS/other), so the holder always reads as from another namespace.
+	holder := launch.HolderIdentity{PID: 424242, ProcessStart: "start", BootID: "boot", PIDNamespace: "another-namespace"}
 	writeCloseStopTicket(t, root, pinned, binding, "coder", launch.ClaudeProvider, holder)
 
 	out, _, err := captureEnvOutput(t, func() error {
