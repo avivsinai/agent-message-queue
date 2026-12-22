@@ -290,6 +290,8 @@ func definiteModelReplacementRefusal(q board.AnswerRequest, reason string) (stri
 		return "This live seat cannot change model yet. Exit the seat, then retry.", true
 	case "wake_retire_unsupported":
 		return "This seat's wake is run by another program. Stop that wake, then retry.", true
+	case "seat_ownership_unverified":
+		return "AMQ cannot prove which program this seat runs. Exit the seat, then retry.", true
 	case "stop_unsupported_provider":
 		return "This seat's program cannot be stopped from the board. Exit the seat, then retry.", true
 	case "seat_live_or_unverified":
