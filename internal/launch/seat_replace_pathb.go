@@ -799,6 +799,9 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 	r.Target.PreviousResource = op.OldResource
 	r.Target.Resource = op.NewResource
 	r.SiblingsUntouched = siblingHandlesSorted(op.Baseline, op.Handle)
+	if refuseFailedSeatWithoutAbandon(req, op, &r) {
+		return r
+	}
 
 	curBinding, hasBinding, bErr := loadOptionalBinding(req.Root)
 	if bErr != nil {
@@ -1099,7 +1102,7 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 
 	if deadView != nil && !req.AbandonFailed {
 		remedy := fmt.Sprintf("replacement pane %s exited unconfirmed", newPaneID)
-		if hasTicket && ticket.LaunchNonce == op.SeatNonce && ticket.State == ExecutionPending {
+		if hasTicket && ticket.LaunchNonce == op.SeatNonce && FailedSeatTicketAbandonable(ticket, op.SeatNonce) {
 			remedy += fmt.Sprintf("; inspect pane %s and run amq launch seat replace --session %s --handle %s --abandon-failed to settle target only (siblings stay untouched)", newPaneID, req.Session, op.Handle)
 		} else {
 			remedy += "; inspect preserved evidence and conversation before reconciling"
@@ -1195,7 +1198,7 @@ func rollbackPathBIntent(req SeatReplaceRequest, tmuxBackend *TmuxBackend, journ
 		r.refuse("seat_replace_unfinished", fmt.Sprintf("old pane %s is not confirmed globally absent", oldPaneID))
 		return r
 	}
-	if err := restoreAttemptSnapshots(req.Root, lease, op.Handle, op.SeatNonce, op.PriorTicket, op.PriorConversation); err != nil {
+	if err := restoreAttemptSnapshots(req.Root, lease, op.Handle, op.SeatNonce, op.PriorTicket, op.PriorConversation, false); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}
@@ -1242,7 +1245,7 @@ func promoteDiscoveredPathBJournal(req SeatReplaceRequest, journal LaunchJournal
 func settleFailedPathBSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, journal LaunchJournal, newPaneID string, deadView *tmuxSeatView, ticket ExecutionTicket, hasTicket bool, disposition string, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
 	// Joint unprogressed admissibility check: NEVER discard progressed provider evidence.
-	if !hasTicket || ticket.LaunchNonce != op.SeatNonce || ticket.State != ExecutionPending {
+	if !hasTicket || ticket.LaunchNonce != op.SeatNonce || !seatTicketAbandonable(ticket, op.SeatNonce) {
 		reason := "seat_replace_unfinished"
 		if req.AbandonFailed {
 			reason = "seat_replace_progressed_evidence"
@@ -1328,7 +1331,7 @@ func settleFailedPathBSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, jou
 		return r
 	}
 	liveTicket, hasLiveTicket, tErr := loadOptionalExecutionTicket(req.Root, op.Handle)
-	if tErr != nil || !hasLiveTicket || liveTicket.LaunchNonce != op.SeatNonce || liveTicket.State != ExecutionPending {
+	if tErr != nil || !hasLiveTicket || liveTicket.LaunchNonce != op.SeatNonce || !seatTicketAbandonable(liveTicket, op.SeatNonce) {
 		r.refuse("seat_replace_progressed_evidence", "replacement ticket changed before lock acquisition; preserving evidence untouched")
 		return r
 	}

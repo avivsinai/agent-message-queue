@@ -60,13 +60,11 @@ func TestLaunchSeatAddRealGhosttyDirectAndRoleHooks(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and executes the real amq binary")
 	}
-	repo, err := cliTestRepoRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
 	binDir := t.TempDir()
 	amqBinary := filepath.Join(binDir, "amq")
-	buildTestAMQ(t, repo, amqBinary)
+	if err := os.Link(sharedTestAMQ(t), amqBinary); err != nil {
+		t.Fatal(err)
+	}
 	processGroups := writeSeatAddFakeGhostty(t, binDir)
 	t.Cleanup(func() { stopSeatAddFakeTerminalProcesses(t, processGroups) })
 	project := t.TempDir()

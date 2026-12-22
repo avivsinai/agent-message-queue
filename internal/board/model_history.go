@@ -1,55 +1,25 @@
 package board
 
 import (
-	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 )
 
 // NormalizeModelID trims outer whitespace and lowercases an ID, removes one
 // trailing context tag, and removes a known provider prefix. It does not
 // translate an ID into a different model version.
-func NormalizeModelID(model string) string {
-	model = strings.ToLower(strings.TrimSpace(model))
-	if open := strings.LastIndex(model, "["); open > 0 && strings.HasSuffix(model, "]") {
-		tag := model[open+1 : len(model)-1]
-		if tag != "" && !strings.ContainsAny(tag, "[]") {
-			model = strings.TrimSpace(model[:open])
-		}
-	}
-	// SHORTCUT: small provider-prefix table, one line per new provider.
-	for _, prefix := range []string{"anthropic/", "openai/"} {
-		model = strings.TrimPrefix(model, prefix)
-	}
-	return model
-}
+func NormalizeModelID(model string) string { return boardcontract.NormalizeModelID(model) }
 
 // SameModel compares normalized model IDs. A declared Claude alias and a
 // native full ID in its family describe the same model; other IDs compare
 // exactly. Two full IDs never collapse into a family or prefix match.
-func SameModel(a, b string) bool {
-	a, b = NormalizeModelID(a), NormalizeModelID(b)
-	if a == "" || b == "" {
-		return false
-	}
-	if a == b {
-		return true
-	}
-	// SHORTCUT: fixed alias family table; a new family needs one line.
-	switch a {
-	case "opus", "sonnet", "haiku", "fable":
-		return strings.HasPrefix(b, "claude-"+a+"-")
-	}
-	switch b {
-	case "opus", "sonnet", "haiku", "fable":
-		return strings.HasPrefix(a, "claude-"+b+"-")
-	}
-	return false
-}
+func SameModel(a, b string) bool { return boardcontract.SameModel(a, b) }
 
 const (
-	ModelConfirmed           = "confirmed"
-	ModelDeclaredUnconfirmed = "declared_unconfirmed"
-	ModelUnknown             = "unknown"
+	ModelConfirmed           = boardcontract.ModelConfirmed
+	ModelDeclaredUnconfirmed = boardcontract.ModelDeclaredUnconfirmed
+	ModelUnknown             = boardcontract.ModelUnknown
 )
 
 // ModelAttributionUsable limits rate denominators to known model evidence.

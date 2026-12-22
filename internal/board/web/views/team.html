@@ -11,12 +11,12 @@
     <h2 id="team-org-heading">Team chart</h2>
     <p class="team-org-summary" data-team-org-summary></p>
     <div class="team-org-controls" role="group" aria-label="Team chart controls">
-      <button type="button" data-team-org-mode="canvas" aria-pressed="true">Canvas</button>
-      <button type="button" data-team-org-mode="list" aria-pressed="false">List</button>
-      <button type="button" data-team-org-zoom="out" aria-label="Zoom out">−</button>
+      <button type="button" class="btn small" data-team-org-mode="canvas" aria-pressed="true">Canvas</button>
+      <button type="button" class="btn small" data-team-org-mode="list" aria-pressed="false">List</button>
+      <button type="button" class="btn small" data-team-org-zoom="out" aria-label="Zoom out">−</button>
       <span class="team-org-percent" data-team-org-percent>100%</span>
-      <button type="button" data-team-org-zoom="in" aria-label="Zoom in">+</button>
-      <button type="button" data-team-org-fit>Fit</button>
+      <button type="button" class="btn small" data-team-org-zoom="in" aria-label="Zoom in">+</button>
+      <button type="button" class="btn small" data-team-org-fit>Fit</button>
     </div>
     <p class="team-org-canvas-hint" id="team-org-canvas-hint">Drag or focus the frame and use arrow keys to pan. Control or Command + wheel or pinch to zoom. On the focused frame, + and - zoom and 0 fits. Use the buttons for zoom, Fit, Canvas, and List.</p>
     <div class="team-org-canvas-frame" id="team-org-canvas" role="group" aria-label="Team chart canvas" aria-describedby="team-org-canvas-hint" data-team-org-frame>
@@ -66,8 +66,8 @@
     {{if .CloseOutcome}}<div class="session-launch" data-close-outcome="{{.CloseOutcome}}" data-session="{{.Session}}">
       <span class="session-launch-state">{{.LaunchState}}</span>{{if and (eq .CloseOutcome "action_required") (not .ResumeAction)}} <span class="session-launch-reason">waiting for the team to exit</span>{{end}}
       {{if $.WriteToken}}
-        {{with .CloseAction}}{{if .Enabled}}<button type="button" data-launch-start="close.session" data-session="{{.Session}}" data-generation="{{.Generation}}">Close team</button>{{else if .LeadHandle}}<button type="button" data-ask-close data-session="{{.Session}}" data-lead="{{.LeadHandle}}">Ask the lead to close team</button>{{else}}<span class="session-launch-reason">{{.Reason}}</span>{{end}}{{end}}
-        {{with .ResumeAction}}<button type="button" data-launch-start="resume.session" data-session="{{.Session}}" data-generation="{{.Generation}}" {{if not .Enabled}}disabled title="{{.Reason}}"{{end}}>Resume team</button>{{if .Reason}}<span class="session-launch-reason">{{.Reason}}</span>{{end}}{{end}}
+        {{with .CloseAction}}{{if .Enabled}}<button type="button" class="btn small" data-launch-start="close.session" data-session="{{.Session}}" data-generation="{{.Generation}}">Close team</button>{{else if .LeadHandle}}<button type="button" class="btn small" data-ask-close data-session="{{.Session}}" data-lead="{{.LeadHandle}}">Ask the lead to close team</button>{{else}}<span class="session-launch-reason">{{.Reason}}</span>{{end}}{{end}}
+        {{with .ResumeAction}}<button type="button" class="btn small" data-launch-start="resume.session" data-session="{{.Session}}" data-generation="{{.Generation}}" {{if not .Enabled}}disabled title="{{.Reason}}"{{end}}>Resume team</button>{{if .Reason}}<span class="session-launch-reason">{{.Reason}}</span>{{end}}{{end}}
         <span class="session-launch-result" role="status" aria-live="polite"></span>
       {{end}}
     </div>{{end}}
@@ -95,9 +95,9 @@
               {{if and (eq .State "unknown") .Why}}<span class="team-model">{{.Why}}</span>{{end}}
             </div>
             <div class="team-agent-side"><span class="station-word station-{{if .Waiting}}waits{{else}}{{.State}}{{end}}"><span aria-hidden="true">{{if .Waiting}}●{{else}}{{.Glyph}}{{end}}</span> {{teamAgentState .}}</span>{{if $.WriteToken}}{{template "model-change-toggle" .}}{{end}}
-              {{if and $.WriteToken (not $.AnswerNotice) (canRemoveCoder $team .)}}<button type="button" class="coders-change-open team-coder-remove" data-coder-remove data-session="{{$team.Session}}" data-handle="{{.Handle}}">Ask to remove {{.Handle}}</button>{{end}}</div>
+              {{if and $.WriteToken (not $.AnswerNotice) (canRemoveCoder $team .)}}<button type="button" class="btn small ghost coders-change-open team-coder-remove" data-coder-remove data-session="{{$team.Session}}" data-handle="{{.Handle}}">Ask to remove {{.Handle}}</button>{{end}}</div>
           </div>
-          {{if and $.WriteToken (not $.AnswerNotice) (canRemoveCoder $team .)}}<div class="team-coder-remove-feedback" data-coder-remove-area><span data-coder-remove-result role="status" aria-live="polite" hidden></span> <button type="button" class="copy" data-coder-remove-thread hidden>Copy thread command</button> <button type="button" class="coders-change-open" data-coder-remove-retry hidden>Ask again</button></div>{{end}}
+          {{if and $.WriteToken (not $.AnswerNotice) (canRemoveCoder $team .)}}<div class="team-coder-remove-feedback" data-coder-remove-area><span data-coder-remove-result role="status" aria-live="polite" hidden></span> <button type="button" class="btn small copy" data-coder-remove-thread hidden>Copy thread command</button> <button type="button" class="btn small coders-change-open" data-coder-remove-retry hidden>Ask again</button></div>{{end}}
           {{if $.WriteToken}}{{template "model-change-panel" .}}{{end}}</div>{{end}}
           {{if eq (teamCoderCount $team.Agents) 0}}<p class="team-small team-no-coders">No coders yet.</p>{{end}}
         </section>
@@ -127,8 +127,8 @@
         {{if and $.WriteToken $team.OwnerSendSession $team.OwnerSendHandle}}<section class="team-compose owner-send" aria-label="Message {{$team.Name}}">
           <form class="composer" data-owner-send-form data-session="{{$team.OwnerSendSession}}" data-handle="{{$team.OwnerSendHandle}}" data-owner-send-max-bytes="{{$.OwnerSendMaxBytes}}" data-owner-send-limit="{{$.AnswerLimit}}">
             <label class="sr-only" for="team-message-text-{{$team.OwnerSendSession}}">Message to the team lead</label><textarea id="team-message-text-{{$team.OwnerSendSession}}" class="composer-text" rows="1" required data-owner-send-text placeholder="Message {{$team.Name}}. The lead records it, then passes it on."></textarea>
-            <div class="composer-row"><span class="team-pill">To: lead</span><input type="hidden" data-owner-send-kind value="todo"><button class="composer-send" type="submit">Send</button></div>
-            <p class="owner-send-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="copy">Copy thread command</button></div>
+            <div class="composer-row"><span class="team-pill">To: lead</span><input type="hidden" data-owner-send-kind value="todo"><button class="btn small primary composer-send" type="submit">Send</button></div>
+            <p class="owner-send-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="btn small copy">Copy thread command</button></div>
           </form>
         </section>{{end}}
       </section>
@@ -141,13 +141,13 @@
       {{if and $.WriteToken .OwnerSend}}<details class="owner-send item-details"><summary>Message {{.Handle}}</summary><form data-owner-send-form data-session="{{.OwnerSendSession}}" data-handle="{{.Handle}}" data-owner-send-max-bytes="{{$.OwnerSendMaxBytes}}" data-owner-send-limit="{{$.AnswerLimit}}">
         <label>Kind<select data-owner-send-kind><option value="todo">Message</option><option value="question">Request</option></select></label>
         <label>Text<textarea rows="4" required data-owner-send-text></textarea></label>
-        <button type="submit">Send</button><p class="owner-send-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="copy">Copy thread command</button></div>
+        <button type="submit" class="btn small primary">Send</button><p class="owner-send-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="btn small copy">Copy thread command</button></div>
       </form></details>{{end}}
     </article>{{end}}
   </section>{{end}}
   {{if .UsageRoster}}<details class="item-details team-usage"><summary>Seat usage</summary><div class="detail-content">{{range .UsageRoster}}{{template "crew" .}}{{end}}</div></details>{{end}}
   {{if .RemovableWorktrees}}<details class="item-details removable-worktrees"><summary>Removable worktrees</summary><div class="detail-content"><p>Only merged, clean worktrees are listed. Check the branch before running a command.</p>
-    <ul class="removable-worktrees">{{range .RemovableWorktrees}}<li><span class="worktree-path">{{.Label}}</span> · <span class="worktree-seat">{{if .Seat}}added by {{.Seat}}{{else}}seat unknown{{end}}</span> · {{if .Command}}<code class="worktree-cmd">{{.Command}}</code> <span class="worktree-seat">(Run from the project folder)</span> <button type="button" class="copy" data-command="{{.Command}}" aria-label="Copy remove command for {{.Label}}">Copy</button>{{else}}<span class="worktree-note">{{.Reason}}</span>{{end}}</li>{{end}}</ul>
+    <ul class="removable-worktrees">{{range .RemovableWorktrees}}<li><span class="worktree-path">{{.Label}}</span> · <span class="worktree-seat">{{if .Seat}}added by {{.Seat}}{{else}}seat unknown{{end}}</span> · {{if .Command}}<code class="worktree-cmd">{{.Command}}</code> <span class="worktree-seat">(Run from the project folder)</span> <button type="button" class="btn small copy" data-command="{{.Command}}" aria-label="Copy remove command for {{.Label}}">Copy</button>{{else}}<span class="worktree-note">{{.Reason}}</span>{{end}}</li>{{end}}</ul>
   </div></details>{{end}}
 </section>
 {{end}}

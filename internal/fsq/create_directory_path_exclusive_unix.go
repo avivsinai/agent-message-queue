@@ -11,8 +11,6 @@ import (
 	"strconv"
 
 	"golang.org/x/sys/unix"
-
-	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 // AfterCreateDirectoryPathExclusiveLstatNotExistForTest runs after a missing
@@ -33,7 +31,7 @@ func CreateDirectoryPathExclusive(path string) (*DeliveryRoot, error) {
 		return nil, fmt.Errorf("resolve directory path %q: %w", path, err)
 	}
 	abs = filepath.Clean(abs)
-	release, err := zapfence.Guard(abs)
+	release, err := guardWrite(abs)
 	if err != nil {
 		return nil, err
 	}

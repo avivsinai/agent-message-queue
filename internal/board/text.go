@@ -115,7 +115,11 @@ func deadlineDistance(due, now time.Time) string {
 // page: the header's snapshot-time format, so a page opened on another
 // machine reads the same zone word and cannot misread the due time.
 func clockWords(t time.Time) string {
-	return t.Local().Format("Jan 2, 15:04 MST")
+	return clockWordsIn(t, time.Local)
+}
+
+func clockWordsIn(t time.Time, zone *time.Location) string {
+	return t.In(zone).Format("Jan 2, 15:04 MST")
 }
 
 func requestDeadlineAt(r Request, now time.Time) string {

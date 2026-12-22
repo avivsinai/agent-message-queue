@@ -1,8 +1,6 @@
 package cli
 
 import (
-	"strings"
-
 	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 )
 
@@ -37,18 +35,6 @@ func Run(args []string, version string) error {
 		return runCodexNotify(args[1:])
 	}
 
-	// Zap is a companion front door, not an amq subcommand tree. Dispatch at
-	// the command boundary so its tail is never parsed or stripped by amq.
-	// Leading amq globals remain amq's; everything after zap is opaque.
-	for i, arg := range args {
-		if arg != "--no-update-check" && !strings.HasPrefix(arg, "--no-update-check=") {
-			if arg == "zap" {
-				return runZap(args[i+1:])
-			}
-			break
-		}
-	}
-
 	args, noUpdate := stripNoUpdateCheckArgs(args)
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		return printUsageRegistry()
@@ -58,6 +44,9 @@ func Run(args []string, version string) error {
 	}
 	if isVersionArg(args[0]) {
 		return printVersion(version)
+	}
+	if err, removed := matchRemovedCommand(args); removed {
+		return err
 	}
 
 	startUpdateNotifier(args[0], version, noUpdate)
@@ -69,11 +58,6 @@ func Run(args []string, version string) error {
 	// completion has nil Handler in registry (init cycle), dispatch directly.
 	if args[0] == "completion" {
 		return runCompletion(args[1:])
-	}
-	// Removed commands (bead agent-message-queue-32u3.3) refuse before
-	// registry dispatch: they stay out of help output entirely.
-	if args[0] == "integration" {
-		return runIntegration(args[1:])
 	}
 
 	cmd := findCommand(args[0])
@@ -100,6 +84,9 @@ func Run(args []string, version string) error {
 func routeHelp(path []string) error {
 	if len(path) == 0 {
 		return printUsageRegistry()
+	}
+	if err, removed := matchRemovedCommand(path); removed {
+		return err
 	}
 
 	// Special-case completion (nil Handler in registry due to init cycle).

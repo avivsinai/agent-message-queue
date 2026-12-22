@@ -244,7 +244,7 @@ func TestOwnerAuditHTMLHasOneChoiceGroupPerFinding(t *testing.T) {
 		count    int
 	}{
 		{"data-owner-audit data-reviewed-event", 1}, {`class="audit-finding"`, 2}, {`data-audit-disposition=`, 6},
-		{`<button type="button" data-audit-submit`, 1}, {"data-audit-decline hidden", 1}, {`<details class="own-words"`, 0},
+		{`<button type="button" class="btn primary" data-audit-submit`, 1}, {"data-audit-decline hidden", 1}, {`<details class="own-words"`, 0},
 	} {
 		if got := strings.Count(body, tc.fragment); got != tc.count {
 			t.Errorf("HTML has %d of %q, want %d\n%s", got, tc.fragment, tc.count, body)

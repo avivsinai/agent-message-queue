@@ -220,10 +220,12 @@ each refresh; a refused edit keeps the last good value.
 
 `retro_mail` in `~/.amq/board.json` or `.amq/board.json` controls owner mail
 for a scheduled Retro. The default is `false`. Set it to `true` to send one
-notice after a successful scheduled run. Manual **Run now** requests never
-send mail and never move the schedule anchor. Board sync and serve reload this
-setting with the rest of the board configuration. A `retro_mail` value refused
-at start leaves mail off. A refused later edit keeps the last good value.
+notice after a successful scheduled run. The schedule runs every Sunday at
+06:30 in the owner's time zone and measures the previous seven days. Manual
+**Run now** requests never send mail and never move the schedule anchor. Board
+sync and serve reload this setting with the rest of the board configuration. A
+`retro_mail` value refused at start leaves mail off. A refused later edit
+keeps the last good value.
 Retro configuration warnings appear on **Work > Retro** under serve. Under
 `sync --watch`, each changed warning produces one log line.
 
@@ -434,25 +436,44 @@ remote snapshot. Transcript history lives under `history-v1/`:
   can be retried by a later HTTP probe. The view uses its size and nanosecond
   modification time to avoid unchanged reads and repeated directory opens.
   It never reads transcripts, history indexes, prices, or provider processes
-  for this view.
+  for this view. Collection-pass metadata stays in the history journal, not
+  the view; serving joins it to the verified document. Older views containing
+  a pass remain readable, but their embedded pass is ignored.
   The derived document is not a plan-facts result, project snapshot, or
   sync/remote payload.
 - The independent history journal records `history_publish.at` for each
   publication attempt, including a healthy refresh that leaves `view.json`
   unchanged. Its `error_code` is `history_write` after a failed document
-  write and empty after a successful attempt. A failed document write retains
-  the last good document and last-pass summary. Journal validation admits only
-  those outcomes; an unreadable or unwritable journal is not replaced.
+  write and empty after a successful attempt. On a failed attempt,
+  `history_publish.verified_at` carries forward the last healthy publication
+  time (from the previous healthy `at` or previous failed `verified_at`,
+  omitted when no earlier healthy time is known) so serving keeps that anchor
+  across consecutive failed passes and restarts; a healthy attempt omits
+  `verified_at`. Journal validation admits only those outcomes; an unreadable
+  or unwritable journal is not replaced. A failed document write retains the
+  last good document; the pass summary always comes from the journal. Serving
+  anchors the projection at the later of the document's source time and the
+  last healthy publication verified together with a valid document, without
+  rewriting the document. A later failed write, corrupt document read, or
+  failed journal read keeps that last verified publication anchor (without
+  advancing to a failed attempt or to a newer journal read next to an
+  unreadable document) while marking retained figures STALE and recording the
+  failure. If `serve` has seen no healthy publication and the journal gives no
+  healthy time (it is missing, unreadable, was set aside and rebuilt — including
+  while that recovery pass still runs — or an older `watch` wrote a failed
+  attempt without `verified_at`), serving anchors at the document's
+  `source_time`, marked STALE (an unreadable document with no cached snapshot
+  produces no figures).
   Serving also detects journal changes through a size/nanosecond timestamp
   probe and reads the bounded metadata when needed. A validated document whose
   stamp is unchanged is reused, not decoded again. The rendered view carries
   publication age and error state. An attempt older than twice the ten-minute
   publication cadence is overdue, while a failed write/read reports its
-  normalized error code. After a failed write or document read, the displayed
-  age comes from the retained document's `source_time`; the journal attempt
-  time remains separate. Either marks retained figures STALE and records the
-  cause in History status. These history-local states never change plan-facts
-  results.
+  normalized error code. After a failed write or read, the displayed age comes
+  from that retained verified anchor (or the document's `source_time` when no
+  healthy time is known); the journal attempt time remains separate. Either
+  marks retained figures STALE and records the cause in History status. These
+  history-local states never change plan-facts results.
 - To clear derived history, stop usage collectors and remove `history-v1/`.
   The next watch pass rebuilds it from surviving source transcripts, capped as
   above. This reset permanently discards retained history for deleted
@@ -513,69 +534,30 @@ Launch trust lives in `~/.amq/state/launch`, keyed by the canonical path and
 file ID of the project and session root. While the legacy platform directory
 `<legacy>/launch` exists, it is authoritative and `~/.amq/state/launch` is
 inert, so old and new binaries share one record set. `<legacy>` is
-`$XDG_STATE_HOME/amq`, else the user configuration directory on macOS and
-Windows, else `~/.local/state/amq`. `XDG_STATE_HOME` does not move `~/.amq`.
+`$XDG_STATE_HOME/amq` when that variable is set, else
+`~/Library/Application Support/amq/state` on macOS, `%AppData%\amq\state` on
+Windows, and `~/.local/state/amq` on Linux. `XDG_STATE_HOME` does not move
+`~/.amq`.
+
+An existing `<legacy>/launch` stays in use, and no move is needed. Do not
+delete it: `~/.amq/state/launch` then becomes active and can hold older trust
+grants.
 
 Old records keyed by device number are neither read nor deleted: a reboot can
-renumber a device, so the first new launch asks for trust once. Running
-`amq doctor --migrate-home` moves `<legacy>/launch` to `~/.amq/state/launch`
-in one rename; `--dry-run` shows the plan first. See
-[Migration safety](#migration-safety).
-
-## Migration safety
-
-`amq doctor --migrate-home` also moves the keepalive home. Check the dry run,
-stop the supervisor without uninstalling it, stop amq-remote and every
-keepalive process, and upgrade or remove every binary the dry run names:
-
-```sh
-launchctl bootout gui/$(id -u)/io.github.avivsinai.amq-keepalive
-launchctl bootout gui/$(id -u)/io.github.avivsinai.amq-remote
-amq doctor --migrate-home --dry-run
-amq doctor --migrate-home
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.avivsinai.amq-remote.plist
-```
-
-On Linux use `systemctl --user stop|start amq-remote.service`; restart a
-keepalive supervisor with no `--registry`, or with
-`--registry ~/.amq/keepalive/registry.json`. Programs embedding `launchapi`
-cannot be checked: one below the version floor recreates the legacy directory
-and triggers another trust prompt.
-
-Checks and moves are independent for launch trust and keepalive. Fix and rerun
-the part that the command's per-part JSON results report as refused; exit 6
-can accompany a completed move of the other part. Preflight blockers prevent
-that part from starting; a failure while applying a part can leave completed
-steps in place. Use that part's status and completed-step list to guide the
-rerun. Binary version checks read the file on `PATH`
-without executing it; an unreadable version refuses. Any amq-keepalive or
-amq-remote process, at any version, blocks the move, as do a loaded service,
-a held lock, a mismatched supervisor plist or symlink, a lower-floor executable
-on `PATH` or in a service or hook, or a move across filesystems. An interrupted
-move resumes on rerun; a recreated registry is removed only when it is empty
-and no process holds its lock files. If both launch directories exist, remove
-only `~/.amq/state/launch` and migrate again, accepting new trust prompts for
-the projects it holds; never delete `<legacy>/launch`. Avoid launches during
-migration because an old process can recreate that conflict.
+renumber a device, so the first new launch asks for trust once.
 
 ## Keepalive home
 
 `amq-keepalive` keeps its registry, hook script, hook log and adapter state in
-`~/.amq/keepalive`. The legacy `~/.amq-keepalive` remains authoritative until
-`amq doctor --migrate-home` moves it in one rename, as described in
-[Migration safety](#migration-safety). A symlink or non-directory at either
-path is refused. If both exist, every default-path command refuses until one
-is removed; a supervisor explicitly started with `--registry` keeps its own
-path.
-
-The migration rewrites `--registry` in the supervisor plist and the
-SessionStart hooks in `$CLAUDE_CONFIG_DIR/settings.json` (default
-`~/.claude/settings.json`) and `$CODEX_HOME/hooks.json` (default
-`~/.codex/hooks.json`). An installed, stopped supervisor is bootstrapped only
-when the home moved or the plist was rewritten. Otherwise the command prints any needed manual start
-instruction. Registered seats and their wakes do not change. Follow that
-instruction and start amq-remote again after the move, without running
-`amq-keepalive uninstall` first because that removes the plist.
+`~/.amq/keepalive`. An existing `~/.amq-keepalive` stays in use instead, and no
+move is needed. A symlink or non-directory at either path is refused. If both
+exist, every default-path command refuses and names the directory to remove;
+check first that its registry has no entries that you need:
+`amq-keepalive doctor --registry ~/.amq-keepalive/registry.json`. If the
+directory comes back, an older `amq-keepalive` or a supervisor started with
+that `--registry` still uses it: upgrade the binary, or remove the directory
+and run `amq-keepalive install-launchd` again on macOS. A supervisor
+explicitly started with `--registry` keeps its own path.
 
 ## Darwin wake restart stages
 

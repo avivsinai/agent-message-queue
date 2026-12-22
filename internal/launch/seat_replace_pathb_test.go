@@ -737,50 +737,90 @@ func TestReplaceSeatPathBCrashRecoveryMatrix(t *testing.T) {
 		}
 	})
 
-	t.Run("vanished_unprogressed_replacement_settles_absent_and_abandon_failed", func(t *testing.T) {
-		for _, abandonFlag := range []bool{false, true} {
+	t.Run("vanished_pending_replacement_settles_absent_and_failed_replacement_can_be_abandoned", func(t *testing.T) {
+		for _, abandoned := range []bool{false, true} {
 			name := "default-settle-absent"
-			if abandonFlag {
+			if abandoned {
 				name = "abandon-failed"
 			}
 			t.Run(name, func(t *testing.T) {
-				f := newPathBSeatFixture(t, false)
+				f := newPathBSeatFixture(t, abandoned)
 				priorConv, err := LoadConversation(f.req.Root, "coder")
 				if err != nil {
 					t.Fatal(err)
 				}
-				// Replacement window vanishes immediately without acknowledging.
 				f.onNewWindow = func(pane, _, _ string) {
 					f.mu.Lock()
-					delete(f.panes, pane)
+					if abandoned {
+						f.panes[pane].dead = true
+						f.panes[pane].deadTime = "1700000000"
+					} else {
+						delete(f.panes, pane)
+					}
 					f.mu.Unlock()
 				}
 				if res := ReplaceSeat(f.req); res.ExitCode != 6 || res.Reason != "seat_replace_exited_unconfirmed" {
-					t.Fatalf("vanished replacement initial = %+v, want seat_replace_exited_unconfirmed", res)
+					t.Fatalf("replacement initial = %+v, want seat_replace_exited_unconfirmed", res)
 				}
 
+				ticket, err := LoadExecutionTicket(f.req.Root, "coder")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ticket.State != ExecutionPending {
+					t.Fatalf("replacement ticket = %+v, want pending before provider exec", ticket)
+				}
+				if abandoned {
+					// Regression: a retained dead pane
+					// reaches shared Path B settlement after a real acknowledge/revert.
+					lease, err := AcquireLease(f.req.Root, ticket.LaunchNonce)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := lease.LockHandles("coder"); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := CompareAndSwapExecutionTicket(f.req.Root, lease, "coder", ExecutionPending, ExecutionSpawnAttempted, "spawn_attempted"); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := acknowledgeProviderExec(f.req.Root, lease, "coder"); err != nil {
+						t.Fatal(err)
+					}
+					if err := lease.Release(); err != nil {
+						t.Fatal(err)
+					}
+					if err := RevertExecution(f.req.Root, "coder", ticket.LaunchNonce); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				if abandoned {
+					plain := f.req
+					plain.DryRun = true
+					if res := ReplaceSeat(plain); res.ExitCode != 6 || res.Reason != "seat_replace_unfinished" {
+						t.Fatalf("plain failed replacement = %+v, want explicit abandonment", res)
+					}
+				}
 				dry := f.req
 				dry.DryRun = true
-				dry.AbandonFailed = abandonFlag
+				dry.AbandonFailed = abandoned
 				wantDry := "would_settle_absent"
-				if abandonFlag {
+				if abandoned {
 					wantDry = "would_abandon_failed"
 				}
 				if res := ReplaceSeat(dry); res.ExitCode != 0 || res.Outcome != wantDry {
-					t.Fatalf("vanished replacement dry-run = %+v, want %s", res, wantDry)
+					t.Fatalf("replacement dry-run = %+v, want %s", res, wantDry)
 				}
 
 				applyReq := f.req
-				applyReq.AbandonFailed = abandonFlag
+				applyReq.AbandonFailed = abandoned
 				res := ReplaceSeat(applyReq)
-				if abandonFlag {
+				if abandoned {
 					if res.ExitCode != 0 || res.Outcome != "abandoned_failed" {
-						t.Fatalf("vanished --abandon-failed = %+v, want abandoned_failed", res)
+						t.Fatalf("--abandon-failed = %+v, want abandoned_failed", res)
 					}
-				} else {
-					if res.ExitCode != 6 || res.Reason != "seat_replace_settled_absent" {
-						t.Fatalf("vanished default settle = %+v, want seat_replace_settled_absent", res)
-					}
+				} else if res.ExitCode != 6 || res.Reason != "seat_replace_settled_absent" {
+					t.Fatalf("default settle = %+v, want seat_replace_settled_absent", res)
 				}
 				if _, present, err := loadOptionalJournal(f.req.Root); err != nil || present {
 					t.Fatalf("journal still present after Path B settle: present=%t err=%v", present, err)
@@ -790,13 +830,43 @@ func TestReplaceSeatPathBCrashRecoveryMatrix(t *testing.T) {
 					t.Fatalf("restored conv = %+v, want %+v", gotConv, priorConv)
 				}
 				if _, err := LoadExecutionTicket(f.req.Root, "coder"); !errors.Is(err, os.ErrNotExist) {
-					t.Fatalf("unprogressed failed ticket still exists: %v", err)
+					t.Fatalf("failed ticket still exists: %v", err)
 				}
 				settledBinding, err := LoadBinding(f.req.Root)
 				if err != nil || !slices.Equal(boundHandlesSorted(settledBinding), []string{"lead"}) || settledBinding.LaunchNonce != testLaunchNonce || !validUUID(settledBinding.Revision) {
 					t.Fatalf("settled binding = %+v, err=%v", settledBinding, err)
 				}
 			})
+		}
+	})
+
+	t.Run("crash_after_settling_journal_plain_rerun_resumes_abandon", func(t *testing.T) {
+		f := newPathBSeatFixture(t, true)
+		f.onNewWindow = func(pane, _, _ string) {
+			f.mu.Lock()
+			delete(f.panes, pane)
+			f.mu.Unlock()
+		}
+		if res := ReplaceSeat(f.req); res.ExitCode != 6 {
+			t.Fatalf("replacement = %+v", res)
+		}
+		failProviderExecForTest(t, f.req.Root, "coder")
+		crash := f.req
+		crash.AbandonFailed = true
+		crash.CrashHook = func(stage string) error {
+			if stage == "seat_settling_journal_written" {
+				return errors.New("crash after Abandon journal")
+			}
+			return nil
+		}
+		if res := ReplaceSeat(crash); res.ExitCode != 6 || res.Reason != "crash_injected" {
+			t.Fatalf("settling crash = %+v", res)
+		}
+		if res := ReplaceSeat(f.req); res.ExitCode != 0 || res.Outcome != "abandoned_failed" {
+			t.Fatalf("plain Abandon resume = %+v", res)
+		}
+		if _, present, err := loadOptionalJournal(f.req.Root); err != nil || present {
+			t.Fatalf("resumed Abandon journal: present=%v err=%v", present, err)
 		}
 	})
 

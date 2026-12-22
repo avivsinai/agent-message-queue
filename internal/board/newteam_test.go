@@ -58,9 +58,96 @@ func TestTeamRepositoryAgyRootLoads(t *testing.T) {
 	if len(warnings) != 0 || len(cfg.Board.TeamRoots) != 1 || cfg.Board.TeamRoots[0].Harness != "agy" {
 		t.Fatalf("agy root = %+v, warnings = %v", cfg.Board.TeamRoots, warnings)
 	}
+	// PR #2816 review: an agy-only root disappeared from the form and its
+	// initialization stopped the rest of the page script.
 	view := newTeam(cfg.Board.TeamRoots, nil)
-	if view.Available || len(view.Repositories) != 0 {
-		t.Fatalf("schema-1 view offers agy root: %+v", view)
+	if !view.Available || len(view.Repositories) != 1 || view.Repositories[0].Harness != "agy" {
+		t.Fatalf("schema-2 form does not offer its agy root: %+v", view)
+	}
+}
+
+func TestNewTeamProjectionOffersEveryConfiguredProvider(t *testing.T) {
+	repository := newTeamTestRepositories()[0]
+	repository.HarnessModels = map[string]map[string]string{
+		"codex": {"gpt": "gpt-5.5"},
+		"agy":   {"pro": "gemini-3-pro"},
+		"pi":    {"gpt": "openai/gpt-5.5:high"},
+	}
+	agy := TeamRepository{Name: "agy-root", ProjectRoot: "/srv/agy", Harness: "agy",
+		Models: map[string]string{"pro": "gemini-3-pro"}, LauncherPreference: []string{"tmux", "commands"}}
+	for index, root := range []TeamRepository{repository, agy} {
+		validated, err := ValidateSchema2TeamRepository(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if index == 0 {
+			repository = validated
+		} else {
+			agy = validated
+		}
+	}
+	view := newTeam([]TeamRepository{repository, agy}, nil)
+	if !view.Available || len(view.Repositories) != 2 {
+		t.Fatalf("form repositories = %+v", view)
+	}
+	if strings.Join(view.SeatTypes, ",") != "lead,coder" || view.MaxCoders != TeamCreateMaxFollowers {
+		t.Fatalf("form seat contract = %+v", view)
+	}
+	if got := view.Repositories[0]; len(got.Harnesses) != 4 || got.Harnesses[0].Harness != "agy" ||
+		len(got.Launchers) != 1 || got.Launchers[0] != "ghostty" {
+		t.Fatalf("form catalogs or launchers = %+v", got)
+	}
+	if got := view.Repositories[1]; len(got.Harnesses) != 1 || got.Harnesses[0].Harness != "agy" || got.Harnesses[0].Models[0].ID != "gemini-3-pro" {
+		t.Fatalf("agy form root = %+v", got)
+	}
+	encoded, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), "agy-root") {
+		t.Fatalf("agy root is missing from the form projection: %s", encoded)
+	}
+	cfg := DefaultConfig()
+	cfg.TeamRoots = []TeamRepository{repository, agy}
+	var text strings.Builder
+	writeNewTeam(&text, Model{Config: cfg})
+	for _, want := range []string{
+		"Repository example", "Launchers: ghostty.", "claude models:", "codex models:", "agy models:", "pi models:",
+		"Repository agy-root", "Launchers: tmux.", "Check and start", "Start this team",
+	} {
+		if !strings.Contains(text.String(), want) {
+			t.Errorf("text face is missing %q:\n%s", want, text.String())
+		}
+	}
+}
+
+// A root without a managed launcher keeps an empty launcher list and explains
+// why that root cannot start a team.
+func TestNewTeamProjectionRootWithoutLauncher(t *testing.T) {
+	repository := newTeamTestRepositories()[0]
+	repository.LauncherPreference = nil
+	validated, err := ValidateSchema2TeamRepository(repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := newTeam([]TeamRepository{validated}, nil)
+	if len(view.Repositories) != 1 {
+		t.Fatalf("form repositories = %+v", view.Repositories)
+	}
+	got := view.Repositories[0]
+	if got.Launchers == nil || len(got.Launchers) != 0 || !strings.Contains(got.Reason, "managed launcher") {
+		t.Fatalf("root without launcher = %+v", got)
+	}
+	raw, err := json.Marshal(got)
+	if err != nil || !strings.Contains(string(raw), `"launchers":[]`) {
+		t.Fatalf("empty launchers JSON = %s, %v", raw, err)
+	}
+	cfg := DefaultConfig()
+	cfg.TeamRoots = []TeamRepository{validated}
+	var text strings.Builder
+	writeNewTeam(&text, Model{Config: cfg})
+	if !strings.Contains(text.String(), "Launchers: No managed launcher is configured for this repository.") {
+		t.Fatalf("text face omitted the launcher reason: %s", text.String())
 	}
 }
 
@@ -69,10 +156,10 @@ func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {
 	cfg.TeamRoots = newTeamTestRepositories()
 	model := Model{Config: cfg}
 	view := newTeam(cfg.TeamRoots, nil)
-	if !view.Available || len(view.Repositories) != 1 || view.Repositories[0].LeadModel != "claude-opus-5-5" {
+	if !view.Available || len(view.Repositories) != 1 || view.Repositories[0].LeadModel != "" {
 		t.Fatalf("New team projection = %+v", view)
 	}
-	models := view.Repositories[0].Models
+	models := view.Repositories[0].Harnesses[0].Models
 	if len(models) != 2 || models[0].Alias != "haiku" || models[1].ID != "claude-sonnet-example" {
 		t.Fatalf("model choices not deterministic: %+v", models)
 	}
@@ -96,7 +183,7 @@ func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {
 		}
 	}
 	at := -1
-	for _, want := range []string{"New team", ">Team name<", ">What should the team do?<", ">Code folder<", "Recent and detected", "Choose another folder", "<legend>Who is on the team</legend>", "Add a coder", "Check and start", "<button type=\"button\" class=\"newteam-cancel\""} {
+	for _, want := range []string{"New team", ">Team name<", ">What should the team do?<", ">Code folder<", "Recent and detected", "Choose another folder", "<legend>Who is on the team</legend>", "Add a coder", "Check and start", "<button type=\"button\" class=\"btn newteam-cancel\""} {
 		next := strings.Index(section, want)
 		if next <= at {
 			t.Fatalf("New team section order is wrong near %q", want)
@@ -124,7 +211,9 @@ func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {
 			t.Fatalf("%s exposed a repository path", name)
 		}
 	}
-	if !strings.Contains(text.String(), "haiku: claude-haiku-example") || !strings.Contains(string(fields), `"lead_model":"claude-opus-5-5"`) || !strings.Contains(string(fields), `"mission_max_characters":4000`) {
+	// An unavailable default requires a model choice instead of an empty text field.
+	if !strings.Contains(text.String(), "haiku: claude-haiku-example") || !strings.Contains(text.String(), "lead model: choose one") ||
+		!strings.Contains(string(fields), `"lead_model":""`) || !strings.Contains(string(fields), `"mission_max_characters":4000`) {
 		t.Fatalf("text/JSON faces disagree: %s / %s", text.String(), fields)
 	}
 }

@@ -580,6 +580,16 @@ func TestGhosttyReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 		if res := ReplaceSeat(f.replace); res.ExitCode != 6 || res.Reason != "seat_replace_partial" {
 			t.Fatalf("partial refusal = %+v", res)
 		}
+		j, err := LoadJournal(f.replace.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		failProviderExecForTest(t, f.replace.Root, "coder", j.SeatOp.SeatNonce)
+		editGhosttyTicket(t, f.replace.Root, "coder", func(ticket *ExecutionTicket) {
+			if ticket.GhosttySeat != nil && ticket.GhosttySeat.Holder != nil {
+				ticket.GhosttySeat.Holder.ProcessStart = "other-seat-start"
+			}
+		})
 		abandon := f.replace
 		abandon.AbandonFailed = true
 		res := ReplaceSeat(abandon)

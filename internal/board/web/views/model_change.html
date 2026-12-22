@@ -1,5 +1,5 @@
 {{define "model-change-toggle"}}
-  {{with .ModelChange}}<button id="{{.ChangeID}}--toggle" class="coders-change-open" data-model-change-open type="button" aria-expanded="false" aria-controls="{{.ChangeID}}" hidden>Change model</button>{{end}}
+  {{with .ModelChange}}<button id="{{.ChangeID}}--toggle" class="btn small coders-change-open" data-model-change-open type="button" aria-expanded="false" aria-controls="{{.ChangeID}}" hidden>Change model</button>{{end}}
 {{end}}
 
 {{define "model-change-status"}}
@@ -14,7 +14,7 @@
       {{if $alternates}}<form id="{{.ChangeID}}-form" class="coders-change-form" data-panel="{{.ChangeID}}" data-model-change data-session="{{.Session}}" data-handle="{{.Handle}}" data-current-model="{{.ModelAlias}}" data-view-current-model="{{.ModelAlias}}" data-generation="{{.Generation}}" data-lead-name="{{.TeamLead}}" hidden method="post">
         <label class="coders-change-label">New model for {{.Handle}}<select class="coders-change-target" data-model-target>{{range .DeclaredModels}}{{if ne .Alias $current}}<option value="{{.Alias}}">{{.Alias}}{{with .ModelIDs}} · {{range $i, $id := .}}{{if $i}}, {{end}}{{$id}}{{end}}{{end}}</option>{{end}}{{end}}</select></label>
         <p class="coders-change-explanation">This stops an idle supported seat and resumes its saved conversation with the new model. Busy and unsupported seats refuse.</p>
-        <button class="coders-change-submit primary" type="submit" hidden>Change model</button>
+        <button class="btn small primary coders-change-submit" type="submit" hidden>Change model</button>
       </form>{{else}}<p class="request-note">The team declaration has no other model for this seat.</p>{{end}}
     </div>
     <span class="coders-model-response" data-model-change-result role="status" hidden></span>

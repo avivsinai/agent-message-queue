@@ -16,11 +16,11 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zapstate"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
+	"github.com/avivsinai/agent-message-queue/internal/zapworktree"
 )
 
 // TestRealPreparerTwoRootFamily exercises both roots of one exported family and
@@ -87,11 +87,11 @@ func TestRealPreparerTwoRootFamily(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entries, err := workspace.ZapReadWorktreeArtifact(worktreeArchive)
+	entries, err := zapworktree.ZapReadWorktreeArtifact(worktreeArchive)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var linked *workspace.ZapWorktreeEntry
+	var linked *zapworktree.ZapWorktreeEntry
 	for i := range entries {
 		if entries[i].Branch == "side" {
 			linked = &entries[i]
@@ -101,7 +101,7 @@ func TestRealPreparerTwoRootFamily(t *testing.T) {
 	if linked == nil {
 		t.Fatal("linked source worktree missing")
 	}
-	contentDigest, err := workspace.DigestWorktreeFiles(*linked)
+	contentDigest, err := zapworktree.DigestWorktreeFiles(*linked)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestRealPreparerTwoRootFamily(t *testing.T) {
 	if worktreePlan.PriorContentDigest != "absent" || worktreePlan.PriorIndexDigest != "absent" || worktreePlan.BranchOld != "absent" || worktreePlan.Head != linked.HeadOID || worktreePlan.FinalContentDigest != contentDigest || worktreePlan.FinalIndexDigest != linked.IndexTree {
 		t.Fatalf("worktree identity differs: %+v", *worktreePlan)
 	}
-	stagedContent, stagedIndex, err := workspace.ZapInspectWorktreeAgainst(context.Background(), worktreePlan.Stage, linked.IndexTree, linked.IndexTree)
+	stagedContent, stagedIndex, err := zapworktree.ZapInspectWorktreeAgainst(context.Background(), worktreePlan.Stage, linked.IndexTree, linked.IndexTree)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +215,7 @@ func TestRealPreparerTwoRootFamily(t *testing.T) {
 	}
 	var expectedWorktrees []zaptx.PlanWorktree
 	for _, entry := range entries {
-		content, err := workspace.DigestWorktreeFiles(entry)
+		content, err := zapworktree.DigestWorktreeFiles(entry)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -229,13 +229,13 @@ func TestRealPreparerTwoRootFamily(t *testing.T) {
 		if actual == nil {
 			t.Fatalf("no plan for exported worktree %+v", entry)
 		}
-		common, err := workspace.ZapGitCommonDir(context.Background(), actual.Stage)
+		common, err := zapworktree.ZapGitCommonDir(context.Background(), actual.Stage)
 		if err != nil {
 			t.Fatal(err)
 		}
 		expectedWorktrees = append(expectedWorktrees, zaptx.PlanWorktree{
 			AdminDir: "", Branch: entry.Branch, BranchOld: "absent", CommonDir: "", PriorHead: "absent", PriorBranch: "",
-			Displaced: "", FinalAdminDir: workspace.ZapWorktreeAdminDir(actual.Stage), FinalCommonDir: common,
+			Displaced: "", FinalAdminDir: zapworktree.ZapWorktreeAdminDir(actual.Stage), FinalCommonDir: common,
 			FinalContentDigest: content, FinalIndexDigest: entry.IndexTree, Head: entry.HeadOID,
 			PriorContentDigest: "absent", PriorIndexDigest: "absent", Stage: actual.Stage,
 			Target: filepath.Join(slot.Workspace, "delta"),

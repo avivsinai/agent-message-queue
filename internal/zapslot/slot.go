@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -82,7 +81,7 @@ func decode(data []byte, value any) error {
 }
 
 func readIndex(env string) (indexEntry, error) {
-	raw, present, err := amqhome.ReadZapSlotIndex(env)
+	raw, present, err := ReadIndex(env)
 	if !present {
 		if err != nil {
 			return indexEntry{}, err
@@ -146,7 +145,7 @@ func loadControl(control string) (Slot, error) {
 
 // List returns registered environments in stable name order.
 func List() ([]Slot, error) {
-	dir, exists, err := amqhome.ZapSlotsDir()
+	dir, exists, err := slotsDir()
 	if err != nil {
 		return nil, err
 	}
@@ -187,7 +186,7 @@ func publishIndex(env, control string, retired bool) error {
 	if err != nil {
 		return err
 	}
-	return amqhome.WriteZapSlotIndex(env, entry)
+	return writeIndex(env, entry)
 }
 
 // Add writes the slot before the binding commit and its index afterward,
@@ -198,7 +197,7 @@ func Add(s Slot) error {
 	if err := validate(s); err != nil {
 		return err
 	}
-	return amqhome.LockZapSlot(s.Env, func() error {
+	return Lock(s.Env, func() error {
 		if _, err := readIndex(s.Env); err == nil {
 			return ErrExists
 		} else if !errors.Is(err, os.ErrNotExist) {
@@ -245,7 +244,7 @@ func Add(s Slot) error {
 
 // Remove removes only the registry records. The root and gate history stay.
 func Remove(env string) error {
-	return amqhome.LockZapSlot(env, func() error {
+	return Lock(env, func() error {
 		s, err := Load(env)
 		if err != nil {
 			return err
@@ -269,10 +268,10 @@ func Remove(env string) error {
 			if _, err := zaptx.Observe(marker, g); err != nil {
 				return fmt.Errorf("SLOT_NOT_REMOVABLE: a transaction is in flight or its journal is unreadable: %w", err)
 			}
-			if err := amqhome.RemoveZapSlotIndex(env); err != nil {
+			if err := removeIndex(env); err != nil {
 				return err
 			}
-			index, err := amqhome.ZapSlotIndex(env)
+			index, err := slotIndex(env)
 			if err != nil {
 				return err
 			}

@@ -79,19 +79,23 @@ structured identity controls how source records are grouped.
   action digest covering the request and binding. Permission Deny takes two clicks; Allow and one-way answers
   need signed owner approval. Corrupt dialogs and "Answer in terminal" write
   nothing, and one corrupt dialog never hides the others.
-- New team keeps the current schema-1 launch payload: team name, exact Mission,
-  one configured repository alias, and coder model aliases. It does not offer
-  unsupported per-seat agents, consultants, permission flags, or saved-default
-  writes. Recent and detected folders come from the authenticated local folder
-  endpoint. A configured root selects by name. An unconfigured folder shows
-  the existing terminal root-add command and never writes configuration.
-  Folder paths are presentation-only and never enter the launch payload.
-  The browser lists folders only, without file names or contents. Typed paths
-  stay under the owner home, with hidden paths, `..`, escaping symlinks, and
-  outside paths refused. It does not scan the disk for repositories. At the
-  200-entry bound it says more folders are not shown, without claiming those
-  are the first 200 by name. Static HTML keeps the configured choices and does
-  not call the endpoint.
+- New team uses schema-2 Preview and confirmed Start: team name, exact Mission,
+  one configured repository alias, a managed launcher, and independent provider
+  and full-model choices for the lead and each coder. Claude, Codex, agy, and
+  Pi use the selected repository's configured catalogs. If the default lead
+  model is absent, the form selects no model and requires an explicit choice.
+  Preview shows the computed authority before any passkey. Only a real native
+  launch choice adds another decision after Start. The form does not offer
+  consultants, permission flags, or saved-default writes. Recent and detected
+  folders come from the authenticated local folder endpoint. A configured root
+  selects by name. An unconfigured folder shows the existing terminal root-add
+  command and never writes configuration. Folder paths are presentation-only
+  and never enter the launch payload. The browser lists folders only, without
+  file names or contents. Typed paths stay under the owner home, with hidden
+  paths, `..`, escaping symlinks, and outside paths refused. It does not scan
+  the disk for repositories. At the 200-entry bound it says more folders are
+  not shown, without claiming those are the first 200 by name. Static HTML
+  keeps the configured choices and does not call the endpoint.
 - Work shows every current card in one lifecycle stage:
   Backlog, Ready, In progress, In review, Blocked, or recently Shipped. Open
   GitHub pull requests and issues are Flow cards too; one joins a task card
@@ -149,16 +153,16 @@ structured identity controls how source records are grouped.
   in each row's closed details. At most 25 rows appear, with the total named
   when history is larger. The CLI-only History machine view retains every
   record. Requests remain distinct from tasks.
-- Work → Retro stores measured request timings, open counts, owner wait, and
-  AMQ/dialog totals. It invents no overall median, reply time, or earlier run.
-  The schedule runs on every second Monday at 06:30 in the owner's time zone,
-  at the first production sync or board read after the slot, and only when the
-  last stored run is at least 13 days old. Static HTML reads stored state
-  without running it. Scheduled owner mail requires `retro_mail: true` and is
-  off by default. Run now uses the authenticated POST path, sends no mail, and
-  leaves the schedule anchor unchanged. Boards without full owner-write
-  authority hide it and refuse direct POSTs. A busy run reports that a retro
-  run is in progress. Corrupt
+- Work → Retro stores measured request timings, open counts, owner wait,
+  and AMQ/dialog totals from the previous seven days. It invents no overall
+  median, reply time, or earlier run. The schedule runs every Sunday at
+  06:30 in the owner's time zone, at the first production sync or board
+  read after the slot. The first Sunday after a stored Monday slot is due.
+  Static HTML reads stored state without running it. Scheduled owner mail
+  requires `retro_mail: true` and is off by default. Run now uses the
+  authenticated POST path, sends no mail, and leaves the schedule anchor
+  unchanged. Boards without full owner-write authority hide it and refuse
+  direct POSTs. A busy run reports that a retro run is in progress. Corrupt
   state and claims remain visible as sanitized errors.
 - Rules → Tool permissions lists applied rule-written rows only. Pending
   permission questions stay in Inbox → Waiting. Forget uses the existing

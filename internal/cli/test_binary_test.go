@@ -2,8 +2,11 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -29,6 +32,56 @@ func buildTestAMQ(t *testing.T, repoRoot, destination string, buildArgs ...strin
 		t.Fatalf("build test amq: %v\n%s", err, output)
 	}
 	signTestAMQ(t, destination)
+}
+
+var (
+	sharedTestAMQOnce sync.Once
+	sharedTestAMQPath string
+	sharedTestAMQErr  error
+)
+
+// sharedTestAMQ builds the real command once per test process. Its image lives
+// in the package temp root, not a test's TempDir, because parallel and later
+// tests execute it after the first test has returned.
+func sharedTestAMQ(t *testing.T) string {
+	t.Helper()
+	sharedTestAMQOnce.Do(func() {
+		sharedTestAMQPath = filepath.Join(cliSecureTempRoot, "shared-amq")
+		buildSharedTestBinary(t, sharedTestAMQPath, "./cmd/amq", &sharedTestAMQErr)
+	})
+	if sharedTestAMQErr != nil {
+		t.Fatal(sharedTestAMQErr)
+	}
+	return sharedTestAMQPath
+}
+
+func buildSharedTestBinary(t *testing.T, destination, pkg string, errSlot *error) {
+	t.Helper()
+	repo, err := cliTestRepoRoot()
+	if err != nil {
+		*errSlot = err
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "go", "build", "-o", destination, pkg)
+	cmd.Dir = repo
+	cmd.Env = cliTestBuildEnv
+	output, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		*errSlot = fmt.Errorf("build shared test %s timed out: %w\n%s", pkg, ctx.Err(), output)
+		return
+	}
+	if err != nil {
+		*errSlot = fmt.Errorf("build shared test %s: %w\n%s", pkg, err, output)
+		return
+	}
+	*errSlot = fmt.Errorf("sign shared test %s did not complete", pkg)
+	signTestAMQ(t, destination)
+	*errSlot = nil
+	if err := os.Chmod(destination, 0o555); err != nil {
+		*errSlot = fmt.Errorf("make shared test %s read-only: %w", pkg, err)
+	}
 }
 
 func copyTestAMQ(t *testing.T, destination string) {

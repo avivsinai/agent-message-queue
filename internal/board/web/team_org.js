@@ -188,6 +188,7 @@
     if (!parts.panel || !parts.body) { return; }
     var target = coordinator ? "team-coordinator" : teamArticleID(session);
     if (card && card.getAttribute("data-team-panel-id")) { target = card.getAttribute("data-team-panel-id"); }
+    var previousID = teamPanel.node ? teamPanel.node.id : "";
     if (teamPanel.node && teamPanel.node.id !== target) { restoreTeamPanelNode(); }
     var node = document.getElementById(target);
     if (!node) {
@@ -205,6 +206,7 @@
     parts.panel.hidden = false;
     if (parts.workspace) { parts.workspace.classList.add("is-panel-open"); }
     if (node.parentElement !== parts.body) { moveTeamPanelNode(node, parts.body, null); }
+    if (previousID !== node.id) { parts.panel.scrollTop = 0; }
     node.setAttribute("tabindex", "-1");
     if (teamPanel.card) { teamPanel.card.setAttribute("aria-expanded", "false"); }
     teamPanel.card = card || null;
@@ -335,7 +337,7 @@
     if (!close) {
       close = document.createElement("button");
       close.type = "button";
-      close.className = "button button-subtle";
+      close.className = "btn small ghost";
       close.setAttribute("data-team-detail-close", "");
       close.textContent = "Close";
       parts.panel.querySelector(".team-detail-bar").appendChild(close);
