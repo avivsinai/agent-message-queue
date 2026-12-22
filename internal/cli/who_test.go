@@ -87,6 +87,41 @@ func TestRunWhoRendersUserAsHuman(t *testing.T) {
 	}
 }
 
+// Review finding: setup compatibility mailboxes looked like a second stale lead in amq who.
+func TestRunWhoLabelsBaseCompatibilityMailboxes(t *testing.T) {
+	base := t.TempDir()
+	if err := provisionCoopBaseAndSession(base, "main", []string{"captain"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(base, "base-only"); err != nil {
+		t.Fatal(err)
+	}
+	if err := presence.Write(filepath.Join(base, "main"), presence.New("captain", "idle", "", time.Now())); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := captureEnvStdout(t, func() error { return runWho([]string{"--root", base}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseBlock, mainBlock, found := strings.Cut(out, "  main\n")
+	if !found {
+		t.Fatalf("who omitted main session:\n%s", out)
+	}
+	if !strings.Contains(baseBlock, "base root: compatibility mailboxes; seats are in sessions") {
+		t.Errorf("base group lacks its compatibility-mailbox label:\n%s", out)
+	}
+	if !strings.Contains(baseBlock, "captain  mailbox only") || strings.Contains(baseBlock, "captain  stale") {
+		t.Errorf("duplicated base handle must be mailbox only, not stale:\n%s", out)
+	}
+	if !strings.Contains(baseBlock, "base-only  stale") {
+		t.Errorf("base-only handle must keep its stale status:\n%s", out)
+	}
+	if !strings.Contains(mainBlock, "captain  active (recent_activity)") {
+		t.Errorf("session handle must keep its real presence:\n%s", out)
+	}
+}
+
 func TestRunWhoTextNotesUnreadableRoster(t *testing.T) {
 	baseRoot := t.TempDir()
 	root := filepath.Join(baseRoot, "collab")
