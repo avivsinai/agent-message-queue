@@ -403,12 +403,17 @@ func zapCopyFixtureTree(t *testing.T, source, destination string) {
 		if err != nil {
 			return err
 		}
-		defer in.Close()
 		out, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
 		if err != nil {
+			_ = in.Close()
 			return err
 		}
 		if _, err := io.Copy(out, in); err != nil {
+			_ = out.Close()
+			_ = in.Close()
+			return err
+		}
+		if err := in.Close(); err != nil {
 			_ = out.Close()
 			return err
 		}
