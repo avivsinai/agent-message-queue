@@ -145,7 +145,6 @@ mismatch into an allow.
 |---|---|---|
 | `internal/cli/read.go` (`runRead`) | Mailbox entry | R01, R02, R03, R04, R08, R09 |
 | `internal/cli/drain.go` (`runDrain`) | Mailbox entry | R01, R02, R03, R04, R08, R09 |
-| `internal/cli/watch.go` (`runWatch` and revalidation) | Mailbox entry/revalidation | R01, R02, R03, R04, R08, R09 |
 | `internal/cli/monitor.go` (`runMonitor` and revalidation) | Mailbox entry/revalidation | R01, R02, R03, R04, R08, R09 |
 | `internal/cli/list.go` (`runList`) | CWD and warning inspection | R01, R02, R06, R10, R11 |
 | `internal/cli/dlq.go` (`runDLQ*`) | Mailbox entry | R01, R02, R03, R04, R08, R09 |
@@ -160,7 +159,7 @@ mismatch into an allow.
 | `internal/cli/doctor.go` (repair gates) | Wake-lock and mailbox repair | R01, R02, R04, R07, R12, R13 |
 | `internal/cli/doctor.go` (identity diagnostic) | Evaluator-only diagnostic | no decision row |
 
-Watch/monitor revalidation must abort on a
+Monitor revalidation must abort on a
 mid-wait repin and uses the same refusal row as entry. Doctor’s pinned-base
 exception and structured-error/exit-0 reporting are contract behavior. Route
 explain’s mismatch remains a JSON error with exit 0 so it stays a probing

@@ -247,7 +247,7 @@ func TestMonitor_Timeout(t *testing.T) {
 // Regression moved from deleted watch_test.go (PR #2844 r1 finding 5):
 // monitor's fsnotify and poll idle loops must reject a delivery root swapped
 // out while idle instead of accepting messages from the replacement root.
-func TestRunMonitorRejectsReplacementRootWhileIdle(t *testing.T) {
+func TestMonitorWaitRejectsReplacementRootWhileIdle(t *testing.T) {
 	for _, poll := range []bool{true, false} {
 		name := "fsnotify"
 		if poll {
