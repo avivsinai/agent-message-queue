@@ -150,6 +150,16 @@ func TestZapExportRefusesBridgeIdentityAtDepth(t *testing.T) {
 // while the global config is otherwise neutralized (review P1: core.
 // excludesFile from user config).
 func TestZapExportHonorsUserExcludesFile(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "ignore"), []byte("*.log\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "gitconfig"))
+	if err := os.WriteFile(filepath.Join(home, "gitconfig"), []byte("[core]\n\texcludesFile = ~/ignore\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	ctx := zapTestContext(t)
 	repo := zapInitRepo(t)
 	wt := zapAddWorktree(t, repo, "ignored")
@@ -161,16 +171,6 @@ func TestZapExportHonorsUserExcludesFile(t *testing.T) {
 	// Untracked bytes move by design; ignore rules only govern the report.
 	_ = artifact
 	// With a user ignore file naming it, the ignored report mentions it.
-	home := t.TempDir()
-	if err := os.WriteFile(filepath.Join(home, "ignore"), []byte("*.log\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", "")
-	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "gitconfig"))
-	if err := os.WriteFile(filepath.Join(home, "gitconfig"), []byte("[core]\n\texcludesFile = ~/ignore\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	ignored, err := zapIgnoredPaths(ctx, wt)
 	if err != nil {
 		t.Fatalf("ignored paths: %v", err)
