@@ -641,10 +641,27 @@ func TestReplaceSeatModelStopPlansNativePiShutdown(t *testing.T) {
 	testReplaceSeatModelStopNativePi(t, "")
 }
 
-// Review finding: PR #2818 review: tmux can report the old pane alive once
-// after the native stop succeeds, so one read returned stop_indeterminate.
+// Review finding: tmux can report the old pane alive once after native stop
+// succeeds, so one read returned stop_indeterminate.
 func TestReplaceSeatModelStopWaitsForPaneExit(t *testing.T) {
 	testReplaceSeatModelStopNativePi(t, "delayed")
+}
+
+// Review finding: no row proved that a pane which stays alive reaches the
+// stop deadline with real sleeps.
+func TestReplaceSeatModelStopTimesOutWhenPaneStaysLive(t *testing.T) {
+	testReplaceSeatModelStopNativePi(t, "never_exit")
+}
+
+// Review finding: no row proved that changed pane identity refuses before the
+// first post-stop sleep.
+func TestReplaceSeatModelStopRefusesChangedPaneWithoutSleep(t *testing.T) {
+	testReplaceSeatModelStopNativePi(t, "wrong_layout")
+}
+
+// Review finding: no row proved that a transient pane read error is retried.
+func TestReplaceSeatModelStopRetriesPaneReadError(t *testing.T) {
+	testReplaceSeatModelStopNativePi(t, "read_error")
 }
 
 // Review finding: a wake-retirement failure after native shutdown left the old
@@ -723,7 +740,7 @@ func testReplaceSeatModelStopNativePi(t *testing.T, mode string) *seatReplaceFix
 	f.req.Model, f.req.ModelEdit, f.req.Config, f.req.DeclarationPath = "provider/new-model", &edit, updated, declarationPath
 	f.req.ReloadConfig = func() (ProjectConfig, error) { return originalCfg, nil }
 	f.req.KeepConversation, f.req.Stop = true, true
-	planned, stopped := false, false
+	planned, stopped, sleeps := false, false, 0
 	previousInspect := inspectProcess
 	t.Cleanup(func() { inspectProcess = previousInspect })
 	defaultRespawn := f.onRespawn
@@ -759,14 +776,36 @@ func testReplaceSeatModelStopNativePi(t *testing.T, mode string) *seatReplaceFix
 					return previousInspect(pid)
 				}
 			}
-			if mode == "delayed" {
+			if mode == "never_exit" || mode == "wrong_layout" {
 				previousSleep := f.backend.sleep
-				f.backend.sleep = func(context.Context, time.Duration) error {
-					f.backend.sleep = previousSleep
-					markPaneDead()
-					return nil
+				f.backend.sleep = func(ctx context.Context, delay time.Duration) error {
+					sleeps++
+					if previousSleep != nil {
+						return previousSleep(ctx, delay)
+					}
+					return sleepContext(ctx, delay)
 				}
-			} else {
+			}
+			switch mode {
+			case "delayed", "read_error":
+				previousRun := f.backend.run
+				reads := 0
+				f.backend.run = func(ctx context.Context, args ...string) (string, error) {
+					if len(args) > 0 && slices.Contains(args, "display-message") && argValue(args, "-t") == "%11" && strings.Contains(args[len(args)-1], "remain-on-exit") {
+						reads++
+						if reads == 1 && mode == "read_error" {
+							return "", errors.New("transient pane read")
+						}
+						if reads == 2 {
+							markPaneDead()
+						}
+					}
+					return previousRun(ctx, args...)
+				}
+			case "wrong_layout":
+				f.panes["%11"].layout = "other-layout"
+			case "never_exit":
+			default:
 				markPaneDead()
 			}
 			if mode == "wake" {
@@ -776,7 +815,25 @@ func testReplaceSeatModelStopNativePi(t *testing.T, mode string) *seatReplaceFix
 			return "", "", nil
 		}}, "", "", nil
 	}
+	if mode == "never_exit" || mode == "wrong_layout" {
+		f.req.Wait = 90 * time.Millisecond
+	}
+	started := time.Now()
 	result := ReplaceSeat(f.req)
+	elapsed := time.Since(started)
+	if mode == "never_exit" || mode == "wrong_layout" {
+		if !planned || !stopped || result.ExitCode != 6 || result.Reason != "stop_indeterminate" ||
+			result.Target.StopState != "stopped" || result.Target.StopSeam != "pi_bridge_shutdown" {
+			t.Fatalf("post-stop refusal = %+v, planned=%t, stopped=%t", result, planned, stopped)
+		}
+		if mode == "never_exit" && (sleeps == 0 || elapsed > 2*time.Second) {
+			t.Fatalf("live pane deadline: sleeps=%d elapsed=%s result=%+v", sleeps, elapsed, result)
+		}
+		if mode == "wrong_layout" && sleeps != 0 {
+			t.Fatalf("changed pane slept %d times before refusal: result=%+v", sleeps, result)
+		}
+		return f
+	}
 	if mode == "confirm" {
 		if !planned || !stopped || result.ExitCode != 6 || result.Reason != "seat_replace_unconfirmed" ||
 			result.Target.StopState != "stopped" || result.Target.StopSeam != "pi_bridge_shutdown" {
