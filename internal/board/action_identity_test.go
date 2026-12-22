@@ -40,7 +40,7 @@ func TestProjectIdentityIsScopedToOneProjection(t *testing.T) {
 	if len(cache.tokens) != 1 {
 		t.Fatalf("projection retained %d identities, want 1", len(cache.tokens))
 	}
-	first := cache.tokens[projectIdentityKey{root: root}]
+	first := cache.tokens[root]
 	project()
 	if got := calls.Load(); got != 2 {
 		t.Fatalf("independent projection shared its identity: lookups = %d", got)
@@ -53,7 +53,7 @@ func TestProjectIdentityIsScopedToOneProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, fresh := project()
-	second := fresh.tokens[projectIdentityKey{root: root}]
+	second := fresh.tokens[root]
 	if second == first || strings.Contains(second, "unavailable") {
 		t.Fatalf("new projection did not observe replaced root: %q -> %q", first, second)
 	}

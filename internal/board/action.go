@@ -79,14 +79,13 @@ func newProjectActionCached(identities projectIdentityCache, sessionRoot, sessio
 	return action
 }
 
-type projectIdentityKey struct{ root string }
 type projectIdentityCache struct {
-	tokens   map[projectIdentityKey]string
+	tokens   map[string]string
 	identity func(string) (string, error)
 }
 
 func newProjectIdentityCache() projectIdentityCache {
-	return projectIdentityCache{tokens: map[projectIdentityKey]string{}, identity: fsq.StableTreeIdentity}
+	return projectIdentityCache{tokens: map[string]string{}, identity: fsq.StableTreeIdentity}
 }
 
 func projectIdentityTokenCached(identities projectIdentityCache, sessionRoot, session string) string {
@@ -97,7 +96,7 @@ func projectIdentityTokenCached(identities projectIdentityCache, sessionRoot, se
 	if session != "" {
 		root = filepath.Dir(sessionRoot)
 	}
-	key := projectIdentityKey{root: root}
+	key := root
 	if token, ok := identities.tokens[key]; ok {
 		return token
 	}
@@ -109,10 +108,7 @@ func projectIdentityTokenCached(identities projectIdentityCache, sessionRoot, se
 	if err != nil {
 		identity = "unavailable"
 	}
-	if identities.tokens != nil || identities.identity != nil {
-		if identities.tokens == nil {
-			identities.tokens = map[projectIdentityKey]string{}
-		}
+	if identities.tokens != nil {
 		identities.tokens[key] = identity
 	}
 	return identity

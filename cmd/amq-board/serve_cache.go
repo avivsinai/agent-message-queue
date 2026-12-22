@@ -195,11 +195,10 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		return c.model
 	}
 	state, err := c.store.ReadView(ctx)
-	readErr := err
 	if err != nil {
 		log.Printf("amq-board: snapshot reload: %q", err.Error())
 		logf("%s", board.PublicCommandDetail("snapshot not reloaded", err))
-		if errors.Is(err, board.ErrProjectChanged) {
+		if errors.Is(errors.Join(err, probeErr), board.ErrProjectChanged) {
 			stop()
 		}
 		c.generation = 0
@@ -217,8 +216,8 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		logSnapshotProbe(logf, probeErr)
 		err = probeErr
 	}
-	ownerStateDegraded := readErr != nil || probeErr != nil
-	if errors.Is(errors.Join(err, probeErr), board.ErrProjectChanged) {
+	ownerStateDegraded := probeErr != nil
+	if errors.Is(probeErr, board.ErrProjectChanged) {
 		stop()
 	}
 	state = state.ViewContext(ctx)
@@ -357,6 +356,10 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	if err != nil {
 		// Public facts can survive a degraded read. Owner-only rows cannot:
 		// neither a retained snapshot nor a retained model may restore them.
+		// A degraded answer is not a cached generation. The probe must not
+		// retain its error bytes once the publication recovers; force the
+		// next request to reload instead of serving the degraded page.
+		c.generation = 0
 		model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: board.PublicCommandDetail("Published snapshot could not be reloaded", err)})
 	} else {
 		c.cfg = cfg.Board

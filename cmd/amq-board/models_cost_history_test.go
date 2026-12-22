@@ -357,7 +357,6 @@ func TestServeModelsUsesExactCostHistoryWithoutNativeIDs(t *testing.T) {
 	state := modelsCommandSnapshot()
 	state.Schema = board.SnapshotSchema
 	state.BaseRoot = queueRoot
-
 	state.HistoryBaseline = at.Add(-8 * 24 * time.Hour)
 	state.PublishedAt = at.Add(time.Hour)
 	state.Input.Results[0].Result.Roster = []board.RosterEntry{{Session: "fixture-coop", Handle: "fixture-coop-lead", StartedAt: at.Add(-time.Hour)}}

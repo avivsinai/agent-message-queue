@@ -400,13 +400,7 @@ func TestServeCachedOwnerInstructionsFollowQuietState(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if failure == "write-pending" {
-			unavailable = pass(true, unavailable)
-			now = now.Add(time.Minute)
-			assertRows(true, 1)
-		} else {
-			assertRows(false, 0)
-		}
+		assertRows(false, 0)
 	}
 	populated = pass(true, unavailable)
 	assertRows(true, 1)
@@ -497,7 +491,6 @@ func TestServeCachedOwnerInstructionsFollowQuietState(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertRows(false, 0)
-	now = now.Add(time.Minute)
 	populated = pass(true, unavailable)
 	assertRows(true, 1)
 
@@ -521,7 +514,6 @@ func TestServeCachedOwnerInstructionsFollowQuietState(t *testing.T) {
 	if err := os.WriteFile(evidencePath, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	now = now.Add(time.Minute)
 	assertRows(true, 1)
 
 	// This is the exact disk state a failed sidecar write leaves: a fresh
