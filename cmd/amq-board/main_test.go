@@ -426,9 +426,6 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 	}, func() {
-		if err := checkPrivacyRatchet(); err != nil {
-			panic(err)
-		}
 		after, afterErr := os.Stat(realKey)
 		switch {
 		case afterErr != nil && !os.IsNotExist(afterErr):

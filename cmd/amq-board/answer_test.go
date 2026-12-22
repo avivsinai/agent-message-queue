@@ -158,14 +158,14 @@ func provisionAnswerSession(t *testing.T, base, name string, agents []string, la
 
 func provisionAnswerQueue(t *testing.T, root string, agents []string) {
 	t.Helper()
-	agents = slices.Clone(agents)
-	if !slices.Contains(agents, "user") {
-		agents = append(agents, "user")
+	mailboxes := slices.Clone(agents)
+	if !slices.Contains(mailboxes, "user") {
+		mailboxes = append(mailboxes, "user")
 	}
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
 	}
-	for _, agent := range agents {
+	for _, agent := range mailboxes {
 		if err := fsq.EnsureAgentDirs(root, agent); err != nil {
 			t.Fatal(err)
 		}
@@ -1084,17 +1084,10 @@ func TestOwnerAnswerUsesTheCurrentPublicationStamp(t *testing.T) {
 // decision cases. One table, one "delivered nothing" check per mode.
 func TestOwnerOverruleRefusalsLeaveMailAlone(t *testing.T) {
 	t.Parallel()
-	testOwnerAnswerAndOverruleRefusalsLeaveMailAlone(t, false)
+	testOwnerOverruleRefusalsLeaveMailAlone(t)
 }
 func TestOwnerAnswerRefusalsLeaveMailAlone(t *testing.T) {
 	t.Parallel()
-	testOwnerAnswerAndOverruleRefusalsLeaveMailAlone(t, true)
-}
-func testOwnerAnswerAndOverruleRefusalsLeaveMailAlone(t *testing.T, answer bool) {
-	if !answer {
-		testOwnerOverruleRefusalsLeaveMailAlone(t)
-		return
-	}
 	testOwnerAnswerRefusalsLeaveMailAlone(t)
 }
 
@@ -1377,7 +1370,6 @@ func TestOwnerAnswerOneWayRequiresCurrentSignoff(t *testing.T) {
 	if result := submit(t.Context(), q); result.ID == "" || len(f.answers(t)) != 1 {
 		t.Fatalf("current signed answer: %+v", result)
 	}
-
 }
 
 func TestOwnerAnswerOneWayAcceptsCurrentSignedText(t *testing.T) {
