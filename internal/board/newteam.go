@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
@@ -157,7 +156,10 @@ func (r TeamRepository) LeadModel() string {
 	return r.Models[aliases[0]]
 }
 
-type TeamCoordinator = boardcontract.TeamCoordinator
+type TeamCoordinator struct {
+	Session string `json:"session"`
+	Handle  string `json:"handle"`
+}
 
 // NewTeamView is the shared projection. A repository is a configured choice,
 // not evidence that its provider or launcher is available.

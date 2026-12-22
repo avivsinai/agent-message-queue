@@ -55,32 +55,13 @@ func TestBoardQuerySubcommandsEmitVersionedJSON(t *testing.T) {
 		ProjectID: initial.ProjectID,
 		Input: board.Input{
 			Now: now,
-			Results: []board.NamedResult{
-				{
-					Name: "amq",
-					Result: board.Result{Status: board.StatusOK, ObservedAt: now, AMQ: &board.AMQContext{
-						BaseRoot: base,
-						Sessions: []board.SessionInfo{{Name: "hub", Path: filepath.Join(base, "hub")}},
-					}, Roster: []board.RosterEntry{{Session: "hub", Handle: "coordinator", Role: "coordinator", ValidHandle: true}}},
-				},
-				{Name: "amq-history", Result: board.Result{Status: board.StatusOK, ObservedAt: now}},
-			},
+			Results: []board.NamedResult{{
+				Name:   "amq",
+				Result: board.Result{Status: board.StatusOK, ObservedAt: now, AMQ: &board.AMQContext{}},
+			}},
 		},
 	}); err != nil {
 		t.Fatal(err)
-	}
-
-	var coordinatorOut bytes.Buffer
-	if code := runWithIO(boardcontract.CoordinatorArgv(base, identity), nil, &coordinatorOut); code != 0 {
-		t.Fatalf("query coordinator exit = %d", code)
-	}
-	var coordinatorResp boardcontract.CoordinatorResponse
-	if err := json.Unmarshal(coordinatorOut.Bytes(), &coordinatorResp); err != nil {
-		t.Fatalf("decode coordinator: %v (%s)", err, coordinatorOut.String())
-	}
-	wantCoordinator := boardcontract.TeamCoordinator{Session: "hub", Handle: "coordinator"}
-	if coordinatorResp.Schema != boardcontract.QuerySchemaV1 || coordinatorResp.Coordinator != wantCoordinator {
-		t.Fatalf("coordinator = %+v, want schema %q and route %+v", coordinatorResp, boardcontract.QuerySchemaV1, wantCoordinator)
 	}
 
 	var capOut bytes.Buffer
@@ -167,14 +148,13 @@ func TestBoardQuerySubcommandsEmitVersionedJSON(t *testing.T) {
 		}
 	})
 
-	// Expired deadline preserves the store's "run the command again" text and maps to exit 4 across all four query subcommands.
+	// Expired deadline preserves the store's "run the command again" text and maps to exit 4 across all three query subcommands.
 	t.Run("deadline_exits_timeout", func(t *testing.T) {
 		for _, tc := range []struct {
 			name  string
 			args  []string
 			stdin string
 		}{
-			{name: "coordinator", args: boardcontract.CoordinatorArgv(base, identity)[1:]},
 			{name: "review-models", args: boardcontract.ReviewModelsArgv(base, identity)[1:], stdin: "[]"},
 			{name: "reviewer-capacity", args: boardcontract.ReviewerCapacityArgv(base, identity)[1:]},
 			{name: "stale-settled", args: boardcontract.StaleSettledArgv(base, identity, "lead", "", base, nil, false)[1:]},

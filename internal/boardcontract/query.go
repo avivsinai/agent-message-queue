@@ -28,19 +28,6 @@ type Participant struct {
 	Handle  string `json:"handle"`
 }
 
-// TeamCoordinator identifies the unique published coordinator route.
-type TeamCoordinator struct {
-	Session string `json:"session"`
-	Handle  string `json:"handle"`
-}
-
-// CoordinatorResponse is the published coordinator route returned by
-// amq-board query coordinator.
-type CoordinatorResponse struct {
-	Schema      string          `json:"schema"`
-	Coordinator TeamCoordinator `json:"coordinator"`
-}
-
 // Settlement is the exact reply plan for one stale-resolved request.
 type Settlement struct {
 	RequestID    string `json:"request_id"`
@@ -115,15 +102,6 @@ type StaleSettledCandidate struct {
 type StaleSettledResponse struct {
 	Schema     string                  `json:"schema"`
 	Candidates []StaleSettledCandidate `json:"candidates"`
-}
-
-// CoordinatorArgv builds the amq-board argv for query coordinator.
-func CoordinatorArgv(baseRoot, identity string) []string {
-	args := []string{"query", "coordinator", "--root", baseRoot}
-	if identity != "" {
-		args = append(args, "--identity", identity)
-	}
-	return args
 }
 
 // ReviewModelsArgv builds the amq-board argv for query review-models.

@@ -183,17 +183,6 @@ func runBoardCompanionJSON(timeout time.Duration, argv []string, stdin []byte, d
 	return decode(stdout.buf.Bytes(), stdout.overflow)
 }
 
-func execQueryCoordinator(baseRoot, identity string) (boardcontract.CoordinatorResponse, error) {
-	var resp boardcontract.CoordinatorResponse
-	argv := boardcontract.CoordinatorArgv(baseRoot, identity)
-	if err := runBoardCompanionJSON(10*time.Second+boardQueryParentGrace, argv, nil, func(raw []byte, overflow bool) error {
-		return decodeBoardQueryJSON("coordinator", raw, overflow, &resp)
-	}); err != nil {
-		return boardcontract.CoordinatorResponse{}, err
-	}
-	return resp, nil
-}
-
 func execQueryReviewModels(baseRoot, identity string, events []boardcontract.ReviewModelEvent) (boardcontract.ReviewModelsResponse, error) {
 	payload, err := json.Marshal(events)
 	if err != nil {

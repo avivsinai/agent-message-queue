@@ -225,26 +225,6 @@ func openVerifiedBoardView(ctx context.Context, baseRoot, expectedIdentity strin
 	return s, cfg.Board, freshness, home, nil
 }
 
-// QueryCoordinator reads the published board view for baseRoot and resolves
-// exactly one fresh, healthy coordinator route for amq.
-func QueryCoordinator(ctx context.Context, baseRoot, expectedIdentity string) (boardcontract.CoordinatorResponse, error) {
-	s, cfg, freshness, home, err := openVerifiedBoardView(ctx, baseRoot, expectedIdentity)
-	if err != nil {
-		return boardcontract.CoordinatorResponse{}, err
-	}
-	coordinator, count, err := PublishedCoordinator(s, cfg, time.Now(), "instruction", freshness)
-	if err == nil {
-		err = s.EvidenceError()
-	}
-	if err == nil && count != 1 {
-		err = errors.New("no unique published coordinator")
-	}
-	if err != nil {
-		return boardcontract.CoordinatorResponse{}, wrapScrubbedQueryError("", err, baseRoot, home, "")
-	}
-	return boardcontract.CoordinatorResponse{Schema: boardcontract.QuerySchemaV1, Coordinator: coordinator}, nil
-}
-
 // QueryReviewModels reads the published board view for baseRoot and evaluates
 // source coverage plus ModelAt for each requested seat event.
 func QueryReviewModels(ctx context.Context, baseRoot, expectedIdentity string, events []boardcontract.ReviewModelEvent) (boardcontract.ReviewModelsResponse, error) {

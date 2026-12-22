@@ -32,9 +32,6 @@ type boardQueryCommand struct {
 }
 
 var boardQueryCommands = []boardQueryCommand{
-	{name: "coordinator", run: func(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writer) int {
-		return runQueryCoordinator(ctx, args, stdout, stderr)
-	}},
 	{name: "review-models", run: runQueryReviewModels},
 	{name: "reviewer-capacity", run: func(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		return runQueryReviewerCapacity(ctx, args, stdout, stderr)
@@ -77,35 +74,6 @@ func runBoardQueryContext(ctx context.Context, args []string, stdin io.Reader, s
 	}
 	_, _ = fmt.Fprintf(stderr, "amq-board query: unknown query %q\n", sub)
 	return exitUsage
-}
-
-func runQueryCoordinator(parent context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("amq-board query coordinator", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	root := fs.String("root", "", "canonical base AMQ root")
-	identity := fs.String("identity", "", "expected physical identity of --root")
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return exitUsage
-	}
-	if strings.TrimSpace(*root) == "" {
-		_, _ = fmt.Fprintln(stderr, "amq-board query coordinator: --root is required")
-		return exitUsage
-	}
-	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
-	defer cancel()
-	resp, err := board.QueryCoordinator(ctx, *root, *identity)
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, err)
-		return queryErrorExitCode(ctx, err)
-	}
-	if err := json.NewEncoder(stdout).Encode(resp); err != nil {
-		_, _ = fmt.Fprintln(stderr, board.PublicCommandDetail("amq-board query coordinator: write output", err))
-		return exitGeneral
-	}
-	return 0
 }
 
 func runQueryReviewModels(parent context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
