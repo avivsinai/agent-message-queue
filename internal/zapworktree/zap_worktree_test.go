@@ -15,7 +15,7 @@ import (
 
 func zapTestContext(t *testing.T) context.Context {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(WithZapGitConfig(context.Background()))
 	t.Cleanup(cancel)
 	return ctx
 }
@@ -329,10 +329,11 @@ func TestZapWorktreeExportRefusesUnsafeStates(t *testing.T) {
 			code: "ASSUME_UNCHANGED",
 		},
 	}
+	preparedRepo := zapInitRepo(t)
+	preparedWorktree := zapAddWorktree(t, preparedRepo, "unsafe")
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			repo := zapInitRepo(t)
-			wt := zapAddWorktree(t, repo, "wt-"+tc.name)
+			repo, wt := zapCopiedExportSource(t, preparedRepo, preparedWorktree)
 			tc.arm(t, wt)
 			artifact := filepath.Join(t.TempDir(), "zap.tar")
 			_, err := ZapWorktreeExport(ctx, repo, []string{wt}, artifact)

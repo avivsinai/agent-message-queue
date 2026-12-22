@@ -136,17 +136,7 @@ func TestZapImportRefusesWriteThroughArtifactSymlink(t *testing.T) {
 // deleted a file outside the repo mid-import).
 func TestZapImportRollsBackOnMidImportDigestMismatch(t *testing.T) {
 	ctx := zapTestContext(t)
-	repoRoot := zapInitRepo(t)
-	wt := zapAddWorktree(t, repoRoot, "victim")
-	zapWrite(t, filepath.Join(wt, "note.txt"), "hello", 0o644)
-	zapGit(t, repoRoot, "-C", wt, "add", "-A")
-	zapGit(t, repoRoot, "-C", wt, "commit", "-qm", "note")
-	artifact := filepath.Join(t.TempDir(), "zap.tar")
-	if _, err := ZapWorktreeExport(ctx, repoRoot, []string{wt}, artifact); err != nil {
-		t.Fatalf("export: %v", err)
-	}
-	// Drop the source worktree so the destination has no conflicting
-	// registration, then corrupt one sidecar byte in place.
+	repoRoot, artifact, wt := zapPreparedP0Import(t)
 	if _, err := runZapGit(ctx, repoRoot, "worktree", "remove", "--force", wt); err != nil {
 		t.Fatalf("remove source worktree: %v", err)
 	}
@@ -173,6 +163,23 @@ func TestZapImportRollsBackOnMidImportDigestMismatch(t *testing.T) {
 	}
 	// Pre-effect verification: nothing was created at all.
 	zapRefuseNoEffects(t, repoRoot, manifest, preExisting)
+}
+
+// zapPreparedP0Import prepares a real repository and export artifact.
+// Each import case explicitly sets its required source registration state.
+func zapPreparedP0Import(t *testing.T) (repo, artifact, worktree string) {
+	t.Helper()
+	ctx := zapTestContext(t)
+	repo = zapInitRepo(t)
+	worktree = zapAddWorktree(t, repo, "victim")
+	zapWrite(t, filepath.Join(worktree, "note.txt"), "hello", 0o644)
+	zapGit(t, repo, "-C", worktree, "add", "-A")
+	zapGit(t, repo, "-C", worktree, "commit", "-qm", "note")
+	artifact = filepath.Join(t.TempDir(), "zap.tar")
+	if _, err := ZapWorktreeExport(ctx, repo, []string{worktree}, artifact); err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	return repo, artifact, worktree
 }
 
 // zapRefuseNoEffects asserts the destination holds none of the import's
