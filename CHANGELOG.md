@@ -8,6 +8,27 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.289.0](https://github.com/avivsinai/agent-message-queue/compare/v0.288.0...v0.289.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **board:** pick type, provider and model for each seat in New team ([#2816](https://github.com/avivsinai/agent-message-queue/issues/2816))
+
+### Features
+
+* **board:** expose per-seat 5m and 1h cache-write split across usage views ([#2823](https://github.com/avivsinai/agent-message-queue/issues/2823)) ([0fa4071](https://github.com/avivsinai/agent-message-queue/commit/0fa4071ef7eb187a558f94ff5899bcd1015b32bd))
+* **board:** pick type, provider and model for each seat in New team ([#2816](https://github.com/avivsinai/agent-message-queue/issues/2816)) ([1fd09df](https://github.com/avivsinai/agent-message-queue/commit/1fd09df06bd005b7e24a41ca355c4914a85fca8f))
+* **board:** run the scheduled Retro weekly on Sunday ([#2806](https://github.com/avivsinai/agent-message-queue/issues/2806)) ([e564cef](https://github.com/avivsinai/agent-message-queue/commit/e564cef0069adc6b76701375be5fb049dc5e0a23))
+
+
+### Bug Fixes
+
+* **board:** keep every view inside the desktop shell ([#2831](https://github.com/avivsinai/agent-message-queue/issues/2831)) ([2016b3d](https://github.com/avivsinai/agent-message-queue/commit/2016b3d8e7694fce8a00b07e038ac3a07feb93bb))
+* **board:** keep history view schema 1 and preserve journal pass on read failure ([#2832](https://github.com/avivsinai/agent-message-queue/issues/2832)) ([ed81eeb](https://github.com/avivsinai/agent-message-queue/commit/ed81eeb14f6258189743c0417ebcefcce69ac59e))
+* **board:** stop rewriting unchanged history views ([#2828](https://github.com/avivsinai/agent-message-queue/issues/2828)) ([a42a6c2](https://github.com/avivsinai/agent-message-queue/commit/a42a6c21e9783185ee2f136ae814c11af52fcc81))
+* **launch:** restore recovery after a provider exec failure ([#2796](https://github.com/avivsinai/agent-message-queue/issues/2796)) ([e110205](https://github.com/avivsinai/agent-message-queue/commit/e110205946e381ca0a81e281904d231b593fc099))
+
 ## [0.288.0](https://github.com/avivsinai/agent-message-queue/compare/v0.287.0...v0.288.0) (2026-12-21)
 
 
