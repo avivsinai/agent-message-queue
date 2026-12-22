@@ -633,10 +633,10 @@ who watches it. `--reminder-notify passive` makes the notice an advisory one
 that never starts a turn; the default `wake` suits a deadline that needs the
 sender to act.
 
-Use `watch` only when no live wake is delivering notifications:
+Use `monitor --peek` only when no live wake is delivering notifications:
 
 ```sh
-amq watch --timeout 60s
+amq monitor --peek --timeout 60s
 ```
 
 ## Remote endpoint

@@ -52,7 +52,7 @@ layout without holder evidence or a holder without a boot ID returns
 layout, and launch again with recovery enabled. An unverified holder has the
 same reason, but a retry may clear a transient inspection failure. Otherwise
 the refusal repeats until relaunch. Mixed stale holders from different boots
-return `mixed_boot_stale_seats`; `amq session resume NAME` is the explicit
+return `mixed_boot_stale_seats`; `amq launch --session NAME` is the explicit
 remedy and also restarts the other stale seat. A holder from the current boot is
 never revived by `launch resume`. A second resume after recovery is a no-op.
 Dry-run returns `recovery_not_previewed` for this path and does not claim

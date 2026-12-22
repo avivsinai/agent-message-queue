@@ -181,7 +181,7 @@ func prepareOwnerLaunch(ctx context.Context, runner board.Runner, dir string, q 
 	if err := ownerLaunchCheckConversations(ctx, runner, dir, q.Session); err != nil {
 		return ownerLaunchPrepared{}, err
 	}
-	return ownerLaunchPrepared{argv: []string{"amq", "session", "resume", q.Session, "--json"}, check: checkOwnerLaunchSessionResumeResult(q)}, nil
+	return ownerLaunchPrepared{argv: []string{"amq", "launch", "--session", q.Session, "--resume-only", "--json"}, check: checkOwnerLaunchSessionResumeResult(q)}, nil
 }
 
 func checkOwnerLaunchRebootResult(q board.AnswerRequest) func([]byte, error) (string, error) {

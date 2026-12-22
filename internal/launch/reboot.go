@@ -30,7 +30,7 @@ type RebootState struct {
 
 func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Backend) RebootState {
 	refuse := func(reason string) RebootState {
-		return RebootState{Status: "action_required", Reason: reason, Remedy: "Inspect the session, then run amq session resume " + filepath.Base(root.Base()) + " from its project."}
+		return RebootState{Status: "action_required", Reason: reason, Remedy: "Inspect the session, then run amq launch --session " + filepath.Base(root.Base()) + " from its project."}
 	}
 	if _, present, err := loadOptionalJournal(root); err != nil || present {
 		return refuse("launch_journal_unresolved")
@@ -98,7 +98,7 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 			state := refuse(reason)
 			switch reason {
 			case RebootReasonMixedBootStaleSeats:
-				state.Remedy = "Seat " + handle + " exited on a different boot than the binding. Running amq session resume " + filepath.Base(root.Base()) + " from its project will restart stale seats from both boots; use it only if that is intended."
+				state.Remedy = "Seat " + handle + " exited on a different boot than the binding. Running amq launch --session " + filepath.Base(root.Base()) + " from its project will restart stale seats from both boots; use it only if that is intended."
 			case RebootReasonSeatRecoveryUnavailable:
 				state.Remedy = "Seat " + handle + " has no usable previous-boot recovery evidence. Retry first if the holder check was transient. Otherwise exit the seats, run amq launch close --session " + filepath.Base(root.Base()) + " from the project, then launch again with recover_exited_seats enabled. The refusal repeats until that relaunch."
 			}
@@ -135,7 +135,7 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 			state := refuse(reason)
 			switch reason {
 			case "current_boot_seat_closed":
-				state.Remedy = "Seat " + handle + " was closed on the current boot. The closed layout will not be recreated. Use amq session resume " + filepath.Base(root.Base()) + " explicitly only if restarting it is intended."
+				state.Remedy = "Seat " + handle + " was closed on the current boot. The closed layout will not be recreated. Use amq launch --session " + filepath.Base(root.Base()) + " explicitly only if restarting it is intended."
 			case "joined_seat_never_started":
 				state.Remedy = "Seat " + handle + " was joined but never started. Run amq launch --session " + filepath.Base(root.Base()) + " from its project directory to reopen it."
 			default:

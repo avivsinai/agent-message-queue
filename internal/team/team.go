@@ -523,7 +523,7 @@ func writeRecordIntent(root *fsq.DeliveryRoot, record Record, reopen bool) error
 				return fmt.Errorf("%w: file name does not match record name", ErrRecordUnreadable)
 			}
 			if stored.Origin != OriginDeclared {
-				return fmt.Errorf("this team was launched; use amq session resume %s", record.Session)
+				return fmt.Errorf("this team was launched; use amq launch --session %s", record.Session)
 			}
 			record = stored
 			record.State, record.ClosedUTC = "open", ""

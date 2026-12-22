@@ -312,7 +312,7 @@ func codexResumeSelection(args []string) (thread string, selected, unresolved bo
 
 // codexResumeRefusal stops a resume launch whose thread AMQ cannot select.
 func codexResumeRefusal(format string, args ...any) error {
-	return ContextMismatchError("cannot bind the requested AMQ identity before this Codex resume launch: %s. Pass a concrete thread id: amq coop exec ... codex -- resume <thread-id>, or use amq session resume. Codex was not started", fmt.Sprintf(format, args...))
+	return ContextMismatchError("cannot bind the requested AMQ identity before this Codex resume launch: %s. Pass a concrete thread id: amq coop exec ... codex -- resume <thread-id>, or use amq launch --session <name>. Codex was not started", fmt.Sprintf(format, args...))
 }
 
 // resolveCodexResumeLaunch turns `codex resume --last` and `codex resume
@@ -472,7 +472,7 @@ func recordResumedCodexThread(binaryPath string, args []string, record func(thre
 	// that thread may carry another session's or handle's identity: AMQ
 	// starts nothing it cannot bind first.
 	if unresolved {
-		return false, ContextMismatchError("cannot bind the requested AMQ identity before this Codex resume launch: the selection (--last, a session name, the picker, or an option AMQ does not parse) could resume a thread recorded for another session or handle. Pass a concrete thread id: amq coop exec ... codex -- resume <thread-id>, or use amq session resume. Codex was not started")
+		return false, ContextMismatchError("cannot bind the requested AMQ identity before this Codex resume launch: the selection (--last, a session name, the picker, or an option AMQ does not parse) could resume a thread recorded for another session or handle. Pass a concrete thread id: amq coop exec ... codex -- resume <thread-id>, or use amq launch --session <name>. Codex was not started")
 	}
 	if record == nil {
 		return false, ContextMismatchError("AMQ cannot record this session's identity for Codex thread %s", thread)

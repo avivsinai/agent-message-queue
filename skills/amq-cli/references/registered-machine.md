@@ -101,12 +101,12 @@ it preserves the thread and normal reply routing. Never drain another agent's
 mailbox or read/delete queue files as a replacement for AMQ consumption.
 
 An active injecting wake already notifies a local CLI agent. That agent drains
-when notified; it must not start `watch`, `monitor`, or a background polling loop
+when notified; it must not start `monitor` or a background polling loop
 to wait for the Bot. A hosted Bot without a verified arrival trigger can check
 its own inbox in a later authorized turn. Do not claim that a Mac wake can wake
 the hosted conversation, and do not create a perpetual polling routine as a
 substitute. If useful during an active request and no injecting wake exists
-for that handle, a bounded `amq watch --timeout 60s` followed by drain is a
+for that handle, a bounded `amq monitor --peek --timeout 60s` followed by drain is a
 fallback. The desktop app must remain available for provider shell calls.
 
 ## Recover a missing command result without duplicate sends

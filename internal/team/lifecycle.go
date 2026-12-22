@@ -172,7 +172,7 @@ func OpenDeclaredRecord(rootPath, session string) (Record, error) {
 			return fmt.Errorf("%w: file name does not match record name", ErrRecordUnreadable)
 		}
 		if stored.Origin != OriginDeclared {
-			return fmt.Errorf("this team was launched; use amq session resume %s", session)
+			return fmt.Errorf("this team was launched; use amq launch --session %s", session)
 		}
 		return nil
 	})
