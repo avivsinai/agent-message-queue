@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -238,5 +241,96 @@ func TestMonitor_Timeout(t *testing.T) {
 	}
 	if result.Count != 0 {
 		t.Errorf("expected count=0, got %d", result.Count)
+	}
+}
+
+// Regression moved from deleted watch_test.go (PR #2844 r1 finding 5):
+// monitor's fsnotify and poll idle loops must reject a delivery root swapped
+// out while idle instead of accepting messages from the replacement root.
+func TestRunMonitorRejectsReplacementRootWhileIdle(t *testing.T) {
+	for _, poll := range []bool{true, false} {
+		name := "fsnotify"
+		if poll {
+			name = "poll"
+		}
+		t.Run(name, func(t *testing.T) {
+			parent := t.TempDir()
+			active := filepath.Join(parent, "active")
+			replacement := filepath.Join(parent, "replacement")
+			displaced := filepath.Join(parent, "displaced")
+			for _, root := range []string{active, replacement} {
+				for _, agent := range []string{"alice", "bob"} {
+					if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+						t.Fatalf("EnsureAgentDirs(%s,%s): %v", root, agent, err)
+					}
+				}
+			}
+			deliverGuardMessage(t, replacement, "alice", "replacement-message")
+
+			identity, err := fsq.SnapshotDeliveryRoot(active)
+			if err != nil {
+				t.Fatalf("SnapshotDeliveryRoot: %v", err)
+			}
+			deliveryRoot, err := fsq.OpenDeliveryRoot(active, identity)
+			if err != nil {
+				t.Fatalf("OpenDeliveryRoot: %v", err)
+			}
+			defer func() { _ = deliveryRoot.Close() }()
+
+			inboxNew := fsq.MailboxRootRelativePath("alice", fsq.MailboxInboxNew)
+			ready := make(chan struct{})
+			resume := make(chan struct{})
+			var once sync.Once
+			hasMessages := func() (bool, error) {
+				found, err := hasMessageFilesDeliveryRoot(deliveryRoot, inboxNew)
+				once.Do(func() {
+					close(ready)
+					<-resume
+				})
+				return found, err
+			}
+			revalidate := func() error {
+				return deliveryRoot.VerifyBase()
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+
+			errCh := make(chan error, 1)
+			go func() {
+				var watchErr error
+				if poll {
+					_, watchErr = monitorWithPollingProbe(ctx, hasMessages, revalidate)
+				} else {
+					_, watchErr = monitorWithFsnotifyProbe(ctx, deliveryRoot.DisplayPath(inboxNew), hasMessages, revalidate)
+				}
+				errCh <- watchErr
+			}()
+
+			select {
+			case <-ready:
+			case monitorErr := <-errCh:
+				t.Fatalf("monitor returned before idle swap: %v", monitorErr)
+			case <-time.After(2 * time.Second):
+				t.Fatal("monitor did not finish its initial empty scan")
+			}
+			if err := os.Rename(active, displaced); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(replacement, active); err != nil {
+				t.Fatal(err)
+			}
+			close(resume)
+
+			var monitorErr error
+			select {
+			case monitorErr = <-errCh:
+			case <-time.After(3 * time.Second):
+				t.Fatal("monitor did not detect replacement root")
+			}
+			if monitorErr == nil || !strings.Contains(monitorErr.Error(), "delivery root changed after authorization") {
+				t.Fatalf("monitor error = %v, want replacement-root refusal", monitorErr)
+			}
+		})
 	}
 }

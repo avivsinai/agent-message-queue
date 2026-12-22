@@ -85,37 +85,37 @@ func TestRemovedCommandsRefuseWithExit2AndReplacement(t *testing.T) {
 		{
 			name: "session resume",
 			args: []string{"session", "resume", "feature-x"},
-			want: `amq session resume was removed. Run "amq launch --session <name>" instead. The CLI exits with code 2.`,
+			want: `amq session resume was removed. Run "amq launch --session <name> --resume-only" instead. The CLI exits with code 2.`,
 		},
 		{
 			name: "session resume --help",
 			args: []string{"session", "resume", "--help"},
-			want: `amq session resume was removed. Run "amq launch --session <name>" instead. The CLI exits with code 2.`,
+			want: `amq session resume was removed. Run "amq launch --session <name> --resume-only" instead. The CLI exits with code 2.`,
 		},
 		{
 			name: "help session resume",
 			args: []string{"help", "session", "resume"},
-			want: `amq session resume was removed. Run "amq launch --session <name>" instead. The CLI exits with code 2.`,
+			want: `amq session resume was removed. Run "amq launch --session <name> --resume-only" instead. The CLI exits with code 2.`,
 		},
 		{
 			name: "peer bare",
 			args: []string{"peer"},
-			want: `amq peer was removed. Run "amq-bridge peer pair" instead. The CLI exits with code 2.`,
+			want: `amq peer was removed. Run "amq-bridge peer add --root <dir> --from-line <line> ..." for a pairing line, or "amq-bridge peer pair --root <dir> --dial <host> ..." to dial a host. The CLI exits with code 2.`,
 		},
 		{
 			name: "peer pair",
 			args: []string{"peer", "pair", "--dial", "box"},
-			want: `amq peer pair was removed. Run "amq-bridge peer pair" instead. The CLI exits with code 2.`,
+			want: `amq peer pair was removed. Run "amq-bridge peer add --root <dir> --from-line <line> ..." for a pairing line, or "amq-bridge peer pair --root <dir> --dial <host> ..." to dial a host. The CLI exits with code 2.`,
 		},
 		{
 			name: "peer pair --help",
 			args: []string{"peer", "pair", "--help"},
-			want: `amq peer pair was removed. Run "amq-bridge peer pair" instead. The CLI exits with code 2.`,
+			want: `amq peer pair was removed. Run "amq-bridge peer add --root <dir> --from-line <line> ..." for a pairing line, or "amq-bridge peer pair --root <dir> --dial <host> ..." to dial a host. The CLI exits with code 2.`,
 		},
 		{
 			name: "help peer pair",
 			args: []string{"help", "peer", "pair"},
-			want: `amq peer pair was removed. Run "amq-bridge peer pair" instead. The CLI exits with code 2.`,
+			want: `amq peer pair was removed. Run "amq-bridge peer add --root <dir> --from-line <line> ..." for a pairing line, or "amq-bridge peer pair --root <dir> --dial <host> ..." to dial a host. The CLI exits with code 2.`,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

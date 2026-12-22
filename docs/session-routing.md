@@ -43,9 +43,9 @@ evidence keep direct-root behavior and can create an unreplyable message.
 
 ## Session guard
 
-`read`, `drain`, `monitor`, `watch`, and DLQ commands compare their target with
-the active pin before reading or moving mailbox state. `watch` and `monitor`
-repeat this check while they wait. `send` and `reply` apply the same guard to
+`read`, `drain`, `monitor`, and DLQ commands compare their target with
+the active pin before reading or moving mailbox state. `monitor` repeats this
+check while it waits. `send` and `reply` apply the same guard to
 their local source. A mismatch exits with code 5. Target routing does not
 authorize a mismatched source.
 

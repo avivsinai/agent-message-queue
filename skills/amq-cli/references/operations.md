@@ -407,7 +407,7 @@ generation resets that refusal memory. `--no-self-upgrade` and `AMQ_WAKE_NO_SELF
 this only for the launched wake. Ownerless, keepalive, repair, destructive
 interrupt, arbitrary-inject, and pinned-path wakes remain manual.
 
-Those consuming commands, `watch`, and all DLQ commands refuse a raw
+Those consuming commands and all DLQ commands refuse a raw
 target that conflicts with a complete `AM_BASE_ROOT`/`AM_SESSION` pin before
 touching mailbox state. `send` and `reply` apply the same check to their source
 context. Use `--session <name>` for deliberate sibling access. The raw-root

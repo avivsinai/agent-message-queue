@@ -129,7 +129,7 @@ func runTeamLifecycle(operation string, args []string) error {
 	launched := "A launched record must use amq launch close --session <session>."
 	if operation == "open" {
 		summary, action, message, write = "Open", "opened", "Opened ", team.OpenDeclaredRecord
-		launched = "A launched record must use amq launch --session <session>."
+		launched = "A launched record must use amq launch --session <session> --resume-only."
 	}
 	fs := flag.NewFlagSet("team "+operation, flag.ContinueOnError)
 	common := addCommonFlags(fs)

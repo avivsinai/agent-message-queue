@@ -205,11 +205,11 @@ func checkOwnerLaunchSessionResumeResult(q board.AnswerRequest) func([]byte, err
 			} `json:"agents"`
 		}
 		if runErr != nil || json.Unmarshal(raw, &report) != nil || report.Session != q.Session || report.Outcome != "created" || report.AggregateCode != 0 || len(report.Agents) == 0 {
-			return "", errors.New("session resume did not confirm saved conversations")
+			return "", errors.New("launch --resume-only did not confirm saved conversations")
 		}
 		for _, agent := range report.Agents {
 			if agent.Code != 0 || agent.ConversationDisposition != "resumed" {
-				return "", errors.New("session resume did not confirm saved conversations")
+				return "", errors.New("launch --resume-only did not confirm saved conversations")
 			}
 		}
 		return "started", nil
