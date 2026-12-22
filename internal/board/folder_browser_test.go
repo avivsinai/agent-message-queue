@@ -339,10 +339,18 @@ func TestFolderBrowserMergesSameFolderRecentAliases(t *testing.T) {
 	state := t.TempDir()
 	usedAt := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 	writeFolderTeamActionForRepository(t, state, "A-00000000-000000000001", "products-codex", projectRoot, usedAt)
-	live := &Live{WriteToken: "write-token", StoreDir: state, model: Model{Config: Config{TeamRoots: []TeamRepository{
-		{Name: "products", ProjectRoot: projectRoot, Harness: "claude"},
-		{Name: "products-codex", ProjectRoot: projectRoot, Harness: "codex"},
-	}}}}
+	roots := []TeamRepository{
+		{Name: "products", ProjectRoot: projectRoot, Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5"}},
+		{Name: "products-codex", ProjectRoot: projectRoot, Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}},
+	}
+	for index, root := range roots {
+		validated, err := ValidateTeamRepository(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots[index] = validated
+	}
+	live := &Live{WriteToken: "write-token", StoreDir: state, model: Model{Config: Config{TeamRoots: roots}}}
 	status, payload, _ := folderBrowserRequest(t, live, home, "~", "", "write-token")
 	if status != http.StatusOK {
 		t.Fatalf("merged recents status = %d", status)

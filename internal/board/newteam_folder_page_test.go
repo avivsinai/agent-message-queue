@@ -54,6 +54,16 @@ func TestNewTeamSingleProviderHintShowsExactAddCommand(t *testing.T) {
 	if !strings.Contains(pageJS, "function providerAddCommand") {
 		t.Fatal("New team has no provider-add command hint")
 	}
+	validated, err := ValidateTeamRepository(TeamRepository{Name: "products", ProjectRoot: "/srv/products", Harness: "claude",
+		Models: map[string]string{"opus": "claude-opus-5-5"}, LauncherPreference: []string{"tmux", "commands"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := newTeam([]TeamRepository{validated}, nil)
+	repository, err := json.Marshal(view.Repositories[0])
+	if err != nil {
+		t.Fatal(err)
+	}
 	blocks := pageScriptBlock(t, "    function folderShellPart", "    function catalog") +
 		pageScriptBlock(t, "    function providerAddCommand", "    function renderLead")
 	harness := `
@@ -62,7 +72,7 @@ const hint={hidden:true,textContent:""};
 const page={querySelector(selector){return selector === "[data-new-team-provider-hint]" ? hint : null;}};
 const context={page,repoField:{value:"products"},folderRecent:[{name:"products",path:"~/products"}]};
 vm.createContext(context); vm.runInContext(SOURCE, context);
-const repo={name:"products",harness:"claude",harnesses:[{harness:"claude",models:[]}],launchers:["tmux"]};
+const repo=` + string(repository) + `;
 context.renderProviderHint(repo);
 const command="amq-board team roots add ~/products --name products --harness codex --model gpt=gpt-5.5 --launcher tmux";
 if (hint.hidden || hint.textContent !== "Add another provider: "+command) throw new Error("provider hint is wrong: "+hint.textContent);
