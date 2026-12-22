@@ -290,6 +290,7 @@ func TestReplaceSeatEmbeddedCodexConfirmsSpawn(t *testing.T) {
 		t.Run(fmt.Sprintf("exit_after_exec=%t", exitAfterExec), func(t *testing.T) {
 			f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
 			_, executable := testExecutable(t, CodexProvider)
+			t.Setenv("PATH", filepath.Dir(executable)+string(os.PathListSeparator)+os.Getenv("PATH"))
 			f.req.Adapters = map[string]HarnessAdapter{CodexProvider: seatReplaceCodexAdapter{NewCodexAdapter(CodexProvider)}}
 			for i := range f.req.Config.Agents {
 				f.req.Config.Agents[i].Adapter = CodexProvider
@@ -369,7 +370,8 @@ func TestEmbeddedCodexReadinessRequiresProviderExec(t *testing.T) {
 	if executionProviderReady(ticket) {
 		t.Fatal("provider readiness accepted the AMQ image before exec")
 	}
-	readProcessExecutable = func(int) (string, error) { return "/bin/sh", nil }
+	_, providerPath := testExecutable(t, CodexProvider)
+	readProcessExecutable = func(int) (string, error) { return providerPath, nil }
 	if !executionProviderReady(ticket) {
 		t.Fatal("provider readiness rejected the provider image after exec")
 	}
