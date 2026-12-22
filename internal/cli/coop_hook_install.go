@@ -1,11 +1,9 @@
 package cli
 
 import (
-	"errors"
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -320,7 +318,7 @@ func runCoopInstallHooks(args []string) error {
 	versionKnown := false
 	if *seatStatus || seatStatusInstalled {
 		version, known, probeErr := dialogguard.ProbeClaudeVersion()
-		if probeErr != nil && !errors.Is(probeErr, exec.ErrNotFound) && !errors.Is(probeErr, errors.ErrUnsupported) {
+		if probeErr != nil && !dialogguard.ClaudeProbeMayInstallBase(probeErr) {
 			return fmt.Errorf("cannot verify Claude version for seat-status hooks: %w; run the command again", probeErr)
 		}
 		versionKnown = known
