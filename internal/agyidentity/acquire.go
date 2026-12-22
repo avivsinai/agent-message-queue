@@ -56,12 +56,12 @@ func acquire(ctx context.Context, executable, cwd string, stderrOutput io.Writer
 	_ = writer.Close()
 	_ = stderrWriter.Close()
 	stderrDone := make(chan string, 1)
-	go func() { stderrDone <- readProviderStderr(stderr) }()
+	firstDiagnostic := make(chan string, 1)
+	go func() { stderrDone <- readProviderStderrProgress(stderr, firstDiagnostic) }()
 	defer func() {
 		if returnErr != nil {
-			writeProviderStderr(stderrOutput, <-stderrDone)
+			drainProviderStderr(firstDiagnostic, stderrDone, closeStderr, stderrOutput)
 		}
-		closeStderr()
 	}()
 	streamCtx, stopScanner := context.WithCancel(ctx)
 	defer stopScanner()
@@ -92,7 +92,6 @@ func acquire(ctx context.Context, executable, cwd string, stderrOutput io.Writer
 	}()
 	wait := waitForStopped(waitDone)
 	closeStdout()
-
 	if !wait.completed {
 		return Event{}, errors.Join(stopErr, wait.err, errors.New("agy identity acquisition did not establish observed process wait status"))
 	}
@@ -154,4 +153,21 @@ func waitForStopped(result <-chan processWait) waitOutcome {
 
 func boundedAgyCleanupContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), StopDelay)
+}
+
+// drainProviderStderr gives buffered diagnostics a short EOF grace. Closing
+// the read end then releases a reader whose writer escaped the stopped group.
+func drainProviderStderr(firstDiagnostic, done <-chan string, closeReader func(), output io.Writer) {
+	var diagnostic string
+	select {
+	case diagnostic = <-firstDiagnostic:
+	case diagnostic = <-done:
+	case <-time.After(100 * time.Millisecond):
+		closeReader()
+		select {
+		case diagnostic = <-firstDiagnostic:
+		case diagnostic = <-done:
+		}
+	}
+	writeProviderStderr(output, diagnostic)
 }

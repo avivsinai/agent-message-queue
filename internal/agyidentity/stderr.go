@@ -12,7 +12,12 @@ import (
 // while draining all later input until EOF. Retention is bounded, not the
 // provider's pipe capacity. It is neither returned nor persisted.
 func readProviderStderr(reader io.Reader) string {
+	return readProviderStderrProgress(reader, nil)
+}
+
+func readProviderStderrProgress(reader io.Reader, firstDiagnostic chan<- string) string {
 	buf := bufio.NewReaderSize(reader, 4096)
+	notified := false
 	var line strings.Builder
 	var text string
 	for {
@@ -29,6 +34,10 @@ func readProviderStderr(reader io.Reader) string {
 		if r == '\n' || r == '\r' {
 			text = strings.TrimSpace(line.String())
 			line.Reset()
+			if text != "" && !notified && firstDiagnostic != nil {
+				firstDiagnostic <- text
+				notified = true
+			}
 			continue
 		}
 		if unicode.IsControl(r) || unicode.In(r, unicode.Cf) || line.Len() >= 200 {
