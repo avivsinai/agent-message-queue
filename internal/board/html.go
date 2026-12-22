@@ -38,19 +38,7 @@ var pageTemplate = sync.OnceValue(loadPageTemplate)
 
 func loadPageTemplate() *template.Template {
 	funcs := template.FuncMap{
-		"stripArgs": stripArgs, "coverageArgs": coverageArgs, "projectSetWhy": projectSetWhy, "projectTitle": projectTitle,
-		"projectPieceSummary": projectPieceSummary, "projectPieceNote": projectPieceNote,
-		"projectPieceLink": projectPieceLink, "projectPieceLinkTitle": projectPieceLinkTitle, "projectAreaMeta": projectAreaMeta,
-		"projectTeamsIn": projectTeamsIn,
-		"projectOtherTeams": func(set *ProjectSet) []ProjectTeam {
-			teams, _ := projectOtherTeams(set)
-			return teams
-		}, "projectOtherTeamsUnknown": projectOtherTeamsUnknown,
-		"projectTeamLink": projectTeamLink,
-
-		"roadmapColumns": roadmapColumns,
-		"roadmapColspan": roadmapColspan, "roadmapPieceNote": roadmapPieceNote,
-		"roadmapHasPieces": roadmapHasPieces, "roadmapHasUnreachableRecord": roadmapHasUnreachableRecord,
+		"stripArgs": stripArgs, "coverageArgs": coverageArgs,
 		"dispatchWorkArgs": dispatchWorkArgs, "observedModelText": observedModelText,
 	}
 	for name, fn := range teamPageFuncs {

@@ -148,12 +148,6 @@ func coopExecOptionArgs(options *PrepareExecutionOptions) []string {
 			}
 		}
 	}
-	for _, event := range options.SymphonyEvents {
-		args = append(args, "--managed-symphony-event", event)
-	}
-	if options.SymphonyWorkspaceKey != "" {
-		args = append(args, "--managed-symphony-workspace-key", options.SymphonyWorkspaceKey)
-	}
 	return args
 }
 
