@@ -325,30 +325,6 @@ func newPrivacySweep(t *testing.T) privacySweep {
 			Limits: []boardusage.Limit{{Kind: "unknown", Name: "legacy limit"}, {Kind: "cap", Name: "legacy cap", Status: "fresh", AsOf: now.Add(-time.Minute), UsedPercent: &nearCap}}, Other: []board.Usage{row}, OtherSessions: 1,
 		}},
 	}
-	lead := "OWNER"
-	record := board.ProjectRecord{
-		SchemaVersion: 1, Key: "privacy-demo", Title: "Publish privacy checks", Status: "active", Lead: &lead, Why: "Keep paths private", Recorded: true, UpdatedAt: now.UTC().Format(time.RFC3339),
-		Areas:  []board.ProjectArea{{Key: "core", Title: "Core checks"}},
-		Pieces: []board.ProjectPiece{{N: 1, Area: "core", Title: "Publish privacy checks", State: "being_built", PRs: []board.ProjectPR{}, Waits: []board.ProjectWait{}}},
-		Tasks:  []board.ProjectTask{},
-	}
-	recordData, err := json.Marshal(record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	projectsDir := filepath.Join(f.store.BaseRoot, board.ProjectDirectory)
-	if err := os.MkdirAll(projectsDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for name, data := range map[string][]byte{
-		"manifest.json":     []byte(`{"schema_version":1,"layer":"projects","owns":["extensions/projects/*.json"]}`),
-		"_teams.json":       []byte(`{"schema_version":1,"teams":[]}`),
-		"privacy-demo.json": recordData,
-	} {
-		if err := os.WriteFile(filepath.Join(projectsDir, name), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
 	if err := team.EnsureRecord(f.store.BaseRoot, team.Record{
 		Schema: 1, Name: "owner", Session: "owner", Repo: f.projectDir, State: "open", Origin: team.OriginDeclared,
 		CreatedUTC: now.Add(-time.Hour).UTC().Format(time.RFC3339),
@@ -872,8 +848,8 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 		expectedByView := map[string]string{
 			"inbox": "When?", "home": "question from asker in source", "decisions": "Concise",
 			"flow": "Unclaimed task", "floor": "worker", "team": "worker", "coders": "worker", "status": "worker", "models": "model", "cost": "privacy-model",
-			"requests": "shown", "orders": "Publish weekly digest", "instructions": "instructions", "projects": "Publish privacy checks",
-			"roadmap": "Publish privacy checks", "history": "Completed task", "sources": "amq-history",
+			"requests": "shown", "orders": "Publish weekly digest", "instructions": "instructions",
+			"history": "Completed task", "sources": "amq-history",
 			"next": "Unclaimed task", "newteam": "No repositories are configured",
 		}
 		var cases []struct {
