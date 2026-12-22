@@ -67,6 +67,8 @@ func TestValidateCodexNamingTargetNPMExecve(t *testing.T) {
 		name                  string
 		platformPackage       bool
 		platformBinaryMissing bool
+		nestedPlatform        bool
+		runAncestorCopy       bool
 		symlinkProvider       bool
 		outsidePackage        bool
 		changedProcessStart   bool
@@ -78,6 +80,8 @@ func TestValidateCodexNamingTargetNPMExecve(t *testing.T) {
 		{name: "native binary outside package", outsidePackage: true, wantError: "not the pinned Codex binary"},
 		{name: "changed process start", changedProcessStart: true, wantError: "process identity changed"},
 		{name: "resolved platform package without binary", platformPackage: true, platformBinaryMissing: true, wantError: "not the pinned Codex binary"},
+		{name: "nested platform package wins over ancestor copy", platformPackage: true, nestedPlatform: true, wantReady: true},
+		{name: "ancestor platform copy shadowed by nested package", platformPackage: true, nestedPlatform: true, runAncestorCopy: true, wantError: "not the pinned Codex binary"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -101,10 +105,23 @@ func TestValidateCodexNamingTargetNPMExecve(t *testing.T) {
 			native := mainNative
 			if tc.platformPackage {
 				platformRoot := filepath.Join(root, "node_modules", "@openai", strings.TrimPrefix(platformPackage, "@openai/"))
-				writeFile(filepath.Join(platformRoot, "package.json"), `{"name":"`+platformPackage+`"}`)
+				// The platform package is published under an npm alias, so its
+				// manifest name is the main package name.
+				writeFile(filepath.Join(platformRoot, "package.json"), `{"name":"@openai/codex"}`)
 				if !tc.platformBinaryMissing {
 					native = filepath.Join(platformRoot, "vendor", triple, "bin", "codex")
 					writeFile(native, "platform Codex\n")
+				}
+				if tc.nestedPlatform {
+					// A global npm install nests the platform package under the main
+					// package; Node's lookup finds that copy before an ancestor copy.
+					nestedRoot := filepath.Join(packageRoot, "node_modules", "@openai", strings.TrimPrefix(platformPackage, "@openai/"))
+					writeFile(filepath.Join(nestedRoot, "package.json"), `{"name":"@openai/codex"}`)
+					nested := filepath.Join(nestedRoot, "vendor", triple, "bin", "codex")
+					writeFile(nested, "nested platform Codex\n")
+					if !tc.runAncestorCopy {
+						native = nested
+					}
 				}
 			}
 			if tc.outsidePackage {
