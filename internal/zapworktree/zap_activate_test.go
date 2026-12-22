@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -62,16 +63,22 @@ func TestActivateTwoRootsReplacementAndRealWorktree(t *testing.T) {
 	if err := os.Mkdir(repo, 0700); err != nil {
 		t.Fatal(err)
 	}
-	zapGit(t, repo, "init", "-q", "-b", "main", ".")
-	zapGit(t, repo, "config", "user.email", "t@example.com")
-	zapGit(t, repo, "config", "user.name", "t")
+	for _, args := range [][]string{{"init", "-q", "-b", "main", "."}, {"config", "user.email", "t@example.com"}, {"config", "user.name", "t"}} {
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
 	zapWrite(t, filepath.Join(repo, "tracked.txt"), "one\n", 0600)
-	zapGit(t, repo, "add", "tracked.txt")
-	zapGit(t, repo, "commit", "-q", "-m", "init")
-	target := zapAddWorktree(t, repo, "integrated")
-	resolvedRepo, err := filepath.EvalSymlinks(repo)
-	if err != nil {
-		t.Fatal(err)
+	for _, args := range [][]string{{"add", "tracked.txt"}, {"commit", "-q", "-m", "init"}} {
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	target := filepath.Join(filepath.Dir(repo), "wt")
+	if out, err := exec.Command("git", "-C", repo, "worktree", "add", "-b", "integrated", target, "HEAD").CombinedOutput(); err != nil {
+		t.Fatalf("target worktree: %v: %s", err, out)
 	}
 	stage := filepath.Join(filepath.Dir(repo), "amq-zap-stage-"+tx, "entry")
 	prepared := zapPrepareInstallStage(t, repo, stage, tx, []byte("prepared\n"))
@@ -88,9 +95,10 @@ func TestActivateTwoRootsReplacementAndRealWorktree(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(displaced), 0700); err != nil {
 		t.Fatal(err)
 	}
+	common := zapGit(t, target, "rev-parse", "--git-common-dir")
 	worktree := zaptx.PlanWorktree{Target: target, Stage: stage, Displaced: displaced,
-		AdminDir: zapWorktreeGitDir(filepath.Join(resolvedRepo, "integrated")), CommonDir: filepath.Join(resolvedRepo, ".git"),
-		FinalAdminDir: zapWorktreeGitDir(stage), FinalCommonDir: filepath.Join(resolvedRepo, ".git"),
+		AdminDir: zapWorktreeGitDir(target), CommonDir: strings.TrimSpace(common),
+		FinalAdminDir: zapWorktreeGitDir(stage), FinalCommonDir: strings.TrimSpace(common),
 		Branch: "integrated", BranchOld: oldHead, Head: prepared.entry.HeadOID,
 		PriorHead: oldHead, PriorBranch: "integrated", PriorContentDigest: targetContent, PriorIndexDigest: targetEntry.IndexTree,
 		FinalContentDigest: prepared.content, FinalIndexDigest: prepared.entry.IndexTree}
@@ -98,7 +106,7 @@ func TestActivateTwoRootsReplacementAndRealWorktree(t *testing.T) {
 		Entries: []zaptx.PlanEntry{entry}, Worktrees: []zaptx.PlanWorktree{worktree}}
 	activationGrant(t, rootB, filepath.Join(t.TempDir(), "control"), "integrated-b", planB)
 
-	if err := zaptx.Activate(zapTestContext(t), rootA, tx, zaptx.ActivationOptions{InstallWorktrees: InstallWorktrees}); err != nil {
+	if err := zaptx.Activate(context.Background(), rootA, tx, zaptx.ActivationOptions{InstallWorktrees: InstallWorktrees}); err != nil {
 		t.Fatal(err)
 	}
 	crash := errors.New("crash after real worktree move")
@@ -108,11 +116,11 @@ func TestActivateTwoRootsReplacementAndRealWorktree(t *testing.T) {
 		}
 		return nil
 	}}
-	if err := zaptx.Activate(zapTestContext(t), rootB, tx, options); !errors.Is(err, crash) {
+	if err := zaptx.Activate(context.Background(), rootB, tx, options); !errors.Is(err, crash) {
 		t.Fatalf("worktree crash: %v", err)
 	}
 	options.AfterOp = nil
-	if err := zaptx.Activate(zapTestContext(t), rootB, tx, options); err != nil {
+	if err := zaptx.Activate(context.Background(), rootB, tx, options); err != nil {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(filepath.Join(replaced, "message")); err != nil || string(data) != "new\n" {
