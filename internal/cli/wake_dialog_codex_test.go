@@ -627,4 +627,15 @@ func TestCodexHooksPublishLiveThreadOncePerLaunch(t *testing.T) {
 	if got, ok, err := codexidentity.Holder(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadOlderNode {
 		t.Fatalf("older Node prompt: holder=(%q,%v,%v), want %q", got, ok, err, threadOlderNode)
 	}
+
+	// 9. A distribution that installs Node as nodejs is the same launcher.
+	const threadNodejs = "019a165a-5f6d-7270-bb60-671490b46ea8"
+	inNodejs := `{"session_id":"` + threadNodejs + `","prompt":"nodejs"}`
+	stubCodexHolderExecutable(t, nestedHolder, filepath.Join(t.TempDir(), "nodejs"))
+	if err := runCoopPromptCodex(strings.NewReader(inNodejs), &buf); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := codexidentity.Holder(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadNodejs {
+		t.Fatalf("nodejs prompt: holder=(%q,%v,%v), want %q", got, ok, err, threadNodejs)
+	}
 }
