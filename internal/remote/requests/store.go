@@ -759,11 +759,26 @@ func (s *Store) ListReserving(match func(Key) bool) ([]*Record, []Poison, error)
 	return out, poison, nil
 }
 
+// compareUpdatedAt orders two UpdatedAt strings by the parsed time, oldest
+// first, then by the text so an unparseable value still gives a stable order.
+// protocol.FormatTime is RFC3339Nano, which drops trailing zeros, so text
+// order alone can place an earlier write after a later one.
+func compareUpdatedAt(a, b string) int {
+	ta, ea := protocol.ParseTime(a)
+	tb, eb := protocol.ParseTime(b)
+	if ea == nil && eb == nil {
+		if c := ta.Compare(tb); c != 0 {
+			return c
+		}
+	}
+	return cmp.Compare(a, b)
+}
+
 // sortRecords orders records oldest write first, then by request ref.
 func sortRecords(recs []*Record) {
 	sort.Slice(recs, func(i, j int) bool {
-		if recs[i].UpdatedAt != recs[j].UpdatedAt {
-			return recs[i].UpdatedAt < recs[j].UpdatedAt
+		if c := compareUpdatedAt(recs[i].UpdatedAt, recs[j].UpdatedAt); c != 0 {
+			return c < 0
 		}
 		return recs[i].RequestRef < recs[j].RequestRef
 	})
@@ -799,7 +814,7 @@ func (s *Store) CompactionCandidates() []Key {
 	defer s.mu.Unlock()
 	keys := slices.Collect(maps.Keys(s.compactable))
 	slices.SortFunc(keys, func(a, b Key) int {
-		return cmp.Or(cmp.Compare(s.compactable[a], s.compactable[b]),
+		return cmp.Or(compareUpdatedAt(s.compactable[a], s.compactable[b]),
 			cmp.Compare(protocol.EncodeRef(a.CreatorHost, a.TargetID, a.RequestID),
 				protocol.EncodeRef(b.CreatorHost, b.TargetID, b.RequestID)))
 	})
