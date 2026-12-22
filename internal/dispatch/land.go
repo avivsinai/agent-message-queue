@@ -233,7 +233,6 @@ func mergeWithBaseRetry(verify, merge func() error, wait func(time.Duration)) er
 // A handoff may use the builder/reviewer thread instead of the item thread.
 // Bind its response to its addressed reviewer, current assignment and exact head.
 type approval struct {
-	handoff  thread.Entry
 	response thread.Entry
 	reason   string
 }
@@ -255,7 +254,6 @@ func (h history) approvals(itemThread, item, head string, assignment *thread.Obl
 		if e.From == assignment.Owner.Handle {
 			continue
 		}
-		var handoff thread.Entry
 		bound := false
 		if len(e.Refs) > 0 {
 			req, ok := requests[e.Refs[len(e.Refs)-1]]
@@ -265,9 +263,6 @@ func (h history) approvals(itemThread, item, head string, assignment *thread.Obl
 					continue
 				}
 				bound = present
-				if bound {
-					handoff = req
-				}
 			} else if e.Thread != itemThread {
 				continue
 			}
@@ -284,7 +279,7 @@ func (h history) approvals(itemThread, item, head string, assignment *thread.Obl
 			}
 			switch verdict.Verdict {
 			case boardcontract.ReviewVerdictGo:
-				verdicts[e.From] = approval{handoff: handoff, response: e}
+				verdicts[e.From] = approval{response: e}
 			case boardcontract.ReviewVerdictTransferred:
 				delete(verdicts, e.From)
 				continue
@@ -302,7 +297,7 @@ func (h history) approvals(itemThread, item, head string, assignment *thread.Obl
 		labelled := slices.ContainsFunc(e.Labels, func(s string) bool { return strings.EqualFold(s, "go") })
 		goHead := first == "GO "+head || first == "GO on "+head || first == "GO: "+head
 		if goHead || (labelled && (first == head || bound)) || (bound && first == "GO") {
-			verdicts[e.From] = approval{handoff: handoff, response: e}
+			verdicts[e.From] = approval{response: e}
 		} else if bound || strings.Contains(first, head) {
 			reason := "review_unbound"
 			if bound {

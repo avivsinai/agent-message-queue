@@ -1973,8 +1973,8 @@ its timestamp must be strictly before the review. Unknown or conflicting
 candidates contribute no commit. Conflicting verdicts increment
 `verdict_conflicts` and none of the three verdict buckets.
 
-Reviewer model attribution uses `Snapshot.ModelAt` at the latest review's UTC
-timestamp. Never substitute the worker's finding metadata. `unknown` counts
+Reviewer model attribution resolves the reviewer's model at the latest review's
+UTC timestamp. Never substitute the worker's finding metadata. `unknown` counts
 unknown reviewer attribution; `declared_unconfirmed` remains a separate
 counter. Model identity belongs to the latest review; counts are not
 partitioned by model or presented as a model-quality score.

@@ -45,7 +45,6 @@ type privacySweep struct {
 	store      board.Store
 	key        string
 	claudeHome string
-	modelAt    time.Time
 	knownHits  map[knownPrivacyLeak]int
 	knownMu    *sync.Mutex
 }
@@ -507,7 +506,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	for _, list := range boundLists {
 		markers[list] = list
 	}
-	return privacySweep{exe: bin, dir: f.projectDir, env: env, model: model, catalogue: state.Catalogue(), store: f.store, key: f.key, claudeHome: claudeHome, modelAt: now, knownHits: map[knownPrivacyLeak]int{}, knownMu: &sync.Mutex{}, markers: markers}
+	return privacySweep{exe: bin, dir: f.projectDir, env: env, model: model, catalogue: state.Catalogue(), store: f.store, key: f.key, claudeHome: claudeHome, knownHits: map[knownPrivacyLeak]int{}, knownMu: &sync.Mutex{}, markers: markers}
 }
 
 const (

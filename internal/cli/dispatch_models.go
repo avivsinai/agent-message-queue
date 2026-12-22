@@ -12,17 +12,20 @@ import (
 func checkRemovedReviewModelOption(root *fsq.DeliveryRoot) error {
 	raw, err := root.ReadRegularNoFollow("meta/config.json")
 	if errors.Is(err, os.ErrNotExist) {
-		return root.VerifyBase()
+		if err := root.VerifyBase(); err != nil {
+			return exitcode.ActionRequiredError("read base-root meta/config.json: %v", err)
+		}
+		return nil
 	}
 	if err != nil {
-		return err
+		return exitcode.ActionRequiredError("read base-root meta/config.json: %v", err)
 	}
 	if err := root.VerifyBase(); err != nil {
-		return err
+		return exitcode.ActionRequiredError("read base-root meta/config.json: %v", err)
 	}
 	config, err := format.ParseContextStrict(raw)
 	if err != nil {
-		return err
+		return exitcode.ActionRequiredError("parse base-root meta/config.json: %v", err)
 	}
 	settings, ok := config["dispatch"].(map[string]any)
 	if !ok {
