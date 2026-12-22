@@ -84,7 +84,6 @@ func TestActivateTwoRootsReplacementAndRealWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldHead := zapHeadOID(t, target)
-	common := zapGit(t, target, "rev-parse", "--git-common-dir")
 	displaced := filepath.Join(filepath.Dir(repo), "amq-zap-displaced-"+tx, "entry")
 	if err := os.MkdirAll(filepath.Dir(displaced), 0700); err != nil {
 		t.Fatal(err)
