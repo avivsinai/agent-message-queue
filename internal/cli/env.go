@@ -624,16 +624,10 @@ func detectAgentMailDir() string {
 	return ""
 }
 
-// walker is the zero-value production walker. TestMain sets Stop to the
-// isolated test home so fixtures that move HOME cannot walk into the real home.
-var walker = route.Walker{}
-
-// routeWalker reads walker and globalAmqrcReadFile on every call, so every
-// resolution walk sees the current test boundary and global-file reader.
+// routeWalker reads the shared test boundary and global-file reader on
+// every call, so every resolution walk sees the current fixture state.
 func routeWalker() route.Walker {
-	current := walker
-	current.ReadGlobal = globalAmqrcReadFile
-	return current
+	return route.Walker{ReadGlobal: globalAmqrcReadFile}
 }
 
 func walkInspectsDir(dir, gitCeiling string) bool { return routeWalker().Inspects(dir, gitCeiling) }
