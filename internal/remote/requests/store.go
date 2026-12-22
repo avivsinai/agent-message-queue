@@ -760,18 +760,14 @@ func (s *Store) ListReserving(match func(Key) bool) ([]*Record, []Poison, error)
 }
 
 // compareUpdatedAt orders two UpdatedAt strings by the parsed time, oldest
-// first, then by the text so an unparseable value still gives a stable order.
-// protocol.FormatTime is RFC3339Nano, which drops trailing zeros, so text
-// order alone can place an earlier write after a later one.
+// first, then by the text as the tie-break. protocol.FormatTime is RFC3339Nano,
+// which drops trailing zeros, so text order alone can place an earlier write
+// after a later one. An unparseable value parses to the zero time and so sorts
+// first; the text tie-break keeps the order total and stable.
 func compareUpdatedAt(a, b string) int {
-	ta, ea := protocol.ParseTime(a)
-	tb, eb := protocol.ParseTime(b)
-	if ea == nil && eb == nil {
-		if c := ta.Compare(tb); c != 0 {
-			return c
-		}
-	}
-	return cmp.Compare(a, b)
+	ta, _ := protocol.ParseTime(a)
+	tb, _ := protocol.ParseTime(b)
+	return cmp.Or(ta.Compare(tb), cmp.Compare(a, b))
 }
 
 // sortRecords orders records oldest write first, then by request ref.

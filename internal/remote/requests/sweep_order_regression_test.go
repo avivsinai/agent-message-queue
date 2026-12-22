@@ -14,7 +14,7 @@ import (
 // UpdatedAt time, not by its text. protocol.FormatTime is RFC3339Nano, which
 // drops trailing zeros, so "10:00:00.1Z" sorts after "10:00:00.15Z" as text
 // ("Z" > a digit) although it is earlier. Both lists must return the earlier
-// record first, with the request ref as the tie-break.
+// record first.
 func TestSweepAndCompactionOrderByParsedTime(t *testing.T) {
 	// earlier is the older write; text order would place it after later.
 	earlier := newRecord("11111111-1111-4111-8111-0000000000a1")
