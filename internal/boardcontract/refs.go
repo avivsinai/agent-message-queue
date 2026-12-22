@@ -155,7 +155,7 @@ func ParseHandoffPullRequestRef(ctx map[string]any) (string, bool) {
 	if ctx == nil {
 		return "", false
 	}
-	handoff, ok := ctx[format.HandoffKey].(map[string]any)
+	handoff, ok := ctx[HandoffKey].(map[string]any)
 	if !ok {
 		return "", false
 	}
@@ -194,11 +194,11 @@ func MatchMergedReviewRequest(ctx map[string]any, contextError string, candidate
 	}
 	headBound := false
 	if ctx != nil {
-		if _, present := ctx[format.HandoffKey]; present {
+		if _, present := ctx[HandoffKey]; present {
 			headBound = true
 		}
 	}
-	head, hasHead, headErr := format.ParseHandoffCommit(ctx)
+	head, hasHead, headErr := ParseHandoffCommit(ctx)
 	if headErr != nil {
 		return MergedReviewPR{}, true, false
 	}

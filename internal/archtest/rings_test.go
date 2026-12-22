@@ -17,18 +17,18 @@ import (
 var layerMembers = map[string]string{
 	"bus": `
 		internal/agentidentity internal/amqhome internal/config internal/exitcode internal/followup
-		internal/displayid internal/format internal/fsq internal/jsonkeys internal/lock internal/machineid internal/ownedfile internal/picture internal/presence
-		internal/receipt internal/reviewaudit internal/roster internal/route internal/sessionpin internal/thread`,
+		internal/format internal/fsq internal/jsonkeys internal/lock internal/machineid internal/ownedfile internal/presence
+		internal/receipt internal/roster internal/route internal/sessionpin internal/thread`,
 	"runtime": `
 		internal/acp internal/acp/acpwire internal/acp/host internal/actiongate internal/bridge
 		internal/bridge/xferv3 internal/bridge/xferv3/internal/canon internal/chatwatch internal/commanddial
-		internal/claudepeer internal/cli/wakemutation internal/codexlaunch
-		internal/desktopnotice internal/dialogguard
+		internal/claudepeer internal/codexlaunch
+		internal/desktopnotice internal/dialogguard internal/displayid
 		internal/gate internal/gateconfig internal/gatefacts internal/gatelog
 		internal/harness internal/harnessidentity internal/hookfile internal/instruction internal/keepalive/adapter internal/keepalive/amq
 		internal/keepalive/app internal/keepalive/hookinstall internal/keepalive/launchd
 		internal/keepalive/registry internal/keepalive/supervisor internal/launch internal/launch/adoption
-		internal/loginservice internal/notificationattempt internal/passkey internal/relay internal/relayurl internal/remote/activity
+		internal/loginservice internal/notificationattempt internal/passkey internal/picture internal/relay internal/relayurl internal/remote/activity
 		internal/remote/amqio internal/remote/binding internal/remote/bodykey
 		internal/remote/buzzdirect internal/remote/buzzevent internal/remote/buzzio
 		internal/remote/buzzop internal/remote/buzzwire internal/remote/claude internal/remote/codex
@@ -43,12 +43,12 @@ var layerMembers = map[string]string{
 		internal/zapfence internal/zapgate internal/zapprocess internal/zapstate internal/zaptx
 		internal/usagehold internal/usagenormalize/claude internal/usagenormalize/codex
 		internal/zapslot internal/zapwire internal/zapworktree
-		internal/usagetransport/command internal/wakecmd internal/wakelock internal/writerlock
+		internal/usagetransport/command internal/wakecmd internal/wakelock internal/wakemutation internal/writerlock
 		launchapi usage usage/collect usage/edge usage/taskcost`,
 	"workspace": `
 		internal/workspace`,
 	"factory": `
-		internal/board internal/board/source internal/board/usage internal/boardcontract internal/dispatch internal/swarm internal/team`,
+		internal/board internal/board/source internal/board/usage internal/boardcontract internal/dispatch internal/reviewaudit internal/swarm internal/team`,
 	"entry": `
 		cmd/amq cmd/amq-acp cmd/amq-board cmd/amq-board/internal/dirwatch cmd/amq-bridge cmd/amq-chatwatch cmd/amq-keepalive cmd/amq-owner-sign
 		cmd/amq-remote cmd/amq-zap internal/cli

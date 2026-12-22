@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 
@@ -141,7 +142,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	if err := validateDecisionContext(context); err != nil {
 		return err
 	}
-	if format.HasContextKeyFold(context, format.ReviewVerdictKey) {
+	if format.HasContextKeyFold(context, boardcontract.ReviewVerdictKey) {
 		return UsageError("context.review_verdict can only be set with amq reply --verdict")
 	}
 	if err := validateOrdinaryMessageContext(context); err != nil {
@@ -155,14 +156,14 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	transferToVisited := flagWasVisited(fs, "transfer-to")
 	transferTo := strings.TrimSpace(*transferToFlag)
 	if verdictVisited {
-		if !format.IsValidReviewVerdict(verdict) {
+		if !boardcontract.IsValidReviewVerdict(verdict) {
 			return UsageError("--verdict must be one of: go, changes_requested, hold, transferred")
 		}
 		if kind != "" && kind != format.KindReviewResponse {
 			return UsageError("--verdict requires --kind review_response")
 		}
 	}
-	if verdict == format.ReviewVerdictTransferred {
+	if verdict == boardcontract.ReviewVerdictTransferred {
 		normalized, normalizeErr := normalizeHandle(transferTo)
 		if normalizeErr != nil || normalized != transferTo || transferTo == reservedHumanHandle {
 			return UsageError("--transfer-to must be a valid agent handle with --verdict transferred")
@@ -304,7 +305,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		if originalMsg.Header.Kind != format.KindReviewRequest {
 			return UsageError("--verdict requires replying to a review_request")
 		}
-		commit, hasCommit, commitErr := format.ParseHandoffCommit(originalMsg.Header.Context)
+		commit, hasCommit, commitErr := boardcontract.ParseHandoffCommit(originalMsg.Header.Context)
 		if commitErr != nil || !hasCommit {
 			return UsageError("--verdict requires a review_request with an exact handoff commit")
 		}
@@ -321,10 +322,10 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 			"verdict": verdict,
 			"commit":  commit,
 		}
-		if verdict == format.ReviewVerdictTransferred {
+		if verdict == boardcontract.ReviewVerdictTransferred {
 			reviewVerdict["transfer_to"] = transferTo
 		}
-		context[format.ReviewVerdictKey] = reviewVerdict
+		context[boardcontract.ReviewVerdictKey] = reviewVerdict
 	}
 
 	deliveryFS := sourceFS

@@ -282,7 +282,7 @@ func (o *operation) todo(predecessor string) error {
 	}
 	if predecessor != "" {
 		ctx[format.DispatchPredecessor] = predecessor
-		ctx[format.DispatchMoveReason] = o.Reason
+		ctx[boardcontract.DispatchMoveReason] = o.Reason
 	}
 	o.Result.Assignee = o.To
 	return o.send("todo", Message{
@@ -367,7 +367,7 @@ func (o *operation) move() error {
 	}
 	if next != nil {
 		o.Result.Opener, o.Result.BusCommitted = next.Opener.ID, true
-		if reason, ok := next.Opener.Context[format.DispatchMoveReason].(string); ok && reason != "" {
+		if reason, ok := next.Opener.Context[boardcontract.DispatchMoveReason].(string); ok && reason != "" {
 			o.Reason = reason
 		}
 		if old.Closed {
@@ -541,7 +541,7 @@ func (o *operation) finish(landed *DispatchPR) error {
 	m := Message{To: seat, Kind: format.KindDecision, Subject: o.Reason, Body: o.Reason, Ref: current.Opener.ID, Label: "done", Notify: format.NotifyPassive,
 		Context: map[string]any{format.DispatchFinish: outcome}}
 	if o.PR != 0 {
-		m.Context[format.DispatchPullRequest] = strings.ToLower(fmt.Sprintf("%s#%d", pr.Repo, pr.Number))
+		m.Context[boardcontract.DispatchPullRequest] = strings.ToLower(fmt.Sprintf("%s#%d", pr.Repo, pr.Number))
 	}
 	if !authorized {
 		m.Kind = format.KindStatus

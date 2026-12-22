@@ -254,7 +254,7 @@ func (h history) approvals(itemThread, item, head string, assignment *thread.Obl
 		if len(e.Refs) > 0 {
 			req, ok := requests[e.Refs[len(e.Refs)-1]]
 			if ok && e.Thread == req.Thread && slices.Contains(req.To, e.From) && slices.Contains(e.To, req.From) {
-				commit, present, err := format.ParseHandoffCommit(req.Context)
+				commit, present, err := boardcontract.ParseHandoffCommit(req.Context)
 				if err != nil || present && !format.CommitIDsEqual(commit, head) {
 					continue
 				}
@@ -268,7 +268,7 @@ func (h history) approvals(itemThread, item, head string, assignment *thread.Obl
 		} else if e.Thread != itemThread {
 			continue
 		}
-		verdict, present, err := format.ParseReviewVerdict(e.Context)
+		verdict, present, err := boardcontract.ParseReviewVerdict(e.Context)
 		if err != nil {
 			return nil, err
 		}
@@ -277,9 +277,9 @@ func (h history) approvals(itemThread, item, head string, assignment *thread.Obl
 				continue
 			}
 			switch verdict.Verdict {
-			case format.ReviewVerdictGo:
+			case boardcontract.ReviewVerdictGo:
 				verdicts[e.From] = approval{handoff: handoff, response: e}
-			case format.ReviewVerdictTransferred:
+			case boardcontract.ReviewVerdictTransferred:
 				delete(verdicts, e.From)
 				continue
 			default:

@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -328,7 +329,7 @@ func incompleteMoveState(old, next openDispatchAssignment) cardDispatchState {
 	if predecessor, present := ctx[format.DispatchPredecessor]; present && predecessor != old.req.Message.ID {
 		return cardDispatchState{}
 	}
-	reason, _ := ctx[format.DispatchMoveReason].(string)
+	reason, _ := ctx[boardcontract.DispatchMoveReason].(string)
 	if !validDispatchReason(reason) {
 		reason = ""
 	}
