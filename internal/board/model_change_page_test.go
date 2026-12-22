@@ -8,8 +8,9 @@ import (
 	"testing"
 )
 
-// PR #2818 review: a definite model-change refusal must not pin later clicks
-// to the saved refusal, and an unknown result must show the launch remedy.
+// Review finding: PR #2818 review: a definite refusal must not pin later
+// clicks, an unknown result must show the launch remedy, and only Try again
+// may clear an uncertain result's action id.
 func TestModelChangeScriptRefusalStartsNewAttempt(t *testing.T) {
 	t.Parallel()
 	node, err := exec.LookPath("node")
@@ -43,12 +44,13 @@ func TestModelChangeScriptRefusalStartsNewAttempt(t *testing.T) {
 	block = block[:close] + "\n  }"
 	harness := `
 const vm = require("vm");
-const requests = [], submissions = [], store = new Map();
+const requests = [], submissions = [], clicks = [], store = new Map();
 let mode = "refused", randomByte = 0;
 const target = {value:"fast", disabled:false};
 const button = {disabled:false, setAttribute(){}, removeAttribute(){}};
 const output = {hidden:true, textContent:"", classList:{toggle(){}}};
-const cell = {querySelector(s){return s === "[data-model-change-result]" ? output : null;}};
+const retry = {hidden:true, closest(s){return s === "[data-model-change-retry]" ? retry : s === "[data-model-change-area]" ? cell : null;}};
+const cell = {querySelector(s){return s === "[data-model-change-result]" ? output : s === "[data-model-change-retry]" ? retry : s === "form[data-model-change]" ? form : null;}};
 const form = {dataset:{session:"source", handle:"coder", currentModel:"opus", viewCurrentModel:"opus", generation:"01a4655d-6b95-4538-8fba-9cb388c5a059"},
   closest(s){return s === "form[data-model-change]" ? this : s === "[data-model-change-area]" ? cell : null;},
   querySelector(s){return s === "[data-model-target]" ? target : s === "[type=submit]" ? button : null;},
@@ -59,7 +61,7 @@ const context = {writeAuthority:{dataset:{writeToken:"t"}}, writeToken:"t", stor
   document:{getElementById(){return null;}, createElement(){throw new Error("unexpected option");},
     querySelector(s){return s === "[data-write-token]" ? context.writeAuthority : null;},
     querySelectorAll(s){return s === "form[data-model-change]" ? [form] : [];},
-    addEventListener(name, fn){if(name === "submit") submissions.push(fn);}},
+    addEventListener(name, fn){if(name === "submit") submissions.push(fn); if(name === "click") clicks.push(fn);}},
   window:{sessionStorage:{getItem(k){return store.get(k) || null;}, setItem(k,v){store.set(k,v);}, removeItem(k){store.delete(k);}}},
   async fetch(url, init){
     requests.push({url, init});
@@ -86,12 +88,22 @@ vm.createContext(context);
   }
   const third = JSON.parse(requests[2].init.body).action_id;
   if (third === second) throw new Error("a new attempt after a refusal reused its action id");
+  if (retry.hidden) throw new Error("uncertain result did not offer Try again");
+  await submit({target:form, preventDefault(){}});
+  if (JSON.parse(requests[3].init.body).action_id !== third) throw new Error("uncertain result cleared its action id without Try again");
+  const retryClick = clicks.find(function(fn){return fn.toString().includes("data-model-change-retry");});
+  if (!retryClick) throw new Error("Try again click listener not found");
+  await retryClick({target:retry, preventDefault(){}});
+  if (form.dataset.actionId) throw new Error("Try again kept the uncertain action id");
+  mode = "unknown";
+  await submit({target:form, preventDefault(){}});
+  if (JSON.parse(requests[4].init.body).action_id === third) throw new Error("Try again did not start a new action id");
   mode = "lost";
   await submit({target:form, preventDefault(){}});
   if (output.textContent !== "No response. Retry with the same action id; the board prevents a duplicate action.") {
     throw new Error("wrong execute no-response text: " + output.textContent);
   }
-  if (JSON.parse(requests[3].init.body).action_id !== third) throw new Error("lost response changed its action id");
+  if (JSON.parse(requests[5].init.body).action_id !== JSON.parse(requests[4].init.body).action_id) throw new Error("lost response changed its action id");
 })().catch(function(err){console.error(err);process.exit(1);});
 `
 	cmd := exec.Command(node, "-")

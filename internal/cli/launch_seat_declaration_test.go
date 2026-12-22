@@ -14,6 +14,43 @@ import (
 )
 
 // The constructor preserves the direct config path and original reload source.
+// Review finding: PR #2818 review: a Pi process that exits before its bridge
+// confirms the saved conversation must not produce a successful replacement.
+func TestExecuteLaunchSeatReplaceRequiresPiResumeProof(t *testing.T) {
+	project, _ := launchCLIFixture(t, "demo")
+	bin := t.TempDir()
+	piBin := filepath.Join(bin, "pi")
+	if err := os.WriteFile(piBin, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	path := filepath.Join(project, ".amq", "launch.json")
+	if err := os.WriteFile(path, []byte(`{"schema":1,"default_session":"demo","agents":[{"handle":"coder","adapter":"pi","command":["pi","--model","old"],"resume_policy":"resume"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var captured launch.SeatReplaceRequest
+	_, err := executeLaunchSeatReplaceWith("demo", "", "coder", "", true, "new", true, true, time.Second, false, true, true, func(req launch.SeatReplaceRequest) launch.SeatReplaceResult {
+		captured = req
+		return launch.SeatReplaceResult{Outcome: "would_replace"}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	self, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket := launch.ExecutionTicket{
+		Handle: "coder", Provider: launch.PiProvider, Backend: launch.LauncherTMux,
+		SessionRoot: secureTempDirForTest(t), ConversationID: "019c5a10-75d8-7eef-8db7-5ee77f70eabc",
+		RecoverExitedSeat: true, TmuxPane: &launch.TmuxSeatProcess{Exec: self},
+		Execution: &launch.PrepareExecutionOptions{WakeMode: "disabled"},
+	}
+	if _, err := captured.CheckSeatRuntime(ticket, launch.SeatReplacement); err == nil {
+		t.Fatal("seat replace accepted a live exec with no Pi bridge report for the saved conversation")
+	}
+}
+
 func TestExecuteLaunchSeatReplaceConstructsModelDeclaration(t *testing.T) {
 	project, _ := launchCLIFixture(t, "demo")
 	path := filepath.Join(project, ".amq", "launch.json")

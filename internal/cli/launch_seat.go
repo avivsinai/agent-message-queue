@@ -293,7 +293,12 @@ func executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation stri
 		CheckCaller:       checkSeatReplaceCaller,
 		CheckTargetVacant: checkSeatReplaceTargetVacant,
 		PlanStopSeats:     planStopCloseSeats,
-		CheckSeatRuntime:  checkFreshSeatRuntime,
+		CheckSeatRuntime: func(ticket launch.ExecutionTicket, state launch.SeatRuntimeState) (string, error) {
+			if !keepConversation {
+				return checkFreshSeatRuntime(ticket, state)
+			}
+			return checkManagedSeatRuntime(ticket, state)
+		},
 		GateWarningOutput: os.Stderr,
 	}
 	if !dry && !jsonMode && launchIsTerminal() {

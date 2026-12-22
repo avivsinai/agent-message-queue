@@ -653,7 +653,7 @@ func TestReplaceSeatModelStopPreservesPostDispatchUnconfirmed(t *testing.T) {
 	testReplaceSeatModelStopNativePi(t, "confirm")
 }
 
-func testReplaceSeatModelStopNativePi(t *testing.T, mode string) {
+func testReplaceSeatModelStopNativePi(t *testing.T, mode string) *seatReplaceFixture {
 	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "lead")
 	f.req.Handle = "coder"
 	providerBin := filepath.Join(filepath.Dir(f.req.AMQPath), "pi")
@@ -761,14 +761,14 @@ func testReplaceSeatModelStopNativePi(t *testing.T, mode string) {
 			result.Target.StopState != "stopped" || result.Target.StopSeam != "pi_bridge_shutdown" {
 			t.Fatalf("post-dispatch confirmation failure = %+v, planned=%t, stopped=%t", result, planned, stopped)
 		}
-		return
+		return f
 	}
 	if mode == "wake" {
 		if !planned || !stopped || result.ExitCode != 6 || result.Reason != "wake_unverified" ||
 			result.Target.StopState != "stopped" || result.Target.StopSeam != "pi_bridge_shutdown" {
 			t.Fatalf("stopped wake failure = %+v, planned=%t, stopped=%t", result, planned, stopped)
 		}
-		return
+		return f
 	}
 	if !planned || !stopped || result.ExitCode != 0 || result.Outcome != "replaced" || result.Target.StopState != "stopped" || result.Target.StopSeam != "pi_bridge_shutdown" ||
 		result.Model != "provider/new-model" || !result.DeclarationReplaced || result.Target.ConversationDisposition != string(DispositionResumed) {
@@ -777,6 +777,123 @@ func testReplaceSeatModelStopNativePi(t *testing.T, mode string) {
 			why = *result.Remedy
 		}
 		t.Fatalf("native Pi model stop = %+v, planned=%t, stopped=%t, detail=%s", result, planned, stopped, why)
+	}
+	return f
+}
+
+// Review finding: PR #2818 review: after a Pi replacement exited, rerunning
+// with the model already declared must resume instead of requiring a new edit.
+func TestReplaceSeatPiExitedResumeAllowsDeclaredModel(t *testing.T) {
+	f := testReplaceSeatModelStopNativePi(t, "")
+	pane := f.panes["%11"]
+	pane.dead, pane.deadTime, pane.panePID = true, "23456", 0
+	previousInspect := inspectProcess
+	inspectProcess = func(pid int) processInfo {
+		if pid == 2147483645 {
+			return processInfo{PID: pid, Running: false}
+		}
+		return previousInspect(pid)
+	}
+	declaredCfg := f.req.Config
+	edit, updated, err := PlanModelDeclaration(f.req.DeclarationPath, "coder", "provider/new-model", declaredCfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry := f.req
+	retry.Model, retry.ModelEdit, retry.Config = "provider/new-model", &edit, updated
+	retry.ReloadConfig = func() (ProjectConfig, error) { return declaredCfg, nil }
+	result := ReplaceSeat(retry)
+	if result.ExitCode != 0 || result.Outcome != "replaced" || result.Target.ConversationDisposition != string(DispositionResumed) {
+		t.Fatalf("same-model exited resume = %+v remedy=%s", result, seatRemedy(result))
+	}
+}
+
+// Review finding: PR #2818 review: an already-running model with a stale
+// declaration must save the requested declaration and trust before completion.
+func TestReplaceSeatAlreadyAppliedUpdatesDeclarationAndTrust(t *testing.T) {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "lead")
+	f.req.Handle = "coder"
+	f.req.Config.Agents[1].Command = []string{ClaudeProvider, "--model", "sonnet"}
+	lease, err := AcquireLease(f.req.Root, testLaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("coder"); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := LoadExecutionTicket(f.req.Root, "coder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.TargetArgv = []string{ticket.ProviderExecutable, "--model", "opus", "--session-id", ticket.ConversationID}
+	ticket.DynamicArgv = []DynamicArg{{Index: 4, Kind: DynamicArgConversationID}}
+	if err := WriteExecutionTicket(f.req.Root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	declarationPath := filepath.Join(t.TempDir(), "launch.json")
+	declaration := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["claude","--model","sonnet"],"resume_policy":"resume"}]}`)
+	if err := os.WriteFile(declarationPath, declaration, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	originalCfg := f.req.Config
+	originalCfg.Agents = slices.Clone(originalCfg.Agents)
+	for i := range originalCfg.Agents {
+		originalCfg.Agents[i].Command = slices.Clone(originalCfg.Agents[i].Command)
+	}
+	edit, updated, err := PlanModelDeclaration(declarationPath, "coder", "opus", f.req.Config, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.req.Model, f.req.ModelEdit, f.req.Config, f.req.DeclarationPath = "opus", &edit, updated, declarationPath
+	f.req.ReloadConfig = func() (ProjectConfig, error) { return originalCfg, nil }
+	f.req.KeepConversation = true
+	stopCalls := 0
+	f.req.PlanStopSeats = func(StopSeatsRequest) (StopSeatPlan, string, string, error) {
+		stopCalls++
+		return nil, "", "", errors.New("already-applied request planned a stop")
+	}
+	result := ReplaceSeat(f.req)
+	if result.Reason != "model_already_applied" || result.SeatGeneration != testLaunchNonce || !result.DeclarationReplaced {
+		t.Fatalf("already-applied result = %+v remedy=%s", result, seatRemedy(result))
+	}
+	if stopCalls != 0 {
+		t.Fatalf("already-applied request planned %d stops", stopCalls)
+	}
+	written, err := os.ReadFile(declarationPath)
+	if err != nil || !strings.Contains(string(written), `"opus"`) || strings.Contains(string(written), `"sonnet"`) {
+		t.Fatalf("declaration after already-applied = %s, err=%v", written, err)
+	}
+	if _, trusted, err := f.req.TrustStore.LoadForDigest(result.TrustDigest); err != nil || !trusted {
+		t.Fatalf("new declaration trust = %t, err=%v", trusted, err)
+	}
+}
+
+// Review finding: PR #2818 review: deriving the previous trust digest must not
+// mutate the shared Agents declaration used by the pending replacement.
+func TestEnsureSeatReplaceTrustLeavesSharedAgentsUnchanged(t *testing.T) {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	f.req.Config.Agents[1].Command = []string{ClaudeProvider, "--model", "old"}
+	declarationPath := filepath.Join(t.TempDir(), "launch.json")
+	if err := os.WriteFile(declarationPath, []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["claude","--model","old"],"resume_policy":"resume"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	edit, updated, err := PlanModelDeclaration(declarationPath, "coder", "new", f.req.Config, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.req.Model, f.req.ModelEdit, f.req.Config = "new", &edit, updated
+	plan, _, digest, _, _, err := buildSeatReplaceFreshPlan(f.req, f.req.Config, f.req.AMQPath, testConversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ensureSeatReplaceTrust(f.req, plan, digest, f.req.AMQPath, testConversationID, new(SeatReplaceResult)); err != nil {
+		t.Fatal(err)
+	}
+	if got := declaredModelValue(f.req.Config.Agents[1].Command); got != "new" {
+		t.Fatalf("trust derivation mutated shared command model to %q", got)
 	}
 }
 

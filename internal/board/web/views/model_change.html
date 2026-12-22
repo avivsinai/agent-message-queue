@@ -18,6 +18,7 @@
       </form>{{else}}<p class="request-note">The team declaration has no other model for this seat.</p>{{end}}
     </div>
     <span class="coders-model-response" data-model-change-result role="status" hidden></span>
+    <button type="button" class="btn small coders-change-open" data-model-change-retry hidden>Try again</button>
     {{with .ModelRequest}}{{template "model-change-status" .}}{{end}}
   </div>
   {{end}}

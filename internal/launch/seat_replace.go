@@ -303,6 +303,85 @@ func seatLeaseErrorRemedy(err error) string {
 	return err.Error()
 }
 
+// applyAlreadyRunningModelDeclaration commits a differing declaration and its
+// trust without stopping the live seat that already runs the requested model.
+func applyAlreadyRunningModelDeclaration(req SeatReplaceRequest, tmuxBackend *TmuxBackend, binding BindingRecord, paneID string, priorTicket ExecutionTicket, r SeatReplaceResult) SeatReplaceResult {
+	alreadyApplied := func() SeatReplaceResult {
+		r.SeatGeneration = priorTicket.LaunchNonce
+		r.Target.StopSeam, r.Target.StopState = "none", "still_running"
+		r.refuse("model_already_applied", "the running seat already uses the requested model; refresh before replacing again")
+		return r
+	}
+	if req.DryRun || req.ModelEdit == nil || !req.ModelEdit.Written && slices.Equal(req.ModelEdit.OriginalCommand, req.ModelEdit.Command) {
+		return alreadyApplied()
+	}
+	amqExecutable, err := resolveLaunchAMQExecutable(req.AMQPath, req.ProjectRoot)
+	if err != nil {
+		r.refuse("amq_executable_unverified", err.Error())
+		return r
+	}
+	req.KeepConversationPrevious = &priorTicket
+	allFreshPlan, _, freshDigest, authSnapshot, planReason, planErr := buildSeatReplaceFreshPlan(req, req.Config, amqExecutable, priorTicket.LaunchNonce)
+	if planErr != nil {
+		if planReason == "" {
+			planReason = "seat_plan_failed"
+		}
+		r.refuse(planReason, planErr.Error())
+		return r
+	}
+	r.TrustDigest = freshDigest
+	trusted, trustReason, trustErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest, amqExecutable, priorTicket.LaunchNonce, &r)
+	if trustErr != nil {
+		r.refuse(trustReason, trustErr.Error())
+		return r
+	}
+	if !trusted {
+		r.refuse("untrusted_config_digest", "the launch plan requires local trust confirmation: run amq launch seat replace from a terminal and confirm it")
+		return r
+	}
+	lease, err := acquireLeaseWithPreflight(req.Root, priorTicket.LaunchNonce, req.Preflight)
+	if err != nil {
+		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
+		return r
+	}
+	defer func() { _ = lease.Release() }()
+	if err := lease.LockHandles(boundHandlesSorted(binding)...); err != nil {
+		r.refuse("handle_lock_unavailable", err.Error())
+		return r
+	}
+	currentBinding, err := LoadBinding(req.Root)
+	if err != nil || !reflect.DeepEqual(currentBinding, binding) {
+		r.refuse("binding_changed", "launch binding changed before the already-applied declaration write; retry")
+		return r
+	}
+	if _, present, err := loadOptionalJournal(req.Root); err != nil || present {
+		r.refuse("launch_journal_unresolved", "launch recovery journal appeared before the already-applied declaration write")
+		return r
+	}
+	currentTicket, err := LoadExecutionTicket(req.Root, req.Handle)
+	if err != nil || currentTicket.LaunchNonce != priorTicket.LaunchNonce {
+		r.refuse("seat_state_changed", "the running seat ticket changed before the already-applied declaration write; retry")
+		return r
+	}
+	view, err := tmuxBackend.seatView(req.Context, paneID)
+	if err != nil {
+		r.refuse("seat_state_changed", "the running seat pane changed before the already-applied declaration write; retry")
+		return r
+	}
+	if model, running := confirmedRunningTicketModel(currentTicket, view); !running || model != req.Model {
+		r.refuse("seat_state_changed", "the running seat model changed before the already-applied declaration write; retry")
+		return r
+	}
+	if _, _, _, reason, err := reloadAndVerifySeatAuth(req, priorTicket.LaunchNonce, freshDigest, authSnapshot, &r); err != nil {
+		r.refuse(reason, err.Error())
+		return r
+	}
+	if !writeSeatReplaceTrust(req, &r) {
+		return r
+	}
+	return alreadyApplied()
+}
+
 // ReplaceSeat replaces an exited retained seat. A model-only Pi replacement
 // can first stop an idle retained tmux seat through the native bridge. Path B
 // and other providers keep the live-holder refusal.
@@ -609,10 +688,7 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 	// attempt whose replacement still needs recovery.
 	if hasPriorTicket && req.Model != "" {
 		if model, running := confirmedRunningTicketModel(priorTicket, view); running && model == req.Model {
-			r.SeatGeneration = priorTicket.LaunchNonce
-			r.Target.StopSeam, r.Target.StopState = "none", "still_running"
-			r.refuse("model_already_applied", "the running seat already uses the requested model; refresh before replacing again")
-			return r
+			return applyAlreadyRunningModelDeclaration(req, tmuxBackend, binding, paneID, priorTicket, r)
 		}
 	}
 
@@ -1003,6 +1079,9 @@ func finishFreshSeatReplacement(req SeatReplaceRequest, tmuxBackend *TmuxBackend
 	// Poll until wrapper acknowledges or pane exits dead at seatNonce.
 	timing := backendTiming{sleep: tmuxBackend.sleep, healthTimeout: tmuxBackend.healthTimeout, healthPoll: tmuxBackend.healthPoll}
 	healthTimeout, healthPoll := timing.healthBudget()
+	if req.Stop && req.KeepConversation && req.ModelEdit != nil && req.Wait > 0 {
+		healthTimeout = req.Wait
+	}
 	ctx, cancel := context.WithTimeout(req.Context, healthTimeout)
 	defer cancel()
 	for {
@@ -2712,7 +2791,9 @@ func ensureSeatReplaceTrust(req SeatReplaceRequest, plan Plan, digest, amqPath, 
 	// current declaration. Rebuild that exact declaration and accept only when
 	// its digest is the active trust record; every other change still refuses.
 	if !req.DryRun && req.Model != "" && req.ModelEdit != nil && !req.ModelEdit.Written && declaredModelValue(req.ModelEdit.Command) == req.Model {
-		currentConfig, configErr := replaceDeclaredCommand(req.Config, req.Handle, req.ModelEdit.OriginalCommand)
+		currentConfig := req.Config
+		currentConfig.Agents = slices.Clone(req.Config.Agents)
+		currentConfig, configErr := replaceDeclaredCommand(currentConfig, req.Handle, req.ModelEdit.OriginalCommand)
 		if configErr == nil {
 			_, _, currentDigest, _, _, planErr := buildSeatReplaceFreshPlan(req, currentConfig, amqPath, seatNonce)
 			if planErr == nil && previousFound && previous.SemanticDigest == currentDigest {

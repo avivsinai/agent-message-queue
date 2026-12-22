@@ -163,13 +163,10 @@ func modelOnlyConversationDiff(previous, current []string, provider string) erro
 	if berr != nil || aerr != nil {
 		return fmt.Errorf("previous or current declaration does not fit the adapter grammar")
 	}
-	beforeModel, beforeStatic, beforeOK := splitModelArgs(provider, before)
-	afterModel, afterStatic, afterOK := splitModelArgs(provider, after)
+	_, beforeStatic, beforeOK := splitModelArgs(provider, before)
+	_, afterStatic, afterOK := splitModelArgs(provider, after)
 	if !beforeOK || !afterOK || !reflect.DeepEqual(beforeStatic, afterStatic) {
 		return fmt.Errorf("only --model, Codex -c model_reasoning_effort=..., or agy --effort may differ")
-	}
-	if reflect.DeepEqual(beforeModel, afterModel) {
-		return fmt.Errorf("--keep-conversation requires a model or reasoning-effort change")
 	}
 	return nil
 }

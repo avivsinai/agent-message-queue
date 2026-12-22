@@ -267,6 +267,11 @@ func modelReplacementPayload(q board.AnswerRequest) json.RawMessage {
 
 const modelReplacementUncertainText = "The model change outcome is uncertain. Inspect the seat and replacement journal before retrying."
 
+func modelReplacementRetryCommand(q board.AnswerRequest) string {
+	return board.Quote([]string{"amq", "launch", "seat", "replace", "--session", q.Session, "--handle", q.Handle,
+		"--model", q.Model, "--keep-conversation", "--stop", "--wait", "15s"})
+}
+
 // definiteModelReplacementRefusal admits only failures that happen before a
 // native stop. Every other launch result keeps the owner action indeterminate.
 func definiteModelReplacementRefusal(q board.AnswerRequest, reason string) (string, bool) {
@@ -280,9 +285,7 @@ func definiteModelReplacementRefusal(q board.AnswerRequest, reason string) (stri
 	case "stale_epoch", "generation_mismatch":
 		return "The seat changed after this request. Update the board, then retry.", true
 	case "untrusted_config_digest":
-		command := board.Quote([]string{"amq", "launch", "seat", "replace", "--session", q.Session, "--handle", q.Handle,
-			"--model", q.Model, "--keep-conversation", "--stop", "--wait", "15s"})
-		return "This change needs trust confirmation in a terminal. From the project directory, run `" + command + "`", true
+		return "This change needs trust confirmation in a terminal. From the project directory, run `" + modelReplacementRetryCommand(q) + "`", true
 	case "stop_preconditions_unproven":
 		return "This live seat cannot change model yet. Exit the seat, then retry.", true
 	case "wake_retire_unsupported":
@@ -298,6 +301,7 @@ func definiteModelReplacementRefusal(q board.AnswerRequest, reason string) (stri
 
 func modelReplacementOutcome(q board.AnswerRequest, raw []byte, cmdErr error) ownerActionOutcome {
 	uncertain := func(reason string) ownerActionOutcome {
+		reason = fmt.Sprintf("%s Seat %s: from the project directory, run `%s`.", reason, q.Handle, modelReplacementRetryCommand(q))
 		return ownerActionOutcome{payload: modelReplacementPayload(q), result: board.AnswerResult{ActionID: q.ActionID, Indeterminate: true, Reason: reason}}
 	}
 	var replaced launch.SeatReplaceResult

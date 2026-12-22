@@ -1453,7 +1453,8 @@
       var target = form.querySelector("[data-model-target]");
       var cell = form.closest('[data-model-change-area]');
       var output = cell.querySelector("[data-model-change-result]");
-      function report(message, error) { output.hidden = !message; output.textContent = message; output.classList.toggle("is-error", error); say(message); }
+      var retry = cell.querySelector("[data-model-change-retry]");
+      function report(message, error, retryable) { output.hidden = !message; output.textContent = message; output.classList.toggle("is-error", error); retry.hidden = !retryable; say(message); }
       if (!target.value) { report("Choose a model alias declared by this team.", true); return; }
       if (form.dataset.draft !== undefined && modelSignature(form) !== form.dataset.draft) {
         delete form.dataset.actionId;
@@ -1488,18 +1489,27 @@
           clearModel(form);
           setModelToggle(modelToggleFor(form), false);
         } else if (reply && reply.indeterminate) {
-          report("Result unknown. " + (reply.reason || "Inspect the seat and replacement journal before retrying."), true);
+          report("Result unknown. " + (reply.reason || "Inspect the seat and replacement journal before retrying."), true, true);
         } else if (reply && reply.reason) {
           report(reply.reason, true);
           delete form.dataset.actionId;
           clearModel(form);
-        } else { report("No response. Retry with the same action id; the board prevents a duplicate action.", true); }
-      } catch (_) { report("No response. Retry with the same action id; the board prevents a duplicate action.", true); }
+        } else { report("No response. Retry with the same action id; the board prevents a duplicate action.", true, true); }
+      } catch (_) { report("No response. Retry with the same action id; the board prevents a duplicate action.", true, true); }
       finally {
         delete form.dataset.busy;
         button.removeAttribute("aria-busy");
         form.querySelectorAll("button, select, textarea").forEach(function (node) { node.disabled = false; });
       }
+    });
+    document.addEventListener("click", function (event) {
+      var retry = event.target.closest("[data-model-change-retry]");
+      if (!retry) { return; }
+      event.preventDefault();
+      var form = retry.closest("[data-model-change-area]").querySelector("form[data-model-change]");
+      delete form.dataset.actionId;
+      persistModel(form, false);
+      retry.hidden = true;
     });
     function removeCoderKey(button) { return storageKey + ":remove-coder:" + (button.dataset.session || "") + "/" + button.dataset.handle; }
     document.querySelectorAll("[data-coder-remove]").forEach(function (button) {

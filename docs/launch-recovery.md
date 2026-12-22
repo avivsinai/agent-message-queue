@@ -319,9 +319,11 @@ the old pane dead and every old holder's lease stale before resuming the saved
 conversation. A newly busy seat returns `seat_busy_in_turn`; uncertain stop
 evidence returns `stop_indeterminate`. An external inject-via wake refuses
 before shutdown. Every failure after a proven stop keeps its specific reason
-with `stop_state: stopped`. An already-applied model refuses before stop
-planning. This does not enable live stops for other providers, path B live
-holders, or ordinary model-independent replacement.
+with `stop_state: stopped`. When the live ticket already has the requested
+model, replacement writes any differing declaration and its trust before
+returning `model_already_applied`; it does not plan a stop. This does not
+enable live stops for other providers, seats running in a terminal tab without
+`recover_exited_seats: true`, or ordinary model-independent replacement.
 
 Add `--remove-worktrees` to audit the exact working directories in the closed
 seats' execution tickets after the close and lease release succeed. A linked

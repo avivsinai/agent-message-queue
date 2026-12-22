@@ -78,12 +78,14 @@ func newModelChangeFixture(t *testing.T, options ...func(*answerFixture)) *answe
 	return f
 }
 
-// Review finding: PR 2818 review found that post-stop failures and success
-// output accompanied by a command error were saved as terminal refusals.
+// Review finding: PR #2818 review: post-stop failures and success output with
+// a command error stayed terminal, and uncertain text omitted the seat and
+// retry command.
 func TestModelReplacementOutcome(t *testing.T) {
 	t.Parallel()
 	q := board.AnswerRequest{ActionID: "A-00000000-000000000000", Session: "source", Handle: "source-1", Model: "fast", CurrentModel: "opus"}
 	const uncertainText = "The model change outcome is uncertain. Inspect the seat and replacement journal before retrying."
+	const uncertainSuffix = " Seat source-1: from the project directory, run `amq launch seat replace --session source --handle source-1 --model fast --keep-conversation --stop --wait 15s`."
 	result := func(reason string) launch.SeatReplaceResult {
 		rawRemedy := "raw launch failure"
 		return launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: launch.SeatOpReplace, Outcome: "action_required",
@@ -168,8 +170,12 @@ func TestModelReplacementOutcome(t *testing.T) {
 				}
 			}
 			got := modelReplacementOutcome(q, raw, test.commandErr)
+			wantReason := test.wantReason
+			if test.wantIndeterminate {
+				wantReason += uncertainSuffix
+			}
 			if got.state != test.wantState || got.terminal != test.wantTerminal || got.commit != test.wantCommit ||
-				got.result.Indeterminate != test.wantIndeterminate || got.result.Reason != test.wantReason || got.result.ID != test.wantID {
+				got.result.Indeterminate != test.wantIndeterminate || got.result.Reason != wantReason || got.result.ID != test.wantID {
 				t.Fatalf("outcome = %+v, result = %+v", got, got.result)
 			}
 		})
