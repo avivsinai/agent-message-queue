@@ -23,14 +23,16 @@ import (
 )
 
 const (
-	ImportSchemaV2          = "amq/owner-history-import/v2"
-	importIdentityNamespace = "amq/owner-history-identity/v1"
-	ImportContext           = "owner_import"
-	ImportKindOwnerRecord   = "owner_record"
-	importEvidenceSchema    = 1
-	importRoleRecord        = "record"
-	maxImportBundleBytes    = 64 << 20
-	maxImportRecords        = 10000
+	ImportSchemaV2             = "amq/owner-history-import/v2"
+	importIdentityNamespace    = "amq/owner-history-identity/v1"
+	ImportContext              = "owner_import"
+	StandingOrderImportContext = "standing_order_import"
+	ImportKindOwnerRecord      = "owner_record"
+	ImportKindStandingOrder    = "standing_order"
+	importEvidenceSchema       = 1
+	importRoleRecord           = "record"
+	maxImportBundleBytes       = 64 << 20
+	maxImportRecords           = 10000
 )
 
 var (
@@ -54,6 +56,8 @@ type ImportBundle struct {
 	Schema  string         `json:"schema"`
 	Source  ImportSource   `json:"source"`
 	Records []ImportRecord `json:"records"`
+
+	digest string
 }
 
 // ImportRecord contains only typed, source-neutral facts used by AMQ.
@@ -66,6 +70,8 @@ type ImportRecord struct {
 	State              string          `json:"state"`
 	Words              string          `json:"words"`
 	SuccessorLegacyID  string          `json:"successor_legacy_id,omitempty"`
+	Scope              string          `json:"scope,omitempty"`
+	Gate               string          `json:"gate,omitempty"`
 	DeviationReason    string          `json:"deviation_reason,omitempty"`
 	Accepted           bool            `json:"accepted,omitempty"`
 	Promises           []ImportPromise `json:"promises,omitempty"`
@@ -118,22 +124,49 @@ type ImportedLifecycle struct {
 // ImportPlan summarizes source records and whether identical evidence is
 // already stored. Planning never mutates the root.
 type ImportPlan struct {
-	Created int
-	Skipped int
-	Records []ImportPlanRecord
+	Created    int
+	Skipped    int
+	SourceOnly int
+	Records    []ImportPlanRecord
+
+	resumePending bool
 }
 
 // ImportPlanRecord is the owner-visible part of one planned write.
 type ImportPlanRecord struct {
-	LegacyID    string `json:"legacy_id"`
-	CanonicalID string `json:"canonical_id"`
-	RecordKind  string `json:"record_kind"`
-	State       string `json:"state"`
-	Words       string `json:"words,omitempty"`
-	Write       bool   `json:"write"`
+	LegacyID     string `json:"legacy_id"`
+	CanonicalID  string `json:"canonical_id"`
+	RecordKind   string `json:"record_kind"`
+	State        string `json:"state"`
+	Words        string `json:"words,omitempty"`
+	Scope        string `json:"scope,omitempty"`
+	Disposition  string `json:"disposition,omitempty"`
+	WithdrawalID string `json:"withdrawal_id,omitempty"`
+	NoticeCount  int    `json:"notice_count,omitempty"`
+	Write        bool   `json:"write"`
 
-	message format.Message
-	data    []byte
+	source         ImportSource
+	record         ImportRecord
+	message        format.Message
+	data           []byte
+	withdrawal     *format.Message
+	withdrawalData []byte
+	noticeAction   string
+	noticeStamp    string
+}
+
+// NoticeAction reports the live notice this standing-order record needs.
+// It is empty for OR records, source-only records, and closed fresh history.
+func (r ImportPlanRecord) NoticeAction() string { return r.noticeAction }
+
+// NoticeTimestamp returns the current run's ID timestamp shared by this
+// record's notices. It is separate from the historical Created timestamp.
+func (r ImportPlanRecord) NoticeTimestamp() (time.Time, error) {
+	parsed, err := time.Parse(fsq.IDStampLayout, r.noticeStamp)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return parsed.UTC(), nil
 }
 
 // ReadImportDigest authenticates the exact bundle selected by the owner
@@ -153,7 +186,20 @@ func ReadImportDigest(r io.Reader, expectedSHA256 string) (ImportBundle, error) 
 	if hex.EncodeToString(digest[:]) != strings.ToLower(expectedSHA256) {
 		return ImportBundle{}, fmt.Errorf("%w: bundle SHA-256 does not match --expect-sha256", ErrImportConflict)
 	}
-	return readImportBytes(data, nil)
+	bundle, err := readImportBytes(data, nil)
+	if err != nil {
+		return ImportBundle{}, err
+	}
+	bundle.digest = strings.ToLower(expectedSHA256)
+	return bundle, nil
+}
+
+func importBundleDigest(bundle ImportBundle) string {
+	if bundle.digest != "" {
+		return bundle.digest
+	}
+	encoded, _ := json.Marshal(bundle)
+	return Digest(string(encoded))
 }
 
 func readImportBytes(data []byte, readErr error) (ImportBundle, error) {
@@ -186,7 +232,7 @@ func CanonicalImportID(system string, record ImportRecord, role, createdAt strin
 	if err != nil {
 		return ""
 	}
-	number, err := importOwnerNumber(record)
+	number, err := importRecordNumber(record)
 	if err != nil {
 		return ""
 	}
@@ -200,15 +246,26 @@ func importSuffix(system string, record ImportRecord, role string) string {
 	return id[strings.Index(id, "_import_"):]
 }
 
-// PlanImport validates the full bundle and compares existing stored facts.
+// PlanImportAt validates the full bundle and compares existing stored facts.
 // It takes no locks and writes no files, cache entries, or reservations.
-func PlanImport(root *fsq.DeliveryRoot, bundle ImportBundle) (ImportPlan, error) {
+// It uses reservedStamp only to classify a newly written withdrawal.
+// Stored withdrawals keep their fresh-history decision. New files get the
+// current run's ID time; existing files keep their IDs through stable suffixes.
+func PlanImportAt(root *fsq.DeliveryRoot, bundle ImportBundle, reservedStamp time.Time) (ImportPlan, error) {
+	if reservedStamp.IsZero() {
+		return ImportPlan{}, errors.New("standing-order import timestamp is required")
+	}
 	if err := validateImportBundle(bundle, time.Now()); err != nil {
 		return ImportPlan{}, err
 	}
 	byNumber := make(map[uint64]ImportRecord, len(bundle.Records))
 	wanted := make(map[string]struct{}, len(bundle.Records))
+	hasStandingOrders := false
 	for _, record := range bundle.Records {
+		if record.Kind == ImportKindStandingOrder {
+			hasStandingOrders = true
+			continue
+		}
 		number, _ := importOwnerNumber(record)
 		byNumber[number] = record
 		wanted[importSuffix(bundle.Source.System, record, importRoleRecord)] = struct{}{}
@@ -217,8 +274,38 @@ func PlanImport(root *fsq.DeliveryRoot, bundle ImportBundle) (ImportPlan, error)
 	if err != nil {
 		return ImportPlan{}, err
 	}
-	plan := ImportPlan{Records: make([]ImportPlanRecord, 0, len(bundle.Records))}
+	var standingState standingOrderImportState
+	var standingPredecessors map[uint64]uint64
+	resumePending := false
+	if hasStandingOrders {
+		resumePending, err = displayid.ImportPending(root, importBundleDigest(bundle))
+		if err != nil {
+			return ImportPlan{}, err
+		}
+		standingState, err = readStandingOrderImportState(root)
+		if err != nil {
+			return ImportPlan{}, err
+		}
+		standingPredecessors = standingOrderImportPredecessors(bundle)
+	}
+	plan := ImportPlan{Records: make([]ImportPlanRecord, 0, len(bundle.Records)), resumePending: resumePending}
+	writeStamp := time.Now().UTC()
 	for _, record := range bundle.Records {
+		if record.Kind == ImportKindStandingOrder {
+			planned, err := planStandingOrderImportRecord(bundle, record, standingState, standingPredecessors, reservedStamp, writeStamp, resumePending)
+			if err != nil {
+				return ImportPlan{}, err
+			}
+			if planned.Disposition == "source_only" {
+				plan.SourceOnly++
+			} else if planned.Write {
+				plan.Created++
+			} else {
+				plan.Skipped++
+			}
+			plan.Records = append(plan.Records, planned)
+			continue
+		}
 		message, err := newImportMessage(bundle.Source, record, time.Now().UTC())
 		if err != nil {
 			return ImportPlan{}, err
@@ -248,7 +335,7 @@ func PlanImport(root *fsq.DeliveryRoot, bundle ImportBundle) (ImportPlan, error)
 			return ImportPlan{}, err
 		}
 		planRecord := ImportPlanRecord{LegacyID: record.LegacyID, CanonicalID: message.Header.ID,
-			RecordKind: record.RecordKind, State: record.State, Write: write, message: message, data: data}
+			RecordKind: record.RecordKind, State: record.State, Write: write, source: bundle.Source, record: record, message: message, data: data}
 		if record.State == StateOpen {
 			planRecord.Words = record.Words
 		}
@@ -271,8 +358,14 @@ func validateImportBundle(bundle ImportBundle, now time.Time) error {
 	if len(bundle.Records) == 0 || len(bundle.Records) > maxImportRecords {
 		return fmt.Errorf("import record count must be between 1 and %d", maxImportRecords)
 	}
-	seen := map[uint64]bool{}
+	seen := map[string]bool{}
 	for _, record := range bundle.Records {
+		if record.Kind == ImportKindStandingOrder {
+			if err := validateStandingOrderImportRecord(record, seen, exportedAt); err != nil {
+				return err
+			}
+			continue
+		}
 		if record.Kind != ImportKindOwnerRecord {
 			return fmt.Errorf("import kind %q is not supported", record.Kind)
 		}
@@ -280,10 +373,14 @@ func validateImportBundle(bundle ImportBundle, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		if seen[number] {
+		if record.Scope != "" || record.Gate != "" {
+			return fmt.Errorf("%s: scope and gate belong only to standing orders", record.LegacyID)
+		}
+		key := record.Kind + ":" + strconv.FormatUint(number, 10)
+		if seen[key] {
 			return fmt.Errorf("duplicate owner-record number %d", number)
 		}
-		seen[number] = true
+		seen[key] = true
 		createdAt, err := importTime(record.CreatedAt)
 		if err != nil || createdAt.After(exportedAt) {
 			return fmt.Errorf("%s: created_at must be at or before exported_at", record.LegacyID)
@@ -327,7 +424,7 @@ func validateImportBundle(bundle ImportBundle, now time.Time) error {
 			return fmt.Errorf("%s: source_record or its SHA-256 is invalid", record.LegacyID)
 		}
 	}
-	return nil
+	return validateStandingOrderImportLinks(bundle)
 }
 
 func ownerAliasNumber(alias string) (uint64, bool) {

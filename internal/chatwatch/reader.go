@@ -77,7 +77,7 @@ func (r Reader) Read(ctx context.Context, conversation, threadTS, since string) 
 	if run == nil {
 		run = command.Run
 	}
-	reply := run(ctx, edge.Command{Path: r.Command[0], Args: args, Env: []string{"AMQ_CHATWATCH=1"}, MaxOut: maxReaderBytes})
+	reply := run(ctx, edge.Command{Path: r.Command[0], Args: args, MaxOut: maxReaderBytes})
 	code, ok := reply.ExitCode.Get()
 	if ok && code == 6 {
 		return nil, &ReadError{Kind: "sign_in_required"}

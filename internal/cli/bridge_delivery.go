@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 )
+
+var lookAmqBridge = findAmqBridge
 
 var execBridgePut = func(binary, root, destination, sender string, message []byte) error {
 	command := exec.Command(binary, "put", "--root", root, "--dest-alias", destination)
@@ -66,4 +69,20 @@ func queueBridgeMessage(sourceRoot, destination, sender string, message []byte) 
 		return err
 	}
 	return execBridgePut(binary, sourceRoot, destination, sender, message)
+}
+
+func findAmqBridge() (string, error) {
+	if path, err := exec.LookPath("amq-bridge"); err == nil {
+		return path, nil
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("amq-bridge is not on PATH")
+	}
+	sibling := filepath.Join(filepath.Dir(exe), "amq-bridge")
+	info, err := os.Stat(sibling)
+	if err != nil || info.IsDir() {
+		return "", fmt.Errorf("amq-bridge is not on PATH")
+	}
+	return sibling, nil
 }

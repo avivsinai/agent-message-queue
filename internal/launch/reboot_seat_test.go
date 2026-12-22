@@ -880,7 +880,7 @@ func TestInspectRebootRefusesMixedBootStaleSeats(t *testing.T) {
 	setGhosttyRebootHolderForSeat(t, f, "first", &previous, "previous process start")
 	setGhosttyRebootHolderForSeat(t, f, "second", &current.BootID, "previous process start")
 	state := InspectReboot(f.request.Root, f.request.HostIdentity, f.request.Backends)
-	if state.Status != "action_required" || state.Reason != RebootReasonMixedBootStaleSeats || !strings.Contains(state.Remedy, "second") || !strings.Contains(state.Remedy, "amq session resume") {
+	if state.Status != "action_required" || state.Reason != RebootReasonMixedBootStaleSeats || !strings.Contains(state.Remedy, "second") || !strings.Contains(state.Remedy, "amq launch --session") {
 		t.Fatalf("InspectReboot() = %+v; want mixed-boot refusal with named remedy", state)
 	}
 }

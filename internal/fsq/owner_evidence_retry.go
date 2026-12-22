@@ -11,13 +11,13 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
-// Owner-evidence lock file names. These live under agents/user/ and are
-// shared between the bus layer (retry), the runtime layer (evidence lock),
-// and the zap scanner.
+// Owner lock and generation file names live under agents/user/ and are
+// shared between their writers and the zap scanner.
 const (
-	OwnerEvidenceCaptureLock    = ".instruction-capture.lock"
-	OwnerEvidenceCleanupLock    = ".instruction-cleanup.lock"
-	OwnerEvidenceGenerationFile = ".instruction-capture-generation"
+	OwnerEvidenceCaptureLock        = ".instruction-capture.lock"
+	OwnerEvidenceCleanupLock        = ".instruction-cleanup.lock"
+	OwnerEvidenceGenerationFile     = ".instruction-capture-generation"
+	StandingOrderNoticeDeliveryLock = ".standing-order-notice-delivery.lock"
 )
 
 // withOwnerEvidenceRetryLock keeps the FSQ retry primitive safe for direct

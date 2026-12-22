@@ -67,6 +67,56 @@ func TestRemovedCommandsRefuseWithExit2AndReplacement(t *testing.T) {
 			args: []string{"doctor", "--migrate-home", "--dry-run"},
 			want: removedDoctorMigrateHomeMessage,
 		},
+		{
+			name: "watch",
+			args: []string{"watch", "--me", "alice"},
+			want: `amq watch was removed. Run "amq monitor --peek" instead. The CLI exits with code 2.`,
+		},
+		{
+			name: "watch --help",
+			args: []string{"watch", "--help"},
+			want: `amq watch was removed. Run "amq monitor --peek" instead. The CLI exits with code 2.`,
+		},
+		{
+			name: "help watch",
+			args: []string{"help", "watch"},
+			want: `amq watch was removed. Run "amq monitor --peek" instead. The CLI exits with code 2.`,
+		},
+		{
+			name: "session resume",
+			args: []string{"session", "resume", "feature-x"},
+			want: `amq session resume was removed. Run "amq launch --session <name> --resume-only" instead. The CLI exits with code 2.`,
+		},
+		{
+			name: "session resume --help",
+			args: []string{"session", "resume", "--help"},
+			want: `amq session resume was removed. Run "amq launch --session <name> --resume-only" instead. The CLI exits with code 2.`,
+		},
+		{
+			name: "help session resume",
+			args: []string{"help", "session", "resume"},
+			want: `amq session resume was removed. Run "amq launch --session <name> --resume-only" instead. The CLI exits with code 2.`,
+		},
+		{
+			name: "peer bare",
+			args: []string{"peer"},
+			want: `amq peer was removed. Run "amq-bridge peer add --root <dir> --from-line <line> ..." for a pairing line, or "amq-bridge peer pair --root <dir> --dial <host> ..." to dial a host. The CLI exits with code 2.`,
+		},
+		{
+			name: "peer pair",
+			args: []string{"peer", "pair", "--dial", "box"},
+			want: `amq peer pair was removed. Run "amq-bridge peer add --root <dir> --from-line <line> ..." for a pairing line, or "amq-bridge peer pair --root <dir> --dial <host> ..." to dial a host. The CLI exits with code 2.`,
+		},
+		{
+			name: "peer pair --help",
+			args: []string{"peer", "pair", "--help"},
+			want: `amq peer pair was removed. Run "amq-bridge peer add --root <dir> --from-line <line> ..." for a pairing line, or "amq-bridge peer pair --root <dir> --dial <host> ..." to dial a host. The CLI exits with code 2.`,
+		},
+		{
+			name: "help peer pair",
+			args: []string{"help", "peer", "pair"},
+			want: `amq peer pair was removed. Run "amq-bridge peer add --root <dir> --from-line <line> ..." for a pairing line, or "amq-bridge peer pair --root <dir> --dial <host> ..." to dial a host. The CLI exits with code 2.`,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			err := Run(test.args, "test")
@@ -114,7 +164,9 @@ func TestRegistryExposesLaunchAndThreadSettleChildren(t *testing.T) {
 			t.Fatalf("bash completion missing %q", group)
 		}
 	}
-	if strings.Contains(completion, " zap ") {
-		t.Fatal("bash completion still lists removed zap command")
+	for _, removed := range []string{" zap ", " watch ", " peer "} {
+		if strings.Contains(completion, removed) {
+			t.Fatalf("bash completion still lists removed command %q", strings.TrimSpace(removed))
+		}
 	}
 }

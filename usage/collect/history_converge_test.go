@@ -12,9 +12,65 @@ import (
 
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/usagecache"
+	"github.com/avivsinai/agent-message-queue/usage"
 	collect "github.com/avivsinai/agent-message-queue/usage/collect"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
+
+// Observed defect: a six-hour clock rollback left the latest attempt in the
+// future, so historyDue suppressed every new pass until the clock caught up.
+func TestHistoryCollectsAfterClockRollback(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(dir, "pi")
+	path := filepath.Join(home, "agent", "sessions", "demo", "one.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	content := `{"type":"session","version":3,"id":"pi-session","cwd":"/work/demo"}` + "\n" +
+		`{"type":"message","id":"one","timestamp":"2026-12-08T10:00:00Z","message":{"role":"assistant","model":"model","usage":{"input":1,"output":1}}}` + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := usagecache.New(filepath.Join(dir, "usage"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, _ := store.History()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	fx := edge.Effects{Clock: func() time.Time { return now }, Store: store, History: boardusage.NewHistoryDecoder()}
+	req := collect.Request{Interval: time.Hour, Deadline: time.Second,
+		History: collect.History{Homes: map[string][]string{"pi": {home}}, Bytes: 1 << 20, Deadline: time.Second}}
+	collect.Run(context.Background(), req, fx)
+	journal, err := history.LoadJournal()
+	if err != nil || len(journal.Attempts) != 1 {
+		t.Fatalf("initial history attempt = %+v, err=%v", journal.Attempts, err)
+	}
+	journal.Attempts[0].ReservedAt = now.Add(6 * time.Hour)
+	journal.Attempts[0].DeadlineAt = journal.Attempts[0].ReservedAt.Add(time.Second)
+	journal.Attempts[0].StartedAt = usage.Some(journal.Attempts[0].ReservedAt)
+	journal.Attempts[0].FinishedAt = usage.Some(journal.Attempts[0].ReservedAt)
+	if err := history.SaveJournal(journal); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString(strings.Replace(strings.SplitAfterN(content, "\n", 2)[1], "one", "two", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	collect.Run(context.Background(), req, fx)
+	record, found, err := history.LoadRecord(path)
+	if err != nil || !found || len(record.Rows) != 2 {
+		t.Fatalf("clock rollback suppressed new transcript: rows=%d found=%t err=%v", len(record.Rows), found, err)
+	}
+}
 
 // Observed defect: an expiring wall deadline made every pass stop during
 // discovery and before indexing any file, save More, and re-run the same

@@ -302,7 +302,7 @@ to refresh the granted tool profiles and the default profile.
   and `true` enables them again in a process that started enabled. `true`
   cannot enable a process started with `--no-self-upgrade`, because enabling
   needs the baseline a process captures at start; restart it.
-  `AMQ_NO_SELF_UPGRADE=1` also disables replacement, at process start.
+  `AMQ_NO_SELF_UPGRADE=1` also disables replacement, at process start (for `amq wake`, `AMQ_WAKE_NO_SELF_UPGRADE=1` is a legacy alias).
 - Identity is the exception. A value bound into a lock, a target, or resume
   state is fixed for the life of the process: `--me`, `--root`, `--harness`,
   `--inject-mode`, `--inject-via`, `--inject-arg`, `--inject-cmd`,
@@ -617,7 +617,8 @@ from its owning terminal or supervisor to change these values. The
 next held attempt. The terminal attention floor stays. `self_upgrade` defaults
 to true. False stops new candidates at the next 30-second maintenance tick. An
 already published replacement finishes. True cannot enable a wake started with
-`--no-self-upgrade` or `AMQ_WAKE_NO_SELF_UPGRADE=1`. Restart that wake.
+`--no-self-upgrade`, `AMQ_NO_SELF_UPGRADE=1`, or its legacy alias
+`AMQ_WAKE_NO_SELF_UPGRADE=1`. Restart that wake.
 Schema-2 `wake check` reports the decision under `self_upgrade`.
 
 A fresh `amq wake` with explicit policy flags writes those keys, including a
@@ -700,3 +701,20 @@ the registration lock exists.
 **Known limit**: the gate does not prevent writes that bypass AMQ
 entirely (direct file edits, non-AMQ tools). The gate covers AMQ
 commands and companions only.
+
+## Environment variables and legacy aliases
+
+Operators can override specific runtime behaviors with environment variables.
+Prefer the canonical name when both a canonical variable and a legacy alias exist;
+legacy aliases remain supported so existing environments keep their behavior.
+
+| Variable | Canonical / Scope | Effect |
+| --- | --- | --- |
+| `AMQ_NO_SELF_UPGRADE` | All self-upgrading processes | Disables automatic self-upgrade at process start (`1`/`true`/`yes`/`on`). |
+| `AMQ_WAKE_NO_SELF_UPGRADE` | Legacy alias of `AMQ_NO_SELF_UPGRADE` (`amq wake`) | Disables automatic wake self-upgrade at process start (`1`/`true`/`yes`/`on`). |
+| `AMQ_CACHE_DIR` | `amq` update check | Moves the update-check cache directory; must be an absolute path. |
+| `AMQ_KEEPALIVE_CACHE_DIR` | `amq-keepalive` | Moves keepalive readiness files; when unset, the platform cache directory is used. |
+| `AMQ_KEEPALIVE_NO_START` | Keepalive SessionStart hook | When set to `1`, passes `--no-start` to `amq-keepalive reattach`. |
+| `AMQ_KEEPALIVE_SELF` | Keepalive SessionStart hook | When non-empty, passes `--self <path>` to `amq-keepalive reattach`. |
+| `AMQ_COOP_NAMED` | `amq coop exec` | Sets whether `amq coop exec` stamps the session and `AM_ME` onto the spawned harness session name (`1`/`0`, `true`/`false`, `on`/`off`, `yes`/`no`, overriding `.amq/launch.json` `"named"`; an explicit `--named` flag wins over it). |
+| `AMQ_KEEPALIVE_BASELINE_EXISTING` | `amq-keepalive` | When set (`1`/`true`/`yes`/`on`), suppresses inbox mail that was already queued before a replacement wake starts. |

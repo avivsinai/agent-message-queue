@@ -11,7 +11,7 @@ import (
 // readProviderStderr retains one first non-empty diagnostic line only
 // while draining all later input until EOF. Retention is bounded, not the
 // provider's pipe capacity. It is neither returned nor persisted.
-func readProviderStderr(reader io.Reader) string {
+func readProviderStderr(reader io.Reader, firstDiagnostic chan<- string) string {
 	buf := bufio.NewReaderSize(reader, 4096)
 	var line strings.Builder
 	var text string
@@ -29,6 +29,9 @@ func readProviderStderr(reader io.Reader) string {
 		if r == '\n' || r == '\r' {
 			text = strings.TrimSpace(line.String())
 			line.Reset()
+			if text != "" && firstDiagnostic != nil {
+				firstDiagnostic <- text
+			}
 			continue
 		}
 		if unicode.IsControl(r) || unicode.In(r, unicode.Cf) || line.Len() >= 200 {
