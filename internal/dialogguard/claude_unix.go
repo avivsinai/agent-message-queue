@@ -62,12 +62,12 @@ func InstalledClaudeVersion() (ClaudeVersion, bool) {
 }
 
 // ProbeClaudeVersion reads bounded `claude --version` output. A missing
-// executable is a known-unavailable version, not a probe error. An installed
-// executable that fails or prints no readable release returns the cause.
+// executable is a known-unavailable version with its lookup error. An installed
+// executable that fails or prints no readable release returns the probe cause.
 func ProbeClaudeVersion() (ClaudeVersion, bool, error) {
 	path, err := exec.LookPath("claude")
 	if errors.Is(err, exec.ErrNotFound) {
-		return ClaudeVersion{}, false, nil
+		return ClaudeVersion{}, false, err
 	}
 	if err != nil {
 		return ClaudeVersion{}, false, fmt.Errorf("find claude: %w", err)
@@ -76,7 +76,7 @@ func ProbeClaudeVersion() (ClaudeVersion, bool, error) {
 	defer cancel()
 	out, err := harness.ProbeVersion(ctx, path)
 	if err != nil {
-		return ClaudeVersion{}, false, err
+		return ClaudeVersion{}, false, fmt.Errorf("claude --version: %w", err)
 	}
 	match := claudeVersionRe.FindStringSubmatch(out)
 	if match == nil {

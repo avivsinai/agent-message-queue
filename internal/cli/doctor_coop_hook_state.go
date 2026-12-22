@@ -102,8 +102,6 @@ func doctorCoopHooksChecks(root, ambientRoot string) []doctorCheck {
 				want = append(want, coopSeatStatusHooks(bin, version, known)...)
 				if probeErr != nil {
 					unknownVersion = probeErr.Error()
-				} else if !known {
-					unknownVersion = "claude is not on PATH"
 				}
 			}
 		}

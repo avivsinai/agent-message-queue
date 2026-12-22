@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -315,19 +317,19 @@ func runCoopInstallHooks(args []string) error {
 	var statusHooks []hookfile.CommandHook
 	versionKnown := false
 	if *seatStatus || seatStatusInstalled {
-		version, known, err := dialogguard.ProbeClaudeVersion()
-		if err != nil {
-			return fmt.Errorf("cannot verify Claude version for seat-status hooks: %w; run the command again", err)
+		version, known, probeErr := dialogguard.ProbeClaudeVersion()
+		if probeErr != nil && !errors.Is(probeErr, exec.ErrNotFound) {
+			return fmt.Errorf("cannot verify Claude version for seat-status hooks: %w; run the command again", probeErr)
 		}
 		versionKnown = known
 		statusHooks = coopSeatStatusHooks(bin, version, known)
 		hooks = append(hooks, statusHooks...)
 		if !known {
-			if err := writeStdout("Claude is not on PATH, or this platform has no version probe; keeping existing optional seat-status hooks and adding only the three base events\n"); err != nil {
+			if err := writeStdout("Claude version is unknown: %v; keeping existing optional seat-status hooks and adding only the three base events\n", probeErr); err != nil {
 				return err
 			}
 		} else if len(statusHooks) < len(coopSeatStatusHookEvents) {
-			if err := writeStdout("Claude is older than 2.1.78; removing unsupported Notification and StopFailure hooks\n"); err != nil {
+			if err := writeStdout("Claude %v does not support the Notification and StopFailure hooks; they are not installed\n", version); err != nil {
 				return err
 			}
 		}
