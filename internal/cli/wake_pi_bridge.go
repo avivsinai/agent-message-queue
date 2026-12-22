@@ -186,6 +186,7 @@ type piBridgeAskSnapshot struct {
 	ClaimLost      bool
 	Decision       string
 	DecisionReason string
+	DecisionDetail string
 	DecisionExists bool
 	HasResult      bool
 }
@@ -408,8 +409,10 @@ type wakePiBridgeDoorbellResult struct {
 	// line, never a submit-only Enter.
 	fullLine bool
 	// Hold identity stays stable as diagnostic details such as heartbeat age change.
-	holdCause string
-	reason    string
+	holdCause  string
+	holdDetail string
+	holdText   *wakeDeliveryHold
+	reason     string
 	// attemptID: the claimed attempt, for the ledger detail.
 	attemptID string
 	// branch: the decision branch that produced this result, for the wake to
@@ -749,7 +752,7 @@ func readPiBridgeAskSnapshot(doorbellDir, attemptID string, now time.Time) *piBr
 		snap.RetryBusyDue = !now.Before(deadline.Add(wakeDialogRecheck))
 		snap.ClaimLost = now.After(deadline.Add(wakePiBridgeAskHold))
 	}
-	snap.Decision, snap.DecisionReason, snap.DecisionExists = readWakePiBridgeDecisionState(doorbellDir, attemptID)
+	snap.Decision, snap.DecisionReason, snap.DecisionDetail, snap.DecisionExists = readWakePiBridgeDecisionState(doorbellDir, attemptID)
 	if _, err := os.Stat(filepath.Join(doorbellDir, attemptID+".result.json")); err == nil {
 		snap.HasResult = true
 	}
@@ -786,6 +789,7 @@ type wakePiBridgeDecision struct {
 	Attempt  string `json:"attempt"`
 	Decision string `json:"decision"`
 	Reason   string `json:"reason,omitempty"`
+	Detail   string `json:"detail,omitempty"`
 }
 
 // publishWakePiBridgeRequest writes one request whole with create-new
@@ -815,23 +819,23 @@ func publishWakePiBridgeRequest(dir string, req wakePiBridgeRequest, beforePubli
 // none is published yet. A foreign or mismatched record reads as absent,
 // never as a decision.
 func readWakePiBridgeDecision(dir string, attemptID string) (string, string) {
-	decision, reason, _ := readWakePiBridgeDecisionState(dir, attemptID)
+	decision, reason, _, _ := readWakePiBridgeDecisionState(dir, attemptID)
 	return decision, reason
 }
 
 // readWakePiBridgeDecisionState reads one decision file and reports
 // whether one exists. A file that exists but proves no winner (unreadable,
 // foreign) returns present with an empty decision.
-func readWakePiBridgeDecisionState(dir string, attemptID string) (string, string, bool) {
+func readWakePiBridgeDecisionState(dir string, attemptID string) (string, string, string, bool) {
 	data, err := os.ReadFile(filepath.Join(dir, attemptID+".decision.json"))
 	if err != nil {
-		return "", "", false
+		return "", "", "", false
 	}
 	var dec wakePiBridgeDecision
 	if err := json.Unmarshal(data, &dec); err != nil || dec.Protocol != wakePiBridgeProtocol || dec.Attempt != attemptID {
-		return "", "", true
+		return "", "", "", true
 	}
-	return dec.Decision, dec.Reason, true
+	return dec.Decision, dec.Reason, dec.Detail, true
 }
 
 // piBridgeWithdrawCreate is the exclusive create of the wake's withdrawn
@@ -969,13 +973,18 @@ func (cfg *wakeConfig) executePiBridgeDecision(
 		}
 		return wakePiBridgeDoorbellResult{outcome: wakePiBridgeBusyHold, holdCause: dec.branch, reason: dec.detail}
 	case piBridgeActionUncertainHold:
-		if facts.CohortAsk != nil && facts.CohortAsk.DecisionExists && dec.branch != "bridge_busy" {
-			cfg.piBridgeAttemptsProcessed[facts.CohortAsk.AttemptID] = true
+		holdDetail := ""
+		if facts.CohortAsk != nil {
+			holdDetail = facts.CohortAsk.DecisionDetail
+			if facts.CohortAsk.DecisionExists && dec.branch != "bridge_busy" {
+				cfg.piBridgeAttemptsProcessed[facts.CohortAsk.AttemptID] = true
+			}
 		}
 		return wakePiBridgeDoorbellResult{
-			outcome:   wakePiBridgeUncertainHold,
-			holdCause: dec.branch,
-			reason:    formatPiBridgeReason(dec.branch, facts.Liveness, proofDetail),
+			outcome:    wakePiBridgeUncertainHold,
+			holdCause:  dec.branch,
+			holdDetail: holdDetail,
+			reason:     formatPiBridgeReason(dec.branch, facts.Liveness, proofDetail),
 		}
 	case piBridgeActionTerminalAllowed:
 		if facts.CohortAsk != nil && facts.CohortAsk.DecisionExists {
@@ -1007,7 +1016,7 @@ func (cfg *wakeConfig) executePiBridgeDecision(
 			}
 		}
 		// Lost the exclusive create: re-read the winning decision and re-decide.
-		facts.CohortAsk.Decision, facts.CohortAsk.DecisionReason, facts.CohortAsk.DecisionExists = readWakePiBridgeDecisionState(doorbellDir, attemptID)
+		facts.CohortAsk.Decision, facts.CohortAsk.DecisionReason, facts.CohortAsk.DecisionDetail, facts.CohortAsk.DecisionExists = readWakePiBridgeDecisionState(doorbellDir, attemptID)
 		return cfg.executePiBridgeDecision(dir, doorbellDir, ids, facts, decidePiBridge(facts), now)
 	case piBridgeActionPresentClaim:
 		attemptID := facts.CohortAsk.AttemptID
@@ -1234,30 +1243,80 @@ func (cfg *wakeConfig) endPiBridgeHoldNotice() {
 
 // Uncertain or legacy-busy holds use the shared attention ladder, which
 // is paced independently of log transitions.
-func (cfg *wakeConfig) holdPiBridgeUncertain(output wakePayload, files map[string]os.FileInfo, now time.Time, holdCause string) error {
+func (cfg *wakeConfig) holdPiBridgeUncertain(output wakePayload, files map[string]os.FileInfo, now time.Time, holdCause, detail string, inspected *wakeDeliveryHold) error {
 	cfg.piBridgeHoldActive = true
 	cfg.doorbell.recordDialogHold(now, wakeDialogRecheck)
 	persistWakeDoorbellStatusBestEffort(cfg)
 	cause := wakeDialogHoldCause{
 		marker: true,
 		noticeReason: func() string {
-			return piBridgeUncertainHoldNotice(cfg.me, holdCause)
+			return piBridgeHoldNotice(cfg.me, holdCause, detail, inspected)
 		},
 	}
 	return presentWakeDialogHold(cfg, output, len(files), cause, false)
 }
 
-func piBridgeUncertainHoldNotice(me, holdCause string) string {
-	switch holdCause {
+type piBridgeHoldText struct {
+	cause, release, remedy string
+}
+
+func piBridgeHoldTextFor(handle, branch, detail string, facts piBridgeFacts, owner *wakeOwner, ownerAlive bool) piBridgeHoldText {
+	switch branch {
 	case "bridge_not_ready":
-		return "pi has no active model yet; select a model in pi to release this hold"
+		return piBridgeHoldText{
+			cause:   "pi has no active model yet; select a model in pi to release this hold",
+			release: "Selecting a model in pi or restarting the seat releases this hold.",
+			remedy:  "Select a model in pi. AMQ wake rechecks the bridge automatically.",
+		}
 	case "bridge_busy":
-		return "pi is in a turn; mail is delivered when the turn ends. Run in that seat to read it now: amq drain --me " + me + " --for-turn."
+		cause := "pi is in a turn; mail is delivered when the turn ends"
+		if detail = strings.TrimSpace(detail); detail != "" {
+			cause = "pi is busy: " + detail
+		}
+		return piBridgeHoldText{
+			cause:   cause,
+			release: "After pi accepts work again, the wake retries the bridge automatically.",
+			remedy:  "Run in that seat to read mail now: amq drain --me " + handle + " --for-turn",
+		}
 	case "owner_proof_failed":
-		return "another pi program owns this handle's live bridge; no doorbell reaches the wake's seat until one program closes. Check both PIDs with amq wake check --me " + me + " --json. Run in the intended seat to read mail now: amq drain --me " + me + " --for-turn."
+		ownerPID := 0
+		if owner != nil {
+			ownerPID = owner.PID
+		}
+		if facts.Liveness.PID > 0 && ownerPID > 0 && facts.Liveness.PID != ownerPID && facts.ProcessStatus == piBridgeProcessAlive && ownerAlive {
+			return piBridgeHoldText{
+				cause:   fmt.Sprintf("another pi program owns this handle's live bridge: bridge pid %d, wake owner pid %d", facts.Liveness.PID, ownerPID),
+				release: "Close one of the two programs that use this handle; the remaining bridge and wake must have the same owner.",
+				remedy:  "Close one of the two programs. In the intended seat, read mail now with: amq drain --me " + handle + " --for-turn",
+			}
+		}
+		cause := "the live pi bridge does not belong to the wake owner"
+		if facts.OwnerProofErr != nil {
+			cause = facts.OwnerProofErr.Error()
+		}
+		return piBridgeHoldText{
+			cause:   cause,
+			release: "A live bridge whose owner matches the wake releases this hold.",
+			remedy:  "Inspect both process identities with: amq wake check --me " + handle + " --json",
+		}
 	default:
-		return wakePiBridgeUncertainCause + ". Run in that seat: amq drain --me " + me + " --for-turn."
+		return piBridgeHoldText{
+			cause:   wakePiBridgeUncertainCause,
+			release: "The pi turn ending, the bridge heartbeat recovering, or the seat restarting releases this hold.",
+			remedy:  "Run in that seat: amq drain --me " + handle + " --for-turn",
+		}
 	}
+}
+
+func piBridgeHoldNotice(me, holdCause, detail string, inspected *wakeDeliveryHold) string {
+	if inspected == nil && holdCause == "bridge_not_ready" {
+		return "pi has no active model yet; select a model in pi to release this hold"
+	}
+	text := piBridgeHoldTextFor(me, holdCause, detail, piBridgeFacts{}, nil, false)
+	if inspected != nil {
+		text.cause, text.remedy = inspected.Cause, inspected.Remedy
+	}
+	return strings.TrimSuffix(text.cause, ".") + ". " + strings.TrimSuffix(text.remedy, ".") + "."
 }
 
 // piBridgeAttemptAccounting advances the cohort's cadence and budget for
@@ -1365,7 +1424,7 @@ func (cfg *wakeConfig) collectPiBridgeResults() {
 		if !wakePiBridgeAttemptShape(id) || cfg.piBridgeAttemptsProcessed[id] {
 			continue
 		}
-		if decision, _, _ := readWakePiBridgeDecisionState(dir, id); decision != "claimed" {
+		if decision, _, _, _ := readWakePiBridgeDecisionState(dir, id); decision != "claimed" {
 			continue
 		}
 		ids, idsErr := readWakePiBridgeCohort(dir, id)
@@ -1406,7 +1465,7 @@ func (cfg *wakeConfig) collectPiBridgeResults() {
 		if idsErr != nil || len(ids) == 0 {
 			continue
 		}
-		if decision, _, _ := readWakePiBridgeDecisionState(dir, attemptID); decision != "claimed" || !cfg.piBridgeAttemptsProcessed[attemptID] {
+		if decision, _, _, _ := readWakePiBridgeDecisionState(dir, attemptID); decision != "claimed" || !cfg.piBridgeAttemptsProcessed[attemptID] {
 			continue
 		}
 		detail := ""
@@ -1568,7 +1627,7 @@ func pruneWakePiBridgeAttemptsWithKeep(dir string, seen map[string]bool, process
 		}
 		switch {
 		case strings.HasSuffix(name, ".decision.json"):
-			decision, _, _ := readWakePiBridgeDecisionState(dir, id)
+			decision, _, _, _ := readWakePiBridgeDecisionState(dir, id)
 			switch decision {
 			case "refused", "failed", "withdrawn":
 				g.finished = processed != nil && processed[id]

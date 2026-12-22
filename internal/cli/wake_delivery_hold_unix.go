@@ -5,7 +5,6 @@ package cli
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -139,38 +138,22 @@ func inspectWakePiBridgeHold(root, handle string, now time.Time) *wakeDeliveryHo
 	if !held {
 		return nil
 	}
-	h := wakeDeliveryHold{
-		Transport: "pi_bridge",
-		Harness:   harness.Pi,
-		Event:     "bridge_uncertain",
-		Kind:      "pi_bridge",
-		Source:    "bridge",
-		Certainty: "open",
-		Cause:     wakePiBridgeUncertainCause,
-		Release:   "The pi turn ending, the bridge heartbeat recovering, or the seat restarting releases this hold.",
-		Remedy:    "Run in that seat: amq drain --me " + handle + " --for-turn",
+	detail := ""
+	if facts.CohortAsk != nil {
+		detail = facts.CohortAsk.DecisionDetail
 	}
-	if dec.branch == "bridge_not_ready" {
-		h.Event = "bridge_not_ready"
-		h.Cause = piBridgeUncertainHoldNotice(handle, dec.branch)
-		h.Release = "Selecting a model in pi or restarting the seat releases this hold."
-		h.Remedy = "Select a model in pi. AMQ wake rechecks the bridge automatically."
+	text := piBridgeHoldTextFor(handle, dec.branch, detail, facts, owner, lock.Status == wakeLockValid && lock.Process.Running)
+	h := wakeDeliveryHold{
+		Transport: "pi_bridge", Harness: harness.Pi, Kind: "pi_bridge", Source: "bridge", Certainty: "open",
+		Event: "bridge_uncertain", Cause: text.cause, Release: text.release, Remedy: text.remedy,
 	}
 	switch dec.branch {
+	case "bridge_not_ready":
+		h.Event = "bridge_not_ready"
 	case "bridge_busy":
 		h.Event = "bridge_busy"
-		h.Cause = "pi is in a turn; mail is delivered when the turn ends"
-		h.Release = "After pi finishes its current turn, the wake retries the bridge within 22 seconds of the refusal."
-		h.Remedy = "Run in that seat to read mail now: amq drain --me " + handle + " --for-turn"
 	case "owner_proof_failed":
 		h.Event = "bridge_owner_mismatch"
-		ownerPID := 0
-		if owner != nil {
-			ownerPID = owner.PID
-		}
-		h.Cause = fmt.Sprintf("another pi program owns this handle's live bridge: bridge pid %d, wake owner pid %d", facts.Liveness.PID, ownerPID)
-		h.Release = "Close one of the two programs that use this handle; the remaining bridge and wake must have the same owner."
-		h.Remedy = "Close one of the two programs. In the intended seat, read mail now with: amq drain --me " + handle + " --for-turn"
 	}
 	if !since.IsZero() && !since.After(now.Add(wakeDialogRecheck)) {
 		age := max(int64(now.Sub(since).Seconds()), 0)

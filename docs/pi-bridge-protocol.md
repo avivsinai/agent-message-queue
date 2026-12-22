@@ -583,7 +583,10 @@ the request is for, and a deadline.
   authority: the winner acts, and a decision is never deleted or rewritten
   by either side. The bridge writes `{"decision":"claimed"}` before it
   calls pi, or `{"decision":"refused","reason":...}` when pi is busy; a
-  refusal is final for the attempt. The wake writes
+  refusal is final for the attempt. A host-deliver busy refusal may carry an
+  optional `detail`: the host's explanation as one line with control
+  characters removed or escaped, at most 200 UTF-8 bytes. Go readers before
+  this field ignore it through ordinary JSON object decoding. The wake writes
   `{"decision":"withdrawn"}` only when its own create wins — if the
   create loses to an existing decision, that decision decides, and an
   unreadable decision means no winner is proven, so the wake types
@@ -667,9 +670,10 @@ fixed doorbell line once as the operator signal.
   generation, dropped follow-up, stale heartbeat, or unrelated cohort never
   keeps a positive queue indication. A delivery hold is reported separately
   as `held`, with its cause, remedy, and oldest unread age in `summary`; it is
-  not active delivery work. A busy host bridge names the current turn, and a
-  bridge whose process differs from the wake owner names both PIDs and the
-  need to close one of the two programs.
+  not active delivery work. A busy host bridge shows its `detail` instead of
+  promising delivery at the end of a turn; without detail it names the current
+  turn. A bridge whose process differs from the wake owner names both PIDs and
+  the need to close one of the two programs.
 - **Mailbox and owner.** An ownerless wake asks the live bridge serving its
   root and handle and logs `branch=bridge_by_mailbox`. A wake with a recorded
   owner verifies that process's identity before asking the bridge.
@@ -702,8 +706,9 @@ fixed doorbell line once as the operator signal.
 - **Backward compatibility.** A revision-9 bridge keeps the revision-7/8 busy
   refusal for an older wake whose `doorbell/<attempt>.json` omits
   `bridge_revision` 9. A revision-9 wake talking to an older bridge (revision 7
-  or 8) holds on a busy refusal and retries the bridge until pi finishes
-  its turn. `amq wake check` shows the busy hold.
+  or 8) holds on a busy refusal and retries the bridge until pi accepts work.
+  `amq wake check` shows the busy hold. Optional refusal `detail` requires no
+  revision bump: it changes no request rule and older readers ignore it.
 - **Terminal path and bypass audit.** The wake falls back to terminal typing
   only when no bridge is loaded (`bridge.liveness` absent with no live process
   in `doorbell/`), after a clean bridge shutdown passes its reload wait

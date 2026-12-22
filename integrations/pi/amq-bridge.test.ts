@@ -3191,15 +3191,18 @@ test("an accepted doorbell attests its turn running until the turn ends", async 
 	}
 });
 
-test("a busy seat refuses an older wake's doorbell (no revision 9) before dispatch and sends nothing", async () => {
-	const h = harness();
+test("a busy host refuses a doorbell with bounded visible detail and sends nothing", async () => {
+	const h = hostHarness({ busy: () => `paused by the operator\nnext line\u0007 ${"x".repeat(220)}`, send: () => assert.fail("a busy doorbell reached the host") });
 	await h.start();
 	try {
-		h.state.idle = false;
 		doorbell(h, "attempt-2");
 		await h.waitFor(() => doorbellDecision(h, "attempt-2") !== null);
-		assert.equal(doorbellDecision(h, "attempt-2")?.decision, "refused");
-		assert.ok(String(doorbellDecision(h, "attempt-2")?.reason).length > 0);
+		const decision = doorbellDecision(h, "attempt-2");
+		assert.equal(decision?.decision, "refused");
+		assert.equal(decision?.reason, "pi is busy with other work");
+		assert.match(String(decision?.detail), /^paused by the operator next line\\u0007 /);
+		assert.equal(Buffer.byteLength(String(decision?.detail), "utf8"), 200);
+		assert.equal(String(decision?.detail).includes("\n"), false);
 		assert.deepEqual(h.customSent, []);
 		assert.deepEqual(h.sent, []);
 	} finally {

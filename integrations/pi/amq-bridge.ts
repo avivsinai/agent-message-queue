@@ -133,11 +133,11 @@ export type AmqOutcome =
 
 // AmqDelivery replaces the bridge's own hand-off to pi. busy reports that a
 // request would have to wait behind other work, so the bridge refuses it
-// busy. send runs right after the receipt is claimed; the host reports the
+// busy. A non-empty string gives the operator-visible reason. send runs right after the receipt is claimed; the host reports the
 // request's start and outcome through report, and the bridge then does no
 // correlation of its own for that request.
 export type AmqDelivery = {
-	busy(ctx: ExtensionContext): boolean;
+	busy(ctx: ExtensionContext): boolean | string;
 	send(ctx: ExtensionContext, request: AmqRequest, report: (outcome: AmqOutcome) => void): void;
 };
 
@@ -1492,7 +1492,8 @@ function shutdownRefusal(b: Bridge, ref: string, req: Record<string, unknown>): 
 	if (!Number.isFinite(deadline)) return refuse("invalid", "not_after is not an RFC 3339 time");
 	if (Date.now() > deadline) return refuse("expired", "not_after passed before shutdown");
 	if (modeOf(b.ctx) !== "tui" || !b.ctx.hasUI || b.deliver) return refuse("unsupported", "conditional shutdown needs the pi TUI and native shutdown");
-	if (busyReason(b)) return refuse("busy", busyReason(b));
+	const busy = busyReason(b).reason;
+	if (busy) return refuse("busy", busy);
 	let editor = "";
 	try { editor = b.ctx.ui.getEditorText(); } catch { return refuse("dirty_editor", "the editor draft could not be read"); }
 	if (editor.trim() !== "") return refuse("dirty_editor", "the editor contains a draft");
@@ -1690,8 +1691,8 @@ function scanDoorbell(pi: ExtensionAPI, b: Bridge): void {
 		const allowBusy = typeof rec.bridge_revision === "number" && rec.bridge_revision >= DOORBELL_BUSY_REVISION && !b.deliver;
 		if (!allowBusy) {
 			const busy = busyReason(b);
-			if (busy) {
-				writeDoorbellDecision(b, attempt, { decision: "refused", reason: busy });
+			if (busy.reason) {
+				writeDoorbellDecision(b, attempt, { decision: "refused", reason: busy.reason, ...(busy.detail ? { detail: busy.detail } : {}) });
 				b.doorbell.done.add(attempt);
 				continue;
 			}
@@ -1741,7 +1742,7 @@ function readDoorbellDecision(dir: string, attempt: string): { decision?: unknow
 
 // writeDoorbellDecision races the wake for the attempt's single decision
 // file with create-new link semantics and reports whether this call won.
-function writeDoorbellDecision(b: Bridge, attempt: string, fields: { decision: string; reason?: string }): boolean {
+function writeDoorbellDecision(b: Bridge, attempt: string, fields: { decision: string; reason?: string; detail?: string }): boolean {
 	const dir = path.join(b.dir, "doorbell");
 	const body = JSON.stringify({
 		protocol: PROTOCOL,
@@ -2086,7 +2087,7 @@ function scan(pi: ExtensionAPI, b: Bridge): void {
 		let { refuse, error } = verdict;
 		// v1 refuses a busy target (the remote-control ADR). The check sits
 		// at the admission boundary, before the receipt and the hand-off.
-		const busy = refuse ? "" : busyReason(b);
+		const busy = refuse ? "" : busyReason(b).reason;
 		if (busy) {
 			refuse = "busy";
 			error = busy;
@@ -2199,15 +2200,20 @@ function reportedFields(outcome: unknown): EventFields {
 	return { event: "uncertain", error: `the host reported an outcome that is not an AmqOutcome: ${truncateUtf8(sent, 1024)}` };
 }
 
-// busyReason is why a request would wait behind other work, or "" when it
-// would not. A host busy check that throws counts as busy.
-function busyReason(b: Bridge): string {
-	if (b.inflight) return "another remote request is in flight";
-	if (!b.deliver) return !b.ctx.isIdle() || b.ctx.hasPendingMessages() ? "pi is busy with other work" : "";
+// busyReason returns the stable refusal reason and optional host detail.
+// An empty reason means no wait. A host busy check that throws counts as busy.
+function busyReason(b: Bridge): { reason: string; detail: string } {
+	if (b.inflight) return { reason: "another remote request is in flight", detail: "" };
+	if (!b.deliver) return { reason: !b.ctx.isIdle() || b.ctx.hasPendingMessages() ? "pi is busy with other work" : "", detail: "" };
 	try {
-		return b.deliver.busy(b.ctx) ? "pi is busy with other work" : "";
+		const answer = b.deliver.busy(b.ctx);
+		return {
+			reason: answer ? "pi is busy with other work" : "",
+			// Host text is one bounded line without hidden terminal controls.
+			detail: typeof answer === "string" ? truncateUtf8(visible(answer.trim().replace(/[\r\n]+/g, " ")), 200) : "",
+		};
 	} catch (err) {
-		return `deliver.busy: ${String(err)}`;
+		return { reason: `deliver.busy: ${String(err)}`, detail: "" };
 	}
 }
 

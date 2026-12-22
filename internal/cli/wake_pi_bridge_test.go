@@ -431,7 +431,7 @@ func TestWakePiBridgeStartupReadinessTransition(t *testing.T) {
 	if got := decidePiBridge(facts); got.branch != "bridge_not_ready" {
 		t.Fatalf("startup decision branch = %q, want bridge_not_ready (action=%v)", got.branch, got.action)
 	}
-	if notice := piBridgeUncertainHoldNotice(h.cfg.me, "bridge_not_ready"); notice != "pi has no active model yet; select a model in pi to release this hold" {
+	if notice := piBridgeHoldNotice(h.cfg.me, "bridge_not_ready", "", nil); notice != "pi has no active model yet; select a model in pi to release this hold" {
 		t.Fatalf("startup hold notice = %q, want active-model guidance", notice)
 	}
 	h.deliverPending()
@@ -526,27 +526,47 @@ func TestWakePiBridgeBusyRefusalHoldsAcrossTicks(t *testing.T) {
 // A host-deliver bridge can refuse busy at the newest revision. The refusal
 // stays held until the retry is due, then a fresh claim types nothing.
 func TestWakePiBridgeNewestBusyRefusalRetriesAndAccepts(t *testing.T) {
-	h := newWakePiBridgeHarness(t)
-	h.capableBridge()
-	h.live.BridgeRevision = 13
-	h.bridgeDecision = "refused"
-	h.deliverPending()
-	h.presentViaBridge()
-	first := h.publishedRequests()
-	if len(first) != 1 {
-		t.Fatalf("initial requests = %v", first)
-	}
-	facts := h.cfg.piBridgeDoorbellFacts(h.cfg.cohortIDs, h.now)
-	if got := decidePiBridge(facts); got.action != piBridgeActionUncertainHold || got.branch != "bridge_busy" {
-		t.Fatalf("busy refusal = %+v", got)
-	}
-	h.advance(22 * time.Second)
-	h.deliver()
-	h.bridgeDecision = "claimed"
-	h.respond()
-	h.deliver()
-	if got := h.typedChunks(); len(got) != 0 {
-		t.Fatalf("busy retry typed into the terminal: %q", got)
+	for _, detail := range []string{"", "paused by the operator"} {
+		t.Run(detail, func(t *testing.T) {
+			h := newWakePiBridgeHarness(t)
+			h.capableBridge()
+			h.live.BridgeRevision = 13
+			h.bridgeDecision = "refused"
+			h.deliverPending()
+			h.presentViaBridge()
+			first := h.publishedRequests()
+			if len(first) != 1 {
+				t.Fatalf("initial requests = %v", first)
+			}
+			decision := wakePiBridgeDecision{Protocol: wakePiBridgeProtocol, Attempt: first[0], Decision: "refused", Reason: wakePiBridgeLegacyBusyReason, Detail: detail}
+			data, err := json.Marshal(decision)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(filepath.Join(h.root, "agents", "codex", "extensions", "pi-bridge", "doorbell"), first[0]+".decision.json"), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			facts := h.cfg.piBridgeDoorbellFacts(h.cfg.cohortIDs, h.now)
+			if got := decidePiBridge(facts); got.action != piBridgeActionUncertainHold || got.branch != "bridge_busy" {
+				t.Fatalf("busy refusal = %+v", got)
+			}
+			snapshot := readPiBridgeAskSnapshot(filepath.Join(h.root, "agents", "codex", "extensions", "pi-bridge", "doorbell"), first[0], h.now)
+			if snapshot.DecisionDetail != detail {
+				t.Fatalf("busy snapshot = %+v", snapshot)
+			}
+			notice := piBridgeHoldNotice(h.cfg.me, "bridge_busy", detail, nil)
+			if detail != "" && (!strings.Contains(notice, detail) || strings.Contains(notice, "when the turn ends")) {
+				t.Fatalf("busy notice = %q", notice)
+			}
+			h.advance(22 * time.Second)
+			h.deliver()
+			h.bridgeDecision = "claimed"
+			h.respond()
+			h.deliver()
+			if got := h.typedChunks(); len(got) != 0 {
+				t.Fatalf("busy retry typed into the terminal: %q", got)
+			}
+		})
 	}
 }
 
