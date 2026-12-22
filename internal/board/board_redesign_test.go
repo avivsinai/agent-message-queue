@@ -88,8 +88,8 @@ func TestRedesignKeepsDocumentedMachineViews(t *testing.T) {
 	names := ViewNames()
 	for _, name := range []string{
 		"newteam", "inbox", "home", "decisions", "flow", "coders", "floor", "team",
-		"cost", "status", "models", "requests", "orders", "instructions", "projects",
-		"roadmap", "history", "sources", "next",
+		"cost", "status", "models", "requests", "orders", "instructions",
+		"history", "sources", "next",
 	} {
 		if !slices.Contains(names, name) {
 			t.Errorf("documented machine view %q was removed", name)

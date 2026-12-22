@@ -2968,10 +2968,6 @@ Wake readiness:
 Options:
   -managed-no-wake-reason string
 
-  -managed-symphony-event value
-
-  -managed-symphony-workspace-key string
-
   -me string
         Agent handle (override auto-derivation from command name)
   -named

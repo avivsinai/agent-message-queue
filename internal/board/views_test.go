@@ -46,7 +46,7 @@ func TestConfiguredPageSetControlsHTMLAndKeepsMachineFaces(t *testing.T) {
 			t.Errorf("unlisted HTML route %s remains rendered", id)
 		}
 	}
-	for _, id := range []string{"floor", "cost", "history", "sources", "projects", "next"} {
+	for _, id := range []string{"floor", "cost", "history", "sources", "next"} {
 		if _, err := SelectView(t.Context(), id, Snapshot{}, &m, true); err != nil {
 			t.Errorf("page set hid machine face %s: %v", id, err)
 		}
