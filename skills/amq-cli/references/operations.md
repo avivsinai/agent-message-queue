@@ -368,6 +368,8 @@ amq receipts list --me codex --msg-id "<msg_id>"
 amq receipts wait --me codex --msg-id "<msg_id>" --stage drained --timeout 60s
 ```
 
+A wait timeout or lost command output does not prove that delivery failed. Check `amq thread --id <thread> --include-body` before you send again; AMQ does not deduplicate sends by thread.
+
 `amq read`, `amq drain`, and `amq monitor` all apply the same strict header validation. Messages in `inbox/new` that are corrupt or have malformed headers are moved to DLQ and produce a `dlq` receipt.
 
 DLQ retries use four durable states: `ready`, `pending`, `delivered`, and
@@ -446,19 +448,11 @@ in `.amqrc`. Change one dimension at a time. Peer setup, addressing, reply
 routing, same-handle messages, thread names, and decision threads are in
 [cross-project routing](cross-project.md).
 
-## Registered-machine execution
-
-When Grok Bot runs the Mac's `amq` through a registered-machine shell, it is an
-ordinary local participant on that Mac; follow
-[registered-machine execution](registered-machine.md).
-
 ## Two-host fleets
 
 A queue on a different machine is a different AMQ host, not a `--project` and not a
 foreign `--root`. Each host has its own handles; `claude` on the cloud host is not `claude`
-on the Mac. Exchange between those host queues is companion `amq-bridge`
-only. A registered-machine shell executing AMQ on the destination Mac is the
-lane in [registered-machine execution](registered-machine.md); it does not transfer a cloud Maildir.
+on the Mac. Exchange between those host queues is companion `amq-bridge` only.
 
 - Address receiver-owned aliases `<host>/<agent>` with `amq send --to <host>/<agent>`. Reply normally to an inbound host-qualified sender; both queue a signed record for the next exchange.
 - Host-qualified routes refuse `--project`, `--session`, `--wait-for`, `--follow-up`, and `--news-within`: delivery, receipts, and reminder clocks are not synchronous across hosts.

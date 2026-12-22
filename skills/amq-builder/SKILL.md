@@ -9,7 +9,7 @@ metadata:
 
 # AMQ builder
 
-Build what the brief asks, hand the candidate to the named reviewer, and report to the initiator. AMQ command mechanics live in `amq-cli` and [review-loop.md](../amq-cli/references/review-loop.md).
+Build what the brief asks, hand the candidate to the named reviewer, and report to the initiator. AMQ command mechanics live in `amq-cli`; review-loop rules live in [amq-reviewer](../amq-reviewer/SKILL.md#delegated-review-loop).
 
 ## Boundaries
 

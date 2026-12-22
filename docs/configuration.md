@@ -268,7 +268,7 @@ nothing until the record is readable again. The dial tick runs only while at
 least one record is scheduled. `amq-chatwatch run` reads subscriptions and configuration on
 each pass. Subscription changes take effect on that pass; reader command,
 alert route and rooted identity changes still need a restart. A refused
-configuration keeps the last good value. See [Chat watch](chat-watch.md).
+configuration keeps the last good value. See [Chat watch](../cmd/amq-chatwatch/README.md).
 For owner-terminal capture, `amq-remote serve` reads the seat directory and
 `extensions/instructions/capture.json` on each native prompt report. More than
 512 entries refuses capture for every seat. Exactly one enabled configuration
@@ -689,7 +689,11 @@ effect.
 
 **Pause** refuses with `WRITERS_ACTIVE` while any writer lease is held.
 After all leases are released, pause proceeds. Wake can start or restart
-during a pause. It defers follow-up delivery. The host can still create or
+during a manual pause. During recovery (after `reclaim` or `fork`, until
+`amq-zap reconcile ENV --discharge DIGEST`), wake refuses to start, and Stop
+hooks, wait hooks and wake do not notify about mail.
+
+During a pause, wake defers follow-up delivery. The host can still create or
 refresh `presence.json`, including status, last seen and doorbell state.
 The file stays local and is excluded from queue exports.
 One-way actions that require an approval state write fail closed.

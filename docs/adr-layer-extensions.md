@@ -15,8 +15,9 @@ That boundary is important:
 
 - AMQ owns mailbox layout, delivery, session routing, cross-project routing,
   replies, receipts, presence, and operational diagnostics.
-- Layers own team composition, roles, task decomposition, launch UX, restore
-  UX, project-specific rules, and workflow policy.
+- External layers or the optional factory layer own team composition, roles,
+  task decomposition, launch UX, restore UX, project-specific rules, and
+  workflow policy.
 
 Implicit integration points are too fragile for external layers:
 
@@ -38,8 +39,12 @@ AMQ provides four small, additive surfaces for layer interoperability:
 3. A structured `amq route explain --json` command.
 4. Explicit `amq send --from-session` support for pre-boot cross-session sends.
 
-AMQ will not become team-aware. It will not read layer-specific files such as
-`team.json`, infer persona rosters, or run extension hooks.
+The AMQ bus layer stays team-unaware: message delivery, routing, receipts, and
+presence do not read third-party layer files such as `team.json`, infer persona
+rosters, or run extension hooks. Seat-runtime and optional factory-layer
+features store their durable state under explicitly reserved
+`extensions/<layer>/` namespaces (see the [factory layer ADR](adr-factory-layer.md),
+which defines the layers).
 
 A seat in `.amq/launch.json` can name a role, a reusable file that holds the
 seat's command, initial input, and resume policy. A role is launch data only:
@@ -139,11 +144,29 @@ launcher built on AMQ, implements this extension contract.
 
 AMQ guarantees:
 
-- Core AMQ does not create files inside these directories, except under the
-  reserved `pi-bridge` layer that the `amq wake` pi bridge owns, the
-  board-owned `teams` layer written by the authenticated New team action, the
-  `claude-adoption` layer where a live-bound `amq coop join` writes source proof,
-  and the owner-controlled `instructions/capture.json` settings file.
+- The AMQ bus does not create files inside extension directories. AMQ's own
+  packages use these names and an external layer must not: per agent
+  `pi-bridge`, `acp-host`, `claude-adoption`, `remote`, `instructions`; per
+  root `actiongate`, `amq-team`, `board`, `chat-watch`, `dispatch`,
+  `instructions`, `permlearn`, `remote`, `teams`, `thread-turn-cache`. External
+  layers should use reverse-DNS names such as `io.github.example.team-launcher`
+  to avoid collisions.
+
+  | Namespace | Scope | Purpose |
+  | --- | --- | --- |
+  | `pi-bridge` | Per agent | `amq wake` pi bridge liveness, doorbell, and dialog state |
+  | `acp-host` | Per agent | `amq-acp host` session, settings, and turn state |
+  | `claude-adoption` | Per agent | Source proof written by live-bound `amq coop join` |
+  | `instructions` | Per agent & per root | Per-agent `capture.json` settings and per-root header cache |
+  | `remote` | Per agent & per root | `amq-remote` manifest, mailbox, key, and reply state |
+  | `actiongate` | Per root | Bounded one-way action approval state |
+  | `permlearn` | Per root | Permission-learning consent and rule state |
+  | `dispatch` | Per root | Per-item dispatch locks and pull queues |
+  | `thread-turn-cache` | Per root | Turn owed cache |
+  | `chat-watch` | Per root | Optional `amq-chatwatch` companion state |
+  | `board` | Per root | Factory-layer board store |
+  | `amq-team` | Per root | Factory-layer shared Team records |
+  | `teams` | Per root | Factory-layer generated fleet declarations |
 - Cleanup does not remove extension directories.
 - Doctor commands may inspect manifests, report unknown extension files, and
   warn about malformed extension metadata.
@@ -354,11 +377,12 @@ Non-goals:
 
 ## Alternatives Considered
 
-### Make AMQ Team-Aware
+### Make the AMQ Bus Team-Aware
 
-Rejected. Team composition, roles, launch commands, and workflow policy are
-layer responsibilities. Making AMQ read `team.json` or equivalent files would
-couple the transport to one orchestrator model.
+Rejected. Team composition, roles, launch commands, and workflow policy belong
+above the bus (in external layers or the optional factory layer under
+`extensions/amq-team/`). Making the transport bus read `team.json` or equivalent
+files would couple messaging to one orchestrator model.
 
 ### Let Layers Keep Reimplementing Routing
 

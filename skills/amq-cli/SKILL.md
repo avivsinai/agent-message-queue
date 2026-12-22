@@ -67,8 +67,8 @@ Use the first case that applies:
 | Commands, setup, diagnostics, two-host, Windows | [references/operations.md](references/operations.md) |
 | Co-op mode and restart/clear/compaction recovery | [references/coop-mode.md](references/coop-mode.md) |
 | Message schema, kinds, clocks, decision records | [references/message-format.md](references/message-format.md) |
-| Multi-round review loop | [references/review-loop.md](references/review-loop.md) |
-| Cross-project, swarm, registered Mac, integrations | [cross-project.md](references/cross-project.md), [swarm-mode.md](references/swarm-mode.md), [registered-machine.md](references/registered-machine.md), [integrations.md](references/integrations.md) |
+| Multi-round review loop | `amq-reviewer` |
+| Cross-project, swarm, integrations | [cross-project.md](references/cross-project.md), [swarm-mode.md](references/swarm-mode.md), [integrations.md](references/integrations.md) |
 | Companion binaries (`amq-acp`, `amq-remote`) | [cmd/amq-acp/README.md](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-acp/README.md), [cmd/amq-remote/README.md](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-remote/README.md) |
 
 ## Completion check

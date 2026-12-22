@@ -9,7 +9,7 @@ metadata:
 
 # AMQ reviewer
 
-Review a change you did not build at its exact commit head and return findings to the requester. Command mechanics live in `amq-cli` and [review-loop.md](../amq-cli/references/review-loop.md).
+Review a change you did not build at its exact commit head and return findings to the requester. Command mechanics live in `amq-cli`.
 
 ## Boundaries
 
@@ -42,3 +42,11 @@ Review a change you did not build at its exact commit head and return findings t
 - Withhold GO if a user-visible change leaves its README, COOP.md, CLAUDE.md, docs or skills out of date.
 - Reply to the requester (the builder after a hand-off) with `amq reply --kind review_response` carrying your verdict (`GO` or blocking findings) for the exact commit. Send no "started" or ETA messages unless asked.
 - When the lead moves the review to another seat, reply `amq reply --verdict transferred --transfer-to <new-reviewer> --body 'Transferred to <new-reviewer>'`. Never use a prose `review_response` to pass on a review.
+
+## Delegated review loop
+
+- Brief a delegated reviewer with the base and full head, paths, user-visible change, requested checks, thread, permitted actions and stopping condition.
+- Give each worker its own AMQ handle. A worker and the main agent never drain the same mailbox.
+- A review-only worker reports findings and does not apply fixes. GO grants no commit, push or scope change; merge only under **Merge authority**.
+- If no eligible reviewer is available, record the review as pending and continue other work.
+- In the verdict, also name the checks you ran and what you did not check.
