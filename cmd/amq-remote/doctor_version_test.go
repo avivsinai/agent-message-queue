@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
-	"github.com/avivsinai/agent-message-queue/internal/remote/loginservice"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
@@ -22,7 +21,7 @@ const doctorTestRelease = "0.900.2"
 func installVersionProbeService(t *testing.T, root string) string {
 	t.Helper()
 	serviceSandbox(t)
-	path, err := loginservice.Path()
+	path, err := remoteLoginServicePath()
 	if err != nil {
 		t.Fatal(err)
 	}
