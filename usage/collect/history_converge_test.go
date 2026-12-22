@@ -17,10 +17,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
-// Observed defect: an expiring wall deadline made every pass stop during
-// discovery and before indexing any file, save More, and re-run the same
-// incomplete scan forever, logging "N transcript reads could not finish"
-// each time. The scan must make forward progress on every pass and converge.
 // Observed defect: a six-hour clock rollback left the latest attempt in the
 // future, so historyDue suppressed every new pass until the clock caught up.
 func TestHistoryCollectsAfterClockRollback(t *testing.T) {
@@ -73,6 +69,10 @@ func TestHistoryCollectsAfterClockRollback(t *testing.T) {
 	}
 }
 
+// Observed defect: an expiring wall deadline made every pass stop during
+// discovery and before indexing any file, save More, and re-run the same
+// incomplete scan forever, logging "N transcript reads could not finish"
+// each time. The scan must make forward progress on every pass and converge.
 func TestHistoryExpiredDeadlineMakesProgress(t *testing.T) {
 	dir := t.TempDir()
 	home := filepath.Join(dir, "pi")
