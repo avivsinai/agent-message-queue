@@ -12,7 +12,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/claudeidentity"
 	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
-	"github.com/avivsinai/agent-message-queue/internal/seatstatus"
 )
 
 func TestDoctorCoopHookChecks(t *testing.T) {
@@ -91,19 +90,13 @@ func TestDoctorReportsUnknownClaudeVersionWithoutRemovingOptionalHooks(t *testin
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Chdir(t.TempDir())
-	bin, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := seatstatus.ClaudeSettingsJSON(bin, seatstatus.ClaudeOptionalEventFloor, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o700); err != nil {
+	fakeClaudeSeatStatusVersion(t, "2.1.339")
+	if _, err := captureStdout(t, func() error { return runCoopInstallHooks([]string{"--seat-status"}) }); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(home, ".claude", "settings.json")
-	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+	original, err := os.ReadFile(path)
+	if err != nil {
 		t.Fatal(err)
 	}
 	fake := filepath.Join(home, "claude")
@@ -119,7 +112,7 @@ func TestDoctorReportsUnknownClaudeVersionWithoutRemovingOptionalHooks(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(current) != raw {
+	if !bytes.Equal(current, original) {
 		t.Fatal("doctor changed installed hooks")
 	}
 }

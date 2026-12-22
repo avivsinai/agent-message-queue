@@ -17,7 +17,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	claude "github.com/avivsinai/agent-message-queue/internal/remote/claude"
-	"github.com/avivsinai/agent-message-queue/internal/seatstatus"
 )
 
 func coopHookVerb(command string) string {
@@ -92,6 +91,7 @@ func doctorCoopHooksChecks(root, ambientRoot string) []doctorCheck {
 			path, pathErr = codexCoopHooksPath()
 			want = codexCoopHooks(bin, codexidentity.ThreadsDir(home))
 		} else {
+			unknownVersion := ""
 			path = claude.SettingsPath(home)
 			want = coopHooks(bin, claudeidentity.SessionsDir(home))
 			installed, err := seatStatusHooksInstalled(home)
@@ -101,18 +101,9 @@ func doctorCoopHooksChecks(root, ambientRoot string) []doctorCheck {
 				version, known, probeErr := dialogguard.ProbeClaudeVersion()
 				want = append(want, coopSeatStatusHooks(bin, version, known)...)
 				if probeErr != nil {
-					// A failed probe cannot establish that supported optional
-					// entries are stale. Compare the exact installed settings and
-					// report why their version support is unknown.
-					current, readErr := os.ReadFile(path)
-					if readErr != nil {
-						pathErr = errors.Join(pathErr, readErr)
-					} else if validateErr := seatstatus.ValidateClaudeSettingsJSON(string(current)); validateErr != nil {
-						pathErr = errors.Join(pathErr, validateErr)
-					} else {
-						checks = append(checks, doctorCheck{Name: label, Status: "ok", Message: fmt.Sprintf("installed co-op hook commands match this amq; Claude version is unknown: %v", probeErr)})
-						continue
-					}
+					unknownVersion = probeErr.Error()
+				} else if !known {
+					unknownVersion = "claude is not on PATH"
 				}
 			}
 		}
@@ -137,6 +128,9 @@ func doctorCoopHooksChecks(root, ambientRoot string) []doctorCheck {
 				check.Status = "ok"
 				check.Message = fmt.Sprintf("the co-op hook commands at %s are the ones this amq installs", path)
 			}
+		}
+		if name == harness.Claude && unknownVersion != "" {
+			check.Message += "; Claude version is unknown: " + unknownVersion
 		}
 		checks = append(checks, check)
 	}

@@ -263,8 +263,8 @@ func runCoopInstallHooks(args []string) error {
 		"Host proof supports macOS and Linux; other platforms write no activity.",
 		"Notification and StopFailure need Claude 2.1.78 or later. If Claude is on",
 		"PATH but its version cannot be read, installation fails before any write;",
-		"run it again. If Claude is absent or too old, existing optional entries",
-		"are kept and the installer prints why it adds no new optional entries.",
+		"run it again. If Claude is absent, existing optional entries are kept.",
+		"A known version below 2.1.78 removes those unsupported entries.",
 		"Without --seat-status the installed entries are unchanged.",
 		"",
 		"With --harness codex, the wait hook runs on SessionStart and Stop as an async",
@@ -322,6 +322,15 @@ func runCoopInstallHooks(args []string) error {
 		versionKnown = known
 		statusHooks = coopSeatStatusHooks(bin, version, known)
 		hooks = append(hooks, statusHooks...)
+		if !known {
+			if err := writeStdout("Claude is not on PATH, or this platform has no version probe; keeping existing optional seat-status hooks and adding only the three base events\n"); err != nil {
+				return err
+			}
+		} else if len(statusHooks) < len(coopSeatStatusHookEvents) {
+			if err := writeStdout("Claude is older than 2.1.78; removing unsupported Notification and StopFailure hooks\n"); err != nil {
+				return err
+			}
+		}
 	}
 	if *dryRun {
 		for _, hook := range hooks {
@@ -335,18 +344,9 @@ func runCoopInstallHooks(args []string) error {
 		}
 		return writeLegacyCoopHookEntries()
 	}
-	if *seatStatus || seatStatusInstalled {
-		if !versionKnown {
-			if err := writeStdout("Claude version unavailable; keeping existing optional seat-status hooks and adding only the three base events\n"); err != nil {
-				return err
-			}
-		} else if len(statusHooks) < len(coopSeatStatusHookEvents) {
-			if err := writeStdout("Claude is older than 2.1.78; Notification and StopFailure are unsupported\n"); err != nil {
-				return err
-			}
-			if err := removeUnsupportedSeatStatusHooks(home, statusHooks); err != nil {
-				return err
-			}
+	if (*seatStatus || seatStatusInstalled) && versionKnown && len(statusHooks) < len(coopSeatStatusHookEvents) {
+		if err := removeUnsupportedSeatStatusHooks(home, statusHooks); err != nil {
+			return err
 		}
 	}
 	if err := claude.InstallCommandHooks(home, hooks); err != nil {

@@ -70,7 +70,7 @@ func TestCoopSeatStatusInstallDoesNotRemoveHooksWhenClaudeUnavailable(t *testing
 	if err != nil {
 		t.Fatalf("refresh with unavailable Claude: %v", err)
 	}
-	if strings.Count(stdout, "Claude version unavailable") != 1 {
+	if strings.Count(stdout, "Claude is not on PATH") != 1 {
 		t.Fatalf("missing version note: %q", stdout)
 	}
 	got, readErr := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
