@@ -534,6 +534,9 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 		r.refuse("journal_write_failed", err.Error())
 		return r
 	}
+	if !writeSeatReplaceTrust(req, &r, true) {
+		return r
+	}
 
 	// Create and mark the replacement window in the bound tmux session.
 	cmd := agentCommand(CreateRequest{AMQPath: reloadedAMQ, Root: req.Root}, targetPlanned.plan)

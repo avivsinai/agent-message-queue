@@ -733,6 +733,9 @@ func replaceRexSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplace
 		r.refuse("journal_write_failed", err.Error())
 		return r
 	}
+	if !writeSeatReplaceTrust(req, &r, true) {
+		return r
+	}
 	if err := callCrashHook(req.CrashHook, "seat_rex_dispatched"); err != nil {
 		r.refuse("crash_injected", err.Error())
 		return r

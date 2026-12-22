@@ -1,0 +1,142 @@
+//go:build darwin || linux
+
+package launch
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// Review finding: confirmed trust was lost when a replacement failed after
+// dispatch, so its rerun refused to resume.
+func TestReplaceSeatConfirmedTrustSurvivesUnconfirmedDispatch(t *testing.T) {
+	t.Run("retained pane", func(t *testing.T) {
+		f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+		f.backend.healthTimeout, f.backend.healthPoll = 20*time.Millisecond, time.Millisecond
+		f.onRespawn = func(pane, nonce string) string {
+			v := f.panes[pane]
+			v.generation, v.dead, v.deadTime, v.panePID = nonce, false, "", 2147483645
+			return "dispatched"
+		}
+		first := ReplaceSeat(f.req)
+		if first.ExitCode != 6 || first.Reason != "seat_replace_unconfirmed" || first.SeatGeneration == "" {
+			t.Fatalf("first replacement = %+v", first)
+		}
+		f.ackReplacement("coder", "%11", first.SeatGeneration, 2147483645)
+		second := ReplaceSeat(f.req)
+		if second.ExitCode != 0 || second.Outcome != "replaced" || second.SeatGeneration != first.SeatGeneration || len(f.respawned) != 1 {
+			t.Fatalf("resumed replacement = %+v remedy=%s respawned=%v", second, seatRemedy(second), f.respawned)
+		}
+	})
+
+	t.Run("absent pane path B", func(t *testing.T) {
+		f := newPathBSeatFixture(t, false)
+		if err := f.req.TrustStore.Replace(TrustRecord{SemanticDigest: testDigest('b')}); err != nil {
+			t.Fatal(err)
+		}
+		f.onNewWindow = func(string, string, string) {}
+		req := f.req
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		req.Context = ctx
+		first := ReplaceSeat(req)
+		if first.ExitCode != 6 || first.Reason != "seat_replace_unconfirmed" || first.SeatGeneration == "" || len(f.created) != 1 {
+			t.Fatalf("first path B replacement = %+v created=%v", first, f.created)
+		}
+		f.ackPathBReplacement("coder", f.created[0], first.SeatGeneration)
+		second := ReplaceSeat(f.req)
+		if second.ExitCode != 0 || second.Outcome != "replaced" || second.SeatGeneration != first.SeatGeneration || len(f.created) != 1 {
+			t.Fatalf("resumed path B replacement = %+v remedy=%s created=%v", second, seatRemedy(second), f.created)
+		}
+	})
+}
+
+// Review finding: a refusal after the declaration write must restore the
+// declaration and leave trust.json unchanged.
+func TestReplaceSeatRefusalAfterDeclarationWriteRestoresDeclarationAndTrust(t *testing.T) {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	path := filepath.Join(t.TempDir(), "launch.json")
+	data := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["claude","--model","old"]}]}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.req.Config = mustParseProjectConfig(t, path)
+	f.req.DeclarationPath, f.req.Model = path, "new-model"
+	f.req.ReloadConfig = func() (ProjectConfig, error) { return ParseProjectConfig(path, data) }
+	if err := f.req.TrustStore.Replace(TrustRecord{SemanticDigest: testDigest('c')}); err != nil {
+		t.Fatal(err)
+	}
+	trustBefore, err := os.ReadFile(f.req.TrustStore.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.req.Stop = true
+	f.req.PlanStopSeats = func(StopSeatsRequest) (StopSeatPlan, string, string, error) {
+		return removeStopSeatPlan{apply: func([]LayoutCloseTarget, func() error) (string, string, error) {
+			return "", "", errors.New("stop refused after declaration write")
+		}}, "", "", nil
+	}
+	result := ReplaceSeat(f.req)
+	if result.ExitCode != 6 || result.Reason != "wake_retire_failed" || len(f.respawned) != 0 {
+		t.Fatalf("post-declaration refusal = %+v respawned=%v", result, f.respawned)
+	}
+	declarationAfter, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(declarationAfter, data) {
+		t.Fatalf("declaration changed after refusal\nbefore: %s\nafter:  %s", data, declarationAfter)
+	}
+	trustAfter, err := os.ReadFile(f.req.TrustStore.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(trustAfter, trustBefore) {
+		t.Fatalf("trust record changed after refusal\nbefore: %s\nafter:  %s", trustBefore, trustAfter)
+	}
+}
+
+// Review finding: a pre-effect state refusal must restore the trust record
+// written at dispatch.
+func TestReplaceSeatStateChangeRestoresConfirmedTrust(t *testing.T) {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	path := filepath.Join(t.TempDir(), "launch.json")
+	data := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["claude","--model","old"]}]}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.req.Config = mustParseProjectConfig(t, path)
+	f.req.DeclarationPath, f.req.Model = path, "new-model"
+	f.req.ReloadConfig = func() (ProjectConfig, error) { return ParseProjectConfig(path, data) }
+	if err := f.req.TrustStore.Replace(TrustRecord{SemanticDigest: testDigest('d')}); err != nil {
+		t.Fatal(err)
+	}
+	trustBefore, err := os.ReadFile(f.req.TrustStore.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.onRespawn = func(string, string) string { return "refused" }
+	result := ReplaceSeat(f.req)
+	if result.ExitCode != 6 || result.Reason != "seat_state_changed" {
+		t.Fatalf("state-change refusal = %+v", result)
+	}
+	declarationAfter, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(declarationAfter, data) {
+		t.Fatalf("declaration changed after state refusal\nbefore: %s\nafter:  %s", data, declarationAfter)
+	}
+	trustAfter, err := os.ReadFile(f.req.TrustStore.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(trustAfter, trustBefore) {
+		t.Fatalf("trust record changed after state refusal\nbefore: %s\nafter:  %s", trustBefore, trustAfter)
+	}
+}

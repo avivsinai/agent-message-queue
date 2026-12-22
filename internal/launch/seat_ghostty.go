@@ -573,6 +573,9 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 			r.refuse("journal_write_failed", err.Error())
 			return r
 		}
+		if !writeSeatReplaceTrust(req, &r, true) {
+			return r
+		}
 		if err := callCrashHook(req.CrashHook, "seat_ghostty_dispatched"); err != nil {
 			r.refuse("crash_injected", err.Error())
 			return r
@@ -609,6 +612,9 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 		journal.SeatOp.Dispatched = true
 		if err := WriteJournal(req.Root, lease, journal); err != nil {
 			r.refuse("journal_write_failed", err.Error())
+			return r
+		}
+		if !writeSeatReplaceTrust(req, &r, true) {
 			return r
 		}
 		if err := callCrashHook(req.CrashHook, "seat_ghostty_dispatched"); err != nil {

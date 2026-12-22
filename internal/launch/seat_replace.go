@@ -74,10 +74,12 @@ type SeatReplaceTarget struct {
 }
 
 type seatReplaceTrustApproval struct {
-	digest        string
-	previous      TrustRecord
-	previousFound bool
-	needsWrite    bool
+	digest         string
+	previous       TrustRecord
+	previousFound  bool
+	needsWrite     bool
+	writeAttempted bool
+	written        bool
 }
 
 type SeatReplaceResult struct {
@@ -304,20 +306,26 @@ func seatLeaseErrorRemedy(err error) string {
 // and other providers keep the live-holder refusal.
 func ReplaceSeat(req SeatReplaceRequest) SeatReplaceResult {
 	r := replaceSeat(req)
+	stateChanged := r.Reason == "seat_state_changed"
+	if stateChanged {
+		if err := restoreSeatReplaceTrust(req, &r); err != nil {
+			r.refuse("seat_rollback_conflict", err.Error())
+		}
+	}
 	declarationKept := r.ExitCode == 0
 	// The pane refused before dispatch and its prior ticket was restored; do
 	// not mistake that rollback for an indeterminate launch.
-	if r.declarationEdit != nil && r.declarationEdit.Written && r.Reason != "seat_state_changed" && r.declarationDispatched(req) {
+	if r.declarationEdit != nil && r.declarationEdit.Written && !stateChanged && r.declarationDispatched(req) {
 		declarationKept = true
 	}
 	if declarationKept {
-		if r.trustApproval != nil && r.trustApproval.needsWrite {
-			// The declaration is already durable. A crash before this write leaves
-			// the old trust record, so the next launch asks for trust explicitly.
+		if r.trustApproval != nil && r.trustApproval.needsWrite && !r.trustApproval.writeAttempted {
+			r.trustApproval.writeAttempted = true
 			if err := req.TrustStore.Replace(TrustRecord{SemanticDigest: r.trustApproval.digest}); err != nil {
-				r.refuse("trust_state_unwritable", err.Error())
+				r.refuse("trust_state_unwritable", "the seat was replaced, but its trust record was not saved; run amq launch from the project directory and confirm trust: "+err.Error())
 			} else {
 				r.trustApproval.needsWrite = false
+				r.trustApproval.written = true
 			}
 		}
 		return r
@@ -955,6 +963,12 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 	// Dispatch atomic server-side respawnRetained. Later failures may belong to
 	// the new generation, so they must keep their specific outcome and remedy.
 	cmd := agentCommand(CreateRequest{AMQPath: reloadedAMQ, Root: req.Root}, targetPlanned.plan)
+	if !writeSeatReplaceTrust(req, &r, false) {
+		if rbErr := restoreAttemptSnapshots(req.Root, lease, req.Handle, seatNonce, &priorTicketCopy, priorConvCopy, false); rbErr != nil {
+			r.refuse("seat_rollback_conflict", rbErr.Error())
+		}
+		return r
+	}
 	if err := tmuxBackend.respawnRetained(req.Context, view, seatNonce, cmd); err != nil {
 		var stateChanged *seatPaneStateChangedError
 		if errors.As(err, &stateChanged) {
@@ -2644,9 +2658,45 @@ func resolveExecutableInPath(name, projectRoot string) (string, error) {
 	return resolveLaunchAMQExecutable(name, projectRoot)
 }
 
+func writeSeatReplaceTrust(req SeatReplaceRequest, r *SeatReplaceResult, dispatched bool) bool {
+	approval := r.trustApproval
+	if approval == nil || !approval.needsWrite {
+		return true
+	}
+	approval.writeAttempted = true
+	if err := req.TrustStore.Replace(TrustRecord{SemanticDigest: approval.digest}); err != nil {
+		remedy := "the trust record could not be written before dispatch; confirm trust and retry: "
+		if dispatched {
+			remedy = "the seat was replaced, but its trust record was not saved; run amq launch from the project directory and confirm trust: "
+		}
+		r.refuse("trust_state_unwritable", remedy+err.Error())
+		return false
+	}
+	approval.needsWrite = false
+	approval.written = true
+	return true
+}
+
+func restoreSeatReplaceTrust(req SeatReplaceRequest, r *SeatReplaceResult) error {
+	approval := r.trustApproval
+	if approval == nil || !approval.written {
+		return nil
+	}
+	var err error
+	if approval.previousFound {
+		err = req.TrustStore.Replace(approval.previous)
+	} else {
+		err = req.TrustStore.remove()
+	}
+	if err == nil {
+		approval.written = false
+	}
+	return err
+}
+
 // ensureSeatReplaceTrust admits the session-scoped declaration digest and
-// records the authority to commit after dispatch. It never writes trust before
-// a refusal can roll back the corresponding declaration.
+// records the authority to commit immediately before dispatch. It never writes
+// trust before a refusal can roll back the corresponding declaration.
 func ensureSeatReplaceTrust(req SeatReplaceRequest, plan Plan, digest, amqPath, seatNonce string, r *SeatReplaceResult) (bool, string, error) {
 	if req.TrustStore == nil {
 		return false, "untrusted_config_digest", nil
@@ -2693,10 +2743,7 @@ func readSeatReplaceTrustRecord(store *TrustStore) (TrustRecord, bool, error) {
 	if store == nil {
 		return TrustRecord{}, false, errors.New("missing trust store")
 	}
-	record, err := store.readRecord(store.dir)
-	if errors.Is(err, os.ErrNotExist) && store.legacyDir != "" {
-		record, err = store.readRecord(store.legacyDir)
-	}
+	record, _, err := store.readWithLegacyFallback()
 	if errors.Is(err, os.ErrNotExist) {
 		return TrustRecord{}, false, nil
 	}

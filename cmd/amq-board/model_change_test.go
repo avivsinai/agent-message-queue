@@ -98,6 +98,8 @@ func TestModelReplacementOutcome(t *testing.T) {
 	alreadyApplied.Target.StopState = "still_running"
 	stoppedRefusal := result("seat_live_or_unverified")
 	stoppedRefusal.Target.StopState = "stopped"
+	trustWriteFailed := result("trust_state_unwritable")
+	trustWriteFailed.Target.StopState = "stopped"
 	recoveryTrustRefusal := result("untrusted_config_digest")
 	recoveryTrustRefusal.SeatGeneration = "replacement-generation"
 	type outcomeCase struct {
@@ -129,7 +131,9 @@ func TestModelReplacementOutcome(t *testing.T) {
 		{name: "model already applied", result: alreadyApplied, wantState: board.OwnerActionDone, wantTerminal: true, wantCommit: true,
 			wantID: success.SeatGeneration},
 		{name: "trust confirmation before stop", result: result("untrusted_config_digest"), wantState: board.OwnerActionRefused, wantTerminal: true, wantCommit: true,
-			wantReason: "This change needs trust confirmation in a terminal: run `amq launch seat replace --session source --handle source-1 --model fast --keep-conversation --stop --wait 15s`"},
+			wantReason: "This change needs trust confirmation in a terminal. From the project directory, run `amq launch seat replace --session source --handle source-1 --model fast --keep-conversation --stop --wait 15s`"},
+		{name: "trust write after replacement", result: trustWriteFailed, wantIndeterminate: true,
+			wantReason: "The seat was replaced, but trust must be confirmed. Run amq launch from the project directory and confirm trust before retrying."},
 		{name: "trust change during recovery", result: recoveryTrustRefusal, wantIndeterminate: true, wantReason: uncertainText},
 		{name: "stop preconditions", result: result("stop_preconditions_unproven"), wantState: board.OwnerActionRefused, wantTerminal: true, wantCommit: true,
 			wantReason: "This live seat cannot change model yet. Exit the seat, then retry."},
@@ -178,7 +182,7 @@ func TestModelReplacementOutcome(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := modelReplacementOutcome(hostile, raw, nil)
-		want := "This change needs trust confirmation in a terminal: run `amq launch seat replace --session source --handle source-1 --model 'fast model'\\''s' --keep-conversation --stop --wait 15s`"
+		want := "This change needs trust confirmation in a terminal. From the project directory, run `amq launch seat replace --session source --handle source-1 --model 'fast model'\\''s' --keep-conversation --stop --wait 15s`"
 		if got.result.Reason != want {
 			t.Fatalf("trust remedy = %q, want %q", got.result.Reason, want)
 		}
@@ -692,7 +696,7 @@ func TestPlanOwnerModelReplacementPinsRootAndGeneration(t *testing.T) {
 	if !slices.Equal(plan.argv, want) || !allowlistedOwnerArgv(plan.argv) {
 		t.Fatalf("replacement argv = %v, want %v", plan.argv, want)
 	}
-	request.Generation = "generation-2"
+	request.Generation = "02b0bc18-93a4-4f0f-a2b8-13e19df33f4c"
 	if _, err := planOwnerModelChange("/authenticated/base", model, request); err == nil {
 		t.Fatal("replacement accepted a generation the owner did not see")
 	}

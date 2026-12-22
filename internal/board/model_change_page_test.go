@@ -49,7 +49,7 @@ const target = {value:"fast", disabled:false};
 const button = {disabled:false, setAttribute(){}, removeAttribute(){}};
 const output = {hidden:true, textContent:"", classList:{toggle(){}}};
 const cell = {querySelector(s){return s === "[data-model-change-result]" ? output : null;}};
-const form = {dataset:{session:"source", handle:"coder", currentModel:"opus", viewCurrentModel:"opus", generation:"generation-1"},
+const form = {dataset:{session:"source", handle:"coder", currentModel:"opus", viewCurrentModel:"opus", generation:"01a4655d-6b95-4538-8fba-9cb388c5a059"},
   closest(s){return s === "form[data-model-change]" ? this : s === "[data-model-change-area]" ? cell : null;},
   querySelector(s){return s === "[data-model-target]" ? target : s === "[type=submit]" ? button : null;},
   querySelectorAll(){return [button, target];}};

@@ -282,7 +282,7 @@ func definiteModelReplacementRefusal(q board.AnswerRequest, reason string) (stri
 	case "untrusted_config_digest":
 		command := board.Quote([]string{"amq", "launch", "seat", "replace", "--session", q.Session, "--handle", q.Handle,
 			"--model", q.Model, "--keep-conversation", "--stop", "--wait", "15s"})
-		return "This change needs trust confirmation in a terminal: run `" + command + "`", true
+		return "This change needs trust confirmation in a terminal. From the project directory, run `" + command + "`", true
 	case "stop_preconditions_unproven":
 		return "This live seat cannot change model yet. Exit the seat, then retry.", true
 	case "wake_retire_unsupported":
@@ -322,6 +322,8 @@ func modelReplacementOutcome(q board.AnswerRequest, raw []byte, cmdErr error) ow
 		return uncertain(modelReplacementUncertainText)
 	}
 	switch replaced.Reason {
+	case "trust_state_unwritable":
+		return uncertain("The seat was replaced, but trust must be confirmed. Run amq launch from the project directory and confirm trust before retrying.")
 	case "stop_timed_out":
 		return uncertain("The seat stop timed out. Inspect the seat, then retry.")
 	case "declaration_rollback_required":
