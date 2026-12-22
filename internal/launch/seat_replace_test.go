@@ -868,21 +868,25 @@ func TestReplaceSeatAlreadyAppliedUpdatesDeclarationAndTrust(t *testing.T) {
 	}
 }
 
-// Review finding: a failed already-applied trust write rolled back the result
-// but left the new declaration on disk. The live seat already runs that model,
-// so the declaration must stay applied and trust must be confirmed next launch.
+// Review finding: fixture audit: the trust-write failure fixture used
+// inconsistent store roots that production constructors cannot create.
 func TestReplaceSeatAlreadyAppliedTrustFailureKeepsDeclarationResult(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores trust directory mode 0500")
+	}
 	f, declarationPath := newAlreadyAppliedModelReplaceFixture(t)
 	stopCalls := 0
 	f.req.PlanStopSeats = func(StopSeatsRequest) (StopSeatPlan, string, string, error) {
 		stopCalls++
 		return nil, "", "", errors.New("already-applied request planned a stop")
 	}
-	blockedTrustDir := filepath.Join(t.TempDir(), "not-a-directory")
-	if err := os.WriteFile(blockedTrustDir, []byte("block trust writes"), 0o600); err != nil {
-		t.Fatal(err)
+	trustStateDir := f.req.TrustStore.stateDir
+	t.Cleanup(func() { _ = os.Chmod(trustStateDir, 0o700) })
+	f.req.Preflight = func() error {
+		// The initial trust read is complete. Later reads remain possible, but
+		// the final write fails at the filesystem.
+		return os.Chmod(trustStateDir, 0o500)
 	}
-	f.req.TrustStore.stateDir = blockedTrustDir
 	result := ReplaceSeat(f.req)
 	if result.ExitCode != 6 || result.Reason != "trust_state_unwritable" || result.SeatGeneration != testLaunchNonce || !result.DeclarationReplaced {
 		t.Fatalf("already-applied trust failure = %+v remedy=%s", result, seatRemedy(result))
@@ -895,7 +899,8 @@ func TestReplaceSeatAlreadyAppliedTrustFailureKeepsDeclarationResult(t *testing.
 		t.Fatalf("declaration after trust failure = %s, err=%v", written, err)
 	}
 	remedy := seatRemedy(result)
-	if !strings.Contains(remedy, "before the next launch") || strings.Contains(remedy, "dispatch") {
+	if !strings.Contains(remedy, "before the next launch") || strings.Contains(remedy, "dispatch") ||
+		!strings.Contains(remedy, "permission denied") {
 		t.Fatalf("trust failure remedy = %q", remedy)
 	}
 }

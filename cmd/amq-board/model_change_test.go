@@ -21,7 +21,11 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-const testModelChangeGeneration = "01a4655d-6b95-4538-8fba-9cb388c5a059"
+const (
+	testModelChangeGeneration        = "01a4655d-6b95-4538-8fba-9cb388c5a059"
+	testModelChangeBindingGeneration = "72c7dc8c-7cb4-4f6d-b0a8-e3c18420f6f2"
+	testModelChangeTargetGeneration  = "4b01491f-92a1-4d50-a2af-82ab163a98f6"
+)
 
 func modelChangeTestID(suffix string) string {
 	return fmt.Sprintf("A-%08x-%s", time.Now().UTC().Unix()/60, suffix)
@@ -29,6 +33,23 @@ func modelChangeTestID(suffix string) string {
 
 func modelChangeBody(id string) string {
 	return fmt.Sprintf(`{"action":"model.change.request","action_id":%q,"handle":"source-1","kind":"question","session":"source","current_model":"opus","model":"fast"}`, id)
+}
+
+// Review finding: fixture audit: replacement results omitted fields production
+// writes after binding.
+func modelChangeReplacementResult(q board.AnswerRequest, reason string) launch.SeatReplaceResult {
+	backend := launch.LauncherTMux
+	rawRemedy := "raw launch failure"
+	return launch.SeatReplaceResult{
+		Schema: launch.SeatSchema, Operation: launch.SeatOpReplace, Outcome: "action_required",
+		ExitCode: 6, ActionRequired: true, Reason: reason, Remedy: &rawRemedy,
+		Session: q.Session, Handle: q.Handle, Model: q.Model,
+		Backend: &backend, LayoutGeneration: testModelChangeBindingGeneration,
+		PreviousGeneration: testModelChangeBindingGeneration, Generation: testModelChangeBindingGeneration,
+		TrustDigest: "sha256:" + strings.Repeat("b", 64), DeclarationPath: "/work/repository/.amq/launch.json",
+		Binding: "retained", SiblingsUntouched: []string{"source-lead"}, Stop: true, WaitSeconds: 15,
+		Target: launch.SeatReplaceTarget{Handle: q.Handle, Mailbox: "preserved"},
+	}
 }
 
 func newModelChangeFixture(t *testing.T, options ...func(*answerFixture)) *answerFixture {
@@ -87,29 +108,31 @@ func TestModelReplacementOutcome(t *testing.T) {
 	const uncertainText = "The model change outcome is uncertain. Inspect the seat and replacement journal before retrying."
 	const uncertainSuffix = " Seat source-1: from the project directory, run `amq launch seat replace --session source --handle source-1 --model fast --keep-conversation --stop --wait 15s`."
 	result := func(reason string) launch.SeatReplaceResult {
-		rawRemedy := "raw launch failure"
-		return launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: launch.SeatOpReplace, Outcome: "action_required",
-			ExitCode: 6, ActionRequired: true, Reason: reason, Remedy: &rawRemedy, Session: q.Session, Handle: q.Handle, Model: q.Model,
-			Binding: "retained", SiblingsUntouched: []string{}, Stop: true, WaitSeconds: 15,
-			Target: launch.SeatReplaceTarget{Handle: q.Handle, Mailbox: "preserved"}}
+		return modelChangeReplacementResult(q, reason)
 	}
 	success := result("")
 	success.Outcome, success.ExitCode, success.ActionRequired, success.Remedy = "replaced", 0, false, nil
 	success.SeatGeneration, success.DeclarationReplaced = testModelChangeGeneration, true
+	success.Generation = testModelChangeTargetGeneration
+	success.Target.StopSeam, success.Target.StopState, success.Target.WakeState = "pi_bridge_shutdown", "stopped", "retired"
 	success.Target.ConversationDisposition = string(launch.DispositionResumed)
 	alreadyApplied := result("model_already_applied")
 	alreadyApplied.SeatGeneration = success.SeatGeneration
-	alreadyApplied.Target.StopState = "still_running"
+	alreadyApplied.Target.StopSeam, alreadyApplied.Target.StopState = "none", "still_running"
 	stoppedRefusal := result("seat_live_or_unverified")
-	stoppedRefusal.Target.StopState = "stopped"
+	stoppedRefusal.Target = success.Target
 	trustWriteFailed := result("trust_state_unwritable")
-	trustWriteFailed.Target.StopState = "stopped"
+	trustWriteFailed.Target = success.Target
 	trustWriteFailed.SeatGeneration = success.SeatGeneration
 	trustWriteFailed.DeclarationReplaced = true
-	alreadyAppliedTrustWriteFailed := trustWriteFailed
-	alreadyAppliedTrustWriteFailed.Target.StopState = "still_running"
+	alreadyAppliedTrustWriteFailed := result("trust_state_unwritable")
+	alreadyAppliedTrustWriteFailed.SeatGeneration = success.SeatGeneration
+	alreadyAppliedTrustWriteFailed.DeclarationReplaced = true
 	recoveryTrustRefusal := result("untrusted_config_digest")
 	recoveryTrustRefusal.SeatGeneration = "4b01491f-92a1-4d50-a2af-82ab163a98f6"
+	recoveryTrustRefusal.Target = success.Target
+	generationMismatch := result("generation_mismatch")
+	generationMismatch.TrustDigest = ""
 	type outcomeCase struct {
 		name              string
 		result            launch.SeatReplaceResult
@@ -134,7 +157,7 @@ func TestModelReplacementOutcome(t *testing.T) {
 			wantReason: "This seat has an open prompt. Answer it, then retry."},
 		{name: "stale generation before stop", result: result("stale_epoch"), wantState: board.OwnerActionRefused, wantTerminal: true, wantCommit: true,
 			wantReason: "The seat changed after this request. Update the board, then retry."},
-		{name: "generation mismatch before stop", result: result("generation_mismatch"), wantState: board.OwnerActionRefused, wantTerminal: true, wantCommit: true,
+		{name: "generation mismatch before stop", result: generationMismatch, wantState: board.OwnerActionRefused, wantTerminal: true, wantCommit: true,
 			wantReason: "The seat changed after this request. Update the board, then retry."},
 		{name: "model already applied", result: alreadyApplied, wantState: board.OwnerActionDone, wantTerminal: true, wantCommit: true,
 			wantID: success.SeatGeneration},
@@ -161,7 +184,7 @@ func TestModelReplacementOutcome(t *testing.T) {
 	}
 	for _, reason := range []string{"lease_release_failed", "binding_write_failed", "seat_replace_exited_after_ack", "seat_rollback_conflict", "conversation_write_failed", "ticket_write_failed", "seat_replace_unfinished"} {
 		stopped := result(reason)
-		stopped.Target.StopState = "stopped"
+		stopped.Target = success.Target
 		stopped.SeatGeneration, stopped.DeclarationReplaced = "72c7dc8c-7cb4-4f6d-b0a8-e3c18420f6f2", true
 		tests = append(tests, outcomeCase{name: "post-stop " + reason, result: stopped, commandErr: errors.New("exit 6"), wantIndeterminate: true, wantReason: uncertainText})
 	}
@@ -205,21 +228,25 @@ func TestModelReplacementOutcome(t *testing.T) {
 
 func TestOwnerModelReplacementHTTPCommitsResult(t *testing.T) {
 	t.Parallel()
-	seatGeneration := "01a4655d-6b95-4538-8fba-9cb388c5a059"
+	seatGeneration := testModelChangeGeneration
+	q := board.AnswerRequest{Session: "source", Handle: "source-1", Model: "fast"}
+	replaced := modelChangeReplacementResult(q, "")
+	replaced.Outcome, replaced.ExitCode, replaced.ActionRequired, replaced.Remedy = "replaced", 0, false, nil
+	replaced.SeatGeneration, replaced.DeclarationReplaced = seatGeneration, true
+	replaced.Generation = testModelChangeTargetGeneration
+	replaced.Target.StopSeam, replaced.Target.StopState, replaced.Target.WakeState = "pi_bridge_shutdown", "stopped", "retired"
+	replaced.Target.ConversationDisposition = string(launch.DispositionResumed)
+	alreadyApplied := modelChangeReplacementResult(q, "model_already_applied")
+	alreadyApplied.SeatGeneration = seatGeneration
+	alreadyApplied.Target.StopSeam, alreadyApplied.Target.StopState = "none", "still_running"
 	for _, tc := range []struct {
 		name        string
 		replacement launch.SeatReplaceResult
 		commandExit int
 	}{
-		{name: "replaced", replacement: launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: launch.SeatOpReplace, Outcome: "replaced",
-			Session: "source", Handle: "source-1", Model: "fast", SeatGeneration: seatGeneration, DeclarationReplaced: true,
-			Binding: "retained", SiblingsUntouched: []string{}, Stop: true, WaitSeconds: 15,
-			Target: launch.SeatReplaceTarget{Handle: "source-1", Mailbox: "preserved", ConversationDisposition: string(launch.DispositionResumed)}}},
+		{name: "replaced", replacement: replaced},
 		// PR #2818 review: a confirmed running model must update the team record.
-		{name: "already applied", commandExit: 6, replacement: launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: launch.SeatOpReplace, Outcome: "action_required",
-			Session: "source", Handle: "source-1", Model: "fast", SeatGeneration: seatGeneration, Reason: "model_already_applied", ExitCode: 6, ActionRequired: true,
-			Binding: "retained", SiblingsUntouched: []string{}, Stop: true, WaitSeconds: 15,
-			Target: launch.SeatReplaceTarget{Handle: "source-1", Mailbox: "preserved", StopState: "still_running"}}},
+		{name: "already applied", commandExit: 6, replacement: alreadyApplied},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
