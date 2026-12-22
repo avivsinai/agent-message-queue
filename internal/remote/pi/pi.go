@@ -1,6 +1,6 @@
 // Package pi is the pi coding-agent adapter factory. It registers the
 // kind:"pi" factory under the named-factory registry so a manifest entry
-// `{"kind":"pi","target":"pi-1","config":{"handle":"<session handle>"}}`
+// `{"kind":"pi","target":"pi:<session handle>","config":{"handle":"<session handle>"}}`
 // builds an Attachment without editing serve.
 //
 // The same adapter registers kind "acp" over the identical seam under its own
