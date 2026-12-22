@@ -120,6 +120,20 @@ func TestRunWhoLabelsBaseCompatibilityMailboxes(t *testing.T) {
 	if !strings.Contains(mainBlock, "captain  active (recent_activity)") {
 		t.Errorf("session handle must keep its real presence:\n%s", out)
 	}
+
+	t.Run("sessionless base keeps stale status", func(t *testing.T) {
+		base := t.TempDir()
+		if err := fsq.EnsureAgentDirs(base, "captain"); err != nil {
+			t.Fatal(err)
+		}
+		out, err := captureEnvStdout(t, func() error { return runWho([]string{"--root", base}) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "  (base root)") || !strings.Contains(out, "captain  stale") {
+			t.Errorf("sessionless base must keep its plain label and stale status:\n%s", out)
+		}
+	})
 }
 
 func TestRunWhoTextNotesUnreadableRoster(t *testing.T) {
