@@ -331,6 +331,52 @@ func TestClaudeSubagentDoesNotReplaceIdentityFile(t *testing.T) {
 	}
 }
 
+// agent-message-queue-fo8i: workflow children belong to the same parent once.
+func TestClaudeWorkflowSubagentCountsExactlyOnce(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	home := t.TempDir()
+	dir := filepath.Join(home, "projects", "-work", "session")
+	paths := []string{
+		filepath.Join(home, "projects", "-work", "session.jsonl"),
+		filepath.Join(dir, "subagents", "agent-direct.jsonl"),
+		filepath.Join(dir, "subagents", "workflows", "review", "agent-workflow.jsonl"),
+	}
+	for i, path := range paths {
+		writeFile(t, path, claudeUserRow("login", "org", "2026-12-06T11:50:00Z"), claudeUsageRow("response-"+strconv.Itoa(i), "2026-12-06T11:51:00Z", int64(10*(i+1))))
+		if err := os.Chtimes(path, now, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := Config{Homes: map[string][]string{Claude: {home}}}
+	reader := &Reader{claude: map[string]transcript[claudeFile]{}}
+	clock := func() time.Time { return now.Add(2 * time.Second) }
+	for pass := 0; pass < 2; pass++ {
+		a := readWithCheckpoints(cfg, now, []string{"/work"}, nil, clock, reader).Accounts[0]
+		if a.Read != 3 || a.Files != 3 || len(a.Sessions) != 1 || a.Sessions[0].ID != "session" {
+			t.Fatalf("pass %d read %d/%d files, sessions %+v", pass, a.Read, a.Files, a.Sessions)
+		}
+		counts, _ := a.Sessions[0].Totals(now.Add(-span), now)
+		if counts.In != 60 {
+			t.Fatalf("pass %d input = %d, want parent+direct+workflow = 60", pass, counts.In)
+		}
+	}
+
+	t.Run("spent listing budget keeps partial reason", func(t *testing.T) {
+		t0, started := time.Now(), false
+		b := &budget{deadline: t0, bytes: 1 << 20, clock: func() time.Time {
+			if started {
+				return t0.Add(time.Hour)
+			}
+			started = true
+			return t0
+		}}
+		files, incomplete := sessionFiles(Claude, home, time.Time{}, func(string) bool { return false }, b)
+		if len(files) != 0 || !incomplete {
+			t.Fatalf("spent listing returned %d files, incomplete %v", len(files), incomplete)
+		}
+	})
+}
+
 // agent-message-queue-jx7u: a child names its parent session, never its own owner.
 func TestClaudeSubagentInheritsParentAccount(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)

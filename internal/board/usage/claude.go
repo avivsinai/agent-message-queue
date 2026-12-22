@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -480,7 +479,7 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 		case readUnverified:
 			acct.Unverified++
 		}
-		nativeFile := filepath.Base(filepath.Dir(fl.path)) != "subagents"
+		nativeFile := !claudeSubagentTranscript(fl.path)
 		if nativeFile && (!data.inProject || data.start != 0 || file.outcome != readDone || file.skipped != 0) {
 			ownerEvidenceComplete = false
 		}
