@@ -964,7 +964,7 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 	// Dispatch atomic server-side respawnRetained. Later failures may belong to
 	// the new generation, so they must keep their specific outcome and remedy.
 	cmd := agentCommand(CreateRequest{AMQPath: reloadedAMQ, Root: req.Root}, targetPlanned.plan)
-	if !writeSeatReplaceTrust(req, &r, false) {
+	if !writeSeatReplaceTrust(req, &r) {
 		if rbErr := restoreAttemptSnapshots(req.Root, lease, req.Handle, seatNonce, &priorTicketCopy, priorConvCopy, false); rbErr != nil {
 			r.refuse("seat_rollback_conflict", rbErr.Error())
 		}
@@ -2660,18 +2660,14 @@ func resolveExecutableInPath(name, projectRoot string) (string, error) {
 	return resolveLaunchAMQExecutable(name, projectRoot)
 }
 
-func writeSeatReplaceTrust(req SeatReplaceRequest, r *SeatReplaceResult, dispatched bool) bool {
+func writeSeatReplaceTrust(req SeatReplaceRequest, r *SeatReplaceResult) bool {
 	approval := r.trustApproval
 	if approval == nil || !approval.needsWrite {
 		return true
 	}
 	approval.writeAttempted = true
 	if err := req.TrustStore.Replace(TrustRecord{SemanticDigest: approval.digest}); err != nil {
-		remedy := "the trust record could not be written before dispatch; confirm trust and retry: "
-		if dispatched {
-			remedy = "the seat was replaced, but its trust record was not saved; run amq launch from the project directory and confirm trust: "
-		}
-		r.refuse("trust_state_unwritable", remedy+err.Error())
+		r.refuse("trust_state_unwritable", "the trust record could not be written before dispatch; confirm trust and retry: "+err.Error())
 		return false
 	}
 	approval.needsWrite = false

@@ -526,7 +526,7 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 		replacementTitle = boundedTitlePart(targetPlanned.plan.Handle)
 	}
 
-	if !writeSeatReplaceTrust(req, &r, false) {
+	if !writeSeatReplaceTrust(req, &r) {
 		return r
 	}
 	// Mark dispatch in the intent journal BEFORE invoking tmux new-window so a

@@ -568,7 +568,7 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 			return r
 		}
 
-		if !writeSeatReplaceTrust(req, &r, false) {
+		if !writeSeatReplaceTrust(req, &r) {
 			return r
 		}
 		journal.SeatOp.Dispatched = true
@@ -609,7 +609,7 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 			return r
 		}
 	} else {
-		if !writeSeatReplaceTrust(req, &r, false) {
+		if !writeSeatReplaceTrust(req, &r) {
 			return r
 		}
 		journal.SeatOp.Dispatched = true

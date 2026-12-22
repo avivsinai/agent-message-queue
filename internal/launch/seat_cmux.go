@@ -730,7 +730,7 @@ func replaceCmuxSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplac
 		return r
 	}
 
-	if !writeSeatReplaceTrust(req, &r, false) {
+	if !writeSeatReplaceTrust(req, &r) {
 		return r
 	}
 	journal.SeatOp.Dispatched = true
