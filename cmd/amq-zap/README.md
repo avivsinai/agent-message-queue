@@ -512,9 +512,13 @@ focus, or harness conversations; to carry a Pi conversation across, see
 Zap does not move a harness conversation. These steps resume a Pi session on
 the receiving host with stock Pi and no adapter.
 
-1. Before the move, find the exact session file: read `session_file` from the
-   seat's `bridge.liveness` while Pi runs, or open the file whose header holds
-   the session id Pi shows. Do not guess by newest file. Then stop Pi.
+1. Before the move, find the exact session file. With the AMQ Pi extension
+   loaded, read `session_file` from
+   `<root>/agents/<handle>/extensions/pi-bridge/bridge.liveness` while Pi runs
+   ([format](../../docs/pi-bridge-protocol.md#bridgeliveness)). Without it, or
+   if `session_file` is omitted, open the file in Pi's session folder whose
+   header holds the session id Pi shows. Do not guess by newest file. Then stop
+   Pi.
 2. Move the environment as above and wait until it is active on the
    destination host.
 3. Copy the session file over a private channel to a stable path outside Pi's
@@ -538,7 +542,6 @@ the receiving host with stock Pi and no adapter.
 
 Warnings: the transcript can hold private text and old absolute paths, so
 screen it before sharing; finished tool calls do not run again on resume.
-Verified with stock Pi 1.11.0 between two homes on one machine.
 
 ### Launch through a host-owned gateway profile
 
