@@ -309,6 +309,13 @@ func TestHTMLCostListsEachModelWithCostAndShare(t *testing.T) {
 
 func TestHTMLCostEmptyUsageNote(t *testing.T) {
 	const sentence = "No token usage is recorded in this snapshot."
+	usageView := func() *UsageView {
+		seven := Usage{Window: usage.Window7d, In: 15_000, CacheRead: 70_000, CacheWrite: 6_500, Out: 3_000, Fresh: 24_500}
+		return &UsageView{
+			Fleet:       []Usage{seven},
+			FleetModels: []ModelUsage{{Model: "claude-sonnet-4-6", Harness: usage.Claude, Usage: []Usage{seven}}},
+		}
+	}
 	for _, test := range []struct {
 		name  string
 		model func(t *testing.T) Model
@@ -319,7 +326,16 @@ func TestHTMLCostEmptyUsageNote(t *testing.T) {
 			// Review finding: PR #2837 review item 2: an unsupported window must not claim that the board has no usage.
 			model: func(t *testing.T) Model {
 				m, _ := machineHistoryFixtureModel(t)
-				m.Usage = &UsageView{Fleet: []Usage{{Window: usage.Window7d}}}
+				m.Usage = usageView()
+				return WithMachineHistoryWindow(m, "30d")
+			},
+			want: 0,
+		},
+		{
+			name: "30 d window without project history",
+			// Review finding: PR #2837 review item 2: an unsupported window must not claim that the board has no usage.
+			model: func(t *testing.T) Model {
+				m := WithMachineHistoryStatus(Model{GeneratedAt: time.Now(), UsageState: "ready", Usage: usageView()}, false, false)
 				return WithMachineHistoryWindow(m, "30d")
 			},
 			want: 0,

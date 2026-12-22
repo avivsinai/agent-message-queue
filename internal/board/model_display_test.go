@@ -49,6 +49,7 @@ func TestTeamOrgModelLabelUsesObservationWithoutDeclaration(t *testing.T) {
 		t.Fatalf("chart coder is missing: %+v", org)
 	}
 	coder := org.Teams[0].Coders[0]
+	// Review finding: user report on the v0.288.0 board: a chart card said "model not recorded" while Details showed the seat's observed model.
 	if coder.Model != "" {
 		t.Fatalf("chart model = %q, want empty without a declaration", coder.Model)
 	}

@@ -114,7 +114,7 @@ func TestUnknownPublicationHTMLKeepsUnknownMastAndAlert(t *testing.T) {
 	}
 }
 
-// The live label measures the latest sync confirmation, not an older content change.
+// Review finding: user report on the v0.288.0 board: "Live, updated 5m ago" kept growing while syncs succeeded, because the age counted from published_at, not the last sync confirmation.
 func TestLiveAgeUsesLatestConfirmation(t *testing.T) {
 	block := pageScriptBlock(t, "  function liveAge() {", "\n  function syncLiveStatus()")
 	harness := `

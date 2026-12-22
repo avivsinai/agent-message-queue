@@ -98,6 +98,7 @@ run("#team/beta", true, true);
 	runPageScript(t, harness, block)
 }
 
+// Review finding: user report on the v0.288.0 board: the sidebar Teams link stayed current next to another view's link.
 func TestPageScriptKeepsTeamIndexMarkersWithTeamScript(t *testing.T) {
 	block := pageScriptBlock(t, "  function selectView(focus, preserveScroll) {", "\n  function restoreFocus() {")
 	harness := `

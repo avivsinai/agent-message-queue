@@ -185,6 +185,7 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 	}
 }
 
+// Review finding: user report on the v0.288.0 board: a chart card said "model not recorded" while Details showed the seat's observed model.
 func TestTeamOrgPreservesRawModelWithDisplayLabel(t *testing.T) {
 	face := teamAgentFace{Handle: "alpha-lead", Model: "declared/raw-model", modelDisplay: "declared display label",
 		ObservedModel: &ObservedModel{Model: "observed/raw-model"}}
