@@ -129,7 +129,7 @@ func (n Notifier) Start(ctx context.Context) (wait func(budget time.Duration)) {
 	if n.NoCheck {
 		return noWait
 	}
-	current := normalizeVersion(n.CurrentVersion)
+	current := semver.Normalize(n.CurrentVersion)
 	if current == "" {
 		return noWait
 	}
@@ -175,7 +175,7 @@ func (n Notifier) refreshLatest(ctx context.Context, cachePath, current string, 
 	if err != nil {
 		return
 	}
-	latest = normalizeVersion(latest)
+	latest = semver.Normalize(latest)
 	if latest == "" || isUnpublishedTestVersion(latest) {
 		return
 	}
@@ -199,7 +199,7 @@ func isUpdateAvailable(current, latest string) bool {
 	if isUnpublishedTestVersion(latest) {
 		return false
 	}
-	cmp, ok := CompareVersions(current, latest)
+	cmp, ok := semver.Compare(current, latest)
 	if !ok {
 		return false
 	}
@@ -237,41 +237,6 @@ func isUnpublishedTestVersion(version string) bool {
 // sentinel (9.9.9 or 0.0.0-test) rather than a publishable latest.
 func IsUnpublishedTestVersion(version string) bool {
 	return isUnpublishedTestVersion(version)
-}
-
-func CompareVersions(current, latest string) (int, bool) {
-	current = normalizeVersion(current)
-	latest = normalizeVersion(latest)
-	if current == "" || latest == "" {
-		return 0, false
-	}
-	c, ok := semver.Parse(current)
-	if !ok {
-		return 0, false
-	}
-	l, ok := semver.Parse(latest)
-	if !ok {
-		return 0, false
-	}
-	return semver.CompareCore(c, l), true
-}
-
-func normalizeVersion(version string) string {
-	version = strings.TrimSpace(version)
-	if version == "" {
-		return ""
-	}
-	if strings.HasPrefix(version, "v") {
-		return version
-	}
-	if version[0] >= '0' && version[0] <= '9' {
-		return "v" + version
-	}
-	return version
-}
-
-func NormalizeVersion(version string) string {
-	return normalizeVersion(version)
 }
 
 // AssetNameFor returns the release archive asset name for amq or one of

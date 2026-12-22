@@ -4,7 +4,7 @@
 // settings file, as amq doctor and amq-remote doctor read and install it.
 package dialogguard
 
-import "github.com/avivsinai/agent-message-queue/internal/update"
+import "github.com/avivsinai/agent-message-queue/internal/semver"
 
 const (
 	// FileName is the dialog marker in <root>/agents/<me>/.
@@ -44,6 +44,6 @@ const EntriesSince = "0.128.0"
 // directory of dialog entries; known is false when version is not a release
 // version (empty, "unknown", or a local build name).
 func WakeReadsEntries(version string) (reads, known bool) {
-	cmp, ok := update.CompareVersions(version, EntriesSince)
+	cmp, ok := semver.Compare(version, EntriesSince)
 	return ok && cmp >= 0, ok
 }
