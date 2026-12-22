@@ -8,7 +8,9 @@ func TestWalkerIgnoresTestCeilingEnvironment(t *testing.T) {
 	if (Walker{}).StopsAt(stop) {
 		t.Fatal("production walker obeyed the test-only environment")
 	}
-	if !(Walker{Stop: stop}).StopsAt(stop) {
-		t.Fatal("explicit walk boundary was not applied")
+	SetTestWalkCeiling(stop)
+	t.Cleanup(func() { SetTestWalkCeiling("") })
+	if !(Walker{}).StopsAt(stop) {
+		t.Fatal("explicit test ceiling was not applied")
 	}
 }

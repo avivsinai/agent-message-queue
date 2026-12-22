@@ -96,11 +96,10 @@ func TestPrivateHomeCeilingBlocksAncestorState(t *testing.T) {
 			t.Fatalf("hostile fixture is not an ancestor of child temp directory")
 		}
 		probe := t.TempDir()
-		walker := route.Walker{Stop: canonicalOuter}
-		if _, err := walker.FindAmqrc(probe); !errors.Is(err, route.ErrAmqrcNotFound) {
+		if _, err := (route.Walker{}).FindAmqrc(probe); !errors.Is(err, route.ErrAmqrcNotFound) {
 			t.Fatalf("walk escaped the private ceiling: %v", err)
 		}
-		if root, found := walker.FindRootInParents(probe, ".agent-mail"); found {
+		if root, found := (route.Walker{}).FindRootInParents(probe, ".agent-mail"); found {
 			t.Fatalf("walk found an ancestor queue at %s", root)
 		}
 		return

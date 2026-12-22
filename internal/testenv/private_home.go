@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/route"
 )
 
 const testWalkCeilingEnv = "AMQ_TEST_WALK_CEILING"
@@ -103,6 +105,7 @@ func RunWithPrivateHomeAndSetup(m *testing.M, setup func(), cleanup ...func()) {
 			os.Exit(1)
 		}
 	}
+	route.SetTestWalkCeiling(root)
 	if setup != nil {
 		setup()
 	}

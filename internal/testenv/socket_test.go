@@ -32,11 +32,10 @@ func TestShortSocketDirStopsAtFixtureBoundary(t *testing.T) {
 	if err := os.Mkdir(probe, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	walker := route.Walker{Stop: dir}
-	if _, err := walker.FindAmqrc(probe); !errors.Is(err, route.ErrAmqrcNotFound) {
+	if _, err := (route.Walker{}).FindAmqrc(probe); !errors.Is(err, route.ErrAmqrcNotFound) {
 		t.Fatalf("socket fixture read ancestor config: %v", err)
 	}
-	if root, found := walker.FindRootInParents(probe, ".agent-mail"); found {
+	if root, found := (route.Walker{}).FindRootInParents(probe, ".agent-mail"); found {
 		t.Fatalf("socket fixture found ancestor queue at %s", root)
 	}
 	boundary, found := (route.Walker{}).GitBoundary(probe)
