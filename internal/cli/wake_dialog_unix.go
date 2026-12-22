@@ -834,7 +834,16 @@ func runWakeInstallDialogHook(args []string) error {
 	if !claudeOn {
 		return nil
 	}
-	hooks := dialogguard.ClaudeHooks(bin, dialogguard.ClaudeEventsFor(dialogguard.InstalledClaudeVersion()))
+	version, known, probeErr := dialogguard.ProbeClaudeVersion()
+	if probeErr != nil && !dialogguard.ClaudeProbeMayInstallBase(probeErr) {
+		return fmt.Errorf("cannot verify Claude version for dialog hooks: %w; run the command again", probeErr)
+	}
+	if !known {
+		if err := writeStdout("Claude version is unknown: %v; PostToolUseFailure and SubagentStop are not installed and existing entries are kept\n", probeErr); err != nil {
+			return err
+		}
+	}
+	hooks := dialogguard.ClaudeHooks(bin, dialogguard.ClaudeEventsFor(version, known))
 	if *dryRun {
 		return printDialogHooks(hooks)
 	}

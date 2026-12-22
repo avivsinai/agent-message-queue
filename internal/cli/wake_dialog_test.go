@@ -12,6 +12,7 @@ package cli
 // the boundary where the defect lived.
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -742,6 +743,65 @@ func TestWakeInstallDialogHookWritesEveryEventOnce(t *testing.T) {
 	}
 	if len(settings.Hooks["PostToolUse"]) != 1 {
 		t.Errorf("Claude Code 2.1.118 PostToolUse = %+v, want one entry", settings.Hooks["PostToolUse"])
+	}
+}
+
+// xns3: a failed probe is not an absent executable, and unknown is non-destructive.
+func TestWakeInstallDialogHookRefusesFailedVersionProbe(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	fakeClaudeOnPath(t, "2.1.310")
+	if err := runWakeInstallDialogHook(nil); err != nil {
+		t.Fatal(err)
+	}
+	settingsPath := filepath.Join(home, ".claude", "settings.json")
+	before, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte("#!/bin/sh\necho 'unreadable'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	if err := runWakeInstallDialogHook(nil); err == nil || !strings.Contains(err.Error(), "unreadable Claude version") {
+		t.Fatalf("failed probe error = %v, want the unreadable version cause", err)
+	}
+	after, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(after, before) {
+		t.Fatal("failed probe changed settings")
+	}
+
+	t.Setenv("PATH", t.TempDir())
+	stdout, err := captureStdout(t, func() error {
+		return runWakeInstallDialogHook(nil)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout, "PostToolUseFailure and SubagentStop are not installed") ||
+		!strings.Contains(stdout, "executable file not found") {
+		t.Fatalf("missing Claude explanation = %q", stdout)
+	}
+	var settings struct {
+		Hooks map[string][]json.RawMessage `json:"hooks"`
+	}
+	raw, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &settings); err != nil {
+		t.Fatal(err)
+	}
+	if len(settings.Hooks["PostToolUseFailure"]) != 1 || len(settings.Hooks["SubagentStop"]) != 1 {
+		t.Fatal("unknown version removed installed optional hooks")
+	}
+	if !bytes.Equal(raw, before) {
+		t.Fatal("unknown version changed installed hooks")
 	}
 }
 
