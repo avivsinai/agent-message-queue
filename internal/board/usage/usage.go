@@ -758,7 +758,7 @@ func readHome(harness, home string, files []file, now time.Time, eligible Eligib
 // prefix before the id. Both listed ids and read-priority mapping use it.
 func sessionFileID(harness, path string) string {
 	if harness == Claude {
-		if id := claudeSessionFileID(path); id != "" {
+		if id := edge.ClaudeSubagentSession(path); id != "" {
 			return id
 		}
 		return strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
@@ -782,17 +782,6 @@ func sessionFileID(harness, path string) string {
 		return filepath.Base(convDir)
 	}
 	return stem
-}
-
-// claudeSessionFileID returns the owning session for a Claude subagent
-// transcript, or an empty string for a native session file.
-func claudeSessionFileID(path string) string {
-	return edge.ClaudeSubagentSession(path)
-}
-
-// claudeSubagentTranscript reports whether path is a direct or workflow child.
-func claudeSubagentTranscript(path string) bool {
-	return claudeSessionFileID(path) != ""
 }
 
 // stripCodexTimePrefix strips "YYYY-MM-DDTHH-MM-SS-" from a Codex rollout stem.

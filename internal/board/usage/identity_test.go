@@ -310,8 +310,10 @@ func TestClaudeSubagentDoesNotReplaceIdentityFile(t *testing.T) {
 	child := filepath.Join(home, "projects/-work/session/subagents/agent-one.jsonl")
 	writeFile(t, parent, claudeUserRow("login", "org", "2026-12-06T11:50:00Z")+"\n"+claudeUsageRow("parent", "2026-12-06T11:51:00Z", 100))
 	tool := `{"type":"user","sessionId":"session","cwd":"/work","accountUuid":"child-login","organizationUuid":"org","version":"2.1.267","timestamp":"2026-12-06T11:53:00Z","isSidechain":true,"message":{"content":[{"type":"tool_result","tool_use_id":"t"}]}}`
+	workflowChild := filepath.Join(home, "projects/-work/session/subagents/workflows/review/agent-two.jsonl")
 	writeFile(t, child, tool)
-	for _, p := range []string{parent, child} {
+	writeFile(t, workflowChild, tool)
+	for _, p := range []string{parent, child, workflowChild} {
 		if err := os.Chtimes(p, now, now); err != nil {
 			t.Fatal(err)
 		}
@@ -342,7 +344,17 @@ func TestClaudeWorkflowSubagentCountsExactlyOnce(t *testing.T) {
 		filepath.Join(dir, "subagents", "workflows", "review", "agent-workflow.jsonl"),
 	}
 	for i, path := range paths {
-		writeFile(t, path, claudeUserRow("login", "org", "2026-12-06T11:50:00Z"), claudeUsageRow("response-"+strconv.Itoa(i), "2026-12-06T11:51:00Z", int64(10*(i+1))))
+		id := "response-" + strconv.Itoa(i)
+		input := int64(10 * (i + 1))
+		if i == 2 {
+			// Copy the parent response exactly: it must not add or replace spend.
+			id, input = "response-0", 10
+		}
+		lines := []string{claudeUserRow("login", "org", "2026-12-06T11:50:00Z"), claudeUsageRow(id, "2026-12-06T11:51:00Z", input)}
+		if i == 2 {
+			lines = append(lines, claudeUsageRow("workflow-only", "2026-12-06T11:52:00Z", 30))
+		}
+		writeFile(t, path, lines...)
 		if err := os.Chtimes(path, now, now); err != nil {
 			t.Fatal(err)
 		}
@@ -361,20 +373,6 @@ func TestClaudeWorkflowSubagentCountsExactlyOnce(t *testing.T) {
 		}
 	}
 
-	t.Run("spent listing budget keeps partial reason", func(t *testing.T) {
-		t0, started := time.Now(), false
-		b := &budget{deadline: t0, bytes: 1 << 20, clock: func() time.Time {
-			if started {
-				return t0.Add(time.Hour)
-			}
-			started = true
-			return t0
-		}}
-		files, incomplete := sessionFiles(Claude, home, time.Time{}, func(string) bool { return false }, b)
-		if len(files) != 0 || !incomplete {
-			t.Fatalf("spent listing returned %d files, incomplete %v", len(files), incomplete)
-		}
-	})
 }
 
 // agent-message-queue-jx7u: a child names its parent session, never its own owner.

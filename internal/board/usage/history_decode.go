@@ -37,7 +37,7 @@ func historyCounts(in Counts) edge.HistoryCounts {
 func (historyDecoder) Fingerprint(harness string) string {
 	switch harness {
 	case Claude:
-		return fmt.Sprintf("claude|history-v3|workflow-subagents|version-range=%d.%d.%d..%d.%d.%d",
+		return fmt.Sprintf("claude|history-v2|version-range=%d.%d.%d..%d.%d.%d",
 			claudeVersions.min[0], claudeVersions.min[1], claudeVersions.min[2], claudeVersions.below[0], claudeVersions.below[1], claudeVersions.below[2])
 	case Pi:
 		return "pi|history-v2|format=" + strconv.Itoa(piFormat)
