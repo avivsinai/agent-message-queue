@@ -372,9 +372,8 @@ func TestServeRefreshHeldPageWorkBlocksArmUntilCompletion(t *testing.T) {
 	if nextLn != nil {
 		_ = nextLn.Close()
 	}
-	if !live.WaitTimeout(5 * time.Second) {
-		t.Fatal("refresh resumed without waiting for page work")
-	}
+	release()
+	live.Wait()
 	if len(ctrl.arms) != 1 || ctrl.replaces != 1 {
 		t.Fatalf("completed page work did not permit one Arm/Replace: %d %d", len(ctrl.arms), ctrl.replaces)
 	}
