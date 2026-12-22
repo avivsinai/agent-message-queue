@@ -543,14 +543,18 @@
     var nameField = document.getElementById("newteam-name");
     var missionField = document.getElementById("newteam-mission");
     var missionCount = page.querySelector("[data-new-team-mission-count]");
+    var leadHarness = document.getElementById("newteam-lead-harness");
+    var leadModel = document.getElementById("newteam-lead-model");
+    var launcherField = document.getElementById("newteam-launcher");
     var repoField = document.getElementById("newteam-repo");
     var rows = page.querySelector("[data-new-team-coders]");
     var add = page.querySelector(".newteam-add");
     var start = page.querySelector("[data-new-team-start]");
     var result = page.querySelector(".newteam-result");
-    var key = storageKey + ":newteam:v1";
+    var key = storageKey + ":newteam:v2";
     var pending = false;
     var pendingChoice = null;
+    var prepared = null;
 
     function repository(name) {
       return (config.repositories || []).find(function (repo) { return repo.name === name; });
@@ -577,13 +581,60 @@
     function showFolderGuidance(alias, path) {
       var guidance = page.querySelector("[data-folder-guidance]");
       guidance.hidden = !!alias;
-      var example = (config.repositories || []).find(function (repo) { return repo.harness && repo.models && repo.models.length; });
-      var modelFlags = example ? " --model " + folderShellPart(example.models[0].alias + "=" + example.models[0].id) + " --default-coder " + folderShellPart(example.models[0].alias) : "";
+      var example = (config.repositories || []).find(function (repo) {
+        var entry = catalog(repo, repo.harness);
+        return entry && entry.models.length;
+      });
+      var models = example ? catalog(example, example.harness).models : [];
+      var modelFlags = models.length ? " --model " + folderShellPart(models[0].alias + "=" + models[0].id) + " --default-coder " + folderShellPart(models[0].alias) : "";
       page.querySelector("[data-folder-root-command]").value = alias ? "" : "amq-board team roots add " + folderShellPath(path) + " --name my-repo --harness " + folderShellPart(example ? example.harness : "claude") + " --launcher tmux" + modelFlags;
     }
+    function catalog(repo, harness) {
+      return repo && (repo.harnesses || []).find(function (entry) { return entry.harness === harness; });
+    }
+    function fillModels(select, repo, harness, selected) {
+      select.replaceChildren();
+      var entry = catalog(repo, harness), models = entry && entry.models || [];
+      var found = models.some(function (model) { return model.id === selected; });
+      var prompt = document.createElement("option");
+      prompt.value = ""; prompt.textContent = "Choose a model"; prompt.selected = !found;
+      select.appendChild(prompt);
+      models.forEach(function (model) {
+        var option = document.createElement("option");
+        option.value = model.id; option.textContent = model.alias + " · " + model.id;
+        option.selected = model.id === selected;
+        select.appendChild(option);
+      });
+    }
+    function fillHarnesses(select, repo, selected) {
+      select.replaceChildren();
+      (repo.harnesses || []).forEach(function (entry) {
+        var option = document.createElement("option");
+        option.value = entry.harness; option.textContent = entry.harness; option.selected = entry.harness === selected;
+        select.appendChild(option);
+      });
+    }
+    function fillLaunchers(repo, selected) {
+      launcherField.replaceChildren();
+      (repo.launchers || []).forEach(function (launcher) {
+        var option = document.createElement("option");
+        option.value = launcher; option.textContent = launcher; option.selected = launcher === selected;
+        launcherField.appendChild(option);
+      });
+      launcherField.value = (repo.launchers || []).includes(selected) ? selected : (repo.launchers || [])[0] || "";
+    }
     function renderLead() {
-      var repo = repository(repoField.value), node = page.querySelector("[data-new-team-lead]");
-      if (repo && node) { node.textContent = repo.harness + " · " + repo.lead_model; }
+      var repo = repository(repoField.value);
+      if (!repo) { return; }
+      fillHarnesses(leadHarness, repo, repo.harness);
+      fillModels(leadModel, repo, leadHarness.value, repo.lead_model);
+    }
+    function renderRepository(repo) {
+      if (!repo) { return; }
+      repoField.value = repo.name;
+      renderRows(repo, repo.default_coders || []);
+      renderLead();
+      fillLaunchers(repo, (repo.launchers || [])[0] || "");
     }
     function filterFolders() {
       var query = page.querySelector("[data-folder-search]").value.trim().toLowerCase(), shown = 0;
@@ -678,8 +729,8 @@
       var alias = recent ? recent.name : "";
       repoField.value = alias;
       showFolderGuidance(alias, path);
-      if (alias) { renderRows(repository(alias), repository(alias).default_coders || []); }
-      renderLead(); closeFolderBrowser(false); update(true);
+      if (alias) { renderRepository(repository(alias)); }
+      closeFolderBrowser(false); update(true);
       var selected = Array.prototype.slice.call(page.querySelectorAll("[data-new-team-repository]")).find(function (radio) { return radio.value === alias; });
       if (selected) { selected.checked = true; selected.focus({preventScroll:true}); }
       else { page.querySelector("[data-folder-browse]").focus({preventScroll:true}); }
@@ -693,23 +744,18 @@
     function writeStore(working, attempts) {
       try { window.sessionStorage.setItem(key, JSON.stringify({working:working, attempts:attempts.slice(-8)})); } catch (e) { /* tab storage is optional */ }
     }
-    function modelSelect(repo, selected, number) {
+    function modelSelect(repo, selected, number, harness) {
       var select = document.createElement("select");
       select.className = "newteam-coder-select";
       select.setAttribute("aria-label", "Model of coder " + number);
-      repo.models.forEach(function (model) {
-        var option = document.createElement("option");
-        option.value = model.alias;
-        option.textContent = model.alias + " · " + model.id;
-        if (model.alias === selected) { option.selected = true; }
-        select.appendChild(option);
-      });
+      fillModels(select, repo, harness, selected);
       return select;
     }
     function numberRows() {
       Array.prototype.slice.call(rows.querySelectorAll(".newteam-coder")).forEach(function (row, index) {
         var number = index + 1;
         row.querySelector(".newteam-coder-name").textContent = "Coder " + number;
+        row.querySelector(".newteam-seat-harness").setAttribute("aria-label", "Provider of coder " + number);
         row.querySelector(".newteam-coder-select").setAttribute("aria-label", "Model of coder " + number);
         row.querySelector(".newteam-remove").setAttribute("aria-label", "Remove coder " + number);
       });
@@ -724,41 +770,69 @@
         empty.textContent = "No coders: the team lead works alone.";
         rows.appendChild(empty);
       }
-      add.disabled = !!pendingChoice || count >= config.max_coders;
+      add.disabled = pending || !!pendingChoice || count >= config.max_coders;
     }
-    function appendRow(repo, alias, focus) {
+    function appendRow(repo, model, focus, harness) {
       var current = rows.querySelectorAll(".newteam-coder");
       if (current.length >= config.max_coders) { return; }
       var number = current.length + 1;
+      harness = harness || repo.harness;
       var row = document.createElement("div");
       row.className = "newteam-coder";
       var label = document.createElement("span");
-      label.className = "newteam-coder-name";
-      label.textContent = "Coder " + number;
-      var select = modelSelect(repo, alias, number);
+      label.className = "newteam-coder-name"; label.textContent = "Coder " + number;
+      var harnessSelect = document.createElement("select");
+      harnessSelect.className = "newteam-seat-harness"; harnessSelect.setAttribute("aria-label", "Provider of coder " + number);
+      repo.harnesses.forEach(function (entry) {
+        var option = document.createElement("option"); option.value = entry.harness; option.textContent = entry.harness; option.selected = entry.harness === harness;
+        harnessSelect.appendChild(option);
+      });
+      var select = modelSelect(repo, model, number, harness);
       var remove = document.createElement("button");
-      remove.type = "button"; remove.className = "newteam-remove"; remove.textContent = "×";
+      remove.type = "button"; remove.className = "btn small newteam-remove"; remove.textContent = "×";
       remove.setAttribute("aria-label", "Remove coder " + number);
-      row.appendChild(label); row.appendChild(select); row.appendChild(remove);
+      row.appendChild(label); row.appendChild(harnessSelect); row.appendChild(select); row.appendChild(remove);
       rows.appendChild(row);
-      if (focus) { select.focus({preventScroll:true}); }
+      if (focus) { harnessSelect.focus({preventScroll:true}); }
     }
     function renderRows(repo, aliases) {
       rows.replaceChildren();
       var empty = document.createElement("p");
       empty.className = "newteam-none"; empty.textContent = "No coders: the team lead works alone.";
       rows.appendChild(empty);
-      aliases.slice(0, config.max_coders).forEach(function (alias) { appendRow(repo, alias, false); });
+      aliases.slice(0, config.max_coders).forEach(function (alias) {
+        var entry = catalog(repo, repo.harness);
+        var model = entry && entry.models.find(function (item) { return item.alias === alias; });
+        appendRow(repo, model ? model.id : repo.lead_model, false, repo.harness);
+      });
       updateEmpty();
     }
-    function aliases() {
-      return Array.prototype.slice.call(rows.querySelectorAll(".newteam-coder-select")).map(function (select) { return select.value; });
+    function renderSavedSeats(repo, savedSeats) {
+      if (!Array.isArray(savedSeats) || !savedSeats.length || savedSeats[0].type !== "lead" || !catalog(repo, savedSeats[0].harness)) { return false; }
+      leadHarness.value = savedSeats[0].harness;
+      fillModels(leadModel, repo, leadHarness.value, savedSeats[0].model);
+      rows.replaceChildren();
+      var empty = document.createElement("p");
+      empty.className = "newteam-none"; empty.textContent = "No coders: the team lead works alone.";
+      rows.appendChild(empty);
+      savedSeats.slice(1, config.max_coders + 1).forEach(function (seat) {
+        if (seat.type === "coder" && catalog(repo, seat.harness)) { appendRow(repo, seat.model, false, seat.harness); }
+      });
+      updateEmpty();
+      return true;
+    }
+    function seats() {
+      var result = [{type:"lead", harness:leadHarness.value, model:leadModel.value}];
+      Array.prototype.slice.call(rows.querySelectorAll(".newteam-coder")).forEach(function (row) {
+        result.push({type:"coder", harness:row.querySelector(".newteam-seat-harness").value, model:row.querySelector(".newteam-coder-select").value});
+      });
+      return result;
     }
     function draft() {
-      return {name:nameField.value.trim(), repository:repoField.value, mission:missionField.value, coders:aliases()};
+      return {name:nameField.value.trim(), repository:repoField.value, mission:missionField.value, launcher:launcherField.value, seats:seats()};
     }
     function signature(value) {
-      return JSON.stringify({schema_version:1, name:value.name, repository:value.repository, mission:value.mission, coders:value.coders.map(function (alias) { return {model:alias}; })});
+      return JSON.stringify({schema_version:2, name:value.name, repository:value.repository, mission:value.mission, seats:value.seats, launcher:value.launcher});
     }
     function issue(value, characters) {
       if (!namePattern.test(value.name)) { return "Name must use 1–" + config.name_max_bytes + " lowercase letters, digits, or internal hyphens."; }
@@ -766,9 +840,14 @@
       if (!repository(value.repository)) { return "Choose a configured repository."; }
       if (!value.mission.trim()) { return "Mission is required."; }
       if (characters > config.mission_max_characters) { return "Mission exceeds " + config.mission_max_characters + " characters."; }
-      if (value.coders.length > config.max_coders) { return "At most " + config.max_coders + " coders are allowed."; }
+      if (value.seats.length - 1 > config.max_coders) { return "At most " + config.max_coders + " coders are allowed."; }
       var repo = repository(value.repository);
-      if (value.coders.some(function (alias) { return !repo.models.some(function (model) { return model.alias === alias; }); })) { return "Choose a configured model for every coder."; }
+      if (!Array.isArray(repo.launchers) || repo.launchers.length === 0) { return repo.reason || "No managed launcher is configured for this repository."; }
+      if (!repo.launchers.includes(value.launcher)) { return "Choose a configured launcher."; }
+      if (value.seats.some(function (seat, index) {
+        var wrongType = index === 0 ? seat.type !== "lead" : seat.type === "lead" || !config.seat_types.includes(seat.type);
+        return wrongType || !catalog(repo, seat.harness) || !catalog(repo, seat.harness).models.some(function (model) { return model.id === seat.model; });
+      })) { return "Choose a configured type, provider, and model for every seat."; }
       return "";
     }
     function attempt(value) {
@@ -783,6 +862,7 @@
     }
     function clearAttempt(value) {
       var store = readStore(), sig = signature(value);
+      clearPrepared();
       writeStore(value, store.attempts.filter(function (record) { return record.signature !== sig; }));
     }
     function lockForm(locked) {
@@ -797,6 +877,17 @@
       pendingChoice = null; renderChoices();
       saveAttempt(value, id, true);
       showResult(text + " Inspect the saved action before retrying: " + id, true);
+    }
+    async function requestPreview(value) {
+      var response = await fetch("actions", {method:"POST", headers:{"Content-Type":"application/json", "X-AMQ-Write-Token":page.dataset.writeToken},
+        body:JSON.stringify({action:"team.create.preview", payload:signature(value)})});
+      var reply = await response.json().catch(function () { return null; });
+      return {ok:response.ok, status:response.status, reply:reply};
+    }
+    function startPayload(value) {
+      if (!prepared || prepared.request !== signature(value)) { return null; }
+      return JSON.stringify({version:1, action_id:prepared.action_id, previewed_at:prepared.previewed_at,
+        confirmation_digest:prepared.confirmation_digest, request:prepared.request});
     }
     function renderChoices() {
       var panel = page.querySelector(".newteam-decisions");
@@ -837,7 +928,7 @@
           button.type = "button";
           button.dataset.newTeamChoiceIndex = index;
           button.dataset.newTeamDecision = decision;
-          if (decision === "abort" || decision === "deny") { button.className = "newteam-cancel-choice"; }
+          button.className = (decision === "abort" || decision === "deny") ? "btn small newteam-cancel-choice" : "btn small";
           button.textContent = kind(choice) + ": " + (labels[decision] || "A launch choice this board does not know. Update AMQ, or abort.");
           list.appendChild(button);
         });
@@ -861,12 +952,72 @@
       showResult("Choose an offered launch decision to continue this prepared launch.", false);
       return true;
     }
-    async function requestTeam(value, id, item, option) {
-      var body = {action:"team.create", action_id:id, payload:signature(value)};
+    function startEnvelope(value) {
+      var payload = startPayload(value);
+      return payload ? {action:"team.create", action_id:prepared.action_id, payload:payload} : null;
+    }
+    async function requestStart(value, item, option) {
+      var body = startEnvelope(value);
+      if (!body) { return {ok:false, status:0, reply:null}; }
       if (item && option) { body.item = item; body.option = option; }
       var response = await fetch("actions", {method:"POST", headers:{"Content-Type":"application/json", "X-AMQ-Write-Token":page.dataset.writeToken}, body:JSON.stringify(body)});
       var reply = await response.json().catch(function () { return null; });
       return {ok:response.ok, status:response.status, reply:reply};
+    }
+    function clearPrepared() {
+      prepared = null;
+      var panel = page.querySelector("[data-new-team-preview]");
+      if (panel) { panel.hidden = true; }
+    }
+    function previewText(target, text) {
+      var node = page.querySelector(target);
+      node.textContent = text || "";
+      node.hidden = !text;
+    }
+    function showPrepared(value, reply) {
+      if (!reply || !reply.payload || reply.action_id !== reply.payload.action_id || reply.payload.request !== signature(value) ||
+        !/^A-[0-9a-f]{8}-[0-9a-f]{12}$/.test(reply.payload.action_id) || !/^[0-9a-f]{64}$/.test(reply.payload.confirmation_digest || "") ||
+        !Array.isArray(reply.payload.seats)) { return false; }
+      prepared = reply.payload;
+      previewText("[data-new-team-preview-root]", [prepared.project_root, prepared.launcher, prepared.outcome].filter(Boolean).join(" · "));
+      previewText("[data-new-team-preview-reason]", prepared.reason);
+      var authority = page.querySelector("[data-new-team-authority]");
+      authority.replaceChildren();
+      var authorityLines = prepared.authority || [];
+      authority.hidden = authorityLines.length === 0;
+      if (authorityLines.length) {
+        var header = document.createElement("p"); header.textContent = "Authority:"; authority.appendChild(header);
+      }
+      authorityLines.forEach(function (line) {
+        var item = document.createElement("p"); item.textContent = "  " + line; authority.appendChild(item);
+      });
+      var list = page.querySelector("[data-new-team-preview-seats]");
+      list.replaceChildren();
+      prepared.seats.forEach(function (seat) {
+        var card = document.createElement("article");
+        card.className = "newteam-preview-seat";
+        var heading = document.createElement("h3");
+        heading.textContent = seat.type + " · " + seat.handle + " · " + seat.harness + " · " + seat.model;
+        card.appendChild(heading);
+        var command = document.createElement("code");
+        command.textContent = (seat.argv || []).join(" ");
+        card.appendChild(command);
+        var facts = [seat.executable_identity && "Executable identity: " + seat.executable_identity,
+          seat.cwd && "Working directory: " + seat.cwd, seat.worktree && "Worktree: " + seat.worktree,
+          seat.wrapper && "Wrapper: " + seat.wrapper, seat.wrapper_identity && "Wrapper identity: " + seat.wrapper_identity,
+          seat.approval_reviewer && "Approvals reviewer: " + seat.approval_reviewer,
+          seat.terminal_only_reason && "Terminal only: " + seat.terminal_only_reason,
+          seat.env_overlay_keys && seat.env_overlay_keys.length && "Environment keys: " + seat.env_overlay_keys.join(", "),
+          seat.bypass_args && seat.bypass_args.length && "Approval bypass: " + seat.bypass_args.join(" ")].filter(Boolean);
+        facts.forEach(function (fact) {
+          var line = document.createElement("p"); line.textContent = fact; card.appendChild(line);
+        });
+        list.appendChild(card);
+      });
+      previewText("[data-new-team-trust-question]", prepared.trust_question);
+      page.querySelector("[data-new-team-preview]").hidden = false;
+      saveAttempt(value, prepared.action_id, false);
+      return true;
     }
     function receiveTeam(value, id, outcome) {
       var reply = outcome.reply;
@@ -886,9 +1037,10 @@
       }
       if (reply.indeterminate) {
         if (reply.outcome === "compensating") {
-          saveAttempt(value, id, false);
           pendingChoice = null; renderChoices();
-          showResult(reply.reason || "Launch undo did not complete. Retry this action.", true);
+          saveAttempt(value, id, true);
+          showResult("Launch undo did not complete. Resume it in the owner terminal: amq team new --action-id " + id +
+            " --mission " + quoteArg(value.mission), true);
         } else {
           markUncertain(value, id, reply.reason || "The team action is uncertain.");
         }
@@ -897,6 +1049,7 @@
       if (outcome.ok && reply.recipient === value.name + "-lead" && reply.id) {
         saveAttempt(value, id, false);
         pendingChoice = null; renderChoices();
+        clearPrepared();
         showResult(reply.id + ": the lead has your ask. It stays on Requests until the lead closes it.", false);
         nameField.value = ""; missionField.value = "";
         renderRows(repository(repoField.value), repository(repoField.value).default_coders || []);
@@ -918,7 +1071,7 @@
       pending = true; lockForm(true);
       page.querySelectorAll("[data-new-team-choices] button").forEach(function (node) { node.disabled = true; });
       try {
-        receiveTeam(value, id, await requestTeam(value, id, choice.action_id, decision));
+        receiveTeam(value, id, await requestStart(value, choice.action_id, decision));
       } catch (_) {
         markUncertain(value, id, "No response. The action may have run.");
       } finally {
@@ -926,10 +1079,13 @@
       }
     }
     function update(clearResult) {
+      if (clearResult) { clearPrepared(); }
       var value = draft(), characters = Array.from(value.mission).length;
       var problem = issue(value, characters), prior = attempt(value);
       if (missionCount) { missionCount.textContent = characters + " / " + config.mission_max_characters + " characters"; }
-      if (start) { start.hidden = !!pendingChoice; start.disabled = pending || !!pendingChoice || !!(prior && prior.uncertain) || !live || !page.dataset.writeToken; start.title = prior && prior.uncertain ? "Inspect this saved action before retrying." : ""; }
+      if (start) { start.hidden = !!prepared || !!pendingChoice; start.disabled = pending || !!pendingChoice || !!(prior && prior.uncertain) || !live || !page.dataset.writeToken; start.title = prior && prior.uncertain ? "Inspect this saved action before retrying." : ""; }
+      var confirm = page.querySelector("[data-new-team-confirm-start]");
+      if (confirm) { confirm.disabled = pending || !!pendingChoice || !prepared || !!(prior && prior.uncertain); }
       if (clearResult && result) { result.textContent = ""; result.classList.remove("is-error"); }
       var store = readStore(); writeStore(value, store.attempts);
     }
@@ -946,16 +1102,16 @@
       }
     });
     page.addEventListener("change", function (event) {
-      if (event.target === repoField) {
-        var repo = repository(repoField.value);
-        renderRows(repo, repo.default_coders || []);
+      if (event.target === repoField) { renderRepository(repository(repoField.value)); }
+      if (event.target === leadHarness) { fillModels(leadModel, repository(repoField.value), leadHarness.value, ""); }
+      if (event.target.matches(".newteam-seat-harness")) {
+        var row = event.target.closest(".newteam-coder");
+        fillModels(row.querySelector(".newteam-coder-select"), repository(repoField.value), event.target.value, "");
       }
       if (event.target.matches("[data-new-team-repository]")) {
         var selected = repository(event.target.dataset.newTeamRepository);
-        repoField.value = selected.name;
         showFolderGuidance(selected.name, "");
-        renderRows(selected, selected.default_coders || []);
-        renderLead();
+        renderRepository(selected);
       }
       if (event.target.matches("[data-folder-custom]")) {
         repoField.value = "";
@@ -970,7 +1126,9 @@
     });
     add.addEventListener("click", function () {
       var repo = repository(repoField.value), before = rows.querySelectorAll(".newteam-coder-select");
-      appendRow(repo, before.length ? before[before.length - 1].value : repo.models[0].alias, true);
+      var harnesses = rows.querySelectorAll(".newteam-seat-harness");
+      appendRow(repo, before.length ? before[before.length - 1].value : repo.lead_model, true,
+        harnesses.length ? harnesses[harnesses.length - 1].value : repo.harness);
       updateEmpty(); update(true);
     });
     rows.addEventListener("click", function (event) {
@@ -1005,27 +1163,23 @@
         var value = draft(), problem = issue(value, Array.from(value.mission).length), prior = attempt(value);
         if (problem) { showResult(problem, true); update(false); return; }
         if (pending || pendingChoice || !live || !page.dataset.writeToken) { update(false); return; }
-        if (prior && prior.uncertain) {
-          showResult("Inspect the saved action before retrying: " + prior.id, true); return;
-        }
-        var id = prior ? prior.id : "";
-        if (!id) {
-          try { id = "A-" + Math.floor(Date.now() / 60000).toString(16).padStart(8, "0") + "-" + Array.from(crypto.getRandomValues(new Uint8Array(6))).map(function (b) { return b.toString(16).padStart(2, "0"); }).join(""); }
-          catch (_) { showResult("Could not create a secure action id. Use a fresh authenticated board tab.", true); return; }
-        }
-        pending = true;
-        saveAttempt(value, id, false);
-        lockForm(true);
-        start.setAttribute("aria-busy", "true");
-        showResult("Sending...", false);
+        if (prior && prior.uncertain) { showResult("Inspect the saved action before retrying: " + prior.id, true); return; }
+        clearPrepared();
+        pending = true; lockForm(true); start.setAttribute("aria-busy", "true");
+        showResult("Preparing the team...", false);
         try {
-          receiveTeam(value, id, await requestTeam(value, id, "", ""));
+          var outcome = await requestPreview(value);
+          if (outcome.reply && outcome.reply.reason && !outcome.reply.payload) {
+            showResult("Could not preview the team: " + outcome.reply.reason, true);
+          } else if (!showPrepared(value, outcome.reply)) {
+            showResult("The board returned an invalid team preview. Nothing was started.", true);
+          } else {
+            showResult("Review the prepared team, then start it.", false);
+          }
         } catch (_) {
-          markUncertain(value, id, "No response. The action may have run.");
+          showResult("Could not preview the team. Nothing was started.", true);
         } finally {
-          pending = false;
-          lockForm(!!pendingChoice);
-          start.removeAttribute("aria-busy");
+          pending = false; lockForm(false); start.removeAttribute("aria-busy");
           updateEmpty(); update(false);
         }
       });
@@ -1037,6 +1191,31 @@
         if (button) { chooseDecision(Number(button.dataset.newTeamChoiceIndex), button.dataset.newTeamDecision); }
       });
     }
+    var confirmStart = page.querySelector("[data-new-team-confirm-start]");
+    if (confirmStart) {
+      confirmStart.addEventListener("click", async function () {
+        var value = draft(), id = prepared && prepared.action_id;
+        if (pending || pendingChoice || !id || !startPayload(value)) { showResult("Preview the current team settings again.", true); clearPrepared(); update(false); return; }
+        pending = true; lockForm(true); confirmStart.setAttribute("aria-busy", "true");
+        showResult("Starting the confirmed team...", false);
+        try {
+          if (prepared.passkey_required) {
+            if (!signoff) { showResult("Passkey support is unavailable. Use amq team new.", true); return; }
+            var signed = await signoff(page, startEnvelope(value), function (message, error) { showResult(message, error); });
+            if (!signed) { return; }
+            if (!signed.response) { markUncertain(value, id, "No response. The action may have run."); return; }
+            receiveTeam(value, id, {ok:signed.response.ok, status:signed.response.status, reply:signed.reply});
+          } else {
+            receiveTeam(value, id, await requestStart(value));
+          }
+        } catch (_) {
+          markUncertain(value, id, "No response. The action may have run.");
+        } finally {
+          pending = false; lockForm(!!pendingChoice); confirmStart.removeAttribute("aria-busy");
+          updateEmpty(); update(false);
+        }
+      });
+    }
     var saved = readStore(), selected = saved.working;
     if (selected && repository(selected.repository)) {
       nameField.value = typeof selected.name === "string" ? selected.name : "";
@@ -1044,12 +1223,24 @@
       repoField.value = selected.repository;
     }
     var repo = repository(repoField.value);
-    renderRows(repo, selected && Array.isArray(selected.coders) ? selected.coders : repo.default_coders || []);
-    renderLead();
+    renderRepository(repo);
+    if (selected) {
+      renderSavedSeats(repo, selected.seats);
+      if (repo.launchers.includes(selected.launcher)) { fillLaunchers(repo, selected.launcher); }
+    }
     update(false);
     if (live && page.dataset.writeToken) { loadFolders("~", "", false); }
   }
-  initializeNewTeam();
+  var signoff = null;
+  if (typeof amqSignoffFlow === "function") { signoff = amqSignoffFlow({fetch: fetch.bind(window), credentials: navigator.credentials, setTimeout: window.setTimeout.bind(window), clearTimeout: window.clearTimeout.bind(window)}); }
+  try { initializeNewTeam(); } catch (error) {
+    console.error("New team initialization failed", error);
+    var newTeamResult = document.querySelector("#new-team .newteam-result");
+    if (newTeamResult) {
+      newTeamResult.textContent = "New team could not be loaded. Reload the board or use amq team new.";
+      newTeamResult.classList.toggle("is-error", true);
+    }
+  }
 
   if (!live) { return; }
   var restoreReplacedControls = function () {};
@@ -1741,8 +1932,6 @@
     }
     restoreAwayControls();
     var auditChoices = new WeakMap();
-    var signoff = null;
-    if (typeof amqSignoffFlow === "function") { signoff = amqSignoffFlow({fetch: fetch.bind(window), credentials: navigator.credentials, setTimeout: window.setTimeout.bind(window), clearTimeout: window.clearTimeout.bind(window)}); }
     var validAuditDispositions = ["agree", "false_alarm", "not_worth_it"];
     var content = document.getElementById("content");
     function rows() { return content.querySelectorAll("[data-question], [data-overrule], [data-tool-approval], [data-dialog-item]"); }
@@ -2211,6 +2400,10 @@
   }
   function applyFreshPage(page) {
     var scrollAnchor = captureSnapshotScrollAnchor();
+    var detailPanel = document.querySelector("[data-team-detail]");
+    var detailItem = detailPanel && !detailPanel.hidden ? detailPanel.querySelector("[data-team-detail-body] > [id]") : null;
+    var detailScrollTop = detailItem && detailItem.id ? detailPanel.scrollTop : null;
+    var detailItemId = detailItem ? detailItem.id : "";
     page.views.forEach(function (view) { serverViews[view.dataset.view] = view.cloneNode(true); });
     var currentViews = Array.prototype.slice.call(document.querySelectorAll("main#content > section.view"));
     var cards = Array.prototype.slice.call(document.querySelectorAll("#inbox [data-question]"));
@@ -2238,8 +2431,8 @@
         var currentForm = dispatchForms.get(key);
         if (currentForm) { nextForm.replaceWith(currentForm); }
       });
-      if (typeof amqSignoffPreserveRows === "function") { amqSignoffPreserveRows(view, nextView); }
-      view.replaceWith(nextView);
+      var preserveView = typeof amqSignoffPreserveRows === "function" && amqSignoffPreserveRows(view, nextView);
+      if (!preserveView) { view.replaceWith(nextView); }
     });
     views = Array.prototype.slice.call(document.querySelectorAll("main#content > section.view"));
     writeAuthority = document.querySelector("[data-write-token]");
@@ -2288,9 +2481,16 @@
     restoreReplacedControls();
     restoreReplacedInbox(focusIndex, armedAnswers, deliveryStates);
     restoreContentState(true);
+    function restoreDetailScroll() {
+      if (detailScrollTop === null || !detailItemId) { return; }
+      var nextDetail = document.querySelector("[data-team-detail]");
+      var nextItem = nextDetail && !nextDetail.hidden ? nextDetail.querySelector("[data-team-detail-body] > [id]") : null;
+      if (nextItem && nextItem.id === detailItemId) { nextDetail.scrollTop = detailScrollTop; }
+    }
+    restoreDetailScroll();
     restoreSnapshotScrollAnchor(scrollAnchor);
     // selectView also restores the saved viewport on the next turn.
-    window.setTimeout(function () { restoreSnapshotScrollAnchor(scrollAnchor); }, 0);
+    window.setTimeout(function () { restoreDetailScroll(); restoreSnapshotScrollAnchor(scrollAnchor); }, 0);
     syncOwnerNoticeButton();
     notifyOwnerItems();
     tick();
@@ -2301,7 +2501,7 @@
     var anchor = {x:window.scrollX || window.pageXOffset || 0, y:window.scrollY || window.pageYOffset || 0, id:"", top:0};
     var best = null;
     document.querySelectorAll(".view:not([hidden]) [id]").forEach(function (node) {
-      if (!node.id || typeof node.getBoundingClientRect !== "function" || node.closest("[data-team-org-stage]")) { return; }
+      if (!node.id || typeof node.getBoundingClientRect !== "function" || node.closest("[data-team-org-stage]") || node.closest("[data-team-detail]")) { return; }
       if (typeof node.getClientRects === "function" && !node.getClientRects().length) { return; }
       var top = node.getBoundingClientRect().top;
       if (top <= 0 && (!best || top > best.top)) { best = {node:node, top:top}; }

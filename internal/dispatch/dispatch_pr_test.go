@@ -1,4 +1,4 @@
-package source
+package dispatch
 
 import (
 	"fmt"
@@ -35,7 +35,10 @@ func TestReadDispatchPRReadsAndValidatesMergeTime(t *testing.T) {
 				}
 				return nil, fmt.Errorf("unexpected command %v", argv)
 			}
-			pr, err := ReadDispatchPR(run, "work-123", "", 7, true)
+			readOrigin := func() (string, error) {
+				return "https://github.com/example/project.git", nil
+			}
+			pr, err := ReadDispatchPR(run, readOrigin, "work-123", "", 7, true)
 			if test.wantErr {
 				if err == nil {
 					t.Fatalf("merged PR = %+v", pr)
@@ -77,7 +80,10 @@ func TestReadDispatchPRRefusalNamesAmbiguousPRsAndRemedy(t *testing.T) {
 			if test.name == "two matching PRs" {
 				requested = 20
 			}
-			_, err := ReadDispatchPR(run, "work-123", "", requested, false)
+			readOrigin := func() (string, error) {
+				return "https://github.com/example/project.git", nil
+			}
+			_, err := ReadDispatchPR(run, readOrigin, "work-123", "", requested, false)
 			if err == nil {
 				t.Fatal("ambiguous association was accepted")
 			}

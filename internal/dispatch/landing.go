@@ -1,4 +1,4 @@
-package source
+package dispatch
 
 import (
 	"encoding/json"
@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 )
 
 // ReadLandingChecks reads required contexts and their commit in the same GitHub snapshot.
@@ -34,8 +36,22 @@ func ReadLandingChecks(run func([]string) ([]byte, error), pr DispatchPR) error 
 			Repository struct {
 				DefaultBranchRef struct{ Name string }
 				PullRequest      struct {
-					ghPR
-					State, HeadRefOid string
+					State, HeadRefOid, BaseRefName, MergeStateStatus string
+					IsDraft                                          bool
+					Commits                                          struct {
+						Nodes []struct {
+							Commit struct {
+								OID               string
+								StatusCheckRollup *struct {
+									Contexts struct {
+										TotalCount int
+										PageInfo   struct{ HasNextPage bool }
+										Nodes      []boardcontract.GitHubStatusContext
+									}
+								}
+							}
+						}
+					}
 				}
 			}
 		}
@@ -74,7 +90,9 @@ func ReadLandingChecks(run func([]string) ([]byte, error), pr DispatchPR) error 
 		if c.IsRequired == nil {
 			return fmt.Errorf("unreadable required check evidence")
 		}
-		if !*c.IsRequired || slices.ContainsFunc(contexts.Nodes, func(n ghStatusContext) bool { return n.IsRequired != nil && *n.IsRequired && n.supersedes(c) }) {
+		if !*c.IsRequired || slices.ContainsFunc(contexts.Nodes, func(n boardcontract.GitHubStatusContext) bool {
+			return n.IsRequired != nil && *n.IsRequired && n.Supersedes(c)
+		}) {
 			continue
 		}
 		name, state := c.Name, c.Conclusion

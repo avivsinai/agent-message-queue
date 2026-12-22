@@ -2,118 +2,56 @@ package board
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
-	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 const (
-	OrderAudienceRoleKey    = "order_audience_role"
-	OrderAudienceSessionKey = "order_audience_session"
-	StandingOrderLabel      = "standing-order"
-	WithdrawOrderLabel      = "standing-order-withdrawn"
-	OrdersThread            = "standing-orders"
+	OrderAudienceRoleKey    = boardcontract.OrderAudienceRoleKey
+	OrderAudienceSessionKey = boardcontract.OrderAudienceSessionKey
+	StandingOrderLabel      = boardcontract.StandingOrderLabel
+	WithdrawOrderLabel      = boardcontract.WithdrawOrderLabel
+	OrdersThread            = boardcontract.OrdersThread
 )
 
-const orderAudienceMaxBytes = 128
-
-func validOrderAudience(value string) bool {
-	return value == "" || (len(value) <= orderAudienceMaxBytes && strings.TrimSpace(value) == value &&
-		!strings.ContainsFunc(value, format.IsControl) && !strings.ContainsFunc(value, format.IsBidiControl))
-}
-
-func normalizeOrderAudience(value string) string {
-	value = strings.TrimSpace(value)
-	if len(value) > orderAudienceMaxBytes {
-		return ""
-	}
-	return strings.Map(func(r rune) rune {
-		if format.IsControl(r) || format.IsBidiControl(r) {
-			return '�'
-		}
-		return r
-	}, value)
-}
-
-type StandingOrder struct {
-	Key             string `json:"key"`
-	ID              string `json:"id"`
-	Sender          string `json:"sender"`
-	Created         string `json:"created"`
-	Body            string `json:"body"`
-	AudienceRole    string `json:"audience_role,omitempty"`
-	AudienceSession string `json:"audience_session,omitempty"`
-	Audience        string `json:"audience"`
-}
+func validOrderAudience(value string) bool { return boardcontract.ValidOrderAudience(value) }
 
 func ownerDecision(m Message) bool {
 	return m.From == reservedHuman && m.FromProject == "" && m.Kind == format.KindDecision
 }
 
+type StandingOrder = boardcontract.StandingOrder
+
 // StandingOrdersForSeat projects the owner's records for one coop seat.
 // Entries must come from the owner's mailbox in the authenticated base root.
 func StandingOrdersForSeat(entries []thread.Entry, session, role string) []StandingOrder {
-	s := Snapshot{Messages: make(map[string]Message, len(entries))}
-	for _, entry := range entries {
-		key := "seat#" + entry.ID
-		s.Messages[key] = Message{
-			Key: key, Namespace: "seat", ID: entry.ID, From: entry.From, FromProject: entry.FromProject,
-			Kind: entry.Kind, Created: entry.Created, Body: picture.RedactBody(entry.Body), Labels: entry.Labels,
-			Refs: entry.Refs, Context: picture.PublicContext(entry.Context),
-		}
-	}
-	orders := s.standingOrders()
-	return slices.DeleteFunc(orders, func(order StandingOrder) bool {
-		return order.AudienceSession != "" && order.AudienceSession != session ||
-			order.AudienceRole != "" && order.AudienceRole != role
-	})
+	return boardcontract.StandingOrdersForSeat(entries, session, role)
 }
 
 // Resolve refs in the namespace of the owner's decision. Copies of a
 // cross-session message share one key in the board snapshot.
 func (s Snapshot) standingOrders() []StandingOrder {
-	withdrawn := map[string]bool{}
-	orders := []StandingOrder{}
+	messages := make([]boardcontract.OrderMessage, 0, len(s.Messages))
 	for key, m := range s.Messages {
-		if !ownerDecision(m) {
-			continue
-		}
-		switch {
-		case slices.Contains(m.Labels, WithdrawOrderLabel):
-			for _, ref := range m.Refs {
-				withdrawn[m.Namespace+"#"+ref] = true
-			}
-		case slices.Contains(m.Labels, StandingOrderLabel):
-			role, _ := m.Context[OrderAudienceRoleKey].(string)
-			role = normalizeOrderAudience(role)
-			session, _ := m.Context[OrderAudienceSessionKey].(string)
-			session = normalizeOrderAudience(session)
-			if role != "" {
-				session = ""
-			}
-			audience := "All seats in this project"
-			if role != "" {
-				audience = "Role: " + role
-			} else if session != "" {
-				audience = "Session: " + session
-			}
-			orders = append(orders, StandingOrder{Key: key, ID: m.ID, Sender: m.From, Created: m.Created, Body: m.Body, AudienceRole: role, AudienceSession: session, Audience: audience})
-		}
+		messages = append(messages, boardcontract.OrderMessage{
+			Key:         key,
+			Namespace:   m.Namespace,
+			ID:          m.ID,
+			From:        m.From,
+			FromProject: m.FromProject,
+			Kind:        m.Kind,
+			Created:     m.Created,
+			Body:        m.Body,
+			Labels:      m.Labels,
+			Refs:        m.Refs,
+			Context:     m.Context,
+		})
 	}
-	orders = slices.DeleteFunc(orders, func(o StandingOrder) bool { return withdrawn[o.Key] })
-	slices.SortFunc(orders, func(a, b StandingOrder) int {
-		at, _ := time.Parse(time.RFC3339Nano, a.Created)
-		bt, _ := time.Parse(time.RFC3339Nano, b.Created)
-		if n := bt.Compare(at); n != 0 {
-			return n
-		}
-		return strings.Compare(b.Key, a.Key)
-	})
-	return orders
+	return boardcontract.ProjectStandingOrders(messages)
 }
 
 func (s Snapshot) fillOrders(m *Model) error {
@@ -132,7 +70,7 @@ func writeOrders(b *strings.Builder, m Model) {
 		fmt.Fprintf(b, "Audience: %s\n", order.Audience)
 		body := strings.Map(func(r rune) rune {
 			if r != '\n' && r != '\t' && (format.IsControl(r) || format.IsBidiControl(r)) {
-				return '�'
+				return '\uFFFD'
 			}
 			return r
 		}, order.Body)

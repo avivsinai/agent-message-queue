@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strconv"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
@@ -12,7 +13,7 @@ import (
 // about to be delivered. Callers cache successful delivery in their incident
 // ledger, so this adds no source reads to quiet or already-delivered passes.
 func ConfirmPRHeadOpen(ctx context.Context, env Env, repo string, number int, head string) bool {
-	if !repoSlugActionRe.MatchString(repo) || number <= 0 || !format.IsValidCommitOID(head) {
+	if !boardcontract.IsRepoSlug(repo) || number <= 0 || !format.IsValidCommitOID(head) {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(ctx, SourceTimeout)

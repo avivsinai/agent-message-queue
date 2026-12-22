@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"fiatjaf.com/nostr"
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/gate"
+	"github.com/avivsinai/agent-message-queue/internal/remote/buzzevent"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
@@ -89,7 +89,7 @@ func newGateHTTPFixtureMode(t *testing.T, actor string, external bool) gateHTTPF
 		call.Facts.OwnerChannel = "external"
 		call.OwnerPubKey = strings.Repeat("1", 64)
 		call.AgentPubKey = strings.Repeat("2", 64)
-		auth, err = store.PrepareExternal(call, now, func(actiongate.Request, dialog.Request, nostr.Event, time.Time, time.Time) error {
+		auth, err = store.PrepareExternal(call, now, func(actiongate.Request, dialog.Request, buzzevent.Event, time.Time, time.Time) error {
 			t.Fatal("the first external request must not verify an approval")
 			return nil
 		})

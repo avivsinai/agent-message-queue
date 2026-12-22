@@ -8,7 +8,7 @@ import (
 	"os/exec"
 	"strings"
 
-	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
@@ -20,7 +20,7 @@ type Beads struct {
 }
 
 func (b Beads) Resolve(item string) (*Card, error) {
-	if _, ok := board.Bead(item); !ok {
+	if !boardcontract.IsBeadID(item) {
 		if b.Required {
 			return nil, fmt.Errorf("invalid bead id %q", item)
 		}
@@ -72,7 +72,7 @@ func (b Beads) ActiveFor(seat string) ([]Card, error) {
 		return nil, err
 	}
 	for _, c := range rows {
-		if !board.DispatchCardHeld(c.Status, c.Assignee, seat) {
+		if !boardcontract.DispatchCardHeld(c.Status, c.Assignee, seat) {
 			return nil, fmt.Errorf("Beads returned card %s outside the active work for %s", c.ID, seat)
 		}
 	}
@@ -92,7 +92,7 @@ func (b Beads) cards(argv ...string) ([]Card, error) {
 		return nil, fmt.Errorf("unreadable Beads card response")
 	}
 	for _, c := range rows {
-		if _, ok := board.Bead(c.ID); !ok || c.Status == "" {
+		if !boardcontract.IsBeadID(c.ID) || c.Status == "" {
 			return nil, fmt.Errorf("invalid card in Beads response: %q", c.ID)
 		}
 	}
@@ -102,7 +102,7 @@ func (b Beads) cards(argv ...string) ([]Card, error) {
 // Claim returns false without an error only when Beads reports that the
 // candidate was claimed or became ineligible. Other failures may be partial.
 func (b Beads) Claim(item, seat string) (bool, error) {
-	if _, ok := board.Bead(item); !ok {
+	if !boardcontract.IsBeadID(item) {
 		return false, fmt.Errorf("invalid bead id %q", item)
 	}
 	if err := fsq.ValidateHandle(seat); err != nil {
