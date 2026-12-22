@@ -57,7 +57,7 @@ func (x requestIndex) resolveRecipientVerdict(opener Message, openerSender *Part
 	if openerSender == nil || *openerSender == rec.participant() {
 		return nil
 	}
-	openerCommit, hasCommit, commitErr := format.ParseHandoffCommit(opener.Context)
+	openerCommit, hasCommit, commitErr := boardcontract.ParseHandoffCommit(opener.Context)
 	if commitErr != nil || !hasCommit {
 		return nil
 	}
@@ -67,7 +67,7 @@ func (x requestIndex) resolveRecipientVerdict(opener Message, openerSender *Part
 		if rm.Kind != format.KindReviewResponse {
 			continue
 		}
-		v, ok, err := format.ParseReviewVerdict(rm.Context)
+		v, ok, err := boardcontract.ParseReviewVerdict(rm.Context)
 		if err != nil || !ok || !format.CommitIDsEqual(v.Commit, openerCommit) {
 			continue
 		}

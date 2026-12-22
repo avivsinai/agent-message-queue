@@ -100,11 +100,18 @@ checks production imports across build targets.
 
 | Layer | Responsibility and packages |
 | --- | --- |
-| Bus | Queue and protocol primitives in `internal/{fsq,format,lock,ownedfile,receipt,followup,thread,presence,roster,config,amqhome,exitcode,route,agentidentity,reviewaudit}`. Imports stay within the bus. |
-| Seat runtime | One seat's launch, identity, terminal, wake, supervision, remote control, bridge, usage reporting, and owner-instruction evidence (`internal/instruction` and `internal/ownerproof`). Includes `internal/launch` and `launchapi`. May use the bus and workspace tool. |
-| Factory | Fleet projection in `internal/board/...`, shared non-UI board contracts in `internal/boardcontract`, orchestration in `internal/swarm`, and durable team records in `internal/team`. The factory may use the runtime and bus. |
+| Bus | Queue and protocol primitives in `internal/{agentidentity,amqhome,config,exitcode,followup,format,fsq,jsonkeys,lock,machineid,ownedfile,presence,receipt,roster,route,sessionpin,thread}`. Imports stay within the bus. |
+| Seat runtime | One seat's launch, identity, terminal, wake (`internal/wakemutation`), supervision, remote control, bridge, usage reporting, display identifiers (`internal/displayid`), pictures (`internal/picture`), and owner-instruction evidence (`internal/instruction` and `internal/ownerproof`). Includes `internal/launch` and `launchapi`. May use the bus and workspace tool. |
+| Factory | Fleet projection in `internal/board/...`, shared non-UI board contracts in `internal/boardcontract`, review audit decisions in `internal/reviewaudit`, work dispatch in `internal/dispatch`, orchestration in `internal/swarm`, and durable team records in `internal/team`. The factory may use the runtime and bus. |
 | Tool leaf | `internal/workspace` owns Git worktree operations, serves `internal/zapworktree` through the workspace runner, and may depend on the bus. The board's runner may issue read-only Git queries. |
 | Entry points | `cmd/*` and the AMQ command dispatcher in `internal/cli` wire the layers. Only `cmd/amq` links `internal/cli`. The remote-control packages stay independent of the ACP companion. |
+
+The bus keeps the dispatch obligation-reducer primitives (`format/dispatch.go`
+and `thread/dispatch_finish.go`) because the obligation reducer is a bus rule
+and an optional hook a caller can omit is worse than two dispatch names in the
+bus. The bus also keeps the `dispatch` field on `route.Amqrc` because `.amqrc`
+is one file with one struct and one parser, and a second parser for one field
+adds a concept and setup risk without user benefit.
 
 Harness one-way-action policy, approval state, and permission learning are part
 of seat runtime: `internal/{gate,gateconfig,gatefacts,gatelog}` (stateless
@@ -308,11 +315,14 @@ in place to reach the pre-fix state.
 
 ## Merge and Release Authority
 
-The reviewer of a fleet or contributor PR squash-merges it after GO on its
-unchanged head with required checks green, then reports the user-visible result
-to the builder. A changed head requires review again; disagreement or
-owner-visible risk returns to the lead. This applies to locally assigned seats
-and outside contributions alike. An AMQ verdict and a GitHub review retain
+When a fleet names a merge seat, only that seat squash-merges a fleet or
+contributor PR: the reviewer sends the merge seat its GO with the exact head,
+and the merge seat lands it after required checks are green. When no merge
+seat is named, the reviewer of the exact head squash-merges after GO on its
+unchanged head with required checks green. A builder never merges its own PR.
+The merger reports the user-visible result to the builder. A changed head
+requires review again; disagreement or owner-visible risk returns to the lead.
+This applies to locally assigned seats and outside contributions alike. An AMQ verdict and a GitHub review retain
 their own provenance. Release handling is separate: the release owner verifies
 a release PR's release-only file list, version metadata, and green CI before
 landing, publication, and Homebrew verification; extra files use ordinary

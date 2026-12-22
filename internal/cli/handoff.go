@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
@@ -328,7 +329,7 @@ func runHandoff(args []string) error {
 		handoffData["request"] = request
 		handoffData["requester"] = h.requesterLabel
 	}
-	reviewContextData := map[string]any{format.HandoffKey: handoffData}
+	reviewContextData := map[string]any{boardcontract.HandoffKey: handoffData}
 	if bead != "" {
 		handoffData["bead"] = bead
 		reviewContextData[format.TaskRefKey] = bead

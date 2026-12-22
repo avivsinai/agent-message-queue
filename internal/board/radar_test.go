@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
@@ -80,8 +81,8 @@ func TestRecordedPRWithdrawalSuppressesOnlyThatUnreviewedAlert(t *testing.T) {
 		Kind: format.KindDecision, From: "lead", To: []string{"builder"}, Thread: opener.Thread,
 		Refs: []string{opener.ID}, Labels: []string{"withdrawn"}, Created: radarNow.Add(-time.Hour).Format(time.RFC3339),
 		Context: map[string]any{
-			format.DispatchFinish:      "withdrawn",
-			format.DispatchPullRequest: "demo/project#2256",
+			format.DispatchFinish:             "withdrawn",
+			boardcontract.DispatchPullRequest: "demo/project#2256",
 		},
 	}
 	s := requestSnapshot(opener, decision)
@@ -601,8 +602,8 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 		transfer := note
 		transfer.ID, transfer.Key = "resp-2088-transfer", "s1#resp-2088-transfer"
 		transfer.Body = "Transferred to agy"
-		transfer.Context = map[string]any{format.ReviewVerdictKey: map[string]any{
-			"verdict": format.ReviewVerdictTransferred, "commit": headA, "transfer_to": "agy",
+		transfer.Context = map[string]any{boardcontract.ReviewVerdictKey: map[string]any{
+			"verdict": boardcontract.ReviewVerdictTransferred, "commit": headA, "transfer_to": "agy",
 		}}
 		mTransferOnly := buildSnapshot(headA, req, transfer).ProjectCheck(DefaultConfig(), now, Freshness{})
 		if got := radarProblemsOf(t, ProblemPRUnreviewed, mTransferOnly); len(got) != 1 {
@@ -628,8 +629,8 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 			}
 		}
 		oldHeadTransfer := transfer
-		oldHeadTransfer.Context = map[string]any{format.ReviewVerdictKey: map[string]any{
-			"verdict": format.ReviewVerdictTransferred, "commit": "1234567890123456789012345678901234567890", "transfer_to": "agy",
+		oldHeadTransfer.Context = map[string]any{boardcontract.ReviewVerdictKey: map[string]any{
+			"verdict": boardcontract.ReviewVerdictTransferred, "commit": "1234567890123456789012345678901234567890", "transfer_to": "agy",
 		}}
 		mOldHeadTransfer := buildSnapshot(headA, req, resp, oldHeadTransfer).ProjectCheck(DefaultConfig(), now, Freshness{})
 		if reviewed := mOldHeadTransfer.reviewedPRs["github.com/demo/project#2088"]; !reviewed.reviewedHead {
@@ -757,7 +758,7 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 		// unreviewed even though the reply prose names it.
 		req := requestMessage("req-2088s", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-50*time.Minute))
 		req.Subject = "Review PR #2088 at " + headA
-		req.Context = map[string]any{format.HandoffKey: map[string]any{"commit": strings.Repeat("b", 40)}}
+		req.Context = map[string]any{boardcontract.HandoffKey: map[string]any{"commit": strings.Repeat("b", 40)}}
 		reply := requestMessage("resp-2088s", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(-5*time.Minute), req.ID)
 		reply.Subject = "Re: " + req.Subject
 		reply.Body = "GO on " + headA
@@ -776,7 +777,7 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 		// (named only in the quoted subject) is NOT promoted.
 		req := requestMessage("req-2088t", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-50*time.Minute))
 		req.Subject = "Review PR #2088 at " + headA
-		req.Context = map[string]any{format.HandoffKey: map[string]any{"commit": strings.Repeat("b", 40)}}
+		req.Context = map[string]any{boardcontract.HandoffKey: map[string]any{"commit": strings.Repeat("b", 40)}}
 		reply := requestMessage("resp-2088t", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(-5*time.Minute), req.ID)
 		reply.Subject = "Re: " + req.Subject
 		reply.Body = "GO"
@@ -794,7 +795,7 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 		// plain GO is reviewed against the structured head.
 		req := requestMessage("req-2088u", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-50*time.Minute))
 		req.Subject = "Review PR #2088"
-		req.Context = map[string]any{format.HandoffKey: map[string]any{"commit": headA}}
+		req.Context = map[string]any{boardcontract.HandoffKey: map[string]any{"commit": headA}}
 		reply := requestMessage("resp-2088u", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(-5*time.Minute), req.ID)
 		reply.Subject = "Re: " + req.Subject
 		reply.Body = "GO"
@@ -806,14 +807,14 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 
 	t.Run("AMQ review_response suppresses pr_unreviewed while builder self-reply does not", func(t *testing.T) {
 		req := requestMessage("req-2093", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-90*time.Minute))
-		req.Context = map[string]any{format.HandoffKey: map[string]any{"commit": headA}}
+		req.Context = map[string]any{boardcontract.HandoffKey: map[string]any{"commit": headA}}
 		resp := Message{
 			Key: "s1#resp-go", Namespace: "s1", Session: "s1", ID: "resp-go",
 			Kind: format.KindReviewResponse, From: "reviewer", To: []string{"builder"},
 			Thread: req.Thread, Subject: "Re: Review PR #2088",
 			Body:    "GO on " + headA,
 			Refs:    []string{req.ID},
-			Context: map[string]any{format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictGo, "commit": headA}},
+			Context: map[string]any{boardcontract.ReviewVerdictKey: map[string]any{"verdict": boardcontract.ReviewVerdictGo, "commit": headA}},
 			Created: now.Add(-30 * time.Minute).Format(time.RFC3339),
 			Copies:  []MessageCopy{{Session: "s1", Agents: []string{"builder", "reviewer"}}},
 		}
@@ -843,12 +844,12 @@ func TestThirdChangesRequestedRoundAlertsLeadAndGOSettlesIt(t *testing.T) {
 	now := radarNow
 	card := radarCard("4444444444444444444444444444444444444444", "CHANGES_REQUESTED", "SUCCESS")
 	req := requestMessage("req-rounds", format.KindReviewRequest, "review-rounds", "builder", []string{"reviewer"}, "s1", now.Add(-2*time.Hour))
-	req.Context = map[string]any{format.HandoffKey: map[string]any{"pull_request": "https://github.com/demo/project/pull/1965"}}
+	req.Context = map[string]any{boardcontract.HandoffKey: map[string]any{"pull_request": "https://github.com/demo/project/pull/1965"}}
 	messages := []Message{req}
 	for round := 1; round <= 3; round++ {
 		head := fmt.Sprintf("%040x", round)
 		resp := requestMessage(fmt.Sprintf("resp-round-%d", round), format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(time.Duration(round)*time.Minute), req.ID)
-		resp.Context = map[string]any{format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictChangesRequested, "commit": head}}
+		resp.Context = map[string]any{boardcontract.ReviewVerdictKey: map[string]any{"verdict": boardcontract.ReviewVerdictChangesRequested, "commit": head}}
 		messages = append(messages, resp)
 	}
 	s := requestSnapshot(messages...)
@@ -857,7 +858,7 @@ func TestThirdChangesRequestedRoundAlertsLeadAndGOSettlesIt(t *testing.T) {
 	compact.Messages = nil
 	compact.watch = newWatchIndex()
 	secondRequest := requestMessage("req-other-pr", format.KindReviewRequest, req.Thread, "builder", []string{"reviewer"}, "s1", now.Add(-90*time.Minute))
-	secondRequest.Context = map[string]any{format.HandoffKey: map[string]any{"pull_request": "https://github.com/demo/project/pull/1966"}}
+	secondRequest.Context = map[string]any{boardcontract.HandoffKey: map[string]any{"pull_request": "https://github.com/demo/project/pull/1966"}}
 	compact.watch.putMessage(messages[0])
 	compact.watch.putMessage(secondRequest)
 	for _, message := range messages[1:] {
@@ -872,7 +873,7 @@ func TestThirdChangesRequestedRoundAlertsLeadAndGOSettlesIt(t *testing.T) {
 	}
 	explicitResponse := messages[1]
 	explicitResponse.Key, explicitResponse.ID = "/base#resp-explicit", "resp-explicit"
-	explicitResponse.Context[format.HandoffKey] = map[string]any{"pull_request": "https://github.com/demo/project/pull/1965"}
+	explicitResponse.Context[boardcontract.HandoffKey] = map[string]any{"pull_request": "https://github.com/demo/project/pull/1965"}
 	compact.watch.putMessage(explicitResponse)
 	admitted := false
 	for key := range compact.reviewResponseKeys(map[string]*openPRTarget{"github.com/demo/project#1965": {refID: "github.com/demo/project#1965", head: "4444444444444444444444444444444444444444"}}, map[int][]string{1965: {"github.com/demo/project#1965"}}) {
@@ -889,12 +890,12 @@ func TestThirdChangesRequestedRoundAlertsLeadAndGOSettlesIt(t *testing.T) {
 	// three responses for the current open PR.
 	proseReq := requestMessage("req-prose", format.KindReviewRequest, "prose-rounds", "builder", []string{"reviewer"}, "s1", now.Add(-2*time.Hour))
 	proseReq.Body = "PR #1965 ready for review"
-	proseReq.Context = map[string]any{format.HandoffKey: map[string]any{"commit": "0000000000000000000000000000000000000001"}}
+	proseReq.Context = map[string]any{boardcontract.HandoffKey: map[string]any{"commit": "0000000000000000000000000000000000000001"}}
 	proseWatch := newWatchIndex()
 	proseWatch.putMessage(proseReq)
 	for round := 1; round <= 3; round++ {
 		resp := requestMessage(fmt.Sprintf("resp-prose-%d", round), format.KindReviewResponse, proseReq.Thread, "reviewer", []string{"builder"}, "s1", now.Add(time.Duration(round)*time.Minute), proseReq.ID)
-		resp.Context = map[string]any{format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictChangesRequested, "commit": fmt.Sprintf("%040x", round)}}
+		resp.Context = map[string]any{boardcontract.ReviewVerdictKey: map[string]any{"verdict": boardcontract.ReviewVerdictChangesRequested, "commit": fmt.Sprintf("%040x", round)}}
 		resp.Body = fmt.Sprintf("CHANGES REQUESTED #1965 %040x", round)
 		proseWatch.putMessage(resp)
 	}
@@ -913,7 +914,7 @@ func TestThirdChangesRequestedRoundAlertsLeadAndGOSettlesIt(t *testing.T) {
 		out := []Message{proseReq}
 		for round := 1; round <= 3; round++ {
 			resp := requestMessage(fmt.Sprintf("resp-prose-%d", round), format.KindReviewResponse, proseReq.Thread, "reviewer", []string{"builder"}, "s1", now.Add(time.Duration(round)*time.Minute), proseReq.ID)
-			resp.Context = map[string]any{format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictChangesRequested, "commit": fmt.Sprintf("%040x", round)}}
+			resp.Context = map[string]any{boardcontract.ReviewVerdictKey: map[string]any{"verdict": boardcontract.ReviewVerdictChangesRequested, "commit": fmt.Sprintf("%040x", round)}}
 			resp.Body = fmt.Sprintf("CHANGES REQUESTED #1965 %040x", round)
 			out = append(out, resp)
 		}
@@ -941,7 +942,7 @@ func TestThirdChangesRequestedRoundAlertsLeadAndGOSettlesIt(t *testing.T) {
 		t.Fatalf("unchanged round re-alerted: %+v", again)
 	}
 	progress := requestMessage("resp-round-progress", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(4*time.Minute), req.ID)
-	progress.Context = map[string]any{format.ReviewVerdictKey: map[string]any{"commit": "0000000000000000000000000000000000000003"}}
+	progress.Context = map[string]any{boardcontract.ReviewVerdictKey: map[string]any{"commit": "0000000000000000000000000000000000000003"}}
 	s.Messages[progress.Key] = progress
 	m = s.ProjectCheck(DefaultConfig(), now, Freshness{})
 	if got := radarProblemsOf(t, ProblemPRReviewRounds, m); len(got) != 1 {
@@ -963,7 +964,7 @@ func TestThirdChangesRequestedRoundAlertsLeadAndGOSettlesIt(t *testing.T) {
 	}
 
 	roundFour := requestMessage("resp-round-4", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(4*time.Minute), req.ID)
-	roundFour.Context = map[string]any{format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictChangesRequested, "commit": "0000000000000000000000000000000000000004"}}
+	roundFour.Context = map[string]any{boardcontract.ReviewVerdictKey: map[string]any{"verdict": boardcontract.ReviewVerdictChangesRequested, "commit": "0000000000000000000000000000000000000004"}}
 	s.Messages[roundFour.Key] = roundFour
 	m = s.ProjectCheck(DefaultConfig(), now, Freshness{})
 	m.PublishedAt = now
@@ -973,7 +974,7 @@ func TestThirdChangesRequestedRoundAlertsLeadAndGOSettlesIt(t *testing.T) {
 	}
 
 	goResp := requestMessage("resp-round-go", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(6*time.Minute), req.ID)
-	goResp.Context = map[string]any{format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictGo, "commit": "0000000000000000000000000000000000000004"}}
+	goResp.Context = map[string]any{boardcontract.ReviewVerdictKey: map[string]any{"verdict": boardcontract.ReviewVerdictGo, "commit": "0000000000000000000000000000000000000004"}}
 	s.Messages[goResp.Key] = goResp
 	m = s.ProjectCheck(DefaultConfig(), now, Freshness{})
 	m.PublishedAt = now
@@ -992,9 +993,9 @@ func TestAMQTransferRetiresEarlierHeadInEitherInputOrder(t *testing.T) {
 	headA := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
 	headB := "1234567890123456789012345678901234567890"
 	seat := Participant{Session: "s1", Handle: "reviewer"}
-	hold := ReviewVerdict{Seat: seat, Commit: headA, Verdict: format.ReviewVerdictHold,
+	hold := ReviewVerdict{Seat: seat, Commit: headA, Verdict: boardcontract.ReviewVerdictHold,
 		Historical: true, Created: radarNow.Add(-2 * time.Hour), ResponseID: "hold"}
-	transfer := ReviewVerdict{Seat: seat, Commit: headA, Verdict: format.ReviewVerdictTransferred,
+	transfer := ReviewVerdict{Seat: seat, Commit: headA, Verdict: boardcontract.ReviewVerdictTransferred,
 		TransferTo: "agy", Historical: true, Created: radarNow.Add(-time.Hour), ResponseID: "transfer"}
 	for _, verdicts := range [][]ReviewVerdict{{hold, transfer}, {transfer, hold}} {
 		card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
@@ -1013,7 +1014,7 @@ func TestAMQReviewOnEarlierHeadRequestsReReview(t *testing.T) {
 	card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
 	card.ReviewVerdicts = []ReviewVerdict{{
 		Seat: Participant{Session: "s1", Handle: "reviewer"}, Commit: headA,
-		Verdict: format.ReviewVerdictChangesRequested, Historical: true,
+		Verdict: boardcontract.ReviewVerdictChangesRequested, Historical: true,
 		Created: radarNow.Add(-time.Hour), ResponseID: "resp-vvzf",
 	}}
 	m := Model{Columns: []ColumnView{{Cards: []Card{card}}}}
@@ -1033,7 +1034,7 @@ func TestOpenAMQReviewRequestSuppressesDuplicateReReview(t *testing.T) {
 	card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
 	card.ReviewVerdicts = []ReviewVerdict{{
 		Seat: Participant{Session: "s2", Handle: "reviewer"}, Commit: headA,
-		Verdict: format.ReviewVerdictChangesRequested, Historical: true,
+		Verdict: boardcontract.ReviewVerdictChangesRequested, Historical: true,
 		Created: now.Add(-time.Hour), ResponseID: "resp-old",
 	}}
 	req := requestMessage("req-open-review", format.KindReviewRequest, "Review PR #1965", "builder", []string{"reviewer"}, "s2", now.Add(-30*time.Minute))

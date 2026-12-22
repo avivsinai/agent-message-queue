@@ -553,7 +553,7 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 	if err := validateDecisionContext(context); err != nil {
 		return err
 	}
-	if format.HasContextKeyFold(context, format.ReviewVerdictKey) {
+	if format.HasContextKeyFold(context, boardcontract.ReviewVerdictKey) {
 		return UsageError("context.review_verdict can only be set with amq reply --verdict")
 	}
 	if err := validateOrdinaryMessageContext(context); err != nil {

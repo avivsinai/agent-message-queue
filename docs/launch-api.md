@@ -192,9 +192,9 @@ output, setup preview digests, plan digests, and trust digests do not change.
 - Every `env_overlay` key matches the POSIX environment grammar
   `[A-Za-z_][A-Za-z0-9_]*`. A key with shell syntax, such as `a;b c`, is
   refused.
-- Claude Code and pi accept `AMQ_SEAT_STATUS` as `0` or `1`. Every provider
-  without a turn-status reporter — Codex, agy, Grok, Cursor and ACP — refuses
-  either value with `seat_status_unsupported`. Claude managed launches
+- Claude Code, Codex, and pi accept `AMQ_SEAT_STATUS` as `0` or `1`. Every
+  provider without a turn-status reporter — agy, Grok, Cursor and ACP —
+  refuses either value with `seat_status_unsupported`. Claude managed launches
   add inline `--settings` hooks only when it is `1`. A missing key keeps the
   released no-settings plan and trust digest. Set `AMQ_SEAT_STATUS=1` in
   `env_overlay` to opt in. The JSON contains only AMQ's hooks and does not
@@ -204,6 +204,13 @@ output, setup preview digests, plan digests, and trust digests do not change.
   its containment and identity checks. Apply warns when the live Claude is
   too old for the optional events in the authorized plan. Direct Reconcile
   adds optional events when the admitted Claude version supports them.
+  Codex uses the existing user-level co-op prompt and Stop hooks. Those hooks
+  must already be installed in `$CODEX_HOME/hooks.json` and approved in Codex
+  `/hooks`; without them Codex reports no seat status. Launch warns when the
+  entries are absent. The switch changes no hook bytes, hook trust, or
+  provider argv. Adding it changes `env_overlay` and the plan trust digest,
+  so the first unattended launch returns `untrusted_config_digest` until the
+  owner confirms the declaration.
 - `features` may request `seat_status_warning_v1`. With that feature,
   `observations[].warning` reports a turn-status activation failure. Without
   it, the field is absent so released strict readers keep the same result
@@ -281,9 +288,11 @@ AMQ executes this argv, without a shell:
 wrapper executable + wrapper args + resolved provider executable + provider args
 ```
 
-A wrapper must `exec` the provider when seat status is enabled. Hook ownership
-is bound to the process AMQ executes; a provider forked into a different PID
-cannot write hook activity.
+A wrapper must `exec` the provider when seat status is enabled. Claude hook
+ownership requires the exact provider process. Codex hook ownership requires
+the hook shell's parent to be the provider process. Under a Node without
+`process.execve`, `codex.js` starts Codex as a child, and seat status stays off
+for that seat.
 
 The wrapper path and arguments enter the plan, trust, subject, ticket, and
 command preview. An argument-carrier initial input stays the final

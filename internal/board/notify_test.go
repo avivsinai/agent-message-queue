@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
@@ -1625,7 +1626,7 @@ func TestNotifySuppressesReadinessDuringPendingSourceRefresh(t *testing.T) {
 	card := radarCard(head, "REVIEW_REQUIRED", "SUCCESS")
 	card.ReviewVerdicts = []ReviewVerdict{{
 		Seat: Participant{Session: "s1", Handle: "reviewer"}, Commit: head,
-		Verdict: format.ReviewVerdictGo, Created: radarNow.Add(-time.Minute), ResponseID: "go-pre-merge",
+		Verdict: boardcontract.ReviewVerdictGo, Created: radarNow.Add(-time.Minute), ResponseID: "go-pre-merge",
 	}}
 	model := Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow,
 		Columns: []ColumnView{{Cards: []Card{card}}}, Sources: []SourceView{{Name: "github", Status: StatusOK}}}
@@ -1666,7 +1667,7 @@ func TestNotifyRechecksReadinessHeadBeforeDelivery(t *testing.T) {
 			card := radarCard(head, "REVIEW_REQUIRED", "SUCCESS")
 			card.ReviewVerdicts = []ReviewVerdict{{
 				Seat: Participant{Session: "s1", Handle: "reviewer"}, Commit: head,
-				Verdict: format.ReviewVerdictGo, Created: radarNow.Add(-time.Minute), ResponseID: "go-pre-merge",
+				Verdict: boardcontract.ReviewVerdictGo, Created: radarNow.Add(-time.Minute), ResponseID: "go-pre-merge",
 			}}
 			model := Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow,
 				Columns: []ColumnView{{Cards: []Card{card}}}, Sources: []SourceView{{Name: "github", Status: StatusOK}}}
@@ -1733,7 +1734,7 @@ func TestWithheldReadinessDoesNotRetainUnrelatedIncident(t *testing.T) {
 	for _, number := range []string{"1965", "1966", "1965"} {
 		head := "1234567890123456789012345678901234567890"
 		card := radarCard(head, "APPROVED", "SUCCESS")
-		card.ReviewVerdicts = []ReviewVerdict{{Seat: Participant{Session: "s1", Handle: "reviewer"}, Commit: head, Verdict: format.ReviewVerdictGo, Created: radarNow.Add(-time.Minute), ResponseID: "go-" + number}}
+		card.ReviewVerdicts = []ReviewVerdict{{Seat: Participant{Session: "s1", Handle: "reviewer"}, Commit: head, Verdict: boardcontract.ReviewVerdictGo, Created: radarNow.Add(-time.Minute), ResponseID: "go-" + number}}
 		card.ID = "pr-" + number
 		card.Items[0].Ref.ID = "github.com/demo/project#" + number
 		card.Items[0].Evidence[0].URL = "https://github.com/demo/project/pull/" + number
@@ -1769,7 +1770,7 @@ func TestNotifyAMQRereviewGoesToEarlierReviewer(t *testing.T) {
 	card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
 	card.ReviewVerdicts = []ReviewVerdict{{
 		Seat: Participant{Session: "s1", Handle: "reviewer"}, Commit: headA,
-		Verdict: format.ReviewVerdictChangesRequested, Historical: true,
+		Verdict: boardcontract.ReviewVerdictChangesRequested, Historical: true,
 		Created: radarNow.Add(-time.Hour), ResponseID: "resp-vvzf",
 	}}
 	model := Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow,
@@ -1804,7 +1805,7 @@ func TestNotifyAMQRereviewUsesReviewerSession(t *testing.T) {
 	card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
 	card.ReviewVerdicts = []ReviewVerdict{{
 		Seat: Participant{Session: "s2", Handle: "reviewer"}, Commit: headA,
-		Verdict: format.ReviewVerdictChangesRequested, Historical: true,
+		Verdict: boardcontract.ReviewVerdictChangesRequested, Historical: true,
 		Created: radarNow.Add(-time.Hour), ResponseID: "resp-cross-session",
 	}}
 	model := Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow,
@@ -2222,7 +2223,7 @@ func TestNotifyBaseReviewerUsesLocalLeadFallback(t *testing.T) {
 	card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
 	card.ReviewVerdicts = []ReviewVerdict{{
 		Seat: Participant{Session: "", Handle: "reviewer"}, Commit: headA,
-		Verdict: format.ReviewVerdictChangesRequested, Historical: true,
+		Verdict: boardcontract.ReviewVerdictChangesRequested, Historical: true,
 		Created: radarNow.Add(-time.Hour), ResponseID: "resp-cross-session",
 	}}
 	model := Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow,
@@ -2255,7 +2256,7 @@ func TestNotifyBaseNotifierPreservesNamedSessionDelivery(t *testing.T) {
 	card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
 	card.ReviewVerdicts = []ReviewVerdict{{
 		Seat: Participant{Session: "s1", Handle: "reviewer"}, Commit: headA,
-		Verdict: format.ReviewVerdictChangesRequested, Historical: true,
+		Verdict: boardcontract.ReviewVerdictChangesRequested, Historical: true,
 		Created: radarNow.Add(-time.Hour), ResponseID: "resp-cross-session",
 	}}
 	model := Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow,
@@ -2308,7 +2309,7 @@ func TestNotifySameReviewerGetsOneNoticeAcrossNotifiers(t *testing.T) {
 	card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
 	card.ReviewVerdicts = []ReviewVerdict{{
 		Seat: Participant{Session: "s2", Handle: "reviewer"}, Commit: headA,
-		Verdict: format.ReviewVerdictChangesRequested, Historical: true,
+		Verdict: boardcontract.ReviewVerdictChangesRequested, Historical: true,
 		Created: radarNow.Add(-time.Hour), ResponseID: "resp-cross-session",
 	}}
 	model := Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow,
@@ -2348,7 +2349,7 @@ func TestNotifyLeadSharesBaseReviewerHandle(t *testing.T) {
 	card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
 	card.ReviewVerdicts = []ReviewVerdict{{
 		Seat: Participant{Session: "", Handle: "lead"}, Commit: headA,
-		Verdict: format.ReviewVerdictChangesRequested, Historical: true,
+		Verdict: boardcontract.ReviewVerdictChangesRequested, Historical: true,
 		Created: radarNow.Add(-time.Hour), ResponseID: "resp-cross-session",
 	}}
 	model := Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow,
@@ -2388,7 +2389,7 @@ func TestNotifyAtomicRemoteDeliveryRetiresAfterRestart(t *testing.T) {
 	card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
 	card.ReviewVerdicts = []ReviewVerdict{{
 		Seat: Participant{Session: "s2", Handle: "reviewer"}, Commit: headA,
-		Verdict: format.ReviewVerdictChangesRequested, Historical: true,
+		Verdict: boardcontract.ReviewVerdictChangesRequested, Historical: true,
 		Created: radarNow.Add(-time.Hour), ResponseID: "resp-cross-session",
 	}}
 	model := Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow,

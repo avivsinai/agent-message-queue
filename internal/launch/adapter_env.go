@@ -37,7 +37,7 @@ func validateSeatStatusProvider(env map[string]string, provider string) error {
 		return nil
 	}
 	switch provider {
-	case ClaudeProvider, PiProvider:
+	case ClaudeProvider, PiProvider, CodexProvider:
 		return nil
 	default:
 		return &SeatStatusUnsupportedError{Provider: provider}

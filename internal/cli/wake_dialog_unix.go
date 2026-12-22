@@ -821,6 +821,20 @@ func runWakeInstallDialogHook(args []string) error {
 	if err != nil {
 		return fmt.Errorf("resolve the amq binary for the dialog hook: %w", err)
 	}
+	var version dialogguard.ClaudeVersion
+	known := false
+	var probeErr error
+	if claudeOn {
+		version, known, probeErr = dialogguard.ProbeClaudeVersion()
+		if probeErr != nil && !dialogguard.ClaudeProbeMayInstallBase(probeErr) {
+			return fmt.Errorf("cannot verify Claude version for dialog hooks: %w; run the command again", probeErr)
+		}
+		if !known {
+			if err := writeStdout("PostToolUseFailure and SubagentStop are not added: %v; existing entries stay\n", probeErr); err != nil {
+				return err
+			}
+		}
+	}
 	if codexOn {
 		if err := installCodexDialogHook(bin, *dryRun); err != nil {
 			return err
@@ -834,7 +848,7 @@ func runWakeInstallDialogHook(args []string) error {
 	if !claudeOn {
 		return nil
 	}
-	hooks := dialogguard.ClaudeHooks(bin, dialogguard.ClaudeEventsFor(dialogguard.InstalledClaudeVersion()))
+	hooks := dialogguard.ClaudeHooks(bin, dialogguard.ClaudeEventsFor(version, known))
 	if *dryRun {
 		return printDialogHooks(hooks)
 	}
