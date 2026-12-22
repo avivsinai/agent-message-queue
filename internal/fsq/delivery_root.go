@@ -12,8 +12,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-
-	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 const deliveryRootChangedRemedy = "re-run the command against the current root"
@@ -226,7 +224,7 @@ func (r *DeliveryRoot) FileInfo() os.FileInfo {
 // the authorized root. The before/open/after identity checks prevent a child
 // swapped during validation from redirecting later writes through a symlink.
 func (r *DeliveryRoot) OpenOrCreateDirectChild(name string, perm os.FileMode) (*DeliveryRoot, error) {
-	release, guardErr := zapfence.Guard(r.queueBase())
+	release, guardErr := guardWrite(r.queueBase())
 	if guardErr != nil {
 		return nil, guardErr
 	}
@@ -262,7 +260,7 @@ func (r *DeliveryRoot) OpenOrCreateDirectChild(name string, perm os.FileMode) (*
 // and fails if the name already exists. Session create uses this so a racing
 // creator cannot silently open an existing session.
 func (r *DeliveryRoot) CreateDirectChildExclusive(name string, perm os.FileMode) (*DeliveryRoot, error) {
-	release, guardErr := zapfence.Guard(r.queueBase())
+	release, guardErr := guardWrite(r.queueBase())
 	if guardErr != nil {
 		return nil, guardErr
 	}
@@ -310,7 +308,7 @@ func (r *DeliveryRoot) CreateDirectChildExclusive(name string, perm os.FileMode)
 // uses the platform's no-replace primitive, so even an uncooperative racing
 // creator can never be overwritten.
 func (r *DeliveryRoot) PublishInitializedDirectChildExclusive(name string, perm os.FileMode, initialize func(*DeliveryRoot) error) (*DeliveryRoot, error) {
-	release, guardErr := zapfence.Guard(r.queueBase())
+	release, guardErr := guardWrite(r.queueBase())
 	if guardErr != nil {
 		return nil, guardErr
 	}
@@ -728,7 +726,7 @@ const (
 // reported as a plain error: nothing is committed at a leaf yet, so the
 // caller's staging cleanup still applies.
 func (r *DeliveryRoot) mkdirAllSynced(mode durability, dirs ...string) error {
-	release, guardErr := zapfence.Guard(r.queueBase())
+	release, guardErr := guardWrite(r.queueBase())
 	if guardErr != nil {
 		return guardErr
 	}
@@ -844,7 +842,7 @@ func (r *DeliveryRoot) CreateExclusiveFile(relPath string, data []byte, perm os.
 // CreateExclusiveStream streams and syncs a new file below the pinned root.
 // As with CreateExclusiveFile, the caller owns parent directory sync.
 func (r *DeliveryRoot) CreateExclusiveStream(relPath string, perm os.FileMode, write func(io.Writer) error) error {
-	release, guardErr := zapfence.Guard(r.queueBase())
+	release, guardErr := guardWrite(r.queueBase())
 	if guardErr != nil {
 		return guardErr
 	}
@@ -1039,7 +1037,7 @@ func (r *DeliveryRoot) WriteHeartbeatFile(dir, filename string, data []byte, per
 // replaces an existing final name; callers that use content-addressed names
 // must treat os.ErrExist as a collision or an explicit idempotence decision.
 func (r *DeliveryRoot) WriteFileExclusive(dir, filename string, data []byte, perm os.FileMode) (string, error) {
-	release, err := zapfence.Guard(r.queueBase())
+	release, err := guardWrite(r.queueBase())
 	if err != nil {
 		return "", err
 	}
@@ -1072,7 +1070,7 @@ func (r *DeliveryRoot) WriteFileExclusive(dir, filename string, data []byte, per
 // wraps os.ErrExist and the existing file is untouched. The caller
 // supplies dir that already exists; the write never creates directories.
 func (r *DeliveryRoot) WriteFileWholeExclusive(dir, filename string, data []byte, perm os.FileMode) error {
-	release, err := zapfence.Guard(r.queueBase())
+	release, err := guardWrite(r.queueBase())
 	if err != nil {
 		return err
 	}
@@ -1168,7 +1166,7 @@ func (r *DeliveryRoot) ScanDirNames(name string, visit func(string) error) error
 // the file NAME is as durable as the record. See ensureLedgerDirDurability.
 // On any error the return value is unspecified.
 func (r *DeliveryRoot) AppendLedgerLine(dir, filename string, data []byte) (created bool, err error) {
-	release, guardErr := zapfence.Guard(r.queueBase())
+	release, guardErr := guardWrite(r.queueBase())
 	if guardErr != nil {
 		return false, guardErr
 	}
@@ -1307,7 +1305,7 @@ func (r *DeliveryRoot) Stat(name string) (os.FileInfo, error) {
 
 // Remove removes a root-relative path through the pinned capability.
 func (r *DeliveryRoot) Remove(name string) error {
-	release, err := zapfence.Guard(r.queueBase())
+	release, err := guardWrite(r.queueBase())
 	if err != nil {
 		return err
 	}
@@ -1390,7 +1388,7 @@ func (r *DeliveryRoot) RemoveDLQEnvelopeLock(agent, filename string) error {
 // handle lock is released by the kernel on close or process crash, so no stale
 // O_EXCL sentinel can block a later recovery. Only a purge removes it.
 func (r *DeliveryRoot) WithDLQEnvelopeLock(agent, filename string, fn func(*DeliveryRoot) error) error {
-	release, guardErr := zapfence.Guard(r.queueBase())
+	release, guardErr := guardWrite(r.queueBase())
 	if guardErr != nil {
 		return guardErr
 	}

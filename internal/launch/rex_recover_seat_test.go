@@ -114,6 +114,7 @@ func (f *rexRecoveryFixture) acknowledge(t *testing.T, handle, block string) {
 	for k, v := range ticket.TargetEnv {
 		env = append(env, k+"="+v)
 	}
+	env = append(env, executionTestIdentity(ticket.SessionRoot, f.request.ProjectRoot, handle)...)
 	envelope := ExecutionEnvelope{Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable,
 		ProviderExecutable: ticket.ProviderExecutable, TargetArgv: ticket.TargetArgv, Environment: env, Execution: ticket.Execution}
 	if ticket.Provider == CodexProvider && ticket.PreSpawnAcquire {

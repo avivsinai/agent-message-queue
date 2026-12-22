@@ -9,6 +9,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
+	"github.com/avivsinai/agent-message-queue/internal/remote/buzzevent"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
 
@@ -38,7 +39,7 @@ func TestTerminalApprovalCannotCrossIntoNoPromptMode(t *testing.T) {
 	}
 	retry := externalExpiryCall("terminal-approval-2")
 	verified := false
-	auth, err := s.PrepareExternal(retry, testTime.Add(5*time.Second), func(Request, dialog.Request, nostr.Event, time.Time, time.Time) error {
+	auth, err := s.PrepareExternal(retry, testTime.Add(5*time.Second), func(Request, dialog.Request, buzzevent.Event, time.Time, time.Time) error {
 		verified = true
 		return nil
 	})
@@ -56,7 +57,7 @@ func TestExternalApprovalExpiryUsesTransactionClock(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := newTestStore(t)
 			call := externalExpiryCall("external-expiry-1")
-			first, err := s.PrepareExternal(call, testTime, func(Request, dialog.Request, nostr.Event, time.Time, time.Time) error { return nil })
+			first, err := s.PrepareExternal(call, testTime, func(Request, dialog.Request, buzzevent.Event, time.Time, time.Time) error { return nil })
 			if err != nil || first.Decision != gate.Ask {
 				t.Fatalf("first external request = %+v, %v", first, err)
 			}
@@ -92,7 +93,7 @@ func TestExternalApprovalExpiryUsesTransactionClock(t *testing.T) {
 					Event: event.ID.Hex(), SignedEvent: raw, ReceivedAt: created, Agent: "agent", Channel: "channel", PostEvent: post}); err != nil || !won {
 					t.Fatalf("signed answer = %t, %v", won, err)
 				}
-				auth, err := s.PrepareExternal(retry, testTime.Add(2*time.Second), func(Request, dialog.Request, nostr.Event, time.Time, time.Time) error { return nil })
+				auth, err := s.PrepareExternal(retry, testTime.Add(2*time.Second), func(Request, dialog.Request, buzzevent.Event, time.Time, time.Time) error { return nil })
 				if err != nil || auth.Decision != gate.Allow {
 					t.Fatalf("signed retry = %+v, %v", auth, err)
 				}
@@ -102,7 +103,7 @@ func TestExternalApprovalExpiryUsesTransactionClock(t *testing.T) {
 				retry = externalExpiryCall("external-expiry-3")
 			}
 			afterExpiry := first.ExpiresAt.Add(time.Nanosecond)
-			auth, err := s.PrepareExternal(retry, afterExpiry, func(Request, dialog.Request, nostr.Event, time.Time, time.Time) error { return nil })
+			auth, err := s.PrepareExternal(retry, afterExpiry, func(Request, dialog.Request, buzzevent.Event, time.Time, time.Time) error { return nil })
 			if err != nil || auth.Decision == gate.Allow {
 				t.Fatalf("expired retry = %+v, %v", auth, err)
 			}

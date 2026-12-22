@@ -24,8 +24,13 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/chatwatch"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
+
+func init() {
+	zapfence.Register()
+}
 
 var version = "dev"
 var errRestartRequired = errors.New("configuration change requires a companion restart")

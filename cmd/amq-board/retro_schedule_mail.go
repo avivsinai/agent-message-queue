@@ -55,8 +55,8 @@ func (m retroScheduleCLIMailbox) SendRetro(ctx context.Context, label string) er
 	_, err := m.run.RunLimited(ctx, m.dir, []string{
 		"amq", "send", "--root", m.root, "--me", sender, "--to", "user",
 		"--kind", "status", "--priority", "low", "--notify", "wake",
-		"--subject", "Your 2-week retro is ready", "--labels", label,
-		"--body", "Your 2-week retro is ready. Open Work > Retro on the board.", "--json",
+		"--subject", "Your weekly retro is ready", "--labels", label,
+		"--body", "Your weekly retro is ready. Open Work > Retro on the board.", "--json",
 	}, 1<<20)
 	return err
 }

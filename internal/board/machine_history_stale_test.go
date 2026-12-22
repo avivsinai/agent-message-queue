@@ -10,8 +10,8 @@ import (
 
 func TestMachineHistoryHealthyPublicationWithinCadence(t *testing.T) {
 	view := machineHistoryFixture(t)
-	model := WithMachineHistorySnapshot(Model{labelKey: testLabelKey, GeneratedAt: view.SourceTime, UsageState: "ready"}, &view)
-	model = WithMachineHistoryPublication(model, view.SourceTime.Add(-5*time.Minute), "")
+	model := WithMachineHistorySnapshot(Model{labelKey: testLabelKey, GeneratedAt: view.SourceTime.Add(10 * time.Minute), UsageState: "ready"}, &view)
+	model = WithMachineHistoryPublication(model, view.SourceTime.Add(5*time.Minute), "")
 	history := machineHistoryFields(model)
 	if history.Stale || history.PublishedAgeSeconds == nil || *history.PublishedAgeSeconds != 300 {
 		t.Fatalf("healthy idle publication = %+v", history)
@@ -24,6 +24,21 @@ func TestMachineHistoryHealthyPublicationWithinCadence(t *testing.T) {
 	}
 	if !strings.Contains(html, "Usage 5 min old.") {
 		t.Fatal("healthy publication age is missing")
+	}
+	if history.SourceTime == nil || !history.SourceTime.Equal(view.SourceTime.Add(5*time.Minute)) || history.To == nil || !history.To.Equal(view.SourceTime.Add(5*time.Minute)) {
+		t.Fatalf("healthy publication did not advance the history window: %+v", history)
+	}
+}
+
+func TestMachineHistoryReadFailureKeepsDocumentWindow(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	document := usage.HistoryViewSnapshot{Schema: usage.HistoryViewSchema, SourceTime: now.Add(-2 * time.Hour), Pass: completeHistoryPass(now.Add(-2 * time.Hour))}
+	model := WithMachineHistorySnapshot(Model{labelKey: testLabelKey, GeneratedAt: now, UsageState: "ready"}, &document)
+	model = WithMachineHistoryStatus(model, true, true)
+	model = WithMachineHistoryPublication(model, now.Add(-time.Minute), "")
+	history := machineHistoryFields(model)
+	if history.To == nil || !history.To.Equal(document.SourceTime) || history.PublishedAgeSeconds == nil || *history.PublishedAgeSeconds != 7200 {
+		t.Fatalf("healthy publication replaced a failed document window: %+v", history)
 	}
 }
 
@@ -70,16 +85,22 @@ func TestMachineHistoryPublicationReachesHTMLAndText(t *testing.T) {
 	if history.PublishedAgeSeconds == nil || *history.PublishedAgeSeconds != 2400 || history.PublishedAt == nil || !history.PublishedAt.Equal(now.Add(-10*time.Second)) {
 		t.Fatalf("failed write confused data age with attempt time: %+v", history)
 	}
+	if history.To == nil || !history.To.Equal(oldDocument.SourceTime) {
+		t.Fatalf("failed write advanced the history window: %+v", history)
+	}
 	if html = renderedMachineHistory(t, model); !strings.Contains(html, "Usage 40 min old, STALE.") {
 		t.Fatalf("failed write did not use the retained data age: %s", html)
 	}
 	model = WithMachineHistoryPublication(model, now, "")
 	history = machineHistoryFields(model)
-	if history.Stale || history.PublicationErrorCode != "" || history.State != "partial" {
+	if history.Stale || history.PublicationErrorCode != "" || history.State != "last complete" {
 		t.Fatalf("fresh publication retained stale state: %+v", history)
 	}
 	if history.PublishedAt == nil || !history.PublishedAt.Equal(now) {
 		t.Fatalf("publication timestamp was not refreshed: %+v", history.PublishedAt)
+	}
+	if history.To == nil || !history.To.Equal(now) {
+		t.Fatalf("healthy recovery did not advance the window: %+v", history)
 	}
 	withoutCache := WithMachineHistoryStatus(Model{labelKey: testLabelKey, GeneratedAt: now, UsageState: "ready"}, true, true)
 	withoutCache = WithMachineHistoryPublication(withoutCache, now.Add(-3*time.Minute), "history_write")

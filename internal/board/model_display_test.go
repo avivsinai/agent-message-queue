@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 )
 
 func TestDeclaredModelLabelRules(t *testing.T) {
@@ -36,6 +39,69 @@ func TestDeclaredModelLabelRules(t *testing.T) {
 				t.Fatalf("model label = %q, want %q", got, test.want)
 			}
 		})
+	}
+}
+
+func TestTeamOrgModelLabelUsesObservationWithoutDeclaration(t *testing.T) {
+	page := TeamSessionPage{Session: "alpha", Agents: []teamAgentFace{{
+		Handle: "coder", Role: "coder", ObservedModel: &ObservedModel{Model: "claude-opus-5-5"},
+	}}}
+	updateSeatModelLabels(&page, "")
+	org := buildTeamOrg(Model{TeamPage: TeamViewPage{Sessions: []TeamSessionPage{page}}})
+	if org == nil || len(org.Teams) != 1 || len(org.Teams[0].Coders) != 1 {
+		t.Fatalf("chart coder is missing: %+v", org)
+	}
+	coder := org.Teams[0].Coders[0]
+	// Review finding: user report on the v0.288.0 board: a chart card said "model not recorded" while Details showed the seat's observed model.
+	if coder.Model != "" {
+		t.Fatalf("chart model = %q, want empty without a declaration", coder.Model)
+	}
+	if got, want := coder.ModelLabel, "claude-opus-5-5"; got != want {
+		t.Fatalf("chart model label = %q, want observed model %q", got, want)
+	}
+	// Review finding: PR #2837 review item 6: static Team and List views drop the observed model label.
+	rows, _ := buildTeamListRows(Model{}, org)
+	if len(rows) != 1 || rows[0].Model != "claude-opus-5-5" {
+		t.Errorf("List model label = %+v, want observed model", rows)
+	}
+	var html strings.Builder
+	m := Model{TeamPage: TeamViewPage{Sessions: []TeamSessionPage{page}, Org: org}}
+	if err := WriteHTML(&html, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(html.String(), `<span class="team-org-model">claude-opus-5-5</span>`) {
+		t.Error("static Team chart drops the observed model label")
+	}
+}
+
+// Review finding: PR #2837: the coordinator card said "model not recorded" for an observed coordinator, because Team sessions never list the coordinator.
+func TestTeamOrgCoordinatorUsesObservedModel(t *testing.T) {
+	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	root := t.TempDir()
+	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
+	hub := RosterEntry{Session: "alpha", Handle: "hub", Role: "coordinator", StartedAt: at.Add(-time.Hour)}
+	snapshot := Snapshot{BaseRoot: root, ModelObservations: []usage.ModelObservation{{
+		Session: "alpha", Handle: "hub", Harness: usage.Claude, ConversationID: "native-1", At: at.Add(-time.Minute), Model: "claude-opus-5-5",
+	}}, Input: Input{Results: []NamedResult{{Result: Result{
+		Status: StatusOK, ObservedAt: at, Roster: []RosterEntry{hub},
+		AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "alpha"}}, Conversations: []Conversation{{
+			Session: "alpha", Handle: "hub", Provider: usage.Claude, ID: "native-1", State: "ready",
+		}}},
+	}}}}}
+	m := Model{BaseRoot: root, GeneratedAt: at, Config: DefaultConfig(), Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{{RosterEntry: hub}}}}}
+	snapshot.fillTeam(&m)
+	if m.TeamPage.Org == nil || m.TeamPage.Org.Root == nil {
+		t.Fatalf("coordinator is missing: %+v", m.TeamPage.Org)
+	}
+	if root := m.TeamPage.Org.Root; root.Model != "" || root.ModelLabel != "claude-opus-5-5" {
+		t.Errorf("coordinator model = %q, label = %q, want only the observed label", root.Model, root.ModelLabel)
+	}
+	var html strings.Builder
+	if err := WriteHTML(&html, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(html.String(), "Head of the fleet · hub · claude-opus-5-5 · alpha") {
+		t.Error("static Coordinator details drop the observed model label")
 	}
 }
 
