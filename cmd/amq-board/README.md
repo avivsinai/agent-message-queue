@@ -829,9 +829,10 @@ generation-bound pi-bridge `doorbell_delivery` evidence, the Floor row shows
 `queued behind current turn`, `claimed, start unobserved`, or
 `doorbell turn running` with the measured age source (`enqueued`,
 `oldest unread`, `started`, or `last updated`) and a read-only `amq wake check` inspection
-action for named sessions; an otherwise quiet seat with a proven `queued` or
-`turn_running` doorbell is not offered for idle work, while dialog,
-model-error, and limit states retain their precedence.
+action for named sessions. A `held` delivery shows its cause and remedy with
+the oldest unread age; it is not active delivery work. An otherwise quiet seat
+with a proven `queued` or `turn_running` doorbell is not offered for idle work,
+while dialog, model-error, and limit states retain their precedence.
 
 ## Team
 

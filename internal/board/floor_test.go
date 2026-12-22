@@ -600,6 +600,23 @@ func TestDoorbellDeliveryRendersOnFloorAndPreservesStatePrecedence(t *testing.T)
 	if running != "doorbell turn running (started <1 min ago)" {
 		t.Fatalf("running summary = %q", running)
 	}
+	held := base
+	held.DoorbellDelivery = &DoorbellDelivery{
+		State: "held", ObservedAt: now.Add(-150 * time.Minute).Format(time.RFC3339Nano),
+		AgeSource: "oldest_unread", Summary: "another pi program owns this handle; close one of the two programs",
+	}
+	heldStation := newStation(&Model{}, held, false, now, cfg, now)
+	if heldStation.DoorbellDelivery == nil || heldStation.DoorbellDelivery.Summary == "" {
+		t.Fatalf("held delivery = %+v", heldStation.DoorbellDelivery)
+	}
+	heldSummary := doorbellDeliverySummary(held.DoorbellDelivery, now)
+	if !strings.Contains(heldSummary, "another pi program owns this handle") || !strings.Contains(heldSummary, "oldest unread 2 h ago") {
+		t.Fatalf("held summary = %q", heldSummary)
+	}
+	held.modelError = "provider timeout"
+	if got := newStation(&Model{}, held, false, now, cfg, now); got.State != StationModelError {
+		t.Fatalf("held delivery suppressed model error: %q", got.State)
+	}
 
 	// Dialog, model-error, and limit states retain their precedence alongside doorbell evidence.
 	withDialog := base
