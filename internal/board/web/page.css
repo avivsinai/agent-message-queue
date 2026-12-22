@@ -68,8 +68,11 @@ button,input,select,textarea{font:inherit;color:inherit}
 .main-col{min-width:0;display:flex;flex-direction:column}
 .topbar{position:sticky;top:0;z-index:10;display:flex;align-items:center;gap:10px;padding:10px 40px;background:rgba(238,242,240,.94);border-bottom:1px solid var(--rule);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
 /* Keep scroll targets and focused controls below the sticky bar.
-   The bar is up to 87px high when it shows an update failure. */
-@media screen and (min-width: 601px) { html { scroll-padding-top: 96px; } }
+   The bar is up to 75px high, or 140px in a narrow window that shows both a registered passkey and an update failure. */
+@media screen and (min-width: 601px) {
+  html { scroll-padding-top: 96px; }
+  .topbar .answer-note { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
 .topbar .spacer{flex:1}
 .btn.menu-btn,.top-brand{display:none}
 .mcount{min-width:22px;padding:0 6px;border-radius:999px;background:var(--teal);color:#fff;font-size:13px;font-weight:700;line-height:20px;text-align:center}
@@ -163,8 +166,8 @@ h2.section .aside{font-weight:400;color:var(--muted);font-size:15px;margin-left:
   .sidebar{position:fixed;inset:0 auto 0 0;width:min(300px,86vw);height:100%;z-index:40;transform:translateX(-100%);visibility:hidden;transition:transform .22s var(--ease),visibility 0s linear .22s}
   .app.nav-open .sidebar{transform:none;visibility:visible;transition:transform .22s var(--ease)}
   .app.nav-open .scrim{display:block;position:fixed;inset:0;z-index:35;background:rgba(22,48,43,.45)}
-  .btn.menu-btn{display:inline-flex}
-  .top-brand{display:inline-flex;align-items:center;gap:8px;color:var(--ink);text-decoration:none;font-weight:700}
+  .btn.menu-btn{display:inline-flex;flex:none;white-space:nowrap;overflow-wrap:normal}
+  .top-brand{display:inline-flex;align-items:center;gap:8px;color:var(--ink);text-decoration:none;font-weight:700;flex:none;white-space:nowrap}
   .top-brand svg{width:26px;height:26px}
   .org-work.is-panel-open{grid-template-columns:minmax(0,1fr)}
   .org-panel{position:static;max-height:none}
