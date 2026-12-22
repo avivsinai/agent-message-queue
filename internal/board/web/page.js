@@ -202,14 +202,15 @@
     permissionFilter = valid ? kind : "all";
     bar.hidden = false;
     buttons.forEach(function (button) { button.setAttribute("aria-pressed", String(button.dataset.permissionFilter === permissionFilter)); });
+    var rows = Array.prototype.slice.call(view.querySelectorAll("[data-permission-kind]"));
     var shown = 0;
-    Array.prototype.forEach.call(view.querySelectorAll("[data-permission-kind]"), function (row) {
+    rows.forEach(function (row) {
       var visible = permissionFilter === "all" || row.dataset.permissionKind === permissionFilter;
       row.hidden = !visible;
       if (visible) { shown++; }
     });
     var empty = view.querySelector("[data-permission-empty]");
-    if (empty) { empty.hidden = shown !== 0; }
+    if (empty) { empty.hidden = rows.length === 0 || shown !== 0; }
   }
   async function runRetro(button) {
     var view = button.closest(".view"), result = view.querySelector("[data-retro-result]");

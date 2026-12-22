@@ -284,7 +284,7 @@ dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .cmd-label { display: grid; gap: .5rem; color: var(--muted); flex: 1 1 18rem; min-width: 0; font-size: .875rem; }
 textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: .75rem; line-height: 1.5; padding: .75rem; }
 .empty { padding: 2rem 1.5rem; }
-.empty h2 { font-weight: 500; font-size: 1rem; line-height: 1.5; max-width: 60ch; }
+.empty h2 { max-width: 60ch; margin-inline: auto; font-weight: 500; font-size: 1rem; line-height: 1.5; }
 .empty p { color: var(--muted); margin-top: .75rem; }
 .filter-result { padding-block: 1.5rem; color: var(--muted); }
 .clear-search { margin-left: .5rem; }
