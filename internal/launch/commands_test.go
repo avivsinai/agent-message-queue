@@ -85,7 +85,6 @@ func TestTypedExecutionOptionsRoundTripAndSingleCoopExec(t *testing.T) {
 	options := &PrepareExecutionOptions{
 		RequireWake: true, NoGitignore: true, Named: true, WakeMode: "enabled",
 		InjectorMode: "raw", InjectorVia: "/opt/amq/injector", InjectorArgs: []string{"--fixed", "value with space"},
-		SymphonyEvents: []string{"after_create", "before_run", "after_run", "before_remove"}, SymphonyWorkspaceKey: "workspace-7",
 	}
 	_, root := openTestRoot(t)
 	plan := validPlan()
@@ -108,14 +107,13 @@ func TestTypedExecutionOptionsRoundTripAndSingleCoopExec(t *testing.T) {
 		{"--me", "codex"},
 		{"--wake-inject-mode", "raw"},
 		{"--wake-inject-via", "/opt/amq/injector"},
-		{"--managed-symphony-workspace-key", "workspace-7"},
 	} {
 		at := indexOf(argv, pair[0])
 		if at < 0 || at+1 >= len(argv) || argv[at+1] != pair[1] {
 			t.Fatalf("%s transport in %#v, want %q", pair[0], argv, pair[1])
 		}
 	}
-	if countArg(argv, "--wake-inject-arg") != 2 || countArg(argv, "--managed-symphony-event") != 4 {
+	if countArg(argv, "--wake-inject-arg") != 2 {
 		t.Fatalf("repeatable options were not lossless: %#v", argv)
 	}
 	if !slices.Contains(argv, "--require-wake") || !slices.Contains(argv, "--no-gitignore") || slices.Contains(argv, "--session") {

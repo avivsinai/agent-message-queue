@@ -212,7 +212,6 @@ func (cwd WorkingDirectoryV1) validate() error {
 func (options ExecutionOptionsV1) validate() error {
 	return internallaunch.ValidatePrepareExecutionOptionsGrammar(toInternalExecutionOptions(options), internallaunch.PrepareExecutionOptionsPresence{
 		Injector: options.Wake.Injector != nil,
-		Symphony: options.Integrations.Symphony != nil,
 	})
 }
 

@@ -40,7 +40,6 @@ func dispatchViewFixture() Model {
 		PublishedAt: now,
 		ConfirmedAt: now,
 		Config:      DefaultConfig(),
-		Projects:    emptyProjectSet("empty"),
 		Roster: []RosterSession{
 			{
 				Session: "",
@@ -298,7 +297,7 @@ func TestDispatchMoveScopesSeatsAndRefusesAmbiguousSession(t *testing.T) {
 	}
 	model := Model{
 		Schema: Schema, Version: "test", GeneratedAt: now, PublishedAt: now, ConfirmedAt: now,
-		Config: DefaultConfig(), Projects: emptyProjectSet("empty"),
+		Config: DefaultConfig(),
 		Roster: []RosterSession{
 			{Session: "", Agents: []RosterAgent{{RosterEntry: RosterEntry{Handle: "solo"}}}},
 			{Session: "sess-a", Agents: []RosterAgent{{RosterEntry: RosterEntry{Handle: "agy"}}, {RosterEntry: RosterEntry{Handle: "worker"}}}},
@@ -397,7 +396,7 @@ func TestDispatchPageLimitsControlsToReadyAndInProgressStages(t *testing.T) {
 	reviewCard := Card{ID: "bead:proj-review", Title: "Review", Authority: "beads", Stage: StageInReview, Owners: []Owner{{Kind: OwnerAgent, Handle: "agy"}}, Refs: []Ref{{Kind: RefBead, ID: "proj-review"}}}
 	model := Model{
 		Schema: Schema, Version: "test", GeneratedAt: now, PublishedAt: now, ConfirmedAt: now,
-		Config: DefaultConfig(), Projects: emptyProjectSet("empty"),
+		Config: DefaultConfig(),
 		Roster: []RosterSession{{Session: "", Agents: []RosterAgent{{RosterEntry: RosterEntry{Handle: "agy"}}}}},
 		Columns: []ColumnView{
 			{ID: ColumnUnclaimed, Cards: []Card{readyCard, backlogCard}},

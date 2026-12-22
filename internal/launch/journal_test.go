@@ -19,7 +19,6 @@ func TestLaunchJournalRequiresLeaseAndClearsOnlyExactRecord(t *testing.T) {
 	plan.Agents[0].Execution = &PrepareExecutionOptions{
 		RequireWake: true, NoGitignore: true, WakeMode: "enabled",
 		InjectorMode: "raw", InjectorVia: "/opt/amq/inject", InjectorArgs: []string{"send"},
-		SymphonyEvents: []string{"after_create", "before_run", "after_run", "before_remove"}, SymphonyWorkspaceKey: "team-17",
 	}
 	digest, err := plan.SemanticDigest()
 	if err != nil {

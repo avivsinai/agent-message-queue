@@ -260,16 +260,14 @@ type PlannedWrite struct {
 }
 
 type PrepareExecutionOptions struct {
-	RequireWake          bool     `json:"require_wake"`
-	NoGitignore          bool     `json:"no_gitignore"`
-	Named                bool     `json:"named,omitempty"`
-	WakeMode             string   `json:"wake_mode"`
-	AuditReason          string   `json:"audit_reason,omitempty"`
-	InjectorMode         string   `json:"injector_mode,omitempty"`
-	InjectorVia          string   `json:"injector_via,omitempty"`
-	InjectorArgs         []string `json:"injector_args,omitempty"`
-	SymphonyEvents       []string `json:"symphony_events,omitempty"`
-	SymphonyWorkspaceKey string   `json:"symphony_workspace_key,omitempty"`
+	RequireWake  bool     `json:"require_wake"`
+	NoGitignore  bool     `json:"no_gitignore"`
+	Named        bool     `json:"named,omitempty"`
+	WakeMode     string   `json:"wake_mode"`
+	AuditReason  string   `json:"audit_reason,omitempty"`
+	InjectorMode string   `json:"injector_mode,omitempty"`
+	InjectorVia  string   `json:"injector_via,omitempty"`
+	InjectorArgs []string `json:"injector_args,omitempty"`
 }
 
 type PrepareParticipant struct {
@@ -1444,7 +1442,6 @@ func clonePrepareExecutionOptions(options *PrepareExecutionOptions) *PrepareExec
 	}
 	cloned := *options
 	cloned.InjectorArgs = slices.Clone(options.InjectorArgs)
-	cloned.SymphonyEvents = slices.Clone(options.SymphonyEvents)
 	return &cloned
 }
 

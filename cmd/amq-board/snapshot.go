@@ -511,7 +511,6 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 		nextUnrecordedMemo.checkedAt = now
 	}
 	acquisition.Input.Results = r.withWatcherHealth(acquisition.Input.Results)
-	acquisition.ProjectsDigest = store.ReadProjectsDigest(ctx)
 	if ctx.Err() != nil {
 		return board.Snapshot{}, ctx.Err()
 	}

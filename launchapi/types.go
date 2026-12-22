@@ -70,6 +70,7 @@ const (
 	InjectorClaudeNative InjectorMode = "claude-native"
 )
 
+// SymphonyEvent is retained only for launchapi v1 JSON wire compatibility; Symphony integration was removed.
 type SymphonyEvent string
 
 const (
@@ -154,6 +155,7 @@ type WakeOptionsV1 struct {
 }
 
 type IntegrationsV1 struct {
+	// Symphony is accepted on JSON unmarshal for launchapi v1 wire compatibility and ignored; Symphony integration was removed.
 	Symphony *SymphonyOptionsV1 `json:"symphony,omitempty"`
 }
 
@@ -163,6 +165,7 @@ type InjectorOptionsV1 struct {
 	Args []string     `json:"args,omitempty"`
 }
 
+// SymphonyOptionsV1 is retained only for launchapi v1 JSON wire compatibility; Symphony integration was removed.
 type SymphonyOptionsV1 struct {
 	Events       []SymphonyEvent `json:"events"`
 	WorkspaceKey string          `json:"workspace_key,omitempty"`

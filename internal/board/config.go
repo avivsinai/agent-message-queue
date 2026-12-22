@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
@@ -242,7 +243,7 @@ func readRawConfig(path string, warn func(string, ...any)) (rawConfig, bool) {
 func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ...any)) {
 	if raw.Title != nil {
 		title := strings.TrimSpace(*raw.Title)
-		if !validProjectText(title) || utf8.RuneCountInString(title) > displayTitleLimit || hasDisplayControl(title) {
+		if title == "" || !utf8.ValidString(title) || utf8.RuneCountInString(title) > displayTitleLimit || strings.ContainsFunc(title, unicode.IsControl) || hasDisplayControl(title) {
 			warn("%s: key %q: title must be 1-%d characters with no control or formatting characters; this key ignored", path, "title", displayTitleLimit)
 		} else {
 			cfg.Board.DisplayTitle = title

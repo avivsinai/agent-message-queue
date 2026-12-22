@@ -2084,9 +2084,6 @@ func CanonicalExecutionOptions(options *PrepareExecutionOptions) PrepareExecutio
 	if len(canonical.InjectorArgs) == 0 {
 		canonical.InjectorArgs = nil
 	}
-	if len(canonical.SymphonyEvents) == 0 {
-		canonical.SymphonyEvents = nil
-	}
 	return canonical
 }
 
