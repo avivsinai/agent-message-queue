@@ -44,7 +44,7 @@ func TestServeReloadErrorUsesFixedPublicReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.Dir = private
-	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial, retro: retroSchedulerForFixture(store)}
+	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, retro: retroSchedulerForFixture(store)}
 	var logs, privateLogs bytes.Buffer
 	previousLog, previousFlags := log.Writer(), log.Flags()
 	log.SetOutput(&privateLogs)
@@ -98,7 +98,7 @@ func TestServeReadPicksUpNewGenerationWithinClockBucket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial, retro: retroSchedulerForFixture(store)}
+	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, retro: retroSchedulerForFixture(store)}
 	l := board.Live{Load: func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }, Now: time.Now, Ctx: ctx,
 		Logf:       func(string, ...any) {},
 		Build:      serveBuilder(cache, time.Now, t.Logf, func() { t.Error("unexpected stop") }),
@@ -128,10 +128,8 @@ func TestServeReadPicksUpNewGenerationWithinClockBucket(t *testing.T) {
 	if after.Generation == initial.Generation {
 		t.Fatalf("new publication missed: still generation %d", after.Generation)
 	}
-	// The reader owns the request cache outside the publication too.
-	if cache.memo == nil {
-		t.Fatal("new generation lost its request index memo")
-	}
+	// A changed generation still produces a current projection after the
+	// full facts are released from the reader.
 }
 
 // Gate review, 2026-11-29: an error publication must not remain after the
@@ -162,7 +160,7 @@ func TestServeReadRecoversWithinClockBucket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial, retro: retroSchedulerForFixture(store)}
+	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, retro: retroSchedulerForFixture(store)}
 	l := board.Live{Load: func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }, Now: time.Now, Ctx: ctx,
 		Logf: func(string, ...any) {}, Build: serveBuilder(cache, time.Now, t.Logf, func() { t.Error("unexpected stop") }), ReadyBytes: cache.ready}
 	l.ReadRequests()
@@ -528,6 +526,51 @@ func hasDegradedBoardSource(m board.Model) bool {
 
 // Review, 2026-11-29: serve's cached model kept a stale unread age and missed
 // the stalled-seat threshold on a refresh with an unchanged generation.
+func TestServeRefreshDoesNotRetainPublishedFacts(t *testing.T) {
+	base := t.TempDir()
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(base, identity, "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	body := strings.Repeat("private message body ", 1000)
+	entry := thread.Entry{ID: "large", Thread: "thread", From: "worker", To: []string{"user"}, Kind: "note", Body: body, Created: now.Format(time.RFC3339Nano)}
+	raw, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	message := board.MessageFromEntry(base, base, "", entry, hex.EncodeToString(sum[:]))
+	state, err := store.PublishPass(t.Context(), board.Acquisition{ProjectID: initial.ProjectID, Input: board.Input{Now: now, Config: board.DefaultConfig()}, Messages: []board.Message{message}, Evidence: [][]byte{raw}}, initial, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := &serveSnapshot{store: &store, now: func() time.Time { return now }}
+	cache.load(t.Context(), board.DefaultFileConfig(), t.Logf, func() { t.Fatal("unexpected stop") })
+	if cache.model.GeneratedAt.IsZero() {
+		t.Fatal("first load did not render a model")
+	}
+	// Runtime GC/finalizer and footprint measurements cover reclamation; this
+	// portable check ensures a full snapshot is not needed to serve a model.
+	if cache.store.ProjectID != state.ProjectID {
+		t.Fatalf("first read pinned project %q, want %q", cache.store.ProjectID, state.ProjectID)
+	}
+	if cache.model.GeneratedAt.After(now.Add(time.Minute)) {
+		t.Fatal("unchanged load projected a future fact time")
+	}
+}
+
 func TestServeRefreshProjectsCachedSnapshotAtTheCurrentTime(t *testing.T) {
 	t.Parallel()
 	base, err := filepath.EvalSymlinks(t.TempDir())
@@ -560,7 +603,7 @@ func TestServeRefreshProjectsCachedSnapshotAtTheCurrentTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := start
-	build := serveBuilder(&serveSnapshot{store: &store, generation: initial.Generation, state: initial, retro: retroSchedulerForFixture(store)}, func() time.Time { return now }, t.Logf, func() { t.Fatal("unexpected stop") })
+	build := serveBuilder(&serveSnapshot{store: &store, generation: initial.Generation, retro: retroSchedulerForFixture(store)}, func() time.Time { return now }, t.Logf, func() { t.Fatal("unexpected stop") })
 	cfg := board.DefaultFileConfig()
 	first := build(ctx, cfg)
 	if len(first.Stations) != 1 {

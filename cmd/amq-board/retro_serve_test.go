@@ -264,7 +264,7 @@ func TestRetroRunUsesFullOwnerWriteGuard(t *testing.T) {
 func TestServeLoadSyncsAndRendersStoredRetro(t *testing.T) {
 	store, initial := retroServeStore(t)
 	mail := &retroScheduleFakeMail{labels: map[string]bool{}}
-	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial,
+	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation,
 		retro: retroScheduleTestScheduler(newRetroScheduleStore(store.Dir), mail, nil)}
 	model := cache.load(context.Background(), board.DefaultFileConfig(), t.Logf, func() {})
 	if model.Retro == nil || model.Retro.View == nil || model.Retro.View.Requests != 1 || !model.RetroRunEnabled {
@@ -282,7 +282,7 @@ func TestServeLoadSyncsAndRendersStoredRetro(t *testing.T) {
 	if err := writeRetroScheduleJSON(newRetroScheduleStore(store.Dir).claimPath(), claim); err != nil {
 		t.Fatal(err)
 	}
-	cache = &serveSnapshot{store: &store, now: func() time.Time { return time.Now().AddDate(0, 0, 14) }, generation: initial.Generation, state: initial,
+	cache = &serveSnapshot{store: &store, now: func() time.Time { return time.Now().AddDate(0, 0, 14) }, generation: initial.Generation,
 		retro: retroScheduleTestScheduler(newRetroScheduleStore(store.Dir), mail, nil)}
 	model = cache.load(context.Background(), board.DefaultFileConfig(), t.Logf, func() {})
 	if model.Retro == nil || model.Retro.View == nil || model.Retro.View.Requests != 1 || !strings.Contains(model.Retro.Error, "Retro schedule did not run") {

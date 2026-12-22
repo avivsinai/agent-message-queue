@@ -2375,8 +2375,14 @@ func (s Snapshot) ProjectCheckCached(cfg Config, now time.Time, fresh Freshness,
 }
 
 func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fresh Freshness, memo *RequestMemo, obs *ObligationState, mode projectionMode) Model {
-	s = s.publicPictureView()
+	// Root identity is local to this projection. Parallel projections do not
+	// share it, and the next read observes a replaced project root.
+	return projectSnapshotWithIdentities(s, cfg, now, version, fresh, memo, obs, mode, newProjectIdentityCache())
+}
+
+func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, version string, fresh Freshness, memo *RequestMemo, obs *ObligationState, mode projectionMode, identities projectIdentityCache) Model {
 	checkOnly := mode == checkProjection
+	s = s.publicPictureView()
 	s = s.projectionSnapshot()
 	input := s.Input
 	measurements := make(map[string]time.Time, len(input.Results))
@@ -2576,7 +2582,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 			}
 			message.Derived = nil
 			card.Attachments = append(card.Attachments, Attachment{Message: message, Cancelled: s.ActionCancelled[key]})
-			card.Actions = append(card.Actions, messageActions(message)...)
+			card.Actions = append(card.Actions, messageActionsCached(message, identities)...)
 			card.Actions = append(card.Actions, newOwnerAction("Detach this evidence from this task", "amq-board", "detach", "--task", id, "--message", key))
 			operation := "cancel"
 			if s.ActionCancelled[key] {
@@ -2673,7 +2679,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 				}
 			}
 		}
-		s.relateAsks(m.Columns, unattached, input.Known)
+		s.relateAsks(m.Columns, unattached, input.Known, identities)
 	}
 	for i := range m.Columns {
 		sortCards(m.Columns[i].ID, m.Columns[i].Cards)
@@ -2712,7 +2718,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	s.attachAMQPRReviews(&m)
 	s.attachStoppedSeatUpdates(&m, memo)
 	if !checkOnly {
-		buildInbox(&m, s, s.AnswerReceipts, sessionPaths, peers, cfg, now, decidedWindow(cfg))
+		buildInbox(&m, s, s.AnswerReceipts, sessionPaths, peers, cfg, now, decidedWindow(cfg), identities)
 		s.attachModelHistoryReport(&m, now)
 	}
 	publicContainerReferences(&m)
@@ -2816,7 +2822,7 @@ func publicContainerAliases(aliases []string, labelKey []byte) []string {
 // The longest candidate in the bead vocabulary wins, so a mention of a
 // longer known id never names its prefix. A related ask is context only:
 // placement, counts, attachments, actions, and lifecycle stay as projected.
-func (s Snapshot) relateAsks(columns []ColumnView, asks []Message, known map[string]string) {
+func (s Snapshot) relateAsks(columns []ColumnView, asks []Message, known map[string]string, identities projectIdentityCache) {
 	type position struct{ column, card int }
 	byBead := map[string][]position{}
 	for i := range columns {
@@ -2851,7 +2857,7 @@ func (s Snapshot) relateAsks(columns []ColumnView, asks []Message, known map[str
 					}
 					linked[p] = true
 					t := Token{Ref: ref, Relation: string(RelationRelated), Basis: strings.ReplaceAll(ask.Kind, "_", " ") + ": " + cleanTitle(ask.Subject), Inferred: true}
-					if actions := messageActions(ask); len(actions) > 0 {
+					if actions := messageActionsCached(ask, identities); len(actions) > 0 {
 						t.Action = &actions[0]
 					}
 					card := &columns[p.column].Cards[p.card]
@@ -2885,10 +2891,14 @@ type Attachment struct {
 
 // messageActions preserves exact routing while refusing unsafe terminal text.
 func messageActions(message Message) []Action {
+	return messageActionsCached(message, projectIdentityCache{})
+}
+
+func messageActionsCached(message Message, identities projectIdentityCache) []Action {
 	if !validThread(message.Thread) || !validMessageID(message.ID) || hasControl(message.Root) || hasControl(message.Key) {
 		return nil
 	}
-	return []Action{newProjectAction(message.Root, message.Session, "", "Read exact thread", "amq", "thread", "--id", message.Thread, "--include-body", "--json")}
+	return []Action{newProjectActionCached(identities, message.Root, message.Session, "", "Read exact thread", "amq", "thread", "--id", message.Thread, "--include-body", "--json")}
 }
 
 // CheckDecisionUsable reports why the owner cannot answer or overrule m:
