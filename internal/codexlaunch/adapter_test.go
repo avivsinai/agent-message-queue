@@ -369,7 +369,7 @@ func TestMain(m *testing.M) {
 		_ = os.RemoveAll(sharedDaemonDirectory)
 		os.Exit(code)
 	}()
-	dir, err := os.MkdirTemp("/tmp", "amq-sd-")
+	dir, err := os.MkdirTemp("", "amq-sd-")
 	if err == nil {
 		sharedDaemonDirectory, err = filepath.EvalSymlinks(dir)
 	}
