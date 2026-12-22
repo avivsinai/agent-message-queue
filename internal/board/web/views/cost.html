@@ -10,6 +10,7 @@
   <section class="cost-summary{{if .ProjectSource}} plan-limits-card{{end}}">
       {{with .WindowNotice}}<p class="cost-note">{{.}}</p>{{end}}
       {{if .ProjectSource}}<p class="cost-note project-facts-source">{{.ProjectSource}}</p>
+        {{if not (or .HasUsage .WindowNotice)}}<p class="request-note">{{.NoUsage}}</p>{{end}}
         {{with .Headline}}<p class="cost-headline project-cost-line">{{.}}</p>{{end}}
         {{range .Notes}}<p class="cost-note">{{.}}</p>{{end}}
         {{range .Limits}}<section class="plan-limit-account">
@@ -26,7 +27,7 @@
           </li>{{end}}
         </ul>{{end}}{{if .WindowNotice}}<p class="cost-note">No account limits reported.</p>{{end}}
       {{end}}
-      {{if not .ProjectSource}}{{with .Headline}}<p class="cost-headline">{{.}}</p>{{end}}{{end}}
+      {{if not .ProjectSource}}{{if not (or .HasUsage .WindowNotice)}}<p class="request-note">{{.NoUsage}}</p>{{else if not .WindowNotice}}{{with .Headline}}<p class="cost-headline">{{.}}</p>{{end}}{{end}}{{end}}
       {{with .FleetTokens}}<p class="fleet-tokens">Fleet · {{.}}</p>{{end}}
       {{if .Kinds}}<table class="cost-kinds" aria-label="Fleet usage by billing kind">
         <thead><tr><th scope="col">Billing kind</th><th scope="col">5 h</th><th scope="col">7 d</th></tr></thead>
