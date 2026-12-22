@@ -182,9 +182,6 @@ func zapPreparedP0Import(t *testing.T) (repo, artifact, worktree string) {
 	if _, err := ZapWorktreeExport(ctx, repo, []string{worktree}, artifact); err != nil {
 		t.Fatalf("export: %v", err)
 	}
-	if _, err := runZapGit(ctx, repo, "worktree", "remove", "--force", worktree); err != nil {
-		t.Fatalf("remove source worktree: %v", err)
-	}
 	return repo, artifact, worktree
 }
 

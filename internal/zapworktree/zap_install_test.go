@@ -279,7 +279,10 @@ func zapCopyPreparedScenario(t *testing.T, plan zaptx.PlanWorktree, repo string,
 	copyRepo := filepath.Join(root, "repo")
 	copyTarget := filepath.Join(root, "target")
 	copyStage := filepath.Join(root, "stage")
-	copies := map[string]string{repo: copyRepo, plan.Target: copyTarget}
+	copies := map[string]string{repo: copyRepo}
+	if plan.Target != "" {
+		copies[plan.Target] = copyTarget
+	}
 	if plan.Stage != "" {
 		copies[plan.Stage] = copyStage
 	}
@@ -293,7 +296,10 @@ func zapCopyPreparedScenario(t *testing.T, plan zaptx.PlanWorktree, repo string,
 		zapCopyFixtureTree(t, src, dest)
 	}
 	ctx := zapTestContext(t)
-	registered := []string{copyTarget}
+	registered := []string{}
+	if plan.Target != "" {
+		registered = append(registered, copyTarget)
+	}
 	if plan.Stage != "" {
 		registered = append(registered, copyStage)
 	}
@@ -313,13 +319,21 @@ func zapCopyPreparedScenario(t *testing.T, plan zaptx.PlanWorktree, repo string,
 			}
 		}
 	}
-	plan.Target = copyTarget
-	plan.Stage = copyStage
+	if plan.Target != "" {
+		plan.Target = copyTarget
+	}
+	if plan.Stage != "" {
+		plan.Stage = copyStage
+	}
 	plan.Displaced = filepath.Join(root, "displaced")
 	plan.CommonDir = filepath.Join(copyRepo, ".git")
 	plan.FinalCommonDir = plan.CommonDir
-	plan.AdminDir = zapWorktreeGitDir(copyTarget)
-	plan.FinalAdminDir = zapWorktreeGitDir(copyStage)
+	if plan.Target != "" {
+		plan.AdminDir = zapWorktreeGitDir(copyTarget)
+	}
+	if plan.Stage != "" {
+		plan.FinalAdminDir = zapWorktreeGitDir(copyStage)
+	}
 	return plan, copyRepo
 }
 

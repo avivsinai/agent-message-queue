@@ -63,6 +63,8 @@ func TestActivateTwoRootsReplacementAndRealWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	zapGit(t, repo, "init", "-q", "-b", "main", ".")
+	zapGit(t, repo, "config", "user.email", "t@example.com")
+	zapGit(t, repo, "config", "user.name", "t")
 	zapWrite(t, filepath.Join(repo, "tracked.txt"), "one\n", 0600)
 	zapGit(t, repo, "add", "tracked.txt")
 	zapGit(t, repo, "commit", "-q", "-m", "init")
