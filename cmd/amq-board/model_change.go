@@ -342,11 +342,11 @@ func modelReplacementOutcome(q board.AnswerRequest, raw []byte, cmdErr error) ow
 	}
 	// Initial trust refusals have no replacement generation. Recovery checks
 	// after dispatch do, and remain indeterminate because the old seat stopped.
-	// In a first run, the bridge check just before the stop
-	// (launch_close_stop_unix.go:67) and the second Rex pane check
-	// (seat_rex.go:343) also return seat_ownership_unverified with a
-	// generation while the old seat still runs. The uncertain text, which asks
-	// the owner to inspect the seat, stays true there too.
+	// Two first-run checks also return seat_ownership_unverified with a
+	// generation: the bridge check in preflightPiSeat, while the old seat still
+	// runs, and the second pane check in verifyRexTargetPaneVacant, when Rex
+	// cannot inspect the pane again. The uncertain text, which asks the owner to
+	// inspect the seat, stays true there too.
 	if (replaced.Reason == "untrusted_config_digest" ||
 		replaced.Reason == "seat_ownership_unverified" ||
 		replaced.Reason == "seat_live_or_unverified") && replaced.SeatGeneration != "" {
