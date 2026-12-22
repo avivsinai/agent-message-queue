@@ -95,6 +95,10 @@ type outgoingMessage struct {
 	displaySession       string
 	sourceSessionDisplay string
 	jsonExtra            map[string]any
+	// importID and importCreated pin replayable owner-history notices. Ordinary
+	// send and reply leave both zero and keep generated IDs and the current time.
+	importID      string
+	importCreated time.Time
 	// outID, when non-nil, receives the message id sendOutgoing minted.
 	outID *string
 	// silent suppresses every printer from send/reply. The embedding command
@@ -321,8 +325,17 @@ func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) 
 	routedProject := outgoingFromProject(m)
 
 	now := time.Now()
-	id, err := format.NewMessageID(now)
-	if err != nil {
+	if !m.importCreated.IsZero() {
+		now = m.importCreated
+	}
+	id := m.importID
+	if id == "" {
+		var err error
+		id, err = format.NewMessageID(now)
+		if err != nil {
+			return o, err
+		}
+	} else if err := fsq.ValidateMessageFilename(id + ".md"); err != nil {
 		return o, err
 	}
 	o.ID = id

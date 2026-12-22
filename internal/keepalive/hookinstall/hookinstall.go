@@ -57,11 +57,10 @@ elif [[ -d "$HOME/.amq-keepalive" ]]; then
 else
     LOG_PATH="$HOME/.amq/keepalive/session-start.log"
 fi
-DEFAULT_TIMEOUT_SECONDS="${AMQ_KEEPALIVE_DEFAULT_TIMEOUT_SECONDS:-10}"
+DEFAULT_TIMEOUT_SECONDS=10
 TIMEOUT_SECONDS="${AMQ_KEEPALIVE_TIMEOUT_SECONDS:-$DEFAULT_TIMEOUT_SECONDS}"
 STDIN_TIMEOUT_SECONDS="${AMQ_KEEPALIVE_STDIN_TIMEOUT_SECONDS:-1}"
 WAKE_TIMEOUT_MILLISECONDS="${AMQ_KEEPALIVE_WAKE_TIMEOUT_MILLISECONDS:-}"
-SLEEP_CMD="${AMQ_KEEPALIVE_SLEEP:-sleep}"
 
 if [[ -z "$ADAPTER" ]]; then
     if [[ -n "${CMUX_SURFACE_ID:-}" ]]; then
@@ -96,9 +95,6 @@ log() {
     printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" >> "$LOG_PATH" 2>/dev/null || true
 }
 
-if ! [[ "$DEFAULT_TIMEOUT_SECONDS" =~ ^[0-9]+$ && "$DEFAULT_TIMEOUT_SECONDS" -gt 0 ]]; then
-    DEFAULT_TIMEOUT_SECONDS=10
-fi
 if ! [[ "$TIMEOUT_SECONDS" =~ ^[0-9]+$ && "$TIMEOUT_SECONDS" -gt 0 ]]; then
     log "invalid timeout ${TIMEOUT_SECONDS}; using ${DEFAULT_TIMEOUT_SECONDS}s"
     TIMEOUT_SECONDS="$DEFAULT_TIMEOUT_SECONDS"
@@ -201,11 +197,11 @@ set -m
 reattach_pid=$!
 set +m
 (
-    "$SLEEP_CMD" "$TIMEOUT_SECONDS"
+    sleep "$TIMEOUT_SECONDS"
     if kill -0 "$reattach_pid" 2>/dev/null; then
         : > "$timeout_marker" 2>/dev/null || true
         kill -TERM -- -"$reattach_pid" 2>/dev/null || true
-        "$SLEEP_CMD" 1
+        sleep 1
         kill -KILL -- -"$reattach_pid" 2>/dev/null || true
     fi
 ) >/dev/null 2>&1 &

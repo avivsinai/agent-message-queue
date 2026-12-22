@@ -180,12 +180,11 @@ structured identity controls how source records are grouped.
 ## Brand Commitments
 
 - The seven HTML routes are New team, Inbox, Teams, Work, Rules, Health, and
-  Usage. Inbox opens first. Work holds the board, dispatch actions, Projects,
-  Roadmap, and Done. Rules holds standing rules and owner instructions. Usage
-  holds cost and model outcomes. Home, Decisions, Coders, Floor, Models,
-  Requests, Projects, Roadmap, History, and Sources remain registered machine
-  views where their CLI consumers require them; they are not separate HTML
-  pages.
+  Usage. Inbox opens first. Work holds the board, dispatch actions, and Done.
+  Rules holds standing rules and owner instructions. Usage holds cost and model
+  outcomes. Home, Decisions, Coders, Floor, Models, Requests, History, and
+  Sources remain registered machine views where their CLI consumers require
+  them; they are not separate HTML pages.
 - Do not hardcode personal or organization data into product assets or
   fixtures. Live source records can contain owner names and paths.
 

@@ -37,16 +37,17 @@ amq-bridge peer line --root "$AM_ROOT"
 amq-bridge peer line --root "$AM_ROOT" --fingerprint
 ```
 
-`amq peer pair --confirm-fingerprint <26-char> --allow-in <handles> '<line>'`
-execs `amq-bridge peer add` and prints the local line. `--allow-in` names the
-local handles that the peer may deliver to. The pin is not written until the
-fingerprint matches. Agents do not run `peer add`,
-`peer remove`, or `peer pair`.
+`amq-bridge peer add --root "$AM_ROOT" --from-line '<line>' --confirm-fingerprint <26-char> --allow-in <handles>`
+pins a peer line; run `amq-bridge peer line --root "$AM_ROOT"` to print the
+local line. `--allow-in` names the local handles that the peer may deliver to.
+The pin is not written until the fingerprint matches. Agents do not run
+`peer add`, `peer remove`, or `peer pair`.
 
-For first-time pairing, `amq peer pair --dial <host> --allow-in <local>
---remote-allow-in <remote> --remote-root <dir> --remote-bin <path> -- <argv>`
+For first-time pairing, `amq-bridge peer pair --root "$AM_ROOT" --dial <host>
+--allow-in <local> --remote-allow-in <remote> --remote-root <dir>
+--remote-bin <path> -- <argv>`
 uses the supplied transport without saving a dial record. With an existing
-record, omit the remote flags and argv. The CLI execs the bridge in the
+record, omit the remote flags and argv. The bridge runs in the
 caller's foreground process group with the TTY attached, so a transport that
 prompts (an ssh unknown-host-key question) reaches the operator instead of a
 stopped child. It reads the remote line with bounded output and empty child
@@ -149,17 +150,6 @@ refused as `uncertain` without a receipt.
 The command reads the named regular, non-symlink file under `bridge/drop/`;
 unsigned or forged envelopes, foreign destinations, and files outside that
 directory are rejected. The same recovery command can run on either host.
-
-`scripts/amq-bot-envelope-hop-probe.sh write` signs a v2 envelope for local
-staging. Configure its source with `AMQ_BOT_ENVELOPE_HOP_G_ROOT`,
-`AMQ_BOT_ENVELOPE_HOP_SOURCE_HOST`, `AMQ_BOT_ENVELOPE_HOP_SOURCE_HANDLE`, and
-`AMQ_BOT_ENVELOPE_HOP_DEST_ALIAS`; the legacy `G_` variable names are retained
-for compatibility. Set `AMQ_BOT_ENVELOPE_HOP_THREAD` when the payload must keep
-an existing opaque thread id. Move the complete envelope file to the receiver's
-local staging directory. Set `AMQ_BOT_ENVELOPE_HOP_MAC_ROOT` to the recovery
-root and `AMQ_BOT_ENVELOPE_HOP_MAC_DIR` to that staging directory, then run
-`scripts/amq-bot-envelope-hop-probe.sh check <transfer-id>` to copy the file
-into `bridge/drop/`, run `apply-file`, and check its receipt and inbox payload.
 
 ## Peer exchange
 

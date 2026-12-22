@@ -180,8 +180,7 @@ var (
 // buildTeamBoardCLI returns the shared amq-board binary, built once per
 // package. Uses the same sync.Once pattern as buildAMQTestBinary so a slow
 // CI runner pays the go build cost only once.
-func buildTeamBoardCLI(ctx context.Context, t *testing.T) (string, []byte, error) {
-	t.Helper()
+func buildTeamBoardCLI(ctx context.Context) (string, []byte, error) {
 	boardTestMu.Lock()
 	defer boardTestMu.Unlock()
 	boardTestOnce.Do(func() {
@@ -221,7 +220,7 @@ func buildTeamBoardCLI(ctx context.Context, t *testing.T) (string, []byte, error
 
 func teamBoardCLIFaces(ctx context.Context, t *testing.T, f teamRealCLIFixture) (map[string][]byte, error) {
 	t.Helper()
-	boardExe, output, err := buildTeamBoardCLI(ctx, t)
+	boardExe, output, err := buildTeamBoardCLI(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s", err, output)
 	}

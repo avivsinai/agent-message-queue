@@ -51,7 +51,7 @@ var layerMembers = map[string]string{
 		internal/board internal/board/source internal/board/usage internal/boardcontract internal/dispatch internal/swarm internal/team`,
 	"entry": `
 		cmd/amq cmd/amq-acp cmd/amq-board cmd/amq-board/internal/dirwatch cmd/amq-bridge cmd/amq-chatwatch cmd/amq-keepalive cmd/amq-owner-sign
-		cmd/amq-remote cmd/amq-zap internal/cli scripts/amq-bot-envelope-hop-probe-tool
+		cmd/amq-remote cmd/amq-zap internal/cli
 		scripts/check-parallel-global`,
 	"support": `
 		integrations/pi internal/archtest internal/relay/relaytest internal/remote/fake
@@ -118,8 +118,7 @@ func TestZapfenceImportsOnlyFSQAndExitcode(t *testing.T) {
 // listed explicitly with its reason.
 func TestQueueWritingMainsRegisterZapfence(t *testing.T) {
 	exceptions := map[string]string{
-		module + "/cmd/amq-owner-sign":                      "only calls unguarded WriteFileAtomicFollowLinks for owner grant/bundle files; never writes queue slots",
-		module + "/scripts/amq-bot-envelope-hop-probe-tool": "only calls fsq.ValidateHandle; performs no guarded fsq write",
+		module + "/cmd/amq-owner-sign": "only calls unguarded WriteFileAtomicFollowLinks for owner grant/bundle files; never writes queue slots",
 	}
 	graph := loadImportGraph(t)
 	root := filepath.Join("..", "..")

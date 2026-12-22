@@ -56,10 +56,11 @@ func acquire(ctx context.Context, executable, cwd string, stderrOutput io.Writer
 	_ = writer.Close()
 	_ = stderrWriter.Close()
 	stderrDone := make(chan string, 1)
-	go func() { stderrDone <- readProviderStderr(stderr) }()
+	firstDiagnostic := make(chan string, 1)
+	go func() { stderrDone <- readProviderStderr(stderr, firstDiagnostic) }()
 	defer func() {
 		if returnErr != nil {
-			writeProviderStderr(stderrOutput, <-stderrDone)
+			drainProviderStderr(firstDiagnostic, stderrDone, closeStderr, stderrOutput)
 		}
 	}()
 	streamCtx, stopScanner := context.WithCancel(ctx)
@@ -75,9 +76,14 @@ func acquire(ctx context.Context, executable, cwd string, stderrOutput io.Writer
 	case result := <-readDone:
 		read = &result
 	case <-ctx.Done():
-		// The caller-bound wait is the only applicable timeout; a later
-		// cleanup deadline cannot erase already-reported provider init.
+		// Prefer an init event already available when the wait ended.
+		select {
+		case result := <-readDone:
+			read = &result
+		default:
+		}
 	}
+	waitErr := ctx.Err()
 	// Stop while the initialized owned-group identity is still held. This is
 	// the sole positive-stop authority: a later read-only probe cannot kill.
 	stopResult, stopErr := stopAcquireProcess(cmd)
@@ -91,8 +97,6 @@ func acquire(ctx context.Context, executable, cwd string, stderrOutput io.Writer
 	}()
 	wait := waitForStopped(waitDone)
 	closeStdout()
-	closeStderr()
-
 	if !wait.completed {
 		return Event{}, errors.Join(stopErr, wait.err, errors.New("agy identity acquisition did not establish observed process wait status"))
 	}
@@ -105,7 +109,7 @@ func acquire(ctx context.Context, executable, cwd string, stderrOutput io.Writer
 	inspectCtx, cancel := boundedAgyCleanupContext()
 	defer cancel()
 	inspectErr := verifyAcquireStopped(inspectCtx, cmd)
-	if ctxErr := ctx.Err(); ctxErr != nil && read == nil {
+	if waitErr != nil && (read == nil || read.err != nil) {
 		var cleanupErr error
 		if stopErr != nil {
 			cleanupErr = acquisitionCleanupError{error: stopErr}
@@ -113,7 +117,7 @@ func acquire(ctx context.Context, executable, cwd string, stderrOutput io.Writer
 		if inspectErr != nil {
 			cleanupErr = errors.Join(cleanupErr, acquisitionCleanupError{error: inspectErr})
 		}
-		return Event{}, errors.Join(ctxErr, cleanupErr, wait.err, inspectErr, stopErr)
+		return Event{}, errors.Join(waitErr, cleanupErr, wait.err, inspectErr, stopErr)
 	}
 	if stopErr != nil || inspectErr != nil {
 		return Event{}, errors.Join(stopErr, inspectErr)
@@ -154,4 +158,21 @@ func waitForStopped(result <-chan processWait) waitOutcome {
 
 func boundedAgyCleanupContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), StopDelay)
+}
+
+// drainProviderStderr gives buffered diagnostics a short EOF grace. Closing
+// the read end then releases a reader whose writer escaped the stopped group.
+func drainProviderStderr(firstDiagnostic, done <-chan string, closeReader func(), output io.Writer) {
+	var diagnostic string
+	select {
+	case diagnostic = <-firstDiagnostic:
+	case diagnostic = <-done:
+	case <-time.After(100 * time.Millisecond):
+		closeReader()
+		select {
+		case diagnostic = <-firstDiagnostic:
+		case diagnostic = <-done:
+		}
+	}
+	writeProviderStderr(output, diagnostic)
 }

@@ -154,10 +154,7 @@ type Snapshot struct {
 	RetiredEvidence map[string]uint64 `json:"retired_evidence,omitempty"`
 	// FactsDigest identifies the source facts and effective projection
 	// configuration; its algorithm version guards old-marker compatibility.
-	FactsDigest string `json:"facts_digest,omitempty"`
-	// ProjectsDigest identifies companion metadata for cache invalidation.
-	// No companion project record is part of the board snapshot.
-	ProjectsDigest  string `json:"projects_digest,omitempty"`
+	FactsDigest     string `json:"facts_digest,omitempty"`
 	droppedMessages map[string]bool
 	compactSpans    map[string]watchSpan
 	watch           *watchIndex
@@ -281,7 +278,6 @@ type Acquisition struct {
 	UsageState     string
 	Messages       []Message
 	Observed       *ObservedHistory `json:"-"`
-	ProjectsDigest string           `json:"-"`
 	AnswerReceipts map[string]AnswerReceipt
 	Evidence       [][]byte
 }
@@ -1683,7 +1679,7 @@ func (s Store) commitStateFrom(ctx context.Context, a Acquisition, held Snapshot
 	holdExpired := held.Usage != nil && !held.Usage.HeldSince.IsZero() && a.Input.Now.Sub(held.Usage.HeldSince) > LimitsStaleAfter
 	unconfiguredBeads := held.hasUnconfiguredBeadsNamespaces(a.Input.Results)
 	lifecycleGained := HasInstructionLifecycleMessages(a.Messages) && !held.HasInstructionLifecycle(ctx)
-	if fresh != nil && !lifecycleGained && held.ProjectID == a.ProjectID && held.FactsDigest == digest && held.ProjectsDigest == a.ProjectsDigest && notifierSame && held.Input.Version == a.Input.Version && !holdExpired && !unconfiguredBeads {
+	if fresh != nil && !lifecycleGained && held.ProjectID == a.ProjectID && held.FactsDigest == digest && notifierSame && held.Input.Version == a.Input.Version && !holdExpired && !unconfiguredBeads {
 		// Instruction rows are outside the facts digest, so a quiet pass
 		// still refreshes the owner state of the held generation.
 		// A failed owner-state write leaves the rows unavailable; it must not
@@ -2008,7 +2004,6 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 			state.AnswerReceipts = a.AnswerReceipts
 		}
 		state.FactsDigest = digest
-		state.ProjectsDigest = a.ProjectsDigest
 		if state.watch == nil {
 			state.observeMessages(time.Now().UTC())
 		} else {

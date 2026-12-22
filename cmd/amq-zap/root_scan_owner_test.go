@@ -25,6 +25,8 @@ func TestOwnerEvidenceFilesPassScanner(t *testing.T) {
 		put(t, b+"/agents/user/.instruction-capture.lock", nil)
 		put(t, b+"/agents/user/.instruction-cleanup.lock", nil)
 		put(t, b+"/agents/user/.instruction-capture-generation", []byte("3 3\n"))
+		// PR #2817 review: notice delivery leaves this advisory lock in agents/user/.
+		put(t, b+"/agents/user/.standing-order-notice-delivery.lock", nil)
 
 		// A normal message so the queue is not empty.
 		msg, err := (format.Message{Header: format.Header{ID: "x", From: "alice", To: []string{"bob"}, Thread: "test"}, Body: "inert"}).Marshal()

@@ -23,7 +23,7 @@ func (b *TmuxBackend) sessionNonce(ctx context.Context, name string) (string, er
 // sessionIDsWithNonce lists only sessions carrying this launch generation's
 // environment marker. Display names are user-mutable and not ownership evidence.
 func (b *TmuxBackend) sessionIDsWithNonce(ctx context.Context, nonce string) ([]string, error) {
-	out, err := b.run(ctx, b.args("list-sessions", "-F", tmuxFormat("session_id", "AMQ_LAUNCH_NONCE"))...)
+	out, err := b.run(ctx, b.args("list-sessions", "-F", tmuxFormat("session_id", tmuxNonceEnvironment))...)
 	if err != nil {
 		if tmuxNoServer(out, b.socketPath(), err) {
 			return nil, nil

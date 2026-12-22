@@ -57,7 +57,6 @@ func TestExecutionTicketRoundTripAndCAS(t *testing.T) {
 	execution := &PrepareExecutionOptions{
 		RequireWake: true, NoGitignore: true, WakeMode: "enabled",
 		InjectorMode: "raw", InjectorVia: fixture.injector, InjectorArgs: []string{"send"},
-		SymphonyEvents: []string{"after_create", "before_run", "after_run", "before_remove"}, SymphonyWorkspaceKey: "team-17",
 	}
 	initialInput := &PlannedInitialInput{Kind: InitialInputArgument, SHA256: initialInputDigest("bootstrap"), ArgvIndex: 3}
 	ticket, err := NewExecutionTicket(ExecutionTicketRequest{

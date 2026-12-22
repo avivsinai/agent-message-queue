@@ -85,13 +85,13 @@ func doctorCoopHooksChecks(root, ambientRoot string) []doctorCheck {
 		var path string
 		var want []hookfile.CommandHook
 		var pathErr error
+		unknownVersion := ""
 		if name == harness.Codex {
 			label = "Codex co-op hooks"
 			remedy = "amq coop install-hooks --harness codex, approve the entries in Codex, then start a new chat"
 			path, pathErr = codexCoopHooksPath()
 			want = codexCoopHooks(bin, codexidentity.ThreadsDir(home))
 		} else {
-			unknownVersion := ""
 			path = claude.SettingsPath(home)
 			want = coopHooks(bin, claudeidentity.SessionsDir(home))
 			installed, err := seatStatusHooksInstalled(home)
