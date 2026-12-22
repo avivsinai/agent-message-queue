@@ -2643,6 +2643,7 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 			index.memo = memo
 			index.cacheEnvelopes = true
 		}
+		index.identities = identities
 		for i := range openWork {
 			msg, ok := index.envelopes[openWork[i].Key]
 			if !ok {
@@ -2677,7 +2678,7 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 	}
 	if !checkOnly {
 		m.Orders = s.standingOrders()
-		m.Requests = s.requestViewWithMemoConfig(cfg, now, open, memo, mode == fullProjection, obligations)
+		m.Requests = s.requestViewWithMemoConfig(cfg, now, open, memo, mode == fullProjection, obligations, identities)
 
 		var unattached []Message
 		for _, list := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {
