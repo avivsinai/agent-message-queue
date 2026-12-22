@@ -10,7 +10,6 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/board"
-	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/dispatch"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
@@ -21,11 +20,13 @@ func TestDispatchLandRequiresConfirmedDifferentModel(t *testing.T) {
 	for _, tc := range []struct {
 		name, reviewer, reason string
 		partial                bool
+		missingCompanion       bool
 	}{
-		{"different", "model-b", "", false},
-		{"same", "model-a", "review_model_same", false},
-		{"unconfirmed", "", "review_model_unknown", false},
-		{"partial", "model-b", "review_model_source_unavailable", true},
+		{"different", "model-b", "", false, false},
+		{"same", "model-a", "review_model_same", false, false},
+		{"unconfirmed", "", "review_model_unknown", false, false},
+		{"partial", "model-b", "review_model_source_unavailable", true, false},
+		{"missing_companion", "model-b", "review_model_source_unavailable", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clearSendMailboxTestEnv(t)
@@ -100,10 +101,13 @@ func TestDispatchLandRequiresConfirmedDifferentModel(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if tc.missingCompanion {
+				t.Setenv("PATH", "")
+			}
 			forge := landingTestForge{state: "OPEN"}
 			out, _, err := captureEnvOutput(t, func() error {
 				args := []string{"land", "item", "--me", reviewer, "--root", root, "--pr", "7", "--head", landingTestHead, "--tracker", "none", "--json"}
-				return dispatchWithTools(args, forge.run, func(source.DispatchPR) error { return nil })
+				return dispatchWithTools(args, forge.run, func(dispatch.DispatchPR) error { return nil })
 			})
 			var landed dispatch.Result
 			if e := json.Unmarshal([]byte(out), &landed); e != nil || landed.Landing == nil {

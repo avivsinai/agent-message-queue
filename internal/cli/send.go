@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -722,7 +722,7 @@ func withOutgoingAdmission(m outgoingMessage, deliver func(outgoingMessage) erro
 		return deliverWithOwnerReferenceLock(m, deliver)
 	}
 	// Create the owner cache before the new message can make its scan unsettled.
-	if m.me == thread.HumanHandle && m.thread == board.OrdersThread && m.kind == format.KindDecision {
+	if m.me == thread.HumanHandle && m.thread == boardcontract.OrdersThread && m.kind == format.KindDecision {
 		_, _ = readStandingOrders(m.deliveryFS.Base(), m.me, "", time.Now(), true)
 	}
 	out, err := sendOutgoingAuthorized(m)

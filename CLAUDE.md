@@ -96,7 +96,7 @@ checks production imports across build targets.
 | --- | --- |
 | Bus | Queue and protocol primitives in `internal/{fsq,format,lock,ownedfile,receipt,followup,thread,presence,roster,config,amqhome,exitcode,route,agentidentity,reviewaudit}`. Imports stay within the bus. |
 | Seat runtime | One seat's launch, identity, terminal, wake, supervision, remote control, bridge, usage reporting, and owner-instruction evidence (`internal/instruction` and `internal/ownerproof`). Includes `internal/launch` and `launchapi`. May use the bus and workspace tool. |
-| Factory | Fleet projection in `internal/board/...`, orchestration in `internal/swarm`, and durable team records in `internal/team`. The factory may use the runtime and bus. |
+| Factory | Fleet projection in `internal/board/...`, shared non-UI board contracts in `internal/boardcontract`, orchestration in `internal/swarm`, and durable team records in `internal/team`. The factory may use the runtime and bus. |
 | Tool leaf | `internal/workspace` owns Git worktree operations, serves `internal/zapworktree` through the workspace runner, and may depend on the bus. The board's runner may issue read-only Git queries. |
 | Entry points | `cmd/*` and the AMQ command dispatcher in `internal/cli` wire the layers. Only `cmd/amq` links `internal/cli`. The remote-control packages stay independent of the ACP companion. |
 

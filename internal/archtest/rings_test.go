@@ -23,12 +23,12 @@ var layerMembers = map[string]string{
 		internal/acp internal/acp/acpwire internal/acp/host internal/actiongate internal/agyidentity internal/bridge
 		internal/bridge/xferv3 internal/bridge/xferv3/internal/canon internal/chatwatch internal/claudeidentity internal/commanddial
 		internal/claudepeer internal/cli/wakemutation internal/codexidentity internal/codexlaunch
-		internal/desktopnotice internal/dialogguard internal/dirwatch internal/execidentity
+		internal/desktopnotice internal/dialogguard internal/execidentity
 		internal/gate internal/gateconfig internal/gatefacts internal/gatelog
 		internal/harness internal/hookfile internal/instruction internal/keepalive/adapter internal/keepalive/amq
 		internal/keepalive/app internal/keepalive/hookinstall internal/keepalive/launchd
 		internal/keepalive/registry internal/keepalive/supervisor internal/launch
-		internal/loginservice internal/notificationattempt internal/passkey internal/relay internal/remote/activity
+		internal/loginservice internal/notificationattempt internal/passkey internal/relay internal/relayurl internal/remote/activity
 		internal/remote/amqio internal/remote/binding internal/remote/bodykey
 		internal/remote/buzzdirect internal/remote/buzzevent internal/remote/buzzio
 		internal/remote/buzzop internal/remote/buzzwire internal/remote/claude internal/remote/codex
@@ -48,9 +48,9 @@ var layerMembers = map[string]string{
 	"workspace": `
 		internal/workspace`,
 	"factory": `
-		internal/board internal/board/source internal/board/usage internal/dispatch internal/swarm internal/team`,
+		internal/board internal/board/source internal/board/usage internal/boardcontract internal/dispatch internal/swarm internal/team`,
 	"entry": `
-		cmd/amq cmd/amq-acp cmd/amq-board cmd/amq-bridge cmd/amq-chatwatch cmd/amq-keepalive cmd/amq-owner-sign
+		cmd/amq cmd/amq-acp cmd/amq-board cmd/amq-board/internal/dirwatch cmd/amq-bridge cmd/amq-chatwatch cmd/amq-keepalive cmd/amq-owner-sign
 		cmd/amq-remote cmd/amq-zap internal/cli scripts/amq-bot-envelope-hop-probe-tool
 		scripts/check-parallel-global`,
 	"support": `
