@@ -131,12 +131,13 @@ func dailyDigestAlreadySent(root, observer string, recipients []string, day stri
 }
 
 type dailyDigestRoute struct {
-	Recipients []string `json:"recipients"`
+	Recipients []string `json:"recipients,omitempty"`
 	Session    string   `json:"session,omitempty"`
-	Source     string   `json:"source"`
+	Source     string   `json:"source,omitempty"`
+	Error      string   `json:"error,omitempty"`
 }
 
-func resolveDailyDigestRoute(state board.Snapshot, cfg board.Config, now time.Time, fresh board.Freshness, explicit []string) (dailyDigestRoute, error) {
+func resolveDailyDigestRoute(state board.Snapshot, cfg board.Config, now time.Time, fresh board.Freshness, explicit []string, observer, observerSession string) (dailyDigestRoute, error) {
 	if len(explicit) > 0 {
 		return dailyDigestRoute{Recipients: slices.Clone(explicit), Source: "flag"}, nil
 	}
@@ -149,6 +150,9 @@ func resolveDailyDigestRoute(state board.Snapshot, cfg board.Config, now time.Ti
 	}
 	if err != nil {
 		return dailyDigestRoute{}, fmt.Errorf("published coordinator route is unavailable: %w; keep the board fresh, or pass --notify <handle>", err)
+	}
+	if coordinator.Handle == observer && coordinator.Session == observerSession {
+		return dailyDigestRoute{}, fmt.Errorf("daily digest observer %q cannot also be the published coordinator in %s; choose a different observer or coordinator", observer, board.SessionDescription(coordinator.Session))
 	}
 	return dailyDigestRoute{Recipients: []string{coordinator.Handle}, Session: coordinator.Session, Source: "published_role"}, nil
 }
@@ -186,7 +190,7 @@ func (n *dailyDigestNotifier) needsEvaluation(cfg board.Config) bool {
 		now = n.env.Now()
 	}
 	day, due := dailyDigestDue(cfg.DailyDigest, now)
-	return due && n.sentDay != day
+	return due && n.sentDay != day && n.doneDay != day
 }
 
 func (n *dailyDigestNotifier) after(ctx context.Context, cfg board.Config, report board.NotifyReport) {
@@ -222,7 +226,7 @@ func (n *dailyDigestNotifier) after(ctx context.Context, cfg board.Config, repor
 		n.decision(day, "skipped-healthy")
 		return
 	}
-	route, err := resolveDailyDigestRoute(report.State, cfg, now, n.store.Freshness(), n.recipients)
+	route, err := resolveDailyDigestRoute(report.State.ViewContext(ctx), cfg, now, n.store.Freshness(), n.recipients, n.observer, n.session)
 	if err != nil {
 		n.decision(day, "failed: "+err.Error())
 		return
@@ -268,11 +272,8 @@ func (n *dailyDigestNotifier) after(ctx context.Context, cfg board.Config, repor
 }
 
 func validateDailyDigestRecipients(cfg board.Config, recipients []string, observer string) error {
-	if cfg.DailyDigest != "" && observer == "" {
-		if len(recipients) == 0 {
-			return errors.New("daily_digest requires --as; without --notify it uses the unique published coordinator")
-		}
-		return errors.New("daily_digest requires --notify and --as")
+	if cfg.DailyDigest != "" && observer == "" && len(recipients) == 0 {
+		return errors.New("daily_digest requires --as; without --notify it uses the unique published coordinator")
 	}
 	return nil
 }

@@ -343,14 +343,17 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 	}
 	var digestRoute *dailyDigestRoute
 	if observer != "" {
-		cfg, _ := loadConfig(dir)
+		cfg, warnings := loadConfig(dir)
+		for _, configWarning := range warnings {
+			fmt.Fprintln(os.Stderr, "amq-board: config:", configWarning)
+		}
 		if cfg.Board.DailyDigest != "" {
-			resolved, err := resolveDailyDigestRoute(published, cfg.Board, time.Now(), store.Freshness(), recipients)
-			if err != nil {
-				fmt.Fprintln(os.Stderr, "amq-board:", err)
-				return exitActionRequired
+			resolved, resolveErr := resolveDailyDigestRoute(published, cfg.Board, time.Now(), store.Freshness(), recipients, observer, route.Session)
+			if resolveErr != nil {
+				digestRoute = &dailyDigestRoute{Error: resolveErr.Error()}
+			} else {
+				digestRoute = &resolved
 			}
-			digestRoute = &resolved
 		}
 	}
 	if observer != "" {
@@ -485,7 +488,11 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 	}
 	project := board.ProjectLabel(route.Project, dir)
 	if digestRoute != nil {
-		fmt.Printf("Daily digest goes to %s (%s).\n", strings.Join(digestRoute.Recipients, ","), digestRoute.Source)
+		if digestRoute.Error != "" {
+			fmt.Printf("Daily digest route is unresolved: %s.\n", digestRoute.Error)
+		} else {
+			fmt.Printf("Daily digest goes to %s (%s).\n", strings.Join(digestRoute.Recipients, ","), digestRoute.Source)
+		}
 	}
 	if len(recipients) > 0 {
 		fmt.Printf("Floor notices go to %s of %s.\n", board.SessionDescription(route.Session), project)
@@ -629,6 +636,8 @@ func runServiceStatus(asJSON bool) int {
 	}
 	if st.Notify != "" {
 		fmt.Printf("Floor notices: --as %s --notify %s.\n", st.As, st.Notify)
+	} else if st.As != "" {
+		fmt.Printf("Observer: --as %s.\n", st.As)
 	}
 	printBoardServeStatus(st.Serve)
 	return 0

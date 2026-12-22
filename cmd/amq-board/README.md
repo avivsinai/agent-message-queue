@@ -1596,13 +1596,13 @@ recipient set. A restart therefore sends no duplicate. The observer outbox copy
 is written after delivery, so a crash after delivery and before that copy is
 written can send that day's digest once more. A healthy floor sends nothing. Sent, healthy, already-sent, and failed decisions
 are logged; a failed send retries on a later pass, with the same failure logged
-at most once per day. `amq-board service install --json` reports the resolved
-`daily_digest` object with `recipients`, an optional `session`, and `source`
-(`flag` or `published_role`). The digest's own decision line names the resolved
+at most once per day. `amq-board service install --json` reports a
+`daily_digest` object. A resolved route has `recipients`, an optional `session`,
+and `source` (`flag` or `published_role`). An unresolved route has an `error`
+with the reason; install still installs the service and text output reports the
+same unresolved reason. The digest's own decision line names the resolved
 recipient and source and is logged once per day per
 decision; the runner's own error line can still appear on each attempt.
-A unit written as `sync --watch --as floor` fails on an older binary with
-`--notify and --as are required together`; reinstall the unit after a downgrade.
 
 The digest uses the existing check output once. Its complete kind table is:
 
@@ -2447,10 +2447,11 @@ no acquisition, initialization or worker.
 ### Login service
 
 After initializing the board with `amq-board sync --init`, run the following
-from the project directory to react to directory events and send floor notices.
+from the project directory to react to directory events, send floor notices, or send the daily digest.
 
 ```sh
 amq-board service install --session review --notify lead,alt --as floor
+amq-board service install --session review --as observer  # digest only, to the published coordinator
 amq-board service install --session review --serve  # also start the page
 amq-board service status --json
 amq-board service restart  # restart the installed watch and page units
@@ -2468,6 +2469,7 @@ review requires a PR older than one hour. A new head after a prior review
 can qualify earlier. A running notifier alone does not establish eligibility
 or delivery for a particular PR.
 
+Use `--as` without `--notify` for a digest-only watch. It sends no floor notices.
 Omit both notice flags to publish without sending notices. Install starts
 `amq-board sync --watch` and configures it to start at login. If macOS has no
 GUI login session, the service starts at the next login. Each canonical board store has one service, named by the first eight hex digits

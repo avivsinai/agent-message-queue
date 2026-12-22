@@ -72,6 +72,91 @@ func TestBoardServiceDigestOnlyWatch(t *testing.T) {
 	}
 }
 
+func TestBoardServiceInstallReportsDigestRouteResolutionAndConfigWarnings(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("Unix login service")
+	}
+	project := evalSymlinksFatal(t, t.TempDir())
+	t.Chdir(project)
+	t.Setenv("HOME", project)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(project, "xdg"))
+	t.Setenv("TMPDIR", filepath.Join(project, "tmp"))
+	t.Setenv("PATH", project)
+	run, _ := watchFixture(t)
+	route := boardContext{Root: run.store.BaseRoot, RootID: run.store.BaseRootID, BaseRoot: run.store.BaseRoot, BaseRootID: run.store.BaseRootID, Session: "sample", Project: project, Me: "owner"}
+	rawRoute, err := json.Marshal(route)
+	if err != nil {
+		t.Fatal(err)
+	}
+	who := fmt.Sprintf(`[{"name":"sample","scope":"session","root":%q,"agents":[{"handle":"floor"}]}]`, route.Root)
+	exe := filepath.Join(project, "amq-board")
+	amq := filepath.Join(project, "amq")
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = env ] && [ \"$2\" = --json ]; then printf '%s\\n' '" + string(rawRoute) + "'; fi\n" +
+		"if [ \"$1\" = who ] && [ \"$2\" = --json ]; then printf '%s\\n' '" + who + "'; fi\n"
+	for path, body := range map[string]string{exe: "", amq: script} {
+		if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	previous, previousRun, previousOutput := serviceExecutable, loginservice.Run, loginservice.RunOutput
+	t.Cleanup(func() {
+		serviceExecutable, loginservice.Run, loginservice.RunOutput = previous, previousRun, previousOutput
+	})
+	serviceExecutable = func() (string, error) { return exe, nil }
+	loaded := false
+	loginservice.Run = func(name string, args ...string) error {
+		if name == "launchctl" && len(args) > 1 && args[0] == "print" && strings.Contains(args[1], ".amq-board.") && !loaded {
+			return errors.New("not loaded")
+		}
+		if name == "launchctl" && len(args) > 0 {
+			switch args[0] {
+			case "bootout":
+				loaded = false
+			case "bootstrap":
+				loaded = true
+			}
+		}
+		return nil
+	}
+	loginservice.RunOutput = func(name string, _ ...string) (string, error) {
+		if name == "launchctl" && !loaded {
+			return "", errors.New("not running")
+		}
+		return "\tstate = running\n\tpid = 73\n", nil
+	}
+	if err := os.MkdirAll(filepath.Join(project, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeConfig := func(digest string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(project, ".amq", "board.json"), []byte(fmt.Sprintf(`{"daily_digest":%q}`, digest)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeConfig("25:00")
+	code := 0
+	_, stderr := captureTestOutput(t, func() { code = runServiceInstall("sample", nil, "floor", nil, false) })
+	if code != 0 || !strings.Contains(stderr, `daily_digest "25:00" is not a host-local HH:MM time`) {
+		t.Fatalf("invalid config install exit = %d, stderr = %q", code, stderr)
+	}
+	writeConfig("06:30")
+	stdout, stderr := captureTestOutput(t, func() { code = runServiceInstall("sample", nil, "floor", nil, true) })
+	var result struct {
+		Installed   bool `json:"installed"`
+		DailyDigest struct {
+			Error string `json:"error"`
+		} `json:"daily_digest"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil || code != 0 || !result.Installed || !strings.Contains(result.DailyDigest.Error, "published coordinator route is unavailable") {
+		t.Fatalf("unresolved JSON install = %+v, exit = %d, stdout = %s, stderr = %s, err = %v", result, code, stdout, stderr, err)
+	}
+	stdout, stderr = captureTestOutput(t, func() { code = runServiceInstall("sample", nil, "floor", nil, false) })
+	if code != 0 || !strings.Contains(stdout, "Daily digest route is unresolved: published coordinator route is unavailable:") {
+		t.Fatalf("unresolved text install exit = %d, stdout = %s, stderr = %s", code, stdout, stderr)
+	}
+}
+
 func TestBoardServiceUnit(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix service paths")
@@ -251,6 +336,12 @@ func TestBoardServiceStatus(t *testing.T) {
 			}
 			if tc.routeState == "missing" && (!strings.Contains(row.Fix, "--session review --notify") || !strings.Contains(row.Detail, "External notifier unverified") || !strings.Contains(row.Eligibility, "one hour")) {
 				t.Fatalf("missing route diagnostic = %+v", row)
+			}
+			if tc.name == "publish only" {
+				output, _ = captureTestOutput(t, func() { code = runServiceStatus(false) })
+				if code != 0 || !strings.Contains(output, "Observer: --as floor.") {
+					t.Fatalf("digest-only status code %d: %s", code, output)
+				}
 			}
 		})
 	}

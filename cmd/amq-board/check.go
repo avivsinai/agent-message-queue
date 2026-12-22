@@ -165,7 +165,7 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 			memo = board.NewRequestMemo()
 			memoConfig = cfg
 		}
-		report := board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published, Obligations: obligations, Memo: memo, AfterServiceGap: afterGap, SuppressPRReadiness: !includeReadiness, DispatchNext: dispatchNext, PullWork: floorPullWork(run.store, run.env, session, roster), PRHeadOpen: currentPRHeadOpen(run.env), RemoteOpenDialogs: floorRemoteOpenDialogs(run.env), EvaluateOnly: len(recipients) == 0})
+		report := board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published, Obligations: obligations, Memo: memo, AfterServiceGap: afterGap, SuppressPRReadiness: !includeReadiness, DispatchNext: dispatchNext, PullWork: floorPullWork(run.store, run.env, session, roster), PRHeadOpen: currentPRHeadOpen(run.env), RemoteOpenDialogs: floorRemoteOpenDialogs(run.env)})
 		daily.after(ctx, cfg, report)
 		return report, nil
 	}, log: log}

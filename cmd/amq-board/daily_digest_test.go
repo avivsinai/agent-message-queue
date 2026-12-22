@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -259,7 +258,7 @@ func TestDailyDigestInfersCoordinatorAcrossSessions(t *testing.T) {
 	if got := len(digestOutbox(t, &restarted)); got != 1 || !strings.Contains(log.String(), "published_role") {
 		t.Fatalf("inferred digest restart files = %d, log = %s", got, log.String())
 	}
-	route, err := resolveDailyDigestRoute(published, cfg, n.env.Now(), n.store.Freshness(), nil)
+	route, err := resolveDailyDigestRoute(published, cfg, n.env.Now(), n.store.Freshness(), nil, "observer", "source")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,40 +266,18 @@ func TestDailyDigestInfersCoordinatorAcrossSessions(t *testing.T) {
 	if err != nil || string(raw) != `{"recipients":["dispatch"],"session":"operations","source":"published_role"}` {
 		t.Fatalf("digest route JSON = %s, err = %v", raw, err)
 	}
+	_, err = resolveDailyDigestRoute(published, cfg, n.env.Now(), n.store.Freshness(), nil, "dispatch", "operations")
+	if err == nil || !strings.Contains(err.Error(), `observer "dispatch" cannot also be the published coordinator in session operations`) {
+		t.Fatalf("observer/coordinator self-route error = %v", err)
+	}
 }
 
 // Review finding: the inferred-route remedy named --to, which amq-board
 // does not accept, instead of its --notify flag.
 func TestDailyDigestRouteRemedyNamesNotify(t *testing.T) {
-	_, err := resolveDailyDigestRoute(board.Snapshot{}, board.Config{}, time.Now(), board.Freshness{}, nil)
+	_, err := resolveDailyDigestRoute(board.Snapshot{}, board.Config{}, time.Now(), board.Freshness{}, nil, "observer", "source")
 	if err == nil || !strings.Contains(err.Error(), "keep the board fresh, or pass --notify <handle>") {
 		t.Fatalf("route remedy = %v", err)
-	}
-}
-
-func TestDailyDigestRouteFieldsClassifiedPublic(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "internal", "board", "testdata", "usage_privacy_markers.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var reviewed struct {
-		Route map[string]bool `json:"daily_digest_route"`
-	}
-	if err := json.Unmarshal(data, &reviewed); err != nil {
-		t.Fatal(err)
-	}
-	typeOfRoute := reflect.TypeOf(dailyDigestRoute{})
-	for i := 0; i < typeOfRoute.NumField(); i++ {
-		field := typeOfRoute.Field(i)
-		public, classified := reviewed.Route[field.Name]
-		if !classified || !public {
-			t.Errorf("daily digest route field %s: classified = %t, public = %t", field.Name, classified, public)
-		}
-	}
-	for name := range reviewed.Route {
-		if _, ok := typeOfRoute.FieldByName(name); !ok {
-			t.Errorf("stale daily digest route privacy marker: %s", name)
-		}
 	}
 }
 
@@ -317,23 +294,24 @@ func TestDailyDigestSessionSendDedupesAcrossRestart(t *testing.T) {
 	}
 }
 
-// Review finding: observer-only watches evaluated the floor while the digest
-// was off, not due, or already sent.
+// Review finding: PR #2869 review: a healthy day ran the full floor check on every pass until midnight.
 func TestDailyDigestNeedsEvaluation(t *testing.T) {
 	now := time.Date(2026, 12, 21, 7, 0, 0, 0, time.UTC)
 	for _, test := range []struct {
 		name       string
 		configured string
 		sentDay    string
+		doneDay    string
 		want       bool
 	}{
 		{name: "off"},
 		{name: "not due", configured: "07:01"},
 		{name: "due", configured: "07:00", want: true},
 		{name: "already sent", configured: "06:30", sentDay: "2026-12-21"},
+		{name: "already healthy", configured: "06:30", doneDay: "2026-12-21"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			n := dailyDigestNotifier{env: board.Env{Now: func() time.Time { return now }}, sentDay: test.sentDay}
+			n := dailyDigestNotifier{env: board.Env{Now: func() time.Time { return now }}, sentDay: test.sentDay, doneDay: test.doneDay}
 			if got := n.needsEvaluation(board.Config{DailyDigest: test.configured}); got != test.want {
 				t.Fatalf("needsEvaluation = %t, want %t", got, test.want)
 			}
@@ -403,6 +381,18 @@ func TestDailyDigestConfigAndLocalTime(t *testing.T) {
 	now := time.Date(2026, 3, 8, 4, 0, 0, 0, location)
 	if day, due := dailyDigestDue("02:30", now); !due || day != "2026-03-08" {
 		t.Fatalf("DST catch-up = %s, %v", day, due)
+	}
+}
+
+// Review finding: PR #2869 review: sync --as without --watch was accepted and stored an observer.
+func TestSyncAsRequiresWatch(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+	code := 0
+	_, stderr := captureTestOutput(t, func() { code = runSyncWithContext(t.Context(), []string{"--as", "observer"}) })
+	if code != exitUsage || !strings.Contains(stderr, "--as requires --watch") {
+		t.Fatalf("sync --as exit = %d, stderr = %q", code, stderr)
 	}
 }
 

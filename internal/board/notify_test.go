@@ -821,18 +821,37 @@ func TestNotifyAbsentStoreDoesNotBlockInitialization(t *testing.T) {
 	}
 }
 
-func TestNotifyEvaluateOnlyDoesNotDeliver(t *testing.T) {
+func TestNotifyWithoutRecipientsDoesNotDeliver(t *testing.T) {
 	plan, runner := noticeTestPlan(t, noticeStore(t))
-	plan.Recipients = []string{"alt"}
-	publishNotificationNews(t, t.Context(), plan.Store, "digest-only")
-	plan.EvaluateOnly = true
+	plan.Recipients = nil
+	now := time.Now().UTC()
+	plan.Now = func() time.Time { return now }
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		return Model{PublishedAt: now.Add(-time.Minute), GeneratedAt: at,
+			Stations: []Station{{Session: "s1", Handle: "worker", State: StationOff, Counted: true, Now: []string{"one"}, StartedAt: now.Add(-4 * time.Hour), EvidenceAt: now.Add(-3 * time.Hour), StateWhy: "no wake; last activity 3 h ago"}},
+			Columns:  []ColumnView{{ID: "doing", Cards: []Card{{ID: "one", Title: "First card", Stage: StageInProgress}}}},
+		}
+	}
 	report := Notify(t.Context(), plan)
 	if !report.Evaluated || len(report.Problems) == 0 || len(runner.calls) != 0 {
 		t.Fatalf("evaluate-only report = %+v, calls = %+v", report, runner.calls)
 	}
-	plan.EvaluateOnly = false
+	plan.Recipients = []string{"alt"}
 	if report := Notify(t.Context(), plan); len(runner.calls) == 0 {
 		t.Fatalf("ordinary floor control sent nothing: %+v", report)
+	}
+}
+
+// Review finding: PR #2869 review: an evaluate-only floor pass dropped the snapshot read error.
+func TestNotifyWithoutRecipientsReportsReadError(t *testing.T) {
+	plan, runner := noticeTestPlan(t, noticeStore(t))
+	plan.Recipients = nil
+	if err := os.Remove(filepath.Join(plan.Store.Dir, "snapshot.json")); err != nil {
+		t.Fatal(err)
+	}
+	report := Notify(t.Context(), plan)
+	if report.Err == nil || report.Evaluated || len(runner.calls) != 0 {
+		t.Fatalf("evaluate-only read error = %v, evaluated = %t, calls = %+v", report.Err, report.Evaluated, runner.calls)
 	}
 }
 

@@ -175,6 +175,10 @@ func runSyncWithContext(parent context.Context, args []string) int {
 		_, _ = fmt.Fprintln(log, "amq-board sync: --notify requires --watch")
 		return exitUsage
 	}
+	if *as != "" && !*watch {
+		_, _ = fmt.Fprintln(log, "amq-board sync: --as requires --watch")
+		return exitUsage
+	}
 	recipients, err := watchRecipients(*notify, *as)
 	if err != nil {
 		_, _ = fmt.Fprintln(log, "amq-board sync:", err)

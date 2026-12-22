@@ -1,12 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 type floorFakeRunner struct {
@@ -42,8 +48,47 @@ func publishFloorTestState(t *testing.T, run *syncRun) board.Snapshot {
 	return state
 }
 
+// Review finding: PR #2869 review: a watch without --notify never sent the digest because routing reused the canceled floor-read context.
+func TestFloorStepSendsDigestFromFreshViewContext(t *testing.T) {
+	run, _ := watchFixture(t)
+	cfg := board.DefaultFileConfig()
+	cfg.Board.DailyDigest = "00:00"
+	run.loader = &board.Live{Load: func() (board.FileConfig, []string) { return cfg, nil }, Logf: func(string, ...any) {}}
+	now := time.Now().UTC()
+	entry := thread.Entry{ID: "digest-news", From: "lead", To: []string{"worker"}, Thread: "work", Subject: "first news", Kind: "todo", Created: now.Add(-time.Hour).Format(time.RFC3339), NewsBy: now.Add(-time.Minute).Format(time.RFC3339)}
+	raw, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	message := board.MessageFromEntry(run.store.BaseRoot, run.store.BaseRoot, "", entry, hex.EncodeToString(sum[:]))
+	state, err := run.store.CommitState(t.Context(), board.Acquisition{ProjectID: run.held.ProjectID, Input: board.Input{Now: now, Results: []board.NamedResult{
+		{Name: "amq", Result: board.Result{Status: board.StatusOK, ObservedAt: now, AMQ: &board.AMQContext{Sessions: []board.SessionInfo{{Name: run.session, Path: run.root}, {Name: "operations"}}}, Roster: []board.RosterEntry{{Session: run.session, Handle: "floor", ValidHandle: true}, {Session: "operations", Handle: "dispatch", Role: "coordinator", ValidHandle: true}}}},
+		{Name: "amq-history", Result: board.Result{Status: board.StatusOK, ObservedAt: now}},
+	}}, Messages: []board.Message{message}, Evidence: [][]byte{raw}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := run.store.WriteFreshness(state, state.PublishedAt); err != nil {
+		t.Fatal(err)
+	}
+	run.env.Now = func() time.Time { return state.PublishedAt.Add(time.Minute) }
+	run.loader.Now = run.env.Now
+	runner := &floorFakeRunner{}
+	run.env.Run = runner
+	var log bytes.Buffer
+	floor := floorStep(run, "floor", nil, &log)
+	report, err := floor.report(t.Context(), state, nil, false, true)
+	if err != nil || !report.Evaluated {
+		t.Fatalf("floor report evaluated = %t, report err = %v, err = %v", report.Evaluated, report.Err, err)
+	}
+	if len(runner.calls) != 1 || !strings.Contains(strings.Join(runner.calls[0], " "), "Daily owner digest") {
+		t.Fatalf("floorStep digest sends = %v, log = %s", runner.calls, log.String())
+	}
+}
+
 // Review finding: an observer-only digest watch was rejected by roster validation
-// before its EvaluateOnly floor pass.
+// before its evaluate-only floor pass.
 func TestFloorStepWithoutRecipientsEvaluatesWithoutNotice(t *testing.T) {
 	run, _ := watchFixture(t)
 	cfg := board.DefaultFileConfig()
