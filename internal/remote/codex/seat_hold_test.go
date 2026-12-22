@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
@@ -64,7 +64,7 @@ func TestSubmitIsHeldWhileTheSeatStartupMarkerIsOpen(t *testing.T) {
 				t.Fatal(err)
 			}
 			const thread = "019a0000-0000-7000-8000-000000000001"
-			if err := codexidentity.Publish(codexidentity.Record{Thread: thread, CodexHome: codexHome, Root: root, BaseRoot: root, Me: "cx", RootID: "r1", BaseRootID: "r1"}); err != nil {
+			if err := harnessidentity.CodexPublish(harnessidentity.CodexRecord{Thread: thread, CodexHome: codexHome, Root: root, BaseRoot: root, Me: "cx", RootID: "r1", BaseRootID: "r1"}); err != nil {
 				t.Fatal(err)
 			}
 			marker := filepath.Join(fsq.AgentBase(root, "cx"), seatDialogMarker)

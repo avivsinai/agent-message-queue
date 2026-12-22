@@ -1,6 +1,6 @@
 ---
 name: amq-lead
-version: 0.287.0 # x-release-please-version
+version: 0.290.0 # x-release-please-version
 description: "Lead an AMQ fleet when assigning work, checking stalled seats, reviewing a worker result, deciding whether to merge, running a retrospective, or escalating a decision to the owner. Not for sending one message (use amq-cli) or for reading the board alone (use amq-board)."
 metadata:
   short-description: The lead's loop for a fleet of agents on AMQ
@@ -64,24 +64,7 @@ cannot give a useful summary; older findings do not need it.
 
 ## Measure a template quality change
 
-After the owner approves a coder-template edit and it is applied, track exactly one open todo labelled `quality-change` across the fleet. Copy the baseline from the model report. Times are RFC 3339; `baseline_n` is the sum of `delivered - awaiting_review` for the model's size-all rows, and `baseline_rate` is its miss count divided by that settled task count. A miss rate can exceed 100%: 31 findings over 30 settled tasks is 103.3%. The text report shows the finding and settled-task counts beside each rate.
-
-```sh
-amq send --to alice --kind todo --labels quality-change \
-  --subject "Measure the X1 template change" \
-  --context '{"event":"quality-change","model":"example/large","miss":"X1","template":"templates/coder.md","edit":"Require a failing test before the fix.","baseline_rate":0.75,"baseline_n":40,"baseline_since":"2026-11-24T12:00:00Z","baseline_until":"2026-12-01T12:00:00Z","started":"2026-12-01T12:00:00Z","window_seconds":604800}' \
-  --body "Compare X1 over the fixed window; review after 30 settled tasks or 14 days."
-```
-
-`amq-board models` measures `[started, started+window_seconds)`, fixed at the baseline duration. Thirty settled tasks or `started+14d` makes `review_due` true; neither closes the fixed window. Record a rate only when `current.verified` is true, with `n = current.n` settled tasks. At verification time the command recomputes the baseline over `[baseline_since, baseline_until)` from observed history; the todo's values remain only the recorded baseline, and incomplete baseline history makes the recomputed value unknown. Baseline and current rates use settled tasks, whose last verdict is `pass` or `takeover`, with all findings from every round. Later reviews still join the task's delivery cohort. Both sides use one review rule: until 72 hours after that side's window closes, unsettled tasks leave its rate in progress. After 72 hours, at most 10% of its delivered tasks may be excluded as unsettled; text shows the settled and excluded counts. More than 10% makes that side unknown. While the current comparison is open, the report shows settled-task progress and an unknown current rate. `pending_reviews` counts selected tasks that have not settled. Decide whether to keep or roll back; the command never applies or reverts the edit.
-
-Close the todo normally and put the result in the closing reply context. Use `rolled_back` when reverting the edit.
-
-```sh
-amq reply --id <todo-id> --kind status --labels done \
-  --context '{"event":"quality-change-result","outcome":"kept","rate":0.1,"n":30}' \
-  --notify wake --body "Kept: X1 fell from 0.75 to 0.10 over 30 settled tasks."
-```
+After an owner-approved coder-template edit is applied, track one open fleet `todo` labelled `quality-change` carrying the baseline from `amq-board models` (see `amq-quality-tuner` for the `quality-change` / `quality-change-result` JSON schemas and [cmd/amq-board/README.md#models](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-board/README.md#models) for the measurement window and 72 h / 10% unsettled rules). Run `amq-board models` to check `review_due` (30 settled tasks or 14 days), verify `current.verified` before recording a result, and close the `todo` with `outcome: "kept"` or `"rolled_back"` (`amq-board models` never applies or reverts edits).
 
 ## Owner decisions (`user`)
 

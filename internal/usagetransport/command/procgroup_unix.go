@@ -3,10 +3,13 @@
 package command
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"syscall"
+
+	"github.com/avivsinai/agent-message-queue/internal/procgroup"
 )
 
 // groups reports whether the child can run in a process group the runner
@@ -26,15 +29,8 @@ func ownGroup(cmd *exec.Cmd) {
 	}
 }
 
-// killGroup kills what is left of the child's process group after the
-// child was reaped. A process group id stays reserved while any member
-// lives, so the signal reaches only descendants still in the child's group;
-// an empty group answers ESRCH, which is success. Descendants are not the
-// runner's children: their parent of last resort reaps them.
-func killGroup(cmd *exec.Cmd) error {
-	err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	if errors.Is(err, syscall.ESRCH) {
-		return nil
-	}
-	return err
+// killGroup kills what remains after Wait. The process-group ID is safe
+// only while a group member exists; it could be reused after an empty group.
+func killGroup(ctx context.Context, cmd *exec.Cmd) error {
+	return procgroup.CleanupAfterWait(ctx, cmd.Process.Pid)
 }

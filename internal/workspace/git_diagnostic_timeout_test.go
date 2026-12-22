@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // gitDiagnosticShimRepo creates a real repository plus a git shim that delays
@@ -88,5 +89,35 @@ func TestPrepareKeepsCallerCancellation(t *testing.T) {
 	}
 	if code := ErrorCode(err); code == "worktree_identity_unreadable" || code == "worktree_git_timeout" {
 		t.Fatalf("cancellation typed as %q: %v", code, err)
+	}
+}
+
+// Regression for PR #2827 r6 finding D: when a Git wrapper exits 0 while a
+// background child keeps the output pipe open past WaitDelay, the runner must
+// keep the command's output and nil error instead of returning ErrWaitDelay.
+func TestRunWorktreeGitIgnoresWaitDelayOnCleanExit(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	shimDir := filepath.Join(root, "shim")
+	if err := os.MkdirAll(shimDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	shim := "#!/bin/sh\nprintf 'result\\n'\n(sleep 2) &\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(shimDir, "git"), []byte(shim), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := runNativeWorktreeGit(ctx, repo, gitWorkspaceConfig, false, "status")
+	if err != nil {
+		t.Fatalf("clean exit with lingering child failed: %v", err)
+	}
+	if got := strings.TrimSpace(string(out)); got != "result" {
+		t.Fatalf("output = %q, want %q", got, "result")
 	}
 }

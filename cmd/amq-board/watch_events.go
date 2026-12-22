@@ -10,13 +10,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/cmd/amq-board/internal/dirwatch"
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
-	"github.com/avivsinai/agent-message-queue/internal/dirwatch"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -99,15 +100,6 @@ func WatchDirectories(state board.Snapshot, root boardContext, current string) (
 	}
 	if err := addRoot(state.BaseRoot, ""); err != nil {
 		return answer, err
-	}
-	// The optional Projects companion uses the same canonical base. An unsafe
-	// or absent companion directory refuses only Projects; its parent remains
-	// sufficient to discover an eventual real directory without stopping watch.
-	projectDir := filepath.Join(canonical, board.ProjectDirectory)
-	if err := addExisting(projectDir); err != nil {
-		if err := addExisting(filepath.Dir(projectDir)); err != nil {
-			return answer, err
-		}
 	}
 	// Session membership is a child of the base queue. Watching the parent
 	// discovers a newly named session before its first mail arrives.
@@ -686,6 +678,8 @@ func (s *eventScheduler) await(ctx context.Context) int {
 			if s.floor != nil {
 				s.floor.passWithReadiness(ctx, s.run.held, nil, false, !s.timing.pending && !acquire)
 				lastFloor, interval = s.now(), watchFloorGap
+				// No history pass follows an idle floor pass, so nothing else promptly returns its dead heap to the system.
+				debug.FreeOSMemory()
 			}
 			s.nextFloor = now.Add(watchFloorGap)
 		}

@@ -38,19 +38,7 @@ var pageTemplate = sync.OnceValue(loadPageTemplate)
 
 func loadPageTemplate() *template.Template {
 	funcs := template.FuncMap{
-		"stripArgs": stripArgs, "coverageArgs": coverageArgs, "projectSetWhy": projectSetWhy, "projectTitle": projectTitle,
-		"projectPieceSummary": projectPieceSummary, "projectPieceNote": projectPieceNote,
-		"projectPieceLink": projectPieceLink, "projectPieceLinkTitle": projectPieceLinkTitle, "projectAreaMeta": projectAreaMeta,
-		"projectTeamsIn": projectTeamsIn,
-		"projectOtherTeams": func(set *ProjectSet) []ProjectTeam {
-			teams, _ := projectOtherTeams(set)
-			return teams
-		}, "projectOtherTeamsUnknown": projectOtherTeamsUnknown,
-		"projectTeamLink": projectTeamLink,
-
-		"roadmapColumns": roadmapColumns,
-		"roadmapColspan": roadmapColspan, "roadmapPieceNote": roadmapPieceNote,
-		"roadmapHasPieces": roadmapHasPieces, "roadmapHasUnreachableRecord": roadmapHasUnreachableRecord,
+		"stripArgs": stripArgs, "coverageArgs": coverageArgs,
 		"dispatchWorkArgs": dispatchWorkArgs, "observedModelText": observedModelText,
 	}
 	for name, fn := range teamPageFuncs {
@@ -910,7 +898,11 @@ func buildSession(rs RosterSession, now time.Time) pageSession {
 			if u.Unknown != "" {
 				continue
 			}
-			pa.Split = append(pa.Split, windowName(u.Window)+": "+si(u.In)+" in, "+si(u.CacheRead)+" cache read, "+si(u.CacheWrite)+" cache write, "+si(u.Out)+" out")
+			cw := si(u.CacheWrite) + " cache write"
+			if split := cacheWriteTokenSplit(u); split != "" {
+				cw += " (" + split + ")"
+			}
+			pa.Split = append(pa.Split, windowName(u.Window)+": "+si(u.In)+" in, "+si(u.CacheRead)+" cache read, "+cw+", "+si(u.Out)+" out")
 		}
 		ps.Agents = append(ps.Agents, pa)
 	}

@@ -17,6 +17,7 @@ func TestResolveInstructionCoordinator(t *testing.T) {
 	roster := []board.RosterEntry{{Session: "hub", Handle: "coordinator", Role: "coordinator", ValidHandle: true}}
 	root := publishInstructionCoordinatorBoard(t, roster)
 	defer func() { _ = root.Close() }()
+	useTestBoardCompanion(t)
 	route, source, err := resolveInstructionCoordinator(root, nil)
 	if err != nil || source != "published_role" || route.Session != "hub" || route.Handle != "coordinator" {
 		t.Fatalf("route = %+v, source = %q, err = %v", route, source, err)

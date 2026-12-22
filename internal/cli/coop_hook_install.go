@@ -1,17 +1,18 @@
 package cli
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 
-	"github.com/avivsinai/agent-message-queue/internal/claudeidentity"
-	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
@@ -261,6 +262,10 @@ func runCoopInstallHooks(args []string) error {
 		"not change the manual status, note or last_seen heartbeat. After an upgrade,",
 		"rerun install-hooks to refresh host proof; doctor warns about old entries.",
 		"Host proof supports macOS and Linux; other platforms write no activity.",
+		"Notification and StopFailure need Claude 2.1.78 or later. If Claude is on",
+		"PATH but its version cannot be read, installation fails before any write;",
+		"run it again. If Claude is absent, existing optional entries are kept.",
+		"A known version below 2.1.78 removes those unsupported entries.",
 		"Without --seat-status the installed entries are unchanged.",
 		"",
 		"With --harness codex, the wait hook runs on SessionStart and Stop as an async",
@@ -301,18 +306,32 @@ func runCoopInstallHooks(args []string) error {
 		return fmt.Errorf("resolve home for the co-op hooks: %w", err)
 	}
 	if codex {
-		return installCodexCoopHooks(codexCoopHooks(bin, codexidentity.ThreadsDir(home)), *dryRun)
+		return installCodexCoopHooks(codexCoopHooks(bin, harnessidentity.CodexThreadsDir(home)), *dryRun)
 	}
-	hooks := coopHooks(bin, claudeidentity.SessionsDir(home))
+	hooks := coopHooks(bin, harnessidentity.ClaudeSessionsDir(home))
 	seatStatusInstalled, err := seatStatusHooksInstalled(home)
 	if err != nil {
 		return err
 	}
 	var statusHooks []hookfile.CommandHook
+	versionKnown := false
 	if *seatStatus || seatStatusInstalled {
-		version, versionKnown := dialogguard.InstalledClaudeVersion()
-		statusHooks = coopSeatStatusHooks(bin, version, versionKnown)
+		version, known, probeErr := dialogguard.ProbeClaudeVersion()
+		if probeErr != nil && !errors.Is(probeErr, exec.ErrNotFound) && !errors.Is(probeErr, errors.ErrUnsupported) {
+			return fmt.Errorf("cannot verify Claude version for seat-status hooks: %w; run the command again", probeErr)
+		}
+		versionKnown = known
+		statusHooks = coopSeatStatusHooks(bin, version, known)
 		hooks = append(hooks, statusHooks...)
+		if !known {
+			if err := writeStdout("Claude version is unknown: %v; keeping existing optional seat-status hooks and adding only the three base events\n", probeErr); err != nil {
+				return err
+			}
+		} else if len(statusHooks) < len(coopSeatStatusHookEvents) {
+			if err := writeStdout("Claude %d.%d.%d does not support the Notification and StopFailure hooks; they are not installed\n", version[0], version[1], version[2]); err != nil {
+				return err
+			}
+		}
 	}
 	if *dryRun {
 		for _, hook := range hooks {
@@ -326,7 +345,7 @@ func runCoopInstallHooks(args []string) error {
 		}
 		return writeLegacyCoopHookEntries()
 	}
-	if *seatStatus || seatStatusInstalled {
+	if (*seatStatus || seatStatusInstalled) && versionKnown && len(statusHooks) < len(coopSeatStatusHookEvents) {
 		if err := removeUnsupportedSeatStatusHooks(home, statusHooks); err != nil {
 			return err
 		}

@@ -162,7 +162,11 @@ func TestThreadSettleStaleSettlementHonorsSourcePin(t *testing.T) {
 	sent := runSendJSONForTest(t, "--root", foreignRoot, "--me", "requester", "--to", "worker",
 		"--thread", "work/foreign", "--kind", "todo", "--subject", "foreign work", "--body", "foreign work", "--json")
 	pinSendSessionForTest(t, base, localRoot, "s1")
-	plan := &board.Settlement{Root: foreignRoot, Session: "s2", OwedBy: "worker", RequestID: sent["id"].(string)}
+	foreignID, err := fsq.StableTreeIdentity(foreignRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := &board.Settlement{RootIdentity: foreignID, Session: "s2", OwedBy: "worker", RequestID: sent["id"].(string)}
 	before, err := thread.CollectAll([]thread.ScanRoot{{Root: foreignRoot}}, time.Now().UTC().Add(-time.Hour), nil, nil)
 	beforeOpen := thread.ReduceObligations([]thread.ScanRoot{{Root: foreignRoot}}, before.Entries, time.Now().UTC().Add(-time.Hour), nil).Obligations
 	if err != nil || len(before.Entries) != 1 || len(beforeOpen) != 1 || !beforeOpen[0].Open() {
@@ -204,13 +208,21 @@ func TestDeliverStaleSettlementRootIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	rootID, err := fsq.StableTreeIdentity(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
 		name      string
 		caller    string
+		planRoot  string
+		planID    string
 		wantMatch bool
+		wantSub   string
 	}{
-		{name: "prefix-only sibling", caller: prefix},
-		{name: "unresolvable root", caller: filepath.Join(base, "missing")},
+		{name: "prefix-only sibling", caller: prefix, planID: rootID, wantSub: "differs from caller root"},
+		{name: "unresolvable root", caller: filepath.Join(base, "missing"), planID: rootID, wantSub: "differs from caller root"},
+		{name: "legacy root without identity", caller: root, planRoot: root, planID: "", wantSub: "root identity is missing"},
 	}
 	alias := filepath.Join(base, "alias")
 	if err := os.Symlink(root, alias); err != nil {
@@ -219,12 +231,15 @@ func TestDeliverStaleSettlementRootIdentity(t *testing.T) {
 		tests = append(tests, struct {
 			name      string
 			caller    string
+			planRoot  string
+			planID    string
 			wantMatch bool
-		}{name: "raw symlinked root", caller: alias, wantMatch: true})
+			wantSub   string
+		}{name: "raw symlinked root", caller: alias, planID: rootID, wantMatch: true})
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := deliverStaleSettlement(&commonFlags{Root: test.caller}, &board.Settlement{Root: root, OwedBy: "worker", RequestID: "not-present"})
+			_, err := deliverStaleSettlement(&commonFlags{Root: test.caller}, &board.Settlement{Root: test.planRoot, RootIdentity: test.planID, OwedBy: "worker", RequestID: "not-present"})
 			mismatch := err != nil && strings.Contains(err.Error(), "differs from caller root")
 			if test.wantMatch {
 				if mismatch {
@@ -232,8 +247,8 @@ func TestDeliverStaleSettlementRootIdentity(t *testing.T) {
 				}
 				return
 			}
-			if GetExitCode(err) != ExitContextMismatch || !mismatch {
-				t.Fatalf("caller root guard error = %v (exit %d)", err, GetExitCode(err))
+			if GetExitCode(err) != ExitContextMismatch || err == nil || !strings.Contains(err.Error(), test.wantSub) {
+				t.Fatalf("caller root guard error = %v (exit %d), want %q (exit %d)", err, GetExitCode(err), test.wantSub, ExitContextMismatch)
 			}
 		})
 	}
@@ -340,6 +355,7 @@ func staleInboxIDs(t *testing.T, root, agent string) []string {
 
 func staleBoardStore(t *testing.T, root string) board.Store {
 	t.Helper()
+	useTestBoardCompanion(t)
 	identity, err := fsq.StableTreeIdentity(root)
 	if err != nil {
 		t.Fatal(err)

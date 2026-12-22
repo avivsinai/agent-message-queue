@@ -9,7 +9,6 @@ import (
 )
 
 type projectDispatchPage struct {
-	Set        *ProjectSet
 	Ready      []dispatchItemView
 	InProgress []dispatchItemView
 }
@@ -61,7 +60,7 @@ func dispatchWorkArgs(viewID string, page projectDispatchPage, token string, max
 }
 
 func buildProjectDispatchPage(m Model) projectDispatchPage {
-	page := projectDispatchPage{Set: projectPageFields(m.Projects)}
+	var page projectDispatchPage
 	seats := collectDispatchSeats(m)
 	cards := m.FlowCards()
 	stageOrder := map[Stage][]string{}

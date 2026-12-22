@@ -1,10 +1,7 @@
 package cli
 
 import (
-	"errors"
-	"time"
-
-	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
@@ -15,24 +12,20 @@ const (
 
 // resolveInstructionCoordinator resolves only routing. The recipient still
 // revalidates the canonical owner record, its proof, and its lifecycle.
-func resolveInstructionCoordinator(root *fsq.DeliveryRoot, explicit *board.TeamCoordinator) (board.TeamCoordinator, string, error) {
+func resolveInstructionCoordinator(root *fsq.DeliveryRoot, explicit *boardcontract.TeamCoordinator) (boardcontract.TeamCoordinator, string, error) {
 	if explicit != nil {
 		return *explicit, instructionCoordinatorSourceFlag, nil
 	}
-	published, release, err := readDispatchModelSnapshot(root)
-	if err != nil {
-		return board.TeamCoordinator{}, "", ActionRequiredError("published coordinator route is unavailable: %v; start the board, or pass --to", err)
-	}
-	defer release()
-	coordinator, count, err := board.PublishedCoordinator(published.Snapshot, published.config, time.Now(), "instruction", published.freshness)
+	identity, err := fsq.StableTreeIdentityInfo(root.FileInfo())
 	if err == nil {
-		err = published.EvidenceError()
+		var published boardcontract.CoordinatorResponse
+		published, err = execQueryCoordinator(root.Base(), identity)
+		if err == nil {
+			err = root.VerifyBase()
+		}
+		if err == nil {
+			return published.Coordinator, instructionCoordinatorSourcePublishedRole, nil
+		}
 	}
-	if err == nil && count != 1 {
-		err = errors.New("no unique published coordinator")
-	}
-	if err != nil {
-		return board.TeamCoordinator{}, "", ActionRequiredError("published coordinator route is unavailable: %v; start the board, or pass --to", err)
-	}
-	return coordinator, instructionCoordinatorSourcePublishedRole, nil
+	return boardcontract.TeamCoordinator{}, "", ActionRequiredError("published coordinator route is unavailable: %v; start the board, or pass --to", err)
 }

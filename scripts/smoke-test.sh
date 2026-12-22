@@ -312,7 +312,6 @@ echo "receipts: receipts wait on an unknown id times out with exit code 4"
 
 bash scripts/test_install_checksum.sh
 bash scripts/test_version_embed.sh
-bash scripts/amq-bot-envelope-hop-probe_test.sh
 bash scripts/amq-bridge-bot-enqueue_test.sh
 bash scripts/amq-host-bootstrap_test.sh
 echo "smoke test ok"

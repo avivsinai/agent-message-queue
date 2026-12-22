@@ -321,6 +321,7 @@ type reviewerBoardFixture struct {
 
 func publishReviewerBoard(t *testing.T, root string, fixture reviewerBoardFixture) {
 	t.Helper()
+	useTestBoardCompanion(t)
 	if fixture.root != "" {
 		root = fixture.root
 	}

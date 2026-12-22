@@ -26,8 +26,13 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 	usagefacts "github.com/avivsinai/agent-message-queue/usage"
 )
+
+func init() {
+	zapfence.Register()
+}
 
 var version = "dev"
 
@@ -65,6 +70,7 @@ var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board bind-claude-list|unbind-claude-list --home HOME --list LIST
        amq-board unbind-claude-list --binding-key KEY
        amq-board catalogue [--task ID]
+       amq-board query <` + boardQueryUsageList() + `> --root DIR [options]
 
 Board views: ` + viewList + `.
 Views read the published project snapshot. Only sync reads sources.

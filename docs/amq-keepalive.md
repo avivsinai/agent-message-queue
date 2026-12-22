@@ -2,13 +2,11 @@
 
 `amq-keepalive` keeps an AMQ wake bound to a terminal adapter target that an
 operator explicitly registers. It is a companion binary, not a daemon and not
-part of the core `amq` process. Its private registry lives in the keepalive
+part of the core `amq` process. Wake state is created and retired through the
+public AMQ CLI. The private registry of `amq-keepalive` lives in the keepalive
 home: `~/.amq/keepalive/` on a new install, or an existing `~/.amq-keepalive/`.
-If both exist, keepalive refuses until you remove one.
-`amq doctor --migrate-home` moves an existing `~/.amq-keepalive/` and asks
-you first to stop the supervisor job and the amq-remote login service. See
-[Configuration](configuration.md#keepalive-home). Wake state is created and
-retired through the public AMQ CLI.
+If both exist, keepalive refuses until you remove the one that it names. See
+[Configuration](configuration.md#keepalive-home).
 
 ## Build and version
 
@@ -201,6 +199,19 @@ Useful overrides include `AMQ_KEEPALIVE_BIN`, `AMQ_KEEPALIVE_ADAPTER`,
 `AMQ_KEEPALIVE_AMQ`, `AMQ_KEEPALIVE_ROOT`, `AMQ_KEEPALIVE_SESSION`,
 `AMQ_KEEPALIVE_ME`, `AMQ_KEEPALIVE_TIMEOUT_SECONDS`, and
 `AMQ_KEEPALIVE_WAKE_TIMEOUT_MILLISECONDS`.
+
+Keepalive runtime and hook environment variables:
+
+- `AMQ_KEEPALIVE_CACHE_DIR` moves keepalive readiness files; without it, the
+  platform cache directory is used (separate from `AMQ_CACHE_DIR`, which moves
+  only `amq`'s update-check cache and requires an absolute path).
+- `AMQ_KEEPALIVE_NO_START=1` makes the SessionStart hook pass `--no-start` to
+  `amq-keepalive reattach`.
+- `AMQ_KEEPALIVE_SELF` makes the SessionStart hook pass `--self <path>` to
+  `amq-keepalive reattach`.
+- `AMQ_KEEPALIVE_BASELINE_EXISTING=1` (also `true`/`yes`/`on`) suppresses inbox
+  mail that was already queued before a replacement wake starts.
+- `AMQ_NO_SELF_UPGRADE=1` disables automatic self-upgrade at process start.
 
 For a launcher that will immediately run `amq coop exec --require-wake`, use
 `reattach --no-start`; the owner-bound launch must not encounter an ownerless

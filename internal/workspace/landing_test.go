@@ -33,8 +33,6 @@ func TestSyncMergedReportsPostValidationBranchSwitch(t *testing.T) {
 		t.Fatalf("clone: %v %s", err, out)
 	}
 	shared := seed.At(primary)
-	shared.Run(t, "config", "user.name", "Fixture")
-	shared.Run(t, "config", "user.email", "fixture@example.invalid")
 	shared.Run(t, "branch", "unrelated", "main")
 	author := seed.At(filepath.Join(root, "author"))
 	cmd = exec.Command("git", "clone", "--quiet", "--branch", "main", origin, author.Dir)
@@ -42,8 +40,6 @@ func TestSyncMergedReportsPostValidationBranchSwitch(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("author clone: %v %s", err, out)
 	}
-	author.Run(t, "config", "user.name", "Fixture")
-	author.Run(t, "config", "user.email", "fixture@example.invalid")
 	if err := os.WriteFile(filepath.Join(author.Dir, "merged.txt"), []byte("merged\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -93,5 +89,34 @@ func TestSyncMergedReportsPostValidationBranchSwitch(t *testing.T) {
 	}
 	if shared.Run(t, "rev-parse", "unrelated") != target {
 		t.Fatal("the completed forward was not preserved for reporting")
+	}
+}
+
+// Regression for PR #2827 r1 finding 1: OriginURL must read origin with
+// gitWorkspaceConfig (ignoring global url.*.insteadOf) so it matches SyncMerged.
+func TestOriginURLIgnoresGlobalInsteadOf(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gitconfig := "[url \"git@github.com:\"]\n\tinsteadOf = https://github.com/\n"
+	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(gitconfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
+
+	repo := newWorktreeTestRepo(t, filepath.Join(root, "repo"))
+	const want = "https://github.com/example/project.git"
+	repo.Run(t, "remote", "add", "origin", want)
+
+	got, err := OriginURL(context.Background(), repo.Dir)
+	if err != nil {
+		t.Fatalf("OriginURL: %v", err)
+	}
+	if got != want {
+		t.Fatalf("OriginURL = %q, want %q", got, want)
 	}
 }

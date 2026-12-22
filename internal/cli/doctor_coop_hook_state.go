@@ -9,11 +9,10 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
-	"github.com/avivsinai/agent-message-queue/internal/claudeidentity"
-	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	claude "github.com/avivsinai/agent-message-queue/internal/remote/claude"
@@ -85,20 +84,24 @@ func doctorCoopHooksChecks(root, ambientRoot string) []doctorCheck {
 		var path string
 		var want []hookfile.CommandHook
 		var pathErr error
+		unknownVersion := ""
 		if name == harness.Codex {
 			label = "Codex co-op hooks"
 			remedy = "amq coop install-hooks --harness codex, approve the entries in Codex, then start a new chat"
 			path, pathErr = codexCoopHooksPath()
-			want = codexCoopHooks(bin, codexidentity.ThreadsDir(home))
+			want = codexCoopHooks(bin, harnessidentity.CodexThreadsDir(home))
 		} else {
 			path = claude.SettingsPath(home)
-			want = coopHooks(bin, claudeidentity.SessionsDir(home))
+			want = coopHooks(bin, harnessidentity.ClaudeSessionsDir(home))
 			installed, err := seatStatusHooksInstalled(home)
 			if err != nil {
 				pathErr = errors.Join(pathErr, err)
 			} else if installed {
-				version, known := dialogguard.InstalledClaudeVersion()
+				version, known, probeErr := dialogguard.ProbeClaudeVersion()
 				want = append(want, coopSeatStatusHooks(bin, version, known)...)
+				if probeErr != nil {
+					unknownVersion = probeErr.Error()
+				}
 			}
 		}
 		check := doctorCheck{Name: label, Status: "warn"}
@@ -122,6 +125,9 @@ func doctorCoopHooksChecks(root, ambientRoot string) []doctorCheck {
 				check.Status = "ok"
 				check.Message = fmt.Sprintf("the co-op hook commands at %s are the ones this amq installs", path)
 			}
+		}
+		if name == harness.Claude && unknownVersion != "" {
+			check.Message += "; Claude version is unknown: " + unknownVersion
 		}
 		checks = append(checks, check)
 	}

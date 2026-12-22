@@ -6,7 +6,13 @@
     "Inbox.AwayUntil",
     "DecidedRecord.Away",
     "Snapshot.AwayPeriods",
-    "TeamSessionPage.Closed"
+    "TeamSessionPage.Closed",
+    "NewTeamView.SeatTypes",
+    "newTeamRepository.Reason",
+    "newTeamRepository.Launchers",
+    "newTeamRepository.Harnesses",
+    "newTeamHarness.Harness",
+    "newTeamHarness.Models"
   ],
   "paths": {
     "InboxTriage.Label": true,
@@ -736,7 +742,6 @@
     "Snapshot.Passkey.RegisteredAt": true,
     "Snapshot.Passkey.State": true,
     "Snapshot.ProjectID": false,
-    "Snapshot.ProjectsDigest": false,
     "Snapshot.RemovableWorktrees[0].Label": true,
     "Snapshot.Schema": false,
     "Snapshot.Status.BoardPublisher": true,
@@ -948,6 +953,7 @@
     "Snapshot.TeamPage.Org.Teams[0].Coders[0].HTMLTarget": false,
     "Snapshot.TeamPage.Org.Teams[0].Coders[0].Handle": true,
     "Snapshot.TeamPage.Org.Teams[0].Coders[0].Model": true,
+    "Snapshot.TeamPage.Org.Teams[0].Coders[0].ModelLabel": true,
     "Snapshot.TeamPage.Org.Teams[0].Coders[0].PromptNote": true,
     "Snapshot.TeamPage.Org.Teams[0].Coders[0].Session": true,
     "Snapshot.TeamPage.Org.Teams[0].Coders[0].State": true,
@@ -957,6 +963,7 @@
     "Snapshot.TeamPage.Org.Teams[0].Leads[0].HTMLTarget": false,
     "Snapshot.TeamPage.Org.Teams[0].Leads[0].Handle": true,
     "Snapshot.TeamPage.Org.Teams[0].Leads[0].Model": true,
+    "Snapshot.TeamPage.Org.Teams[0].Leads[0].ModelLabel": true,
     "Snapshot.TeamPage.Org.Teams[0].Leads[0].PromptNote": true,
     "Snapshot.TeamPage.Org.Teams[0].Leads[0].Session": true,
     "Snapshot.TeamPage.Org.Teams[0].Leads[0].State": true,

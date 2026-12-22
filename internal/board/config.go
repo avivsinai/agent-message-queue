@@ -13,9 +13,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
@@ -149,10 +151,7 @@ type rawProvider struct {
 	Enabled *bool    `json:"enabled"`
 }
 
-var (
-	providerNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
-	repoSlugRe     = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
-)
+var providerNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
 // LoadConfig reads the user file and then a distinct project file. A missing file
 // is not an error. The project file may set only display and scope keys and
@@ -244,7 +243,7 @@ func readRawConfig(path string, warn func(string, ...any)) (rawConfig, bool) {
 func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ...any)) {
 	if raw.Title != nil {
 		title := strings.TrimSpace(*raw.Title)
-		if !validProjectText(title) || utf8.RuneCountInString(title) > displayTitleLimit || hasDisplayControl(title) {
+		if title == "" || !utf8.ValidString(title) || utf8.RuneCountInString(title) > displayTitleLimit || strings.ContainsFunc(title, unicode.IsControl) || hasDisplayControl(title) {
 			warn("%s: key %q: title must be 1-%d characters with no control or formatting characters; this key ignored", path, "title", displayTitleLimit)
 		} else {
 			cfg.Board.DisplayTitle = title
@@ -318,7 +317,7 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 		cfg.Board.ReviewRoutes = make(map[string]string)
 		for repo, route := range g.ReviewRoutes {
 			session, handle, ok := strings.Cut(route, "/")
-			if !repoSlugRe.MatchString(repo) || repo != strings.ToLower(repo) || !ok || fsq.ValidateHandle(session) != nil || fsq.ValidateHandle(handle) != nil || handle == "user" {
+			if !boardcontract.IsRepoSlug(repo) || repo != strings.ToLower(repo) || !ok || fsq.ValidateHandle(session) != nil || fsq.ValidateHandle(handle) != nil || handle == "user" {
 				warn("%s: invalid forges.github.review_routes entry %q: expected lowercase owner/repo and session/reviewer", path, repo)
 				continue
 			}
@@ -521,7 +520,7 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 		if g.Repos != nil {
 			cfg.GitHubRepos = nil
 			for _, r := range g.Repos {
-				if !repoSlugRe.MatchString(r) {
+				if !boardcontract.IsRepoSlug(r) {
 					warn("%s: forges.github.repos entry %q is not owner/repo; ignored", path, r)
 					continue
 				}
@@ -655,7 +654,7 @@ func NormalizeRepos(repos []string) []string {
 	var out []string
 	for _, r := range repos {
 		r = strings.ToLower(r)
-		if repoSlugRe.MatchString(r) && !seen[r] {
+		if boardcontract.IsRepoSlug(r) && !seen[r] {
 			seen[r] = true
 			out = append(out, r)
 		}

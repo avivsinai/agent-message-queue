@@ -32,7 +32,7 @@ func TestImportORDoesNotIngestStagedNativeCapture(t *testing.T) {
 	}
 	bundle := testImportBundle(t)
 	bundle.Records = bundle.Records[:1]
-	plan, err := PlanImport(fixture.root, bundle)
+	plan, err := PlanImportAt(fixture.root, bundle, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}

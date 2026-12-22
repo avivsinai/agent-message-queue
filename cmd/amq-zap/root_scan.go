@@ -310,7 +310,7 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 	switch leaf {
 	case ".rules-change.lock", ".wake.lifecycle.lock", ".wake.dialog.lock", ".wake.log", ".wake.repair.log", ".presence.lock", "follow-ups/.lock", "receipts/" + fsq.NotificationJournal + ".lock":
 		return true, nil
-	case fsq.OwnerEvidenceCaptureLock, fsq.OwnerEvidenceCleanupLock:
+	case fsq.OwnerEvidenceCaptureLock, fsq.OwnerEvidenceCleanupLock, fsq.StandingOrderNoticeDeliveryLock:
 		if p[1] != "user" {
 			return true, unsupported(rel)
 		}

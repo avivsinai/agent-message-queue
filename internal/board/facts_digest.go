@@ -488,7 +488,7 @@ func SameFacts(state Snapshot, a Acquisition) bool {
 	if state.FactsDigest == "" {
 		return false
 	}
-	return state.FactsDigest == a.factsMarker() && state.ProjectsDigest == a.ProjectsDigest
+	return state.FactsDigest == a.factsMarker()
 }
 
 func (a Acquisition) factsMarker() string { return FactsDigestVersion + ":" + DigestFacts(a) }

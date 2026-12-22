@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
@@ -97,20 +98,21 @@ func TestReserveCompletedBatchIsNoOp(t *testing.T) {
 	root := writerRoot(t)
 	digest := strings.Repeat("a", 64)
 	assignments := []Assignment{{Kind: KindOwnerRecord, Number: 1, Target: Target{Root: "base", ID: testMessageID}}}
-	if err := Reserve(root, digest, assignments); err != nil {
+	reservedAt := time.Now().UTC()
+	if err := Reserve(root, digest, assignments, nil, reservedAt); err != nil {
 		t.Fatal(err)
 	}
-	if err := ImportBatch(root, digest, assignments); err != nil {
+	if err := ImportBatch(root, digest, assignments, nil); err != nil {
 		t.Fatal(err)
 	}
 	before := readWriterBytes(t, root)
-	if err := Reserve(root, digest, assignments); err != nil {
+	if err := Reserve(root, digest, assignments, nil, reservedAt); err != nil {
 		t.Fatal(err)
 	}
 	if after := readWriterBytes(t, root); !bytes.Equal(after, before) {
 		t.Fatalf("completed rerun rewrote sidecar at reserve:\nbefore %s\nafter  %s", before, after)
 	}
-	if err := ImportBatch(root, digest, assignments); err != nil {
+	if err := ImportBatch(root, digest, assignments, nil); err != nil {
 		t.Fatal(err)
 	}
 	if after := readWriterBytes(t, root); !bytes.Equal(after, before) {
@@ -119,6 +121,29 @@ func TestReserveCompletedBatchIsNoOp(t *testing.T) {
 	if alias := allocateForTest(t, root, KindOwnerRecord, Target{Root: "base", ID: "next"}); alias != fmt.Sprintf("OR-%04d", 2) {
 		t.Fatalf("allocation after completed rerun = %q", alias)
 	}
+
+	t.Run("committed alias with source-only maximum", func(t *testing.T) {
+		root := writerRoot(t)
+		assignments := []Assignment{{Kind: KindStandingOrder, Number: 1, Target: Target{Root: "base", ID: testMessageID}}}
+		if err := Reserve(root, digest, assignments, nil, reservedAt); err != nil {
+			t.Fatal(err)
+		}
+		if err := ImportBatch(root, digest, assignments, nil); err != nil {
+			t.Fatal(err)
+		}
+		// Review finding: PR #2817 review: a later bundle with an imported S1 and source-only S5 left the counter at S2.
+		observed := map[Kind]uint64{KindStandingOrder: 5}
+		laterDigest := strings.Repeat("b", 64)
+		if err := Reserve(root, laterDigest, assignments, observed, reservedAt.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if err := ImportBatch(root, laterDigest, assignments, observed); err != nil {
+			t.Fatal(err)
+		}
+		if alias := allocateForTest(t, root, KindStandingOrder, Target{Root: "base", ID: "after-source-only"}); alias != "S6" {
+			t.Fatalf("allocation after imported S1 and source-only S5 = %q, want S6", alias)
+		}
+	})
 }
 
 func TestAllocateDoesNotStartNumberingWithoutSidecar(t *testing.T) {

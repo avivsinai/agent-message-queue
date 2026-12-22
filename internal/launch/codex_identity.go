@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 )
 
 const (
@@ -45,7 +47,7 @@ func tomlBasicString(value string) string {
 // digest.
 func codexIdentitySlots(argv []string) ([]string, []DynamicArg) {
 	var dynamic []DynamicArg
-	for _, key := range IdentityEnvKeys {
+	for _, key := range harnessidentity.IdentityEnvKeys {
 		argv = append(argv, "-c", codexIdentitySetPrefix+key+"="+codexIdentityPlaceholder)
 		dynamic = append(dynamic, DynamicArg{Index: len(argv) - 1, Kind: DynamicArgCodexIdentity})
 	}
@@ -68,7 +70,7 @@ func codexIdentitySlotKey(argv []string, index int) (string, bool) {
 		return "", false
 	}
 	key, value, ok := strings.Cut(rest, "=")
-	if !ok || value != codexIdentityPlaceholder || !slices.Contains(IdentityEnvKeys, key) {
+	if !ok || value != codexIdentityPlaceholder || !slices.Contains(harnessidentity.IdentityEnvKeys, key) {
 		return "", false
 	}
 	return key, true

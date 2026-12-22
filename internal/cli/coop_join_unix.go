@@ -16,15 +16,14 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
-	"github.com/avivsinai/agent-message-queue/internal/claudeidentity"
 	"github.com/avivsinai/agent-message-queue/internal/cli/wakemutation"
-	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/launch/adoption"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
-	remoteadoption "github.com/avivsinai/agent-message-queue/internal/remote/adoption"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/writerlock"
 )
@@ -75,9 +74,9 @@ type joinSession struct {
 	defaultHandle func() (handle, chosenBy string)
 	// bind binds the session to id. held is the session that holds the
 	// handle and still runs, when it refused.
-	bind func(id launch.Identity) (replaced, held string, err error)
+	bind func(id harnessidentity.Identity) (replaced, held string, err error)
 	// captureNative records source evidence after an existing bind succeeds.
-	captureNative func(root string, id launch.Identity) error
+	captureNative func(root string, id harnessidentity.Identity) error
 	// holder returns the session of this harness that holds a handle.
 	holder func(root, rootID, me string) (string, bool, error)
 	// other returns the session of the other harness that holds a handle,
@@ -110,7 +109,7 @@ func coopSessionHarness(verb string) (string, error) {
 // CODEX_THREAD_ID, or ok false outside a Codex thread.
 func codexThreadHere() (string, bool) {
 	thread := strings.TrimSpace(os.Getenv("CODEX_THREAD_ID"))
-	return thread, codexidentity.ValidThread(thread)
+	return thread, harnessidentity.ValidCodexThread(thread)
 }
 
 // sessionHere returns the session amq coop join or leave (verb) runs in.
@@ -146,22 +145,22 @@ func claudeJoinSession() (*joinSession, error) {
 			return nil
 		},
 		held: func() (string, bool, error) {
-			rec, err := claudeidentity.Lookup(key, configDir)
-			if errors.Is(err, claudeidentity.ErrNone) {
+			rec, err := harnessidentity.ClaudeLookup(key, configDir)
+			if errors.Is(err, harnessidentity.ErrClaudeNone) {
 				return "", false, nil
 			}
 			return rec.Me, err == nil, err
 		},
 		defaultHandle: func() (string, string) { return claudeDefaultHandle(record) },
-		bind: func(id launch.Identity) (string, string, error) {
-			replaced, err := claudeidentity.Bind(claudeidentity.Record{ClaudeSession: key, ConfigDir: configDir, Identity: id}, claudeSessionRuns)
-			var held *claudeidentity.HeldError
+		bind: func(id harnessidentity.Identity) (string, string, error) {
+			replaced, err := harnessidentity.ClaudeBind(harnessidentity.ClaudeRecord{ClaudeSession: key, ConfigDir: configDir, Identity: id}, claudeSessionRuns)
+			var held *harnessidentity.ClaudeHeldError
 			if errors.As(err, &held) {
 				return "", held.ClaudeSession, nil
 			}
 			return replaced, "", err
 		},
-		captureNative: func(root string, id launch.Identity) error {
+		captureNative: func(root string, id harnessidentity.Identity) error {
 			snapshot, err := fsq.SnapshotDeliveryRoot(root)
 			if err != nil {
 				return err
@@ -171,12 +170,12 @@ func claudeJoinSession() (*joinSession, error) {
 				return err
 			}
 			defer func() { _ = pinned.Close() }()
-			return remoteadoption.RecordClaudeSource(pinned, id, configDir, record.SessionID, source)
+			return adoption.RecordClaudeSource(pinned, id, configDir, record.SessionID, source)
 		},
-		holder: claudeidentity.Holder,
-		other:  codexidentity.Holder, otherKind: "Codex thread",
+		holder: harnessidentity.ClaudeHolder,
+		other:  harnessidentity.CodexHolder, otherKind: "Codex thread",
 		release: func() (string, string, bool, error) {
-			rec, freed, err := claudeidentity.Release(key, configDir)
+			rec, freed, err := harnessidentity.ClaudeRelease(key, configDir)
 			return rec.Me, rec.Root, freed, err
 		},
 		doorbell: coopJoinDoorbell,
@@ -207,8 +206,8 @@ func codexJoinSession(thread string) (*joinSession, error) {
 			return nil
 		},
 		held: func() (string, bool, error) {
-			rec, err := codexidentity.Lookup(thread, codexHome)
-			if errors.Is(err, codexidentity.ErrNone) {
+			rec, err := harnessidentity.CodexLookup(thread, codexHome)
+			if errors.Is(err, harnessidentity.ErrCodexNone) {
 				return "", false, nil
 			}
 			return rec.Me, err == nil, err
@@ -216,21 +215,21 @@ func codexJoinSession(thread string) (*joinSession, error) {
 		defaultHandle: func() (string, string) {
 			return harness.Codex, " The handle is the default; --me <handle> chooses another."
 		},
-		bind: func(id launch.Identity) (string, string, error) {
-			replaced, err := codexidentity.Bind(codexidentity.Record{
+		bind: func(id harnessidentity.Identity) (string, string, error) {
+			replaced, err := harnessidentity.CodexBind(harnessidentity.CodexRecord{
 				Thread: thread, CodexHome: codexHome, Root: id.Root, BaseRoot: id.BaseRoot, Session: id.Session,
 				Me: id.Me, RootID: id.RootID, BaseRootID: id.BaseRootID,
 			}, codexThreadRuns)
-			var held *codexidentity.HeldError
+			var held *harnessidentity.CodexHeldError
 			if errors.As(err, &held) {
 				return "", held.Thread, nil
 			}
 			return replaced, "", err
 		},
-		holder: codexidentity.Holder,
-		other:  claudeidentity.Holder, otherKind: "Claude session",
+		holder: harnessidentity.CodexHolder,
+		other:  harnessidentity.ClaudeHolder, otherKind: "Claude session",
 		release: func() (string, string, bool, error) {
-			rec, freed, err := codexidentity.Release(thread, codexHome)
+			rec, freed, err := harnessidentity.CodexRelease(thread, codexHome)
 			return rec.Me, rec.Root, freed, err
 		},
 		doorbell: codexJoinDoorbell,
@@ -252,8 +251,8 @@ func withCoopJoinLock(fn func() error) error {
 // coopJoinStoreError makes a holder record that cannot be read a refusal:
 // the session it names may still hold the handle.
 func coopJoinStoreError(handle, root string, err error) error {
-	var claudeErr *claudeidentity.UnreadableHolderError
-	var codexErr *codexidentity.UnreadableHolderError
+	var claudeErr *harnessidentity.ClaudeUnreadableHolderError
+	var codexErr *harnessidentity.CodexUnreadableHolderError
 	if errors.As(err, &claudeErr) || errors.As(err, &codexErr) {
 		return ActionRequiredError("handle %s in %s cannot be joined: %v; inspect that record, or choose another handle with --me <handle>", handle, root, err)
 	}
@@ -269,7 +268,7 @@ func codexWriterLockPath(codexHome, thread string) string {
 // loaded: its writer lock under the holder's CODEX_HOME is held. Anything
 // unproven counts as running: an inspection error, or a platform where the
 // lock cannot be inspected.
-func codexThreadRuns(holder codexidentity.Record) bool {
+func codexThreadRuns(holder harnessidentity.CodexRecord) bool {
 	held, err := writerlock.Held(context.Background(), codexWriterLockPath(holder.CodexHome, holder.Thread))
 	return err != nil || held
 }
@@ -287,7 +286,7 @@ func codexJoinDoorbell(root, me string) string {
 	switch {
 	case err != nil || len(commands) == 0:
 		return "No wake: the wait hook is not installed. Run amq coop install-hooks --harness codex, approve the hook in Codex, then start a new chat and join again; until then run amq drain --for-turn between tasks."
-	case !slices.Contains(commands, codexCoopWaitCommand(bin, codexidentity.ThreadsDir(home))):
+	case !slices.Contains(commands, codexCoopWaitCommand(bin, harnessidentity.CodexThreadsDir(home))):
 		return "No wake: the installed wait hook is not the one this amq installs (another binary, or an older release). Run amq coop install-hooks --harness codex, approve the hook in Codex, then start a new chat; until then run amq drain --for-turn between tasks."
 	}
 	if readSeatDoorbell(root, me).ringer == doorbellNone {
@@ -295,13 +294,13 @@ func codexJoinDoorbell(root, me string) string {
 		switch {
 		case stopErr != nil:
 			return "No turn-end notice: the attended-stop hook cannot be read. Run amq drain --for-turn between tasks."
-		case !slices.Contains(stop, codexCoopStopCommand(bin, codexidentity.ThreadsDir(home))):
+		case !slices.Contains(stop, codexCoopStopCommand(bin, harnessidentity.CodexThreadsDir(home))):
 			return "No turn-end notice: the attended-stop hook is absent or from another amq. Run amq coop install-hooks --harness codex, approve \"" + codexCoopStopHookLabel + "\" in Codex, then start a new chat; until then run amq drain --for-turn between tasks."
 		default:
 			return "A synchronous Stop hook shows new unread mail as a warning at this attended seat's next turn end; approve \"" + codexCoopStopHookLabel + "\" in Codex if it is new. The async hook types no prompt. Use amq drain --for-turn to read mail now."
 		}
 	}
-	return "A hook wakes this chat when mail arrives after a turn ends; it starts at the end of this turn, in a chat opened after the hook was approved in Codex. Do not run amq watch, amq monitor or a polling loop."
+	return "A hook wakes this chat when mail arrives after a turn ends; it starts at the end of this turn, in a chat opened after the hook was approved in Codex. Do not run amq monitor or a polling loop."
 }
 
 func runCoopJoin(args []string) error {
@@ -409,7 +408,7 @@ func runCoopJoin(args []string) error {
 	if info, err := os.Stat(root); err != nil || !info.IsDir() {
 		return NotFoundError("session %s does not exist at %s; create it with: amq session create %s", name, root, name)
 	}
-	id := launch.IdentityFromEnv(buildCoopExecEnvironment(nil, root, handle, name))
+	id := harnessidentity.IdentityFromEnv(buildCoopExecEnvironment(nil, root, handle, name))
 	if id.RootID == "" || id.BaseRootID == "" {
 		return fmt.Errorf("cannot read the identity of root %s", root)
 	}
@@ -564,18 +563,18 @@ func coopJoinDoorbell(root, me string) string {
 	switch {
 	case err != nil || !slices.ContainsFunc(commands, ownsCoopHook(true)):
 		return "No wake: the wait hook is not installed. Run amq coop install-hooks, then start a new session and join again; until then run amq drain --for-turn between tasks."
-	case !slices.Contains(commands, coopHookCommand(bin, claudeidentity.SessionsDir(home), "wait")):
+	case !slices.Contains(commands, coopHookCommand(bin, harnessidentity.ClaudeSessionsDir(home), "wait")):
 		return "No wake: the installed wait hook is not the one this amq installs (another binary, or an older release). Run amq coop install-hooks, then start a new session; until then run amq drain --for-turn between tasks."
 	case !coopWaitRunsInBackground(readSeatDoorbell(root, me).optIn):
 		return "No wake: this Claude Code session does not keep the wait hook in the background. Run amq drain --for-turn between tasks."
 	}
-	return "A hook wakes this session when mail arrives after a turn ends; it starts at the end of this turn. Do not run amq watch, amq monitor or a polling loop."
+	return "A hook wakes this session when mail arrives after a turn ends; it starts at the end of this turn. Do not run amq monitor or a polling loop."
 }
 
 // claudeRecordKey is the key of the session a record describes: the chat id
 // Claude Code recorded for it, else its Claude session id.
 func claudeRecordKey(record claudeNativeRegistry) string {
-	if claudeidentity.ValidHostSession(record.HostSessionID) {
+	if harnessidentity.ValidClaudeHostSession(record.HostSessionID) {
 		return record.HostSessionID
 	}
 	return record.SessionID
@@ -619,7 +618,7 @@ func ancestorClaudeSession(configDir, claudeSession string) (claudeNativeRegistr
 // can no longer run amq coop leave. Anything unproven counts as running: a
 // directory that cannot be listed, an unreadable record of a live process,
 // and a record of the session whose pid is of another system.
-func claudeSessionRuns(holder claudeidentity.Record) bool {
+func claudeSessionRuns(holder harnessidentity.ClaudeRecord) bool {
 	entries, err := os.ReadDir(filepath.Join(holder.ConfigDir, "sessions"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false
@@ -668,7 +667,7 @@ func runCoopLeave(args []string) error {
 		return err
 	}
 	me, root, freed, err := s.release()
-	if errors.Is(err, claudeidentity.ErrNone) || errors.Is(err, codexidentity.ErrNone) {
+	if errors.Is(err, harnessidentity.ErrClaudeNone) || errors.Is(err, harnessidentity.ErrCodexNone) {
 		return writeStdout("This session has no handle.\n")
 	}
 	if err != nil {

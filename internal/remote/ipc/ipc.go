@@ -526,7 +526,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		conn, err := s.listener.Accept()
 		if err != nil {
 			if ctx.Err() != nil {
-				_ = os.Remove(s.path)
+				// listener.Close owns the only removal of the socket.
 				return nil
 			}
 			return err

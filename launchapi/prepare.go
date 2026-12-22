@@ -216,12 +216,6 @@ func toInternalExecutionOptions(options ExecutionOptionsV1) internallaunch.Prepa
 		result.InjectorVia = options.Wake.Injector.Via
 		result.InjectorArgs = slices.Clone(options.Wake.Injector.Args)
 	}
-	if options.Integrations.Symphony != nil {
-		result.SymphonyWorkspaceKey = options.Integrations.Symphony.WorkspaceKey
-		for _, event := range options.Integrations.Symphony.Events {
-			result.SymphonyEvents = append(result.SymphonyEvents, string(event))
-		}
-	}
 	return result
 }
 
@@ -334,13 +328,6 @@ func fromInternalExecutionOptions(options internallaunch.PrepareExecutionOptions
 		result.Wake.Injector = &InjectorOptionsV1{
 			Mode: InjectorMode(options.InjectorMode), Via: options.InjectorVia, Args: slices.Clone(options.InjectorArgs),
 		}
-	}
-	if len(options.SymphonyEvents) > 0 || options.SymphonyWorkspaceKey != "" {
-		symphony := &SymphonyOptionsV1{WorkspaceKey: options.SymphonyWorkspaceKey}
-		for _, event := range options.SymphonyEvents {
-			symphony.Events = append(symphony.Events, SymphonyEvent(event))
-		}
-		result.Integrations.Symphony = symphony
 	}
 	return result
 }

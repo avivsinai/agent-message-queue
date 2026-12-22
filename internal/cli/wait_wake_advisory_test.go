@@ -34,7 +34,7 @@ func TestBlockingWaitNotesLiveInjectingWakeOnly(t *testing.T) {
 					Args: []string{"/usr/bin/amq", "wake", "--root", root, "--me", "codex"},
 				}
 			})
-			out := captureWakeStderr(t, func() { noteLiveWakeBeforeBlockingWait("watch", root, "codex") })
+			out := captureWakeStderr(t, func() { noteLiveWakeBeforeBlockingWait("monitor", root, "codex") })
 			if got := strings.Contains(out, "already notifies this terminal"); got != tc.wantNote {
 				t.Fatalf("note emitted = %v, want %v; stderr=%q", got, tc.wantNote, out)
 			}
