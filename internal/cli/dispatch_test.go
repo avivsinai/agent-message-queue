@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/dispatch"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -436,7 +437,7 @@ func TestDispatchFinishWithTwoLinkedMerges(t *testing.T) {
 			if msg.Header.Context[format.DispatchFinish] != tc.outcome || msg.Header.Subject != tc.reason {
 				t.Fatalf("finish decision = %+v", msg.Header)
 			}
-			gotPR, _ := msg.Header.Context[format.DispatchPullRequest].(string)
+			gotPR, _ := msg.Header.Context[boardcontract.DispatchPullRequest].(string)
 			if gotPR != tc.wantPR {
 				t.Fatalf("dispatch PR = %q, want %q", gotPR, tc.wantPR)
 			}

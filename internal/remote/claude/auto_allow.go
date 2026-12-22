@@ -169,7 +169,7 @@ func ensureAutoAllow(path, via string, identity *permlearn.AutoAllowFileIdentity
 	if info, err := os.Stat(filepath.Dir(path)); err != nil || !info.IsDir() {
 		return false, fmt.Errorf("auto-mode settings directory is unavailable")
 	}
-	err = hookfile.WithLockWait(path, hookfile.LockWait, func() error {
+	err = hookfile.WithLock(path, func() error {
 		for attempt := 0; attempt < autoModeWriteAttempts; attempt++ {
 			snapshot, err := readConsentedAutoModeSnapshot(path, via, identity, false)
 			if err != nil {
@@ -227,7 +227,7 @@ func CommitAutoAllowForgetAt(path, via string, identity *permlearn.AutoAllowFile
 	if info, err := os.Stat(filepath.Dir(path)); err != nil || !info.IsDir() {
 		return false, fmt.Errorf("auto-mode settings directory is unavailable")
 	}
-	err = hookfile.WithLockWait(path, hookfile.LockWait, func() error {
+	err = hookfile.WithLock(path, func() error {
 		if _, err := readConsentedAutoModeSnapshot(path, via, identity, false); err != nil {
 			if !errors.Is(err, errAutoModeSettingsIdentityChanged) {
 				return err

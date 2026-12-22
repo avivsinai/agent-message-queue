@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -25,7 +26,7 @@ func TestLandEvidenceAcceptsTypedTransferButNotProse(t *testing.T) {
 	}{
 		{
 			name:       "typed transfer and another reviewer GO",
-			transfer:   map[string]any{"verdict": format.ReviewVerdictTransferred, "commit": head, "transfer_to": "agy"},
+			transfer:   map[string]any{"verdict": boardcontract.ReviewVerdictTransferred, "commit": head, "transfer_to": "agy"},
 			wantReview: "go-1",
 		},
 		{
@@ -37,7 +38,7 @@ func TestLandEvidenceAcceptsTypedTransferButNotProse(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			transferContext := map[string]any{}
 			if test.transfer != nil {
-				transferContext[format.ReviewVerdictKey] = test.transfer
+				transferContext[boardcontract.ReviewVerdictKey] = test.transfer
 			}
 			transfer := thread.Entry{Kind: format.KindReviewResponse, ID: "transfer-1", RawTime: time.Now(), Thread: "p2p/builder__codex-lead", From: "codex-lead", To: []string{"builder"}, Refs: []string{"req1"}, Context: transferContext, Body: test.body}
 			if test.body != "" {
@@ -55,7 +56,7 @@ func TestLandEvidenceAcceptsTypedTransferButNotProse(t *testing.T) {
 				{Kind: format.KindReviewRequest, ID: "req1", RawTime: time.Now(), Thread: "p2p/builder__codex-lead", From: "builder", To: []string{"codex-lead"}, Context: map[string]any{"task_ref": "work-123", "handoff": map[string]any{"commit": head}}},
 				transfer,
 				{Kind: format.KindReviewRequest, ID: "req2", RawTime: time.Now(), Thread: "p2p/agy__builder", From: "builder", To: []string{"agy"}, Context: map[string]any{"task_ref": "work-123", "handoff": map[string]any{"commit": head}}},
-				{Kind: format.KindReviewResponse, ID: "go-1", RawTime: time.Now(), Thread: "p2p/agy__builder", From: "agy", To: []string{"builder"}, Refs: []string{"req2"}, Context: map[string]any{format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictGo, "commit": head}}},
+				{Kind: format.KindReviewResponse, ID: "go-1", RawTime: time.Now(), Thread: "p2p/agy__builder", From: "agy", To: []string{"builder"}, Refs: []string{"req2"}, Context: map[string]any{boardcontract.ReviewVerdictKey: map[string]any{"verdict": boardcontract.ReviewVerdictGo, "commit": head}}},
 			}}
 			got, err := h.approvals("work/work-123", "work-123", head, assignment)
 			if test.wantError != "" {
@@ -93,9 +94,9 @@ func TestLandEvidenceExplainsUntypedReview(t *testing.T) {
 	if got != nil || err == nil || err.Error() != "review_untyped: "+want {
 		t.Fatalf("approvals = %+v, err = %v; want review_untyped: %s", got, err, want)
 	}
-	var refusal *ModelRefusal
+	var refusal *ReviewRefusal
 	if !errors.As(err, &refusal) || refusal.Reason != "review_untyped" {
-		t.Fatalf("approval error = %#v; want review_untyped ModelRefusal", err)
+		t.Fatalf("approval error = %#v; want review_untyped ReviewRefusal", err)
 	}
 }
 
@@ -115,11 +116,11 @@ func TestLandEvidenceDisagreementPrecedesUntypedReview(t *testing.T) {
 		{Kind: format.KindReviewRequest, ID: "req1", RawTime: time.Now(), Thread: "work/work-123", From: "builder", To: []string{"codex-lead"}, Context: map[string]any{"task_ref": "work-123", "handoff": map[string]any{"commit": head}}},
 		{Kind: format.KindReviewResponse, ID: "untyped-1", RawTime: time.Now(), Thread: "work/work-123", From: "codex-lead", To: []string{"builder"}, Refs: []string{"req1"}, Occurrences: []thread.Occurrence{{Path: path}}},
 		{Kind: format.KindReviewRequest, ID: "req2", RawTime: time.Now(), Thread: "work/work-123", From: "builder", To: []string{"agy"}, Context: map[string]any{"task_ref": "work-123", "handoff": map[string]any{"commit": head}}},
-		{Kind: format.KindReviewResponse, ID: "changes-1", RawTime: time.Now(), Thread: "work/work-123", From: "agy", To: []string{"builder"}, Refs: []string{"req2"}, Context: map[string]any{format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictChangesRequested, "commit": head}}},
+		{Kind: format.KindReviewResponse, ID: "changes-1", RawTime: time.Now(), Thread: "work/work-123", From: "agy", To: []string{"builder"}, Refs: []string{"req2"}, Context: map[string]any{boardcontract.ReviewVerdictKey: map[string]any{"verdict": boardcontract.ReviewVerdictChangesRequested, "commit": head}}},
 	}}
 	for i := 0; i < 100; i++ {
 		got, err := h.approvals("work/work-123", "work-123", head, assignment)
-		var refusal *ModelRefusal
+		var refusal *ReviewRefusal
 		if got != nil || !errors.As(err, &refusal) || refusal.Reason != "review_disagreement" {
 			t.Fatalf("approvals = %+v, err = %v; want review_disagreement", got, err)
 		}

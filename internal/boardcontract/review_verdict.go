@@ -1,10 +1,10 @@
-package format
+package boardcontract
 
 import (
 	"errors"
 	"fmt"
-	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
@@ -27,15 +27,6 @@ type ReviewVerdict struct {
 	TransferTo string `json:"transfer_to,omitempty"`
 }
 
-// IsValidCommitOID reports whether s is a full lowercase hex SHA-1 (40) or SHA-256 (64) OID.
-func IsValidCommitOID(s string) bool {
-	if !validCommitOID(s) {
-		return false
-	}
-	// The wire form is strict lowercase; validCommitOID accepts either case.
-	return s == strings.ToLower(s)
-}
-
 // IsValidReviewVerdict reports whether v is one of the ratified verdict values.
 func IsValidReviewVerdict(v string) bool {
 	switch v {
@@ -44,16 +35,6 @@ func IsValidReviewVerdict(v string) bool {
 	default:
 		return false
 	}
-}
-
-// HasContextKeyFold reports whether ctx contains any key matching target case-insensitively.
-func HasContextKeyFold(ctx map[string]any, target string) bool {
-	for k := range ctx {
-		if strings.EqualFold(k, target) {
-			return true
-		}
-	}
-	return false
 }
 
 // ParseHandoffCommit extracts and validates context.handoff.commit.
@@ -74,7 +55,7 @@ func ParseHandoffCommit(ctx map[string]any) (string, bool, error) {
 		return "", false, nil
 	}
 	commit, ok := commitVal.(string)
-	if !ok || !IsValidCommitOID(commit) {
+	if !ok || !format.IsValidCommitOID(commit) {
 		return "", true, errors.New("context.handoff.commit must be a full lowercase hex commit id")
 	}
 	return commit, true, nil
@@ -105,7 +86,7 @@ func ParseReviewVerdict(ctx map[string]any) (ReviewVerdict, bool, error) {
 		return ReviewVerdict{}, true, errors.New("context.review_verdict.verdict must be go, changes_requested, hold, or transferred")
 	}
 	commitVal, ok := obj["commit"].(string)
-	if !ok || !IsValidCommitOID(commitVal) {
+	if !ok || !format.IsValidCommitOID(commitVal) {
 		return ReviewVerdict{}, true, errors.New("context.review_verdict.commit must be a full lowercase hex commit id")
 	}
 	verdict := ReviewVerdict{Verdict: verdictVal, Commit: commitVal}

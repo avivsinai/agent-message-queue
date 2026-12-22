@@ -39,32 +39,6 @@ type Settlement struct {
 	Reason       string `json:"reason"`
 }
 
-// ReviewModelEvent identifies one seat action whose model needs confirmation.
-type ReviewModelEvent struct {
-	Session string    `json:"session"`
-	Handle  string    `json:"handle"`
-	At      time.Time `json:"at"`
-}
-
-// ReviewModelResult is the board's confirmation status for one ReviewModelEvent.
-type ReviewModelResult struct {
-	Status string `json:"status"`
-	Model  string `json:"model,omitempty"`
-	Reason string `json:"reason,omitempty"`
-}
-
-// ReviewModelsResponse is the published board evidence needed by dispatch land
-// to verify different-model reviews.
-type ReviewModelsResponse struct {
-	Schema         string              `json:"schema"`
-	AMQComplete    bool                `json:"amq_complete"`
-	AMQObservedAt  time.Time           `json:"amq_observed_at,omitzero"`
-	SnapshotNow    time.Time           `json:"snapshot_now,omitzero"`
-	UsageReady     bool                `json:"usage_ready"`
-	UsageWindowMin time.Time           `json:"usage_window_min,omitzero"`
-	Events         []ReviewModelResult `json:"events"`
-}
-
 // ReviewerStation is the minimal station state needed to select an eligible
 // reviewer for automatic amq handoff.
 type ReviewerStation struct {
@@ -102,15 +76,6 @@ type StaleSettledCandidate struct {
 type StaleSettledResponse struct {
 	Schema     string                  `json:"schema"`
 	Candidates []StaleSettledCandidate `json:"candidates"`
-}
-
-// ReviewModelsArgv builds the amq-board argv for query review-models.
-func ReviewModelsArgv(baseRoot, identity string) []string {
-	args := []string{"query", "review-models", "--root", baseRoot}
-	if identity != "" {
-		args = append(args, "--identity", identity)
-	}
-	return args
 }
 
 // ReviewerCapacityArgv builds the amq-board argv for query reviewer-capacity.

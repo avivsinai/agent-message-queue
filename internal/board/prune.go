@@ -15,6 +15,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
@@ -159,7 +160,8 @@ func (s *Snapshot) heldMessages() map[string]bool {
 	}
 	// A retained order must not reappear when its withdrawal ages out.
 	for key, message := range s.Messages {
-		// Imported orders stay so a later replay can reserve their aliases.
+		// Imported orders stay on the board after a withdrawal or replacement.
+		// A replay does not need this: an import reads the mailbox.
 		if _, imported := message.Context[instruction.StandingOrderImportContext]; imported && ownerDecision(message) {
 			held[key] = true
 		}
@@ -464,7 +466,7 @@ func reductionContext(context map[string]any) map[string]any {
 		return nil
 	}
 	reduced := make(map[string]any, 6)
-	for _, key := range []string{format.HandoffKey, format.TaskRefKey, format.DispatchFinish, format.DispatchPullRequest, thread.SettledForContextKey, "decision", instruction.LifecycleContext} {
+	for _, key := range []string{boardcontract.HandoffKey, format.TaskRefKey, format.DispatchFinish, boardcontract.DispatchPullRequest, thread.SettledForContextKey, "decision", instruction.LifecycleContext} {
 		if value, ok := context[key]; ok {
 			reduced[key] = value
 		}
@@ -487,12 +489,12 @@ func newReductionMessage(m Message) reductionMessage {
 	}
 	r := &reductionFields{}
 	cached.context = r
-	if raw, ok := m.Context[format.HandoffKey]; ok {
+	if raw, ok := m.Context[boardcontract.HandoffKey]; ok {
 		r.HandoffJSON, _ = json.Marshal(raw)
 	}
 	r.TaskRef, _ = m.Context[format.TaskRefKey].(string)
 	r.DispatchFinish, _ = m.Context[format.DispatchFinish].(string)
-	r.DispatchPR, _ = m.Context[format.DispatchPullRequest].(string)
+	r.DispatchPR, _ = m.Context[boardcontract.DispatchPullRequest].(string)
 	r.SettledFor, _ = m.Context[thread.SettledForContextKey].(string)
 	if raw, ok := m.Context["decision"]; ok {
 		r.DecisionJSON, _ = json.Marshal(raw)
@@ -522,7 +524,7 @@ func (cached reductionMessage) message(meta Message) Message {
 	if len(r.HandoffJSON) > 0 {
 		var handoff any
 		if json.Unmarshal(r.HandoffJSON, &handoff) == nil {
-			m.Context[format.HandoffKey] = handoff
+			m.Context[boardcontract.HandoffKey] = handoff
 		}
 	}
 	if r.TaskRef != "" {
@@ -532,7 +534,7 @@ func (cached reductionMessage) message(meta Message) Message {
 		m.Context[format.DispatchFinish] = r.DispatchFinish
 	}
 	if r.DispatchPR != "" {
-		m.Context[format.DispatchPullRequest] = r.DispatchPR
+		m.Context[boardcontract.DispatchPullRequest] = r.DispatchPR
 	}
 	if r.SettledFor != "" {
 		m.Context[thread.SettledForContextKey] = r.SettledFor
@@ -1727,8 +1729,8 @@ func (o *ObligationState) reduceComponent(
 		var handoffCtx map[string]any
 		if env.Kind == format.KindReviewRequest {
 			requesterRoot, requesterSettleEligible = mergedReviewRequesterRoot(env, Participant(ob.Requester), Participant(ob.Owner))
-			if raw, ok := env.Context[format.HandoffKey]; ok {
-				handoffCtx = map[string]any{format.HandoffKey: raw}
+			if raw, ok := env.Context[boardcontract.HandoffKey]; ok {
+				handoffCtx = map[string]any{boardcontract.HandoffKey: raw}
 				if taskRaw, hasTask := env.Context[format.TaskRefKey]; hasTask {
 					handoffCtx[format.TaskRefKey] = taskRaw
 				}
@@ -2169,7 +2171,8 @@ func (s *Snapshot) heldMessagesWithHistory(ctx context.Context, p HistoryReader)
 			return true
 		}
 		if _, imported := full.Context[instruction.StandingOrderImportContext]; imported {
-			// Imported orders stay so a later replay can reserve their aliases.
+			// Imported orders stay on the board after a withdrawal or replacement.
+			// A replay does not need this: an import reads the mailbox.
 			held[full.Key] = true
 		}
 		switch {

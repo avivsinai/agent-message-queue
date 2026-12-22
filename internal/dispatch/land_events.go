@@ -87,8 +87,8 @@ func (o *operation) reviewRound() int {
 		// Only an actual verdict advances the round; a linked note or a bare
 		// acknowledgement with no review_verdict is not a review cycle. Never
 		// infer a round from prose.
-		verdict, present, err := format.ParseReviewVerdict(entry.Context)
-		if !present || err != nil || verdict.Verdict == format.ReviewVerdictTransferred {
+		verdict, present, err := boardcontract.ParseReviewVerdict(entry.Context)
+		if !present || err != nil || verdict.Verdict == boardcontract.ReviewVerdictTransferred {
 			continue
 		}
 		task, _, err := format.ParseTaskRef(entry.Context)

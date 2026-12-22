@@ -236,6 +236,10 @@ func publishCodexLaunchThread(ownIdentity bool, thread, agentID, agentType strin
 }
 
 func runsUnderRecordedCodexExec(id harnessidentity.Identity) bool {
+	ancestors := launch.Ancestors()
+	if len(ancestors) < 2 {
+		return false
+	}
 	entries, err := harnessidentity.ExecList()
 	if err != nil {
 		return false
@@ -245,7 +249,24 @@ func runsUnderRecordedCodexExec(id harnessidentity.Identity) bool {
 			entry.Record.Me != id.Me || !fsq.SamePersistedTreeIdentity(entry.Record.RootID, id.RootID) {
 			continue
 		}
-		if launch.RunsUnderProcess(entry.Record.Holder) {
+		holder := entry.Record.Holder
+		if holder == ancestors[1] {
+			return true
+		}
+		if len(ancestors) < 3 || holder != ancestors[2] {
+			continue
+		}
+		process := inspectCodexNamingProcess(holder.PID)
+		if !process.Running || process.StartToken != holder.ProcessStart || process.BootID != holder.BootID {
+			continue
+		}
+		executable := process.ExecutablePath
+		if executable == "" {
+			executable = process.Executable
+		}
+		// Older Node without process.execve and Volta keep the recorded launcher
+		// above the native Codex child. No other holder proves this position.
+		if name := filepath.Base(executable); name == "node" || name == "nodejs" || name == "volta-shim" {
 			return true
 		}
 	}

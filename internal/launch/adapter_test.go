@@ -282,7 +282,7 @@ func TestSeatStatusSwitchProviderCoverage(t *testing.T) {
 	}{
 		{provider: ClaudeProvider, accept: true},
 		{provider: PiProvider, accept: true},
-		{provider: CodexProvider},
+		{provider: CodexProvider, accept: true},
 		{provider: AgyProvider},
 		{provider: GrokProvider},
 		{provider: CursorProvider},
@@ -296,8 +296,11 @@ func TestSeatStatusSwitchProviderCoverage(t *testing.T) {
 					t.Errorf("%s rejected AMQ_SEAT_STATUS=%s: %v", test.provider, value, err)
 				}
 				rules := claudeEnvRules()
-				if test.provider == PiProvider {
+				switch test.provider {
+				case PiProvider:
 					rules = piEnvRules()
+				case CodexProvider:
+					rules = codexEnvRules()
 				}
 				if err := validateCommittedEnv(env, rules); err != nil {
 					t.Errorf("%s rejected its reporting switch: %v", test.provider, err)

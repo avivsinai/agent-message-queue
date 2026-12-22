@@ -196,8 +196,8 @@ func ClaudeHooks(bin string, events []string) []hookfile.CommandHook {
 // gives amq doctor's verdict: the events it requires follow the installed
 // Claude Code version, read once per process.
 func ClaudeAt(settings string) (state, detail string) {
-	version, known := installedClaudeVersionOnce()
-	check := CheckClaudeAt(settings, version, known)
+	probe := installedClaudeProbeOnce()
+	check := CheckClaudeAt(settings, probe.version, probe.known)
 	return check.State, check.Message
 }
 
@@ -206,8 +206,12 @@ func ClaudeAt(settings string) (state, detail string) {
 // the events the installed Claude Code version knows. It reports whether
 // it changed the file.
 func InstallClaudeAt(settings, bin string) (bool, error) {
+	probe := installedClaudeProbeOnce()
+	if err := RefuseClaudeProbeError(probe.err); err != nil {
+		return false, err
+	}
 	bin = installedGuardBin(settings, ClaudeEvents, ClaudeBinRe, bin)
-	return hookfile.InstallCommandHooksAt(settings, ClaudeHooks(bin, ClaudeEventsFor(installedClaudeVersionOnce())))
+	return hookfile.InstallCommandHooksAt(settings, ClaudeHooks(bin, ClaudeEventsFor(probe.version, probe.known)))
 }
 
 // installedGuardBin is claude.KeptHookBin of the installed guard entries in
@@ -224,9 +228,18 @@ func installedGuardBin(path string, events []string, binRe *regexp.Regexp, bin s
 	return claude.KeptHookBin(all, binRe, bin)
 }
 
-// installedClaudeVersionOnce is InstalledClaudeVersion, run once per
-// process: one doctor run checks many settings files.
-var installedClaudeVersionOnce = sync.OnceValues(InstalledClaudeVersion)
+// installedClaudeProbeOnce runs one probe per process: one doctor run checks
+// many settings files, and installation needs its error cause.
+var installedClaudeProbeOnce = sync.OnceValue(func() claudeProbeResult {
+	version, known, err := ProbeClaudeVersion()
+	return claudeProbeResult{version: version, known: known, err: err}
+})
+
+type claudeProbeResult struct {
+	version ClaudeVersion
+	known   bool
+	err     error
+}
 
 // CheckClaudeAt checks the dialog guard in the settings file at path for a
 // known or unknown Claude Code version. An unknown version needs only the

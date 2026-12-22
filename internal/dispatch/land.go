@@ -9,9 +9,21 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
+
+// ReviewRefusal reports why review verdicts block landing and what the operator
+// must do before retrying land.
+type ReviewRefusal struct {
+	Reason string
+	Detail string
+}
+
+func (e *ReviewRefusal) Error() string { return e.Reason + ": " + e.Detail }
+
+func (e *ReviewRefusal) Unwrap() error { return exitcode.ActionRequiredError("%s", e.Detail) }
 
 type LandingResult struct {
 	Head           string   `json:"head"`
@@ -74,20 +86,14 @@ func (o *operation) land() error {
 			}
 		}
 		reviews, err = o.h.approvals(o.Result.Thread, o.Item, o.Head, assignment)
-		var refusal *ModelRefusal
+		var refusal *ReviewRefusal
 		if errors.As(err, &refusal) {
 			steps.Reason = refusal.Reason
 		}
 		if err != nil {
 			return err
 		}
-		steps.Review, err = o.selectReview(reviews)
-		if errors.As(err, &refusal) {
-			steps.Reason = refusal.Reason
-		}
-		if err != nil {
-			return err
-		}
+		steps.Review = reviews[0].response.ID
 		if err := o.preflightFinish(current); err != nil {
 			return err
 		}
@@ -227,7 +233,6 @@ func mergeWithBaseRetry(verify, merge func() error, wait func(time.Duration)) er
 // A handoff may use the builder/reviewer thread instead of the item thread.
 // Bind its response to its addressed reviewer, current assignment and exact head.
 type approval struct {
-	handoff  thread.Entry
 	response thread.Entry
 	reason   string
 }
@@ -249,26 +254,22 @@ func (h history) approvals(itemThread, item, head string, assignment *thread.Obl
 		if e.From == assignment.Owner.Handle {
 			continue
 		}
-		var handoff thread.Entry
 		bound := false
 		if len(e.Refs) > 0 {
 			req, ok := requests[e.Refs[len(e.Refs)-1]]
 			if ok && e.Thread == req.Thread && slices.Contains(req.To, e.From) && slices.Contains(e.To, req.From) {
-				commit, present, err := format.ParseHandoffCommit(req.Context)
+				commit, present, err := boardcontract.ParseHandoffCommit(req.Context)
 				if err != nil || present && !format.CommitIDsEqual(commit, head) {
 					continue
 				}
 				bound = present
-				if bound {
-					handoff = req
-				}
 			} else if e.Thread != itemThread {
 				continue
 			}
 		} else if e.Thread != itemThread {
 			continue
 		}
-		verdict, present, err := format.ParseReviewVerdict(e.Context)
+		verdict, present, err := boardcontract.ParseReviewVerdict(e.Context)
 		if err != nil {
 			return nil, err
 		}
@@ -277,9 +278,9 @@ func (h history) approvals(itemThread, item, head string, assignment *thread.Obl
 				continue
 			}
 			switch verdict.Verdict {
-			case format.ReviewVerdictGo:
-				verdicts[e.From] = approval{handoff: handoff, response: e}
-			case format.ReviewVerdictTransferred:
+			case boardcontract.ReviewVerdictGo:
+				verdicts[e.From] = approval{response: e}
+			case boardcontract.ReviewVerdictTransferred:
 				delete(verdicts, e.From)
 				continue
 			default:
@@ -296,7 +297,7 @@ func (h history) approvals(itemThread, item, head string, assignment *thread.Obl
 		labelled := slices.ContainsFunc(e.Labels, func(s string) bool { return strings.EqualFold(s, "go") })
 		goHead := first == "GO "+head || first == "GO on "+head || first == "GO: "+head
 		if goHead || (labelled && (first == head || bound)) || (bound && first == "GO") {
-			verdicts[e.From] = approval{handoff: handoff, response: e}
+			verdicts[e.From] = approval{response: e}
 		} else if bound || strings.Contains(first, head) {
 			reason := "review_unbound"
 			if bound {
@@ -307,7 +308,7 @@ func (h history) approvals(itemThread, item, head string, assignment *thread.Obl
 	}
 	for _, candidate := range verdicts {
 		if candidate.reason == "review_disagreement" {
-			return nil, &ModelRefusal{candidate.reason, fmt.Sprintf("outstanding reviewer disagreement on %s", head)}
+			return nil, &ReviewRefusal{candidate.reason, fmt.Sprintf("outstanding reviewer disagreement on %s", head)}
 		}
 	}
 	reviewers := make([]string, 0, len(verdicts))
@@ -320,9 +321,9 @@ func (h history) approvals(itemThread, item, head string, assignment *thread.Obl
 		candidate := verdicts[reviewer]
 		switch candidate.reason {
 		case "review_untyped":
-			return nil, &ModelRefusal{candidate.reason, fmt.Sprintf("review response from %s on %s has no typed verdict: reply to the review request with amq reply --kind review_response --verdict go", candidate.response.From, head)}
+			return nil, &ReviewRefusal{candidate.reason, fmt.Sprintf("review response from %s on %s has no typed verdict: reply to the review request with amq reply --kind review_response --verdict go", candidate.response.From, head)}
 		case "review_unbound":
-			return nil, &ModelRefusal{candidate.reason, fmt.Sprintf("review response from %s on %s has no typed verdict and no commit-bound handoff: obtain a commit-bound handoff first", candidate.response.From, head)}
+			return nil, &ReviewRefusal{candidate.reason, fmt.Sprintf("review response from %s on %s has no typed verdict and no commit-bound handoff: obtain a commit-bound handoff first", candidate.response.From, head)}
 		}
 		reviews = append(reviews, candidate)
 	}

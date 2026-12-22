@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
@@ -25,8 +26,8 @@ func TestBoardProjectsReviewerVerdictOnRequestsAndLinkedPRCards(t *testing.T) {
 				Thread: "p2p/bob__carol", Subject: "Review PR #42", Created: now.Add(-10 * time.Minute).Format(time.RFC3339),
 				Copies: []MessageCopy{{Session: "s1", Agents: []string{"bob", "carol", "dave"}}},
 				Context: map[string]any{
-					format.HandoffKey: map[string]any{"commit": commitA, "reviewer": "carol", "bead": "demo-42"},
-					format.TaskRefKey: "demo-42",
+					boardcontract.HandoffKey: map[string]any{"commit": commitA, "reviewer": "carol", "bead": "demo-42"},
+					format.TaskRefKey:        "demo-42",
 				},
 			},
 			"s1#resp-go": {
@@ -35,7 +36,7 @@ func TestBoardProjectsReviewerVerdictOnRequestsAndLinkedPRCards(t *testing.T) {
 				Thread: "p2p/bob__carol", Refs: []string{"req-exact"}, Created: now.Add(-5 * time.Minute).Format(time.RFC3339),
 				Copies: []MessageCopy{{Session: "s1", Agents: []string{"bob", "carol"}}},
 				Context: map[string]any{
-					format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictGo, "commit": commitA},
+					boardcontract.ReviewVerdictKey: map[string]any{"verdict": boardcontract.ReviewVerdictGo, "commit": commitA},
 				},
 			},
 			"s1#resp-legacy": {
@@ -112,7 +113,7 @@ func TestBoardProjectsReviewerVerdictOnRequestsAndLinkedPRCards(t *testing.T) {
 	}
 
 	card := m.Columns[0].Cards[0]
-	if len(card.ReviewVerdicts) != 1 || card.ReviewVerdicts[0].Historical || card.ReviewVerdicts[0].Verdict != format.ReviewVerdictGo {
+	if len(card.ReviewVerdicts) != 1 || card.ReviewVerdicts[0].Historical || card.ReviewVerdicts[0].Verdict != boardcontract.ReviewVerdictGo {
 		t.Fatalf("card verdicts = %+v", card.ReviewVerdicts)
 	}
 	if !slices.ContainsFunc(card.Facts, func(s string) bool { return strings.Contains(s, "PR #42 ● review requested ● CI green") }) ||
@@ -144,7 +145,7 @@ func TestBoardProjectsReviewerVerdictOnRequestsAndLinkedPRCards(t *testing.T) {
 			Thread: "p2p/bob__carol", Refs: []string{"req-exact"}, Created: now.Add(-2 * time.Minute).Format(time.RFC3339),
 			Copies: []MessageCopy{{Session: "s1", Agents: []string{"bob", "dave"}}},
 			Context: map[string]any{
-				format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictChangesRequested, "commit": commitA},
+				boardcontract.ReviewVerdictKey: map[string]any{"verdict": boardcontract.ReviewVerdictChangesRequested, "commit": commitA},
 			},
 		},
 		// Mismatched commit is ignored and does not overwrite valid verdicts.
@@ -154,7 +155,7 @@ func TestBoardProjectsReviewerVerdictOnRequestsAndLinkedPRCards(t *testing.T) {
 			Thread: "p2p/bob__carol", Refs: []string{"req-exact"}, Created: now.Add(-1 * time.Minute).Format(time.RFC3339),
 			Copies: []MessageCopy{{Session: "s1", Agents: []string{"bob", "dave"}}},
 			Context: map[string]any{
-				format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictGo, "commit": commitB},
+				boardcontract.ReviewVerdictKey: map[string]any{"verdict": boardcontract.ReviewVerdictGo, "commit": commitB},
 			},
 		},
 	})
@@ -217,8 +218,8 @@ func TestReviewVerdictStaysBoundToItsTaskOrPullRequest(t *testing.T) {
 					Thread: "p2p/bob__carol", Created: now.Add(-10 * time.Minute).Format(time.RFC3339),
 					Copies: []MessageCopy{{Session: "s1", Agents: []string{"bob", "carol"}}},
 					Context: map[string]any{
-						format.HandoffKey: map[string]any{"commit": commitA, "reviewer": "carol", "bead": "demo-1"},
-						format.TaskRefKey: "demo-1",
+						boardcontract.HandoffKey: map[string]any{"commit": commitA, "reviewer": "carol", "bead": "demo-1"},
+						format.TaskRefKey:        "demo-1",
 					},
 				},
 				"s1#resp-task": {
@@ -227,7 +228,7 @@ func TestReviewVerdictStaysBoundToItsTaskOrPullRequest(t *testing.T) {
 					Thread: "p2p/bob__carol", Refs: []string{"req-task"}, Created: now.Add(-9 * time.Minute).Format(time.RFC3339),
 					Copies: []MessageCopy{{Session: "s1", Agents: []string{"bob", "carol"}}},
 					Context: map[string]any{
-						format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictGo, "commit": commitA},
+						boardcontract.ReviewVerdictKey: map[string]any{"verdict": boardcontract.ReviewVerdictGo, "commit": commitA},
 					},
 				},
 				// Unassociated opener (neither task nor pull_request).
@@ -237,7 +238,7 @@ func TestReviewVerdictStaysBoundToItsTaskOrPullRequest(t *testing.T) {
 					Thread: "p2p/bob__dave", Created: now.Add(-8 * time.Minute).Format(time.RFC3339),
 					Copies: []MessageCopy{{Session: "s1", Agents: []string{"bob", "dave"}}},
 					Context: map[string]any{
-						format.HandoffKey: map[string]any{"commit": commitA, "reviewer": "dave"},
+						boardcontract.HandoffKey: map[string]any{"commit": commitA, "reviewer": "dave"},
 					},
 				},
 				"s1#resp-unlinked": {
@@ -246,7 +247,7 @@ func TestReviewVerdictStaysBoundToItsTaskOrPullRequest(t *testing.T) {
 					Thread: "p2p/bob__dave", Refs: []string{"req-unlinked"}, Created: now.Add(-7 * time.Minute).Format(time.RFC3339),
 					Copies: []MessageCopy{{Session: "s1", Agents: []string{"bob", "dave"}}},
 					Context: map[string]any{
-						format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictHold, "commit": commitA},
+						boardcontract.ReviewVerdictKey: map[string]any{"verdict": boardcontract.ReviewVerdictHold, "commit": commitA},
 					},
 				},
 				// Contributor PR opener bound by handoff.pull_request with no bead.
@@ -256,7 +257,7 @@ func TestReviewVerdictStaysBoundToItsTaskOrPullRequest(t *testing.T) {
 					Thread: "review/ext/contrib/7", Created: now.Add(-6 * time.Minute).Format(time.RFC3339),
 					Copies: []MessageCopy{{Session: "s1", Agents: []string{"board", "erin"}}},
 					Context: map[string]any{
-						format.HandoffKey: map[string]any{"commit": commitA, "reviewer": "erin", "pull_request": "https://github.com/ext/contrib/pull/7"},
+						boardcontract.HandoffKey: map[string]any{"commit": commitA, "reviewer": "erin", "pull_request": "https://github.com/ext/contrib/pull/7"},
 					},
 				},
 				"s1#resp-pr": {
@@ -265,7 +266,7 @@ func TestReviewVerdictStaysBoundToItsTaskOrPullRequest(t *testing.T) {
 					Thread: "review/ext/contrib/7", Refs: []string{"req-pr"}, Created: now.Add(-5 * time.Minute).Format(time.RFC3339),
 					Copies: []MessageCopy{{Session: "s1", Agents: []string{"board", "erin"}}},
 					Context: map[string]any{
-						format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictChangesRequested, "commit": commitA},
+						boardcontract.ReviewVerdictKey: map[string]any{"verdict": boardcontract.ReviewVerdictChangesRequested, "commit": commitA},
 					},
 				},
 			},
@@ -331,8 +332,8 @@ func TestSharedTaskCardRetainsDistinctPRVerdictsAtSameCommit(t *testing.T) {
 				Thread: "review/octo/repo-a/1", Created: now.Add(-10 * time.Minute).Format(time.RFC3339),
 				Copies: []MessageCopy{{Session: "s1", Agents: []string{"bob", "carol"}}},
 				Context: map[string]any{
-					format.HandoffKey: map[string]any{"commit": commitA, "reviewer": "carol", "pull_request": "https://github.com/octo/repo-a/pull/1"},
-					format.TaskRefKey: "demo-shared",
+					boardcontract.HandoffKey: map[string]any{"commit": commitA, "reviewer": "carol", "pull_request": "https://github.com/octo/repo-a/pull/1"},
+					format.TaskRefKey:        "demo-shared",
 				},
 			},
 			"s1#resp-pr1": {
@@ -341,7 +342,7 @@ func TestSharedTaskCardRetainsDistinctPRVerdictsAtSameCommit(t *testing.T) {
 				Thread: "review/octo/repo-a/1", Refs: []string{"req-pr1"}, Created: now.Add(-8 * time.Minute).Format(time.RFC3339),
 				Copies: []MessageCopy{{Session: "s1", Agents: []string{"bob", "carol"}}},
 				Context: map[string]any{
-					format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictHold, "commit": commitA},
+					boardcontract.ReviewVerdictKey: map[string]any{"verdict": boardcontract.ReviewVerdictHold, "commit": commitA},
 				},
 			},
 			"s1#req-pr2": {
@@ -350,8 +351,8 @@ func TestSharedTaskCardRetainsDistinctPRVerdictsAtSameCommit(t *testing.T) {
 				Thread: "review/octo/repo-b/2", Created: now.Add(-6 * time.Minute).Format(time.RFC3339),
 				Copies: []MessageCopy{{Session: "s1", Agents: []string{"bob", "carol"}}},
 				Context: map[string]any{
-					format.HandoffKey: map[string]any{"commit": commitA, "reviewer": "carol", "pull_request": "https://github.com/octo/repo-b/pull/2"},
-					format.TaskRefKey: "demo-shared",
+					boardcontract.HandoffKey: map[string]any{"commit": commitA, "reviewer": "carol", "pull_request": "https://github.com/octo/repo-b/pull/2"},
+					format.TaskRefKey:        "demo-shared",
 				},
 			},
 			"s1#resp-pr2": {
@@ -360,7 +361,7 @@ func TestSharedTaskCardRetainsDistinctPRVerdictsAtSameCommit(t *testing.T) {
 				Thread: "review/octo/repo-b/2", Refs: []string{"req-pr2"}, Created: now.Add(-4 * time.Minute).Format(time.RFC3339),
 				Copies: []MessageCopy{{Session: "s1", Agents: []string{"bob", "carol"}}},
 				Context: map[string]any{
-					format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictGo, "commit": commitA},
+					boardcontract.ReviewVerdictKey: map[string]any{"verdict": boardcontract.ReviewVerdictGo, "commit": commitA},
 				},
 			},
 		},

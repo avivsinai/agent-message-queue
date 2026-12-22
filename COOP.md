@@ -421,12 +421,15 @@ a request already on the bus, use `amq thread settle --thread <old-thread>
 --superseded-by <new-request-id> --reason "<reason>"` after the same requester
 has sent the newer request in this queue. Add `--dry-run` to preview the change.
 
-A reviewer with merge authority records GO on the exact head, then runs
-`amq dispatch land <item> --pr <number> --head <full-commit>`. The command
-checks the PR association, review and required checks, merges, and attempts to sync the shared
-checkout. If the merge reply is lost, repeat the same land command. It checks
-the PR and reviewed head before it resumes sync and finish. If sync fails, the command reports the reason in `landing.sync_error`
-and still runs finish. For an already merged PR, a seat other than the assignee can run
+The reviewer records GO on the exact head. When the fleet names a merge seat,
+the reviewer sends that seat its GO with the exact head and only the merge
+seat runs `amq dispatch land <item> --pr <number> --head <full-commit>`; when
+no merge seat is named, a reviewer with merge authority runs it. A builder
+never merges its own PR. The command checks the PR association, review and
+required checks, merges, and attempts to sync the shared checkout. If the
+merge reply is lost, repeat the same land command. It checks the PR and
+reviewed head before it resumes sync and finish. If sync fails, the command
+reports the reason in `landing.sync_error` and still runs finish. For an already merged PR, a seat other than the assignee can run
 `amq dispatch finish <item> --pr <number>`. For a seat other than the requester
 or `user`, both commands require the card's `external_ref` to name the PR
 (`gh-<number>`) or the PR body to contain a `Bead: <item>` trailer. The requester

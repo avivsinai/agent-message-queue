@@ -50,7 +50,7 @@ func TestIsUpdateAvailableRejectsUnpublishedLatest(t *testing.T) {
 		t.Fatal("published newer latest must still be advertised")
 	}
 	if isUpdateAvailable("v0.70.0", "v9.9.9") {
-		t.Fatal("sentinel 9.9.9 must not be advertised; CompareVersions would treat it as newer")
+		t.Fatal("sentinel 9.9.9 must not be advertised; core comparison would treat it as newer")
 	}
 	if isUpdateAvailable("v0.70.0", "9.9.9") {
 		t.Fatal("bare sentinel 9.9.9 must not be advertised")
@@ -214,66 +214,6 @@ func TestWriteUpdateHintWritesToProvidedWriter(t *testing.T) {
 	}
 	if err := writeUpdateHint(io.Discard, "v0.70.0", "v0.73.0"); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestCompareVersions(t *testing.T) {
-	cases := []struct {
-		current string
-		latest  string
-		want    int
-		ok      bool
-	}{
-		{"v1.2.3", "v1.2.3", 0, true},
-		{"v0.70.0", "v9.9.9", -1, true},
-		{"v1.2.3", "v1.2.4", -1, true},
-		{"1.2.3", "v1.2.4", -1, true},
-		{"v2.0.0", "v1.9.9", 1, true},
-		{"v10.20.30", "v10.20.31", -1, true},
-		{"v10.21.0", "v10.20.99", 1, true},
-		{"v10.0.0", "v1.0.0", 1, true},
-		{"v1.2.3-alpha", "v1.2.4+build", -1, true},
-		{"", "v1.2.3", 0, false},
-		{"v1.2.3", "", 0, false},
-		{"v1.x.3", "v1.2.3", 0, false},
-		{"v1.2", "v1.2.3", 0, false},
-		{"v1.2.3.4", "v1.2.3", 0, false},
-		{"v1.2.-3", "v1.2.3", 0, false},
-		{"dev", "v1.2.3", 0, false},
-	}
-
-	for _, tc := range cases {
-		got, ok := CompareVersions(tc.current, tc.latest)
-		if ok != tc.ok {
-			t.Fatalf("CompareVersions(%q, %q) ok=%v want %v", tc.current, tc.latest, ok, tc.ok)
-		}
-		if ok && got != tc.want {
-			t.Fatalf("CompareVersions(%q, %q)=%d want %d", tc.current, tc.latest, got, tc.want)
-		}
-	}
-}
-
-func TestNormalizeVersion(t *testing.T) {
-	cases := []struct {
-		input string
-		want  string
-	}{
-		{"1.2.3", "v1.2.3"},
-		{"v1.2.3", "v1.2.3"},
-		{"dev", "dev"},
-		{" 1.2.3 ", "v1.2.3"},
-		{"1foo", "v1foo"},
-		{"0foo", "v0foo"},
-		{"9foo", "v9foo"},
-		{"-1.2.3", "-1.2.3"},
-		{"", ""},
-	}
-
-	for _, tc := range cases {
-		got := NormalizeVersion(tc.input)
-		if got != tc.want {
-			t.Fatalf("NormalizeVersion(%q)=%q want %q", tc.input, got, tc.want)
-		}
 	}
 }
 

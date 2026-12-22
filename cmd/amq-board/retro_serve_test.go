@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -261,10 +262,41 @@ func TestRetroRunUsesFullOwnerWriteGuard(t *testing.T) {
 	}
 }
 
+func TestServeWriteStoreRejectsProjectReplacement(t *testing.T) {
+	store, initial := retroServeStore(t)
+	store.ProjectID = ""
+	project, err := store.ReadProjectID(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.ProjectID = project
+	scheduler := newProductionRetroScheduler(store, t.TempDir(), nil)
+
+	moved := store.Dir + ".moved"
+	if err := os.Rename(store.Dir, moved); err != nil {
+		t.Fatal(err)
+	}
+	replacementStore := store
+	replacementStore.ProjectID = ""
+	if err := replacementStore.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := replacementStore.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replacement.ProjectID == initial.ProjectID {
+		t.Fatal("replacement retained the original project identity")
+	}
+	if _, attempted, err := scheduler.RunNow(t.Context(), initial.PublishedAt.Add(time.Minute), time.UTC); !attempted || !errors.Is(err, board.ErrProjectChanged) {
+		t.Fatalf("replacement write = attempted %t, err %v; want ErrProjectChanged", attempted, err)
+	}
+}
+
 func TestServeLoadSyncsAndRendersStoredRetro(t *testing.T) {
 	store, initial := retroServeStore(t)
 	mail := &retroScheduleFakeMail{labels: map[string]bool{}}
-	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial,
+	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation,
 		retro: retroScheduleTestScheduler(newRetroScheduleStore(store.Dir), mail, nil)}
 	model := cache.load(context.Background(), board.DefaultFileConfig(), t.Logf, func() {})
 	if model.Retro == nil || model.Retro.View == nil || model.Retro.View.Requests != 1 || !model.RetroRunEnabled {
@@ -282,7 +314,7 @@ func TestServeLoadSyncsAndRendersStoredRetro(t *testing.T) {
 	if err := writeRetroScheduleJSON(newRetroScheduleStore(store.Dir).claimPath(), claim); err != nil {
 		t.Fatal(err)
 	}
-	cache = &serveSnapshot{store: &store, now: func() time.Time { return time.Now().AddDate(0, 0, 14) }, generation: initial.Generation, state: initial,
+	cache = &serveSnapshot{store: &store, now: func() time.Time { return time.Now().AddDate(0, 0, 14) }, generation: initial.Generation,
 		retro: retroScheduleTestScheduler(newRetroScheduleStore(store.Dir), mail, nil)}
 	model = cache.load(context.Background(), board.DefaultFileConfig(), t.Logf, func() {})
 	if model.Retro == nil || model.Retro.View == nil || model.Retro.View.Requests != 1 || !strings.Contains(model.Retro.Error, "Retro schedule did not run") {

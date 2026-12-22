@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/avivsinai/agent-message-queue/internal/cli/wakemutation"
+	"github.com/avivsinai/agent-message-queue/internal/wakemutation"
 	"golang.org/x/sys/unix"
 )
 

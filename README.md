@@ -40,7 +40,7 @@ amq drain --root .agent-mail/demo --me bob --include-body
 1. The lead assigns work with `amq dispatch assign <item> --to <builder> --body @brief.md`, or labels a ready, unassigned Beads item `fleet` for any idle builder.
 2. An idle builder runs `amq dispatch next` to claim a labeled item. Set `dispatch.lead` in the project's `.amqrc` so the lead gets the assignment notice.
 3. The builder opens a pull request and sends the commit for review with `amq handoff --id <request-id> --to <reviewer> --commit <full-commit> --body "Ready for review"`.
-4. After the reviewer records GO on that commit and required CI checks pass, the reviewer merges with `amq dispatch land <item> --pr <number> --head <full-commit>`.
+4. After the reviewer records GO on that commit and required CI checks pass, the named merge seat merges with `amq dispatch land <item> --pr <number> --head <full-commit>`; when the fleet names no merge seat, a reviewer with merge authority merges. The reviewer sends the merge seat its GO with the exact head. A builder never merges its own PR.
 5. With a fresh board snapshot, the lead runs `amq-board check` to find stalled seats and pull requests that need attention.
 6. The lead runs `amq-board retro` to see how long requests waited for a reply or completion.
 

@@ -90,23 +90,17 @@ func TestActivateTwoRootsReplacementAndRealWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldRaw, err := exec.Command("git", "-C", target, "rev-parse", "HEAD").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	common, err := exec.Command("git", "-C", target, "rev-parse", "--git-common-dir").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
+	oldHead := zapHeadOID(t, target)
 	displaced := filepath.Join(filepath.Dir(repo), "amq-zap-displaced-"+tx, "entry")
 	if err := os.MkdirAll(filepath.Dir(displaced), 0700); err != nil {
 		t.Fatal(err)
 	}
+	common := zapGit(t, target, "rev-parse", "--git-common-dir")
 	worktree := zaptx.PlanWorktree{Target: target, Stage: stage, Displaced: displaced,
-		AdminDir: zapWorktreeGitDir(target), CommonDir: strings.TrimSpace(string(common)),
-		FinalAdminDir: zapWorktreeGitDir(stage), FinalCommonDir: strings.TrimSpace(string(common)),
-		Branch: "integrated", BranchOld: strings.TrimSpace(string(oldRaw)), Head: prepared.entry.HeadOID,
-		PriorHead: strings.TrimSpace(string(oldRaw)), PriorBranch: "integrated", PriorContentDigest: targetContent, PriorIndexDigest: targetEntry.IndexTree,
+		AdminDir: zapWorktreeGitDir(target), CommonDir: strings.TrimSpace(common),
+		FinalAdminDir: zapWorktreeGitDir(stage), FinalCommonDir: strings.TrimSpace(common),
+		Branch: "integrated", BranchOld: oldHead, Head: prepared.entry.HeadOID,
+		PriorHead: oldHead, PriorBranch: "integrated", PriorContentDigest: targetContent, PriorIndexDigest: targetEntry.IndexTree,
 		FinalContentDigest: prepared.content, FinalIndexDigest: prepared.entry.IndexTree}
 	planB := zaptx.Plan{Version: zaptx.PlanVersion, Tx: tx, Digest: strings.Repeat("b", 64), Nonce: strings.Repeat("b", 32), Epoch: 1,
 		Entries: []zaptx.PlanEntry{entry}, Worktrees: []zaptx.PlanWorktree{worktree}}
