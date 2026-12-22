@@ -15,8 +15,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 )
 
@@ -216,7 +216,7 @@ func TestCodexCoopStopInstallsAlongsideTheWaiter(t *testing.T) {
 	t.Setenv("CODEX_HOME", codexHome)
 	path := filepath.Join(codexHome, "hooks.json")
 	bin := mustExecutable(t)
-	threads := codexidentity.ThreadsDir(home)
+	threads := harnessidentity.CodexThreadsDir(home)
 	original := []hookfile.CommandHook{
 		{Event: "SessionStart", Marker: coopHookMarker, Command: codexCoopWaitCommand(bin, threads), Timeout: coopWaitTimeout, Async: true},
 		{Event: "Stop", Marker: coopHookMarker, Command: codexCoopWaitCommand(bin, threads), Timeout: coopWaitTimeout, Async: true},

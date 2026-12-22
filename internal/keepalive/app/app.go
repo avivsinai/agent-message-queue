@@ -91,6 +91,8 @@ func (a App) Run(ctx context.Context, args []string) int {
 		err = a.installLaunchd(ctx, args[1:])
 	case "install-hook":
 		err = a.installHook(args[1:])
+	case "uninstall-hook":
+		err = a.uninstallHook(args[1:])
 	case "uninstall":
 		err = a.uninstallLaunchd(ctx, args[1:])
 	default:
@@ -167,7 +169,7 @@ func (a App) inject(ctx context.Context, args []string) error {
 }
 
 func (a App) usage(writer io.Writer) {
-	_, _ = fmt.Fprintln(writer, "usage: amq-keepalive <attach|reattach|supervise|inject|doctor|gc|retire-session|forget|install-launchd|install-hook|uninstall|version> [options]")
+	_, _ = fmt.Fprintln(writer, "usage: amq-keepalive <attach|reattach|supervise|inject|doctor|gc|retire-session|forget|install-launchd|install-hook|uninstall-hook|uninstall|version> [options]")
 	_, _ = fmt.Fprintln(writer, "       amq-keepalive <-v|--version>")
 }
 

@@ -33,11 +33,21 @@ func RunBoundedProbe(
 	args []string,
 	options BoundedProbeOptions,
 ) ([]byte, error) {
+	return runBoundedProbe(ctx, path, args, options, boundedProbeWaitDelay)
+}
+
+func runBoundedProbe(
+	ctx context.Context,
+	path string,
+	args []string,
+	options BoundedProbeOptions,
+	waitDelay time.Duration,
+) ([]byte, error) {
 	if ctx == nil {
 		return nil, errors.New("bounded probe context is nil")
 	}
 	command := exec.CommandContext(ctx, path, args...)
-	command.WaitDelay = boundedProbeWaitDelay
+	command.WaitDelay = waitDelay
 	configureBoundedProbe(command)
 	if options.Env != nil {
 		command.Env = append([]string(nil), options.Env...)
@@ -54,7 +64,7 @@ func RunBoundedProbe(
 	}
 	pid := command.Process.Pid
 	waitErr := command.Wait()
-	cleanupErr := cleanupBoundedProbeProcessGroup(pid)
+	cleanupErr := cleanupBoundedProbeProcessGroup(ctx, pid)
 	errStderrOverflow := fmt.Errorf("bounded probe stderr exceeds %d bytes", boundedProbeMaxOutput)
 	wrapProbeError := func(probeErr error) error {
 		if probeErr == nil {

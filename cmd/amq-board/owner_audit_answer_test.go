@@ -119,8 +119,29 @@ func TestOwnerAuditDeclineClosesWithTypedLabels(t *testing.T) {
 	}
 }
 
-func TestOwnerAuditRejectsWrongFindingRefs(t *testing.T) {
+func TestOwnerAuditRejectsWrongFindingRefsUnknownIndex(t *testing.T) {
 	t.Parallel()
+	testOwnerAuditRejectsWrongFindingRefs(t, "unknown index")
+}
+func TestOwnerAuditRejectsWrongFindingRefsMissingIndex(t *testing.T) {
+	t.Parallel()
+	testOwnerAuditRejectsWrongFindingRefs(t, "missing index")
+}
+func TestOwnerAuditRejectsWrongFindingRefsReviewedEvent(t *testing.T) {
+	t.Parallel()
+	testOwnerAuditRejectsWrongFindingRefs(t, "different reviewed event")
+}
+func TestOwnerAuditRejectsWrongFindingRefsTask(t *testing.T) {
+	t.Parallel()
+	testOwnerAuditRejectsWrongFindingRefs(t, "wrong task")
+}
+func TestOwnerAuditRejectsWrongFindingRefsDecline(t *testing.T) {
+	t.Parallel()
+	testOwnerAuditRejectsWrongFindingRefs(t, "decline with dispositions")
+}
+
+func testOwnerAuditRejectsWrongFindingRefs(t *testing.T, selected string) {
+	matched := 0
 	for _, tc := range []struct {
 		name        string
 		disposition string
@@ -145,6 +166,10 @@ func TestOwnerAuditRejectsWrongFindingRefs(t *testing.T) {
 		}()},
 		{name: "decline with dispositions", disposition: "declined", context: ownerAuditTestDecisionContext()},
 	} {
+		if tc.name != selected {
+			continue
+		}
+		matched++
 		t.Run(tc.name, func(t *testing.T) {
 			f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "owner_audit")
 			payload := map[string]any{"action": "answer", "item": "$ITEM"}
@@ -165,6 +190,9 @@ func TestOwnerAuditRejectsWrongFindingRefs(t *testing.T) {
 				}
 			}
 		})
+	}
+	if matched != 1 {
+		t.Fatalf("selected owner audit row %q matched %d rows", selected, matched)
 	}
 }
 
@@ -244,7 +272,7 @@ func TestOwnerAuditHTMLHasOneChoiceGroupPerFinding(t *testing.T) {
 		count    int
 	}{
 		{"data-owner-audit data-reviewed-event", 1}, {`class="audit-finding"`, 2}, {`data-audit-disposition=`, 6},
-		{`<button type="button" data-audit-submit`, 1}, {"data-audit-decline hidden", 1}, {`<details class="own-words"`, 0},
+		{`<button type="button" class="btn primary" data-audit-submit`, 1}, {"data-audit-decline hidden", 1}, {`<details class="own-words"`, 0},
 	} {
 		if got := strings.Count(body, tc.fragment); got != tc.count {
 			t.Errorf("HTML has %d of %q, want %d\n%s", got, tc.fragment, tc.count, body)

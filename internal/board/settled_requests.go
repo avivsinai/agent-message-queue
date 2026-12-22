@@ -51,7 +51,7 @@ func SettledRequests(view RequestView, me, session, callerRoot string, owedBy []
 			if participant.Project == "" && participant.Session == session && participant.Handle == me {
 				mine = true
 			}
-			filterMatch = filterMatch || participant.contains(owedBy)
+			filterMatch = filterMatch || participantContains(participant, owedBy)
 		}
 		if !filterMatch {
 			continue
@@ -86,7 +86,7 @@ func SettledRequests(view RequestView, me, session, callerRoot string, owedBy []
 	return selected
 }
 
-func (p Participant) contains(handles []string) bool {
+func participantContains(p Participant, handles []string) bool {
 	return len(handles) == 0 || slices.Contains(handles, p.Handle)
 }
 

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -356,7 +357,7 @@ func withdrawnDispatchPR(ob *thread.Obligation) string {
 	if outcome != "withdrawn" && outcome != "wontfix" {
 		return ""
 	}
-	ref, _ := ob.ClosedBy.Context[format.DispatchPullRequest].(string)
+	ref, _ := ob.ClosedBy.Context[boardcontract.DispatchPullRequest].(string)
 	repo, number, found := strings.Cut(ref, "#")
 	n, err := strconv.Atoi(number)
 	parts := strings.Split(repo, "/")

@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/execidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
-func coopExecTestEntry(t *testing.T, base, session, handle string) execidentity.Entry {
+func coopExecTestEntry(t *testing.T, base, session, handle string) harnessidentity.ExecEntry {
 	t.Helper()
 	root := filepath.Join(base, session)
 	if err := fsq.EnsureRootDirs(root); err != nil {
@@ -30,17 +30,17 @@ func coopExecTestEntry(t *testing.T, base, session, handle string) execidentity.
 	if err != nil {
 		t.Fatal(err)
 	}
-	return execidentity.Entry{Current: true, Record: execidentity.Record{
+	return harnessidentity.ExecEntry{Current: true, Record: harnessidentity.ExecRecord{
 		Schema: 1, Harness: launch.CodexProvider,
 		Holder: launch.HolderIdentity{PID: 4242, ProcessStart: "start", BootID: "boot"}, StartUnix: 1,
 		Root: root, BaseRoot: base, Session: session, Me: handle, RootID: rootID, BaseRootID: baseID,
 	}}
 }
 
-func fakeCoopExecAdmission(t *testing.T, entries []execidentity.Entry, state *launch.LeaseState) (execRecordReader, execHolderInspector) {
+func fakeCoopExecAdmission(t *testing.T, entries []harnessidentity.ExecEntry, state *launch.LeaseState) (execRecordReader, execHolderInspector) {
 	t.Helper()
-	read := func([]execidentity.CurrentRoot) ([]execidentity.Entry, error) {
-		return append([]execidentity.Entry(nil), entries...), nil
+	read := func([]harnessidentity.ExecCurrentRoot) ([]harnessidentity.ExecEntry, error) {
+		return append([]harnessidentity.ExecEntry(nil), entries...), nil
 	}
 	inspect := func(launch.HolderIdentity) (launch.LeaseState, string) {
 		return *state, "fake process state"
@@ -52,7 +52,7 @@ func TestCoopExecTeamIncludesRosterSeatsWithoutRecords(t *testing.T) {
 	base := t.TempDir()
 	entry := coopExecTestEntry(t, base, "plain", "codex")
 	state := launch.LeaseValid
-	read, inspect := fakeCoopExecAdmission(t, []execidentity.Entry{entry}, &state)
+	read, inspect := fakeCoopExecAdmission(t, []harnessidentity.ExecEntry{entry}, &state)
 	model := Model{GeneratedAt: time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), Roster: []RosterSession{
 		{Session: "plain", Agents: []RosterAgent{
 			{RosterEntry: RosterEntry{Session: "plain", Handle: "codex", Harness: "codex"}},
@@ -107,12 +107,12 @@ func TestCoopExecTeamReadsSymlinkedRootMarker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	record := execidentity.Record{
+	record := harnessidentity.ExecRecord{
 		Schema: 1, Harness: launch.CodexProvider,
 		Holder: launch.HolderIdentity{PID: 4242, ProcessStart: "start", BootID: "boot"}, StartUnix: 1,
 		Root: sessionRoot, BaseRoot: linked, Session: "plain", Me: "codex", RootID: rootID, BaseRootID: baseID,
 	}
-	if err := execidentity.Publish(record); err != nil {
+	if err := harnessidentity.ExecPublish(record); err != nil {
 		t.Fatal(err)
 	}
 	inspect := func(launch.HolderIdentity) (launch.LeaseState, string) {
@@ -132,7 +132,7 @@ func TestCoopExecTeamReadsSymlinkedRootMarker(t *testing.T) {
 	model := Model{GeneratedAt: time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), Roster: []RosterSession{
 		{Session: "plain", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "plain", Handle: "codex", Harness: "codex"}}}},
 	}}
-	snapshot.fillTeamWithAdmissionSources(&model, execidentity.ListCurrentFor, inspect)
+	snapshot.fillTeamWithAdmissionSources(&model, harnessidentity.ExecListCurrentFor, inspect)
 	if len(model.TeamPage.Sessions) != 1 || model.TeamPage.Sessions[0].Session != "plain" {
 		t.Fatalf("symlinked coop team = %+v", model.TeamPage.Sessions)
 	}
@@ -148,7 +148,7 @@ func TestCoopExecUnreadableRecordSetsExecStoreNotice(t *testing.T) {
 		t.Fatal(err)
 	}
 	entry.Record.Holder = holder
-	if err := execidentity.Publish(entry.Record); err != nil {
+	if err := harnessidentity.ExecPublish(entry.Record); err != nil {
 		t.Fatal(err)
 	}
 	records := filepath.Join(home, ".amq", "exec-records", "records")
@@ -183,7 +183,7 @@ func TestTeamRecordsReadyChecksExecStoreNotice(t *testing.T) {
 		t.Fatal(err)
 	}
 	entry.Record.Holder = holder
-	if err := execidentity.Publish(entry.Record); err != nil {
+	if err := harnessidentity.ExecPublish(entry.Record); err != nil {
 		t.Fatal(err)
 	}
 	store := filepath.Join(home, ".amq", "exec-records")
@@ -219,7 +219,7 @@ func TestCoopExecAdmissionRejectsWrongRootIdentity(t *testing.T) {
 	entry := coopExecTestEntry(t, base, "plain", "codex")
 	entry.Record.RootID = "v1:other:1:2"
 	state := launch.LeaseValid
-	read, inspect := fakeCoopExecAdmission(t, []execidentity.Entry{entry}, &state)
+	read, inspect := fakeCoopExecAdmission(t, []harnessidentity.ExecEntry{entry}, &state)
 	roster := []RosterSession{{Session: "plain", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "plain", Handle: "codex", Harness: "codex"}}}}}
 	sessions, seats, unknown := coopExecAdmission(base, "", roster, read, inspect)
 	if len(sessions) != 0 || len(seats) != 0 || len(unknown) != 0 {
@@ -231,7 +231,7 @@ func TestCoopExecUnverifiedHolderSetsExecStoreNotice(t *testing.T) {
 	base := t.TempDir()
 	entry := coopExecTestEntry(t, base, "plain", "codex")
 	state := launch.LeaseUnverified
-	read, inspect := fakeCoopExecAdmission(t, []execidentity.Entry{entry}, &state)
+	read, inspect := fakeCoopExecAdmission(t, []harnessidentity.ExecEntry{entry}, &state)
 	model := Model{GeneratedAt: time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), Roster: []RosterSession{
 		{Session: "plain", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "plain", Handle: "codex", Harness: "codex"}}}},
 	}}
@@ -246,7 +246,7 @@ func TestCoopExecNoRecordSeatKeepsPresenceState(t *testing.T) {
 	base := t.TempDir()
 	entry := coopExecTestEntry(t, base, "plain", "codex")
 	state := launch.LeaseValid
-	read, inspect := fakeCoopExecAdmission(t, []execidentity.Entry{entry}, &state)
+	read, inspect := fakeCoopExecAdmission(t, []harnessidentity.ExecEntry{entry}, &state)
 	model := Model{GeneratedAt: time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), Roster: []RosterSession{
 		{Session: "plain", Agents: []RosterAgent{
 			{RosterEntry: RosterEntry{Session: "plain", Handle: "codex", Harness: "codex"}},
@@ -285,7 +285,7 @@ func TestDeclaredLaunchedTeamKeepsOffSeatState(t *testing.T) {
 			}
 			entry := coopExecTestEntry(t, base, "managed", "managed-lead")
 			state := launch.LeaseValid
-			read, inspect := fakeCoopExecAdmission(t, []execidentity.Entry{entry}, &state)
+			read, inspect := fakeCoopExecAdmission(t, []harnessidentity.ExecEntry{entry}, &state)
 			model := Model{GeneratedAt: time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), Roster: roster}
 			(Snapshot{BaseRoot: base}).fillTeamWithAdmissionSources(&model, read, inspect)
 			if len(model.TeamPage.Sessions) != 1 || len(model.TeamPage.Sessions[0].Agents) != 2 {
@@ -362,7 +362,7 @@ func publishCoopExecProcess(t *testing.T, base, session, handle string, process 
 	t.Helper()
 	entry := coopExecTestEntry(t, base, session, handle)
 	entry.Record.Holder = process.holder(t)
-	if err := execidentity.Publish(entry.Record); err != nil {
+	if err := harnessidentity.ExecPublish(entry.Record); err != nil {
 		t.Fatal(err)
 	}
 }

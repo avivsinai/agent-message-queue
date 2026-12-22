@@ -31,8 +31,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -42,6 +40,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/relayurl"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 )
 
@@ -463,7 +462,7 @@ func validateLinks(f File) error {
 		case names[l.Name]:
 			return &ErrInvalidLink{Reason: fmt.Sprintf("link %q is declared twice", l.Name)}
 		}
-		if err := validRelayURL(l.URL); err != nil {
+		if err := relayurl.ValidateSocket(l.URL); err != nil {
 			return &ErrInvalidLink{Reason: fmt.Sprintf("link %q: %v", l.Name, err)}
 		}
 		names[l.Name] = true
@@ -543,7 +542,7 @@ func validateRelay(f File, targets map[string]bool) error {
 	if f.SchemaVersion != RelaySchemaVersion {
 		return &ErrInvalidRelay{Reason: fmt.Sprintf("a relay object needs schema_version %d", RelaySchemaVersion)}
 	}
-	if err := validRelayURL(r.URL); err != nil {
+	if err := relayurl.ValidateSocket(r.URL); err != nil {
 		return &ErrInvalidRelay{Reason: err.Error()}
 	}
 	if r.Self != "" && !validHex64(r.Self) {
@@ -627,32 +626,7 @@ func validHex64(s string) bool {
 
 // ValidSocketURL accepts wss://, and ws:// only to a loopback host, with no
 // userinfo: the rule for every socket the endpoint dials.
-func ValidSocketURL(raw string) error { return validRelayURL(raw) }
-
-// validRelayURL mirrors internal/relay.ValidateURL (kept here so the
-// manifest package stays dependency-free): wss://, or ws:// to loopback,
-// never userinfo.
-func validRelayURL(raw string) error {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return fmt.Errorf("url: %v", err)
-	}
-	if u.User != nil {
-		return errors.New("url must not carry userinfo")
-	}
-	switch u.Scheme {
-	case "wss":
-		return nil
-	case "ws":
-		host := u.Hostname()
-		if ip := net.ParseIP(host); (ip != nil && ip.IsLoopback()) || host == "localhost" {
-			return nil
-		}
-		return errors.New("ws:// is allowed only to a loopback host; use wss://")
-	default:
-		return fmt.Errorf("url scheme %q: want wss://", u.Scheme)
-	}
-}
+func ValidSocketURL(raw string) error { return relayurl.ValidateSocket(raw) }
 
 // withUnknownKeys encodes f, carrying over every top-level key of the file
 // at path that this binary does not know. A newer binary may have written

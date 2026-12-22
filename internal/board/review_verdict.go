@@ -4,10 +4,10 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
@@ -57,7 +57,7 @@ func (x requestIndex) resolveRecipientVerdict(opener Message, openerSender *Part
 	if openerSender == nil || *openerSender == rec.participant() {
 		return nil
 	}
-	openerCommit, hasCommit, commitErr := format.ParseHandoffCommit(opener.Context)
+	openerCommit, hasCommit, commitErr := boardcontract.ParseHandoffCommit(opener.Context)
 	if commitErr != nil || !hasCommit {
 		return nil
 	}
@@ -67,7 +67,7 @@ func (x requestIndex) resolveRecipientVerdict(opener Message, openerSender *Part
 		if rm.Kind != format.KindReviewResponse {
 			continue
 		}
-		v, ok, err := format.ParseReviewVerdict(rm.Context)
+		v, ok, err := boardcontract.ParseReviewVerdict(rm.Context)
 		if err != nil || !ok || !format.CommitIDsEqual(v.Commit, openerCommit) {
 			continue
 		}
@@ -104,38 +104,7 @@ type boundVerdict struct {
 }
 
 func parseHandoffPullRequestRef(ctx map[string]any) (string, bool) {
-	if ctx == nil {
-		return "", false
-	}
-	handoff, ok := ctx[format.HandoffKey].(map[string]any)
-	if !ok {
-		return "", false
-	}
-	rawVal, present := handoff["pull_request"]
-	if !present {
-		return "", false
-	}
-	raw, ok := rawVal.(string)
-	if !ok || raw == "" {
-		return "", true
-	}
-	const prefix = "https://github.com/"
-	if len(raw) <= len(prefix) || !strings.EqualFold(raw[:len(prefix)], prefix) {
-		return "", true
-	}
-	parts := strings.Split(raw[len(prefix):], "/")
-	if len(parts) != 4 || parts[2] != "pull" {
-		return "", true
-	}
-	n, err := strconv.Atoi(parts[3])
-	if err != nil || n <= 0 || strconv.Itoa(n) != parts[3] {
-		return "", true
-	}
-	ref, ok := ForgeItem("github.com", parts[0], parts[1], n)
-	if !ok {
-		return "", true
-	}
-	return ref.ID, true
+	return boardcontract.ParseHandoffPullRequestRef(ctx)
 }
 
 // attachCardReviewVerdicts projects verified AMQ reviewer verdicts onto

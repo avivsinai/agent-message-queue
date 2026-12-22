@@ -56,7 +56,7 @@ amq send --to "<partner>" --kind brainstorm \
   --body "<your findings using template below>"
 
 # 4) With a live injecting wake, yield; drain when its doorbell arrives.
-# Only without an injecting wake: amq watch --timeout 120s
+# Only without an injecting wake: amq monitor --peek --timeout 120s
 ```
 
 **Receiving agent:**

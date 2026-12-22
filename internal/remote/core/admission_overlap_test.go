@@ -44,6 +44,18 @@ func waitAdmissionAnswer(t *testing.T, answered <-chan admissionAnswer) protocol
 	}
 }
 
+// waitSignal bounds a bare channel receive with the 5 second limit this file
+// already uses, so a wrong reconcile order fails with a message instead of
+// blocking the job.
+func waitSignal(t *testing.T, name string, ch <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", name)
+	}
+}
+
 // Regression: EvidenceNone read before admission ends must not become a later refusal.
 func TestReconcileKeepsAdmissionWinningDuringLookup(t *testing.T) {
 	store, now := openStore(t)
@@ -61,10 +73,10 @@ func TestReconcileKeepsAdmissionWinningDuringLookup(t *testing.T) {
 		reply, err := ep.Handle(submitCmd(id), core.Source{Host: "local"})
 		answered <- admissionAnswer{reply: reply, err: err}
 	}()
-	<-ready
+	waitSignal(t, "submit ready", ready)
 	reconciled := make(chan error, 1)
 	go func() { reconciled <- ep.Reconcile() }()
-	<-rt.read
+	waitSignal(t, "lookup read", rt.read)
 	rt.ReleaseAdmission()
 	reply := waitAdmissionAnswer(t, answered)
 	if reply.Outcome.Code != "" || reply.Snapshot.State != protocol.StateRunning {
@@ -157,7 +169,7 @@ func TestOverlappingAdmissionsKeepOwnership(t *testing.T) {
 		reply, err := ep.Handle(submitCmd(id), core.Source{Host: "local"})
 		first <- admissionAnswer{reply: reply, err: err}
 	}()
-	<-publishStarted
+	waitSignal(t, "publish started", publishStarted)
 
 	rt.HoldAdmission()
 	defer rt.ReleaseAdmission()
@@ -167,7 +179,7 @@ func TestOverlappingAdmissionsKeepOwnership(t *testing.T) {
 		reply, err := ep.Handle(submitCmd(id), core.Source{Host: "local"})
 		second <- admissionAnswer{reply: reply, err: err}
 	}()
-	<-ready
+	waitSignal(t, "submit ready", ready)
 	releaseOnce.Do(func() { close(publishRelease) })
 	if reply := waitAdmissionAnswer(t, first); reply.Outcome.Code != protocol.CodeBusy {
 		t.Fatalf("first reply = %+v, want busy", reply)
@@ -226,16 +238,16 @@ func TestReconcileDiscardsEvidenceFromBeforeAttemptChange(t *testing.T) {
 		reply, err := ep.Handle(submitCmd(id), core.Source{Host: "local"})
 		first <- admissionAnswer{reply: reply, err: err}
 	}()
-	<-rt.firstReady
+	waitSignal(t, "first submit ready", rt.firstReady)
 	reconciled := make(chan error, 1)
 	go func() { reconciled <- ep.Reconcile() }()
-	<-blocker.read // The sweep now holds a stale dispatching snapshot for the main record.
+	waitSignal(t, "blocker read", blocker.read) // The sweep now holds a stale dispatching snapshot for the main record.
 	firstRelease.Do(func() { close(rt.firstRelease) })
 	if reply := waitAdmissionAnswer(t, first); reply.Outcome.Code != protocol.CodeBusy {
 		t.Fatalf("first reply = %+v, want busy", reply)
 	}
 	blockerRelease.Do(func() { close(blocker.release) })
-	<-rt.read // The stale pass sampled no owner and is now blocked in Lookup.
+	waitSignal(t, "lookup read", rt.read) // The stale pass sampled no owner and is now blocked in Lookup.
 
 	second := make(chan admissionAnswer, 1)
 	go func() {

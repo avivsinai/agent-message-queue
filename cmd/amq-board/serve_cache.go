@@ -16,9 +16,9 @@ import (
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
-// serveSnapshot retains decoded facts and a model while their generation,
-// clock bucket and configuration hold. Requests alone evaluate this cache;
-// each new 60-second bucket projects the retained facts at the current time.
+// serveSnapshot retains the current rendered model and small read caches.
+// Each changed generation, owner revision or clock bucket reads the published
+// facts on demand; those facts are released when the projection returns.
 type serveSnapshot struct {
 	store *board.Store
 	now   func() time.Time
@@ -29,8 +29,6 @@ type serveSnapshot struct {
 	generation    uint64
 	bucket        int64
 	cfg           board.Config
-	state         board.Snapshot
-	memo          *board.RequestMemo
 	model         board.Model
 	fresh         board.Freshness
 	ownerRevision string
@@ -43,6 +41,8 @@ type serveSnapshot struct {
 	historyJournalStamp  historyViewStamp
 	historyDocumentValid bool
 	historyPublication   *edge.HistoryPublishAttempt
+	historyPass          *edge.HistoryPass
+	historyVerifiedAt    time.Time
 	historySnapshot      *boardusage.HistoryViewSnapshot
 	historyUnavailable   bool
 	historyProblem       string
@@ -104,19 +104,11 @@ func historyPublicationStamp(store edge.HistoryViewPersistence) (historyViewStam
 	return historyViewStamp{present: true, size: size, mtime: mtime}, nil
 }
 
-func readHistoryPublication(store edge.HistoryViewPersistence) (*edge.HistoryPublishAttempt, error) {
+func readHistoryJournal(store edge.HistoryViewPersistence) (edge.Journal, error) {
 	if store == nil {
-		return nil, nil
+		return edge.Journal{}, nil
 	}
-	journal, err := store.LoadJournal()
-	if err != nil {
-		return nil, err
-	}
-	if journal.HistoryPublish == nil {
-		return nil, nil
-	}
-	status := *journal.HistoryPublish
-	return &status, nil
+	return store.LoadJournal()
 }
 
 func (c *serveSnapshot) historyMatches() bool {
@@ -202,30 +194,32 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	if probeErr == nil && generation == c.generation && bucket == c.bucket && reflect.DeepEqual(cfg.Board, c.cfg) && fresh == c.fresh && ownerRevision == c.ownerRevision && c.historyMatches() {
 		return c.model
 	}
-	state, err := c.state, error(nil)
-	if c.state.Schema == "" || probeErr != nil || generation != c.generation || ownerRevision != c.ownerRevision {
-		state, err = c.store.ReadView(ctx)
-		if err == nil {
-			c.memo = board.NewRequestMemo()
-		}
-	}
+	state, err := c.store.ReadView(ctx)
 	if err != nil {
-		state = c.state
-		if probeErr != nil {
-			err = errors.Join(probeErr, err)
-		}
 		log.Printf("amq-board: snapshot reload: %q", err.Error())
 		logf("%s", board.PublicCommandDetail("snapshot not reloaded", err))
-		if errors.Is(err, board.ErrProjectChanged) {
+		if errors.Is(errors.Join(err, probeErr), board.ErrProjectChanged) {
 			stop()
 		}
+		c.generation = 0
+		model := c.model
+		model.GeneratedAt = at
+		board.MarkStale(&model)
+		model.InstructionsRead = false
+		model.Instructions = nil
+		model.UnrecordedRead = false
+		model.Unrecorded = nil
+		model.OverlayRevision = ownerOverlayRevision(ownerRevision, true)
+		model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: board.PublicCommandDetail("Published snapshot could not be reloaded", err)})
+		return model
 	} else if probeErr != nil {
 		logSnapshotProbe(logf, probeErr)
-		if errors.Is(probeErr, board.ErrProjectChanged) {
-			stop()
-		}
+		err = probeErr
 	}
-	retained := state
+	ownerStateDegraded := probeErr != nil
+	if errors.Is(probeErr, board.ErrProjectChanged) {
+		stop()
+	}
 	state = state.ViewContext(ctx)
 	var modelCostErr error
 	if c.history != nil && cfg.Usage.Enabled {
@@ -238,57 +232,99 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 			state = state.WithModelCostHistory(nil, true)
 		}
 	}
-	model := state.ProjectFreshCached(cfg.Board, at, version, fresh, c.memo)
-	if evidenceErr := state.FillModel(ctx, &model, true); evidenceErr != nil {
+	model := state.ProjectFreshCached(cfg.Board, at, version, fresh, board.NewRequestMemo())
+	if c.history != nil && cfg.Usage.Enabled && c.historyDocumentValid {
+		// Model quality below needs the projected history report. Keep the
+		// history document on the model until the public-history pass completes.
+		model = board.WithMachineHistorySnapshot(model, c.historySnapshot)
+	}
+	var evidenceErr error
+	if evidenceErr = state.FillModel(ctx, &model, true); evidenceErr != nil {
 		model = c.model // Serve only a previously verified model after a failed refresh.
 		logSnapshotEvidence(logf, evidenceErr)
 		err = evidenceErr
+		ownerStateDegraded = true
 	}
 	if c.history != nil {
-		store, stamp, historyErr := c.currentHistoryView()
+		store, stamp, docErr := c.currentHistoryView()
 		var snapshot *boardusage.HistoryViewSnapshot
-		if historyErr == nil && c.historyChecked && c.historyDocumentValid && stamp == c.historyStamp {
+		if docErr == nil && c.historyChecked && c.historyDocumentValid && stamp == c.historyStamp {
 			snapshot = c.historySnapshot
-		} else if historyErr == nil {
-			snapshot, historyErr = loadHistoryView(store)
+		} else if docErr == nil {
+			snapshot, docErr = loadHistoryView(store)
 		}
-		c.historyDocumentValid = historyErr == nil && store != nil
+		c.historyDocumentValid = docErr == nil && store != nil
 		// Keep the last verified document when a later read fails. A missing
 		// document without an error remains a distinct, empty reading state.
-		if historyErr == nil {
+		if docErr == nil {
 			c.historySnapshot = snapshot
+			if snapshot == nil {
+				c.historyVerifiedAt = time.Time{}
+			}
 		}
-		if historyErr != nil && snapshot == nil {
+		if docErr != nil && snapshot == nil {
 			snapshot = c.historySnapshot
 			if snapshot == nil {
 				snapshot = c.model.MachineHistoryData
 			}
 		}
-		publication, publicationErr := readHistoryPublication(store)
+		journal, publicationErr := readHistoryJournal(store)
+		var publication *edge.HistoryPublishAttempt
+		var pass *edge.HistoryPass
 		if publicationErr == nil && store != nil {
+			publication = journal.HistoryPublish
+			pass = journal.History
 			c.historyPublication = publication
-		} else if publication == nil {
+			c.historyPass = pass
+		} else {
 			publication = c.historyPublication
+			pass = c.historyPass
+		}
+		if docErr == nil && publicationErr == nil && snapshot != nil && store != nil && publication != nil {
+			if publication.ErrorCode == "" {
+				c.historyVerifiedAt = publication.At
+			} else if publication.VerifiedAt != nil {
+				c.historyVerifiedAt = *publication.VerifiedAt
+			}
+		}
+		if snapshot != nil && (pass != nil || (!c.historyVerifiedAt.IsZero() && c.historyVerifiedAt.After(snapshot.SourceTime))) {
+			joined := *snapshot
+			if pass != nil {
+				joined.Pass = pass
+			}
+			if !c.historyVerifiedAt.IsZero() && c.historyVerifiedAt.After(joined.SourceTime) {
+				joined.SourceTime = c.historyVerifiedAt
+			}
+			snapshot = &joined
 		}
 		if modelCostErr != nil {
 			// Exact task cost is an optional projection. Its read failure must
 			// not discard a valid, independently published Usage history view.
 			logf("task cost history unavailable: %v", modelCostErr)
 		}
-		historyErr = errors.Join(historyErr, publicationErr)
+		historyErr := errors.Join(docErr, publicationErr)
 		c.historyUnavailable = historyErr != nil
-		model = applyHistoryView(model, snapshot, historyErr)
+		// historyVerifiedAt anchors the shallow snapshot copy at the last
+		// healthy publication read alongside a valid document, so a failed
+		// document write, corrupt document read, or failed journal read keeps
+		// that verified idle window instead of reverting to an hours-old
+		// view.json source_time. A failed document read still marks the model
+		// failed before applying publication metadata so a newer journal cannot
+		// advance past historyVerifiedAt.
+		model = applyHistoryView(model, snapshot, docErr)
 		if publication != nil {
 			model = board.WithMachineHistoryPublication(model, publication.At, publication.ErrorCode)
 		} else {
 			model = board.WithMachineHistoryPublication(model, time.Time{}, "")
+		}
+		if docErr == nil && publicationErr != nil {
+			model = board.WithMachineHistoryStatus(model, model.UsageState != board.UsageOff, true)
 		}
 		c.historyChecked = store != nil
 		c.historyStamp = stamp
 		c.historyJournalStamp, _ = historyPublicationStamp(store)
 		c.reportHistoryProblem(logf, historyErr)
 	}
-	ownerStateDegraded := err != nil || probeErr != nil
 	if c.retro == nil {
 		c.retro = newProductionRetroScheduler(*c.store, c.retroDir, c.retroRunner)
 	}
@@ -326,7 +362,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		c.generation = 0
 		model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: board.PublicCommandDetail("Published snapshot could not be reloaded", err)})
 	} else {
-		c.state, c.cfg = retained, cfg.Board
+		c.cfg = cfg.Board
 		c.fresh, c.ownerRevision = fresh, ownerRevision
 		if probeErr == nil {
 			c.generation, c.bucket, c.model = generation, bucket, model

@@ -122,6 +122,10 @@ type SeatOpSettlement struct {
 	SettledBinding *BindingRecord `json:"settled_binding,omitempty"`
 }
 
+func (s *SeatOpIntent) abandonConsented() bool {
+	return s != nil && s.Settlement != nil && s.Settlement.Disposition == SeatSettlementAbandon
+}
+
 func (s *SeatOpIntent) validate(j LaunchJournal) error {
 	if s.Operation != SeatOpReplace && s.Operation != SeatOpRemove {
 		return fmt.Errorf("unsupported seat operation %q", s.Operation)
@@ -507,6 +511,7 @@ func NewLaunchJournal(request ReconcileRequest, backend string, detect DetectRes
 	plan.Agents = slices.Clone(plan.Agents)
 	for i := range plan.Agents {
 		plan.Agents[i].SeatStatusWarning = ""
+		plan.Agents[i].Provider = ""
 	}
 	projectIdentity, err := canonicalIdentity(request.ProjectRoot)
 	if err != nil {

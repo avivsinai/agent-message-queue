@@ -22,6 +22,7 @@ var serviceCommands = []string{"install", "status", "restart", "uninstall"}
 
 var boardCommands = []boardCommand{
 	{name: "statusline", runIO: statusline},
+	{name: "query", runIO: runBoardQuery},
 	{name: "retro", run: runRetro},
 	{name: "models", run: runModels},
 	{name: "team", runIO: runTeam},

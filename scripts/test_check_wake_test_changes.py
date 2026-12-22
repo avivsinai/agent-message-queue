@@ -197,12 +197,21 @@ END_WAKE_TEST_CHANGE_JUSTIFICATION
 
 def test_ci_runs_the_wake_test_change_gate_on_pull_requests() -> None:
     ci = (SCRIPT.parent.parent / ".github" / "workflows" / "ci.yml").read_text()
+    pr_text = (SCRIPT.parent.parent / ".github" / "workflows" / "pr-text.yml").read_text()
 
-    assert "Check wake test changes" in ci
-    assert "python3 scripts/check_wake_test_changes.py" in ci
-    assert "PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}" in ci
-    assert "PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}" in ci
-    assert "PR_BODY: ${{ github.event.pull_request.body }}" in ci
+    assert "types: [opened, edited, synchronize, reopened]" not in ci
+    assert "Check wake test changes" not in ci
+    assert "python3 scripts/check_wake_test_changes.py" not in ci
+
+    assert "types: [opened, edited, synchronize, reopened]" in pr_text
+    assert "permissions:\n  contents: read" in pr_text
+    assert "Check wake test changes" in pr_text
+    assert "python3 scripts/check_pr_title.py" in pr_text
+    assert "python3 scripts/check_commit_overrides.py" in pr_text
+    assert "python3 scripts/check_wake_test_changes.py" in pr_text
+    assert "PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}" in pr_text
+    assert "PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}" in pr_text
+    assert "PR_BODY: ${{ github.event.pull_request.body }}" in pr_text
 
     smoke = (SCRIPT.parent / "smoke-test.sh").read_text()
     assert "python3 scripts/test_check_wake_test_changes.py" in smoke

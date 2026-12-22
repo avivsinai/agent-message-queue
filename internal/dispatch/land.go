@@ -8,8 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/board"
-	"github.com/avivsinai/agent-message-queue/internal/board/source"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -38,7 +37,7 @@ func (o *operation) land() error {
 
 	o.Result.Opener = assignment.Opener.ID
 	o.Result.Assignee = assignment.Owner.Handle
-	var reviewed source.DispatchPR
+	var reviewed DispatchPR
 	var reviews []approval
 	verify := func() error {
 		steps.Evidence = false
@@ -140,15 +139,15 @@ func (o *operation) land() error {
 // requests bound to the exact landed head using existing owner authority.
 // Requests owed by other seats are never closed by a third party. Best-effort
 // and replay-safe: fresh history reduction skips already-closed requests.
-func (o *operation) settleOwnMergedReviews(pr source.DispatchPR) {
+func (o *operation) settleOwnMergedReviews(pr DispatchPR) {
 	if o.Send == nil || pr.Number <= 0 || pr.Base == "" || !format.IsValidCommitOID(pr.Head) || !format.IsValidCommitOID(pr.Commit) || pr.MergedAt.IsZero() {
 		return
 	}
 	repo := strings.ToLower(strings.TrimSpace(pr.Repo))
-	if r, ok := source.GitHubRemoteRepo(pr.Origin); ok {
+	if r, ok := boardcontract.GitHubRemoteRepo(pr.Origin); ok {
 		repo = strings.ToLower(r)
 	}
-	landed := board.MergedReviewPR{
+	landed := boardcontract.MergedReviewPR{
 		Repo:        repo,
 		Number:      pr.Number,
 		Head:        pr.Head,
@@ -166,7 +165,7 @@ func (o *operation) settleOwnMergedReviews(pr source.DispatchPR) {
 		if e.Kind != format.KindReviewRequest || e.FromProject != "" || e.ReplyProject != "" || e.ReplyTo != "" || !slices.Contains(e.To, o.Actor) {
 			continue
 		}
-		if _, _, matched := board.MatchMergedReviewRequest(e.Context, e.ContextError, []board.MergedReviewPR{landed}); matched {
+		if _, _, matched := boardcontract.MatchMergedReviewRequest(e.Context, e.ContextError, []boardcontract.MergedReviewPR{landed}); matched {
 			threads[e.Thread] = true
 		}
 	}
@@ -186,7 +185,7 @@ func (o *operation) settleOwnMergedReviews(pr source.DispatchPR) {
 			ob.Opener.FromProject != "" || ob.Opener.ReplyProject != "" || ob.Opener.ReplyTo != "" {
 			continue
 		}
-		if _, _, matched := board.MatchMergedReviewRequest(ob.Opener.Context, ob.Opener.ContextError, []board.MergedReviewPR{landed}); !matched {
+		if _, _, matched := boardcontract.MatchMergedReviewRequest(ob.Opener.Context, ob.Opener.ContextError, []boardcontract.MergedReviewPR{landed}); !matched {
 			continue
 		}
 		shortCommit := landed.MergeCommit
@@ -208,7 +207,7 @@ func (o *operation) settleOwnMergedReviews(pr source.DispatchPR) {
 	}
 }
 
-func sameLandingPR(a, b source.DispatchPR) bool {
+func sameLandingPR(a, b DispatchPR) bool {
 	return a.Origin == b.Origin && a.Repo == b.Repo && a.Number == b.Number && a.Base == b.Base && format.CommitIDsEqual(a.Head, b.Head)
 }
 
@@ -255,7 +254,7 @@ func (h history) approvals(itemThread, item, head string, assignment *thread.Obl
 		if len(e.Refs) > 0 {
 			req, ok := requests[e.Refs[len(e.Refs)-1]]
 			if ok && e.Thread == req.Thread && slices.Contains(req.To, e.From) && slices.Contains(e.To, req.From) {
-				commit, present, err := format.ParseHandoffCommit(req.Context)
+				commit, present, err := boardcontract.ParseHandoffCommit(req.Context)
 				if err != nil || present && !format.CommitIDsEqual(commit, head) {
 					continue
 				}
@@ -269,7 +268,7 @@ func (h history) approvals(itemThread, item, head string, assignment *thread.Obl
 		} else if e.Thread != itemThread {
 			continue
 		}
-		verdict, present, err := format.ParseReviewVerdict(e.Context)
+		verdict, present, err := boardcontract.ParseReviewVerdict(e.Context)
 		if err != nil {
 			return nil, err
 		}
@@ -278,9 +277,9 @@ func (h history) approvals(itemThread, item, head string, assignment *thread.Obl
 				continue
 			}
 			switch verdict.Verdict {
-			case format.ReviewVerdictGo:
+			case boardcontract.ReviewVerdictGo:
 				verdicts[e.From] = approval{handoff: handoff, response: e}
-			case format.ReviewVerdictTransferred:
+			case boardcontract.ReviewVerdictTransferred:
 				delete(verdicts, e.From)
 				continue
 			default:

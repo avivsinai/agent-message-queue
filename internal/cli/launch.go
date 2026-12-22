@@ -13,15 +13,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/codexlaunch"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
-	remoteadoption "github.com/avivsinai/agent-message-queue/internal/remote/adoption"
+	"github.com/avivsinai/agent-message-queue/internal/launch/adoption"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"golang.org/x/term"
 )
-
-type launchCLIOptions struct {
-	session    string
-	resumeOnly bool
-}
 
 const maxLaunchAPIDocumentBytes = 4 << 20
 
@@ -55,20 +50,17 @@ func runLaunch(args []string) error {
 	if len(args) > 0 && args[0] == "seat" {
 		return runLaunchSeat(args[1:])
 	}
-	return runLaunchEngine(args, launchCLIOptions{})
+	return runLaunchEngine(args)
 }
 
-func runSessionResume(name string, args []string) error {
-	return runLaunchEngine(args, launchCLIOptions{session: name, resumeOnly: true})
-}
-
-func runLaunchEngine(args []string, options launchCLIOptions) error {
+func runLaunchEngine(args []string) error {
 	fs := flag.NewFlagSet("launch", flag.ContinueOnError)
 	common := addCommonFlags(fs)
-	sessionFlag := fs.String("session", options.session, "Named session to launch or resume")
+	sessionFlag := fs.String("session", "", "Named session to launch or resume")
 	launcherFlag := fs.String("launcher", launch.LauncherAuto, "Launcher backend ("+strings.Join(append([]string{launch.LauncherAuto}, launch.KnownLaunchers()...), ", ")+")")
 	freshFlag := fs.Bool("fresh", false, "Start fresh conversations for this launch. This session shares trust across fresh and resume commands. Other sessions confirm independently.")
 	allowFreshFlag := fs.Bool("allow-fresh-fallback", false, "Allow fresh conversations when saved identities are stale")
+	resumeOnlyFlag := fs.Bool("resume-only", false, "Require a ready saved conversation for every seat; refuse instead of starting fresh")
 	approvePiFlag := fs.Bool("approve-pi", false, "Pass pi --approve for this launch after checking the saved project trust decision")
 	rebindFlag := fs.Bool("rebind", false, "Confirm a deliberate launcher binding change")
 	onLiveFlag := fs.String("on-live", launch.OnLiveRefuse, "Live seats of a running layout: refuse, or keep them and open the declared seats that it lacks (refuse, keep)")
@@ -79,21 +71,14 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	applyFlag := fs.String("apply", "", "Public ApplyRequestV1 file, or - for stdin (requires --json)")
 	placementFlag := fs.String("placement", "", "Public PlacementV1 JSON object (with --plan)")
 	requestFlag := fs.String("request", "", "Public PrepareRequestV1 file, or - for stdin (requires --json)")
-	usageName := "amq launch [options]"
-	if options.resumeOnly {
-		usageName = "amq session resume <name> [options]"
-	}
-	usage := usageWithFlags(fs, usageName,
+	baseUsage := usageWithFlags(fs, "amq launch [options]",
 		"Reconcile one existing AMQ session from the committed launch declaration.",
 		"Unknown sessions are never created. Non-interactive trust, stale identity, and Inspect uncertainty exit 6.",
 		"An action-required result keeps `reason` as a stable machine code. An optional `remedy` carries actionable guidance for a person: the missing Ghostty seats' window and recovery command, or how to confirm an untrusted launch plan from a terminal or authorize it explicitly with `trust_exact_subject`.",
 		"With an enrolled AMQ Remote machine-agent credential, each live seat gets its owner mailbox binding and an optional phone_link result (linked, off, or unavailable). Without it, phone files and output stay unchanged. Link failures do not change launch success. Explicit /amq-remote off wins.")
-	if !options.resumeOnly {
-		baseUsage := usage
-		usage = func() {
-			baseUsage()
-			_ = writeStdout("\nSubcommands:\n  close  Close a vacant managed layout and release its binding.\n  resume  Reopen eligible layouts after a reboot.\n  seat  Replace or remove one exited tmux seat of a managed launch.\n")
-		}
+	usage := func() {
+		baseUsage()
+		_ = writeStdout("\nSubcommands:\n  close  Close a vacant managed layout and release its binding.\n  resume  Reopen eligible layouts after a reboot.\n  seat  Replace or remove one exited tmux seat of a managed launch.\n")
 	}
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
@@ -104,16 +89,16 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	if onLive != launch.OnLiveRefuse && onLive != launch.OnLiveKeep {
 		return UsageError("--on-live must be %s or %s", launch.OnLiveRefuse, launch.OnLiveKeep)
 	}
-	if flagWasVisited(fs, "on-live") && options.resumeOnly {
-		return UsageError("session resume does not accept --on-live")
+	if flagWasVisited(fs, "on-live") && *resumeOnlyFlag {
+		return UsageError("--resume-only does not accept --on-live")
 	}
 	publicMode := flagWasVisited(fs, "plan") || flagWasVisited(fs, "prepare") || flagWasVisited(fs, "apply") || flagWasVisited(fs, "placement") || flagWasVisited(fs, "request")
 	if publicMode && *dryRunFlag {
 		return UsageError("--dry-run uses the committed launch declaration; use --prepare for a public launch intent")
 	}
 	if publicMode {
-		if options.resumeOnly {
-			return UsageError("session resume does not accept --plan, --prepare, --apply, or --request")
+		if *resumeOnlyFlag {
+			return UsageError("--resume-only does not accept --plan, --prepare, --apply, or --request")
 		}
 		if flagWasVisited(fs, "fresh") || flagWasVisited(fs, "allow-fresh-fallback") ||
 			flagWasVisited(fs, "rebind") || flagWasVisited(fs, "require-agent") {
@@ -127,11 +112,11 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	if *freshFlag && *allowFreshFlag {
 		return UsageError("--fresh and --allow-fresh-fallback are mutually exclusive")
 	}
+	if *resumeOnlyFlag && (*freshFlag || *allowFreshFlag) {
+		return UsageError("--resume-only is mutually exclusive with --fresh and --allow-fresh-fallback")
+	}
 	if flagWasVisited(fs, "session") && strings.TrimSpace(*sessionFlag) == "" {
 		return UsageError("--session must not be blank")
-	}
-	if options.resumeOnly && flagWasVisited(fs, "session") {
-		return UsageError("session resume takes its session name as a positional argument")
 	}
 	if strings.TrimSpace(*launcherFlag) == "" {
 		return UsageError("--launcher must not be blank")
@@ -160,9 +145,6 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 		session = cfg.DefaultSession
 	}
 	if common.rootExplicit() {
-		if options.resumeOnly {
-			return UsageError("session resume does not accept --root; use amq launch --root <session-root>")
-		}
 		if flagWasVisited(fs, "session") {
 			return UsageError("--session and --root are mutually exclusive")
 		}
@@ -209,7 +191,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	}
 	request.Launcher = strings.TrimSpace(*launcherFlag)
 	request.Fresh, request.AllowFreshFallback = *freshFlag, *allowFreshFlag
-	request.ResumeOnly, request.Rebind = options.resumeOnly, *rebindFlag
+	request.ResumeOnly, request.Rebind = *resumeOnlyFlag, *rebindFlag
 	request.ApprovePi = *approvePiFlag
 	if onLive == launch.OnLiveKeep {
 		request.OnLive = make(map[string]string, len(cfg.Agents))
@@ -343,7 +325,7 @@ func printLaunchPlan(plan launch.Plan, cfg launch.ProjectConfig, digest string, 
 	if err != nil {
 		return err
 	}
-	lines, err := planAuthorityLines(plan, cfg)
+	lines, err := launch.PlanAuthorityLines(plan)
 	if err != nil {
 		return err
 	}
@@ -357,26 +339,10 @@ func printLaunchPlan(plan launch.Plan, cfg launch.ProjectConfig, digest string, 
 	return writeStdout("%s\n%s\n", label, data)
 }
 
-func planAuthorityLines(plan launch.Plan, cfg launch.ProjectConfig) ([]string, error) {
-	declared := make(map[string]launch.ProjectAgentConfig, len(cfg.Agents))
-	for _, seat := range cfg.Agents {
-		declared[seat.Handle] = seat
-	}
-	var lines []string
-	for _, agent := range plan.Agents {
-		seat, ok := declared[agent.Handle]
-		if !ok {
-			return nil, ActionRequiredError("authority preview: plan agent %q is not in the launch declaration", agent.Handle)
-		}
-		lines = append(lines, launch.AuthorityLines(seat, &agent)...)
-	}
-	return lines, nil
-}
-
 func projectAuthorityLines(cfg launch.ProjectConfig) []string {
 	var lines []string
 	for _, agent := range cfg.Agents {
-		lines = append(lines, launch.AuthorityLines(agent, nil)...)
+		lines = append(lines, launch.AuthorityLines(agent)...)
 	}
 	return lines
 }
@@ -605,9 +571,9 @@ func sessionLaunchRequest(projectRoot, session string, deliveryRoot *fsq.Deliver
 			return guardDeclaredTeamLaunch(filepath.Dir(deliveryRoot.Base()), session)
 		},
 		NativeConversationInspectors: map[string]launch.NativeConversationInspector{
-			launch.ClaudeProvider: remoteadoption.NewClaude(),
-			launch.PiProvider:     remoteadoption.NewPi(),
-			launch.AgyProvider:    remoteadoption.NewAgy(),
+			launch.ClaudeProvider: adoption.NewClaude(),
+			launch.PiProvider:     adoption.NewPi(),
+			launch.AgyProvider:    adoption.NewAgy(),
 		},
 	}
 	return request, nil

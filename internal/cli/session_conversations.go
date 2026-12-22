@@ -8,11 +8,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/agyidentity"
-	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
-	"github.com/avivsinai/agent-message-queue/internal/execidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/pi"
@@ -55,9 +53,9 @@ var claudeSessionIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-
 // conversationSources holds the per-user stores read once per listing.
 type conversationSources struct {
 	now       time.Time
-	codex     []codexidentity.Binding
-	agy       []agyidentity.Binding
-	execs     []execidentity.Entry
+	codex     []harnessidentity.CodexBinding
+	agy       []harnessidentity.AgyBinding
+	execs     []harnessidentity.ExecEntry
 	bindings  []binding.Binding
 	claudeDir string
 }
@@ -66,9 +64,9 @@ type conversationSources struct {
 // store that is missing or unreadable contributes nothing.
 func loadConversationSources(now time.Time) conversationSources {
 	sources := conversationSources{now: now}
-	sources.codex, _ = codexidentity.Bindings()
-	sources.agy, _ = agyidentity.Bindings()
-	sources.execs, _ = execidentity.List()
+	sources.codex, _ = harnessidentity.CodexBindings()
+	sources.agy, _ = harnessidentity.AgyBindings()
+	sources.execs, _ = harnessidentity.ExecList()
 	sources.bindings, _ = binding.List()
 	sources.claudeDir = claudeConfigDir()
 	return sources
@@ -217,7 +215,7 @@ func (sources conversationSources) agyConversations(sessionRoot, rootID string) 
 // handle replaced it: the write time of the next record of that handle.
 // Exec records are written once, when coop exec becomes the harness, so
 // their file times are those events. The newest record has none.
-func execRevocations(entries []execidentity.Entry) []time.Time {
+func execRevocations(entries []harnessidentity.ExecEntry) []time.Time {
 	order := make([]int, len(entries))
 	for i := range order {
 		order[i] = i
@@ -234,7 +232,7 @@ func execRevocations(entries []execidentity.Entry) []time.Time {
 }
 
 func (sources conversationSources) execConversations(rootID string) []sessionConversation {
-	var entries []execidentity.Entry
+	var entries []harnessidentity.ExecEntry
 	for _, entry := range sources.execs {
 		if fsq.SamePersistedTreeIdentity(entry.Record.RootID, rootID) {
 			entries = append(entries, entry)
@@ -267,7 +265,7 @@ func (sources conversationSources) execConversations(rootID string) []sessionCon
 // claudeSessionID joins an exec record with Claude Code's
 // sessions/<pid>.json: the file must name the same pid and a process start
 // at the recorded second.
-func (sources conversationSources) claudeSessionID(record execidentity.Record) string {
+func (sources conversationSources) claudeSessionID(record harnessidentity.ExecRecord) string {
 	if sources.claudeDir == "" {
 		return ""
 	}

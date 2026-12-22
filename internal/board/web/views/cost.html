@@ -10,6 +10,7 @@
   <section class="cost-summary{{if .ProjectSource}} plan-limits-card{{end}}">
       {{with .WindowNotice}}<p class="cost-note">{{.}}</p>{{end}}
       {{if .ProjectSource}}<p class="cost-note project-facts-source">{{.ProjectSource}}</p>
+        {{if not (or .HasUsage .WindowNotice)}}<p class="request-note">{{.NoUsage}}</p>{{end}}
         {{with .Headline}}<p class="cost-headline project-cost-line">{{.}}</p>{{end}}
         {{range .Notes}}<p class="cost-note">{{.}}</p>{{end}}
         {{range .Limits}}<section class="plan-limit-account">
@@ -26,7 +27,7 @@
           </li>{{end}}
         </ul>{{end}}{{if .WindowNotice}}<p class="cost-note">No account limits reported.</p>{{end}}
       {{end}}
-      {{if not .ProjectSource}}{{with .Headline}}<p class="cost-headline">{{.}}</p>{{end}}{{end}}
+      {{if not .ProjectSource}}{{if not (or .HasUsage .WindowNotice)}}<p class="request-note">{{.NoUsage}}</p>{{else if not .WindowNotice}}{{with .Headline}}<p class="cost-headline">{{.}}</p>{{end}}{{end}}{{end}}
       {{with .FleetTokens}}<p class="fleet-tokens">Fleet · {{.}}</p>{{end}}
       {{if .Kinds}}<table class="cost-kinds" aria-label="Fleet usage by billing kind">
         <thead><tr><th scope="col">Billing kind</th><th scope="col">5 h</th><th scope="col">7 d</th></tr></thead>
@@ -42,8 +43,8 @@
   <h2 class="section">Cost by agent, {{.Window}}</h2>
   <div class="cost-table">{{if .Seats}}<table role="table">
     <caption>By seat, {{.Window}}</caption>
-    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Seat</th><th role="columnheader" scope="col" class="num">Cost</th><th role="columnheader" scope="col" class="num">{{if .Kinds}}Share within kind{{else}}Share{{end}}</th><th role="columnheader" scope="col" class="num">5 h cost</th><th role="columnheader" scope="col" class="num">Context of latest response</th><th role="columnheader" scope="col" class="num">Cache-read share, 5 h</th></tr></thead>
-    <tbody role="rowgroup">{{range .Seats}}<tr role="row"{{if .Other}} class="is-other"{{end}}><th role="rowheader" scope="row" data-label="Seat"><span class="cell-name">{{.Name}}</span><span class="cell-meta">{{.Meta}}</span></th><td role="cell" class="num" data-label="Cost"><span class="cell-cost">{{.Cost}}</span>{{if .OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="{{if $.Data.Kinds}}Share within kind{{else}}Share{{end}}">{{template "share" .Share}}</td><td role="cell" class="num" data-label="5 h cost">{{or .Cost5h "none"}}{{if .OrMore5h}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Context of latest response">{{or .Context "none"}}</td><td role="cell" class="num" data-label="Cache-read share, 5 h">{{or .CacheShare "none"}}</td></tr>{{end}}</tbody>
+    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Seat</th><th role="columnheader" scope="col" class="num">Cost</th><th role="columnheader" scope="col" class="num">{{if .Kinds}}Share within kind{{else}}Share{{end}}</th><th role="columnheader" scope="col" class="num">5 h cost</th><th role="columnheader" scope="col" class="num">Context of latest response</th><th role="columnheader" scope="col" class="num">Cache-read share, 5 h</th><th role="columnheader" scope="col" class="num">Cache writes (5m / 1h)</th></tr></thead>
+    <tbody role="rowgroup">{{range .Seats}}<tr role="row"{{if .Other}} class="is-other"{{end}}><th role="rowheader" scope="row" data-label="Seat"><span class="cell-name">{{.Name}}</span><span class="cell-meta">{{.Meta}}</span></th><td role="cell" class="num" data-label="Cost"><span class="cell-cost">{{.Cost}}</span>{{if .OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="{{if $.Data.Kinds}}Share within kind{{else}}Share{{end}}">{{template "share" .Share}}</td><td role="cell" class="num" data-label="5 h cost">{{or .Cost5h "none"}}{{if .OrMore5h}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Context of latest response">{{or .Context "none"}}</td><td role="cell" class="num" data-label="Cache-read share, 5 h">{{or .CacheShare "none"}}</td><td role="cell" class="num num-wrap" data-label="Cache writes (5m / 1h)">{{or .CacheWrites "none"}}</td></tr>{{end}}</tbody>
   </table>{{else}}<h2 class="cost-caption">By seat, {{.Window}}</h2><div class="work-list"><div class="empty"><h2>{{.SeatsEmpty}}</h2></div></div>{{end}}</div>
   {{if not .Kinds}}{{template "cost-turns" .}}{{if not .ProjectSource}}{{template "cost-limits" .}}{{end}}{{end}}
   {{if not .Machine.ShowTotals}}<div class="cost-table">{{if .Models}}<table role="table">

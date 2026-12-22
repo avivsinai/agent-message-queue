@@ -75,7 +75,6 @@ func routeEnv(route Route) []string {
 		sessionpin.EnvRootID + "=" + route.RootID,
 		sessionpin.EnvBaseRootID + "=" + route.BaseRootID,
 		sessionpin.EnvSession + "=" + route.Session,
-		"AMQ_CHATWATCH=1",
 	}
 }
 

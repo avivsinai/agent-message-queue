@@ -26,6 +26,38 @@ CLI-doc checks); if it fails, fix the issues before pushing and never bypass
 it with `--no-verify`. If you installed an older hook, rerun the script with
 `--force` to replace it.
 
+`make check` also runs `scripts/check_public_source.py`. This local pre-push
+guard checks the current branch and the staged diff. It scans added lines in
+each commit selected by `git log HEAD --not --remotes`, so a commit on any
+remote-tracking ref counts as published. It also scans commit messages and
+checks author, committer and `Co-authored-by` addresses, and scans author and
+committer names for configured terms. Without remote-tracking
+refs it refuses to run rather than scanning the whole history. Paths are
+scanned only for files added by a commit or the staged diff; deleting or
+renaming away a private path is allowed. Every message line is scanned for
+work-domain addresses. Binary file contents and files with the `-diff`
+attribute are outside this text check. Staged path matching uses Git's fixed
+`a/` and `b/` prefixes. An uncommitted merge is refused when the other side
+already published a matching path; the check passes after the merge is committed.
+The check makes no
+network requests and runs only locally: CI runs its synthetic and real-Git
+merge tests but never the live scan, because only the local user knows which
+terms and work domains must stay private.
+
+Set optional multi-valued Git configuration for literal, case-insensitive
+private terms and work-email domains. Git config is shared by linked worktrees
+and is never committed:
+
+```sh
+git config --add amq.publicSource.privateTerm local-project-label
+git config --add amq.publicSource.workDomain work-example.invalid
+```
+
+A work-domain match includes subdomains. The gate also matches the current
+user's resolved home path and login-name path forms. Other contributors' public
+email domains are accepted. Empty configured values are errors. Do not put real
+private terms in tests or documentation.
+
 Then build and test:
 
 ```bash
@@ -70,7 +102,7 @@ AMQ_CLAUDE_LIVE=1 go test ./internal/keepalive/adapter -run '^TestClaudePrintLiv
 AMQ_CODEX_LIVE=1 AMQ_CODEX_LIVE_THREAD="<scratch-thread-uuid>" go test ./internal/keepalive/adapter -run '^TestCodexQueueLiveEnqueue$' -count=1 -v
 AMQ_TMUX_LIVE=1 go test ./internal/launch -run '^TestTmuxBackendLifecycleAndRecovery$' -count=1 -v
 AMQ_REX_LIVE=1 go test ./internal/launch -run '^TestRexLiveLifecycle$' -count=1 -v
-AMQ_PI_ADOPTION_LIVE=1 go test ./internal/remote/adoption -run '^TestLiveCleanHost' -count=1 -v
+AMQ_PI_ADOPTION_LIVE=1 go test ./internal/launch/adoption -run '^TestLiveCleanHost' -count=1 -v
 AMQ_AGY_LIVE=1 go test ./internal/acp/host -run '^TestAgyLiveRemembersAcrossHostRestart$' -count=1 -v
 AMQ_WAKE_SELF_UPGRADE_PTY_LIVE=1 go test ./internal/cli -run '^Test(Darwin|Linux)WakeSelfUpgradeRealPTYStableSymlink$' -count=1 -v
 AMQ_WAKE_INPUT_GUARD_PTY_LIVE=1 go test ./internal/cli -run '^TestWakeInputGuardRealPTY$' -count=1 -v

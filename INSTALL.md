@@ -309,8 +309,8 @@ and `arm64`. `amq-keepalive` is only a release asset.
 | `amq-bridge` | Signed cross-host courier. See [amq-bridge](cmd/amq-bridge/README.md). |
 | `amq-acp` | ACP v2 companion: `amq-acp host`, and the ACP v2 stdio server for the mailbox and remote modes. See [amq-acp](cmd/amq-acp/README.md). |
 | `amq-remote` | Remote-session companion. See [amq-remote](cmd/amq-remote/README.md). |
-| `amq-board` | Shows a published fleet snapshot. Sync and explicit operator commands write project-local board state. The board reads its upstream sources. See [the board guide](cmd/amq-board/README.md). |
-| `amq-chatwatch` | Watches conversations through an operator-configured, read-only reader and sends bounded matching replies to AMQ. It never starts a browser or owns provider credentials. See [the chat watch guide](docs/chat-watch.md). |
+| `amq-board` | Shows a published fleet snapshot. Sync and explicit operator commands write project-local board state. The board reads its upstream sources. Also queried by `amq thread settle --stale-resolved`, pool `amq handoff` (when `dispatch.reviewers` selects a reviewer), and `amq dispatch land` (when `dispatch.require_different_review_model` is enabled); those paths refuse with exit `6` when `amq-board` is absent (install it with `amq`) or incompatible (upgrade with `amq upgrade --all` or your package manager). See [the board guide](cmd/amq-board/README.md). |
+| `amq-chatwatch` | Watches conversations through an operator-configured, read-only reader and sends bounded matching replies to AMQ. It never starts a browser or owns provider credentials. See [the chat watch guide](cmd/amq-chatwatch/README.md). |
 | `amq-zap` | Moves a project queue and its Git worktrees between hosts. See [amq-zap](cmd/amq-zap/README.md). |
 | `amq-owner-sign` | The owner's signer for a strict relay share or the machine agent's grant; the owner key stays in its process. See [the strict share](cmd/amq-remote/README.md#strict-share-in-one-owner-step). |
 
@@ -422,7 +422,10 @@ it does not exist, so a named selector never reads as a silent skip.
 `amq-keepalive install-hook` accepts `--agent claude`, `--agent codex`, or the
 default both. In Codex, open `/hooks` once afterwards and approve the AMQ
 entries again: their command trust hash changed with the rewrite, and Codex
-runs them only in a chat opened after that approval. `amq launch` and
+runs them only in a chat opened after that approval.
+`amq-keepalive uninstall-hook --agent claude|codex|both` removes the
+registration again, keeping every other byte of the config and leaving the
+hook script on disk. `amq launch` and
 `amq upgrade` never touch hooks; `amq-remote attach` only reports the
 repair command when the Stop hook is missing. Rewritten commands stay silent
 (exit 0, no output) when the AMQ binary is briefly missing during an upgrade.

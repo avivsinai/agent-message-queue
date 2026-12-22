@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -129,9 +130,10 @@ type selfAnswer struct {
 // machineSet follows the enrolled machine credential while serve runs. One
 // goroutine, serve's tick, changes it; mu serializes that with close.
 type machineSet struct {
-	home   string // the AMQ home; "" when it cannot be resolved
-	ctx    context.Context
-	stderr io.Writer
+	home         string // the AMQ home; "" when it cannot be resolved
+	ctx          context.Context
+	stderr       io.Writer
+	inboundEvery time.Duration
 
 	mu     sync.Mutex
 	closed bool
@@ -160,7 +162,7 @@ func newMachineSet(ctx context.Context, stderr io.Writer) *machineSet {
 		say(stderr, "machine agent: no AMQ home: %v", err)
 		home = ""
 	}
-	return &machineSet{home: home, ctx: ctx, stderr: stderr, selfDone: make(chan selfAnswer, 1), said: map[string]string{}, creds: machinecred.NewMemo(home)}
+	return &machineSet{home: home, ctx: ctx, stderr: stderr, inboundEvery: machineInboundEvery, selfDone: make(chan selfAnswer, 1), said: map[string]string{}, creds: machinecred.NewMemo(home)}
 }
 
 // tick reconciles the machine agent with the enrolled credential and the
@@ -249,6 +251,7 @@ func (ms *machineSet) reconcile(now time.Time) (st machineStatus, agents []strin
 			ms.sayOnce("start", "machine agent: "+line)
 			return st.waiting(line), agents, true
 		}
+		run.inboundEvery = ms.inboundEvery
 		ms.run = run
 	}
 	started, err := ms.run.start(cred)
@@ -422,14 +425,15 @@ func (ms *machineSet) sayOnce(key, msg string) {
 // tries to start it, and, once Start took the machine lock, its
 // outbox, port and relay client.
 type machineRun struct {
-	home   string
-	id     buzzop.Identity
-	state  string // the engine's state directory
-	ops    string // the outbox directory
-	srv    *machineagent.Agent
-	port   portHolder
-	conn   atomic.Pointer[relay.Conn]
-	stderr io.Writer
+	home         string
+	id           buzzop.Identity
+	state        string // the engine's state directory
+	ops          string // the outbox directory
+	srv          *machineagent.Agent
+	port         portHolder
+	conn         atomic.Pointer[relay.Conn]
+	stderr       io.Writer
+	inboundEvery time.Duration
 
 	started     bool
 	authRefused bool // the relay refused the key; set and read by keep
@@ -760,11 +764,12 @@ func (run *machineRun) inbound(ctx context.Context, conn *relay.Conn) {
 			say(run.stderr, "machine agent: more than %d owner messages came before the relay's end of stored events; they are asked for again", machineHeldMax)
 		}
 	}
-	tick := time.NewTicker(machineInboundEvery)
+	every := run.inboundEvery
+	tick := time.NewTicker(every)
 	defer tick.Stop()
 	for {
 		now := time.Now()
-		if now.Sub(checked) >= machineInboundEvery {
+		if now.Sub(checked) >= every {
 			want, checked = run.srv.Routes(), now
 			slices.Sort(want)
 			if sub != nil && (isClosed(sub.Done()) || now.Sub(asked) >= machineAskEvery) || !slices.Equal(want, routes) {
@@ -872,7 +877,7 @@ func (run *machineRun) take(evt nostr.Event, now time.Time) (at int64, delivered
 		channel = h[1]
 	}
 	why := ""
-	if err := buzzevent.Verify(evt, channel); err != nil {
+	if err := buzzevent.Verify(toBuzzEvent(evt), channel); err != nil {
 		why = err.Error()
 	} else if !slices.Contains(run.srv.Routes(), channel) {
 		why = "its channel is not a route of this agent"
@@ -898,6 +903,22 @@ func (run *machineRun) take(evt nostr.Event, now time.Time) (at int64, delivered
 	in.handed[id] = handedEvent{at: at, done: done}
 	run.handMu.Unlock()
 	return at, true
+}
+
+func toBuzzEvent(evt nostr.Event) buzzevent.Event {
+	tags := make([][]string, len(evt.Tags))
+	for i, tag := range evt.Tags {
+		tags[i] = []string(tag)
+	}
+	return buzzevent.Event{
+		ID:        evt.ID.Hex(),
+		PubKey:    evt.PubKey.Hex(),
+		CreatedAt: int64(evt.CreatedAt),
+		Kind:      int(evt.Kind),
+		Tags:      tags,
+		Content:   evt.Content,
+		Sig:       hex.EncodeToString(evt.Sig[:]),
+	}
 }
 
 // cursorRel is the cursor file below the engine's state directory.
@@ -957,7 +978,8 @@ func (run *machineRun) settle(now time.Time) {
 			delete(in.dropped, id)
 		}
 	}
-	if in.cursor == in.written || now.Sub(in.writtenAt) < machineInboundEvery {
+	every := run.inboundEvery
+	if in.cursor == in.written || now.Sub(in.writtenAt) < every {
 		return
 	}
 	run.held.RLock()

@@ -3,6 +3,7 @@ package board
 import (
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
@@ -47,7 +48,7 @@ func newRetroApprovalIndex(s Snapshot) *retroApprovalIndex {
 		if m.Kind != format.KindReviewRequest {
 			continue
 		}
-		openerCommit, hasCommit, commitErr := format.ParseHandoffCommit(m.Context)
+		openerCommit, hasCommit, commitErr := boardcontract.ParseHandoffCommit(m.Context)
 		if commitErr != nil || !hasCommit {
 			continue
 		}
@@ -128,7 +129,7 @@ func (idx *retroApprovalIndex) changesRequested(namespace, taskRef string, after
 			continue
 		}
 		for _, response := range evidence {
-			if response.verdict == format.ReviewVerdictChangesRequested && !response.created.IsZero() &&
+			if response.verdict == boardcontract.ReviewVerdictChangesRequested && !response.created.IsZero() &&
 				(after.IsZero() || response.created.After(after)) && !response.created.After(through) {
 				requests[response.requestID] = true
 			}
@@ -162,7 +163,7 @@ func (idx *retroApprovalIndex) approvalFor(namespace, taskRef, reviewer, head st
 		return nil
 	}
 	only := matches[0]
-	if only.verdict != format.ReviewVerdictGo {
+	if only.verdict != boardcontract.ReviewVerdictGo {
 		return nil
 	}
 	// Post-record proof never surfaces; the duration is never negative.

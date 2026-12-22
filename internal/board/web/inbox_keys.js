@@ -72,6 +72,7 @@
     line.appendChild(document.createTextNode("Sending \"" + (label || "answer") + "\" in " + Math.ceil(ms / 1000) + " s. "));
     var undo = document.createElement("button");
     undo.type = "button";
+    undo.className = "btn small";
     undo.dataset.undoAnswer = "";
     undo.textContent = "Undo (z)";
     line.appendChild(undo);

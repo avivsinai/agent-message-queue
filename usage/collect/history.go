@@ -15,7 +15,6 @@ import (
 	"log"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -70,7 +69,7 @@ var errHistoryFull = errors.New("history index reached capacity")
 
 func historyDue(req Request, attempts []usage.Attempt, store edge.HistoryPersistence, now time.Time) bool {
 	last := latestAttempt(historyProvider, historyHome, attempts)
-	if last.IsZero() || now.Sub(last) >= req.Interval {
+	if last.IsZero() || last.After(now) || now.Sub(last) >= req.Interval {
 		return true
 	}
 	index, err := store.LoadIndex()
@@ -944,8 +943,8 @@ func collectHistoryFile(file historyPath, previousFile edge.HistoryFile, store e
 				return
 			}
 			session, subagent := line.Session, false
-			if dir := filepath.Dir(file.path); filepath.Base(dir) == "subagents" {
-				session, subagent = filepath.Base(filepath.Dir(dir)), true
+			if id := edge.ClaudeSubagentSession(file.path); id != "" {
+				session, subagent = id, true
 			}
 			request := line.Request
 			if request == "" {

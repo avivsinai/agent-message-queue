@@ -618,7 +618,7 @@ const digestPrefix = "sha256:"
 // non-Go carrier MUST replicate json.Marshal's output, not build the bytes
 // by hand, because a hand-built template that omits the escaping computes a
 // different digest for any input containing <, >, or &. The precedent is
-// docs/wake-lifecycle.md#digests-and-canonical-bytes, which binds the
+// docs/wake-state-invariants.md#digests-and-canonical-bytes, which binds the
 // canonical form to json.Marshal explicitly. Then sha256 hex with the
 // "sha256:" prefix.
 //

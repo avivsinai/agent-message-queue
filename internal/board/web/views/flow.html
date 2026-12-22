@@ -36,8 +36,6 @@
     </section>{{end}}
   </div>
   {{template "dispatch-work" (dispatchWorkArgs "work" .Dispatch $.WriteToken $.OwnerSendMaxBytes $.AnswerLimit)}}
-  {{template "work-projects" $section}}
-  {{template "work-roadmap" $section}}
   </section>
   <section class="work-done" data-work-panel="done" id="work/done" aria-labelledby="heading-done"><div class="view-heading"><div><h2 id="heading-done">Done</h2><p class="view-description">Tasks that shipped, were completed, were cancelled, or are no longer tracked.</p></div></div>
     {{if .DoneNote}}<p class="request-note">{{.DoneNote}}</p>{{end}}
@@ -47,7 +45,7 @@
     </div>{{else}}<div class="empty"><h2>Nothing finished yet.</h2><p>Tasks show up here when they ship, finish, are cancelled, or stop being tracked.</p></div>{{end}}</div>
   </section>
   <section data-work-panel="retro" id="work/retro" aria-labelledby="heading-retro">
-    <div class="view-heading"><div><h2 id="heading-retro">Retro</h2><p class="view-description">How the last two weeks went: how fast agents answered and finished, and how long you waited.</p></div></div>
+    <div class="view-heading"><div><h2 id="heading-retro">Retro</h2><p class="view-description">How the last week went: how fast agents answered and finished, and how long you waited.</p></div></div>
     <div class="retro-bar"><p>Runs {{.Retro.Schedule}}. Last run: {{.Retro.LastRun}}.{{if .Retro.Next}} Next: {{.Retro.Next}}.{{end}}</p>{{if and $.WriteToken .Retro.CanRun}}<button type="button" class="btn ghost small" data-retro-run>Run now</button>{{end}}</div>
     <p class="answer-result" role="status" data-retro-result></p>
     {{if .Retro.Error}}<p class="read-error">{{.Retro.Error}}</p>{{end}}
@@ -64,6 +62,6 @@
     {{if .Retro.AskRouteNote}}<p class="muted small">{{.Retro.AskRouteNote}}</p>{{end}}
     {{else}}<div class="list"><div class="empty"><h2>No retro result is stored.</h2><p>The scheduler stores a result after its next run.</p></div></div>{{end}}
   </section>
-  <p class="filter-result" hidden>No matches in this view. <button type="button" class="clear-search">Clear search</button></p>
+  <p class="filter-result" hidden>No matches in this view. <button type="button" class="btn small clear-search">Clear search</button></p>
 </section>
 {{end}}

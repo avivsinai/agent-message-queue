@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"strings"
 	"testing"
@@ -14,6 +15,66 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
 )
+
+type closeSignalingAcceptGate struct {
+	net.Listener
+	closed  chan struct{}
+	release chan struct{}
+}
+
+func (l *closeSignalingAcceptGate) Close() error {
+	err := l.Listener.Close()
+	close(l.closed)
+	return err
+}
+
+func (l *closeSignalingAcceptGate) Accept() (net.Conn, error) {
+	<-l.release
+	return l.Listener.Accept()
+}
+
+// CI run 50999561813: old shutdown removed the pathname a second time after
+// its listener had closed and a replacement had bound the same pathname.
+func TestOldServeDoesNotRemoveReplacementSocket(t *testing.T) {
+	dir, err := os.MkdirTemp("", "amqr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	old, err := Listen(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := &closeSignalingAcceptGate{Listener: old.listener, closed: make(chan struct{}), release: make(chan struct{})}
+	old.listener = gate
+	oldCtx, stopOld := context.WithCancel(context.Background())
+	oldDone := make(chan error, 1)
+	go func() { oldDone <- old.Serve(oldCtx) }()
+
+	stopOld()
+	<-gate.closed
+	replacement, err := Listen(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newCtx, stopNew := context.WithCancel(context.Background())
+	newDone := make(chan error, 1)
+	go func() { newDone <- replacement.Serve(newCtx) }()
+	t.Cleanup(func() {
+		stopNew()
+		<-newDone
+	})
+
+	close(gate.release)
+	if err := <-oldDone; err != nil {
+		t.Fatalf("old Serve: %v", err)
+	}
+	conn, err := net.Dial("unix", SocketPath(dir))
+	if err != nil {
+		t.Fatalf("replacement socket after old Serve returned: %v", err)
+	}
+	_ = conn.Close()
+}
 
 // TestSubmitStatusWaitOverSocket is the happy path for the local carrier: a
 // client submits to the fake runtime, reads status, and waits for the result

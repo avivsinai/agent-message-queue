@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
@@ -16,7 +15,7 @@ import (
 // Lock both names before control.lock so opposite forks cannot deadlock.
 func lockRecovery(env, newEnv string, run func() error) error {
 	if newEnv == "" {
-		return amqhome.LockZapSlot(env, run)
+		return Lock(env, run)
 	}
 	if env == newEnv {
 		return ErrExists
@@ -24,7 +23,7 @@ func lockRecovery(env, newEnv string, run func() error) error {
 	if env > newEnv {
 		env, newEnv = newEnv, env
 	}
-	return amqhome.LockZapSlot(env, func() error { return amqhome.LockZapSlot(newEnv, run) })
+	return Lock(env, func() error { return Lock(newEnv, run) })
 }
 
 type recovery struct {
@@ -189,7 +188,7 @@ func (r recovery) publish(old, next zapgate.Gate, first time.Time) error {
 // Reconcile verifies the exact successor of the retired transaction before
 // granting access to the closed queue. Only a durable discharge may reopen it.
 func Reconcile(env string, run func(base, control *fsq.DeliveryRoot, marker zapgate.Marker, tx string) (bool, error)) error {
-	return amqhome.LockZapSlot(env, func() error {
+	return Lock(env, func() error {
 		s, err := Load(env)
 		if err != nil {
 			return err

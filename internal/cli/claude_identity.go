@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/avivsinai/agent-message-queue/internal/claudeidentity"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
@@ -22,7 +22,7 @@ const envClaudeHostSession = sessionguard.ClaudeHostSessionEnv
 
 // adoptedClaudeBinding is the binding adoptClaudeSessionIdentity adopted
 // for this process, or nil.
-var adoptedClaudeBinding *claudeidentity.Record
+var adoptedClaudeBinding *harnessidentity.ClaudeRecord
 
 // claudeSessionID returns the id of the Claude Code session this process
 // runs in and its Claude config dir, or ok false outside a Claude Code
@@ -31,7 +31,7 @@ func claudeSessionID() (session, configDir string, ok bool) {
 	session = strings.TrimSpace(os.Getenv(envClaudeSession))
 	home, err := os.UserHomeDir()
 	// The variable holds a Claude session id, never a chat id.
-	if err != nil || !claudeidentity.ValidSession(session) || claudeidentity.ValidHostSession(session) {
+	if err != nil || !harnessidentity.ValidClaudeSession(session) || harnessidentity.ValidClaudeHostSession(session) {
 		return "", "", false
 	}
 	configDir = harness.ClaudeConfigDir(home)
@@ -76,8 +76,8 @@ func adoptClaudeSessionIdentity() error {
 	if !ok {
 		return nil
 	}
-	rec, err := claudeidentity.Lookup(session, configDir)
-	if errors.Is(err, claudeidentity.ErrNone) {
+	rec, err := harnessidentity.ClaudeLookup(session, configDir)
+	if errors.Is(err, harnessidentity.ErrClaudeNone) {
 		return nil
 	}
 	if err != nil {
@@ -102,7 +102,7 @@ func claudeBindingStillHeld() bool {
 	if adoptedClaudeBinding == nil {
 		return true
 	}
-	rec, err := claudeidentity.Lookup(adoptedClaudeBinding.ClaudeSession, adoptedClaudeBinding.ConfigDir)
+	rec, err := harnessidentity.ClaudeLookup(adoptedClaudeBinding.ClaudeSession, adoptedClaudeBinding.ConfigDir)
 	return err == nil && rec.Root == adoptedClaudeBinding.Root && rec.Me == adoptedClaudeBinding.Me
 }
 

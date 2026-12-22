@@ -4,12 +4,12 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 type projectDispatchPage struct {
-	Set        *ProjectSet
 	Ready      []dispatchItemView
 	InProgress []dispatchItemView
 }
@@ -61,7 +61,7 @@ func dispatchWorkArgs(viewID string, page projectDispatchPage, token string, max
 }
 
 func buildProjectDispatchPage(m Model) projectDispatchPage {
-	page := projectDispatchPage{Set: projectPageFields(m.Projects)}
+	var page projectDispatchPage
 	seats := collectDispatchSeats(m)
 	cards := m.FlowCards()
 	stageOrder := map[Stage][]string{}
@@ -329,7 +329,7 @@ func incompleteMoveState(old, next openDispatchAssignment) cardDispatchState {
 	if predecessor, present := ctx[format.DispatchPredecessor]; present && predecessor != old.req.Message.ID {
 		return cardDispatchState{}
 	}
-	reason, _ := ctx[format.DispatchMoveReason].(string)
+	reason, _ := ctx[boardcontract.DispatchMoveReason].(string)
 	if !validDispatchReason(reason) {
 		reason = ""
 	}

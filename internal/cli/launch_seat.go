@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/execidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
@@ -50,7 +50,7 @@ func runLaunchSeatReplace(args []string) error {
 	dry := fs.Bool("dry-run", false, "Inspect without locking, retiring wakes, or mutating terminals")
 	stop := fs.Bool("stop", false, "Retire or recover a leftover wake on an already-exited seat before replacing")
 	wait := fs.Duration("wait", launch.DefaultCloseStopWait, "Wait deadline for --stop wake retirement and recovery (1s..120s)")
-	abandonFailed := fs.Bool("abandon-failed", false, "Settle an unresolved unprogressed dead replacement pane for this handle only")
+	abandonFailed := fs.Bool("abandon-failed", false, "Settle a failed dead replacement for this handle; after its crash, a plain rerun resumes that Abandon journal")
 	model := fs.String("model", "", "Change this seat's declared --model value during replacement")
 	keepConversation := fs.Bool("keep-conversation", false, "Resume the saved conversation during replacement")
 	nonce := fs.String("if-generation", "", "Require this exact binding generation")
@@ -299,6 +299,13 @@ func executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation stri
 	if !dry && !jsonMode && launchIsTerminal() {
 		reader := launchInput()
 		req.ConfirmTrust = func(plan launch.Plan, digest string) (bool, error) {
+			authority, err := launch.PlanAuthorityLines(plan)
+			if err != nil {
+				return false, err
+			}
+			if wErr := printAuthorityBlock(authority); wErr != nil {
+				return false, wErr
+			}
 			data, mErr := json.MarshalIndent(plan, "", "  ")
 			if mErr != nil {
 				return false, mErr
@@ -525,7 +532,7 @@ func callerInTargetSession(session, pinnedSessionRoot string) bool {
 }
 
 func checkSeatReplaceCaller(root *fsq.DeliveryRoot, _ []string) (string, error) {
-	entries, err := execidentity.List()
+	entries, err := harnessidentity.ExecList()
 	if err != nil {
 		return "runtime_unverified", err
 	}
@@ -550,7 +557,7 @@ func checkSeatReplaceTargetVacant(root *fsq.DeliveryRoot, targetHandle string) (
 	if (wake.Exists || wake.Status != wakeLockMissing) && !wakeLockStaleFromProcessExamination(wake) {
 		return "wake_active_or_unverified", fmt.Errorf("inspect amq wake check --me %s: wake is %s (or pass --stop to retire a leftover wake)", targetHandle, wake.Status)
 	}
-	entries, err := execidentity.List()
+	entries, err := harnessidentity.ExecList()
 	if err != nil {
 		return "runtime_unverified", err
 	}
@@ -566,6 +573,9 @@ func checkSeatReplaceTargetVacant(root *fsq.DeliveryRoot, targetHandle string) (
 		state, why := launch.InspectHolder(record.Holder)
 		if state == launch.LeaseStale {
 			continue
+		}
+		if launch.HolderFromOtherNamespace(record.Holder) {
+			return "seat_live_or_unverified", launch.SeatExitRefusal(targetHandle, record.Holder, why)
 		}
 		if state == launch.LeaseValid {
 			return "seat_live_or_unverified", fmt.Errorf("exit the harness for %s before continuing: %s", targetHandle, why)

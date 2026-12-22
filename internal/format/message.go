@@ -426,6 +426,16 @@ func consumeFrontmatterEnd(br *bufio.Reader) error {
 	}
 }
 
+// HasContextKeyFold reports whether ctx contains any key matching target case-insensitively.
+func HasContextKeyFold(ctx map[string]any, target string) bool {
+	for k := range ctx {
+		if strings.EqualFold(k, target) {
+			return true
+		}
+	}
+	return false
+}
+
 // Timestamped is implemented by types that have a Created timestamp and ID for sorting.
 type Timestamped interface {
 	GetCreated() string

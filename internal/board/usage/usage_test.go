@@ -224,11 +224,17 @@ func TestReaderStaysInsideItsBudget(t *testing.T) {
 	})
 	t.Run("large directory", func(t *testing.T) {
 		// The clock runs out after the second check: on the listing of a
-		// directory with three batches of entries, that is before the third
-		// batch, so no session below it is listed.
+		// directory with more than two batches of entries, that is before the
+		// third batch, so no session below it is listed.
 		root := t.TempDir()
 		for i := 0; i < 3*listBatch; i++ {
-			writeFile(t, filepath.Join(root, fmt.Sprintf("d%04d", i), "s.jsonl"), "{}")
+			dir := filepath.Join(root, fmt.Sprintf("d%04d", i))
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if i >= 2*listBatch {
+				writeFile(t, filepath.Join(dir, "s.jsonl"), "{}")
+			}
 		}
 		t0 := time.Now()
 		calls := 0
@@ -242,6 +248,16 @@ func TestReaderStaysInsideItsBudget(t *testing.T) {
 		files, cut := listPattern(root, []string{"*", "s.jsonl"}, testNow.Add(-span), func(string) bool { return false }, b)
 		if len(files) != 0 || !cut {
 			t.Fatalf("listed %d sessions (cut %v) after the budget ran out inside a directory", len(files), cut)
+		}
+	})
+	t.Run("nested workflow byte budget", func(t *testing.T) {
+		home := t.TempDir()
+		path := filepath.Join(home, "projects", "-work-demo", "session", "subagents", "workflows", "review", "agent-child.jsonl")
+		writeFile(t, path, claudeLineJSON("2.1.300", "nested-budget")+strings.Repeat(" ", 256))
+		now := time.Now()
+		a := Read(Config{Homes: map[string][]string{Claude: {home}}, BudgetBytes: 1, BudgetWall: time.Hour}, now, demoRoots, nil).Accounts[0]
+		if a.Files != 1 || !a.Partial() {
+			t.Fatalf("nested byte-budget read = %d files, partial %v", a.Files, a.Partial())
 		}
 	})
 	t.Run("long line", func(t *testing.T) {
@@ -742,6 +758,12 @@ func TestSessionFileIDMatchesListedIDsAndMapping(t *testing.T) {
 			wantID:  "ed079f80-c4bc",
 		},
 		{
+			name:    "claude workflow subagent maps to owning session",
+			harness: Claude,
+			relPath: "projects/-work-demo/ed079f80-c4bc/subagents/workflows/review/agent-a1b2.jsonl",
+			wantID:  "ed079f80-c4bc",
+		},
+		{
 			name:    "codex timestamped rollout",
 			harness: Codex,
 			relPath: "sessions/2026/11/28/rollout-2026-11-28T14-51-08-01a22235-9c37.jsonl",
@@ -777,6 +799,9 @@ func TestSessionFileIDMatchesListedIDsAndMapping(t *testing.T) {
 			rep := Read(Config{Homes: map[string][]string{tc.harness: {home}}}, testNow, demoRoots, mapping)
 			if len(rep.Accounts) != 1 || len(rep.Accounts[0].ListedIDs) != 1 || rep.Accounts[0].ListedIDs[0] != tc.wantID {
 				t.Fatalf("ListedIDs = %v, want [%q]", rep.Accounts[0].ListedIDs, tc.wantID)
+			}
+			if got := sessionFileID(tc.harness, full); got != tc.wantID {
+				t.Fatalf("sessionFileID = %q, want %q", got, tc.wantID)
 			}
 		})
 	}

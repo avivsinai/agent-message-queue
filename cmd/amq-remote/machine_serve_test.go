@@ -90,9 +90,10 @@ func enrolledMachine(t *testing.T) *enrolledAgent {
 	return f
 }
 
-// serveAndBind starts the enrolled agent, attaches a session and waits for
-// its signed channel create to reach the authenticated test relay.
-func (f *enrolledAgent) serveAndBind(t *testing.T, name string) (*machineSet, *bytes.Buffer, string) {
+// serveAndBind starts the enrolled agent and waits for its signed channel
+// create to reach the authenticated test relay. Unless bindFirst is true,
+// the session attaches after startup and exercises discovery on a later pass.
+func (f *enrolledAgent) serveAndBind(t *testing.T, name string, bindFirst bool) (*machineSet, *bytes.Buffer, string) {
 	t.Helper()
 	created := make(chan nostr.Event, 1)
 	f.relay.Accepted = func(evt nostr.Event) {
@@ -107,11 +108,20 @@ func (f *enrolledAgent) serveAndBind(t *testing.T, name string) (*machineSet, *b
 	t.Cleanup(cancel)
 	var log bytes.Buffer
 	ms := newMachineSet(ctx, &log)
+	// Exercise the real route polling, reconnect and replay paths without
+	// spending multiple production one-second polls in each real-serve test.
+	ms.inboundEvery = 10 * time.Millisecond
 	t.Cleanup(ms.close)
+	root := ""
+	if bindFirst {
+		root = f.bind(t, name)
+	}
 	await(t, ms, "the enrolled machine agent to start", func() bool {
 		return ms.run != nil && ms.run.started
 	}, &log)
-	root := f.bind(t, name)
+	if !bindFirst {
+		root = f.bind(t, name)
+	}
 	// Run 49005084878 failed before replay. Give the accepted create its own
 	// deadline after startup and binding; the machine agent's paced worker
 	// discovers the binding without a serve tick.
@@ -233,7 +243,7 @@ func (f *enrolledAgent) answerGroupState(filters []nostr.Filter) {
 // the agent key.
 func TestServeRunsTheEnrolledMachineAgent(t *testing.T) {
 	f := enrolledMachine(t)
-	f.serveAndBind(t, "alpha")
+	f.serveAndBind(t, "alpha", false)
 }
 
 // A machine off its relay's network reported a missing self key when the
@@ -279,7 +289,7 @@ func TestServeHandsTheOwnersChannelMessageToTheSession(t *testing.T) {
 			}
 		}
 	}
-	ms, log, root := f.serveAndBind(t, "alpha")
+	ms, log, root := f.serveAndBind(t, "alpha", true)
 
 	var prompt format.Message
 	inbox := fsq.AgentInboxNew(root, "agent")
@@ -318,7 +328,7 @@ func TestServeHandsTheOwnersChannelMessageToTheSession(t *testing.T) {
 func TestServeDropsAChannelMessageThatTheOwnerDidNotSign(t *testing.T) {
 	f := enrolledMachine(t)
 	f.relay.BeforeReq = f.answerGroupState
-	ms, log, root := f.serveAndBind(t, "alpha")
+	ms, log, root := f.serveAndBind(t, "alpha", true)
 	var routes []string
 	await(t, ms, "the session's channel to be a route", func() bool {
 		routes = ms.run.srv.Routes()

@@ -30,7 +30,7 @@ func codexLoginConfigured(parent context.Context, binaryPath, wd, dir, codexHome
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "CODEX_HOME="+codexHome)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, io.Discard, io.Discard
-	return harness.RunProbe(ctx, cmd)
+	return harness.RunProbe(ctx, cmd) == nil
 }
 
 // codexFeaturesListOutput runs `codex features list` in dir within ctx. The
@@ -41,7 +41,7 @@ func codexFeaturesListOutput(ctx context.Context, cmdName, dir string) ([]byte, 
 	list.Dir = dir
 	output := harness.BoundedOutput{Limit: 1 << 20}
 	list.Stdin, list.Stdout, list.Stderr = nil, &output, io.Discard
-	if !harness.RunProbe(ctx, list) {
+	if harness.RunProbe(ctx, list) != nil {
 		return nil, errors.New("did not complete")
 	}
 	return output.Bytes(), nil

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
@@ -104,8 +105,8 @@ func TestMergedPRReviewSuppressesNudgeAndNotifiesRequester(t *testing.T) {
 	}
 	ask := requestMessageAtRoot(requestMessage("req-merged", format.KindReviewRequest, "p2p/amit__claude", "amit", []string{"claude"}, "s1", now.Add(-3*time.Hour)), root)
 	ask.Context = map[string]any{
-		format.HandoffKey: map[string]any{"commit": head, "reviewer": "claude@s1"},
-		format.TaskRefKey: "agent-message-queue-zfuj",
+		boardcontract.HandoffKey: map[string]any{"commit": head, "reviewer": "claude@s1"},
+		format.TaskRefKey:        "agent-message-queue-zfuj",
 	}
 	// An unrelated done todo from the same requester must not become requester-settleable.
 	doneTodo := requestMessageAtRoot(requestMessage("todo-done", format.KindTodo, "p2p/amit__claude", "amit", []string{"claude"}, "s1", now.Add(-2*time.Hour)), root)
@@ -318,8 +319,8 @@ func TestMergedPRReviewKeepsOlderHeadAndUnverifiedMergesOpen(t *testing.T) {
 				handoff["pull_request"] = tc.reqPR
 			}
 			ask.Context = map[string]any{
-				format.HandoffKey: handoff,
-				format.TaskRefKey: "agent-message-queue-zfuj",
+				boardcontract.HandoffKey: handoff,
+				format.TaskRefKey:        "agent-message-queue-zfuj",
 			}
 
 			base := "main"

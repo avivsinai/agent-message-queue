@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -61,7 +62,6 @@ const reservedHuman = thread.HumanHandle
 var (
 	messageIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$`)
 	labelRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,63}$`)
-	shellSafeRe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
 )
 
 func newAction(label string, argv ...string) Action {
@@ -69,13 +69,26 @@ func newAction(label string, argv ...string) Action {
 }
 
 func newProjectAction(sessionRoot, session, me, label string, argv ...string) Action {
+	return newProjectActionCached(projectIdentityCache{}, sessionRoot, session, me, label, argv...)
+}
+
+func newProjectActionCached(identities projectIdentityCache, sessionRoot, session, me, label string, argv ...string) Action {
 	action := newAction(label, argv...)
-	action.Command = projectCommand(sessionRoot, session, me, argv)
+	action.Command = projectCommandCached(identities, sessionRoot, session, me, argv)
 	action.project = true
 	return action
 }
 
-func projectIdentityToken(sessionRoot, session string) string {
+type projectIdentityCache struct {
+	tokens   map[string]string
+	identity func(string) (string, error)
+}
+
+func newProjectIdentityCache() projectIdentityCache {
+	return projectIdentityCache{tokens: map[string]string{}, identity: fsq.StableTreeIdentity}
+}
+
+func projectIdentityTokenCached(identities projectIdentityCache, sessionRoot, session string) string {
 	if !filepath.IsAbs(sessionRoot) || hasControl(sessionRoot) {
 		return "unavailable"
 	}
@@ -83,18 +96,29 @@ func projectIdentityToken(sessionRoot, session string) string {
 	if session != "" {
 		root = filepath.Dir(sessionRoot)
 	}
-	identity, err := fsq.StableTreeIdentity(root)
+	key := root
+	if token, ok := identities.tokens[key]; ok {
+		return token
+	}
+	identityLookup := identities.identity
+	if identityLookup == nil {
+		identityLookup = fsq.StableTreeIdentity
+	}
+	identity, err := identityLookup(root)
 	if err != nil {
-		return "unavailable"
+		identity = "unavailable"
+	}
+	if identities.tokens != nil {
+		identities.tokens[key] = identity
 	}
 	return identity
 }
 
 func wrapProjectCommand(sessionRoot, session, me, command string) string {
-	return wrapProjectCommandMode(sessionRoot, session, me, command, false)
+	return wrapProjectCommandMode(projectIdentityCache{}, sessionRoot, session, me, command, false)
 }
 
-func wrapProjectCommandMode(sessionRoot, session, me, command string, isolated bool) string {
+func wrapProjectCommandMode(identities projectIdentityCache, sessionRoot, session, me, command string, isolated bool) string {
 	envArgv := []string{"amq", "env"}
 	if session != "" {
 		envArgv = append(envArgv, "--session", session)
@@ -103,7 +127,7 @@ func wrapProjectCommandMode(sessionRoot, session, me, command string, isolated b
 		envArgv = append(envArgv, "--me", me)
 	}
 	envArgv = append(envArgv, "--shell", "sh")
-	identity := Quote([]string{projectIdentityToken(sessionRoot, session)})
+	identity := Quote([]string{projectIdentityTokenCached(identities, sessionRoot, session)})
 	failure := `{ printf '%s\n' 'run this from the project folder, or the board is stale: refresh it' >&2; exit 3; }`
 	if isolated {
 		check := `{ (eval "$amq_context" && [ "$AM_BASE_ROOT_ID" = ` + identity + ` ]) || ` + failure + `; }`
@@ -114,13 +138,17 @@ func wrapProjectCommandMode(sessionRoot, session, me, command string, isolated b
 }
 
 func projectCommand(sessionRoot, session, me string, argv []string) string {
-	return wrapProjectCommand(sessionRoot, session, me, Quote(argv))
+	return projectCommandCached(projectIdentityCache{}, sessionRoot, session, me, argv)
+}
+
+func projectCommandCached(identities projectIdentityCache, sessionRoot, session, me string, argv []string) string {
+	return wrapProjectCommandMode(identities, sessionRoot, session, me, Quote(argv), false)
 }
 
 // projectCommandIsolated verifies the project in a nested shell. Commands
 // that refuse to run inside their target session must not inherit its route.
 func projectCommandIsolated(sessionRoot, session, me string, argv []string) string {
-	return wrapProjectCommandMode(sessionRoot, session, me, Quote(argv), true)
+	return wrapProjectCommandMode(projectIdentityCache{}, sessionRoot, session, me, Quote(argv), true)
 }
 
 // Quote renders argv as one POSIX shell line. Elements outside a safe
@@ -128,15 +156,7 @@ func projectCommandIsolated(sessionRoot, session, me string, argv []string) stri
 // control characters before any value reaches argv, so no line ends inside a
 // quote.
 func Quote(argv []string) string {
-	parts := make([]string, len(argv))
-	for i, a := range argv {
-		if shellSafeRe.MatchString(a) {
-			parts[i] = a
-		} else {
-			parts[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
-		}
-	}
-	return strings.Join(parts, " ")
+	return boardcontract.Quote(argv)
 }
 
 func validHandle(h string) bool { return fsq.ValidateHandle(h) == nil }
@@ -155,6 +175,10 @@ func validThread(t string) bool {
 // Each option, a label format.ParseDecision accepted, adds first one
 // "complete" whose body is the label.
 func AnswerActions(o *ObligationFacts, peers map[string]bool, sourceRoot string, options ...string) ([]Action, *QuestionPlan, string) {
+	return answerActionsCached(projectIdentityCache{}, o, peers, sourceRoot, options...)
+}
+
+func answerActionsCached(identities projectIdentityCache, o *ObligationFacts, peers map[string]bool, sourceRoot string, options ...string) ([]Action, *QuestionPlan, string) {
 	if o != nil && o.CompletionKind == format.KindAnswer {
 		plan, reason := questionPlan(o, peers, sourceRoot)
 		if reason != "" {
@@ -162,10 +186,10 @@ func AnswerActions(o *ObligationFacts, peers map[string]bool, sourceRoot string,
 		}
 		var actions []Action
 		for _, option := range options {
-			actions = append(actions, plan.copy("answer "+option, format.KindAnswer, option))
+			actions = append(actions, plan.copy(identities, "answer "+option, format.KindAnswer, option))
 		}
-		actions = append(actions, plan.copy("complete: answer "+o.Destination.Handle, format.KindAnswer, ""))
-		return append(actions, plan.copy("acknowledge: the card stays", format.KindStatus, "")), &plan, ""
+		actions = append(actions, plan.copy(identities, "complete: answer "+o.Destination.Handle, format.KindAnswer, ""))
+		return append(actions, plan.copy(identities, "acknowledge: the card stays", format.KindStatus, "")), &plan, ""
 	}
 
 	route, blocked := answerRoute(o, peers)
@@ -195,7 +219,7 @@ func AnswerActions(o *ObligationFacts, peers map[string]bool, sourceRoot string,
 			argv = append(argv, "--notify", notify)
 		}
 		argv = append(argv, "--body", body)
-		return newProjectAction(sourceRoot, o.OwnerSession, reservedHuman, label, argv...), true
+		return newProjectActionCached(identities, sourceRoot, o.OwnerSession, reservedHuman, label, argv...), true
 	}
 	var out []Action
 	for _, option := range options {
@@ -256,13 +280,13 @@ func (p QuestionPlan) argv(kind string) []string {
 	return append(p.reply(kind), "--json")
 }
 
-func (p QuestionPlan) copy(label, kind, option string) Action {
+func (p QuestionPlan) copy(identities projectIdentityCache, label, kind, option string) Action {
 	a := newOwnerAction(label, p.reply(kind)...)
 	cmd := a.Command
 	if option != "" {
 		cmd = "printf '%s' " + Quote([]string{option}) + " | " + cmd
 	}
-	a.Command = wrapProjectCommand(p.Root, p.Obligation.OwnerSession, reservedHuman, cmd)
+	a.Command = wrapProjectCommandMode(identities, p.Root, p.Obligation.OwnerSession, reservedHuman, cmd, false)
 	a.project = true
 	return a
 }
@@ -356,8 +380,6 @@ func SessionList(baseRoot, session string) (Action, bool) {
 	return newProjectAction(filepath.Join(baseRoot, session), session, "", "session list", "amq", "session", "list", "--json"), true
 }
 
-var repoSlugActionRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
-
 // OpenPR builds `gh pr view` for a GitHub pull request ref.
 func OpenPR(ref Ref) (Action, bool) {
 	rest, ok := strings.CutPrefix(ref.ID, "github.com/")
@@ -365,7 +387,7 @@ func OpenPR(ref Ref) (Action, bool) {
 		return Action{}, false
 	}
 	repo, n, ok := strings.Cut(rest, "#")
-	if !ok || !repoSlugActionRe.MatchString(repo) || strings.Trim(n, "0123456789") != "" || n == "" {
+	if !ok || !boardcontract.IsRepoSlug(repo) || strings.Trim(n, "0123456789") != "" || n == "" {
 		return Action{}, false
 	}
 	return newAction("open PR", "gh", "pr", "view", n, "--repo", repo, "--web"), true
@@ -389,7 +411,7 @@ func ShowBeadProject(sessionRoot, session string, item Item, projectDatabase str
 	if !validBeadDatabase(item, projectDatabase) || !validProjectRoute(sessionRoot, session) {
 		return Action{}, false
 	}
-	if _, ok := known[id]; !ok || !beadShapeRe.MatchString(id) {
+	if _, ok := known[id]; !ok || !boardcontract.IsBeadID(id) {
 		return Action{}, false
 	}
 	argv := []string{"bd", "--readonly", "--sandbox", "show", id}
@@ -405,7 +427,7 @@ func ClaimBeadProject(sessionRoot, session string, item Item, projectDatabase st
 	if !validBeadDatabase(item, projectDatabase) || !validProjectRoute(sessionRoot, session) {
 		return Action{}, false
 	}
-	if _, ok := known[id]; !ok || !beadShapeRe.MatchString(id) {
+	if _, ok := known[id]; !ok || !boardcontract.IsBeadID(id) {
 		return Action{}, false
 	}
 	suffix := []string{"update", id, "--claim"}

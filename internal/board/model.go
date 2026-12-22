@@ -195,9 +195,6 @@ type Model struct {
 	// syncs the schedule first. It never changes machine-readable views.
 	Retro           *RetroScheduleData `json:"-"`
 	RetroRunEnabled bool               `json:"-"`
-	// Projects is optional companion data attached by a bound store after
-	// the pure snapshot projection. It is never inferred from queue messages.
-	Projects *ProjectSet `json:"projects,omitempty"`
 	// ToolApprovals is optional companion data from an authorized gate
 	// reader. It is never inferred from message text.
 	ToolApprovals *ToolApprovals `json:"tool_approvals,omitempty"`
@@ -616,7 +613,7 @@ func Build(in Input) Model {
 	m.Roster = buildRoster(amqCtx, roster, items, in.Config, in.Now)
 	m.Next = selectNext(m.Columns)
 	m.SeenTasks = map[string]bool{}
-	buildInbox(&m, Snapshot{}, nil, sessionPaths, peers, in.Config, in.Now, decidedWindow(in.Config))
+	buildInbox(&m, Snapshot{}, nil, sessionPaths, peers, in.Config, in.Now, decidedWindow(in.Config), projectIdentityCache{})
 	// Flow stages every current card, so a model built directly (tests, the
 	// acquire path) carries the same staged cards the publish path projects.
 	// The publish path strips forge items before Build and stages again in

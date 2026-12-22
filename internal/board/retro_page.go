@@ -62,25 +62,25 @@ func retroPageMedianMedianMax(median, max float64, measured int) string {
 	return retroPageDuration(median) + " / " + retroPageDuration(max)
 }
 
-func buildRetroPage(m Model, now time.Time) pageRetro {
-	zone := time.Local.String()
-	if zone == "Local" {
-		zone, _ = now.In(time.Local).Zone()
+func buildRetroPage(m Model, now time.Time, zone *time.Location) pageRetro {
+	zoneName := zone.String()
+	if zoneName == "Local" {
+		zoneName, _ = now.In(zone).Zone()
 	}
-	page := pageRetro{Zone: zone, Schedule: "every second Monday at 06:30 (" + zone + ")", LastRun: "No retro has run.", CanRun: m.RetroRunEnabled}
+	page := pageRetro{Zone: zoneName, Schedule: "every Sunday at 06:30 (" + zoneName + ")", LastRun: "No retro has run.", CanRun: m.RetroRunEnabled}
 	if m.Retro == nil {
 		return page
 	}
 	if !m.Retro.RanAt.IsZero() {
-		page.LastRun = clockWords(m.Retro.RanAt)
+		page.LastRun = clockWordsIn(m.Retro.RanAt, zone)
 	}
 	page.Next = "due now"
 	if m.Retro.LastSlot != nil {
-		local := m.Retro.LastSlot.In(time.Local).AddDate(0, 0, 14)
+		local := m.Retro.LastSlot.In(zone)
 		year, month, day := local.Date()
-		next := time.Date(year, month, day, 6, 30, 0, 0, time.Local)
+		next := time.Date(year, month, day+7-int(local.Weekday()), 6, 30, 0, 0, zone)
 		if next.After(now) {
-			page.Next = clockWords(next)
+			page.Next = clockWordsIn(next, zone)
 		}
 	}
 	page.Error = m.Retro.Error

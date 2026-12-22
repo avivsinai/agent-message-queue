@@ -15,8 +15,9 @@ That boundary is important:
 
 - AMQ owns mailbox layout, delivery, session routing, cross-project routing,
   replies, receipts, presence, and operational diagnostics.
-- Layers own team composition, roles, task decomposition, launch UX, restore
-  UX, project-specific rules, and workflow policy.
+- External layers or the optional factory layer own team composition, roles,
+  task decomposition, launch UX, restore UX, project-specific rules, and
+  workflow policy.
 
 Implicit integration points are too fragile for external layers:
 
@@ -38,8 +39,12 @@ AMQ provides four small, additive surfaces for layer interoperability:
 3. A structured `amq route explain --json` command.
 4. Explicit `amq send --from-session` support for pre-boot cross-session sends.
 
-AMQ will not become team-aware. It will not read layer-specific files such as
-`team.json`, infer persona rosters, or run extension hooks.
+The AMQ bus layer stays team-unaware: message delivery, routing, receipts, and
+presence do not read third-party layer files such as `team.json`, infer persona
+rosters, or run extension hooks. Seat-runtime and optional factory-layer
+features store their durable state under explicitly reserved
+`extensions/<layer>/` namespaces (see the [factory layer ADR](adr-factory-layer.md),
+which defines the layers).
 
 A seat in `.amq/launch.json` can name a role, a reusable file that holds the
 seat's command, initial input, and resume policy. A role is launch data only:
@@ -139,11 +144,29 @@ launcher built on AMQ, implements this extension contract.
 
 AMQ guarantees:
 
-- Core AMQ does not create files inside these directories, except under the
-  reserved `pi-bridge` layer that the `amq wake` pi bridge owns, the
-  board-owned `teams` layer written by the authenticated New team action, the
-  `claude-adoption` layer where a live-bound `amq coop join` writes source proof,
-  and the owner-controlled `instructions/capture.json` settings file.
+- The AMQ bus does not create files inside extension directories. AMQ's own
+  packages use these names and an external layer must not: per agent
+  `pi-bridge`, `acp-host`, `claude-adoption`, `remote`, `instructions`; per
+  root `actiongate`, `amq-team`, `board`, `chat-watch`, `dispatch`,
+  `instructions`, `permlearn`, `remote`, `teams`, `thread-turn-cache`. External
+  layers should use reverse-DNS names such as `io.github.example.team-launcher`
+  to avoid collisions.
+
+  | Namespace | Scope | Purpose |
+  | --- | --- | --- |
+  | `pi-bridge` | Per agent | `amq wake` pi bridge liveness, doorbell, and dialog state |
+  | `acp-host` | Per agent | `amq-acp host` session, settings, and turn state |
+  | `claude-adoption` | Per agent | Source proof written by live-bound `amq coop join` |
+  | `instructions` | Per agent & per root | Per-agent `capture.json` settings and per-root header cache |
+  | `remote` | Per agent & per root | `amq-remote` manifest, mailbox, key, and reply state |
+  | `actiongate` | Per root | Bounded one-way action approval state |
+  | `permlearn` | Per root | Permission-learning consent and rule state |
+  | `dispatch` | Per root | Per-item dispatch locks and pull queues |
+  | `thread-turn-cache` | Per root | Turn owed cache |
+  | `chat-watch` | Per root | Optional `amq-chatwatch` companion state |
+  | `board` | Per root | Factory-layer board store |
+  | `amq-team` | Per root | Factory-layer shared Team records |
+  | `teams` | Per root | Factory-layer generated fleet declarations |
 - Cleanup does not remove extension directories.
 - Doctor commands may inspect manifests, report unknown extension files, and
   warn about malformed extension metadata.
@@ -221,113 +244,6 @@ Fields:
 
 This manifest is intentionally passive. It supports diagnostics and provenance,
 not lifecycle callbacks.
-
-## Projects companion data
-
-The board reads the `projects` layer from the already validated store's
-**base root**, not from a child-session root:
-
-```text
-<Store.BaseRoot>/extensions/projects/manifest.json
-<Store.BaseRoot>/extensions/projects/<project-key>.json
-<Store.BaseRoot>/extensions/projects/_teams.json
-```
-
-The companion owns and writes these files. The board never creates,
-changes, reorders, or deletes them, and never interprets queue or routing
-records as Projects. A stored project is distinct from an AMQ project or
-task even when its ID resembles one.
-
-Manifest v1 must contain exactly this layer and ownership declaration:
-
-```json
-{
-  "schema_version": 1,
-  "layer": "projects",
-  "owns": ["extensions/projects/*.json"]
-}
-```
-
-Each project file is one self-contained v1 record. For example:
-
-```json
-{
-  "schema_version": 1,
-  "key": "public-docs",
-  "title": "Public documentation",
-  "status": "active",
-  "lead": "DOCS",
-  "order": 1,
-  "recorded": true,
-  "why": "",
-  "areas": [
-    {"key": "reference", "title": "Reference", "repo": "examples", "lane": "DOCS"}
-  ],
-  "pieces": [
-    {
-      "n": 1,
-      "area": "reference",
-      "title": "Publish examples",
-      "state": "with_reviewers",
-      "prs": [{"ref": "examples#17", "url": "https://example.invalid/pull/17"}],
-      "waits": []
-    }
-  ],
-  "tasks": [{"id": "T1", "label": "Review examples", "status": "to_do"}],
-  "updated_at": "2026-12-08T12:00:00Z"
-}
-```
-
-The record's `key` must equal its filename without `.json` and match
-`[A-Za-z0-9][A-Za-z0-9_-]{0,63}`. `status` is `active`, `paused`, `done`, or
-`dropped`; an omitted status defaults to `active`. An optional `order` defaults to zero; records sort by `order`, then
-`key`. Areas have unique keys and nullable `repo` and `lane`. Pieces have
-positive unique numbers, an existing area, and states `not_started`,
-`being_built`, `waiting_on_you`, `with_reviewers`, `done`, or `failed`. PRs
-have a ref and an optional HTTPS URL. The `waits` array contains unsatisfied `piece` or `task` references to this
-record, or `ticket`, `question`, `ref`, or `build` IDs. A piece cannot wait on
-itself. A task wait names a task in the same record. Owner tasks are `to_do`
-or `started`.
-`lead` is null or a lead lane, and `recorded` and `why` retain the source
-availability signals.
-
-The optional `_teams.json` contains `schema_version` and `teams`, where each
-entry has `team` and `repo_key`. Teams join an area only when `repo_key`
-exactly equals the area's `repo`; a null repo never matches a team. The board
-does not expose checkout, current-directory, session, or model fields.
-`teams_recorded` distinguishes a validated team list, including a validated
-empty list, from absent or unreadable team data. The public `state_labels`
-map uses `PR open` for `with_reviewers`; the other labels are the same words
-with spaces.
-
-`updated_at` accepts a UTC or offset timestamp, a timestamp without an
-offset (interpreted as UTC), or a bare date. Seconds are optional. The board
-normalizes it to UTC RFC 3339 text. The board preserves the source piece array order.
-
-The board reads through a pinned root, rejects symlinked directories,
-symlinked or other non-regular records, nested paths, unmatched filenames,
-duplicate JSON keys, trailing documents, invalid UTF-8,
-and control characters in titles. At most 64 projects and 128 directory
-entries are accepted. A project file is at
-most 256 KiB and its manifest at most 16 KiB. Free-text fields are limited
-to 4096 bytes. A known `.<id>.json.tmp-<decimal>` atomic temp name is ignored;
-other dot files are not.
-
-Reads are isolated from `Snapshot.Project`. The selected Projects or Roadmap
-view, or the complete HTML/JSON model, attaches one typed `ProjectSet` after
-the pure projection. The same record set backs both views. Its machine fields are `schema_version`, `state`, `state_labels`, `projects`,
-`teams`, `teams_recorded`, and `error_codes`, with normalized UTC
-`updated_at` on each source record. An absent optional
-directory is `empty`; a complete empty directory is `ready`. Root storage
-failures are `refused` or `unavailable`; a malformed record has a keyed,
-documented failure beside healthy records. A valid record with `why` retains
-its areas, pieces and tasks alongside that message. Errors use stable codes rather
-than filesystem paths. These failures do not remove other board views.
-
-The complete model is cached for its publication. A watch publication
-compares a digest of the complete meaningful project metadata but stores
-only that digest for invalidation, never companion record bodies. Core
-snapshot facts and fact-checksum algorithm are unchanged.
 
 ## `amq route explain --json`
 
@@ -461,11 +377,12 @@ Non-goals:
 
 ## Alternatives Considered
 
-### Make AMQ Team-Aware
+### Make the AMQ Bus Team-Aware
 
-Rejected. Team composition, roles, launch commands, and workflow policy are
-layer responsibilities. Making AMQ read `team.json` or equivalent files would
-couple the transport to one orchestrator model.
+Rejected. Team composition, roles, launch commands, and workflow policy belong
+above the bus (in external layers or the optional factory layer under
+`extensions/amq-team/`). Making the transport bus read `team.json` or equivalent
+files would couple messaging to one orchestrator model.
 
 ### Let Layers Keep Reimplementing Routing
 

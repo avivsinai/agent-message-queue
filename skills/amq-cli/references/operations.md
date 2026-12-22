@@ -149,7 +149,7 @@ amq setup --apply "$setup_digest" "${setup_args[@]}"
 amq launch
 amq session create feature-x   # once, before the first named-session launch
 amq launch --session feature-x
-amq session resume feature-x
+amq launch --session feature-x --resume-only
 ```
 
 `setup --preview` performs zero writes. On a fresh non-interactive setup,
@@ -230,7 +230,7 @@ trusted (structured `--apply ... --json` callers supply an explicit
 `.amq/launch.json` (first declared seat full width on top, followers below in
 declaration order—one lower row on tmux or up to two lower rows on Ghostty;
 `cmux` falls back to `columns` with a warning). An unknown
-`session resume` name exits `3` and writes nothing. Registered launchers are
+`--session` name exits `3` and writes nothing. Registered launchers are
 `commands`, `tmux`, `cmux`, `ghostty`, and `rex`. `launcher_preference` lives in local
 `.amq/launch.local.json`, not in `.amq/launch.json`; `--launcher auto` walks
 that local preference, and an explicit `--launcher <name>` wins. Inside cmux (`CMUX_SURFACE_ID`) is preferred over
@@ -368,6 +368,8 @@ amq receipts list --me codex --msg-id "<msg_id>"
 amq receipts wait --me codex --msg-id "<msg_id>" --stage drained --timeout 60s
 ```
 
+A wait timeout or lost command output does not prove that delivery failed. Check `amq thread --id <thread> --include-body` before you send again; AMQ does not deduplicate sends by thread.
+
 `amq read`, `amq drain`, and `amq monitor` all apply the same strict header validation. Messages in `inbox/new` that are corrupt or have malformed headers are moved to DLQ and produce a `dlq` receipt.
 
 DLQ retries use four durable states: `ready`, `pending`, `delivered`, and
@@ -403,11 +405,11 @@ quiescent boundary, preserving PID, terminal ownership, and unread messages.
 Use `wake check --json --json-schema=2` to inspect `self_upgrade`; a failed
 upgrade candidate is attempted at most once per candidate within one wake
 generation, bounded to the 8 most recent distinct candidates, and a new
-generation resets that refusal memory. `--no-self-upgrade` and `AMQ_WAKE_NO_SELF_UPGRADE=1` disable
+generation resets that refusal memory. `--no-self-upgrade`, `AMQ_NO_SELF_UPGRADE=1`, and legacy `AMQ_WAKE_NO_SELF_UPGRADE=1` disable
 this only for the launched wake. Ownerless, keepalive, repair, destructive
 interrupt, arbitrary-inject, and pinned-path wakes remain manual.
 
-Those consuming commands, `watch`, and all DLQ commands refuse a raw
+Those consuming commands and all DLQ commands refuse a raw
 target that conflicts with a complete `AM_BASE_ROOT`/`AM_SESSION` pin before
 touching mailbox state. `send` and `reply` apply the same check to their source
 context. Use `--session <name>` for deliberate sibling access. The raw-root
@@ -446,19 +448,11 @@ in `.amqrc`. Change one dimension at a time. Peer setup, addressing, reply
 routing, same-handle messages, thread names, and decision threads are in
 [cross-project routing](cross-project.md).
 
-## Registered-machine execution
-
-When Grok Bot runs the Mac's `amq` through a registered-machine shell, it is an
-ordinary local participant on that Mac; follow
-[registered-machine execution](registered-machine.md).
-
 ## Two-host fleets
 
 A queue on a different machine is a different AMQ host, not a `--project` and not a
 foreign `--root`. Each host has its own handles; `claude` on the cloud host is not `claude`
-on the Mac. Exchange between those host queues is companion `amq-bridge`
-only. A registered-machine shell executing AMQ on the destination Mac is the
-lane in [registered-machine execution](registered-machine.md); it does not transfer a cloud Maildir.
+on the Mac. Exchange between those host queues is companion `amq-bridge` only.
 
 - Address receiver-owned aliases `<host>/<agent>` with `amq send --to <host>/<agent>`. Reply normally to an inbound host-qualified sender; both queue a signed record for the next exchange.
 - Host-qualified routes refuse `--project`, `--session`, `--wait-for`, `--follow-up`, and `--news-within`: delivery, receipts, and reminder clocks are not synchronous across hosts.
@@ -469,7 +463,7 @@ lane in [registered-machine execution](registered-machine.md); it does not trans
   uses pinned `amq-bridge enqueue`, `sync`, and `listen`) or manual
   `amq-bridge apply-file`. AMQ does not ship a hosted relay; do not
   remote-drain or copy Maildirs.
-- Agents never run `amq peer pair`, `amq-bridge peer add`, or
+- Agents never run `amq-bridge peer pair`, `amq-bridge peer add`, or
   `amq-bridge peer remove`. Pin writes are operator-only after a
   fingerprint compare.
 
@@ -516,7 +510,7 @@ amq drain --include-body --limit 20               # Continue with another bounde
 amq drain --include-body --limit 0                # All pending mail, only for a manageable batch
 amq drain --session auth --include-body           # Deliberate sibling-session receive
 amq reply --id "<msg_id>" --body "Response"          # Reply in thread
-amq watch --timeout 60s                           # Block until message arrives (only when no wake or wait hook rings for you)
+amq monitor --peek --timeout 60s                  # Block until message arrives without draining (only when no wake or wait hook rings for you)
 amq list --new                                    # Peek without side effects
 amq send --to grok --body "hello"                 # Grok is a normal peer handle, like codex or claude
 ```

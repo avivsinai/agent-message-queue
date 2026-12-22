@@ -3,7 +3,7 @@ package dispatch
 import (
 	"strings"
 
-	"github.com/avivsinai/agent-message-queue/internal/board/source"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
@@ -14,7 +14,7 @@ import (
 // its delivery is recorded or sent, so a review never precedes its delivery.
 // Old readers ignore the new optional fields and new readers treat events
 // without them as before.
-func (o *operation) emitLandingEvents(pr source.DispatchPR, reviews []approval) {
+func (o *operation) emitLandingEvents(pr DispatchPR, reviews []approval) {
 	if len(reviews) == 0 || pr.Number == 0 || !format.IsValidCommitOID(pr.Commit) {
 		return
 	}
@@ -28,7 +28,7 @@ func (o *operation) emitLandingEvents(pr source.DispatchPR, reviews []approval) 
 		}
 	}
 	repository := ""
-	if repo, ok := source.GitHubRemoteRepo(pr.Origin); ok {
+	if repo, ok := boardcontract.GitHubRemoteRepo(pr.Origin); ok {
 		repository = strings.ToLower(repo)
 	} else if canonicalLandingRepo(pr.Repo) {
 		repository = pr.Repo
@@ -87,8 +87,8 @@ func (o *operation) reviewRound() int {
 		// Only an actual verdict advances the round; a linked note or a bare
 		// acknowledgement with no review_verdict is not a review cycle. Never
 		// infer a round from prose.
-		verdict, present, err := format.ParseReviewVerdict(entry.Context)
-		if !present || err != nil || verdict.Verdict == format.ReviewVerdictTransferred {
+		verdict, present, err := boardcontract.ParseReviewVerdict(entry.Context)
+		if !present || err != nil || verdict.Verdict == boardcontract.ReviewVerdictTransferred {
 			continue
 		}
 		task, _, err := format.ParseTaskRef(entry.Context)
@@ -162,7 +162,7 @@ func (o *operation) sendTaskEvent(event string, context map[string]any) bool {
 
 // deliverySize buckets the PR's changed-line count: S under 50, M under 300,
 // L at 300 or more, matching the message-format delivery-size contract.
-func deliverySize(pr source.DispatchPR) string {
+func deliverySize(pr DispatchPR) string {
 	changed := pr.Additions + pr.Deletions
 	switch {
 	case changed >= 300:

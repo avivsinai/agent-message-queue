@@ -11,16 +11,16 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
 	"github.com/avivsinai/agent-message-queue/internal/codexlaunch"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/codex"
 )
 
 // identityEnvKeys are the variables that make up an AMQ participant
 // identity. Presence of any one, even empty, is an explicit context.
-var identityEnvKeys = launch.IdentityEnvKeys
+var identityEnvKeys = harnessidentity.IdentityEnvKeys
 
 // adoptCodexThreadIdentity gives an amq command run inside a Codex thread the
 // identity amq coop exec recorded for that thread. On Codex 0.160 tool
@@ -44,7 +44,7 @@ func adoptCodexThreadIdentity() error {
 		}
 	}
 	id, err := recordedCodexIdentity(strings.TrimSpace(thread))
-	if errors.Is(err, codexidentity.ErrNone) {
+	if errors.Is(err, harnessidentity.ErrCodexNone) {
 		return nil
 	}
 	if err != nil {
@@ -85,21 +85,21 @@ func isCodexHookReceiver(args []string) bool {
 }
 
 // recordedCodexIdentity returns the validated identity AMQ recorded for
-// thread. The error is codexidentity.ErrNone when the thread has no record,
+// thread. The error is harnessidentity.ErrCodexNone when the thread has no record,
 // and a context mismatch when a record exists and cannot be used.
-func recordedCodexIdentity(thread string) (launch.Identity, error) {
+func recordedCodexIdentity(thread string) (harnessidentity.Identity, error) {
 	codexHome, err := codexHomeDir()
 	if err != nil {
-		return launch.Identity{}, ContextMismatchError("cannot resolve CODEX_HOME for this Codex thread's AMQ identity: %v", err)
+		return harnessidentity.Identity{}, ContextMismatchError("cannot resolve CODEX_HOME for this Codex thread's AMQ identity: %v", err)
 	}
-	rec, err := codexidentity.Lookup(thread, absPath(filepath.Clean(codexHome)))
-	if errors.Is(err, codexidentity.ErrNone) {
-		return launch.Identity{}, err
+	rec, err := harnessidentity.CodexLookup(thread, absPath(filepath.Clean(codexHome)))
+	if errors.Is(err, harnessidentity.ErrCodexNone) {
+		return harnessidentity.Identity{}, err
 	}
 	if err != nil {
-		return launch.Identity{}, ContextMismatchError("this Codex thread's AMQ identity cannot be used: %v; run amq coop join --me <handle>, or set AM_ROOT and AM_ME explicitly", err)
+		return harnessidentity.Identity{}, ContextMismatchError("this Codex thread's AMQ identity cannot be used: %v; run amq coop join --me <handle>, or set AM_ROOT and AM_ME explicitly", err)
 	}
-	return validateRecordedIdentity(launch.Identity{
+	return validateRecordedIdentity(harnessidentity.Identity{
 		Root: rec.Root, BaseRoot: rec.BaseRoot, Session: rec.Session,
 		Me: rec.Me, RootID: rec.RootID, BaseRootID: rec.BaseRootID,
 	}, "this Codex thread's")
@@ -107,7 +107,7 @@ func recordedCodexIdentity(thread string) (launch.Identity, error) {
 
 // adoptIdentity makes id this process's identity: it sets every identity
 // variable, or none. whose names the session in the error.
-func adoptIdentity(id launch.Identity, whose string) error {
+func adoptIdentity(id harnessidentity.Identity, whose string) error {
 	values := id.Env()
 	for _, key := range identityEnvKeys {
 		if err := os.Setenv(key, values[key]); err != nil {
@@ -126,7 +126,7 @@ func adoptIdentity(id launch.Identity, whose string) error {
 // ones the record pinned. A record outlives a reboot, so it returns id with
 // the current tokens of those same trees for the pins it exports. whose
 // names the session in the errors.
-func validateRecordedIdentity(id launch.Identity, whose string) (launch.Identity, error) {
+func validateRecordedIdentity(id harnessidentity.Identity, whose string) (harnessidentity.Identity, error) {
 	if handle, err := normalizeHandle(id.Me); err != nil || handle != id.Me {
 		return id, ContextMismatchError("%s recorded AMQ handle %q is invalid", whose, id.Me)
 	}
@@ -163,8 +163,8 @@ func currentPersistedToken(path, stored string) string {
 // that thread. Without complete root identity tokens it returns nil, so no
 // thread is handed to a TUI with an identity AMQ could not record.
 func codexThreadIdentityRecorder(env []string) func(thread string) error {
-	id := launch.IdentityFromEnv(env)
-	rec := codexidentity.Record{
+	id := harnessidentity.IdentityFromEnv(env)
+	rec := harnessidentity.CodexRecord{
 		Root: id.Root, BaseRoot: id.BaseRoot, Session: id.Session,
 		Me: id.Me, RootID: id.RootID, BaseRootID: id.BaseRootID,
 	}
@@ -179,7 +179,7 @@ func codexThreadIdentityRecorder(env []string) func(thread string) error {
 		r := rec
 		r.Thread = thread
 		r.CodexHome = absPath(filepath.Clean(codexHome))
-		return codexidentity.Publish(r)
+		return harnessidentity.CodexPublish(r)
 	}
 }
 
@@ -304,7 +304,7 @@ func codexResumeSelection(args []string) (thread string, selected, unresolved bo
 	if !ok {
 		return "", false, false
 	}
-	if !r.last && len(r.pos) > 0 && codexidentity.ValidThread(r.pos[0].value) {
+	if !r.last && len(r.pos) > 0 && harnessidentity.ValidCodexThread(r.pos[0].value) {
 		return r.pos[0].value, true, false
 	}
 	return "", true, true
@@ -312,7 +312,7 @@ func codexResumeSelection(args []string) (thread string, selected, unresolved bo
 
 // codexResumeRefusal stops a resume launch whose thread AMQ cannot select.
 func codexResumeRefusal(format string, args ...any) error {
-	return ContextMismatchError("cannot bind the requested AMQ identity before this Codex resume launch: %s. Pass a concrete thread id: amq coop exec ... codex -- resume <thread-id>, or use amq session resume. Codex was not started", fmt.Sprintf(format, args...))
+	return ContextMismatchError("cannot bind the requested AMQ identity before this Codex resume launch: %s. Pass a concrete thread id: amq coop exec ... codex -- resume <thread-id>, or use amq launch --session <name> --resume-only. Codex was not started", fmt.Sprintf(format, args...))
 }
 
 // resolveCodexResumeLaunch turns `codex resume --last` and `codex resume
@@ -336,7 +336,7 @@ func resolveCodexResumeLaunch(binaryPath string, args []string) ([]string, error
 	if selector == nil && !last {
 		return args, nil // the picker
 	}
-	if selector != nil && codexidentity.ValidThread(selector.value) {
+	if selector != nil && harnessidentity.ValidCodexThread(selector.value) {
 		return args, nil
 	}
 	if selector != nil && codex.ParsesAsUUID(selector.value) {
@@ -386,7 +386,7 @@ func resolveCodexResumeLaunch(binaryPath string, args []string) ([]string, error
 		return nil, codexResumeRefusal("no Codex session to resume for %s; start without resume", wd)
 	case err != nil:
 		return nil, codexResumeRefusal("Codex daemon: %v", err)
-	case !codexidentity.ValidThread(thread):
+	case !harnessidentity.ValidCodexThread(thread):
 		return nil, codexResumeRefusal("Codex daemon returned thread id %q", thread)
 	}
 	return rewriteCodexResume(args, r, thread, prompt), nil
@@ -472,7 +472,7 @@ func recordResumedCodexThread(binaryPath string, args []string, record func(thre
 	// that thread may carry another session's or handle's identity: AMQ
 	// starts nothing it cannot bind first.
 	if unresolved {
-		return false, ContextMismatchError("cannot bind the requested AMQ identity before this Codex resume launch: the selection (--last, a session name, the picker, or an option AMQ does not parse) could resume a thread recorded for another session or handle. Pass a concrete thread id: amq coop exec ... codex -- resume <thread-id>, or use amq session resume. Codex was not started")
+		return false, ContextMismatchError("cannot bind the requested AMQ identity before this Codex resume launch: the selection (--last, a session name, the picker, or an option AMQ does not parse) could resume a thread recorded for another session or handle. Pass a concrete thread id: amq coop exec ... codex -- resume <thread-id>, or use amq launch --session <name> --resume-only. Codex was not started")
 	}
 	if record == nil {
 		return false, ContextMismatchError("AMQ cannot record this session's identity for Codex thread %s", thread)

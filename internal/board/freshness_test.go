@@ -114,6 +114,25 @@ func TestUnknownPublicationHTMLKeepsUnknownMastAndAlert(t *testing.T) {
 	}
 }
 
+// Review finding: user report on the v0.288.0 board: "Live, updated 5m ago" kept growing while syncs succeeded, because the age counted from published_at, not the last sync confirmation.
+func TestLiveAgeUsesLatestConfirmation(t *testing.T) {
+	block := pageScriptBlock(t, "  function liveAge() {", "\n  function syncLiveStatus()")
+	harness := `
+const vm = require("vm");
+const now = Date.parse("2026-12-21T20:00:00Z");
+const context = {
+  publishedAt: now - 300000,
+  confirmedAt: now - 15000,
+  Date: {now(){return now;}},
+  ageText(value){return Math.round(value / 60000) + "m";}
+};
+vm.createContext(context);
+vm.runInContext(SOURCE, context);
+if (context.liveAge() !== "15 s ago") throw new Error("live age = " + context.liveAge());
+`
+	runPageScript(t, harness, block)
+}
+
 func TestUnknownPublicationBrowserTickKeepsUnknownAlert(t *testing.T) {
 	model := Model{Generation: 1, Config: DefaultConfig(), GeneratedAt: time.Now(), Stale: true}
 	page := buildPage(model, "")

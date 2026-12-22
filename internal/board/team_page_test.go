@@ -178,7 +178,7 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 	if err := writeLiveHTML(&authorized, Model{TeamPage: view}, "fixture-write-authority", ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, wanted := range []string{`<section class="team-compose owner-send" aria-label="Message alpha">`, `data-owner-send-form data-session="alpha" data-handle="captain"`, `rows="1"`, `placeholder="Message alpha. The lead records it, then passes it on."`, `<span class="team-pill">To: lead</span><input type="hidden" data-owner-send-kind value="todo">`, `class="composer-send" type="submit">Send</button>`} {
+	for _, wanted := range []string{`<section class="team-compose owner-send" aria-label="Message alpha">`, `data-owner-send-form data-session="alpha" data-handle="captain"`, `rows="1"`, `placeholder="Message alpha. The lead records it, then passes it on."`, `<span class="team-pill">To: lead</span><input type="hidden" data-owner-send-kind value="todo">`, `class="btn small primary composer-send" type="submit">Send</button>`} {
 		if !strings.Contains(authorized.String(), wanted) {
 			t.Errorf("authorized Team composer lacks %q", wanted)
 		}

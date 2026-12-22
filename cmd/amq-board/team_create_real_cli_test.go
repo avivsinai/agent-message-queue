@@ -35,7 +35,24 @@ type teamRealCLIFixture struct {
 	projects map[string]string
 }
 
+func teamRealCLIProject(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "init", "-q", root).CombinedOutput(); err != nil {
+		t.Fatalf("git init project: %v: %s", err, out)
+	}
+	return root
+}
+
 func newTeamRealCLIFixture(t *testing.T) teamRealCLIFixture {
+	t.Helper()
+	return newTeamRealCLIFixtureWithExisting(t, false)
+}
+
+func newTeamRealCLIFixtureWithExisting(t *testing.T, existing bool) teamRealCLIFixture {
 	t.Helper()
 	clearTeamOwnerEnvironment(t)
 	outer, err := filepath.EvalSymlinks(t.TempDir())
@@ -97,16 +114,15 @@ func newTeamRealCLIFixture(t *testing.T) teamRealCLIFixture {
 		moduleCache = filepath.Join(filepath.SplitList(goPath)[0], "pkg", "mod")
 	}
 	t.Setenv("GOMODCACHE", moduleCache)
-	projects := make(map[string]string)
+	projects := map[string]string{"example": teamRealCLIProject(t)}
 	trustedRoots := make([]map[string]any, 0, 4)
 	for _, name := range []string{"example", "choice", "ui", "ui-choice", "ui-abort"} {
-		projectRoot, err := filepath.EvalSymlinks(t.TempDir())
-		if err != nil {
-			t.Fatal(err)
-		}
-		projects[name] = projectRoot
-		if out, err := exec.Command("git", "init", "-q", projectRoot).CombinedOutput(); err != nil {
-			t.Fatalf("git init project: %v: %s", err, out)
+		projectRoot := projects[name]
+		if projectRoot == "" {
+			projectRoot = filepath.Join(outer, "repositories", name)
+			if err := os.MkdirAll(projectRoot, 0o700); err != nil {
+				t.Fatal(err)
+			}
 		}
 		trustedRoots = append(trustedRoots, map[string]any{
 			"name": name, "project_root": projectRoot, "base": "HEAD", "harness": "claude",
@@ -146,7 +162,9 @@ func newTeamRealCLIFixture(t *testing.T) teamRealCLIFixture {
 		return out
 	}
 	run("init", "--root", base, "--agents", "user")
-	run("session", "create", "existing-team", "--root", base)
+	if existing {
+		run("session", "create", "existing-team", "--root", base)
+	}
 	f := teamRealCLIFixture{env: env, base: base, projects: projects}
 	identity, err := fsq.StableTreeIdentity(base)
 	if err != nil {
@@ -196,7 +214,7 @@ func TestTeamSessionDiscoveryAcceptsRealCLIOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := newTeamRealCLIFixture(t)
+	f := newTeamRealCLIFixtureWithExisting(t, true)
 	if strings.HasPrefix(amqTestExe, buildHome+string(os.PathSeparator)) {
 		t.Fatalf("shared CLI binary is inside the original HOME: home=%q binary=%q", buildHome, amqTestExe)
 	}
@@ -218,7 +236,7 @@ func TestTeamSessionDiscoveryAcceptsRealCLIOutput(t *testing.T) {
 }
 
 func TestTeamCreateRefusesQueueStateBeforeReserve(t *testing.T) {
-	f := newTeamRealCLIFixture(t)
+	f := newTeamRealCLIFixtureWithExisting(t, true)
 	request := board.TeamCreateRequest{SchemaVersion: 1, Name: "existing-team", Repository: "example", Mission: "Build the artifact", Coders: []board.TeamCreateCoder{}}
 	payload, err := json.Marshal(request)
 	if err != nil {
