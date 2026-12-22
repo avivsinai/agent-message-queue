@@ -447,8 +447,9 @@ func wakeRetireDriftError(err error) bool {
 		strings.Contains(msg, "disappeared before")
 }
 
-// classifyCloseStopWake plans how a seat's wake ends. stopLive is set only for
-// a layout close; liveSeat also means that the plan stops the seat itself.
+// classifyCloseStopWake plans how a seat's wake ends. stopLive is set for a
+// layout close and for a model replacement. liveSeat also means that the plan
+// stops the seat itself.
 func classifyCloseStopWake(root, handle string, ticket *launch.ExecutionTicket, stopLive, liveSeat bool) (closeStopWakeItem, string, error) {
 	wake := inspectWakeLock(root, handle)
 	if !wake.Exists && wake.Status == wakeLockMissing {

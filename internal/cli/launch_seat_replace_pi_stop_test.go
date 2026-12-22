@@ -4,7 +4,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -137,22 +136,7 @@ func TestLaunchSeatReplaceNativePiStopUsesProductionPlanner(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	bridgeDir := filepath.Join(root, "agents", "coder", "extensions", "pi-bridge")
-	if err := os.MkdirAll(bridgeDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	liveness, err := json.Marshal(map[string]any{
-		"protocol": "amq:pi-bridge:v1", "live": true, "at": time.Now().UTC().Format(time.RFC3339Nano),
-		"pid": holder.PID, "process_start": holder.ProcessStart, "surface": "tui",
-		"session_generation": "4e357c5d-876b-453b-b521-cce00a49c6ad", "session_id": conversationID,
-		"bridge_revision": 11,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(bridgeDir, "bridge.liveness"), liveness, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writePiBridgeLiveness(t, root, "coder", holder.PID)
 	asked := 0
 	previousStop := stopPiSeat
 	stopPiSeat = func(_ context.Context, _, handle string, pid int, _ time.Time) (string, error) {

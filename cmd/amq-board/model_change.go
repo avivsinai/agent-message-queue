@@ -342,7 +342,9 @@ func modelReplacementOutcome(q board.AnswerRequest, raw []byte, cmdErr error) ow
 	}
 	// Initial trust refusals have no replacement generation. Recovery checks
 	// after dispatch do, and remain indeterminate because the old seat stopped.
-	if replaced.Reason == "untrusted_config_digest" && replaced.SeatGeneration != "" {
+	if (replaced.Reason == "untrusted_config_digest" ||
+		replaced.Reason == "seat_ownership_unverified" ||
+		replaced.Reason == "seat_live_or_unverified") && replaced.SeatGeneration != "" {
 		return uncertain(modelReplacementUncertainText)
 	}
 	if reason, definite := definiteModelReplacementRefusal(q, replaced.Reason); definite {

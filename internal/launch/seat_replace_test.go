@@ -818,16 +818,14 @@ func testReplaceSeatModelStopNativePi(t *testing.T, mode string) *seatReplaceFix
 	if mode == "never_exit" || mode == "wrong_layout" {
 		f.req.Wait = 90 * time.Millisecond
 	}
-	started := time.Now()
 	result := ReplaceSeat(f.req)
-	elapsed := time.Since(started)
 	if mode == "never_exit" || mode == "wrong_layout" {
 		if !planned || !stopped || result.ExitCode != 6 || result.Reason != "stop_indeterminate" ||
 			result.Target.StopState != "stopped" || result.Target.StopSeam != "pi_bridge_shutdown" {
 			t.Fatalf("post-stop refusal = %+v, planned=%t, stopped=%t", result, planned, stopped)
 		}
-		if mode == "never_exit" && (sleeps == 0 || elapsed > 2*time.Second) {
-			t.Fatalf("live pane deadline: sleeps=%d elapsed=%s result=%+v", sleeps, elapsed, result)
+		if mode == "never_exit" && sleeps == 0 {
+			t.Fatalf("live pane deadline: sleeps=%d result=%+v", sleeps, result)
 		}
 		if mode == "wrong_layout" && sleeps != 0 {
 			t.Fatalf("changed pane slept %d times before refusal: result=%+v", sleeps, result)

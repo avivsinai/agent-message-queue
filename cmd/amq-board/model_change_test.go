@@ -102,6 +102,8 @@ func newModelChangeFixture(t *testing.T, options ...func(*answerFixture)) *answe
 // Review finding: PR #2818 review: outcome mapping mishandled post-stop
 // failures, success output with a command error, and the pre-stop refusal for
 // unverified seat ownership.
+// Review finding: PR #2818 review: a recovery refusal after the stop was shown
+// as a refusal before the stop.
 func TestModelReplacementOutcome(t *testing.T) {
 	t.Parallel()
 	q := board.AnswerRequest{ActionID: "A-00000000-000000000000", Session: "source", Handle: "source-1", Model: "fast", CurrentModel: "opus"}
@@ -131,6 +133,8 @@ func TestModelReplacementOutcome(t *testing.T) {
 	recoveryTrustRefusal := result("untrusted_config_digest")
 	recoveryTrustRefusal.SeatGeneration = "4b01491f-92a1-4d50-a2af-82ab163a98f6"
 	recoveryTrustRefusal.Target = success.Target
+	recoveryOwnershipRefusal := result("seat_ownership_unverified")
+	recoveryOwnershipRefusal.SeatGeneration = success.SeatGeneration
 	generationMismatch := result("generation_mismatch")
 	generationMismatch.TrustDigest = ""
 	type outcomeCase struct {
@@ -174,6 +178,7 @@ func TestModelReplacementOutcome(t *testing.T) {
 			wantReason: "This seat's wake is run by another program. Stop that wake, then retry."},
 		{name: "seat ownership unverified before stop", result: result("seat_ownership_unverified"), wantState: board.OwnerActionRefused, wantTerminal: true, wantCommit: true,
 			wantReason: "AMQ cannot prove which program this seat runs. Exit the seat, then retry."},
+		{name: "seat ownership unverified during recovery", result: recoveryOwnershipRefusal, wantIndeterminate: true, wantReason: uncertainText},
 		{name: "unsupported provider", result: result("stop_unsupported_provider"), wantState: board.OwnerActionRefused, wantTerminal: true, wantCommit: true,
 			wantReason: "This seat's program cannot be stopped from the board. Exit the seat, then retry."},
 		{name: "live holder", result: result("seat_live_or_unverified"), wantState: board.OwnerActionRefused, wantTerminal: true, wantCommit: true,
