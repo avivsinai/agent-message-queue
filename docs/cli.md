@@ -927,7 +927,8 @@ The request stays open: close it yourself when the reviewed candidate is ready.
 context.task_ref without requiring a root requester. A handoff linked to a
 work item refuses with exit 6 after the item moves to another seat.
 When dispatch.reviewers is configured, an omitted --to selects an eligible
-seat by open review count. An explicit target outside that pool is a usage error.
+seat by open review count using the amq-board companion (missing or incompatible
+amq-board refuses with exit 6). An explicit target outside that pool is a usage error.
 Every leg is routed
 and authorized before any writes; without a root todo there is no notice.
 If the reviewer has no live notifier, wait hook or recent activity, handoff warns
@@ -2186,7 +2187,7 @@ $ amq thread settle --help
 Usage:
   amq thread settle [--older-than <dur>] [--superseded-by <message-id>] [--owed-by <handles>] [--thread <id>] [--dry-run] [--json] [--me user --requester <h> --reason <text>] [--me user --owed-by <h> --all-requesters --reason <text> [--yes]] [--root <path>] | --stale-resolved [--owed-by <handles>] [--dry-run] [--json]
 
-With --stale-resolved, reply to each board request already resolved by done or merged work, closing only that exact obligation. Other owners' commands are reported as not yours. The published board request projection is read only; write authorization and delivery remain reply's.
+With --stale-resolved, reply to each board request already resolved by done or merged work, closing only that exact obligation. Other owners' commands are reported as not yours. The published board request projection is read only through the amq-board companion (missing or incompatible amq-board refuses with exit 6); write authorization and delivery remain reply's.
 Without --stale-resolved, send one decision labelled settled-through from me to each owner of my open requests older than the bound, per (thread, owner). An explicit --requester requires --me user to withdraw that requester's asks in one --thread. Without --requester, preserve ordinary self-settlement. Selection is one scanned root. A follow-up timer on the anchor cancels with the marker; any other pending true timer still fires. The passive marker does not wake the owner.
 Ordinary requesters settle only their own asks; --requester for a different handle requires --me user and otherwise exits 2.
 Owner withdrawal: amq thread settle --me user --requester <handle> --thread <id> --older-than 0 --reason 'both seats retired' [--owed-by <owner>].
@@ -2460,7 +2461,7 @@ Finish requires a verified merged PR or a requester/owner disposition and reason
 
 Options:
   -head string
-        Full reviewed commit ID. When dispatch.require_different_review_model is enabled in base-root meta/config.json, a bound GO must confirm a different model.
+        Full reviewed commit ID. When dispatch.require_different_review_model is enabled in base-root meta/config.json, a bound GO must confirm a different model via the amq-board companion (missing or incompatible amq-board refuses with exit 6).
   -json
         Emit JSON output
   -me string
@@ -3775,7 +3776,7 @@ Trust confirmation is scoped to the selected session: unchanged declarations kee
 
 Options:
   -abandon-failed
-        Settle an unresolved unprogressed dead replacement pane for this handle only
+        Settle a failed dead replacement for this handle; after its crash, a plain rerun resumes that Abandon journal
   -dry-run
         Inspect without locking, retiring wakes, or mutating terminals
   -handle string

@@ -9,9 +9,9 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
+	"github.com/avivsinai/agent-message-queue/internal/zapworktree"
 )
 
 func TestPrepareAnchorFallbackUsesValidatedCheckout(t *testing.T) {
@@ -35,7 +35,7 @@ func TestPrepareAnchorFallbackUsesValidatedCheckout(t *testing.T) {
 	if err != nil || checkout != filepath.Join(base, "linked") || common == "" {
 		t.Fatalf("fallback checkout %q common %q: %v", checkout, common, err)
 	}
-	if err := workspace.ZapLinkedWorktreeIdentity(t.Context(), checkout, common); err != nil {
+	if err := zapworktree.ZapLinkedWorktreeIdentity(t.Context(), checkout, common); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -58,14 +58,14 @@ func TestPrepareFreshRefusesExistingDestinationBranch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := workspace.ZapWorktreeEntry{Branch: "incoming", HeadOID: strings.Repeat("0", len(strings.TrimSpace(head)))}
-	if err := workspace.ZapPrepareBranchTargets(t.Context(), repo, []workspace.ZapWorktreeEntry{entry}); err == nil || !strings.Contains(err.Error(), "BRANCH_CONFLICT") {
+	entry := zapworktree.ZapWorktreeEntry{Branch: "incoming", HeadOID: strings.Repeat("0", len(strings.TrimSpace(head)))}
+	if err := zapworktree.ZapPrepareBranchTargets(t.Context(), repo, []zapworktree.ZapWorktreeEntry{entry}); err == nil || !strings.Contains(err.Error(), "BRANCH_CONFLICT") {
 		t.Fatalf("existing destination branch accepted: %v", err)
 	}
 	if _, err := zapTestGit("-C", repo, "checkout", "-q", "incoming"); err != nil {
 		t.Fatal(err)
 	}
-	if err := workspace.ZapPrepareBranchTargets(t.Context(), repo, []workspace.ZapWorktreeEntry{{Branch: "incoming", HeadOID: strings.TrimSpace(head)}}); err == nil || !strings.Contains(err.Error(), "BRANCH_CONFLICT") {
+	if err := zapworktree.ZapPrepareBranchTargets(t.Context(), repo, []zapworktree.ZapWorktreeEntry{{Branch: "incoming", HeadOID: strings.TrimSpace(head)}}); err == nil || !strings.Contains(err.Error(), "BRANCH_CONFLICT") {
 		t.Fatalf("checked-out destination branch accepted: %v", err)
 	}
 }

@@ -2,8 +2,9 @@ package board
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -34,34 +35,36 @@ func TestSaveEvidenceBoundCountsQueuedBlobOnce(t *testing.T) {
 }
 
 func TestSaveEvidenceNoWriteRetrySyncsEvidence(t *testing.T) {
-	// PR 2803 r3: an earlier pass committed a blob but failed its directory
-	// sync. A retry with no new files must still provide the parent barrier.
+	// PR 2803 r3: an earlier pass committed a blob but failed its last
+	// directory sync. A retry with no new files must still provide the barrier.
 	dir := t.TempDir()
 	identity, err := fsq.StableTreeIdentity(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	store := Store{Dir: dir, BaseRoot: dir, BaseRootID: identity, evidenceBudget: &evidenceBudget{}}
-	evidenceDir := filepath.Join(dir, "evidence")
+	blob := []byte("already committed evidence")
+	sum := sha256.Sum256(blob)
+	published := filepath.Join(dir, "evidence", hex.EncodeToString(sum[:])+".json")
 	calls := 0
 	fail := true
 	restore := fsq.SetPackageSyncDirFaultForTest(func(path string) error {
-		if path != evidenceDir {
+		if path != filepath.Dir(published) {
 			return nil
 		}
 		calls++
-		if fail {
-			return fmt.Errorf("injected evidence sync failure")
+		_, statErr := os.Stat(published)
+		if fail && statErr == nil {
+			fail = false
+			return errors.New("injected evidence sync failure")
 		}
 		return nil
 	})
 	defer restore()
-	blob := []byte("already committed evidence")
 	if _, err := store.saveEvidence(context.Background(), [][]byte{blob}, nil); err == nil {
 		t.Fatal("first save error = nil, want sync failure")
 	}
 	before := calls
-	fail = false
 	written, err := store.saveEvidence(context.Background(), [][]byte{blob}, nil)
 	if err != nil {
 		t.Fatal(err)

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/avivsinai/agent-message-queue/internal/workspace"
+	"github.com/avivsinai/agent-message-queue/internal/zapworktree"
 )
 
 // TestZapRunRefusesWithExitSix proves the user-visible refusal contract: a
@@ -204,7 +204,7 @@ func TestZapVersionFlag(t *testing.T) {
 // not the path recorded in the artifact.
 func TestZapPrintImportedPrintsActualDestination(t *testing.T) {
 	var out strings.Builder
-	zapPrintImported(&out, []workspace.ZapWorktreeEntry{
+	zapPrintImported(&out, []zapworktree.ZapWorktreeEntry{
 		{ID: "delta", Path: "placed", HeadOID: "0123456789abcdef"},
 	})
 	if got, want := out.String(), "imported placed (head 0123456789)\n"; got != want {

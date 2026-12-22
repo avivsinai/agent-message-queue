@@ -6,16 +6,16 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
+	"github.com/avivsinai/agent-message-queue/internal/zapworktree"
 )
 
 // Git enumerates registered worktrees independently of the selected scope
 // order. Join by the export identity and transmit only portable scope paths.
-func (repo planRepository) bindExport(dir, name string, exported *workspace.ZapWorktreeManifest) (zaptx.Artifact, error) {
+func (repo planRepository) bindExport(dir, name string, exported *zapworktree.ZapWorktreeManifest) (zaptx.Artifact, error) {
 	paths := make(map[string]string, len(repo.Worktrees))
 	for _, path := range repo.Worktrees {
-		id := workspace.ZapWorktreeID(filepath.Join(dir, filepath.FromSlash(path)))
+		id := zapworktree.ZapWorktreeID(filepath.Join(dir, filepath.FromSlash(path)))
 		paths[id] = path
 	}
 	mismatch := fmt.Errorf("UNSUPPORTED_LAYOUT: export does not match worktrees for repository %q", repo.ID)

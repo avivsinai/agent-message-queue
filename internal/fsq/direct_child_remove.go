@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-
-	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 // Lstat stats a root-relative path through the pinned capability without
@@ -21,7 +19,7 @@ func (r *DeliveryRoot) Lstat(name string) (os.FileInfo, error) {
 // possibly in another directory, without replacing an existing destination
 // where the platform has a no-replace primitive.
 func (r *DeliveryRoot) RenameNoReplace(oldPath, newPath string) error {
-	release, err := zapfence.Guard(r.queueBase())
+	release, err := guardWrite(r.queueBase())
 	if err != nil {
 		return err
 	}
@@ -45,7 +43,7 @@ func (r *DeliveryRoot) RenameNoReplaceTransfer(oldPath, newPath string) error {
 // RemoveAllDirectChild removes one direct child and everything below it.
 // Symlinks inside the tree are removed, never followed.
 func (r *DeliveryRoot) RemoveAllDirectChild(name string) error {
-	release, err := zapfence.Guard(r.queueBase())
+	release, err := guardWrite(r.queueBase())
 	if err != nil {
 		return err
 	}

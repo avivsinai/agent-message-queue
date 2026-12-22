@@ -1,6 +1,6 @@
 ---
 name: amq-board
-version: 0.287.0 # x-release-please-version
+version: 0.289.0 # x-release-please-version
 description: "Read the AMQ fleet board when asked for current work, check the floor for stalled seats, or measure request history in a retrospective."
 metadata:
   short-description: Fleet board
@@ -35,20 +35,21 @@ From a configured Git worktree, run `amq team new` for the owner-terminal
 schema-2 flow. It prints one preview and asks for Enter once. Save reusable
 lead, coder, and launcher choices with `amq team defaults`; scripted creation
 requires `--yes --trust` with the exact preview trust token. The browser's New
-team view remains schema 1. Its folder picker selects configured repositories
-by alias. An unconfigured folder only shows the terminal root-add command;
-browser paths never enter the creation payload. The authenticated folder
-endpoint lists folders only and never changes configuration.
+team view uses schema-2 Preview and confirmed Start with per-seat provider and
+full-model choices. Its folder picker selects configured repositories by alias.
+An unconfigured folder only shows the terminal root-add command; browser paths
+never enter the creation payload. The authenticated folder endpoint lists
+folders only and never changes configuration.
 
-New team is an owner-only, one-Start team/session creation flow requiring
-user-owned `team.roots` and an unpinned owner terminal (marked agent sessions are
-refused before any mutation). After launch and a fresh child-roster check, it
-sends Mission as `user` once (never re-sent on replay) and records the shared
-team metadata without Mission. If Apply refuses before mutation, or the child
-roster proves the lead absent, the action-created files are removed and the
-session name remains reserved (choose a new name); an uncertain Apply or a
-roster read error never cleans up. Uncertain or in-flight mutations are
-indeterminate and must not be blindly retried. See
+New team is an owner-only Preview and confirmed-Start team/session creation
+flow requiring user-owned `team.roots` and an unpinned owner terminal (marked
+agent sessions are refused before any mutation). After launch and a fresh
+child-roster check, it sends Mission as `user` once (never re-sent on replay)
+and records the shared team metadata without Mission. If Apply refuses before
+mutation, or the child roster proves the lead absent, the action-created files
+are removed and the session name remains reserved (choose a new name); an
+uncertain Apply or a roster read error never cleans up. Uncertain or in-flight
+mutations are indeterminate and must not be blindly retried. See
 [cmd/amq-board/README.md#new-team](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-board/README.md#new-team)
 for configuration, trusted launch boundaries, relay/quality rules, and recovery.
 

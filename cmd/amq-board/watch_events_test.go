@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/cmd/amq-board/internal/dirwatch"
 	"github.com/avivsinai/agent-message-queue/internal/board"
-	"github.com/avivsinai/agent-message-queue/internal/dirwatch"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )

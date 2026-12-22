@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/workspace"
+	"github.com/avivsinai/agent-message-queue/internal/zapworktree"
 )
 
 // The authenticated peer may select a configured name, never an address.
@@ -125,7 +125,7 @@ func checkTrackerRemote(ctx context.Context, address string) error {
 	if _, hasPassword := u.User.Password(); hasPassword || u.Scheme == "https" && u.User != nil {
 		return fmt.Errorf("TRACKER_UNAVAILABLE: use a tracker URL without embedded credentials")
 	}
-	if !workspace.ZapTrackerRemoteReachable(ctx, u.String()) {
+	if !zapworktree.ZapTrackerRemoteReachable(ctx, u.String()) {
 		return fmt.Errorf("TRACKER_UNAVAILABLE: cannot reach the configured tracker remote")
 	}
 	return nil

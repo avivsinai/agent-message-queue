@@ -36,6 +36,7 @@ amq-board retro [--since DUR] [--compare] [--reviews] [--json]  # request histor
 amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]  # model quality and audits
 amq-board retro --gate owner-audit --json
 amq-board retro --owner-audit-batch --json
+amq-board query <review-models|reviewer-capacity|stale-settled> --root DIR [options]  # read-only JSON queries (schema amq/board-query/v1) for amq
 ```
 
 ## Passkey setup
@@ -173,7 +174,7 @@ The page-header links select one local-history window for machine-wide totals, t
 
 Native history session IDs and paths do not enter the public machine projection. An ordinary project uses its folder name. The exact home directory uses the label `Home`. A folder name containing a native transcript UUID uses its opaque project reference.
 
-History has a separate publication age from the project facts. JSON exposes `published_at`, `published_age_seconds`, `stale` and any normalized publication error code. The page shows `Usage N old, STALE` when an attempt is older than twice the ten-minute publication cadence or a document write/read failed. After a failed write or document read, that age is the retained document's age, not the failed attempt's age; the attempt time remains visible separately. An overdue publication is described as overdue, not failed. A failed write retains the last verified figures when available and exposes `history_write`; the cause stays under History status. A later healthy publication clears that state.
+History has a separate publication age from the project facts. JSON exposes `published_at`, `published_age_seconds`, `stale` and any normalized publication error code. The page shows `Usage N old, STALE` when an attempt is older than twice the ten-minute publication cadence or a document write/read or journal read fails (reporting `history_write` or `cache_read`). Failed publish attempts carry the last healthy publication time in `history_publish.verified_at` (omitted when no earlier healthy time is known) so the age and window end survive consecutive failed writes and server restarts. If `serve` has seen no healthy publication and the journal gives no healthy time (it is missing, unreadable, was set aside and rebuilt — including while that recovery pass still runs — or an older `watch` wrote a failed attempt without `verified_at`), serving anchors at the document's `source_time`, marked STALE (an unreadable document with no cached snapshot shows no figures). The failed attempt's time remains visible separately. An overdue publication is described as overdue, not failed. A failed write retains the last verified figures when available and exposes `history_write`; the cause stays under History status. A later healthy publication clears that state.
 
 Home JSON keeps bounded raw records, integer totals and allocated empty arrays.
 `decided[].reply_disposition` is `recorded` or `not_recorded` from the published
@@ -201,18 +202,21 @@ full-width column.
 
 Work has Work, Done, and Retro panels. Done distinguishes Flow-shipped work
 from other completed, cancelled, and no-longer-tracked work, and preserves the
-existing evidence and commands in closed details. It shows the 25 most recently
-updated of N tasks when history exceeds that cap. Retro reads stored measured
-request and owner-wait facts. Its schedule runs on every second Monday at
-06:30 in the owner's time zone, on the first production sync or board read
-after the slot, when the last run is at least 13 days old. Static HTML never
-runs the scheduler. Scheduled runs send owner mail only with `retro_mail: true`;
-the default is off. The authenticated **Run now** POST computes without sending
-mail and does not move the schedule anchor. A board without full owner-write
-authority, including a seat pin, agent environment, or failed owner guard, hides
-Run now and refuses its direct POST before the run starts. A held claim reports `a retro
-run is in progress`. In serve, corrupt schedule state and claims appear on Retro
-as sanitized errors. Sync logs them.
+existing evidence and commands in closed details. It shows the 25 most
+recently updated of N tasks when history exceeds that cap. Retro reads stored
+measured request and owner-wait facts from the previous seven days. Its
+schedule runs every Sunday at 06:30 in the owner's time zone, on the first
+production sync or board read after the slot. The first Sunday after a stored
+Monday slot is due. After an upgrade, the latest Sunday slot can be due at
+once, so a Retro and enabled mail can arrive immediately. Static HTML never
+runs the scheduler. Scheduled runs send owner mail only with
+`retro_mail: true`. The default is off. The authenticated **Run now** POST
+computes without sending mail and does not move the schedule anchor. A board
+without full owner-write authority, including a seat pin, agent environment,
+or failed owner guard, hides Run now and refuses its direct POST before the
+run starts. A held claim reports `a retro run is in progress`. In serve,
+corrupt schedule state and claims appear on Retro as sanitized errors. Sync
+logs them.
 
 Rules includes applied rule-written Tool permissions and their existing Forget
 commands. Pending permission questions remain in Inbox. Health orders its
@@ -254,17 +258,20 @@ Team panel behavior, interaction, accessibility, and fallbacks follow the
 ## New team
 
 New team creates one AMQ session per team under the shared hub base:
-`<hub>/<team>`. Its form keeps the schema-1 payload: a configured repository
-alias and coder model aliases, with no unsupported per-seat agent, consultant,
-permission, or saved-default controls. **Recent and detected** uses the
-authenticated `GET /<token>/folders` endpoint. A configured folder selects its
-repository by name. An unconfigured folder shows the existing `amq-board team
-roots add <path> ...` guidance and never adds a root. Browser paths are
-presentation-only and never enter the launch payload. Its JSON response has
-`path`, optional `parent`, `repositories`, `folders`, and `truncated`.
-Repository entries have `name`, `why`, optional `path`, `git`, and `used_at`.
-Folder entries have `name`, `path`, and `git`. Refused or unprobed roots omit
-`path` and `git` rather than exposing a path or claiming Git status.
+`<hub>/<team>`. Its form sends schema-2 seats. The lead and every coder have
+independent harness and full-model choices. Lead and coder seats are available
+on claude, codex, agy, and pi when the repository configures their catalogs.
+Consultants remain available only through `amq team new`. The launcher choice
+comes from the repository's managed launcher preference. The form has no
+arbitrary executable, permission, or saved-default controls. **Recent and
+detected** uses the authenticated `GET /<token>/folders` endpoint. A configured
+folder selects its repository by name. An unconfigured folder shows the
+existing `amq-board team roots add <path> ...` guidance and never adds a root.
+Browser paths are presentation-only and never enter the launch payload. Its
+JSON response has `path`, optional `parent`, `repositories`, `folders`, and
+`truncated`. Repository entries have `name`, `why`, optional `path`, `git`, and
+`used_at`. Folder entries have `name`, `path`, and `git`. Refused or unprobed
+roots omit `path` and `git` rather than exposing a path or claiming Git status.
 
 The endpoint requires the separate write token, lists folders only, and does
 not scan the disk for repositories. Typed paths stay under the owner home;
@@ -272,17 +279,17 @@ hidden paths, `..`, outside paths, and escaping symlinks are refused. Internal
 symlinks must be relative. At 200 entries it reports `more folders not shown`
 without claiming an alphabetical prefix. Static HTML never calls the endpoint.
 
-It is available from the board page and from `--view newteam`
-when user-owned `~/.amq/board.json` configures `team.roots`. A project-file
-`team.roots` is refused because repository roots and launch authority do not
-belong to untrusted repository configuration. Add a legacy root from an
-unpinned owner terminal with `amq-board team roots add <path> --name NAME
---harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL
-[--default-coder ALIAS] [--base REF]`. The helper validates the canonical Git worktree
-root, appends `commands` to the launcher preference, and prints the lead model
-that New team uses. It preserves existing values and other roots, refuses
-invalid JSON and duplicate names or roots, and atomically updates only the
-user file. With no roots, New team prints this command form.
+It is available from the board page and from `--view newteam` when user-owned
+`~/.amq/board.json` configures `team.roots`. A project-file `team.roots` is
+refused because repository roots and launch authority do not belong to
+untrusted repository configuration. Add a legacy root from an unpinned owner
+terminal with `amq-board team roots add <path> --name NAME --harness
+claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL [--default-coder ALIAS]
+[--base REF]`. The helper validates the canonical Git worktree root, appends
+`commands` to the launcher preference, and prints the lead model that New team
+uses. It preserves existing values and other roots, refuses invalid JSON and
+duplicate names or roots, and atomically updates only the user file. With no
+roots, New team prints this command form.
 
 `amq team new` and `amq team defaults` are not supported on Windows because
 native Windows terminal supervision is not a contract; see
@@ -305,21 +312,21 @@ Resume fills the default mission; a custom mission must be given again with
 `--mission` before any write. Both commands use the matching `amq-board`
 sibling and owner proof.
 
-A schema-2 `consultant` row declares an advice seat through the existing
-launch `consultants` field. `amq team new --consultant
-harness:full-model-id` adds one; repeat the flag for more. Explicit flags
-replace saved consultant rows in flag order. `--consultant none` clears them.
-Coder flags change only coder rows. Requests and launches use canonical order:
-lead, consultants, then coders. Other request orders are refused. Each
-consultant runs in the project root without a worktree. The preview states
-`Consultant: the lead is instructed to request advice only; the consultant can
-still edit files in <root>.` The lead sends design questions over AMQ and
-treats answers as advice, not approvals. Mission goes only to the lead. Team
-records keep followers in canonical order with `role: "consultant"`; a
-consultant is never a coder.
-Schema-1 browser actions are unchanged. The New team form has no consultant
-control. Browser Preview and Start refuse consultant rows with `the New team
-form cannot add consultants; use amq team new --consultant`.
+A schema-2 `consultant` row declares an advice seat through the existing launch
+`consultants` field. `amq team new --consultant harness:full-model-id` adds
+one; repeat the flag for more. Explicit flags replace saved consultant rows in
+flag order. `--consultant none` clears them. Coder flags change only coder
+rows. Requests and launches use canonical order: lead, consultants, then
+coders. Other request orders are refused. Each consultant runs in the project
+root without a worktree. The preview states `Consultant: the lead is instructed
+to request advice only; the consultant can still edit files in <root>.` The
+lead sends design questions over AMQ and treats answers as advice, not
+approvals. Mission goes only to the lead. Team records keep consultant and
+coder seats in canonical order. Consultant seats have `role: "consultant"`; a
+consultant is never a coder. Schema-1 browser actions are unchanged. The New
+team form has no consultant control. Browser Preview and Start refuse
+consultant rows with `the New team form cannot add consultants; use amq team
+new --consultant`.
 
 Setup makes the selected project's `.amqrc` resolve `root=<hub>/<team>`,
 `base_root=<hub>`, and `session_name=<team>` through the project AMQ route.
@@ -329,13 +336,14 @@ Each root entry has `name`, absolute `project_root`, optional `base`,
 `harness_models` maps additional schema-2 harness names to their own alias and
 full-model maps. An invalid catalog prints one warning and is ignored without
 dropping the root. Agy roots are available to schema-2 planning and creation.
-The legacy roots helper and schema-1 browser creation refuse agy, and schema-1
-New team views omit those roots. Saved-action
-recovery reads its own plan, not the current
-roots. A schema-2 launcher choice must already be in the root's
-`launcher_preference`; the choice moves first and the remaining configured
-order stays as fallback. The Claude lead model is
-`claude-opus-5-5`. Each coder receives a board-derived, project-relative
+The legacy roots helper and schema-1 browser creation refuse agy. The schema-2
+New team form offers agy roots and per-seat agy catalogs. Saved-action recovery
+reads its own plan, not the current roots. A schema-2 launcher choice must
+already be in the root's `launcher_preference`; the choice moves first and the
+remaining configured order stays as fallback. The CLI's Claude lead default is
+`claude-opus-5-5`. The browser selects that default only when the root catalog
+contains it; otherwise it selects no model and requires an explicit choice.
+Each coder receives a board-derived, project-relative
 `.worktrees/<team>-coder-N` declaration. Creation is detached at the prepared
 commit. Reuse preserves registered work, branches, and uncommitted files. The
 lead remains at the selected project root; New team does not create its own
@@ -343,36 +351,40 @@ lead worktree.
 
 Configure at least one launcher per repository. Setup picks the first
 configured available managed launcher. `commands` alone is refused. Up to six
-coders are admitted. Name and Mission are required; Mission is limited to 4000
-characters. The browser sends only these owner choices and model aliases,
-never project paths, worktree paths, a roster, arbitrary harness arguments,
-or trust digests. It uses the existing authenticated `/actions` endpoint.
-Entry calls `internal/ownerproof.GuardWrite` on both the base and the new
-session root before any lookup, reservation, or write. A marked agent session
-or conflicting root pin gets HTTP 403 before mutation.
+coder and consultant seats are admitted. Name and Mission are required; Mission
+is limited to 4000 characters. The browser sends only these owner choices and
+full model IDs, never project paths, worktree paths, a roster, arbitrary
+harness arguments, or trust decisions. Preview and Start use the existing
+authenticated `/actions` endpoint. Entry calls `internal/ownerproof.GuardWrite`
+on both the base and the new session root before any lookup, reservation, or
+write. A marked agent session or conflicting root pin gets HTTP 403 before
+mutation.
 
-One Start confirms setup and the exact initial launch trust subject. The New
-team form sends schema-1 requests. A schema-2 team starts only with exact
-preview trust: the confirmed browser Start described above (signed when its
-facts require a passkey), or `amq team new`. Any other schema-2 request
-refuses before reservation, and a saved schema-2 action refuses to continue;
-only `amq team new --action-id <id>` resumes it, and a custom mission is given
-again with `--mission`. Before
+Check and start prepares a read-only Preview. The form displays the returned
+project root, launcher, handles, models, executable identities, complete argv,
+worktrees, wrappers, reviewers, terminal-only facts, and computed authority
+without computing them. Start this team sends the exact confirmation envelope.
+A passkey is required when the prepared facts require one. A schema-2 team
+starts only with exact preview trust: the confirmed browser Start described
+above (signed when its facts require a passkey), or `amq team new`. Tabs opened
+from an earlier release can still send schema-1 requests to the unchanged
+server route. Any other schema-2 request refuses before reservation, and a
+saved schema-2 action refuses to continue; only `amq team new --action-id <id>`
+resumes it, and a custom mission is given again with `--mission`. Before
 reserving the action, a read-only setup preview validates the project `.amqrc`
 root and an available managed launcher. An open, closed, or unreadable Team
 record with the requested name also refuses Start. A refusal reserves no action
 and creates no child session. The server then creates the session, previews and
-applies its own fleet through
-`amq setup`, then uses the typed launch Prepare/Apply API. The declaration and
-prepared request both enable `recover_exited_seats`, so new board seats record
-holder and conversation evidence for later in-place recovery on tmux, Ghostty
-and Rex. Cmux seats use `amq launch seat replace`. A saved team
-action keeps its original recovery choice when it resumes. An existing
-declaration without the key keeps recovery off; adding the key opts in with one
-trust confirmation per session. An existing declaration for another team is
-preserved and refused. A different prepared
-subject also stops the existing choice before Apply. Only a real stale,
-rebind, capability, or other native launch decision adds a second
+applies its own fleet through `amq setup`, then uses the typed launch
+Prepare/Apply API. The declaration and prepared request both enable
+`recover_exited_seats`, so new board seats record holder and conversation
+evidence for later in-place recovery on tmux, Ghostty and Rex. Cmux seats use
+`amq launch seat replace`. A saved team action keeps its original recovery
+choice when it resumes. An existing declaration without the key keeps recovery
+off; adding the key opts in with one trust confirmation per session. An
+existing declaration for another team is preserved and refused. A different
+prepared subject also stops the existing choice before Apply. Only a real
+stale, rebind, capability, or other native launch decision adds a second
 confirmation, with the required action ID and its allowed choices.
 
 After committed launch, the owner handle `user` sends Mission once directly
@@ -1064,7 +1076,25 @@ entry, a later entry with a match already listed, or a family without a
 name and fallback logs a warning and is ignored.
 
 Cost is shown per model and per seat over 7 d, with a 5 h and 7 d row
-each. On a seat with two account kinds, money, shares and medians stay
+each. Every usage row keeps total `cache_write` intact and exposes its
+recorded lifetime split through seven optional JSON fields:
+`cache_write_5m` (explicitly recorded 5-minute cache writes),
+`cache_write_1h` (explicitly recorded 1-hour cache writes),
+`cache_write_unknown_ttl` (cache writes whose lifetime was not recorded),
+`cache_write_5m_list_price_usd`, `cache_write_1h_list_price_usd`
+(independent table list-price costs for the explicit 5m and 1h subsets),
+`cache_write_5m_unpriced_tokens`, and `cache_write_1h_unpriced_tokens`.
+An absent token key means zero. An absent `_list_price_usd` key means that
+bucket has no table price, and its tokens are counted in the matching
+`_unpriced_tokens` field. Unknown-TTL writes include Codex transcripts,
+legacy snapshots, and the non-1h remainder of pi records that report only
+`cacheWrite1h`, so `cache_write_5m + cache_write_1h +
+cache_write_unknown_ttl` always equals `cache_write` on counted rows. The
+Usage text view prints a `cache writes by seat` line beside the seat cost
+block, the Cost web table renders a `Cache writes (5m / 1h)` column, and
+seat tooltips show the token split beside total cache writes without
+folding cache reads into `fresh` or altering recorded provider costs.
+On a seat with two account kinds, money, shares and medians stay
 within a kind or are withheld when attribution is not established. Each model has a trailing row per billing kind. Shared models keep
 subscription estimates, metered amounts, internal tokens and unknown-kind
 estimates separate. Inactive cap facts remain on account detail
@@ -1899,7 +1929,7 @@ open audit or quality-loop question suppresses proposal. A completed,
 answered, or declined batch retains a seven-day cooldown; expiry drops the
 declined state and selects remaining findings normally.
 
-Run it every two weeks or after a bad day. The lead takes the worst
+Run it weekly with `--since 7d`, or after a bad day. The lead takes the worst
 number and assigns one fix to an owner. A rule nobody needed in the
 period is a candidate for removal.
 

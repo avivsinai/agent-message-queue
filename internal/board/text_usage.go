@@ -163,12 +163,15 @@ func writeCost(b *strings.Builder, u *UsageView) {
 	}
 	type seat struct {
 		key  usage.RosterKey
+		kind usage.AccountKind
 		cost Usage
 	}
 	var seats []seat
 	index := map[usage.RosterKey]int{}
 	handles := map[string]map[string]bool{}
 	var other []Usage
+	otherKind := usage.KindUnknown
+	otherKindSet := false
 	others := 0
 	for _, a := range faceAccounts(u.Accounts) {
 		for _, wk := range a.Workers {
@@ -184,13 +187,20 @@ func writeCost(b *strings.Builder, u *UsageView) {
 			if !ok {
 				i = len(seats)
 				index[key] = i
-				seats = append(seats, seat{key: key})
+				seats = append(seats, seat{key: key, kind: a.Kind})
+			} else if seats[i].kind != a.Kind {
+				seats[i].kind = usage.KindUnknown
 			}
 			seats[i].cost = sumUsage([]Usage{seats[i].cost}, wk.Usage[last:last+1])[0]
 		}
 		if last < len(a.Other) {
 			other = sumUsage(other, a.Other[last:last+1])
 			others += a.OtherSessions
+			if !otherKindSet {
+				otherKind, otherKindSet = a.Kind, true
+			} else if otherKind != a.Kind {
+				otherKind = usage.KindUnknown
+			}
 		}
 	}
 	sort.SliceStable(seats, func(i, j int) bool { return dollarsOf(seats[i].cost) > dollarsOf(seats[j].cost) })
@@ -208,6 +218,26 @@ func writeCost(b *strings.Builder, u *UsageView) {
 	}
 	if line != "" {
 		fmt.Fprintf(b, "  by seat, %s: %s\n", window, clean(line))
+	}
+	var cwParts []string
+	for _, st := range seats {
+		split := cacheWriteSplitText(st.cost, st.kind)
+		if split == "" {
+			continue
+		}
+		name := st.key.Handle
+		if len(handles[name]) > 1 {
+			name = st.key.Session + "/" + name
+		}
+		cwParts = append(cwParts, name+" "+split)
+	}
+	if len(other) > 0 && others > 0 {
+		if split := cacheWriteSplitText(other[0], otherKind); split != "" {
+			cwParts = append(cwParts, "other sessions ("+strconv.Itoa(others)+") "+split)
+		}
+	}
+	if len(cwParts) > 0 {
+		fmt.Fprintf(b, "  cache writes by seat, %s: %s\n", window, clean(topJoin(cwParts)))
 	}
 	writeTurnsLine(b, u, window)
 }
@@ -484,6 +514,83 @@ func contextLine(a RosterAgent, now time.Time) string {
 		line += " · cache reads " + share + " of 5 h"
 	}
 	return line
+}
+
+// cacheWriteBreakdown partitions CacheWrite into explicit 5m, explicit 1h,
+// and unknown-TTL token counts while conserving total CacheWrite across legacy
+// snapshots and mixed-account sums.
+func cacheWriteBreakdown(u Usage) (w5m, w1h, wUnk int64) {
+	if u.Unknown != "" || u.CacheWrite <= 0 {
+		return 0, 0, 0
+	}
+	w5m, w1h = max(0, u.CacheWrite5m), max(0, u.CacheWrite1h)
+	wUnk = max(0, u.CacheWriteUnknownTTL)
+	if rem := u.CacheWrite - w5m - w1h - wUnk; rem > 0 {
+		wUnk += rem
+	}
+	return w5m, w1h, wUnk
+}
+
+// cacheWriteTokenSplit formats the 5m / 1h / unknown-TTL token breakdown for
+// compact tooltip lines beside total cache writes.
+func cacheWriteTokenSplit(u Usage) string {
+	w5m, w1h, wUnk := cacheWriteBreakdown(u)
+	var parts []string
+	if w5m > 0 {
+		parts = append(parts, "5m "+si(w5m))
+	}
+	if w1h > 0 {
+		parts = append(parts, "1h "+si(w1h))
+	}
+	if wUnk > 0 {
+		parts = append(parts, "unknown TTL "+si(wUnk))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// cacheWriteSplitText renders one window's 5m / 1h cache-write token and
+// independent list-price cost split, stating unknown TTL coverage explicitly.
+// Internal rows remain token-only, unpriced buckets never display $0.00, and
+// rows with recorded provider costs mark the split as list price.
+func cacheWriteSplitText(u Usage, kind usage.AccountKind) string {
+	w5m, w1h, wUnk := cacheWriteBreakdown(u)
+	if w5m == 0 && w1h == 0 && wUnk == 0 {
+		return ""
+	}
+	tokensOnly := kind == usage.KindInternal
+	listSuffix := ""
+	if hasRecordedCost(u) {
+		listSuffix = " list price"
+	}
+	var parts []string
+	addBucket := func(label string, tokens, unpriced int64, usd *float64) {
+		if tokens <= 0 {
+			return
+		}
+		if tokensOnly {
+			parts = append(parts, label+" "+si(tokens))
+			return
+		}
+		if usd != nil {
+			if unpriced > 0 {
+				parts = append(parts, label+" "+si(tokens)+" ("+dollars(*usd)+listSuffix+" + "+si(unpriced)+" not priced)")
+				return
+			}
+			parts = append(parts, label+" "+si(tokens)+" ("+dollars(*usd)+listSuffix+")")
+			return
+		}
+		parts = append(parts, label+" "+si(tokens)+" (not priced)")
+	}
+	addBucket("5m", w5m, u.CacheWrite5mUnpriced, u.CacheWrite5mListPriceUSD)
+	addBucket("1h", w1h, u.CacheWrite1hUnpriced, u.CacheWrite1hListPriceUSD)
+	if wUnk > 0 {
+		parts = append(parts, "unknown TTL "+si(wUnk))
+	}
+	out := strings.Join(parts, " · ")
+	if u.Partial {
+		out += " or more"
+	}
+	return out
 }
 
 // cacheReadShare is a window's cache reads as a percent of its fresh and

@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 
-	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
@@ -50,7 +49,7 @@ func zapServe(ctx context.Context, root, selector string, input io.Reader, outpu
 		return zapwire.Serve(ctx, conn, peer, zapwire.ServerConfig{
 			Unbound: true, Peer: selector,
 			ProbeReservation: func(probe zaptx.Probe) (bool, error) {
-				_, present, err := amqhome.ReadZapSlotIndex(probe.Env)
+				_, present, err := zapslot.ReadIndex(probe.Env)
 				return present, err
 			},
 		})
