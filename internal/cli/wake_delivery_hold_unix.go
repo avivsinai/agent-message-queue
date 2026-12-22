@@ -5,6 +5,7 @@ package cli
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -155,10 +156,21 @@ func inspectWakePiBridgeHold(root, handle string, now time.Time) *wakeDeliveryHo
 		h.Release = "Selecting a model in pi or restarting the seat releases this hold."
 		h.Remedy = "Select a model in pi. AMQ wake rechecks the bridge automatically."
 	}
-	if dec.branch == "bridge_busy" {
+	switch dec.branch {
+	case "bridge_busy":
 		h.Event = "bridge_busy"
-		h.Cause = wakePiBridgeLegacyBusyReason
-		h.Release = "After Pi finishes its current turn, the wake retries the bridge."
+		h.Cause = "pi is in a turn; mail is delivered when the turn ends"
+		h.Release = "After pi finishes its current turn, the wake retries the bridge within 22 seconds of the refusal."
+		h.Remedy = "Run in that seat to read mail now: amq drain --me " + handle + " --for-turn"
+	case "owner_proof_failed":
+		h.Event = "bridge_owner_mismatch"
+		ownerPID := 0
+		if owner != nil {
+			ownerPID = owner.PID
+		}
+		h.Cause = fmt.Sprintf("another pi program owns this handle's live bridge: bridge pid %d, wake owner pid %d", facts.Liveness.PID, ownerPID)
+		h.Release = "Close one of the two programs that use this handle; the remaining bridge and wake must have the same owner."
+		h.Remedy = "Close one of the two programs. In the intended seat, read mail now with: amq drain --me " + handle + " --for-turn"
 	}
 	if !since.IsZero() && !since.After(now.Add(wakeDialogRecheck)) {
 		age := max(int64(now.Sub(since).Seconds()), 0)
@@ -169,8 +181,15 @@ func inspectWakePiBridgeHold(root, handle string, now time.Time) *wakeDeliveryHo
 }
 
 func inspectOpsPiBridgeDelivery(root, handle string, now time.Time) *wakeDoorbellDelivery {
-	if inspectWakePiBridgeHold(root, handle, now) != nil {
-		return nil
+	if hold := inspectWakePiBridgeHold(root, handle, now); hold != nil {
+		return &wakeDoorbellDelivery{
+			State:      "held",
+			ObservedAt: hold.OpenedAt,
+			AgeSource:  "oldest_unread",
+			AgeSeconds: hold.AgeSeconds,
+			Summary:    hold.Cause + "; " + hold.Remedy,
+			Inspect:    "amq wake check --me " + handle,
+		}
 	}
 	return inspectWakePiBridgeDelivery(root, handle, now)
 }

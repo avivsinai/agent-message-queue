@@ -506,6 +506,7 @@ func TestWakePiBridgeBusyRefusalHoldsAcrossTicks(t *testing.T) {
 	for _, hold := range []time.Duration{15 * time.Second, 0} {
 		h := newWakePiBridgeHarness(t)
 		h.capableBridge()
+		h.live.BridgeRevision = 13
 		h.cfg.settings.inputMaxHold = hold
 		h.bridgeDecision = "refused"
 		h.deliverPending()
@@ -519,6 +520,33 @@ func TestWakePiBridgeBusyRefusalHoldsAcrossTicks(t *testing.T) {
 			h.respond()
 			h.advance(2 * time.Second)
 		}
+	}
+}
+
+// A host-deliver bridge can refuse busy at the newest revision. The refusal
+// stays held until the retry is due, then a fresh claim types nothing.
+func TestWakePiBridgeNewestBusyRefusalRetriesAndAccepts(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	h.capableBridge()
+	h.live.BridgeRevision = 13
+	h.bridgeDecision = "refused"
+	h.deliverPending()
+	h.presentViaBridge()
+	first := h.publishedRequests()
+	if len(first) != 1 {
+		t.Fatalf("initial requests = %v", first)
+	}
+	facts := h.cfg.piBridgeDoorbellFacts(h.cfg.cohortIDs, h.now)
+	if got := decidePiBridge(facts); got.action != piBridgeActionUncertainHold || got.branch != "bridge_busy" {
+		t.Fatalf("busy refusal = %+v", got)
+	}
+	h.advance(22 * time.Second)
+	h.deliver()
+	h.bridgeDecision = "claimed"
+	h.respond()
+	h.deliver()
+	if got := h.typedChunks(); len(got) != 0 {
+		t.Fatalf("busy retry typed into the terminal: %q", got)
 	}
 }
 

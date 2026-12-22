@@ -299,10 +299,9 @@ func decidePiBridge(f piBridgeFacts) piBridgeDecision {
 			if f.RunningTurn {
 				return piBridgeDecision{action: piBridgeActionBusyHold, branch: "bridge_turn_running", detail: "pi's doorbell turn is still running"}
 			}
-			if liveVerified && f.Liveness.BridgeRevision < wakePiBridgeBusyRevision &&
-				active.Decision == "refused" && active.DecisionReason == wakePiBridgeLegacyBusyReason {
-				// The refusal is final for its attempt. The next ask gives an
-				// older bridge a chance to deliver once its current turn ends.
+			if liveVerified && active.Decision == "refused" && active.DecisionReason == wakePiBridgeLegacyBusyReason {
+				// The refusal is final for its attempt. The next ask gives a
+				// host-deliver bridge a chance to deliver once its turn ends.
 				if active.RetryBusyDue {
 					return piBridgeDecision{action: piBridgeActionRetryBusy, branch: "bridge_busy"}
 				}
@@ -1249,10 +1248,16 @@ func (cfg *wakeConfig) holdPiBridgeUncertain(output wakePayload, files map[strin
 }
 
 func piBridgeUncertainHoldNotice(me, holdCause string) string {
-	if holdCause == "bridge_not_ready" {
+	switch holdCause {
+	case "bridge_not_ready":
 		return "pi has no active model yet; select a model in pi to release this hold"
+	case "bridge_busy":
+		return "pi is in a turn; mail is delivered when the turn ends. Run in that seat to read it now: amq drain --me " + me + " --for-turn."
+	case "owner_proof_failed":
+		return "another pi program owns this handle's live bridge; no doorbell reaches the wake's seat until one program closes. Check both PIDs with amq wake check --me " + me + " --json. Run in the intended seat to read mail now: amq drain --me " + me + " --for-turn."
+	default:
+		return wakePiBridgeUncertainCause + ". Run in that seat: amq drain --me " + me + " --for-turn."
 	}
-	return wakePiBridgeUncertainCause + ". Run in that seat: amq drain --me " + me + " --for-turn."
 }
 
 // piBridgeAttemptAccounting advances the cohort's cadence and budget for

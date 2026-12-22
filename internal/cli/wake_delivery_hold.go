@@ -47,9 +47,9 @@ const (
 	senderHoldView
 )
 
-// wakeDoorbellDelivery describes positive, generation-bound pi-bridge
-// doorbell delivery evidence for the seat's live bridge and unread cohort.
-// State is "queued", "claimed", or "turn_running".
+// wakeDoorbellDelivery describes pi-bridge doorbell delivery evidence for
+// the seat's live bridge and unread cohort. State is "queued", "claimed",
+// "turn_running", or "held". Held carries a cause and remedy, not proof of work.
 type wakeDoorbellDelivery struct {
 	State      string `json:"state"`
 	AttemptID  string `json:"attempt_id,omitempty"`

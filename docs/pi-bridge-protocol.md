@@ -665,7 +665,11 @@ fixed doorbell line once as the operator signal.
   or, when that time is unavailable, the last valid turn update (`turn_updated`).
   A displaced
   generation, dropped follow-up, stale heartbeat, or unrelated cohort never
-  keeps a positive queue indication.
+  keeps a positive queue indication. A delivery hold is reported separately
+  as `held`, with its cause, remedy, and oldest unread age in `summary`; it is
+  not active delivery work. A busy host bridge names the current turn, and a
+  bridge whose process differs from the wake owner names both PIDs and the
+  need to close one of the two programs.
 - **Mailbox and owner.** An ownerless wake asks the live bridge serving its
   root and handle and logs `branch=bridge_by_mailbox`. A wake with a recorded
   owner verifies that process's identity before asking the bridge.

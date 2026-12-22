@@ -5,6 +5,7 @@ package cli
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
@@ -188,6 +190,98 @@ func TestPiBridgeNotReadyHoldAndStaleHeartbeat(t *testing.T) {
 
 // Review of the unsynced liveness write: power loss can leave bridge.liveness
 // empty, and a seat that restarted as another harness was held for good.
+// Two live programs can use one handle: a healthy bridge in one process does
+// not mean that its mail can reach the wake owner's seat in another process.
+func TestPiBridgeOwnerMismatchNamesBothProgramsAndUnreadAge(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	const (
+		bridgePID, ownerPID = 1111, 2222
+		bootID              = "11111111-1111-1111-1111-111111111111"
+	)
+	identity, err := json.Marshal(agentidentity.New(h.cfg.me, harness.Pi, "", h.now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(agentidentity.Path(h.root, h.cfg.me), identity, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writePiBridgeLivenessFile(t, h.root, h.cfg.me, bridgePID, "bridge-generation", 13, true, h.now, "1111.000000000")
+	owner := &wakeOwner{PID: ownerPID, ProcessStart: "2222.000000000", BootID: bootID, SessionID: 2222}
+	target := mustNewWakeTargetForTest(t, h.root, h.cfg.me, os.Args[0], []string{"wake-test"})
+	target.Owner = owner
+	digest, err := wakeTargetDigest(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetData, err := json.Marshal(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wakeTargetPath(h.root, h.cfg.me), targetData, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := writeWakeLockForTest(t, h.root, h.cfg.me, wakeLock{
+		PID: ownerPID, ProcessStart: "2222.000000000", BootID: bootID,
+		WakeMode: wakeOwnerWakeMode, TargetDigest: digest, Generation: "owner-generation",
+		OwnerSchema: wakeOwnerLockSchema, Owner: owner,
+	})
+	if err := os.Chmod(lockPath, wakeOwnerLockFileMode); err != nil {
+		t.Fatal(err)
+	}
+	writeWakeAppliedForTest(t, h.root, wakeSettingsAppliedFile{
+		Generation: "owner-generation", Doorbell: wakeChannelTyped,
+	})
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		token := fmt.Sprintf("%d.000000000", pid)
+		return wakeProcessInfo{PID: pid, Running: true, StartToken: token, BootID: bootID, Executable: "amq"}
+	})
+	oldest := h.now.Add(-150 * time.Minute)
+	for i := 0; i < 70; i++ {
+		path := filepath.Join(fsq.AgentInboxNew(h.root, h.cfg.me), fmt.Sprintf("mail-%02d.md", i))
+		if err := os.WriteFile(path, []byte("unread"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		at := h.now.Add(-time.Minute)
+		if i == 0 {
+			at = oldest
+		}
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insp := inspectWakeHolds(h.root, h.cfg.me, h.now, recipientHoldView)
+	if insp.delivery == nil {
+		t.Fatal("owner mismatch produced no delivery hold")
+	}
+	hold := insp.delivery
+	if hold.Event != "bridge_owner_mismatch" || hold.AgeSeconds == nil || *hold.AgeSeconds != 9000 ||
+		!strings.Contains(hold.Cause, "bridge pid 1111, wake owner pid 2222") ||
+		!strings.Contains(hold.Remedy, "Close one of the two programs") ||
+		!strings.Contains(hold.Remedy, "amq drain --me codex --for-turn") {
+		t.Fatalf("owner mismatch hold = %+v", hold)
+	}
+	_, warning := inspectWakeHolds(h.root, h.cfg.me, h.now, senderHoldView).senderText(h.cfg.me)
+	if !strings.Contains(warning, "bridge pid 1111, wake owner pid 2222") || strings.Contains(warning, "does not answer") {
+		t.Fatalf("sender warning = %q", warning)
+	}
+	out, err := captureStdout(t, func() error {
+		return writeWakeCheckText(wakeCheckResult{Agent: h.cfg.me, HealthStatus: wakeHealthHealthy, DeliveryHold: hold})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"Notification loop: healthy", "bridge pid 1111, wake owner pid 2222", "Close one of the two programs"} {
+		if !strings.Contains(out, text) {
+			t.Fatalf("wake check lacks %q:\n%s", text, out)
+		}
+	}
+	delivery := inspectOpsPiBridgeDelivery(h.root, h.cfg.me, h.now)
+	if delivery == nil || delivery.State != "held" || delivery.AgeSeconds == nil || *delivery.AgeSeconds != 9000 ||
+		!strings.Contains(delivery.Summary, "Close one of the two programs") {
+		t.Fatalf("doctor delivery = %+v", delivery)
+	}
+}
+
 func TestStaleUnreadableLivenessGivesNoBridgeHold(t *testing.T) {
 	h := newWakePiBridgeHarness(t)
 	dir := filepath.Join(h.root, "agents", h.cfg.me, "extensions", "pi-bridge")
