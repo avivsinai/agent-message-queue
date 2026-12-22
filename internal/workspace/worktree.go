@@ -179,10 +179,6 @@ func runWorktreeGit(ctx context.Context, projectRoot string, args ...string) ([]
 	return runWorktreeGitWithCancellation(ctx, projectRoot, gitWorkspaceConfig, false, args...)
 }
 
-func runWorktreeGitPrepared(ctx context.Context, projectRoot string, overrides []string, args ...string) ([]byte, error) {
-	return runWorktreeGitWithOverrides(ctx, projectRoot, gitWorkspaceConfig, false, overrides, args...)
-}
-
 func runWorktreeGitWithCancellation(ctx context.Context, projectRoot string, mode gitConfigMode, finishOnCancel bool, args ...string) ([]byte, error) {
 	overrides, err := worktreeFilterOverrides(ctx, projectRoot)
 	if err != nil {
@@ -516,10 +512,6 @@ func sameWorktreePath(left, right string) bool {
 }
 
 func observeWorktree(ctx context.Context, projectRoot string, record gitWorktreeRecord, path string) (WorktreeFacts, error) {
-	return observeWorktreePrepared(ctx, projectRoot, record, path, nil)
-}
-
-func observeWorktreePrepared(ctx context.Context, projectRoot string, record gitWorktreeRecord, path string, overrides []string) (WorktreeFacts, error) {
 	// Keep the canonical declaration as the comparison anchor. If the path
 	// changes after validation, its differently rooted identity must fail.
 	project, err := worktreeGitIdentity(ctx, projectRoot)
@@ -540,7 +532,7 @@ func observeWorktreePrepared(ctx context.Context, projectRoot string, record git
 	} else if err := verifyLinkedWorktreeIdentity(path, actual); err != nil {
 		return WorktreeFacts{}, err
 	}
-	commit, err := runWorktreeGitPrepared(ctx, path, overrides, "rev-parse", "HEAD")
+	commit, err := runWorktreeGit(ctx, path, "rev-parse", "HEAD")
 	if err != nil {
 		return WorktreeFacts{}, gitStateError("worktree_identity_unreadable", err, "cannot identify worktree HEAD: %v")
 	}
@@ -548,7 +540,7 @@ func observeWorktreePrepared(ctx context.Context, projectRoot string, record git
 	if !validWorktreeCommit(value) {
 		return WorktreeFacts{}, worktreeError("worktree_identity_unreadable", "worktree HEAD is not a full commit")
 	}
-	status, err := runWorktreeGitPrepared(ctx, path, overrides, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "--no-optional-locks", "status", "--ignore-submodules=all", "--porcelain", "--untracked-files=all")
+	status, err := runWorktreeGit(ctx, path, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "--no-optional-locks", "status", "--ignore-submodules=all", "--porcelain", "--untracked-files=all")
 	if err != nil {
 		return WorktreeFacts{}, gitStateError("worktree_identity_unreadable", err, "cannot observe worktree status: %v")
 	}
@@ -677,8 +669,8 @@ func worktreeAdminReference(adminDir, name string) (string, error) {
 	return filepath.Clean(path), nil
 }
 
-func worktreeIgnoreState(ctx context.Context, projectRoot, declared string, overrides []string) (bool, error) {
-	_, err := runWorktreeGitPrepared(ctx, projectRoot, overrides, "check-ignore", "--quiet", "--", declared)
+func worktreeIgnoreState(ctx context.Context, projectRoot, declared string) (bool, error) {
+	_, err := runWorktreeGit(ctx, projectRoot, "check-ignore", "--quiet", "--", declared)
 	if err == nil {
 		return true, nil
 	}
@@ -688,8 +680,8 @@ func worktreeIgnoreState(ctx context.Context, projectRoot, declared string, over
 	return false, gitStateError("worktree_identity_unreadable", err, "cannot check worktree ignore state: %v")
 }
 
-func defaultWorktreeBase(ctx context.Context, projectRoot string, overrides []string) (string, error) {
-	raw, err := runWorktreeGitPrepared(ctx, projectRoot, overrides, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+func defaultWorktreeBase(ctx context.Context, projectRoot string) (string, error) {
+	raw, err := runWorktreeGit(ctx, projectRoot, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
 	if err == nil {
 		ref := strings.TrimSpace(string(raw))
 		if ref == "" || !utf8.ValidString(ref) {
@@ -717,13 +709,6 @@ func Prepare(ctx context.Context, projectRoot string, declaration *WorktreeDecla
 	if err != nil {
 		return WorktreePlan{}, err
 	}
-	// One Prepare is a consistent read operation. Read its filter configuration
-	// once and pass the same neutralizing overrides to each Git read instead of
-	// repeating an identical config subprocess for every observation.
-	overrides, err := worktreeFilterOverrides(ctx, root)
-	if err != nil {
-		return WorktreePlan{}, err
-	}
 	records, err := worktreeRegistry(ctx, root)
 	if err != nil {
 		return WorktreePlan{}, err
@@ -732,7 +717,7 @@ func Prepare(ctx context.Context, projectRoot string, declaration *WorktreeDecla
 	if relErr != nil {
 		return WorktreePlan{}, worktreeError("worktree_outside_project", "cannot relate the canonical path to the project")
 	}
-	ignored, err := worktreeIgnoreState(ctx, root, relative, overrides)
+	ignored, err := worktreeIgnoreState(ctx, root, relative)
 	if err != nil {
 		return WorktreePlan{}, err
 	}
@@ -753,7 +738,7 @@ func Prepare(ctx context.Context, projectRoot string, declaration *WorktreeDecla
 				return WorktreePlan{}, worktreeError("worktree_branch_already_checked_out", "branch %s is also checked out at %s", record.Branch, other.Path)
 			}
 		}
-		facts, err := observeWorktreePrepared(ctx, root, *record, path, overrides)
+		facts, err := observeWorktree(ctx, root, *record, path)
 		if err != nil {
 			return WorktreePlan{}, err
 		}
@@ -766,17 +751,17 @@ func Prepare(ctx context.Context, projectRoot string, declaration *WorktreeDecla
 	}
 	base := declaration.Base
 	if base == "" {
-		base, err = defaultWorktreeBase(ctx, root, overrides)
+		base, err = defaultWorktreeBase(ctx, root)
 		if err != nil {
 			return WorktreePlan{}, err
 		}
 	}
-	commit, err := runWorktreeGitPrepared(ctx, root, overrides, "rev-parse", "--verify", "--end-of-options", base+"^{commit}")
+	commit, err := runWorktreeGit(ctx, root, "rev-parse", "--verify", "--end-of-options", base+"^{commit}")
 	if err != nil || !validWorktreeCommit(strings.TrimSpace(string(commit))) {
 		return WorktreePlan{}, worktreeError("worktree_base_unresolved", "cannot resolve base %q to a commit", base)
 	}
 	baseCommit := strings.TrimSpace(string(commit))
-	date, err := runWorktreeGitPrepared(ctx, root, overrides, "show", "-s", "--no-show-signature", "--format=%cI", baseCommit)
+	date, err := runWorktreeGit(ctx, root, "show", "-s", "--no-show-signature", "--format=%cI", baseCommit)
 	if err != nil {
 		return WorktreePlan{}, gitStateError("worktree_identity_unreadable", err, "cannot read the base commit date: %v")
 	}
