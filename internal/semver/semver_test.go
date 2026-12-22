@@ -2,6 +2,39 @@ package semver
 
 import "testing"
 
+func TestCompare(t *testing.T) {
+	for _, tc := range []struct {
+		first, second string
+		want          int
+		ok            bool
+	}{
+		{"1.2.3", "v1.2.3", 0, true},
+		{"v1.2.3-alpha", "v1.2.4+build", -1, true},
+		{"v1.2", "v1.2.3", 0, false},
+		{"dev", "v1.2.3", 0, false},
+	} {
+		got, ok := Compare(tc.first, tc.second)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("Compare(%q, %q) = (%d, %v), want (%d, %v)", tc.first, tc.second, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestNormalize(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{" 1.2.3 ", "v1.2.3"},
+		{"v1.2.3", "v1.2.3"},
+		{"dev", "dev"},
+		{"1foo", "v1foo"},
+		{"-1.2.3", "-1.2.3"},
+		{"", ""},
+	} {
+		if got := Normalize(tc.raw); got != tc.want {
+			t.Errorf("Normalize(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
+
 func TestParseAndCompareCore(t *testing.T) {
 	parse := []struct {
 		raw string
