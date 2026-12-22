@@ -41,21 +41,53 @@ type shutdownEvent struct {
 	SessionGeneration string `json:"session_generation"`
 }
 
-// Shutdown conditionally stops the live bridge generation. The bridge writes
-// terminal evidence before it invokes pi's native shutdown. An absent or
-// unreadable terminal record is indeterminate, never a reason to close.
-func Shutdown(ctx context.Context, root, handle string, deadline time.Time) ShutdownResult {
-	dir := bridgeDir{dir: bridgePath(root, handle, piWire), names: piWire}
-	live := dir.liveness(time.Now())
+// ShutdownPreflight reports the refusals that the bridge's heartbeat already
+// shows, without sending a request, and the bridge process that would answer.
+// A busy turn and an editor draft are not in the heartbeat; only the bridge
+// can refuse those, at dispatch.
+func ShutdownPreflight(root, handle string) (int, ShutdownResult) {
+	live, result := shutdownBridge(root, handle)
+	if result.Reason != "" {
+		return 0, result
+	}
+	if live.surface != "tui" {
+		return 0, ShutdownResult{Reason: "stop_preconditions_unproven", Err: fmt.Errorf("pi for %s has no terminal session; conditional shutdown needs the pi TUI", handle)}
+	}
+	if live.openPrompts != 0 {
+		return 0, ShutdownResult{Reason: "seat_waits_on_dialog", Err: fmt.Errorf("an extension prompt is open in the pi seat %s", handle)}
+	}
+	return live.pid, ShutdownResult{}
+}
+
+// shutdownBridge returns the live bridge that can take a conditional shutdown.
+func shutdownBridge(root, handle string) (livenessState, ShutdownResult) {
+	live := liveBridgeForHandle(root, handle, time.Now())
 	if !live.live {
-		return ShutdownResult{Reason: "stop_indeterminate", Err: fmt.Errorf("pi bridge for %s is not live (%s)", handle, live.reason)}
+		return live, ShutdownResult{Reason: "stop_indeterminate", Err: fmt.Errorf("pi bridge for %s is not live (%s)", handle, live.reason)}
 	}
 	if live.revision < ShutdownBridgeRevision {
-		return ShutdownResult{Reason: "stop_preconditions_unproven", Err: fmt.Errorf("pi bridge for %s is revision %d; conditional shutdown needs revision %d", handle, live.revision, ShutdownBridgeRevision)}
+		return live, ShutdownResult{Reason: "stop_preconditions_unproven", Err: fmt.Errorf("pi bridge for %s is revision %d; conditional shutdown needs revision %d", handle, live.revision, ShutdownBridgeRevision)}
 	}
 	if !validGeneration(live.gen) {
-		return ShutdownResult{Reason: "stop_indeterminate", Err: fmt.Errorf("pi bridge for %s has no valid session generation", handle)}
+		return live, ShutdownResult{Reason: "stop_indeterminate", Err: fmt.Errorf("pi bridge for %s has no valid session generation", handle)}
 	}
+	return live, ShutdownResult{}
+}
+
+// Shutdown conditionally stops the live generation of the bridge process pid,
+// which the caller proved to be the seat's. Another process that took over the
+// bridge since then gets no request. The bridge writes
+// terminal evidence before it invokes pi's native shutdown. An absent or
+// unreadable terminal record is indeterminate, never a reason to close.
+func Shutdown(ctx context.Context, root, handle string, pid int, deadline time.Time) ShutdownResult {
+	live, result := shutdownBridge(root, handle)
+	if result.Reason != "" {
+		return result
+	}
+	if live.pid != pid {
+		return ShutdownResult{Reason: "stale_epoch", Err: fmt.Errorf("the live pi bridge for %s is now process %d, not the verified process %d; retry", handle, live.pid, pid)}
+	}
+	dir := bridgePath(root, handle, piWire)
 	ref, err := newShutdownRef()
 	if err != nil {
 		return ShutdownResult{Reason: "stop_indeterminate", Err: err}
@@ -66,11 +98,11 @@ func Shutdown(ctx context.Context, root, handle string, deadline time.Time) Shut
 	if err != nil {
 		return ShutdownResult{Reason: "stop_indeterminate", Err: err}
 	}
-	if err := writeAtomicNew(bridgeRequestPath(dir.dir, ref), payload); err != nil {
+	if err := writeAtomicNew(bridgeRequestPath(dir, ref), payload); err != nil {
 		return ShutdownResult{Reason: "stop_indeterminate", Err: err}
 	}
 	for {
-		result := readShutdown(dir.dir, ref, live.gen)
+		result := readShutdown(dir, ref, live.gen)
 		if result.Done || result.Reason != "" {
 			return result
 		}
