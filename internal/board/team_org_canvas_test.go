@@ -495,10 +495,12 @@ click(current.container.querySelector('[data-team-org-mode="list"]'));
 assert(current.container.classList.contains("is-list") && !current.list.hidden, "List mode did not reveal its server table");
 click(current.listRows[0]);
 assert(current.panelBody.children.includes(current.article) && !current.home.children.includes(current.article), "List row did not move the original article into the panel");
+current.panel.scrollTop = 100;
 click(current.listFilters[1]);
 assert(current.listRows[0].hidden && !current.listRows[1].hidden && current.listFilters[1].getAttribute("aria-pressed") === "true", "Needs a look filter did not select its rows");
 click(current.listRows[1]);
 assert(current.panelBody.children.includes(current.article) && current.coderAgent.getAttribute("aria-current") === "true", "filtered coder row did not select the original coder in the same panel");
+assert(current.panel.scrollTop === 100, "selecting another seat in the same panel reset scrollTop");
 // Review finding: List opener state and Close focus stay on the visible List button.
 const listCoderButton = current.listRows[1].querySelector("[data-team-list-open]");
 assert(listCoderButton.getAttribute("aria-expanded") === "true", "List row left its visible button collapsed");
@@ -506,6 +508,10 @@ click(current.close);
 assert(document.activeElement === listCoderButton, "Close returned focus to the hidden Canvas button");
 click(current.container.querySelector('[data-team-org-mode="canvas"]'));
 assert(current.list.hidden, "Canvas mode left the flat List visible");
+click(current.tree.querySelector(".team-org-leads").querySelector("[data-team-org-open]"));
+current.panel.scrollTop = 100;
+click(current.tree.querySelector(".team-org-root").querySelector("[data-team-org-open]"));
+assert(current.panelBody.children.includes(current.coordinator) && current.panel.scrollTop === 0, "opening a different panel kept the old scrollTop: " + current.panel.scrollTop);
 `
 	harness = strings.Replace(harness, "SCRIPT", strconv.Quote(string(js)), 1)
 	cmd := exec.Command(node, "-")

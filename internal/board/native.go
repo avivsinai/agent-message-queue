@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 )
 
 // ClaudeListBinding is an explicit project-local grant to acquire one list.
@@ -186,7 +188,7 @@ func nativeAlias(source string, item Item) (string, bool) {
 	}
 	switch source {
 	case "beads":
-		if item.Ref.Kind != RefBead || !beadShapeRe.MatchString(item.Ref.ID) {
+		if item.Ref.Kind != RefBead || !boardcontract.IsBeadID(item.Ref.ID) {
 			return "", false
 		}
 	case "codex-goals":

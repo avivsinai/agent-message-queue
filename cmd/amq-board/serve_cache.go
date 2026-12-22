@@ -43,6 +43,8 @@ type serveSnapshot struct {
 	historyJournalStamp  historyViewStamp
 	historyDocumentValid bool
 	historyPublication   *edge.HistoryPublishAttempt
+	historyPass          *edge.HistoryPass
+	historyVerifiedAt    time.Time
 	historySnapshot      *boardusage.HistoryViewSnapshot
 	historyUnavailable   bool
 	historyProblem       string
@@ -104,19 +106,11 @@ func historyPublicationStamp(store edge.HistoryViewPersistence) (historyViewStam
 	return historyViewStamp{present: true, size: size, mtime: mtime}, nil
 }
 
-func readHistoryPublication(store edge.HistoryViewPersistence) (*edge.HistoryPublishAttempt, error) {
+func readHistoryJournal(store edge.HistoryViewPersistence) (edge.Journal, error) {
 	if store == nil {
-		return nil, nil
+		return edge.Journal{}, nil
 	}
-	journal, err := store.LoadJournal()
-	if err != nil {
-		return nil, err
-	}
-	if journal.HistoryPublish == nil {
-		return nil, nil
-	}
-	status := *journal.HistoryPublish
-	return &status, nil
+	return store.LoadJournal()
 }
 
 func (c *serveSnapshot) historyMatches() bool {
@@ -245,43 +239,79 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		err = evidenceErr
 	}
 	if c.history != nil {
-		store, stamp, historyErr := c.currentHistoryView()
+		store, stamp, docErr := c.currentHistoryView()
 		var snapshot *boardusage.HistoryViewSnapshot
-		if historyErr == nil && c.historyChecked && c.historyDocumentValid && stamp == c.historyStamp {
+		if docErr == nil && c.historyChecked && c.historyDocumentValid && stamp == c.historyStamp {
 			snapshot = c.historySnapshot
-		} else if historyErr == nil {
-			snapshot, historyErr = loadHistoryView(store)
+		} else if docErr == nil {
+			snapshot, docErr = loadHistoryView(store)
 		}
-		c.historyDocumentValid = historyErr == nil && store != nil
+		c.historyDocumentValid = docErr == nil && store != nil
 		// Keep the last verified document when a later read fails. A missing
 		// document without an error remains a distinct, empty reading state.
-		if historyErr == nil {
+		if docErr == nil {
 			c.historySnapshot = snapshot
+			if snapshot == nil {
+				c.historyVerifiedAt = time.Time{}
+			}
 		}
-		if historyErr != nil && snapshot == nil {
+		if docErr != nil && snapshot == nil {
 			snapshot = c.historySnapshot
 			if snapshot == nil {
 				snapshot = c.model.MachineHistoryData
 			}
 		}
-		publication, publicationErr := readHistoryPublication(store)
+		journal, publicationErr := readHistoryJournal(store)
+		var publication *edge.HistoryPublishAttempt
+		var pass *edge.HistoryPass
 		if publicationErr == nil && store != nil {
+			publication = journal.HistoryPublish
+			pass = journal.History
 			c.historyPublication = publication
-		} else if publication == nil {
+			c.historyPass = pass
+		} else {
 			publication = c.historyPublication
+			pass = c.historyPass
+		}
+		if docErr == nil && publicationErr == nil && snapshot != nil && store != nil && publication != nil {
+			if publication.ErrorCode == "" {
+				c.historyVerifiedAt = publication.At
+			} else if publication.VerifiedAt != nil {
+				c.historyVerifiedAt = *publication.VerifiedAt
+			}
+		}
+		if snapshot != nil && (pass != nil || (!c.historyVerifiedAt.IsZero() && c.historyVerifiedAt.After(snapshot.SourceTime))) {
+			joined := *snapshot
+			if pass != nil {
+				joined.Pass = pass
+			}
+			if !c.historyVerifiedAt.IsZero() && c.historyVerifiedAt.After(joined.SourceTime) {
+				joined.SourceTime = c.historyVerifiedAt
+			}
+			snapshot = &joined
 		}
 		if modelCostErr != nil {
 			// Exact task cost is an optional projection. Its read failure must
 			// not discard a valid, independently published Usage history view.
 			logf("task cost history unavailable: %v", modelCostErr)
 		}
-		historyErr = errors.Join(historyErr, publicationErr)
+		historyErr := errors.Join(docErr, publicationErr)
 		c.historyUnavailable = historyErr != nil
-		model = applyHistoryView(model, snapshot, historyErr)
+		// historyVerifiedAt anchors the shallow snapshot copy at the last
+		// healthy publication read alongside a valid document, so a failed
+		// document write, corrupt document read, or failed journal read keeps
+		// that verified idle window instead of reverting to an hours-old
+		// view.json source_time. A failed document read still marks the model
+		// failed before applying publication metadata so a newer journal cannot
+		// advance past historyVerifiedAt.
+		model = applyHistoryView(model, snapshot, docErr)
 		if publication != nil {
 			model = board.WithMachineHistoryPublication(model, publication.At, publication.ErrorCode)
 		} else {
 			model = board.WithMachineHistoryPublication(model, time.Time{}, "")
+		}
+		if docErr == nil && publicationErr != nil {
+			model = board.WithMachineHistoryStatus(model, model.UsageState != board.UsageOff, true)
 		}
 		c.historyChecked = store != nil
 		c.historyStamp = stamp

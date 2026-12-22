@@ -14,10 +14,10 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
+	"github.com/avivsinai/agent-message-queue/internal/zapworktree"
 )
 
 // TestZapPrepareWorktreesStagesDetached builds a real worktree export and stages
@@ -72,18 +72,18 @@ func TestZapPrepareWorktreesStagesDetached(t *testing.T) {
 		}
 	}
 
-	common, err := workspace.ZapGitCommonDir(context.Background(), dst)
+	common, err := zapworktree.ZapGitCommonDir(context.Background(), dst)
 	if err != nil {
 		t.Fatalf("common dir: %v", err)
 	}
 	stageRoot := filepath.Join(common, "amq-zap-stage-testtx")
-	prepared, err := workspace.ZapPrepareWorktrees(context.Background(), dst, artifact, stageRoot)
+	prepared, err := zapworktree.ZapPrepareWorktrees(context.Background(), dst, artifact, stageRoot)
 	if err != nil {
 		t.Fatalf("prepare worktrees: %v", err)
 	}
 	// The export carries the main worktree plus the linked delta worktree; find
 	// the delta entry, which is the one with a committed dirty file.
-	var pw workspace.ZapPreparedWorktree
+	var pw zapworktree.ZapPreparedWorktree
 	found := false
 	for _, p := range prepared {
 		if strings.Contains(p.Entry.Path, "delta") {
@@ -111,7 +111,7 @@ func TestZapPrepareWorktreesStagesDetached(t *testing.T) {
 		t.Fatalf("staged worktree is not detached: %s", out)
 	}
 	// The dirty file's content digest matches the staged worktree's files.
-	digest, err := workspace.DigestWorktreeFiles(pw.Entry)
+	digest, err := zapworktree.DigestWorktreeFiles(pw.Entry)
 	if err != nil {
 		t.Fatalf("digest: %v", err)
 	}
@@ -172,11 +172,11 @@ func testRealPreparerWorktreeReplacement(t *testing.T, switchBranch bool) {
 	if code := run([]string{"worktree", "export", "--repo", src, "--worktree", filepath.Join(base, "source-delta"), artifact}); code != 0 {
 		t.Fatal("worktree export failed")
 	}
-	entries, err := workspace.ZapReadWorktreeArtifact(artifact)
+	entries, err := zapworktree.ZapReadWorktreeArtifact(artifact)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var incoming *workspace.ZapWorktreeEntry
+	var incoming *zapworktree.ZapWorktreeEntry
 	for i := range entries {
 		if entries[i].Branch == "side" {
 			incoming = &entries[i]
@@ -191,17 +191,17 @@ func testRealPreparerWorktreeReplacement(t *testing.T, switchBranch bool) {
 	if out, err := zapTestGit("-C", parked, "worktree", "move", filepath.Join(base, "parked-delta"), target); err != nil {
 		t.Fatalf("move parked worktree: %v\n%s", err, out)
 	}
-	beforeContent, beforeIndex, err := workspace.ZapInspectWorktreeAgainst(context.Background(), target, incoming.IndexTree, incoming.IndexTree)
+	beforeContent, beforeIndex, err := zapworktree.ZapInspectWorktreeAgainst(context.Background(), target, incoming.IndexTree, incoming.IndexTree)
 	if err != nil || beforeIndex == "" || beforeIndex == "absent" {
 		t.Fatalf("parked identity %q/%q: %v", beforeContent, beforeIndex, err)
 	}
-	beforeCommon, err := workspace.ZapGitCommonDir(context.Background(), target)
+	beforeCommon, err := zapworktree.ZapGitCommonDir(context.Background(), target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	beforeAdmin := workspace.ZapWorktreeAdminDir(target)
+	beforeAdmin := zapworktree.ZapWorktreeAdminDir(target)
 	slotRootPlaceholder := filepath.Join(parked, "queue")
-	beforeBranch, err := workspace.ZapWorktreeBranchOld(context.Background(), target, incoming.Branch)
+	beforeBranch, err := zapworktree.ZapWorktreeBranchOld(context.Background(), target, incoming.Branch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +222,7 @@ func testRealPreparerWorktreeReplacement(t *testing.T, switchBranch bool) {
 	if code := run([]string{"worktree", "export", "--repo", parked, "--worktree", target, retainedWorktree}); code != 0 {
 		t.Fatal("retained worktree export failed")
 	}
-	retainedEntries, err := workspace.ZapReadWorktreeArtifact(retainedWorktree)
+	retainedEntries, err := zapworktree.ZapReadWorktreeArtifact(retainedWorktree)
 	if err != nil || len(retainedEntries) != 1 {
 		t.Fatalf("retained entries: %d, %v", len(retainedEntries), err)
 	}

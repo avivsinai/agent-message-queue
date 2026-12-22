@@ -10,8 +10,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 // StateFile describes one durable file in a batch.
@@ -169,7 +167,7 @@ func guardStateFile(root, base, dir, name string) (func(), error) {
 	if base == root && exemptStatePath(dir, name) {
 		return func() {}, nil
 	}
-	return zapfence.Guard(root)
+	return guardWrite(root)
 }
 
 // withStateDir opens root, creates the directories of rel below it without

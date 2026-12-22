@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1050,6 +1051,74 @@ func TestApplyPostCommitEvidenceFailureSkipsOutcomeReporting(t *testing.T) {
 	}
 }
 
+// Regression (post-merge audit of #2782): post-commit evidence collection
+// still happens before a lease-release failure is reported.
+func TestApplyLeaseReleaseFailureKeepsCollectedEvidence(t *testing.T) {
+	_, root := openTestRoot(t)
+	nonce := "abababab-abab-4bab-8bab-abababababab"
+	lease, err := AcquireLease(root, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lease.Release() })
+	if err := lease.LockHandles("claude"); err != nil {
+		t.Fatal(err)
+	}
+	conversationID := "cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd"
+	if err := WriteConversation(root, lease, ConversationRecord{
+		Version: ConversationVersion, Handle: "claude", State: CaptureReady, LaunchNonce: nonce,
+		Identity:          ConversationIdentity{Provider: ClaudeProvider, ID: conversationID},
+		ExecutionEvidence: &ConversationExecutionEvidence{Backend: "test", Profile: "test/test/v1", Outcome: OutcomeCreated, LaunchNonce: nonce, ConversationID: conversationID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := WriteEvidence(root, lease, EvidenceWriteRequest{Kind: EvidenceProviderCapture, Handle: "claude", ObservedAt: time.Now().UTC(), Payload: []byte(`{"provider":"claude"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := LoadConversation(root, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.EvidenceRefs = []string{ref.ID}
+	if err := WriteConversation(root, lease, record); err != nil {
+		t.Fatal(err)
+	}
+	result := ApplyResult{
+		Outcome: ApplyOutcomeApplied, Disposition: MutationCommitted,
+		Observations: []PrepareObservation{{Handle: "claude", ReasonCode: "execution_unconfirmed"}},
+	}
+	var returnErr error
+	lease.nonce = "other-nonce"
+	releaseApplyLease(lease, root, &result, &returnErr)
+	if returnErr != nil || result.ReasonCode != "lease_release_failed" || result.Disposition != MutationCommitted {
+		t.Fatalf("release failure = %+v, %v", result, returnErr)
+	}
+	if !reflect.DeepEqual(result.Evidence, []EvidenceRef{ref}) {
+		t.Fatalf("collected evidence = %+v, want %+v", result.Evidence, []EvidenceRef{ref})
+	}
+}
+
+func TestApplyEvidenceFailureKeepsLeaseReleaseError(t *testing.T) {
+	_, root := openTestRoot(t)
+	lease, err := AcquireLease(root, "abababab-abab-4bab-8bab-abababababab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldCollect := collectApplyEvidenceRefs
+	t.Cleanup(func() { collectApplyEvidenceRefs = oldCollect })
+	collectApplyEvidenceRefs = func(*fsq.DeliveryRoot, []string) ([]EvidenceRef, error) {
+		return nil, errors.New("forced evidence failure")
+	}
+	result := ApplyResult{Outcome: ApplyOutcomeApplied, Disposition: MutationCommitted}
+	var returnErr error
+	lease.nonce = "other-nonce"
+	releaseApplyLease(lease, root, &result, &returnErr)
+	if returnErr != nil || result.ReasonCode != "lease_release_failed" || !strings.Contains(result.FailureDetail, "launch lease is no longer held") || !strings.Contains(result.FailureDetail, "forced evidence failure") {
+		t.Fatalf("release plus evidence failure = %+v, %v", result, returnErr)
+	}
+}
+
 func TestApplyFinalPrepareFailureReturnsCommittedBinding(t *testing.T) {
 	request, dependencies, backend, done := committedRunnableApplyFixture(t)
 	adapterFor := dependencies.AdapterFor
@@ -1254,7 +1323,7 @@ func TestReleaseApplyLeaseKeepsCommittedResult(t *testing.T) {
 			}
 			result := ApplyResult{Outcome: "applied", Disposition: tt.disposition, BindingGeneration: "gen-1"}
 			returnErr := tt.bodyErr
-			releaseApplyLease(lease, &result, &returnErr)
+			releaseApplyLease(lease, root, &result, &returnErr)
 			if (returnErr != nil) != tt.wantErr {
 				t.Fatalf("returnErr = %v, want error %v", returnErr, tt.wantErr)
 			}

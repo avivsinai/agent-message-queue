@@ -294,6 +294,8 @@ func runNativeWorktreeGit(ctx context.Context, projectRoot string, mode gitConfi
 		// partial checkout. Let this already-authorized Git mutation finish;
 		// subsequent read-only checks still honor the canceled context.
 		cmd.Cancel = func() error { return nil }
+	} else {
+		cmd.WaitDelay = time.Second
 	}
 	// Stable diagnostic tokens support the typed offline-fetch refusal.
 	environment := StableGitEnvironment(os.Environ())
@@ -304,6 +306,11 @@ func runNativeWorktreeGit(ctx context.Context, projectRoot string, mode gitConfi
 	var stdout, stderr cappedGitOutput
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err = cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) && ctx.Err() == nil {
+		// Go returns ErrWaitDelay only when the command exited cleanly while a
+		// background child kept an output pipe open past WaitDelay.
+		err = nil
+	}
 	if err != nil && ctx.Err() != nil {
 		// The kill came from the context, not from Git failing. A caller
 		// cancellation stays itself so errors.Is reports it; an expired
@@ -548,10 +555,47 @@ type worktreeGitAdmin struct {
 	commonDir string
 }
 
+// GitExitOne reports whether err is an exec.ExitError with exit status 1.
+func GitExitOne(err error) bool {
+	return gitExitOne(err)
+}
+
+// SameWorktreePath reports whether left and right resolve to the same path.
+func SameWorktreePath(left, right string) bool {
+	return sameWorktreePath(left, right)
+}
+
+// WorktreeGitAdmin holds the canonical administrative directories reported by
+// Git for one checkout.
+type WorktreeGitAdmin struct {
+	TopLevel  string
+	GitDir    string
+	CommonDir string
+}
+
+// WorktreeGitIdentity returns canonical administrative identities reported by
+// the selected checkout, never paths guessed from the registry pathname.
+func WorktreeGitIdentity(ctx context.Context, path string) (WorktreeGitAdmin, error) {
+	actual, err := worktreeGitIdentity(ctx, path)
+	if err != nil {
+		return WorktreeGitAdmin{}, err
+	}
+	return WorktreeGitAdmin{TopLevel: actual.topLevel, GitDir: actual.gitDir, CommonDir: actual.commonDir}, nil
+}
+
+// VerifyLinkedWorktreeIdentity checks that actual identifies a linked
+// worktree registered at path.
+func VerifyLinkedWorktreeIdentity(path string, actual WorktreeGitAdmin) error {
+	return verifyLinkedWorktreeIdentity(path, worktreeGitAdmin{
+		topLevel:  actual.TopLevel,
+		gitDir:    actual.GitDir,
+		commonDir: actual.CommonDir,
+	})
+}
+
 func worktreeGitIdentity(ctx context.Context, path string) (worktreeGitAdmin, error) {
 	args := []string{"rev-parse", "--show-toplevel", "--path-format=absolute", "--absolute-git-dir", "--path-format=absolute", "--git-common-dir"}
-	cfg, _ := ctx.Value(zapGitConfigKey{}).(*zapGitConfig)
-	overrides, err := cfg.overrides(ctx, path, args)
+	overrides, err := WorktreeFilterOverridesForArgs(ctx, path, args)
 	if err != nil {
 		return worktreeGitAdmin{}, gitStateError("worktree_identity_unreadable", err, "cannot inspect Git identity at %q: %v", path)
 	}

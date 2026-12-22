@@ -1,8 +1,23 @@
 package board
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 func TestNewTeamFolderRenderingAndPrefixRequests(t *testing.T) {
+	repository := newTeamTestRepositories()[0]
+	repository.Name, repository.Harness = "configured", "codex"
+	repository.Models = map[string]string{"fast": "configured-model"}
+	repository.DefaultCoders = []string{"fast"}
+	validated, err := ValidateSchema2TeamRepository(repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := json.Marshal(newTeam([]TeamRepository{validated}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
 	blocks := pageScriptBlock(t, "    function folderShellPart", "    function renderLead") +
 		pageScriptBlock(t, "    function filterFolders", "    function renderFolderBrowser") +
 		pageScriptBlock(t, "    async function loadFolders", "    function closeFolderBrowser")
@@ -11,7 +26,7 @@ const vm = require("vm");
 function node(tag) { return {tag, children:[], dataset:{}, textContent:"", value:"", hidden:false, disabled:false, appendChild(child){this.children.push(child);}, replaceChildren(){this.children=[];}, setAttribute(){}}; }
 const list=node("div"), search=node("input"), none=node("p"), guidance=node("div"), command=node("textarea"), error=node("p");
 const page={dataset:{writeToken:"token"},querySelector(selector){return {"[data-folder-recent]":list,"[data-folder-search]":search,"[data-folder-none]":none,"[data-folder-guidance]":guidance,"[data-folder-root-command]":command,"[data-folder-error]":error}[selector];},querySelectorAll(){return list.children;}};
-const context={console,document:{createElement:node},page,config:{repositories:[{name:"configured",harness:"codex",models:[{alias:"fast",id:"configured-model"}]}]},repository(name){return [{name:"configured"}].find(repo=>repo.name===name);},repoField:{value:"configured"},pending:false,pendingChoice:null,folderRecent:[],folderRequest:0,encodeURIComponent};
+const context={console,document:{createElement:node},page,config:` + string(config) + `,repository(name){return [{name:"configured"}].find(repo=>repo.name===name);},catalog(repo,harness){return repo.harnesses.find(entry=>entry.harness===harness);},repoField:{value:"configured"},pending:false,pendingChoice:null,folderRecent:[],folderRequest:0,encodeURIComponent};
 context.folderState={path:"~",parent:"",folders:[],selection:"",truncated:false};
 context.folderError=function(text){error.textContent=text;};
 vm.createContext(context); vm.runInContext(SOURCE, context);

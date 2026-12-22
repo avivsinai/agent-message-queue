@@ -34,15 +34,13 @@ func TestTmuxRealBinaryFreshServerRestartResumeLoop(t *testing.T) {
 	// into the caller's server and then kill it. Observed 2026-11-28: a run
 	// from a tmux pane ended that pane's server.
 	testenv.LeaveCallerTmux(t)
-	repo, err := cliTestRepoRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
 	binDir := t.TempDir()
 	// Keep the fake installed image outside the test's temporary-build root.
 	t.Setenv("TMPDIR", t.TempDir())
 	amqBinary := filepath.Join(binDir, "amq")
-	buildTestAMQ(t, repo, amqBinary)
+	if err := os.Link(sharedTestAMQ(t), amqBinary); err != nil {
+		t.Fatal(err)
+	}
 
 	project := t.TempDir()
 	canonicalProject, err := filepath.EvalSymlinks(project)
@@ -218,13 +216,11 @@ func TestTmuxRealBinaryLaunchReportsProviderExecFailure(t *testing.T) {
 		t.Skip("tmux is not installed")
 	}
 	testenv.LeaveCallerTmux(t)
-	repo, err := cliTestRepoRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
 	binDir := t.TempDir()
 	amqBinary := filepath.Join(binDir, "amq")
-	buildTestAMQ(t, repo, amqBinary)
+	if err := os.Link(sharedTestAMQ(t), amqBinary); err != nil {
+		t.Fatal(err)
+	}
 
 	project := t.TempDir()
 	canonicalProject, err := filepath.EvalSymlinks(project)

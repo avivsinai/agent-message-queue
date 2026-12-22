@@ -221,3 +221,21 @@ func TestValidEventRecipient(t *testing.T) {
 		}
 	}
 }
+
+// Regression test for PR #2826 r1/r2: socket URL validation keeps the manifest
+// error text without a "relay " prefix.
+func TestValidSocketURLErrorWording(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{raw: "http://example.com", want: `url scheme "http": want wss://`},
+		{raw: "wss://user:pass@example.com", want: "url must not carry userinfo"},
+		{raw: "ws://example.com", want: "ws:// is allowed only to a loopback host; use wss://"},
+	} {
+		err := ValidSocketURL(tc.raw)
+		if err == nil || err.Error() != tc.want {
+			t.Errorf("ValidSocketURL(%q) = %v, want %q", tc.raw, err, tc.want)
+		}
+	}
+}

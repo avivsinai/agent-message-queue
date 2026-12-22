@@ -127,7 +127,7 @@ func DefaultPath() (string, error) {
 // authority, and a wrong guess sends new attaches to a registry that no
 // supervisor reads. A symlink or a non-directory at either path is refused.
 func DefaultHome() (string, error) {
-	legacy, current, err := HomeCandidates()
+	legacy, current, err := homeCandidates()
 	if err != nil {
 		return "", err
 	}
@@ -151,7 +151,7 @@ func DefaultHome() (string, error) {
 		currentFound = false
 	}
 	if legacyFound && currentFound {
-		return "", fmt.Errorf("keepalive home: both %s and %s exist; remove %s, which an older amq-keepalive recreated, then retry", legacy, current, legacy)
+		return "", fmt.Errorf("keepalive home: both %s and %s exist; check that %s, which an older amq-keepalive recreated, has no registry entries you need, remove it, then retry", legacy, current, legacy)
 	}
 	if legacyFound {
 		return legacy, nil
@@ -159,9 +159,9 @@ func DefaultHome() (string, error) {
 	return current, nil
 }
 
-// HomeCandidates returns the two keepalive homes DefaultHome chooses from:
+// homeCandidates returns the two keepalive homes DefaultHome chooses from:
 // the legacy ~/.amq-keepalive and ~/.amq/keepalive. It checks neither.
-func HomeCandidates() (legacy, current string, err error) {
+func homeCandidates() (legacy, current string, err error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", "", err
@@ -349,13 +349,6 @@ func (s *Store) WithRegistrationLockContext(ctx context.Context, fn func() error
 		return err
 	}
 	return fn()
-}
-
-// WithExclusive runs fn under the registration lock and then the write lock,
-// the order an attach takes them, so no attach, reattach or registry write
-// runs during fn.
-func (s *Store) WithExclusive(fn func() error) error {
-	return s.WithRegistrationLock(func() error { return s.withLock(fn) })
 }
 
 func (s *Store) loadUnlocked() (File, error) {

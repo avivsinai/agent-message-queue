@@ -22,18 +22,23 @@ const (
 // HistoryViewSnapshot is the derived local document shared by watch and
 // serve processes. It is not a project snapshot or plan-facts payload.
 // Cwd and Session stay inside the private history store; board projections
-// replace them with project labels, seat labels, and opaque IDs.
+// replace them with project labels, seat labels, and opaque IDs. Pass is
+// journal-owned and joined by the consumer; it is never persisted in a view.
 type HistoryViewSnapshot struct {
-	Schema     int               `json:"schema"`
-	Merge      HistoryMerge      `json:"merge"`
-	Pass       *edge.HistoryPass `json:"pass,omitempty"`
-	SourceTime time.Time         `json:"source_time"`
-	ErrorCodes []string          `json:"error_codes"`
+	Schema        int               `json:"schema"`
+	Merge         HistoryMerge      `json:"merge"`
+	Pass          *edge.HistoryPass `json:"-"`
+	HasLegacyPass bool              `json:"-"`
+	SourceTime    time.Time         `json:"source_time"`
+	ErrorCodes    []string          `json:"error_codes"`
 }
 
 // ValidateHistoryView rejects a partial or invalid view before it replaces a
 // last-good file. It does not scan records or alter the index.
 func ValidateHistoryView(view HistoryViewSnapshot) error {
+	if view.Pass != nil {
+		return errors.New("history view: pass belongs in the journal")
+	}
 	if view.Schema != HistoryViewSchema {
 		return errors.New("history view: unknown schema")
 	}
@@ -42,11 +47,6 @@ func ValidateHistoryView(view HistoryViewSnapshot) error {
 	}
 	if view.Merge.Stats.Rows < 0 || view.Merge.Stats.Rows > 0 && len(view.Merge.Buckets) == 0 {
 		return errors.New("history view: invalid response count")
-	}
-	if view.Pass != nil {
-		if err := view.Pass.Validate(); err != nil {
-			return err
-		}
 	}
 	for _, code := range view.ErrorCodes {
 		switch code {
@@ -77,13 +77,20 @@ func ValidateHistoryView(view HistoryViewSnapshot) error {
 // DecodeHistoryView refuses an invalid cached view. Callers must keep a
 // last-good model rather than treating this failure as an empty history.
 func DecodeHistoryView(data []byte) (HistoryViewSnapshot, error) {
-	var view HistoryViewSnapshot
-	if err := json.Unmarshal(data, &view); err != nil {
+	var wire struct {
+		HistoryViewSnapshot
+		LegacyPass json.RawMessage `json:"pass"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
 		return HistoryViewSnapshot{}, err
 	}
+	view := wire.HistoryViewSnapshot
 	if err := ValidateHistoryView(view); err != nil {
 		return HistoryViewSnapshot{}, err
 	}
+	// Mark legacy views that still embed a pass field so publication upgrades
+	// them once and never uses them as an incremental splice source.
+	view.HasLegacyPass = len(wire.LegacyPass) > 0
 	view.SourceTime = view.SourceTime.UTC()
 	for i := range view.Merge.Buckets {
 		view.Merge.Buckets[i].Time = view.Merge.Buckets[i].Time.UTC()
@@ -155,7 +162,7 @@ func WriteHistoryView(w io.Writer, view HistoryViewSnapshot) error {
 // merge's sort order. The old bucket count is derived from the verified
 // source, so a publisher never trusts a persisted count.
 func SpliceHistoryView(w io.Writer, old io.Reader, head HistoryViewSnapshot, delta HistoryMergeDelta) error {
-	// Validate the delta head's metadata (schema, source time, stats, pass,
+	// Validate the delta head's metadata (schema, source time, stats,
 	// error codes) and each delta bucket with the same rules a full write
 	// applies. The full-view Rows/Buckets coupling does not apply here: a
 	// delta head carries only the changed sessions' buckets, so validate the
@@ -353,15 +360,47 @@ func SpliceHistoryView(w io.Writer, old io.Reader, head HistoryViewSnapshot, del
 	if token, err := dec.Token(); err != nil || token != json.Delim(']') {
 		return errors.New("history view: unterminated old bucket array")
 	}
-	// Drain the rest of the verified document so the tee hashes every source
-	// byte, then confirm the reopened source is the file the publisher
-	// verified. The old bucket count is derived from the source itself.
-	for {
-		if _, err := dec.Token(); err == io.EOF {
-			break
-		} else if err != nil {
+	// Drain the rest of the merge object and root object so the tee hashes
+	// every source byte, reject any legacy top-level pass field, and confirm
+	// the reopened source is the file the publisher verified.
+	for dec.More() {
+		token, err := dec.Token()
+		if err != nil {
+			return fmt.Errorf("history view: splice merge trailer: %w", err)
+		}
+		if _, ok := token.(string); !ok {
+			return errors.New("history view: invalid splice merge trailer")
+		}
+		var discard json.RawMessage
+		if err := dec.Decode(&discard); err != nil {
+			return fmt.Errorf("history view: splice merge trailer: %w", err)
+		}
+	}
+	if token, err := dec.Token(); err != nil || token != json.Delim('}') {
+		return errors.New("history view: unterminated old merge object")
+	}
+	for dec.More() {
+		token, err := dec.Token()
+		if err != nil {
 			return fmt.Errorf("history view: splice trailer: %w", err)
 		}
+		key, ok := token.(string)
+		if !ok {
+			return errors.New("history view: invalid splice trailer")
+		}
+		if key == "pass" {
+			return errors.New("history view: legacy view cannot be spliced")
+		}
+		var discard json.RawMessage
+		if err := dec.Decode(&discard); err != nil {
+			return fmt.Errorf("history view: splice trailer: %w", err)
+		}
+	}
+	if token, err := dec.Token(); err != nil || token != json.Delim('}') {
+		return errors.New("history view: unterminated splice object")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("history view: trailing splice data")
 	}
 	var gotHash [32]byte
 	hash.Sum(gotHash[:0])
