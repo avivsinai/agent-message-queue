@@ -118,6 +118,9 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 			}
 		default:
 			req.Targets[idx].StopState = "unknown"
+			if launch.HolderFromOtherNamespace(record.Holder) {
+				return nil, record.Me, "seat_ownership_unverified", launch.SeatExitRefusal(record.Me, record.Holder, why)
+			}
 			return nil, record.Me, "seat_ownership_unverified", fmt.Errorf("process state for %s could not be verified (%s)", record.Me, why)
 		}
 	}

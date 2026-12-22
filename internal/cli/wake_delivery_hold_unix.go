@@ -15,7 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
-	"github.com/avivsinai/agent-message-queue/internal/update"
+	"github.com/avivsinai/agent-message-queue/internal/semver"
 )
 
 // inspectWakeHolds reads the same versioned entries and closure evidence as
@@ -375,7 +375,7 @@ func terminalSupportsHeldHook(entries []wakeDialogEntry) bool {
 			continue
 		}
 		support, ok := harness.ClaudeRewakeEntrypoints[record.Entrypoint]
-		cmp, valid := update.CompareVersions(support.MinVersion, record.Version)
+		cmp, valid := semver.Compare(support.MinVersion, record.Version)
 		if ok && support.OptIn && valid && cmp <= 0 {
 			return true
 		}

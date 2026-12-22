@@ -10,7 +10,7 @@ import (
 // olderObligations projects only records whose retained reduction carries the
 // configured Expired mark. projectAsks already reduced the snapshot, so this
 // adds neither a mailbox read nor a full-history reduction to a normal read.
-func olderObligations(s Snapshot, m *Model, sessionPaths map[string]string, peers map[string]bool, cfg Config) *OlderObligations {
+func olderObligations(s Snapshot, m *Model, sessionPaths map[string]string, peers map[string]bool, cfg Config, identities projectIdentityCache) *OlderObligations {
 	var out *OlderObligations
 	agents := map[Participant]*OlderAgent{}
 	for key, rows := range m.obligations {
@@ -25,7 +25,7 @@ func olderObligations(s Snapshot, m *Model, sessionPaths map[string]string, peer
 			participant := Participant(ob.Owner)
 			if participant.Handle == reservedHuman {
 				ask := Ask{Key: key, Kind: s.messageEnvelope(key).Kind, Subject: s.messageEnvelope(key).Subject, From: Participant(ob.Requester), Owner: participant, Opened: ob.Opener.RawTime.UTC(), answer: obligationAnswer(ob)}
-				out.Owner = append(out.Owner, ownerItemForAsk(s, ask, sessionPaths, peers, m.BaseRoot))
+				out.Owner = append(out.Owner, ownerItemForAsk(s, ask, sessionPaths, peers, m.BaseRoot, identities))
 				continue
 			}
 			agent := agents[participant]

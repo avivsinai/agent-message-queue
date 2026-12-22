@@ -14,7 +14,6 @@ import (
 	"time"
 
 	neutral "github.com/avivsinai/agent-message-queue/internal/loginservice"
-	"github.com/avivsinai/agent-message-queue/internal/remote/loginservice"
 	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 )
@@ -76,7 +75,7 @@ func serviceSandbox(t *testing.T) *[]string {
 		if strings.HasPrefix(call, "launchctl bootout ") {
 			started = false
 		}
-		if strings.HasPrefix(call, "launchctl bootstrap ") || call == "systemctl --user restart "+loginservice.Unit {
+		if strings.HasPrefix(call, "launchctl bootstrap ") || call == "systemctl --user restart "+remoteLoginServiceUnit {
 			started = true
 		}
 		return "", nil
@@ -160,7 +159,7 @@ func TestServiceInstallWritesALoginUnitForTheRoot(t *testing.T) {
 	if code := run([]string{"service", "install", "--root", root}, nil, &out, io.Discard); code != 0 {
 		t.Fatalf("service install exit %d: %s", code, out.String())
 	}
-	path, err := loginservice.Path()
+	path, err := remoteLoginServicePath()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,9 +169,9 @@ func TestServiceInstallWritesALoginUnitForTheRoot(t *testing.T) {
 	}
 	unit, want, start := string(raw), "<string>up</string>\n\t\t<string>--root</string>\n\t\t<string>"+root+"</string>", "launchctl bootstrap"
 	if runtime.GOOS == "linux" {
-		want, start = ` up --root "`+root+`"`, "systemctl --user restart "+loginservice.Unit
+		want, start = ` up --root "`+root+`"`, "systemctl --user restart "+remoteLoginServiceUnit
 	}
-	if !strings.Contains(unit, loginservice.Marker) || !strings.Contains(unit, want) {
+	if !strings.Contains(unit, remoteLoginServiceMarker) || !strings.Contains(unit, want) {
 		t.Fatalf("unit %s:\n%s\nwant it to run up --root %s", path, unit, root)
 	}
 	if !strings.Contains(strings.Join(*calls, "\n"), start) {
@@ -227,7 +226,7 @@ func TestServiceStatusDefinitionCompatibilityAndReinstall(t *testing.T) {
 	if code := run([]string{"service", "install", "--root", root}, nil, io.Discard, io.Discard); code != 0 {
 		t.Fatalf("service install exit %d", code)
 	}
-	path, err := loginservice.Path()
+	path, err := remoteLoginServicePath()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,11 +297,11 @@ func TestServiceStatusReportsAStoppedLoadedJobAsNotRunning(t *testing.T) {
 				t.Fatalf("service install exit %d", code)
 			}
 			// bp1h: only reinstall refreshes PATH; status reads the installed value.
-			unitPath, err := loginservice.Path()
+			unitPath, err := remoteLoginServicePath()
 			if err != nil {
 				t.Fatal(err)
 			}
-			unit, err := loginservice.Read(unitPath)
+			unit, err := readRemoteLoginService(unitPath)
 			if err != nil {
 				t.Fatal(err)
 			}

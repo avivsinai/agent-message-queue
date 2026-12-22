@@ -77,6 +77,28 @@ func (a App) installHook(args []string) error {
 	return printJSON(a.Stdout, result)
 }
 
+func (a App) uninstallHook(args []string) error {
+	fs := flag.NewFlagSet("uninstall-hook", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	agent := fs.String("agent", hookinstall.AgentBoth, "agent config to update: claude, codex, or both")
+	claudeConfig := fs.String("claude-config", "", "Claude settings.json path")
+	codexConfig := fs.String("codex-config", "", "Codex hooks.json path")
+	dryRun := fs.Bool("dry-run", false, "print uninstall plan without writing files")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	result, err := hookinstall.Uninstall(hookinstall.UninstallOptions{
+		Agent:        *agent,
+		ClaudeConfig: *claudeConfig,
+		CodexConfig:  *codexConfig,
+		DryRun:       *dryRun,
+	})
+	if err != nil {
+		return err
+	}
+	return printJSON(a.Stdout, result)
+}
+
 func (a App) uninstallLaunchd(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)

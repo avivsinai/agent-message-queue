@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
+	"github.com/avivsinai/agent-message-queue/internal/semver"
 	"github.com/avivsinai/agent-message-queue/internal/update"
 )
 
@@ -153,7 +154,7 @@ func runUpgrade(args []string, currentVersion string) error {
 			_ = writeStderr("warning: rules-change notices: %v\n", err)
 		}
 		changed := true
-		if cmp, ok := update.CompareVersions(currentVersion, upgradedVersion); ok && cmp >= 0 {
+		if cmp, ok := semver.Compare(currentVersion, upgradedVersion); ok && cmp >= 0 {
 			changed = false
 		}
 		return finishUpgrade(upgradedVersion, changed)
@@ -179,14 +180,14 @@ func runUpgrade(args []string, currentVersion string) error {
 	if err != nil {
 		return err
 	}
-	latest := update.NormalizeVersion(latestTag)
+	latest := semver.Normalize(latestTag)
 	if latest == "" {
 		return fmt.Errorf("invalid latest version: %q", latestTag)
 	}
 
 	checksums := checksumsOnce(ctx, client, latestTag)
 
-	if cmp, ok := update.CompareVersions(currentVersion, latest); ok && cmp >= 0 {
+	if cmp, ok := semver.Compare(currentVersion, latest); ok && cmp >= 0 {
 		if err := writeStdoutLine(fmt.Sprintf("amq is already up to date (%s)", latest)); err != nil {
 			return err
 		}
@@ -545,7 +546,7 @@ func upgradeCompanionsWithScoopRoots(
 			continue
 		}
 		if current, readErr := readEmbeddedVersionForUpgrade(target.target); readErr == nil &&
-			update.NormalizeVersion(current) == update.NormalizeVersion(latestTag) {
+			semver.Normalize(current) == semver.Normalize(latestTag) {
 			if err := writeStdoutLine(fmt.Sprintf("%s is already %s", name, current)); err != nil {
 				return err
 			}

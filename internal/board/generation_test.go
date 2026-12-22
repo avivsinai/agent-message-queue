@@ -10,6 +10,45 @@ import (
 	"time"
 )
 
+func TestReadProjectIDValidatesPublicationHeader(t *testing.T) {
+	store, project := acquisitionTestStore(t)
+	got, err := store.ReadProjectID(t.Context())
+	if err != nil || got != project {
+		t.Fatalf("ReadProjectID = %q, %v; want %q", got, err, project)
+	}
+	path := filepath.Join(store.Dir, "snapshot.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatal(err)
+	}
+	document["messages"] = "not a message map"
+	corruptModel, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, corruptModel, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.ReadProjectID(t.Context()); err != nil || got != project {
+		t.Fatalf("header-only project read decoded the model: %q, %v", got, err)
+	}
+	document["generation"] = float64(0)
+	corruptHeader, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, corruptHeader, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ReadProjectID(t.Context()); err == nil {
+		t.Fatal("invalid publication header was accepted")
+	}
+}
+
 // Gate review, 2026-11-29: a generation probe returned the same number for
 // a different project's replacement store and validated retained bytes
 // instead of refusing ErrProjectChanged.

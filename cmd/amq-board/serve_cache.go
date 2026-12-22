@@ -16,9 +16,9 @@ import (
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
-// serveSnapshot retains decoded facts and a model while their generation,
-// clock bucket and configuration hold. Requests alone evaluate this cache;
-// each new 60-second bucket projects the retained facts at the current time.
+// serveSnapshot retains the current rendered model and small read caches.
+// Each changed generation, owner revision or clock bucket reads the published
+// facts on demand; those facts are released when the projection returns.
 type serveSnapshot struct {
 	store *board.Store
 	now   func() time.Time
@@ -29,8 +29,6 @@ type serveSnapshot struct {
 	generation    uint64
 	bucket        int64
 	cfg           board.Config
-	state         board.Snapshot
-	memo          *board.RequestMemo
 	model         board.Model
 	fresh         board.Freshness
 	ownerRevision string
@@ -196,30 +194,32 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	if probeErr == nil && generation == c.generation && bucket == c.bucket && reflect.DeepEqual(cfg.Board, c.cfg) && fresh == c.fresh && ownerRevision == c.ownerRevision && c.historyMatches() {
 		return c.model
 	}
-	state, err := c.state, error(nil)
-	if c.state.Schema == "" || probeErr != nil || generation != c.generation || ownerRevision != c.ownerRevision {
-		state, err = c.store.ReadView(ctx)
-		if err == nil {
-			c.memo = board.NewRequestMemo()
-		}
-	}
+	state, err := c.store.ReadView(ctx)
 	if err != nil {
-		state = c.state
-		if probeErr != nil {
-			err = errors.Join(probeErr, err)
-		}
 		log.Printf("amq-board: snapshot reload: %q", err.Error())
 		logf("%s", board.PublicCommandDetail("snapshot not reloaded", err))
-		if errors.Is(err, board.ErrProjectChanged) {
+		if errors.Is(errors.Join(err, probeErr), board.ErrProjectChanged) {
 			stop()
 		}
+		c.generation = 0
+		model := c.model
+		model.GeneratedAt = at
+		board.MarkStale(&model)
+		model.InstructionsRead = false
+		model.Instructions = nil
+		model.UnrecordedRead = false
+		model.Unrecorded = nil
+		model.OverlayRevision = ownerOverlayRevision(ownerRevision, true)
+		model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: board.PublicCommandDetail("Published snapshot could not be reloaded", err)})
+		return model
 	} else if probeErr != nil {
 		logSnapshotProbe(logf, probeErr)
-		if errors.Is(probeErr, board.ErrProjectChanged) {
-			stop()
-		}
+		err = probeErr
 	}
-	retained := state
+	ownerStateDegraded := probeErr != nil
+	if errors.Is(probeErr, board.ErrProjectChanged) {
+		stop()
+	}
 	state = state.ViewContext(ctx)
 	var modelCostErr error
 	if c.history != nil && cfg.Usage.Enabled {
@@ -232,11 +232,18 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 			state = state.WithModelCostHistory(nil, true)
 		}
 	}
-	model := state.ProjectFreshCached(cfg.Board, at, version, fresh, c.memo)
-	if evidenceErr := state.FillModel(ctx, &model, true); evidenceErr != nil {
+	model := state.ProjectFreshCached(cfg.Board, at, version, fresh, board.NewRequestMemo())
+	if c.history != nil && cfg.Usage.Enabled && c.historyDocumentValid {
+		// Model quality below needs the projected history report. Keep the
+		// history document on the model until the public-history pass completes.
+		model = board.WithMachineHistorySnapshot(model, c.historySnapshot)
+	}
+	var evidenceErr error
+	if evidenceErr = state.FillModel(ctx, &model, true); evidenceErr != nil {
 		model = c.model // Serve only a previously verified model after a failed refresh.
 		logSnapshotEvidence(logf, evidenceErr)
 		err = evidenceErr
+		ownerStateDegraded = true
 	}
 	if c.history != nil {
 		store, stamp, docErr := c.currentHistoryView()
@@ -318,7 +325,6 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		c.historyJournalStamp, _ = historyPublicationStamp(store)
 		c.reportHistoryProblem(logf, historyErr)
 	}
-	ownerStateDegraded := err != nil || probeErr != nil
 	if c.retro == nil {
 		c.retro = newProductionRetroScheduler(*c.store, c.retroDir, c.retroRunner)
 	}
@@ -356,7 +362,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		c.generation = 0
 		model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: board.PublicCommandDetail("Published snapshot could not be reloaded", err)})
 	} else {
-		c.state, c.cfg = retained, cfg.Board
+		c.cfg = cfg.Board
 		c.fresh, c.ownerRevision = fresh, ownerRevision
 		if probeErr == nil {
 			c.generation, c.bucket, c.model = generation, bucket, model
