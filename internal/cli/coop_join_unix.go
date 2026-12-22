@@ -16,7 +16,6 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
-	"github.com/avivsinai/agent-message-queue/internal/cli/wakemutation"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
@@ -25,6 +24,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch/adoption"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
+	"github.com/avivsinai/agent-message-queue/internal/wakemutation"
 	"github.com/avivsinai/agent-message-queue/internal/writerlock"
 )
 

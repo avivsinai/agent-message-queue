@@ -169,7 +169,7 @@ func (idx mergedReviewIndex) match(m Message) (MergedReviewPR, bool, bool) {
 	}
 	var candidates []MergedReviewPR
 	if m.ContextError == "" {
-		if head, ok, err := format.ParseHandoffCommit(m.Context); err == nil && ok {
+		if head, ok, err := boardcontract.ParseHandoffCommit(m.Context); err == nil && ok {
 			candidates = idx.byHead[head]
 		}
 	}

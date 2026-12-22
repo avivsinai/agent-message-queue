@@ -37,6 +37,15 @@ func validCommitOID(s string) bool {
 	return true
 }
 
+// IsValidCommitOID reports whether s is a full lowercase hex SHA-1 (40) or SHA-256 (64) OID.
+func IsValidCommitOID(s string) bool {
+	if !validCommitOID(s) {
+		return false
+	}
+	// The wire form is strict lowercase; validCommitOID accepts either case.
+	return s == strings.ToLower(s)
+}
+
 // ParseCommitID validates s as a full hex commit id and returns its canonical
 // lowercase form. Hex letters may be upper- or lowercase on input; they are
 // normalized to lowercase. Any other input — empty, a short token, or non-hex —

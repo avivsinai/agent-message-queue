@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
@@ -61,22 +62,22 @@ func latestReviewRound(rounds []amqReviewRound) (amqReviewRound, int, bool) {
 	var latest amqReviewRound
 	count := 0
 	for _, round := range rounds {
-		if !format.IsValidReviewVerdict(round.verdict.verdict) || round.verdict.verdict == format.ReviewVerdictTransferred {
+		if !boardcontract.IsValidReviewVerdict(round.verdict.verdict) || round.verdict.verdict == boardcontract.ReviewVerdictTransferred {
 			continue
 		}
 		if latest.verdict.responseID == "" || round.verdict.newerThan(latest.verdict) {
 			latest = round
 		}
-		if round.verdict.verdict == format.ReviewVerdictChangesRequested {
+		if round.verdict.verdict == boardcontract.ReviewVerdictChangesRequested {
 			count++
 		}
 	}
-	return latest, count, latest.verdict.verdict == format.ReviewVerdictChangesRequested && count >= 3
+	return latest, count, latest.verdict.verdict == boardcontract.ReviewVerdictChangesRequested && count >= 3
 }
 
 // recordVerdict keeps the latest verdict for each seat and exact commit.
 func (r *amqPRReview) recordVerdict(observation amqReviewObservation) {
-	if !format.IsValidReviewVerdict(observation.verdict.verdict) {
+	if !boardcontract.IsValidReviewVerdict(observation.verdict.verdict) {
 		return
 	}
 	if r.observations == nil {
@@ -92,7 +93,7 @@ func (r *amqPRReview) recordVerdict(observation amqReviewObservation) {
 // all same-commit verdicts have been reduced without input-order dependence.
 func (r *amqPRReview) projectEvidence() {
 	for _, latest := range r.observations {
-		if latest.verdict.verdict == format.ReviewVerdictTransferred {
+		if latest.verdict.verdict == boardcontract.ReviewVerdictTransferred {
 			continue
 		}
 		if latest.current {
@@ -112,7 +113,7 @@ func (r *amqPRReview) projectEvidence() {
 
 func (r amqPRReview) goApproved() bool {
 	for _, v := range r.bySeat {
-		if v.verdict == format.ReviewVerdictGo {
+		if v.verdict == boardcontract.ReviewVerdictGo {
 			return true
 		}
 	}
@@ -121,7 +122,7 @@ func (r amqPRReview) goApproved() bool {
 
 func (r amqPRReview) changesRequested() bool {
 	for _, v := range r.bySeat {
-		if v.verdict == format.ReviewVerdictChangesRequested || v.verdict == format.ReviewVerdictHold {
+		if v.verdict == boardcontract.ReviewVerdictChangesRequested || v.verdict == boardcontract.ReviewVerdictHold {
 			return true
 		}
 	}
@@ -402,7 +403,7 @@ func (x *watchReviewIndex) drop(n, last uint32) {
 func (x *watchReviewIndex) update(slot uint32, m Message) {
 	summary := m.derivedFields().Summary
 	textCommit := extractCommitToken(m.Subject, firstNonEmptyLine("", summary))
-	parentCommit, _, _ := format.ParseHandoffCommit(m.Context)
+	parentCommit, _, _ := boardcontract.ParseHandoffCommit(m.Context)
 	if parentCommit == "" {
 		parentCommit = textCommit
 	}
@@ -438,7 +439,7 @@ func (x *watchReviewIndex) update(slot uint32, m Message) {
 		return
 	}
 	ref := watchReviewRef{commit: textCommit, prs: candidates}
-	if v, ok, err := format.ParseReviewVerdict(m.Context); err == nil && ok {
+	if v, ok, err := boardcontract.ParseReviewVerdict(m.Context); err == nil && ok {
 		ref.commit = v.Commit
 	}
 	if ref.parentID == "" && len(m.Refs) > 0 {
@@ -628,7 +629,7 @@ func matchReviewResponsePRs(
 }
 
 func extractAMQReviewVerdict(msg Message, derived MessageDerived, parent Message, hasParent bool, parentDerived MessageDerived) (verdict, commit string) {
-	if v, ok, err := format.ParseReviewVerdict(msg.Context); err == nil && ok {
+	if v, ok, err := boardcontract.ParseReviewVerdict(msg.Context); err == nil && ok {
 		return v.Verdict, v.Commit
 	}
 	line := firstNonEmptyLine(msg.Body, derived.Summary)
@@ -638,7 +639,7 @@ func extractAMQReviewVerdict(msg Message, derived MessageDerived, parent Message
 	// prose. A stale structured parent stays stale (it is never overridden by
 	// current-head prose), and a current structured parent needs no SHA in prose.
 	if hasParent {
-		if c, ok, err := format.ParseHandoffCommit(parent.Context); err == nil && ok {
+		if c, ok, err := boardcontract.ParseHandoffCommit(parent.Context); err == nil && ok {
 			commit = c
 			return finishAMQVerdict(msg, line, commit)
 		}
@@ -674,12 +675,12 @@ func finishAMQVerdict(msg Message, line, head string) (verdict, commit string) {
 	commit = head
 	for _, label := range msg.Labels {
 		switch strings.ToLower(strings.TrimSpace(label)) {
-		case format.ReviewVerdictChangesRequested, "changes-requested":
-			return format.ReviewVerdictChangesRequested, commit
-		case format.ReviewVerdictHold:
-			return format.ReviewVerdictHold, commit
-		case format.ReviewVerdictGo:
-			verdict = format.ReviewVerdictGo
+		case boardcontract.ReviewVerdictChangesRequested, "changes-requested":
+			return boardcontract.ReviewVerdictChangesRequested, commit
+		case boardcontract.ReviewVerdictHold:
+			return boardcontract.ReviewVerdictHold, commit
+		case boardcontract.ReviewVerdictGo:
+			verdict = boardcontract.ReviewVerdictGo
 		}
 	}
 	if verdict != "" {
@@ -691,15 +692,15 @@ func finishAMQVerdict(msg Message, line, head string) (verdict, commit string) {
 	}
 	lower := strings.ToLower(probe)
 	switch {
-	case hasWordPrefix(lower, format.ReviewVerdictGo):
-		return format.ReviewVerdictGo, commit
-	case hasWordPrefix(lower, format.ReviewVerdictHold):
-		return format.ReviewVerdictHold, commit
+	case hasWordPrefix(lower, boardcontract.ReviewVerdictGo):
+		return boardcontract.ReviewVerdictGo, commit
+	case hasWordPrefix(lower, boardcontract.ReviewVerdictHold):
+		return boardcontract.ReviewVerdictHold, commit
 	case hasWordPrefix(lower, "changes requested"),
-		hasWordPrefix(lower, format.ReviewVerdictChangesRequested),
+		hasWordPrefix(lower, boardcontract.ReviewVerdictChangesRequested),
 		hasWordPrefix(lower, "no-go"),
 		hasWordPrefix(lower, "nogo"):
-		return format.ReviewVerdictChangesRequested, commit
+		return boardcontract.ReviewVerdictChangesRequested, commit
 	default:
 		return "", commit
 	}
