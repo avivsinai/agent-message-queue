@@ -173,7 +173,7 @@ func validateCodexNamingTarget(target codexNamingTarget) (bool, error) {
 	}
 	base := strings.ToLower(filepath.Base(executable))
 	if base != "node" && base != "nodejs" {
-		proven, npmErr := codexNPMExecveTarget(target, executable, actualID)
+		proven, npmErr := codexNPMExecveTarget(target, actualID)
 		if npmErr != nil {
 			return false, fmt.Errorf("spawned process executable %q is not the pinned Codex binary: %w", executable, npmErr)
 		}
@@ -204,7 +204,7 @@ func validateCodexNamingTarget(target codexNamingTarget) (bool, error) {
 // codex.js replaces Node with the native executable selected by its package
 // resolution when process.execve is available. No other native path proves
 // that the running process is the pinned launcher.
-func codexNPMExecveTarget(target codexNamingTarget, executable string, actualID codexFileIdentity) (bool, error) {
+func codexNPMExecveTarget(target codexNamingTarget, actualID codexFileIdentity) (bool, error) {
 	launcher, err := filepath.EvalSymlinks(target.ProviderBinary)
 	if err != nil {
 		return false, fmt.Errorf("resolve npm Codex launcher: %w", err)
@@ -277,13 +277,6 @@ func codexNPMExecveTarget(target codexNamingTarget, executable string, actualID 
 	expected, err := filepath.EvalSymlinks(filepath.Join(vendorRoot, triple, "bin", "codex"))
 	if err != nil {
 		return false, fmt.Errorf("resolve npm Codex native binary: %w", err)
-	}
-	actual, err := filepath.EvalSymlinks(executable)
-	if err != nil {
-		return false, fmt.Errorf("resolve running Codex native binary: %w", err)
-	}
-	if actual != expected {
-		return false, nil
 	}
 	expectedID, err := fileIdentity(expected)
 	if err != nil {

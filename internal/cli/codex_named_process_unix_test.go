@@ -57,7 +57,9 @@ func TestValidateCodexNamingTargetRejectsReplacedProcess(t *testing.T) {
 	}
 }
 
-// Current Node can replace codex.js with its native binary in the same process.
+// PR #2842 review: the npm launcher of @openai/codex 0.179.0
+// (codex-cli/bin/codex.js:236-243) under Node 26.15.0 execs the native binary
+// in the same PID.
 func TestValidateCodexNamingTargetNPMExecve(t *testing.T) {
 	oldInspect := inspectCodexNamingProcess
 	t.Cleanup(func() { inspectCodexNamingProcess = oldInspect })
@@ -71,14 +73,12 @@ func TestValidateCodexNamingTargetNPMExecve(t *testing.T) {
 		runAncestorCopy       bool
 		symlinkProvider       bool
 		outsidePackage        bool
-		changedProcessStart   bool
 		wantReady             bool
 		wantError             string
 	}{
 		{name: "main package vendor fallback", wantReady: true},
 		{name: "resolved platform package through launcher symlink", platformPackage: true, symlinkProvider: true, wantReady: true},
 		{name: "native binary outside package", outsidePackage: true, wantError: "not the pinned Codex binary"},
-		{name: "changed process start", changedProcessStart: true, wantError: "process identity changed"},
 		{name: "resolved platform package without binary", platformPackage: true, platformBinaryMissing: true, wantError: "not the pinned Codex binary"},
 		{name: "nested platform package wins over ancestor copy", platformPackage: true, nestedPlatform: true, wantReady: true},
 		{name: "ancestor platform copy shadowed by nested package", platformPackage: true, nestedPlatform: true, runAncestorCopy: true, wantError: "not the pinned Codex binary"},
@@ -154,15 +154,11 @@ func TestValidateCodexNamingTargetNPMExecve(t *testing.T) {
 				InitialExecutable: initial, InitialIdentity: initialID,
 				ProviderBinary: provider, ProviderIdentity: providerID,
 			}
-			start := target.ProcessStart
-			if tc.changedProcessStart {
-				start = "replacement"
-			}
 			inspectCodexNamingProcess = func(pid int) wakeProcessInfo {
 				if pid != target.PID {
 					t.Fatalf("inspected PID = %d, want %d", pid, target.PID)
 				}
-				return wakeProcessInfo{Running: true, StartToken: start, BootID: target.BootID, ExecutablePath: native}
+				return wakeProcessInfo{Running: true, StartToken: target.ProcessStart, BootID: target.BootID, ExecutablePath: native}
 			}
 
 			ready, err := validateCodexNamingTarget(target)
