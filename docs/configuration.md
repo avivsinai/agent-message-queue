@@ -552,7 +552,11 @@ renumber a device, so the first new launch asks for trust once.
 `~/.amq/keepalive`. An existing `~/.amq-keepalive` stays in use instead, and no
 move is needed. A symlink or non-directory at either path is refused. If both
 exist, every default-path command refuses and names the directory to remove;
-check first that its `registry.json` has no entries that you need. A supervisor
+check first that its registry has no entries that you need:
+`amq-keepalive doctor --registry ~/.amq-keepalive/registry.json`. If the
+directory comes back, an older `amq-keepalive` or a supervisor started with
+that `--registry` still uses it: upgrade the binary, or remove the directory
+and run `amq-keepalive install-launchd` again on macOS. A supervisor
 explicitly started with `--registry` keeps its own path.
 
 ## Darwin wake restart stages

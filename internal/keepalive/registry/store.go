@@ -151,7 +151,7 @@ func DefaultHome() (string, error) {
 		currentFound = false
 	}
 	if legacyFound && currentFound {
-		return "", fmt.Errorf("keepalive home: both %s and %s exist; remove %s, which an older amq-keepalive recreated, then retry", legacy, current, legacy)
+		return "", fmt.Errorf("keepalive home: both %s and %s exist; check that %s, which an older amq-keepalive recreated, has no registry entries you need, remove it, then retry", legacy, current, legacy)
 	}
 	if legacyFound {
 		return legacy, nil
