@@ -743,14 +743,14 @@ func (s Snapshot) RequestView(now time.Time) RequestView {
 // obligation-age configuration.
 func (s Snapshot) RequestViewWithConfig(cfg Config, now time.Time) RequestView {
 	open, _, _, obligations := s.projectAsks(cfg.obligationCutoff(now))
-	return s.requestViewWithMemoConfig(cfg, now, open, nil, true, obligations, projectIdentityCache{})
+	return s.requestViewWithMemoConfig(cfg, now, open, nil, true, obligations, newProjectIdentityCache())
 }
 
 // RequestViewCached projects ages on a reader's shared evidence memo.
 func (s Snapshot) RequestViewCached(now time.Time, memo *RequestMemo) RequestView {
 	cfg := DefaultConfig()
 	open, _, _, obligations := s.projectAsks(cfg.obligationCutoff(now))
-	return s.requestViewWithMemoConfig(cfg, now, open, memo, true, obligations, projectIdentityCache{})
+	return s.requestViewWithMemoConfig(cfg, now, open, memo, true, obligations, newProjectIdentityCache())
 }
 
 func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo *RequestMemo, digests bool, obligations map[string][]*thread.Obligation) RequestView {

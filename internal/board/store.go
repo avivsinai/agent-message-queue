@@ -2665,6 +2665,7 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 	}
 	if len(m.Instructions) > 0 {
 		progressIndex := newNoticeRequestIndex(s)
+		progressIndex.identities = identities
 		for i := range m.Instructions {
 			if m.Instructions[i].State != "open" {
 				continue
@@ -2899,10 +2900,6 @@ type Attachment struct {
 }
 
 // messageActions preserves exact routing while refusing unsafe terminal text.
-func messageActions(message Message) []Action {
-	return messageActionsCached(message, projectIdentityCache{})
-}
-
 func messageActionsCached(message Message, identities projectIdentityCache) []Action {
 	if !validThread(message.Thread) || !validMessageID(message.ID) || hasControl(message.Root) || hasControl(message.Key) {
 		return nil
