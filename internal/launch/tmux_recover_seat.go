@@ -13,6 +13,21 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
+func embeddedCodexExecutionProven(ticket ExecutionTicket) bool {
+	if ticket.Provider != CodexProvider || ticket.Mode != AdapterModeCapture || ticket.PreSpawnAcquire || ticket.Wrapper != nil ||
+		ticket.LaunchNonce == "" || ticket.ProviderProcess == nil || ticket.State != ExecutionSpawnAttempted && ticket.State != ExecutionAcknowledged {
+		return false
+	}
+	holder := ticket.SeatExecHolder()
+	return holder != nil && sameProcessHolder(*holder, *ticket.ProviderProcess)
+}
+
+// Embedded Codex has no wrapper to acknowledge after its provider exec. Its
+// matching provider and backend holders prove the same successful boundary.
+func executionProviderReady(ticket ExecutionTicket) bool {
+	return ticket.State == ExecutionAcknowledged || embeddedCodexExecutionProven(ticket)
+}
+
 // SeatRuntimeState selects the independent evidence needed from the wake
 // and provider. A neighbor never needs to report a new conversation.
 type SeatRuntimeState int

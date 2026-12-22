@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
@@ -280,6 +281,72 @@ func (f *seatReplaceFixture) ackReplacement(handle, pane, nonce string, livePID 
 		markMintReady(&conv, ticket)
 		_ = WriteConversation(f.req.Root, lease, conv)
 	}
+}
+
+// Regression: an embedded Codex replacement persists spawn_attempted with its
+// provider holder; it has no wrapper that can advance the ticket to acknowledged.
+func TestReplaceSeatEmbeddedCodexConfirmsSpawn(t *testing.T) {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	_, executable := testExecutable(t, CodexProvider)
+	t.Setenv("PATH", filepath.Dir(executable)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	adapter := seatReplaceCodexAdapter{NewCodexAdapter(CodexProvider)}
+	f.req.Adapters = map[string]HarnessAdapter{CodexProvider: adapter}
+	for i := range f.req.Config.Agents {
+		f.req.Config.Agents[i].Adapter = CodexProvider
+		f.req.Config.Agents[i].Command = []string{CodexProvider}
+	}
+	f.backend.healthTimeout = time.Millisecond
+	testProcessHolder, err := HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.onRespawn = func(pane, nonce string) string {
+		v := f.panes[pane]
+		v.generation, v.dead, v.deadTime, v.panePID = nonce, false, "", 2147483645
+		ticket, err := LoadExecutionTicket(f.req.Root, v.handle)
+		if err != nil || ticket.LaunchNonce != nonce {
+			t.Fatalf("load replacement ticket: ticket=%+v err=%v", ticket, err)
+		}
+		holder := HolderIdentity{PID: v.panePID, ProcessStart: "sibling-start", BootID: f.holder.BootID, PIDNamespace: f.holder.PIDNamespace}
+		ticket.State, ticket.Reason, ticket.ProviderProcess = ExecutionSpawnAttempted, "spawn_attempted", &holder
+		ticket.TmuxPane = &TmuxSeatProcess{Session: "$1", Window: "@1", Pane: pane, LayoutNonce: f.binding.LaunchNonce, Server: f.holder, PaneProcess: holder, Exec: holder}
+		if err := writeExecutionTicket(f.req.Root, &Lease{root: f.req.Root, nonce: nonce, holder: testProcessHolder, secret: seatReplaceTestLeaseSecret(t), handleIDs: []string{v.handle}}, ticket, false); err != nil {
+			t.Fatal(err)
+		}
+		return "dispatched"
+	}
+
+	res := ReplaceSeat(f.req)
+	if res.ExitCode != 0 || res.Outcome != "replaced" {
+		t.Fatalf("embedded Codex replacement = %+v, want replaced", res)
+	}
+	ticket, err := LoadExecutionTicket(f.req.Root, "coder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ticket.Provider != CodexProvider || ticket.Mode != AdapterModeCapture || ticket.PreSpawnAcquire || ticket.Wrapper != nil {
+		t.Fatalf("replacement is not embedded Codex: %+v", ticket)
+	}
+	if ticket.State != ExecutionSpawnAttempted || ticket.ProviderProcess == nil || ticket.TmuxPane == nil || !sameProcessHolder(*ticket.ProviderProcess, ticket.TmuxPane.Exec) {
+		t.Fatalf("embedded Codex spawn evidence = %+v, want spawn_attempted with matching provider and pane holders", ticket)
+	}
+}
+
+func seatReplaceTestLeaseSecret(t *testing.T) uint64 {
+	t.Helper()
+	secret, err := newSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveLeaseSecrets.Store(secret, struct{}{})
+	t.Cleanup(func() { liveLeaseSecrets.Delete(secret) })
+	return secret
+}
+
+type seatReplaceCodexAdapter struct{ *CodexAdapter }
+
+func (seatReplaceCodexAdapter) Capabilities(context.Context) AdapterCapabilities {
+	return AdapterCapabilities{Provider: CodexProvider, Mode: AdapterModeCapture, Available: true, Fresh: true, Resume: true, Capture: true, ProviderVersion: codexCaptureMinimumVersion}
 }
 
 func (f *seatReplaceFixture) runTmux(_ context.Context, args ...string) (string, error) {

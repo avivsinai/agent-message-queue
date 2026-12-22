@@ -911,7 +911,7 @@ func finishFreshSeatReplacement(req SeatReplaceRequest, tmuxBackend *TmuxBackend
 		ticket, tErr := LoadExecutionTicket(req.Root, req.Handle)
 		view, vErr := tmuxBackend.seatView(ctx, paneID)
 		if tErr == nil && vErr == nil && ticket.LaunchNonce == seatNonce && view.generation == seatNonce {
-			if ticket.State == ExecutionAcknowledged && ticket.TmuxPane != nil {
+			if executionProviderReady(ticket) && ticket.TmuxPane != nil {
 				// Confirmed acknowledged (even if pane died right after ack — finalize below).
 				if !view.dead {
 					if hs, _ := InspectHolder(ticket.TmuxPane.Exec); hs == LeaseValid {
@@ -966,7 +966,7 @@ func finishFreshSeatReplacement(req SeatReplaceRequest, tmuxBackend *TmuxBackend
 		return r
 	}
 	ticket, err := LoadExecutionTicket(req.Root, req.Handle)
-	if err != nil || ticket.LaunchNonce != seatNonce || ticket.State != ExecutionAcknowledged || ticket.TmuxPane == nil {
+	if err != nil || ticket.LaunchNonce != seatNonce || !executionProviderReady(ticket) || ticket.TmuxPane == nil {
 		r.refuse("seat_replace_unconfirmed", "replacement execution ticket is not acknowledged")
 		return r
 	}
@@ -1079,7 +1079,7 @@ func convergeExistingFreshAttempt(req SeatReplaceRequest, tmuxBackend *TmuxBacke
 			r.refuse("seat_replace_progressed_evidence", "replacement binding is already published; rerun without --abandon-failed to finalize")
 			return r
 		}
-		if view.generation != ticket.LaunchNonce || ticket.State != ExecutionAcknowledged {
+		if view.generation != ticket.LaunchNonce || !executionProviderReady(ticket) {
 			r.refuse("seat_replace_unfinished", "published seat replacement ticket is not acknowledged; inspect execution state")
 			return r
 		}
@@ -1171,7 +1171,7 @@ func convergeExistingFreshAttempt(req SeatReplaceRequest, tmuxBackend *TmuxBacke
 
 	// Case 4: Retained pane is dead at replacement generation (v.dead && v.generation == ticket.LaunchNonce).
 	if view.dead && view.generation == ticket.LaunchNonce {
-		if ticket.State == ExecutionAcknowledged && ticket.LaunchNonce == r.SeatGeneration {
+		if executionProviderReady(ticket) && ticket.LaunchNonce == r.SeatGeneration {
 			if req.AbandonFailed {
 				r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its conversation; rerun without --abandon-failed to finalize")
 				return r
