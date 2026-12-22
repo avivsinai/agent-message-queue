@@ -31,7 +31,7 @@ syntax comes from the [generated CLI reference](cli.md).
 
 ## Connect tools and hosts
 
-- [Bridge companion](../cmd/amq-bridge/README.md) — exchange messages between hosts and [onboard an intermittent host](../cmd/amq-bridge/README.md#intermittent-host-onboarding-dot).
+- [Bridge companion](../cmd/amq-bridge/README.md) — exchange messages between hosts and [onboard an intermittent host](../cmd/amq-bridge/README.md#intermittent-host-onboarding).
 - [ACP companion](../cmd/amq-acp/README.md) — drive an AMQ handle or a remote
   session from an ACP client, or run an ACP agent as an AMQ participant.
 - [Remote companion](../cmd/amq-remote/README.md) — attach to a running harness

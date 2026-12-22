@@ -244,11 +244,11 @@ flags. Use
 for a fixed-argv wrapper; it reads `AMQ_BRIDGE_ENQUEUE_CONFIG` and refuses a
 missing, symlinked, or non-0600 config before reading stdin.
 
-## Intermittent host onboarding (dot)
+## Intermittent host onboarding
 
-An intermittent host ("dot") joins the peer mesh with its own local queue, host
-alias, and signing key. Never put secrets into this note or a reply; exchange
-pairing lines with the operator over an independently verified channel.
+An intermittent host joins the peer mesh with its own local queue, host
+alias, and signing key. Never put secrets into a pairing line or a reply;
+exchange pairing lines with the operator over an independently verified channel.
 
 1. Install pinned static Linux binaries `amq` and `amq-bridge`. Verify each
    sha256 and GitHub attestation. Provide a duplex pipe for the bridge: a
@@ -266,9 +266,11 @@ pairing lines with the operator over an independently verified channel.
    amq-bridge peer line --root "$AM_ROOT"
    ```
 
-3. Give the operator the public pairing line. The operator verifies each peer's
-   26-character fingerprint independently, then runs
-   `amq-bridge peer add --root "$AM_ROOT" --from-line "$peer_line" --confirm-fingerprint "$fingerprint" --allow-in "$handle"`.
+3. Exchange public pairing lines. Each end sets `AM_ROOT` to its own local
+   queue and `handle` to its own receiving handle, verifies the other peer's
+   26-character fingerprint independently, runs
+   `amq-bridge peer add --root "$AM_ROOT" --from-line "$peer_line" --confirm-fingerprint "$fingerprint" --allow-in "$handle"`,
+   and gives the other end its line from `amq-bridge peer line --root "$AM_ROOT"`.
    The command writes the pin only after a match; pin writes belong to the
    operator.
 4. On a wake, exchange with each intended pinned peer over the operator's

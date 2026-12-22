@@ -342,16 +342,6 @@ when the ordinary notifier remains valid.
 Source anchors: `wake_control_darwin.go`, `wake_resume_protocol.go`, and
 `wake_owner_storage_unix.go`.
 
-## Claim publication order
-
-A new inject-via claim publishes `.wake.target`, then the `.wake.state`
-projection, then `.wake.lock`; the exact steps and the code that owns them are
-in [Publication order](#publication-order). The
-target and state can therefore be installed when no lock has committed; neither
-claims ownership. Once the lock commits, a later temp-removal or
-directory-sync error is a committed-lock error. Recovery classifies the point reached rather
-than inferring one all-or-nothing state across the files.
-
 ## Crash matrix
 
 Each row is an interleaving that a crash, a concurrent writer, or a replaced
@@ -562,9 +552,12 @@ the ownerless path is `acquireWakeLockWithOptionsInDir` in `wake_unix.go`.
 
 The state document never authorizes the lock: lock publication validates the
 target directly. A failure before the lock commits leaves a target and state
-with no lock; neither claims ownership, and both are preserved. With `--debug`, AMQ
-logs the prior target and state digests before it replaces such a no-lock
-residue. A later targetless acquisition handles that residue through
+with no lock; neither claims ownership, and both are preserved. Once the lock
+commits, a later temp-removal or directory-sync error is a committed-lock
+error, and recovery classifies the point reached rather than inferring one
+all-or-nothing state across the files. With `--debug`, AMQ logs the prior
+target and state digests before it replaces such a no-lock residue. A later
+targetless acquisition handles that residue through
 [quarantine](#wakelocktargetquarantinedtimestamp-preserved-blocked-input).
 
 Every later mutation writes the legacy artifact first and then refreshes the

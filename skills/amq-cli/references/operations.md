@@ -368,6 +368,8 @@ amq receipts list --me codex --msg-id "<msg_id>"
 amq receipts wait --me codex --msg-id "<msg_id>" --stage drained --timeout 60s
 ```
 
+A wait timeout or lost command output does not prove that delivery failed. Check `amq thread --id <thread> --include-body` before you send again; AMQ does not deduplicate sends by thread.
+
 `amq read`, `amq drain`, and `amq monitor` all apply the same strict header validation. Messages in `inbox/new` that are corrupt or have malformed headers are moved to DLQ and produce a `dlq` receipt.
 
 DLQ retries use four durable states: `ready`, `pending`, `delivered`, and

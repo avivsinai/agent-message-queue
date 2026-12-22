@@ -41,12 +41,6 @@ amq-chatwatch tick --json
 amq-chatwatch run
 ```
 
-`configure` and `add` register only `chat-watch` in the selected root using
-`amq init --agents chat-watch --add`. This preserves other roster entries.
-A notification recipient must already be declared in the selected AMQ scope.
-The default recipient is `user`; use `--notify HANDLE` and `--alert HANDLE`
-to choose another declared handle.
-
 Use `amq-chatwatch list` to see cursors and typed statuses. Use
 `amq-chatwatch list --json` for all stored metadata and retry times. Watches
 survive restarts and stay until `amq-chatwatch remove ID`. Removing a watch
@@ -72,45 +66,10 @@ amq-chatwatch version
 ```
 
 `--reader-json` accepts a literal JSON object, a regular `@FILE`, or `-` to
-read stdin. Input is bounded to 64 KiB and has this shape:
-
-```json
-{"command":["/absolute/path/chat-reader","--profile","work"],"archive_host":"https://archive.example.invalid"}
-```
-
-`archive_host` is optional. With this example host, AMQ constructs
-Slack-compatible archive permalinks from the host, conversation and exact
-reply timestamps. It never accepts a permalink from the reply text. Without
-an archive host, the notice still contains exact timestamps but no archive
-link.
-
-The provider reader is called with fixed arguments, never through a shell:
-
-```text
-<configured argv...> read <conv> --since <ts> [--thread <ts>] --json
-```
-
-It must return the JSON object described in
-[Reader contract](#reader-contract). No reply content
-is placed in argv. Subprocesses have deadlines and output bounds.
-
-## Delivery boundaries
-
-- One AMQ `status` message per matching watch per pass, with wake enabled.
-- At most 10 matching replies per notice. Additional matches arrive in later
-  notices. Use `--since` with your own message timestamp to avoid an
-  unintended backfill. This is not a provider history archive.
-- A reply preview is one line, whitespace-normalized, stripped of Unicode
-  control characters and at most 200 Unicode code points. Sender and thread/time remain visible. An empty text body gets
-  an explicit attachment/empty-message placeholder.
-- Cursor timestamps remain exact decimal strings. Unsupported provider
-  events and entries without a visible sender advance the cursor without a
-  notice. Delivery advances the cursor only after AMQ returns a valid receipt
-  for the intended recipient. Failed or uncertain sends retain the cursor and
-  may replay a notice.
-- Ordinary AMQ inbox/outbox retention applies to each bounded notice. The
-  companion's own state stores routing, filters, cursors, statuses and
-  counters, not raw reader JSON or complete reply bodies.
+read stdin. Input is bounded to 64 KiB; see [Reader contract](#reader-contract)
+for the JSON configuration shape, fixed reader arguments, and response schema,
+and [Filters and delivery guarantees](#filters-and-delivery-guarantees) for
+notice caps, preview normalization, and cursor rules.
 
 Commands return `0` on success, `1` on an operational failure, `2` on usage,
 `3` when a watch ID is not found, and `6` when provider sign-in is required.

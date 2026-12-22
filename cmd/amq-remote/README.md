@@ -191,7 +191,7 @@ Each adapter has a unique `target` (the id you pass to `inspect` and
 
 | Kind | Required `config` | What `inspect` advertises on this tree |
 | --- | --- | --- |
-| `claude` | `pid` (Claude Code process id). Optional `home` overrides the Claude home directory. Dialogs reach Buzz through the PermissionRequest hook (see [Approvals from the Buzz channel](#approvals-from-the-buzz-channel)). | `Inspect` and `Submit` over the session's cross-session socket. Submit evidence is `submitted`, so a relay share for Claude sets `min_evidence` `submitted`. `CancelRequest` and `Steer` are false. Unsupported on Windows. See [Claude Code](#claude-code). |
+| `claude` | `pid` (Claude Code process id). Optional `home` overrides the Claude home directory. Dialogs reach Buzz through the PermissionRequest hook (see [Claude Code approval hook](#claude-code-approval-hook)). | `Inspect` and `Submit` over the session's cross-session socket. Submit evidence is `submitted`, so a relay share for Claude sets `min_evidence` `submitted`. `CancelRequest` and `Steer` are false. Unsupported on Windows. See [Claude Code](#claude-code). |
 | `codex` | `socket` and `thread`. | `Inspect`, `Submit`, and `CancelRequest`. `Steer` is false. |
 | `pi` | `handle`; optional `upgrade_hint`, the remedy shown when the live bridge is too old and publishes none. The pi-bridge extension directory for that handle, `agents/<handle>/extensions/pi-bridge/` under the root, must already exist. | `Inspect` and `Submit`. `CancelRequest` only while the live bridge advertises `bridge_revision` 5 or higher. Submit evidence is `submitted`. |
 | `acp` | `handle`: the `AM_ME` of a running `amq-acp host`, whose directory `agents/<handle>/extensions/acp-host/` under the root must already exist. | `Inspect` and `Submit` over the host's bridge seam (protocol `amq:acp-host:v1`). `CancelRequest`: `amq-remote cancel` or `/cancel` stops the request's ACP turn, or keeps a request that has not run from running. Submit evidence is `submitted`, so a relay share sets `min_evidence` `submitted`. See [the acp-host wire](../../docs/pi-bridge-protocol.md#the-acp-host-wire). |
@@ -1415,38 +1415,10 @@ owner's opt-in for that settings file; no other hook's opt-in installs it.
 and never after `uninstall-prompt-hook`; the machine agent posts about it
 only for such a file.
 
-### Approvals from the Buzz channel
+### Claude Code approval hook
 
-Every dialog a connected session raises in its terminal also shows in the
-session's Buzz channel: a command, a file edit, a network or permission
-grant, an MCP call, a question. The message carries the dialog text and its
-options as the harness shows them, so the owner reads what the terminal
-shows. ✅ takes the narrowest typed approval: one action, else this turn,
-else this session. A typed always choice needs its numbered reply. A dialog
-whose options all lack a scope, including one an older seam opened, keeps ✅
-and `yes` at option 1. ❌ takes the deny option; a reply `1`, `2`, ... takes
-that option, `yes` and `no` work as ✅ and ❌, a typed approval with only
-always and deny accepts only a number as an approval, and a dialog that asks
-for text takes any reply. The first answer
-wins, in Buzz or in the terminal, and
-the message is edited with the outcome. A Claude Code question with one
-single-select question shows its choices; a reply with ASCII digits and an
-optional trailing dot picks that number. Other text is the answer only when
-the dialog accepts free text. An unreadable unrelated owner-question record
-does not intercept a dialog thread reply. Expired unreadable question records
-are pruned by file time. A question with more than one part, a multi-select
-question and a plan approval show their text and are answered in the terminal.
-
-Once the Claude hook is installed, every Claude Code session on the machine
-(terminal, desktop app Code tab, IDE) mirrors its dialogs to Buzz, with or
-without `/amq-remote`, each in its own channel. The first dialog of a session
-that is not connected binds it as `attach --self` does: the mailbox binding
-of an AMQ session (`AM_ROOT` and `AM_ME` set), whose channel then reaches its
-inbox, else the native binding of `--native`, whose channel takes messages
-once `/amq-remote --native` runs in the session. The machine agent makes the
-channel as for any session. `/amq-remote off` stops this for that session
-until `/amq-remote` connects it again.
-Install it once:
+Install or remove the Claude Code `PermissionRequest` hook once (see
+[Approvals from Buzz](#approvals-from-buzz) for answer and binding rules):
 
 ```text
 amq-remote claude install-approval-hook     # adds a PermissionRequest hook to ~/.claude/settings.json
@@ -1719,7 +1691,14 @@ every 10 minutes for the same open dialogs.
 Case and a trailing `.` or `!` are ignored. A reply that is no answer, or
 that matches no single open dialog, goes to the session as a normal message.
 The first answer wins, in Buzz or in the terminal; a later typed answer gets
-"Already answered."
+"Already answered." A typed approval with only always and deny accepts only a
+number as an approval. A Claude Code question with one single-select question
+shows its choices; a reply with ASCII digits and an optional trailing dot picks
+that number, and other text is the answer only when the dialog accepts free
+text. An unreadable unrelated owner-question record does not intercept a dialog
+thread reply, and expired unreadable question records are pruned by file time.
+A question with more than one part, a multi-select question, and a plan
+approval show their text and are answered in the terminal.
 
 ### Per harness
 
@@ -1833,5 +1812,5 @@ the owner's reaction or reply into `answers/<id>.json`; the waiting seam
 applies it. The first create-exclusive write of `resolved/<id>.json` decides
 how the dialog ended. See [the compatibility manifest](../../docs/remote-compat.md) for
 the harness seams and
-[Approvals from the Buzz channel](#approvals-from-the-buzz-channel)
+[Claude Code approval hook](#claude-code-approval-hook)
 for commands.

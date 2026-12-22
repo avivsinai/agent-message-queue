@@ -689,7 +689,10 @@ effect.
 
 **Pause** refuses with `WRITERS_ACTIVE` while any writer lease is held.
 After all leases are released, pause proceeds. Wake can start or restart
-during a pause. It defers follow-up delivery. The host can still create or
+during a manual pause. During recovery (after `reclaim` or `fork`, until
+`amq-zap reconcile ENV --discharge DIGEST`), wake refuses to start, and Stop
+hooks, wait hooks and wake do not notify about mail. During a pause, wake
+defers follow-up delivery. The host can still create or
 refresh `presence.json`, including status, last seen and doorbell state.
 The file stays local and is excluded from queue exports.
 One-way actions that require an approval state write fail closed.

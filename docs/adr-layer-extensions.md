@@ -15,8 +15,9 @@ That boundary is important:
 
 - AMQ owns mailbox layout, delivery, session routing, cross-project routing,
   replies, receipts, presence, and operational diagnostics.
-- Layers own team composition, roles, task decomposition, launch UX, restore
-  UX, project-specific rules, and workflow policy.
+- External layers or the optional factory layer own team composition, roles,
+  task decomposition, launch UX, restore UX, project-specific rules, and
+  workflow policy.
 
 Implicit integration points are too fragile for external layers:
 
@@ -42,7 +43,8 @@ The AMQ bus layer stays team-unaware: message delivery, routing, receipts, and
 presence do not read third-party layer files such as `team.json`, infer persona
 rosters, or run extension hooks. Seat-runtime and optional factory-layer
 features store their durable state under explicitly reserved
-`extensions/<layer>/` namespaces (see [factory layer boundaries](adr-factory-layer.md)).
+`extensions/<layer>/` namespaces (see the [factory layer ADR](adr-factory-layer.md),
+which defines the layers).
 
 A seat in `.amq/launch.json` can name a role, a reusable file that holds the
 seat's command, initial input, and resume policy. A role is launch data only:
@@ -142,15 +144,22 @@ launcher built on AMQ, implements this extension contract.
 
 AMQ guarantees:
 
-- The AMQ bus does not create files inside extension directories. Reserved
-  namespaces owned by the seat runtime and optional factory layer are:
-  `pi-bridge` (owned by the `amq wake` pi bridge), `claude-adoption` (source
-  proof written by a live-bound `amq coop join`), `instructions/capture.json`
-  (owner-controlled native-capture settings), `actiongate` (bounded one-way
-  action approval state), `chat-watch` (optional `amq-chatwatch` companion
-  state), and the factory-layer `amq-team` and `teams` namespaces (shared Team
-  records and generated fleet declarations written by `internal/team` and the
-  authenticated board New team action).
+- The AMQ bus does not create files inside extension directories. AMQ's own
+  packages use these names and an external layer must not: per agent
+  `pi-bridge`, `acp-host`, `claude-adoption`, `remote`, `instructions`; per
+  root `actiongate`, `amq-team`, `board`, `chat-watch`, `dispatch`,
+  `instructions`, `permlearn`, `remote`, `teams`, `thread-turn-cache`.
+  (`pi-bridge`: `amq wake` pi bridge; `acp-host`: `amq-acp host` session and
+  turn state; `claude-adoption`: source proof written by live-bound `amq coop
+  join`; `instructions`: per-agent `capture.json` settings and per-root header
+  cache; `remote`: `amq-remote` mailbox, key, and reply state; `actiongate`:
+  bounded one-way action approval state; `permlearn`: permission-learning
+  consent and rule state; `dispatch`: dispatch pull locks and queues;
+  `thread-turn-cache`: turn owed cache; `chat-watch`: optional `amq-chatwatch`
+  companion state; `board`, `amq-team`, and `teams`: factory-layer board store,
+  shared Team records, and generated fleet declarations.) External layers
+  should use reverse-DNS names such as `io.github.example.team-launcher` to
+  avoid collisions.
 - Cleanup does not remove extension directories.
 - Doctor commands may inspect manifests, report unknown extension files, and
   warn about malformed extension metadata.
