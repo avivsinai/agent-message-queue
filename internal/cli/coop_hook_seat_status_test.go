@@ -80,6 +80,19 @@ func TestCoopSeatStatusInstallDoesNotRemoveHooksWhenClaudeUnavailable(t *testing
 	if !bytes.Equal(got, original) {
 		t.Fatal("unavailable Claude removed existing optional hooks")
 	}
+
+	// The unsupported-version message must name the release, not its array.
+	fakeClaudeSeatStatusVersion(t, "2.1.77")
+	stdout, err = captureStdout(t, func() error {
+		return runCoopInstallHooks([]string{"--seat-status", "--dry-run"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Claude 2.1.77 does not support the Notification and StopFailure hooks; they are not installed"
+	if !strings.Contains(stdout, want) {
+		t.Fatalf("old-version dry-run message = %q, want %q", stdout, want)
+	}
 }
 
 func writeClaudeSeatStatusForTest(t *testing.T, root, me, payload string) error {

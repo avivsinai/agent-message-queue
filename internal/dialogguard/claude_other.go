@@ -3,6 +3,7 @@
 package dialogguard
 
 import (
+	"errors"
 	"fmt"
 	"runtime"
 )
@@ -14,7 +15,7 @@ func InstalledClaudeVersion() (ClaudeVersion, bool) { return ClaudeVersion{}, fa
 // ProbeClaudeVersion reports a known-unavailable version where AMQ cannot
 // install host-proof hooks; there is no provider process to probe.
 func ProbeClaudeVersion() (ClaudeVersion, bool, error) {
-	return ClaudeVersion{}, false, fmt.Errorf("Claude version probe is not supported on %s", runtime.GOOS)
+	return ClaudeVersion{}, false, fmt.Errorf("a Claude version probe on %s: %w", runtime.GOOS, errors.ErrUnsupported)
 }
 
 // ClaudeAt reports Unsupported: this platform has no wake, so a doorbell

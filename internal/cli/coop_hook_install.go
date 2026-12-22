@@ -318,7 +318,7 @@ func runCoopInstallHooks(args []string) error {
 	versionKnown := false
 	if *seatStatus || seatStatusInstalled {
 		version, known, probeErr := dialogguard.ProbeClaudeVersion()
-		if probeErr != nil && !errors.Is(probeErr, exec.ErrNotFound) {
+		if probeErr != nil && !errors.Is(probeErr, exec.ErrNotFound) && !errors.Is(probeErr, errors.ErrUnsupported) {
 			return fmt.Errorf("cannot verify Claude version for seat-status hooks: %w; run the command again", probeErr)
 		}
 		versionKnown = known
@@ -329,7 +329,7 @@ func runCoopInstallHooks(args []string) error {
 				return err
 			}
 		} else if len(statusHooks) < len(coopSeatStatusHookEvents) {
-			if err := writeStdout("Claude %v does not support the Notification and StopFailure hooks; they are not installed\n", version); err != nil {
+			if err := writeStdout("Claude %d.%d.%d does not support the Notification and StopFailure hooks; they are not installed\n", version[0], version[1], version[2]); err != nil {
 				return err
 			}
 		}
