@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
@@ -22,17 +23,17 @@ import (
 type StationState string
 
 const (
-	StationModelError  StationState = "model_error"
-	StationLimit       StationState = "limit_reached"
-	StationStalled     StationState = "stalled"
+	StationModelError  StationState = boardcontract.StationModelError
+	StationLimit       StationState = boardcontract.StationLimit
+	StationStalled     StationState = boardcontract.StationStalled
 	StationWorking     StationState = "working"
 	StationQuiet       StationState = "quiet"
 	StationNotMeasured StationState = "not_measured"
-	StationOff         StationState = "off"
-	StationUnknown     StationState = "unknown"
+	StationOff         StationState = boardcontract.StationOff
+	StationUnknown     StationState = boardcontract.StationUnknown
 	// StationDialog is a seat whose terminal shows a prompt a person must
 	// answer: the owner acts, so it sorts with the alarms.
-	StationDialog StationState = "waits_on_dialog"
+	StationDialog StationState = boardcontract.StationDialog
 	// StationDialogMay is a seat whose terminal holds an older prompt
 	// marker that was never proven closed: a may, not a fact, so it reads
 	// in the neutral tone and never blocks.

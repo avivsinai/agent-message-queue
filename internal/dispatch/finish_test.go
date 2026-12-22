@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -32,8 +31,8 @@ func TestFinishMergeTimeBoundary(t *testing.T) {
 			o := operation{
 				Request: Request{Item: "work-123", Actor: "lead"},
 				Services: Services{
-					PullRequest: func(string, string, int) (source.DispatchPR, error) {
-						return source.DispatchPR{Number: 7, Linked: true, Repo: "owner/repo", State: "MERGED", Commit: commit, MergedAt: test.mergedAt}, nil
+					PullRequest: func(string, string, int) (DispatchPR, error) {
+						return DispatchPR{Number: 7, Linked: true, Repo: "owner/repo", State: "MERGED", Commit: commit, MergedAt: test.mergedAt}, nil
 					},
 					Send: func(string, Message) (string, error) {
 						sent = true
