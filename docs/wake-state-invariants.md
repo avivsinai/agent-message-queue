@@ -552,13 +552,12 @@ the ownerless path is `acquireWakeLockWithOptionsInDir` in `wake_unix.go`.
 
 The state document never authorizes the lock: lock publication validates the
 target directly. A failure before the lock commits leaves a target and state
-with no lock; neither claims ownership, and both are preserved. Once the lock
-commits, a later temp-removal or directory-sync error is a committed-lock
-error, and recovery classifies the point reached rather than inferring one
-all-or-nothing state across the files. With `--debug`, AMQ logs the prior
-target and state digests before it replaces such a no-lock residue. A later
-targetless acquisition handles that residue through
+with no lock; neither claims ownership, and both are preserved. With `--debug`,
+AMQ logs the prior target and state digests before it replaces such a no-lock
+residue. A later targetless acquisition handles that residue through
 [quarantine](#wakelocktargetquarantinedtimestamp-preserved-blocked-input).
+Recovery classifies the point reached rather than inferring one all-or-nothing
+state across the files.
 
 Every later mutation writes the legacy artifact first and then refreshes the
 projection (`reconcileWakeStateAfterLegacyMutationAt`):

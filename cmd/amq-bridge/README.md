@@ -266,11 +266,11 @@ exchange pairing lines with the operator over an independently verified channel.
    amq-bridge peer line --root "$AM_ROOT"
    ```
 
-3. Exchange public pairing lines. Each end sets `AM_ROOT` to its own local
-   queue and `handle` to its own receiving handle, verifies the other peer's
-   26-character fingerprint independently, runs
-   `amq-bridge peer add --root "$AM_ROOT" --from-line "$peer_line" --confirm-fingerprint "$fingerprint" --allow-in "$handle"`,
-   and gives the other end its line from `amq-bridge peer line --root "$AM_ROOT"`.
+3. Exchange public pairing lines. On each end, the operator sets `AM_ROOT` to
+   its own local queue and `handle` to its own receiving handle, gives the
+   other end its line from `amq-bridge peer line --root "$AM_ROOT"`, verifies
+   the other peer's 26-character fingerprint independently, then runs
+   `amq-bridge peer add --root "$AM_ROOT" --from-line "$peer_line" --confirm-fingerprint "$fingerprint" --allow-in "$handle"`.
    The command writes the pin only after a match; pin writes belong to the
    operator.
 4. On a wake, exchange with each intended pinned peer over the operator's
