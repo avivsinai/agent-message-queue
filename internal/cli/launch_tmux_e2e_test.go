@@ -337,11 +337,9 @@ int main(int argc, char **argv) {
 		"PATH="+testPath, "AMQ_NO_UPDATE_CHECK=1",
 	)
 	t.Cleanup(func() { stopHermeticTmuxServer(t, socketDir, sessionRoot, "claude", false) })
-	// n5oe (2026-12-21 17:11Z run): the removed 5s wall-clock assertion
-	// included host scheduling and C compilation. No product latency contract
-	// promises provider-exec reporting within 5s; the documented 30s launch
-	// recovery bound is the loaded-host hang guard. The assertions below
-	// preserve the typed failure and absence of execution success.
+	// CI run of 2026-12-21 17:11Z: a wall clock bound failed on a loaded host.
+	// The text proves that the pane child reported the failure, and that the
+	// launch did not wait for ExecutionOutcomeDeadline.
 	stdout, stderr, launchErr := runRealAMQStreams(t, amqBinary, project, env, "launch", "--launcher", "tmux", "--json")
 	var result launch.ReconcileResult
 	if err := json.Unmarshal(stdout, &result); err != nil {
@@ -351,7 +349,7 @@ int main(int argc, char **argv) {
 	if !errors.As(launchErr, &exitErr) || exitErr.ExitCode() == 0 ||
 		result.AggregateCode != 6 || result.Outcome != launch.OutcomeCreated || len(result.Agents) != 1 ||
 		result.Agents[0].Code != 6 || result.Agents[0].Reason != "execution_unconfirmed" ||
-		!strings.Contains(result.Agents[0].DebugDetail, "pane") {
+		!strings.Contains(result.Agents[0].DebugDetail, "reported that the provider could not execute") {
 		t.Fatalf("provider exec failure launch = %s, error = %v, stderr = %s", stdout, launchErr, stderr)
 	}
 }
@@ -378,7 +376,7 @@ func runRealAMQ(t *testing.T, binary, project string, env []string, args ...stri
 
 func runRealAMQStreams(t *testing.T, binary, project string, env []string, args ...string) ([]byte, []byte, error) {
 	t.Helper()
-	const realAMQHangGuard = 30 * time.Second
+	const realAMQHangGuard = 60 * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), realAMQHangGuard)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, args...)
