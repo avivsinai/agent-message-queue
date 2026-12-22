@@ -538,11 +538,26 @@ func MigrateRetiredPageConfigJSON(data []byte) ([]byte, bool, error) {
 	if !migrateRetiredPageFields(fields) {
 		return data, false, nil
 	}
-	candidate, err := json.Marshal(fields)
-	if err != nil {
-		return nil, false, err
+	return append(marshalRawConfigObject(fields), '\n'), true, nil
+}
+
+func marshalRawConfigObject(fields map[string]json.RawMessage) []byte {
+	keys := make([]string, 0, len(fields))
+	for key := range fields {
+		keys = append(keys, key)
 	}
-	return append(candidate, '\n'), true, nil
+	slices.Sort(keys)
+	out := []byte{'{'}
+	for i, key := range keys {
+		if i != 0 {
+			out = append(out, ',')
+		}
+		encoded, _ := json.Marshal(key)
+		out = append(out, encoded...)
+		out = append(out, ':')
+		out = append(out, fields[key]...)
+	}
+	return append(out, '}')
 }
 
 func migrateRetiredPageFields(fields map[string]json.RawMessage) bool {

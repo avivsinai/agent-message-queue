@@ -101,7 +101,7 @@ func TestTeamRootsAddMigratesRetiredPagesOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, board.ConfigFile)
-	body := `{"pages":["home","decisions","inbox"],"landing_view":"home","future":{"keep":true}}`
+	body := `{"pages":["home","decisions","inbox"],"landing_view":"home","future": { "text" : "<a&b>" }}`
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestTeamRootsAddMigratesRetiredPagesOnce(t *testing.T) {
 	if err := json.Unmarshal(data, &document); err != nil {
 		t.Fatal(err)
 	}
-	if string(document["future"]) != `{"keep":true}` {
+	if string(document["future"]) != `{ "text" : "<a&b>" }` {
 		t.Fatalf("unknown field changed: %s", document["future"])
 	}
 	var pages []string
@@ -145,6 +145,26 @@ func TestTeamRootsAddMigratesRetiredPagesOnce(t *testing.T) {
 	if code != 0 || strings.Contains(stdout+stderr, "retired page IDs") {
 		t.Fatalf("current config migration repeated: exit=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
+
+	t.Run("unlisted migrated landing keeps its refusal", func(t *testing.T) {
+		home, repo := teamRootsFixture(t)
+		dir := filepath.Join(home, ".amq")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, board.ConfigFile)
+		body := `{"pages":["orders"],"landing_view":"home"}`
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if code, _, stderr := runTeamRootsCommand(t, validTeamRootsArgs(repo)...); code != 0 || stderr != "" {
+			t.Fatalf("roots add exit=%d stderr=%q", code, stderr)
+		}
+		_, warnings := board.LoadConfig(path, "")
+		if len(warnings) != 1 || !strings.Contains(warnings[0], `"landing_view"`) {
+			t.Fatalf("warnings = %v, want only the landing_view refusal", warnings)
+		}
+	})
 }
 
 func TestTeamRootsAddKeepsOtherRootBytes(t *testing.T) {
