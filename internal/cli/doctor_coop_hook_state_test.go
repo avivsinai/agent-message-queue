@@ -84,6 +84,38 @@ func TestDoctorCoopHookChecks(t *testing.T) {
 	}
 }
 
+func TestDoctorReportsUnknownClaudeVersionWithoutRemovingOptionalHooks(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Chdir(t.TempDir())
+	fakeClaudeSeatStatusVersion(t, "2.1.339")
+	if _, err := captureStdout(t, func() error { return runCoopInstallHooks([]string{"--seat-status"}) }); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, ".claude", "settings.json")
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := filepath.Join(home, "claude")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\necho 'not a version'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", home)
+	check := findDoctorCheck(t, doctorCoopHooksChecks("", ""), "Claude co-op hooks")
+	if check.Status != "ok" || !strings.Contains(check.Message, "Claude version is unknown") || !strings.Contains(check.Message, "unreadable Claude version") {
+		t.Fatalf("doctor did not explain unknown Claude version: %+v", check)
+	}
+	current, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(current, original) {
+		t.Fatal("doctor changed installed hooks")
+	}
+}
+
 func TestDoctorWarnsWhenSeatStatusHookLacksHostProof(t *testing.T) {
 	clearSendMailboxTestEnv(t)
 	home := t.TempDir()

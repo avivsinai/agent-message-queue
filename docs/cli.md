@@ -3044,6 +3044,10 @@ hook_activity. A new prompt clears a manual finished status. Other events do
 not change the manual status, note or last_seen heartbeat. After an upgrade,
 rerun install-hooks to refresh host proof; doctor warns about old entries.
 Host proof supports macOS and Linux; other platforms write no activity.
+Notification and StopFailure need Claude 2.1.78 or later. If Claude is on
+PATH but its version cannot be read, installation fails before any write;
+run it again. If Claude is absent, existing optional entries are kept.
+A known version below 2.1.78 removes those unsupported entries.
 Without --seat-status the installed entries are unchanged.
 
 With --harness codex, the wait hook runs on SessionStart and Stop as an async

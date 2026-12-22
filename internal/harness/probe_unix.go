@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os/exec"
 	"strings"
@@ -16,20 +17,20 @@ import (
 )
 
 // ProbeVersion runs binaryPath --version and returns its trimmed output,
-// bounded to 4 KiB. ok is false when the probe fails or outlives ctx.
-func ProbeVersion(ctx context.Context, binaryPath string) (string, bool) {
+// bounded to 4 KiB. An error means the probe failed or outlived ctx.
+func ProbeVersion(ctx context.Context, binaryPath string) (string, error) {
 	cmd := exec.CommandContext(ctx, binaryPath, "--version")
 	output := BoundedOutput{Limit: 4 << 10}
 	cmd.Stdout, cmd.Stderr = &output, io.Discard
-	if !RunProbe(ctx, cmd) {
-		return "", false
+	if err := RunProbe(ctx, cmd); err != nil {
+		return "", fmt.Errorf("probe %s --version: %w", binaryPath, err)
 	}
-	return strings.TrimSpace(output.String()), true
+	return strings.TrimSpace(output.String()), nil
 }
 
 // RunProbe kills and reaps the probe at the caller's deadline.
 // The process group also covers children that inherit its output pipe.
-func RunProbe(ctx context.Context, cmd *exec.Cmd) bool {
+func RunProbe(ctx context.Context, cmd *exec.Cmd) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stopGroup := func() error {
 		if cmd.Process == nil {
@@ -43,11 +44,20 @@ func RunProbe(ctx context.Context, cmd *exec.Cmd) bool {
 	cmd.Cancel = stopGroup
 	cmd.WaitDelay = time.Second
 	if err := cmd.Start(); err != nil {
-		return false
+		return fmt.Errorf("start: %w", err)
 	}
-	err := cmd.Wait()
+	waitErr := cmd.Wait()
 	cleanupErr := procgroup.CleanupAfterWait(ctx, cmd.Process.Pid)
-	return err == nil && cleanupErr == nil && ctx.Err() == nil
+	if ctx.Err() != nil {
+		return errors.Join(ctx.Err(), cleanupErr)
+	}
+	if waitErr != nil {
+		return errors.Join(waitErr, cleanupErr)
+	}
+	if cleanupErr != nil {
+		return fmt.Errorf("process-group cleanup: %w", cleanupErr)
+	}
+	return nil
 }
 
 // BoundedOutput is a command output buffer that refuses to grow past

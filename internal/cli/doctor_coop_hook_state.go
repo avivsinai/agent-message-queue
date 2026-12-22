@@ -84,6 +84,7 @@ func doctorCoopHooksChecks(root, ambientRoot string) []doctorCheck {
 		var path string
 		var want []hookfile.CommandHook
 		var pathErr error
+		unknownVersion := ""
 		if name == harness.Codex {
 			label = "Codex co-op hooks"
 			remedy = "amq coop install-hooks --harness codex, approve the entries in Codex, then start a new chat"
@@ -96,8 +97,11 @@ func doctorCoopHooksChecks(root, ambientRoot string) []doctorCheck {
 			if err != nil {
 				pathErr = errors.Join(pathErr, err)
 			} else if installed {
-				version, known := dialogguard.InstalledClaudeVersion()
+				version, known, probeErr := dialogguard.ProbeClaudeVersion()
 				want = append(want, coopSeatStatusHooks(bin, version, known)...)
+				if probeErr != nil {
+					unknownVersion = probeErr.Error()
+				}
 			}
 		}
 		check := doctorCheck{Name: label, Status: "warn"}
@@ -121,6 +125,9 @@ func doctorCoopHooksChecks(root, ambientRoot string) []doctorCheck {
 				check.Status = "ok"
 				check.Message = fmt.Sprintf("the co-op hook commands at %s are the ones this amq installs", path)
 			}
+		}
+		if name == harness.Claude && unknownVersion != "" {
+			check.Message += "; Claude version is unknown: " + unknownVersion
 		}
 		checks = append(checks, check)
 	}
