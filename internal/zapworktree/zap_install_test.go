@@ -355,8 +355,16 @@ func zapRelinkCopiedWorktree(t *testing.T, repo, source, worktree string) {
 	if oldAdmin == "" || oldAdmin == sourceDotGit {
 		t.Fatalf("invalid source Git file %s: %q", sourceDotGit, raw)
 	}
-	admin := filepath.Join(repo, ".git", "worktrees", filepath.Base(oldAdmin))
-	dotGit := filepath.Join(worktree, ".git")
+	canonicalRepo, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonicalWorktree, err := filepath.EvalSymlinks(worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := filepath.Join(canonicalRepo, ".git", "worktrees", filepath.Base(oldAdmin))
+	dotGit := filepath.Join(canonicalWorktree, ".git")
 	if err := os.WriteFile(dotGit, []byte("gitdir: "+admin+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
