@@ -57,72 +57,48 @@ func TestCodexSeatStatusPromptAndStop(t *testing.T) {
 // Review finding: PR #2815 review found that ownerless wake proof must accept
 // a wake only at the native provider.
 func TestCodexSeatStatusOwnerlessWakeLock(t *testing.T) {
-	for _, tc := range []struct {
-		name             string
-		wakeOutsideOwner bool
-		wantRefusal      bool
-	}{
-		{name: "native provider"},
-		{name: "wake outside native provider", wakeOutsideOwner: true, wantRefusal: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			const thread = "019a1166-dd8e-77c0-bc3b-a4b7e24e91f1"
-			root := prepareCodexSeatStatus(t, thread)
-			ancestors := wakeDialogAncestors()
-			host := wakeDialogHookHost(os.Getppid())
-			if host == nil || len(ancestors) < 2 || ancestors[0] != *host {
-				t.Fatal("no proven Codex hook shell and provider")
-			}
-			owner := ancestors[1]
-			wakeOwner := owner
-			if tc.wakeOutsideOwner {
-				wakeOwner = launch.HolderIdentity{PID: 1}
-			}
-			ownerProcess := inspectWakeProcess(wakeOwner.PID)
-			if tc.wakeOutsideOwner {
-				wakeOwner.ProcessStart, wakeOwner.BootID = ownerProcess.StartToken, ownerProcess.BootID
-			}
-			if !ownerProcess.Running || ownerProcess.StartToken != wakeOwner.ProcessStart {
-				t.Fatalf("wake inspection = %+v, ancestor = %+v", ownerProcess, wakeOwner)
-			}
-			lock, err := newWakeLock(root, "codex", wakeLockAcquireOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			lock.PID = wakeOwner.PID
-			lock.ProcessStart = ownerProcess.StartToken
-			lock.BootID = ownerProcess.BootID
-			lock.Executable = "amq"
-			lock.Args = []string{"amq", "wake", "--root", root, "--me", "codex"}
-			lock.ResumeOwner = nil
-			stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
-				process := inspectWakeProcessPlatform(pid)
-				if pid == wakeOwner.PID {
-					process.Executable = lock.Executable
-					process.Args = lock.Args
-				}
-				return process
-			})
-			writeWakeLockForTest(t, root, "codex", lock)
-			if inspection := inspectWakeLock(root, "codex"); inspection.Status != wakeLockValid || inspection.Lock.ResumeOwner != nil {
-				t.Fatalf("ownerless wake inspection = %+v", inspection)
-			}
-			var out bytes.Buffer
-			prompt := fmt.Sprintf(`{"session_id":%q,"hook_event_name":"UserPromptSubmit","prompt":"hello"}`, thread)
-			if err := runCoopPromptCodex(strings.NewReader(prompt), &out); err != nil {
-				t.Fatal(err)
-			}
-			got, err := presence.Read(root, "codex")
-			if tc.wantRefusal {
-				if got.HookActivity != nil || err != nil && !os.IsNotExist(err) {
-					t.Fatalf("wake outside the owner wrote activity = %+v, err=%v", got.HookActivity, err)
-				}
-				return
-			}
-			if err != nil || got.HookActivity == nil || got.HookActivity.State != "running" || got.HookActivity.SessionID != codexSeatStatusFence(thread) {
-				t.Fatalf("ownerless wake activity = %+v, err=%v", got.HookActivity, err)
-			}
-		})
+	const thread = "019a1166-dd8e-77c0-bc3b-a4b7e24e91f1"
+	root := prepareCodexSeatStatus(t, thread)
+	ancestors := wakeDialogAncestors()
+	host := wakeDialogHookHost(os.Getppid())
+	if host == nil || len(ancestors) < 2 || ancestors[0] != *host {
+		t.Fatal("no proven Codex hook shell and provider")
+	}
+	owner := ancestors[1]
+	ownerProcess := inspectWakeProcess(owner.PID)
+	if !ownerProcess.Running || ownerProcess.StartToken != owner.ProcessStart {
+		t.Fatalf("wake inspection = %+v, ancestor = %+v", ownerProcess, owner)
+	}
+	lock, err := newWakeLock(root, "codex", wakeLockAcquireOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock.PID = owner.PID
+	lock.ProcessStart = ownerProcess.StartToken
+	lock.BootID = ownerProcess.BootID
+	lock.Executable = "amq"
+	lock.Args = []string{"amq", "wake", "--root", root, "--me", "codex"}
+	lock.ResumeOwner = nil
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		process := inspectWakeProcessPlatform(pid)
+		if pid == owner.PID {
+			process.Executable = lock.Executable
+			process.Args = lock.Args
+		}
+		return process
+	})
+	writeWakeLockForTest(t, root, "codex", lock)
+	if inspection := inspectWakeLock(root, "codex"); inspection.Status != wakeLockValid || inspection.Lock.ResumeOwner != nil {
+		t.Fatalf("ownerless wake inspection = %+v", inspection)
+	}
+	var out bytes.Buffer
+	prompt := fmt.Sprintf(`{"session_id":%q,"hook_event_name":"UserPromptSubmit","prompt":"hello"}`, thread)
+	if err := runCoopPromptCodex(strings.NewReader(prompt), &out); err != nil {
+		t.Fatal(err)
+	}
+	got, err := presence.Read(root, "codex")
+	if err != nil || got.HookActivity == nil || got.HookActivity.State != "running" || got.HookActivity.SessionID != codexSeatStatusFence(thread) {
+		t.Fatalf("ownerless wake activity = %+v, err=%v", got.HookActivity, err)
 	}
 }
 

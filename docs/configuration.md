@@ -515,7 +515,11 @@ Codex reports through the existing user-level co-op `UserPromptSubmit` and
 `$CODEX_HOME/hooks.json` and approved in Codex `/hooks`; without them Codex
 reports no seat status. Launch warns when the entries are absent. The switch
 does not change the hook commands, hook trust, or provider argv. A prompt marks
-the seat running and Stop marks it idle.
+the seat running and Stop marks it idle. An interrupted or crashed Codex turn
+keeps `running` until the next prompt or Stop; the board hides it after
+`liveness_window`. An environment overlay makes a fresh Codex launch use
+embedded Codex, where seat status works, and refuses to resume a conversation
+captured on the daemon.
 
 Adding the opt-in key changes the Claude or Codex launch plan and requires
 trust confirmation for that declaration. The first unattended launch returns
