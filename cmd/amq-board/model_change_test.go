@@ -135,6 +135,8 @@ func TestModelReplacementOutcome(t *testing.T) {
 	recoveryTrustRefusal.Target = success.Target
 	recoveryOwnershipRefusal := result("seat_ownership_unverified")
 	recoveryOwnershipRefusal.SeatGeneration = success.SeatGeneration
+	recoveryLiveRefusal := result("seat_live_or_unverified")
+	recoveryLiveRefusal.SeatGeneration = success.SeatGeneration
 	generationMismatch := result("generation_mismatch")
 	generationMismatch.TrustDigest = ""
 	type outcomeCase struct {
@@ -179,6 +181,8 @@ func TestModelReplacementOutcome(t *testing.T) {
 		{name: "seat ownership unverified before stop", result: result("seat_ownership_unverified"), wantState: board.OwnerActionRefused, wantTerminal: true, wantCommit: true,
 			wantReason: "AMQ cannot prove which program this seat runs. Exit the seat, then retry."},
 		{name: "seat ownership unverified during recovery", result: recoveryOwnershipRefusal, wantIndeterminate: true, wantReason: uncertainText},
+		// Review finding: PR #2818 review: a recovery refusal after the stop was shown as a refusal before the stop.
+		{name: "live or unverified pane during recovery", result: recoveryLiveRefusal, wantIndeterminate: true, wantReason: uncertainText},
 		{name: "unsupported provider", result: result("stop_unsupported_provider"), wantState: board.OwnerActionRefused, wantTerminal: true, wantCommit: true,
 			wantReason: "This seat's program cannot be stopped from the board. Exit the seat, then retry."},
 		{name: "live holder", result: result("seat_live_or_unverified"), wantState: board.OwnerActionRefused, wantTerminal: true, wantCommit: true,
