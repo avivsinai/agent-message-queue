@@ -469,7 +469,8 @@ no owner inbox copy or unread owner mail. Board prune retains imported orders
 so a later replay can reserve their existing aliases. A board from a release
 without this change can prune a withdrawn imported order with its withdrawal,
 and the next import then fails at `Reserve`; reinstall the current board
-before you import again.
+before you import again
+([#2841](https://github.com/avivsinai/agent-message-queue/issues/2841)).
 
 The explicit digest-checked import from an owner terminal is the owner act,
 with the same authority as `amq send --me user`. The board can withdraw or
