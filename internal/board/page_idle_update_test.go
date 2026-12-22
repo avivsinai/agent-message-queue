@@ -10,6 +10,8 @@ import (
 // agent-message-queue-8ocy: New team filled in its configured values by script,
 // the draft check took them for the owner's edits, and an idle page stayed on
 // old data. The first applied update then left New team without its handlers.
+// PR #2846 review: a started team held later updates or lost its confirmation,
+// and each update read folders for a hidden form.
 func TestPageScriptIdleNewTeamTakesAutomaticUpdates(t *testing.T) {
 	alpha := newTeamTestRepositories()[0]
 	alpha.Name, alpha.Models["opus"] = "alpha", newTeamClaudeModelID
@@ -155,15 +157,28 @@ function published() {
 }
 class Clock extends Date { constructor(...a) { super(...(a.length ? a : [now])); } static now() { return now; } }
 const storage = {getItem: k => k in store ? store[k] : null, setItem(k, v) { store[k] = v; }, removeItem(k) { delete store[k]; }};
-const window = {location: {hash: "#inbox"}, sessionStorage: storage, localStorage: storage, scrollX: 0, scrollY: 0, scrollTo(){}, addEventListener(){}, clearTimeout(){},
+const navigate = [];
+const window = {location: {hash: "#inbox"}, sessionStorage: storage, localStorage: storage, scrollX: 0, scrollY: 0, scrollTo(){}, clearTimeout(){},
+  addEventListener(name, fn) { if (name === "hashchange") navigate.push(fn); },
   setTimeout(){ return 0; }, setInterval(fn, ms) { if (ms === 15000) poll = fn; return 0; }, matchMedia: () => ({matches: true, addEventListener(){}})};
 const errors = [];
+let folderReads = 0, decision = "";
+// A saved form of an older release holds its defaults; it is not a draft.
+store["amq-board-ui:" + (JSON.parse(document.getElementById("model").textContent).dir || "") + ":newteam:v2"] =
+  JSON.stringify({working: {name: "", repository: "beta", mission: "", launcher: "tmux", seats: []}, attempts: []});
+function answer(url, options) {
+  if (url === "pane.json") return Object.assign(JSON.parse(published().getElementById("model").textContent), {stale: false, published_age_seconds: 0});
+  if (url !== "actions") { folderReads++; return {path: "~", parent: "", folders: [], repositories}; }
+  const body = JSON.parse(options.body), id = "A-01234567-fedcba098765";
+  if (body.action === "team.create.preview") return {action_id: id, payload: {action_id: id, request: body.payload, confirmation_digest: "d".repeat(64), previewed_at: "2026-12-22T12:00:00Z", seats: []}};
+  decision = body.option || "";
+  return decision ? {action_id: id, id: "R-1", recipient: "payments-lead"}
+    : {action_id: id, choices: [{action_id: "choice", kind: "trust_confirmation", reason_code: "trust_confirmation_required", allowed_decisions: ["trust_exact_subject", "abort"]}]};
+}
 const repositories = [{name: "alpha", path: "~/alpha"}, {name: "beta", path: "~/beta"}];
 const context = {document, window, history: {replaceState(){}, pushState(){}}, location: window.location, navigator: {}, console: {error(...a) { errors.push(a.map(String).join(" ")); }, log(){}}, Date: Clock, crypto: {}, TextEncoder,
   DOMParser: class { parseFromString() { return published(); } },
-  fetch: async url => ({ok: true, text: async () => "", json: async () => url === "pane.json"
-    ? Object.assign(JSON.parse(published().getElementById("model").textContent), {stale: false, published_age_seconds: 0})
-    : {path: "~", parent: "", folders: [], repositories}})};
+  fetch: async (url, options) => ({ok: true, status: 200, text: async () => "", json: async () => answer(url, options)})};
 vm.runInNewContext(SOURCE, context);
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 const team = () => document.getElementById("new-team"), get = s => team().querySelector(s), byId = id => document.getElementById(id);
@@ -186,6 +201,9 @@ async function edited(what, edit, undo) {
   await settle(); await settle();
   assert.strictEqual(await publish(), true, "an idle page did not take the update: " + byId("live-text").textContent);
   assert.strictEqual(await publish(), true, "an idle page did not take the second update");
+  assert.strictEqual(folderReads, 0, "updates of a hidden New team read folders");
+  window.location.hash = "#new-team"; navigate.forEach(fn => fn()); await settle(); await settle();
+  assert.strictEqual(folderReads, 1, "opening New team did not read its folders");
   assert.strictEqual(coders(), "claude-sonnet-example,claude-haiku-example");
   await edited("name", () => pick(byId("newteam-name"), "payments"), () => pick(byId("newteam-name"), ""));
   await edited("folder", () => pick(get('[data-new-team-repository="beta"]')), () => pick(get('[data-new-team-repository="alpha"]')));
@@ -194,6 +212,23 @@ async function edited(what, edit, undo) {
   await edited("removed coder", () => fire("click", team().querySelectorAll(".newteam-remove")[1]),
     () => { fire("click", get(".newteam-add")); pick(team().querySelectorAll(".newteam-coder-select")[1], "claude-haiku-example"); });
   await edited("added coder", () => fire("click", get(".newteam-add")), () => fire("click", team().querySelectorAll(".newteam-remove")[2]));
+  await edited("open folder browser", () => fire("click", get("[data-folder-browse]")), () => fire("click", get("[data-folder-cancel]")));
+
+  pick(get('[data-new-team-repository="beta"]')); pick(byId("newteam-name"), "payments"); pick(byId("newteam-mission"), "Fix the cart.");
+  fire("click", get("[data-new-team-start]")); await settle(); await settle();
+  fire("click", get("[data-new-team-confirm-start]")); await settle(); await settle();
+  assert.strictEqual(get(".newteam-decisions").hidden, false, "the launch did not ask for a decision: " + get(".newteam-result").textContent);
+  const inbox = byId("inbox");
+  assert.strictEqual(await publish(), false, "an update discarded the open launch decision");
+  assert.notStrictEqual(byId("inbox"), inbox, "the open launch decision held the update of the other views");
+  fire("click", get("[data-new-team-choices]").querySelector("button")); await settle(); await settle();
+  assert.strictEqual(decision, "trust_exact_subject");
+  for (const update of ["first", "second"]) {
+    assert.strictEqual(await publish(), true, "a started team held the " + update + " update");
+    assert.match(get(".newteam-result").textContent, /^R-1: the lead has your ask/, "the " + update + " update removed the confirmation");
+  }
+  await edited("next draft", () => pick(byId("newteam-name"), "search"), () => pick(byId("newteam-name"), ""));
+  assert.strictEqual(get(".newteam-result").textContent, "", "an update restored the confirmation after a new draft");
   assert.deepStrictEqual(errors, []);
 })().catch(function (error) { console.error(error.stack); process.exitCode = 1; });
 `

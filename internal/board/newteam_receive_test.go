@@ -591,8 +591,7 @@ var config={mission_max_characters:4000};
 function renderChoices() {}
 function clearPrepared() { prepared=null; }
 function clearAttempt() { cleared++;clearPrepared(); }
-function repository() { return {default_coders:[]}; }
-function renderRows() {}
+function resetForm() { nameField.value="";missionField.value=""; }
 function draft() { return {name:"example-team",repository:"example",mission:"Mission",launcher:"ghostty",seats:[{type:"lead",harness:"claude",model:"claude-opus-5-5"}]}; }
 function issue() { return ""; }
 function attempt() { return {id:actionID,uncertain:savedUncertain}; }
