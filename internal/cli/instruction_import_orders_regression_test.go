@@ -58,7 +58,16 @@ func runStandingOrderImportCounts(t *testing.T, root, bundlePath, digest string)
 func TestStandingOrderImportScopeAllDeliversToBaseAndSession(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
 	clearInstructionAgentMarkers(t)
-	root := initCoopProjectForTest(t, "lead,coder")
+	projectDir := t.TempDir()
+	t.Cleanup(resetAmqrcCache)
+	resetAmqrcCache()
+	t.Chdir(projectDir)
+	if _, err := captureEnvStdout(t, func() error {
+		return runCoopInitInternal([]string{"--agents", "lead,coder", "--json"}, false)
+	}); err != nil {
+		t.Fatalf("coop init: %v", err)
+	}
+	root := filepath.Join(projectDir, defaultCoopRoot)
 	bundle := syntheticStandingOrderBundle()
 	bundle.Records[0].Scope = "all"
 	bundlePath, digest := writeCLIStandingOrderBundle(t, bundle)
