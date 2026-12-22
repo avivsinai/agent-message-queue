@@ -22,6 +22,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/remote/codex"
 	"github.com/coder/websocket"
 )
 
@@ -300,13 +301,27 @@ func daemonTemplate(t *testing.T, executable, home, project string) []string {
 		"-c", "check_for_update_on_startup=false", "resume", "-C", project}
 }
 
+var nativeProviders sync.Map
+
 func nativeProvider(t *testing.T, version string) string {
 	t.Helper()
-	executable := filepath.Join(t.TempDir(), "codex")
-	// resume --help dumps the real lines from `codex resume --help` at 0.167.0.
-	// The daemon-attach fixture depends on these tokens for DaemonSeatReason.
-	script := "#!/bin/sh\ncase \"$1 $2\" in\n'--version ') echo 'codex-cli " + version + "';;\n'--help ') echo resume;;\n'resume --help') printf '%s\\n' '[SESSION_ID]' '      --remote <ADDR>' '          Accepted forms: `ws://host:port`, `wss://host:port`, `unix://`, or `unix://PATH`.';;\n'login status') exit 0;;\n*) exit 1;;\nesac\n"
-	if err := os.WriteFile(executable, []byte(script), 0o700); err != nil {
+	cached, _ := nativeProviders.LoadOrStore(version, sync.OnceValues(func() (string, error) {
+		dir, err := os.MkdirTemp("", "amq-native-provider-")
+		if err != nil {
+			return "", err
+		}
+		executable := filepath.Join(dir, "codex")
+		// resume --help dumps the real lines from `codex resume --help` at 0.167.0.
+		// The daemon-attach fixture depends on these tokens for DaemonSeatReason.
+		script := "#!/bin/sh\ncase \"$1 $2\" in\n'--version ') echo 'codex-cli " + version + "';;\n'--help ') echo resume;;\n'resume --help') printf '%s\\n' '[SESSION_ID]' '      --remote <ADDR>' '          Accepted forms: `ws://host:port`, `wss://host:port`, `unix://`, or `unix://PATH`.';;\n'login status') exit 0;;\n*) exit 1;;\nesac\n"
+		if err := os.WriteFile(executable, []byte(script), 0o700); err != nil {
+			_ = os.RemoveAll(dir)
+			return "", err
+		}
+		return executable, nil
+	}))
+	executable, err := cached.(func() (string, error))()
+	if err != nil {
 		t.Fatal(err)
 	}
 	return executable
@@ -334,28 +349,36 @@ type nativeDaemonOptions struct {
 // shared by every daemon the test starts.
 func sharedDaemonDir(t *testing.T) {
 	t.Helper()
-	if dir, ok := sharedDaemonDirs[t]; ok {
-		sharedDaemonSocketDirectory = func() (string, error) { return dir, nil }
-		return
-	}
-	dir, err := os.MkdirTemp("/tmp", "amq-sd-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if dir, err = filepath.EvalSymlinks(dir); err != nil {
-		t.Fatal(err)
-	}
-	previous := sharedDaemonSocketDirectory
-	sharedDaemonDirs[t] = dir
-	sharedDaemonSocketDirectory = func() (string, error) { return dir, nil }
-	t.Cleanup(func() {
-		sharedDaemonSocketDirectory = previous
-		delete(sharedDaemonDirs, t)
-		_ = os.RemoveAll(dir)
-	})
+	sharedDaemonSocketDirectory = func() (string, error) { return sharedDaemonDirectory, nil }
 }
 
-var sharedDaemonDirs = map[*testing.T]string{}
+// The package tests run serially. Their daemons have independent socket names,
+// so one fixed private directory avoids recreating identical socket storage
+// for every scenario without sharing daemon or conversation state.
+var sharedDaemonDirectory string
+
+func TestMain(m *testing.M) {
+	code := 1
+	defer func() {
+		nativeProviders.Range(func(_, cached any) bool {
+			if executable, err := cached.(func() (string, error))(); err == nil {
+				_ = os.RemoveAll(filepath.Dir(executable))
+			}
+			return true
+		})
+		_ = os.RemoveAll(sharedDaemonDirectory)
+		os.Exit(code)
+	}()
+	dir, err := os.MkdirTemp("/tmp", "amq-sd-")
+	if err == nil {
+		sharedDaemonDirectory, err = filepath.EvalSymlinks(dir)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		return
+	}
+	code = m.Run()
+}
 
 type recordedDaemonCall struct {
 	method string
