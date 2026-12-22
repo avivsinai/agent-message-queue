@@ -667,6 +667,18 @@ func TestResumeProofSupportedCodexShapes(t *testing.T) {
 	other := *resumed.ProviderProcess
 	other.PID++
 	wrongHolder.ProviderProcess = &other
+	// Point 5: a launch that stopped after writing the attempt ticket but
+	// before respawn leaves a pending ticket with no provider process. It is
+	// judged from the previous execution it would resume, not refused forever.
+	prior := resumed
+	unexecuted := resumed
+	unexecuted.State = ExecutionPending
+	unexecuted.ProviderProcess = nil
+	unexecuted.RecoveryAttempt = &TmuxSeatAttempt{PriorTicket: &prior}
+	unprovenPrior := resumed
+	unprovenPrior.ProviderProcess = nil
+	unexecutedUnproven := unexecuted
+	unexecutedUnproven.RecoveryAttempt = &TmuxSeatAttempt{PriorTicket: &unprovenPrior}
 	for _, tc := range []struct {
 		name   string
 		ticket ExecutionTicket
@@ -677,6 +689,8 @@ func TestResumeProofSupportedCodexShapes(t *testing.T) {
 		{"daemon", daemon, false},
 		{"wrapped", wrapped, false},
 		{"different provider process", wrongHolder, false},
+		{"unexecuted attempt uses prior ticket", unexecuted, true},
+		{"unexecuted attempt without proven prior", unexecutedUnproven, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := ResumeProofSupported(tc.ticket); got != tc.want {

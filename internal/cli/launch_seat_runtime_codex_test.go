@@ -215,6 +215,16 @@ func TestCodexEmbeddedRecoveryProof(t *testing.T) {
 	if err := proveCodexExited(symlinked); err != nil {
 		t.Fatalf("symlinked CODEX_HOME proof: %v", err)
 	}
+
+	// A seat that already closed and reopened once must be recoverable again:
+	// the next generation resumes the same conversation and the closed proof
+	// still binds to the ready identity record.
+	secondHome := newCodexRecoveryHome(t)
+	second, _, _ := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "7a7a7a7a-7a7a-47a7-8a7a-7a7a7a7a7a7a", conversationID: codexRecoveryThread, home: secondHome})
+	t.Setenv("CODEX_HOME", secondHome)
+	if err := proveCodexExited(second); err != nil {
+		t.Fatalf("second-reopen closed-seat proof: %v", err)
+	}
 }
 
 // Review finding: The managed Codex recovery design requires changed homes, working directories, generations, and execution shapes to fail closed.
