@@ -68,7 +68,8 @@ type execCurrentRecord struct {
 }
 
 // ExecPublish durably records r, then makes it the current process of its
-// (root identity, handle), under the store lock.
+// (root identity, handle), under the store lock so the record and its current
+// marker change together.
 func ExecPublish(r ExecRecord) error {
 	r.Schema = storeSchema
 	if err := r.check(); err != nil {
@@ -126,6 +127,7 @@ func ExecList() ([]ExecEntry, error) {
 
 // ExecListCurrentFor reads only markers for the supplied roots and handles,
 // then only the records those markers name. Unrelated roots are never opened.
+// Current and legacy marker precedence stays identical to ExecList.
 func ExecListCurrentFor(roots []ExecCurrentRoot) ([]ExecEntry, error) {
 	if len(roots) == 0 {
 		return nil, nil
@@ -244,11 +246,14 @@ func (r ExecRecord) check() error {
 	return nil
 }
 
+// execProcessKey names one process by its pid, start, and boot.
 func execProcessKey(r ExecRecord) string {
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%d\x00%s\x00%s", r.Holder.PID, r.Holder.ProcessStart, r.Holder.BootID)))
 	return hex.EncodeToString(sum[:16])
 }
 
+// readExecCurrent reads the current-process record of r's handle, or the one
+// an earlier AMQ named by the raw root token while no record has the new name.
 func readExecCurrent(dir string, r ExecRecord, cur *execCurrentRecord) error {
 	_, err := readStrictJSON(filepath.Join(dir, "current", currentMarkerKey(r.Root, r.RootID, r.Me)+".json"), execLayout.maxBytes, nil, cur)
 	if !errors.Is(err, os.ErrNotExist) {

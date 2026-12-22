@@ -473,7 +473,7 @@ func RecordIdentity(root *fsq.DeliveryRoot, ticket launch.ExecutionTicket, env [
 	if err != nil || cwd != ticket.Cwd {
 		return fmt.Errorf("codex daemon thread does not match the launch directory")
 	}
-	identity := launch.IdentityFromEnv(env)
+	identity := harnessidentity.IdentityFromEnv(env)
 	if identity.Root != ticket.SessionRoot || identity.Me != ticket.Handle || identity.RootID != ticket.SessionIdentity {
 		return fmt.Errorf("codex daemon routing does not match the execution ticket")
 	}

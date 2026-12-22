@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -27,7 +28,7 @@ type claudeFixture struct {
 	root                         *fsq.DeliveryRoot
 	rootDir, baseRoot            string
 	workspace, home, configDir   string
-	identity                     launch.Identity
+	identity                     harnessidentity.Identity
 	holder                       launch.HolderIdentity
 	request                      launch.NativeConversationInspection
 	registryPath, transcriptPath string
@@ -72,7 +73,7 @@ func newClaudeFixture(t *testing.T) *claudeFixture {
 	f := &claudeFixture{
 		t: t, root: root, rootDir: rootDir, baseRoot: baseRoot, workspace: workspace,
 		home: home, configDir: configDir, holder: holder,
-		identity:       launch.Identity{Root: rootDir, BaseRoot: baseRoot, Session: "collab", Me: "source", RootID: rootID, BaseRootID: baseRootID},
+		identity:       harnessidentity.Identity{Root: rootDir, BaseRoot: baseRoot, Session: "collab", Me: "source", RootID: rootID, BaseRootID: baseRootID},
 		registryPath:   filepath.Join(configDir, "sessions", strconv.Itoa(holder.PID)+".json"),
 		transcriptPath: filepath.Join(configDir, "projects", fixtureSlug(workspace), fixtureNativeID+".jsonl"),
 		proofPath:      filepath.Join(rootDir, "agents", "source", "extensions", "claude-adoption", fixtureNativeID+".json"),

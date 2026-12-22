@@ -22,7 +22,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
-	remoteadoption "github.com/avivsinai/agent-message-queue/internal/launch/adoption"
+	"github.com/avivsinai/agent-message-queue/internal/launch/adoption"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/writerlock"
@@ -74,9 +74,9 @@ type joinSession struct {
 	defaultHandle func() (handle, chosenBy string)
 	// bind binds the session to id. held is the session that holds the
 	// handle and still runs, when it refused.
-	bind func(id launch.Identity) (replaced, held string, err error)
+	bind func(id harnessidentity.Identity) (replaced, held string, err error)
 	// captureNative records source evidence after an existing bind succeeds.
-	captureNative func(root string, id launch.Identity) error
+	captureNative func(root string, id harnessidentity.Identity) error
 	// holder returns the session of this harness that holds a handle.
 	holder func(root, rootID, me string) (string, bool, error)
 	// other returns the session of the other harness that holds a handle,
@@ -152,7 +152,7 @@ func claudeJoinSession() (*joinSession, error) {
 			return rec.Me, err == nil, err
 		},
 		defaultHandle: func() (string, string) { return claudeDefaultHandle(record) },
-		bind: func(id launch.Identity) (string, string, error) {
+		bind: func(id harnessidentity.Identity) (string, string, error) {
 			replaced, err := harnessidentity.ClaudeBind(harnessidentity.ClaudeRecord{ClaudeSession: key, ConfigDir: configDir, Identity: id}, claudeSessionRuns)
 			var held *harnessidentity.ClaudeHeldError
 			if errors.As(err, &held) {
@@ -160,7 +160,7 @@ func claudeJoinSession() (*joinSession, error) {
 			}
 			return replaced, "", err
 		},
-		captureNative: func(root string, id launch.Identity) error {
+		captureNative: func(root string, id harnessidentity.Identity) error {
 			snapshot, err := fsq.SnapshotDeliveryRoot(root)
 			if err != nil {
 				return err
@@ -170,7 +170,7 @@ func claudeJoinSession() (*joinSession, error) {
 				return err
 			}
 			defer func() { _ = pinned.Close() }()
-			return remoteadoption.RecordClaudeSource(pinned, id, configDir, record.SessionID, source)
+			return adoption.RecordClaudeSource(pinned, id, configDir, record.SessionID, source)
 		},
 		holder: harnessidentity.ClaudeHolder,
 		other:  harnessidentity.CodexHolder, otherKind: "Codex thread",
@@ -215,7 +215,7 @@ func codexJoinSession(thread string) (*joinSession, error) {
 		defaultHandle: func() (string, string) {
 			return harness.Codex, " The handle is the default; --me <handle> chooses another."
 		},
-		bind: func(id launch.Identity) (string, string, error) {
+		bind: func(id harnessidentity.Identity) (string, string, error) {
 			replaced, err := harnessidentity.CodexBind(harnessidentity.CodexRecord{
 				Thread: thread, CodexHome: codexHome, Root: id.Root, BaseRoot: id.BaseRoot, Session: id.Session,
 				Me: id.Me, RootID: id.RootID, BaseRootID: id.BaseRootID,
@@ -408,7 +408,7 @@ func runCoopJoin(args []string) error {
 	if info, err := os.Stat(root); err != nil || !info.IsDir() {
 		return NotFoundError("session %s does not exist at %s; create it with: amq session create %s", name, root, name)
 	}
-	id := launch.IdentityFromEnv(buildCoopExecEnvironment(nil, root, handle, name))
+	id := harnessidentity.IdentityFromEnv(buildCoopExecEnvironment(nil, root, handle, name))
 	if id.RootID == "" || id.BaseRootID == "" {
 		return fmt.Errorf("cannot read the identity of root %s", root)
 	}

@@ -23,7 +23,7 @@ func recordExecIdentity(binaryPath string, env []string) {
 }
 
 func publishExecIdentity(harness string, env []string) error {
-	id := launch.IdentityFromEnv(env)
+	id := harnessidentity.IdentityFromEnv(env)
 	holder, err := launch.HolderOf(os.Getpid())
 	if err != nil {
 		return err

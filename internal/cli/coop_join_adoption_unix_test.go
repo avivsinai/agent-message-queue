@@ -14,7 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
-	remoteadoption "github.com/avivsinai/agent-message-queue/internal/launch/adoption"
+	"github.com/avivsinai/agent-message-queue/internal/launch/adoption"
 )
 
 func TestCoopJoinCapturesNativeAdoptionProof(t *testing.T) {
@@ -166,7 +166,7 @@ func TestCoopJoinCapturesNativeAdoptionProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := remoteadoption.NewClaude().InspectNativeConversation(context.Background(), launch.NativeConversationInspection{
+	if err := adoption.NewClaude().InspectNativeConversation(context.Background(), launch.NativeConversationInspection{
 		Root: pinned, Handle: "target", Conversation: launch.ConversationIdentity{Provider: launch.ClaudeProvider, ID: nativeID},
 		ProjectRoot: project, Cwd: project, CwdIdentity: cwdID, LaunchNonce: "1766f403-9105-4da2-a56b-7b01eb573582",
 	}); err != nil {

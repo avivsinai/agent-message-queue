@@ -77,8 +77,18 @@ func ClaudeSessionsDir(home string) string {
 	return filepath.Join(amqhome.Under(home), claudeLayout.name, "sessions")
 }
 
-// ClaudeBind durably records r and makes r.ClaudeSession the holder of its
-// (root identity, handle) under the store lock.
+// ClaudeBind durably records r, then makes r.ClaudeSession the holder of its
+// (root identity, handle), under the store lock so the record and its holder
+// marker change together. Both writes are atomic and synced, and the store's
+// directories are synced into their parents first. ClaudeBind refuses with
+// *ClaudeHeldError and writes nothing when another unreleased session holds
+// the handle and holderRuns reports that the session still runs. A holder that
+// no longer runs cannot release its handle, so r's session replaces it: the
+// holder marker moves, and the old record stays unreleased, so the old session
+// reads as no longer the holder and not as never bound. A session that binds a
+// different handle frees its old one. Binding the same session to the same
+// identity again succeeds. replaced is the session whose handle r's session
+// took, or "" when the handle had no other unreleased holder.
 func ClaudeBind(r ClaudeRecord, holderRuns func(holder ClaudeRecord) bool) (replaced string, err error) {
 	r.Schema = storeSchema
 	r.Released = false
@@ -108,6 +118,8 @@ func ClaudeBind(r ClaudeRecord, holderRuns func(holder ClaudeRecord) bool) (repl
 		if _, err := readStrictJSON(claudeSessionPath(dir, r.ClaudeSession), claudeLayout.maxBytes, ErrClaudeNone, &old); err == nil &&
 			old.check() == nil && old.ClaudeSession == r.ClaudeSession && !old.Released &&
 			currentMarkerKey(old.Root, old.RootID, old.Me) != key {
+			// A session bound to another handle gives that handle up. The marker
+			// cannot be deleted safely, so it keeps no holder.
 			if err := claudeClearHolder(dir, old); err != nil {
 				return err
 			}
@@ -123,7 +135,11 @@ func ClaudeBind(r ClaudeRecord, holderRuns func(holder ClaudeRecord) bool) (repl
 	return replaced, nil
 }
 
-// ClaudeRelease gives up the session's binding under the store lock.
+// ClaudeRelease gives up the session's binding under the store lock: the record
+// stays with Released set, and the handle has no holder when the session was
+// its holder. It returns the record as it was before the release, and freed
+// false when another session had taken the handle, which that session keeps. A
+// session that is already released returns its record and ErrClaudeNone.
 func ClaudeRelease(claudeSession, configDir string) (out ClaudeRecord, freed bool, err error) {
 	if !ValidClaudeSession(claudeSession) {
 		return ClaudeRecord{}, false, fmt.Errorf("%q is not a Claude session key", claudeSession)
@@ -167,7 +183,10 @@ func ClaudeRelease(claudeSession, configDir string) (out ClaudeRecord, freed boo
 	return out, freed, err
 }
 
-// ClaudeHolder returns the session key that holds handle me in root/rootID.
+// ClaudeHolder returns the session key that holds handle me in the root at root
+// with identity token rootID: the session the handle's holder marker names,
+// when that session's record is unreleased and still binds this handle. ok is
+// false when no session holds the handle.
 func ClaudeHolder(root, rootID, me string) (claudeSession string, ok bool, err error) {
 	dir, err := openStoreDir(claudeLayout, false)
 	if err != nil || dir == "" {
@@ -180,7 +199,10 @@ func ClaudeHolder(root, rootID, me string) (claudeSession string, ok bool, err e
 	return holder.ClaudeSession, true, nil
 }
 
-// ClaudeLookup returns the identity bound to claudeSession under configDir.
+// ClaudeLookup returns the identity bound to claudeSession under configDir. It
+// returns ErrClaudeNone when AMQ never bound one or the session released it,
+// and an error when the record is damaged, belongs to another Claude config
+// directory, or is no longer the holder of its handle.
 func ClaudeLookup(claudeSession, configDir string) (ClaudeRecord, error) {
 	if !ValidClaudeSession(claudeSession) {
 		return ClaudeRecord{}, fmt.Errorf("%q is not a Claude session key", claudeSession)
@@ -215,6 +237,11 @@ func ClaudeLookup(claudeSession, configDir string) (ClaudeRecord, error) {
 	return r, nil
 }
 
+// claudeHeldBy returns the record of the session that holds the handle of key,
+// or a zero ClaudeRecord when no session does. A marker counts only when the
+// session's record is unreleased and still names this handle, and a marker
+// whose session has no record names no holder. A record that cannot be read is
+// *ClaudeUnreadableHolderError: the session may still hold the handle.
 func claudeHeldBy(dir, key string) (ClaudeRecord, error) {
 	holder, err := claudeReadHolder(dir, key)
 	if err != nil || holder == "" {
@@ -240,6 +267,8 @@ func claudeHeldBy(dir, key string) (ClaudeRecord, error) {
 	return r, nil
 }
 
+// readClaudeSessionRecord reads and validates the record of claudeSession and
+// checks it belongs to configDir. A missing record is ErrClaudeNone.
 func readClaudeSessionRecord(dir, claudeSession, configDir string) (ClaudeRecord, error) {
 	var r ClaudeRecord
 	if _, err := readStrictJSON(claudeSessionPath(dir, claudeSession), claudeLayout.maxBytes, ErrClaudeNone, &r); err != nil {

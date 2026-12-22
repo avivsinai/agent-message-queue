@@ -29,7 +29,11 @@ type CodexRecord struct {
 }
 
 // CodexBinding is one interval during which a handle of a root carried a Codex
-// thread.
+// thread. Bound is when coop exec or join gave the handle the thread; Revoked
+// is when a later publication gave the handle another thread or gave the thread
+// to another handle, or when the thread released it, and is zero while the
+// binding holds. Uncertain marks an open binding that the thread record or the
+// handle's current marker does not confirm.
 type CodexBinding struct {
 	Thread    string
 	Me        string
@@ -76,6 +80,12 @@ type codexCurrentRecord struct {
 	Thread string `json:"thread"`
 }
 
+// codexBindingEvent is one publication (Bound set) or one release (Released
+// set), kept under bindings/ apart from the thread's identity record so that a
+// later publication of the same thread never rewrites an earlier binding or its
+// time. A publication event carries no released field, so a reader that does
+// not know release events reads it unchanged and skips a release event as
+// damaged.
 type codexBindingEvent struct {
 	Schema   int    `json:"schema"`
 	Thread   string `json:"thread"`
@@ -89,17 +99,25 @@ type codexBindingEvent struct {
 func ValidCodexThread(id string) bool { return lowercaseUUIDRe.MatchString(id) }
 
 // CodexCurrentDir is the current/ directory of the store below home's AMQ home.
+// It exists once any coop exec or join published a thread; a hook gate tests it
+// before it starts amq.
 func CodexCurrentDir(home string) string {
 	return filepath.Join(amqhome.Under(home), codexLayout.name, "current")
 }
 
 // CodexThreadsDir is the threads/ directory of the store below home's AMQ home.
+// It exists once any thread was bound; the Codex wait hook's gate tests it
+// before it starts amq.
 func CodexThreadsDir(home string) string {
 	return filepath.Join(amqhome.Under(home), codexLayout.name, "threads")
 }
 
-// CodexPublish durably records r and makes r.Thread the current thread of its
-// (root identity, handle) under the store lock.
+// CodexPublish durably records r, then makes r.Thread the current thread of its
+// (root identity, handle), under the store lock so the record and its current
+// marker change together. Both writes are atomic and synced, and the store's
+// directories are synced into their parents first, so a thread is current only
+// after its record is durable. The newest publication for a handle wins; a
+// caller publishes a launch's thread once.
 func CodexPublish(r CodexRecord) error {
 	r.Schema = storeSchema
 	if err := r.check(); err != nil {
@@ -118,7 +136,14 @@ func CodexPublish(r CodexRecord) error {
 }
 
 // CodexBind is CodexPublish guarded for a thread that claims a handle itself
-// (amq coop join).
+// (amq coop join). Under the store lock it refuses with *CodexHeldError and
+// writes nothing when another thread holds the handle and holderRuns reports
+// that it still runs. A holder that no longer runs cannot release its handle,
+// so r's thread replaces it, and the old record stays, so the old thread reads
+// as no longer the holder and not as never bound. A thread that binds a
+// different handle frees its old one. Binding the same thread to the same
+// identity again changes nothing. replaced is the thread whose handle r's
+// thread took, or "" when the handle had no other holder.
 func CodexBind(r CodexRecord, holderRuns func(holder CodexRecord) bool) (replaced string, err error) {
 	r.Schema = storeSchema
 	if err := r.check(); err != nil {
@@ -147,6 +172,8 @@ func CodexBind(r CodexRecord, holderRuns func(holder CodexRecord) bool) (replace
 			return nil
 		}
 		if err == nil && currentMarkerKey(old.Root, old.RootID, old.Me) != currentMarkerKey(r.Root, r.RootID, r.Me) {
+			// A thread bound to another handle gives that handle up. The marker
+			// cannot be deleted safely, so it keeps no holder.
 			if err := codexClearCurrent(dir, old); err != nil {
 				return err
 			}
@@ -159,7 +186,11 @@ func CodexBind(r CodexRecord, holderRuns func(holder CodexRecord) bool) (replace
 	return replaced, nil
 }
 
-// CodexRelease gives up the thread's binding under the store lock.
+// CodexRelease gives up the thread's binding under the store lock. The record
+// moves to released/, so CodexLookup of the thread returns ErrCodexNone, and
+// the handle has no holder when the thread was its holder. It returns the
+// record as it was, and freed false when another thread had taken the handle,
+// which that thread keeps. A thread with no binding returns ErrCodexNone.
 func CodexRelease(thread, codexHome string) (out CodexRecord, freed bool, err error) {
 	if !ValidCodexThread(thread) {
 		return CodexRecord{}, false, fmt.Errorf("CODEX_THREAD_ID %q is not a Codex thread id", thread)
@@ -177,6 +208,7 @@ func CodexRelease(thread, codexHome string) (out CodexRecord, freed bool, err er
 			return err
 		}
 		out = r
+		// A store an earlier AMQ made has no released/ yet.
 		if dir, err = openStoreDir(codexLayout, true); err != nil {
 			return err
 		}
@@ -191,6 +223,8 @@ func CodexRelease(thread, codexHome string) (out CodexRecord, freed bool, err er
 			return err
 		}
 		now := time.Now().UTC()
+		// The record moves first: a crash after it leaves a marker that names a
+		// thread with no record, which no reader counts as a holder.
 		tomb := filepath.Join(dir, "released", fmt.Sprintf("%020d-%s.json", now.UnixNano(), thread))
 		if err := os.Rename(filepath.Join(dir, "threads", thread+".json"), tomb); err != nil {
 			return fmt.Errorf("release the Codex thread identity: %w", err)
@@ -214,7 +248,10 @@ func CodexRelease(thread, codexHome string) (out CodexRecord, freed bool, err er
 	return out, freed, nil
 }
 
-// CodexHolder returns the thread that holds handle me in root/rootID.
+// CodexHolder returns the thread that holds handle me in the root at root with
+// identity token rootID: the thread the handle's current marker names, when
+// that thread's record still binds it to this handle. ok is false when no
+// thread holds the handle.
 func CodexHolder(root, rootID, me string) (thread string, ok bool, err error) {
 	dir, err := openStoreDir(codexLayout, false)
 	if err != nil || dir == "" {
@@ -227,7 +264,10 @@ func CodexHolder(root, rootID, me string) (thread string, ok bool, err error) {
 	return holder.Thread, true, nil
 }
 
-// CodexLookup returns the identity recorded for thread under codexHome.
+// CodexLookup returns the identity recorded for thread under codexHome. It
+// returns ErrCodexNone when AMQ never recorded one or the thread released it,
+// and an error when a record exists but is damaged, belongs to another
+// CODEX_HOME, or was revoked by a later coop exec or join for the same handle.
 func CodexLookup(thread, codexHome string) (CodexRecord, error) {
 	if !ValidCodexThread(thread) {
 		return CodexRecord{}, fmt.Errorf("CODEX_THREAD_ID %q is not a Codex thread id", thread)
@@ -259,7 +299,10 @@ func CodexLookup(thread, codexHome string) (CodexRecord, error) {
 	return r, nil
 }
 
-// CodexBindings replays the publication and release history into bindings.
+// CodexBindings replays the publication and release history into bindings. It
+// never creates the store; a missing store lists nothing, and a damaged event
+// is skipped. A thread recorded before the history existed is listed only while
+// its handle's current marker still names it, since its binding time is unknown.
 func CodexBindings() ([]CodexBinding, error) {
 	dir, err := openStoreDir(codexLayout, false)
 	if err != nil || dir == "" {
@@ -349,7 +392,14 @@ func CodexBindings() ([]CodexBinding, error) {
 	return out, nil
 }
 
+// codexPublishLocked writes r's record, makes r.Thread the current thread of
+// its handle, and records the binding event. The caller holds the store lock
+// and has synced the store's directories.
 func codexPublishLocked(dir string, r CodexRecord) error {
+	// A binding recorded before the history existed has no event. Save the ones
+	// this publication replaces first: the handle's current thread and the
+	// thread's current handle, so both stay listed as revoked at this
+	// publication's time.
 	var prior codexCurrentRecord
 	if readCodexCurrent(dir, r, &prior) == nil && ValidCodexThread(prior.Thread) {
 		if err := captureLegacyCodexBinding(dir, prior.Thread); err != nil {
@@ -368,6 +418,12 @@ func codexPublishLocked(dir string, r CodexRecord) error {
 	return codexWriteEvent(dir, r, false, time.Now().UTC())
 }
 
+// codexHeldBy returns the record of the thread that holds r's handle, or a zero
+// CodexRecord when no thread does. A marker counts only when the thread's
+// record still names this handle of this root, since CodexPublish leaves the
+// marker of a thread's earlier handle in place, and a marker whose thread has
+// no record names no holder. A record that cannot be read is
+// *CodexUnreadableHolderError: the thread may still hold the handle.
 func codexHeldBy(dir string, r CodexRecord) (CodexRecord, error) {
 	var cur codexCurrentRecord
 	if err := readCodexCurrent(dir, r, &cur); err != nil {
@@ -444,6 +500,10 @@ func codexWriteEvent(dir string, r CodexRecord, released bool, at time.Time) err
 	return writeStrictJSON(dir, codexLayout.name, filepath.Join("bindings", fmt.Sprintf("%020d-%s.json", at.UnixNano(), e.Thread)), e, "record the Codex thread binding")
 }
 
+// captureLegacyCodexBinding writes a binding event for thread when its identity
+// record and its handle's current marker still bind it and the history has no
+// event for it. The record's write time is when that binding began. The caller
+// holds the store lock.
 func captureLegacyCodexBinding(dir, thread string) error {
 	names, err := os.ReadDir(filepath.Join(dir, "bindings"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -499,6 +559,8 @@ func (r CodexRecord) check() error {
 	return nil
 }
 
+// readCodexCurrent reads the current-thread record of r's handle, or the one an
+// earlier AMQ named by the raw root token while no record has the new name.
 func readCodexCurrent(dir string, r CodexRecord, cur *codexCurrentRecord) error {
 	_, err := readStrictJSON(filepath.Join(dir, "current", currentMarkerKey(r.Root, r.RootID, r.Me)+".json"), codexLayout.maxBytes, ErrCodexNone, cur)
 	if !errors.Is(err, ErrCodexNone) {

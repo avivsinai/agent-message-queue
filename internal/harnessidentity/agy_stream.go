@@ -27,8 +27,8 @@ type AgyEvent struct {
 	Raw            []byte          `json:"-"`
 }
 
-// DecodeAgyEvent parses one event without retaining its buffer.
-func DecodeAgyEvent(line []byte) (AgyEvent, error) {
+// decodeAgyEvent parses one event without retaining its buffer.
+func decodeAgyEvent(line []byte) (AgyEvent, error) {
 	var event AgyEvent
 	if err := json.Unmarshal(line, &event); err != nil {
 		return AgyEvent{}, err
@@ -39,7 +39,7 @@ func DecodeAgyEvent(line []byte) (AgyEvent, error) {
 
 // AgyRawInit validates exactly one complete provider conversation assignment.
 func AgyRawInit(raw []byte) (AgyEvent, error) {
-	event, err := DecodeAgyEvent(raw)
+	event, err := decodeAgyEvent(raw)
 	if err != nil || event.Event != "init" || event.ConversationID == "" || !bytes.Equal(event.Raw, raw) {
 		return AgyEvent{}, fmt.Errorf("agy init evidence must be one NDJSON init line with a conversation id")
 	}
@@ -70,7 +70,7 @@ func ReadAgyStream(ctx context.Context, input io.Reader, continueAfterInit bool,
 		scanner := bufio.NewScanner(input)
 		scanner.Buffer(make([]byte, 0, 64*1024), format.MaxMessageSize+1024)
 		for scanner.Scan() {
-			event, err := DecodeAgyEvent(scanner.Bytes())
+			event, err := decodeAgyEvent(scanner.Bytes())
 			if err != nil {
 				continue
 			}

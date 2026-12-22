@@ -410,7 +410,7 @@ func TestCodexHooksPublishLiveThreadOncePerLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := buildCoopExecEnvironment(nil, root, "codex", "s1")
-	id := launch.IdentityFromEnv(env)
+	id := harnessidentity.IdentityFromEnv(env)
 	self, err := launch.HolderOf(os.Getpid())
 	if err != nil {
 		t.Fatal(err)

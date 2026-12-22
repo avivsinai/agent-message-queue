@@ -35,8 +35,8 @@ type AgyBinding struct {
 	Uncertain bool
 }
 
-// ErrAgyNone reports an absent record in the agy conversation binding store.
-var ErrAgyNone = errors.New("no agy conversation binding recorded")
+// errAgyNone reports an absent record in the agy conversation binding store.
+var errAgyNone = errors.New("no agy conversation binding recorded")
 
 const maxAgySessionFileLength = 4096
 
@@ -94,7 +94,15 @@ func AgyTranscriptPath(appDataDir, conversationID string) string {
 }
 
 // AgyPublishBinding durably records r and makes r.ConversationID the current
-// conversation of its (canonical root, root identity, handle).
+// conversation of its (canonical root, root identity, handle). Publication
+// commits conversations/<id>.json, an authoritative transition event under
+// bindings/, and current/<key>.json (naming that event file) so a retry after
+// an interruption between any two steps recovers cleanly while the identical-
+// current common path stays O(1) without scanning lifetime history. A
+// conversation that has already been superseded—or an unfinished record with
+// no ordering evidence after another conversation already became current—never
+// replaces the current conversation. Unreadable store directories, records,
+// transition files, or current markers fail closed without mutation.
 func AgyPublishBinding(r AgyBindingRecord) error {
 	r.Schema = storeSchema
 	if err := r.check(); err != nil {
@@ -122,7 +130,8 @@ func AgyPublishBinding(r AgyBindingRecord) error {
 		}
 		var cur agyCurrentBinding
 		curErr := readAgyCurrentBinding(dir, r.Root, r.RootID, r.Me, &cur)
-		if curErr != nil && !errors.Is(curErr, ErrAgyNone) {
+		if curErr != nil && !errors.Is(curErr, errAgyNone) {
+			// Preserve uncertain/unreadable current state rather than overwriting it.
 			return fmt.Errorf("current agy conversation marker unreadable: %w", curErr)
 		}
 		curID := ""
@@ -130,11 +139,12 @@ func AgyPublishBinding(r AgyBindingRecord) error {
 			curID = cur.ConversationID
 		}
 		existing, existingSupersedes, existErr := readAgyConversationRecord(dir, r.ConversationID)
-		if existErr != nil && !errors.Is(existErr, ErrAgyNone) {
+		if existErr != nil && !errors.Is(existErr, errAgyNone) {
 			return fmt.Errorf("existing agy conversation record unreadable: %w", existErr)
 		}
 		hasExisting := existErr == nil
 		if hasExisting && (existing.Me != r.Me || !sameAgySeatRoot(existing.Root, existing.RootID, r.Root, r.RootID)) {
+			// A conversation already recorded for another seat must not be reassigned.
 			return nil
 		}
 
@@ -144,10 +154,14 @@ func AgyPublishBinding(r AgyBindingRecord) error {
 		}
 		eventFile, superseded, openID := agyBindingEventState(events, r)
 		if superseded {
+			// A previously committed conversation superseded by another conversation
+			// (or bound to a different seat) must not reclaim current.
 			return nil
 		}
 		hasEvent := eventFile != ""
 		if hasExisting && !hasEvent && curID != r.ConversationID {
+			// Recover an unfinished publication only when the durable predecessor
+			// recorded with the first write still matches the active conversation.
 			if curID != existingSupersedes || (openID != "" && openID != existingSupersedes) {
 				return nil
 			}
@@ -180,7 +194,10 @@ func AgyPublishBinding(r AgyBindingRecord) error {
 }
 
 // AgyBindings returns every valid recorded agy conversation binding with its
-// authoritative transition state.
+// authoritative transition state. It never creates the store; a missing store
+// returns nil. An unreadable current marker or unfinished publication lacking
+// its transition event leaves the binding uncertain rather than inferring
+// revocation from file timestamps.
 func AgyBindings() ([]AgyBinding, error) {
 	dir, err := openStoreDir(agyLayout, false)
 	if err != nil || dir == "" {
@@ -241,6 +258,8 @@ func AgyBindings() ([]AgyBinding, error) {
 	for _, b := range out {
 		seen[b.ConversationID] = true
 	}
+	// Include any conversation record lacking a transition event as uncertain
+	// (unfinished publication) without guessing revocation.
 	for _, entry := range convEntries {
 		id, ok := strings.CutSuffix(entry.Name(), ".json")
 		if !ok || !ValidAgyConversationID(id) || seen[id] {
@@ -280,6 +299,8 @@ func (r AgyBindingRecord) check() error {
 	return nil
 }
 
+// verifiedAgySessionFile re-validates that rec's session file is the canonical
+// transcript path for (rec.AppDataDir, rec.ConversationID) with no symlinks.
 func verifiedAgySessionFile(rec AgyBindingRecord) string {
 	want := AgyTranscriptPath(rec.AppDataDir, rec.ConversationID)
 	if want == "" {
@@ -313,7 +334,7 @@ func readAgyBindingEventFile(dir, name string) (parsedAgyBindingEvent, error) {
 	}
 	var e agyBindingEvent
 	path := filepath.Join(dir, "bindings", name)
-	if _, err := readStrictJSON(path, agyLayout.maxBytes, ErrAgyNone, &e); err != nil {
+	if _, err := readStrictJSON(path, agyLayout.maxBytes, errAgyNone, &e); err != nil {
 		return parsedAgyBindingEvent{}, err
 	}
 	if e.Schema != storeSchema || !ValidAgyConversationID(e.ConversationID) ||
@@ -356,6 +377,11 @@ func readAgyBindingEvents(dir string) ([]parsedAgyBindingEvent, error) {
 	return events, nil
 }
 
+// agyBindingEventState replays transition events to distinguish:
+//   - active authoritative transition for r's seat (eventFile != "", superseded=false)
+//   - a conversation superseded by another or bound to a different seat (superseded=true)
+//   - an uncommitted/unfinished publication (eventFile == "", superseded=false),
+//     returning openID as the conversation currently open for r's seat (or "").
 func agyBindingEventState(events []parsedAgyBindingEvent, r AgyBindingRecord) (eventFile string, superseded bool, openID string) {
 	target := agySeatKey(r.Root, r.RootID, r.Me)
 	open := map[string]string{}
@@ -422,10 +448,10 @@ func writeAgyBindingEvent(dir string, r AgyBindingRecord, at time.Time) (string,
 func readAgyConversationRecord(dir, convID string) (AgyBindingRecord, string, error) {
 	var stored agyStoredBindingRecord
 	if !ValidAgyConversationID(convID) {
-		return AgyBindingRecord{}, "", ErrAgyNone
+		return AgyBindingRecord{}, "", errAgyNone
 	}
 	path := filepath.Join(dir, "conversations", convID+".json")
-	if _, err := readStrictJSON(path, agyLayout.maxBytes, ErrAgyNone, &stored); err != nil {
+	if _, err := readStrictJSON(path, agyLayout.maxBytes, errAgyNone, &stored); err != nil {
 		return AgyBindingRecord{}, "", err
 	}
 	if err := stored.check(); err != nil {
@@ -442,7 +468,7 @@ func readAgyConversationRecord(dir, convID string) (AgyBindingRecord, string, er
 
 func readAgyCurrentBinding(dir, root, rootID, handle string, out *agyCurrentBinding) error {
 	path := filepath.Join(dir, "current", currentMarkerKey(root, rootID, handle)+".json")
-	if _, err := readStrictJSON(path, agyLayout.maxBytes, ErrAgyNone, out); err != nil {
+	if _, err := readStrictJSON(path, agyLayout.maxBytes, errAgyNone, out); err != nil {
 		return err
 	}
 	if out.Schema != storeSchema || !ValidAgyConversationID(out.ConversationID) ||

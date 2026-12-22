@@ -20,7 +20,7 @@ import (
 
 // identityEnvKeys are the variables that make up an AMQ participant
 // identity. Presence of any one, even empty, is an explicit context.
-var identityEnvKeys = launch.IdentityEnvKeys
+var identityEnvKeys = harnessidentity.IdentityEnvKeys
 
 // adoptCodexThreadIdentity gives an amq command run inside a Codex thread the
 // identity amq coop exec recorded for that thread. On Codex 0.160 tool
@@ -87,19 +87,19 @@ func isCodexHookReceiver(args []string) bool {
 // recordedCodexIdentity returns the validated identity AMQ recorded for
 // thread. The error is harnessidentity.ErrCodexNone when the thread has no record,
 // and a context mismatch when a record exists and cannot be used.
-func recordedCodexIdentity(thread string) (launch.Identity, error) {
+func recordedCodexIdentity(thread string) (harnessidentity.Identity, error) {
 	codexHome, err := codexHomeDir()
 	if err != nil {
-		return launch.Identity{}, ContextMismatchError("cannot resolve CODEX_HOME for this Codex thread's AMQ identity: %v", err)
+		return harnessidentity.Identity{}, ContextMismatchError("cannot resolve CODEX_HOME for this Codex thread's AMQ identity: %v", err)
 	}
 	rec, err := harnessidentity.CodexLookup(thread, absPath(filepath.Clean(codexHome)))
 	if errors.Is(err, harnessidentity.ErrCodexNone) {
-		return launch.Identity{}, err
+		return harnessidentity.Identity{}, err
 	}
 	if err != nil {
-		return launch.Identity{}, ContextMismatchError("this Codex thread's AMQ identity cannot be used: %v; run amq coop join --me <handle>, or set AM_ROOT and AM_ME explicitly", err)
+		return harnessidentity.Identity{}, ContextMismatchError("this Codex thread's AMQ identity cannot be used: %v; run amq coop join --me <handle>, or set AM_ROOT and AM_ME explicitly", err)
 	}
-	return validateRecordedIdentity(launch.Identity{
+	return validateRecordedIdentity(harnessidentity.Identity{
 		Root: rec.Root, BaseRoot: rec.BaseRoot, Session: rec.Session,
 		Me: rec.Me, RootID: rec.RootID, BaseRootID: rec.BaseRootID,
 	}, "this Codex thread's")
@@ -107,7 +107,7 @@ func recordedCodexIdentity(thread string) (launch.Identity, error) {
 
 // adoptIdentity makes id this process's identity: it sets every identity
 // variable, or none. whose names the session in the error.
-func adoptIdentity(id launch.Identity, whose string) error {
+func adoptIdentity(id harnessidentity.Identity, whose string) error {
 	values := id.Env()
 	for _, key := range identityEnvKeys {
 		if err := os.Setenv(key, values[key]); err != nil {
@@ -126,7 +126,7 @@ func adoptIdentity(id launch.Identity, whose string) error {
 // ones the record pinned. A record outlives a reboot, so it returns id with
 // the current tokens of those same trees for the pins it exports. whose
 // names the session in the errors.
-func validateRecordedIdentity(id launch.Identity, whose string) (launch.Identity, error) {
+func validateRecordedIdentity(id harnessidentity.Identity, whose string) (harnessidentity.Identity, error) {
 	if handle, err := normalizeHandle(id.Me); err != nil || handle != id.Me {
 		return id, ContextMismatchError("%s recorded AMQ handle %q is invalid", whose, id.Me)
 	}
@@ -163,7 +163,7 @@ func currentPersistedToken(path, stored string) string {
 // that thread. Without complete root identity tokens it returns nil, so no
 // thread is handed to a TUI with an identity AMQ could not record.
 func codexThreadIdentityRecorder(env []string) func(thread string) error {
-	id := launch.IdentityFromEnv(env)
+	id := harnessidentity.IdentityFromEnv(env)
 	rec := harnessidentity.CodexRecord{
 		Root: id.Root, BaseRoot: id.BaseRoot, Session: id.Session,
 		Me: id.Me, RootID: id.RootID, BaseRootID: id.BaseRootID,

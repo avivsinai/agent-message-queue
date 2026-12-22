@@ -13,7 +13,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/codexlaunch"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
-	remoteadoption "github.com/avivsinai/agent-message-queue/internal/launch/adoption"
+	"github.com/avivsinai/agent-message-queue/internal/launch/adoption"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"golang.org/x/term"
 )
@@ -559,9 +559,9 @@ func sessionLaunchRequest(projectRoot, session string, deliveryRoot *fsq.Deliver
 			return guardDeclaredTeamLaunch(filepath.Dir(deliveryRoot.Base()), session)
 		},
 		NativeConversationInspectors: map[string]launch.NativeConversationInspector{
-			launch.ClaudeProvider: remoteadoption.NewClaude(),
-			launch.PiProvider:     remoteadoption.NewPi(),
-			launch.AgyProvider:    remoteadoption.NewAgy(),
+			launch.ClaudeProvider: adoption.NewClaude(),
+			launch.PiProvider:     adoption.NewPi(),
+			launch.AgyProvider:    adoption.NewAgy(),
 		},
 	}
 	return request, nil

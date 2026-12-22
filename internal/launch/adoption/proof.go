@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	remoteclaude "github.com/avivsinai/agent-message-queue/internal/remote/claude"
 )
@@ -34,7 +35,7 @@ type claudeSourceProof struct {
 	CwdIdentity        string                `json:"cwd_identity"`
 	Transcript         string                `json:"transcript"`
 	TranscriptIdentity string                `json:"transcript_identity"`
-	Identity           launch.Identity       `json:"identity"`
+	Identity           harnessidentity.Identity `json:"identity"`
 }
 
 // Capture's second registry read is a named fault-injection seam.
@@ -42,7 +43,7 @@ var claudeSessionOfProcess = remoteclaude.SessionOfProcess
 
 // RecordClaudeSource records live interactive-source authority during an
 // existing identity bind. It does not claim or launch the conversation.
-func RecordClaudeSource(root *fsq.DeliveryRoot, identity launch.Identity, configDir, nativeID string, holder launch.HolderIdentity) error {
+func RecordClaudeSource(root *fsq.DeliveryRoot, identity harnessidentity.Identity, configDir, nativeID string, holder launch.HolderIdentity) error {
 	if root == nil {
 		return fmt.Errorf("native proof requires a pinned session root")
 	}

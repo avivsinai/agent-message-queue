@@ -9,7 +9,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
-	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
 // observeAgyConversation binds the active agy conversation id exposed by the
@@ -35,7 +34,7 @@ func observeAgyConversation(args []string) {
 	if err != nil || !pin.Present || !pin.IdentityPin {
 		return
 	}
-	id, err := validateRecordedIdentity(launch.IdentityFromEnv(os.Environ()), "this agy seat's")
+	id, err := validateRecordedIdentity(harnessidentity.IdentityFromEnv(os.Environ()), "this agy seat's")
 	if err != nil || id.Me == "" || id.Me == "user" {
 		return
 	}

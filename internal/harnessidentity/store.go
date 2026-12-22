@@ -2,10 +2,27 @@
 // harness sessions, threads, processes, and conversations under ~/.amq/
 // (claude-sessions, codex-threads, exec-records, agy-conversations).
 //
-// Each store keeps its own on-disk directory, mode-0700 plain-directory checks,
-// atomic mode-0600 JSON files, and schema-1 wire layout. The stores share the
-// owner user's trust boundary and are no defense against another process
-// running as the same user.
+// Each store owns its own subdirectory under ~/.amq/ with atomic mode-0600
+// JSON files and schema-1 wire layout:
+//
+//   - claude-sessions: binds a Claude session key — the host application chat
+//     id (which survives /clear) or, without a host, the Claude session id —
+//     to an AMQ identity. Released records stay as tombstones.
+//   - codex-threads: binds a Codex thread id to an AMQ identity, with binding
+//     history under bindings/ and released tombstones under released/.
+//   - exec-records: records the pid and start identity of each harness process
+//     that amq coop exec replaced itself with, so a reader can join harness-
+//     owned per-process state (such as Claude Code's sessions/<pid>.json) to
+//     an AMQ handle without changing harness argv.
+//   - agy-conversations: binds an agy conversation id to an AMQ identity with
+//     authoritative transition history under bindings/.
+//
+// AMQ never deletes records from these stores so released, revoked, or damaged
+// records stay distinguishable from sessions AMQ never bound. Only the agy
+// store enforces mode-0700 and owner checks on existing directories; the other
+// stores check that each directory is a plain directory rather than a symlink.
+// All stores keep the owner user's trust boundary and are no defense against
+// another process running as the same user.
 package harnessidentity
 
 import (
@@ -93,13 +110,16 @@ const (
 var lowercaseUUIDRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 type storeLayout struct {
-	name                string
-	subdirs             []string
-	maxBytes            int64
+	name     string
+	subdirs  []string
+	maxBytes int64
+	// requirePrivateOwner checks mode 0700 and owner UID on existing directories (agy store only).
 	requirePrivateOwner bool
 	dirLabel            string
-	checkParentOnOpen   bool
-	continueMissingSub  bool
+	// checkParentOnOpen includes ~/.amq itself in read-side directory validation (agy store).
+	checkParentOnOpen bool
+	// continueMissingSub inspects every remaining sibling directory when an earlier sibling is absent (agy store).
+	continueMissingSub bool
 }
 
 // openStoreDir resolves $HOME/.amq/<name> with its subdirectories. Every
@@ -233,6 +253,9 @@ func legacyCurrentMarkerKey(rootID, me string) string {
 
 // resolvedPath returns dir with symlinks resolved, or cleaned dir when it
 // cannot be resolved, so two spellings of one directory match.
+// resolvedPath returns dir with its symlinks resolved, or dir itself when it
+// cannot be resolved, so two spellings of one harness directory match (Codex
+// canonicalizes CODEX_HOME, and Claude config dirs may traverse symlinks).
 func resolvedPath(dir string) string {
 	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
 		return filepath.Clean(resolved)

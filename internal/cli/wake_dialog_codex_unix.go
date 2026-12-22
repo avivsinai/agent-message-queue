@@ -201,7 +201,7 @@ func publishCodexLaunchThread(ownIdentity bool, thread, agentID, agentType strin
 	if !ownIdentity || agentID != "" || agentType != "" || !harnessidentity.ValidCodexThread(thread) {
 		return
 	}
-	id, err := validateRecordedIdentity(launch.IdentityFromEnv(os.Environ()), "this Codex seat's")
+	id, err := validateRecordedIdentity(harnessidentity.IdentityFromEnv(os.Environ()), "this Codex seat's")
 	if err != nil {
 		return
 	}
@@ -235,7 +235,7 @@ func publishCodexLaunchThread(ownIdentity bool, thread, agentID, agentType strin
 	})
 }
 
-func runsUnderRecordedCodexExec(id launch.Identity) bool {
+func runsUnderRecordedCodexExec(id harnessidentity.Identity) bool {
 	entries, err := harnessidentity.ExecList()
 	if err != nil {
 		return false
