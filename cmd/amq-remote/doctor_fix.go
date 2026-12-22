@@ -85,7 +85,12 @@ func fixHooks(home, stateDir string, all []binding.Binding, changed func(link, s
 				continue
 			}
 			if wrote, err := dialogguard.InstallClaudeAt(path, amq); err != nil {
-				fail("hooks", path, "cannot install the wake dialog guard: "+err.Error(), "repair "+path)
+				remedy := "repair " + path
+				var probeErr *dialogguard.ClaudeProbeError
+				if errors.As(err, &probeErr) {
+					remedy = "check that `claude --version` works, then run `amq-remote doctor --fix` again"
+				}
+				fail("hooks", path, "cannot install the wake dialog guard: "+err.Error(), remedy)
 			} else if wrote {
 				changed("hooks", path, "installed the wake dialog guard")
 			}

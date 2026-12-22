@@ -765,7 +765,15 @@ func TestWakeInstallDialogHookRefusesFailedVersionProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
-	if err := runWakeInstallDialogHook(nil); err == nil || !strings.Contains(err.Error(), "unreadable Claude version") {
+	codexHome := t.TempDir()
+	t.Setenv("CODEX_HOME", codexHome)
+	if err := os.Mkdir(filepath.Join(codexHome, ".keep"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(home, ".cursor"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := runWakeInstallDialogHook([]string{"--harness", "all"}); err == nil || !strings.Contains(err.Error(), "unreadable Claude version") {
 		t.Fatalf("failed probe error = %v, want the unreadable version cause", err)
 	}
 	after, err := os.ReadFile(settingsPath)
@@ -775,6 +783,11 @@ func TestWakeInstallDialogHookRefusesFailedVersionProbe(t *testing.T) {
 	if !bytes.Equal(after, before) {
 		t.Fatal("failed probe changed settings")
 	}
+	for _, path := range []string{filepath.Join(codexHome, "hooks.json"), filepath.Join(home, ".cursor", "hooks.json")} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("failed Claude probe wrote %s: %v", path, err)
+		}
+	}
 
 	t.Setenv("PATH", t.TempDir())
 	stdout, err := captureStdout(t, func() error {
@@ -783,7 +796,7 @@ func TestWakeInstallDialogHookRefusesFailedVersionProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(stdout, "PostToolUseFailure and SubagentStop are not installed") ||
+	if !strings.Contains(stdout, "PostToolUseFailure and SubagentStop are not added") ||
 		!strings.Contains(stdout, "executable file not found") {
 		t.Fatalf("missing Claude explanation = %q", stdout)
 	}

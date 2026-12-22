@@ -61,12 +61,6 @@ func InstalledClaudeVersion() (ClaudeVersion, bool) {
 	return version, known
 }
 
-// ClaudeProbeMayInstallBase reports whether an unavailable probe permits the
-// base hooks: only an absent executable or a platform with no probe does.
-func ClaudeProbeMayInstallBase(err error) bool {
-	return errors.Is(err, exec.ErrNotFound) || errors.Is(err, errors.ErrUnsupported)
-}
-
 // ProbeClaudeVersion reads bounded `claude --version` output. A missing
 // executable is a known-unavailable version with its lookup error. An installed
 // executable that fails or prints no readable release returns the probe cause.
@@ -213,8 +207,8 @@ func ClaudeAt(settings string) (state, detail string) {
 // it changed the file.
 func InstallClaudeAt(settings, bin string) (bool, error) {
 	probe := installedClaudeProbeOnce()
-	if probe.err != nil && !ClaudeProbeMayInstallBase(probe.err) {
-		return false, fmt.Errorf("read the Claude Code version: %w", probe.err)
+	if err := RefuseClaudeProbeError(probe.err); err != nil {
+		return false, err
 	}
 	bin = installedGuardBin(settings, ClaudeEvents, ClaudeBinRe, bin)
 	return hookfile.InstallCommandHooksAt(settings, ClaudeHooks(bin, ClaudeEventsFor(probe.version, probe.known)))
