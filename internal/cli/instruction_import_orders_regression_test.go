@@ -168,6 +168,75 @@ func TestStandingOrderImportSkipsOrderWithdrawnBeforeAddSend(t *testing.T) {
 	}
 }
 
+func TestStandingOrderImportProjectsOncePerOrder(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	rootPath := newCLIStandingOrderRoot(t)
+	bundle := syntheticStandingOrderBundle()
+	bundle.Records[0].Scope = "all"
+	root := reopenCLIImportRoot(t, rootPath)
+	plan, err := instruction.PlanImportAt(root, bundle, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := instruction.CommitImport(root, plan); err != nil {
+		t.Fatal(err)
+	}
+	closed := syntheticStandingOrderBundle()
+	closed.Source.Snapshot = "source-2"
+	closed.Records[0].Scope = "all"
+	closed.Records[0].State = "withdrawn"
+	closed.Records[0].ClosedAt = "2026-01-02T00:00:00Z"
+	closedPlan, err := instruction.PlanImportAt(root, closed, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Close(); err != nil {
+		t.Fatal(err)
+	}
+	previousHook := standingOrderNoticeDeliveryHookForTest
+	t.Cleanup(func() { standingOrderNoticeDeliveryHookForTest = previousHook })
+	hookCalls := 0
+	standingOrderNoticeDeliveryHookForTest = func() {
+		hookCalls++
+		if hookCalls != 2 {
+			return
+		}
+		queue := reopenCLIImportRoot(t, rootPath)
+		if err := instruction.CommitImport(queue, closedPlan); err != nil {
+			t.Fatal(err)
+		}
+		if err := queue.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addsSent, err := deliverStandingOrderNotices(rootPath, plan, bundle, "add")
+	if err != nil {
+		t.Fatal(err)
+	}
+	standingOrderNoticeDeliveryHookForTest = nil
+	withdrawalsSent, err := deliverStandingOrderNotices(rootPath, closedPlan, closed, "withdraw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	adds, withdrawals := 0, 0
+	for _, seat := range []string{"synthetic-lead", "synthetic-coder"} {
+		for _, message := range rulesChangeInboxMessages(t, rootPath, seat) {
+			switch message.Header.Subject {
+			case "Standing order":
+				adds++
+			case "Standing order withdrawn":
+				withdrawals++
+			}
+		}
+	}
+	// PR #2817 review: projecting again for the second seat observes the
+	// withdrawal and drops that seat's add instead of reusing the order's result.
+	if addsSent != 2 || withdrawalsSent != 2 || adds != 2 || withdrawals != 2 {
+		t.Fatalf("sent adds = %d, withdrawals = %d; inbox adds = %d, withdrawals = %d; want 2, 2, 2, 2", addsSent, withdrawalsSent, adds, withdrawals)
+	}
+}
+
 func TestStandingOrderImportNoticesSurviveCleanupAndReplay(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
 	clearInstructionAgentMarkers(t)

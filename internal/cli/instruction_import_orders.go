@@ -200,6 +200,10 @@ func deliverStandingOrderNotices(rootPath string, plan instruction.ImportPlan, b
 	defer func() { _ = file.Close() }()
 
 	sent := 0
+	// Notices are grouped by record. Withdrawal notices use this same lock, so
+	// one projection per record keeps all of its adds ahead of its withdrawal.
+	projectedRecord := -1
+	var lifecycle instruction.Lifecycle
 	deliver := func() error {
 		for _, notice := range notices {
 			if notice.action != action {
@@ -219,9 +223,13 @@ func deliverStandingOrderNotices(rootPath string, plan instruction.ImportPlan, b
 				standingOrderNoticeDeliveryHookForTest()
 			}
 			if notice.action == "add" {
-				_, lifecycle, err := instruction.Project(source, "", plan.Records[notice.recordIndex].CanonicalID)
-				if err != nil {
-					return err
+				if notice.recordIndex != projectedRecord {
+					var err error
+					_, lifecycle, err = instruction.Project(source, "", plan.Records[notice.recordIndex].CanonicalID)
+					if err != nil {
+						return err
+					}
+					projectedRecord = notice.recordIndex
 				}
 				if lifecycle.State == instruction.StateWithdrawn {
 					continue
