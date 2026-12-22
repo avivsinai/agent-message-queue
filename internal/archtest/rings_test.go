@@ -94,7 +94,10 @@ func checkLayer(t *testing.T, from string, allowed ...string) {
 
 func TestBusImportsOnlyBus(t *testing.T)             { checkLayer(t, "bus") }
 func TestRuntimeImportsOnlyInnerLayers(t *testing.T) { checkLayer(t, "runtime", "bus", "workspace") }
-func TestWorkspaceImportsOnlyBus(t *testing.T)       { checkLayer(t, "workspace", "bus") }
+func TestFactoryImportsOnlyInnerLayers(t *testing.T) {
+	checkLayer(t, "factory", "runtime", "bus", "workspace")
+}
+func TestWorkspaceImportsOnlyBus(t *testing.T) { checkLayer(t, "workspace", "bus") }
 
 func TestJSONKeysHasNoModuleDependencies(t *testing.T) {
 	if deps := loadImportGraph(t).deps[module+"/internal/jsonkeys"]; len(deps) != 0 {

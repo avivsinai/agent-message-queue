@@ -8,14 +8,6 @@ import (
 	"strings"
 )
 
-var walkCeilingForTests string
-
-// SetTestWalkCeiling bounds ancestor walks in package tests. Production never
-// calls it; the shared test environment sets it before m.Run.
-func SetTestWalkCeiling(dir string) {
-	walkCeilingForTests = dir
-}
-
 // Walker walks from a directory toward the filesystem root. Every
 // cwd-ancestor resolution walk checks StopsAt before it inspects a directory.
 type Walker struct {
@@ -32,11 +24,7 @@ type Walker struct {
 
 // StopsAt reports whether a walk must stop before inspecting dir.
 func (w Walker) StopsAt(dir string) bool {
-	stop := w.Stop
-	if stop == "" {
-		stop = walkCeilingForTests
-	}
-	return stop != "" && SameCleanPath(dir, stop)
+	return w.Stop != "" && SameCleanPath(dir, w.Stop)
 }
 
 // Inspects reports whether a walk that stops at the home directory may

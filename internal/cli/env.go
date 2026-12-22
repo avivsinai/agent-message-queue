@@ -624,20 +624,16 @@ func detectAgentMailDir() string {
 	return ""
 }
 
-// walkCeilingForTests is a test-only hard boundary for the cwd-ancestor
-// resolution walks. Test seams re-point HOME at per-test sibling temp dirs,
-// which moves the home stop off the walk's ancestor chain and would let a walk
-// climb out of the isolated test home into the operator's real ~/.amqrc or
-// ~/.agent-mail. TestMain sets it to the isolated test home; production never
-// sets it. routeWalker is its only production reader.
-var walkCeilingForTests string
+// walker is the zero-value production walker. TestMain sets Stop to the
+// isolated test home so fixtures that move HOME cannot walk into the real home.
+var walker = route.Walker{}
 
-// routeWalker reads walkCeilingForTests and globalAmqrcReadFile on every
-// call, so every resolution walk (findAndLoadAmqrc, detectAgentMailDir,
-// findAmqrcForRoot, findRootInParents, findProjectLaunchJSONPath,
-// gitWorktreeRootFrom) sees the boundary the test currently sets.
+// routeWalker reads walker and globalAmqrcReadFile on every call, so every
+// resolution walk sees the current test boundary and global-file reader.
 func routeWalker() route.Walker {
-	return route.Walker{Stop: walkCeilingForTests, ReadGlobal: globalAmqrcReadFile}
+	current := walker
+	current.ReadGlobal = globalAmqrcReadFile
+	return current
 }
 
 func walkInspectsDir(dir, gitCeiling string) bool { return routeWalker().Inspects(dir, gitCeiling) }

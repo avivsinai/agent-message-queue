@@ -18,7 +18,7 @@ const (
 	cliHelperEnv = "AMQ_TEST_CLI_HELPER"
 	// cliTestWalkCeilingEnv carries the isolated home's walk ceiling from the
 	// parent test process into helper subprocesses (os.Args[0] re-execs),
-	// which start with walkCeilingForTests empty.
+	// which start with walker.Stop empty.
 	cliTestWalkCeilingEnv        = "AMQ_TEST_WALK_CEILING"
 	wakeRestartPTYOwnerHelperEnv = "AMQ_TEST_WAKE_RESTART_PTY_OWNER"
 )
@@ -129,8 +129,8 @@ func runTestHelperProcess(m *testing.M) {
 	if !cliHelper && !testHelper {
 		return
 	}
-	walkCeilingForTests = os.Getenv(cliTestWalkCeilingEnv)
-	if walkCeilingForTests == "" {
+	walker.Stop = os.Getenv(cliTestWalkCeilingEnv)
+	if walker.Stop == "" {
 		_, _ = fmt.Fprintln(os.Stderr, "cli test helper: "+cliTestWalkCeilingEnv+" is unset; refusing to run without the isolated walk ceiling")
 		os.Exit(1)
 	}
@@ -174,7 +174,7 @@ func clearRoutingEnv() {
 //
 // The private home is also the walk ceiling. Fixtures that re-point HOME at a
 // sibling temp dir move the home stop off the walk's ancestor chain; the
-// ceiling still stops the walk. Production never sets walkCeilingForTests.
+// ceiling still stops the walk. Production leaves walker.Stop empty.
 func isolateHome(cleanup *testMainCleanup) string {
 	realHome, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(realHome) == "" {
@@ -222,7 +222,7 @@ func isolateHome(cleanup *testMainCleanup) string {
 	if err != nil {
 		cleanup.fatalf("resolve test home directory symlinks: %v", err)
 	}
-	walkCeilingForTests = home
+	walker.Stop = home
 	setTestEnv(cleanup, map[string]string{cliTestWalkCeilingEnv: home})
 	return home
 }
