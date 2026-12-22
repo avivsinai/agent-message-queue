@@ -7,14 +7,17 @@ import sys
 import tempfile
 
 
+def isolated_env(home: str, login: str) -> dict[str, str]:
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_") and key != "XDG_CONFIG_HOME"}
+    return {**env, "HOME": home, "LOGNAME": login, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+
+
 def git(root: pathlib.Path, *args: str) -> str:
-    env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "HOME": str(root), "LOGNAME": "example"}
-    return subprocess.run(["git", *args], cwd=root, env=env, check=True, text=True, stdout=subprocess.PIPE).stdout
+    return subprocess.run(["git", *args], cwd=root, env=isolated_env(str(root), "example"), check=True, text=True, stdout=subprocess.PIPE).stdout
 
 
 def check(work: pathlib.Path, checker: pathlib.Path) -> subprocess.CompletedProcess:
-    env = {**os.environ, "HOME": "/Users/exaé", "LOGNAME": "exaé", "GIT_CONFIG_NOSYSTEM": "1"}
-    return subprocess.run([sys.executable, str(checker)], cwd=work, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    return subprocess.run([sys.executable, str(checker)], cwd=work, env=isolated_env("/Users/exaé", "exaé"), text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
 def main() -> None:
@@ -46,6 +49,7 @@ def main() -> None:
         (work / "Users").mkdir()
         (work / "Users" / "exaé").write_text("safe\n")
         git(work, "add", "Users/exaé")
+        assert check(work, checker).returncode != 0
         git(work, "commit", "-qm", "non-ASCII private path")
         assert check(work, checker).returncode != 0
         git(work, "rm", "-q", "Users/exaé")
@@ -56,9 +60,15 @@ def main() -> None:
         assert check(work, checker).returncode == 0
         git(work, "mv", "safe.txt", "acme-secret-renamed")
         assert check(work, checker).returncode != 0
-        git(work, "reset", "-q", "HEAD", "--", "safe.txt", "acme-secret-renamed")
-        git(work, "checkout", "-q", "HEAD", "--", "safe.txt")
-        (work / "acme-secret-renamed").unlink()
+        git(work, "commit", "-qm", "rename to a private path")
+        assert check(work, checker).returncode != 0
+        git(work, "reset", "-q", "--hard", "HEAD^")
+
+        # r6 P2: signature display cannot displace the parser's patch marker.
+        git(work, "config", "log.showSignature", "true")
+        result = check(work, checker)
+        assert result.returncode == 0, result.stdout + result.stderr
+        git(work, "config", "--unset", "log.showSignature")
 
         git(work, "checkout", "-qb", "side")
         (work / "base.txt").write_text("side\n")
@@ -68,7 +78,7 @@ def main() -> None:
         (work / "base.txt").write_text("main\n")
         git(work, "add", "base.txt")
         git(work, "commit", "-qm", "main")
-        subprocess.run(["git", "merge", "--no-ff", "side"], cwd=work, env={**os.environ, "HOME": str(root), "LOGNAME": "example", "GIT_CONFIG_NOSYSTEM": "1"}, check=False, stdout=subprocess.PIPE)
+        subprocess.run(["git", "merge", "--no-ff", "side"], cwd=work, env=isolated_env(str(root), "example"), check=False, stdout=subprocess.PIPE)
         (work / "base.txt").write_text("/Users/exaé/private\n")
         git(work, "add", "base.txt")
         git(work, "commit", "-qm", "merge private fixture")
@@ -82,5 +92,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    # r6 P2: inherited repository variables must not redirect fixture writes.
+    os.environ["GIT_DIR"] = "/nonexistent/outside-repository.git"
     main()
     print("real-Git source checks passed")

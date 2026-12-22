@@ -50,7 +50,7 @@ def private_home_paths(home: str, resolved_home: str, login: str) -> list[str]:
         normalized = re.sub(r"\\+", "/", value).rstrip("/").casefold()
         if normalized and normalized != "/root" and not re.fullmatch(r"[a-z]:", normalized):
             candidates.add(normalized)
-    return sorted({re.escape(re.sub(r"\\+", "/", candidate).rstrip("/").casefold()) + r"(?![a-z0-9_-])" for candidate in candidates})
+    return sorted({re.escape(re.sub(r"\\+", "/", candidate).rstrip("/").casefold()) + r"(?![\w-]|\.\w)" for candidate in candidates})
 
 
 def local_home_paths() -> list[str]:
@@ -109,9 +109,8 @@ def scan_addresses(message: str, *, commit: str, work_domains: list[str]) -> lis
             if reason:
                 errors.append(f"commit {commit[:12]} message line {number}: Co-authored-by address {reason}")
     for number, line in enumerate(message.split("\n"), start=1):
-        for bracketed, bare in re.findall(r"<([^<>\s]+)>|(?<![\w.+-])([\w.+-]+@[\w.-]*[a-z0-9])", line, flags=re.IGNORECASE):
-            value = (bracketed or bare).removesuffix(".")
-            domain = value.casefold().rpartition("@")[2]
+        for domain in re.findall(r"[^\s<>@]@([\w.-]*[a-z0-9])", line, flags=re.IGNORECASE):
+            domain = domain.casefold()
             if any(domain == blocked or domain.endswith("." + blocked) for blocked in work_domains):
                 if not any(f"message line {number}:" in error for error in errors):
                     errors.append(f"commit {commit[:12]} message line {number}: address has a configured work domain")
@@ -140,10 +139,14 @@ def scan_patch(text: str, *, label: str, private_paths: list[str], private_terms
             continue
         hunk = next((i for i, line in enumerate(lines) if line.startswith("@@")), len(lines))
         header = lines[:hunk]
-        if any(line.startswith("new file mode ") for line in header):
-            for error in scan_text(lines[0], label=f"{label} added file", private_paths=private_paths, private_terms=private_terms):
-                errors.append(error.replace(" line 1", ""))
         path = "(unknown)"
+        if lines[0].startswith("diff --git ") and " b/" in lines[0]:
+            path = lines[0].rsplit(" b/", 1)[1]
+        elif lines[0].startswith("diff --cc "):
+            path = lines[0].removeprefix("diff --cc ")
+        if any(line.startswith("new file mode ") for line in header):
+            for error in scan_text("/" + path + " " + lines[0].casefold(), label=f"{label}: {path} added file", private_paths=private_paths, private_terms=private_terms):
+                errors.append(error.replace(" line 1", ""))
         for line in header:
             if line.startswith("+++ "):
                 name = line[4:].split("\t", 1)[0]
@@ -197,7 +200,7 @@ def main() -> int:
         paths = local_home_paths()
         flags = ("--no-color", "--no-ext-diff", "--no-textconv", "--unified=0", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/")
         errors = scan_patch(_git("-c", "core.quotePath=false", "diff", "--cached", *flags, "--"), label="staged diff", private_paths=paths, private_terms=private_terms)
-        output = _git("-c", "core.quotePath=false", "log", "-p", "--cc", *flags, "--format=format:AMQ-COMMIT%x00%H%x00%an%x00%ae%x00%cn%x00%ce%x00%B%x00AMQ-PATCH", "HEAD", "--not", "--remotes")
+        output = _git("-c", "core.quotePath=false", "log", "--no-show-signature", "-p", "--cc", *flags, "--format=format:AMQ-COMMIT%x00%H%x00%an%x00%ae%x00%cn%x00%ce%x00%B%x00AMQ-PATCH", "HEAD", "--not", "--remotes")
         errors.extend(scan_log(output, paths, private_terms, work_domains))
     except (RuntimeError, ValueError) as error:
         print(f"public-source-check: FAIL {error}", file=sys.stderr)

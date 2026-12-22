@@ -112,7 +112,7 @@ check-skills:
 	@bash scripts/test_check_skills.sh
 	@python3 scripts/test_check_skill_commands.py
 	@python3 scripts/test_check_public_source.py
-	@scratch="$$(mktemp -d "$$HOME/.amq-public-source.XXXXXX")"; \
+	@scratch="$$(mktemp -d "$${TMPDIR:-/tmp}/amq-public-source.XXXXXX")"; \
 		trap 'rm -rf "$$scratch"' EXIT; \
 		AMQ_SCRATCH="$$scratch" LOGNAME=example HOME="$$scratch" python3 scripts/test_check_public_source_git.py
 	@bash scripts/check-skills.sh

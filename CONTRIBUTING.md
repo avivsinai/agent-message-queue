@@ -37,7 +37,9 @@ scanned only for files added by a commit or the staged diff; deleting or
 renaming away a private path is allowed. Every message line is scanned for
 work-domain addresses. Binary file contents and files with the `-diff`
 attribute are outside this text check. Staged path matching uses Git's fixed
-`a/` and `b/` prefixes; unusual source-tree names can hide a path leak. The check makes no
+`a/` and `b/` prefixes. An uncommitted merge is refused when the other side
+already published a matching path; the check passes after the merge is committed.
+The check makes no
 network requests and runs only locally: CI runs its synthetic and real-Git
 merge tests but never the live scan, because only the local user knows which
 terms and work domains must stay private.

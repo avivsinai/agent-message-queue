@@ -40,8 +40,8 @@ def test_home_paths_cover_token_ends_and_exclude_root() -> None:
     paths = check.private_home_paths("C:\\Users\\example", "C:\\Users\\example", "example")
     for line in ('cd /Users/example', 'x="/Users/example"', "HOME=/home/example", r"C:\Users\example\x", "`C:\\Users\\example`"):
         assert check.scan_text(line, label="test", private_paths=paths, private_terms=[]), line
-    # r2 P1-b: another user's similar path must not match this login's boundary.
-    assert check.scan_text("/Users/alice/file /home/linuxbrew/.linuxbrew /Users/examplesmith/x", label="test", private_paths=paths, private_terms=[]) == []
+    # r2 P1-b/r6 P3: another user's similar or dotted path does not match.
+    assert check.scan_text("/Users/alice/file /home/linuxbrew/.linuxbrew /Users/examplesmith/x /Users/example.smith/x", label="test", private_paths=paths, private_terms=[]) == []
     assert check.private_home_paths("/", "/", "root") == []
     assert check.private_home_paths("/root", "/root", "root") == []
     assert check.scan_text("COPY . /root/app", label="test", private_paths=check.private_home_paths("/root", "/root", "svc"), private_terms=[]) == []
@@ -72,7 +72,7 @@ def test_detectors_flag_committer_message_names_and_terms() -> None:
 
 
 def test_real_trailer_shapes_and_safe_reasons() -> None:
-    # r2 P2-b: bot suffixes and commas are names, not additional addresses.
+    # r2 P2-b/r4: bot suffixes and commas are names, not additional addresses.
     for value in (
         "dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>",
         "Doe, Jane <j@qq.com>",
@@ -83,6 +83,8 @@ def test_real_trailer_shapes_and_safe_reasons() -> None:
     assert "malformed" in check.work_address_reason("Peer <peer@work-example.invalid> <other@work-example.invalid>", ["work-example.invalid"])
     assert "malformed" in check.work_address_reason("p@gmail.com <p@work-example.invalid>", ["work-example.invalid"])
     assert "malformed" in check.work_address_reason("not-an-address", [])
+    # r6 P3: an address in angle brackets with surrounding URI text is found.
+    assert check.scan_addresses("Use <mailto:a@work-example.invalid?subject=x>\n", commit="a" * 40, work_domains=["work-example.invalid"])
     assert check.work_address_reason("person@work-example.invalid.", ["work-example.invalid"]) == "has a configured work domain"
     assert check.work_address_reason("p@WORK-EXAMPLE.INVALID", ["work-example.invalid"]) == "has a configured work domain"
     assert check.scan_addresses("Co-authored-by: malformed prose\n\nBody continues\n", commit="a" * 40, work_domains=[]) == []
@@ -117,9 +119,9 @@ def test_patch_headers_merges_and_new_paths() -> None:
     ):
         assert check.scan_patch(diff, label="added", private_paths=[], private_terms=["acme-secret"]), diff
     assert check.scan_patch(
-        "diff --git a/old b/docs/private-example\nnew file mode 100644\n--- /dev/null\n+++ b/docs/private-example\n",
-        label="path", private_paths=[], private_terms=["private-example"],
-    ) == ["path added file: configured private term"]
+        "diff --cc Users/example\nnew file mode 100644\n",
+        label="merge path", private_paths=PATHS, private_terms=[],
+    ) == ["merge path: Users/example added file: personal home path"]
     assert check.scan_patch(
         HOME_DIFF + "+C:\\Users\\example\\project\n", label="windows",
         private_paths=PATHS, private_terms=[],
