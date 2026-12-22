@@ -942,7 +942,7 @@ answer; a `kind: status` reply is progress. No endpoint, hook, or wake is
 needed; noticing the message is the handle owner's business. A session that
 is not on AMQ is refused and pointed at `--native`.
 
-A committed-declaration `amq launch`, `amq session resume`, reboot resume, or
+A committed-declaration `amq launch`, `amq launch --session <name> --resume-only`, reboot resume, or
 board New team Start creates a mailbox binding for each live successful seat
 that lacks one when the machine has an enrolled machine-agent credential. An
 existing attach binding and its harness evidence stay unchanged while the seat
@@ -952,9 +952,11 @@ credential, these paths write no binding or Buzz roster entry. An explicit
 can attach the session again.
 
 A launch-written binding carries owner messages, replies, and supported
-approval dialogs. It records no holder, transcript, or app-server evidence, so
-`amq-remote attach --self` is still needed for session mirroring and end
-detection.
+approval dialogs. It records the proven live seat process holder for end
+detection and has no transcript or app-server evidence, so
+`amq-remote attach --self` is still needed for session mirroring, or when
+launch cannot prove a live seat process holder (in which case launch writes no
+binding and reports `unavailable` with the `amq-remote attach --self` remedy).
 
 The answer is posted once, as one signed event. When the relay does not
 confirm the post (outcome unknown), `amq-remote serve` sends the same event

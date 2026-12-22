@@ -19,7 +19,9 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/relay/relaytest"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
+	"github.com/avivsinai/agent-message-queue/internal/remote/bodykey"
 	"github.com/avivsinai/agent-message-queue/internal/remote/codex"
+	"github.com/avivsinai/agent-message-queue/internal/remote/mailboxsetup"
 )
 
 const (
@@ -895,5 +897,52 @@ func TestMachineReusedNameWithAnotherIdentityNeverRoutesToTheOldChannel(t *testi
 	}
 	if !strings.Contains(said, "not connected") {
 		t.Fatalf("reply = %q", said)
+	}
+}
+
+func TestLaunchWrittenBindingOpensPhoneChannelOnMachineTick(t *testing.T) {
+	s, calls := machineServer(t)
+	home := os.Getenv("HOME")
+	machineDir := filepath.Join(home, ".amq", "remote", "machine", "pending")
+	key, err := bodykey.Mint(machineDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(machineDir, filepath.Join(filepath.Dir(machineDir), key.PublicKeyHex())); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(canonicalTempDir(t), ".agent-mail", "collab")
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(root, "agent"); err != nil {
+		t.Fatal(err)
+	}
+	id, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveryRoot, err := fsq.OpenDeliveryRoot(root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = deliveryRoot.Close() }()
+	holder, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Skip("no process identity on this platform")
+	}
+	links := mailboxsetup.Link(deliveryRoot, []mailboxsetup.Seat{{
+		Handle:         "agent",
+		Harness:        "claude",
+		HarnessSession: "11111111-1111-4111-8111-111111111111",
+		Cwd:            root,
+		Holder:         holder,
+	}})
+	if links["agent"].State != mailboxsetup.StateLinked || links["agent"].Name == "" {
+		t.Fatalf("launch link = %+v, want linked", links["agent"])
+	}
+	tick(s, time.Now())
+	if calls.count("channels create ") != 1 {
+		t.Fatalf("machine tick did not open a phone channel for launch binding: %v", calls.list())
 	}
 }

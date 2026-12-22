@@ -199,9 +199,11 @@ Committed-declaration launch, named and reboot resume, and board New team
 Start also bind live seats when the machine has an enrolled machine-agent
 credential. The owner detach stays authoritative. Their mailbox route carries
 owner messages and replies, and approval dialogs reach the phone when the
-seat's harness supports remote approvals. Launch records only the harness,
-conversation, working directory, and configuration directory it knows exactly;
-`amq-remote attach --self` remains necessary for mirroring and end detection.
+seat's harness supports remote approvals. Launch records only the proven live
+seat process holder, harness, conversation, working directory, and configuration
+directory it knows exactly; `amq-remote attach --self` remains necessary for
+session mirroring or when launch cannot prove a live seat process holder
+(without a proven holder, launch writes no binding and reports `unavailable`).
 
 `--native` drives the exact native session through `amq-remote`. Claude needs
 the Stop hook on that path.

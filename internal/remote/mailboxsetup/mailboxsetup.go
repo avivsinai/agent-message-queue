@@ -6,6 +6,7 @@ package mailboxsetup
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,7 +15,9 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
+	"github.com/avivsinai/agent-message-queue/internal/remote/codex"
 	"github.com/avivsinai/agent-message-queue/internal/remote/machinecred"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
@@ -68,6 +71,7 @@ type Seat struct {
 	HarnessSession string
 	Cwd            string
 	ConfigDir      string
+	Holder         launch.HolderIdentity
 	// ReplaceExisting prevents preservation when a fresh capture has no ID yet.
 	ReplaceExisting bool
 }
@@ -103,8 +107,10 @@ const (
 )
 
 // Link binds seats through an already configured machine agent. A missing
-// credential returns no results and writes nothing. Failures are per-seat
-// results so the caller's successful launch remains successful.
+// credential returns no results and writes nothing. A seat without a proven
+// live holder writes no binding and reports unavailable with the attach --self
+// remedy. Failures are per-seat results so the caller's successful launch
+// remains successful.
 func Link(root *fsq.DeliveryRoot, seats []Seat) map[string]LinkResult {
 	if root == nil || len(seats) == 0 {
 		return nil
@@ -121,59 +127,23 @@ func Link(root *fsq.DeliveryRoot, seats []Seat) map[string]LinkResult {
 		return unavailableLinks(seats, err.Error())
 	}
 	defer admission.Release()
-	bound, err := binding.List()
-	if err != nil {
-		return unavailableLinks(seats, "cannot read phone bindings: "+err.Error())
-	}
-	tombs, err := binding.Tombstones()
-	if err != nil {
-		return unavailableLinks(seats, "cannot read phone bindings: "+err.Error())
-	}
+
 	out := make(map[string]LinkResult, len(seats))
-	bindings := make(map[string]binding.Binding, len(seats))
-	needsRoster := false
+	linkedAny := false
 	for _, seat := range seats {
+		holder, err := resolveSeatHolder(root, seat)
+		if err != nil {
+			out[seat.Handle] = LinkResult{
+				State:  StateUnavailable,
+				Reason: fmt.Sprintf("cannot verify live seat process (%s); run `amq-remote attach --self` inside the seat", err),
+			}
+			continue
+		}
 		b := NewBinding(root.Base(), seat.Handle)
 		b.Harness, b.HarnessSession = seat.Harness, seat.HarnessSession
 		b.Cwd, b.ConfigDir = seat.Cwd, seat.ConfigDir
-		live := false
-		for _, existing := range bound {
-			if existing.Same(b) && !seat.ReplaceExisting && binding.SameHarnessConversation(existing, b) {
-				out[seat.Handle] = LinkResult{State: StateLinked, Name: existing.Name}
-				live, needsRoster = true, true
-				break
-			}
-		}
-		if live {
-			continue
-		}
-		if name, off := binding.DetachedForAutomatic(b, tombs); off {
-			out[seat.Handle] = LinkResult{State: StateOff, Name: name}
-			continue
-		}
-		bindings[seat.Handle] = b
-		needsRoster = true
-	}
-	if needsRoster {
-		if err := EnsureBuzz(root); err != nil {
-			for _, seat := range seats {
-				if out[seat.Handle].State != StateOff {
-					out[seat.Handle] = LinkResult{State: StateUnavailable, Reason: err.Error()}
-				}
-			}
-			return out
-		}
-	}
-	for _, seat := range seats {
-		b, ok := bindings[seat.Handle]
-		if !ok {
-			continue
-		}
-		write := binding.WriteSessionUnlessDetached
-		if seat.ReplaceExisting {
-			write = binding.WriteSessionReplacingUnlessDetached
-		}
-		name, _, err := write(b, b.Name, binding.Binding.Liveness)
+		b.Holder = holder
+		name, _, err := binding.WriteLaunchSession(b, b.Name, binding.Binding.Liveness, sameLaunchConversation, seat.ReplaceExisting)
 		if errors.Is(err, binding.ErrDetached) {
 			name = b.Name
 			if current, readErr := binding.Tombstones(); readErr == nil {
@@ -184,18 +154,60 @@ func Link(root *fsq.DeliveryRoot, seats []Seat) map[string]LinkResult {
 			out[seat.Handle] = LinkResult{State: StateOff, Name: name}
 			continue
 		}
-		if err == nil {
-			_, err = binding.Retire(binding.RemovedMoved, func(old binding.Binding) bool {
-				return old.Same(b) && old.Name != name
-			})
-		}
 		if err != nil {
 			out[seat.Handle] = LinkResult{State: StateUnavailable, Reason: err.Error()}
 			continue
 		}
 		out[seat.Handle] = LinkResult{State: StateLinked, Name: name}
+		linkedAny = true
+	}
+	if linkedAny {
+		if err := EnsureBuzz(root); err != nil {
+			for _, seat := range seats {
+				if out[seat.Handle].State == StateLinked {
+					out[seat.Handle] = LinkResult{State: StateUnavailable, Reason: err.Error()}
+				}
+			}
+		}
 	}
 	return out
+}
+
+func resolveSeatHolder(root *fsq.DeliveryRoot, seat Seat) (launch.HolderIdentity, error) {
+	if seat.Holder.PID > 0 {
+		state, reason := launch.InspectHolder(seat.Holder)
+		if state != launch.LeaseValid {
+			return launch.HolderIdentity{}, errors.New(reason)
+		}
+		return seat.Holder, nil
+	}
+	return launch.LiveSeatHolder(root, seat.Handle)
+}
+
+func sameLaunchConversation(existing, launched binding.Binding) bool {
+	existingID := existingConversationID(existing)
+	return existingID == "" || launched.HarnessSession == "" || strings.EqualFold(existingID, launched.HarnessSession)
+}
+
+func existingConversationID(b binding.Binding) string {
+	if b.NativeSession != "" {
+		return b.NativeSession
+	}
+	if b.HarnessSession != "" {
+		return b.HarnessSession
+	}
+	if b.AppServer.Thread != "" {
+		return b.AppServer.Thread
+	}
+	if b.Transcript == "" {
+		return ""
+	}
+	if b.Harness == harness.Codex {
+		if thread := codex.RolloutThread(b.Transcript); thread != "" {
+			return thread
+		}
+	}
+	return strings.TrimSuffix(filepath.Base(b.Transcript), filepath.Ext(b.Transcript))
 }
 
 func unavailableLinks(seats []Seat, reason string) map[string]LinkResult {

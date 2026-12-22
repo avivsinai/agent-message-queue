@@ -170,11 +170,10 @@ func (b Binding) Same(o Binding) bool {
 	return sameRoot && b.Target == o.Target && b.NativeSession == o.NativeSession
 }
 
-// SameHarnessConversation reports whether an existing binding's evidence can
-// serve the conversation a launch names. Unknown conversation IDs do not prove
-// a change.
-func SameHarnessConversation(existing, launched Binding) bool {
-	return existing.RecordedSession() == "" || launched.HarnessSession == "" || existing.RecordedSession() == launched.HarnessSession
+// SameRoot reports whether a and b name the same root directory after cleaning
+// and symlink resolution.
+func SameRoot(a, b string) bool {
+	return a != "" && b != "" && canonicalRoot(a) == canonicalRoot(b)
 }
 
 // SessionIdentity is the session b serves, the key that decides whether an
@@ -779,26 +778,30 @@ func WriteNamedIf(b Binding, allow func(old Binding) bool) error { return writeN
 // another session's Buzz agent, and the same session always gets back its own
 // name. The choice and the write share one transaction.
 func WriteSession(b Binding, base string, inspect Inspector) (name string, reused bool, err error) {
-	return writeSession(b, base, inspect, false, false)
+	return writeSession(b, base, inspect, false, nil, false)
 }
 
 // ErrDetached reports that the owner turned off the session an automatic
 // writer tried to bind. An explicit attach uses WriteSession and may reattach.
 var ErrDetached = errors.New("session detached by owner")
 
-// WriteSessionUnlessDetached is WriteSession for an automatic writer. The
-// detach check and binding write share the binding transaction.
-func WriteSessionUnlessDetached(b Binding, base string, inspect Inspector) (name string, reused bool, err error) {
-	return writeSession(b, base, inspect, true, false)
+// WriteLaunchSession writes a managed launch's mailbox binding inside one
+// binding transaction:
+//   - An existing binding for the same destination proven live is never replaced.
+//   - An existing binding with unknown liveness is kept when sameConversation
+//     reports the same conversation (and replaceUnknown does not force a fresh
+//     replacement while the new conversation ID is still unknown).
+//   - Otherwise existing same-destination bindings (proven ended, or unknown
+//     with a different conversation) are replaced under the first name, and any
+//     extra same-destination bindings seen in this transaction are retired as
+//     moved inside the same transaction.
+//   - Only when no binding exists for the destination does a detached tombstone
+//     refuse with ErrDetached; an existing binding is the owner's last choice.
+func WriteLaunchSession(b Binding, base string, inspect Inspector, sameConversation func(existing, launched Binding) bool, replaceUnknown bool) (name string, reused bool, err error) {
+	return writeSession(b, base, inspect, true, sameConversation, replaceUnknown)
 }
 
-// WriteSessionReplacingUnlessDetached replaces an old conversation even when
-// the fresh capture has not published its conversation ID yet.
-func WriteSessionReplacingUnlessDetached(b Binding, base string, inspect Inspector) (name string, reused bool, err error) {
-	return writeSession(b, base, inspect, true, true)
-}
-
-func writeSession(b Binding, base string, inspect Inspector, refuseDetached, replaceUnknown bool) (name string, reused bool, err error) {
+func writeSession(b Binding, base string, inspect Inspector, launchMode bool, sameConversation func(existing, launched Binding) bool, replaceUnknown bool) (name string, reused bool, err error) {
 	if err := ValidName(base); err != nil {
 		return "", false, err
 	}
@@ -827,6 +830,51 @@ func writeSession(b Binding, base string, inspect Inspector, refuseDetached, rep
 		if err != nil {
 			return err
 		}
+		if launchMode {
+			var sameDest []Binding
+			for _, o := range bound {
+				if o.Same(b) {
+					sameDest = append(sameDest, o)
+				}
+			}
+			if len(sameDest) > 0 {
+				var states []State
+				for _, o := range sameDest {
+					st, _ := inspect(o)
+					if st == Live {
+						name, reused = o.Name, true
+						return nil
+					}
+					states = append(states, st)
+				}
+				for i, o := range sameDest {
+					if states[i] != Unknown {
+						continue
+					}
+					sameConv := sameConversation == nil || sameConversation(o, b)
+					if sameConv && (!replaceUnknown || b.HarnessSession != "") {
+						name, reused = o.Name, true
+						return nil
+					}
+				}
+				name, reused = sameDest[0].Name, true
+				if err := writeBindingsFile(dir, name+".json", raw); err != nil {
+					return err
+				}
+				if err := os.Remove(filepath.Join(dir, name+TombstoneSuffix)); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+				for _, extra := range sameDest[1:] {
+					if err := retireBindingLocked(dir, RemovedMoved, extra); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+			if _, off := DetachedForAutomatic(b, tombs); off {
+				return ErrDetached
+			}
+		}
 		reusable := func(o Binding) bool {
 			if o.SessionIdentity() != id {
 				return false
@@ -842,27 +890,8 @@ func writeSession(b Binding, base string, inspect Inspector, refuseDetached, rep
 		held := map[string]Binding{}
 		for _, o := range bound {
 			held[o.Name] = o
-			if o.Same(b) {
-				// Preserve attach evidence only for the same conversation. A
-				// fresh conversation replaces the old conversation's evidence.
-				sameConversation := SameHarnessConversation(o, b) && (!replaceUnknown || b.HarnessSession != "")
-				if refuseDetached && sameConversation {
-					name, reused = o.Name, true
-					return nil
-				}
-				if name == "" {
-					name = o.Name
-				}
-			}
-		}
-		for _, o := range bound {
 			if name == "" && reusable(o) {
 				name = o.Name
-			}
-		}
-		if refuseDetached {
-			if _, off := DetachedForAutomatic(b, tombs); off {
-				return ErrDetached
 			}
 		}
 		for _, t := range tombs {
@@ -1083,15 +1112,7 @@ func retire(why string, match, ended func(Binding) bool) (removed, keptOff []str
 			if !match(b) {
 				continue
 			}
-			b.Removed = why
-			raw, err := json.MarshalIndent(b, "", "  ")
-			if err != nil {
-				return err
-			}
-			if err := writeBindingsFile(dir, b.Name+TombstoneSuffix, raw); err != nil {
-				return err
-			}
-			if err := os.Remove(filepath.Join(dir, b.Name+".json")); err != nil {
+			if err := retireBindingLocked(dir, why, b); err != nil {
 				return err
 			}
 			removed = append(removed, b.Name)
@@ -1127,6 +1148,18 @@ func retire(why string, match, ended func(Binding) bool) (removed, keptOff []str
 		return nil
 	})
 	return removed, keptOff, err
+}
+
+func retireBindingLocked(dir, why string, old Binding) error {
+	old.Removed = why
+	raw, err := json.MarshalIndent(old, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := writeBindingsFile(dir, old.Name+TombstoneSuffix, raw); err != nil {
+		return err
+	}
+	return os.Remove(filepath.Join(dir, old.Name+".json"))
 }
 
 // DetachedFor reports whether the owner turned b's session off, and the

@@ -13,6 +13,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/bodykey"
@@ -51,8 +52,70 @@ func prepareAttachedPhoneLaunch(t *testing.T) (project, root string, backend *re
 		t.Fatal(err)
 	}
 	prepareRebootSession(t, project, "collab", "current")
+	seedPhoneSeatHolder(t, root, "claude")
 	backend.inspect = launch.InspectPresent
 	return project, root, backend
+}
+
+func seedPhoneSeatHolder(t *testing.T, root, handle string) launch.HolderIdentity {
+	t.Helper()
+	holder, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Skip("no process identity on this platform")
+	}
+	id, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveryRoot, err := fsq.OpenDeliveryRoot(root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = deliveryRoot.Close() }()
+	ticket, err := launch.LoadExecutionTicket(deliveryRoot, handle)
+	if err != nil {
+		t.Fatalf("load execution ticket for %s: %v", handle, err)
+	}
+	ticket.ProviderProcess = &holder
+	if ticket.TmuxPane != nil {
+		ticket.TmuxPane.Exec = holder
+	}
+	lease, err := launch.AcquireLease(deliveryRoot, ticket.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles(handle); err != nil {
+		t.Fatal(err)
+	}
+	if err := launch.WriteExecutionTicket(deliveryRoot, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	rootID, err := fsq.StableTreeIdentity(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseRoot := filepath.Dir(root)
+	baseRootID, err := fsq.StableTreeIdentity(baseRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
+		Harness:    "claude",
+		Holder:     holder,
+		StartUnix:  1,
+		Root:       root,
+		BaseRoot:   baseRoot,
+		Session:    filepath.Base(root),
+		Me:         handle,
+		RootID:     rootID,
+		BaseRootID: baseRootID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return holder
 }
 
 func runAttachedPhoneLaunch(t *testing.T) (string, launchPhoneOutput, error) {
@@ -122,7 +185,7 @@ func TestLaunchLinksSeatToConfiguredPhone(t *testing.T) {
 	}
 
 	stdout, _, err := captureEnvOutput(t, func() error {
-		return runSessionResume("collab", []string{"--launcher", "tmux", "--json"})
+		return runLaunch([]string{"--session", "collab", "--resume-only", "--launcher", "tmux", "--json"})
 	})
 	var second launchPhoneOutput
 	if jsonErr := json.Unmarshal([]byte(stdout), &second); jsonErr != nil {
@@ -137,7 +200,7 @@ func TestLaunchLinksSeatToConfiguredPhone(t *testing.T) {
 	}
 }
 
-// Review finding: PR 2797 review, finding M2: an adapter alias must resolve to its harness before a launch binding is written.
+// An adapter alias must resolve to its harness before a launch binding is written.
 func TestLaunchPhoneLinkResolvesHarnessAlias(t *testing.T) {
 	_, root, _ := prepareAttachedPhoneLaunch(t)
 	enrollFakeMachineAgent(t)
@@ -169,15 +232,19 @@ func TestLaunchPhoneLinkResolvesHarnessAlias(t *testing.T) {
 	}
 }
 
-// Review finding: pre-merge review of this change found that automatic launch erased explicit attach evidence; preserve it for the same conversation.
+// Automatic launch must preserve explicit attach evidence for a live binding.
 func TestLaunchPreservesAttachBinding(t *testing.T) {
 	_, root, _ := prepareAttachedPhoneLaunch(t)
 	enrollFakeMachineAgent(t)
 	conversationID := phoneConversationID(t, root)
+	holder, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Skip("no process identity on this platform")
+	}
 	attached := mailboxsetup.NewBinding(root, "claude")
 	attached.Name = "claude-attached"
 	attached.Harness = "claude"
-	attached.Holder = launch.HolderIdentity{PID: 4242, ProcessStart: "start", BootID: "boot"}
+	attached.Holder = holder
 	attached.HarnessSession = conversationID
 	attached.Transcript = "/tmp/" + conversationID + ".jsonl"
 	attached.AppServer = binding.AppServerThread{Socket: "/tmp/codex.sock", Thread: "thread"}
@@ -261,14 +328,15 @@ func TestLaunchReplacesBindingForFreshConversation(t *testing.T) {
 	}
 }
 
-// Review finding: PR 2797 review, finding M3: a fresh capture with no ID kept an ended attach binding; replace it before capture publishes the new ID.
+// A fresh capture with no ID yet replaces an ended binding with the new live holder.
 func TestLaunchFreshCaptureReplacesBinding(t *testing.T) {
 	_, root, _ := prepareAttachedPhoneLaunch(t)
 	enrollFakeMachineAgent(t)
+	liveHolder := seedPhoneSeatHolder(t, root, "claude")
 	attached := mailboxsetup.NewBinding(root, "claude")
 	attached.Name = "claude-attached"
 	attached.Harness = "codex"
-	attached.Holder = launch.HolderIdentity{PID: 1, ProcessStart: "old-holder"}
+	attached.Holder = launch.HolderIdentity{PID: liveHolder.PID, ProcessStart: liveHolder.ProcessStart + "-old", BootID: liveHolder.BootID}
 	attached.HarnessSession = "conversation-a"
 	attached.Transcript = "/tmp/conversation-a.jsonl"
 	attached.AppServer = binding.AppServerThread{Socket: "/tmp/codex.sock", Thread: "thread"}
@@ -313,8 +381,8 @@ func TestLaunchFreshCaptureReplacesBinding(t *testing.T) {
 	if err != nil || len(all) != 1 {
 		t.Fatalf("bindings = %+v, %v", all, err)
 	}
-	if all[0].Harness != "codex" || all[0].HarnessSession != "" || all[0].Holder != (launch.HolderIdentity{}) {
-		t.Fatalf("fresh capture kept old evidence: %+v", all[0])
+	if all[0].Harness != "codex" || all[0].HarnessSession != "" || all[0].Holder != liveHolder {
+		t.Fatalf("fresh capture kept old evidence: %+v, want holder %+v", all[0], liveHolder)
 	}
 }
 
@@ -357,7 +425,7 @@ func TestLaunchWithoutPhoneSetupWritesNothing(t *testing.T) {
 	}
 }
 
-// Review finding: PR 2797 review, blocker B1: a symlinked root could revive a detached seat; compare canonical root identities.
+// A symlinked root must never revive a detached seat; compare canonical root identities.
 func TestLaunchPhoneDetachWins(t *testing.T) {
 	_, root, _ := prepareAttachedPhoneLaunch(t)
 	enrollFakeMachineAgent(t)
@@ -366,6 +434,7 @@ func TestLaunchPhoneDetachWins(t *testing.T) {
 		t.Skipf("symlink unavailable: %v", err)
 	}
 	original := mailboxsetup.NewBinding(alias, "claude")
+	original.Root = alias
 	original.Name = "claude-project-collab"
 	original.HarnessSession = "conversation"
 	if err := binding.WriteNamed(original); err != nil {
@@ -401,6 +470,7 @@ func TestLaunchResumeAllLinksConfiguredPhone(t *testing.T) {
 	backend := &rebootFixtureBackend{}
 	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
 	prepareRebootSession(t, project, "collab", "f1421125-ef57-4914-b4e9-4bf2d1d08950")
+	seedPhoneSeatHolder(t, root, "claude")
 	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
 		return wakeProcessInfo{PID: pid, Running: true, StartToken: "12345", BootID: "11111111-1111-1111-1111-111111111111", Executable: "amq"}
 	})

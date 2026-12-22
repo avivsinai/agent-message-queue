@@ -11,6 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/gate"
+	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 )
 
 func queueScopeHookCall(t *testing.T) actiongate.Call {
@@ -111,5 +112,76 @@ func TestNativeGateScopeDoesNotClaimQueueMembership(t *testing.T) {
 	r, err := store.View(auth.RequestID, time.Unix(1, 0))
 	if err != nil || r.BaseRoot != "" || r.QueueSession != "" || r.Actor != actiongate.NativeActor || r.HarnessSession != "harness-1" {
 		t.Fatalf("native tuple = %+v, %v", r, err)
+	}
+}
+
+func TestGateScopeVerifyBindingSymlinkedRootAndAfterClear(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		symlinkRoot    bool
+		boundSession   string
+		currentSession string
+	}{
+		{name: "symlinked_root", symlinkRoot: true, boundSession: "session-1", currentSession: "session-1"},
+		{name: "after_clear", boundSession: "session-before-clear", currentSession: "session-after-clear"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv(binding.EnvPath, filepath.Join(home, ".amq", "remote", "binding.json"))
+			realBase := t.TempDir()
+			realRoot := filepath.Join(realBase, "fleet")
+			if err := os.MkdirAll(realRoot, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			canonRoot, err := filepath.EvalSymlinks(realRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			scopeBase, scopeRoot := realBase, realRoot
+			if tc.symlinkRoot {
+				linkBase := filepath.Join(t.TempDir(), "base-link")
+				if err := os.Symlink(realBase, linkBase); err != nil {
+					t.Skipf("symlink unavailable: %v", err)
+				}
+				scopeBase = linkBase
+				scopeRoot = filepath.Join(linkBase, "fleet")
+			}
+			baseID, err := fsq.StableTreeIdentity(scopeBase)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rootID, err := fsq.StableTreeIdentity(scopeRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("AM_ME", "seat")
+			t.Setenv("AM_ROOT", scopeRoot)
+			t.Setenv("AM_BASE_ROOT", scopeBase)
+			t.Setenv("AM_SESSION", "fleet")
+			t.Setenv("AM_ROOT_ID", rootID)
+			t.Setenv("AM_BASE_ROOT_ID", baseID)
+
+			scope, err := openGateScope(home, tc.currentSession)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(scope.Close)
+
+			b := binding.Binding{
+				Carrier:        binding.CarrierMailbox,
+				Root:           canonRoot,
+				Handle:         "seat",
+				Name:           "seat-fleet",
+				Harness:        harnessClaude,
+				HarnessSession: tc.boundSession,
+			}
+			if err := binding.WriteNamed(b); err != nil {
+				t.Fatal(err)
+			}
+			if err := scope.verifyBinding(b.Name, tc.currentSession); err != nil {
+				t.Fatalf("verifyBinding(%s) = %v, want nil", tc.name, err)
+			}
+		})
 	}
 }

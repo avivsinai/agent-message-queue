@@ -260,8 +260,10 @@ With an enrolled AMQ Remote machine-agent credential, launch and resume also
 bind each live seat to its owner Buzz channel. Owner messages arrive through
 `buzz`, and the seat answers with `amq reply --id <id>`. Without the
 credential, launch makes no phone changes. `/amq-remote off` remains
-authoritative. A launch-written binding has no holder or transcript evidence;
-run `amq-remote attach --self` for session mirroring and end detection.
+authoritative. A launch-written binding records the proven live seat process
+holder so end detection works, and has no transcript evidence; run
+`amq-remote attach --self` for session mirroring, or when launch reports
+`unavailable` because it cannot prove a live seat process holder.
 
 Each session has isolated inboxes and threads. Relative roots resolve separately
 in separate Git worktrees. To share a mailbox intentionally, use the same
