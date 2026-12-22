@@ -271,56 +271,29 @@ func TestZapInstallWorktreesRejectsMainTarget(t *testing.T) {
 	}
 }
 
-// zapClonePreparedReturnPlan makes an independent, real Git copy of a
-// prepared scenario. Copied worktree links name only copied paths; refs,
-// objects, indexes and branches remain unchanged across table rows.
+// zapClonePreparedReturnPlan copies the prepared repo, linked target and
+// stage into independent paths while preserving Git refs, objects and indexes.
 func zapClonePreparedReturnPlan(t *testing.T, plan zaptx.PlanWorktree, repo string) (zaptx.PlanWorktree, string) {
 	t.Helper()
 	root := t.TempDir()
 	copyRepo := filepath.Join(root, "repo")
 	copyTarget := filepath.Join(root, "target")
-	copyStage := ""
-	if plan.Stage != "" {
-		copyStage = filepath.Join(root, "amq-zap-stage-"+planWorktreeTx(plan.Stage), filepath.Base(plan.Stage))
-	}
-	copies := map[string]string{repo: copyRepo}
-	if plan.Target != "" {
-		copies[plan.Target] = copyTarget
-	}
-	if plan.Stage != "" {
-		copies[plan.Stage] = copyStage
-	}
-	for src, dest := range copies {
+	copyStage := filepath.Join(root, "amq-zap-stage-"+planWorktreeTx(plan.Stage), filepath.Base(plan.Stage))
+	for src, dest := range map[string]string{repo: copyRepo, plan.Target: copyTarget, plan.Stage: copyStage} {
 		zapCopyFixtureTree(t, src, dest)
 	}
-	if plan.Target != "" {
-		zapRelinkCopiedWorktree(t, copyRepo, plan.Target, copyTarget)
+	zapRelinkCopiedWorktree(t, copyRepo, plan.Target, copyTarget)
+	zapRelinkCopiedWorktree(t, copyRepo, plan.Stage, copyStage)
+	plan.Target = copyTarget
+	plan.Stage = copyStage
+	plan.Displaced = filepath.Join(root, "amq-zap-displaced-"+planWorktreeTx(plan.Stage), filepath.Base(plan.Displaced))
+	if err := os.MkdirAll(filepath.Dir(plan.Displaced), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	if plan.Stage != "" {
-		zapRelinkCopiedWorktree(t, copyRepo, plan.Stage, copyStage)
-	}
-	if plan.Target != "" {
-		plan.Target = copyTarget
-	}
-	if plan.Stage != "" {
-		plan.Stage = copyStage
-	}
-	if plan.Displaced != "" {
-		plan.Displaced = filepath.Join(root, "amq-zap-displaced-"+planWorktreeTx(plan.Stage), filepath.Base(plan.Displaced))
-		if err := os.MkdirAll(filepath.Dir(plan.Displaced), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if plan.CommonDir != "" {
-		plan.CommonDir = filepath.Join(copyRepo, ".git")
-		plan.FinalCommonDir = plan.CommonDir
-	}
-	if plan.Target != "" {
-		plan.AdminDir = zapWorktreeGitDir(copyTarget)
-	}
-	if plan.Stage != "" {
-		plan.FinalAdminDir = zapWorktreeGitDir(copyStage)
-	}
+	plan.CommonDir = filepath.Join(copyRepo, ".git")
+	plan.FinalCommonDir = plan.CommonDir
+	plan.AdminDir = zapWorktreeGitDir(copyTarget)
+	plan.FinalAdminDir = zapWorktreeGitDir(copyStage)
 	return plan, copyRepo
 }
 
@@ -345,7 +318,7 @@ func zapRelinkCopiedWorktree(t *testing.T, repo, source, worktree string) {
 		t.Fatal(err)
 	}
 	if info.IsDir() {
-		return
+		t.Fatalf("source is not a linked worktree: %s", source)
 	}
 	raw, err := os.ReadFile(sourceDotGit)
 	if err != nil {
