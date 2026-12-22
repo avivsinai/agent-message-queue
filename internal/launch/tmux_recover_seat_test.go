@@ -400,6 +400,9 @@ func (f *retainedFleet) acknowledge(l *Lease, v *tmuxSeatView, holder HolderIden
 		for key, value := range ticket.TargetEnv {
 			env = append(env, key+"="+value)
 		}
+		// Production supplies the AMQ identity in the execution environment,
+		// not in the committed TargetEnv the Codex adapter admits (point 9).
+		env = append(env, executionTestIdentity(ticket.SessionRoot, f.req.ProjectRoot, ticket.Handle)...)
 		if _, err := PrepareExecution(f.req.Root, ticket.Handle, ticket.LaunchNonce, ExecutionEnvelope{
 			Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable, ProviderExecutable: ticket.ProviderExecutable,
 			TargetArgv: ticket.TargetArgv, Environment: env, Execution: ticket.Execution,
@@ -654,12 +657,14 @@ func TestResumeProofSupportedCodexShapes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	daemon := fresh
+	// Shape checks run on tmux, the only backend that supports Codex resume
+	// proof. The Rex fixture verifies the backend refusal.
+	daemon := resumed
 	daemon.PreSpawnAcquire = true
-	wrapped := fresh
+	wrapped := resumed
 	wrapped.Wrapper = &Wrapper{}
-	wrongHolder := fresh
-	other := *fresh.ProviderProcess
+	wrongHolder := resumed
+	other := *resumed.ProviderProcess
 	other.PID++
 	wrongHolder.ProviderProcess = &other
 	for _, tc := range []struct {
@@ -667,8 +672,8 @@ func TestResumeProofSupportedCodexShapes(t *testing.T) {
 		ticket ExecutionTicket
 		want   bool
 	}{
-		{"embedded fresh", fresh, true},
 		{"embedded resumed", resumed, true},
+		{"rex backend", fresh, false},
 		{"daemon", daemon, false},
 		{"wrapped", wrapped, false},
 		{"different provider process", wrongHolder, false},
