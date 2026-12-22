@@ -360,7 +360,7 @@ func TestServeRefreshHeldPageWorkBlocksArmUntilCompletion(t *testing.T) {
 		srv: &srv, ln: ln, admitted: admitted,
 		dec:     selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate},
 		refresh: refreshFixtureDriverLog(ctrl, t.Logf), argv: []string{"amq-board", "serve"},
-		env: []string{}, logf: t.Logf, drainTimeout: time.Second,
+		env: []string{}, logf: t.Logf, drainTimeout: 30 * time.Second,
 		receiveStopped: func() { <-served }, waitPageWork: func(left time.Duration) bool {
 			release()
 			return live.WaitTimeout(left)

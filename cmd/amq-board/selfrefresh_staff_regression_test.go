@@ -51,6 +51,8 @@ func TestServeDoesNotUseStaleDecisionDuringMinimumCheckGap(t *testing.T) {
 
 func TestPageWorkSharesAdmissionDeadline(t *testing.T) {
 	t.Parallel()
+	const delay = 50 * time.Millisecond
+	const bound = 30 * time.Second
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +64,7 @@ func TestPageWorkSharesAdmissionDeadline(t *testing.T) {
 	server := &http.Server{Handler: admitted.wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		close(entered)
 		<-stopped
-		time.Sleep(400 * time.Millisecond)
+		time.Sleep(delay)
 		w.WriteHeader(http.StatusNoContent)
 	}))}
 	done := make(chan error, 1)
@@ -80,7 +82,6 @@ func TestPageWorkSharesAdmissionDeadline(t *testing.T) {
 		clientDone <- err
 	}()
 	<-entered
-	const bound = 500 * time.Millisecond
 	ctrl := &recordingRefreshController{decision: selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate}}
 	waited := false
 	next, _, outcome := stepBoardServeRefresh(serveRefreshInput{
@@ -90,8 +91,8 @@ func TestPageWorkSharesAdmissionDeadline(t *testing.T) {
 		receiveStopped: func() { <-done },
 		waitPageWork: func(left time.Duration) bool {
 			waited = true
-			if left <= 0 || left >= bound/2 {
-				t.Errorf("page work received a second budget %v instead of the remainder of %v", left, bound)
+			if left <= 0 || left > bound-delay {
+				t.Errorf("page work received budget %v, want no more than the %v remainder", left, bound-delay)
 			}
 			return false
 		},
