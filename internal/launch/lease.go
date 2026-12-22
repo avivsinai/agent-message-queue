@@ -530,12 +530,24 @@ func ProcessStartTime(h HolderIdentity) (time.Time, error) {
 // confirmed, and LeaseUnverified otherwise. A holder with only a pid is stale
 // when that pid is not running and unverified when it is. A holder with no
 // pid, or one read in another pid namespace than this process's (a sandbox),
-// is unverified, never stale.
+// is unverified, never stale — except that a provable boot-id mismatch is
+// stale even across namespaces, because the boot the process belonged to is
+// over and so the process is gone wherever it ran.
 func InspectHolder(h HolderIdentity) (LeaseState, string) {
 	if h.PID <= 0 {
 		return LeaseUnverified, "holder has no pid"
 	}
 	if h.PIDNamespace != pidNamespace() {
+		// A record from another pid namespace cannot be matched to a live
+		// process here, but a provable boot-id mismatch means the recorded
+		// process is gone whatever namespace it ran in: the boot it belonged
+		// to is over. Only a mismatch of two real boot ids proves that; a
+		// same or unknown boot stays unverified and names the namespace, so a
+		// live seat in another namespace is never reported as gone.
+		live := inspectProcess(h.PID)
+		if h.BootID != "" && live.BootID != "" && CompareBootID(h.BootID, live.BootID) == BootIDMismatch {
+			return LeaseStale, "boot id mismatch"
+		}
 		return LeaseUnverified, "holder pid was read in another pid namespace"
 	}
 	return classifyHolder(h, inspectProcess(h.PID))
