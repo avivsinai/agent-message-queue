@@ -19,7 +19,7 @@ func TestProjectIdentityIsScopedToOneProjection(t *testing.T) {
 	messages := map[string]Message{}
 	attachments := []string{}
 	for i := range 100 {
-		message := Message{Root: root, Thread: "thread", ID: strconv.Itoa(i), Key: strconv.Itoa(i), Kind: "review_request", From: "worker", To: []string{"user"}}
+		message := Message{Root: root + "/" + strconv.Itoa(i), Thread: "thread", ID: strconv.Itoa(i), Key: strconv.Itoa(i), Kind: "review_request", From: "worker", To: []string{"user"}, Session: "session"}
 		messages[message.Key] = message
 		attachments = append(attachments, message.Key)
 	}

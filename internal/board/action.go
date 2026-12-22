@@ -79,7 +79,7 @@ func newProjectActionCached(identities projectIdentityCache, sessionRoot, sessio
 	return action
 }
 
-type projectIdentityKey struct{ root, session string }
+type projectIdentityKey struct{ root string }
 type projectIdentityCache struct {
 	tokens   map[projectIdentityKey]string
 	identity func(string) (string, error)
@@ -94,16 +94,16 @@ func projectIdentityToken(sessionRoot, session string) string {
 }
 
 func projectIdentityTokenCached(identities projectIdentityCache, sessionRoot, session string) string {
-	key := projectIdentityKey{sessionRoot, session}
-	if token, ok := identities.tokens[key]; ok {
-		return token
-	}
 	if !filepath.IsAbs(sessionRoot) || hasControl(sessionRoot) {
 		return "unavailable"
 	}
 	root := sessionRoot
 	if session != "" {
 		root = filepath.Dir(sessionRoot)
+	}
+	key := projectIdentityKey{root: root}
+	if token, ok := identities.tokens[key]; ok {
+		return token
 	}
 	identityLookup := identities.identity
 	if identityLookup == nil {
