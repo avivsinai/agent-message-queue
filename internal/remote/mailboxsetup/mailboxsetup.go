@@ -227,6 +227,9 @@ func probeAppServerBindings(root string, seats []Seat) map[string]probedAppServe
 		if o.AppServer.Thread == "" {
 			continue
 		}
+		if state, _ := o.Liveness(); state == binding.Live {
+			continue
+		}
 		matched := false
 		for _, w := range want {
 			if o.Same(w) {

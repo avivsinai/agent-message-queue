@@ -288,7 +288,7 @@ func TestLaunchPreservesAttachBinding(t *testing.T) {
 	}
 }
 
-// Review finding: pre-merge review of this change found that add-only preservation kept an ended conversation after a fresh launch; replace its evidence with the new conversation's.
+// A fresh conversation replaces an ended attach binding with the new conversation's evidence.
 func TestLaunchReplacesBindingForFreshConversation(t *testing.T) {
 	_, root, _ := prepareAttachedPhoneLaunch(t)
 	enrollFakeMachineAgent(t)
