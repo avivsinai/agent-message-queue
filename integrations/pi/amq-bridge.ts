@@ -1692,7 +1692,7 @@ function scanDoorbell(pi: ExtensionAPI, b: Bridge): void {
 		if (!allowBusy) {
 			const busy = busyReason(b);
 			if (busy.reason) {
-				writeDoorbellDecision(b, attempt, { decision: "refused", reason: "pi is busy with other work", detail: busy.detail || busy.reason });
+				writeDoorbellDecision(b, attempt, { decision: "refused", reason: "pi is busy with other work", detail: busy.detail || (busy.reason === "pi is busy with other work" ? undefined : sanitizeBusyDetail(busy.reason)) });
 				b.doorbell.done.add(attempt);
 				continue;
 			}
@@ -2202,6 +2202,10 @@ function reportedFields(outcome: unknown): EventFields {
 
 // busyReason returns the stable refusal reason and optional host detail.
 // An empty reason means no wait. A host busy check that throws counts as busy.
+function sanitizeBusyDetail(detail: string): string {
+	return truncateUtf8(visible(detail.trim().replace(/[\r\n]+/g, " ")), 200);
+}
+
 function busyReason(b: Bridge): { reason: string; detail: string } {
 	if (b.inflight) return { reason: "another remote request is in flight", detail: "" };
 	if (!b.deliver) return { reason: !b.ctx.isIdle() || b.ctx.hasPendingMessages() ? "pi is busy with other work" : "", detail: "" };
@@ -2210,7 +2214,7 @@ function busyReason(b: Bridge): { reason: string; detail: string } {
 		return {
 			reason: answer ? "pi is busy with other work" : "",
 			// Host text is one bounded line without hidden terminal controls.
-			detail: typeof answer === "string" ? truncateUtf8(visible(answer.trim().replace(/[\r\n]+/g, " ")), 200) : "",
+			detail: typeof answer === "string" ? sanitizeBusyDetail(answer) : "",
 		};
 	} catch (err) {
 		return { reason: `deliver.busy: ${String(err)}`, detail: "" };

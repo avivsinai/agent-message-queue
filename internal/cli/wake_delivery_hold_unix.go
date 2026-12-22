@@ -142,7 +142,7 @@ func inspectWakePiBridgeHold(root, handle string, now time.Time) *wakeDeliveryHo
 	if facts.CohortAsk != nil {
 		detail = facts.CohortAsk.DecisionDetail
 	}
-	text := piBridgeHoldTextFor(handle, dec.branch, detail, facts, owner, lock.Status == wakeLockValid && lock.Process.Running)
+	text := piBridgeHoldTextFor(handle, dec.branch, detail, facts, owner, wakeOwnerProcessAlive(owner))
 	h := wakeDeliveryHold{
 		Transport: "pi_bridge", Harness: harness.Pi, Kind: "pi_bridge", Source: "bridge", Certainty: "open",
 		Event: "bridge_uncertain", Cause: text.cause, Release: text.release, Remedy: text.remedy,

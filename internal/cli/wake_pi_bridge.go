@@ -979,17 +979,7 @@ func (cfg *wakeConfig) executePiBridgeDecision(
 				cfg.piBridgeAttemptsProcessed[facts.CohortAsk.AttemptID] = true
 			}
 		}
-		owner := cfg.wakeOwner
-		ownerAlive := false
-		if owner != nil {
-			ownerAlive = inspectWakeProcess(owner.PID).Running
-		}
-		return wakePiBridgeDoorbellResult{
-			outcome:   wakePiBridgeUncertainHold,
-			holdCause: dec.branch,
-			holdText:  piBridgeHoldTextFor(cfg.me, dec.branch, detail, facts, owner, ownerAlive),
-			reason:    formatPiBridgeReason(dec.branch, facts.Liveness, proofDetail),
-		}
+		return cfg.uncertainHoldResult(dec.branch, detail, formatPiBridgeReason(dec.branch, facts.Liveness, proofDetail), facts)
 	case piBridgeActionTerminalAllowed:
 		if facts.CohortAsk != nil && facts.CohortAsk.DecisionExists {
 			cfg.piBridgeAttemptsProcessed[facts.CohortAsk.AttemptID] = true
@@ -1013,11 +1003,7 @@ func (cfg *wakeConfig) executePiBridgeDecision(
 					fullLine: true,
 				}
 			}
-			return wakePiBridgeDoorbellResult{
-				outcome:   wakePiBridgeUncertainHold,
-				holdCause: "ask_withdrawn_pi_alive",
-				reason:    formatPiBridgeReason("ask_withdrawn_pi_alive", facts.Liveness, facts.ProcessDetail),
-			}
+			return cfg.uncertainHoldResult("ask_withdrawn_pi_alive", "", formatPiBridgeReason("ask_withdrawn_pi_alive", facts.Liveness, proofDetail), facts)
 		}
 		// Lost the exclusive create: re-read the winning decision and re-decide.
 		facts.CohortAsk.Decision, facts.CohortAsk.DecisionReason, facts.CohortAsk.DecisionDetail, facts.CohortAsk.DecisionExists = readWakePiBridgeDecisionState(doorbellDir, attemptID)
@@ -1043,11 +1029,7 @@ func (cfg *wakeConfig) executePiBridgeDecision(
 			removeWakePiBridgeGroup(doorbellDir, attemptID, cfg.piBridgeResultsSeen, cfg.piBridgeAttemptsProcessed, cfg.piBridgeParkedAttempts)
 		}
 		if facts.ProcessStatus == piBridgeProcessAlive {
-			return wakePiBridgeDoorbellResult{
-				outcome:   wakePiBridgeUncertainHold,
-				holdCause: "claim_lost_pi_alive",
-				reason:    formatPiBridgeReason("claim_lost_pi_alive", facts.Liveness, facts.ProcessDetail),
-			}
+			return cfg.uncertainHoldResult("claim_lost_pi_alive", "", formatPiBridgeReason("claim_lost_pi_alive", facts.Liveness, facts.ProcessDetail), facts)
 		}
 		return wakePiBridgeDoorbellResult{
 			outcome: wakePiBridgeBusyHold,
@@ -1247,6 +1229,32 @@ func (cfg *wakeConfig) endPiBridgeHoldNotice() {
 
 // Uncertain or legacy-busy holds use the shared attention ladder, which
 // is paced independently of log transitions.
+func wakeOwnerProcessAlive(owner *wakeOwner) bool {
+	if owner == nil || owner.PID <= 0 {
+		return false
+	}
+	info := inspectWakeProcess(owner.PID)
+	if !info.Running {
+		return false
+	}
+	if owner.ProcessStart != "" && info.StartToken != owner.ProcessStart {
+		return false
+	}
+	if owner.BootID != "" && launch.CompareBootID(owner.BootID, info.BootID) != launch.BootIDMatch {
+		return false
+	}
+	return true
+}
+
+func (cfg *wakeConfig) uncertainHoldResult(branch, detail, reason string, facts piBridgeFacts) wakePiBridgeDoorbellResult {
+	return wakePiBridgeDoorbellResult{
+		outcome:   wakePiBridgeUncertainHold,
+		holdCause: branch,
+		holdText:  piBridgeHoldTextFor(cfg.me, branch, detail, facts, cfg.wakeOwner, wakeOwnerProcessAlive(cfg.wakeOwner)),
+		reason:    reason,
+	}
+}
+
 func (cfg *wakeConfig) holdPiBridgeUncertain(output wakePayload, files map[string]os.FileInfo, now time.Time, text piBridgeHoldText) error {
 	cfg.piBridgeHoldActive = true
 	cfg.doorbell.recordDialogHold(now, wakeDialogRecheck)

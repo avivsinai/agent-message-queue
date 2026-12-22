@@ -1122,6 +1122,9 @@ func doorbellDeliverySummary(d *DoorbellDelivery, now time.Time) string {
 	default:
 		return ""
 	}
+	if label == "" {
+		return ""
+	}
 	if projected.ObservedAt != "" && projected.AgeSource != "" {
 		if observed, err := time.Parse(time.RFC3339Nano, projected.ObservedAt); err == nil {
 			elapsed := max(time.Duration(0), now.Sub(observed))

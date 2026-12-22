@@ -194,8 +194,8 @@ func TestPiBridgeNotReadyHoldAndStaleHeartbeat(t *testing.T) {
 func TestPiBridgeOwnerMismatchNamesBothProgramsAndUnreadAge(t *testing.T) {
 	h := newWakePiBridgeHarness(t)
 	const (
-		bridgePID, ownerPID = 1111, 2222
-		bootID              = "11111111-1111-1111-1111-111111111111"
+		bridgePID, ownerPID, wakePID = 1111, 2222, 3333
+		bootID                       = "11111111-1111-1111-1111-111111111111"
 	)
 	identity, err := json.Marshal(agentidentity.New(h.cfg.me, harness.Pi, "", h.now))
 	if err != nil {
@@ -224,7 +224,7 @@ func TestPiBridgeOwnerMismatchNamesBothProgramsAndUnreadAge(t *testing.T) {
 		t.Fatal(err)
 	}
 	lockPath := writeWakeLockForTest(t, h.root, h.cfg.me, wakeLock{
-		PID: ownerPID, ProcessStart: "2222.000000000", BootID: bootID,
+		PID: wakePID, ProcessStart: "3333.000000000", BootID: bootID,
 		WakeMode: wakeOwnerWakeMode, TargetDigest: digest, Generation: "owner-generation",
 		OwnerSchema: wakeOwnerLockSchema, Owner: owner,
 	})
@@ -234,8 +234,12 @@ func TestPiBridgeOwnerMismatchNamesBothProgramsAndUnreadAge(t *testing.T) {
 	writeWakeAppliedForTest(t, h.root, wakeSettingsAppliedFile{
 		Generation: "owner-generation", Doorbell: wakeChannelTyped,
 	})
+	ownerStart := "2222.000000000"
 	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
 		token := fmt.Sprintf("%d.000000000", pid)
+		if pid == ownerPID {
+			token = ownerStart
+		}
 		return wakeProcessInfo{PID: pid, Running: true, StartToken: token, BootID: bootID, Executable: "amq"}
 	})
 	oldest := h.now.Add(-150 * time.Minute)
@@ -282,6 +286,11 @@ func TestPiBridgeOwnerMismatchNamesBothProgramsAndUnreadAge(t *testing.T) {
 	if delivery == nil || delivery.State != "held" || delivery.AgeSeconds == nil || *delivery.AgeSeconds != 9000 ||
 		!strings.Contains(delivery.Summary, "Close one of the two programs") {
 		t.Fatalf("doctor delivery = %+v", delivery)
+	}
+	ownerStart = "recycled-pid"
+	mismatch := inspectWakePiBridgeHold(h.root, h.cfg.me, h.now)
+	if mismatch == nil || strings.Contains(mismatch.Cause, "two programs") || mismatch.Cause != "bridge pid 1111 is not the wake owner pid 2222" {
+		t.Fatalf("recycled owner hold = %+v", mismatch)
 	}
 	text := piBridgeHoldTextFor(h.cfg.me, "owner_proof_failed", "", piBridgeFacts{
 		Liveness: wakePiBridgeLiveness{PID: bridgePID}, ProcessStatus: piBridgeProcessAlive,
