@@ -172,8 +172,10 @@ def test_version_files_and_replacement_gates() -> None:
         assert version_line == f"version: {version} # x-release-please-version"
 
     ci = (ROOT / ".github/workflows/ci.yml").read_text()
-    assert "scripts/check_pr_title.py" in ci
-    assert "scripts/check_pr_changelog.py" not in ci
+    pr_text = (ROOT / ".github/workflows/pr-text.yml").read_text()
+    assert "scripts/check_pr_title.py" not in ci
+    assert "scripts/check_pr_title.py" in pr_text
+    assert "scripts/check_pr_changelog.py" not in pr_text
 
     dependabot = (ROOT / ".github/dependabot.yml").read_text()
     assert dependabot.count('prefix: "deps"') == 2
