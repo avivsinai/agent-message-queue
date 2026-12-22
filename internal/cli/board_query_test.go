@@ -159,8 +159,8 @@ func TestBoardQueryContractClassification(t *testing.T) {
 		}
 	})
 	t.Run("overflow refuses with exit 6", func(t *testing.T) {
-		var resp boardcontract.ReviewModelsResponse
-		err := decodeBoardQueryJSON("review-models", []byte(`{}`), true, &resp)
+		var resp boardcontract.ReviewerCapacityResponse
+		err := decodeBoardQueryJSON("reviewer-capacity", []byte(`{}`), true, &resp)
 		if code := GetExitCode(err); code != ExitActionRequired {
 			t.Fatalf("err = %v (exit %d), want exit 6", err, code)
 		}
@@ -226,7 +226,7 @@ func TestBoardQueryContractClassification(t *testing.T) {
 		useTestBoardCompanion(t)
 		secretRoot := filepath.Join(t.TempDir(), "private-board-root")
 		var resp boardcontract.ReviewerCapacityResponse
-		err := runBoardCompanionJSON(12*time.Second, []string{"unexpected-old-board-arg", secretRoot}, nil, func(raw []byte, overflow bool) error {
+		err := runBoardCompanionJSON(12*time.Second, []string{"unexpected-old-board-arg", secretRoot}, func(raw []byte, overflow bool) error {
 			return decodeBoardQueryJSON("reviewer-capacity", raw, overflow, &resp)
 		})
 		if code := GetExitCode(err); code != ExitActionRequired || !strings.Contains(err.Error(), "amq upgrade --all") {
