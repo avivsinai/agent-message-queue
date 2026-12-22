@@ -278,7 +278,10 @@ func zapCopyPreparedScenario(t *testing.T, plan zaptx.PlanWorktree, repo string,
 	root := t.TempDir()
 	copyRepo := filepath.Join(root, "repo")
 	copyTarget := filepath.Join(root, "target")
-	copyStage := filepath.Join(root, "stage")
+	copyStage := ""
+	if plan.Stage != "" {
+		copyStage = filepath.Join(root, "amq-zap-stage-"+planWorktreeTx(plan.Stage), filepath.Base(plan.Stage))
+	}
 	copies := map[string]string{repo: copyRepo}
 	if plan.Target != "" {
 		copies[plan.Target] = copyTarget
@@ -289,6 +292,12 @@ func zapCopyPreparedScenario(t *testing.T, plan zaptx.PlanWorktree, repo string,
 	copySources := make([]string, 0, len(sourceWorktrees))
 	for i, source := range sourceWorktrees {
 		copySource := filepath.Join(root, "source-"+strconv.Itoa(i))
+		if source == plan.Target {
+			copySource = copyTarget
+		}
+		if source == plan.Stage {
+			copySource = copyStage
+		}
 		copies[source] = copySource
 		copySources = append(copySources, copySource)
 	}
@@ -326,7 +335,7 @@ func zapCopyPreparedScenario(t *testing.T, plan zaptx.PlanWorktree, repo string,
 		plan.Stage = copyStage
 	}
 	if plan.Displaced != "" {
-		plan.Displaced = filepath.Join(root, "displaced")
+		plan.Displaced = filepath.Join(root, "amq-zap-displaced-"+planWorktreeTx(plan.Stage), filepath.Base(plan.Displaced))
 	}
 	if plan.CommonDir != "" {
 		plan.CommonDir = filepath.Join(copyRepo, ".git")
@@ -343,8 +352,21 @@ func zapCopyPreparedScenario(t *testing.T, plan zaptx.PlanWorktree, repo string,
 
 func zapCopiedExportSource(t *testing.T, repo string, worktrees ...string) (string, string) {
 	t.Helper()
-	_, copiedRepo := zapClonePreparedReturnPlan(t, zaptx.PlanWorktree{}, repo, worktrees...)
-	return copiedRepo, filepath.Join(copiedRepo, "target")
+	root := t.TempDir()
+	copyRepo := filepath.Join(root, "repo")
+	copySource := filepath.Join(root, "source")
+	zapCopyFixtureTree(t, repo, copyRepo)
+	for _, source := range worktrees {
+		zapCopyFixtureTree(t, source, copySource)
+	}
+	ctx := zapTestContext(t)
+	if _, err := runZapGit(ctx, copyRepo, "worktree", "repair", copySource); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runZapGit(ctx, copySource, "worktree", "repair"); err != nil {
+		t.Fatal(err)
+	}
+	return copyRepo, copySource
 }
 
 func zapCopyFixtureTree(t *testing.T, source, destination string) {
