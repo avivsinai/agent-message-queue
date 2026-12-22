@@ -89,10 +89,6 @@ func newProjectIdentityCache() projectIdentityCache {
 	return projectIdentityCache{tokens: map[projectIdentityKey]string{}, identity: fsq.StableTreeIdentity}
 }
 
-func projectIdentityToken(sessionRoot, session string) string {
-	return projectIdentityTokenCached(projectIdentityCache{}, sessionRoot, session)
-}
-
 func projectIdentityTokenCached(identities projectIdentityCache, sessionRoot, session string) string {
 	if !filepath.IsAbs(sessionRoot) || hasControl(sessionRoot) {
 		return "unavailable"
