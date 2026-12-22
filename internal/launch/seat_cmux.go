@@ -844,7 +844,18 @@ func proveCmuxSeatReplacement(ctx context.Context, req SeatReplaceRequest, pinne
 	if tErr != nil || ticket.LaunchNonce != op.SeatNonce {
 		return false, false, "", nil
 	}
-	if !executionProviderReady(ticket) {
+	dead := false
+	if ticket.CmuxSeat != nil && ticket.CmuxSeat.Holder != nil {
+		if state, _ := InspectHolder(*ticket.CmuxSeat.Holder); state == LeaseStale {
+			dead = true
+		}
+	}
+	if !dead {
+		if present, pErr := cmuxSurfacePresentGlobally(ctx, pinned.scoped, newSurfaceID); pErr == nil && !present {
+			dead = true
+		}
+	}
+	if !executionProviderReadyForState(ticket, dead) {
 		if present, pErr := cmuxSurfacePresentGlobally(ctx, pinned.scoped, newSurfaceID); pErr == nil && !present {
 			return false, false, "seat_replace_exited_unconfirmed",
 				fmt.Errorf("replacement cmux surface %s vanished before acknowledgement (ticket=%s); rerun amq launch seat replace --session %s --handle %s to settle absent",
@@ -959,7 +970,7 @@ func publishCmuxSeatReplacement(req SeatReplaceRequest, pinned *cmuxPinnedSessio
 		return r
 	}
 	ticket, tErr := LoadExecutionTicket(req.Root, op.Handle)
-	if tErr != nil || ticket.LaunchNonce != op.SeatNonce || !executionProviderReady(ticket) {
+	if tErr != nil || ticket.LaunchNonce != op.SeatNonce || !executionProviderReadyForState(ticket, exitedAfterAck) {
 		r.refuse("seat_replace_unconfirmed", "replacement execution ticket is not acknowledged")
 		return r
 	}
@@ -1154,7 +1165,7 @@ func resumeCmuxSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Seat
 			return r
 		}
 		ticket, hasTicket, tErr := loadOptionalExecutionTicket(req.Root, op.Handle)
-		if tErr != nil || !hasTicket || ticket.LaunchNonce != op.SeatNonce || !executionProviderReady(ticket) ||
+		if tErr != nil || !hasTicket || ticket.LaunchNonce != op.SeatNonce || !executionProviderExitedProven(ticket) ||
 			ticket.CmuxSeat == nil || ticket.CmuxSeat.Layout != op.Baseline.LaunchNonce ||
 			ticket.CmuxSeat.Workspace != pinned.workspaceID || ticket.CmuxSeat.Surface != newSurfaceID || ticket.CmuxSeat.Holder == nil {
 			r.refuse("seat_replace_unfinished", "published seat replacement ticket is not acknowledged; inspect execution state")
@@ -1357,7 +1368,7 @@ func resumeCmuxSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Seat
 	}
 
 	// Ticket for SeatNonce IS on disk and newSurfaceID is in the bound workspace.
-	if executionProviderReady(curTicket) {
+	if executionProviderExitedProven(curTicket) {
 		if req.AbandonFailed {
 			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its new conversation; rerun without --abandon-failed to finalize")
 			return r

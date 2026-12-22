@@ -28,6 +28,22 @@ func executionProviderReady(ticket ExecutionTicket) bool {
 	return ticket.State == ExecutionAcknowledged || embeddedCodexExecutionProven(ticket) && captureProviderExecConfirmed(ticket)
 }
 
+// executionProviderExitedProven uses durable spawn evidence only after the
+// caller proves the provider terminal is dead or absent. Failed exec returns
+// the ticket to pending/spawn_failed without a provider process.
+func executionProviderExitedProven(ticket ExecutionTicket) bool {
+	return ticket.State == ExecutionAcknowledged || embeddedCodexExecutionProven(ticket)
+}
+
+// executionProviderReadyForState requires a provider image only while the
+// replacement terminal is live.
+func executionProviderReadyForState(ticket ExecutionTicket, exited bool) bool {
+	if exited {
+		return executionProviderExitedProven(ticket)
+	}
+	return executionProviderReady(ticket)
+}
+
 // SeatRuntimeState selects the independent evidence needed from the wake
 // and provider. A neighbor never needs to report a new conversation.
 type SeatRuntimeState int
