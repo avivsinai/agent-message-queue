@@ -468,15 +468,13 @@ Withdrawals use `standing-order-withdrawn` and `refs`. S aliases target the
 canonical order. Current native readers therefore read active orders,
 replacements, and withdrawals without a format migration. Canonical owner
 copies are outbox-only. Unlike an interactive self-send, the import creates
-no owner inbox copy or unread owner mail. Board prune retains imported orders
-so a later replay can reserve their existing aliases. A board from a release
-without this change can prune a withdrawn imported order with its withdrawal.
-The import recovers from that state: an alias whose target carries the same
-import identity suffix keeps its target, the replay restores the missing pair
-under that identity, and a different suffix, an unreadable alias, or an
-existing target with other content still refuses. A closed pair publishes its
-withdrawal before its order, so a crash never leaves the order readable as
-active ([#2841](https://github.com/avivsinai/agent-message-queue/issues/2841)).
+no owner inbox copy or unread owner mail. Board prune only trims the board's
+own snapshot, never mailbox files, so a board from any release leaves the
+imported order and its alias intact for the next replay. The prune hold for
+imported orders exists so the board keeps showing the owner's imported
+standing orders; it is not needed for replay correctness, which reads the
+mailbox. A closed pair publishes its withdrawal before its order, so a crash
+never leaves the order readable as active.
 
 The explicit digest-checked import from an owner terminal is the owner act,
 with the same authority as `amq send --me user`. The board can withdraw or
