@@ -2312,7 +2312,7 @@ multiple published leads disable the handoff; the board does not guess.
 Confirmed Close and Resume, or a publication outside the waiting state, clear
 the stored close-request wait before the next team generation.
 
-Resume uses `amq session resume NAME --json` for a closed session only after
+Resume uses `amq launch --session NAME --resume-only --json` for a closed session only after
 every configured non-human seat has a ready saved launch conversation, and
 requires every returned conversation disposition to be `resumed`. An eligible
 previous-boot launch instead uses `amq launch resume --session NAME

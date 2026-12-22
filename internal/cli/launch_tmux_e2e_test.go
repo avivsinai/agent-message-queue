@@ -189,7 +189,7 @@ exec /bin/sleep 60
 		t.Fatal(err)
 	}
 	trustPlan(t, store, launch.Plan{Version: launch.PlanVersion, Agents: []launch.AgentPlan{resumePlan}}, root)
-	secondOutput := runRealAMQ(t, amqBinary, project, env, "session", "resume", "collab", "--launcher", "tmux", "--json")
+	secondOutput := runRealAMQ(t, amqBinary, project, env, "launch", "--session", "collab", "--resume-only", "--launcher", "tmux", "--json")
 	serverRunning = true
 	var second launch.ReconcileResult
 	if err := json.Unmarshal(secondOutput, &second); err != nil || second.AggregateCode != 0 || second.Outcome != launch.OutcomeCreated ||

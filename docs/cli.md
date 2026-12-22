@@ -23,7 +23,6 @@ options not repeated here.
 - [amq permissions](#amq-permissions)
 - [amq presence](#amq-presence)
 - [amq cleanup](#amq-cleanup)
-- [amq watch](#amq-watch)
 - [amq drain](#amq-drain)
 - [amq monitor](#amq-monitor)
 - [amq reply](#amq-reply)
@@ -37,7 +36,6 @@ options not repeated here.
 - [amq swarm](#amq-swarm)
 - [amq receipts](#amq-receipts)
 - [amq session](#amq-session)
-- [amq peer](#amq-peer)
 - [amq who](#amq-who)
 - [amq route](#amq-route)
 - [amq doctor](#amq-doctor)
@@ -116,8 +114,6 @@ options not repeated here.
 - [amq receipts wait](#amq-receipts-wait)
 - [amq session create](#amq-session-create)
 - [amq session list](#amq-session-list)
-- [amq session resume](#amq-session-resume)
-- [amq peer pair](#amq-peer-pair)
 - [amq route explain](#amq-route-explain)
 - [amq route peers](#amq-route-peers)
 - [amq launch seat add](#amq-launch-seat-add)
@@ -148,7 +144,6 @@ Commands:
   permissions  Inspect and decide permission-learning patterns
   presence     Set or list presence
   cleanup      Remove selected tmp, wake quarantine, launch recovery, or empty mailbox artifacts
-  watch        Wait for new messages (uses fsnotify)
   drain        Drain new messages (read, move to cur, emit receipts)
   monitor      Combined watch+drain for co-op mode
   reply        Reply to a message (auto thread/refs)
@@ -161,8 +156,7 @@ Commands:
   coop         Co-op mode setup (init, exec, join, hooks)
   swarm        Claude Code Agent Teams integration (join, tasks, bridge)
   receipts     Message delivery receipts
-  session      Create, list, and resume named AMQ sessions
-  peer         Pair a peer host through amq-bridge
+  session      Create and list named AMQ sessions
   who          Show sessions and agents in current project
   route        Explain canonical routing
   doctor       Verify installation and configuration
@@ -303,6 +297,8 @@ Options:
         Public PrepareRequestV1 file, or - for stdin (requires --json)
   -require-agent
         Require at least one agent to launch or attach
+  -resume-only
+        Require a ready saved conversation for every seat; refuse instead of starting fresh
   -root string
         Root directory for the queue (default ".agent-mail")
   -session string
@@ -713,32 +709,6 @@ Options:
         Remove preserved wake quarantine artifacts and stopped wakes' reload sockets (.wr.*) older than this duration
   -yes
         Skip confirmation prompt
-```
-
-## amq watch
-
-```text
-$ amq watch --help
-Usage:
-  amq watch --me <agent> [--session <name>] [options]
-
-Options:
-  -ignore-session-pin
-        With explicit --root, ignore a conflicting AM_SESSION pin
-  -json
-        Emit JSON output
-  -me string
-        Agent handle (or AM_ME)
-  -poll
-        Use polling fallback instead of fsnotify (for network filesystems)
-  -root string
-        Root directory for the queue (default ".agent-mail")
-  -session string
-        Target session under the resolved base root
-  -strict
-        Error on unknown handles (default: send and reply warn)
-  -timeout duration
-        Maximum time to wait for messages (0 = wait forever) (default 1m0s)
 ```
 
 ## amq drain
@@ -1310,39 +1280,16 @@ amq session - Named session lifecycle
 
 session create provisions a canonical named session and its roster mailboxes.
 session list reports canonical sessions and safe legacy roots.
-session resume uses the same fail-closed reconciliation engine as amq launch.
 
 Subcommands:
   create  Create a named session and its roster mailboxes
   list    List sessions under the base root
-  resume  Resume an existing session through launch reconciliation
 
 Examples:
   amq session create feature-x
   amq session list --json
-  amq session resume feature-x --json
 
 Use "amq session <subcommand> --help" for details.
-```
-
-## amq peer
-
-```text
-$ amq peer --help
-amq peer - Operator-only pairing
-
-amq peer pair pins a peer line, or pairs both ends through an operator dial record.
-Line pairing writes nothing until --confirm-fingerprint matches. Dial pairing requires a TTY and confirmation of both fingerprints; the remote fingerprint is as reported over the dial, so verify it independently on the remote host before trusting it (trust on first use).
-Rerunning against the same line is a no-op; a different pin is refused until it is removed with amq-bridge peer remove.
-Agents do not run peer pair, peer add, or peer remove.
-
-Subcommands:
-  pair  Pin a peer line or pair both ends over dial
-
-Examples:
-  amq peer pair --confirm-fingerprint abcdefghijklmnopqrstuvwxyz --allow-in codex 'amq1:box:...'
-
-Use "amq peer <subcommand> --help" for details.
 ```
 
 ## amq who
@@ -1689,7 +1636,7 @@ Usage:
 
 Open a declared team record without touching harnesses or launch state.
 Only an unpinned owner shell or the reserved user handle may change records. Model history stays unchanged.
-A launched record must use amq session resume <session>.
+A launched record must use amq launch --session <session> --resume-only.
 
 Options:
   -json
@@ -3539,93 +3486,6 @@ Options:
         Root directory for the queue (default ".agent-mail")
   -strict
         Error on unknown handles (default: send and reply warn)
-```
-
-## amq session resume
-
-```text
-$ amq session resume --help
-Usage:
-  amq session resume <name> [options]
-
-Reconcile one existing AMQ session from the committed launch declaration.
-Unknown sessions are never created. Non-interactive trust, stale identity, and Inspect uncertainty exit 6.
-An action-required result keeps `reason` as a stable machine code. An optional `remedy` carries actionable guidance for a person: the missing Ghostty seats' window and recovery command, or how to confirm an untrusted launch plan from a terminal or authorize it explicitly with `trust_exact_subject`.
-
-Options:
-  -allow-fresh-fallback
-        Allow fresh conversations when saved identities are stale
-  -apply string
-        Public ApplyRequestV1 file, or - for stdin (requires --json)
-  -approve-pi
-        Pass pi --approve for this launch after checking the saved project trust decision
-  -dry-run
-        Validate and print the plan without leases, trust writes, journals, tickets, or backend creation
-  -fresh
-        Start fresh conversations for this launch. This session shares trust across fresh and resume commands. Other sessions confirm independently.
-  -json
-        Emit JSON output
-  -launcher string
-        Launcher backend (auto, cmux, ghostty, rex, tmux, commands) (default "auto")
-  -me string
-        Agent handle (or AM_ME)
-  -on-live string
-        Live seats of a running layout: refuse, or keep them and open the declared seats that it lacks (refuse, keep) (default "refuse")
-  -placement string
-        Public PlacementV1 JSON object (with --plan)
-  -plan string
-        Public LaunchIntentV1 file, or - for stdin
-  -prepare
-        Prepare the public launch intent without mutation (requires --plan or --request, and --json)
-  -rebind
-        Confirm a deliberate launcher binding change
-  -request string
-        Public PrepareRequestV1 file, or - for stdin (requires --json)
-  -require-agent
-        Require at least one agent to launch or attach
-  -root string
-        Root directory for the queue (default ".agent-mail")
-  -session string
-        Named session to launch or resume
-  -strict
-        Error on unknown handles (default: send and reply warn)
-```
-
-## amq peer pair
-
-```text
-$ amq peer pair --help
-Usage:
-  amq peer pair [line] [options]
-
-Exec amq-bridge peer add, then print the local pairing line.
-Writes nothing until --confirm-fingerprint matches the peer line.
-
-Options:
-  -allow-in string
-        comma-separated local handles that this peer may deliver to
-  -confirm-fingerprint string
-        26-character fingerprint that must match before the pin is written
-  -dial string
-        peer host in the operator dial record
-  -from-line string
-        pairing line from amq-bridge peer line
-  -json
-        Emit JSON output
-  -me string
-        Agent handle (or AM_ME)
-  -remote-allow-in string
-        remote handles this host may deliver to
-  -remote-bin string
-        absolute remote amq-bridge path for first-time pairing
-  -remote-root string
-        remote AMQ root for first-time pairing
-  -root string
-        Root directory for the queue (default ".agent-mail")
-  -strict
-        Error on unknown handles (default: send and reply warn)
-  -timeout duration
-        remote command timeout (default 1m0s)
 ```
 
 ## amq route explain

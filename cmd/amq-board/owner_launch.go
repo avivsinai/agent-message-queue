@@ -181,7 +181,7 @@ func prepareOwnerLaunch(ctx context.Context, runner board.Runner, dir string, q 
 	if err := ownerLaunchCheckConversations(ctx, runner, dir, q.Session); err != nil {
 		return ownerLaunchPrepared{}, err
 	}
-	return ownerLaunchPrepared{argv: []string{"amq", "session", "resume", q.Session, "--json"}, check: checkOwnerLaunchSessionResumeResult(q)}, nil
+	return ownerLaunchPrepared{argv: []string{"amq", "launch", "--session", q.Session, "--resume-only", "--json"}, check: checkOwnerLaunchSessionResumeResult(q)}, nil
 }
 
 func checkOwnerLaunchRebootResult(q board.AnswerRequest) func([]byte, error) (string, error) {
@@ -205,11 +205,11 @@ func checkOwnerLaunchSessionResumeResult(q board.AnswerRequest) func([]byte, err
 			} `json:"agents"`
 		}
 		if runErr != nil || json.Unmarshal(raw, &report) != nil || report.Session != q.Session || report.Outcome != "created" || report.AggregateCode != 0 || len(report.Agents) == 0 {
-			return "", errors.New("session resume did not confirm saved conversations")
+			return "", errors.New("launch --resume-only did not confirm saved conversations")
 		}
 		for _, agent := range report.Agents {
 			if agent.Code != 0 || agent.ConversationDisposition != "resumed" {
-				return "", errors.New("session resume did not confirm saved conversations")
+				return "", errors.New("launch --resume-only did not confirm saved conversations")
 			}
 		}
 		return "started", nil

@@ -284,7 +284,7 @@ func TestNativeConversationPendingClaimKeepsDeclaration(t *testing.T) {
 		!strings.Contains(err.Error(), "original launch journal") ||
 		!strings.Contains(err.Error(), "Keep adopt_conversation for claude and its exact native ID") ||
 		!strings.Contains(err.Error(), "Inspect the original launch journal and provider execution") ||
-		strings.Contains(err.Error(), "amq session resume") || inspector.calls != 0 {
+		strings.Contains(err.Error(), "amq launch --session") || inspector.calls != 0 {
 		t.Fatalf("pending claim guidance = %v, inspections = %d", err, inspector.calls)
 	}
 }

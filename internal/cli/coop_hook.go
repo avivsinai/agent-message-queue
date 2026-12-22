@@ -232,13 +232,13 @@ func writeCoopSessionStart(w io.Writer, stdin io.Reader, now time.Time) error {
 		// wording.
 		b.WriteString("\nAttended seat: no automatic wake. When mail shows at a prompt or turn end, run amq drain --for-turn. Do not run a watcher or polling loop.")
 	case seat.ringer == doorbellTyped:
-		b.WriteString("\nA wake rings this terminal when mail arrives; do not run amq watch, amq monitor or a polling loop.")
+		b.WriteString("\nA wake rings this terminal when mail arrives; do not run amq monitor or a polling loop.")
 	case seat.hookPublished:
 		// The live wake types the doorbell whenever no waiter holds it, so
 		// this seat has a ringer whether or not its hook runs.
-		b.WriteString("\nA hook wakes this session when mail arrives; a wake types the doorbell only when no hook waits. Do not run amq watch, amq monitor or a polling loop.")
+		b.WriteString("\nA hook wakes this session when mail arrives; a wake types the doorbell only when no hook waits. Do not run amq monitor or a polling loop.")
 	case coopWaitRings(seat.optIn):
-		b.WriteString("\nA hook wakes this session when mail arrives after a turn ends; do not run amq watch, amq monitor or a polling loop.")
+		b.WriteString("\nA hook wakes this session when mail arrives after a turn ends; do not run amq monitor or a polling loop.")
 	default:
 		b.WriteString("\nNo wake: run amq drain --for-turn between tasks.")
 	}
