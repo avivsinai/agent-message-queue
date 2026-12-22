@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/avivsinai/agent-message-queue/internal/execidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -52,7 +52,7 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 			return nil, t.Handle, "ticket_unverified", err
 		}
 	}
-	entries, err := execidentity.List()
+	entries, err := harnessidentity.ExecList()
 	if err != nil {
 		return nil, "", "runtime_unverified", err
 	}

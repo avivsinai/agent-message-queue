@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-
-	"github.com/avivsinai/agent-message-queue/internal/agyidentity"
 )
 
 // The interactive terminal owns its own stdin and lifetime. Identity is
@@ -13,10 +11,10 @@ import (
 func acquireAgyConversation(ticket ExecutionTicket, terminalStderr io.Writer) (CaptureEvidence, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), AgyInitEvidenceTimeout)
 	defer cancel()
-	event, err := agyidentity.Acquire(ctx, ticket.ProviderExecutable, ticket.Cwd, terminalStderr)
+	event, err := agyAcquire(ctx, ticket.ProviderExecutable, ticket.Cwd, terminalStderr)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return CaptureEvidence{}, agyidentity.AcquisitionDeadlineError(AgyInitEvidenceTimeout, agyidentity.WaitingForConversation(err))
+			return CaptureEvidence{}, agyAcquisitionDeadlineError(AgyInitEvidenceTimeout, agyWaitingForConversation(err))
 		}
 		return CaptureEvidence{}, err
 	}

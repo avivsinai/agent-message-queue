@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	codexrollout "github.com/avivsinai/agent-message-queue/internal/remote/codex"
 )
@@ -300,13 +300,13 @@ func scanCodexTurn(state *codexTurnScan, path string, identity codexFileIdentity
 		if state.first {
 			state.first = false
 			if parsed.Type != "session_meta" || parsed.ThreadSource != "user" ||
-				!codexidentity.ValidThread(parsed.SessionID) || (sessionID != "" && parsed.SessionID != sessionID) {
+				!harnessidentity.ValidCodexThread(parsed.SessionID) || (sessionID != "" && parsed.SessionID != sessionID) {
 				state.invalid = true
 				return false
 			}
 		}
 		if parsed.Type == "session_meta" && parsed.ThreadSource == "user" &&
-			codexidentity.ValidThread(parsed.SessionID) && (sessionID == "" || parsed.SessionID == sessionID) &&
+			harnessidentity.ValidCodexThread(parsed.SessionID) && (sessionID == "" || parsed.SessionID == sessionID) &&
 			parsed.TS >= openedAt.UnixMilli() {
 			state.final = true
 			return true

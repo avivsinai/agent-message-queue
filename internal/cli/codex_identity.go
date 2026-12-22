@@ -11,9 +11,9 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
 	"github.com/avivsinai/agent-message-queue/internal/codexlaunch"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/codex"
 )
@@ -44,7 +44,7 @@ func adoptCodexThreadIdentity() error {
 		}
 	}
 	id, err := recordedCodexIdentity(strings.TrimSpace(thread))
-	if errors.Is(err, codexidentity.ErrNone) {
+	if errors.Is(err, harnessidentity.ErrCodexNone) {
 		return nil
 	}
 	if err != nil {
@@ -85,15 +85,15 @@ func isCodexHookReceiver(args []string) bool {
 }
 
 // recordedCodexIdentity returns the validated identity AMQ recorded for
-// thread. The error is codexidentity.ErrNone when the thread has no record,
+// thread. The error is harnessidentity.ErrCodexNone when the thread has no record,
 // and a context mismatch when a record exists and cannot be used.
 func recordedCodexIdentity(thread string) (launch.Identity, error) {
 	codexHome, err := codexHomeDir()
 	if err != nil {
 		return launch.Identity{}, ContextMismatchError("cannot resolve CODEX_HOME for this Codex thread's AMQ identity: %v", err)
 	}
-	rec, err := codexidentity.Lookup(thread, absPath(filepath.Clean(codexHome)))
-	if errors.Is(err, codexidentity.ErrNone) {
+	rec, err := harnessidentity.CodexLookup(thread, absPath(filepath.Clean(codexHome)))
+	if errors.Is(err, harnessidentity.ErrCodexNone) {
 		return launch.Identity{}, err
 	}
 	if err != nil {
@@ -164,7 +164,7 @@ func currentPersistedToken(path, stored string) string {
 // thread is handed to a TUI with an identity AMQ could not record.
 func codexThreadIdentityRecorder(env []string) func(thread string) error {
 	id := launch.IdentityFromEnv(env)
-	rec := codexidentity.Record{
+	rec := harnessidentity.CodexRecord{
 		Root: id.Root, BaseRoot: id.BaseRoot, Session: id.Session,
 		Me: id.Me, RootID: id.RootID, BaseRootID: id.BaseRootID,
 	}
@@ -179,7 +179,7 @@ func codexThreadIdentityRecorder(env []string) func(thread string) error {
 		r := rec
 		r.Thread = thread
 		r.CodexHome = absPath(filepath.Clean(codexHome))
-		return codexidentity.Publish(r)
+		return harnessidentity.CodexPublish(r)
 	}
 }
 
@@ -304,7 +304,7 @@ func codexResumeSelection(args []string) (thread string, selected, unresolved bo
 	if !ok {
 		return "", false, false
 	}
-	if !r.last && len(r.pos) > 0 && codexidentity.ValidThread(r.pos[0].value) {
+	if !r.last && len(r.pos) > 0 && harnessidentity.ValidCodexThread(r.pos[0].value) {
 		return r.pos[0].value, true, false
 	}
 	return "", true, true
@@ -336,7 +336,7 @@ func resolveCodexResumeLaunch(binaryPath string, args []string) ([]string, error
 	if selector == nil && !last {
 		return args, nil // the picker
 	}
-	if selector != nil && codexidentity.ValidThread(selector.value) {
+	if selector != nil && harnessidentity.ValidCodexThread(selector.value) {
 		return args, nil
 	}
 	if selector != nil && codex.ParsesAsUUID(selector.value) {
@@ -386,7 +386,7 @@ func resolveCodexResumeLaunch(binaryPath string, args []string) ([]string, error
 		return nil, codexResumeRefusal("no Codex session to resume for %s; start without resume", wd)
 	case err != nil:
 		return nil, codexResumeRefusal("Codex daemon: %v", err)
-	case !codexidentity.ValidThread(thread):
+	case !harnessidentity.ValidCodexThread(thread):
 		return nil, codexResumeRefusal("Codex daemon returned thread id %q", thread)
 	}
 	return rewriteCodexResume(args, r, thread, prompt), nil

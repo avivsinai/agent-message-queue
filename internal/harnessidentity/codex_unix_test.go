@@ -1,6 +1,6 @@
 //go:build !windows
 
-package codexidentity
+package harnessidentity
 
 import (
 	"crypto/sha256"
@@ -19,7 +19,7 @@ import (
 // identity. Round 2: a retry after a failed sync skipped it, because the
 // directory then existed. Every publication syncs the store's directories
 // into their parents, so a sync that keeps failing keeps failing it.
-func TestPublishSyncsTheDirectoriesItCreates(t *testing.T) {
+func TestCodexPublishSyncsTheDirectoriesItCreates(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	var synced []string
@@ -31,12 +31,12 @@ func TestPublishSyncsTheDirectoriesItCreates(t *testing.T) {
 		return nil
 	})
 	defer restore()
-	rec := Record{Thread: "01a1166e-dd8e-77c0-bc3b-a4b7e24e91ab", CodexHome: filepath.Join(home, ".codex"),
+	rec := CodexRecord{Thread: "01a1166e-dd8e-77c0-bc3b-a4b7e24e91ab", CodexHome: filepath.Join(home, ".codex"),
 		Root: filepath.Join(home, "q"), BaseRoot: filepath.Join(home, "q"), Me: "codex", RootID: "r", BaseRootID: "b"}
-	if err := Publish(rec); err == nil {
+	if err := CodexPublish(rec); err == nil {
 		t.Fatal("publication succeeded although the new store directory could not be synced into the home")
 	}
-	if err := Publish(rec); err == nil {
+	if err := CodexPublish(rec); err == nil {
 		t.Fatal("a retry succeeded although the home still could not be synced")
 	}
 	if len(synced) == 0 || synced[0] != home {
@@ -51,37 +51,37 @@ func TestPublishSyncsTheDirectoriesItCreates(t *testing.T) {
 // root, so a coop exec after it named the handle's current thread by a new
 // key and left the thread from before the reboot carrying the identity. A
 // marker an earlier AMQ named by the raw token still resolves.
-func TestCurrentThreadSurvivesReboot(t *testing.T) {
+func TestCodexCurrentThreadSurvivesReboot(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	root := filepath.Join(home, "q")
-	rec := func(thread, rootID string) Record {
-		return Record{Thread: thread, CodexHome: filepath.Join(home, ".codex"), Root: root, BaseRoot: root, Me: "codex", RootID: rootID, BaseRootID: rootID}
+	rec := func(thread, rootID string) CodexRecord {
+		return CodexRecord{Thread: thread, CodexHome: filepath.Join(home, ".codex"), Root: root, BaseRoot: root, Me: "codex", RootID: rootID, BaseRootID: rootID}
 	}
 	before := rec("01a1166e-dd8e-77c0-bc3b-a4b7e24e91c1", "v1:darwin:100000d:278027")
 	after := rec("01a1166e-dd8e-77c0-bc3b-a4b7e24e91c2", "v1:darwin:1000011:278027")
-	for _, r := range []Record{before, after} {
-		if err := Publish(r); err != nil {
+	for _, r := range []CodexRecord{before, after} {
+		if err := CodexPublish(r); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := Lookup(before.Thread, before.CodexHome); err == nil {
+	if _, err := CodexLookup(before.Thread, before.CodexHome); err == nil {
 		t.Fatal("the thread from before the reboot kept the identity a later coop exec took")
 	}
-	if _, err := Lookup(after.Thread, after.CodexHome); err != nil {
+	if _, err := CodexLookup(after.Thread, after.CodexHome); err != nil {
 		t.Fatal(err)
 	}
 
 	legacy := rec("01a1166e-dd8e-77c0-bc3b-a4b7e24e91c3", "v1:darwin:1000011:99")
-	if err := Publish(legacy); err != nil {
+	if err := CodexPublish(legacy); err != nil {
 		t.Fatal(err)
 	}
 	current := filepath.Join(home, ".amq", "codex-threads", "current")
 	sum := sha256.Sum256([]byte(legacy.RootID + "\x00" + legacy.Me))
-	if err := os.Rename(filepath.Join(current, currentKey(legacy)+".json"), filepath.Join(current, hex.EncodeToString(sum[:16])+".json")); err != nil {
+	if err := os.Rename(filepath.Join(current, currentMarkerKey(legacy.Root, legacy.RootID, legacy.Me)+".json"), filepath.Join(current, hex.EncodeToString(sum[:16])+".json")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Lookup(legacy.Thread, legacy.CodexHome); err != nil {
+	if _, err := CodexLookup(legacy.Thread, legacy.CodexHome); err != nil {
 		t.Fatalf("thread recorded by an earlier AMQ: %v", err)
 	}
 }
@@ -89,52 +89,52 @@ func TestCurrentThreadSurvivesReboot(t *testing.T) {
 // A thread that leaves must read as one AMQ never bound, so its commands
 // resolve their context normally, and the history must show its binding
 // ended when it left.
-func TestReleaseUnbindsTheThreadAndEndsItsBinding(t *testing.T) {
+func TestCodexReleaseUnbindsTheThreadAndEndsItsBinding(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	root := filepath.Join(home, "q")
-	rec := Record{Thread: "01a1166e-dd8e-77c0-bc3b-a4b7e24e91d1", CodexHome: filepath.Join(home, ".codex"),
+	rec := CodexRecord{Thread: "01a1166e-dd8e-77c0-bc3b-a4b7e24e91d1", CodexHome: filepath.Join(home, ".codex"),
 		Root: root, BaseRoot: root, Me: "codex", RootID: "r", BaseRootID: "b"}
-	if _, err := Bind(rec, func(Record) bool { return true }); err != nil {
+	if _, err := CodexBind(rec, func(CodexRecord) bool { return true }); err != nil {
 		t.Fatal(err)
 	}
-	if _, freed, err := Release(rec.Thread, rec.CodexHome); err != nil || !freed {
-		t.Fatalf("Release freed=%v err=%v, want the handle freed", freed, err)
+	if _, freed, err := CodexRelease(rec.Thread, rec.CodexHome); err != nil || !freed {
+		t.Fatalf("CodexRelease freed=%v err=%v, want the handle freed", freed, err)
 	}
-	if _, err := Lookup(rec.Thread, rec.CodexHome); !errors.Is(err, ErrNone) {
-		t.Fatalf("Lookup after release = %v, want ErrNone", err)
+	if _, err := CodexLookup(rec.Thread, rec.CodexHome); !errors.Is(err, ErrCodexNone) {
+		t.Fatalf("CodexLookup after release = %v, want ErrCodexNone", err)
 	}
-	if _, held, err := Holder(root, rec.RootID, rec.Me); err != nil || held {
-		t.Fatalf("Holder after release held=%v err=%v, want none", held, err)
+	if _, held, err := CodexHolder(root, rec.RootID, rec.Me); err != nil || held {
+		t.Fatalf("CodexHolder after release held=%v err=%v, want none", held, err)
 	}
-	bindings, err := Bindings()
+	bindings, err := CodexBindings()
 	if err != nil || len(bindings) != 1 || bindings[0].Revoked.IsZero() || bindings[0].Revoked.Before(bindings[0].Bound) {
-		t.Fatalf("Bindings after release = %+v, %v; want one binding that ended", bindings, err)
+		t.Fatalf("CodexBindings after release = %+v, %v; want one binding that ended", bindings, err)
 	}
 }
 
 // Pre-merge review finding: a running holder whose record had a bad mode
 // lost its handle to the next join, with no notice.
-func TestAHolderWhoseRecordCannotBeReadKeepsItsHandle(t *testing.T) {
+func TestCodexHolderWhoseRecordCannotBeReadKeepsHandle(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	root := filepath.Join(home, "q")
-	rec := func(thread string) Record {
-		return Record{Thread: thread, CodexHome: filepath.Join(home, ".codex"), Root: root, BaseRoot: root, Me: "codex", RootID: "r", BaseRootID: "b"}
+	rec := func(thread string) CodexRecord {
+		return CodexRecord{Thread: thread, CodexHome: filepath.Join(home, ".codex"), Root: root, BaseRoot: root, Me: "codex", RootID: "r", BaseRootID: "b"}
 	}
 	a := rec("01a1166e-dd8e-77c0-bc3b-a4b7e24e91e1")
-	if _, err := Bind(a, func(Record) bool { return true }); err != nil {
+	if _, err := CodexBind(a, func(CodexRecord) bool { return true }); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(home, ".amq", "codex-threads", "threads", a.Thread+".json")
 	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	var unreadable *UnreadableHolderError
-	if _, err := Bind(rec("01a1166e-dd8e-77c0-bc3b-a4b7e24e91e2"), func(Record) bool { return false }); !errors.As(err, &unreadable) || unreadable.Path != path {
-		t.Fatalf("Bind over a holder whose record cannot be read = %v, want an error naming %s", err, path)
+	var unreadable *CodexUnreadableHolderError
+	if _, err := CodexBind(rec("01a1166e-dd8e-77c0-bc3b-a4b7e24e91e2"), func(CodexRecord) bool { return false }); !errors.As(err, &unreadable) || unreadable.Path != path {
+		t.Fatalf("CodexBind over a holder whose record cannot be read = %v, want an error naming %s", err, path)
 	}
-	if _, _, err := Holder(root, a.RootID, a.Me); !errors.As(err, &unreadable) {
-		t.Fatalf("Holder = %v, want the unreadable record", err)
+	if _, _, err := CodexHolder(root, a.RootID, a.Me); !errors.As(err, &unreadable) {
+		t.Fatalf("CodexHolder = %v, want the unreadable record", err)
 	}
 }

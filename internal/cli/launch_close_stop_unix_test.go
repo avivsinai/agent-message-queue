@@ -383,7 +383,7 @@ func TestLaunchCloseStopRefusesLiveChildSeatProcess(t *testing.T) {
 
 func TestLaunchCloseStopReportsLiveSeatWhenBackendRefusesClose(t *testing.T) {
 	// Regression: #2665 acceptance reported a live Pi pane as already_exited
-	// when the tmux vacancy preview refused close before execidentity publication.
+	// when the tmux vacancy preview refused close before exec identity publication.
 	for _, tc := range []struct {
 		name     string
 		occupied bool

@@ -13,7 +13,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/codexlaunch"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
-	remoteadoption "github.com/avivsinai/agent-message-queue/internal/remote/adoption"
+	remoteadoption "github.com/avivsinai/agent-message-queue/internal/launch/adoption"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"golang.org/x/term"
 )

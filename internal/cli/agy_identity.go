@@ -7,8 +7,8 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
-	"github.com/avivsinai/agent-message-queue/internal/agyidentity"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -28,7 +28,7 @@ func observeAgyConversation(args []string) {
 		}
 	}
 	convID := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
-	if !agyidentity.ValidConversationID(convID) {
+	if !harnessidentity.ValidAgyConversationID(convID) {
 		return
 	}
 	pin, err := loadSessionPin()
@@ -60,7 +60,7 @@ func observeAgyConversation(args []string) {
 		appDataDir = filepath.Clean(resolved)
 	}
 	sessionFile := ""
-	if candidate := agyidentity.TranscriptPath(appDataDir, convID); candidate != "" {
+	if candidate := harnessidentity.AgyTranscriptPath(appDataDir, convID); candidate != "" {
 		if resolved, err := filepath.EvalSymlinks(candidate); err == nil && resolved == candidate {
 			if info, err := os.Lstat(candidate); err == nil && info.Mode().IsRegular() {
 				sessionFile = candidate
@@ -69,7 +69,7 @@ func observeAgyConversation(args []string) {
 	}
 	rootPath := canonicalExistingPath(id.Root)
 	baseRootPath := canonicalExistingPath(id.BaseRoot)
-	_ = agyidentity.PublishBinding(agyidentity.BindingRecord{
+	_ = harnessidentity.AgyPublishBinding(harnessidentity.AgyBindingRecord{
 		ConversationID: convID,
 		AppDataDir:     appDataDir,
 		SessionFile:    sessionFile,

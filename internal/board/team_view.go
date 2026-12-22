@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
-	"github.com/avivsinai/agent-message-queue/internal/execidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -88,7 +88,7 @@ func teamSessionClosed(record teamRecordFacts, hasRecord bool, launchView sessio
 // fillTeam gives the Team face the same seat facts Coders use. Mission comes
 // from the verified conversation; optional record and body failures stay local.
 func (s Snapshot) fillTeam(m *Model) {
-	s.fillTeamWithAdmissionSources(m, execidentity.ListCurrentFor, launch.InspectHolder)
+	s.fillTeamWithAdmissionSources(m, harnessidentity.ExecListCurrentFor, launch.InspectHolder)
 }
 
 func (s Snapshot) fillTeamWithAdmissionSources(m *Model, read execRecordReader, inspect execHolderInspector) {

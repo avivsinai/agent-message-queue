@@ -11,10 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/avivsinai/agent-message-queue/internal/claudeidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
-	remoteadoption "github.com/avivsinai/agent-message-queue/internal/remote/adoption"
+	remoteadoption "github.com/avivsinai/agent-message-queue/internal/launch/adoption"
 )
 
 func TestCoopJoinCapturesNativeAdoptionProof(t *testing.T) {
@@ -53,7 +53,7 @@ func TestCoopJoinCapturesNativeAdoptionProof(t *testing.T) {
 		t.Fatalf("missing-transcript warning = %q", stderr)
 	}
 	root := filepath.Join(project, defaultCoopRoot, defaultSessionName)
-	binding, err := claudeidentity.Lookup(nativeID, filepath.Join(home, ".claude"))
+	binding, err := harnessidentity.ClaudeLookup(nativeID, filepath.Join(home, ".claude"))
 	if err != nil || binding.Root != root || binding.Me != "source" {
 		t.Fatalf("binding after proof warning = %+v, %v", binding, err)
 	}

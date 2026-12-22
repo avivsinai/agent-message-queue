@@ -19,8 +19,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/coder/websocket"
 )
@@ -167,7 +167,7 @@ func TestNativeLaunchPublishesOnlyItsAcquiredEndpoint(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), "directory trust") {
 					t.Fatalf("recovered untrusted directory = %#v, %v", prepared, err)
 				}
-				if _, lookupErr := codexidentity.Lookup("01a1166e-dd8e-77c0-bc3b-a4b7e24e91a6", home); !errors.Is(lookupErr, codexidentity.ErrNone) {
+				if _, lookupErr := harnessidentity.CodexLookup("01a1166e-dd8e-77c0-bc3b-a4b7e24e91a6", home); !errors.Is(lookupErr, harnessidentity.ErrCodexNone) {
 					t.Fatalf("untrusted recovered routing published: %v", lookupErr)
 				}
 				return
@@ -200,7 +200,7 @@ func TestNativeLaunchPublishesOnlyItsAcquiredEndpoint(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), "requires an embedded") {
 					t.Fatalf("recovered executor exclusion=%v", err)
 				}
-				if _, lookupErr := codexidentity.Lookup(thread, home); !errors.Is(lookupErr, codexidentity.ErrNone) {
+				if _, lookupErr := harnessidentity.CodexLookup(thread, home); !errors.Is(lookupErr, harnessidentity.ErrCodexNone) {
 					t.Fatalf("excluded recovered routing published: %v", lookupErr)
 				}
 				return
@@ -209,7 +209,7 @@ func TestNativeLaunchPublishesOnlyItsAcquiredEndpoint(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), "hook review") {
 					t.Fatalf("unresolved recovered hook review=%v", err)
 				}
-				if _, lookupErr := codexidentity.Lookup(thread, home); !errors.Is(lookupErr, codexidentity.ErrNone) {
+				if _, lookupErr := harnessidentity.CodexLookup(thread, home); !errors.Is(lookupErr, harnessidentity.ErrCodexNone) {
 					t.Fatalf("routing published before hook review: %v", lookupErr)
 				}
 				return
@@ -218,7 +218,7 @@ func TestNativeLaunchPublishesOnlyItsAcquiredEndpoint(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), "routing base") {
 					t.Fatalf("substituted routing context = %v", err)
 				}
-				if _, lookupErr := codexidentity.Lookup(thread, home); !errors.Is(lookupErr, codexidentity.ErrNone) {
+				if _, lookupErr := harnessidentity.CodexLookup(thread, home); !errors.Is(lookupErr, harnessidentity.ErrCodexNone) {
 					t.Fatalf("foreign context published: %v", lookupErr)
 				}
 				return
@@ -227,7 +227,7 @@ func TestNativeLaunchPublishesOnlyItsAcquiredEndpoint(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), "endpoint differs from the one this launch planned") {
 					t.Fatalf("substituted endpoint = %v", err)
 				}
-				if _, lookupErr := codexidentity.Lookup(thread, routingHome); !errors.Is(lookupErr, codexidentity.ErrNone) {
+				if _, lookupErr := harnessidentity.CodexLookup(thread, routingHome); !errors.Is(lookupErr, harnessidentity.ErrCodexNone) {
 					t.Fatalf("foreign routing was published: %v", lookupErr)
 				}
 				return
@@ -255,7 +255,7 @@ func TestNativeLaunchPublishesOnlyItsAcquiredEndpoint(t *testing.T) {
 					t.Fatalf("thread/start params = %+v; want effort low", starts[0])
 				}
 			}
-			record, err := codexidentity.Lookup(thread, home)
+			record, err := harnessidentity.CodexLookup(thread, home)
 			if err != nil || record.Root != session || record.Me != "codex" {
 				t.Fatalf("published routing = %#v, %v", record, err)
 			}
@@ -675,7 +675,7 @@ func TestDaemonBoundCodexConversationResumesOnTheDaemon(t *testing.T) {
 	if after, err := launch.LoadConversation(root, "codex"); err != nil || after.LaunchNonce != conversation.LaunchNonce || !slices.Equal(after.EvidenceRefs, conversation.EvidenceRefs) {
 		t.Fatalf("resume rewrote the daemon binding: %#v, %v", after, err)
 	}
-	if record, err := codexidentity.Lookup(thread, os.Getenv("CODEX_HOME")); err != nil || record.Me != "codex" {
+	if record, err := harnessidentity.CodexLookup(thread, os.Getenv("CODEX_HOME")); err != nil || record.Me != "codex" {
 		t.Fatalf("resumed routing = %#v, %v", record, err)
 	}
 }

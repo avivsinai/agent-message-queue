@@ -1,0 +1,259 @@
+package harnessidentity
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
+)
+
+// ExecRecord is the identity coop exec ran under when it became Harness.
+type ExecRecord struct {
+	Schema  int            `json:"schema"`
+	Harness string         `json:"harness"`
+	Holder  HolderIdentity `json:"holder"`
+	// StartUnix is the process start in whole seconds since the epoch.
+	StartUnix  int64  `json:"start_unix"`
+	Root       string `json:"root"`
+	BaseRoot   string `json:"base_root"`
+	Session    string `json:"session,omitempty"`
+	Me         string `json:"me"`
+	RootID     string `json:"root_id"`
+	BaseRootID string `json:"base_root_id"`
+}
+
+// ExecEntry is one recorded process with the time its record was written.
+type ExecEntry struct {
+	Record     ExecRecord
+	RecordedAt time.Time
+	// Current is true when the handle's current marker names this process.
+	Current bool
+}
+
+// ExecCurrentRoot selects current markers for exact root and handle identities.
+type ExecCurrentRoot struct {
+	Root    string
+	RootID  string
+	Handles []string
+}
+
+// ExecReadError identifies the kind of exec-store file that could not be read.
+// Other readable entries remain available to the caller.
+type ExecReadError struct {
+	Kind string
+	err  error
+}
+
+func (e *ExecReadError) Error() string { return "exec store " + e.Kind + " unreadable" }
+func (e *ExecReadError) Unwrap() error { return e.err }
+
+var execLayout = storeLayout{
+	name:              "exec-records",
+	subdirs:           []string{"records", "current"},
+	maxBytes:          defaultMaxBytes,
+	checkParentOnOpen: true,
+}
+
+type execCurrentRecord struct {
+	Schema  int    `json:"schema"`
+	Process string `json:"process"`
+}
+
+// ExecPublish durably records r, then makes it the current process of its
+// (root identity, handle), under the store lock.
+func ExecPublish(r ExecRecord) error {
+	r.Schema = storeSchema
+	if err := r.check(); err != nil {
+		return err
+	}
+	dir, err := openStoreDir(execLayout, true)
+	if err != nil {
+		return err
+	}
+	procKey := execProcessKey(r)
+	curKey := currentMarkerKey(r.Root, r.RootID, r.Me)
+	return lock.WithExclusiveFileLock(filepath.Join(dir, ".lock"), func() error {
+		if err := syncStoreDirs(dir, nil, true); err != nil {
+			return err
+		}
+		if err := writeStrictJSON(dir, execLayout.name, filepath.Join("records", procKey+".json"), r, "record the exec identity"); err != nil {
+			return err
+		}
+		return writeStrictJSON(dir, execLayout.name, filepath.Join("current", curKey+".json"), execCurrentRecord{Schema: storeSchema, Process: procKey}, "record the current exec identity")
+	})
+}
+
+// ExecList returns every valid record in the store. It never creates the store;
+// a missing store lists nothing, and a damaged record is skipped.
+func ExecList() ([]ExecEntry, error) {
+	dir, err := openStoreDir(execLayout, false)
+	if err != nil || dir == "" {
+		return nil, err
+	}
+	names, err := os.ReadDir(filepath.Join(dir, "records"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var entries []ExecEntry
+	for _, name := range names {
+		key, ok := strings.CutSuffix(name.Name(), ".json")
+		if !ok {
+			continue
+		}
+		entry, err := readExecEntryStrict(dir, key)
+		if err != nil {
+			continue
+		}
+		var cur execCurrentRecord
+		if err := readExecCurrent(dir, entry.Record, &cur); err == nil {
+			entry.Current = cur.Process == key
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+// ExecListCurrentFor reads only markers for the supplied roots and handles,
+// then only the records those markers name. Unrelated roots are never opened.
+func ExecListCurrentFor(roots []ExecCurrentRoot) ([]ExecEntry, error) {
+	if len(roots) == 0 {
+		return nil, nil
+	}
+	dir, err := openStoreDir(execLayout, false)
+	if err != nil || dir == "" {
+		return nil, err
+	}
+	candidates := make(map[string]bool)
+	var readErr error
+	rememberError := func(kind string, err error) {
+		if readErr == nil {
+			readErr = &ExecReadError{Kind: kind, err: err}
+		}
+	}
+	readMarker := func(path string) {
+		var cur execCurrentRecord
+		if _, err := readStrictJSON(path, execLayout.maxBytes, nil, &cur); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				rememberError("marker", err)
+			}
+			return
+		}
+		if cur.Schema != storeSchema || !validExecProcessKey(cur.Process) {
+			rememberError("marker", fmt.Errorf("invalid current exec marker"))
+			return
+		}
+		candidates[cur.Process] = true
+	}
+	for _, root := range roots {
+		for _, handle := range root.Handles {
+			readMarker(filepath.Join(dir, "current", currentMarkerKey(root.Root, root.RootID, handle)+".json"))
+			readMarker(filepath.Join(dir, "current", legacyCurrentMarkerKey(root.RootID, handle)+".json"))
+		}
+	}
+	keys := make([]string, 0, len(candidates))
+	for key := range candidates {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	entries := make([]ExecEntry, 0, len(keys))
+	for _, key := range keys {
+		entry, err := readExecEntryStrict(dir, key)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				rememberError("record", err)
+			}
+			continue
+		}
+		if !execMatchesCurrentRoot(entry.Record, roots) {
+			continue
+		}
+		var cur execCurrentRecord
+		if err := readExecCurrent(dir, entry.Record, &cur); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				rememberError("current", err)
+			}
+			continue
+		}
+		if cur.Process != key {
+			continue
+		}
+		entry.Current = true
+		entries = append(entries, entry)
+	}
+	return entries, readErr
+}
+
+func execMatchesCurrentRoot(record ExecRecord, roots []ExecCurrentRoot) bool {
+	for _, root := range roots {
+		if fsq.PersistedTreeKey(record.Root, record.RootID) != fsq.PersistedTreeKey(root.Root, root.RootID) {
+			continue
+		}
+		for _, handle := range root.Handles {
+			if record.Me == handle {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func readExecEntryStrict(dir, key string) (ExecEntry, error) {
+	var r ExecRecord
+	info, err := readStrictJSON(filepath.Join(dir, "records", key+".json"), execLayout.maxBytes, nil, &r)
+	if err != nil {
+		return ExecEntry{}, err
+	}
+	if err := r.check(); err != nil {
+		return ExecEntry{}, err
+	}
+	if execProcessKey(r) != key {
+		return ExecEntry{}, fmt.Errorf("exec record does not match its process key")
+	}
+	return ExecEntry{Record: r, RecordedAt: info.ModTime()}, nil
+}
+
+func validExecProcessKey(key string) bool {
+	raw, err := hex.DecodeString(key)
+	return err == nil && len(raw) == 16 && key == strings.ToLower(key)
+}
+
+func (r ExecRecord) check() error {
+	switch {
+	case r.Schema != storeSchema:
+		return fmt.Errorf("unknown schema %d", r.Schema)
+	case strings.TrimSpace(r.Harness) == "":
+		return errors.New("the harness is required")
+	case r.Holder.PID <= 0 || r.Holder.ProcessStart == "" || r.StartUnix <= 0:
+		return errors.New("the process identity is required")
+	case !filepath.IsAbs(r.Root) || !filepath.IsAbs(r.BaseRoot):
+		return errors.New("both roots must be absolute")
+	case strings.TrimSpace(r.Me) == "" || strings.TrimSpace(r.RootID) == "" || strings.TrimSpace(r.BaseRootID) == "":
+		return errors.New("the handle and both root identity tokens are required")
+	}
+	return nil
+}
+
+func execProcessKey(r ExecRecord) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%d\x00%s\x00%s", r.Holder.PID, r.Holder.ProcessStart, r.Holder.BootID)))
+	return hex.EncodeToString(sum[:16])
+}
+
+func readExecCurrent(dir string, r ExecRecord, cur *execCurrentRecord) error {
+	_, err := readStrictJSON(filepath.Join(dir, "current", currentMarkerKey(r.Root, r.RootID, r.Me)+".json"), execLayout.maxBytes, nil, cur)
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	_, err = readStrictJSON(filepath.Join(dir, "current", legacyCurrentMarkerKey(r.RootID, r.Me)+".json"), execLayout.maxBytes, nil, cur)
+	return err
+}

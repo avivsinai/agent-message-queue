@@ -1,0 +1,307 @@
+package harnessidentity
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/amqhome"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
+)
+
+// ClaudeRecord is the AMQ identity bound to one Claude Code session.
+// ClaudeSession is the session's key (either a Claude session UUID or a host
+// application's chat id).
+type ClaudeRecord struct {
+	Schema        int    `json:"schema"`
+	ClaudeSession string `json:"claude_session"`
+	ConfigDir     string `json:"config_dir"`
+	Released      bool   `json:"released,omitempty"`
+	Identity
+}
+
+// ErrClaudeNone means no AMQ identity is bound to the Claude session: it was
+// never bound, or it released its binding.
+var ErrClaudeNone = errors.New("no AMQ identity is bound to this Claude session")
+
+// ClaudeHeldError means another Claude session that still runs holds the handle.
+type ClaudeHeldError struct{ ClaudeSession string }
+
+func (e *ClaudeHeldError) Error() string {
+	return fmt.Sprintf("Claude session %s holds this handle; release it there first", e.ClaudeSession)
+}
+
+// ClaudeUnreadableHolderError means the holder marker of a handle names a
+// session whose identity record cannot be read, so whether that session still
+// holds the handle is unknown.
+type ClaudeUnreadableHolderError struct {
+	ClaudeSession, Path string
+	Err                 error
+}
+
+func (e *ClaudeUnreadableHolderError) Error() string {
+	return fmt.Sprintf("the identity record %s of Claude session %s, which holds this handle, cannot be read: %v", e.Path, e.ClaudeSession, e.Err)
+}
+
+func (e *ClaudeUnreadableHolderError) Unwrap() error { return e.Err }
+
+var claudeHostSessionRe = regexp.MustCompile(`^local_[0-9a-f-]{8,72}$`)
+
+var claudeLayout = storeLayout{
+	name:     "claude-sessions",
+	subdirs:  []string{"sessions", "current"},
+	maxBytes: defaultMaxBytes,
+}
+
+type claudeCurrentRecord struct {
+	Schema        int    `json:"schema"`
+	ClaudeSession string `json:"claude_session"`
+}
+
+// ValidClaudeSession reports whether id has the shape of a Claude session key:
+// a Claude Code session id or the id a host application gives a chat.
+func ValidClaudeSession(id string) bool {
+	return lowercaseUUIDRe.MatchString(id) || ValidClaudeHostSession(id)
+}
+
+// ValidClaudeHostSession reports whether id has the shape of the id a host
+// application gives a chat.
+func ValidClaudeHostSession(id string) bool { return claudeHostSessionRe.MatchString(id) }
+
+// ClaudeSessionsDir is the sessions/ directory of the store below home's AMQ
+// home. It exists once any session was bound; a hook gate tests a file in it
+// before it starts amq.
+func ClaudeSessionsDir(home string) string {
+	return filepath.Join(amqhome.Under(home), claudeLayout.name, "sessions")
+}
+
+// ClaudeBind durably records r and makes r.ClaudeSession the holder of its
+// (root identity, handle) under the store lock.
+func ClaudeBind(r ClaudeRecord, holderRuns func(holder ClaudeRecord) bool) (replaced string, err error) {
+	r.Schema = storeSchema
+	r.Released = false
+	if err := r.check(); err != nil {
+		return "", err
+	}
+	dir, err := openStoreDir(claudeLayout, true)
+	if err != nil {
+		return "", err
+	}
+	err = lock.WithExclusiveFileLock(filepath.Join(dir, ".lock"), func() error {
+		if err := syncStoreDirs(dir, claudeLayout.subdirs, true); err != nil {
+			return err
+		}
+		key := currentMarkerKey(r.Root, r.RootID, r.Me)
+		other, err := claudeHeldBy(dir, key)
+		if err != nil {
+			return err
+		}
+		if other.ClaudeSession != "" && other.ClaudeSession != r.ClaudeSession {
+			if holderRuns(other) {
+				return &ClaudeHeldError{ClaudeSession: other.ClaudeSession}
+			}
+			replaced = other.ClaudeSession
+		}
+		var old ClaudeRecord
+		if _, err := readStrictJSON(claudeSessionPath(dir, r.ClaudeSession), claudeLayout.maxBytes, ErrClaudeNone, &old); err == nil &&
+			old.check() == nil && old.ClaudeSession == r.ClaudeSession && !old.Released &&
+			currentMarkerKey(old.Root, old.RootID, old.Me) != key {
+			if err := claudeClearHolder(dir, old); err != nil {
+				return err
+			}
+		}
+		if err := writeStrictJSON(dir, claudeLayout.name, filepath.Join("sessions", r.ClaudeSession+".json"), r, "record the Claude session identity"); err != nil {
+			return err
+		}
+		return claudeWriteHolder(dir, key, r.ClaudeSession)
+	})
+	if err != nil {
+		return "", err
+	}
+	return replaced, nil
+}
+
+// ClaudeRelease gives up the session's binding under the store lock.
+func ClaudeRelease(claudeSession, configDir string) (out ClaudeRecord, freed bool, err error) {
+	if !ValidClaudeSession(claudeSession) {
+		return ClaudeRecord{}, false, fmt.Errorf("%q is not a Claude session key", claudeSession)
+	}
+	dir, err := openStoreDir(claudeLayout, false)
+	if err != nil {
+		return ClaudeRecord{}, false, err
+	}
+	if dir == "" {
+		return ClaudeRecord{}, false, ErrClaudeNone
+	}
+	err = lock.WithExclusiveFileLock(filepath.Join(dir, ".lock"), func() error {
+		r, err := readClaudeSessionRecord(dir, claudeSession, configDir)
+		if err != nil {
+			return err
+		}
+		out = r
+		if r.Released {
+			return ErrClaudeNone
+		}
+		if err := syncStoreDirs(dir, claudeLayout.subdirs, true); err != nil {
+			return err
+		}
+		holder, err := claudeReadHolder(dir, currentMarkerKey(r.Root, r.RootID, r.Me))
+		if err != nil {
+			return err
+		}
+		if holder == claudeSession {
+			if err := claudeClearHolder(dir, r); err != nil {
+				return err
+			}
+			freed = true
+		}
+		released := r
+		released.Released = true
+		return writeStrictJSON(dir, claudeLayout.name, filepath.Join("sessions", released.ClaudeSession+".json"), released, "record the Claude session identity")
+	})
+	if err != nil && !errors.Is(err, ErrClaudeNone) {
+		return ClaudeRecord{}, false, err
+	}
+	return out, freed, err
+}
+
+// ClaudeHolder returns the session key that holds handle me in root/rootID.
+func ClaudeHolder(root, rootID, me string) (claudeSession string, ok bool, err error) {
+	dir, err := openStoreDir(claudeLayout, false)
+	if err != nil || dir == "" {
+		return "", false, err
+	}
+	holder, err := claudeHeldBy(dir, currentMarkerKey(root, rootID, me))
+	if err != nil || holder.ClaudeSession == "" {
+		return "", false, err
+	}
+	return holder.ClaudeSession, true, nil
+}
+
+// ClaudeLookup returns the identity bound to claudeSession under configDir.
+func ClaudeLookup(claudeSession, configDir string) (ClaudeRecord, error) {
+	if !ValidClaudeSession(claudeSession) {
+		return ClaudeRecord{}, fmt.Errorf("%q is not a Claude session key", claudeSession)
+	}
+	dir, err := openStoreDir(claudeLayout, false)
+	if err != nil {
+		return ClaudeRecord{}, err
+	}
+	if dir == "" {
+		return ClaudeRecord{}, ErrClaudeNone
+	}
+	r, err := readClaudeSessionRecord(dir, claudeSession, configDir)
+	if err != nil {
+		return ClaudeRecord{}, err
+	}
+	if r.Released {
+		return ClaudeRecord{}, ErrClaudeNone
+	}
+	var cur claudeCurrentRecord
+	if _, err := readStrictJSON(claudeCurrentPath(dir, currentMarkerKey(r.Root, r.RootID, r.Me)), claudeLayout.maxBytes, ErrClaudeNone, &cur); err != nil {
+		if errors.Is(err, ErrClaudeNone) {
+			return ClaudeRecord{}, fmt.Errorf("the Claude session %s has an identity record but no holder record for %s", claudeSession, r.Me)
+		}
+		return ClaudeRecord{}, err
+	}
+	if cur.ClaudeSession != claudeSession {
+		if !ValidClaudeSession(cur.ClaudeSession) {
+			return ClaudeRecord{}, fmt.Errorf("the binding of Claude session %s to handle %s in %s is not current; no session holds it", claudeSession, r.Me, r.Root)
+		}
+		return ClaudeRecord{}, fmt.Errorf("handle %s in %s is now held by Claude session %s; this session %s no longer carries that identity", r.Me, r.Root, cur.ClaudeSession, claudeSession)
+	}
+	return r, nil
+}
+
+func claudeHeldBy(dir, key string) (ClaudeRecord, error) {
+	holder, err := claudeReadHolder(dir, key)
+	if err != nil || holder == "" {
+		return ClaudeRecord{}, err
+	}
+	path := claudeSessionPath(dir, holder)
+	var r ClaudeRecord
+	_, err = readStrictJSON(path, claudeLayout.maxBytes, ErrClaudeNone, &r)
+	switch {
+	case errors.Is(err, ErrClaudeNone):
+		return ClaudeRecord{}, nil
+	case err == nil && r.check() != nil:
+		err = fmt.Errorf("invalid record: %v", r.check())
+	case err == nil && r.ClaudeSession != holder:
+		err = fmt.Errorf("the record names session %s", r.ClaudeSession)
+	}
+	if err != nil {
+		return ClaudeRecord{}, &ClaudeUnreadableHolderError{ClaudeSession: holder, Path: path, Err: err}
+	}
+	if r.Released || currentMarkerKey(r.Root, r.RootID, r.Me) != key {
+		return ClaudeRecord{}, nil
+	}
+	return r, nil
+}
+
+func readClaudeSessionRecord(dir, claudeSession, configDir string) (ClaudeRecord, error) {
+	var r ClaudeRecord
+	if _, err := readStrictJSON(claudeSessionPath(dir, claudeSession), claudeLayout.maxBytes, ErrClaudeNone, &r); err != nil {
+		return ClaudeRecord{}, err
+	}
+	if err := r.check(); err != nil {
+		return ClaudeRecord{}, fmt.Errorf("the identity record of Claude session %s is invalid: %v", claudeSession, err)
+	}
+	if r.ClaudeSession != claudeSession {
+		return ClaudeRecord{}, fmt.Errorf("the identity record of Claude session %s names session %s", claudeSession, r.ClaudeSession)
+	}
+	if resolvedPath(r.ConfigDir) != resolvedPath(configDir) {
+		return ClaudeRecord{}, fmt.Errorf("the Claude session %s was bound under config directory %s, not %s", claudeSession, r.ConfigDir, configDir)
+	}
+	return r, nil
+}
+
+func (r ClaudeRecord) check() error {
+	switch {
+	case r.Schema != storeSchema:
+		return fmt.Errorf("unknown schema %d", r.Schema)
+	case !ValidClaudeSession(r.ClaudeSession):
+		return fmt.Errorf("session %q is not a Claude session key", r.ClaudeSession)
+	case !filepath.IsAbs(r.ConfigDir) || !filepath.IsAbs(r.Root) || !filepath.IsAbs(r.BaseRoot):
+		return errors.New("the Claude config directory and both roots must be absolute")
+	case strings.TrimSpace(r.Me) == "" || strings.TrimSpace(r.RootID) == "" || strings.TrimSpace(r.BaseRootID) == "":
+		return errors.New("the handle and both root identity tokens are required")
+	}
+	return nil
+}
+
+func claudeReadHolder(dir, key string) (string, error) {
+	var cur claudeCurrentRecord
+	if _, err := readStrictJSON(claudeCurrentPath(dir, key), claudeLayout.maxBytes, ErrClaudeNone, &cur); err != nil {
+		if errors.Is(err, ErrClaudeNone) {
+			return "", nil
+		}
+		return "", err
+	}
+	if !ValidClaudeSession(cur.ClaudeSession) {
+		return "", nil
+	}
+	return cur.ClaudeSession, nil
+}
+
+func claudeWriteHolder(dir, key, session string) error {
+	return writeStrictJSON(dir, claudeLayout.name, filepath.Join("current", key+".json"), claudeCurrentRecord{Schema: storeSchema, ClaudeSession: session}, "record the holder of the handle")
+}
+
+func claudeClearHolder(dir string, r ClaudeRecord) error {
+	key := currentMarkerKey(r.Root, r.RootID, r.Me)
+	holder, err := claudeReadHolder(dir, key)
+	if err != nil || holder != r.ClaudeSession {
+		return err
+	}
+	return claudeWriteHolder(dir, key, "")
+}
+
+func claudeSessionPath(dir, session string) string {
+	return filepath.Join(dir, "sessions", session+".json")
+}
+
+func claudeCurrentPath(dir, key string) string {
+	return filepath.Join(dir, "current", key+".json")
+}

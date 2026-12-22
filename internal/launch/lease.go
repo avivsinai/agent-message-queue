@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
@@ -37,14 +38,7 @@ const (
 
 // HolderIdentity is the wake-lock idiom: pid plus kernel start token and boot
 // id. A lease is stale only when that holder is proven dead; unverified fails closed.
-type HolderIdentity struct {
-	PID          int    `json:"pid"`
-	ProcessStart string `json:"process_start,omitempty"`
-	BootID       string `json:"boot_id,omitempty"`
-	// PIDNamespace is the pid namespace the pid was read in (Linux); a pid
-	// means another process in another namespace.
-	PIDNamespace string `json:"pid_namespace,omitempty"`
-}
+type HolderIdentity = harnessidentity.HolderIdentity
 
 type leaseRecord struct {
 	Version     int            `json:"version"`

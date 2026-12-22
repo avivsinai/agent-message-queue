@@ -1,6 +1,6 @@
 //go:build windows
 
-package agyidentity
+package launch
 
 import (
 	"context"
@@ -9,22 +9,22 @@ import (
 	"os/exec"
 )
 
-type acquireStop struct{ liveProviderSignaled bool }
+type agyAcquireStop struct{ liveProviderSignaled bool }
 
-func validateAcquirePlatform() error {
+func validateAgyAcquirePlatform() error {
 	return fmt.Errorf("agy interactive identity acquisition is unsupported on Windows")
 }
 
-func configureAcquireProcess(cmd *exec.Cmd) {}
+func configureAgyAcquireProcess(cmd *exec.Cmd) {}
 
 // Windows lacks the established owned-group stop primitive used above. Refuse
 // at the acquisition boundary rather than pretend direct-PID termination is
 // an owned-tree lifetime proof. Capability probing exposes this refusal.
-func stopAcquireProcess(cmd *exec.Cmd) (acquireStop, error) {
-	return acquireStop{}, fmt.Errorf("agy interactive identity acquisition is available only on Unix process-group hosts")
+func stopAgyAcquireProcess(cmd *exec.Cmd) (agyAcquireStop, error) {
+	return agyAcquireStop{}, fmt.Errorf("agy interactive identity acquisition is available only on Unix process-group hosts")
 }
 
-func verifyAcquireStopped(_ context.Context, cmd *exec.Cmd) error {
+func verifyAgyAcquireStopped(_ context.Context, cmd *exec.Cmd) error {
 	return fmt.Errorf("agy interactive identity acquisition is unsupported on Windows")
 }
 

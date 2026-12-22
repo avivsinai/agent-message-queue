@@ -5,12 +5,12 @@ import (
 	"path/filepath"
 
 	usagefacts "github.com/avivsinai/agent-message-queue/internal/board/usage"
-	"github.com/avivsinai/agent-message-queue/internal/execidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
-type execRecordReader func([]execidentity.CurrentRoot) ([]execidentity.Entry, error)
+type execRecordReader func([]harnessidentity.ExecCurrentRoot) ([]harnessidentity.ExecEntry, error)
 type execHolderInspector func(launch.HolderIdentity) (launch.LeaseState, string)
 
 type teamAdmission struct {
@@ -25,7 +25,7 @@ type teamAdmission struct {
 // readTeamAdmission is the single admission decision used by publication and
 // live-cache validation. Coop process liveness is deliberately re-read.
 func readTeamAdmission(baseRoot, baseRootInput string, roster []RosterSession, records map[string]teamRecordFacts) teamAdmission {
-	return readTeamAdmissionWithSources(baseRoot, baseRootInput, roster, records, execidentity.ListCurrentFor, launch.InspectHolder)
+	return readTeamAdmissionWithSources(baseRoot, baseRootInput, roster, records, harnessidentity.ExecListCurrentFor, launch.InspectHolder)
 }
 
 func readTeamAdmissionWithSources(baseRoot, baseRootInput string, roster []RosterSession, records map[string]teamRecordFacts, read execRecordReader, inspect execHolderInspector) teamAdmission {
@@ -92,7 +92,7 @@ func coopExecAdmission(baseRoot, baseRootInput string, roster []RosterSession, r
 		handles           map[string]bool
 	}
 	var roots []rosterRoot
-	var selectors []execidentity.CurrentRoot
+	var selectors []harnessidentity.ExecCurrentRoot
 	for _, group := range roster {
 		if group.Session == "" || fsq.ValidateHandle(group.Session) != nil {
 			continue
@@ -115,12 +115,12 @@ func coopExecAdmission(baseRoot, baseRootInput string, roster []RosterSession, r
 		}
 		roots = append(roots, rosterRoot{session: group.Session, path: rootPath, id: rootID, handles: handles})
 		for _, spelling := range baseSpellings {
-			selectors = append(selectors, execidentity.CurrentRoot{Root: filepath.Join(spelling, group.Session), RootID: rootID, Handles: names})
+			selectors = append(selectors, harnessidentity.ExecCurrentRoot{Root: filepath.Join(spelling, group.Session), RootID: rootID, Handles: names})
 		}
 	}
 	entries, err := read(selectors)
 	if err != nil {
-		var readErr *execidentity.ReadError
+		var readErr *harnessidentity.ExecReadError
 		if errors.As(err, &readErr) && readErr.Kind != "" {
 			storeUnreadable = readErr.Kind
 		} else {

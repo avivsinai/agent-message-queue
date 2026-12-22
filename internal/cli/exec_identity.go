@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/avivsinai/agent-message-queue/internal/execidentity"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -32,7 +32,7 @@ func publishExecIdentity(harness string, env []string) error {
 	if err != nil {
 		return err
 	}
-	return execidentity.Publish(execidentity.Record{
+	return harnessidentity.ExecPublish(harnessidentity.ExecRecord{
 		Harness: harness, Holder: holder, StartUnix: start,
 		Root: id.Root, BaseRoot: id.BaseRoot, Session: id.Session,
 		Me: id.Me, RootID: id.RootID, BaseRootID: id.BaseRootID,

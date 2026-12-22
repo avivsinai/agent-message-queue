@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/execidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
@@ -532,7 +532,7 @@ func callerInTargetSession(session, pinnedSessionRoot string) bool {
 }
 
 func checkSeatReplaceCaller(root *fsq.DeliveryRoot, _ []string) (string, error) {
-	entries, err := execidentity.List()
+	entries, err := harnessidentity.ExecList()
 	if err != nil {
 		return "runtime_unverified", err
 	}
@@ -557,7 +557,7 @@ func checkSeatReplaceTargetVacant(root *fsq.DeliveryRoot, targetHandle string) (
 	if (wake.Exists || wake.Status != wakeLockMissing) && !wakeLockStaleFromProcessExamination(wake) {
 		return "wake_active_or_unverified", fmt.Errorf("inspect amq wake check --me %s: wake is %s (or pass --stop to retire a leftover wake)", targetHandle, wake.Status)
 	}
-	entries, err := execidentity.List()
+	entries, err := harnessidentity.ExecList()
 	if err != nil {
 		return "runtime_unverified", err
 	}

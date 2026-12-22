@@ -6,8 +6,8 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/execidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/pi"
 	"github.com/avivsinai/agent-message-queue/internal/wakelock"
@@ -115,7 +115,7 @@ func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeSta
 	case launch.ClaudeProvider:
 		start, err := launch.ProcessStartUnix(exec)
 		if err == nil {
-			id = (conversationSources{claudeDir: claudeConfigDir()}).claudeSessionID(execidentity.Record{Holder: exec, StartUnix: start})
+			id = (conversationSources{claudeDir: claudeConfigDir()}).claudeSessionID(harnessidentity.ExecRecord{Holder: exec, StartUnix: start})
 		}
 	}
 	if id == "" || id != ticket.ConversationID {
@@ -136,7 +136,7 @@ func checkDefaultTmuxExitedRuntime(ticket launch.ExecutionTicket) (string, error
 	if err != nil || rootID == "" {
 		return "", fmt.Errorf("session identity unavailable for %s", ticket.Handle)
 	}
-	entries, err := execidentity.List()
+	entries, err := harnessidentity.ExecList()
 	if err != nil {
 		return "", err
 	}
@@ -214,7 +214,7 @@ func defaultTmuxExecHolder(ticket launch.ExecutionTicket) (launch.HolderIdentity
 	if err != nil || rootID == "" {
 		return launch.HolderIdentity{}, managedExecObservation{reason: fmt.Sprintf("session identity unavailable for %s", ticket.Handle)}
 	}
-	entries, err := execidentity.List()
+	entries, err := harnessidentity.ExecList()
 	if err != nil {
 		return launch.HolderIdentity{}, managedExecObservation{reason: err.Error()}
 	}
