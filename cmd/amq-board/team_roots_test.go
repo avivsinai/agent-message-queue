@@ -93,6 +93,60 @@ func TestTeamRootsAddCreatesLegacyRoot(t *testing.T) {
 	}
 }
 
+// Review finding: every amq-board call repeated the retired-page migration warning.
+func TestTeamRootsAddMigratesRetiredPagesOnce(t *testing.T) {
+	home, repo := teamRootsFixture(t)
+	dir := filepath.Join(home, ".amq")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, board.ConfigFile)
+	body := `{"pages":["home","decisions","inbox"],"landing_view":"home","future":{"keep":true}}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := runTeamRootsCommand(t, validTeamRootsArgs(repo)...)
+	if code != 0 || stderr != "" {
+		t.Fatalf("roots add exit=%d stderr=%q", code, stderr)
+	}
+	notice := "Updated retired page IDs in " + path + "."
+	if strings.Count(stdout, notice) != 1 {
+		t.Fatalf("roots add output = %q, want one %q", stdout, notice)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]json.RawMessage
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatal(err)
+	}
+	if string(document["future"]) != `{"keep":true}` {
+		t.Fatalf("unknown field changed: %s", document["future"])
+	}
+	var pages []string
+	if err := json.Unmarshal(document["pages"], &pages); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(pages, ",") != "inbox" || string(document["landing_view"]) != `"inbox"` {
+		t.Fatalf("migrated page config = %s", data)
+	}
+	cfg, warnings := board.LoadConfig(path, "")
+	if len(warnings) != 0 || len(cfg.Board.TeamRoots) != 1 {
+		t.Fatalf("current reader: warnings=%v roots=%+v", warnings, cfg.Board.TeamRoots)
+	}
+
+	second := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", second).CombinedOutput(); err != nil {
+		t.Fatalf("second git init: %v: %s", err, out)
+	}
+	args := replaceTeamRootFlag(validTeamRootsArgs(second), "--name", "other")
+	code, stdout, stderr = runTeamRootsCommand(t, args...)
+	if code != 0 || strings.Contains(stdout+stderr, "retired page IDs") {
+		t.Fatalf("current config migration repeated: exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+}
+
 func TestTeamRootsAddKeepsOtherRootBytes(t *testing.T) {
 	home, repo := teamRootsFixture(t)
 	dir := filepath.Join(home, ".amq")

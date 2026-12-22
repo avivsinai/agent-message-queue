@@ -193,7 +193,7 @@ func TestLoadConfigTeamRootsAreUserOwned(t *testing.T) {
 	}
 }
 
-// A retired HTML page ID made the loader reject the whole page list.
+// Review finding: every amq-board call repeated the retired-page migration warning.
 func TestLoadConfigMapsRetiredPages(t *testing.T) {
 	for _, test := range []struct {
 		name, body, pages, landing string
@@ -208,7 +208,7 @@ func TestLoadConfigMapsRetiredPages(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg, warnings := LoadConfig(path, "")
-			if len(warnings) != 1 || !strings.Contains(warnings[0], "retired page IDs") {
+			if len(warnings) != 0 {
 				t.Fatalf("migration warnings = %v", warnings)
 			}
 			if strings.Join(cfg.Board.Pages, ",") != test.pages || cfg.Board.LandingView != test.landing || cfg.Board.RetroMail != test.mail {

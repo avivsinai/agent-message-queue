@@ -2150,7 +2150,9 @@ The optional `pages` and `landing_view` keys control the view registry. For exam
 renders only those three HTML pages, in that flat navigation order, and
 lands on Inbox. `landing_view` must name a listed HTML view. The `nav_layout`
 key is ignored as an unknown key, with no warning or stored behavior. Retired
-`pages` and `landing_view` IDs migrate with one warning per file: `home`,
+`pages` and `landing_view` IDs migrate silently while reading.
+`amq-board team roots add` writes the current IDs to the user file and prints
+one line when it changes them: `home`,
 `decisions`, and `requests` become `inbox`; `coders` and `floor` become `team`;
 `projects`, `roadmap`, and `history` become `flow`; `instructions` becomes
 `orders`; `models` becomes `cost`; `sources` becomes `status`. Duplicate mapped IDs are removed in their original
