@@ -8,6 +8,35 @@ the open, active copy. Zap transfers the AMQ queue and selected linked
 Git worktrees. Start fresh harness sessions on the receiving host.
 For a Git-only transfer, see [Worktree commands](#worktree-commands).
 
+### Carry a Pi conversation across the move
+
+Zap does not move a harness conversation; the steps below resume a Pi
+session on the receiving host. They work with stock Pi and need no adapter.
+
+1. Before the move, find the session file: read `session_file` from the
+   seat's `bridge.liveness` while Pi runs, or take the newest file for that
+   project in Pi's session folder. Then stop Pi.
+2. Move the environment as above and wait until it is active on the
+   destination host.
+3. Copy the session file over a private channel to a stable path outside
+   Pi's own session folder, mode `0600`, and compare the `sha256` on both
+   hosts so the copy is exact.
+4. In the destination worktree, fork it under a fresh session id:
+
+   ```sh
+   pi --fork /path/to/copied-session.jsonl --session-id "$(uuidgen)"
+   ```
+
+   The new session points to the copied file as its parent, so keep that
+   file. Re-running the same command refuses because the id already exists;
+   continue later with `pi --session-id <the-new-id>`.
+5. The way back is the same using the destination's new session file; the
+   old file on the first host stays as history.
+
+Warnings: the transcript can hold private text and old absolute paths, so
+screen it before sharing; finished tool calls do not run again on resume.
+Verified with stock Pi 1.11.0 between two homes on one machine.
+
 Use the same AMQ release on both hosts, with Git and your harness installed.
 [Homebrew](../../INSTALL.md) and the [release archives](../../.goreleaser.yaml)
 include `amq-zap` on macOS and Linux. The Windows archive omits it.
