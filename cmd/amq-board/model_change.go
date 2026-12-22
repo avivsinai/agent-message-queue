@@ -323,7 +323,7 @@ func modelReplacementOutcome(q board.AnswerRequest, raw []byte, cmdErr error) ow
 	}
 	switch replaced.Reason {
 	case "trust_state_unwritable":
-		return uncertain("The seat was replaced, but trust must be confirmed. Run amq launch from the project directory and confirm trust before retrying.")
+		return uncertain("Trust was not saved. Run amq launch from the project directory, confirm trust, then retry.")
 	case "stop_timed_out":
 		return uncertain("The seat stop timed out. Inspect the seat, then retry.")
 	case "declaration_rollback_required":

@@ -526,15 +526,15 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 		replacementTitle = boundedTitlePart(targetPlanned.plan.Handle)
 	}
 
+	if !writeSeatReplaceTrust(req, &r, false) {
+		return r
+	}
 	// Mark dispatch in the intent journal BEFORE invoking tmux new-window so a
 	// crash during or after creation cannot be mistaken for a pre-dispatch no-op
 	// even if an unmarked pane was moved outside the bound session.
 	journal.SeatOp.Dispatched = true
 	if err := WriteJournal(req.Root, lease, journal); err != nil {
 		r.refuse("journal_write_failed", err.Error())
-		return r
-	}
-	if !writeSeatReplaceTrust(req, &r, true) {
 		return r
 	}
 

@@ -77,6 +77,7 @@ type seatReplaceTrustApproval struct {
 	digest         string
 	previous       TrustRecord
 	previousFound  bool
+	previousLegacy bool
 	needsWrite     bool
 	writeAttempted bool
 	written        bool
@@ -188,7 +189,8 @@ func (r *SeatReplaceResult) declarationDispatched(req SeatReplaceRequest) bool {
 	if strings.HasSuffix(r.Reason, "_indeterminate") || strings.HasSuffix(r.Reason, "_partial") || strings.HasSuffix(r.Reason, "_unconfirmed") {
 		return true
 	}
-	if req.Root == nil || r.SeatGeneration == "" || r.declarationEdit.LaunchNonce != r.SeatGeneration {
+	if req.Root == nil || r.SeatGeneration == "" ||
+		(r.declarationEdit != nil && r.declarationEdit.LaunchNonce != r.SeatGeneration) {
 		return true
 	}
 	// A selected nonce precedes ticket staging. An older ticket is not evidence
@@ -307,15 +309,11 @@ func seatLeaseErrorRemedy(err error) string {
 func ReplaceSeat(req SeatReplaceRequest) SeatReplaceResult {
 	r := replaceSeat(req)
 	stateChanged := r.Reason == "seat_state_changed"
-	if stateChanged {
-		if err := restoreSeatReplaceTrust(req, &r); err != nil {
-			r.refuse("seat_rollback_conflict", err.Error())
-		}
-	}
 	declarationKept := r.ExitCode == 0
 	// The pane refused before dispatch and its prior ticket was restored; do
-	// not mistake that rollback for an indeterminate launch.
-	if r.declarationEdit != nil && r.declarationEdit.Written && !stateChanged && r.declarationDispatched(req) {
+	// not mistake that rollback for an indeterminate launch. A dispatched
+	// replacement keeps its declaration and confirmed trust.
+	if !stateChanged && r.SeatGeneration != "" && r.declarationDispatched(req) {
 		declarationKept = true
 	}
 	if declarationKept {
@@ -329,6 +327,9 @@ func ReplaceSeat(req SeatReplaceRequest) SeatReplaceResult {
 			}
 		}
 		return r
+	}
+	if err := restoreSeatReplaceTrust(req, &r); err != nil {
+		r.refuse("seat_rollback_conflict", err.Error())
 	}
 	if r.declarationEdit == nil || !r.declarationEdit.Written {
 		return r
@@ -1597,9 +1598,10 @@ func reloadAndVerifySeatAuth(req SeatReplaceRequest, seatNonce, freshDigest stri
 		return ProjectConfig{}, plannedAgent{}, "", "launch_authority_changed", errors.New("launch declaration or executable identities changed before apply; retry")
 	}
 	approval := r.trustApproval
-	currentTrust, trustFound, trustErr := readSeatReplaceTrustRecord(req.TrustStore)
+	currentTrust, trustFound, trustLegacy, trustErr := readSeatReplaceTrustRecord(req.TrustStore)
 	if trustErr != nil || approval == nil || approval.digest != reloadedDigest ||
-		trustFound != approval.previousFound || !reflect.DeepEqual(currentTrust, approval.previous) {
+		trustFound != approval.previousFound || trustLegacy != approval.previousLegacy ||
+		!reflect.DeepEqual(currentTrust, approval.previous) {
 		return ProjectConfig{}, plannedAgent{}, "", "untrusted_config_digest", errors.New("trust record changed before apply; retry")
 	}
 	if req.ModelEdit != nil && !req.ModelEdit.Written {
@@ -2683,7 +2685,7 @@ func restoreSeatReplaceTrust(req SeatReplaceRequest, r *SeatReplaceResult) error
 		return nil
 	}
 	var err error
-	if approval.previousFound {
+	if approval.previousFound && !approval.previousLegacy {
 		err = req.TrustStore.Replace(approval.previous)
 	} else {
 		err = req.TrustStore.remove()
@@ -2701,11 +2703,11 @@ func ensureSeatReplaceTrust(req SeatReplaceRequest, plan Plan, digest, amqPath, 
 	if req.TrustStore == nil {
 		return false, "untrusted_config_digest", nil
 	}
-	previous, previousFound, err := readSeatReplaceTrustRecord(req.TrustStore)
+	previous, previousFound, previousLegacy, err := readSeatReplaceTrustRecord(req.TrustStore)
 	if err != nil {
 		return false, "trust_state_unreadable", err
 	}
-	approval := &seatReplaceTrustApproval{digest: digest, previous: previous, previousFound: previousFound}
+	approval := &seatReplaceTrustApproval{digest: digest, previous: previous, previousFound: previousFound, previousLegacy: previousLegacy}
 	if previousFound && previous.SemanticDigest == digest {
 		r.trustApproval = approval
 		return true, "", nil
@@ -2739,18 +2741,18 @@ func ensureSeatReplaceTrust(req SeatReplaceRequest, plan Plan, digest, amqPath, 
 	return true, "", nil
 }
 
-func readSeatReplaceTrustRecord(store *TrustStore) (TrustRecord, bool, error) {
+func readSeatReplaceTrustRecord(store *TrustStore) (TrustRecord, bool, bool, error) {
 	if store == nil {
-		return TrustRecord{}, false, errors.New("missing trust store")
+		return TrustRecord{}, false, false, errors.New("missing trust store")
 	}
-	record, _, err := store.readWithLegacyFallback()
+	record, legacy, err := store.readWithLegacyFallback()
 	if errors.Is(err, os.ErrNotExist) {
-		return TrustRecord{}, false, nil
+		return TrustRecord{}, false, false, nil
 	}
 	if err != nil {
-		return TrustRecord{}, false, err
+		return TrustRecord{}, false, false, err
 	}
-	return record, true, nil
+	return record, true, legacy, nil
 }
 
 func isSeatReplaceDigestTrusted(store *TrustStore, digest string) (bool, error) {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -102,9 +103,79 @@ func TestReplaceSeatRefusalAfterDeclarationWriteRestoresDeclarationAndTrust(t *t
 }
 
 // Review finding: a pre-effect state refusal must restore the trust record
-// written at dispatch.
+// written at dispatch in its original session or project scope.
 func TestReplaceSeatStateChangeRestoresConfirmedTrust(t *testing.T) {
-	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	for _, scope := range []string{"session", "project", "none"} {
+		t.Run(scope, func(t *testing.T) {
+			f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+			path := filepath.Join(t.TempDir(), "launch.json")
+			data := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["claude","--model","old"]}]}`)
+			if err := os.WriteFile(path, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f.req.Config = mustParseProjectConfig(t, path)
+			f.req.DeclarationPath, f.req.Model = path, "new-model"
+			f.req.ReloadConfig = func() (ProjectConfig, error) { return ParseProjectConfig(path, data) }
+			previousDigest := testDigest('d')
+			var trustBefore []byte
+			switch scope {
+			case "session":
+				if err := f.req.TrustStore.Replace(TrustRecord{SemanticDigest: previousDigest}); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				trustBefore, err = os.ReadFile(f.req.TrustStore.Path())
+				if err != nil {
+					t.Fatal(err)
+				}
+			case "project":
+				projectTrust, err := OpenTrustStore(f.req.TrustStore.stateDir, f.req.ProjectRoot)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := projectTrust.Replace(TrustRecord{SemanticDigest: previousDigest}); err != nil {
+					t.Fatal(err)
+				}
+				if _, trusted, err := f.req.TrustStore.loadForDigests(testDigest('e'), previousDigest); err != nil || !trusted {
+					t.Fatalf("project grant before rollback: trusted=%t err=%v", trusted, err)
+				}
+			}
+			f.onRespawn = func(string, string) string { return "refused" }
+			result := ReplaceSeat(f.req)
+			if result.ExitCode != 6 || result.Reason != "seat_state_changed" {
+				t.Fatalf("state-change refusal = %+v", result)
+			}
+			declarationAfter, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(declarationAfter, data) {
+				t.Fatalf("declaration changed after state refusal\nbefore: %s\nafter:  %s", data, declarationAfter)
+			}
+			if scope == "session" {
+				trustAfter, err := os.ReadFile(f.req.TrustStore.Path())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(trustAfter, trustBefore) {
+					t.Fatalf("trust record changed after state refusal\nbefore: %s\nafter:  %s", trustBefore, trustAfter)
+				}
+			} else if _, err := os.Stat(f.req.TrustStore.Path()); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("session trust exists after %s-scope rollback: %v", scope, err)
+			}
+			if scope == "project" {
+				if _, trusted, err := f.req.TrustStore.loadForDigests(testDigest('e'), previousDigest); err != nil || !trusted {
+					t.Fatalf("project grant after rollback: trusted=%t err=%v", trusted, err)
+				}
+			}
+		})
+	}
+}
+
+// Review finding: a trust write failure was marked dispatched, which kept the
+// declaration and claimed that the seat was replaced before any terminal action.
+func TestReplaceSeatTrustWriteFailurePrecedesDispatch(t *testing.T) {
+	f := newPathBSeatFixture(t, false)
 	path := filepath.Join(t.TempDir(), "launch.json")
 	data := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["claude","--model","old"]}]}`)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
@@ -113,30 +184,35 @@ func TestReplaceSeatStateChangeRestoresConfirmedTrust(t *testing.T) {
 	f.req.Config = mustParseProjectConfig(t, path)
 	f.req.DeclarationPath, f.req.Model = path, "new-model"
 	f.req.ReloadConfig = func() (ProjectConfig, error) { return ParseProjectConfig(path, data) }
-	if err := f.req.TrustStore.Replace(TrustRecord{SemanticDigest: testDigest('d')}); err != nil {
+	blockedTrustDir := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(blockedTrustDir, []byte("block trust writes"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	trustBefore, err := os.ReadFile(f.req.TrustStore.Path())
+	f.req.CrashHook = func(stage string) error {
+		if stage == "seat_pathb_staged" {
+			f.req.TrustStore.dir = blockedTrustDir
+		}
+		return nil
+	}
+	result := ReplaceSeat(f.req)
+	if result.ExitCode != 6 || result.Reason != "trust_state_unwritable" || len(f.created) != 0 {
+		t.Fatalf("trust write refusal = %+v created=%v", result, f.created)
+	}
+	journal, err := LoadJournal(f.req.Root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.onRespawn = func(string, string) string { return "refused" }
-	result := ReplaceSeat(f.req)
-	if result.ExitCode != 6 || result.Reason != "seat_state_changed" {
-		t.Fatalf("state-change refusal = %+v", result)
+	if journal.SeatOp == nil || journal.SeatOp.Dispatched {
+		t.Fatalf("trust write failure was dispatched: %+v", journal.SeatOp)
 	}
 	declarationAfter, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(declarationAfter, data) {
-		t.Fatalf("declaration changed after state refusal\nbefore: %s\nafter:  %s", data, declarationAfter)
+		t.Fatalf("declaration changed after trust write refusal\nbefore: %s\nafter:  %s", data, declarationAfter)
 	}
-	trustAfter, err := os.ReadFile(f.req.TrustStore.Path())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(trustAfter, trustBefore) {
-		t.Fatalf("trust record changed after state refusal\nbefore: %s\nafter:  %s", trustBefore, trustAfter)
+	if remedy := seatRemedy(result); strings.Contains(remedy, "seat was replaced") {
+		t.Fatalf("pre-dispatch remedy claims replacement: %s", remedy)
 	}
 }

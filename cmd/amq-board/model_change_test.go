@@ -100,6 +100,8 @@ func TestModelReplacementOutcome(t *testing.T) {
 	stoppedRefusal.Target.StopState = "stopped"
 	trustWriteFailed := result("trust_state_unwritable")
 	trustWriteFailed.Target.StopState = "stopped"
+	trustWriteFailed.SeatGeneration = success.SeatGeneration
+	trustWriteFailed.DeclarationReplaced = true
 	recoveryTrustRefusal := result("untrusted_config_digest")
 	recoveryTrustRefusal.SeatGeneration = "replacement-generation"
 	type outcomeCase struct {
@@ -133,7 +135,7 @@ func TestModelReplacementOutcome(t *testing.T) {
 		{name: "trust confirmation before stop", result: result("untrusted_config_digest"), wantState: board.OwnerActionRefused, wantTerminal: true, wantCommit: true,
 			wantReason: "This change needs trust confirmation in a terminal. From the project directory, run `amq launch seat replace --session source --handle source-1 --model fast --keep-conversation --stop --wait 15s`"},
 		{name: "trust write after replacement", result: trustWriteFailed, wantIndeterminate: true,
-			wantReason: "The seat was replaced, but trust must be confirmed. Run amq launch from the project directory and confirm trust before retrying."},
+			wantReason: "Trust was not saved. Run amq launch from the project directory, confirm trust, then retry."},
 		{name: "trust change during recovery", result: recoveryTrustRefusal, wantIndeterminate: true, wantReason: uncertainText},
 		{name: "stop preconditions", result: result("stop_preconditions_unproven"), wantState: board.OwnerActionRefused, wantTerminal: true, wantCommit: true,
 			wantReason: "This live seat cannot change model yet. Exit the seat, then retry."},

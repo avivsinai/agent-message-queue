@@ -730,12 +730,12 @@ func replaceCmuxSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplac
 		return r
 	}
 
+	if !writeSeatReplaceTrust(req, &r, false) {
+		return r
+	}
 	journal.SeatOp.Dispatched = true
 	if err := WriteJournal(req.Root, lease, journal); err != nil {
 		r.refuse("journal_write_failed", err.Error())
-		return r
-	}
-	if !writeSeatReplaceTrust(req, &r, true) {
 		return r
 	}
 	if err := callCrashHook(req.CrashHook, "seat_cmux_dispatched"); err != nil {
