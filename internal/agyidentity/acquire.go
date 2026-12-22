@@ -104,7 +104,7 @@ func acquire(ctx context.Context, executable, cwd string, stderrOutput io.Writer
 	inspectCtx, cancel := boundedAgyCleanupContext()
 	defer cancel()
 	inspectErr := verifyAcquireStopped(inspectCtx, cmd)
-	if ctxErr := ctx.Err(); ctxErr != nil && read == nil {
+	if ctxErr := ctx.Err(); ctxErr != nil && (read == nil || read.err != nil) {
 		var cleanupErr error
 		if stopErr != nil {
 			cleanupErr = acquisitionCleanupError{error: stopErr}

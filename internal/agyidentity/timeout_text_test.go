@@ -15,6 +15,24 @@ import (
 	"time"
 )
 
+// expiringContext reports a deadline when done closes, so the fixture needs
+// no wall clock to exercise acquisition's deadline error path.
+type expiringContext struct {
+	context.Context
+	done chan struct{}
+}
+
+func (c expiringContext) Done() <-chan struct{} { return c.done }
+
+func (c expiringContext) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 func TestAcquireDeadlineNamesConversationHandshake(t *testing.T) {
 	dir := t.TempDir()
 	ready := filepath.Join(dir, "diagnostic-ready")
@@ -23,20 +41,20 @@ func TestAcquireDeadlineNamesConversationHandshake(t *testing.T) {
 : > "$AMQ_TEST_DIAGNOSTIC_READY"
 exec /bin/sleep 30`)
 	var pane bytes.Buffer
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+	done := make(chan struct{})
+	ctx := expiringContext{Context: t.Context(), done: done}
 	acquired := make(chan error, 1)
 	go func() {
 		_, err := Acquire(ctx, provider, dir, &pane)
 		acquired <- err
 	}()
 	waitForFixtureMarker(t, ready)
-	cancel()
+	close(done)
 	err := <-acquired
-	if !errors.Is(err, context.Canceled) {
+	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Acquire error = %v", err)
 	}
-	err = AcquisitionDeadlineError(15*time.Second, WaitingForConversation(context.DeadlineExceeded))
+	err = AcquisitionDeadlineError(15*time.Second, WaitingForConversation(err))
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("refusal lost its deadline error chain")
 	}
@@ -133,7 +151,7 @@ func TestAcquireErrorDoesNotWaitForEscapedStderrDescendant(t *testing.T) {
 	ready := filepath.Join(dir, "ready")
 	exited := filepath.Join(dir, "holder-exited")
 	release := filepath.Join(dir, "release-holder")
-	provider := acquireTestFixture(t, `printf 'Authentication required\n' >&2
+	provider := acquireTestFixture(t, `printf 'Authentication required' >&2
 "$AMQ_TEST_HELPER" -test.run '^TestAcquireEscapedProviderHelper$'
 while [ ! -e "$AMQ_TEST_HELPER_READY" ]; do /bin/sleep 0.01; done
 exit 23`)
@@ -146,7 +164,14 @@ exit 23`)
 	t.Setenv("AMQ_TEST_HELPER_READY", ready)
 	t.Setenv("AMQ_TEST_HELPER_EXITED", exited)
 	t.Setenv("AMQ_TEST_HELPER_RELEASE", release)
-	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o600) })
+	t.Cleanup(func() {
+		if err := os.WriteFile(release, nil, 0o600); err != nil {
+			t.Error(err)
+		}
+		if _, err := os.Stat(ready); err == nil {
+			waitForFixtureMarker(t, exited)
+		}
+	})
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	var pane bytes.Buffer
@@ -159,9 +184,6 @@ exit 23`)
 	}
 	if pane.String() != "Google CLI said: Authentication required\n" {
 		t.Fatalf("pane diagnostic = %q", pane.String())
-	}
-	if err := os.WriteFile(release, nil, 0o600); err != nil {
-		t.Fatal(err)
 	}
 }
 

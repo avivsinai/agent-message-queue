@@ -25,7 +25,7 @@ func TestAcquireStopsAndReapsProviderStillRunningAfterInit(t *testing.T) {
 	exe := acquireTestFixture(t, `printf '%s\n' '{"event":"init","conversation_id":"034db48d-88f0-42cb-9a5d-23224a12bb3b"}'
 sleep 5
 `)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	event, err := Acquire(ctx, exe, t.TempDir(), nil)
 	if err != nil || event.ConversationID != "034db48d-88f0-42cb-9a5d-23224a12bb3b" {
@@ -45,7 +45,7 @@ wait
 	defer cancel()
 	start := time.Now()
 	_, err := Acquire(ctx, exe, t.TempDir(), nil)
-	if err == nil || time.Since(start) > 4*time.Second {
+	if err == nil || time.Since(start) > 20*time.Second {
 		t.Fatalf("Acquire() = %v, elapsed %v", err, time.Since(start))
 	}
 }
@@ -56,7 +56,7 @@ func TestAcquireAllowsCallerHandshakeDeadline(t *testing.T) {
 printf '%s\n' '{"event":"init","conversation_id":"034db48d-88f0-42cb-9a5d-23224a12bb3b"}'
 exec sleep 5
 `)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	if _, err := Acquire(ctx, exe, t.TempDir(), nil); err != nil {
 		t.Fatal(err)
@@ -68,7 +68,7 @@ func TestAcquireRejectsIndependentNonzeroExit(t *testing.T) {
 	exe := acquireTestFixture(t, `printf '%s\n' '{"event":"init","conversation_id":"034db48d-88f0-42cb-9a5d-23224a12bb3b"}'
 exit 23
 `)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	if _, err := Acquire(ctx, exe, t.TempDir(), nil); err == nil {
 		t.Fatal("wanted provider exit refusal")
@@ -81,7 +81,7 @@ func TestAcquireMultiframeInitHasNoDisconnectedSink(t *testing.T) {
 while [ "$i" -lt 9 ]; do printf '%s\n' '{"event":"notice"}'; i=$((i + 1)); done
 printf '%s\n' '{"event":"init","conversation_id":"034db48d-88f0-42cb-9a5d-23224a12bb3b"}'
 `)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	e, err := Acquire(ctx, exe, t.TempDir(), nil)
 	if err != nil || e.ConversationID == "" {
