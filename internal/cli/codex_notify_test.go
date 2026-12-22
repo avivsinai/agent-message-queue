@@ -202,13 +202,11 @@ func seedCodexNotifyCLIWithOptions(t *testing.T, providerVersion string, options
 		targetArgv = []string{provider, "resume", "-c", "notify=" + string(encoded), options.conversationID}
 		dynamicArgv = []launch.DynamicArg{{Index: 4, Kind: launch.DynamicArgConversationID}}
 	}
+	// Production's committed execution environment never carries HOME or
+	// CODEX_HOME for Codex: the adapter admits only a fixed safe set, so the
+	// ticket leaves TargetEnv empty. The provider home comes from the process
+	// environment (see codexRecoveryHome), which the recovery fixtures set.
 	var targetEnv map[string]string
-	if options.home != "" {
-		targetEnv = map[string]string{"HOME": filepath.Dir(options.home)}
-		if !options.defaultHome {
-			targetEnv["CODEX_HOME"] = options.home
-		}
-	}
 	ticket, err := launch.NewExecutionTicket(launch.ExecutionTicketRequest{
 		Handle: "codex", LaunchNonce: nonce, Mode: launch.AdapterModeCapture, Provider: launch.CodexProvider,
 		ProviderVersion: providerVersion, Backend: launch.CommandsBackendName, Profile: launch.CommandsProfile().Identity(),

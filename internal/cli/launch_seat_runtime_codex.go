@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
-	"sort"
 	"strings"
 
-	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/codex"
 	"github.com/avivsinai/agent-message-queue/internal/writerlock"
@@ -35,21 +35,20 @@ func canonicalCodexRecoveryPath(path string) (string, error) {
 	return filepath.Abs(resolved)
 }
 
-func codexRecoveryHome(ticket launch.ExecutionTicket) (string, error) {
-	home := ticket.TargetEnv["CODEX_HOME"]
-	if home == "" {
-		home = filepath.Join(ticket.TargetEnv["HOME"], ".codex")
+// codexRecoveryHome resolves the provider home from the environment AMQ runs
+// in ($CODEX_HOME or $HOME/.codex), matching where the Codex identity record
+// was published. The committed execution environment (ticket.TargetEnv) never
+// carries HOME or CODEX_HOME for Codex: the adapter admits only a fixed safe
+// set. The identity record written at notify time is the authority; the proof
+// requires its recorded home to equal this path. Note the respawned Codex
+// takes the environment of the tmux pane, not of `amq launch`; the rollout
+// proof after respawn catches any mismatch.
+func codexRecoveryHome() (string, error) {
+	home, err := harness.UserCodexHome()
+	if err != nil {
+		return "", err
 	}
 	return canonicalCodexRecoveryPath(home)
-}
-
-func codexRecoveryEnvironment(ticket launch.ExecutionTicket) []string {
-	env := make([]string, 0, len(ticket.TargetEnv))
-	for key, value := range ticket.TargetEnv {
-		env = append(env, key+"="+value)
-	}
-	sort.Strings(env)
-	return env
 }
 
 func loadCodexRecoveryProof(ticket launch.ExecutionTicket, closed bool) (codexRecoveryProof, error) {
@@ -74,7 +73,11 @@ func loadCodexRecoveryProof(ticket launch.ExecutionTicket, closed bool) (codexRe
 	if err != nil || record.State != launch.CaptureReady || record.Handle != ticket.Handle || record.Identity.Provider != launch.CodexProvider {
 		return proof, errors.New("saved Codex conversation does not match the ticket")
 	}
-	if closed && record.LaunchNonce != ticket.LaunchNonce {
+	// A fresh closed seat must be the same launch generation as its saved
+	// record. A resumed seat keeps the original record's launch nonce while the
+	// ticket carries a new one, so the generation check applies only to a fresh
+	// ticket; a resume binds by exact conversation id and identity record below.
+	if closed && ticket.ConversationID == "" && record.LaunchNonce != ticket.LaunchNonce {
 		return proof, errors.New("saved Codex conversation is from another launch generation")
 	}
 	capture, err := launch.ReadConversationCapture(root, record)
@@ -90,11 +93,11 @@ func loadCodexRecoveryProof(ticket launch.ExecutionTicket, closed bool) (codexRe
 	} else if record.Identity.ID != conversationID {
 		return proof, errors.New("saved Codex conversation does not match the ticket")
 	}
-	home, err := codexRecoveryHome(ticket)
+	home, err := codexRecoveryHome()
 	if err != nil {
-		return proof, fmt.Errorf("resolve declared CODEX_HOME: %w", err)
+		return proof, fmt.Errorf("resolve CODEX_HOME: %w", err)
 	}
-	identityRecord, err := codexidentity.Lookup(conversationID, home)
+	identityRecord, err := harnessidentity.CodexLookup(conversationID, home)
 	if err != nil || identityRecord.Me != ticket.Handle || identityRecord.Thread != conversationID || !fsq.SamePersistedTreeIdentity(identityRecord.RootID, liveRootID) {
 		return proof, errors.New("codex identity record does not match this seat")
 	}
@@ -110,15 +113,17 @@ func loadCodexRecoveryProof(ticket launch.ExecutionTicket, closed bool) (codexRe
 	if err != nil || ticket.CwdIdentity != "" && !fsq.SamePersistedTreeIdentity(ticket.CwdIdentity, cwdIdentity) {
 		return proof, errors.New("ticket working directory identity changed")
 	}
-	argv, err := launch.ResolveExecutionArgv(ticket, codexRecoveryEnvironment(ticket))
-	if err != nil {
-		return proof, fmt.Errorf("resolve Codex resume argv: %w", err)
-	}
-	if len(argv) == 0 {
-		return proof, errors.New("codex argv does not match the ticket")
-	}
 	if err := launch.ValidateProviderExecutable(ticket); err != nil {
 		return proof, err
+	}
+	// Read the ticket's committed argv directly rather than resolving it: the
+	// AM_* identity slots fill from the environment of whoever runs `amq
+	// launch`, which this proof must not depend on. For a resume, argv[1] is
+	// "resume" and exactly one conversation-id slot carries the saved id; for a
+	// fresh ticket neither is present.
+	argv := ticket.TargetArgv
+	if len(argv) == 0 {
+		return proof, errors.New("codex argv does not match the ticket")
 	}
 	conversationSlots := 0
 	for _, dynamic := range ticket.DynamicArgv {

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	amqlock "github.com/avivsinai/agent-message-queue/internal/lock"
 )
@@ -46,6 +46,10 @@ type codexRecoverySeed struct {
 	rolloutCwd            string
 	defaultHome           bool
 	providerSymlink       bool
+	// homeSymlink, when set, publishes the identity record with this unresolved
+	// symlink path and points CODEX_HOME at it, while the real files live in
+	// home. The proof must canonicalize both sides and still find the record.
+	homeSymlink string
 }
 
 func newCodexRecoveryHome(t *testing.T) string {
@@ -74,6 +78,16 @@ func newCodexRecoveryTicket(t *testing.T, seed codexRecoverySeed) (launch.Execut
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The provider home reaches the proof through the process environment, as
+	// production's spawn inherits it. Mirror that here instead of TargetEnv.
+	if seed.defaultHome {
+		t.Setenv("CODEX_HOME", "")
+		t.Setenv("HOME", filepath.Dir(seed.home))
+	} else if seed.homeSymlink != "" {
+		t.Setenv("CODEX_HOME", seed.homeSymlink)
+	} else {
+		t.Setenv("CODEX_HOME", seed.home)
+	}
 	if ticket.State != launch.ExecutionSpawnAttempted || ticket.ProviderProcess == nil {
 		t.Fatalf("PrepareExecution did not persist the real embedded state: state=%s provider=%+v", ticket.State, ticket.ProviderProcess)
 	}
@@ -89,7 +103,11 @@ func newCodexRecoveryTicket(t *testing.T, seed codexRecoverySeed) (launch.Execut
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := codexidentity.Publish(codexidentity.Record{Thread: codexRecoveryThread, CodexHome: seed.home, Root: session, BaseRoot: session, Me: "codex", RootID: rootID, BaseRootID: rootID}); err != nil {
+	recordHome := seed.home
+	if seed.homeSymlink != "" {
+		recordHome = seed.homeSymlink
+	}
+	if err := harnessidentity.CodexPublish(harnessidentity.CodexRecord{Thread: codexRecoveryThread, CodexHome: recordHome, Root: session, BaseRoot: session, Me: "codex", RootID: rootID, BaseRootID: rootID}); err != nil {
 		t.Fatal(err)
 	}
 	ticket.RecoverExitedSeat = true
@@ -147,11 +165,15 @@ func TestCodexEmbeddedRecoveryProof(t *testing.T) {
 	if err := proveCodexExited(closed); err != nil {
 		t.Fatalf("fresh closed-seat proof: %v", err)
 	}
+	// The default-home case reads $HOME/.codex with CODEX_HOME unset. Set the
+	// environment immediately before the proof call, since it is process-global.
 	defaultClosed, _, _ := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "78787878-7878-4787-8787-787878787878", home: home, defaultHome: true})
-	t.Setenv("CODEX_HOME", t.TempDir())
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("HOME", filepath.Dir(home))
 	if err := proveCodexExited(defaultClosed); err != nil {
 		t.Fatalf("default CODEX_HOME proof: %v", err)
 	}
+	t.Setenv("CODEX_HOME", home)
 	holdCodexRecoveryLock(t, home, func() error {
 		if err := proveCodexExited(closed); err == nil {
 			t.Fatal("closed-seat proof accepted another live writer")
@@ -163,6 +185,7 @@ func TestCodexEmbeddedRecoveryProof(t *testing.T) {
 	replacement, _, rolloutPath := newCodexRecoveryTicket(t, codexRecoverySeed{
 		nonce: "79797979-7979-4797-9797-797979797979", conversationID: codexRecoveryThread, home: replacementHome,
 	})
+	t.Setenv("CODEX_HOME", replacementHome)
 	if err := proveCodexExited(replacement); err != nil {
 		t.Fatalf("resumed closed-seat proof: %v", err)
 	}
@@ -178,6 +201,20 @@ func TestCodexEmbeddedRecoveryProof(t *testing.T) {
 		}
 		return nil
 	})
+
+	// ~/.codex can be a symlink. A record written with the unresolved symlink
+	// path must still be found: the proof canonicalizes both the environment
+	// home and the recorded home before comparing them.
+	symlinkTarget := newCodexRecoveryHome(t)
+	symlinkHome := filepath.Join(t.TempDir(), "codex-home-link")
+	if err := os.Symlink(symlinkTarget, symlinkHome); err != nil {
+		t.Fatal(err)
+	}
+	symlinked, _, _ := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "78787878-7878-4787-8787-787878787878", home: symlinkTarget, homeSymlink: symlinkHome})
+	t.Setenv("CODEX_HOME", symlinkHome)
+	if err := proveCodexExited(symlinked); err != nil {
+		t.Fatalf("symlinked CODEX_HOME proof: %v", err)
+	}
 }
 
 // Review finding: The managed Codex recovery design requires changed homes, working directories, generations, and execution shapes to fail closed.
@@ -192,8 +229,11 @@ func TestCodexRecoveryRefusesChangedProof(t *testing.T) {
 		}
 	})
 	t.Run("wrong home", func(t *testing.T) {
+		// The identity record keeps the home it was written with; the process
+		// runs with a different CODEX_HOME, so the proof must refuse.
 		home := newCodexRecoveryHome(t)
-		closed, _, _ := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "78787878-7878-4787-8787-787878787878", home: home, declaredHome: newCodexRecoveryHome(t)})
+		closed, _, _ := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "78787878-7878-4787-8787-787878787878", home: home})
+		t.Setenv("CODEX_HOME", newCodexRecoveryHome(t))
 		if err := proveCodexExited(closed); err == nil {
 			t.Fatal("changed CODEX_HOME passed")
 		}
