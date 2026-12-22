@@ -1,6 +1,7 @@
 package collect
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -86,33 +87,51 @@ func TestHistoryRebuildRetainsSavedTotalsAndReadsLiveAppend(t *testing.T) {
 	if baseline != 120 {
 		t.Fatalf("initial total = %d, want 120", baseline)
 	}
-	live, err := os.OpenFile(paths[2], os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := live.WriteString(historyCursorFixture("new-live")); err != nil {
-		t.Fatal(err)
-	}
-	if err := live.Close(); err != nil {
-		t.Fatal(err)
+	for i, path := range paths {
+		live, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := live.WriteString(historyCursorFixture(fmt.Sprintf("new-live-%d", i))); err != nil {
+			t.Fatal(err)
+		}
+		if err := live.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	decoder.fingerprint = "new"
+	decoder.oldRows = 0
 	now = now.Add(2 * time.Minute)
 	config.Bytes = 1
-	for pass := 0; pass < 6; pass++ {
+	run()
+	if got := total(); got < baseline {
+		t.Fatalf("first rebuild pass lowered saved total from %d to %d", baseline, got)
+	}
+	if got := total(); got != baseline+3 {
+		t.Fatalf("live append total = %d, want %d", got, baseline+3)
+	}
+	if decoder.oldRows != 40 {
+		t.Fatalf("first rebuild pass decoded %d old rows, want 40", decoder.oldRows)
+	}
+	for pass := 1; pass < 6; pass++ {
 		run()
 		if got := total(); got < baseline {
 			t.Fatalf("pass %d lowered saved total from %d to %d", pass+1, baseline, got)
 		}
-		if pass == 0 {
-			if got := total(); got != baseline+1 {
-				t.Fatalf("live append total = %d, want %d", got, baseline+1)
+		allNew := true
+		for _, path := range paths {
+			record, _, err := history.LoadRecord(path)
+			if err != nil || record.Fingerprint != "new" || len(record.Rows) != 41 {
+				allNew = false
 			}
+		}
+		if allNew {
+			break
 		}
 	}
 	for i, path := range paths[:2] {
 		record, _, err := history.LoadRecord(path)
-		if err != nil || record.Fingerprint != "new" || len(record.Rows) != 40 {
+		if err != nil || record.Fingerprint != "new" || len(record.Rows) != 41 {
 			t.Fatalf("rebuild %d did not converge: fingerprint=%q rows=%d err=%v", i, record.Fingerprint, len(record.Rows), err)
 		}
 	}
@@ -120,8 +139,11 @@ func TestHistoryRebuildRetainsSavedTotalsAndReadsLiveAppend(t *testing.T) {
 	if err != nil || len(record.Rows) != 41 || record.Fingerprint != "new" {
 		t.Fatalf("live append did not settle: fingerprint=%q rows=%d err=%v", record.Fingerprint, len(record.Rows), err)
 	}
-	if got := total(); got != baseline+1 {
-		t.Fatalf("final total = %d, want %d", got, baseline+1)
+	if got := total(); got != baseline+3 {
+		t.Fatalf("final total = %d, want %d", got, baseline+3)
+	}
+	if decoder.oldRows != 120 {
+		t.Fatalf("converged rebuild decoded %d old rows, want 120", decoder.oldRows)
 	}
 }
 
@@ -132,9 +154,17 @@ func claudeRebuildHeader() string {
 type historyFingerprintDecoder struct {
 	edge.HistoryDecoder
 	fingerprint string
+	oldRows     int
 }
 
 func (d *historyFingerprintDecoder) Fingerprint(string) string { return d.fingerprint }
+
+func (d *historyFingerprintDecoder) DecodeClaude(raw []byte) (edge.HistoryLine, bool) {
+	if bytes.Contains(raw, []byte("request-old-")) {
+		d.oldRows++
+	}
+	return d.HistoryDecoder.DecodeClaude(raw)
+}
 
 func TestHistoryLateRebuildRetainsSavedRowsUntilCovered(t *testing.T) {
 	for _, kind := range []string{"header", "boundary"} {
