@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/cmd/amq-board/internal/dirwatch"
 	"github.com/avivsinai/agent-message-queue/internal/board"
-	"github.com/avivsinai/agent-message-queue/internal/dirwatch"
 )
 
 // Fleet regression: an overflow after a partial publication must reopen the

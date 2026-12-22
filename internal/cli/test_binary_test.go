@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -47,37 +46,42 @@ var (
 func sharedTestAMQ(t *testing.T) string {
 	t.Helper()
 	sharedTestAMQOnce.Do(func() {
-		repo, err := cliTestRepoRoot()
-		if err != nil {
-			sharedTestAMQErr = err
-			return
-		}
 		sharedTestAMQPath = filepath.Join(cliSecureTempRoot, "shared-amq")
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, "go", "build", "-o", sharedTestAMQPath, "./cmd/amq")
-		cmd.Dir = repo
-		cmd.Env = cliTestBuildEnv
-		output, err := cmd.CombinedOutput()
-		if ctx.Err() != nil {
-			sharedTestAMQErr = fmt.Errorf("build shared test amq timed out: %w\n%s", ctx.Err(), output)
-			return
-		}
-		if err != nil {
-			sharedTestAMQErr = fmt.Errorf("build shared test amq: %w\n%s", err, output)
-			return
-		}
-		sharedTestAMQErr = errors.New("sign shared test amq did not complete")
-		signTestAMQ(t, sharedTestAMQPath)
-		sharedTestAMQErr = nil
-		if err := os.Chmod(sharedTestAMQPath, 0o555); err != nil {
-			sharedTestAMQErr = fmt.Errorf("make shared test amq read-only: %w", err)
-		}
+		buildSharedTestBinary(t, sharedTestAMQPath, "./cmd/amq", &sharedTestAMQErr)
 	})
 	if sharedTestAMQErr != nil {
 		t.Fatal(sharedTestAMQErr)
 	}
 	return sharedTestAMQPath
+}
+
+func buildSharedTestBinary(t *testing.T, destination, pkg string, errSlot *error) {
+	t.Helper()
+	repo, err := cliTestRepoRoot()
+	if err != nil {
+		*errSlot = err
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "go", "build", "-o", destination, pkg)
+	cmd.Dir = repo
+	cmd.Env = cliTestBuildEnv
+	output, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		*errSlot = fmt.Errorf("build shared test %s timed out: %w\n%s", pkg, ctx.Err(), output)
+		return
+	}
+	if err != nil {
+		*errSlot = fmt.Errorf("build shared test %s: %w\n%s", pkg, err, output)
+		return
+	}
+	*errSlot = fmt.Errorf("sign shared test %s did not complete", pkg)
+	signTestAMQ(t, destination)
+	*errSlot = nil
+	if err := os.Chmod(destination, 0o555); err != nil {
+		*errSlot = fmt.Errorf("make shared test %s read-only: %w", pkg, err)
+	}
 }
 
 func copyTestAMQ(t *testing.T, destination string) {

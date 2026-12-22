@@ -294,6 +294,8 @@ func runNativeWorktreeGit(ctx context.Context, projectRoot string, mode gitConfi
 		// partial checkout. Let this already-authorized Git mutation finish;
 		// subsequent read-only checks still honor the canceled context.
 		cmd.Cancel = func() error { return nil }
+	} else {
+		cmd.WaitDelay = time.Second
 	}
 	// Stable diagnostic tokens support the typed offline-fetch refusal.
 	environment := StableGitEnvironment(os.Environ())
@@ -304,6 +306,11 @@ func runNativeWorktreeGit(ctx context.Context, projectRoot string, mode gitConfi
 	var stdout, stderr cappedGitOutput
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err = cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) && ctx.Err() == nil {
+		// Go returns ErrWaitDelay only when the command exited cleanly while a
+		// background child kept an output pipe open past WaitDelay.
+		err = nil
+	}
 	if err != nil && ctx.Err() != nil {
 		// The kill came from the context, not from Git failing. A caller
 		// cancellation stays itself so errors.Is reports it; an expired

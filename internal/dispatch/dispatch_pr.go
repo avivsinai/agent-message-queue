@@ -1,4 +1,4 @@
-package source
+package dispatch
 
 import (
 	"encoding/json"
@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
@@ -31,7 +31,7 @@ type dispatchPRRow struct {
 
 // ReadDispatchPR resolves the project origin and checks the exact linked pull request.
 // Search results are candidates; only an exact Bead trailer establishes a link.
-func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, requested int, finish bool) (DispatchPR, error) {
+func ReadDispatchPR(run func([]string) ([]byte, error), readOrigin func() (string, error), item, external string, requested int, finish bool) (DispatchPR, error) {
 	var result DispatchPR
 	linked := 0
 	if value, ok := strings.CutPrefix(external, "gh-"); ok {
@@ -45,22 +45,22 @@ func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, r
 	if requested > 0 && linked > 0 && linked != requested {
 		return result, fmt.Errorf("PR #%d conflicts with the linked PR #%d", requested, linked)
 	}
-	_, bead := board.Bead(item)
+	bead := boardcontract.IsBeadID(item)
 	if requested == 0 && linked == 0 && !bead {
 		return result, nil
 	}
-	raw, err := run([]string{"git", "remote", "get-url", "origin"})
+	originRaw, err := readOrigin()
 	if err != nil {
 		return result, err
 	}
-	origin := strings.TrimSpace(string(raw))
-	repo, ok := GitHubRemoteRepo(origin)
+	origin := strings.TrimSpace(originRaw)
+	repo, ok := boardcontract.GitHubRemoteRepo(origin)
 	if !ok {
 		return result, fmt.Errorf("origin does not identify a GitHub repository")
 	}
 	var multipleLinks bool
 	if bead && linked == 0 {
-		raw, err = run([]string{"gh", "pr", "list", "--repo", repo, "--state", "all", "--search", fmt.Sprintf("in:body \"%s\"", item), "--limit", "101", "--json", "number,state,body"})
+		raw, err := run([]string{"gh", "pr", "list", "--repo", repo, "--state", "all", "--search", fmt.Sprintf("in:body \"%s\"", item), "--limit", "101", "--json", "number,state,body"})
 		if err != nil {
 			return result, err
 		}
@@ -77,7 +77,7 @@ func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, r
 		matches := make(map[int]bool)
 		ambiguous := false
 		for _, row := range candidates {
-			a, b := beadTrailer(row.Body)
+			a, b := boardcontract.BeadTrailer(row.Body)
 			if a != item && b != item {
 				continue
 			}
@@ -102,7 +102,7 @@ func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, r
 	if linked == 0 {
 		return result, nil
 	}
-	raw, err = run([]string{"gh", "pr", "view", strconv.Itoa(linked), "--repo", repo, "--json", "number,state,body,mergeCommit,headRefOid,baseRefName,mergedAt,additions,deletions"})
+	raw, err := run([]string{"gh", "pr", "view", strconv.Itoa(linked), "--repo", repo, "--json", "number,state,body,mergeCommit,headRefOid,baseRefName,mergedAt,additions,deletions"})
 	if err != nil {
 		return result, err
 	}
@@ -113,7 +113,7 @@ func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, r
 	if row.Number != linked || (row.State != "OPEN" && row.State != "CLOSED" && row.State != "MERGED") {
 		return result, fmt.Errorf("unexpected evidence for %s#%d", repo, linked)
 	}
-	trailer, other := beadTrailer(row.Body)
+	trailer, other := boardcontract.BeadTrailer(row.Body)
 	if trailer != "" && (trailer != item || other != "") {
 		return result, fmt.Errorf("PR #%d names a different or ambiguous item", linked)
 	}
