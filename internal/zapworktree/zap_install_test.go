@@ -309,7 +309,7 @@ func zapCopiedExportSource(t *testing.T, repo, worktree string) (string, string)
 }
 
 // zapRelinkCopiedWorktree writes the two paths that connect a linked
-// worktree to its copied repository. A main worktree needs no link update.
+// worktree to its copied repository. The source must be a linked worktree.
 func zapRelinkCopiedWorktree(t *testing.T, repo, source, worktree string) {
 	t.Helper()
 	sourceDotGit := filepath.Join(source, ".git")
