@@ -76,9 +76,14 @@ func acquire(ctx context.Context, executable, cwd string, stderrOutput io.Writer
 	case result := <-readDone:
 		read = &result
 	case <-ctx.Done():
-		// The caller-bound wait is the only applicable timeout; a later
-		// cleanup deadline cannot erase already-reported provider init.
+		// Prefer an init event already available when the wait ended.
+		select {
+		case result := <-readDone:
+			read = &result
+		default:
+		}
 	}
+	waitErr := ctx.Err()
 	// Stop while the initialized owned-group identity is still held. This is
 	// the sole positive-stop authority: a later read-only probe cannot kill.
 	stopResult, stopErr := stopAcquireProcess(cmd)
@@ -104,7 +109,7 @@ func acquire(ctx context.Context, executable, cwd string, stderrOutput io.Writer
 	inspectCtx, cancel := boundedAgyCleanupContext()
 	defer cancel()
 	inspectErr := verifyAcquireStopped(inspectCtx, cmd)
-	if ctxErr := ctx.Err(); ctxErr != nil && (read == nil || read.err != nil) {
+	if waitErr != nil && (read == nil || read.err != nil) {
 		var cleanupErr error
 		if stopErr != nil {
 			cleanupErr = acquisitionCleanupError{error: stopErr}
@@ -112,7 +117,7 @@ func acquire(ctx context.Context, executable, cwd string, stderrOutput io.Writer
 		if inspectErr != nil {
 			cleanupErr = errors.Join(cleanupErr, acquisitionCleanupError{error: inspectErr})
 		}
-		return Event{}, errors.Join(ctxErr, cleanupErr, wait.err, inspectErr, stopErr)
+		return Event{}, errors.Join(waitErr, cleanupErr, wait.err, inspectErr, stopErr)
 	}
 	if stopErr != nil || inspectErr != nil {
 		return Event{}, errors.Join(stopErr, inspectErr)

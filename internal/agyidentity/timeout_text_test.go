@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -42,6 +43,8 @@ func TestAcquireDeadlineNamesConversationHandshake(t *testing.T) {
 exec /bin/sleep 30`)
 	var pane bytes.Buffer
 	done := make(chan struct{})
+	var expire sync.Once
+	defer expire.Do(func() { close(done) })
 	ctx := expiringContext{Context: t.Context(), done: done}
 	acquired := make(chan error, 1)
 	go func() {
@@ -49,7 +52,7 @@ exec /bin/sleep 30`)
 		acquired <- err
 	}()
 	waitForFixtureMarker(t, ready)
-	close(done)
+	expire.Do(func() { close(done) })
 	err := <-acquired
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Acquire error = %v", err)
@@ -91,8 +94,8 @@ exec /bin/sleep 30`)
 	// Codex a0c10fa3 post-stream proof: an observed valid init cannot be
 	// expelled by a separate independent cleanup clock crossing the deadline.
 	id := "034db48d-88f0-42cb-9a5d-23224a12bb3b"
-	marker := filepath.Join(dir, "entered")
-	release := filepath.Join(dir, "release")
+	marker := filepath.Join(dir, "init-entered")
+	release := filepath.Join(dir, "init-release")
 	t.Setenv("AMQ_GATE_PS_ENTERED", marker)
 	t.Setenv("AMQ_GATE_PS_RELEASE", release)
 	if writeErr := os.WriteFile(filepath.Join(dir, "ps"), []byte(`#!/bin/sh
@@ -126,6 +129,30 @@ exec /bin/sleep 30`)
 	got := <-finished
 	if got.err != nil || got.event.ConversationID != id {
 		t.Fatalf("completed init discarded during cleanup: %#v, %v", got.event, got.err)
+	}
+
+	// A clean provider exit without init must retain its own cause when the
+	// caller deadline expires only while Acquire inspects the stopped process.
+	exitEntered := filepath.Join(dir, "exit-entered")
+	exitRelease := filepath.Join(dir, "exit-release")
+	t.Setenv("AMQ_GATE_PS_ENTERED", exitEntered)
+	t.Setenv("AMQ_GATE_PS_RELEASE", exitRelease)
+	exe = acquireTestFixture(t, `exit 0`)
+	done = make(chan struct{})
+	ctx = expiringContext{Context: t.Context(), done: done}
+	finished = make(chan acquireResult, 1)
+	go func() {
+		got, stopErr := Acquire(ctx, exe, dir, nil)
+		finished <- acquireResult{got, stopErr}
+	}()
+	waitForFixtureMarker(t, exitEntered)
+	close(done)
+	if err := os.WriteFile(exitRelease, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got = <-finished
+	if got.err == nil || got.err.Error() != "agy exited before its init event" || errors.Is(got.err, context.DeadlineExceeded) {
+		t.Fatalf("clean exit cause = %v", got.err)
 	}
 }
 

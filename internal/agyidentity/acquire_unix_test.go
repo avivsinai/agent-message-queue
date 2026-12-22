@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -98,10 +99,10 @@ exec sleep 2
 ) &
 exit 23
 `)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	if e, err := Acquire(ctx, exe, t.TempDir(), nil); err == nil {
-		t.Fatalf("wanted wrapper exit refusal; event=%#v", e)
+	if e, err := Acquire(ctx, exe, t.TempDir(), nil); err == nil || !strings.Contains(err.Error(), "provider agy identity acquisition exited") {
+		t.Fatalf("wanted wrapper exit refusal; event=%#v, error=%v", e, err)
 	}
 }
 
@@ -115,9 +116,9 @@ kill -KILL "$$"
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", probeDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
-	if got, err := Acquire(ctx, exe, t.TempDir(), nil); err == nil {
-		t.Fatalf("acquisition accepted independently killed provider; id=%q", got.ConversationID)
+	if got, err := Acquire(ctx, exe, t.TempDir(), nil); err == nil || !strings.Contains(err.Error(), "provider agy identity acquisition exited") {
+		t.Fatalf("acquisition accepted independently killed provider; id=%q, error=%v", got.ConversationID, err)
 	}
 }
