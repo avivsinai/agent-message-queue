@@ -170,8 +170,9 @@ func provisionAnswerQueue(t *testing.T, root string, agents []string) {
 			t.Fatal(err)
 		}
 	}
-	slices.Sort(agents)
-	if err := config.WriteConfig(filepath.Join(root, "meta", "config.json"), config.Config{Version: format.CurrentVersion, CreatedUTC: time.Now().UTC().Format(time.RFC3339), Agents: agents}, false); err != nil {
+	roster := slices.Clone(agents)
+	slices.Sort(roster)
+	if err := config.WriteConfig(filepath.Join(root, "meta", "config.json"), config.Config{Version: format.CurrentVersion, CreatedUTC: time.Now().UTC().Format(time.RFC3339), Agents: roster}, false); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1376,8 +1377,7 @@ func TestOwnerAnswerOneWayAcceptsCurrentSignedText(t *testing.T) {
 	t.Parallel()
 	textFixture := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "one_way")
 	textAnswer := board.AnswerRequest{Action: "answer", Item: textFixture.model.Inbox.Items[0].ID, Text: "Later"}
-	textAnswer.SetSignoffProof("", "credential")
-	_, credential := textAnswer.SignoffProof()
+	const credential = "credential"
 	textAnswer.SetSignoffProof("", credential)
 	textDigest, oneWay, err := board.OneWayAnswerDigest(textAnswer, textFixture.model.Inbox, credential)
 	if err != nil || !oneWay {
