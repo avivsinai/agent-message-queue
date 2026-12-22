@@ -23,6 +23,11 @@ func TestDispatchLandRefusesRemovedReviewModelOption(t *testing.T) {
 			wantRefuse: true,
 		},
 		{
+			name:       "non_bool_refuses",
+			config:     `{"agents":["alpha-1","alpha-lead"],"version":1,"dispatch":{"require_different_review_model":"true"}}`,
+			wantRefuse: true,
+		},
+		{
 			name:   "false_lands",
 			config: `{"agents":["alpha-1","alpha-lead"],"version":1,"dispatch":{"require_different_review_model":false}}`,
 		},

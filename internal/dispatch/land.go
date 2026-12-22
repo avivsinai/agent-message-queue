@@ -14,15 +14,16 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-// ModelRefusal identifies the action an operator can take before retrying land.
-type ModelRefusal struct {
+// ReviewRefusal reports why review verdicts block landing and what the operator
+// must do before retrying land.
+type ReviewRefusal struct {
 	Reason string
 	Detail string
 }
 
-func (e *ModelRefusal) Error() string { return e.Reason + ": " + e.Detail }
+func (e *ReviewRefusal) Error() string { return e.Reason + ": " + e.Detail }
 
-func (e *ModelRefusal) Unwrap() error { return exitcode.ActionRequiredError("%s", e.Detail) }
+func (e *ReviewRefusal) Unwrap() error { return exitcode.ActionRequiredError("%s", e.Detail) }
 
 type LandingResult struct {
 	Head           string   `json:"head"`
@@ -85,7 +86,7 @@ func (o *operation) land() error {
 			}
 		}
 		reviews, err = o.h.approvals(o.Result.Thread, o.Item, o.Head, assignment)
-		var refusal *ModelRefusal
+		var refusal *ReviewRefusal
 		if errors.As(err, &refusal) {
 			steps.Reason = refusal.Reason
 		}
@@ -312,7 +313,7 @@ func (h history) approvals(itemThread, item, head string, assignment *thread.Obl
 	}
 	for _, candidate := range verdicts {
 		if candidate.reason == "review_disagreement" {
-			return nil, &ModelRefusal{candidate.reason, fmt.Sprintf("outstanding reviewer disagreement on %s", head)}
+			return nil, &ReviewRefusal{candidate.reason, fmt.Sprintf("outstanding reviewer disagreement on %s", head)}
 		}
 	}
 	reviewers := make([]string, 0, len(verdicts))
@@ -325,9 +326,9 @@ func (h history) approvals(itemThread, item, head string, assignment *thread.Obl
 		candidate := verdicts[reviewer]
 		switch candidate.reason {
 		case "review_untyped":
-			return nil, &ModelRefusal{candidate.reason, fmt.Sprintf("review response from %s on %s has no typed verdict: reply to the review request with amq reply --kind review_response --verdict go", candidate.response.From, head)}
+			return nil, &ReviewRefusal{candidate.reason, fmt.Sprintf("review response from %s on %s has no typed verdict: reply to the review request with amq reply --kind review_response --verdict go", candidate.response.From, head)}
 		case "review_unbound":
-			return nil, &ModelRefusal{candidate.reason, fmt.Sprintf("review response from %s on %s has no typed verdict and no commit-bound handoff: obtain a commit-bound handoff first", candidate.response.From, head)}
+			return nil, &ReviewRefusal{candidate.reason, fmt.Sprintf("review response from %s on %s has no typed verdict and no commit-bound handoff: obtain a commit-bound handoff first", candidate.response.From, head)}
 		}
 		reviews = append(reviews, candidate)
 	}

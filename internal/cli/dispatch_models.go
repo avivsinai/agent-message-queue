@@ -28,8 +28,12 @@ func checkRemovedReviewModelOption(root *fsq.DeliveryRoot) error {
 	if !ok {
 		return nil
 	}
-	if enabled, ok := settings["require_different_review_model"].(bool); ok && enabled {
-		return exitcode.ActionRequiredError("dispatch.require_different_review_model was removed; delete it from meta/config.json")
+	value, present := settings["require_different_review_model"]
+	if !present {
+		return nil
 	}
-	return nil
+	if enabled, ok := value.(bool); ok && !enabled {
+		return nil
+	}
+	return exitcode.ActionRequiredError("dispatch.require_different_review_model was removed; delete it from meta/config.json")
 }

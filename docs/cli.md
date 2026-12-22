@@ -2369,7 +2369,7 @@ Finish requires a verified merged PR or a requester/owner disposition and reason
 
 Options:
   -head string
-        Full reviewed commit ID.
+        Full reviewed commit ID
   -json
         Emit JSON output
   -me string

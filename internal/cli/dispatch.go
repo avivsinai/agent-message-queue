@@ -77,7 +77,7 @@ func dispatchWithOrigin(args []string, run func([]string) ([]byte, error), readO
 		fs.StringVar(&r.Reason, "reason", "", "Reason for reassignment or disposition")
 	}
 	if action == "land" {
-		fs.StringVar(&r.Head, "head", "", "Full reviewed commit ID.")
+		fs.StringVar(&r.Head, "head", "", "Full reviewed commit ID")
 	}
 	if action == "finish" || action == "land" {
 		fs.IntVar(&r.PR, "pr", 0, "Associated pull request number")
