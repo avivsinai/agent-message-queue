@@ -195,9 +195,6 @@ type Model struct {
 	// syncs the schedule first. It never changes machine-readable views.
 	Retro           *RetroScheduleData `json:"-"`
 	RetroRunEnabled bool               `json:"-"`
-	// Projects is optional companion data attached by a bound store after
-	// the pure snapshot projection. It is never inferred from queue messages.
-	Projects *ProjectSet `json:"projects,omitempty"`
 	// ToolApprovals is optional companion data from an authorized gate
 	// reader. It is never inferred from message text.
 	ToolApprovals *ToolApprovals `json:"tool_approvals,omitempty"`

@@ -748,7 +748,6 @@
     "Snapshot.Passkey.RegisteredAt": true,
     "Snapshot.Passkey.State": true,
     "Snapshot.ProjectID": false,
-    "Snapshot.ProjectsDigest": false,
     "Snapshot.RemovableWorktrees[0].Label": true,
     "Snapshot.Schema": false,
     "Snapshot.Status.BoardPublisher": true,

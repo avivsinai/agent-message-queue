@@ -147,28 +147,6 @@ var boardViews = viewRegistry{
 		},
 	},
 	{
-		ID: "projects", Title: "Projects", nav: cliOnly,
-		fields: func(m Model) map[string]any {
-			return map[string]any{"projects": projectMachineFields(m.Projects)}
-		},
-		text: writeProjectText,
-		prepare: func(ctx context.Context, s Snapshot, m *Model, _ bool) error {
-			s.AttachProjects(ctx, m)
-			return nil
-		},
-	},
-	{
-		ID: "roadmap", Title: "Roadmap", nav: cliOnly,
-		fields: func(m Model) map[string]any {
-			return map[string]any{"projects": projectMachineFields(m.Projects)}
-		},
-		text: writeRoadmapText,
-		prepare: func(ctx context.Context, s Snapshot, m *Model, _ bool) error {
-			s.AttachProjects(ctx, m)
-			return nil
-		},
-	},
-	{
 		ID: "history", Title: "History", nav: cliOnly, text: writeHistory,
 		fields: func(m Model) map[string]any { return map[string]any{"historical": m.Historical} },
 	},

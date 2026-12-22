@@ -32,7 +32,7 @@ Report progress as in the [co-op progress protocol](coop-mode.md#progress-protoc
 ## Receive without a second consumer
 
 With a live injecting wake, yield after independent work and drain on its
-doorbell. Do not add `watch`, `monitor`, or a background polling loop to that
+doorbell. Do not add `monitor` or a background polling loop to that
 mailbox. Without a wake, a bounded wait may be used within the assigned task.
 
 Select worker tools from the host's actual interface. Tool names and

@@ -64,7 +64,7 @@ outside portable mailbox state.
 | init, session create, coop init and exec | Selected family through provisioning. Exec releases before wake startup and takes new admission to publish identity. | TestQueueCommandsRespectPause, TestCoopExecAdmitsSelectedQueueThroughProvision |
 | setup, doctor fix | Apply the selected queue changes | TestSetupWritesAuthoritativeAndPreferenceScopesThenNoOps, TestDoctorFixWakeLocksRemovesProjectStaleLocksAndKeepsUnverified |
 | launch resume, launch seat replace and remove | Admit before reconciliation or backend changes. Release during the trust prompt and recheck on return. | TestLaunchResumeSessionRequiresExactGeneration, TestSeatChangesRefusePause |
-| launch, session resume, launch close | Reconcile or close the selected session. Trust and rebind prompts release admission and recheck it on return. | TestLaunchCloseRefusesPausedSlot |
+| launch, launch close | Reconcile or close the selected session. Trust and rebind prompts release admission and recheck it on return. | TestLaunchCloseRefusesPausedSlot |
 | cleanup | Recheck after confirmation before removal or journal changes | TestMailboxCleanupRespectsPause, TestCleanupIncompleteNativeExecution, TestCleanupLaunchJournalReportsExactTargetAndRequiresExplicitRoot |
 | dlq retry and purge | Queue changes including envelope sidecars | TestDLQPurgeRemovesEnvelopeLockFile |
 | instruction lifecycle | Publish owner evidence | TestInstructionLifecycleCLI |

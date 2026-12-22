@@ -57,51 +57,49 @@ func openCoopWakeAttention(output *os.File) (*os.File, error) {
 
 // coopExecRun is the state of one coop exec invocation, shared by its phases.
 type coopExecRun struct {
-	managedLaunchNonce           string
-	nativeLaunch                 *claudeNativeLaunch
-	fs                           *flag.FlagSet
-	rootFlag                     *string
-	sessionFlag                  *string
-	meFlag                       *string
-	noInitFlag                   *bool
-	noGitignoreFlag              *bool
-	noWakeFlag                   *bool
-	requireWakeFlag              *bool
-	wakeInjectModeFlag           *string
-	wakeInjectViaFlag            *string
-	wakeInjectArgFlags           multiStringFlag
-	managedNoWakeReasonFlag      *string
-	managedSymphonyEventFlags    multiStringFlag
-	managedSymphonyWorkspaceFlag *string
-	yesFlag                      *bool
-	namedFlag                    *bool
-	agentArgs                    []string
-	named                        coopNamedChoice
-	cmdName                      string
-	wakeInjectVia                string
-	wakeInjectMode               string
-	executionOptions             *launch.PrepareExecutionOptions
-	agentHandle                  string
-	managedGuard                 *managedExecutionGuard
-	rootRequested                bool
-	selectorFree                 bool
-	defaultSession               string
-	warnedCreation               bool
-	bootstrapBase                string
-	root                         string
-	sessionProvisioned           bool
-	binaryPath                   string
-	creationDeprecated           bool
-	baseEnv                      []string
-	earlyOwner                   *wakeOwner
-	wakeProc                     *os.Process
-	wakeWaiter                   *wakeProcessWaiter
-	wakeChildCapability          *authoritativeWakeChildCapability
-	wakeHelperClaim              *retainedCoopWakeHelperClaim
-	wakeHelperClaimErr           error
-	cleanupWakeReady             func()
-	retainWakeHelperClaim        func()
-	cleanupWakeHelper            func(preservePersistedClaim bool) error
+	managedLaunchNonce      string
+	nativeLaunch            *claudeNativeLaunch
+	fs                      *flag.FlagSet
+	rootFlag                *string
+	sessionFlag             *string
+	meFlag                  *string
+	noInitFlag              *bool
+	noGitignoreFlag         *bool
+	noWakeFlag              *bool
+	requireWakeFlag         *bool
+	wakeInjectModeFlag      *string
+	wakeInjectViaFlag       *string
+	wakeInjectArgFlags      multiStringFlag
+	managedNoWakeReasonFlag *string
+	yesFlag                 *bool
+	namedFlag               *bool
+	agentArgs               []string
+	named                   coopNamedChoice
+	cmdName                 string
+	wakeInjectVia           string
+	wakeInjectMode          string
+	executionOptions        *launch.PrepareExecutionOptions
+	agentHandle             string
+	managedGuard            *managedExecutionGuard
+	rootRequested           bool
+	selectorFree            bool
+	defaultSession          string
+	warnedCreation          bool
+	bootstrapBase           string
+	root                    string
+	sessionProvisioned      bool
+	binaryPath              string
+	creationDeprecated      bool
+	baseEnv                 []string
+	earlyOwner              *wakeOwner
+	wakeProc                *os.Process
+	wakeWaiter              *wakeProcessWaiter
+	wakeChildCapability     *authoritativeWakeChildCapability
+	wakeHelperClaim         *retainedCoopWakeHelperClaim
+	wakeHelperClaimErr      error
+	cleanupWakeReady        func()
+	retainWakeHelperClaim   func()
+	cleanupWakeHelper       func(preservePersistedClaim bool) error
 	// wakeOwned is true once this launch's wake is ready and its claim is
 	// validated as this process's. wakeReused names an already-running wake
 	// that cannot receive this launch's startup-hold pipe.
@@ -382,8 +380,6 @@ func (c *coopExecRun) defineFlags(args []string) ([]string, func()) {
 	c.wakeInjectViaFlag = c.fs.String("wake-inject-via", "", "Start wake with this absolute --inject-via executable, enabling later amq wake repair")
 	c.fs.Var(&c.wakeInjectArgFlags, "wake-inject-arg", "Fixed argument for wake --inject-via before the payload (repeatable)")
 	c.managedNoWakeReasonFlag = c.fs.String("managed-no-wake-reason", "", "")
-	c.fs.Var(&c.managedSymphonyEventFlags, "managed-symphony-event", "")
-	c.managedSymphonyWorkspaceFlag = c.fs.String("managed-symphony-workspace-key", "", "")
 	c.yesFlag = c.fs.Bool("y", false, "Skip confirmation prompts (including clearing a blocking wake)")
 	c.namedFlag = c.fs.Bool("named", true, "Stamp the session and AM_ME onto the spawned CLI session name")
 
@@ -523,9 +519,7 @@ func (c *coopExecRun) validateFlags() error {
 		}
 		c.wakeInjectVia = resolvedWakeInjectVia
 	}
-	managedOnlyOptions := flagWasVisited(c.fs, "managed-no-wake-reason") ||
-		flagWasVisited(c.fs, "managed-symphony-event") ||
-		flagWasVisited(c.fs, "managed-symphony-workspace-key")
+	managedOnlyOptions := flagWasVisited(c.fs, "managed-no-wake-reason")
 	if managedOnlyOptions && c.managedLaunchNonce == "" {
 		return UsageError("managed execution options require a trusted launch ticket")
 	}
@@ -542,16 +536,14 @@ func (c *coopExecRun) validateFlags() error {
 			managedInjectorMode = c.wakeInjectMode
 		}
 		options := launch.PrepareExecutionOptions{
-			RequireWake:          *c.requireWakeFlag,
-			NoGitignore:          *c.noGitignoreFlag,
-			Named:                flagWasVisited(c.fs, "named") && *c.namedFlag,
-			WakeMode:             wakeMode,
-			AuditReason:          *c.managedNoWakeReasonFlag,
-			InjectorMode:         managedInjectorMode,
-			InjectorVia:          declaredWakeInjectVia,
-			InjectorArgs:         append([]string(nil), c.wakeInjectArgFlags...),
-			SymphonyEvents:       append([]string(nil), c.managedSymphonyEventFlags...),
-			SymphonyWorkspaceKey: *c.managedSymphonyWorkspaceFlag,
+			RequireWake:  *c.requireWakeFlag,
+			NoGitignore:  *c.noGitignoreFlag,
+			Named:        flagWasVisited(c.fs, "named") && *c.namedFlag,
+			WakeMode:     wakeMode,
+			AuditReason:  *c.managedNoWakeReasonFlag,
+			InjectorMode: managedInjectorMode,
+			InjectorVia:  declaredWakeInjectVia,
+			InjectorArgs: append([]string(nil), c.wakeInjectArgFlags...),
 		}
 		if err := validateManagedExecutionOptions(options); err != nil {
 			return UsageError("managed execution options: %v", err)

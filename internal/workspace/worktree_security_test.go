@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -226,22 +227,29 @@ func TestWorktreeCreationFinishesAfterCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	ready := filepath.Join(t.TempDir(), "started")
+	release := filepath.Join(t.TempDir(), "release")
 	finished := filepath.Join(t.TempDir(), "finished")
 	bin := t.TempDir()
-	script := fmt.Sprintf(`#!/bin/sh
+	root := quoteWorktreeTestShell(canonicalRepo)
+	script := `#!/bin/sh
 case " $* " in
 *"config --local "*) exit 1 ;;
-*"worktree list "*) printf 'worktree %%s\0HEAD 1111111111111111111111111111111111111111\0branch refs/heads/main\0\0' %s ;;
+*"worktree list "*) printf 'worktree %s\0HEAD 1111111111111111111111111111111111111111\0branch refs/heads/main\0\0' ` + root + ` ;;
 *"rev-parse "*) printf '1111111111111111111111111111111111111111\n' ;;
 *"show -s "*) printf '2024-01-02T03:04:05Z\n' ;;
 *"check-ignore "*) exit 1 ;;
 *"worktree add "*)
-  : > %s
+  : > ` + quoteWorktreeTestShell(ready) + `
+  started=$(date +%s)
+  while [ ! -f ` + quoteWorktreeTestShell(release) + ` ]; do
+    if [ $(( $(date +%s) - started )) -ge 60 ]; then exit 1; fi
+    sleep 0.25
+  done
   sleep 0.25
-  : > %s
+  : > ` + quoteWorktreeTestShell(finished) + `
   ;;
 esac
-`, quoteWorktreeTestShell(canonicalRepo), quoteWorktreeTestShell(ready), quoteWorktreeTestShell(finished))
+`
 	writeWorktreeExecutable(t, filepath.Join(bin, "git"), script)
 	if err := os.Chmod(filepath.Join(bin, "git"), 0o700); err != nil {
 		t.Fatal(err)
@@ -266,17 +274,25 @@ esac
 		} else if !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
-		if time.Since(start) > 2*time.Second {
+		if time.Since(start) > time.Minute {
 			t.Fatal("mutating Git command did not start")
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("Verify returned before the mutating Git command started: %v", err)
+		default:
 		}
 	}
 	cancel()
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case err := <-done:
-		if err == nil {
-			t.Fatal("canceled creation was promoted without a fresh inspection")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled creation returned %v, want context.Canceled", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("mutating Git command did not finish after cancellation")
 	}
 	if _, err := os.Stat(finished); !os.IsNotExist(err) {

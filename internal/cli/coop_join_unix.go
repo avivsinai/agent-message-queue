@@ -301,7 +301,7 @@ func codexJoinDoorbell(root, me string) string {
 			return "A synchronous Stop hook shows new unread mail as a warning at this attended seat's next turn end; approve \"" + codexCoopStopHookLabel + "\" in Codex if it is new. The async hook types no prompt. Use amq drain --for-turn to read mail now."
 		}
 	}
-	return "A hook wakes this chat when mail arrives after a turn ends; it starts at the end of this turn, in a chat opened after the hook was approved in Codex. Do not run amq watch, amq monitor or a polling loop."
+	return "A hook wakes this chat when mail arrives after a turn ends; it starts at the end of this turn, in a chat opened after the hook was approved in Codex. Do not run amq monitor or a polling loop."
 }
 
 func runCoopJoin(args []string) error {
@@ -569,7 +569,7 @@ func coopJoinDoorbell(root, me string) string {
 	case !coopWaitRunsInBackground(readSeatDoorbell(root, me).optIn):
 		return "No wake: this Claude Code session does not keep the wait hook in the background. Run amq drain --for-turn between tasks."
 	}
-	return "A hook wakes this session when mail arrives after a turn ends; it starts at the end of this turn. Do not run amq watch, amq monitor or a polling loop."
+	return "A hook wakes this session when mail arrives after a turn ends; it starts at the end of this turn. Do not run amq monitor or a polling loop."
 }
 
 // claudeRecordKey is the key of the session a record describes: the chat id

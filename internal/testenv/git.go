@@ -35,15 +35,16 @@ func (r GitRepo) Run(t *testing.T, args ...string) string {
 func NewGitRepo(t *testing.T, dir string, env []string, command func(...string) *exec.Cmd) GitRepo {
 	t.Helper()
 	home := t.TempDir()
-	env = append(env, "HOME="+home, "GIT_AUTHOR_DATE=2024-01-02T03:04:05Z", "GIT_COMMITTER_DATE=2024-01-02T03:04:05Z")
+	env = append(env, "HOME="+home,
+		"GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@example.invalid",
+		"GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@example.invalid",
+		"GIT_AUTHOR_DATE=2024-01-02T03:04:05Z", "GIT_COMMITTER_DATE=2024-01-02T03:04:05Z")
 	cmd := command("init", "--quiet", "--initial-branch=main", dir)
 	cmd.Env = env
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v\n%s", err, out)
 	}
 	repo := GitRepo{Dir: dir, Env: env, command: command}
-	repo.Run(t, "config", "user.name", "Fixture")
-	repo.Run(t, "config", "user.email", "fixture@example.invalid")
 	if err := os.WriteFile(filepath.Join(dir, "task.txt"), []byte("initial\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

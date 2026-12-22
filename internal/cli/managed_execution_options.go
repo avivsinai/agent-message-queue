@@ -15,7 +15,6 @@ const managedExecutionOptionsFlag = "execution-options"
 func validateManagedExecutionOptions(options launch.PrepareExecutionOptions) error {
 	return launch.ValidatePrepareExecutionOptionsGrammar(options, launch.PrepareExecutionOptionsPresence{
 		Injector: options.InjectorMode != "" || options.InjectorVia != "" || len(options.InjectorArgs) != 0,
-		Symphony: len(options.SymphonyEvents) != 0 || options.SymphonyWorkspaceKey != "",
 	})
 }
 

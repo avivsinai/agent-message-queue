@@ -26,7 +26,7 @@ Use the first case that applies:
 ## Receive under a live wake
 
 - When a live injecting wake, wait hook, or attended seat is active (`amq wake check --me <handle> --json`), run `amq drain --for-turn` on each doorbell (and once early in any running turn) and act on actionable mail. When it reports remaining actionable mail, run it again; passive leftovers alone need no drain or turn.
-- **Never run `amq watch`, `amq monitor`, sleep-poll, or a blocking user-prompt tool under a live wake, wait hook, or attended seat.** A blocking wait stalls the turn while doorbells queue behind it. End the turn when work finishes; do not start or hold a turn for passive mail.
+- **Never run `amq monitor`, sleep-poll, or a blocking user-prompt tool under a live wake, wait hook, or attended seat.** A blocking wait stalls the turn while doorbells queue behind it. End the turn when work finishes; do not start or hold a turn for passive mail.
 - Without an injecting wake or wait hook, see [references/operations.md](references/operations.md) and [docs/wake-operations.md](https://github.com/avivsinai/agent-message-queue/blob/main/docs/wake-operations.md).
 
 ## Send useful handoffs

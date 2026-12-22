@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/procgroup"
 )
 
 // ProbeVersion runs binaryPath --version and returns its trimmed output,
@@ -44,7 +46,7 @@ func RunProbe(ctx context.Context, cmd *exec.Cmd) bool {
 		return false
 	}
 	err := cmd.Wait()
-	cleanupErr := stopGroup()
+	cleanupErr := procgroup.CleanupAfterWait(ctx, cmd.Process.Pid)
 	return err == nil && cleanupErr == nil && ctx.Err() == nil
 }
 

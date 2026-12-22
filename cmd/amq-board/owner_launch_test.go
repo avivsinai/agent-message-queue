@@ -84,11 +84,11 @@ func TestDispatchOwnerLaunchCloseAndResume(t *testing.T) {
 		},
 		{
 			name: "closed resume keeps conversations", id: "A-0123456789ae", action: board.ActionResumeSession, outcome: "started",
-			apply: "amq session resume collab --json",
+			apply: "amq launch --session collab --resume-only --json",
 			replies: map[string][]byte{
 				"amq launch close --session collab --dry-run --json": []byte(closedPreview),
 				"amq session list --json":                            []byte(`{"sessions":[{"name":"collab","kind":"canonical","agents":["lead","coder","user"],"conversations":[{"handle":"lead","id":"old-lead","state":"ready","source":"launch"},{"handle":"coder","id":"old-coder","state":"ready","source":"launch"}]}]}`),
-				"amq session resume collab --json":                   []byte(`{"session":"collab","outcome":"created","aggregate_code":0,"agents":[{"code":0,"conversation_disposition":"resumed"},{"code":0,"conversation_disposition":"resumed"}]}`),
+				"amq launch --session collab --resume-only --json":   []byte(`{"session":"collab","outcome":"created","aggregate_code":0,"agents":[{"code":0,"conversation_disposition":"resumed"},{"code":0,"conversation_disposition":"resumed"}]}`),
 			},
 		},
 	} {

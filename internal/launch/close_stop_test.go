@@ -155,6 +155,61 @@ func TestCloseLayoutStopPreflightAndApply(t *testing.T) {
 	}
 }
 
+// Review finding on PR 2818: the preview before a stop refused the pane of the
+// very seat that the plan was about to stop.
+func TestCloseLayoutStopAcceptsOnlyPlannedPiPanes(t *testing.T) {
+	b, f := newFakeRexBackend(t)
+	create := rexCreateRequest(t)
+	created, err := b.Create(create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease := mustAcquireLease(t, create.Root)
+	if err := WriteBinding(create.Root, lease, created.Binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	tab := f.launched()
+	marked, applied, exits := 1, 0, false
+	req := LayoutCloseRequest{
+		Root: create.Root, Session: create.Session, Stop: true, Wait: 200 * time.Millisecond,
+		Backends:     map[string]Backend{LauncherRex: b},
+		CheckRuntime: func(*fsq.DeliveryRoot, []LayoutCloseTarget) (string, string, error) { return "", "", nil },
+		PlanStopSeats: func(sr StopSeatsRequest) (StopSeatPlan, string, string, error) {
+			for i := range sr.Targets[:marked] {
+				sr.Targets[i].StopSeam, sr.Targets[i].StopState = StopSeamPiBridge, "still_running"
+			}
+			return stopSeatPlanFunc(func(_ context.Context, targets []LayoutCloseTarget, _ func() error) (string, string, error) {
+				applied++
+				for i := range targets {
+					targets[i].StopState = "stopped"
+				}
+				for i := range tab.Panes {
+					if exits {
+						f.exitShell(&tab.Panes[i])
+					}
+				}
+				return "", "", nil
+			}), "", "", nil
+		},
+	}
+	// One occupied pane is outside the plan: refuse before any seat stops.
+	if got := CloseLayout(req); got.Reason != "seat_ownership_unverified" || applied != 0 || got.Targets[0].StopState != "still_running" || got.Targets[1].StopState != "still_running" || len(tab.Panes) != 2 {
+		t.Fatalf("unplanned occupied pane: applied=%d %+v", applied, got)
+	}
+	// A pane that stays occupied after the stop keeps every terminal open.
+	marked = 2
+	if got := CloseLayout(req); got.Reason != "stop_timed_out" || applied != 1 || got.Binding != "retained" || len(tab.Panes) != 2 {
+		t.Fatalf("pane still occupied after the stop: applied=%d %+v", applied, got)
+	}
+	exits, req.Wait = true, 4*time.Second
+	if got := CloseLayout(req); got.Outcome != "closed" || applied != 2 || got.Binding != "removed" || len(tab.Panes) != 0 {
+		t.Fatalf("planned stop: applied=%d %+v", applied, got)
+	}
+}
+
 func newVacantRexCloseRequest(t *testing.T) LayoutCloseRequest {
 	t.Helper()
 	b, f := newFakeRexBackend(t)
