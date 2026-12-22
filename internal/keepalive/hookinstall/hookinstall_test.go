@@ -103,6 +103,87 @@ func TestInstallBothWritesScriptAndMergesConfigs(t *testing.T) {
 	}
 }
 
+func TestUninstallRemovesOnlyOwnedEntries(t *testing.T) {
+	dir := t.TempDir()
+	scriptPath := filepath.Join(dir, "hooks", "amq-keepalive-session-start.sh")
+	binaryPath := writeExecutable(t, filepath.Join(dir, "amq-keepalive"))
+	claudeConfig := filepath.Join(dir, "claude", "settings.json")
+	codexConfig := filepath.Join(dir, "codex", "hooks.json")
+	other := `{"hooks":{"SessionStart":[{"matcher":"resume","hooks":[{"type":"command","command":"existing"}]}],"PostToolUse":[{"hooks":[{"type":"command","command":"keep-me"}]}]}}`
+	mustWrite(t, claudeConfig, []byte(other))
+	mustWrite(t, codexConfig, []byte(other))
+
+	if _, err := Install(Options{
+		Agent:        AgentBoth,
+		ScriptPath:   scriptPath,
+		BinaryPath:   binaryPath,
+		ClaudeConfig: claudeConfig,
+		CodexConfig:  codexConfig,
+		Timeout:      time.Second,
+	}); err != nil {
+		t.Fatalf("Install() error = %v", err)
+	}
+
+	dry, err := Uninstall(UninstallOptions{Agent: AgentBoth, ClaudeConfig: claudeConfig, CodexConfig: codexConfig, DryRun: true})
+	if err != nil {
+		t.Fatalf("dry-run Uninstall() error = %v", err)
+	}
+	if dry.Configs[AgentClaude].Changed || dry.Configs[AgentCodex].Changed {
+		t.Fatal("dry-run reported a change")
+	}
+	for _, path := range []string{claudeConfig, codexConfig} {
+		doc := readJSON(t, path)
+		if !strings.Contains(mustMarshal(t, doc), amqOwnedCommandPrefix) {
+			t.Fatalf("dry-run removed the owned entry in %s", path)
+		}
+	}
+
+	result, err := Uninstall(UninstallOptions{Agent: AgentBoth, ClaudeConfig: claudeConfig, CodexConfig: codexConfig})
+	if err != nil {
+		t.Fatalf("Uninstall() error = %v", err)
+	}
+	if !result.Configs[AgentClaude].Changed || !result.Configs[AgentCodex].Changed {
+		t.Fatalf("uninstall changed = %#v, want both true", result.Configs)
+	}
+	for _, path := range []string{claudeConfig, codexConfig} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), amqOwnedCommandPrefix) {
+			t.Fatalf("owned entry survived in %s:\n%s", path, raw)
+		}
+		doc := readJSON(t, path)
+		if !strings.Contains(mustMarshal(t, doc), `"existing"`) || !strings.Contains(mustMarshal(t, doc), `"keep-me"`) {
+			t.Fatalf("foreign hooks changed in %s:\n%s", path, raw)
+		}
+	}
+	if _, err := os.Stat(scriptPath); err != nil {
+		t.Fatalf("hook script removed: %v", err)
+	}
+
+	again, err := Uninstall(UninstallOptions{Agent: AgentBoth, ClaudeConfig: claudeConfig, CodexConfig: codexConfig})
+	if err != nil {
+		t.Fatalf("second Uninstall() error = %v", err)
+	}
+	if again.Configs[AgentClaude].Changed || again.Configs[AgentCodex].Changed {
+		t.Fatal("uninstall of a file without an owned entry reported a change")
+	}
+	if err := os.Remove(codexConfig); err != nil {
+		t.Fatal(err)
+	}
+	missing, err := Uninstall(UninstallOptions{Agent: AgentCodex, CodexConfig: codexConfig})
+	if err != nil {
+		t.Fatalf("Uninstall() of a missing file error = %v", err)
+	}
+	if missing.Configs[AgentCodex].Changed {
+		t.Fatal("missing file reported a change")
+	}
+	if _, err := os.Stat(codexConfig); !os.IsNotExist(err) {
+		t.Fatal("uninstall created the missing file")
+	}
+}
+
 func TestInstallIsIdempotent(t *testing.T) {
 	dir := t.TempDir()
 	binaryPath := writeExecutable(t, filepath.Join(dir, "amq-keepalive"))

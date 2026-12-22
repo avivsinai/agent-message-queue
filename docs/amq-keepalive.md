@@ -194,6 +194,22 @@ prevent agent startup. Read `session-start.log` in the keepalive home for
 hook failures; past 1 MiB it moves to `session-start.log.1`.
 `AMQ_KEEPALIVE_LOG` changes the log path.
 
+Remove the registration again with:
+
+```sh
+amq-keepalive uninstall-hook --agent both
+amq-keepalive uninstall-hook --agent claude --dry-run
+```
+
+The uninstaller removes only the AMQ-owned SessionStart entries — current,
+legacy, stale, or duplicated forms — and keeps every other byte of each
+config file. All selected files are checked before the first edit, so
+`--agent both` never stops half way on a file it cannot parse. A missing
+file, or one without an AMQ entry, is left untouched. `--dry-run` prints the
+plan and writes nothing. The hook script under the keepalive home stays on
+disk, because another agent's or a custom config may still reference it;
+remove it only when no config references it.
+
 Useful overrides include `AMQ_KEEPALIVE_BIN`, `AMQ_KEEPALIVE_ADAPTER`,
 `AMQ_KEEPALIVE_TARGET`, `AMQ_KEEPALIVE_CMUX`, `AMQ_KEEPALIVE_REGISTRY`,
 `AMQ_KEEPALIVE_AMQ`, `AMQ_KEEPALIVE_ROOT`, `AMQ_KEEPALIVE_SESSION`,

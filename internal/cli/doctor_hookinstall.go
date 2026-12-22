@@ -101,7 +101,7 @@ func checkHookConfigs() doctorCheck {
 	if len(agents) > 1 {
 		remedyAgent = hookinstall.AgentBoth
 	}
-	message := strings.Join(findings, "; ") + "; remedy: amq-keepalive install-hook --agent " + remedyAgent
+	message := strings.Join(findings, "; ") + "; remedy: amq-keepalive install-hook --agent " + remedyAgent + "; to remove the hook instead: amq-keepalive uninstall-hook --agent " + remedyAgent
 	if slices.Contains(agents, hookinstall.AgentCodex) {
 		message += " (" + hookinstall.CodexRetrustNote + ")"
 	}

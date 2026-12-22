@@ -256,6 +256,30 @@ type Result struct {
 	Notes              []string               `json:"notes,omitempty"`
 }
 
+// UninstallOptions selects the configs an Uninstall edits. ScriptPath,
+// BinaryPath and Timeout play no part: every AMQ-owned SessionStart entry
+// goes, whichever binary, script or timeout it names.
+type UninstallOptions struct {
+	Agent        string
+	ClaudeConfig string
+	CodexConfig  string
+	DryRun       bool
+}
+
+// UninstallResult reports each selected config and whether Uninstall
+// changed it. The hook script under the keepalive home stays: another
+// agent's or a custom config may still point to it.
+type UninstallResult struct {
+	Agent   string                `json:"agent"`
+	Configs map[string]FileResult `json:"configs"`
+	DryRun  bool                  `json:"dry_run"`
+	Notes   []string              `json:"notes,omitempty"`
+}
+
+// ScriptKeptNote tells the person uninstall-hook leaves the hook script on
+// disk for any config that still references it.
+const ScriptKeptNote = "the hook script stays on disk; remove it only when no config references it"
+
 // CodexRetrustNote tells the person that Codex skips a new or changed hook
 // until it is trusted.
 const CodexRetrustNote = "Codex runs a new or changed hook only after you trust it in /hooks"
@@ -344,6 +368,106 @@ func Install(opts Options) (Result, error) {
 		}
 	}
 	return result, nil
+}
+
+// Uninstall removes every AMQ-owned SessionStart entry from the selected
+// configs: current, legacy and stale forms, alone or in a mixed group. Every
+// other byte of each file stays. All selected files pass the writer's own
+// check before the first edit, so --agent both never stops half way on a
+// file it cannot parse. A missing file and a file without an owned entry
+// are not written and report Changed false. DryRun reports the selected
+// files and writes nothing.
+func Uninstall(opts UninstallOptions) (UninstallResult, error) {
+	normalized, err := NormalizeUninstallOptions(opts)
+	if err != nil {
+		return UninstallResult{}, err
+	}
+	result := UninstallResult{
+		Agent:   normalized.Agent,
+		Configs: map[string]FileResult{},
+		DryRun:  normalized.DryRun,
+		Notes:   []string{ScriptKeptNote},
+	}
+	targets := map[string]string{}
+	if normalized.Agent == AgentClaude || normalized.Agent == AgentBoth {
+		targets[AgentClaude] = normalized.ClaudeConfig
+	}
+	if normalized.Agent == AgentCodex || normalized.Agent == AgentBoth {
+		targets[AgentCodex] = normalized.CodexConfig
+	}
+	if err := preflightUninstallConfigs(normalized); err != nil {
+		return UninstallResult{}, err
+	}
+	for _, agent := range []string{AgentClaude, AgentCodex} {
+		path, selected := targets[agent]
+		if !selected {
+			continue
+		}
+		fileResult := FileResult{Path: path}
+		if !normalized.DryRun {
+			changed, err := hookfile.Edit(path, nil, hookfile.RemoveEdit(hookfile.Spec{
+				Event:  "SessionStart",
+				Marker: amqOwnedCommandPrefix,
+				Match:  isAMQOwnedCommand,
+			}))
+			if err != nil {
+				return result, err
+			}
+			fileResult.Changed = changed
+		}
+		result.Configs[agent] = fileResult
+	}
+	return result, nil
+}
+
+// NormalizeUninstallOptions resolves the selected configs to absolute
+// paths, defaulting each to its harness location.
+func NormalizeUninstallOptions(opts UninstallOptions) (UninstallOptions, error) {
+	switch opts.Agent {
+	case "", AgentBoth:
+		opts.Agent = AgentBoth
+	case AgentClaude, AgentCodex:
+	default:
+		return UninstallOptions{}, fmt.Errorf("--agent must be one of %s, %s, %s", AgentClaude, AgentCodex, AgentBoth)
+	}
+	var err error
+	if opts.ClaudeConfig == "" {
+		opts.ClaudeConfig, err = DefaultClaudeConfig()
+		if err != nil {
+			return UninstallOptions{}, err
+		}
+	}
+	opts.ClaudeConfig, err = absPath(opts.ClaudeConfig)
+	if err != nil {
+		return UninstallOptions{}, fmt.Errorf("resolve Claude config: %w", err)
+	}
+	if opts.CodexConfig == "" {
+		opts.CodexConfig, err = DefaultCodexConfig()
+		if err != nil {
+			return UninstallOptions{}, err
+		}
+	}
+	opts.CodexConfig, err = absPath(opts.CodexConfig)
+	if err != nil {
+		return UninstallOptions{}, fmt.Errorf("resolve Codex config: %w", err)
+	}
+	return opts, nil
+}
+
+// preflightUninstallConfigs checks every selected file before any edit so
+// an uninstall over both configs cannot commit one and refuse the other.
+func preflightUninstallConfigs(opts UninstallOptions) error {
+	if opts.Agent == AgentClaude || opts.Agent == AgentBoth {
+		if err := hookfile.Check(opts.ClaudeConfig, "SessionStart"); err != nil {
+			return err
+		}
+	}
+	if opts.Agent == AgentCodex || opts.Agent == AgentBoth {
+		if err := hookfile.Check(opts.CodexConfig, "SessionStart"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // preflightHookConfigs refuses, before any write, a config the settings
