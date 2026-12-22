@@ -5,6 +5,7 @@ package procgroup
 import (
 	"context"
 	"errors"
+	"fmt"
 	"syscall"
 	"time"
 )
@@ -21,6 +22,9 @@ var signalGroup = func(pgid int) error {
 // leave, so retry that answer for up to two seconds or until ctx ends. A
 // persistent EPERM stays an error: the descendants' state is uncertain.
 func CleanupAfterWait(ctx context.Context, pgid int) error {
+	if pgid <= 1 {
+		return fmt.Errorf("unsafe process-group id %d", pgid)
+	}
 	timer := time.NewTimer(2 * time.Second)
 	defer timer.Stop()
 	for {

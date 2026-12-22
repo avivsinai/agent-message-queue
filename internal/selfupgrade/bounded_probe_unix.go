@@ -28,6 +28,6 @@ func configureBoundedProbe(command *exec.Cmd) {
 
 // A descendant that calls setsid can escape this process group; that remains
 // an explicit limitation of bounded probe cleanup.
-func cleanupBoundedProbeProcessGroup(pid int) error {
-	return procgroup.CleanupAfterWait(context.Background(), pid)
+func cleanupBoundedProbeProcessGroup(ctx context.Context, pid int) error {
+	return procgroup.CleanupAfterWait(ctx, pid)
 }

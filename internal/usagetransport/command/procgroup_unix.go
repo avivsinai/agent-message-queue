@@ -29,8 +29,8 @@ func ownGroup(cmd *exec.Cmd) {
 	}
 }
 
-// killGroup kills what remains after Wait. The process-group ID stays
-// reserved while any member lives, so this cannot signal an unrelated group.
+// killGroup kills what remains after Wait. The process-group ID is safe
+// only while a group member exists; it could be reused after an empty group.
 func killGroup(ctx context.Context, cmd *exec.Cmd) error {
 	return procgroup.CleanupAfterWait(ctx, cmd.Process.Pid)
 }
