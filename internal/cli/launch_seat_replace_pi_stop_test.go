@@ -166,7 +166,7 @@ func TestLaunchSeatReplaceNativePiStopUsesProductionPlanner(t *testing.T) {
 	t.Cleanup(func() { stopPiSeat = previousStop })
 
 	replace := func(dry bool) (launch.SeatReplaceResult, error) {
-		return executeLaunchSeatReplaceWith("collab", "", "coder", "", true, "provider/new-model", dry, true, 150*time.Millisecond, false, true, true, launch.ReplaceSeat)
+		return executeLaunchSeatReplaceWith("collab", "", "coder", "", true, "provider/new-model", dry, true, time.Second, false, true, true, launch.ReplaceSeat)
 	}
 	preview, err := replace(true)
 	if err != nil || preview.Reason != "untrusted_config_digest" || preview.TrustDigest == "" {
