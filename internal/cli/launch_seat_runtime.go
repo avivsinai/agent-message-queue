@@ -159,8 +159,6 @@ func checkDefaultTmuxExitedRuntime(ticket launch.ExecutionTicket) (string, error
 	return "", fmt.Errorf("previous wake is %s; inspect amq wake check --me %s", observation.Status, ticket.Handle)
 }
 
-type managedExecState = launch.ManagedExecState
-
 const (
 	managedExecUnknown    = launch.ManagedExecUnknown
 	managedExecLive       = launch.ManagedExecLive
