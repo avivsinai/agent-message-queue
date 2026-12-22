@@ -493,7 +493,7 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 			pi.Audit.Findings = append(pi.Audit.Findings, pageOwnerAuditFinding{Number: finding.Index + 1, Index: finding.Index, Label: label, Link: reviewLink, Summary: finding.Summary})
 		}
 		if it.question != nil {
-			answer := it.question.copy("complete: review audit", format.KindDecision, "Owner review dispositions.")
+			answer := it.question.copy(projectIdentityCache{}, "complete: review audit", format.KindDecision, "Owner review dispositions.")
 			answer.Argv = append(answer.Argv, "--labels", "done", "--context", "@dispositions.json")
 			answer.Command += " --labels done --context @dispositions.json"
 			it.Answer = []Action{answer}

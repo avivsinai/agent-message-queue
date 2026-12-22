@@ -23,7 +23,7 @@ func TestOlderUnresolvedObligationsFoldWithoutBecomingCurrent(t *testing.T) {
 	model := s.Project(DefaultConfig(), requestNow, "test")
 	model.Stations = []Station{{Session: "s1", Handle: "worker", Wake: StationWake{Live: true}}, {Session: "s2", Handle: "retired-worker", State: StationOff}}
 	model.PublishedAt = requestNow
-	buildInbox(&model, s, nil, map[string]string{"s1": "/base/s1"}, map[string]bool{"lead": true}, DefaultConfig(), requestNow, 0)
+	buildInbox(&model, s, nil, map[string]string{"s1": "/base/s1"}, map[string]bool{"lead": true}, DefaultConfig(), requestNow, 0, projectIdentityCache{})
 	publicMessageReferences(&model)
 	olderView := model.Inbox.Older
 	if olderView == nil || olderView.Total != 4 || len(olderView.Owner) != 1 || olderView.Live != 1 || olderView.OffOrDormant != 1 || olderView.Unknown != 1 {
@@ -168,7 +168,7 @@ func TestOlderObligationUsesExpiredFactWithoutOpenerCutoff(t *testing.T) {
 	}
 	ob.Last = &thread.Entry{ID: "cross-project-old", RawTime: now.Add(-15 * 24 * time.Hour)}
 	model := Model{obligations: map[string][]*thread.Obligation{"/base#cross-project-old": {ob}}}
-	fold := olderObligations(Snapshot{}, &model, nil, nil, DefaultConfig())
+	fold := olderObligations(Snapshot{}, &model, nil, nil, DefaultConfig(), projectIdentityCache{})
 	if fold == nil || fold.Total != 1 || len(fold.Agents) != 1 || fold.Agents[0].Participant.Project != "other" {
 		t.Fatalf("older cross-project fold = %+v", fold)
 	}

@@ -108,13 +108,13 @@ func runServe(args []string) int {
 		_, _ = fmt.Fprintln(log, "amq-board:", err)
 		return exitcode.GetExitCode(err)
 	}
-	initial, err := store.ReadView(ctx)
+	project, err := store.ReadProjectID(ctx)
 	if err != nil {
 		_, _ = fmt.Fprintln(log, "amq-board:", err)
-		return exitGeneral
+		return exitcode.GetExitCode(err)
 	}
-	store.ProjectID = initial.ProjectID
-	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial, memo: board.NewRequestMemo(), history: readHistoryViewStore, retroDir: dir, retroRunner: execRunner{amqExe: amq}}
+	store.ProjectID = project
+	cache := &serveSnapshot{store: &store, now: time.Now, history: readHistoryViewStore, retroDir: dir, retroRunner: execRunner{amqExe: amq}}
 	passkeyStore := passkey.KeychainStore(passkeyProfile(store.BaseRoot, store.BaseRootID))
 	passkeyStatus, signoffKey := passkey.ReadStatusWithKey(ctx, passkeyStore)
 	host := ""
