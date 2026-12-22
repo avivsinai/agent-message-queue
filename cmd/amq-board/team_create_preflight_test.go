@@ -19,8 +19,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
-func TestTeamCreateRefusesTeamRecordCollisionBeforeMutation(t *testing.T) {
-	for _, state := range []string{"open", "closed", "corrupt", "extra-field", "other-schema", "empty", "directory"} {
+func testTeamCreateRefusesTeamRecordCollisionBeforeMutation(t *testing.T, states ...string) {
+	for _, state := range states {
 		t.Run(state, func(t *testing.T) {
 			f, q, request, _ := realTeamRecoveryFixture(t)
 			record := team.Record{
@@ -346,4 +346,26 @@ func TestTeamCreateSavesSessionMutationBeforeCallingCLI(t *testing.T) {
 	if err != nil || !found || saved.State != teamSessionCreating || saved.Terminal {
 		t.Fatalf("session mutation was not saved before the CLI boundary: %+v, found=%t, error=%v", saved, found, err)
 	}
+}
+
+func TestTeamCreateRefusesTeamRecordCollisionBeforeMutationOpen(t *testing.T) {
+	testTeamCreateRefusesTeamRecordCollisionBeforeMutation(t, "open")
+}
+func TestTeamCreateRefusesTeamRecordCollisionBeforeMutationClosed(t *testing.T) {
+	testTeamCreateRefusesTeamRecordCollisionBeforeMutation(t, "closed")
+}
+func TestTeamCreateRefusesTeamRecordCollisionBeforeMutationCorrupt(t *testing.T) {
+	testTeamCreateRefusesTeamRecordCollisionBeforeMutation(t, "corrupt")
+}
+func TestTeamCreateRefusesTeamRecordCollisionBeforeMutationExtraField(t *testing.T) {
+	testTeamCreateRefusesTeamRecordCollisionBeforeMutation(t, "extra-field")
+}
+func TestTeamCreateRefusesTeamRecordCollisionBeforeMutationOtherSchema(t *testing.T) {
+	testTeamCreateRefusesTeamRecordCollisionBeforeMutation(t, "other-schema")
+}
+func TestTeamCreateRefusesTeamRecordCollisionBeforeMutationEmpty(t *testing.T) {
+	testTeamCreateRefusesTeamRecordCollisionBeforeMutation(t, "empty")
+}
+func TestTeamCreateRefusesTeamRecordCollisionBeforeMutationDirectory(t *testing.T) {
+	testTeamCreateRefusesTeamRecordCollisionBeforeMutation(t, "directory")
 }

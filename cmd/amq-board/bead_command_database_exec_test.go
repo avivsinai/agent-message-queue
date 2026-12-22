@@ -17,9 +17,10 @@ import (
 // outside the project. Sync must not authorize bd unless that directory
 // resolves to the same database acquisition.
 func TestBeadCommandsRequireMatchingSyncDirectory(t *testing.T) {
+	t.Parallel()
 	buildAMQTestBinary()
 	bin := t.TempDir()
-	boardExe, _, err := buildTeamBoardCLI(t.Context(), t)
+	boardExe, _, err := buildTeamBoardCLI(t.Context())
 	if err != nil {
 		t.Fatalf("build amq-board: %v", err)
 	}
@@ -59,10 +60,8 @@ printf 'actor=%s\n' "${AM_ME-}" >> "$FAKEBD_LOG"
 		{name: "hostile sync beads environment", hostileSync: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			work := t.TempDir()
-			if out, err := exec.Command("git", "init", "-q", work).CombinedOutput(); err != nil {
-				t.Fatalf("git init work: %v: %s", err, out)
-			}
 			home := filepath.Join(work, "home")
 			project := filepath.Join(work, "proj")
 			beads := filepath.Join(project, ".beads")
@@ -113,7 +112,6 @@ printf 'actor=%s\n' "${AM_ME-}" >> "$FAKEBD_LOG"
 				}
 				return out
 			}
-			run("git", "init", "-q", ".")
 			run(filepath.Join(bin, "amq"), "init", "--root", configuredRoot, "--agents", "builder,lead")
 			rawConfig, err := json.Marshal(map[string]string{"root": configuredRoot})
 			if err != nil {
