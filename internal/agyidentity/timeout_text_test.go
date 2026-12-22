@@ -119,8 +119,8 @@ func TestDrainProviderStderrClosesRetainedWriter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer writer.Close()
-	defer reader.Close()
+	defer func() { _ = writer.Close() }()
+	defer func() { _ = reader.Close() }()
 	if _, err := writer.WriteString("Authentication required\n"); err != nil {
 		t.Fatal(err)
 	}
