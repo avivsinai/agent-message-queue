@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -18,9 +19,16 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
+)
+
+var (
+	productionLoginServiceRun       = loginservice.Run
+	productionLoginServiceRunOutput = loginservice.RunOutput
 )
 
 func TestBoardStableExecutableWarningLabelsEveryBinaryPath(t *testing.T) {
@@ -72,32 +80,60 @@ func TestBoardServiceDigestOnlyWatch(t *testing.T) {
 	}
 }
 
+// Review finding: the named-session service fixture reused the base root instead of using a real child queue.
 func TestBoardServiceInstallReportsDigestRouteResolutionAndConfigWarnings(t *testing.T) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("Unix login service")
 	}
+	amqExe := buildAnswerCLI(t)
 	project := evalSymlinksFatal(t, t.TempDir())
 	t.Chdir(project)
 	t.Setenv("HOME", project)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(project, "xdg"))
 	t.Setenv("TMPDIR", filepath.Join(project, "tmp"))
-	t.Setenv("PATH", project)
-	run, _ := watchFixture(t)
-	route := boardContext{Root: run.store.BaseRoot, RootID: run.store.BaseRootID, BaseRoot: run.store.BaseRoot, BaseRootID: run.store.BaseRootID, Session: "sample", Project: project, Me: "owner"}
-	rawRoute, err := json.Marshal(route)
+	t.Setenv("PATH", project+string(os.PathListSeparator)+os.Getenv("PATH"))
+	base := filepath.Join(project, ".agent-mail")
+	t.Setenv("AMQ_GLOBAL_ROOT", base)
+	environment := []string{"HOME=" + project, "USERPROFILE=" + project, "PATH=" + os.Getenv("PATH"), "AMQ_NO_UPDATE_CHECK=1", "AMQ_GLOBAL_ROOT=" + base}
+	runAMQ := func(args ...string) []byte {
+		t.Helper()
+		cmd := exec.Command(amqExe, args...)
+		cmd.Env = environment
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("amq %s: %v: %s", strings.Join(args, " "), err, out)
+		}
+		return out
+	}
+	runAMQ("init", "--root", base, "--agents", "floor")
+	runAMQ("session", "create", "sample", "--root", base)
+	child := filepath.Join(base, "sample")
+	runAMQ("init", "--root", child, "--agents", "floor")
+	identity, err := fsq.StableTreeIdentity(base)
 	if err != nil {
 		t.Fatal(err)
 	}
-	who := fmt.Sprintf(`[{"name":"sample","scope":"session","root":%q,"agents":[{"handle":"floor"}]}]`, route.Root)
+	host, err := boardHostID(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(base, identity, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var route boardContext
+	if err := json.Unmarshal(runAMQ("env", "--session", "sample", "--json"), &route); err != nil || route.Root != child || route.BaseRoot != base || route.RootID == "" || route.BaseRootID == "" {
+		t.Fatalf("named-session route = %+v, want root %s under %s, err = %v", route, child, base, err)
+	}
 	exe := filepath.Join(project, "amq-board")
-	amq := filepath.Join(project, "amq")
-	script := "#!/bin/sh\n" +
-		"if [ \"$1\" = env ] && [ \"$2\" = --json ]; then printf '%s\\n' '" + string(rawRoute) + "'; fi\n" +
-		"if [ \"$1\" = who ] && [ \"$2\" = --json ]; then printf '%s\\n' '" + who + "'; fi\n"
-	for path, body := range map[string]string{exe: "", amq: script} {
-		if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(exe, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(amqExe, filepath.Join(project, "amq")); err != nil {
+		t.Fatal(err)
 	}
 	previous, previousRun, previousOutput := serviceExecutable, loginservice.Run, loginservice.RunOutput
 	t.Cleanup(func() {
@@ -154,6 +190,39 @@ func TestBoardServiceInstallReportsDigestRouteResolutionAndConfigWarnings(t *tes
 	stdout, stderr = captureTestOutput(t, func() { code = runServiceInstall("sample", nil, "floor", nil, false) })
 	if code != 0 || !strings.Contains(stdout, "Daily digest route is unresolved: published coordinator route is unavailable:") {
 		t.Fatalf("unresolved text install exit = %d, stdout = %s, stderr = %s", code, stdout, stderr)
+	}
+
+	// Review finding: every service install row replaced the production service-manager runner.
+	loginservice.Run, loginservice.RunOutput = productionLoginServiceRun, productionLoginServiceRunOutput
+	managerLog := filepath.Join(project, "manager.log")
+	managerState := filepath.Join(project, "manager.state")
+	t.Setenv("AMQ_TEST_MANAGER_LOG", managerLog)
+	t.Setenv("AMQ_TEST_MANAGER_STATE", managerState)
+	managerName, managerScript, wantCall := "systemctl", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$AMQ_TEST_MANAGER_LOG\"\n", "restart"
+	if runtime.GOOS == "darwin" {
+		managerName = "launchctl"
+		wantCall = "bootstrap"
+		managerScript += `if [ "$1" = print ]; then
+  case "$2" in
+    *amq-board.*)
+      if [ -f "$AMQ_TEST_MANAGER_STATE" ]; then printf '\tstate = running\n\tpid = 73\n'; else exit 1; fi
+      ;;
+    *) exit 0 ;;
+  esac
+elif [ "$1" = bootout ]; then
+  rm -f "$AMQ_TEST_MANAGER_STATE"
+elif [ "$1" = bootstrap ]; then
+  : > "$AMQ_TEST_MANAGER_STATE"
+fi
+`
+	}
+	if err := os.WriteFile(filepath.Join(project, managerName), []byte(managerScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr = captureTestOutput(t, func() { code = runServiceInstall("sample", nil, "floor", nil, false) })
+	rawCalls, err := os.ReadFile(managerLog)
+	if code != 0 || err != nil || !strings.Contains(string(rawCalls), wantCall) {
+		t.Fatalf("production manager install exit = %d, calls = %s, stdout = %s, stderr = %s, err = %v", code, rawCalls, stdout, stderr, err)
 	}
 }
 

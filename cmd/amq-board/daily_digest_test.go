@@ -294,6 +294,8 @@ func TestDailyDigestSessionSendDedupesAcrossRestart(t *testing.T) {
 	}
 }
 
+// Review finding: observer-only watches evaluated the floor while the digest
+// was off, not due, or already sent.
 // Review finding: PR #2869 review: a healthy day ran the full floor check on every pass until midnight.
 func TestDailyDigestNeedsEvaluation(t *testing.T) {
 	now := time.Date(2026, 12, 21, 7, 0, 0, 0, time.UTC)

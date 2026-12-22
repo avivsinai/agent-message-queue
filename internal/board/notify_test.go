@@ -821,17 +821,11 @@ func TestNotifyAbsentStoreDoesNotBlockInitialization(t *testing.T) {
 	}
 }
 
+// Review finding: the no-recipient floor test bypassed Snapshot.ProjectCheck with a hand-written model.
 func TestNotifyWithoutRecipientsDoesNotDeliver(t *testing.T) {
 	plan, runner := noticeTestPlan(t, noticeStore(t))
 	plan.Recipients = nil
-	now := time.Now().UTC()
-	plan.Now = func() time.Time { return now }
-	plan.Projected = func(_ Snapshot, at time.Time) Model {
-		return Model{PublishedAt: now.Add(-time.Minute), GeneratedAt: at,
-			Stations: []Station{{Session: "s1", Handle: "worker", State: StationOff, Counted: true, Now: []string{"one"}, StartedAt: now.Add(-4 * time.Hour), EvidenceAt: now.Add(-3 * time.Hour), StateWhy: "no wake; last activity 3 h ago"}},
-			Columns:  []ColumnView{{ID: "doing", Cards: []Card{{ID: "one", Title: "First card", Stage: StageInProgress}}}},
-		}
-	}
+	publishNotificationNews(t, t.Context(), plan.Store, "digest-only")
 	report := Notify(t.Context(), plan)
 	if !report.Evaluated || len(report.Problems) == 0 || len(runner.calls) != 0 {
 		t.Fatalf("evaluate-only report = %+v, calls = %+v", report, runner.calls)
