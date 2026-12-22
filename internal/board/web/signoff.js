@@ -143,7 +143,7 @@ function amqSignoffFlow(deps) {
       var controls = row.querySelector(".answer-controls");
       var undo = document.createElement("button");
       undo.type = "button";
-      undo.className = "signoff-undo";
+      undo.className = "btn small signoff-undo";
       undo.textContent = "Undo";
       controls.appendChild(undo);
       report(teamCreate ? "Passkey confirmed. Undo for 15 seconds; the team has not started." : "Passkey confirmed. Undo for 15 seconds; no answer has been sent.", false);

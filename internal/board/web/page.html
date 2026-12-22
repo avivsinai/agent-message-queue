@@ -73,7 +73,7 @@
     <div class="item-meta"><span class="item-state">{{.S.State}}</span>{{if .S.Priority}}<span>{{.S.Priority}}</span>{{end}}<span class="c-owner">{{.S.Owner}}</span>{{if .S.AskCount}}<span>{{.S.AskCount}}</span>{{end}}<span>{{.S.AgeLabel}} {{if .S.SinceAt}}<time datetime="{{.S.SinceAt}}">{{.S.Since}} ago</time>{{else}}unknown{{end}}</span></div>
     <span class="c-ref sr-only">{{.S.Kind}} {{.S.ID}}</span>
   </div>
-  <div class="item-action">{{if .Shown}}{{range .Shown}}<button type="button" class="copy primary-copy" id="{{$.ID}}-copy" data-command="{{.Command}}">Copy {{.Label}}</button>{{end}}{{else}}<p class="command-unavailable">No context command available. Owner corrections are in Details.</p>{{end}}</div>
+  <div class="item-action">{{if .Shown}}{{range .Shown}}<button type="button" class="btn small copy primary-copy" id="{{$.ID}}-copy" data-command="{{.Command}}">Copy {{.Label}}</button>{{end}}{{else}}<p class="command-unavailable">No context command available. Owner corrections are in Details.</p>{{end}}</div>
   <details class="item-details" id="{{.ID}}-details"><summary>Details</summary>{{template "detail" .}}</details>
 </article>
 {{end}}
@@ -86,7 +86,7 @@
     {{if .S.Notes}}<details><summary>Notes</summary><p class="prose">{{.S.Notes}}</p></details>{{end}}
     {{if .S.Related}}<details><summary>Related records</summary><ul>{{range .S.Related}}<li>{{.}}</li>{{end}}</ul></details>{{end}}
     {{if .S.Evidence}}<details><summary>Source evidence</summary><ul class="evidence">{{range .S.Evidence}}<li><span>{{.Source}}: {{.Field}} = {{if .URL}}<a href="{{.URL}}" rel="noreferrer noopener">{{.Value}}</a>{{else}}{{.Value}}{{end}}{{if .Age}} ({{.Age}}){{end}}</span>{{if .Text}}<p>{{.Text}}</p>{{end}}</li>{{end}}</ul></details>{{end}}
-    {{if .S.AttachKey}}<div class="attach-control" data-message="{{.S.AttachKey}}"><label>Find a task <input type="text" list="board-tasks" autocomplete="off" class="attach-task" placeholder="Search by task title"></label><p class="attach-selection" aria-live="polite">Current, completed, and historical tasks are available.</p><label class="cmd-label">Attach command<textarea readonly rows="2" spellcheck="false"></textarea></label><button type="button" class="copy" disabled>Copy attach command</button></div>{{end}}
+    {{if .S.AttachKey}}<div class="attach-control" data-message="{{.S.AttachKey}}"><label>Find a task <input type="text" list="board-tasks" autocomplete="off" class="attach-task" placeholder="Search by task title"></label><p class="attach-selection" aria-live="polite">Current, completed, and historical tasks are available.</p><label class="cmd-label">Attach command<textarea readonly rows="2" spellcheck="false"></textarea></label><button type="button" class="btn small copy" disabled>Copy attach command</button></div>{{end}}
     {{range .S.Actions}}{{template "cmd" .}}{{end}}
 </div>{{end}}
 {{define "card"}}
@@ -101,7 +101,7 @@
     <span class="c-ref sr-only">{{.S.Kind}} {{.S.ID}}</span>
   </summary>
   <div class="sheet" role="group" aria-labelledby="{{.ID}}-title">
-    <div class="sheet-head"><h2 id="{{.ID}}-title">{{template "title" .S}}</h2><button type="button" class="sheet-close">Close</button></div>
+    <div class="sheet-head"><h2 id="{{.ID}}-title">{{template "title" .S}}</h2><button type="button" class="btn small ghost sheet-close">Close</button></div>
     <p class="sheet-stage stage-{{.S.StageID}}"><span class="stage-mark" aria-hidden="true"></span><strong>{{.S.Stage}}</strong> <span>{{if eq .S.StageAge "age unknown"}}time in stage unknown{{else}}{{.S.StageAge}} in stage{{end}}</span></p>
     {{if .S.Summary}}<p class="item-summary">{{.S.Summary}}</p>{{end}}
     {{if and .S.Why (ne .S.Why .S.Reason)}}<p class="item-reason{{if .S.Summary}} is-secondary{{end}}">{{.S.Why}}</p>{{end}}
@@ -126,12 +126,12 @@
     <div class="item-meta"><span class="item-state">{{.Kind}}</span>{{if .Obligation}}<span class="item-state">{{.Obligation}}</span>{{end}}<span class="c-owner">from {{.From}} to {{.To}}</span><span>Sent {{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{if .ReplyBy}}<span{{if .Overdue}} class="is-overdue"{{end}}>{{.DeadlineLabel}} <time datetime="{{.ReplyByAt}}">{{.ReplyBy}}</time>{{if .ReplyIn}} ({{.ReplyIn}}){{end}}</span>{{end}}</div>
     <span class="c-ref sr-only">{{.MessageID}}</span>
   </div>
-  {{if .Full}}<div class="item-action">{{with .Read}}<button type="button" class="copy primary-copy" data-command="{{.Command}}">Copy thread command</button>{{end}}</div>
+  {{if .Full}}<div class="item-action">{{with .Read}}<button type="button" class="btn small copy primary-copy" data-command="{{.Command}}">Copy thread command</button>{{end}}</div>
   <details class="item-details" id="{{.ID}}-details"><summary>Details</summary><div class="detail-content">
     <dl><dt>Message</dt><dd class="token">{{.MessageID}}</dd>{{if .Tasks}}<dt>Bound tasks</dt><dd><ul>{{range .Tasks}}<li>{{.}}</li>{{end}}</ul></dd>{{end}}{{if .Mentions}}<dt>Text mentions</dt><dd><ul>{{range .Mentions}}<li>{{.}}</li>{{end}}</ul></dd>{{end}}</dl>
     <p>A bound task's state is the tracker's, not the request's. Attaching this request to a task keeps it in this view.</p>
     {{with .Read}}{{template "cmd" .}}{{end}}
-    <div class="attach-control" data-message="{{.Key}}"><label>Find a task <input type="text" list="board-tasks" autocomplete="off" class="attach-task" placeholder="Search by task title"></label><p class="attach-selection" aria-live="polite">Current, completed, and historical tasks are available.</p><label class="cmd-label">Attach command<textarea readonly rows="2" spellcheck="false"></textarea></label><button type="button" class="copy" disabled>Copy attach command</button></div>
+    <div class="attach-control" data-message="{{.Key}}"><label>Find a task <input type="text" list="board-tasks" autocomplete="off" class="attach-task" placeholder="Search by task title"></label><p class="attach-selection" aria-live="polite">Current, completed, and historical tasks are available.</p><label class="cmd-label">Attach command<textarea readonly rows="2" spellcheck="false"></textarea></label><button type="button" class="btn small copy" disabled>Copy attach command</button></div>
     {{range .Actions}}{{template "cmd" .}}{{end}}
   </div></details>{{end}}
 </article>
@@ -186,7 +186,7 @@
   {{if .Quiet}}<details class="quiet"><summary>{{len .Quiet}} without recent presence</summary><ul>{{range .Quiet}}<li>{{.}}</li>{{end}}</ul></details>{{end}}</section>
 {{end}}
 {{define "cmd"}}
-<div class="cmd"><label class="cmd-label">{{.Label}}{{if .ProjectHint}} ({{.ProjectHint}}){{end}}<textarea readonly rows="2" spellcheck="false">{{.Command}}</textarea></label><code class="sr-only">{{.Command}}</code><button type="button" class="copy" data-command="{{.Command}}" aria-label="Copy: {{.Label}}">Copy command</button></div>
+<div class="cmd"><label class="cmd-label">{{.Label}}{{if .ProjectHint}} ({{.ProjectHint}}){{end}}<textarea readonly rows="2" spellcheck="false">{{.Command}}</textarea></label><code class="sr-only">{{.Command}}</code><button type="button" class="btn small copy" data-command="{{.Command}}" aria-label="Copy: {{.Label}}">Copy command</button></div>
 {{end}}
 {{define "dispatch-work"}}
 {{if or .Ready .InProgress}}
@@ -213,12 +213,12 @@
               {{if $item.AssignSeats}}
               <label>Seat<select name="seat" data-dispatch-seat required>{{range $item.AssignSeats}}<option value="{{.Handle}}" data-session="{{.Session}}"{{if eq .Handle $item.Assignee}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
               <label>Brief (optional)<textarea name="brief" rows="3" data-dispatch-brief placeholder="Leave empty to use the bead description"></textarea></label>
-              <div class="dispatch-buttons"><button type="submit">{{$label}}</button></div>
+              <div class="dispatch-buttons"><button type="submit" class="btn small primary">{{$label}}</button></div>
               <p class="dispatch-result" role="status" aria-live="polite"></p>
               {{else}}
               <p class="dispatch-result is-error" role="status" aria-live="polite">No seats in the published roster.</p>
               {{end}}
-              <div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="copy">Copy thread command</button></div>
+              <div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="btn small copy">Copy thread command</button></div>
             </form>
           </details>
         </div>
@@ -250,9 +250,9 @@
             <form class="dispatch-form" data-dispatch-form="dispatch.move" data-item="{{$item.ID}}" data-session="{{$item.Session}}" data-expect="{{$item.Expect}}">
               <label>Seat<select name="seat" data-dispatch-seat required>{{range $item.MoveSeats}}<option value="{{.Handle}}">{{.Label}}</option>{{end}}</select></label>
               <label>Reason<input type="text" name="reason" required maxlength="1024" data-dispatch-reason{{if $item.MoveReason}} value="{{$item.MoveReason}}" readonly{{end}} placeholder="Why this item is moving"></label>
-              <div class="dispatch-buttons"><button type="submit">Move</button></div>
+              <div class="dispatch-buttons"><button type="submit" class="btn small primary">Move</button></div>
               <p class="dispatch-result" role="status" aria-live="polite"></p>
-              <div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="copy">Copy thread command</button></div>
+              <div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="btn small copy">Copy thread command</button></div>
             </form>
           </details>
           {{else if not $item.MoveNotice}}
@@ -265,9 +265,9 @@
               <label>PR number (leave blank for disposition)<input type="text" name="pr" inputmode="numeric" value="{{$item.PR}}" data-dispatch-pr placeholder="e.g. 2070"></label>
               <label>Disposition (instead of PR)<select name="disposition" data-dispatch-disposition><option value="">Merged PR</option><option value="done">done (no PR)</option><option value="wontfix">wontfix</option><option value="withdrawn">withdrawn</option></select></label>
               <label>Reason (required for disposition)<input type="text" name="reason" maxlength="1024" data-dispatch-reason placeholder="Why this item is finished without a PR"></label>
-              <div class="dispatch-buttons"><button type="submit">Finish</button></div>
+              <div class="dispatch-buttons"><button type="submit" class="btn small primary">Finish</button></div>
               <p class="dispatch-result" role="status" aria-live="polite"></p>
-              <div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="copy">Copy thread command</button></div>
+              <div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="btn small copy">Copy thread command</button></div>
             </form>
           </details>
           {{end}}
