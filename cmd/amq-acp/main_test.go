@@ -71,11 +71,9 @@ func binaries(t *testing.T) (amq string, amqACP string) {
 			return
 		}
 		builtBinaries.dir = dir
-		for _, target := range []string{"./cmd/amq", "./cmd/amq-acp"} {
-			if err := buildCommand(dir, target); err != nil {
-				builtBinaries.err = err
-				return
-			}
+		if err := buildCommands(dir, "./cmd/amq", "./cmd/amq-acp"); err != nil {
+			builtBinaries.err = err
+			return
 		}
 	})
 	if builtBinaries.err != nil {
@@ -84,16 +82,16 @@ func binaries(t *testing.T) (amq string, amqACP string) {
 	return filepath.Join(builtBinaries.dir, "amq"), filepath.Join(builtBinaries.dir, "amq-acp")
 }
 
-func buildCommand(dir, target string) error {
+func buildCommands(dir string, targets ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	name := filepath.Base(target)
-	cmd := exec.CommandContext(ctx, "go", "build", "-o", filepath.Join(dir, name), target)
+	args := append([]string{"build", "-o", dir}, targets...)
+	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = repoRoot()
 	cmd.Env = append(cleanEnv(), "HOME="+buildHome)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("build %s: %w\n%s", target, err, output)
+		return fmt.Errorf("build %s: %w\n%s", strings.Join(targets, " "), err, output)
 	}
 	return nil
 }
@@ -224,7 +222,9 @@ func TestACPPromptIsDrainableByRealAMQ(t *testing.T) {
 	amq, amqACP := binaries(t)
 	root := initQueue(t, amq)
 
-	session := startACP(t, amqACP, "AM_ROOT="+root, "AM_ME="+testMe, "AMQ_ACP_TO="+testTo)
+	session := startACP(t, amqACP,
+		"AM_ROOT="+root, "AM_ME="+testMe, "AMQ_ACP_TO="+testTo,
+		"AMQ_ACP_POLL_INTERVAL=5ms")
 
 	initialized := session.call(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":2,"clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":true},"terminal":true}}}`)
 	if version := string(initialized["protocolVersion"]); version != "2" {
