@@ -53,7 +53,7 @@ func TestGateInstallOwnsCompletionEventsTogether(t *testing.T) {
 	}
 }
 
-func TestGateUpgradeRestoresMissingCompletionEvents(t *testing.T) {
+func TestGateReinstallRestoresMissingCompletionEvents(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	settings := SettingsPath(home)
@@ -82,11 +82,11 @@ func TestGateUpgradeRestoresMissingCompletionEvents(t *testing.T) {
 		t.Fatalf("reinstall = %t, %v", changed, err)
 	}
 	if form, err := kindForm(home, settings, HookGate); err != nil || form != HookFormCurrent {
-		t.Fatalf("upgraded gate form = %q, %v", form, err)
+		t.Fatalf("reinstalled gate form = %q, %v", form, err)
 	}
 	for _, spec := range gateSpecs() {
 		if groups, err := hookfile.MarkedGroups(settings, spec); err != nil || len(groups) != 1 {
-			t.Fatalf("upgraded %s groups = %d, %v", spec.Event, len(groups), err)
+			t.Fatalf("reinstalled %s groups = %d, %v", spec.Event, len(groups), err)
 		}
 	}
 }

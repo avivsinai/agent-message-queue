@@ -15,10 +15,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 )
 
-// ErrSettingsBusy is the refusal of a hook writer that did not get the
-// settings file's lock within its wait.
-var ErrSettingsBusy = hookfile.ErrBusy
-
 // The owner's opt-in: install-approval-hook, install-stop-hook,
 // install-gate-hook and install-prompt-hook record, per settings file, that the owner wants that
 // hook there, with the binary it was installed with; the uninstall commands

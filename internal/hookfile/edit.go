@@ -124,29 +124,19 @@ func Read(path string) (raw []byte, exists bool, err error) {
 	return raw, true, nil
 }
 
-// WithLock runs fn while it holds the lock of the settings file at
-// path: ~/.amq/locks/settings-<key>.lock, where key names the file with its
-// directory's symlinks resolved, so one file reached two ways has one lock.
-// A platform with no advisory lock runs fn without one.
-func WithLock(path string, fn func() error) error {
-	return WithLockWait(path, LockWait, fn)
-}
-
 // ErrBusy is the refusal of a writer that did not get a settings
 // file's lock within its wait.
 var ErrBusy = errors.New("another AMQ writer holds the settings file's lock")
 
-const (
-	// LockWait bounds how long a command waits for a lock.
-	LockWait = 10 * time.Second
-	// LockTry bounds how long the machine agent's tick waits: a
-	// busy file is checked again on the next tick.
-	LockTry = 50 * time.Millisecond
-)
+// lockWait bounds how long a command waits for a settings file's lock.
+const lockWait = 10 * time.Second
 
-// WithLockWait is WithLock that gives up after wait with
-// ErrBusy, without running fn.
-func WithLockWait(path string, wait time.Duration, fn func() error) error {
+// WithLock runs fn while it holds the lock of the settings file at
+// path: ~/.amq/locks/settings-<key>.lock, where key names the file with its
+// directory's symlinks resolved, so one file reached two ways has one lock.
+// A platform with no advisory lock runs fn without one. Gives up after
+// lockWait with ErrBusy, without running fn.
+func WithLock(path string, fn func() error) error {
 	if !lock.AdvisoryLockAvailable() {
 		return fn()
 	}
@@ -159,10 +149,10 @@ func WithLockWait(path string, wait time.Duration, fn func() error) error {
 		return fmt.Errorf("settings lock: %w", err)
 	}
 	lockPath := filepath.Join(dir, "settings-"+Key(path)+".lock")
-	deadline := time.Now().Add(wait)
+	deadline := time.Now().Add(lockWait)
 	err = lock.WithExclusiveFileLockUntil(lockPath, func() bool { return time.Now().After(deadline) }, fn)
 	if errors.Is(err, lock.ErrStopped) {
-		return fmt.Errorf("settings %s: %w (%s, waited %s); run again once it is done", path, ErrBusy, lockPath, wait)
+		return fmt.Errorf("settings %s: %w (%s, waited %s); run again once it is done", path, ErrBusy, lockPath, lockWait)
 	}
 	return err
 }
