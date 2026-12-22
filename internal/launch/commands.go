@@ -10,8 +10,9 @@ import (
 const (
 	CommandsBackendName = "commands"
 	// InternalLaunchNonceEnv marks a command emitted by the trusted launch
-	// reconciler. coop exec consumes it and never forwards it to the provider.
-	InternalLaunchNonceEnv    = "AMQ_INTERNAL_LAUNCH_NONCE"
+	// reconciler and tags tmux launch sessions. coop exec consumes it and never
+	// forwards it to the provider.
+	InternalLaunchNonceEnv    = "AMQ_LAUNCH_NONCE"
 	PlanOnlyInspectEvidence   = "plan_only backend has no query surface"
 	PlanOnlyCloseReason       = "plan_only backend owns no terminal resource"
 	commandsProfileVersion    = 1

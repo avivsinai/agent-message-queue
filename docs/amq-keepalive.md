@@ -200,6 +200,15 @@ Useful overrides include `AMQ_KEEPALIVE_BIN`, `AMQ_KEEPALIVE_ADAPTER`,
 `AMQ_KEEPALIVE_ME`, `AMQ_KEEPALIVE_TIMEOUT_SECONDS`, and
 `AMQ_KEEPALIVE_WAKE_TIMEOUT_MILLISECONDS`.
 
+Keepalive runtime environment variables:
+
+- `AMQ_CACHE_DIR` overrides the default cache directory (including wake readiness
+  files). `AMQ_KEEPALIVE_CACHE_DIR` is a legacy alias consulted first for
+  keepalive wake readiness.
+- `AMQ_KEEPALIVE_BASELINE_EXISTING=1` (also `true`/`yes`/`on`) suppresses inbox
+  mail that was already queued before a replacement wake starts.
+- `AMQ_NO_SELF_UPGRADE=1` disables automatic self-upgrade at process start.
+
 For a launcher that will immediately run `amq coop exec --require-wake`, use
 `reattach --no-start`; the owner-bound launch must not encounter an ownerless
 wake. Initialize a new AMQ root before registering a wake.

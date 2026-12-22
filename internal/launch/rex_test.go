@@ -867,9 +867,9 @@ func TestRexCreateStartsEachPaneWithItsExactArgv(t *testing.T) {
 	}
 	root := req.Root.Base()
 	want := [][]string{
-		{"/usr/bin/env", "AMQ_INTERNAL_LAUNCH_NONCE=019c5a10-75d8-7eef-8db7-5ee77f70e7a5", "EXAMPLE=two words", "OSC7577_TOKEN=",
+		{"/usr/bin/env", "AMQ_LAUNCH_NONCE=019c5a10-75d8-7eef-8db7-5ee77f70e7a5", "EXAMPLE=two words", "OSC7577_TOKEN=",
 			amq, "coop", "exec", "--root", root, "--me", "claude", "claude", "--", "--model", "a b", "q'uo\"te", "$HOME;x"},
-		{"/usr/bin/env", "AMQ_INTERNAL_LAUNCH_NONCE=019c5a10-75d8-7eef-8db7-5ee77f70e7a5", "OSC7577_TOKEN=",
+		{"/usr/bin/env", "AMQ_LAUNCH_NONCE=019c5a10-75d8-7eef-8db7-5ee77f70e7a5", "OSC7577_TOKEN=",
 			amq, "coop", "exec", "--root", root, "--me", "codex", "codex"},
 	}
 	tab := f.launched()

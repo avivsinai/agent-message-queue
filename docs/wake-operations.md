@@ -1187,9 +1187,10 @@ another restart.
   leaves the group and escapes this cleanup.
 - **Not eligible.** Pinned binaries, ownerless and keepalive wakes, repair
   flows, destructive interrupts, and `--inject-cmd` wakes never self-upgrade.
-- **Disable.** Start the wake with `--no-self-upgrade` or
-  `AMQ_WAKE_NO_SELF_UPGRADE=1`, or set the live `self_upgrade` setting to
-  `false` (see [Live settings](#live-settings)).
+- **Disable.** Start the wake with `--no-self-upgrade`,
+  `AMQ_NO_SELF_UPGRADE=1` (or legacy alias `AMQ_WAKE_NO_SELF_UPGRADE=1`), or
+  set the live `self_upgrade` setting to `false` (see
+  [Live settings](#live-settings)).
 - **Failure guard.** A failed candidate is tried at most once per wake
   generation, with memory of the 8 most recent candidates. Before the exec,
   the wake writes a private `.wake.selfupgrade.attempt` record; a later wake

@@ -20,7 +20,7 @@ import (
 const (
 	tmuxProfileVersion           = 1
 	tmuxProfileVersionRange      = ">=3.2 <4.0"
-	tmuxNonceEnvironment         = "AMQ_LAUNCH_NONCE"
+	tmuxNonceEnvironment         = InternalLaunchNonceEnv
 	tmuxPaneNonceOption          = "@amq_launch_nonce"
 	tmuxEpochPrefix              = "tmux:v1:epoch:"
 	ownedPaneIdentityUnavailable = "owned_pane_identity_unavailable"
