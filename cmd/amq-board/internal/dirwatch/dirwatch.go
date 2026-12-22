@@ -1,15 +1,15 @@
 // Package dirwatch reports that a directory changed, without file names.
 //
-// On macOS and Linux, Open refuses a symlink in the final path component,
-// binds each path to its inode, and rechecks the path every 30 seconds.
-// ErrOverflow reports a full change queue, or a kernel queue overflow on
-// Linux. Other platforms return errors.ErrUnsupported.
+// On macOS and Linux, Open refuses a symlink in the final path component and
+// binds each path to its inode. The running watch rechecks each path every 30
+// seconds. ErrOverflow reports a full change queue, or a kernel queue overflow
+// on Linux. Other platforms return errors.ErrUnsupported.
 //
 // The board watches queue directories that can hold many files. On macOS this
 // package holds one descriptor per directory plus three; fsnotify also opens
-// one per child entry. Linux holds three descriptors in total, and one
-// implementation serves both platforms while amq-bridge keeps fsnotify for
-// per-file event names on its transfer directory tree.
+// one per child entry. Linux holds three descriptors in total. One
+// implementation serves both platforms. amq-bridge uses fsnotify because it
+// needs the names of changed files.
 package dirwatch
 
 import (
