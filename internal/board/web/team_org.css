@@ -36,6 +36,7 @@
 .team-detail { min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 .team-detail-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .team-detail-bar h2 { margin: 0; }
+.team-detail .team-session { scroll-margin-top: 80px; }
 .team-agent.is-selected { border-radius: 8px; background: var(--tint); }
 .team-coordinator-detail { margin-bottom: 18px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; }
 .team-org-node:hover .team-org-handle, .team-org-node:focus-within .team-org-handle { text-decoration: underline; }
