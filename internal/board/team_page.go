@@ -41,6 +41,7 @@ type TeamViewPage struct {
 	ListRows              []TeamListRow           `json:"-"`
 	ListFilters           []TeamListFilter        `json:"-"`
 	recordsPresent        bool
+	coordinatorLabels     map[teamOrgSeatKey]string
 	coopExecSeats         map[usagefacts.RosterKey]bool
 }
 

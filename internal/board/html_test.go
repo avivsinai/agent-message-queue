@@ -319,6 +319,7 @@ func TestHTMLCostEmptyUsageNote(t *testing.T) {
 	for _, test := range []struct {
 		name  string
 		model func(t *testing.T) Model
+		note  string
 		want  int
 	}{
 		{
@@ -346,6 +347,7 @@ func TestHTMLCostEmptyUsageNote(t *testing.T) {
 			model: func(t *testing.T) Model {
 				return WithMachineHistoryStatus(Model{GeneratedAt: time.Now(), UsageState: "ready"}, true, false)
 			},
+			note: `<p class="request-note">No token usage is recorded in this snapshot.</p>`,
 			want: 1,
 		},
 	} {
@@ -354,7 +356,11 @@ func TestHTMLCostEmptyUsageNote(t *testing.T) {
 			if err := WriteHTML(&page, test.model(t), ""); err != nil {
 				t.Fatal(err)
 			}
-			if got := strings.Count(page.String(), sentence); got != test.want {
+			note := test.note
+			if note == "" {
+				note = sentence
+			}
+			if got := strings.Count(page.String(), note); got != test.want {
 				t.Fatalf("empty-usage sentence count = %d, want %d", got, test.want)
 			}
 		})

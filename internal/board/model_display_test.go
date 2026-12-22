@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 )
 
 func TestDeclaredModelLabelRules(t *testing.T) {
@@ -71,33 +74,32 @@ func TestTeamOrgModelLabelUsesObservationWithoutDeclaration(t *testing.T) {
 	}
 }
 
-func TestTeamOrgCoordinatorUsesSessionModelLabel(t *testing.T) {
-	session := TeamSessionPage{
-		Session:      "alpha",
-		Conversation: TeamConversation{Coordinator: "hub", CoordinatorStatus: "recorded", CoordinatorCount: 1},
-		Agents:       []teamAgentFace{{Handle: "hub", Role: "coordinator", ObservedModel: &ObservedModel{Model: "claude-opus-5-5"}}},
+// Review finding: PR #2837: the coordinator card said "model not recorded" for an observed coordinator, because Team sessions never list the coordinator.
+func TestTeamOrgCoordinatorUsesObservedModel(t *testing.T) {
+	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	root := t.TempDir()
+	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
+	hub := RosterEntry{Session: "alpha", Handle: "hub", Role: "coordinator", StartedAt: at.Add(-time.Hour)}
+	snapshot := Snapshot{BaseRoot: root, ModelObservations: []usage.ModelObservation{{
+		Session: "alpha", Handle: "hub", Harness: usage.Claude, ConversationID: "native-1", At: at.Add(-time.Minute), Model: "claude-opus-5-5",
+	}}, Input: Input{Results: []NamedResult{{Result: Result{
+		Status: StatusOK, ObservedAt: at, Roster: []RosterEntry{hub},
+		AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "alpha"}}, Conversations: []Conversation{{
+			Session: "alpha", Handle: "hub", Provider: usage.Claude, ID: "native-1", State: "ready",
+		}}},
+	}}}}}
+	m := Model{BaseRoot: root, GeneratedAt: at, Config: DefaultConfig(), Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{{RosterEntry: hub}}}}}
+	snapshot.fillTeam(&m)
+	if m.TeamPage.Org == nil || m.TeamPage.Org.Root == nil {
+		t.Fatalf("coordinator is missing: %+v", m.TeamPage.Org)
 	}
-	updateSeatModelLabels(&session, "")
-	m := Model{
-		Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{{RosterEntry: RosterEntry{
-			Session: "alpha", Handle: "hub", Role: "coordinator",
-		}}}}},
-		TeamPage: TeamViewPage{Sessions: []TeamSessionPage{session}},
+	if root := m.TeamPage.Org.Root; root.Model != "" || root.ModelLabel != "claude-opus-5-5" {
+		t.Errorf("coordinator model = %q, label = %q, want only the observed label", root.Model, root.ModelLabel)
 	}
-	org := buildTeamOrg(m)
-	if org == nil || org.Root == nil {
-		t.Fatalf("coordinator is missing: %+v", org)
-	}
-	// Review finding: PR #2837 review item 7: the coordinator card drops the matching session agent's model label.
-	if got, want := org.Root.ModelLabel, "claude-opus-5-5"; got != want {
-		t.Errorf("coordinator model label = %q, want %q", got, want)
-	}
-	m.TeamPage.Org = org
 	var html strings.Builder
 	if err := WriteHTML(&html, m, ""); err != nil {
 		t.Fatal(err)
 	}
-	// Review finding: PR #2837 review item 6: the static Coordinator details drop the observed model label.
 	if !strings.Contains(html.String(), "Head of the fleet · hub · claude-opus-5-5 · alpha") {
 		t.Error("static Coordinator details drop the observed model label")
 	}

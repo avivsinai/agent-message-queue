@@ -79,7 +79,7 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 	}
 	index := teamOrgIndex{
 		stations:     make(map[teamOrgSeatKey]Station, len(m.Stations)),
-		modelLabels:  map[teamOrgSeatKey]string{},
+		modelLabels:  m.TeamPage.coordinatorLabels,
 		coordinators: map[string][]RosterAgent{},
 		inboxLinks:   make(map[string]string, len(m.Inbox.Items)),
 		inboxView:    teamOrgViewEnabled(m.Config, "inbox"),
@@ -88,11 +88,6 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 	}
 	for _, station := range m.Stations {
 		index.stations[teamOrgSeatKey{session: station.Session, handle: station.Handle}] = station
-	}
-	for _, session := range sessions {
-		for _, agent := range session.Agents {
-			index.modelLabels[teamOrgSeatKey{session: session.Session, handle: agent.Handle}] = agent.modelDisplay
-		}
 	}
 	for _, group := range m.Roster {
 		for _, agents := range [][]RosterAgent{group.Agents, group.Quiet} {
