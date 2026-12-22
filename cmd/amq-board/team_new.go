@@ -20,9 +20,9 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
+	"github.com/avivsinai/agent-message-queue/internal/semver"
 	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
-	"github.com/avivsinai/agent-message-queue/internal/update"
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
@@ -606,7 +606,7 @@ func validateTeamNewSiblingVersion(ctx context.Context, path string) error {
 	if err != nil {
 		return fmt.Errorf("read sibling amq version: %w", err)
 	}
-	if update.NormalizeVersion(strings.TrimSpace(string(output))) != update.NormalizeVersion(version) {
+	if semver.Normalize(strings.TrimSpace(string(output))) != semver.Normalize(version) {
 		return errors.New("installed amq and amq-board versions differ; reinstall the matching release")
 	}
 	return nil

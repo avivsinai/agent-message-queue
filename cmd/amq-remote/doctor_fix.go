@@ -8,7 +8,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
-	"github.com/avivsinai/agent-message-queue/internal/remote/loginservice"
 )
 
 // doctor --fix repairs what the check pass flags and doctor can repair
@@ -111,11 +110,11 @@ func fixService(root, stateDir string, changed func(link, subject, what string),
 	if err != nil || !sameRoot(machine, root) {
 		return
 	}
-	path, err := loginservice.Path()
+	path, err := remoteLoginServicePath()
 	if err != nil {
 		return
 	}
-	if st, err := loginservice.Read(path); err != nil || st.Owned {
+	if st, err := readRemoteLoginService(path); err != nil || st.Owned {
 		return
 	}
 	if _, err := serviceInstall(machine, path, false, io.Discard); err != nil {

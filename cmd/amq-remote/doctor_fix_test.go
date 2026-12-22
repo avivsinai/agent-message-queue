@@ -11,7 +11,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
-	"github.com/avivsinai/agent-message-queue/internal/remote/loginservice"
 )
 
 // fixSandbox is a fresh home with the amq-remote and amq binaries on PATH
@@ -79,7 +78,7 @@ func TestDoctorFixCreatesNothingDoctorDidNotFlag(t *testing.T) {
 	if fileExists(claude.SettingsPath(home)) {
 		t.Fatal("--fix created a Claude settings file on a home without Claude Code")
 	}
-	if path, _ := loginservice.Path(); fileExists(path) {
+	if path, _ := remoteLoginServicePath(); fileExists(path) {
 		t.Fatal("--fix installed a login service doctor did not advise")
 	}
 }

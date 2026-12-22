@@ -3,6 +3,28 @@ package semver
 
 import "strings"
 
+// Normalize trims surrounding whitespace and adds the optional leading v to
+// a version that starts with a digit. Other values remain unchanged.
+func Normalize(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw != "" && raw[0] >= '0' && raw[0] <= '9' {
+		return "v" + raw
+	}
+	return raw
+}
+
+// Compare parses two versions and orders their numeric cores. It returns
+// false when either value is invalid. Prerelease and build metadata do not
+// take part in the comparison.
+func Compare(first, second string) (int, bool) {
+	left, leftOK := Parse(first)
+	right, rightOK := Parse(second)
+	if !leftOK || !rightOK {
+		return 0, false
+	}
+	return CompareCore(left, right), true
+}
+
 // Version is a parsed semantic version. Core holds the major, minor, and patch
 // digits as written, without leading zeros.
 type Version struct {
