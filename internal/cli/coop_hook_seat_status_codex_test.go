@@ -32,36 +32,6 @@ func prepareCodexSeatStatus(t *testing.T, thread string) string {
 	return root
 }
 
-func stubCodexSeatStatusProcessShape(t *testing.T, provider string, nodeLauncher bool, nodeArgs []string) {
-	t.Helper()
-	ancestors := wakeDialogAncestors()
-	if len(ancestors) < 3 {
-		t.Skip("test needs a provider and launcher above the hook shell")
-	}
-	nodeBinary := filepath.Join(t.TempDir(), "node")
-	if err := os.WriteFile(nodeBinary, []byte("#!/bin/sh\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	oldInspect := inspectCodexNamingProcess
-	t.Cleanup(func() { inspectCodexNamingProcess = oldInspect })
-	inspectCodexNamingProcess = func(pid int) wakeProcessInfo {
-		for i := 1; i <= 2; i++ {
-			holder := ancestors[i]
-			if pid != holder.PID {
-				continue
-			}
-			executable := provider
-			var args []string
-			if i == 2 && nodeLauncher {
-				executable, args = nodeBinary, nodeArgs
-			}
-			return wakeProcessInfo{PID: pid, Running: true, StartToken: holder.ProcessStart, BootID: holder.BootID,
-				ExecutablePath: executable, Args: args}
-		}
-		return wakeProcessInfo{PID: pid}
-	}
-}
-
 func TestCodexSeatStatusPromptAndStop(t *testing.T) {
 	const thread = "019a1166-dd8e-77c0-bc3b-a4b7e24e91f1"
 	root := prepareCodexSeatStatus(t, thread)
@@ -157,61 +127,32 @@ func TestCodexSeatStatusOwnerlessWakeLock(t *testing.T) {
 }
 
 // Review finding: PR #2815 review found that a nested Codex inherited the
-// seat's authority. Older Node launchers spawn Codex as a child, so they do
-// not prove the hook shell's parent.
+// seat's authority. A holder two levels above the hook shell does not prove
+// the hook shell's parent. That position is a nested Codex, or the launcher of
+// an older Node that starts Codex as a child.
 func TestCodexSeatStatusRefusesUnprovenProcessChain(t *testing.T) {
-	for _, tc := range []struct {
-		name         string
-		nodeLauncher bool
-	}{
-		{name: "nested Codex"},
-		{name: "older Node launcher", nodeLauncher: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			const mainThread = "019a1166-dd8e-77c0-bc3b-a4b7e24e91f1"
-			const nestedThread = "019a1166-dd8e-77c0-bc3b-a4b7e24e91f3"
-			root := prepareCodexSeatStatus(t, mainThread)
-			ancestors := wakeDialogAncestors()
-			if len(ancestors) < 3 {
-				t.Skip("test needs a trusted holder two levels above the hook shell")
-			}
-			provider, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
-			var nodeArgs []string
-			if tc.nodeLauncher {
-				packageRoot := t.TempDir()
-				provider = filepath.Join(packageRoot, "vendor", "test-triple", "bin", "codex")
-				launcher := filepath.Join(packageRoot, "bin", "codex.js")
-				for _, path := range []string{provider, launcher} {
-					if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o700); err != nil {
-						t.Fatal(err)
-					}
-				}
-				nodeArgs = []string{"node", launcher}
-			}
-			stubCodexSeatStatusProcessShape(t, provider, tc.nodeLauncher, nodeArgs)
-			raw, err := json.Marshal(seatHostOwner{Root: root, Handle: "codex", Holder: ancestors[2]})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv(envSeatHostOwner, string(raw))
-			t.Setenv(envRoot, root)
-			t.Setenv(envMe, "codex")
-			var out bytes.Buffer
-			prompt := fmt.Sprintf(`{"session_id":%q,"hook_event_name":"UserPromptSubmit","prompt":"nested"}`, nestedThread)
-			if err := runCoopPromptCodex(strings.NewReader(prompt), &out); err != nil {
-				t.Fatal(err)
-			}
-			got, err := presence.Read(root, "codex")
-			if got.HookActivity != nil || err != nil && !os.IsNotExist(err) {
-				t.Fatalf("unproven process chain wrote activity = %+v, err=%v", got.HookActivity, err)
-			}
-		})
+	const mainThread = "019a1166-dd8e-77c0-bc3b-a4b7e24e91f1"
+	const nestedThread = "019a1166-dd8e-77c0-bc3b-a4b7e24e91f3"
+	root := prepareCodexSeatStatus(t, mainThread)
+	ancestors := wakeDialogAncestors()
+	if len(ancestors) < 3 {
+		t.Skip("test needs a trusted holder two levels above the hook shell")
+	}
+	raw, err := json.Marshal(seatHostOwner{Root: root, Handle: "codex", Holder: ancestors[2]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envSeatHostOwner, string(raw))
+	t.Setenv(envRoot, root)
+	t.Setenv(envMe, "codex")
+	var out bytes.Buffer
+	prompt := fmt.Sprintf(`{"session_id":%q,"hook_event_name":"UserPromptSubmit","prompt":"nested"}`, nestedThread)
+	if err := runCoopPromptCodex(strings.NewReader(prompt), &out); err != nil {
+		t.Fatal(err)
+	}
+	got, err := presence.Read(root, "codex")
+	if got.HookActivity != nil || err != nil && !os.IsNotExist(err) {
+		t.Fatalf("unproven process chain wrote activity = %+v, err=%v", got.HookActivity, err)
 	}
 }
 
