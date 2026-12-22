@@ -25,8 +25,10 @@ builds on the bus.
   harness settings only on the user's explicit command or recorded opt-in, and
   then only adds, updates, or removes its own entries (marked hooks and
   owner-consented `autoMode.allow` rules). It never sets or changes a harness
-  permission mode, and never adds a mode or bypass flag the user did not
-  choose. When a capability is missing, it falls back and prints a one-line
+  permission mode on its own, and never adds a mode or bypass flag the user did
+  not choose. The one mode change it relays is session-scoped, when the owner
+  picks that option in a permission dialog answered through remote control. When
+  a capability is missing, it falls back and prints a one-line
   reason.
 - **Portable.** AMQ runs the same on macOS, Linux, and Windows, on a laptop,
   an on-premises host, or a cloud machine, for any team. Code, docs, and tests
@@ -106,15 +108,16 @@ checks production imports across build targets.
 
 Harness one-way-action policy, approval state, and permission learning are part
 of seat runtime: `internal/{gate,gateconfig,gatefacts,gatelog}` (stateless
-policy and fact discovery; `internal/gate` stays free of filesystem, process,
+policy, its configuration, fact discovery, and the non-secret outcome log;
+`internal/gate` stays free of filesystem, process,
 and remote-session imports, and fact discovery delegates Git reads to
 `internal/workspace`), `internal/actiongate` (persisted per-request owner
 approval state under `extensions/actiongate/state.json`), `internal/permlearn`
 (sanitized permission-prompt learning, consent, and rule registry), and
 `internal/remote/claude` (adds an owner-consented `autoMode.allow` entry when
 the owner answers a learning question on the board or through remote control,
-and removes it on `permissions forget`, without setting or changing
-`defaultMode` or permission-mode flags).
+and removes it on `permissions forget` or `permissions reset`, without setting
+or changing `defaultMode` or permission-mode flags).
 
 Mailbox layout:
 
@@ -213,8 +216,8 @@ Mailbox layout:
   `extensions/actiongate/state.json`, `internal/permlearn` owns consent and
   the rule registry, and `internal/remote/claude` adds an owner-consented
   `autoMode.allow` entry when the owner answers a learning question on the
-  board or through remote control, and removes it on `permissions forget`,
-  without setting or changing any harness permission mode.
+  board or through remote control, and removes it on `permissions forget` or
+  `permissions reset`, without setting or changing any harness permission mode.
 - **Hot-reload rule**: every long-running process must hot-reload its
   configuration without restart, keep the last good value on a refused edit,
   and keep identity bound into locks, targets, or resume state (`--me`,

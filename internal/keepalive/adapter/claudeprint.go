@@ -24,10 +24,12 @@ import (
 const (
 	claudePrintName                = "claude-print"
 	claudePrintTargetSessionPrefix = "claude-print:session:"
-	// The child passes no permission-mode flag, so the turn uses the mode from
-	// the user's settings. A mode chosen by flag when the interactive session
-	// started is not carried over. In default mode, tool calls that need
-	// approval are denied headless; only the allowed amq commands run.
+	// The child passes no permission-mode flag, so the turn uses the mode that
+	// Claude Code resolves from its settings. A mode chosen by flag when the
+	// interactive session started is not carried over. In default mode, a call
+	// that needs approval is denied headless unless this rule or the user's own
+	// allow rules cover it. In dontAsk mode, Claude Code 2.1.246 denied Bash even
+	// with --allowedTools.
 	claudePrintAllowedTools = "Bash(amq *)"
 	claudePrintAckWait      = 60 * time.Second
 	claudePrintJSONLCwdTail = 1 << 20

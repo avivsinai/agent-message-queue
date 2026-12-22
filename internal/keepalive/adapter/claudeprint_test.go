@@ -186,7 +186,7 @@ func TestClaudePrintTargetRejectsUnsafeOrMalformedIdentity(t *testing.T) {
 }
 
 func TestClaudePrintArgvOmitsPermissionModeFlag(t *testing.T) {
-	// Regression: claude-print resumed sessions with a fixed auto permission mode.
+	// Regression (agent-message-queue-s1-1): claude-print resumed sessions with a fixed auto permission mode.
 	args := claudePrintArgv(testClaudeUUID)
 	var sawAllowedTools bool
 	for i, arg := range args {

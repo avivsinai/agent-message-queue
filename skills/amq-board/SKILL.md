@@ -46,10 +46,12 @@ flow requiring user-owned `team.roots` and an unpinned owner terminal (marked
 agent sessions are refused before any mutation). After launch and a fresh
 child-roster check, it sends Mission as `user` once (never re-sent on replay)
 and records the shared team metadata without Mission. If Apply refuses before
-mutation, or the child roster proves the lead absent, the action-created files
-are removed and the session name remains reserved (choose a new name); an
-uncertain Apply or a roster read error never cleans up. Uncertain or in-flight
-mutations are indeterminate and must not be blindly retried. See
+mutation, or the child roster proves the lead absent, the action closes its
+exact launch generation if one exists, removes only the files it created, and
+ends as `launch undone`; the session name stays used (choose a new name). If
+that cleanup itself fails, retry the same action: it resumes only the cleanup.
+An uncertain Apply or a roster read error never cleans up. Any other uncertain
+or in-flight mutation is indeterminate and must not be blindly retried. See
 [cmd/amq-board/README.md#new-team](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-board/README.md#new-team)
 for configuration, trusted launch boundaries, relay/quality rules, and recovery.
 
