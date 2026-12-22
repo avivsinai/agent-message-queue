@@ -348,13 +348,28 @@ type nativeDaemonOptions struct {
 // shared by every daemon the test starts.
 func sharedDaemonDir(t *testing.T) {
 	t.Helper()
-	sharedDaemonSocketDirectory = func() (string, error) { return sharedDaemonDirectory, nil }
+	if dir, ok := sharedDaemonDirs[t]; ok {
+		sharedDaemonSocketDirectory = func() (string, error) { return dir, nil }
+		return
+	}
+	dir, err := os.MkdirTemp("/tmp", "amq-sd-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		t.Fatal(err)
+	}
+	previous := sharedDaemonSocketDirectory
+	sharedDaemonDirs[t] = dir
+	sharedDaemonSocketDirectory = func() (string, error) { return dir, nil }
+	t.Cleanup(func() {
+		sharedDaemonSocketDirectory = previous
+		delete(sharedDaemonDirs, t)
+		_ = os.RemoveAll(dir)
+	})
 }
 
-// The package tests run serially. Their daemons have independent socket names,
-// so one fixed private directory avoids recreating identical socket storage
-// for every scenario without sharing daemon or conversation state.
-var sharedDaemonDirectory string
+var sharedDaemonDirs = map[*testing.T]string{}
 
 func TestMain(m *testing.M) {
 	code := 1
@@ -365,17 +380,8 @@ func TestMain(m *testing.M) {
 			}
 			return true
 		})
-		_ = os.RemoveAll(sharedDaemonDirectory)
 		os.Exit(code)
 	}()
-	dir, err := os.MkdirTemp("", "amq-sd-")
-	if err == nil {
-		sharedDaemonDirectory, err = filepath.EvalSymlinks(dir)
-	}
-	if err != nil {
-		_, _ = fmt.Fprintln(os.Stderr, err)
-		return
-	}
 	code = m.Run()
 }
 
