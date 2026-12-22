@@ -136,8 +136,8 @@ func codexVersionNewer(a, b [3]uint64) bool {
 func codexInstalledVersion(binaryPath string) ([3]uint64, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), codexVersionProbeTimeout)
 	defer cancel()
-	output, ok := harness.ProbeVersion(ctx, binaryPath)
-	if !ok {
+	output, err := harness.ProbeVersion(ctx, binaryPath)
+	if err != nil {
 		return [3]uint64{}, false
 	}
 	version, ok := strings.CutPrefix(output, "codex-cli ")

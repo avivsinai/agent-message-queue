@@ -6,6 +6,10 @@ package dialogguard
 // whose hook installer AMQ does not support.
 func InstalledClaudeVersion() (ClaudeVersion, bool) { return ClaudeVersion{}, false }
 
+// ProbeClaudeVersion reports a known-unavailable version where AMQ cannot
+// install host-proof hooks; there is no provider process to probe.
+func ProbeClaudeVersion() (ClaudeVersion, bool, error) { return ClaudeVersion{}, false, nil }
+
 // ClaudeAt reports Unsupported: this platform has no wake, so a doorbell
 // never answers a dialog and no guard is needed.
 func ClaudeAt(string) (state, detail string) {

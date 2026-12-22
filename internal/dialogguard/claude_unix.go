@@ -4,6 +4,7 @@ package dialogguard
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -52,33 +53,42 @@ var claudeEventFloor = map[string]ClaudeVersion{
 
 var claudeVersionRe = regexp.MustCompile(`^\s*(\d+)\.(\d+)\.(\d+)`)
 
-// InstalledClaudeVersion reads `claude --version` from the claude on PATH,
-// through harness.ProbeVersion: bounded output, and the process group killed
-// and reaped at the deadline, so a launcher's child that keeps the pipe open
-// cannot stall the installer or doctor. ok is false when it is missing,
-// fails, or prints no version.
+// InstalledClaudeVersion reports the installed release when it is known.
+// Advisory hook callers keep their old fallback; installation paths that must
+// distinguish an absent executable from a failed probe use ProbeClaudeVersion.
 func InstalledClaudeVersion() (ClaudeVersion, bool) {
+	version, known, _ := ProbeClaudeVersion()
+	return version, known
+}
+
+// ProbeClaudeVersion reads bounded `claude --version` output. A missing
+// executable is a known-unavailable version, not a probe error. An installed
+// executable that fails or prints no readable release returns the cause.
+func ProbeClaudeVersion() (ClaudeVersion, bool, error) {
 	path, err := exec.LookPath("claude")
+	if errors.Is(err, exec.ErrNotFound) {
+		return ClaudeVersion{}, false, nil
+	}
 	if err != nil {
-		return ClaudeVersion{}, false
+		return ClaudeVersion{}, false, fmt.Errorf("find claude: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, ok := harness.ProbeVersion(ctx, path)
-	if !ok {
-		return ClaudeVersion{}, false
+	out, err := harness.ProbeVersion(ctx, path)
+	if err != nil {
+		return ClaudeVersion{}, false, err
 	}
 	match := claudeVersionRe.FindStringSubmatch(out)
 	if match == nil {
-		return ClaudeVersion{}, false
+		return ClaudeVersion{}, false, fmt.Errorf("unreadable Claude version %q", out)
 	}
 	var v ClaudeVersion
 	for i := range v {
 		if v[i], err = strconv.Atoi(match[i+1]); err != nil {
-			return ClaudeVersion{}, false
+			return ClaudeVersion{}, false, fmt.Errorf("unreadable Claude version %q: %w", out, err)
 		}
 	}
-	return v, true
+	return v, true, nil
 }
 
 // ClaudeEventsFor is ClaudeEvents without the events the

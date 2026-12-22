@@ -17,6 +17,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	claude "github.com/avivsinai/agent-message-queue/internal/remote/claude"
+	"github.com/avivsinai/agent-message-queue/internal/seatstatus"
 )
 
 func coopHookVerb(command string) string {
@@ -97,8 +98,22 @@ func doctorCoopHooksChecks(root, ambientRoot string) []doctorCheck {
 			if err != nil {
 				pathErr = errors.Join(pathErr, err)
 			} else if installed {
-				version, known := dialogguard.InstalledClaudeVersion()
+				version, known, probeErr := dialogguard.ProbeClaudeVersion()
 				want = append(want, coopSeatStatusHooks(bin, version, known)...)
+				if probeErr != nil {
+					// A failed probe cannot establish that supported optional
+					// entries are stale. Compare the exact installed settings and
+					// report why their version support is unknown.
+					current, readErr := os.ReadFile(path)
+					if readErr != nil {
+						pathErr = errors.Join(pathErr, readErr)
+					} else if validateErr := seatstatus.ValidateClaudeSettingsJSON(string(current)); validateErr != nil {
+						pathErr = errors.Join(pathErr, validateErr)
+					} else {
+						checks = append(checks, doctorCheck{Name: label, Status: "ok", Message: fmt.Sprintf("installed co-op hook commands match this amq; Claude version is unknown: %v", probeErr)})
+						continue
+					}
+				}
 			}
 		}
 		check := doctorCheck{Name: label, Status: "warn"}

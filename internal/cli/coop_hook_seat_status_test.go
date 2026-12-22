@@ -14,6 +14,74 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
 
+// A failed probe must not write a base-only plan over a complete install.
+// Both outcomes were observed while investigating intermittent first installs.
+func TestCoopSeatStatusInstallRefusesProbeFailureBeforeWrite(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("Claude hooks require unix")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	fakeClaudeSeatStatusVersion(t, "2.1.339")
+	if _, err := captureStdout(t, func() error { return runCoopInstallHooks([]string{"--seat-status"}) }); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := filepath.Join(home, "claude")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\necho 'not a version'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", home+string(os.PathListSeparator)+os.Getenv("PATH"))
+	stdout, err := captureStdout(t, func() error { return runCoopInstallHooks([]string{"--seat-status"}) })
+	if err == nil {
+		t.Fatal("install succeeded with an unreadable installed Claude version")
+	}
+	if !strings.Contains(err.Error(), "unreadable Claude version") {
+		t.Fatalf("refusal hides probe cause: %v\nstdout: %s", err, stdout)
+	}
+	got, readErr := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if !bytes.Equal(got, original) {
+		t.Fatal("probe failure changed settings before refusing")
+	}
+}
+
+func TestCoopSeatStatusInstallDoesNotRemoveHooksWhenClaudeUnavailable(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("Claude hooks require unix")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	fakeClaudeSeatStatusVersion(t, "2.1.339")
+	if _, err := captureStdout(t, func() error { return runCoopInstallHooks([]string{"--seat-status"}) }); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	stdout, err := captureStdout(t, func() error { return runCoopInstallHooks(nil) })
+	if err != nil {
+		t.Fatalf("refresh with unavailable Claude: %v", err)
+	}
+	if strings.Count(stdout, "Claude version unavailable") != 1 {
+		t.Fatalf("missing version note: %q", stdout)
+	}
+	got, readErr := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if !bytes.Equal(got, original) {
+		t.Fatal("unavailable Claude removed existing optional hooks")
+	}
+}
+
 func writeClaudeSeatStatusForTest(t *testing.T, root, me, payload string) error {
 	t.Helper()
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
