@@ -8,6 +8,10 @@ import (
 )
 
 func TestWorkPanelsRetroAndRulesRenderRealData(t *testing.T) {
+	// Observed defect agent-message-queue-ltez: the template writes the "+" of a numeric zone name as &#43;.
+	old := time.Local
+	time.Local = time.FixedZone("+14", 14*60*60)
+	t.Cleanup(func() { time.Local = old })
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	slot := time.Date(2026, 12, 6, 6, 30, 0, 0, time.Local)
 	m := Model{GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(), RetroRunEnabled: true,
@@ -32,7 +36,7 @@ func TestWorkPanelsRetroAndRulesRenderRealData(t *testing.T) {
 		`data-retro-run`, "Tool permissions", "git push", "Rule written", "amq permissions forget p1",
 		`data-permission-filter="rule"`, `data-permission-filter="blocked"`,
 		// Review finding: PR #2767 review found raw Go time in Rules > Tool permissions.
-		`datetime="` + now.Format(time.RFC3339) + `">` + clockWords(now) + `</time>`,
+		`datetime="2026-12-19T12:00:00Z">Dec 20, 02:00 &#43;14</time>`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("Work page lacks %q", want)

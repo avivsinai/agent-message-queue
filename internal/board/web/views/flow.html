@@ -36,8 +36,6 @@
     </section>{{end}}
   </div>
   {{template "dispatch-work" (dispatchWorkArgs "work" .Dispatch $.WriteToken $.OwnerSendMaxBytes $.AnswerLimit)}}
-  {{template "work-projects" $section}}
-  {{template "work-roadmap" $section}}
   </section>
   <section class="work-done" data-work-panel="done" id="work/done" aria-labelledby="heading-done"><div class="view-heading"><div><h2 id="heading-done">Done</h2><p class="view-description">Tasks that shipped, were completed, were cancelled, or are no longer tracked.</p></div></div>
     {{if .DoneNote}}<p class="request-note">{{.DoneNote}}</p>{{end}}

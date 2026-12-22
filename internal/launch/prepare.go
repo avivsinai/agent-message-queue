@@ -129,14 +129,16 @@ type PlannedWrite struct {
 }
 
 type PrepareExecutionOptions struct {
-	RequireWake          bool     `json:"require_wake"`
-	NoGitignore          bool     `json:"no_gitignore"`
-	Named                bool     `json:"named,omitempty"`
-	WakeMode             string   `json:"wake_mode"`
-	AuditReason          string   `json:"audit_reason,omitempty"`
-	InjectorMode         string   `json:"injector_mode,omitempty"`
-	InjectorVia          string   `json:"injector_via,omitempty"`
-	InjectorArgs         []string `json:"injector_args,omitempty"`
+	RequireWake  bool     `json:"require_wake"`
+	NoGitignore  bool     `json:"no_gitignore"`
+	Named        bool     `json:"named,omitempty"`
+	WakeMode     string   `json:"wake_mode"`
+	AuditReason  string   `json:"audit_reason,omitempty"`
+	InjectorMode string   `json:"injector_mode,omitempty"`
+	InjectorVia  string   `json:"injector_via,omitempty"`
+	InjectorArgs []string `json:"injector_args,omitempty"`
+	// Legacy read-only fields retained so tickets and journals written by older
+	// releases decode under DisallowUnknownFields and keep their plan digest.
 	SymphonyEvents       []string `json:"symphony_events,omitempty"`
 	SymphonyWorkspaceKey string   `json:"symphony_workspace_key,omitempty"`
 }
