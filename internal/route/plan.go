@@ -211,7 +211,7 @@ func (w Walker) PlanDelivery(sourceRoot, targetProject, targetSession string, op
 		plan.TargetSession = normalized
 		baseRoot, known := w.ClassifyRootWithEvidence(sourceRoot)
 		importBase := opts.AllowSourceBaseRoot && w.isBaseOrSessionRoot(sourceRoot, opts.SourceBaseRoot)
-		if baseRoot == "" && !known && (w.IsSessionRootUnderBase(sourceRoot, opts.SourceBaseRoot) || importBase) {
+		if baseRoot == "" && (importBase || !known && w.IsSessionRootUnderBase(sourceRoot, opts.SourceBaseRoot)) {
 			baseRoot = w.ResolveRoot(opts.SourceBaseRoot)
 		}
 		if baseRoot == "" {

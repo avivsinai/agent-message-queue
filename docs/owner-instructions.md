@@ -415,7 +415,8 @@ The command requires the base root and the SHA-256 of the exact bundle. The
 bundle schema is `amq/owner-history-import/v2`. Its `source_record` is opaque
 JSON text with a separate SHA-256; AMQ does not interpret source-specific
 fields. The dry run lists source-open words and canonical IDs without writing
-queue files, caches, locks, aliases, or reservations.
+queue files, caches, locks, aliases, or reservations. Dry-run standing-order
+IDs are provisional and can differ from the IDs written by the real import.
 
 A real import reserves the exact digest and maxima, commits canonical
 records, then writes aliases and clears the reservation in one atomic sidecar
@@ -425,7 +426,9 @@ already withdrawn in the bundle. Targeted standing-order notices follow those
 commits. This starts numbering on an existing root. The next native number is
 the highest imported number plus one. Rerun the same bundle after an
 interrupted import: committed messages and aliases are idempotent, and the
-numbers do not change.
+numbers do not change. If a withdrawal commits after the reservation, the
+matching pending bundle still finishes: it keeps the withdrawal, writes the
+remaining records, and sends no add notice for the withdrawn order.
 
 For `kind: "owner_record"`, the reader accepts immutable imported records
 from the owner's `outbox/sent`. They use native kind `status`, low priority,
@@ -476,7 +479,9 @@ The explicit digest-checked import from an owner terminal is the owner act,
 with the same authority as `amq send --me user`. The board can withdraw or
 change an imported order. A later snapshot that lists a withdrawn or changed
 order as active fails the whole import; this fail-closed check leaves the
-queue unchanged. Its import provenance remains on the canonical record.
+queue unchanged. If an order was withdrawn or changed after the import stored
+it, export a new snapshot and import that; a rerun of the old bundle refuses.
+Its import provenance remains on the canonical record.
 Delivery is advisory only. Each matching seat receives its own
 low-priority passive status notice and sees the exact order in its next
 SessionStart. A successor's notice references its predecessor. There is no

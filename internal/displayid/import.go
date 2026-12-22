@@ -51,6 +51,19 @@ func ImportTime(base *fsq.DeliveryRoot, digest string) (time.Time, error) {
 	return time.Now().UTC(), nil
 }
 
+// ImportPending reports whether digest names the current pending reservation.
+func ImportPending(base *fsq.DeliveryRoot, digest string) (bool, error) {
+	digest, err := importDigest(digest)
+	if err != nil {
+		return false, err
+	}
+	doc, _, _, err := readImportWriter(base, true)
+	if err != nil {
+		return false, err
+	}
+	return doc.ImportPending && doc.ImportBatch != nil && doc.ImportBatch.SHA256 == digest, nil
+}
+
 // Reserve marks one complete import bundle pending before any canonical
 // record is committed. Native allocation defers until completion.
 func Reserve(base *fsq.DeliveryRoot, digest string, assignments []Assignment, observed map[Kind]uint64, reservedAt time.Time) error {
@@ -72,7 +85,7 @@ func Reserve(base *fsq.DeliveryRoot, digest string, assignments []Assignment, ob
 			return err
 		}
 		mergeObservedMaxima(maxima, observed)
-		if !doc.ImportPending && assignmentsPresent(doc, assignments) && (len(assignments) != 0 || observedCovered(doc.Next, observed)) {
+		if !doc.ImportPending && assignmentsPresent(doc, assignments) && (len(assignments) != 0 || observedCovered(doc.Next, observed)) && observedCovered(doc.Next, observed) {
 			return nil
 		}
 		if doc.ImportPending {
@@ -110,7 +123,7 @@ func ImportBatch(base *fsq.DeliveryRoot, digest string, assignments []Assignment
 		if err != nil {
 			return err
 		}
-		if found && !doc.ImportPending && assignmentsPresent(doc, assignments) && (len(assignments) != 0 || observedCovered(doc.Next, observed)) {
+		if found && !doc.ImportPending && assignmentsPresent(doc, assignments) && (len(assignments) != 0 || observedCovered(doc.Next, observed)) && observedCovered(doc.Next, observed) {
 			return nil
 		}
 		if !found || !doc.ImportPending || doc.ImportBatch == nil {

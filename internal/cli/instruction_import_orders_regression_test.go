@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
@@ -52,6 +53,140 @@ func runStandingOrderImportCounts(t *testing.T, root, bundlePath, digest string)
 		t.Fatalf("standing-order import result = %q: %v", stdout, err)
 	}
 	return result.Counts
+}
+
+func TestStandingOrderImportScopeAllDeliversToBaseAndSession(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	root := initCoopProjectForTest(t, "lead,coder")
+	bundle := syntheticStandingOrderBundle()
+	bundle.Records[0].Scope = "all"
+	bundlePath, digest := writeCLIStandingOrderBundle(t, bundle)
+	runCLIStandingOrderImport(t, root, bundlePath, digest, true)
+	// Review finding: PR #2817 review: scope-all import into a known .agent-mail base could not route notices to its session.
+	counts := runStandingOrderImportCounts(t, root, bundlePath, digest)
+	if counts["notices"] != 4 {
+		t.Fatalf("base-and-session import notices = %d, want 4", counts["notices"])
+	}
+	for _, targetRoot := range []string{root, filepath.Join(root, defaultSessionName)} {
+		for _, seat := range []string{"lead", "coder"} {
+			if got := standingOrderInboxMessages(t, targetRoot, seat); got != 1 {
+				t.Fatalf("notices for %s in %s = %d, want 1", seat, targetRoot, got)
+			}
+		}
+	}
+	if replay := runStandingOrderImportCounts(t, root, bundlePath, digest); replay["notices"] != 0 {
+		t.Fatalf("base-and-session replay notices = %d, want 0", replay["notices"])
+	}
+}
+
+func TestStandingOrderImportResumesPendingBundleAfterWithdrawal(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	rootPath := newCLIStandingOrderRoot(t)
+	initial := syntheticStandingOrderBundle()
+	initialPath, initialDigest := writeCLIStandingOrderBundle(t, initial)
+	runCLIStandingOrderImport(t, rootPath, initialPath, initialDigest, false)
+
+	bundle := syntheticStandingOrderBundle()
+	second := bundle.Records[0]
+	second.LegacyID, second.Number, second.Words = "S8", 8, "Keep every review written."
+	raw := `{"source":"synthetic-second"}`
+	second.SourceRecord, second.SourceRecordSHA256 = raw, instruction.Digest(raw)
+	bundle.Records = append(bundle.Records, second)
+	bundlePath, digest := writeCLIStandingOrderBundle(t, bundle)
+	queue := reopenCLIImportRoot(t, rootPath)
+	reservedAt := time.Now().UTC()
+	plan, err := instruction.PlanImportAt(queue, bundle, reservedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assignments, err := instruction.ImportAssignments(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := instruction.ImportObservedMaxima(plan)
+	if err := displayid.Reserve(queue, digest, assignments, observed, reservedAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := queue.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	runSendJSONForTest(t, "--root", rootPath, "--me", "user", "--to", "user", "--allow-self",
+		"--kind", "decision", "--thread", "standing-orders", "--labels", "standing-order-withdrawn",
+		"--refs", plan.Records[0].CanonicalID, "--body", "Standing order withdrawn.", "--json")
+	pending := func() bool {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(rootPath, displayid.SidecarPath))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var state struct {
+			Pending bool `json:"import_pending"`
+		}
+		if err := json.Unmarshal(data, &state); err != nil {
+			t.Fatal(err)
+		}
+		return state.Pending
+	}
+	if !pending() {
+		t.Fatal("production Reserve did not leave the bundle pending")
+	}
+
+	other := bundle
+	other.Source.Snapshot = "source-other"
+	otherPath, otherDigest := writeCLIStandingOrderBundle(t, other)
+	var otherErr error
+	_, _ = captureOutput(t, func() error {
+		otherErr = runInstruction([]string{"import", "--root", rootPath, "--from", otherPath, "--expect-sha256", otherDigest, "--json"})
+		return otherErr
+	})
+	if otherErr == nil || !strings.Contains(otherErr.Error(), "active in the bundle but withdrawn in the queue") || strings.Contains(otherErr.Error(), "import_pending") {
+		t.Fatalf("different pending-bundle refusal = %v", otherErr)
+	}
+	if !pending() {
+		t.Fatal("different bundle reached Reserve and changed the pending state")
+	}
+
+	// Review finding: PR #2817 review: withdrawal after Reserve made the matching pending bundle impossible to finish.
+	counts := runStandingOrderImportCounts(t, rootPath, bundlePath, digest)
+	if counts["notices"] != 1 || pending() {
+		t.Fatalf("resumed counts = %#v, pending = %t; want one S8 notice and no reservation", counts, pending())
+	}
+	queue = reopenCLIImportRoot(t, rootPath)
+	_, lifecycle, err := instruction.Project(queue, "", plan.Records[0].CanonicalID)
+	if err != nil || lifecycle.State != instruction.StateWithdrawn {
+		t.Fatalf("S7 lifecycle after resume = %#v, %v", lifecycle, err)
+	}
+	adds := map[string]int{}
+	for _, message := range rulesChangeInboxMessages(t, rootPath, "synthetic-lead") {
+		if message.Header.Subject == "Standing order" {
+			adds[strings.TrimSpace(message.Body)]++
+		}
+	}
+	if adds["Keep every diff tested."] != 1 || adds["Keep every review written."] != 1 {
+		t.Fatalf("standing-order adds after resume = %#v, want one each and no new S7 add", adds)
+	}
+}
+
+func TestOwnerRecordImportIgnoresUnrelatedDamagedOutboxFile(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	root := newCLIImportRoot(t)
+	damaged := filepath.Join(fsq.AgentOutboxSent(root, "user"), "damaged.md")
+	if err := os.WriteFile(damaged, []byte("not frontmatter\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bundlePath, digest := writeCLIImportBundle(t)
+	// Review finding: PR #2817 review: an owner-only bundle failed on an unrelated damaged outbox file.
+	runCLIStandingOrderImport(t, root, bundlePath, digest, false)
+
+	queue := reopenCLIImportRoot(t, root)
+	_, err := instruction.PlanImportAt(queue, syntheticStandingOrderBundle(), time.Now().UTC())
+	if err == nil || !strings.Contains(err.Error(), "damaged.md") {
+		t.Fatalf("standing-order state parse error = %v, want damaged filename", err)
+	}
 }
 
 func TestStandingOrderImportDelayedNoticeUsesSendTime(t *testing.T) {
@@ -168,7 +303,7 @@ func TestStandingOrderImportSkipsOrderWithdrawnBeforeAddSend(t *testing.T) {
 	}
 }
 
-func TestStandingOrderImportProjectsOncePerOrder(t *testing.T) {
+func TestStandingOrderImportProjectsBeforeEachAdd(t *testing.T) {
 	setOptionalEnv(t, envMe, "", false)
 	clearInstructionAgentMarkers(t)
 	rootPath := newCLIStandingOrderRoot(t)
@@ -230,10 +365,9 @@ func TestStandingOrderImportProjectsOncePerOrder(t *testing.T) {
 			}
 		}
 	}
-	// One projection per order: the second seat reuses the order's result, so a
-	// withdrawal that commits mid-order follows that seat's add.
-	if addsSent != 2 || withdrawalsSent != 2 || adds != 2 || withdrawals != 2 {
-		t.Fatalf("sent adds = %d, withdrawals = %d; inbox adds = %d, withdrawals = %d; want 2, 2, 2, 2", addsSent, withdrawalsSent, adds, withdrawals)
+	// Review finding: PR #2817 review: a board withdrawal could reach the second seat before its stale projected add.
+	if addsSent != 1 || withdrawalsSent != 2 || adds != 1 || withdrawals != 2 {
+		t.Fatalf("sent adds = %d, withdrawals = %d; inbox adds = %d, withdrawals = %d; want 1, 2, 1, 2", addsSent, withdrawalsSent, adds, withdrawals)
 	}
 }
 

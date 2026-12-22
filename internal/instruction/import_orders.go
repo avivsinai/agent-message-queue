@@ -278,7 +278,7 @@ func readStandingOrderImportState(root *fsq.DeliveryRoot) (standingOrderImportSt
 		}
 		message, err := format.ParseMessage(data)
 		if err != nil {
-			return state, err
+			return state, fmt.Errorf("parse standing-order import state %s: %w", dir+"/"+entry.Name(), err)
 		}
 		if message.Header.Thread != "standing-orders" || message.Header.From != thread.HumanHandle || message.Header.FromProject != "" || message.Header.Kind != format.KindDecision {
 			continue
@@ -362,6 +362,16 @@ func sameStandingOrderImportFacts(stored, expected []byte) bool {
 var standingOrderImportBetweenWritesForTest func() error
 
 func commitStandingOrderImport(root *fsq.DeliveryRoot, plan ImportPlan) error {
+	hasStandingOrders := false
+	for _, record := range plan.Records {
+		if record.record.Kind == ImportKindStandingOrder {
+			hasStandingOrders = true
+			break
+		}
+	}
+	if !hasStandingOrders {
+		return nil
+	}
 	state, err := readStandingOrderImportState(root)
 	if err != nil {
 		return err
@@ -399,7 +409,7 @@ func commitStandingOrderImport(root *fsq.DeliveryRoot, plan ImportPlan) error {
 		if exists && !sameStandingOrderImportFacts(stored, record.data) {
 			return fmt.Errorf("%w: %s changed during import", ErrImportConflict, record.LegacyID)
 		}
-		if record.record.State == "active" && state.withdrawn[id] {
+		if !plan.resumePending && record.record.State == "active" && state.withdrawn[id] {
 			return fmt.Errorf("%w: %s is active in the bundle but withdrawn in the queue", ErrImportConflict, record.LegacyID)
 		}
 		if record.withdrawal != nil {
@@ -450,7 +460,7 @@ func standingOrderSourceOnly(record ImportRecord) bool {
 	return record.Gate != "" || strings.HasPrefix(record.Scope, "project:")
 }
 
-func planStandingOrderImportRecord(bundle ImportBundle, record ImportRecord, state standingOrderImportState, predecessors map[uint64]uint64, reservedStamp, writeStamp time.Time) (ImportPlanRecord, error) {
+func planStandingOrderImportRecord(bundle ImportBundle, record ImportRecord, state standingOrderImportState, predecessors map[uint64]uint64, reservedStamp, writeStamp time.Time, resumePending bool) (ImportPlanRecord, error) {
 	planned := ImportPlanRecord{LegacyID: record.LegacyID, RecordKind: record.RecordKind, State: record.State,
 		Words: record.Words, Scope: record.Scope, source: bundle.Source, record: record,
 		noticeStamp: writeStamp.UTC().Format(fsq.IDStampLayout)}
@@ -480,7 +490,7 @@ func planStandingOrderImportRecord(bundle ImportBundle, record ImportRecord, sta
 		return ImportPlanRecord{}, fmt.Errorf("%w: %s already has different stored facts", ErrImportConflict, record.LegacyID)
 	}
 	withdrawn := state.withdrawn[message.Header.ID]
-	if record.State == "active" && withdrawn {
+	if !resumePending && record.State == "active" && withdrawn {
 		return ImportPlanRecord{}, fmt.Errorf("%w: %s is active in the bundle but withdrawn in the queue", ErrImportConflict, record.LegacyID)
 	}
 	planned.Write = !exists
@@ -515,9 +525,9 @@ func planStandingOrderImportRecord(bundle ImportBundle, record ImportRecord, sta
 		}
 		planned.Write = planned.Write || !withdrawalExists
 	}
-	if record.State == "active" {
+	if record.State == "active" && !withdrawn {
 		planned.noticeAction = "add"
-	} else if exists && withdrawal != nil && !freshHistory {
+	} else if record.State != "active" && exists && withdrawal != nil && !freshHistory {
 		planned.noticeAction = "withdraw"
 	}
 	return planned, nil

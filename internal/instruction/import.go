@@ -128,6 +128,8 @@ type ImportPlan struct {
 	Skipped    int
 	SourceOnly int
 	Records    []ImportPlanRecord
+
+	resumePending bool
 }
 
 // ImportPlanRecord is the owner-visible part of one planned write.
@@ -274,18 +276,23 @@ func PlanImportAt(root *fsq.DeliveryRoot, bundle ImportBundle, reservedStamp tim
 	}
 	var standingState standingOrderImportState
 	var standingPredecessors map[uint64]uint64
+	resumePending := false
 	if hasStandingOrders {
+		resumePending, err = displayid.ImportPending(root, importBundleDigest(bundle))
+		if err != nil {
+			return ImportPlan{}, err
+		}
 		standingState, err = readStandingOrderImportState(root)
 		if err != nil {
 			return ImportPlan{}, err
 		}
 		standingPredecessors = standingOrderImportPredecessors(bundle)
 	}
-	plan := ImportPlan{Records: make([]ImportPlanRecord, 0, len(bundle.Records))}
+	plan := ImportPlan{Records: make([]ImportPlanRecord, 0, len(bundle.Records)), resumePending: resumePending}
 	writeStamp := time.Now().UTC()
 	for _, record := range bundle.Records {
 		if record.Kind == ImportKindStandingOrder {
-			planned, err := planStandingOrderImportRecord(bundle, record, standingState, standingPredecessors, reservedStamp, writeStamp)
+			planned, err := planStandingOrderImportRecord(bundle, record, standingState, standingPredecessors, reservedStamp, writeStamp, resumePending)
 			if err != nil {
 				return ImportPlan{}, err
 			}
