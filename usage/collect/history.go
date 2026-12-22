@@ -961,7 +961,7 @@ func collectHistoryFile(file historyPath, previousFile edge.HistoryFile, store e
 	// A verified saved cursor also protects a same-decoder replacement whose
 	// header or boundary no longer matches. New files and truncations must not
 	// disable ordinary byte/deadline progress.
-	protected := rebuild || previous != nil && !previousFile.Cursor.Invalid()
+	protected := rebuild || offset == 0 && previous != nil && !previousFile.Cursor.Invalid()
 	if protected {
 		// Header and boundary changes are visible only after opening. Once a
 		// protected rebuild has spent the budget, a later one waits for a pass.
