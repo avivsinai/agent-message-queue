@@ -343,6 +343,38 @@ func TestReplaceSeatEmbeddedCodexConfirmsSpawn(t *testing.T) {
 	}
 }
 
+func TestEmbeddedCodexReadinessRequiresProviderExec(t *testing.T) {
+	amqPath, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := probeExecutableIdentityJSON(amqPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := 2147483645
+	holder := HolderIdentity{PID: pid, ProcessStart: "sibling-start", PIDNamespace: pidNamespace()}
+	oldInspect := inspectProcess
+	inspectProcess = func(candidate int) processInfo {
+		if candidate == pid {
+			return processInfo{PID: pid, Running: true, StartToken: holder.ProcessStart}
+		}
+		return oldInspect(candidate)
+	}
+	t.Cleanup(func() { inspectProcess = oldInspect })
+	oldExecutable := readProcessExecutable
+	readProcessExecutable = func(int) (string, error) { return amqPath, nil }
+	t.Cleanup(func() { readProcessExecutable = oldExecutable })
+	ticket := ExecutionTicket{Provider: CodexProvider, Mode: AdapterModeCapture, LaunchNonce: "018f1f29-7b58-7cc3-98f1-9a74b7d01733", State: ExecutionSpawnAttempted, ProviderProcess: &holder, TmuxPane: &TmuxSeatProcess{Exec: holder}, AMQExecutable: amqPath, AMQExecutableIdentity: identity}
+	if executionProviderReady(ticket) {
+		t.Fatal("provider readiness accepted the AMQ image before exec")
+	}
+	readProcessExecutable = func(int) (string, error) { return "/bin/sh", nil }
+	if !executionProviderReady(ticket) {
+		t.Fatal("provider readiness rejected the provider image after exec")
+	}
+}
+
 func seatReplaceTestLeaseSecret(t *testing.T) uint64 {
 	t.Helper()
 	secret, err := newSecret()

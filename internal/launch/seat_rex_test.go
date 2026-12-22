@@ -125,6 +125,7 @@ func newRexSeatFixture(t *testing.T, handles []string, target string, paneAbsent
 func TestRexReplaceSeatEmbeddedCodexConfirmsSpawn(t *testing.T) {
 	f := newRexSeatFixture(t, []string{"lead", "coder"}, "coder", false)
 	_, executable := testExecutable(t, CodexProvider)
+	t.Setenv("PATH", filepath.Dir(executable)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	f.replace.Adapters = map[string]HarnessAdapter{CodexProvider: seatReplaceCodexAdapter{NewCodexAdapter(CodexProvider)}}
 	for i := range f.replace.Config.Agents {
 		f.replace.Config.Agents[i].Adapter = CodexProvider
