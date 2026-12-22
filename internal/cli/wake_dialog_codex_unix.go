@@ -265,9 +265,9 @@ func runsUnderRecordedCodexExec(id launch.Identity) bool {
 		if executable == "" {
 			executable = process.Executable
 		}
-		// Older Node without process.execve keeps the recorded launcher above
-		// the native Codex child. No other holder proves this position.
-		if name := filepath.Base(executable); name == "node" || name == "nodejs" {
+		// Older Node without process.execve and Volta keep the recorded launcher
+		// above the native Codex child. No other holder proves this position.
+		if name := filepath.Base(executable); name == "node" || name == "nodejs" || name == "volta-shim" {
 			return true
 		}
 	}

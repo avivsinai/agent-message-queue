@@ -638,4 +638,16 @@ func TestCodexHooksPublishLiveThreadOncePerLaunch(t *testing.T) {
 	if got, ok, err := codexidentity.Holder(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadNodejs {
 		t.Fatalf("nodejs prompt: holder=(%q,%v,%v), want %q", got, ok, err, threadNodejs)
 	}
+
+	// Review finding: PR #2815 review: a Volta launcher (volta-shim) at ancestors[2] lost thread publication
+	// 10. Volta keeps its shim above the native Codex child at the same position.
+	const threadVolta = "019a165a-5f6d-7270-bb60-671490b46ea9"
+	inVolta := `{"session_id":"` + threadVolta + `","prompt":"volta"}`
+	stubCodexHolderExecutable(t, nestedHolder, filepath.Join(t.TempDir(), "volta-shim"))
+	if err := runCoopPromptCodex(strings.NewReader(inVolta), &buf); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := codexidentity.Holder(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadVolta {
+		t.Fatalf("Volta prompt: holder=(%q,%v,%v), want %q", got, ok, err, threadVolta)
+	}
 }
