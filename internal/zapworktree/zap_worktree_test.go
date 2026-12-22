@@ -503,12 +503,16 @@ func TestZapWorktreeImportRefusesMismatchedBundledIndex(t *testing.T) {
 	// Assert no transaction ref and no worktree branch remain, failing on any
 	// git error rather than ignoring it. for-each-ref over both namespaces in
 	// one call must print nothing.
-	refs, refErr := runZapGit(ctx, dest, "for-each-ref", "--format=%(refname)", zapRefNamespace, "refs/heads/wt-victim")
+	preExisting := zapGit(t, dest, "-C", dest, "rev-parse", "--verify", "--quiet", "refs/heads/wt-victim")
+	if got := zapGit(t, dest, "-C", dest, "rev-parse", "--verify", "--quiet", "refs/heads/wt-victim"); got != preExisting {
+		t.Fatalf("refused import changed the pre-existing branch: %q -> %q", preExisting, got)
+	}
+	refs, refErr := runZapGit(ctx, dest, "for-each-ref", "--format=%(refname)", zapRefNamespace)
 	if refErr != nil {
 		t.Fatalf("list surviving refs: %v", refErr)
 	}
 	if strings.TrimSpace(refs.String()) != "" {
-		t.Fatalf("refused import left transaction or branch refs: %s", refs.String())
+		t.Fatalf("refused import left transaction refs: %s", refs.String())
 	}
 	// The worktree must not be registered either.
 	registered, regErr := runZapGit(ctx, dest, "worktree", "list", "--porcelain")

@@ -69,6 +69,10 @@ func TestActivateTwoRootsReplacementAndRealWorktree(t *testing.T) {
 	zapGit(t, repo, "add", "tracked.txt")
 	zapGit(t, repo, "commit", "-q", "-m", "init")
 	target := zapAddWorktree(t, repo, "integrated")
+	resolvedRepo, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
 	stage := filepath.Join(filepath.Dir(repo), "amq-zap-stage-"+tx, "entry")
 	prepared := zapPrepareInstallStage(t, repo, stage, tx, []byte("prepared\n"))
 	targetEntry, err := zapSnapshotWorktree(context.Background(), repo, target, tx)
@@ -86,8 +90,8 @@ func TestActivateTwoRootsReplacementAndRealWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	worktree := zaptx.PlanWorktree{Target: target, Stage: stage, Displaced: displaced,
-		AdminDir: zapWorktreeGitDir(target), CommonDir: strings.TrimSpace(string(common)),
-		FinalAdminDir: zapWorktreeGitDir(stage), FinalCommonDir: strings.TrimSpace(string(common)),
+		AdminDir: zapWorktreeGitDir(target), CommonDir: filepath.Join(resolvedRepo, ".git"),
+		FinalAdminDir: zapWorktreeGitDir(stage), FinalCommonDir: filepath.Join(resolvedRepo, ".git"),
 		Branch: "integrated", BranchOld: oldHead, Head: prepared.entry.HeadOID,
 		PriorHead: oldHead, PriorBranch: "integrated", PriorContentDigest: targetContent, PriorIndexDigest: targetEntry.IndexTree,
 		FinalContentDigest: prepared.content, FinalIndexDigest: prepared.entry.IndexTree}

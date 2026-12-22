@@ -325,9 +325,13 @@ func zapCopyPreparedScenario(t *testing.T, plan zaptx.PlanWorktree, repo string,
 	if plan.Stage != "" {
 		plan.Stage = copyStage
 	}
-	plan.Displaced = filepath.Join(root, "displaced")
-	plan.CommonDir = filepath.Join(copyRepo, ".git")
-	plan.FinalCommonDir = plan.CommonDir
+	if plan.Displaced != "" {
+		plan.Displaced = filepath.Join(root, "displaced")
+	}
+	if plan.CommonDir != "" {
+		plan.CommonDir = filepath.Join(copyRepo, ".git")
+		plan.FinalCommonDir = plan.CommonDir
+	}
 	if plan.Target != "" {
 		plan.AdminDir = zapWorktreeGitDir(copyTarget)
 	}
@@ -339,8 +343,8 @@ func zapCopyPreparedScenario(t *testing.T, plan zaptx.PlanWorktree, repo string,
 
 func zapCopiedExportSource(t *testing.T, repo string, worktrees ...string) (string, string) {
 	t.Helper()
-	plan, copiedRepo := zapClonePreparedReturnPlan(t, zaptx.PlanWorktree{}, repo, worktrees...)
-	return copiedRepo, plan.Target
+	_, copiedRepo := zapClonePreparedReturnPlan(t, zaptx.PlanWorktree{}, repo, worktrees...)
+	return copiedRepo, filepath.Join(copiedRepo, "target")
 }
 
 func zapCopyFixtureTree(t *testing.T, source, destination string) {
