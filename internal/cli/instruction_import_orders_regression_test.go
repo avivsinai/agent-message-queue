@@ -230,10 +230,74 @@ func TestStandingOrderImportProjectsOncePerOrder(t *testing.T) {
 			}
 		}
 	}
-	// PR #2817 review: projecting again for the second seat observes the
-	// withdrawal and drops that seat's add instead of reusing the order's result.
+	// One projection per order: the second seat reuses the order's result, so a
+	// withdrawal that commits mid-order follows that seat's add.
 	if addsSent != 2 || withdrawalsSent != 2 || adds != 2 || withdrawals != 2 {
 		t.Fatalf("sent adds = %d, withdrawals = %d; inbox adds = %d, withdrawals = %d; want 2, 2, 2, 2", addsSent, withdrawalsSent, adds, withdrawals)
+	}
+}
+
+// Each order is projected again, so a withdrawal that commits while an earlier
+// order is being delivered still stops a later order's add.
+func TestStandingOrderImportProjectsEachOrder(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false)
+	clearInstructionAgentMarkers(t)
+	rootPath := newCLIStandingOrderRoot(t)
+	twoOrders := func(snapshot, secondState, secondClosedAt string) instruction.ImportBundle {
+		bundle := syntheticStandingOrderBundle()
+		bundle.Source.Snapshot = snapshot
+		raw := `{"source":"synthetic-second"}`
+		second := bundle.Records[0]
+		second.LegacyID, second.Number, second.Words = "S8", 8, "Keep every review written."
+		second.SourceRecord, second.SourceRecordSHA256 = raw, instruction.Digest(raw)
+		second.State, second.ClosedAt = secondState, secondClosedAt
+		bundle.Records = append(bundle.Records, second)
+		return bundle
+	}
+	bundle := twoOrders("source-1", "active", "")
+	root := reopenCLIImportRoot(t, rootPath)
+	plan, err := instruction.PlanImportAt(root, bundle, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := instruction.CommitImport(root, plan); err != nil {
+		t.Fatal(err)
+	}
+	closedPlan, err := instruction.PlanImportAt(root, twoOrders("source-2", "withdrawn", "2026-01-02T00:00:00Z"), time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Close(); err != nil {
+		t.Fatal(err)
+	}
+	previousHook := standingOrderNoticeDeliveryHookForTest
+	t.Cleanup(func() { standingOrderNoticeDeliveryHookForTest = previousHook })
+	hookCalls := 0
+	standingOrderNoticeDeliveryHookForTest = func() {
+		hookCalls++
+		if hookCalls != 1 {
+			return
+		}
+		queue := reopenCLIImportRoot(t, rootPath)
+		if err := instruction.CommitImport(queue, closedPlan); err != nil {
+			t.Fatal(err)
+		}
+		if err := queue.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addsSent, err := deliverStandingOrderNotices(rootPath, plan, bundle, "add")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var words []string
+	for _, message := range rulesChangeInboxMessages(t, rootPath, "synthetic-lead") {
+		if message.Header.Subject == "Standing order" {
+			words = append(words, message.Body)
+		}
+	}
+	if addsSent != 1 || len(words) != 1 || !strings.Contains(words[0], "Keep every diff tested.") {
+		t.Fatalf("sent adds = %d, lead adds = %q; want only the first order's add", addsSent, words)
 	}
 }
 
