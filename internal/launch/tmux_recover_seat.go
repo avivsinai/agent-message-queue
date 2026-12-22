@@ -19,7 +19,10 @@ func embeddedCodexExecutionProven(ticket ExecutionTicket) bool {
 		return false
 	}
 	holder := ticket.SeatExecHolder()
-	return holder == nil || sameProcessHolder(*holder, *ticket.ProviderProcess)
+	if holder == nil {
+		return ticket.Backend == LauncherTMux && !ticket.RecoverExitedSeat && ticket.TmuxPane == nil
+	}
+	return sameProcessHolder(*holder, *ticket.ProviderProcess)
 }
 
 // Embedded Codex has no wrapper to acknowledge after its provider exec. Its

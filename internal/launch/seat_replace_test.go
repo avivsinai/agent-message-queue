@@ -344,6 +344,17 @@ func TestReplaceSeatEmbeddedCodexConfirmsSpawn(t *testing.T) {
 	}
 }
 
+func TestEmbeddedCodexProofRequiresSeatHolderOutsidePathB(t *testing.T) {
+	ticket := ExecutionTicket{Provider: CodexProvider, Mode: AdapterModeCapture, Backend: LauncherRex, LaunchNonce: "018f1f29-7b58-7cc3-98f1-9a74b7d01733", State: ExecutionSpawnAttempted, ProviderProcess: &HolderIdentity{PID: 2147483645}}
+	if embeddedCodexExecutionProven(ticket) {
+		t.Fatal("embedded Codex proof accepted a missing Rex seat holder")
+	}
+	ticket.Backend = LauncherTMux
+	if !embeddedCodexExecutionProven(ticket) {
+		t.Fatal("Path B rejected its holderless seat proof")
+	}
+}
+
 func TestEmbeddedCodexReadinessRequiresProviderExec(t *testing.T) {
 	amqPath, err := os.Executable()
 	if err != nil {

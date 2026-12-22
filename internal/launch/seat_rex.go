@@ -1118,7 +1118,7 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 			return r
 		}
 		ticket, hasTicket, tErr := loadOptionalExecutionTicket(req.Root, op.Handle)
-		if tErr != nil || !hasTicket || ticket.LaunchNonce != op.SeatNonce || !executionProviderExitedProven(ticket) {
+		if tErr != nil || !hasTicket || ticket.LaunchNonce != op.SeatNonce {
 			r.refuse("seat_replace_unfinished", "published seat replacement ticket has no execution evidence; inspect execution state")
 			return r
 		}
@@ -1143,6 +1143,10 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 			exitedAfterAck = true
 		default:
 			r.refuse("layout_unverified", fmt.Sprintf("bound rex tab %s does not match published candidate binding", windowID))
+			return r
+		}
+		if !executionProviderReadyForState(ticket, exitedAfterAck) {
+			r.refuse("seat_replace_unfinished", "published replacement ticket has no confirmed execution evidence; inspect execution state")
 			return r
 		}
 		if req.DryRun {

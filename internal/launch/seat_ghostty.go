@@ -1081,7 +1081,7 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 			return r
 		}
 		ticket, hasTicket, tErr := loadOptionalExecutionTicket(req.Root, op.Handle)
-		if tErr != nil || !hasTicket || ticket.LaunchNonce != op.SeatNonce || !executionProviderExitedProven(ticket) ||
+		if tErr != nil || !hasTicket || ticket.LaunchNonce != op.SeatNonce ||
 			ticket.GhosttySeat == nil || ticket.GhosttySeat.Layout != op.Baseline.LaunchNonce ||
 			ticket.GhosttySeat.Terminal != newTermID || ticket.GhosttySeat.Holder == nil {
 			r.refuse("seat_replace_unfinished", "published seat replacement ticket is not acknowledged; inspect execution state")
@@ -1114,6 +1114,10 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 				r.refuse("layout_unverified", fmt.Sprintf("bound ghostty window %s does not match published candidate binding", windowID))
 				return r
 			}
+		}
+		if !executionProviderReadyForState(ticket, exitedAfterAck) {
+			r.refuse("seat_replace_unfinished", "published replacement ticket has no confirmed execution evidence; inspect execution state")
+			return r
 		}
 		if req.DryRun {
 			state, lErr := inspectLeaseLocked(req.Root)
@@ -1346,16 +1350,16 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 	}
 
 	// Ticket for SeatNonce IS on disk and newTermID is in the bound window.
-	if executionProviderExitedProven(curTicket) {
+	exitedAfterAck := false
+	if curTicket.GhosttySeat != nil && curTicket.GhosttySeat.Holder != nil {
+		if st, _ := InspectHolder(*curTicket.GhosttySeat.Holder); st == LeaseStale {
+			exitedAfterAck = true
+		}
+	}
+	if executionProviderReadyForState(curTicket, exitedAfterAck) {
 		if req.AbandonFailed {
 			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its new conversation; rerun without --abandon-failed to finalize")
 			return r
-		}
-		exitedAfterAck := false
-		if curTicket.GhosttySeat != nil && curTicket.GhosttySeat.Holder != nil {
-			if st, _ := InspectHolder(*curTicket.GhosttySeat.Holder); st == LeaseStale {
-				exitedAfterAck = true
-			}
 		}
 		if req.DryRun {
 			state, lErr := inspectLeaseLocked(req.Root)
