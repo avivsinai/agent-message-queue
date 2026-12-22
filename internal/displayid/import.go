@@ -85,7 +85,7 @@ func Reserve(base *fsq.DeliveryRoot, digest string, assignments []Assignment, ob
 			return err
 		}
 		mergeObservedMaxima(maxima, observed)
-		if !doc.ImportPending && assignmentsPresent(doc, assignments) && (len(assignments) != 0 || observedCovered(doc.Next, observed)) && observedCovered(doc.Next, observed) {
+		if !doc.ImportPending && assignmentsPresent(doc, assignments) && observedCovered(doc.Next, observed) {
 			return nil
 		}
 		if doc.ImportPending {
@@ -123,7 +123,7 @@ func ImportBatch(base *fsq.DeliveryRoot, digest string, assignments []Assignment
 		if err != nil {
 			return err
 		}
-		if found && !doc.ImportPending && assignmentsPresent(doc, assignments) && (len(assignments) != 0 || observedCovered(doc.Next, observed)) && observedCovered(doc.Next, observed) {
+		if found && !doc.ImportPending && assignmentsPresent(doc, assignments) && observedCovered(doc.Next, observed) {
 			return nil
 		}
 		if !found || !doc.ImportPending || doc.ImportBatch == nil {

@@ -479,8 +479,10 @@ The explicit digest-checked import from an owner terminal is the owner act,
 with the same authority as `amq send --me user`. The board can withdraw or
 change an imported order. A later snapshot that lists a withdrawn or changed
 order as active fails the whole import; this fail-closed check leaves the
-queue unchanged. If an order was withdrawn or changed after the import stored
-it, export a new snapshot and import that; a rerun of the old bundle refuses.
+queue unchanged. If an import stopped before it cleared its reservation,
+rerun the same bundle first. After the reservation is cleared, a bundle that
+lists a withdrawn or changed order as active refuses; export a new snapshot
+and import that.
 Its import provenance remains on the canonical record.
 Delivery is advisory only. Each matching seat receives its own
 low-priority passive status notice and sees the exact order in its next
