@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/agyidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -64,7 +64,7 @@ func (i *agyInspector) InspectNativeConversation(ctx context.Context, request la
 		return err
 	}
 	dbPath := filepath.Join(appData, "conversations", request.Conversation.ID+".db")
-	transcriptPath := agyidentity.TranscriptPath(appData, request.Conversation.ID)
+	transcriptPath := harnessidentity.AgyTranscriptPath(appData, request.Conversation.ID)
 	if transcriptPath == "" {
 		return refuse(launch.NativeAdoptionSourceUnreadable, errors.New("invalid agy conversation transcript path"))
 	}
@@ -355,7 +355,7 @@ func (b *boundedAgyBuffer) Write(p []byte) (int, error) {
 }
 
 func parseAgyWorkspaceMetadata(data []byte, nativeID string) (string, error) {
-	if !agyidentity.ValidConversationID(nativeID) {
+	if !harnessidentity.ValidAgyConversationID(nativeID) {
 		return "", refuse(launch.NativeAdoptionInvalidID, errors.New("invalid agy conversation UUID"))
 	}
 	type workspaceRow struct {
@@ -434,7 +434,7 @@ func parseAgyWorkspaceMetadata(data []byte, nativeID string) (string, error) {
 		if link == "" || link == zeroUUID || link == nativeID {
 			continue
 		}
-		if agyidentity.ValidConversationID(link) {
+		if harnessidentity.ValidAgyConversationID(link) {
 			return "", refuse(launch.NativeAdoptionSourceIncomplete, errors.New("agy subagent or parent-linked conversations cannot be adopted"))
 		}
 		return "", refuse(launch.NativeAdoptionSourceUnreadable, errors.New("invalid agy parent/root conversation link"))

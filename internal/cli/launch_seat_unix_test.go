@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/execidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -163,7 +163,7 @@ func TestLaunchSeatReplaceJSONDoesNotPromptOnTerminal(t *testing.T) {
 
 // Regression (codex-lead review of 988cbbcb, finding 1): default tmux tickets
 // (RecoverExitedSeat=false, TmuxPane=nil) must work through the normal CLI
-// checkManagedSeatRuntime callback using persisted execidentity and wake evidence
+// checkManagedSeatRuntime callback using persisted exec identity and wake evidence
 // while preserving independent ownership checks.
 func TestCheckManagedSeatRuntimeDefaultTmuxTicket(t *testing.T) {
 	home := t.TempDir()
@@ -188,7 +188,7 @@ func TestCheckManagedSeatRuntimeDefaultTmuxTicket(t *testing.T) {
 		ConversationID:  convID,
 	}
 
-	// SeatExited passes when wake is absent and no live execidentity exists.
+	// SeatExited passes when wake is absent and no live exec identity exists.
 	if _, err := checkManagedSeatRuntime(ticket, launch.SeatExited); err != nil {
 		t.Fatalf("default tmux SeatExited without wake/exec = %v, want nil", err)
 	}
@@ -197,7 +197,7 @@ func TestCheckManagedSeatRuntimeDefaultTmuxTicket(t *testing.T) {
 		t.Fatal("default tmux SeatReplacement succeeded without exec identity")
 	}
 
-	// Publish a live execidentity record, matching wake lock, and matching Claude session file.
+	// Publish a live exec identity record, matching wake lock, and matching Claude session file.
 	self, err := launch.HolderOf(os.Getpid())
 	if err != nil {
 		t.Fatal(err)
@@ -206,16 +206,16 @@ func TestCheckManagedSeatRuntimeDefaultTmuxTicket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := execidentity.Publish(execidentity.Record{
+	if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
 		Harness: launch.ClaudeProvider, Holder: self, StartUnix: startUnix,
 		Root: root, BaseRoot: filepath.Dir(root), Session: "demo",
 		Me: "coder", RootID: rootID, BaseRootID: rootID,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// Live execidentity blocks SeatExited even before wake starts.
+	// Live exec identity blocks SeatExited even before wake starts.
 	if _, err := checkManagedSeatRuntime(ticket, launch.SeatExited); err == nil {
-		t.Fatal("default tmux SeatExited succeeded while execidentity is live")
+		t.Fatal("default tmux SeatExited succeeded while exec identity is live")
 	}
 
 	lock := validWakeResumeLockForTest()

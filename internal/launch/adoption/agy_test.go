@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/agyidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -374,7 +374,7 @@ func TestAgyInspectorRechecksSourcesAfterProcessScan(t *testing.T) {
 	boot := time.Now().Add(time.Hour)
 	inspector, request := newAgyInspectorFixture(t, boot)
 	rewriteAgyInspectorFixtureCwd(t, request, boot)
-	transcript := agyidentity.TranscriptPath(request.EnvOverlay["ANTIGRAVITY_APP_DATA_DIR"], agyFixtureID)
+	transcript := harnessidentity.AgyTranscriptPath(request.EnvOverlay["ANTIGRAVITY_APP_DATA_DIR"], agyFixtureID)
 	calls := 0
 	inspector.processes = func(context.Context) ([]providerProcess, error) {
 		calls++
@@ -401,7 +401,7 @@ func newAgyInspectorFixture(t *testing.T, boot time.Time) (*agyInspector, launch
 	appData := t.TempDir()
 	sourceDB, sourceTranscript := agyFixturePaths(t)
 	db := filepath.Join(appData, "conversations", agyFixtureID+".db")
-	transcript := agyidentity.TranscriptPath(appData, agyFixtureID)
+	transcript := harnessidentity.AgyTranscriptPath(appData, agyFixtureID)
 	for _, pair := range [][2]string{{sourceDB, db}, {sourceTranscript, transcript}} {
 		raw, err := os.ReadFile(pair[0])
 		if err != nil {

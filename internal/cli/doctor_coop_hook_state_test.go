@@ -9,8 +9,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
-	"github.com/avivsinai/agent-message-queue/internal/claudeidentity"
-	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 )
 
@@ -29,8 +28,8 @@ func TestDoctorCoopHookChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin := mustExecutable(t)
-	claudeHooks := coopHooks(bin, claudeidentity.SessionsDir(home))
-	oldCodex := codexCoopHooks("/previous/amq", codexidentity.ThreadsDir(home))
+	claudeHooks := coopHooks(bin, harnessidentity.ClaudeSessionsDir(home))
+	oldCodex := codexCoopHooks("/previous/amq", harnessidentity.CodexThreadsDir(home))
 	foreign := []hookfile.CommandHook{{Event: "SessionStart", Marker: "OTHER ", Command: "OTHER run"}}
 	for _, tt := range []struct {
 		name, label, handle string

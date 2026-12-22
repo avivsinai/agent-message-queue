@@ -1,6 +1,6 @@
 //go:build unix
 
-package agyidentity
+package launch
 
 import (
 	"context"
@@ -14,35 +14,35 @@ import (
 	"time"
 )
 
-func validateAcquirePlatform() error { return nil }
+func validateAgyAcquirePlatform() error { return nil }
 
-func configureAcquireProcess(cmd *exec.Cmd) {
+func configureAgyAcquireProcess(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
-type acquireStop struct {
+type agyAcquireStop struct {
 	// The spawned provider itself was live immediately before this call
 	// stopped the still-owned same-UID group. Descendant cleanup cannot
 	// excuse an earlier provider failure.
 	liveProviderSignaled bool
 }
 
-func stopAcquireProcess(cmd *exec.Cmd) (acquireStop, error) {
+func stopAgyAcquireProcess(cmd *exec.Cmd) (agyAcquireStop, error) {
 	if cmd.Process == nil {
-		return acquireStop{}, os.ErrProcessDone
+		return agyAcquireStop{}, os.ErrProcessDone
 	}
 	ctx, cancel := boundedAgyCleanupContext()
 	defer cancel()
 	for {
 		liveProvider := false
-		members, err := inspectOwnedAcquireGroup(ctx, cmd.Process.Pid)
+		members, err := inspectOwnedAgyAcquireGroup(ctx, cmd.Process.Pid)
 		if err != nil {
-			return acquireStop{}, err
+			return agyAcquireStop{}, err
 		}
 		live := false
 		for _, member := range members {
 			if member.uid != os.Getuid() {
-				return acquireStop{}, fmt.Errorf("agy group %d has a different-owner member; no group stop", cmd.Process.Pid)
+				return agyAcquireStop{}, fmt.Errorf("agy group %d has a different-owner member; no group stop", cmd.Process.Pid)
 			}
 			memberLive := !strings.HasPrefix(member.state, "Z") && !strings.Contains(member.state, "E")
 			if memberLive {
@@ -55,34 +55,34 @@ func stopAcquireProcess(cmd *exec.Cmd) (acquireStop, error) {
 		if !live {
 			// A preexisting provider kill/exit cannot be stolen as proof of
 			// controller authority. Its completed Wait decides natural exit.
-			return acquireStop{}, nil
+			return agyAcquireStop{}, nil
 		}
 		// Keep the unreaped leader reserving this numeric PGID. No other
 		// waiter has authority to reap before the result is established.
 		err = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		if errors.Is(err, syscall.ESRCH) {
-			return acquireStop{}, err
+			return agyAcquireStop{}, err
 		}
 		if err != nil {
-			return acquireStop{}, err
+			return agyAcquireStop{}, err
 		}
 		select {
 		case <-ctx.Done():
-			return acquireStop{}, fmt.Errorf("stop owned agy group: %w", ctx.Err())
+			return agyAcquireStop{}, fmt.Errorf("stop owned agy group: %w", ctx.Err())
 		case <-time.After(20 * time.Millisecond):
-			return acquireStop{liveProviderSignaled: liveProvider}, nil
+			return agyAcquireStop{liveProviderSignaled: liveProvider}, nil
 		}
 	}
 }
 
-type acquireMember struct {
+type agyAcquireMember struct {
 	pid   int
 	uid   int
 	state string
 }
 
-func inspectOwnedAcquireGroup(ctx context.Context, group int) ([]acquireMember, error) {
-	probe := exec.CommandContext(ctx, "ps", acquireGroupListArgs()...)
+func inspectOwnedAgyAcquireGroup(ctx context.Context, group int) ([]agyAcquireMember, error) {
+	probe := exec.CommandContext(ctx, "ps", agyAcquireGroupListArgs()...)
 	probe.WaitDelay = 100 * time.Millisecond
 	var stderr strings.Builder
 	probe.Stderr = &stderr
@@ -94,7 +94,7 @@ func inspectOwnedAcquireGroup(ctx context.Context, group int) ([]acquireMember, 
 			return nil, fmt.Errorf("owned agy group inspection: %w", errors.Join(err, errors.New(strings.TrimSpace(stderr.String()))))
 		}
 	}
-	var members []acquireMember
+	var members []agyAcquireMember
 	for lineNo, line := range strings.Split(string(out), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
@@ -118,12 +118,12 @@ func inspectOwnedAcquireGroup(ctx context.Context, group int) ([]acquireMember, 
 		if err != nil {
 			return nil, fmt.Errorf("parse agy process inspection UID: %w", err)
 		}
-		members = append(members, acquireMember{pid: pid, uid: uid, state: fields[3]})
+		members = append(members, agyAcquireMember{pid: pid, uid: uid, state: fields[3]})
 	}
 	return members, nil
 }
 
-func verifyAcquireStopped(ctx context.Context, cmd *exec.Cmd) error {
+func verifyAgyAcquireStopped(ctx context.Context, cmd *exec.Cmd) error {
 	if cmd.Process == nil {
 		return fmt.Errorf("agy identity acquisition has no owned process")
 	}

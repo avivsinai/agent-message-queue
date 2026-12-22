@@ -14,8 +14,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/codex"
 )
@@ -473,7 +473,7 @@ func RecordIdentity(root *fsq.DeliveryRoot, ticket launch.ExecutionTicket, env [
 	if err != nil || cwd != ticket.Cwd {
 		return fmt.Errorf("codex daemon thread does not match the launch directory")
 	}
-	identity := launch.IdentityFromEnv(env)
+	identity := harnessidentity.IdentityFromEnv(env)
 	if identity.Root != ticket.SessionRoot || identity.Me != ticket.Handle || identity.RootID != ticket.SessionIdentity {
 		return fmt.Errorf("codex daemon routing does not match the execution ticket")
 	}
@@ -496,7 +496,7 @@ func RecordIdentity(root *fsq.DeliveryRoot, ticket launch.ExecutionTicket, env [
 	if err != nil || currentHolder != holder {
 		return fmt.Errorf("codex daemon identity changed during routing publication")
 	}
-	return codexidentity.Publish(codexidentity.Record{
+	return harnessidentity.CodexPublish(harnessidentity.CodexRecord{
 		Thread: ticket.ConversationID, CodexHome: home, Root: identity.Root, BaseRoot: identity.BaseRoot,
 		Session: identity.Session, Me: identity.Me, RootID: identity.RootID, BaseRootID: identity.BaseRootID,
 	})

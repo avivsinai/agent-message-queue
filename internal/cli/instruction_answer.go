@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
-	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -29,7 +29,7 @@ func runInstructionAnswer(args []string) error {
 	if err != nil {
 		return UsageError("instruction answer: %v", err)
 	}
-	inherited := launch.IdentityFromEnv(os.Environ())
+	inherited := harnessidentity.IdentityFromEnv(os.Environ())
 	if !filepath.IsAbs(inherited.Root) || !filepath.IsAbs(inherited.BaseRoot) {
 		return ContextMismatchError("instruction answer requires a pinned queue and base")
 	}

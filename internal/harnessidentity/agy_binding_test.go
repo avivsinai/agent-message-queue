@@ -1,4 +1,4 @@
-package agyidentity
+package harnessidentity
 
 import (
 	"encoding/json"
@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestPublishBindingRevocationNoReclaimAndStrictChecks(t *testing.T) {
+func TestAgyPublishBindingRevocationNoReclaimAndStrictChecks(t *testing.T) {
 	home := t.TempDir()
 	if real, err := filepath.EvalSymlinks(home); err == nil {
 		home = real
@@ -22,7 +22,7 @@ func TestPublishBindingRevocationNoReclaimAndStrictChecks(t *testing.T) {
 	conv2 := "22222222-2222-4222-8222-222222222222"
 
 	for _, id := range []string{conv1, conv2} {
-		p := TranscriptPath(appData, id)
+		p := AgyTranscriptPath(appData, id)
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -31,10 +31,10 @@ func TestPublishBindingRevocationNoReclaimAndStrictChecks(t *testing.T) {
 		}
 	}
 
-	rec1 := BindingRecord{
+	rec1 := AgyBindingRecord{
 		ConversationID: conv1,
 		AppDataDir:     appData,
-		SessionFile:    TranscriptPath(appData, conv1),
+		SessionFile:    AgyTranscriptPath(appData, conv1),
 		Root:           root,
 		BaseRoot:       baseRoot,
 		Session:        "session1",
@@ -46,37 +46,37 @@ func TestPublishBindingRevocationNoReclaimAndStrictChecks(t *testing.T) {
 	// Reject an arbitrary .jsonl path that does not match the canonical transcript path.
 	badPathRec := rec1
 	badPathRec.SessionFile = filepath.Join(home, "other.jsonl")
-	if err := PublishBinding(badPathRec); err == nil {
-		t.Fatal("PublishBinding accepted arbitrary non-canonical session_file")
+	if err := AgyPublishBinding(badPathRec); err == nil {
+		t.Fatal("AgyPublishBinding accepted arbitrary non-canonical session_file")
 	}
 
-	if err := PublishBinding(rec1); err != nil {
-		t.Fatalf("PublishBinding(rec1): %v", err)
+	if err := AgyPublishBinding(rec1); err != nil {
+		t.Fatalf("AgyPublishBinding(rec1): %v", err)
 	}
-	if err := PublishBinding(rec1); err != nil {
-		t.Fatalf("PublishBinding(rec1 repeat): %v", err)
+	if err := AgyPublishBinding(rec1); err != nil {
+		t.Fatalf("AgyPublishBinding(rec1 repeat): %v", err)
 	}
 
 	rec2 := rec1
 	rec2.ConversationID = conv2
-	rec2.SessionFile = TranscriptPath(appData, conv2)
-	if err := PublishBinding(rec2); err != nil {
-		t.Fatalf("PublishBinding(rec2): %v", err)
+	rec2.SessionFile = AgyTranscriptPath(appData, conv2)
+	if err := AgyPublishBinding(rec2); err != nil {
+		t.Fatalf("AgyPublishBinding(rec2): %v", err)
 	}
 
 	// An ordinary command in the older superseded conversation must not reclaim current.
-	if err := PublishBinding(rec1); err != nil {
-		t.Fatalf("PublishBinding(rec1 after rec2): %v", err)
+	if err := AgyPublishBinding(rec1); err != nil {
+		t.Fatalf("AgyPublishBinding(rec1 after rec2): %v", err)
 	}
 
-	bindings, err := Bindings()
+	bindings, err := AgyBindings()
 	if err != nil {
-		t.Fatalf("Bindings: %v", err)
+		t.Fatalf("AgyBindings: %v", err)
 	}
 	if len(bindings) != 2 {
-		t.Fatalf("len(Bindings) = %d, want 2: %+v", len(bindings), bindings)
+		t.Fatalf("len(AgyBindings) = %d, want 2: %+v", len(bindings), bindings)
 	}
-	byID := map[string]Binding{}
+	byID := map[string]AgyBinding{}
 	for _, b := range bindings {
 		byID[b.ConversationID] = b
 	}
@@ -89,15 +89,15 @@ func TestPublishBindingRevocationNoReclaimAndStrictChecks(t *testing.T) {
 
 	// Corrupt/unreadable current marker must preserve uncertain state for conv2
 	// rather than turning it into a definite revocation, and refuse new publishes.
-	curPath := filepath.Join(home, ".amq", bindingStoreName, "current", currentBindingKey(root, rec2.RootID, rec2.Me)+".json")
+	curPath := filepath.Join(home, ".amq", agyLayout.name, "current", currentMarkerKey(root, rec2.RootID, rec2.Me)+".json")
 	if err := os.WriteFile(curPath, []byte("{corrupt"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	bindings, err = Bindings()
+	bindings, err = AgyBindings()
 	if err != nil {
-		t.Fatalf("Bindings with corrupt current: %v", err)
+		t.Fatalf("AgyBindings with corrupt current: %v", err)
 	}
-	byID = map[string]Binding{}
+	byID = map[string]AgyBinding{}
 	for _, b := range bindings {
 		byID[b.ConversationID] = b
 	}
@@ -107,8 +107,8 @@ func TestPublishBindingRevocationNoReclaimAndStrictChecks(t *testing.T) {
 	rec3 := rec1
 	rec3.ConversationID = "33333333-3333-4333-8333-333333333333"
 	rec3.SessionFile = ""
-	if err := PublishBinding(rec3); err == nil {
-		t.Fatal("PublishBinding overwrote an unreadable current marker")
+	if err := AgyPublishBinding(rec3); err == nil {
+		t.Fatal("AgyPublishBinding overwrote an unreadable current marker")
 	}
 }
 
@@ -117,7 +117,7 @@ func TestPublishBindingRevocationNoReclaimAndStrictChecks(t *testing.T) {
 // supersession; transition replay must isolate roots by canonical path as well
 // as file ID; and store validation must check every sibling directory for
 // private 0700 permissions even when an earlier sibling is absent.
-func TestPublishBindingRecoveryRootIsolationAndStoreValidation(t *testing.T) {
+func TestAgyPublishBindingRecoveryRootIsolationAndStoreValidation(t *testing.T) {
 	t.Run("retry after record commit", func(t *testing.T) {
 		home := t.TempDir()
 		if real, err := filepath.EvalSymlinks(home); err == nil {
@@ -126,7 +126,7 @@ func TestPublishBindingRecoveryRootIsolationAndStoreValidation(t *testing.T) {
 		t.Setenv("HOME", home)
 		t.Setenv("USERPROFILE", home)
 
-		r := BindingRecord{
+		r := AgyBindingRecord{
 			Schema:         1,
 			ConversationID: "33333333-3333-4333-8333-333333333333",
 			AppDataDir:     filepath.Join(home, "data"),
@@ -137,7 +137,7 @@ func TestPublishBindingRecoveryRootIsolationAndStoreValidation(t *testing.T) {
 			RootID:         "v1:test:1:1",
 			BaseRootID:     "v1:test:1:0",
 		}
-		store, err := bindingStoreDir(true)
+		store, err := openStoreDir(agyLayout, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -148,10 +148,10 @@ func TestPublishBindingRecoveryRootIsolationAndStoreValidation(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(store, "conversations", r.ConversationID+".json"), data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := PublishBinding(r); err != nil {
-			t.Fatalf("PublishBinding retry after record commit: %v", err)
+		if err := AgyPublishBinding(r); err != nil {
+			t.Fatalf("AgyPublishBinding retry after record commit: %v", err)
 		}
-		bs, err := Bindings()
+		bs, err := AgyBindings()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -168,7 +168,7 @@ func TestPublishBindingRecoveryRootIsolationAndStoreValidation(t *testing.T) {
 		t.Setenv("HOME", home)
 		t.Setenv("USERPROFILE", home)
 
-		r := BindingRecord{
+		r := AgyBindingRecord{
 			Schema:         1,
 			ConversationID: "44444444-4444-4444-8444-444444444444",
 			AppDataDir:     filepath.Join(home, "data"),
@@ -179,22 +179,22 @@ func TestPublishBindingRecoveryRootIsolationAndStoreValidation(t *testing.T) {
 			RootID:         "v1:test:1:1",
 			BaseRootID:     "v1:test:1:0",
 		}
-		store, err := bindingStoreDir(true)
+		store, err := openStoreDir(agyLayout, true)
 		if err != nil {
 			t.Fatal(err)
 		}
 		recRaw, _ := json.Marshal(r)
-		curRaw, _ := json.Marshal(currentBinding{Schema: 1, ConversationID: r.ConversationID})
+		curRaw, _ := json.Marshal(agyCurrentBinding{Schema: 1, ConversationID: r.ConversationID})
 		if err := os.WriteFile(filepath.Join(store, "conversations", r.ConversationID+".json"), recRaw, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(store, "current", currentBindingKey(r.Root, r.RootID, r.Me)+".json"), curRaw, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(store, "current", currentMarkerKey(r.Root, r.RootID, r.Me)+".json"), curRaw, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := PublishBinding(r); err != nil {
-			t.Fatalf("PublishBinding retry after current marker: %v", err)
+		if err := AgyPublishBinding(r); err != nil {
+			t.Fatalf("AgyPublishBinding retry after current marker: %v", err)
 		}
-		bs, err := Bindings()
+		bs, err := AgyBindings()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -211,7 +211,7 @@ func TestPublishBindingRecoveryRootIsolationAndStoreValidation(t *testing.T) {
 		t.Setenv("HOME", home)
 		t.Setenv("USERPROFILE", home)
 
-		recA := BindingRecord{
+		recA := AgyBindingRecord{
 			ConversationID: "55555555-5555-4555-8555-555555555555",
 			AppDataDir:     filepath.Join(home, "data"),
 			Root:           filepath.Join(home, "volA", "s"),
@@ -228,18 +228,18 @@ func TestPublishBindingRecoveryRootIsolationAndStoreValidation(t *testing.T) {
 		recB.RootID = "v1:test:b:99" // same file ID 99 on a different device
 		recB.BaseRootID = "v1:test:b:10"
 
-		if err := PublishBinding(recA); err != nil {
-			t.Fatalf("PublishBinding(recA): %v", err)
+		if err := AgyPublishBinding(recA); err != nil {
+			t.Fatalf("AgyPublishBinding(recA): %v", err)
 		}
-		if err := PublishBinding(recB); err != nil {
-			t.Fatalf("PublishBinding(recB): %v", err)
+		if err := AgyPublishBinding(recB); err != nil {
+			t.Fatalf("AgyPublishBinding(recB): %v", err)
 		}
-		bs, err := Bindings()
+		bs, err := AgyBindings()
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(bs) != 2 {
-			t.Fatalf("len(Bindings) = %d, want 2", len(bs))
+			t.Fatalf("len(AgyBindings) = %d, want 2", len(bs))
 		}
 		for _, b := range bs {
 			if !b.Revoked.IsZero() || b.Uncertain {
@@ -258,7 +258,7 @@ func TestPublishBindingRecoveryRootIsolationAndStoreValidation(t *testing.T) {
 		}
 		t.Setenv("HOME", home)
 
-		store := filepath.Join(home, ".amq", bindingStoreName)
+		store := filepath.Join(home, ".amq", agyLayout.name)
 		if err := os.MkdirAll(filepath.Join(store, "bindings"), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -274,8 +274,8 @@ func TestPublishBindingRecoveryRootIsolationAndStoreValidation(t *testing.T) {
 		if err := os.Chmod(filepath.Join(store, "bindings"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Bindings(); err == nil {
-			t.Fatal("Bindings accepted non-0700 bindings/ directory when earlier sibling was absent")
+		if _, err := AgyBindings(); err == nil {
+			t.Fatal("AgyBindings accepted non-0700 bindings/ directory when earlier sibling was absent")
 		}
 	})
 
@@ -287,7 +287,7 @@ func TestPublishBindingRecoveryRootIsolationAndStoreValidation(t *testing.T) {
 		t.Setenv("HOME", home)
 		t.Setenv("USERPROFILE", home)
 
-		recA := BindingRecord{
+		recA := AgyBindingRecord{
 			ConversationID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
 			AppDataDir:     filepath.Join(home, "data"),
 			Root:           filepath.Join(home, "base", "s"),
@@ -300,14 +300,14 @@ func TestPublishBindingRecoveryRootIsolationAndStoreValidation(t *testing.T) {
 		recB := recA
 		recB.ConversationID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 
-		if err := PublishBinding(recA); err != nil {
-			t.Fatalf("PublishBinding(recA): %v", err)
+		if err := AgyPublishBinding(recA); err != nil {
+			t.Fatalf("AgyPublishBinding(recA): %v", err)
 		}
-		if err := PublishBinding(recB); err != nil {
-			t.Fatalf("PublishBinding(recB): %v", err)
+		if err := AgyPublishBinding(recB); err != nil {
+			t.Fatalf("AgyPublishBinding(recB): %v", err)
 		}
 
-		bindingsDir := filepath.Join(home, ".amq", bindingStoreName, "bindings")
+		bindingsDir := filepath.Join(home, ".amq", agyLayout.name, "bindings")
 		entries, err := os.ReadDir(bindingsDir)
 		if err != nil {
 			t.Fatal(err)
@@ -327,11 +327,11 @@ func TestPublishBindingRecoveryRootIsolationAndStoreValidation(t *testing.T) {
 		}
 
 		// Observing A again must surface the read error and preserve B as current.
-		if err := PublishBinding(recA); err == nil {
-			t.Fatal("PublishBinding(recA) succeeded despite corrupt A transition event")
+		if err := AgyPublishBinding(recA); err == nil {
+			t.Fatal("AgyPublishBinding(recA) succeeded despite corrupt A transition event")
 		}
-		var cur currentBinding
-		if err := readCurrentBinding(filepath.Join(home, ".amq", bindingStoreName), recB.Root, recB.RootID, recB.Me, &cur); err != nil || cur.ConversationID != recB.ConversationID {
+		var cur agyCurrentBinding
+		if err := readAgyCurrentBinding(filepath.Join(home, ".amq", agyLayout.name), recB.Root, recB.RootID, recB.Me, &cur); err != nil || cur.ConversationID != recB.ConversationID {
 			t.Fatalf("current marker = %+v (err=%v), want %s preserved", cur, err, recB.ConversationID)
 		}
 	})
@@ -344,7 +344,7 @@ func TestPublishBindingRecoveryRootIsolationAndStoreValidation(t *testing.T) {
 		t.Setenv("HOME", home)
 		t.Setenv("USERPROFILE", home)
 
-		recA := BindingRecord{
+		recA := AgyBindingRecord{
 			Schema:         1,
 			ConversationID: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
 			AppDataDir:     filepath.Join(home, "data"),
@@ -358,7 +358,7 @@ func TestPublishBindingRecoveryRootIsolationAndStoreValidation(t *testing.T) {
 		recB := recA
 		recB.ConversationID = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
 
-		store, err := bindingStoreDir(true)
+		store, err := openStoreDir(agyLayout, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -369,21 +369,21 @@ func TestPublishBindingRecoveryRootIsolationAndStoreValidation(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(store, "conversations", recA.ConversationID+".json"), rawA, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := PublishBinding(recB); err != nil {
-			t.Fatalf("PublishBinding(recB): %v", err)
+		if err := AgyPublishBinding(recB); err != nil {
+			t.Fatalf("AgyPublishBinding(recB): %v", err)
 		}
-		if err := PublishBinding(recA); err != nil {
-			t.Fatalf("PublishBinding(recA after B): %v", err)
+		if err := AgyPublishBinding(recA); err != nil {
+			t.Fatalf("AgyPublishBinding(recA after B): %v", err)
 		}
-		var cur currentBinding
-		if err := readCurrentBinding(store, recB.Root, recB.RootID, recB.Me, &cur); err != nil || cur.ConversationID != recB.ConversationID {
+		var cur agyCurrentBinding
+		if err := readAgyCurrentBinding(store, recB.Root, recB.RootID, recB.Me, &cur); err != nil || cur.ConversationID != recB.ConversationID {
 			t.Fatalf("current marker = %+v (err=%v), want %s preserved", cur, err, recB.ConversationID)
 		}
-		bs, err := Bindings()
+		bs, err := AgyBindings()
 		if err != nil {
 			t.Fatal(err)
 		}
-		byID := map[string]Binding{}
+		byID := map[string]AgyBinding{}
 		for _, b := range bs {
 			byID[b.ConversationID] = b
 		}
@@ -403,7 +403,7 @@ func TestPublishBindingRecoveryRootIsolationAndStoreValidation(t *testing.T) {
 		t.Setenv("HOME", home)
 		t.Setenv("USERPROFILE", home)
 
-		old := BindingRecord{
+		old := AgyBindingRecord{
 			ConversationID: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
 			AppDataDir:     filepath.Join(home, "data"),
 			Root:           filepath.Join(home, "base", "s"),
@@ -416,20 +416,20 @@ func TestPublishBindingRecoveryRootIsolationAndStoreValidation(t *testing.T) {
 		next := old
 		next.ConversationID = "ffffffff-ffff-4fff-8fff-ffffffffffff"
 
-		if err := PublishBinding(old); err != nil {
-			t.Fatalf("PublishBinding(old): %v", err)
+		if err := AgyPublishBinding(old); err != nil {
+			t.Fatalf("AgyPublishBinding(old): %v", err)
 		}
-		store, err := bindingStoreDir(false)
+		store, err := openStoreDir(agyLayout, false)
 		if err != nil {
 			t.Fatal(err)
 		}
-		marker := filepath.Join(store, "current", currentBindingKey(old.Root, old.RootID, old.Me)+".json")
+		marker := filepath.Join(store, "current", currentMarkerKey(old.Root, old.RootID, old.Me)+".json")
 		oldMarker, err := os.ReadFile(marker)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := PublishBinding(next); err != nil {
-			t.Fatalf("PublishBinding(next): %v", err)
+		if err := AgyPublishBinding(next); err != nil {
+			t.Fatalf("AgyPublishBinding(next): %v", err)
 		}
 		// Reconstruct the committed prefix right after next's record write.
 		matches, err := filepath.Glob(filepath.Join(store, "bindings", "*-"+next.ConversationID+".json"))
@@ -443,21 +443,21 @@ func TestPublishBindingRecoveryRootIsolationAndStoreValidation(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if err := PublishBinding(next); err != nil {
-			t.Fatalf("PublishBinding(next retry): %v", err)
+		if err := AgyPublishBinding(next); err != nil {
+			t.Fatalf("AgyPublishBinding(next retry): %v", err)
 		}
-		var got currentBinding
-		if err := readCurrentBinding(store, next.Root, next.RootID, next.Me, &got); err != nil {
+		var got agyCurrentBinding
+		if err := readAgyCurrentBinding(store, next.Root, next.RootID, next.Me, &got); err != nil {
 			t.Fatal(err)
 		}
 		if got.ConversationID != next.ConversationID || got.EventFile == "" {
 			t.Fatalf("current after rotation retry = %+v, want %s with event_file", got, next.ConversationID)
 		}
-		bs, err := Bindings()
+		bs, err := AgyBindings()
 		if err != nil {
 			t.Fatal(err)
 		}
-		byID := map[string]Binding{}
+		byID := map[string]AgyBinding{}
 		for _, b := range bs {
 			byID[b.ConversationID] = b
 		}

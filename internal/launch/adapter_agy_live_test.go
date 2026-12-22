@@ -10,8 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/avivsinai/agent-message-queue/internal/agyidentity"
 )
 
 // Opt-in proof of provider-assigned identity, without an application window,
@@ -34,7 +32,7 @@ func TestAgyIdentityLive(t *testing.T) {
 	// The tested process sees an isolated HOME inherited with its normal
 	// shell config, not a launch declaration or anonymity-derived identity.
 	t.Setenv("HOME", home)
-	event, err := agyidentity.Acquire(context.Background(), exe, t.TempDir(), nil)
+	event, err := agyAcquire(context.Background(), exe, t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

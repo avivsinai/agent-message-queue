@@ -8,10 +8,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/avivsinai/agent-message-queue/internal/claudeidentity"
-	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
@@ -301,9 +300,9 @@ func runCoopInstallHooks(args []string) error {
 		return fmt.Errorf("resolve home for the co-op hooks: %w", err)
 	}
 	if codex {
-		return installCodexCoopHooks(codexCoopHooks(bin, codexidentity.ThreadsDir(home)), *dryRun)
+		return installCodexCoopHooks(codexCoopHooks(bin, harnessidentity.CodexThreadsDir(home)), *dryRun)
 	}
-	hooks := coopHooks(bin, claudeidentity.SessionsDir(home))
+	hooks := coopHooks(bin, harnessidentity.ClaudeSessionsDir(home))
 	seatStatusInstalled, err := seatStatusHooksInstalled(home)
 	if err != nil {
 		return err

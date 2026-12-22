@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/avivsinai/agent-message-queue/internal/execidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -253,7 +253,7 @@ func checkCloseRuntime(root *fsq.DeliveryRoot, targets []launch.LayoutCloseTarge
 	}
 	// A managed exec can outlive its terminal. Match records by the pinned
 	// queue identity so another session with the same handle cannot interfere.
-	entries, err := execidentity.List()
+	entries, err := harnessidentity.ExecList()
 	if err != nil {
 		return "", "runtime_unverified", err
 	}

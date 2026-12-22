@@ -1,9 +1,9 @@
 //go:build darwin
 
-package agyidentity
+package launch
 
 // Numeric rows avoid ambiguous BSD -g session selection. No command text or
 // credentials from unrelated processes enters the probe output.
-func acquireGroupListArgs() []string {
+func agyAcquireGroupListArgs() []string {
 	return []string{"-A", "-x", "-o", "pid=,uid=,pgid=,state="}
 }

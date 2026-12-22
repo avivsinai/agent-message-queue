@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/execidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	remotePi "github.com/avivsinai/agent-message-queue/internal/remote/pi"
 	"github.com/avivsinai/agent-message-queue/internal/wakelock"
@@ -83,8 +83,8 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 		}
 	}
 
-	// Verify no matching live or unverified execidentity process survives for any targeted seat.
-	entries, err := execidentity.List()
+	// Verify no matching live or unverified exec identity process survives for any targeted seat.
+	entries, err := harnessidentity.ExecList()
 	if err != nil {
 		return nil, "", "runtime_unverified", err
 	}

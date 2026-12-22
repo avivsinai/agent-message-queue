@@ -20,14 +20,14 @@ var layerMembers = map[string]string{
 		internal/displayid internal/format internal/fsq internal/jsonkeys internal/lock internal/machineid internal/ownedfile internal/picture internal/presence
 		internal/receipt internal/reviewaudit internal/roster internal/route internal/sessionpin internal/thread`,
 	"runtime": `
-		internal/acp internal/acp/acpwire internal/acp/host internal/actiongate internal/agyidentity internal/bridge
-		internal/bridge/xferv3 internal/bridge/xferv3/internal/canon internal/chatwatch internal/claudeidentity internal/commanddial
-		internal/claudepeer internal/cli/wakemutation internal/codexidentity internal/codexlaunch
-		internal/desktopnotice internal/dialogguard internal/execidentity
+		internal/acp internal/acp/acpwire internal/acp/host internal/actiongate internal/bridge
+		internal/bridge/xferv3 internal/bridge/xferv3/internal/canon internal/chatwatch internal/commanddial
+		internal/claudepeer internal/cli/wakemutation internal/codexlaunch
+		internal/desktopnotice internal/dialogguard
 		internal/gate internal/gateconfig internal/gatefacts internal/gatelog
-		internal/harness internal/hookfile internal/instruction internal/keepalive/adapter internal/keepalive/amq
+		internal/harness internal/harnessidentity internal/hookfile internal/instruction internal/keepalive/adapter internal/keepalive/amq
 		internal/keepalive/app internal/keepalive/hookinstall internal/keepalive/launchd
-		internal/keepalive/registry internal/keepalive/supervisor internal/launch
+		internal/keepalive/registry internal/keepalive/supervisor internal/launch internal/launch/adoption
 		internal/loginservice internal/notificationattempt internal/passkey internal/relay internal/relayurl internal/remote/activity
 		internal/remote/amqio internal/remote/binding internal/remote/bodykey
 		internal/remote/buzzdirect internal/remote/buzzevent internal/remote/buzzio
@@ -40,7 +40,7 @@ var layerMembers = map[string]string{
 		internal/remote/requests internal/remote/sender internal/remote/sharestate
 		internal/remote/turn internal/seatstatus internal/selfupgrade internal/semver internal/sessionguard
 		internal/ownerproof internal/permlearn internal/procgroup internal/terminalrelay internal/update internal/usagecache internal/usageformat/codexrpc
-		internal/remote/adoption internal/zapfence internal/zapgate internal/zapprocess internal/zapstate internal/zaptx
+		internal/zapfence internal/zapgate internal/zapprocess internal/zapstate internal/zaptx
 		internal/usagehold internal/usagenormalize/claude internal/usagenormalize/codex
 		internal/zapslot internal/zapwire internal/zapworktree
 		internal/usagetransport/command internal/wakecmd internal/wakelock internal/writerlock

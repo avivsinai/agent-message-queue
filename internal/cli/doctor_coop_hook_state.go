@@ -9,11 +9,10 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
-	"github.com/avivsinai/agent-message-queue/internal/claudeidentity"
-	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	claude "github.com/avivsinai/agent-message-queue/internal/remote/claude"
@@ -89,10 +88,10 @@ func doctorCoopHooksChecks(root, ambientRoot string) []doctorCheck {
 			label = "Codex co-op hooks"
 			remedy = "amq coop install-hooks --harness codex, approve the entries in Codex, then start a new chat"
 			path, pathErr = codexCoopHooksPath()
-			want = codexCoopHooks(bin, codexidentity.ThreadsDir(home))
+			want = codexCoopHooks(bin, harnessidentity.CodexThreadsDir(home))
 		} else {
 			path = claude.SettingsPath(home)
-			want = coopHooks(bin, claudeidentity.SessionsDir(home))
+			want = coopHooks(bin, harnessidentity.ClaudeSessionsDir(home))
 			installed, err := seatStatusHooksInstalled(home)
 			if err != nil {
 				pathErr = errors.Join(pathErr, err)

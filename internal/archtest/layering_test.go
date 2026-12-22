@@ -57,7 +57,7 @@ func TestRemotePackagesDoNotLinkACP(t *testing.T) {
 	graph := loadImportGraph(t)
 	remote := module + "/internal/remote"
 	for _, pkg := range graph.packages() {
-		if pkg != remote && !strings.HasPrefix(pkg, remote+"/") && pkg != module+"/cmd/amq-remote" {
+		if pkg != remote && !strings.HasPrefix(pkg, remote+"/") && pkg != module+"/cmd/amq-remote" && pkg != module+"/internal/launch/adoption" {
 			continue
 		}
 		if chain := graph.chain(pkg, acpPkg); chain != nil {
