@@ -38,8 +38,11 @@ AMQ provides four small, additive surfaces for layer interoperability:
 3. A structured `amq route explain --json` command.
 4. Explicit `amq send --from-session` support for pre-boot cross-session sends.
 
-AMQ will not become team-aware. It will not read layer-specific files such as
-`team.json`, infer persona rosters, or run extension hooks.
+The AMQ bus layer stays team-unaware: message delivery, routing, receipts, and
+presence do not read third-party layer files such as `team.json`, infer persona
+rosters, or run extension hooks. Seat-runtime and optional factory-layer
+features store their durable state under explicitly reserved
+`extensions/<layer>/` namespaces (see [factory layer boundaries](adr-factory-layer.md)).
 
 A seat in `.amq/launch.json` can name a role, a reusable file that holds the
 seat's command, initial input, and resume policy. A role is launch data only:
@@ -139,11 +142,15 @@ launcher built on AMQ, implements this extension contract.
 
 AMQ guarantees:
 
-- Core AMQ does not create files inside these directories, except under the
-  reserved `pi-bridge` layer that the `amq wake` pi bridge owns, the
-  board-owned `teams` layer written by the authenticated New team action, the
-  `claude-adoption` layer where a live-bound `amq coop join` writes source proof,
-  and the owner-controlled `instructions/capture.json` settings file.
+- The AMQ bus does not create files inside extension directories. Reserved
+  namespaces owned by the seat runtime and optional factory layer are:
+  `pi-bridge` (owned by the `amq wake` pi bridge), `claude-adoption` (source
+  proof written by a live-bound `amq coop join`), `instructions/capture.json`
+  (owner-controlled native-capture settings), `actiongate` (bounded one-way
+  action approval state), `chat-watch` (optional `amq-chatwatch` companion
+  state), and the factory-layer `amq-team` and `teams` namespaces (shared Team
+  records and generated fleet declarations written by `internal/team` and the
+  authenticated board New team action).
 - Cleanup does not remove extension directories.
 - Doctor commands may inspect manifests, report unknown extension files, and
   warn about malformed extension metadata.
@@ -354,11 +361,12 @@ Non-goals:
 
 ## Alternatives Considered
 
-### Make AMQ Team-Aware
+### Make the AMQ Bus Team-Aware
 
-Rejected. Team composition, roles, launch commands, and workflow policy are
-layer responsibilities. Making AMQ read `team.json` or equivalent files would
-couple the transport to one orchestrator model.
+Rejected. Team composition, roles, launch commands, and workflow policy belong
+above the bus (in external layers or the optional factory layer under
+`extensions/amq-team/`). Making the transport bus read `team.json` or equivalent
+files would couple messaging to one orchestrator model.
 
 ### Let Layers Keep Reimplementing Routing
 

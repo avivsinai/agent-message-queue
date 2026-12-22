@@ -3,8 +3,7 @@
 This reference defines the operator-facing contracts for `wake check`,
 `repair`, `recover-owner`, `retire`, self-upgrade, and doctor wake repairs. For
 durable file and crash invariants, see
-[Wake state invariants](wake-state-invariants.md) and the
-[wake lifecycle document](wake-lifecycle.md).
+[Wake state invariants](wake-state-invariants.md).
 
 ## Inspect before mutation
 

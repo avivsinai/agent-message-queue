@@ -9,7 +9,7 @@ metadata:
 
 # AMQ reviewer
 
-Review a change you did not build at its exact commit head and return findings to the requester. Command mechanics live in `amq-cli` and [review-loop.md](../amq-cli/references/review-loop.md).
+Review a change you did not build at its exact commit head and return findings to the requester. Command mechanics live in `amq-cli`.
 
 ## Boundaries
 
@@ -42,3 +42,44 @@ Review a change you did not build at its exact commit head and return findings t
 - Withhold GO if a user-visible change leaves its README, COOP.md, CLAUDE.md, docs or skills out of date.
 - Reply to the requester (the builder after a hand-off) with `amq reply --kind review_response` carrying your verdict (`GO` or blocking findings) for the exact commit. Send no "started" or ETA messages unless asked.
 - When the lead moves the review to another seat, reply `amq reply --verdict transferred --transfer-to <new-reviewer> --body 'Transferred to <new-reviewer>'`. Never use a prose `review_response` to pass on a review.
+
+## Delegated review loop
+
+For an independent review, select a seat that did not build the change. The
+current session can review if it meets that condition. If no eligible reviewer is
+available, record the pending review and continue other work. Use the host's
+permitted delegation mechanism.
+
+### Ownership
+
+Give a delegated worker the file or worktree paths, review scope, reviewer
+handle, thread, permitted actions, and stopping condition. Use a distinct
+assigned AMQ handle and resolve its full context before it sends or receives.
+Do not let a worker and the main agent compete to drain the same mailbox.
+
+A review-only worker reports findings; it does not apply fixes. An authorized
+implementation worker may fix findings within its assigned files. Review
+approval does not grant permission to commit, push, merge, or expand scope.
+
+### Message flow
+
+1. Send the reviewer the proposed head, base, paths, user-visible change, and
+   requested checks.
+2. Reply to the review request ID with `review_response`. Name the inspected
+   commit, findings, checks, and omissions.
+3. Return findings to the builder. Request review on the resulting head after
+   changes.
+4. The authorized merger confirms the current head matches the reviewed head and
+   its required checks passed. Record the merge result and user-visible proof in
+   the assignment.
+
+Report progress as in the [co-op progress protocol](../amq-cli/references/coop-mode.md#progress-protocol).
+
+### Receive without a second consumer
+
+With a live injecting wake, yield after independent work and drain on its
+doorbell. Do not add `monitor` or a background polling loop to that mailbox.
+Without a wake, a bounded wait may be used within the assigned task.
+
+Select worker tools from the host's actual interface. Tool names and
+background-task support are host features, not part of the AMQ protocol.

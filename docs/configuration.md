@@ -268,7 +268,7 @@ nothing until the record is readable again. The dial tick runs only while at
 least one record is scheduled. `amq-chatwatch run` reads subscriptions and configuration on
 each pass. Subscription changes take effect on that pass; reader command,
 alert route and rooted identity changes still need a restart. A refused
-configuration keeps the last good value. See [Chat watch](chat-watch.md).
+configuration keeps the last good value. See [Chat watch](../cmd/amq-chatwatch/README.md).
 For owner-terminal capture, `amq-remote serve` reads the seat directory and
 `extensions/instructions/capture.json` on each native prompt report. More than
 512 entries refuses capture for every seat. Exactly one enabled configuration

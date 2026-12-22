@@ -31,14 +31,13 @@ syntax comes from the [generated CLI reference](cli.md).
 
 ## Connect tools and hosts
 
-- [Bridge companion](../cmd/amq-bridge/README.md) — exchange messages between hosts.
-- [Dot onboarding](dot-onboarding.md) — join the peer mesh as an intermittent host.
+- [Bridge companion](../cmd/amq-bridge/README.md) — exchange messages between hosts and [onboard an intermittent host](../cmd/amq-bridge/README.md#intermittent-host-onboarding-dot).
 - [ACP companion](../cmd/amq-acp/README.md) — drive an AMQ handle or a remote
   session from an ACP client, or run an ACP agent as an AMQ participant.
 - [Remote companion](../cmd/amq-remote/README.md) — attach to a running harness
-  session from Buzz, a linked server, or another client. Its
-  [relay connection](amq-remote-relay.md) and
-  [Claude Code approvals](amq-remote-approvals.md) have their own references.
+  session from Buzz, a linked server, or another client, including
+  [relay connection rules](../cmd/amq-remote/README.md#relay-connection-rules) and
+  [approvals from Buzz](../cmd/amq-remote/README.md#approvals-from-buzz).
 - [pi extension](../integrations/pi/README.md) — reach a live pi session from
   `amq-remote`; its wire contract is the [pi bridge protocol](pi-bridge-protocol.md).
 - [Server link](remote-link-protocol.md) — the `amq.remote.link/1` wire
@@ -47,10 +46,10 @@ syntax comes from the [generated CLI reference](cli.md).
   [golden fixtures](../testdata/link/README.md).
 - [Board guide](../cmd/amq-board/README.md) — publish a fleet board, read its
   views, and run the owner's local corrections.
-- [Zap guide](../cmd/amq-zap/README.md#move-a-project-to-another-host) — move a queue and Git worktrees between hosts (see also [zap mutation sites](zap-mutation-sites.md)).
+- [Zap guide](../cmd/amq-zap/README.md#move-a-project-to-another-host) — move a queue and Git worktrees between hosts.
 - [Team records](../internal/team/README.md) — persist completed launch
   declarations for board team views.
-- [Chat watch companion](chat-watch.md) — deliver selected conversation
+- [Chat watch companion](../cmd/amq-chatwatch/README.md) — deliver selected conversation
   replies through an external read-only command.
 - [Adapter contract](adapter-contract.md) — convert external events into messages.
 - [Launch API](launch-api.md) — version negotiation and prepare/apply integration.
@@ -63,8 +62,7 @@ syntax comes from the [generated CLI reference](cli.md).
 - **Routing:** [session routing and guard decisions](session-routing.md#session-guard).
 - **Reviews:** [reviewer verdict field specification](review-verdict.md).
 - **Launch:** [recovery and ownership](launch-recovery.md).
-- **Wake:** [state invariants](wake-state-invariants.md),
-  [lifecycle protocol](wake-lifecycle.md),
+- **Wake:** [state invariants and lifecycle](wake-state-invariants.md),
   [doorbell acknowledgement](wake-doorbell-acknowledgement.md), and
   [adapter capabilities](adr-wake-capability-vector.md).
 - **Cross-host delivery:** [two-host architecture](adr-two-host-fleets.md) and
