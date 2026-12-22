@@ -427,6 +427,8 @@ var rendered=[];
 function repository(name) { return config.repositories.find(function(repo) { return repo.name === name; }); }
 function renderRows(repo, aliases) { rendered=[repo.name,aliases.join(",")]; }
 var document={createElement:function(){return {};}};
+var page={querySelector:function(){return {hidden:true,textContent:""};}},folderRecent=[];
+function folderShellPart(value){return value;} function folderShellPath(value){return value;}
 ` + newTeamJSFunction(t, pageJS, "catalog", "    function filterFolders") + `
 renderRepository(repository("beta"));
 if (leadHarness.value !== "codex" || leadModel.value !== "gpt-5.5" || launcherField.value !== "tmux") {
@@ -463,6 +465,8 @@ var repoField={value:"example"},leadHarness=` + newTeamSelect() + `,leadModel=` 
 function repository(name) { return config.repositories[0]; }
 function renderRows() {}
 var document={createElement:function(){return {};}};
+var page={querySelector:function(){return {hidden:true,textContent:""};}},folderRecent=[];
+function folderShellPart(value){return value;} function folderShellPath(value){return value;}
 ` + newTeamJSFunction(t, pageJS, "catalog", "    function filterFolders") + `
 renderRepository(repository("example"));
 if (leadModel.value !== "") throw new Error("browser silently chose "+leadModel.value);

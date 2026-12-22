@@ -124,6 +124,12 @@ func teamNewRootsAddHint(path string) string {
 
 func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (board.TeamRepository, error) {
 	if selected != "" {
+		for _, root := range board.MergeNewTeamRepositories(roots) {
+			if root.Name == selected {
+				return root, nil
+			}
+		}
+		// Keep older CLI aliases usable even though New team shows one root.
 		for _, root := range roots {
 			if root.Name == selected {
 				return root, nil
