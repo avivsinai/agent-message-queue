@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
-	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
@@ -263,7 +263,7 @@ func writeCoopSessionStart(w io.Writer, stdin io.Reader, now time.Time) error {
 }
 
 type standingOrderRead struct {
-	orders      []board.StandingOrder
+	orders      []boardcontract.StandingOrder
 	warning     error
 	headerReads int
 }
@@ -301,7 +301,7 @@ func readStandingOrders(root, me, session string, now time.Time, writeCache bool
 			cutoff = previousScan.Add(-standingOrderCacheScanMargin)
 		}
 		for path, record := range cache.records {
-			if record.Header.Thread != board.OrdersThread {
+			if record.Header.Thread != boardcontract.OrdersThread {
 				continue
 			}
 			absolute := filepath.Join(base, filepath.FromSlash(path))
@@ -338,7 +338,7 @@ func readStandingOrders(root, me, session string, now time.Time, writeCache bool
 	entries := make([]thread.Entry, 0, len(scan.Entries)+len(cached))
 	seen := map[string]bool{}
 	for _, entry := range append(slices.Clone(scan.Entries), cached...) {
-		if entry.Thread != board.OrdersThread || seen[entry.ID] {
+		if entry.Thread != boardcontract.OrdersThread || seen[entry.ID] {
 			continue
 		}
 		seen[entry.ID] = true
@@ -375,7 +375,7 @@ func readStandingOrders(root, me, session string, now time.Time, writeCache bool
 	if err == nil && agent.Launch != nil {
 		role = agent.Launch.Role
 	}
-	orders := board.StandingOrdersForSeat(entries, session, role)
+	orders := boardcontract.StandingOrdersForSeat(entries, session, role)
 	result.orders = orders
 	ids := make([]string, len(orders))
 	for i, order := range orders {
@@ -384,7 +384,7 @@ func readStandingOrders(root, me, session string, now time.Time, writeCache bool
 	if len(ids) == 0 {
 		return result, deliveryRoot.VerifyBase()
 	}
-	withBodies, err := thread.CollectNamedRoot(deliveryRoot, board.OrdersThread, []string{thread.HumanHandle}, ids, true)
+	withBodies, err := thread.CollectNamedRoot(deliveryRoot, boardcontract.OrdersThread, []string{thread.HumanHandle}, ids, true)
 	if err != nil {
 		return standingOrderRead{}, err
 	}

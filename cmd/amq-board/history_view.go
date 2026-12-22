@@ -95,9 +95,6 @@ func loadHistoryView(store edge.HistoryViewPersistence) (*boardusage.HistoryView
 	if err != nil {
 		return nil, errors.New("history view is invalid")
 	}
-	if journal, journalErr := store.LoadJournal(); journalErr == nil {
-		view.Pass = journal.History
-	}
 	return &view, nil
 }
 
@@ -126,7 +123,7 @@ func historyPublicationCodes(pass *edge.HistoryPass, mergeErr, journalErr, viewE
 }
 
 func historyViewUnchanged(previous *boardusage.HistoryViewSnapshot, next boardusage.HistoryViewSnapshot) bool {
-	if previous == nil || previous.Schema != next.Schema {
+	if previous == nil || previous.Schema != next.Schema || previous.HasLegacyPass {
 		return false
 	}
 	a, b := previous.Merge.Stats, next.Merge.Stats
@@ -417,11 +414,20 @@ func recordHistoryPublishAttempt(store edge.HistoryViewPersistence, journal edge
 	if journalErr != nil {
 		return journalErr
 	}
-	code := ""
+	attempt := &edge.HistoryPublishAttempt{At: at.UTC()}
 	if writeErr != nil {
-		code = "history_write"
+		attempt.ErrorCode = "history_write"
+		if prev := journal.HistoryPublish; prev != nil {
+			if prev.ErrorCode == "" && !prev.At.IsZero() {
+				verified := prev.At.UTC()
+				attempt.VerifiedAt = &verified
+			} else if prev.VerifiedAt != nil && !prev.VerifiedAt.IsZero() {
+				verified := prev.VerifiedAt.UTC()
+				attempt.VerifiedAt = &verified
+			}
+		}
 	}
-	journal.HistoryPublish = &edge.HistoryPublishAttempt{At: at.UTC(), ErrorCode: code}
+	journal.HistoryPublish = attempt
 	if err := store.SaveJournal(journal); err != nil {
 		return fmt.Errorf("history publication journal: %w", err)
 	}

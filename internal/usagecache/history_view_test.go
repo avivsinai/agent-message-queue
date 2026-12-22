@@ -87,15 +87,27 @@ func TestHistoryPublishMetadataRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
-	journal := edge.Journal{HistoryPublish: &edge.HistoryPublishAttempt{At: at, ErrorCode: "history_write"}}
+	verifiedAt := at.Add(-10 * time.Minute)
+	journal := edge.Journal{HistoryPublish: &edge.HistoryPublishAttempt{At: at, VerifiedAt: &verifiedAt, ErrorCode: "history_write"}}
 	if err := store.SaveJournal(journal); err != nil {
 		t.Fatal(err)
 	}
 	got, err := store.LoadJournal()
-	if err != nil || got.HistoryPublish == nil || !got.HistoryPublish.At.Equal(at) || got.HistoryPublish.ErrorCode != "history_write" {
+	if err != nil || got.HistoryPublish == nil || !got.HistoryPublish.At.Equal(at) || got.HistoryPublish.VerifiedAt == nil || !got.HistoryPublish.VerifiedAt.Equal(verifiedAt) || got.HistoryPublish.ErrorCode != "history_write" {
 		t.Fatalf("publication metadata = %+v, %v", got.HistoryPublish, err)
 	}
-	for _, attempt := range []edge.HistoryPublishAttempt{{}, {At: time.Now(), ErrorCode: "raw filesystem error"}} {
+	// Clock correction may place verified_at after at; Validate must allow it.
+	afterAt := at.Add(time.Hour)
+	if err := store.SaveJournal(edge.Journal{HistoryPublish: &edge.HistoryPublishAttempt{At: at, VerifiedAt: &afterAt, ErrorCode: "history_write"}}); err != nil {
+		t.Fatalf("verified_at after at was rejected: %v", err)
+	}
+	zero := time.Time{}
+	for _, attempt := range []edge.HistoryPublishAttempt{
+		{},
+		{At: time.Now(), ErrorCode: "raw filesystem error"},
+		{At: at, VerifiedAt: &zero, ErrorCode: "history_write"},
+		{At: at, VerifiedAt: &verifiedAt},
+	} {
 		if err := store.SaveJournal(edge.Journal{HistoryPublish: &attempt}); err == nil {
 			t.Fatalf("invalid publication metadata was accepted: %+v", attempt)
 		}

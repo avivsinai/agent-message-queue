@@ -28,6 +28,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
+	"github.com/avivsinai/agent-message-queue/internal/team"
 )
 
 // privacySweep exercises the real command and HTTP boundaries. Synthetic
@@ -43,6 +44,7 @@ type privacySweep struct {
 	store      board.Store
 	key        string
 	claudeHome string
+	modelAt    time.Time
 	knownHits  map[knownPrivacyLeak]int
 	knownMu    *sync.Mutex
 }
@@ -223,6 +225,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	f.run("send", "--root", f.rootDir, "--me", "user", "--to", "worker", "--kind", "decision", "--body", "Publish weekly digest", "--thread", "standing-orders", "--labels", "standing-order", "--context", `{"decision":{"options":[{"label":"Digest"},{"label":"Skip"}],"decided":"Digest","door":"two-way"}}`)
 	f.run("send", "--root", f.rootDir, "--me", "user", "--to", "worker", "--kind", "decision", "--body", "Choose the concise design", "--thread", "plain-decision", "--context", `{"decision":{"options":[{"label":"Concise"},{"label":"Verbose"}],"decided":"Concise","door":"two-way"}}`)
 	f.run("send", "--root", f.rootDir, "--me", "user", "--to", "worker", "--kind", "status", "--notify", "passive", "--body", "Coverage gap probe", "--thread", "coverage-missing")
+	f.run("send", "--root", f.rootDir, "--me", "user", "--to", "worker", "--kind", "todo", "--body", "Completed task follow-up", "--thread", "work/done-123", "--context", `{"task_ref":"done-123"}`)
 	historyEnv := f.env
 	historyEnv.Run = privacyMissingBodyRunner{Runner: f.env.Run}
 	history, messages, evidence, receipts := source.ReadHistory(t.Context(), historyEnv, f.store.BaseRoot, nil, nil)
@@ -270,6 +273,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 			nr.Result.Roster = []board.RosterEntry{{
 				Session: "owner", Handle: "worker", ValidHandle: true, Counted: true,
 				Harness: "pi", Role: "coder", Cwd: filepath.Join(home, "worktrees", nativeSession),
+				StartedAt:      state.PublishedAt.Add(-time.Hour),
 				PresenceSource: "notifier_live", PresenceStatus: "active",
 				HookActivity: &presence.HookActivity{State: "running", ObservedAt: state.PublishedAt.Format(time.RFC3339Nano), SessionID: nativeSession},
 			}}
@@ -292,6 +296,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	if acquisition.Input.Known == nil {
 		acquisition.Input.Known = map[string]string{}
 	}
+	acquisition.Input.Known["done-123"] = "closed"
 	acquisition.Input.Known["next-123"] = "open"
 	for i := range acquisition.Input.Results {
 		nr := &acquisition.Input.Results[i]
@@ -343,6 +348,17 @@ func newPrivacySweep(t *testing.T) privacySweep {
 		if err := os.WriteFile(filepath.Join(projectsDir, name), data, 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := team.EnsureRecord(f.store.BaseRoot, team.Record{
+		Schema: 1, Name: "owner", Session: "owner", Repo: f.projectDir, State: "open", Origin: team.OriginDeclared,
+		CreatedUTC: now.Add(-time.Hour).UTC().Format(time.RFC3339),
+		Lead:       team.Seat{Handle: "native-codex", Program: "codex", Model: "privacy-lead-model", Worktree: f.projectDir},
+		Coders:     []team.Seat{{Handle: "worker", Program: "pi", Model: "privacy-model", Worktree: f.projectDir}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	acquisition.ModelObservations = []boardusage.ModelObservation{
+		{Session: "owner", Handle: "worker", Harness: "pi", ConversationID: nativeSession, Model: "privacy-model", At: now.Add(-time.Minute)},
 	}
 	acquisition.Input.Now = now
 	boundResult.ObservedAt = now
@@ -447,7 +463,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	for _, list := range boundLists {
 		markers[list] = list
 	}
-	return privacySweep{exe: bin, dir: f.projectDir, env: env, model: model, catalogue: state.Catalogue(), store: f.store, key: f.key, claudeHome: claudeHome, knownHits: map[knownPrivacyLeak]int{}, knownMu: &sync.Mutex{}, markers: markers}
+	return privacySweep{exe: bin, dir: f.projectDir, env: env, model: model, catalogue: state.Catalogue(), store: f.store, key: f.key, claudeHome: claudeHome, modelAt: now, knownHits: map[knownPrivacyLeak]int{}, knownMu: &sync.Mutex{}, markers: markers}
 }
 
 const (
@@ -689,6 +705,29 @@ func (p privacySweep) commandSpec(name, child string) (privacyCommandSpec, bool)
 		}
 		return privacyCommandSpec{args: []string{child}, exit: []int{0, 1, exitActionRequired}, json: true}, true
 	}
+	if name == "query" && child != "" {
+		switch child {
+		case "review-models":
+			return privacyCommandSpec{
+				args:     []string{child, "--root", p.store.BaseRoot},
+				stdin:    fmt.Sprintf(`[{"session":"owner","handle":"worker","at":%q}]`, p.modelAt.UTC().Format(time.RFC3339Nano)),
+				exit:     []int{0},
+				expected: `"model"`,
+			}, true
+		case "reviewer-capacity":
+			return privacyCommandSpec{
+				args:     []string{child, "--root", p.store.BaseRoot},
+				exit:     []int{0},
+				expected: `"stations"`,
+			}, true
+		case "stale-settled":
+			return privacyCommandSpec{
+				args:     []string{child, "--root", p.store.BaseRoot, "--me", "worker", "--session", "source", "--target-root", filepath.Join(p.store.BaseRoot, "source"), "--dry-run"},
+				exit:     []int{0},
+				expected: `"settle_command"`,
+			}, true
+		}
+	}
 	task := p.taskID("A task")
 	common := privacyCommandSpec{exit: []int{0}, allowEmpty: true}
 	switch name {
@@ -722,6 +761,8 @@ func (p privacySweep) commandSpec(name, child string) (privacyCommandSpec, bool)
 		common.args, common.expected = []string{"--home", p.claudeHome, "--list", "privacy-secondary-list"}, `"claude"`
 	case "catalogue":
 		common.expected = "Native goal"
+	case "query":
+		common.exit, common.expected, common.allowEmpty = []int{exitUsage}, "Usage: amq-board query", false
 	default:
 		return privacyCommandSpec{}, false
 	}
@@ -1013,6 +1054,11 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 		nested := []string{""}
 		if name == "service" {
 			nested = append(nested, serviceCommands...)
+		}
+		if name == "query" {
+			for _, q := range boardQueryCommands {
+				nested = append(nested, q.name)
+			}
 		}
 		for _, child := range nested {
 			spec, known := sweep.commandSpec(name, child)

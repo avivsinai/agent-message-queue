@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
@@ -23,10 +24,6 @@ const (
 // beadTokenRe finds candidate bead ids in free text (design 4.2). A token is
 // a bead ref only when it is a verified member of the bead vocabulary.
 var beadTokenRe = regexp.MustCompile(`[a-z][a-z0-9-]*-[0-9a-z]+(?:\.[0-9]+)*`)
-
-var beadShapeRe = regexp.MustCompile(`^[a-z][a-z0-9-]*-[0-9a-z]+(?:\.[0-9]+)*$`)
-
-var forgeNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]*$`)
 
 // forgeURLRe finds GitHub pull request and issue URLs in free text.
 var forgeURLRe = regexp.MustCompile(`https://(github\.com)/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:pull|issues)/([0-9]+)`)
@@ -51,7 +48,7 @@ func ForgeType(it Item) string {
 // Bead builds bead:<id>. The shape check is necessary, not sufficient: the
 // link step also requires vocabulary membership.
 func Bead(id string) (Ref, bool) {
-	if !beadShapeRe.MatchString(id) {
+	if !boardcontract.IsBeadID(id) {
 		return Ref{}, false
 	}
 	return Ref{Kind: RefBead, ID: id}, true
@@ -66,7 +63,7 @@ func bareBeadItemID(alias string) (string, bool) {
 		return "", false
 	}
 	bare := alias[strings.LastIndex(alias, ":")+1:]
-	if !beadShapeRe.MatchString(bare) {
+	if !boardcontract.IsBeadID(bare) {
 		return "", false
 	}
 	return bare, true
@@ -76,7 +73,7 @@ func bareBeadItemID(alias string) (string, bool) {
 // share one number space per repository.
 func ForgeItem(host, owner, repo string, n int) (Ref, bool) {
 	host, owner, repo = strings.ToLower(host), strings.ToLower(owner), strings.ToLower(repo)
-	if n <= 0 || !forgeNameRe.MatchString(host) || !forgeNameRe.MatchString(owner) || !forgeNameRe.MatchString(repo) {
+	if n <= 0 || !boardcontract.IsForgeName(host) || !boardcontract.IsForgeName(owner) || !boardcontract.IsForgeName(repo) {
 		return Ref{}, false
 	}
 	return Ref{Kind: RefForge, ID: host + "/" + owner + "/" + repo + "#" + strconv.Itoa(n)}, true
@@ -113,7 +110,7 @@ func AMQThread(session, thread string) (Ref, bool) {
 // work identity; it is a related reference only.
 func Branch(host, owner, repo, name string) (Ref, bool) {
 	host, owner, repo = strings.ToLower(host), strings.ToLower(owner), strings.ToLower(repo)
-	if !forgeNameRe.MatchString(host) || !forgeNameRe.MatchString(owner) || !forgeNameRe.MatchString(repo) ||
+	if !boardcontract.IsForgeName(host) || !boardcontract.IsForgeName(owner) || !boardcontract.IsForgeName(repo) ||
 		name == "" || len(name) > 255 || hasControl(name) || strings.ContainsAny(name, " ~^:?*[\\") {
 		return Ref{}, false
 	}
@@ -149,7 +146,7 @@ func BeadTokens(text string) []string {
 // can name bead demo-a1b. Only vocabulary members become refs.
 func BeadCandidates(token string) []string {
 	var out []string
-	for t := token; beadShapeRe.MatchString(t); {
+	for t := token; boardcontract.IsBeadID(t); {
 		out = append(out, t)
 		i := strings.LastIndexByte(t, '-')
 		if i <= 0 {

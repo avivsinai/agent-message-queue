@@ -96,12 +96,14 @@ func WithMachineHistoryWindow(m Model, window string) Model {
 func WithMachineHistoryStatus(m Model, enabled, failed bool) Model {
 	m.historyReadFailure = failed && enabled
 	if failed && enabled && m.MachineHistoryData != nil {
+		savedPublication := m.historyPublication
 		previous := *m.MachineHistoryData
 		previous.ErrorCodes = append([]string{}, previous.ErrorCodes...)
 		if !containsString(previous.ErrorCodes, "collection_error") {
 			previous.ErrorCodes = append(previous.ErrorCodes, "collection_error")
 		}
 		m = WithMachineHistorySnapshot(m, &previous)
+		m.historyPublication = savedPublication
 		m.historyReadFailure = true
 		markMachineHistoryFreshness(m, m.MachineHistory)
 		return m
@@ -121,7 +123,8 @@ func WithMachineHistoryStatus(m Model, enabled, failed bool) Model {
 	return m
 }
 
-// WithMachineHistoryPublication attaches only validated publication metadata.
+// WithMachineHistoryPublication attaches validated publication metadata and
+// advances SourceTime to a healthy newer publication.
 // The source document remains the authority for tokens and prices.
 func WithMachineHistoryPublication(m Model, at time.Time, errorCode string) Model {
 	m.historyPublication = machineHistoryPublicationInfo{at: at.UTC(), errorCode: errorCode}
