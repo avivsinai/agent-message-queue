@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -677,6 +678,8 @@ func (s *eventScheduler) await(ctx context.Context) int {
 			if s.floor != nil {
 				s.floor.passWithReadiness(ctx, s.run.held, nil, false, !s.timing.pending && !acquire)
 				lastFloor, interval = s.now(), watchFloorGap
+				// No history pass follows an idle floor pass, so nothing else promptly returns its dead heap to the system.
+				debug.FreeOSMemory()
 			}
 			s.nextFloor = now.Add(watchFloorGap)
 		}

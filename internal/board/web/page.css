@@ -34,7 +34,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 
 /* ---------- shell ---------- */
 .app{display:grid;grid-template-columns:252px minmax(0,1fr);min-height:100vh}
-.scrim{display:none}
+.scrim{display:none;border:0;border-radius:0;padding:0}
 .sidebar{position:sticky;top:0;height:100vh;overflow-y:auto;background:var(--pine);color:var(--on-pine);display:flex;flex-direction:column;padding:18px 12px 16px;gap:4px}
 .sidebar :focus-visible{outline-color:var(--mint)}
 .brand{display:flex;align-items:center;gap:10px;padding:4px 10px 14px;color:var(--on-pine);text-decoration:none}
@@ -180,7 +180,7 @@ h2.section .aside{font-weight:400;color:var(--muted);font-size:15px;margin-left:
   .topbar{flex-wrap:wrap}
   .upd-word{display:none}
   .live-fail{flex-basis:100%}
-  .tabs{scrollbar-width:thin}
+  .tabs{flex-wrap:wrap;overflow-x:visible}
   h1{font-size:30px}
   .lead{font-size:22px}
   .row{padding:14px 16px}
@@ -678,8 +678,8 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
 .rules-link { color: var(--accent); }
 .flow-tools > details > summary { color: var(--muted); font-size: .875rem; }
 .flow-tools > details > summary::before { color: var(--accent); }
-.search-inline { display: flex; align-items: center; gap: .75rem; width: auto; }
-.search-inline input { width: 20rem; }
+.search-inline { display: flex; align-items: center; gap: .75rem; width: 100%; }
+.search-inline input { flex: 1 1 12rem; min-width: 0; max-width: 20rem; }
 .flow-notes { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 1.5rem; margin-bottom: 1.5rem; }
 .flow-notes > .coverage { margin-bottom: 0; }
 .flow-notes > details > summary { padding-block: .625rem; }

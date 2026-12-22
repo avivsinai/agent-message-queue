@@ -1,6 +1,7 @@
 package board
 
 import (
+	"cmp"
 	"strings"
 	"time"
 )
@@ -47,7 +48,7 @@ func buildTeamListRows(m Model, org *TeamOrgPage) ([]TeamListRow, []TeamListFilt
 		row := TeamListRow{
 			ID:      "team-list-" + strings.TrimPrefix(stationPlateID(node.Session, node.Handle), "station-"),
 			Session: node.Session, Handle: node.Handle, Team: teamName,
-			Model: node.Model, State: node.State, StateWord: node.StateWord,
+			Model: cmp.Or(node.ModelLabel, node.Model), State: node.State, StateWord: node.StateWord,
 			WaitingCount: node.WaitingCount, Coordinator: coordinator, Lead: lead,
 			PanelID: teamSessionID(node.Session),
 		}

@@ -32,6 +32,7 @@ type TeamOrgNode struct {
 	Session      string `json:"session"`
 	Handle       string `json:"handle"`
 	Model        string `json:"model,omitempty"`
+	ModelLabel   string `json:"model_label,omitempty"`
 	State        string `json:"state"`
 	StateWord    string `json:"state_word"`
 	WaitingCount int    `json:"waiting_count"`
@@ -52,6 +53,7 @@ type teamOrgSeatKey struct {
 
 type teamOrgIndex struct {
 	stations     map[teamOrgSeatKey]Station
+	modelLabels  map[teamOrgSeatKey]string
 	coordinators map[string][]RosterAgent
 	inboxLinks   map[string]string
 	inboxView    bool
@@ -77,6 +79,7 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 	}
 	index := teamOrgIndex{
 		stations:     make(map[teamOrgSeatKey]Station, len(m.Stations)),
+		modelLabels:  m.TeamPage.coordinatorLabels,
 		coordinators: map[string][]RosterAgent{},
 		inboxLinks:   make(map[string]string, len(m.Inbox.Items)),
 		inboxView:    teamOrgViewEnabled(m.Config, "inbox"),
@@ -212,6 +215,7 @@ func teamOrgRoot(index teamOrgIndex, conversation TeamConversation) *TeamOrgNode
 		return nil
 	}
 	face := faces[0]
+	face.modelDisplay = index.modelLabels[key]
 	face.Waiting = conversation.waitingFor(agent.Session, agent.Handle)
 	node := teamOrgNodeFromFace(index, agent.Session, face)
 	return &node
@@ -219,7 +223,7 @@ func teamOrgRoot(index teamOrgIndex, conversation TeamConversation) *TeamOrgNode
 
 func teamOrgNodeFromFace(index teamOrgIndex, session string, face teamAgentFace) TeamOrgNode {
 	node := TeamOrgNode{
-		Session: session, Handle: clean(face.Handle), Model: clean(face.Model),
+		Session: session, Handle: clean(face.Handle), Model: clean(face.Model), ModelLabel: clean(face.modelDisplay),
 		State: string(face.State), StateWord: teamAgentStateWord(face),
 		WaitingCount: len(face.Waiting), PromptNote: "prompt state not reported", questions: face.Waiting,
 	}
@@ -307,10 +311,14 @@ func writeTeamOrgNode(b *strings.Builder, role string, node TeamOrgNode) {
 	b.WriteString(": ")
 	b.WriteString(clean(node.Handle))
 	b.WriteString(" · ")
-	if node.Model == "" {
+	model := node.Model
+	if model == "" {
+		model = node.ModelLabel
+	}
+	if model == "" {
 		b.WriteString("model not recorded")
 	} else {
-		b.WriteString(clean(node.Model))
+		b.WriteString(clean(model))
 	}
 	b.WriteString(" — ")
 	b.WriteString(node.StateWord)

@@ -949,8 +949,10 @@ different observation shows `<declared> requested · running <observed>`. An
 observation without a declaration is plain, and neither keeps the existing
 empty presentation. Usage-off views show plain declarations because no
 observation will arrive. Each value and the observation detail are trimmed,
-cleaned, and capped at 80 runes with an ellipsis. JSON keeps the separate raw `model` and `observed_model`
-fields without a derived display duplicate. If a team record is unreadable,
+cleaned, and capped at 80 runes with an ellipsis. JSON keeps the separate raw
+`model` and `observed_model` fields. Team chart nodes also carry the optional
+`model_label`, the same display label the page shows; `model` there stays the
+declaration only. If a team record is unreadable,
 roster models stay plain and the face explains that declaration status is
 unavailable.
 
