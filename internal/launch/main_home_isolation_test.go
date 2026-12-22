@@ -31,6 +31,11 @@ var testRealHome string
 // --inject-via ancestor check refuses group/world-writable ancestors and
 // os.TempDir() is /tmp (mode 1777) on Linux CI runners.
 func TestMain(m *testing.M) {
+	// Helper subprocesses re-exec'd by tests already inherit the isolated home
+	// and must not create a nested home or write to a captured stderr pipe.
+	if os.Getenv("AMQ_TEST_HELPER_LIVE") == "1" {
+		os.Exit(m.Run())
+	}
 	realHome, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(realHome) == "" {
 		_, _ = fmt.Fprintf(os.Stderr, "resolve real home directory for test isolation: %v\n", err)

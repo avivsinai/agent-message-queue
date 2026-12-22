@@ -26,15 +26,15 @@ const (
 )
 
 type claudeSourceProof struct {
-	Schema             int                   `json:"schema"`
-	ConversationID     string                `json:"conversation_id"`
-	ConfigDirectory    string                `json:"config_directory"`
-	Kind               string                `json:"registry_kind"`
-	Holder             launch.HolderIdentity `json:"holder"`
-	Cwd                string                `json:"cwd"`
-	CwdIdentity        string                `json:"cwd_identity"`
-	Transcript         string                `json:"transcript"`
-	TranscriptIdentity string                `json:"transcript_identity"`
+	Schema             int                      `json:"schema"`
+	ConversationID     string                   `json:"conversation_id"`
+	ConfigDirectory    string                   `json:"config_directory"`
+	Kind               string                   `json:"registry_kind"`
+	Holder             launch.HolderIdentity    `json:"holder"`
+	Cwd                string                   `json:"cwd"`
+	CwdIdentity        string                   `json:"cwd_identity"`
+	Transcript         string                   `json:"transcript"`
+	TranscriptIdentity string                   `json:"transcript_identity"`
 	Identity           harnessidentity.Identity `json:"identity"`
 }
 
