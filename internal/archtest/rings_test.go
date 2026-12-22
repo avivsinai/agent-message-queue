@@ -33,7 +33,7 @@ var layerMembers = map[string]string{
 		internal/remote/buzzdirect internal/remote/buzzevent internal/remote/buzzio
 		internal/remote/buzzop internal/remote/buzzwire internal/remote/claude internal/remote/codex
 		internal/remote/core internal/remote/dialog internal/remote/ipc internal/remote/jcs
-		internal/remote/linkcontract internal/remote/linkio internal/remote/loginservice
+		internal/remote/linkcontract internal/remote/linkio
 		internal/remote/machineagent internal/remote/machinecred internal/remote/mailbox
 		internal/remote/mailprompt internal/remote/manifest internal/remote/mirror
 		internal/remote/outbox internal/remote/pi internal/remote/protocol internal/remote/registry
