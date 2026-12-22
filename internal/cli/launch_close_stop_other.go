@@ -72,6 +72,9 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 		if state, why := launch.InspectHolder(record.Holder); state != launch.LeaseStale {
 			if state != launch.LeaseValid {
 				req.Targets[idx].StopState = "unknown"
+				if launch.HolderFromOtherNamespace(record.Holder) {
+					return nil, record.Me, "seat_ownership_unverified", launch.SeatExitRefusal(record.Me, record.Holder, why)
+				}
 				return nil, record.Me, "seat_ownership_unverified", fmt.Errorf("seat process identity for %s is unverified (%s)", record.Me, why)
 			}
 			req.Targets[idx].StopState = "still_running"
