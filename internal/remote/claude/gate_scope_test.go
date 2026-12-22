@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,7 +13,9 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/gate"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
 
 func queueScopeHookCall(t *testing.T) actiongate.Call {
@@ -121,9 +125,11 @@ func TestGateScopeVerifyBindingSymlinkedRootAndAfterClear(t *testing.T) {
 		symlinkRoot    bool
 		boundSession   string
 		currentSession string
+		externalGate   bool
 	}{
 		{name: "symlinked_root", symlinkRoot: true, boundSession: "session-1", currentSession: "session-1"},
 		{name: "after_clear", boundSession: "session-before-clear", currentSession: "session-after-clear"},
+		{name: "external_gate_refreshes_after_clear", boundSession: "session-before-clear", currentSession: "session-after-clear", externalGate: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -176,11 +182,68 @@ func TestGateScopeVerifyBindingSymlinkedRootAndAfterClear(t *testing.T) {
 				Harness:        harnessClaude,
 				HarnessSession: tc.boundSession,
 			}
+			if tc.externalGate {
+				ancestors := launch.Ancestors()
+				if len(ancestors) == 0 {
+					t.Skip("no process ancestry on this platform")
+				}
+				configDir := t.TempDir()
+				t.Setenv("CLAUDE_CONFIG_DIR", configDir)
+				if err := os.MkdirAll(registryDir(configDir), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				reg := `{"pid":` + strconv.Itoa(ancestors[0].PID) + `,"sessionId":"` + tc.currentSession + `","cwd":` + strconv.Quote(realBase) + `}`
+				if err := os.WriteFile(filepath.Join(registryDir(configDir), strconv.Itoa(ancestors[0].PID)+".json"), []byte(reg), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				b.Holder = ancestors[0]
+				b.ConfigDir = configDir
+			}
 			if err := binding.WriteNamed(b); err != nil {
 				t.Fatal(err)
 			}
 			if err := scope.verifyBinding(b.Name, tc.currentSession); err != nil {
 				t.Fatalf("verifyBinding(%s) = %v, want nil", tc.name, err)
+			}
+			if !tc.externalGate {
+				return
+			}
+			now := time.Now().UTC()
+			newTranscript := filepath.Join(t.TempDir(), tc.currentSession+".jsonl")
+			call := queueScopeHookCall(t)
+			call.Actor = scope.actor
+			call.Facts.Session = tc.currentSession
+			call.Facts.OwnerChannel = "external"
+			call.Facts.ToolInput = json.RawMessage(`{"command":"gh pr merge 42 --repo github.com/example/project --match-head-commit 0123456789abcdef0123456789abcdef01234567"}`)
+			call.PermissionMode = "bypassPermissions"
+			call.OwnerPubKey = strings.Repeat("a", 64)
+			call.AgentPubKey = strings.Repeat("b", 64)
+			in := permissionInput{
+				SessionID:      tc.currentSession,
+				TranscriptPath: newTranscript,
+				ToolName:       "Bash",
+				ToolUseID:      call.ToolCallID,
+				ToolInput:      call.Facts.ToolInput,
+				Cwd:            call.Facts.Cwd,
+			}
+			auth, err := scope.Store().PrepareExternal(call, now, externalBindingVerifier(scope, in, externalApprovalVerifier(home, in, "")))
+			if err != nil || auth.Decision != gate.Ask || auth.RequestID == "" {
+				t.Fatalf("PrepareExternal = %+v, %v", auth, err)
+			}
+			res := requestExternalGate(scope, in, auth, "", now)
+			if !strings.Contains(res.Reason, "approval requested") {
+				t.Fatalf("requestExternalGate after /clear = %+v, want approval requested", res)
+			}
+			updated, err := binding.ReadNamed(b.Name)
+			if err != nil || updated.HarnessSession != tc.currentSession || updated.Transcript != newTranscript {
+				t.Fatalf("updated binding = %+v, %v; want session %q and transcript %q", updated, err, tc.currentSession, newTranscript)
+			}
+			dir, err := dialog.DirFor(b.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reqs, err := dialog.Requests(dir); err != nil || len(reqs) != 1 || reqs[0].Session != tc.currentSession {
+				t.Fatalf("opened dialogs = %+v, %v", reqs, err)
 			}
 		})
 	}

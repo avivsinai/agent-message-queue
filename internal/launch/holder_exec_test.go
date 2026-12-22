@@ -1,0 +1,130 @@
+//go:build darwin || linux
+
+package launch
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+)
+
+func TestLiveSeatHolderTicketProcesses(t *testing.T) {
+	live, err := HolderOf(os.Getpid())
+	if err != nil {
+		t.Skip("no process identity on this platform")
+	}
+	stale := live
+	stale.BootID = "00000000-0000-4000-8000-000000000000"
+	if live.BootID == stale.BootID {
+		stale.BootID = "11111111-1111-4111-8111-111111111111"
+	}
+
+	for _, tc := range []struct {
+		name    string
+		backend string
+		mutate  func(*ExecutionTicket)
+		wantErr bool
+	}{
+		{
+			name:    "ghostty_without_recovery_uses_provider_process",
+			backend: LauncherGhostty,
+			mutate: func(ticket *ExecutionTicket) {
+				ticket.RecoverExitedSeat = false
+				ticket.ProviderProcess = &live
+			},
+		},
+		{
+			name:    "rex_without_recovery_uses_execution_process",
+			backend: LauncherRex,
+			mutate: func(ticket *ExecutionTicket) {
+				ticket.RecoverExitedSeat = false
+				ticket.ExecutionProcess = &live
+			},
+		},
+		{
+			name:    "tmux_stock_pi_uses_provider_process",
+			backend: LauncherTMux,
+			mutate: func(ticket *ExecutionTicket) {
+				ticket.Provider = PiProvider
+				ticket.ProviderProcess = &live
+			},
+		},
+		{
+			name:    "stale_ticket_processes_fail_closed",
+			backend: LauncherGhostty,
+			mutate: func(ticket *ExecutionTicket) {
+				ticket.ProviderProcess = &stale
+				ticket.ExecutionProcess = &stale
+			},
+			wantErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rootDir := t.TempDir()
+			if err := fsq.EnsureRootDirs(rootDir); err != nil {
+				t.Fatal(err)
+			}
+			if err := fsq.EnsureAgentDirs(rootDir, "seat"); err != nil {
+				t.Fatal(err)
+			}
+			id, err := fsq.SnapshotDeliveryRoot(rootDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dr, err := fsq.OpenDeliveryRoot(rootDir, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = dr.Close() })
+			binDir := t.TempDir()
+			fakeBin := filepath.Join(binDir, "tool")
+			if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			const nonce = "11111111-1111-4111-8111-111111111111"
+			lease, err := AcquireLease(dr, nonce)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = lease.Release() })
+			if err := lease.LockHandles("seat"); err != nil {
+				t.Fatal(err)
+			}
+			ticket, err := NewExecutionTicket(ExecutionTicketRequest{
+				Handle:             "seat",
+				LaunchNonce:        nonce,
+				Mode:               AdapterModeMint,
+				Provider:           ClaudeProvider,
+				Backend:            tc.backend,
+				Profile:            TmuxProfile().Identity(),
+				ProjectRoot:        rootDir,
+				SessionRoot:        rootDir,
+				Cwd:                rootDir,
+				ProviderExecutable: fakeBin,
+				AMQExecutable:      fakeBin,
+				TargetArgv:         []string{fakeBin},
+				State:              ExecutionAcknowledged,
+				Reason:             "running",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.mutate(&ticket)
+			if err := WriteExecutionTicket(dr, lease, ticket); err != nil {
+				t.Fatal(err)
+			}
+			got, err := LiveSeatHolder(dr, "seat")
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("LiveSeatHolder = %+v, want error", got)
+				}
+				return
+			}
+			if err != nil || got != live {
+				t.Fatalf("LiveSeatHolder = %+v, %v; want %+v", got, err, live)
+			}
+		})
+	}
+}

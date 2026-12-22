@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/config"
@@ -22,15 +23,26 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
-// Configured reports whether this machine has the enrolled machine-agent
-// credential that serves owner channels. It only reads the credential root.
+// Configured reports whether this machine has an enrolled machine-agent
+// credential with a verified owner grant. A minted key with no grant is skipped
+// (ErrNoAuthority); any other load error is returned.
 func Configured() (bool, error) {
 	home, err := amqhome.Dir()
 	if err != nil {
 		return false, err
 	}
 	agents, err := machinecred.Agents(home)
-	return len(agents) > 0, err
+	if err != nil {
+		return false, err
+	}
+	for _, agent := range agents {
+		if _, err := machinecred.Load(home, agent); err == nil {
+			return true, nil
+		} else if !errors.Is(err, machinecred.ErrNoAuthority) {
+			return false, err
+		}
+	}
+	return false, nil
 }
 
 // Name is the default binding name of a mailbox session:
@@ -128,6 +140,17 @@ func Link(root *fsq.DeliveryRoot, seats []Seat) map[string]LinkResult {
 	}
 	defer admission.Release()
 
+	probed := probeAppServerBindings(root.Base(), seats)
+	inspect := func(o binding.Binding) (binding.State, string) {
+		if o.AppServer.Thread != "" {
+			if p, ok := probed[o.Name]; ok && p.binding == o && p.replaceable {
+				return binding.Ended, "app-server thread proved ended or absent"
+			}
+			return binding.Live, "app-server thread not proved ended"
+		}
+		return o.Liveness()
+	}
+
 	out := make(map[string]LinkResult, len(seats))
 	linkedAny := false
 	for _, seat := range seats {
@@ -143,7 +166,7 @@ func Link(root *fsq.DeliveryRoot, seats []Seat) map[string]LinkResult {
 		b.Harness, b.HarnessSession = seat.Harness, seat.HarnessSession
 		b.Cwd, b.ConfigDir = seat.Cwd, seat.ConfigDir
 		b.Holder = holder
-		name, _, err := binding.WriteLaunchSession(b, b.Name, binding.Binding.Liveness, sameLaunchConversation, seat.ReplaceExisting)
+		name, _, err := binding.WriteLaunchSession(b, b.Name, inspect, existingConversationID, seat.ReplaceExisting)
 		if errors.Is(err, binding.ErrDetached) {
 			name = b.Name
 			if current, readErr := binding.Tombstones(); readErr == nil {
@@ -184,9 +207,49 @@ func resolveSeatHolder(root *fsq.DeliveryRoot, seat Seat) (launch.HolderIdentity
 	return launch.LiveSeatHolder(root, seat.Handle)
 }
 
-func sameLaunchConversation(existing, launched binding.Binding) bool {
-	existingID := existingConversationID(existing)
-	return existingID == "" || launched.HarnessSession == "" || strings.EqualFold(existingID, launched.HarnessSession)
+type probedAppServer struct {
+	binding     binding.Binding
+	replaceable bool
+}
+
+func probeAppServerBindings(root string, seats []Seat) map[string]probedAppServer {
+	all, err := binding.List()
+	if err != nil || len(all) == 0 {
+		return nil
+	}
+	want := make([]binding.Binding, 0, len(seats))
+	for _, seat := range seats {
+		want = append(want, NewBinding(root, seat.Handle))
+	}
+	var view *codex.View
+	var probed map[string]probedAppServer
+	for _, o := range all {
+		if o.AppServer.Thread == "" {
+			continue
+		}
+		matched := false
+		for _, w := range want {
+			if o.Same(w) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		if view == nil {
+			view = codex.NewView(func(sock string) ([]string, error) { return codex.LoadedThreadsWithin(sock, 2*time.Second) }, codex.DaemonPID)
+		}
+		if probed == nil {
+			probed = map[string]probedAppServer{}
+		}
+		state, _ := view.Liveness(o)
+		probed[o.Name] = probedAppServer{
+			binding:     o,
+			replaceable: state == binding.Ended || view.Absent(o),
+		}
+	}
+	return probed
 }
 
 func existingConversationID(b binding.Binding) string {

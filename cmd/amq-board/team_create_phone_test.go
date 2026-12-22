@@ -6,24 +6,40 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	internallaunch "github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/bodykey"
+	"github.com/avivsinai/agent-message-queue/internal/remote/machinecred"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
 func TestTeamCreateStartLinksConfiguredPhone(t *testing.T) {
 	f := newTeamCreateTestEnvWithMode(t, "")
 	t.Setenv(binding.EnvPath, filepath.Join(os.Getenv("HOME"), ".amq", "remote", "binding.json"))
-	machineDir := filepath.Join(os.Getenv("HOME"), ".amq", "remote", "machine", "pending")
-	key, err := bodykey.Mint(machineDir)
+	amqHome := amqhome.Under(os.Getenv("HOME"))
+	if err := os.MkdirAll(amqHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pub, err := machinecred.Mint(amqHome)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(machineDir, filepath.Join(filepath.Dir(machineDir), key.PublicKeyHex())); err != nil {
+	var owner [32]byte
+	owner[31] = 7
+	tag, err := bodykey.SignAuthTag(owner, pub, bodykey.MachineConditions(time.Now().Add(time.Hour).Unix()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := machinecred.EncodeGrant(pub, "wss://relay.example", *tag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := machinecred.Enroll(amqHome, grant); err != nil {
 		t.Fatal(err)
 	}
 	holder, err := internallaunch.HolderOf(os.Getpid())

@@ -544,7 +544,7 @@ func attachMailboxAs(t *testing.T, root string) string {
 	return got.Name
 }
 
-// Review finding: PR 2797 review, blocker B1: canonical binding roots made self-detach miss a symlinked AM_ROOT; compare canonical mailbox identities.
+// Self-detach matches a canonical mailbox binding when AM_ROOT is a symlink.
 func TestAttachDetachSelfWithSymlinkedRoot(t *testing.T) {
 	dir := canonicalTempDir(t)
 	t.Setenv("HOME", t.TempDir())

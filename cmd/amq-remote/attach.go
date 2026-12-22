@@ -441,6 +441,11 @@ func bindMailbox(root, handle, name string, stderr io.Writer, fromHook bool, tra
 	if err != nil {
 		return b, "", false, err
 	}
+	if !fromHook {
+		if err := binding.SupersedeDetached(b); err != nil {
+			return b, "", false, err
+		}
+	}
 	pruneAfterAttach(inspect)
 	recordAttachIdentity(stderr, root, handle, h.Kind)
 	return b, written, reused, nil

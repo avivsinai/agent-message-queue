@@ -15,12 +15,14 @@ import (
 
 	"fiatjaf.com/nostr"
 
+	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/relay/relaytest"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/bodykey"
 	"github.com/avivsinai/agent-message-queue/internal/remote/codex"
+	"github.com/avivsinai/agent-message-queue/internal/remote/machinecred"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailboxsetup"
 )
 
@@ -902,13 +904,25 @@ func TestMachineReusedNameWithAnotherIdentityNeverRoutesToTheOldChannel(t *testi
 
 func TestLaunchWrittenBindingOpensPhoneChannelOnMachineTick(t *testing.T) {
 	s, calls := machineServer(t)
-	home := os.Getenv("HOME")
-	machineDir := filepath.Join(home, ".amq", "remote", "machine", "pending")
-	key, err := bodykey.Mint(machineDir)
+	amqHome := amqhome.Under(os.Getenv("HOME"))
+	if err := os.MkdirAll(amqHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pub, err := machinecred.Mint(amqHome)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(machineDir, filepath.Join(filepath.Dir(machineDir), key.PublicKeyHex())); err != nil {
+	var owner [32]byte
+	owner[31] = 7
+	tag, err := bodykey.SignAuthTag(owner, pub, bodykey.MachineConditions(time.Now().Add(time.Hour).Unix()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := machinecred.EncodeGrant(pub, "wss://relay.example", *tag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := machinecred.Enroll(amqHome, grant); err != nil {
 		t.Fatal(err)
 	}
 	root := filepath.Join(canonicalTempDir(t), ".agent-mail", "collab")
@@ -944,5 +958,30 @@ func TestLaunchWrittenBindingOpensPhoneChannelOnMachineTick(t *testing.T) {
 	tick(s, time.Now())
 	if calls.count("channels create ") != 1 {
 		t.Fatalf("machine tick did not open a phone channel for launch binding: %v", calls.list())
+	}
+}
+
+func TestClaudeRunsSessionAcceptsEmptyTranscriptWithRecordedConfigDir(t *testing.T) {
+	owner, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Skip("no process identity on this platform")
+	}
+	configDir := t.TempDir()
+	sessionsDir := filepath.Join(configDir, "sessions")
+	if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const sessionID = "22222222-2222-4222-8222-222222222222"
+	reg := fmt.Sprintf(`{"pid":%d,"sessionId":%q,"cwd":%q,"updatedAt":%d}`,
+		owner.PID, sessionID, t.TempDir(), time.Now().Add(time.Minute).UnixMilli())
+	if err := os.WriteFile(filepath.Join(sessionsDir, strconv.Itoa(owner.PID)+".json"), []byte(reg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b := binding.Binding{Carrier: binding.CarrierMailbox, Harness: "claude", ConfigDir: configDir, HarnessSession: sessionID}
+	if !claudeRunsSession(b, owner, sessionID) {
+		t.Fatal("claudeRunsSession rejected launch binding with empty transcript and matching registry entry")
+	}
+	if claudeRunsSession(b, owner, "33333333-3333-4333-8333-333333333333") {
+		t.Fatal("claudeRunsSession accepted mismatched session id")
 	}
 }

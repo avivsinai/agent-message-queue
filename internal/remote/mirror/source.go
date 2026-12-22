@@ -57,7 +57,7 @@ var claudeSource = Source{
 // entry that cannot be read for a moment never moves the cursor back to an
 // older file.
 func claudeLocate(b binding.Binding, saved string) string {
-	if path := claude.SessionTranscript(b.Transcript, b.Holder.PID); path != "" {
+	if path := claude.SessionTranscript(b.ConfigDir, b.Transcript, b.Holder.PID); path != "" {
 		return path
 	}
 	if saved != "" {

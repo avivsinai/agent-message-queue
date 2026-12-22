@@ -44,7 +44,7 @@ func linkLaunchPhone(result *launch.ReconcileResult, root *fsq.DeliveryRoot, cfg
 			conversationID = record.Identity.ID
 		}
 		seat := mailboxsetup.NewSeat(agent.Handle, adapters[agent.Handle], conversationID, plan.Cwd, plan.EnvOverlay)
-		seat.ReplaceExisting = conversationID == "" && (agent.ConversationDisposition == launch.DispositionFresh || agent.ConversationDisposition == launch.DispositionFreshAfterStale)
+		seat.ReplaceExisting = conversationID == "" && (agent.ConversationDisposition == launch.DispositionFresh || agent.ConversationDisposition == launch.DispositionFreshAfterStale || agent.ConversationDisposition == launch.DispositionDisabled)
 		seats = append(seats, seat)
 	}
 	linked := mailboxsetup.Link(root, seats)
@@ -71,7 +71,7 @@ func phoneLiveAgent(agent launch.AgentReconcileResult) bool {
 		return false
 	}
 	switch agent.ConversationDisposition {
-	case launch.DispositionUnchanged, launch.DispositionResumed, launch.DispositionFresh, launch.DispositionFreshAfterStale:
+	case launch.DispositionUnchanged, launch.DispositionResumed, launch.DispositionFresh, launch.DispositionFreshAfterStale, launch.DispositionDisabled:
 		return true
 	default:
 		return false

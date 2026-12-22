@@ -205,3 +205,24 @@ func TestWriteSessionNeverTakesTheLegacyName(t *testing.T) {
 		t.Fatal("WriteNamed wrote a named binding called default")
 	}
 }
+
+func TestWriteSessionReusesNativeCodexAppServerName(t *testing.T) {
+	t.Setenv(EnvPath, filepath.Join(canonicalTempDir(t), "remote", "binding.json"))
+	live := func(Binding) (State, string) { return Live, "loaded in app-server" }
+	b := Binding{
+		Root:          "/machine-root",
+		Target:        "codex:t-1",
+		NativeSession: "t-1",
+		Harness:       "codex",
+		Identity:      NativeIdentity("codex", "/machine-root", "/workspace/app"),
+		AppServer:     AppServerThread{Socket: "/tmp/codex.sock", Thread: "t-1"},
+	}
+	first, reused1, err := WriteSession(b, "codex-app", live)
+	if err != nil || first != "codex-app" || reused1 {
+		t.Fatalf("first WriteSession = %q, %t, %v", first, reused1, err)
+	}
+	second, reused2, err := WriteSession(b, "codex-app", live)
+	if err != nil || second != first || !reused2 {
+		t.Fatalf("second WriteSession = %q, %t, %v; want %q, true", second, reused2, err, first)
+	}
+}

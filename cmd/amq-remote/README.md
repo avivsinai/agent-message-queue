@@ -944,9 +944,11 @@ is not on AMQ is refused and pointed at `--native`.
 
 A committed-declaration `amq launch`, `amq launch --session <name> --resume-only`, reboot resume, or
 board New team Start creates a mailbox binding for each live successful seat
-that lacks one when the machine has an enrolled machine-agent credential. An
-existing attach binding and its harness evidence stay unchanged while the seat
-runs the same conversation; a fresh conversation replaces them. Without that
+that lacks one when the machine has an enrolled machine-agent credential. Launch
+never changes a binding whose session process is proven live. It replaces an
+ended one under the same name. When it cannot tell, it keeps the binding only
+for the same conversation. A seat with an `unsupported` conversation disposition
+is not linked. Without that
 credential, these paths write no binding or Buzz roster entry. An explicit
 `/amq-remote off` stays off across later launches; an explicit `attach --self`
 can attach the session again.

@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/config"
@@ -17,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/bodykey"
+	"github.com/avivsinai/agent-message-queue/internal/remote/machinecred"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailboxsetup"
 )
 
@@ -145,12 +147,24 @@ func enrollFakeMachineAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(home, "remote", "machine", "pending")
-	key, err := bodykey.Mint(dir)
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pub, err := machinecred.Mint(home)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(dir, filepath.Join(filepath.Dir(dir), key.PublicKeyHex())); err != nil {
+	var owner [32]byte
+	owner[31] = 7
+	tag, err := bodykey.SignAuthTag(owner, pub, bodykey.MachineConditions(time.Now().Add(time.Hour).Unix()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := machinecred.EncodeGrant(pub, "wss://relay.example", *tag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := machinecred.Enroll(home, grant); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -336,7 +350,12 @@ func TestLaunchFreshCaptureReplacesBinding(t *testing.T) {
 	attached := mailboxsetup.NewBinding(root, "claude")
 	attached.Name = "claude-attached"
 	attached.Harness = "codex"
-	attached.Holder = launch.HolderIdentity{PID: liveHolder.PID, ProcessStart: liveHolder.ProcessStart + "-old", BootID: liveHolder.BootID}
+	staleHolder := liveHolder
+	staleHolder.BootID = "00000000-0000-4000-8000-000000000000"
+	if liveHolder.BootID == staleHolder.BootID {
+		staleHolder.BootID = "11111111-1111-4111-8111-111111111111"
+	}
+	attached.Holder = staleHolder
 	attached.HarnessSession = "conversation-a"
 	attached.Transcript = "/tmp/conversation-a.jsonl"
 	attached.AppServer = binding.AppServerThread{Socket: "/tmp/codex.sock", Thread: "thread"}
@@ -454,45 +473,173 @@ func TestLaunchPhoneDetachWins(t *testing.T) {
 	}
 }
 
-func TestLaunchResumeAllLinksConfiguredPhone(t *testing.T) {
-	project, _ := launchCLIFixture(t, "collab")
-	canonicalPhoneHome(t)
-	root := filepath.Join(project, defaultCoopRoot, "collab")
-	t.Setenv(binding.EnvPath, filepath.Join(os.Getenv("HOME"), ".amq", "remote", "binding.json"))
-	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
-		return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
-	}
-	backend := &rebootFixtureBackend{}
-	launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
-	prepareRebootSession(t, project, "collab", "f1421125-ef57-4914-b4e9-4bf2d1d08950")
-	seedPhoneSeatHolder(t, root, "claude")
-	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
-		return wakeProcessInfo{PID: pid, Running: true, StartToken: "12345", BootID: "11111111-1111-1111-1111-111111111111", Executable: "amq"}
+func publishExecHolderAfterLeaseRelease(t *testing.T, root, handle string, holder launch.HolderIdentity) {
+	t.Helper()
+	done := make(chan error, 1)
+	t.Cleanup(func() {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("post-lease exec publish: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("timed out waiting for post-lease exec publish")
+		}
 	})
-	seedResumeTestWake(t, root)
-	enrollFakeMachineAgent(t)
+	go func() {
+		id, err := fsq.SnapshotDeliveryRoot(root)
+		if err != nil {
+			done <- err
+			return
+		}
+		dr, err := fsq.OpenDeliveryRoot(root, id)
+		if err != nil {
+			done <- err
+			return
+		}
+		defer func() { _ = dr.Close() }()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			lease, err := launch.AcquireLease(dr, "")
+			if err == nil {
+				_ = lease.Release()
+				break
+			}
+			if !time.Now().Before(deadline) {
+				done <- err
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		rootID, err := fsq.StableTreeIdentity(root)
+		if err != nil {
+			done <- err
+			return
+		}
+		baseRoot := filepath.Dir(root)
+		baseRootID, err := fsq.StableTreeIdentity(baseRoot)
+		if err != nil {
+			done <- err
+			return
+		}
+		done <- harnessidentity.ExecPublish(harnessidentity.ExecRecord{
+			Harness:    "claude",
+			Holder:     holder,
+			StartUnix:  1,
+			Root:       root,
+			BaseRoot:   baseRoot,
+			Session:    filepath.Base(root),
+			Me:         handle,
+			RootID:     rootID,
+			BaseRootID: baseRootID,
+		})
+	}()
+}
 
-	stdout, _, err := captureEnvOutput(t, func() error { return runLaunch([]string{"resume", "--all", "--json"}) })
-	var report struct{ Sessions []resumeRow }
-	if err != nil || json.Unmarshal([]byte(stdout), &report) != nil || len(report.Sessions) != 1 || len(report.Sessions[0].Seats) != 1 {
-		t.Fatalf("resume = %s, %v", stdout, err)
+func TestLaunchResumeAllLinksConfiguredPhone(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		targeted bool
+		asJSON   bool
+	}{
+		{name: "all_json", asJSON: true},
+		{name: "session_json", targeted: true, asJSON: true},
+		{name: "session_text", targeted: true, asJSON: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project, _ := launchCLIFixture(t, "collab")
+			canonicalPhoneHome(t)
+			root := filepath.Join(project, defaultCoopRoot, "collab")
+			t.Setenv(binding.EnvPath, filepath.Join(os.Getenv("HOME"), ".amq", "remote", "binding.json"))
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+				return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
+			}
+			holder, err := launch.HolderOf(os.Getpid())
+			if err != nil {
+				t.Skip("no process identity on this platform")
+			}
+			backend := &rebootFixtureBackend{}
+			launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
+			generation, _ := prepareRebootSession(t, project, "collab", "f1421125-ef57-4914-b4e9-4bf2d1d08950")
+			// Seat publishes its holder only after the parent's launch lease is released.
+			backend.afterCreate = func(launch.CreateRequest) {
+				publishExecHolderAfterLeaseRelease(t, root, "claude", holder)
+			}
+			stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+				return wakeProcessInfo{PID: pid, Running: true, StartToken: "12345", BootID: "11111111-1111-1111-1111-111111111111", Executable: "amq"}
+			})
+			seedResumeTestWake(t, root)
+			enrollFakeMachineAgent(t)
+
+			args := []string{"resume", "--all"}
+			if tc.targeted {
+				args = []string{"resume", "--session", "collab", "--if-generation", generation}
+			}
+			if tc.asJSON {
+				args = append(args, "--json")
+			}
+			stdout, _, err := captureEnvOutput(t, func() error { return runLaunch(args) })
+			if err != nil {
+				t.Fatalf("resume = %s, %v", stdout, err)
+			}
+			if tc.asJSON {
+				var report struct{ Sessions []resumeRow }
+				if err := json.Unmarshal([]byte(stdout), &report); err != nil || len(report.Sessions) != 1 {
+					t.Fatalf("resume json = %s, %v", stdout, err)
+				}
+				var link *phoneLinkResult
+				if tc.targeted {
+					link = report.Sessions[0].PhoneLinks["claude"]
+				} else {
+					if len(report.Sessions[0].Seats) != 1 {
+						t.Fatalf("resume seats = %+v", report.Sessions[0].Seats)
+					}
+					link = report.Sessions[0].Seats[0].PhoneLink
+				}
+				if link == nil || link.State != "linked" {
+					t.Fatalf("resume phone link = %+v", link)
+				}
+			} else if !strings.Contains(stdout, "  seat claude  phone  ") {
+				t.Fatalf("resume text lacks phone line:\n%s", stdout)
+			}
+			wantRoot, err := filepath.EvalSymlinks(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all, err := binding.List()
+			if err != nil || len(all) != 1 || all[0].Root != wantRoot || all[0].Handle != "claude" || all[0].Holder != holder {
+				t.Fatalf("bindings = %+v, %v", all, err)
+			}
+		})
 	}
-	link := report.Sessions[0].Seats[0].PhoneLink
-	if link == nil || link.State != "linked" {
-		t.Fatalf("resume phone link = %+v", link)
-	}
-	wantRoot, err := filepath.EvalSymlinks(root)
+}
+
+func TestLinkLaunchPhoneAcceptsDisabledResumePolicy(t *testing.T) {
+	_, root, _ := prepareAttachedPhoneLaunch(t)
+	enrollFakeMachineAgent(t)
+	id, err := fsq.SnapshotDeliveryRoot(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	all, err := binding.List()
-	if err != nil || len(all) != 1 || all[0].Root != wantRoot || all[0].Handle != "claude" {
-		t.Fatalf("bindings = %+v, %v", all, err)
+	deliveryRoot, err := fsq.OpenDeliveryRoot(root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = deliveryRoot.Close() }()
+	cfg := launch.ProjectConfig{Agents: []launch.ProjectAgentConfig{{Handle: "claude", Adapter: launch.ClaudeProvider}}}
+	result := launch.ReconcileResult{
+		Outcome: launch.OutcomeCreated,
+		Plan:    &launch.Plan{Agents: []launch.AgentPlan{{Handle: "claude", Cwd: root}}},
+		Agents:  []launch.AgentReconcileResult{{Handle: "claude", ConversationDisposition: launch.DispositionDisabled}},
+	}
+	links := linkLaunchPhone(&result, deliveryRoot, cfg)
+	if links["claude"] == nil || links["claude"].State != "linked" {
+		t.Fatalf("disabled resume_policy link = %+v, want linked", links["claude"])
 	}
 }
 

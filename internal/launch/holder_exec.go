@@ -46,7 +46,9 @@ func LiveManagedSeatExecHolder(ticket ExecutionTicket) (HolderIdentity, error) {
 }
 
 // LiveSeatHolder loads handle's execution ticket under root and returns its
-// proven live exec holder.
+// proven live holder. It checks the processes recorded on the ticket first so
+// non-recovering backends and stock harnesses with recorded provider/execution
+// processes prove live, then falls back to LiveManagedSeatExecHolder.
 func LiveSeatHolder(root *fsq.DeliveryRoot, handle string) (HolderIdentity, error) {
 	if root == nil {
 		return HolderIdentity{}, errors.New("session root is unavailable")
@@ -54,6 +56,11 @@ func LiveSeatHolder(root *fsq.DeliveryRoot, handle string) (HolderIdentity, erro
 	ticket, err := LoadExecutionTicket(root, handle)
 	if err != nil {
 		return HolderIdentity{}, err
+	}
+	for _, holder := range ticket.seatProcesses() {
+		if state, _ := InspectHolder(holder); state == LeaseValid {
+			return holder, nil
+		}
 	}
 	return LiveManagedSeatExecHolder(ticket)
 }

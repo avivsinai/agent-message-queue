@@ -13,22 +13,31 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/remote/mailboxsetup"
 )
 
 type resumeRow struct {
 	Root    string `json:"root"`
 	Session string `json:"session"`
 	launch.RebootState
-	Seats []resumeSeatRow `json:"seats,omitempty"`
+	Seats      []resumeSeatRow             `json:"seats,omitempty"`
+	PhoneLinks map[string]*phoneLinkResult `json:"phone_links,omitempty"`
 
-	targets    []resumeSeatTarget
-	phoneLinks map[string]*phoneLinkResult
+	targets      []resumeSeatTarget
+	pendingPhone *pendingResumePhoneLink
+	phoneLinks   map[string]*phoneLinkResult
+}
+
+type pendingResumePhoneLink struct {
+	rootPath string
+	result   launch.ReconcileResult
+	cfg      launch.ProjectConfig
 }
 
 type registeredResume struct {
-	state      launch.RebootState
-	targets    []resumeSeatTarget
-	phoneLinks map[string]*phoneLinkResult
+	state        launch.RebootState
+	targets      []resumeSeatTarget
+	pendingPhone *pendingResumePhoneLink
 }
 
 func runLaunchResumeAll(args []string) error {
@@ -111,9 +120,12 @@ func runLaunchResumeAll(args []string) error {
 		}
 		row.RebootState = state
 		row.targets = resumed.targets
-		row.phoneLinks = resumed.phoneLinks
+		row.pendingPhone = resumed.pendingPhone
 		contextMismatch = contextMismatch || targeted && (state.Reason == "outside_session_pin" || state.Reason == "outside_selected_root")
 		rows = append(rows, row)
+	}
+	if !*dry {
+		linkResumedPhones(rows)
 	}
 	if *all {
 		var targets []resumeSeatTarget
@@ -132,6 +144,12 @@ func runLaunchResumeAll(args []string) error {
 			}
 		}
 		mergeResumeSeatRows(rows)
+	} else {
+		for i := range rows {
+			if len(rows[i].phoneLinks) > 0 {
+				rows[i].PhoneLinks = rows[i].phoneLinks
+			}
+		}
 	}
 	if *asJSON {
 		if err := writeJSON(os.Stdout, struct {
@@ -155,14 +173,18 @@ func runLaunchResumeAll(args []string) error {
 				if err := writeStdout("  seat %s  %s  %s\n", seat.Handle, status, seat.Reason); err != nil {
 					return err
 				}
-				if seat.PhoneLink != nil {
-					phone := seat.PhoneLink.State
-					if seat.PhoneLink.State == phoneLinkLinked && seat.PhoneLink.Name != "" {
-						phone = seat.PhoneLink.Name
-					} else if seat.PhoneLink.Reason != "" {
-						phone += " (" + seat.PhoneLink.Reason + ")"
-					}
-					if err := writeStdout("  seat %s  phone  %s\n", seat.Handle, phone); err != nil {
+				if err := writeResumeSeatPhoneLine(seat.Handle, seat.PhoneLink); err != nil {
+					return err
+				}
+			}
+			if len(r.Seats) == 0 && len(r.PhoneLinks) > 0 {
+				handles := make([]string, 0, len(r.PhoneLinks))
+				for handle := range r.PhoneLinks {
+					handles = append(handles, handle)
+				}
+				slices.Sort(handles)
+				for _, handle := range handles {
+					if err := writeResumeSeatPhoneLine(handle, r.PhoneLinks[handle]); err != nil {
 						return err
 					}
 				}
@@ -422,14 +444,152 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, 
 		reconcile = launch.PreviewReboot
 	}
 	result, reconcileErr := reconcile(req)
-	if reconcileErr == nil && !dry {
-		out.phoneLinks = linkLaunchPhone(&result, root, cfg)
-	}
 	out.state, out.targets = resumeReconcileOutcome(out.state, h.Root, delegated, dry, result)
+	if reconcileErr == nil && !dry && out.state.Status == "started" && phoneLaunchOutcome(result.Outcome) {
+		out.pendingPhone = &pendingResumePhoneLink{rootPath: h.Root, result: result, cfg: cfg}
+	}
 	if reconcileErr != nil {
 		return out, reconcileErr
 	}
 	return out, nil
+}
+
+const (
+	resumePhoneHolderWaitTimeout = 20 * time.Second
+	resumePhoneHolderPoll        = 50 * time.Millisecond
+)
+
+func writeResumeSeatPhoneLine(handle string, link *phoneLinkResult) error {
+	if link == nil {
+		return nil
+	}
+	phone := link.State
+	if link.State == phoneLinkLinked && link.Name != "" {
+		phone = link.Name
+	} else if link.Reason != "" {
+		phone += " (" + link.Reason + ")"
+	}
+	return writeStdout("  seat %s  phone  %s\n", handle, phone)
+}
+
+func linkResumedPhones(rows []resumeRow) {
+	var pending []*resumeRow
+	for i := range rows {
+		if rows[i].pendingPhone != nil {
+			pending = append(pending, &rows[i])
+		}
+	}
+	if len(pending) == 0 {
+		return
+	}
+	configured, err := mailboxsetup.Configured()
+	if err != nil {
+		reason := sanitizeForTTY("cannot read phone setup: " + err.Error())
+		for _, row := range pending {
+			row.phoneLinks = unavailablePhoneLinks(&row.pendingPhone.result, reason)
+		}
+		return
+	}
+	if !configured {
+		return
+	}
+	waitResumedPhoneHolders(pending, time.Now().Add(resumePhoneHolderWaitTimeout))
+	for _, row := range pending {
+		p := row.pendingPhone
+		id, err := snapshotMailboxDeliveryRoot(p.rootPath, false, false)
+		if err != nil {
+			row.phoneLinks = unavailablePhoneLinks(&p.result, sanitizeForTTY(err.Error()))
+			continue
+		}
+		dr, err := fsq.OpenDeliveryRoot(p.rootPath, id)
+		if err != nil {
+			row.phoneLinks = unavailablePhoneLinks(&p.result, sanitizeForTTY(err.Error()))
+			continue
+		}
+		row.phoneLinks = linkLaunchPhone(&p.result, dr, p.cfg)
+		_ = dr.Close()
+	}
+}
+
+func waitResumedPhoneHolders(rows []*resumeRow, deadline time.Time) {
+	type seatWait struct {
+		rootPath string
+		handle   string
+	}
+	var seats []seatWait
+	for _, row := range rows {
+		p := row.pendingPhone
+		if p == nil || p.result.Outcome != launch.OutcomeCreated {
+			continue
+		}
+		for _, agent := range p.result.Agents {
+			if phoneLiveAgent(agent) {
+				seats = append(seats, seatWait{rootPath: p.rootPath, handle: agent.Handle})
+			}
+		}
+	}
+	if len(seats) == 0 {
+		return
+	}
+	proven := make([]bool, len(seats))
+	for {
+		remaining := 0
+		roots := map[string]*fsq.DeliveryRoot{}
+		for i, seat := range seats {
+			if proven[i] {
+				continue
+			}
+			dr, opened := roots[seat.rootPath]
+			if !opened {
+				if id, err := snapshotMailboxDeliveryRoot(seat.rootPath, false, false); err == nil {
+					if openedRoot, err := fsq.OpenDeliveryRoot(seat.rootPath, id); err == nil {
+						dr = openedRoot
+					}
+				}
+				roots[seat.rootPath] = dr
+			}
+			if dr != nil {
+				if _, err := launch.LiveSeatHolder(dr, seat.handle); err == nil {
+					proven[i] = true
+					continue
+				}
+			}
+			remaining++
+		}
+		for _, dr := range roots {
+			if dr != nil {
+				_ = dr.Close()
+			}
+		}
+		if remaining == 0 || !time.Now().Before(deadline) {
+			return
+		}
+		sleep := min(resumePhoneHolderPoll, time.Until(deadline))
+		if sleep > 0 {
+			time.Sleep(sleep)
+		}
+	}
+}
+
+func unavailablePhoneLinks(result *launch.ReconcileResult, reason string) map[string]*phoneLinkResult {
+	if result == nil || result.Plan == nil {
+		return nil
+	}
+	plans := make(map[string]bool, len(result.Plan.Agents))
+	for _, plan := range result.Plan.Agents {
+		plans[plan.Handle] = true
+	}
+	var out map[string]*phoneLinkResult
+	for _, agent := range result.Agents {
+		if !phoneLiveAgent(agent) || !plans[agent.Handle] {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]*phoneLinkResult)
+		}
+		out[agent.Handle] = &phoneLinkResult{State: mailboxsetup.StateUnavailable, Reason: reason}
+	}
+	return out
 }
 
 func resumeReconcileOutcome(state launch.RebootState, root string, delegated, dry bool, result launch.ReconcileResult) (launch.RebootState, []resumeSeatTarget) {
