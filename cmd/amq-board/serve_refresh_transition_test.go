@@ -338,10 +338,14 @@ func TestServeRefreshHeldPageWorkBlocksArmUntilCompletion(t *testing.T) {
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 	started := make(chan struct{})
+	releaseBuild := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseBuild) }) }
+	defer release()
 	buildReturned := make(chan struct{})
 	live := &board.Live{Ctx: context.Background(), Now: time.Now, Logf: t.Logf, Build: func(context.Context, board.FileConfig) board.Model {
 		close(started)
-		time.Sleep(30 * time.Millisecond)
+		<-releaseBuild
 		close(buildReturned)
 		return board.Model{GeneratedAt: time.Now()}
 	}}
@@ -357,7 +361,10 @@ func TestServeRefreshHeldPageWorkBlocksArmUntilCompletion(t *testing.T) {
 		dec:     selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate},
 		refresh: refreshFixtureDriverLog(ctrl, t.Logf), argv: []string{"amq-board", "serve"},
 		env: []string{}, logf: t.Logf, drainTimeout: time.Second,
-		receiveStopped: func() { <-served }, waitPageWork: live.WaitTimeout,
+		receiveStopped: func() { <-served }, waitPageWork: func(left time.Duration) bool {
+			release()
+			return live.WaitTimeout(left)
+		},
 	})
 	if outcome != serveResumedOld {
 		t.Fatalf("returned Replace outcome = %v", outcome)

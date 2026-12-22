@@ -62,7 +62,7 @@ func TestPageWorkSharesAdmissionDeadline(t *testing.T) {
 	server := &http.Server{Handler: admitted.wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		close(entered)
 		<-stopped
-		time.Sleep(40 * time.Millisecond)
+		time.Sleep(400 * time.Millisecond)
 		w.WriteHeader(http.StatusNoContent)
 	}))}
 	done := make(chan error, 1)
@@ -80,14 +80,16 @@ func TestPageWorkSharesAdmissionDeadline(t *testing.T) {
 		clientDone <- err
 	}()
 	<-entered
-	const bound = 50 * time.Millisecond
+	const bound = 500 * time.Millisecond
 	ctrl := &recordingRefreshController{decision: selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate}}
+	waited := false
 	next, _, outcome := stepBoardServeRefresh(serveRefreshInput{
 		srv: &server, ln: ln, admitted: admitted,
 		dec:     selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate},
 		refresh: newServeRefreshDriver(ctrl, t.Logf), logf: t.Logf, drainTimeout: bound,
 		receiveStopped: func() { <-done },
 		waitPageWork: func(left time.Duration) bool {
+			waited = true
 			if left <= 0 || left >= bound/2 {
 				t.Errorf("page work received a second budget %v instead of the remainder of %v", left, bound)
 			}
@@ -99,6 +101,9 @@ func TestPageWorkSharesAdmissionDeadline(t *testing.T) {
 	}
 	if outcome != serveResumedOld {
 		t.Fatalf("outcome = %v", outcome)
+	}
+	if !waited {
+		t.Fatal("refresh consumed its budget without waiting for page work")
 	}
 	if len(ctrl.arms) != 0 {
 		t.Fatal("page-work timeout reached Arm")
