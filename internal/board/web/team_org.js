@@ -30,7 +30,7 @@
     text.append(
       element("span", "team-org-handle", face.handle),
       document.createTextNode(" · "),
-      element("span", "team-org-model", face.model || "model not recorded"),
+      element("span", "team-org-model", face.model_label || face.model || "model not recorded"),
       document.createTextNode(" — "),
       element("span", "team-org-state", face.state_word),
       document.createTextNode(" — "),

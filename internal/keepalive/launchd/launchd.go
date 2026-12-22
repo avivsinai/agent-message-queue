@@ -171,7 +171,7 @@ func Install(ctx context.Context, opts Options) error {
 	if !opts.Load {
 		return nil
 	}
-	for _, step := range LoadSteps(opts.Label, opts.PlistPath) {
+	for _, step := range loadSteps(opts.Label, opts.PlistPath) {
 		if err := runLaunchctl(ctx, step.Args...); err != nil && !step.MayFail {
 			return err
 		}
@@ -179,78 +179,21 @@ func Install(ctx context.Context, opts Options) error {
 	return nil
 }
 
-// LaunchctlStep is one launchctl call of a load. The load ignores the failure
+// launchctlStep is one launchctl call of a load. The load ignores the failure
 // of a step that MayFail.
-type LaunchctlStep struct {
+type launchctlStep struct {
 	Args    []string
 	MayFail bool
 }
 
-// LoadSteps are the launchctl calls that start the job from its plist again:
+// loadSteps are the launchctl calls that start the job from its plist again:
 // bootout (the job may not be loaded), bootstrap, and kickstart.
-func LoadSteps(label, plistPath string) []LaunchctlStep {
-	return []LaunchctlStep{
-		{Args: []string{"bootout", ServiceTarget(label)}, MayFail: true},
+func loadSteps(label, plistPath string) []launchctlStep {
+	return []launchctlStep{
+		{Args: []string{"bootout", serviceTarget(label)}, MayFail: true},
 		{Args: []string{"bootstrap", userDomain(), plistPath}},
-		{Args: []string{"kickstart", "-k", ServiceTarget(label)}},
+		{Args: []string{"kickstart", "-k", serviceTarget(label)}},
 	}
-}
-
-// Installed is an AMQ-owned supervisor plist read back from disk.
-type Installed struct {
-	Options Options // what Install writes again; BinaryPath is ProgramArguments[0]
-	Self    string  // the --self value
-	PATH    string  // the PATH in EnvironmentVariables
-	raw     []byte
-}
-
-// Edited reports whether the file has a stale definition for its options.
-// An otherwise identical plist without the bundle association is current.
-func (installed Installed) Edited() bool {
-	return !loginservice.SameDefinition(installed.raw, buildPlist(installed.Options, installed.PATH))
-}
-
-// ReadInstalled reads the plist at path. It refuses a plist that Install did
-// not write for label.
-func ReadInstalled(path, label string) (Installed, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return Installed{}, err
-	}
-	if !isOwnedPlist(data, label) {
-		return Installed{}, fmt.Errorf("%s is not an amq-keepalive launchd plist", path)
-	}
-	dict, err := parsePlistRootDict(data)
-	if err != nil {
-		return Installed{}, err
-	}
-	var args []string
-	for _, arg := range dict["ProgramArguments"].([]any) {
-		args = append(args, arg.(string))
-	}
-	installed := Installed{Options: Options{Label: label, PlistPath: path, BinaryPath: args[0]}, raw: data}
-	for i := 1; i+1 < len(args); i++ {
-		switch value := args[i+1]; args[i] {
-		case "--registry":
-			installed.Options.RegistryPath = value
-		case "--amq":
-			installed.Options.AMQPath = value
-		case "--self":
-			installed.Self = value
-		case "--interval":
-			interval, err := time.ParseDuration(value)
-			if err != nil {
-				return Installed{}, fmt.Errorf("%s: --interval: %w", path, err)
-			}
-			installed.Options.Interval = interval
-		}
-	}
-	installed.Options.StdoutPath, _ = dict["StandardOutPath"].(string)
-	installed.Options.StderrPath, _ = dict["StandardErrorPath"].(string)
-	if env, ok := dict["EnvironmentVariables"].(map[string]any); ok {
-		installed.PATH, _ = env["PATH"].(string)
-	}
-	return installed, nil
 }
 
 func Uninstall(ctx context.Context, label string, plistPath string, unload bool) error {
@@ -274,7 +217,7 @@ func Uninstall(ctx context.Context, label string, plistPath string, unload bool)
 	}
 	if unload {
 		if serviceLoaded(ctx, label) {
-			if err := runLaunchctl(ctx, "bootout", ServiceTarget(label)); err != nil {
+			if err := runLaunchctl(ctx, "bootout", serviceTarget(label)); err != nil {
 				return err
 			}
 		}
@@ -527,7 +470,7 @@ const launchctlNotFound = 113
 // own error.
 func serviceLoaded(ctx context.Context, label string) bool {
 	var exit *exec.ExitError
-	err := runLaunchctl(ctx, "print", ServiceTarget(label))
+	err := runLaunchctl(ctx, "print", serviceTarget(label))
 	return !errors.As(err, &exit) || exit.ExitCode() != launchctlNotFound
 }
 
@@ -543,8 +486,8 @@ func userDomain() string {
 	return "gui/" + strconv.Itoa(os.Getuid())
 }
 
-// ServiceTarget names the job for label in the user's launchd domain.
-func ServiceTarget(label string) string {
+// serviceTarget names the job for label in the user's launchd domain.
+func serviceTarget(label string) string {
 	return userDomain() + "/" + label
 }
 

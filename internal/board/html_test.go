@@ -306,3 +306,63 @@ func TestHTMLCostListsEachModelWithCostAndShare(t *testing.T) {
 		t.Error("model rows lack their cost or share")
 	}
 }
+
+func TestHTMLCostEmptyUsageNote(t *testing.T) {
+	const sentence = "No token usage is recorded in this snapshot."
+	usageView := func() *UsageView {
+		seven := Usage{Window: usage.Window7d, In: 15_000, CacheRead: 70_000, CacheWrite: 6_500, Out: 3_000, Fresh: 24_500}
+		return &UsageView{
+			Fleet:       []Usage{seven},
+			FleetModels: []ModelUsage{{Model: "claude-sonnet-4-6", Harness: usage.Claude, Usage: []Usage{seven}}},
+		}
+	}
+	for _, test := range []struct {
+		name  string
+		model func(t *testing.T) Model
+		note  string
+		want  int
+	}{
+		{
+			name: "30 d window with 7 d usage",
+			// Review finding: PR #2837 review item 2: an unsupported window must not claim that the board has no usage.
+			model: func(t *testing.T) Model {
+				m, _ := machineHistoryFixtureModel(t)
+				m.Usage = usageView()
+				return WithMachineHistoryWindow(m, "30d")
+			},
+			want: 0,
+		},
+		{
+			name: "30 d window without project history",
+			// Review finding: PR #2837 review item 2: an unsupported window must not claim that the board has no usage.
+			model: func(t *testing.T) Model {
+				m := WithMachineHistoryStatus(Model{GeneratedAt: time.Now(), UsageState: "ready", Usage: usageView()}, false, false)
+				return WithMachineHistoryWindow(m, "30d")
+			},
+			want: 0,
+		},
+		{
+			name: "project history without usage",
+			// Review finding: PR #2837 review item 9: project history keeps one plain empty-usage explanation.
+			model: func(t *testing.T) Model {
+				return WithMachineHistoryStatus(Model{GeneratedAt: time.Now(), UsageState: "ready"}, true, false)
+			},
+			note: `<p class="request-note">No token usage is recorded in this snapshot.</p>`,
+			want: 1,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var page strings.Builder
+			if err := WriteHTML(&page, test.model(t), ""); err != nil {
+				t.Fatal(err)
+			}
+			note := test.note
+			if note == "" {
+				note = sentence
+			}
+			if got := strings.Count(page.String(), note); got != test.want {
+				t.Fatalf("empty-usage sentence count = %d, want %d", got, test.want)
+			}
+		})
+	}
+}
