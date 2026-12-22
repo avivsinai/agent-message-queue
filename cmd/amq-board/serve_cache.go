@@ -195,9 +195,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		return c.model
 	}
 	state, err := c.store.ReadView(ctx)
-	if err == nil {
-		c.store.ProjectID = state.ProjectID
-	}
+	readErr := err
 	if err != nil {
 		log.Printf("amq-board: snapshot reload: %q", err.Error())
 		logf("%s", board.PublicCommandDetail("snapshot not reloaded", err))
@@ -217,9 +215,11 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		return model
 	} else if probeErr != nil {
 		logSnapshotProbe(logf, probeErr)
-		if errors.Is(probeErr, board.ErrProjectChanged) {
-			stop()
-		}
+		err = probeErr
+	}
+	ownerStateDegraded := readErr != nil || probeErr != nil
+	if errors.Is(errors.Join(err, probeErr), board.ErrProjectChanged) {
+		stop()
 	}
 	state = state.ViewContext(ctx)
 	var modelCostErr error
@@ -239,10 +239,12 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		// history document on the model until the public-history pass completes.
 		model = board.WithMachineHistorySnapshot(model, c.historySnapshot)
 	}
-	if evidenceErr := state.FillModel(ctx, &model, true); evidenceErr != nil {
+	var evidenceErr error
+	if evidenceErr = state.FillModel(ctx, &model, true); evidenceErr != nil {
 		model = c.model // Serve only a previously verified model after a failed refresh.
 		logSnapshotEvidence(logf, evidenceErr)
 		err = evidenceErr
+		ownerStateDegraded = true
 	}
 	if c.history != nil {
 		store, stamp, docErr := c.currentHistoryView()
@@ -324,7 +326,6 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		c.historyJournalStamp, _ = historyPublicationStamp(store)
 		c.reportHistoryProblem(logf, historyErr)
 	}
-	ownerStateDegraded := err != nil || probeErr != nil
 	if c.retro == nil {
 		c.retro = newProductionRetroScheduler(*c.store, c.retroDir, c.retroRunner)
 	}
@@ -356,10 +357,6 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	if err != nil {
 		// Public facts can survive a degraded read. Owner-only rows cannot:
 		// neither a retained snapshot nor a retained model may restore them.
-		// A degraded answer is not a cached generation. The probe must not
-		// retain its error bytes once the publication recovers; force the
-		// next request to reload instead of serving the degraded page.
-		c.generation = 0
 		model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: board.PublicCommandDetail("Published snapshot could not be reloaded", err)})
 	} else {
 		c.cfg = cfg.Board

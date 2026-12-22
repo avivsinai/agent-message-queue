@@ -108,8 +108,12 @@ func runServe(args []string) int {
 		_, _ = fmt.Fprintln(log, "amq-board:", err)
 		return exitcode.GetExitCode(err)
 	}
-	// Do not decode the publication before printing the address. The first
-	// request reads and pins its project identity, then releases the facts.
+	project, err := store.ReadProjectID(ctx)
+	if err != nil {
+		_, _ = fmt.Fprintln(log, "amq-board:", err)
+		return exitcode.GetExitCode(err)
+	}
+	store.ProjectID = project
 	cache := &serveSnapshot{store: &store, now: time.Now, history: readHistoryViewStore, retroDir: dir, retroRunner: execRunner{amqExe: amq}}
 	passkeyStore := passkey.KeychainStore(passkeyProfile(store.BaseRoot, store.BaseRootID))
 	passkeyStatus, signoffKey := passkey.ReadStatusWithKey(ctx, passkeyStore)

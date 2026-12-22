@@ -132,6 +132,32 @@ func TestServeReadPicksUpNewGenerationWithinClockBucket(t *testing.T) {
 	// full facts are released from the reader.
 }
 
+func TestServeReadFailureDoesNotCacheStaleResult(t *testing.T) {
+	store, initial := retroServeStore(t)
+	now := initial.PublishedAt
+	cache := &serveSnapshot{store: &store, now: func() time.Time { return now }, retro: retroSchedulerForFixture(store)}
+	cfg := board.DefaultFileConfig()
+	first := cache.load(t.Context(), cfg, t.Logf, func() { t.Fatal("unexpected stop") })
+	if first.Generation != initial.Generation || cache.generation != initial.Generation {
+		t.Fatalf("initial cache generation = %d/%d, want %d", first.Generation, cache.generation, initial.Generation)
+	}
+	pending := filepath.Join(store.Dir, "write-pending")
+	if err := os.WriteFile(pending, []byte("journal append pending\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	degraded := cache.load(t.Context(), cfg, t.Logf, func() {})
+	if !hasDegradedBoardSource(degraded) || cache.generation != 0 {
+		t.Fatalf("degraded read cached generation %d", cache.generation)
+	}
+	if err := os.Remove(pending); err != nil {
+		t.Fatal(err)
+	}
+	recovered := cache.load(t.Context(), cfg, t.Logf, func() { t.Fatal("unexpected stop") })
+	if hasDegradedBoardSource(recovered) || cache.generation == 0 {
+		t.Fatalf("recovered read remained degraded or uncached: generation %d", cache.generation)
+	}
+}
+
 // Gate review, 2026-11-29: an error publication must not remain after the
 // failure clears in the same bucket; retained degraded bytes are not fresh.
 func TestServeReadRecoversWithinClockBucket(t *testing.T) {
@@ -374,7 +400,13 @@ func TestServeCachedOwnerInstructionsFollowQuietState(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		assertRows(false, 0)
+		if failure == "write-pending" {
+			unavailable = pass(true, unavailable)
+			now = now.Add(time.Minute)
+			assertRows(true, 1)
+		} else {
+			assertRows(false, 0)
+		}
 	}
 	populated = pass(true, unavailable)
 	assertRows(true, 1)
@@ -465,6 +497,7 @@ func TestServeCachedOwnerInstructionsFollowQuietState(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertRows(false, 0)
+	now = now.Add(time.Minute)
 	populated = pass(true, unavailable)
 	assertRows(true, 1)
 
@@ -488,6 +521,7 @@ func TestServeCachedOwnerInstructionsFollowQuietState(t *testing.T) {
 	if err := os.WriteFile(evidencePath, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	now = now.Add(time.Minute)
 	assertRows(true, 1)
 
 	// This is the exact disk state a failed sidecar write leaves: a fresh
@@ -556,6 +590,7 @@ func TestServeRefreshDoesNotRetainPublishedFacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	store.ProjectID = state.ProjectID
 	cache := &serveSnapshot{store: &store, now: func() time.Time { return now }}
 	cache.load(t.Context(), board.DefaultFileConfig(), t.Logf, func() { t.Fatal("unexpected stop") })
 	if cache.model.GeneratedAt.IsZero() {

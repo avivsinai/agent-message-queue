@@ -564,6 +564,22 @@ func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) 
 	return s.readParsed(ctx, doc, nil, verify)
 }
 
+func validateJournalProject(record journalRecord, project string) error {
+	if project == "" {
+		return nil
+	}
+	for _, op := range record.Ops {
+		if len(op.Path) != 1 || !strings.EqualFold(op.Path[0], "project_id") {
+			continue
+		}
+		var value string
+		if op.Delete || json.Unmarshal(op.Value, &value) != nil || value != project {
+			return fmt.Errorf("%w: journal generation %d changes the pinned project", ErrProjectChanged, record.Generation)
+		}
+	}
+	return nil
+}
+
 // document is the published state as readers reconstruct it: the base
 // snapshot with the journal replayed over it.
 // watchLayout describes the canonical encoding last written by this process.
@@ -615,16 +631,8 @@ func (raw rawPublication) documentRecovery(content publicationContent, needData 
 			if err := json.Unmarshal(rest[:i], &r); err != nil {
 				return document{}, fmt.Errorf("board journal record unreadable: %w", err)
 			}
-			if project != "" {
-				for _, op := range r.Ops {
-					if len(op.Path) != 1 || !strings.EqualFold(op.Path[0], "project_id") {
-						continue
-					}
-					var value string
-					if op.Delete || json.Unmarshal(op.Value, &value) != nil || value != project {
-						return document{}, fmt.Errorf("%w: journal generation %d changes the pinned project", ErrProjectChanged, r.Generation)
-					}
-				}
+			if err := validateJournalProject(r, project); err != nil {
+				return document{}, err
 			}
 			records = append(records, r)
 			lastGeneration = r.Generation

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -258,6 +259,37 @@ func TestRetroRunUsesFullOwnerWriteGuard(t *testing.T) {
 				t.Fatalf("POST status = %d, calls = %d; want %d, %d: %s", response.Code, calls, test.wantStatus, test.wantCalls, response.Body.String())
 			}
 		})
+	}
+}
+
+func TestServeWriteStoreRejectsProjectReplacement(t *testing.T) {
+	store, initial := retroServeStore(t)
+	store.ProjectID = ""
+	project, err := store.ReadProjectID(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.ProjectID = project
+	scheduler := newProductionRetroScheduler(store, t.TempDir(), nil)
+
+	moved := store.Dir + ".moved"
+	if err := os.Rename(store.Dir, moved); err != nil {
+		t.Fatal(err)
+	}
+	replacementStore := store
+	replacementStore.ProjectID = ""
+	if err := replacementStore.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := replacementStore.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replacement.ProjectID == initial.ProjectID {
+		t.Fatal("replacement retained the original project identity")
+	}
+	if _, attempted, err := scheduler.RunNow(t.Context(), initial.PublishedAt.Add(time.Minute), time.UTC); !attempted || !errors.Is(err, board.ErrProjectChanged) {
+		t.Fatalf("replacement write = attempted %t, err %v; want ErrProjectChanged", attempted, err)
 	}
 }
 
