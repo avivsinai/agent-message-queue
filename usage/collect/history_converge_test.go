@@ -20,7 +20,10 @@ import (
 // Observed defect: a six-hour clock rollback left the latest attempt in the
 // future, so historyDue suppressed every new pass until the clock caught up.
 func TestHistoryCollectsAfterClockRollback(t *testing.T) {
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	home := filepath.Join(dir, "pi")
 	path := filepath.Join(home, "agent", "sessions", "demo", "one.jsonl")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
