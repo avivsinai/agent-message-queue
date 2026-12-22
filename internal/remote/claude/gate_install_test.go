@@ -78,8 +78,8 @@ func TestGateUpgradeRestoresMissingCompletionEvents(t *testing.T) {
 	if form, err := kindForm(home, settings, HookGate); err != nil || form != HookFormStale {
 		t.Fatalf("legacy gate form = %q, %v", form, err)
 	}
-	if changed, err := upgradeHook(home, settings, HookGate, bin); err != nil || !changed {
-		t.Fatalf("upgrade = %t, %v", changed, err)
+	if changed, err := OptInGateHook(home, settings, bin); err != nil || !changed {
+		t.Fatalf("reinstall = %t, %v", changed, err)
 	}
 	if form, err := kindForm(home, settings, HookGate); err != nil || form != HookFormCurrent {
 		t.Fatalf("upgraded gate form = %q, %v", form, err)
