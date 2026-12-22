@@ -50,7 +50,7 @@ func runLaunchSeatReplace(args []string) error {
 	dry := fs.Bool("dry-run", false, "Inspect without locking, retiring wakes, or mutating terminals")
 	stop := fs.Bool("stop", false, "Retire or recover a leftover wake on an already-exited seat before replacing")
 	wait := fs.Duration("wait", launch.DefaultCloseStopWait, "Wait deadline for --stop wake retirement and recovery (1s..120s)")
-	abandonFailed := fs.Bool("abandon-failed", false, "Settle an unresolved unprogressed dead replacement pane for this handle only")
+	abandonFailed := fs.Bool("abandon-failed", false, "Settle a failed dead replacement for this handle; after its crash, a plain rerun resumes that Abandon journal")
 	model := fs.String("model", "", "Change this seat's declared --model value during replacement")
 	keepConversation := fs.Bool("keep-conversation", false, "Resume the saved conversation during replacement")
 	nonce := fs.String("if-generation", "", "Require this exact binding generation")
@@ -299,6 +299,13 @@ func executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation stri
 	if !dry && !jsonMode && launchIsTerminal() {
 		reader := launchInput()
 		req.ConfirmTrust = func(plan launch.Plan, digest string) (bool, error) {
+			authority, err := launch.PlanAuthorityLines(plan)
+			if err != nil {
+				return false, err
+			}
+			if wErr := printAuthorityBlock(authority); wErr != nil {
+				return false, wErr
+			}
 			data, mErr := json.MarshalIndent(plan, "", "  ")
 			if mErr != nil {
 				return false, mErr

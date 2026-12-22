@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"fiatjaf.com/nostr"
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
+	"github.com/avivsinai/agent-message-queue/internal/remote/buzzevent"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
 
@@ -15,7 +15,7 @@ func pendingExternalBoardRequest(t *testing.T) (*Store, Call, string, string) {
 	t.Helper()
 	store := newTestStore(t)
 	call := externalExpiryCall("tool-1")
-	verifier := func(Request, dialog.Request, nostr.Event, time.Time, time.Time) error {
+	verifier := func(Request, dialog.Request, buzzevent.Event, time.Time, time.Time) error {
 		t.Fatal("the first external request must not invoke approval verification")
 		return nil
 	}
@@ -51,7 +51,7 @@ func TestBoardOwnerExternalDenialIsConsumedByExactRetry(t *testing.T) {
 	}
 	retry := call
 	retry.ToolCallID = "tool-2"
-	verifier := func(Request, dialog.Request, nostr.Event, time.Time, time.Time) error {
+	verifier := func(Request, dialog.Request, buzzevent.Event, time.Time, time.Time) error {
 		t.Fatal("external denial must not invoke signed approval verification")
 		return nil
 	}

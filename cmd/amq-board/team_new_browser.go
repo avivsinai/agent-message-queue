@@ -39,6 +39,7 @@ type teamNewBrowserPreview struct {
 	Launcher           string               `json:"launcher"`
 	Outcome            string               `json:"outcome"`
 	Reason             string               `json:"reason,omitempty"`
+	Authority          []string             `json:"authority,omitempty"`
 	TrustToken         string               `json:"trust_token"`
 	TrustQuestion      string               `json:"trust_question,omitempty"`
 	PasskeyRequired    bool                 `json:"passkey_required"`
@@ -125,6 +126,7 @@ func teamNewBrowserPreviewDisplaySafe(preview teamNewPreview) bool {
 	}
 	values := []string{preview.Request.Name, preview.Request.Repository, preview.Request.Launcher,
 		preview.ProjectRoot, preview.Launcher, preview.Outcome, preview.Reason}
+	values = append(values, preview.Prepared.Preview.Authority...)
 	for _, seat := range preview.Seats {
 		values = append(values, seat.Type, seat.Handle, seat.Harness, seat.Model, seat.Executable, seat.Cwd, seat.Worktree,
 			seat.ExecutableIdentity, seat.Wrapper, seat.WrapperIdentity, seat.ApprovalReviewer, seat.TerminalOnlyReason)
@@ -182,8 +184,8 @@ func (authority *teamNewBrowserAuthority) buildPreview(ctx context.Context, stor
 	preview := teamNewBrowserPreview{Version: 1, ActionID: actionID, Request: string(rawRequest),
 		PreviewedAt: confirmation.PreviewedAt, ExpiresAt: previewedAt.Add(teamNewBrowserPreviewTTL).Format(time.RFC3339Nano),
 		ConfirmationDigest: digest, ProjectRoot: created.ProjectRoot, Launcher: created.Launcher, Outcome: created.Outcome,
-		Reason: created.Reason, TrustToken: created.TrustToken, PasskeyRequired: created.Expected.TrustRequired,
-		Seats: created.Seats}
+		Reason: created.Reason, Authority: created.Prepared.Preview.Authority, TrustToken: created.TrustToken,
+		PasskeyRequired: created.Expected.TrustRequired, Seats: created.Seats}
 	if preview.PasskeyRequired {
 		preview.TrustQuestion = "Create this team only with the exact prepared commands and approval behavior shown. Any change requires a new preview."
 	}
@@ -283,14 +285,21 @@ func (authority *teamNewBrowserAuthority) start(ctx context.Context, store board
 		if replay, ok := teamReplay(saved, request); ok {
 			return replay
 		}
-		reason := saved.Result.Reason
-		if reason == "" {
-			reason = "a prior team mutation did not have a confirmed outcome; inspect its exact records before retrying"
+		// A launch-prepared action has a pending choice; continue to
+		// submitTeamNewActionWithApply to process it.
+		if saved.State != teamLaunchPrepared {
+			reason := saved.Result.Reason
+			if reason == "" {
+				reason = "a prior team mutation did not have a confirmed outcome; inspect its exact records before retrying"
+			}
+			result := teamIndeterminate(saved.Result, store, request, saved.State, reason, nil)
+			result.ActionID, result.Session, result.Replayed = saved.ActionID, request.Name, true
+			return result
 		}
-		result := teamIndeterminate(saved.Result, store, request, saved.State, reason, nil)
-		result.ActionID, result.Session, result.Replayed = saved.ActionID, request.Name, true
-		return result
 	}
+	// A pending signed Start continues through the exact prepared preview.
+	// The answer's action ID and choice are part of the saved request, not
+	// a new Start; submitTeamCreate resumes only its prepared state.
 	previewedAt, err := teamNewBrowserConfirmationTime(start, env.Now())
 	if err != nil {
 		return board.AnswerResult{ActionID: q.ActionID, Reason: err.Error()}

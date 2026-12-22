@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -882,7 +883,7 @@ func (run *machineRun) take(evt nostr.Event, now time.Time) (at int64, delivered
 		channel = h[1]
 	}
 	why := ""
-	if err := buzzevent.Verify(evt, channel); err != nil {
+	if err := buzzevent.Verify(toBuzzEvent(evt), channel); err != nil {
 		why = err.Error()
 	} else if !slices.Contains(run.srv.Routes(), channel) {
 		why = "its channel is not a route of this agent"
@@ -908,6 +909,22 @@ func (run *machineRun) take(evt nostr.Event, now time.Time) (at int64, delivered
 	in.handed[id] = handedEvent{at: at, done: done}
 	run.handMu.Unlock()
 	return at, true
+}
+
+func toBuzzEvent(evt nostr.Event) buzzevent.Event {
+	tags := make([][]string, len(evt.Tags))
+	for i, tag := range evt.Tags {
+		tags[i] = []string(tag)
+	}
+	return buzzevent.Event{
+		ID:        evt.ID.Hex(),
+		PubKey:    evt.PubKey.Hex(),
+		CreatedAt: int64(evt.CreatedAt),
+		Kind:      int(evt.Kind),
+		Tags:      tags,
+		Content:   evt.Content,
+		Sig:       hex.EncodeToString(evt.Sig[:]),
+	}
 }
 
 // cursorRel is the cursor file below the engine's state directory.

@@ -14,7 +14,23 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
+
+func machineHistoryFixturePass(t *testing.T) *edge.HistoryPass {
+	t.Helper()
+	data, err := os.ReadFile("testdata/usage-history-journal.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var journal struct {
+		History *edge.HistoryPass `json:"history"`
+	}
+	if err := json.Unmarshal(data, &journal); err != nil {
+		t.Fatal(err)
+	}
+	return journal.History
+}
 
 func machineHistoryFixture(t *testing.T) usage.HistoryViewSnapshot {
 	t.Helper()
@@ -26,6 +42,7 @@ func machineHistoryFixture(t *testing.T) usage.HistoryViewSnapshot {
 	if err != nil {
 		t.Fatal(err)
 	}
+	view.Pass = machineHistoryFixturePass(t)
 	return view
 }
 

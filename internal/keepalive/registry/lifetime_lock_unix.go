@@ -18,21 +18,11 @@ import (
 //   - held=false, err: the probe itself failed (permissions, I/O). Callers
 //     must treat this as NOT reclaimable - fail closed, keep the row.
 //
-// The probe takes a non-blocking SHARED flock on the lock file and
-// releases it immediately; it never blocks and never creates the file if
-// it does not exist.
+// The probe uses its own flock call, not internal/lock, because it probes
+// with a non-blocking SHARED flock on the lock file and releases it
+// immediately; it never blocks and never creates the file if it does not exist.
 func ProbeLifetimeLock(regPath, entryID string) (bool, error) {
-	return ProbeLockHeld(LifetimeLockPath(regPath, entryID))
-}
-
-// ProbeLockHeld uses its own flock call, not internal/lock, because it probes
-// with a shared lock.
-//
-// ProbeLockHeld reports whether a live process holds an exclusive flock on
-// the lock file at path, with the outcomes of ProbeLifetimeLock. A missing
-// file is not held.
-func ProbeLockHeld(lockPath string) (bool, error) {
-	f, err := os.OpenFile(lockPath, os.O_RDWR, 0o600)
+	f, err := os.OpenFile(LifetimeLockPath(regPath, entryID), os.O_RDWR, 0o600)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			// No lock file: no up has ever claimed this slot (or the whole

@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/route"
@@ -48,7 +50,65 @@ func List(cwd string) ([]string, error) {
 	return worktrees, nil
 }
 
+type gitFilterCacheKey struct{}
+
+type gitFilterCache struct {
+	mu      sync.Mutex
+	filters map[string][]string
+}
+
+// WithGitFilterCache scopes worktree filter discovery for metadata Git calls
+// to one command context. A later command gets a fresh context so it observes
+// updated user and repository configuration.
+func WithGitFilterCache(ctx context.Context) context.Context {
+	return context.WithValue(ctx, gitFilterCacheKey{}, &gitFilterCache{
+		filters: make(map[string][]string),
+	})
+}
+
+// WorktreeFilterOverridesForArgs returns neutralized Git config overrides for
+// dir, reusing cached metadata discovery when ctx carries a filter cache.
+func WorktreeFilterOverridesForArgs(ctx context.Context, dir string, args []string) ([]string, error) {
+	c, _ := ctx.Value(gitFilterCacheKey{}).(*gitFilterCache)
+	if c == nil || len(args) == 0 {
+		return worktreeFilterOverrides(ctx, dir)
+	}
+	// Only reuse discovery for metadata commands. Commands that can convert
+	// files (including status) must see current branch and worktree filters,
+	// even if a checkout is replaced during the command.
+	switch args[0] {
+	case "rev-parse", "config", "ls-files", "ls-tree", "for-each-ref", "symbolic-ref", "check-ref-format", "check-attr",
+		"write-tree", "update-ref", "bundle", "log", "cat-file":
+	case "stash", "worktree":
+		if len(args) < 2 || args[1] != "list" {
+			return worktreeFilterOverrides(ctx, dir)
+		}
+	default:
+		return worktreeFilterOverrides(ctx, dir)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if overrides, ok := c.filters[dir]; ok {
+		return overrides, nil
+	}
+	overrides, err := worktreeFilterOverrides(ctx, dir)
+	if err == nil {
+		c.filters[dir] = overrides
+	}
+	return overrides, err
+}
+
+// GitCommand builds a context-bound Git subprocess invocation. All literal
+// Git command construction stays inside package workspace.
+func GitCommand(ctx context.Context, args ...string) *exec.Cmd {
+	return exec.CommandContext(ctx, "git", args...)
+}
+
 func runGitDiagnostic(ctx context.Context, cwd string, mode gitConfigMode, args ...string) ([]byte, error) {
+	return runGitWithBudget(ctx, cwd, mode, gitDiagnosticTimeout, args...)
+}
+
+func runGitWithBudget(ctx context.Context, cwd string, mode gitConfigMode, budget time.Duration, args ...string) ([]byte, error) {
 	dir, err := filepath.Abs(cwd)
 	if err != nil {
 		return nil, err
@@ -63,16 +123,29 @@ func runGitDiagnostic(ctx context.Context, cwd string, mode gitConfigMode, args 
 	if !ok {
 		root = dir
 	}
-	// Each Git spawn gets its own budget: the filter-config probe and the
-	// diagnostic command are separate spawns and one shared budget starves
-	// the second. A caller's cancellation still bounds both.
-	probeCtx, probeCancel := context.WithTimeout(ctx, gitDiagnosticTimeout)
+	// Diagnostic probes get their own short budget so a slow config probe does
+	// not starve the command; callers with budget == 0 keep their deadline, or
+	// fall back to the default diagnostic limit when no deadline is set.
+	if budget <= 0 {
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			budget = gitDiagnosticTimeout
+		}
+	}
+	probeCtx := ctx
+	if budget > 0 {
+		var probeCancel context.CancelFunc
+		probeCtx, probeCancel = context.WithTimeout(ctx, budget)
+		defer probeCancel()
+	}
 	overrides, err := worktreeFilterOverrides(probeCtx, root)
-	probeCancel()
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, gitDiagnosticTimeout)
-	defer cancel()
-	return runWorktreeGitWithOverrides(ctx, root, mode, false, overrides, append([]string{"-C", dir}, args...)...)
+	cmdCtx := ctx
+	if budget > 0 {
+		var cancel context.CancelFunc
+		cmdCtx, cancel = context.WithTimeout(ctx, budget)
+		defer cancel()
+	}
+	return runWorktreeGitWithOverrides(cmdCtx, root, mode, false, overrides, append([]string{"-C", dir}, args...)...)
 }

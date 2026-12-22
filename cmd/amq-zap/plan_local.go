@@ -11,10 +11,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapstate"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
+	"github.com/avivsinai/agent-message-queue/internal/zapworktree"
 )
 
 type planDestination struct {
@@ -23,14 +23,14 @@ type planDestination struct {
 }
 
 type planReport struct {
-	Scope        planScope                              `json:"scope"`
-	Source       zapgate.Gate                           `json:"source"`
-	Peer         string                                 `json:"peer"`
-	Version      string                                 `json:"version"`
-	Classes      map[string]int                         `json:"classes"`
-	Repositories map[string][]workspace.ZapWorktreePlan `json:"repositories"`
-	Destination  planDestination                        `json:"destination"`
-	Handoffs     []zapstate.Handoff                     `json:"handoffs"`
+	Scope        planScope                                `json:"scope"`
+	Source       zapgate.Gate                             `json:"source"`
+	Peer         string                                   `json:"peer"`
+	Version      string                                   `json:"version"`
+	Classes      map[string]int                           `json:"classes"`
+	Repositories map[string][]zapworktree.ZapWorktreePlan `json:"repositories"`
+	Destination  planDestination                          `json:"destination"`
+	Handoffs     []zapstate.Handoff                       `json:"handoffs"`
 	roots        []zapstate.Root
 }
 
@@ -122,7 +122,7 @@ func (repo planRepository) paths(ctx context.Context, dir, control string) ([]st
 		if err != nil {
 			return nil, err
 		}
-		if err := workspace.ZapCheckTransferSource(ctx, paths[i], path, repo.ID); err != nil {
+		if err := zapworktree.ZapCheckTransferSource(ctx, paths[i], path, repo.ID); err != nil {
 			return nil, err
 		}
 		if !info.IsDir() || zapgate.CheckOutside(control, info) != nil {
@@ -133,13 +133,13 @@ func (repo planRepository) paths(ctx context.Context, dir, control string) ([]st
 }
 
 func (p *planReport) inspectGit(ctx context.Context, dir, control string) error {
-	p.Repositories = make(map[string][]workspace.ZapWorktreePlan)
+	p.Repositories = make(map[string][]zapworktree.ZapWorktreePlan)
 	for _, repo := range p.Scope.Repositories {
 		paths, err := repo.paths(ctx, dir, control)
 		if err != nil {
 			return err
 		}
-		trees, err := workspace.ZapPlanWorktrees(ctx, paths[0], paths)
+		trees, err := zapworktree.ZapPlanWorktrees(ctx, paths[0], paths)
 		if err != nil {
 			return err
 		}

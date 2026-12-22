@@ -14,7 +14,8 @@ const (
 	PromiseStateOpen = "open"
 	PromiseStateDone = "done"
 
-	maxPromiseTextBytes = 64 << 10
+	// MaxPromiseTextBytes is the writer's byte limit for promise text and evidence.
+	MaxPromiseTextBytes = 64 << 10
 	// The writer bounds one promise's re-date history so that it cannot
 	// displace other instructions in the owner view; readers accept any length.
 	maxPromiseRedateCount        = 64
@@ -63,7 +64,7 @@ func validatePromiseAction(action Action) (Action, error) {
 		action.SuccessorID != "" || action.InstructionSHA256 != "" || action.Promise <= 0 {
 		return Action{}, fmt.Errorf("%w: promise fields", ErrInvalidAction)
 	}
-	if len(action.Reason) > maxPromiseTextBytes || len(action.Trigger) > maxPromiseTextBytes {
+	if len(action.Reason) > MaxPromiseTextBytes || len(action.Trigger) > MaxPromiseTextBytes {
 		return Action{}, fmt.Errorf("%w: promise text is too large", ErrInvalidAction)
 	}
 	switch action.Operation {

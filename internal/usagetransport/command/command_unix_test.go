@@ -5,6 +5,7 @@ package command
 import (
 	"context"
 	"errors"
+	"os/exec"
 	"strconv"
 	"strings"
 	"syscall"
@@ -13,6 +14,70 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
+
+// macOS kill of a process group returns EPERM while its members finish
+// exiting. The retry must wait for the empty group instead of failing the run.
+func TestKillGroupRetriesEPERMUntilEmpty(t *testing.T) {
+	calls := 0
+	stubKillProcessGroup(t, func(int) error {
+		calls++
+		if calls == 1 {
+			return syscall.EPERM
+		}
+		return syscall.ESRCH
+	})
+	reply := Run(context.Background(), edge.Command{Path: "/bin/sh", Args: []string{"-c", "exit 0"}})
+	if reply.Failure != "" || calls != 2 {
+		t.Fatalf("EPERM then empty = failure %q, %v, calls %d; want success after two signals", reply.Failure, reply.Err, calls)
+	}
+}
+
+// macOS kill of a process group returns EPERM while its members finish
+// exiting. Persistent EPERM must retain the cleanup failure and the errno.
+func TestKillGroupReportsPersistentEPERM(t *testing.T) {
+	calls := 0
+	stubKillProcessGroup(t, func(int) error {
+		calls++
+		return syscall.EPERM
+	})
+	reply := Run(context.Background(), edge.Command{Path: "/bin/sh", Args: []string{"-c", "exit 0"}})
+	if !errors.Is(reply.Err, syscall.EPERM) || !strings.Contains(reply.Err.Error(), "descendants not killed: operation not permitted") || calls != killGroupAttempts {
+		t.Fatalf("persistent EPERM = failure %q, %v, calls %d; want cleanup message and errno after %d signals", reply.Failure, reply.Err, calls, killGroupAttempts)
+	}
+}
+
+// Review finding: the EPERM retry ignored the caller's context and ran every
+// attempt after its deadline.
+// The exited child's own group is empty, so a missed signal stub gets ESRCH
+// without signaling any process outside this test.
+func TestKillGroupStopsWhenContextIsDone(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	calls := 0
+	stubKillProcessGroup(t, func(int) error {
+		calls++
+		return syscall.EPERM
+	})
+	cmd := exec.CommandContext(context.Background(), "/bin/sh", "-c", "exit 0")
+	ownGroup(cmd)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start child: %v", err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("wait for child: %v", err)
+	}
+	err := killGroup(ctx, cmd)
+	if !errors.Is(err, syscall.EPERM) || calls != 1 {
+		t.Fatalf("cancelled context with persistent EPERM = %v, calls %d; want EPERM after one signal", err, calls)
+	}
+}
+
+func stubKillProcessGroup(t *testing.T, signal func(int) error) {
+	t.Helper()
+	old := killProcessGroup
+	killProcessGroup = signal
+	t.Cleanup(func() { killProcessGroup = old })
+}
 
 // PR #1235 review: a child that exited normally left its descendants
 // running. The defect lives at the process boundary, so this runs a real

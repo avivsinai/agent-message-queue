@@ -5,11 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
-func TestWriteStateFilesSyncsParentOnce(t *testing.T) {
-	// The first board pass synced the evidence directory once per evidence file.
+func TestWriteStateFilesSyncsParentAfterPublication(t *testing.T) {
+	// Every platform syncs final directory entries after publication.
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -23,6 +24,10 @@ func TestWriteStateFilesSyncsParentOnce(t *testing.T) {
 		}
 	}
 	parent := filepath.Join(root, "evidence")
+	wantCalls := 1
+	if runtime.GOOS == "darwin" {
+		wantCalls = 2
+	}
 	calls := 0
 	restore := SetPackageSyncDirFaultForTest(func(dir string) error {
 		if dir == parent {
@@ -34,8 +39,8 @@ func TestWriteStateFilesSyncsParentOnce(t *testing.T) {
 	if err := WriteStateFiles(root, files); err != nil {
 		t.Fatal(err)
 	}
-	if calls != 1 {
-		t.Fatalf("evidence parent directory syncs = %d, want 1", calls)
+	if calls != wantCalls {
+		t.Fatalf("evidence parent directory syncs = %d, want %d", calls, wantCalls)
 	}
 	for _, file := range files {
 		data, err := os.ReadFile(filepath.Join(root, file.Name))
@@ -81,6 +86,10 @@ func TestWriteStateFilesSyncsParentAfterLaterRenameFailure(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(parent, "two.json", "x"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	wantCalls := 1
+	if runtime.GOOS == "darwin" {
+		wantCalls = 2
+	}
 	calls := 0
 	restoreSync := SetPackageSyncDirFaultForTest(func(dir string) error {
 		if dir == parent {
@@ -95,9 +104,47 @@ func TestWriteStateFilesSyncsParentAfterLaterRenameFailure(t *testing.T) {
 	}
 	if err := WriteStateFiles(root, files); err == nil {
 		t.Fatal("WriteStateFiles error = nil, want second rename failure")
+	} else {
+		var committed *CommittedDurabilityError
+		if !errors.As(err, &committed) {
+			t.Fatalf("error = %T %v, want CommittedDurabilityError", err, err)
+		}
 	}
-	if calls != 1 {
-		t.Fatalf("evidence parent directory syncs = %d, want 1 after failed rename", calls)
+	if calls != wantCalls {
+		t.Fatalf("evidence parent directory syncs = %d, want %d after failed rename", calls, wantCalls)
+	}
+}
+
+func TestWriteStateFilesFirstRenameFailurePublishesNothing(t *testing.T) {
+	// Review #2812 r7: with no visible final name, a rename failure is a plain
+	// retryable error on every platform, even after a successful batch barrier.
+	for _, count := range []int{1, 2} {
+		t.Run(fmt.Sprintf("files=%d", count), func(t *testing.T) {
+			root := t.TempDir()
+			parent := filepath.Join(root, "evidence")
+			if err := os.MkdirAll(filepath.Join(parent, "one.json", "blocked"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			files := []StateFile{{Name: filepath.Join("evidence", "one.json"), Data: []byte("one"), Perm: 0o600}}
+			if count == 2 {
+				files = append(files, StateFile{Name: filepath.Join("evidence", "two.json"), Data: []byte("two"), Perm: 0o600})
+			}
+			err := WriteStateFiles(root, files)
+			if err == nil {
+				t.Fatal("WriteStateFiles error = nil, want first rename failure")
+			}
+			var committed *CommittedDurabilityError
+			if errors.As(err, &committed) {
+				t.Fatalf("error = %T %v, want plain rename error", err, err)
+			}
+			entries, readErr := os.ReadDir(parent)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if len(entries) != 1 || entries[0].Name() != "one.json" || !entries[0].IsDir() {
+				t.Fatalf("published or temporary entries = %#v, want only the rename-blocking directory", entries)
+			}
+		})
 	}
 }
 

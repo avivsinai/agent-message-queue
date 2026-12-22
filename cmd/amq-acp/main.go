@@ -19,8 +19,13 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/acp"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
+
+func init() {
+	zapfence.Register()
+}
 
 var version = "dev"
 

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -61,7 +62,6 @@ const reservedHuman = thread.HumanHandle
 var (
 	messageIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$`)
 	labelRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,63}$`)
-	shellSafeRe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
 )
 
 func newAction(label string, argv ...string) Action {
@@ -128,15 +128,7 @@ func projectCommandIsolated(sessionRoot, session, me string, argv []string) stri
 // control characters before any value reaches argv, so no line ends inside a
 // quote.
 func Quote(argv []string) string {
-	parts := make([]string, len(argv))
-	for i, a := range argv {
-		if shellSafeRe.MatchString(a) {
-			parts[i] = a
-		} else {
-			parts[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
-		}
-	}
-	return strings.Join(parts, " ")
+	return boardcontract.Quote(argv)
 }
 
 func validHandle(h string) bool { return fsq.ValidateHandle(h) == nil }
@@ -356,8 +348,6 @@ func SessionList(baseRoot, session string) (Action, bool) {
 	return newProjectAction(filepath.Join(baseRoot, session), session, "", "session list", "amq", "session", "list", "--json"), true
 }
 
-var repoSlugActionRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
-
 // OpenPR builds `gh pr view` for a GitHub pull request ref.
 func OpenPR(ref Ref) (Action, bool) {
 	rest, ok := strings.CutPrefix(ref.ID, "github.com/")
@@ -365,7 +355,7 @@ func OpenPR(ref Ref) (Action, bool) {
 		return Action{}, false
 	}
 	repo, n, ok := strings.Cut(rest, "#")
-	if !ok || !repoSlugActionRe.MatchString(repo) || strings.Trim(n, "0123456789") != "" || n == "" {
+	if !ok || !boardcontract.IsRepoSlug(repo) || strings.Trim(n, "0123456789") != "" || n == "" {
 		return Action{}, false
 	}
 	return newAction("open PR", "gh", "pr", "view", n, "--repo", repo, "--web"), true
@@ -389,7 +379,7 @@ func ShowBeadProject(sessionRoot, session string, item Item, projectDatabase str
 	if !validBeadDatabase(item, projectDatabase) || !validProjectRoute(sessionRoot, session) {
 		return Action{}, false
 	}
-	if _, ok := known[id]; !ok || !beadShapeRe.MatchString(id) {
+	if _, ok := known[id]; !ok || !boardcontract.IsBeadID(id) {
 		return Action{}, false
 	}
 	argv := []string{"bd", "--readonly", "--sandbox", "show", id}
@@ -405,7 +395,7 @@ func ClaimBeadProject(sessionRoot, session string, item Item, projectDatabase st
 	if !validBeadDatabase(item, projectDatabase) || !validProjectRoute(sessionRoot, session) {
 		return Action{}, false
 	}
-	if _, ok := known[id]; !ok || !beadShapeRe.MatchString(id) {
+	if _, ok := known[id]; !ok || !boardcontract.IsBeadID(id) {
 		return Action{}, false
 	}
 	suffix := []string{"update", id, "--claim"}
