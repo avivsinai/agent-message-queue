@@ -65,16 +65,15 @@ type Tracker interface {
 }
 
 type Services struct {
-	claimPull        func() (bool, error)
-	resumePull       bool
-	LoadReviewModels func(events []boardcontract.ReviewModelEvent) (*boardcontract.ReviewModelsResponse, error)
-	CheckLanding     func(DispatchPR) error
-	Merge            func(DispatchPR) error
-	Sync             func(DispatchPR) error
-	Tracker          Tracker
-	PullRequest      func(item, externalRef string, number int) (DispatchPR, error)
-	Preflight        func(recipients ...string) error
-	Send             func(threadID string, msg Message) (string, error)
+	claimPull    func() (bool, error)
+	resumePull   bool
+	CheckLanding func(DispatchPR) error
+	Merge        func(DispatchPR) error
+	Sync         func(DispatchPR) error
+	Tracker      Tracker
+	PullRequest  func(item, externalRef string, number int) (DispatchPR, error)
+	Preflight    func(recipients ...string) error
+	Send         func(threadID string, msg Message) (string, error)
 }
 
 type history struct {

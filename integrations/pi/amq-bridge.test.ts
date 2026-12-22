@@ -3207,6 +3207,74 @@ test("a busy seat refuses an older wake's doorbell (no revision 9) before dispat
 	}
 });
 
+test("a busy host refuses a doorbell with bounded visible detail and sends nothing", async () => {
+	const h = hostHarness({ busy: () => `paused by the operator\nnext line\u0007 ${"x".repeat(220)}`, send: () => assert.fail("a busy doorbell reached the host") });
+	await h.start();
+	try {
+		doorbell(h, "attempt-2");
+		await h.waitFor(() => doorbellDecision(h, "attempt-2") !== null);
+		const decision = doorbellDecision(h, "attempt-2");
+		assert.equal(decision?.decision, "refused");
+		assert.equal(decision?.reason, "pi is busy with other work");
+		assert.match(String(decision?.detail), /^paused by the operator next line\\u0007 /);
+		assert.equal(Buffer.byteLength(String(decision?.detail), "utf8"), 200);
+		assert.equal(String(decision?.detail).includes("\n"), false);
+		assert.deepEqual(h.customSent, []);
+		assert.deepEqual(h.sent, []);
+	} finally {
+		await h.done();
+	}
+});
+
+
+test("a boolean host busy refusal has no duplicate detail", async () => {
+	const h = hostHarness({ busy: () => true, send: () => assert.fail("a busy doorbell reached the host") });
+	await h.start();
+	try {
+		doorbell(h, "attempt-boolean-busy");
+		await h.waitFor(() => doorbellDecision(h, "attempt-boolean-busy") !== null);
+		const decision = doorbellDecision(h, "attempt-boolean-busy");
+		assert.equal(decision?.reason, "pi is busy with other work");
+		assert.equal(decision?.detail, undefined);
+	} finally {
+		await h.done();
+	}
+});
+
+test("a thrown host busy error is bounded visible one-line detail", async () => {
+	const h = hostHarness({ busy: () => { throw new Error(`paused\nnext\u0007 ${"x".repeat(220)}`); }, send: () => assert.fail("a busy doorbell reached the host") });
+	await h.start();
+	try {
+		doorbell(h, "attempt-thrown-busy");
+		await h.waitFor(() => doorbellDecision(h, "attempt-thrown-busy") !== null);
+		const decision = doorbellDecision(h, "attempt-thrown-busy");
+		assert.equal(decision?.reason, "pi is busy with other work");
+		assert.match(decision?.detail ?? "", /^deliver\.busy: Error: paused next/);
+		assert.ok(!String(decision?.detail).includes("\n"));
+		assert.ok(Buffer.byteLength(decision?.detail ?? "", "utf8") <= 200);
+	} finally {
+		await h.done();
+	}
+});
+
+test("a remote request in flight keeps the stable busy reason and names its cause", async () => {
+	let report: ((outcome: AmqOutcome) => void) | undefined;
+	const h = hostHarness({ busy: () => false, send: (_ctx, _request, r) => { report = r; } });
+	await h.start();
+	try {
+		h.publish(REF, "remote task", h.generation());
+		await h.waitFor(() => report !== undefined);
+		doorbell(h, "attempt-inflight");
+		await h.waitFor(() => doorbellDecision(h, "attempt-inflight") !== null);
+		const decision = doorbellDecision(h, "attempt-inflight");
+		assert.equal(decision?.reason, "pi is busy with other work");
+		assert.equal(decision?.detail, "another remote request is in flight");
+		report?.({ event: "refused", reason: "test complete" });
+	} finally {
+		await h.done();
+	}
+});
+
 function publishUrgentSteer(h: ReturnType<typeof harness>, cohort: string, generation: string, attempt = "doorbell-1"): string {
 	const dir = path.join(h.dir, "urgent-steer", generation);
 	fs.mkdirSync(dir, { recursive: true });
