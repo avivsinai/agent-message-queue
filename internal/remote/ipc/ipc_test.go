@@ -36,7 +36,11 @@ func (l *closeSignalingAcceptGate) Accept() (net.Conn, error) {
 // CI run 50999561813: old shutdown removed the pathname a second time after
 // its listener had closed and a replacement had bound the same pathname.
 func TestOldServeDoesNotRemoveReplacementSocket(t *testing.T) {
-	dir := t.TempDir()
+	dir, err := os.MkdirTemp("", "amqr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	old, err := Listen(dir, nil)
 	if err != nil {
 		t.Fatal(err)
