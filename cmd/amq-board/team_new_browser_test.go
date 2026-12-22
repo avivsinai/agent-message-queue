@@ -110,9 +110,15 @@ func prepareTeamNewBrowserHTTP(_ context.Context, request launchapi.PrepareReque
 }
 
 func prepareTeamNewBrowserWithoutTrustQuestion(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
-	prepared, details, err := launchapi.PrepareDetailed(ctx, request)
-	prepared.RequiredActions = nil
-	return prepared, details, err
+	return withoutTeamNewBrowserTrustQuestion(launchapi.PrepareDetailed)(ctx, request)
+}
+
+func withoutTeamNewBrowserTrustQuestion(prepare teamNewDetailedPrepareFunc) teamNewDetailedPrepareFunc {
+	return func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+		prepared, details, err := prepare(ctx, request)
+		prepared.RequiredActions = nil
+		return prepared, details, err
+	}
 }
 
 func fakeTeamNewBrowserCommittedApply(preview teamNewBrowserPreview, calls *int) func(context.Context, launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
@@ -354,17 +360,6 @@ func TestTeamNewBrowserRefusesDrift(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{name: "executable", reason: "confirmation", mutateFiles: func(t *testing.T, _ teamNewCommandFixture, preview teamNewBrowserPreview) {
-			executable := preview.Seats[0].Executable
-			raw, err := os.ReadFile(executable)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(executable, append(raw, []byte("# drift\n")...), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = os.WriteFile(executable, raw, 0o700) })
-		}},
 		{name: "prepared handle", reason: "participant", previewRefusal: true, mutatePrepare: func(prepared *launchapi.PrepareResultV1, _ *launchapi.PrepareDetails) {
 			prepared.Preview.Participants[0].Handle = "unexpected"
 		}},
@@ -373,9 +368,10 @@ func TestTeamNewBrowserRefusesDrift(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			fixture, _, request := newTeamNewBrowserFixture(t)
+			fixture, request := newTeamNewBrowserHTTPFixture(t)
+			prepare := withoutTeamNewBrowserTrustQuestion(prepareTeamNewBrowserHTTP)
 			authority := &teamNewBrowserAuthority{prepareDetailed: func(ctx context.Context, input launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
-				prepared, details, err := prepareTeamNewBrowserWithoutTrustQuestion(ctx, input)
+				prepared, details, err := prepare(ctx, input)
 				if test.mutatePrepare != nil {
 					test.mutatePrepare(&prepared, &details)
 				}
@@ -410,6 +406,31 @@ func TestTeamNewBrowserRefusesDrift(t *testing.T) {
 			requireNoTeamNewBrowserReservation(t, fixture, preview)
 		})
 	}
+}
+
+func TestTeamNewBrowserRefusesExecutableDrift(t *testing.T) {
+	fixture, _, request := newTeamNewBrowserFixture(t)
+	authority := &teamNewBrowserAuthority{prepareDetailed: prepareTeamNewBrowserWithoutTrustQuestion}
+	preview, result := previewTeamNewBrowser(t, authority, fixture, request)
+	if result.Reason != "" {
+		t.Fatalf("Preview failed before drift: %+v", result)
+	}
+	executable := preview.Seats[0].Executable
+	raw, err := os.ReadFile(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(executable, append(raw, []byte("# drift\n")...), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.WriteFile(executable, raw, 0o700) })
+	applyCalls := 0
+	authority.apply = fakeTeamNewBrowserCommittedApply(preview, &applyCalls)
+	started := startTeamNewBrowser(t, authority, fixture, preview)
+	if !strings.Contains(started.Reason, "confirmation") || applyCalls != 0 {
+		t.Fatalf("changed Start = %+v, Apply calls = %d", started, applyCalls)
+	}
+	requireNoTeamNewBrowserReservation(t, fixture, preview)
 }
 
 func TestTeamNewBrowserConfirmationExpiryAndFutureSkew(t *testing.T) {
@@ -593,8 +614,8 @@ func TestTeamNewBrowserInvalidAssertionsRefuseBeforeReserve(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			fixture, _, request := newTeamNewBrowserFixture(t)
-			authority := &teamNewBrowserAuthority{}
+			fixture, request := newTeamNewBrowserHTTPFixture(t)
+			authority := &teamNewBrowserAuthority{prepareDetailed: prepareTeamNewBrowserHTTP}
 			preview, _ := previewTeamNewBrowser(t, authority, fixture, request)
 			applyCalls := 0
 			authority.apply = fakeTeamNewBrowserCommittedApply(preview, &applyCalls)
@@ -660,27 +681,27 @@ func TestTeamNewBrowserMultilineMissionPreviewsAndStarts(t *testing.T) {
 
 func TestTeamNewBrowserRefusesUnsafeDisplayText(t *testing.T) {
 	for _, value := range []string{"line\rbreak", "tab\tbreak", "bidi\u202eoverride", "zero\u200bwidth"} {
-		fixture, _, request := newTeamNewBrowserFixture(t)
+		fixture, request := newTeamNewBrowserHTTPFixture(t)
 		request.Mission = value
-		authority := &teamNewBrowserAuthority{}
+		authority := &teamNewBrowserAuthority{prepareDetailed: withoutTeamNewBrowserTrustQuestion(prepareTeamNewBrowserHTTP)}
 		_, result := previewTeamNewBrowser(t, authority, fixture, request)
 		if result.Reason == "" {
 			t.Fatalf("unsafe display value %q accepted", value)
 		}
 	}
 	t.Run("name newline", func(t *testing.T) {
-		fixture, _, request := newTeamNewBrowserFixture(t)
+		fixture, request := newTeamNewBrowserHTTPFixture(t)
 		request.Name = "alpha\nother"
-		authority := &teamNewBrowserAuthority{}
+		authority := &teamNewBrowserAuthority{prepareDetailed: withoutTeamNewBrowserTrustQuestion(prepareTeamNewBrowserHTTP)}
 		_, result := previewTeamNewBrowser(t, authority, fixture, request)
 		if result.Reason == "" {
 			t.Fatal("name newline accepted")
 		}
 	})
 	t.Run("argv newline", func(t *testing.T) {
-		fixture, _, request := newTeamNewBrowserFixture(t)
+		fixture, request := newTeamNewBrowserHTTPFixture(t)
 		authority := &teamNewBrowserAuthority{prepareDetailed: func(ctx context.Context, input launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
-			prepared, details, err := launchapi.PrepareDetailed(ctx, input)
+			prepared, details, err := withoutTeamNewBrowserTrustQuestion(prepareTeamNewBrowserHTTP)(ctx, input)
 			prepared.Preview.Participants[0].Command.Argv[1] = "bad\nargument"
 			return prepared, details, err
 		}}
@@ -771,8 +792,8 @@ func TestTeamNewBrowserRandomSourceFailureRefusesPreview(t *testing.T) {
 }
 
 func TestTeamNewBrowserConcurrentStartReservesOnce(t *testing.T) {
-	fixture, _, request := newTeamNewBrowserFixture(t)
-	authority := &teamNewBrowserAuthority{prepareDetailed: prepareTeamNewBrowserWithoutTrustQuestion}
+	fixture, request := newTeamNewBrowserHTTPFixture(t)
+	authority := &teamNewBrowserAuthority{prepareDetailed: withoutTeamNewBrowserTrustQuestion(prepareTeamNewBrowserHTTP)}
 	preview, _ := previewTeamNewBrowser(t, authority, fixture, request)
 	var mu sync.Mutex
 	applyCalls := 0

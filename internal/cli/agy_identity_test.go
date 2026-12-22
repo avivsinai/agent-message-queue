@@ -7,9 +7,9 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
-	"github.com/avivsinai/agent-message-queue/internal/agyidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -53,7 +53,7 @@ func TestObserveAgyConversationBindsAgySeatAndRejectsForeignHarness(t *testing.T
 
 	appData := filepath.Join(home, "agy-data")
 	convID := "33333333-3333-4333-8333-333333333333"
-	transcript := agyidentity.TranscriptPath(appData, convID)
+	transcript := harnessidentity.AgyTranscriptPath(appData, convID)
 	if err := os.MkdirAll(filepath.Dir(transcript), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -121,8 +121,8 @@ func TestObserveAgyConversationBindsAgySeatAndRejectsForeignHarness(t *testing.T
 	// binding on another path with the same file ID cannot leak across roots.
 	foreignSources := conversationSources{
 		now: time.Now(),
-		agy: []agyidentity.Binding{{
-			BindingRecord: agyidentity.BindingRecord{
+		agy: []harnessidentity.AgyBinding{{
+			AgyBindingRecord: harnessidentity.AgyBindingRecord{
 				Schema:         1,
 				ConversationID: "77777777-7777-4777-8777-777777777777",
 				Root:           filepath.Join(home, "other-volume", "session1"),

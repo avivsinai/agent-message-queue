@@ -93,7 +93,7 @@ to `amq launch close --session <session>`.
 lock, child lease, binding and recovery checks, reservation, and declaration
 fact path as declaration. It changes only state and closure time under the
 records lock and preserves unknown schema-1 fields. Opening a launched record
-refers the owner to `amq session resume <session>`.
+refers the owner to `amq launch --session <session> --resume-only`.
 Every declared write also stores a launch-owned name reservation in the base
 root under `WithSessionCreationLock`. The reservation survives child removal,
 keeps open and closed names unavailable for launch, and is written before the

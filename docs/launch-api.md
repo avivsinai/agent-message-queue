@@ -192,9 +192,9 @@ output, setup preview digests, plan digests, and trust digests do not change.
 - Every `env_overlay` key matches the POSIX environment grammar
   `[A-Za-z_][A-Za-z0-9_]*`. A key with shell syntax, such as `a;b c`, is
   refused.
-- Claude Code and pi accept `AMQ_SEAT_STATUS` as `0` or `1`. Every provider
-  without a turn-status reporter — Codex, agy, Grok, Cursor and ACP — refuses
-  either value with `seat_status_unsupported`. Claude managed launches
+- Claude Code, Codex, and pi accept `AMQ_SEAT_STATUS` as `0` or `1`. Every
+  provider without a turn-status reporter — agy, Grok, Cursor and ACP —
+  refuses either value with `seat_status_unsupported`. Claude managed launches
   add inline `--settings` hooks only when it is `1`. A missing key keeps the
   released no-settings plan and trust digest. Set `AMQ_SEAT_STATUS=1` in
   `env_overlay` to opt in. The JSON contains only AMQ's hooks and does not
@@ -204,6 +204,13 @@ output, setup preview digests, plan digests, and trust digests do not change.
   its containment and identity checks. Apply warns when the live Claude is
   too old for the optional events in the authorized plan. Direct Reconcile
   adds optional events when the admitted Claude version supports them.
+  Codex uses the existing user-level co-op prompt and Stop hooks. Those hooks
+  must already be installed in `$CODEX_HOME/hooks.json` and approved in Codex
+  `/hooks`; without them Codex reports no seat status. Launch warns when the
+  entries are absent. The switch changes no hook bytes, hook trust, or
+  provider argv. Adding it changes `env_overlay` and the plan trust digest,
+  so the first unattended launch returns `untrusted_config_digest` until the
+  owner confirms the declaration.
 - `features` may request `seat_status_warning_v1`. With that feature,
   `observations[].warning` reports a turn-status activation failure. Without
   it, the field is absent so released strict readers keep the same result
@@ -281,9 +288,11 @@ AMQ executes this argv, without a shell:
 wrapper executable + wrapper args + resolved provider executable + provider args
 ```
 
-A wrapper must `exec` the provider when seat status is enabled. Hook ownership
-is bound to the process AMQ executes; a provider forked into a different PID
-cannot write hook activity.
+A wrapper must `exec` the provider when seat status is enabled. Claude hook
+ownership requires the exact provider process. Codex hook ownership requires
+the hook shell's parent to be the provider process. Under a Node without
+`process.execve`, `codex.js` starts Codex as a child, and seat status stays off
+for that seat.
 
 The wrapper path and arguments enter the plan, trust, subject, ticket, and
 command preview. An argument-carrier initial input stays the final
@@ -1051,8 +1060,13 @@ Saved Pi plans require trust confirmation again after the managed-seat marker is
 ## Prepare and Apply
 
 Prepare is read-only. It returns the exact subject schema, subject, plan, and
-trust digests, a preview, current observations, and required actions. Apply
-accepts the original Prepare request, the returned subject schema and digest,
+trust digests, a preview, current observations, and required actions.
+`PreviewV1.authority` and each `RequiredActionV1.authority` contain the same
+plain-language lines shown before the interactive trust question. They are
+informational: they do not change the subject or trust digest and grant no
+approval by themselves. Apply still requires an explicit decision for every
+required action. Apply and board replay preserve these lines in their results.
+Apply accepts the original Prepare request, the returned subject schema and digest,
 and one explicit decision for each required action. It recomputes the subject
 under that schema and fails closed if state changed. A declared or invalid
 launch fact returns `action_required` with reason `launch_lease_unavailable`;
@@ -1391,9 +1405,8 @@ stdout is the machine contract; stderr is for people and is not parseable.
 
 ### Dry-run for committed launches
 
-`amq launch --session <session> --dry-run` and
-`amq session resume <session> --dry-run` use the committed project
-declaration. They perform planning and read-only admission checks, then print
+`amq launch --session <session> --dry-run` (with optional `--resume-only`) uses
+the committed project declaration. It performs planning and read-only admission checks, then prints
 the plan, including each seat's argv and conversation identity. Add `--json`
 for a single machine-readable result that includes the same plan. A valid
 preview reports `would_create`, `would_attach`, or `would_recover`, according

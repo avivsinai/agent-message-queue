@@ -63,8 +63,9 @@ binding and enables capture.
 Capture is opt-in for one exact terminal. The owner names the queue root, seat,
 harness, native session, attachment target, and instance. AMQ never infers
 owner authority from a name, role, paragraph, or the reserved `user` handle.
-Run the configuration command outside an agent session, with `AM_ME` unset
-or set to `user`:
+The command below is the manual form; normally use setup above to derive these
+binding facts from the live tab. Run the configuration command outside an agent
+session, with `AM_ME` unset or set to `user`:
 
 ```sh
 amq instruction configure --root /path/to/queue --me user \
@@ -414,33 +415,103 @@ The command requires the base root and the SHA-256 of the exact bundle. The
 bundle schema is `amq/owner-history-import/v2`. Its `source_record` is opaque
 JSON text with a separate SHA-256; AMQ does not interpret source-specific
 fields. The dry run lists source-open words and canonical IDs without writing
-queue files, caches, locks, aliases, or reservations.
+queue files, caches, locks, aliases, or reservations. Dry-run standing-order
+IDs are provisional and can differ from the IDs written by the real import.
 
-A real import reserves the exact digest and maxima, commits canonical records,
-then writes aliases and clears the reservation in one atomic sidecar write.
-This starts numbering on an existing root. The next native number is the
-highest imported number plus one. Rerun the same bundle after an interrupted
-import: committed messages and aliases are idempotent, and the numbers do not
-change.
+A real import reserves the exact digest and maxima, commits canonical
+records, then writes aliases and clears the reservation in one atomic sidecar
+write. A closed standing-order pair publishes its withdrawal before its
+canonical order, so an interrupted pair cannot expose an active order that is
+already withdrawn in the bundle. Targeted standing-order notices follow those
+commits. This starts numbering on an existing root. The next native number is
+the highest imported number plus one. Rerun the same bundle after an
+interrupted import: committed messages and aliases are idempotent, and the
+numbers do not change. If a withdrawal commits after the reservation, the
+matching pending bundle still finishes: it keeps the withdrawal, writes the
+remaining records, and sends no add notice for the withdrawn order.
 
-The reader accepts immutable imported records from the owner's
-`outbox/sent`. They use native kind `status`, low priority, passive notice, the
-`pinned` label, and `context.owner_import`. The typed import evidence supplies
-the historical record kind and state. The canonical ID ends in `_import_<hash>`.
-An identical replay is a skip. Changed words, timestamps, or source facts are
-conflicts. Normal cleanup retains the pinned history.
+For `kind: "owner_record"`, the reader accepts immutable imported records
+from the owner's `outbox/sent`. They use native kind `status`, low priority,
+passive notice, the `pinned` label, and `context.owner_import`. The typed
+import evidence supplies the historical record kind and state. The canonical
+ID ends in `_import_<hash>`. An identical replay is a skip. Changed words,
+timestamps, or source facts are conflicts. Normal cleanup retains the pinned
+history.
 
-A stored row with invalid import evidence shows `invalid_proof`; a foreign
-sender shows `not_owner`. These bad rows do not hide other valid rows, and
-`ProjectAll` reports the same codes as open mode. A row with a future import
-evidence schema is skipped by design. A missing owner outbox fails the plan
-with a typed error instead of creating one.
+A stored owner-record row with invalid import evidence shows `invalid_proof`;
+a foreign sender shows `not_owner`. These bad rows do not hide other valid
+rows, and `ProjectAll` reports the same codes as open mode. A row with a
+future import evidence schema is skipped by design. A missing owner outbox
+fails the plan with a typed error instead of creating one.
 
-Imported evidence is not a native owner capture or promotion. It has no
+Owner-record evidence is not a native owner capture or promotion. It has no
 assignee, execution permission, owner approval, lifecycle clock, unread mail,
 receipt, wake, phone post, promise alert, floor notice, digest entry, or
 Requests row. Board actions and native lifecycle writes refuse it. A later
 owner action must create separate native evidence.
+
+### Standing-order records
+
+A bundle record with `kind: "standing_order"` keeps its S number and uses
+`record_kind: "standing_order"`, state `active`, `withdrawn`, or `replaced`,
+and scope `all`, `role:<name>`, or `session:<name>`. A replaced record names
+its successor in the same bundle. Its exact words, timestamps, source record,
+and digest remain in the bundle and the dry-run or result JSON.
+
+Supported records use the native standing-order shape: an owner decision
+in `standing-orders`, the `standing-order` label, and the existing role or
+session audience context. `context.standing_order_import` records the source
+system as `source` and the SHA-256 of the first importing bundle as
+`bundle_digest`. Later replays keep that digest. This separate key lets
+released readers keep treating `owner_import` as owner-record evidence.
+Withdrawals use `standing-order-withdrawn` and `refs`. S aliases target the
+canonical order. Current native readers therefore read active orders,
+replacements, and withdrawals without a format migration. Canonical owner
+copies are outbox-only. Unlike an interactive self-send, the import creates
+no owner inbox copy or unread owner mail. An import reads the mailbox files,
+not the board snapshot, so a prune on the board does not change a later
+replay.
+
+The explicit digest-checked import from an owner terminal is the owner act,
+with the same authority as `amq send --me user`. The board can withdraw or
+change an imported order. A later snapshot that lists a withdrawn or changed
+order as active fails the whole import; this fail-closed check leaves the
+queue unchanged. If an import stopped before it cleared its reservation,
+rerun the same bundle first. After the reservation is cleared, a bundle that
+lists a withdrawn or changed order as active refuses; export a new snapshot
+and import that.
+Its import provenance remains on the canonical record.
+Delivery is advisory only. Each matching seat receives its own
+low-priority passive status notice and sees the exact order in its next
+SessionStart. A successor's notice references its predecessor. There is no
+wake, phone post, request, receipt, reminder, promotion, or execution
+permission. Fresh closed history sends no notice. A later snapshot withdraws
+an order activated by an earlier import. A session scope absent from the
+current roster writes the order with zero notices.
+
+Records with a nonempty `gate` or a `project:<key>` scope stay source-only:
+no message, alias, notice, or authority is created. Their S numbers still
+advance the counter so later native orders cannot collide with them. Source
+fields never prove owner authority.
+
+Deterministic identity suffixes make canonical writes and per-recipient
+notices resumable without duplicates. Fresh-history withdrawals carry
+`standing-order-fresh-history`; later imports read that stored marker instead
+of deriving the decision again. The reservation timestamp classifies a
+withdrawal only when it is first written. Each new file gets a current ID
+time, including a delayed resume; existing files keep their IDs through stable
+suffixes. Canonical historical `created` values are normalized to UTC
+RFC3339Nano. Notice `created` is the send time, with the historical order time
+in `order_created_at` or `order_closed_at` context. Incremental caches
+therefore see new files. Notices carry the standing-order retention labels,
+so cleanup does not make a later replay deliver them again. A later snapshot
+with identical facts is a no-op; changed stored facts are a conflict.
+
+The bundle additions are `kind: "standing_order"`, `scope`, and `gate`.
+Dry-run and result records add `scope`, `disposition` (`active`, `history`, or
+`source_only`), `withdrawal_id`, and `notice_count`. The result's `counts`
+adds `source_only` and `notices`. A dry run reports pending notices; a real
+run reports the notices it sent.
 
 ## Promises and due times
 
@@ -456,6 +527,28 @@ Use `amq instruction promise list --json` at the owner terminal to inspect open
 promises; `--all` includes closed promises and `--instruction` selects one
 instruction. Add, re-date, and close require the instruction's assignee and
 the exact `--expected` action ID.
+
+A non-merge commit whose subject does not start with `Revert "` can propose a
+close when it is reachable from the selected base and has an exact
+`Delivers: <instruction-message-id>` trailer. A later
+commit on that base whose message contains `This reverts commit <full-sha>`
+withdraws the proposal. A re-land carries its own trailer.
+
+At the owner terminal, `amq instruction promise evidence --json` lists proposals
+without writing. Its day window (1 to 3650) and commit cap bound the Git read.
+Reaching the cap or Git output bound is an error with a `narrow --days` remedy.
+An instruction with multiple open promises produces a review row, not an
+implicit choice. SHA-256 repositories are refused.
+
+The assignee confirms a proposal with `promise close --delivers
+<full-commit-sha>` and the exact `--expected` action ID. `--repo` and `--base`
+are valid only with `--delivers`. The writer revalidates the commit, trailer,
+reachability, later reverts, and single open promise before the normal
+lifecycle compare-and-swap. `close_reason` stores the full commit ID, base name,
+and subject as the assignee's delivery claim, not independent proof that the
+work landed. A subject stays whole unless the close reason would exceed the
+64 KiB promise text limit; a longer subject ends at a rune boundary with `…`.
+No automatic close path exists.
 
 Each re-date requires a reason and appends the previous due time to history.
 From the third re-date onward, the reader requires a non-empty escalation ID

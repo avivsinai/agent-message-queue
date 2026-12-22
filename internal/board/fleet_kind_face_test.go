@@ -45,8 +45,8 @@ func TestFleetKindHeadlineSeparatesMoneyAndInternalTokens(t *testing.T) {
 	}
 	// 5hnf visual review: quota needs a labeled severity and one figure per window.
 	page := renderClarityPage(t, Model{GeneratedAt: now, Usage: view})
-	_, cost, found := strings.Cut(page, `id="view-cost"`)
-	cost, _, _ = strings.Cut(cost, `data-view="requests"`)
+	_, cost, found := strings.Cut(page, `id="usage"`)
+	cost, _, _ = strings.Cut(cost, `data-view="health"`)
 	if !found || strings.Contains(cost, "$103.00") || strings.Contains(cost, "$99.00") {
 		t.Fatal("Cost page missing or includes a combined or internal dollar amount")
 	}

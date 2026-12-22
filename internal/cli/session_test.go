@@ -10,9 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
-	"github.com/avivsinai/agent-message-queue/internal/execidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/pi"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
@@ -200,7 +199,7 @@ func TestSessionListShowsRecordedHarnessSessions(t *testing.T) {
 		if thread == firstThread {
 			threadRootID = beforeReboot
 		}
-		if err := codexidentity.Publish(codexidentity.Record{
+		if err := harnessidentity.CodexPublish(harnessidentity.CodexRecord{
 			Thread: thread, CodexHome: filepath.Join(home, ".codex"), Root: session, BaseRoot: base, Session: "collab",
 			Me: "beta", RootID: threadRootID, BaseRootID: baseID,
 		}); err != nil {
@@ -214,7 +213,7 @@ func TestSessionListShowsRecordedHarnessSessions(t *testing.T) {
 	time.Local = time.FixedZone("UTC+3", 3*60*60)
 	t.Cleanup(func() { time.Local = local })
 	start := time.Date(2026, 10, 9, 10, 10, 50, 0, time.UTC)
-	if err := execidentity.Publish(execidentity.Record{
+	if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
 		Harness: launch.ClaudeProvider, Holder: launch.HolderIdentity{PID: 4242, ProcessStart: "start", BootID: "boot"},
 		StartUnix: start.Unix(), Root: session, BaseRoot: base, Session: "collab", Me: "alpha", RootID: beforeReboot, BaseRootID: baseID,
 	}); err != nil {
@@ -263,7 +262,7 @@ func TestSessionListKeepsCodexBindingHistory(t *testing.T) {
 		}
 		rootID, baseID := treeIdentityTokens(session, base)
 		publish := func(thread, me string) {
-			if err := codexidentity.Publish(codexidentity.Record{
+			if err := harnessidentity.CodexPublish(harnessidentity.CodexRecord{
 				Thread: thread, CodexHome: filepath.Join(home, ".codex"), Root: session, BaseRoot: base, Session: "collab",
 				Me: me, RootID: rootID, BaseRootID: baseID,
 			}); err != nil {

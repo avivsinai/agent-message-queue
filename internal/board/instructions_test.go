@@ -131,7 +131,7 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 	view.text(&text, m)
 	page := buildPage(m, "")
 	var html strings.Builder
-	if err := writePage(&html, m, page, viewRegistry{*view}, pageTemplate()); err != nil {
+	if err := writePage(&html, m, page, viewsForConfig(Config{}), pageTemplate()); err != nil {
 		t.Fatal(err)
 	}
 	for name, output := range map[string]string{"json": string(fields), "text": text.String(), "html": html.String()} {
@@ -187,7 +187,7 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 	ownerPage := buildPage(m, "")
 	ownerPage.WriteToken = "owner-token"
 	var ownerHTML strings.Builder
-	if err := writePage(&ownerHTML, m, ownerPage, viewRegistry{*view}, pageTemplate()); err != nil {
+	if err := writePage(&ownerHTML, m, ownerPage, viewsForConfig(Config{}), pageTemplate()); err != nil {
 		t.Fatal(err)
 	}
 	for _, action := range []string{"instruction.done", "instruction.drop", "instruction.again"} {
@@ -226,7 +226,7 @@ func TestOwnerInstructionViewShowsSourceSeatAndPromoter(t *testing.T) {
 	var text strings.Builder
 	view.text(&text, m)
 	var html strings.Builder
-	if err := writePage(&html, m, buildPage(m, ""), viewRegistry{*view}, pageTemplate()); err != nil {
+	if err := writePage(&html, m, buildPage(m, ""), viewsForConfig(Config{}), pageTemplate()); err != nil {
 		t.Fatal(err)
 	}
 	for name, output := range map[string]string{"json": string(fields), "text": text.String(), "html": html.String()} {
@@ -270,7 +270,7 @@ func TestOwnerInstructionViewReportsAnOptionalReadFailure(t *testing.T) {
 	var text strings.Builder
 	view.text(&text, m)
 	var html strings.Builder
-	if err := writePage(&html, m, buildPage(m, ""), viewRegistry{*view}, pageTemplate()); err != nil {
+	if err := writePage(&html, m, buildPage(m, ""), viewsForConfig(Config{}), pageTemplate()); err != nil {
 		t.Fatal(err)
 	}
 	for name, output := range map[string]string{"text": text.String(), "html": html.String()} {
@@ -356,7 +356,7 @@ func TestOwnerInstructionViewSummarizesUnrecordedCaptures(t *testing.T) {
 	var text strings.Builder
 	view.text(&text, m)
 	var html strings.Builder
-	if err := writePage(&html, m, buildPage(m, ""), viewRegistry{view}, pageTemplate()); err != nil {
+	if err := writePage(&html, m, buildPage(m, ""), viewsForConfig(Config{}), pageTemplate()); err != nil {
 		t.Fatal(err)
 	}
 	const want = "2 owner messages not recorded; oldest 16m0s; base root only."

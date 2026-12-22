@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
@@ -109,7 +110,8 @@ func runHandoff(args []string) error {
 		"context.task_ref without requiring a root requester. A handoff linked to a",
 		"work item refuses with exit 6 after the item moves to another seat.",
 		"When dispatch.reviewers is configured, an omitted --to selects an eligible",
-		"seat by open review count. An explicit target outside that pool is a usage error.",
+		"seat by open review count using the amq-board companion (missing or incompatible",
+		"amq-board refuses with exit 6). An explicit target outside that pool is a usage error.",
 		"Every leg is routed",
 		"and authorized before any writes; without a root todo there is no notice.",
 		"If the reviewer has no live notifier, wait hook or recent activity, handoff warns",
@@ -327,7 +329,7 @@ func runHandoff(args []string) error {
 		handoffData["request"] = request
 		handoffData["requester"] = h.requesterLabel
 	}
-	reviewContextData := map[string]any{format.HandoffKey: handoffData}
+	reviewContextData := map[string]any{boardcontract.HandoffKey: handoffData}
 	if bead != "" {
 		handoffData["bead"] = bead
 		reviewContextData[format.TaskRefKey] = bead
@@ -426,7 +428,7 @@ func runHandoff(args []string) error {
 		}
 		return deliverHandoffWithOwnerReferenceLock(m1, m2, deliverAuthorized)
 	}
-	err = planSendStep(leg1Args, nil, false, true, func(m1 outgoingMessage) error {
+	err = planSendStep(leg1Args, nil, false, true, "", func(m1 outgoingMessage) error {
 		if len(leg2Args) == 0 {
 			return deliver(m1, outgoingMessage{})
 		}

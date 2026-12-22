@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -19,6 +21,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/team"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/internal/usagecache"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
@@ -363,11 +366,25 @@ func TestServeModelsUsesExactCostHistoryWithoutNativeIDs(t *testing.T) {
 	delivered := at.Add(10 * time.Minute)
 	state.ModelObservations = []boardusage.ModelObservation{{Session: "fixture-coop", Handle: "fixture-coop-lead",
 		Harness: boardusage.Claude, ConversationID: modelCostNativeFixture, At: delivered, Model: "fixture-model"}}
+	var evidence [][]byte
+	var messages []board.Message
 	add := func(id, kind string, at time.Time, context map[string]any) {
-		key := state.BaseRoot + "#" + id
-		state.Messages[key] = board.Message{Key: key, Root: state.BaseRoot, ID: id, Session: "fixture-coop",
-			From: "fixture-coop-lead", To: []string{"fixture-coop-lead"}, Kind: kind, Created: at.Format(time.RFC3339Nano), Context: context}
+		raw, err := json.Marshal(thread.Entry{ID: id, Thread: "fixture", From: "fixture-coop-lead",
+			To: []string{"fixture-coop-lead"}, Kind: kind, Created: at.Format(time.RFC3339Nano), Context: context})
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry := thread.Entry{}
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(raw)
+		message := board.MessageFromEntry(queueRoot, queueRoot, "fixture-coop", entry, hex.EncodeToString(sum[:]))
+		state.Messages[message.Key] = message
+		messages = append(messages, message)
+		evidence = append(evidence, raw)
 	}
+	add("history-start", "note", at.Add(-8*24*time.Hour), nil)
 	add("cost-assign", "status", at.Add(-10*time.Minute), map[string]any{"event": "assigned", "task": "t-server-cost"})
 	add("cost-delivery", "handoff", delivered, map[string]any{"event": "delivered", "task": "t-server-cost", "sha": strings.Repeat("a", 40), "size": "S"})
 	add("cost-review", "review_response", at.Add(20*time.Minute), map[string]any{"event": "reviewed", "task": "t-server-cost", "verdict": "pass", "round": 1, "false_done": false, "findings": []any{}})
@@ -384,19 +401,27 @@ func TestServeModelsUsesExactCostHistoryWithoutNativeIDs(t *testing.T) {
 	if err := team.EnsureRecord(queueRoot, record); err != nil {
 		t.Fatal(err)
 	}
-	identity, err := fsq.StableTreeIdentity(base)
+	identity, err := fsq.StableTreeIdentity(queueRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	facts, err := board.NewStore(base, identity, "host-test")
+	facts, err := board.NewStore(queueRoot, identity, "host-test")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := facts.Init(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	initial, err := facts.ReadContext(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := facts.PublishPass(context.Background(), board.Acquisition{ProjectID: initial.ProjectID, Input: state.Input,
+		Messages: messages, ModelObservations: state.ModelObservations, Evidence: evidence}, initial, func() time.Time { return at.Add(-8 * 24 * time.Hour) }); err != nil {
+		t.Fatal(err)
+	}
 	now := at.Add(time.Hour)
-	cache := &serveSnapshot{store: &facts, now: func() time.Time { return now }, generation: state.Generation, state: state,
+	cache := &serveSnapshot{store: &facts, now: func() time.Time { return now }, generation: state.Generation, retro: retroSchedulerForFixture(facts),
 		history: func() (edge.HistoryViewPersistence, error) { return historyStore, nil }}
 	cfg := board.DefaultFileConfig()
 	cfg.Usage.Enabled = true
@@ -432,7 +457,7 @@ func TestServeModelsUsesExactCostHistoryWithoutNativeIDs(t *testing.T) {
 		{name: "history view stat", statErr: errors.New("history stat unavailable")},
 	} {
 		t.Run(failure.name, func(t *testing.T) {
-			failedCache := &serveSnapshot{store: &facts, now: func() time.Time { return now }, generation: state.Generation, state: state,
+			failedCache := &serveSnapshot{store: &facts, now: func() time.Time { return now }, generation: state.Generation, retro: retroSchedulerForFixture(facts),
 				history: func() (edge.HistoryViewPersistence, error) {
 					return &historyCostErrorStore{HistoryViewPersistence: historyStore, indexErr: failure.indexErr, statErr: failure.statErr}, nil
 				}}

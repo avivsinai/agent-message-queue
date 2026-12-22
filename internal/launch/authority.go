@@ -7,10 +7,9 @@ import (
 	"strings"
 )
 
-// AuthorityLines describes provider permissions and instruction authority that
-// a seat's declaration grants. A final plan supplies the executed argv; setup
-// supplies only the declared command.
-func AuthorityLines(config ProjectAgentConfig, planned *AgentPlan) []string {
+// AuthorityLines describes the permissions and instruction authority a
+// declared seat grants before a final execution plan exists.
+func AuthorityLines(config ProjectAgentConfig) []string {
 	provider := config.Adapter
 	if resolved, err := ManagedProvider(provider); err == nil && resolved != "" {
 		provider = resolved
@@ -19,27 +18,74 @@ func AuthorityLines(config ProjectAgentConfig, planned *AgentPlan) []string {
 	if len(args) > 0 {
 		args = args[1:]
 	}
-	wrapper := config.Wrapper
-	reviewer := ""
-	if planned != nil {
-		args = planned.Argv
-		wrapper = planned.Wrapper
-		reviewer = planned.ApprovalReviewer
-		if wrapper != nil {
-			offset := len(wrapper.Args) + 1
-			if len(args) >= offset {
-				args = args[offset:]
-			}
-		}
-	}
-	lines := authorityWrapperLines(config.Handle, wrapper)
-	lines = append(lines, authorityProviderLines(config.Handle, provider, args, reviewer)...)
+	lines := authorityWrapperLines(config.Handle, config.Wrapper, provider == ACPProvider)
+	lines = append(lines, authorityProviderLines(config.Handle, provider, args, "")...)
 	lines = append(lines, authorityInputLines(config.Handle, provider, config.InitialInput, config.ResumeInput)...)
 	return lines
 }
 
-func authorityWrapperLines(handle string, wrapper *Wrapper) []string {
-	if wrapper == nil {
+func plannedInputSource(plan *AgentPlan) InputSource {
+	if plan.InitialInput != nil {
+		return plan.InitialInput.Source
+	}
+	return InputSourceInitial
+}
+
+// plannedInputByKind converts a planned input to the initial or resume slot
+// based on the Source the adapter recorded.
+func plannedInputByKind(plan *AgentPlan) (initial, resume *InitialInputRequest) {
+	input := plan.InitialInput
+	if input == nil {
+		return nil, nil
+	}
+	converted := &InitialInputRequest{Kind: input.Kind, SHA256: input.SHA256}
+	if input.Source == InputSourceResume || input.Source == "" && (plan.ResumePolicy == ResumeEnabled || plan.ResumePolicy == ResumeFresh) {
+		return nil, converted
+	}
+	return converted, nil
+}
+
+// PlanAuthorityLines derives display-only authority from final plan identity.
+// The renderer is fail-closed: an unidentified provider must not disappear
+// from a confirmation prompt.
+func PlanAuthorityLines(plan Plan) ([]string, error) {
+	var lines []string
+	for _, agent := range plan.Agents {
+		if agent.Provider == "" {
+			return nil, fmt.Errorf("authority for %s: provider identity is missing", agent.Handle)
+		}
+		resolved, err := ManagedProvider(agent.Provider)
+		if err != nil {
+			return nil, fmt.Errorf("authority for %s: %w", agent.Handle, err)
+		}
+		if agent.Provider != ACPProvider && resolved == "" {
+			return nil, fmt.Errorf("authority for %s: unknown provider %q", agent.Handle, agent.Provider)
+		}
+		lines = append(lines, authorityWrapperLines(agent.Handle, agent.Wrapper, agent.Provider == ACPProvider)...)
+		lines = append(lines, authorityProviderLines(agent.Handle, agent.Provider, authorityFinalArgs(agent), agent.ApprovalReviewer)...)
+		if err := ValidateInputSource(plannedInputSource(&agent)); err != nil {
+			lines = append(lines, fmt.Sprintf("%s: input source is unknown; review the launch plan", agent.Handle))
+			continue
+		}
+		initial, resume := plannedInputByKind(&agent)
+		lines = append(lines, authorityInputLines(agent.Handle, agent.Provider, initial, resume)...)
+	}
+	return lines, nil
+}
+
+func authorityFinalArgs(agent AgentPlan) []string {
+	args := agent.Argv
+	if agent.Wrapper != nil {
+		offset := len(agent.Wrapper.Args) + 1
+		if len(args) >= offset {
+			args = args[offset:]
+		}
+	}
+	return args
+}
+
+func authorityWrapperLines(handle string, wrapper *Wrapper, acpHost bool) []string {
+	if wrapper == nil || acpHost {
 		return nil
 	}
 	if len(wrapper.Args) == 0 {

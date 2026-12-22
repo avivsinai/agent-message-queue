@@ -12,7 +12,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"syscall"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -76,136 +75,6 @@ func LegacyStateDir() (string, error) {
 	return filepath.Join(home, ".local", "state", "amq"), nil
 }
 
-// Refusal codes of a legacy trust move. Each one leaves <legacy>/launch as it
-// was.
-const (
-	TrustMoveBothExist          = "both_exist"
-	TrustMoveCrossDevice        = "cross_device"
-	TrustMoveLegacyNotDirectory = "legacy_launch_not_directory"
-	TrustMoveUnsafePath         = "unsafe_path"
-)
-
-// TrustMoveRefusal is a legacy trust move that the operator must unblock.
-type TrustMoveRefusal struct {
-	Code    string
-	Subject string
-	Message string
-}
-
-func (e *TrustMoveRefusal) Error() string { return e.Message }
-
-// LegacyTrustMove moves <legacy>/launch to ~/.amq/state/launch. FromProjects
-// and ToProjects count the project trust directories in each tree.
-type LegacyTrustMove struct {
-	From         string
-	To           string
-	FromProjects int
-	ToProjects   int
-}
-
-// PlanLegacyTrustMove returns the move without changing anything. found is
-// false when nothing is at <legacy>/launch. It refuses when
-// ~/.amq/state/launch already exists: while <legacy>/launch exists those
-// records are inert, and a trust record has no time or generation, so nothing
-// shows which of two grants for one project is the later decision. Keeping
-// both could bring back a grant that a later Replace revoked.
-func PlanLegacyTrustMove() (move LegacyTrustMove, found bool, err error) {
-	legacy, err := LegacyStateDir()
-	if err != nil {
-		return move, false, err
-	}
-	home, err := amqhome.Dir()
-	if err != nil {
-		return move, false, err
-	}
-	move.From = filepath.Join(legacy, "launch")
-	move.To = filepath.Join(home, "state", "launch")
-	info, err := os.Lstat(move.From)
-	if errors.Is(err, os.ErrNotExist) {
-		return move, false, nil
-	}
-	if err != nil {
-		return move, false, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return move, true, &TrustMoveRefusal{Code: TrustMoveLegacyNotDirectory, Subject: move.From,
-			Message: fmt.Sprintf("%s is not a plain directory", move.From)}
-	}
-	from, err := trustProjectDirs(move.From)
-	if err != nil {
-		return move, true, err
-	}
-	move.FromProjects = from
-	if _, err := os.Lstat(move.To); errors.Is(err, os.ErrNotExist) {
-		return move, true, nil
-	} else if err != nil {
-		return move, true, err
-	}
-	to, err := trustProjectDirs(move.To)
-	if err != nil {
-		return move, true, err
-	}
-	move.ToProjects = to
-	return move, true, &TrustMoveRefusal{Code: TrustMoveBothExist, Subject: move.To,
-		Message: fmt.Sprintf("both %s (%d projects) and %s (%d projects) exist",
-			move.From, move.FromProjects, move.To, move.ToProjects)}
-}
-
-func trustProjectDirs(launchDir string) (int, error) {
-	entries, err := os.ReadDir(filepath.Join(launchDir, "projects"))
-	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
-	}
-	return len(entries), err
-}
-
-// ExecuteLegacyTrustMove renames the planned <legacy>/launch to
-// ~/.amq/state/launch. DefaultLaunchStateDir probes only <legacy>/launch, so
-// the one rename moves every newer binary to ~/.amq/state at once, and a crash
-// leaves either the old tree or the moved one. The legacy root itself stays:
-// it can hold darwin wake restart stages that an older release wrote.
-func ExecuteLegacyTrustMove(move LegacyTrustMove) error {
-	home, err := amqhome.EnsureDir()
-	if err != nil {
-		return &TrustMoveRefusal{Code: TrustMoveUnsafePath, Subject: move.To, Message: err.Error()}
-	}
-	stateDir := filepath.Join(home, "state")
-	if move.To != filepath.Join(stateDir, "launch") {
-		return fmt.Errorf("trust move target %s is not %s", move.To, filepath.Join(stateDir, "launch"))
-	}
-	info, err := os.Lstat(stateDir)
-	if errors.Is(err, os.ErrNotExist) {
-		if err := os.Mkdir(stateDir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-			return err
-		}
-		info, err = os.Lstat(stateDir)
-	}
-	if err != nil {
-		return err
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return &TrustMoveRefusal{Code: TrustMoveUnsafePath, Subject: stateDir,
-			Message: fmt.Sprintf("%s is not a plain directory", stateDir)}
-	}
-	if err := os.Rename(move.From, move.To); err != nil {
-		switch {
-		case isCrossDeviceRename(err):
-			return &TrustMoveRefusal{Code: TrustMoveCrossDevice, Subject: move.From,
-				Message: fmt.Sprintf("%s and %s are on different filesystems", move.From, move.To)}
-		case errors.Is(err, os.ErrExist), errors.Is(err, syscall.ENOTEMPTY):
-			return &TrustMoveRefusal{Code: TrustMoveBothExist, Subject: move.To,
-				Message: fmt.Sprintf("%s appeared during the move", move.To)}
-		}
-		return err
-	}
-	for _, dir := range []string{stateDir, filepath.Dir(move.From)} {
-		if err := fsq.SyncDir(dir); err != nil {
-			return fmt.Errorf("moved %s to %s, but sync of %s failed: %w", move.From, move.To, dir, err)
-		}
-	}
-	return nil
-}
-
 const preparePlaceholderUUID = "00000000-0000-4000-8000-000000000000"
 const MaxInitialInputBytes = 256 * 1024
 
@@ -260,14 +129,16 @@ type PlannedWrite struct {
 }
 
 type PrepareExecutionOptions struct {
-	RequireWake          bool     `json:"require_wake"`
-	NoGitignore          bool     `json:"no_gitignore"`
-	Named                bool     `json:"named,omitempty"`
-	WakeMode             string   `json:"wake_mode"`
-	AuditReason          string   `json:"audit_reason,omitempty"`
-	InjectorMode         string   `json:"injector_mode,omitempty"`
-	InjectorVia          string   `json:"injector_via,omitempty"`
-	InjectorArgs         []string `json:"injector_args,omitempty"`
+	RequireWake  bool     `json:"require_wake"`
+	NoGitignore  bool     `json:"no_gitignore"`
+	Named        bool     `json:"named,omitempty"`
+	WakeMode     string   `json:"wake_mode"`
+	AuditReason  string   `json:"audit_reason,omitempty"`
+	InjectorMode string   `json:"injector_mode,omitempty"`
+	InjectorVia  string   `json:"injector_via,omitempty"`
+	InjectorArgs []string `json:"injector_args,omitempty"`
+	// Legacy read-only fields retained so tickets and journals written by older
+	// releases decode under DisallowUnknownFields and keep their plan digest.
 	SymphonyEvents       []string `json:"symphony_events,omitempty"`
 	SymphonyWorkspaceKey string   `json:"symphony_workspace_key,omitempty"`
 }
@@ -327,6 +198,7 @@ type PrepareDependencies struct {
 
 type PrepareRequiredAction struct {
 	Detail           string             `json:"detail,omitempty"`
+	Authority        []string           `json:"-"`
 	ActionID         string             `json:"action_id"`
 	Kind             RequiredActionKind `json:"kind"`
 	Handles          []string           `json:"handles,omitempty"`
@@ -390,6 +262,7 @@ type PrepareResult struct {
 	SubjectDigest       string
 	PlanDigest          string
 	TrustDigest         string
+	Authority           []string
 	BaseAuthorityDigest string
 	PlannedWrites       []PlannedWrite
 	Target              PrepareTarget
@@ -712,6 +585,13 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 		if participantErr != nil {
 			return PrepareResult{}, participantErr
 		}
+		if agentPlan != nil {
+			authority, err := PlanAuthorityLines(Plan{Agents: []AgentPlan{*agentPlan}})
+			if err != nil {
+				return result, err
+			}
+			result.Authority = append(result.Authority, authority...)
+		}
 		if placementUnsupported && prepared.Runnable {
 			prepared.PlannedOutcome = "unsupported"
 		}
@@ -768,6 +648,7 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 			action := PrepareRequiredAction{
 				Kind: ActionTrustConfirmation, Handles: handles, Resources: []string{result.TrustDigest},
 				AllowedDecisions: []string{"trust_exact_subject", "deny"}, ReasonCode: "untrusted_config_digest",
+				Authority: slices.Clone(result.Authority),
 			}
 			action.ActionID, err = prepareActionID(action)
 			if err != nil {
@@ -804,7 +685,7 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 		Target: state.target, ProjectIdentity: state.projectIdentity, SessionIdentity: state.sessionIdentity,
 		BaseAuthority: baseAuthorityDigest,
 		Backend:       result.Backend, Profile: result.Profile, Detection: detect, Binding: bindingObservation, Roster: result.Roster,
-		Actions: result.RequiredActions, Participants: result.Participants, Observations: result.Observations,
+		Actions: prepareSubjectActions(result.RequiredActions), Participants: result.Participants, Observations: result.Observations,
 	}
 	if subjectSchema == SubjectSchemaV2 {
 		setPrepareSubjectV2Fields(&subject, result.PlannedWrites, result.Placement, request.CallerContext)
@@ -829,6 +710,16 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 		state.mailboxConfig = nil
 	}
 	return result, nil
+}
+
+// Authority is a rendering of the plan already bound by the trust digest.
+// Keep display text out of the Apply authorization subject.
+func prepareSubjectActions(actions []PrepareRequiredAction) []PrepareRequiredAction {
+	cloned := slices.Clone(actions)
+	for i := range cloned {
+		cloned[i].Authority = nil
+	}
+	return cloned
 }
 
 func setPrepareSubjectV2Fields(subject *prepareSubject, plannedWrites []PlannedWrite, placement PlacementPreview, callerContext map[string]string) {
@@ -1345,6 +1236,7 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 	if err != nil {
 		return prepared, observation, nil, actions, fmt.Errorf("wrapper for %s: %w", participant.Handle, err)
 	}
+	plan.Provider = participant.Provider
 	plan.Execution = clonePrepareExecutionOptions(&execution)
 	plan.Worktree = cloneWorktreePlan(worktree)
 	observation.Warning = plan.SeatStatusWarning

@@ -23,8 +23,6 @@ var (
 	viewTemplates embed.FS
 	//go:embed web/page.css
 	basePageCSS string
-	//go:embed web/coders.css
-	codersCSS string
 	//go:embed web/page.js
 	basePageJS string
 	//go:embed web/signoff.js
@@ -32,7 +30,7 @@ var (
 )
 
 var (
-	pageCSS = basePageCSS + "\n" + teamCSS + "\n" + teamOrgCSS + "\n" + codersCSS + "\n" + inboxCSS
+	pageCSS = basePageCSS + "\n" + teamCSS + "\n" + teamOrgCSS + "\n" + inboxCSS
 	pageJS  = signoffJS + "\n" + basePageJS + "\n" + teamJS + "\n" + teamOrgJS + "\n" + inboxJS
 )
 
@@ -40,19 +38,7 @@ var pageTemplate = sync.OnceValue(loadPageTemplate)
 
 func loadPageTemplate() *template.Template {
 	funcs := template.FuncMap{
-		"stripArgs": stripArgs, "coverageArgs": coverageArgs, "projectSetWhy": projectSetWhy, "projectTitle": projectTitle,
-		"projectPieceSummary": projectPieceSummary, "projectPieceNote": projectPieceNote,
-		"projectPieceLink": projectPieceLink, "projectPieceLinkTitle": projectPieceLinkTitle, "projectAreaMeta": projectAreaMeta,
-		"projectTeamsIn": projectTeamsIn,
-		"projectOtherTeams": func(set *ProjectSet) []ProjectTeam {
-			teams, _ := projectOtherTeams(set)
-			return teams
-		}, "projectOtherTeamsUnknown": projectOtherTeamsUnknown,
-		"projectTeamLink": projectTeamLink,
-
-		"roadmapColumns": roadmapColumns,
-		"roadmapColspan": roadmapColspan, "roadmapPieceNote": roadmapPieceNote,
-		"roadmapHasPieces": roadmapHasPieces, "roadmapHasUnreachableRecord": roadmapHasUnreachableRecord,
+		"stripArgs": stripArgs, "coverageArgs": coverageArgs,
 		"dispatchWorkArgs": dispatchWorkArgs, "observedModelText": observedModelText,
 	}
 	for name, fn := range teamPageFuncs {
@@ -119,6 +105,7 @@ func WriteLiveHTML(w io.Writer, m Model) error {
 
 func writeLiveHTML(w io.Writer, m Model, token, answerNotice string) error {
 	m = publicPathModel(m)
+	m.RetroRunEnabled = m.RetroRunEnabled && answerNotice == ""
 	p := buildPage(m, "")
 	p.WriteToken = token
 	p.AnswerNotice = answerNotice
@@ -127,47 +114,44 @@ func writeLiveHTML(w io.Writer, m Model, token, answerNotice string) error {
 }
 
 type pageData struct {
-	WriteToken               string
-	AnswerLimit              string
-	AnswerNotice             string
-	AnswerHoldMS             int64
-	OwnerSendMaxBytes        int
-	Model                    pageModel
-	Stale                    bool
-	StaleText                string
-	FreshnessWindow          int64
-	CSS                      template.CSS
-	JS                       template.JS
-	CSP                      string
-	Project                  string
-	Health                   string
-	PasskeyText              string
-	Generated                string
-	Confirmed                string
-	Clock                    string
-	Sessions                 string
-	Fleet                    string
-	Sources                  []pageSource
-	Limits                   []pageLimit
-	Waiting                  pageBay
-	Bays                     []pageBay
-	Roster                   []pageSession
-	RosterNote               string
-	Regenerate               string
-	Version                  string
-	Dir                      string
-	Live                     bool
-	TaskChoices              []pageTaskChoice
-	DefaultView              string
-	BrandView                string
-	Navigation               string
-	Appearance               string
-	PageSet                  bool
-	NewTeamHook, TeamsHook   bool
-	PrimaryNav, SecondaryNav []viewLink
-	views                    map[string]bool
-	Inbox                    pageInbox
-	live                     map[[2]string]string
+	WriteToken        string
+	AnswerLimit       string
+	AnswerNotice      string
+	AnswerHoldMS      int64
+	OwnerSendMaxBytes int
+	Model             pageModel
+	Stale             bool
+	StaleText         string
+	FreshnessWindow   int64
+	CSS               template.CSS
+	JS                template.JS
+	CSP               string
+	Project           string
+	Health            string
+	PasskeyText       string
+	Generated         string
+	Confirmed         string
+	Clock             string
+	Sessions          string
+	Fleet             string
+	Sources           []pageSource
+	Limits            []pageLimit
+	Waiting           pageBay
+	Bays              []pageBay
+	Roster            []pageSession
+	RosterNote        string
+	Regenerate        string
+	Version           string
+	Dir               string
+	Live              bool
+	TaskChoices       []pageTaskChoice
+	DefaultView       string
+	BrandView         string
+	PrimaryNav        []viewLink
+	views             map[string]bool
+	Inbox             pageInbox
+	live              map[[2]string]string
+	healthStatus      *StatusView
 
 	// QuietRoster holds the sessions with no seat that has a live wake or
 	// recent presence; the Agents view folds them after the others under
@@ -274,7 +258,7 @@ func buildPageOwnerInbox(inbox Inbox, now time.Time) pageOwnerInbox {
 		if !item.Blocking {
 			continue
 		}
-		out.Notices = append(out.Notices, pageOwnerNotice{ID: inboxAnchor(item.ID), Link: "#" + rendered.link(item.ID)})
+		out.Notices = append(out.Notices, pageOwnerNotice{ID: inboxAnchor(item.ID), Link: "#" + rendered.htmlLink(item.ID)})
 	}
 	return out
 }
@@ -484,7 +468,6 @@ func buildPage(m Model, regenerate string) pageData {
 		Regenerate:      regenerate,
 		Version:         clean(m.Version),
 		Dir:             project,
-		Appearance:      m.Config.Appearance,
 	}
 	if hasControl(regenerate) {
 		// A line with a control character would not paste as one command.
@@ -915,7 +898,11 @@ func buildSession(rs RosterSession, now time.Time) pageSession {
 			if u.Unknown != "" {
 				continue
 			}
-			pa.Split = append(pa.Split, windowName(u.Window)+": "+si(u.In)+" in, "+si(u.CacheRead)+" cache read, "+si(u.CacheWrite)+" cache write, "+si(u.Out)+" out")
+			cw := si(u.CacheWrite) + " cache write"
+			if split := cacheWriteTokenSplit(u); split != "" {
+				cw += " (" + split + ")"
+			}
+			pa.Split = append(pa.Split, windowName(u.Window)+": "+si(u.In)+" in, "+si(u.CacheRead)+" cache read, "+cw+", "+si(u.Out)+" out")
 		}
 		ps.Agents = append(ps.Agents, pa)
 	}

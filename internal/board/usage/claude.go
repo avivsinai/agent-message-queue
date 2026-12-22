@@ -7,13 +7,13 @@ import (
 	"encoding/json"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 	"unsafe"
 
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
 // claudeLine is the part of a Claude Code transcript line the reader keeps.
@@ -39,8 +39,9 @@ type claudeLine struct {
 			CacheWrite int64 `json:"cache_creation_input_tokens"`
 			Out        int64 `json:"output_tokens"`
 			// CacheCreation splits the cache writes by lifetime.
-			CacheCreation struct {
-				OneHour int64 `json:"ephemeral_1h_input_tokens"`
+			CacheCreation *struct {
+				FiveMinute *int64 `json:"ephemeral_5m_input_tokens"`
+				OneHour    *int64 `json:"ephemeral_1h_input_tokens"`
 			} `json:"cache_creation"`
 		} `json:"usage"`
 	} `json:"message"`
@@ -334,7 +335,7 @@ type claudeRow struct {
 	orgKey    string
 	extra     *claudeRowExtra
 	at        int64
-	counts    [5]int64 // In, Out, CacheRead, CacheWrite, CacheWrite1h
+	counts    [6]int64 // In, Out, CacheRead, CacheWrite, CacheWrite5m, CacheWrite1h
 	class     uint8    // 0="", 1=owner, 2=doorbell, 3=other
 	hasAt     bool
 }
@@ -381,11 +382,13 @@ func (r claudeRow) event() event {
 		at:    r.time(),
 		model: r.model,
 		Counts: Counts{
-			In:           r.counts[0],
-			Out:          r.counts[1],
-			CacheRead:    r.counts[2],
-			CacheWrite:   r.counts[3],
-			CacheWrite1h: r.counts[4],
+			In:                   r.counts[0],
+			Out:                  r.counts[1],
+			CacheRead:            r.counts[2],
+			CacheWrite:           r.counts[3],
+			CacheWrite5m:         r.counts[4],
+			CacheWrite1h:         r.counts[5],
+			CacheWriteUnknownTTL: max(0, r.counts[3]-r.counts[4]-r.counts[5]),
 		},
 	}
 }
@@ -477,7 +480,7 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 		case readUnverified:
 			acct.Unverified++
 		}
-		nativeFile := filepath.Base(filepath.Dir(fl.path)) != "subagents"
+		nativeFile := edge.ClaudeSubagentSession(fl.path) == ""
 		if nativeFile && (!data.inProject || data.start != 0 || file.outcome != readDone || file.skipped != 0) {
 			ownerEvidenceComplete = false
 		}
@@ -692,7 +695,7 @@ func readClaudeFile(f *os.File, since time.Time, eligible Eligible, b *budget, p
 				model:     intern.intern(fact.spend.model),
 				remoteKey: intern.intern(owner.remoteKey),
 				orgKey:    intern.intern(owner.orgKey),
-				counts:    [5]int64{fact.spend.In, fact.spend.Out, fact.spend.CacheRead, fact.spend.CacheWrite, fact.spend.CacheWrite1h},
+				counts:    [6]int64{fact.spend.In, fact.spend.Out, fact.spend.CacheRead, fact.spend.CacheWrite, fact.spend.CacheWrite5m, fact.spend.CacheWrite1h},
 				class:     encodePromptClass(fact.class),
 			}
 			if !fact.at.IsZero() {
@@ -754,7 +757,16 @@ func parseClaudeFact(raw []byte, since time.Time) (claudeFact, bool) {
 		u := l.Message.Usage
 		fact.response = l.Message.ID
 		fact.request = l.RequestID
-		fact.spend = event{at: l.Timestamp, model: l.Message.Model, Counts: Counts{In: u.In, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, CacheWrite1h: min(u.CacheCreation.OneHour, u.CacheWrite), Out: u.Out}}
+		var fiveMin, oneHour *int64
+		if u.CacheCreation != nil {
+			fiveMin, oneHour = u.CacheCreation.FiveMinute, u.CacheCreation.OneHour
+		}
+		w5m, w1h, wUnk := splitCacheWrite(u.CacheWrite, fiveMin, oneHour)
+		fact.spend = event{at: l.Timestamp, model: l.Message.Model, Counts: Counts{
+			In: u.In, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite,
+			CacheWrite5m: w5m, CacheWrite1h: w1h, CacheWriteUnknownTTL: wUnk,
+			Out: u.Out,
+		}}
 	}
 	// An unverified version contributes neither usage nor limits to the live
 	// Cost view. History retains its response and marks the version unknown.

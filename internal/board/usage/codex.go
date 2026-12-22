@@ -519,10 +519,11 @@ func (s codexSample) toEvent() event {
 		prompt:         s.prompt,
 		incrementInput: s.incrementInput,
 		Counts: Counts{
-			In:         s.counts[0],
-			CacheRead:  s.counts[1],
-			CacheWrite: s.counts[2],
-			Out:        s.counts[3],
+			In:                   s.counts[0],
+			CacheRead:            s.counts[1],
+			CacheWrite:           s.counts[2],
+			CacheWriteUnknownTTL: s.counts[2],
+			Out:                  s.counts[3],
 		},
 	}
 }
@@ -540,7 +541,7 @@ func (r codexFile) cacheBytes() int64 {
 }
 
 func (u codexUsage) counts() Counts {
-	return Counts{In: u.In - u.Cached, CacheRead: u.Cached, CacheWrite: u.CacheWrite, Out: u.Out}
+	return Counts{In: u.In - u.Cached, CacheRead: u.Cached, CacheWrite: u.CacheWrite, CacheWriteUnknownTTL: u.CacheWrite, Out: u.Out}
 }
 
 func (u codexUsage) minus(prev codexUsage) codexUsage {

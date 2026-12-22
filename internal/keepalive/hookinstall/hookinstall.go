@@ -57,11 +57,10 @@ elif [[ -d "$HOME/.amq-keepalive" ]]; then
 else
     LOG_PATH="$HOME/.amq/keepalive/session-start.log"
 fi
-DEFAULT_TIMEOUT_SECONDS="${AMQ_KEEPALIVE_DEFAULT_TIMEOUT_SECONDS:-10}"
+DEFAULT_TIMEOUT_SECONDS=10
 TIMEOUT_SECONDS="${AMQ_KEEPALIVE_TIMEOUT_SECONDS:-$DEFAULT_TIMEOUT_SECONDS}"
 STDIN_TIMEOUT_SECONDS="${AMQ_KEEPALIVE_STDIN_TIMEOUT_SECONDS:-1}"
 WAKE_TIMEOUT_MILLISECONDS="${AMQ_KEEPALIVE_WAKE_TIMEOUT_MILLISECONDS:-}"
-SLEEP_CMD="${AMQ_KEEPALIVE_SLEEP:-sleep}"
 
 if [[ -z "$ADAPTER" ]]; then
     if [[ -n "${CMUX_SURFACE_ID:-}" ]]; then
@@ -96,9 +95,6 @@ log() {
     printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" >> "$LOG_PATH" 2>/dev/null || true
 }
 
-if ! [[ "$DEFAULT_TIMEOUT_SECONDS" =~ ^[0-9]+$ && "$DEFAULT_TIMEOUT_SECONDS" -gt 0 ]]; then
-    DEFAULT_TIMEOUT_SECONDS=10
-fi
 if ! [[ "$TIMEOUT_SECONDS" =~ ^[0-9]+$ && "$TIMEOUT_SECONDS" -gt 0 ]]; then
     log "invalid timeout ${TIMEOUT_SECONDS}; using ${DEFAULT_TIMEOUT_SECONDS}s"
     TIMEOUT_SECONDS="$DEFAULT_TIMEOUT_SECONDS"
@@ -201,11 +197,11 @@ set -m
 reattach_pid=$!
 set +m
 (
-    "$SLEEP_CMD" "$TIMEOUT_SECONDS"
+    sleep "$TIMEOUT_SECONDS"
     if kill -0 "$reattach_pid" 2>/dev/null; then
         : > "$timeout_marker" 2>/dev/null || true
         kill -TERM -- -"$reattach_pid" 2>/dev/null || true
-        "$SLEEP_CMD" 1
+        sleep 1
         kill -KILL -- -"$reattach_pid" 2>/dev/null || true
     fi
 ) >/dev/null 2>&1 &
@@ -259,6 +255,30 @@ type Result struct {
 	DryRun             bool                   `json:"dry_run"`
 	Notes              []string               `json:"notes,omitempty"`
 }
+
+// UninstallOptions selects the configs an Uninstall edits. ScriptPath,
+// BinaryPath and Timeout play no part: every AMQ-owned SessionStart entry
+// goes, whichever binary, script or timeout it names.
+type UninstallOptions struct {
+	Agent        string
+	ClaudeConfig string
+	CodexConfig  string
+	DryRun       bool
+}
+
+// UninstallResult reports each selected config and whether Uninstall
+// changed it. The hook script under the keepalive home stays: another
+// agent's or a custom config may still point to it.
+type UninstallResult struct {
+	Agent   string                `json:"agent"`
+	Configs map[string]FileResult `json:"configs"`
+	DryRun  bool                  `json:"dry_run"`
+	Notes   []string              `json:"notes,omitempty"`
+}
+
+// ScriptKeptNote tells the person uninstall-hook leaves the hook script on
+// disk for any config that still references it.
+const ScriptKeptNote = "the hook script stays on disk; remove it only when no config references it"
 
 // CodexRetrustNote tells the person that Codex skips a new or changed hook
 // until it is trusted.
@@ -350,6 +370,106 @@ func Install(opts Options) (Result, error) {
 	return result, nil
 }
 
+// uninstallSpec matches every AMQ-owned SessionStart entry for both the
+// removal edit and the dry-run scan.
+func uninstallSpec() hookfile.Spec {
+	return hookfile.Spec{Event: "SessionStart", Marker: amqOwnedCommandPrefix, Match: isAMQOwnedCommand}
+}
+
+// Uninstall removes every AMQ-owned SessionStart entry from the selected
+// configs: current, legacy and stale forms, alone or in a mixed group. Every
+// other byte of each file stays. All selected files pass the writer's own
+// check before the first edit, so --agent both never stops half way on a
+// file it cannot parse. A missing file and a file without an owned entry
+// are not written and report Changed false. DryRun writes nothing and
+// reports Changed as what the real run would change.
+func Uninstall(opts UninstallOptions) (UninstallResult, error) {
+	agent, claudeConfig, codexConfig, err := normalizeAgentConfigs(opts.Agent, opts.ClaudeConfig, opts.CodexConfig)
+	if err != nil {
+		return UninstallResult{}, err
+	}
+	result := UninstallResult{
+		Agent:   agent,
+		Configs: map[string]FileResult{},
+		DryRun:  opts.DryRun,
+		Notes:   []string{ScriptKeptNote},
+	}
+	if err := preflightHookConfigs(Options{Agent: agent, ClaudeConfig: claudeConfig, CodexConfig: codexConfig}); err != nil {
+		return UninstallResult{}, err
+	}
+	targets := []struct {
+		agent string
+		path  string
+	}{}
+	if agent == AgentClaude || agent == AgentBoth {
+		targets = append(targets, struct {
+			agent string
+			path  string
+		}{AgentClaude, claudeConfig})
+	}
+	if agent == AgentCodex || agent == AgentBoth {
+		targets = append(targets, struct {
+			agent string
+			path  string
+		}{AgentCodex, codexConfig})
+	}
+	for _, target := range targets {
+		fileResult := FileResult{Path: target.path}
+		if opts.DryRun {
+			commands, err := hookfile.InstalledCommands(target.path, uninstallSpec())
+			if err != nil {
+				return result, err
+			}
+			fileResult.Changed = len(commands) > 0
+		} else {
+			changed, err := hookfile.Edit(target.path, nil, hookfile.RemoveEdit(uninstallSpec()))
+			if err != nil {
+				if target.agent == AgentCodex && result.Configs[AgentClaude].Changed {
+					return result, fmt.Errorf("partial hookinstall uninstall: %s updated; %s failed: %w", AgentClaude, AgentCodex, err)
+				}
+				return result, err
+			}
+			fileResult.Changed = changed
+		}
+		result.Configs[target.agent] = fileResult
+	}
+	return result, nil
+}
+
+// normalizeAgentConfigs resolves the agent selection and the two config
+// paths shared by Install and Uninstall.
+func normalizeAgentConfigs(agent, claudeConfig, codexConfig string) (string, string, string, error) {
+	switch agent {
+	case "", AgentBoth:
+		agent = AgentBoth
+	case AgentClaude, AgentCodex:
+	default:
+		return "", "", "", fmt.Errorf("--agent must be one of %s, %s, %s", AgentClaude, AgentCodex, AgentBoth)
+	}
+	var err error
+	if claudeConfig == "" {
+		claudeConfig, err = DefaultClaudeConfig()
+		if err != nil {
+			return "", "", "", err
+		}
+	}
+	claudeConfig, err = absPath(claudeConfig)
+	if err != nil {
+		return "", "", "", fmt.Errorf("resolve Claude config: %w", err)
+	}
+	if codexConfig == "" {
+		codexConfig, err = DefaultCodexConfig()
+		if err != nil {
+			return "", "", "", err
+		}
+	}
+	codexConfig, err = absPath(codexConfig)
+	if err != nil {
+		return "", "", "", fmt.Errorf("resolve Codex config: %w", err)
+	}
+	return agent, claudeConfig, codexConfig, nil
+}
+
 // preflightHookConfigs refuses, before any write, a config the settings
 // writer would refuse, with the writer's own check.
 func preflightHookConfigs(opts Options) error {
@@ -367,13 +487,14 @@ func preflightHookConfigs(opts Options) error {
 }
 
 func NormalizeOptions(opts Options) (Options, error) {
-	switch opts.Agent {
-	case "", AgentBoth:
-		opts.Agent = AgentBoth
-	case AgentClaude, AgentCodex:
-	default:
-		return Options{}, fmt.Errorf("--agent must be one of %s, %s, %s", AgentClaude, AgentCodex, AgentBoth)
+	agent, claudeConfig, codexConfig, err := normalizeAgentConfigs(opts.Agent, opts.ClaudeConfig, opts.CodexConfig)
+	if err != nil {
+		return Options{}, err
 	}
+	opts.Agent = agent
+	opts.ClaudeConfig = claudeConfig
+	opts.CodexConfig = codexConfig
+
 	if opts.ScriptPath == "" {
 		path, err := defaultScriptPath()
 		if err != nil {
@@ -396,29 +517,6 @@ func NormalizeOptions(opts Options) (Options, error) {
 	}
 	opts.BinaryPath = binaryPath
 
-	if opts.ClaudeConfig == "" {
-		path, err := DefaultClaudeConfig()
-		if err != nil {
-			return Options{}, err
-		}
-		opts.ClaudeConfig = path
-	}
-	opts.ClaudeConfig, err = absPath(opts.ClaudeConfig)
-	if err != nil {
-		return Options{}, fmt.Errorf("resolve Claude config: %w", err)
-	}
-
-	if opts.CodexConfig == "" {
-		path, err := DefaultCodexConfig()
-		if err != nil {
-			return Options{}, err
-		}
-		opts.CodexConfig = path
-	}
-	opts.CodexConfig, err = absPath(opts.CodexConfig)
-	if err != nil {
-		return Options{}, fmt.Errorf("resolve Codex config: %w", err)
-	}
 	if opts.Timeout <= 0 {
 		opts.Timeout = DefaultTimeout
 	}
@@ -557,10 +655,10 @@ func scriptPathFromAMQCommand(command string) (string, bool) {
 	return parsed.ScriptPath, ok
 }
 
-// HookCommand is an AMQ-owned SessionStart hook command read back into the
+// hookCommand is an AMQ-owned SessionStart hook command read back into the
 // values buildHookCommand (or an older installer) wrote. Command is the
 // command string itself.
-type HookCommand struct {
+type hookCommand struct {
 	Command    string
 	BinaryPath string
 	ScriptPath string
@@ -569,34 +667,34 @@ type HookCommand struct {
 
 // parseHookCommand decodes the fixed layout described at
 // scriptPathFromAMQCommand.
-func parseHookCommand(command string) (HookCommand, bool) {
+func parseHookCommand(command string) (hookCommand, bool) {
 	s := command
 	// Token 1: AMQ_KEEPALIVE_BIN=<quoted>, then a space.
 	rest, ok := strings.CutPrefix(s, amqOwnedCommandPrefix)
 	if !ok {
-		return HookCommand{}, false
+		return hookCommand{}, false
 	}
 	token1, rest, ok := shellUnquoteToken(rest)
 	if !ok || token1 == "" {
-		return HookCommand{}, false
+		return hookCommand{}, false
 	}
 	rest, ok = consumeSingleSpace(rest)
 	if !ok {
-		return HookCommand{}, false
+		return hookCommand{}, false
 	}
 	// Token 2: AMQ_KEEPALIVE_TIMEOUT_SECONDS=<quoted>. The prefix must be
 	// present exactly (CutPrefix, not TrimPrefix) and the decoded token must be
 	// all digits, because buildHookCommand emits a quoted integer.
 	rest, ok = strings.CutPrefix(rest, "AMQ_KEEPALIVE_TIMEOUT_SECONDS=")
 	if !ok {
-		return HookCommand{}, false
+		return hookCommand{}, false
 	}
 	timeoutToken, rest, ok := shellUnquoteToken(rest)
 	if !ok || timeoutToken == "" {
-		return HookCommand{}, false
+		return hookCommand{}, false
 	}
 	if !isAllDigits(timeoutToken) {
-		return HookCommand{}, false
+		return hookCommand{}, false
 	}
 	// The gated form follows with hookGate; the older ungated form with one
 	// space. Either way token 3, the script path, comes next.
@@ -606,25 +704,25 @@ func parseHookCommand(command string) (HookCommand, bool) {
 	} else if after, legacy := strings.CutPrefix(rest, hookGateLegacy); legacy {
 		rest, gated = after, true
 	} else if rest, ok = consumeSingleSpace(rest); !ok {
-		return HookCommand{}, false
+		return hookCommand{}, false
 	}
 	path, left, ok := shellUnquoteToken(rest)
 	if !ok {
-		return HookCommand{}, false
+		return hookCommand{}, false
 	}
 	if gated {
 		if left != hookGateTail {
-			return HookCommand{}, false
+			return hookCommand{}, false
 		}
 	} else if strings.TrimSpace(left) != "" {
 		// Leftover non-space bytes mean a 4th token: not parseable.
-		return HookCommand{}, false
+		return hookCommand{}, false
 	}
 	seconds, err := strconv.Atoi(timeoutToken)
 	if err != nil {
-		return HookCommand{}, false
+		return hookCommand{}, false
 	}
-	return HookCommand{Command: command, BinaryPath: token1, ScriptPath: path, Timeout: time.Duration(seconds) * time.Second}, true
+	return hookCommand{Command: command, BinaryPath: token1, ScriptPath: path, Timeout: time.Duration(seconds) * time.Second}, true
 }
 
 // isAllDigits reports whether s is non-empty and consists only of ASCII digits,
@@ -739,36 +837,6 @@ func StaleSessionStartHooks(configPath, agent string) ([]StaleSessionStartHook, 
 		}
 	}
 	return stale, nil
-}
-
-// OwnedSessionStartHooks returns the AMQ-owned SessionStart hook commands in
-// a Claude or Codex hook config that it can parse. It does not modify the
-// file; a missing file has none.
-func OwnedSessionStartHooks(configPath string) ([]HookCommand, error) {
-	doc, err := loadJSONObject(configPath)
-	if err != nil {
-		return nil, err
-	}
-	hooks, _ := doc["hooks"].(map[string]interface{})
-	sessionStart, _ := hooks["SessionStart"].([]interface{})
-	var owned []HookCommand
-	for _, entry := range sessionStart {
-		obj, ok := entry.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		for _, hook := range interfaceArray(obj["hooks"]) {
-			hookObj, ok := hook.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			command := strings.TrimSpace(fmt.Sprint(hookObj["command"]))
-			if parsed, ok := parseHookCommand(command); ok && isAMQOwnedCommand(command) {
-				owned = append(owned, parsed)
-			}
-		}
-	}
-	return owned, nil
 }
 
 // OutdatedSessionStartHook is an AMQ-owned SessionStart hook that a rerun of

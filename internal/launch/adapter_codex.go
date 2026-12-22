@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/seatstatus"
 )
 
 const CodexNotifyV1 CaptureEvidenceSource = "codex_notify_v1"
@@ -154,9 +157,9 @@ func (adapter *CodexAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) {
 	plan := AgentPlan{
 		Handle: request.Handle, Argv: argv, EnvOverlay: cloneEnv(request.EnvOverlay), Cwd: request.Cwd,
 		AdapterMode: AdapterModeCapture, ResumePolicy: request.ResumePolicy, LaunchNonce: request.LaunchNonce,
-		DynamicArgv: identity,
+		DynamicArgv: identity, SeatStatusWarning: codexSeatStatusWarning(request),
 	}
-	if err := appendInitialInput(&plan, request.InitialInput); err != nil {
+	if err := appendInitialInput(&plan, request.InitialInput, InputSourceInitial); err != nil {
 		return AgentPlan{}, err
 	}
 	if err := ValidateAdapterPlan(adapter, plan); err != nil {
@@ -210,15 +213,34 @@ func (adapter *CodexAdapter) PlanResume(request ResumeRequest) (AgentPlan, error
 		Handle: request.Handle, Argv: argv, EnvOverlay: cloneEnv(request.EnvOverlay), Cwd: request.Cwd,
 		AdapterMode: AdapterModeCapture, ResumePolicy: request.ResumePolicy,
 		LaunchNonce: request.LaunchNonce, ConversationID: request.Conversation.ID,
-		DynamicArgv: append(identity, DynamicArg{Index: len(argv) - 1, Kind: DynamicArgConversationID}),
+		DynamicArgv:       append(identity, DynamicArg{Index: len(argv) - 1, Kind: DynamicArgConversationID}),
+		SeatStatusWarning: codexSeatStatusWarning(request.PlanRequest),
 	}
-	if err := appendInitialInput(&plan, request.ResumeInput); err != nil {
+	if err := appendInitialInput(&plan, request.ResumeInput, InputSourceResume); err != nil {
 		return AgentPlan{}, err
 	}
 	if err := ValidateAdapterPlan(adapter, plan); err != nil {
 		return AgentPlan{}, err
 	}
 	return plan, nil
+}
+
+func codexSeatStatusWarning(request PlanRequest) string {
+	if request.EnvOverlay["AMQ_SEAT_STATUS"] != "1" {
+		return ""
+	}
+	home, err := harness.UserCodexHome()
+	if err != nil {
+		return fmt.Sprintf("seat status disabled: resolve Codex home: %v", err)
+	}
+	installed, err := seatstatus.CodexCoopStatusHooksInstalled(filepath.Join(home, "hooks.json"))
+	if err != nil {
+		return fmt.Sprintf("seat status disabled: read Codex co-op hooks: %v", err)
+	}
+	if !installed {
+		return "seat status disabled: Codex co-op UserPromptSubmit and Stop hooks are not installed in $CODEX_HOME/hooks.json; run amq coop install-hooks --harness codex"
+	}
+	return ""
 }
 
 func codexNotifyOverride(request PlanRequest) (string, error) {

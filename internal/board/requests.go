@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -35,11 +36,7 @@ func isRequestKind(kind string) bool {
 
 // Participant is a scoped identity. An empty Project is this project; an
 // empty Session is the base root.
-type Participant struct {
-	Project string `json:"project,omitempty"`
-	Session string `json:"session"`
-	Handle  string `json:"handle"`
-}
+type Participant = boardcontract.Participant
 
 // RequestProgress is the latest nonclosing status reply from one scoped
 // recipient referencing the request opener directly. It is a progress handback
@@ -701,19 +698,12 @@ func settledParticipants(rows []*thread.Obligation) []Participant {
 // Settlement is the precise reply that closes only this resolved request.
 // The board selects it; the AMQ CLI executes the same reply reducer as the
 // printed command, rather than settling unrelated requests on its thread.
-type Settlement struct {
-	RequestID string `json:"request_id"`
-	Root      string `json:"root"`
-	Session   string `json:"session,omitempty"`
-	OwedBy    string `json:"owed_by"`
-	Requester string `json:"requester,omitempty"`
-	Reason    string `json:"reason"`
-}
-
-const settledRequestBody = "This request needs nothing more; this done marker closes only its own request."
+type Settlement = boardcontract.Settlement
 
 // SettledReplyBody is the body carried by the board's exact settlement reply.
-func SettledReplyBody() string { return settledRequestBody }
+func SettledReplyBody() string { return boardcontract.SettledReplyBody() }
+
+var settledRequestBody = boardcontract.SettledReplyBody()
 
 // settleCommand emits one exact passive reply, never thread settle: the
 // latter would close every unrelated still-active todo on the same thread.
@@ -777,7 +767,7 @@ func (s Snapshot) requestViewWithMemoConfig(cfg Config, now time.Time, open map[
 		r.read = progressReadAction(r.Message)
 		r.ReplacedBy = x.replacement(r, obligations[key])
 		if digests {
-			r.EvidenceDigest = memo.digest(s.Generation, key, func() string { return x.digest(r) })
+			r.EvidenceDigest = memo.digest(s, key, func() string { return x.digest(r) })
 		}
 		r.Open = open[key]
 		r.ObligationState = requestObligationState(r, obligations[key])

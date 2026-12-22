@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
-	"github.com/avivsinai/agent-message-queue/internal/execidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -88,7 +88,7 @@ func teamSessionClosed(record teamRecordFacts, hasRecord bool, launchView sessio
 // fillTeam gives the Team face the same seat facts Coders use. Mission comes
 // from the verified conversation; optional record and body failures stay local.
 func (s Snapshot) fillTeam(m *Model) {
-	s.fillTeamWithAdmissionSources(m, execidentity.ListCurrentFor, launch.InspectHolder)
+	s.fillTeamWithAdmissionSources(m, harnessidentity.ExecListCurrentFor, launch.InspectHolder)
 }
 
 func (s Snapshot) fillTeamWithAdmissionSources(m *Model, read execRecordReader, inspect execHolderInspector) {
@@ -274,6 +274,22 @@ func (s Snapshot) fillTeamWithAdmissionSources(m *Model, read execRecordReader, 
 			}
 		}
 		updateSeatModelLabels(&out.Sessions[i], m.UsageState)
+	}
+	// Sessions leaves coordinators out, so the chart root needs its own label.
+	out.coordinatorLabels = map[teamOrgSeatKey]string{}
+	for _, group := range m.Roster {
+		for _, agent := range append(append([]RosterAgent(nil), group.Agents...), group.Quiet...) {
+			if agent.Human || agent.Role != "coordinator" {
+				continue
+			}
+			face := teamAgentFace{Handle: agent.Handle, Model: agent.Model}
+			if observed, ok := s.ObservedModel(usage.RosterKey{Session: agent.Session, Handle: agent.Handle}, m.GeneratedAt); ok {
+				face.ObservedModel = &observed
+			}
+			page := TeamSessionPage{RecordReadError: records[agent.Session].unreadable, Agents: []teamAgentFace{face}}
+			updateSeatModelLabels(&page, m.UsageState)
+			out.coordinatorLabels[teamOrgSeatKey{session: agent.Session, handle: agent.Handle}] = page.Agents[0].modelDisplay
+		}
 	}
 	m.TeamPage = out
 	m.TeamPage.Org = buildTeamOrg(*m)

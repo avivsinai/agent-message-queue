@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 )
 
 // Bead agent-message-queue-611.61 (live, codex-cli 0.160.1): tool commands of
@@ -71,7 +71,7 @@ func TestCodexThreadTakesItsRecordedIdentity(t *testing.T) {
 	if err := adoptCodexThreadIdentity(); err != nil || os.Getenv(envRoot) != "" {
 		t.Fatalf("unrecorded thread: err=%v, want today's behavior", err)
 	}
-	if _, err := codexidentity.Lookup(later, absPath(os.Getenv("CODEX_HOME"))); err != nil {
+	if _, err := harnessidentity.CodexLookup(later, absPath(os.Getenv("CODEX_HOME"))); err != nil {
 		t.Fatalf("current thread lookup: %v", err)
 	}
 }

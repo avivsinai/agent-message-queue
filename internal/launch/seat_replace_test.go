@@ -913,7 +913,7 @@ func TestAbandonFailedRefusesProgressedEvidence(t *testing.T) {
 
 // Regression (codex-lead review of 1ea75e8f): after seat_binding_published, retrying
 // amq launch seat replace to finalize the published binding must not be blocked by
-// the replacement seat's own live wake or execidentity vacancy check, while a fresh
+// the replacement seat's own live wake or exec identity vacancy check, while a fresh
 // initial replace without --stop still refuses an active leftover wake.
 func TestReplaceSeatPublishedRetryAllowsActiveReplacementWake(t *testing.T) {
 	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")

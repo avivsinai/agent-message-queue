@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/board/source"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/dispatch"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -437,7 +437,7 @@ func TestDispatchFinishWithTwoLinkedMerges(t *testing.T) {
 			if msg.Header.Context[format.DispatchFinish] != tc.outcome || msg.Header.Subject != tc.reason {
 				t.Fatalf("finish decision = %+v", msg.Header)
 			}
-			gotPR, _ := msg.Header.Context[format.DispatchPullRequest].(string)
+			gotPR, _ := msg.Header.Context[boardcontract.DispatchPullRequest].(string)
 			if gotPR != tc.wantPR {
 				t.Fatalf("dispatch PR = %q, want %q", gotPR, tc.wantPR)
 			}
@@ -588,7 +588,7 @@ func checkDispatchLandFinish(t *testing.T, syncErr error, mergeError string, ret
 	assigned := dispatchResult(t, root, dispatchTool, "assign", "item", "--me", "lead", "--to", "builder", "--body", "Build", "--tracker", "none")
 	review := runSendJSONForTest(t, "--root", root, "--me", "reviewer", "--to", "builder", "--thread", assigned.Thread, "--kind", "review_response", "--body", "GO "+head, "--json")["id"]
 	forge := landingTestForge{state: "OPEN", readUnavailable: retry, mergeError: mergeError}
-	sync := func(pr source.DispatchPR) error {
+	sync := func(pr dispatch.DispatchPR) error {
 		if pr.Commit != merged || pr.Base != "main" || pr.Repo != "example/project" {
 			t.Fatalf("sync %+v", pr)
 		}
@@ -658,7 +658,7 @@ func TestDispatchLandSettlesOnlyLandingReviewerRequests(t *testing.T) {
 		}
 		return raw, err
 	}
-	sync := func(pr source.DispatchPR) error { return nil }
+	sync := func(pr dispatch.DispatchPR) error { return nil }
 	land := func() dispatch.Result {
 		out, _, err := captureEnvOutput(t, func() error {
 			return dispatchWithTools([]string{"land", item, "--me", "reviewer", "--root", root, "--pr", "7", "--head", head, "--tracker", "none", "--json"}, run, sync)

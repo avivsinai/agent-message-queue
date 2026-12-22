@@ -43,7 +43,8 @@ func boardOwnerIdentities(base string) []boardOwnerIdentity {
 }
 
 func TestBoardOwnerCommandsEnforceOwnerProofIdentity(t *testing.T) {
-	boardExe, _, err := buildTeamBoardCLI(t.Context(), t)
+	t.Parallel()
+	boardExe, _, err := buildTeamBoardCLI(t.Context())
 	if err != nil {
 		t.Fatalf("build amq-board: %v", err)
 	}
@@ -69,8 +70,7 @@ func TestBoardOwnerCommandsEnforceOwnerProofIdentity(t *testing.T) {
 		{name: "unbind-claude-list", args: []string{"unbind-claude-list", "--binding-key", "fixture-binding"}},
 		{name: "retro assign", args: []string{"retro", "--assign", "closed", "--target", "2", "--owner", "worker"}},
 	}
-	identities := boardOwnerIdentities(base)
-	run := func(home string, env []string, args []string) (int, string) {
+	run := func(t *testing.T, home string, env []string, args []string) (int, string) {
 		t.Helper()
 		command := exec.Command(boardExe, args...)
 		command.Dir = fixture.projectDir
@@ -87,16 +87,18 @@ func TestBoardOwnerCommandsEnforceOwnerProofIdentity(t *testing.T) {
 		t.Fatalf("run %v: %v", args, err)
 		return -1, ""
 	}
+	identities := boardOwnerIdentities(fixture.store.BaseRoot)
 	for _, identity := range identities {
 		for _, command := range commands {
 			t.Run(identity.name+"/"+command.name, func(t *testing.T) {
+				t.Parallel()
 				freshHome := t.TempDir()
 				before := boardOwnerTreeDigest(t, base)
 				beforeHome := boardOwnerTreeDigest(t, freshHome)
-				code, output := run(freshHome, identity.env, command.args)
+				code, output := run(t, freshHome, identity.env, command.args)
 				after := boardOwnerTreeDigest(t, base)
 				afterHome := boardOwnerTreeDigest(t, freshHome)
-				if code != 5 || before != after || beforeHome != afterHome {
+				if code != 5 || !strings.Contains(output, "owner terminal") || before != after || beforeHome != afterHome {
 					t.Fatalf("exit=%d queue_changed=%v home_changed=%v output=%s", code, before != after, beforeHome != afterHome, output)
 				}
 			})
@@ -107,7 +109,7 @@ func TestBoardOwnerCommandsEnforceOwnerProofIdentity(t *testing.T) {
 		{"reopen", "--scope", "action", "--message", fixture.key},
 	} {
 		// The fixture store reads its host ID from the test process HOME.
-		if code, output := run(os.Getenv("HOME"), nil, args); code != 0 {
+		if code, output := run(t, os.Getenv("HOME"), nil, args); code != 0 {
 			t.Fatalf("plain owner terminal %v: exit=%d output=%s", args, code, output)
 		}
 	}
@@ -162,6 +164,7 @@ func TestBoardOwnerActionSeamsEnforceOwnerProofIdentity(t *testing.T) {
 
 func TestBoardOwnerHTTPActionsEnforceOwnerProofIdentity(t *testing.T) {
 	fixture := newAnswerFixture(t, buildAnswerCLI(t), "")
+	identities := boardOwnerIdentities(fixture.store.BaseRoot)
 	id := ownerSendTestID("A-0000000000aa")
 	awayPayload := fmt.Sprintf(`{"started_at":%q,"until":%q}`, time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano), time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano))
 	awayReturnPayload := `{"id":"away-id"}`
@@ -185,7 +188,7 @@ func TestBoardOwnerHTTPActionsEnforceOwnerProofIdentity(t *testing.T) {
 		{"action": board.ActionGateDeny, "action_id": id, "item": "g-0123456789abcdef0123456789abcdef"},
 		{"action": board.ActionInstructionAccept, "action_id": id, "item": "capture-1", "expect": "deviation-1"},
 	}
-	for _, identity := range boardOwnerIdentities(fixture.store.BaseRoot) {
+	for _, identity := range identities {
 		for _, fields := range actions {
 			t.Run(identity.name+"/"+fields["action"], func(t *testing.T) {
 				clearBoardOwnerIdentity(t)
@@ -285,9 +288,9 @@ func TestBoardOwnerSavedActionReplayEnforcesOwnerProofIdentity(t *testing.T) {
 		pinned.Run = runner
 		live := board.Live{WriteToken: "fixture-write-authority", AnswerNotice: ownerAnswerNotice(pinned), Submit: ownerAnswer(t.Context(), fixture.store, pinned), Gate: ownerGate(t.Context(), fixture.store, pinned, nil), Now: time.Now,
 			Load:  func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
-			Build: func(context.Context, board.FileConfig, bool) board.Model { return fixture.model },
+			Build: func(context.Context, board.FileConfig) board.Model { return fixture.model },
 			Logf:  func(format string, args ...any) { fmt.Fprintf(&fixture.log, format, args...) }}
-		live.Refresh(t.Context(), false)
+		live.Refresh(t.Context())
 		handler := live.Handler("read", actionHost)
 		before := boardOwnerTreeDigest(t, fixture.store.BaseRoot)
 		response := httptest.NewRecorder()

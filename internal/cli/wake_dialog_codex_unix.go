@@ -16,10 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
-	"github.com/avivsinai/agent-message-queue/internal/execidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/pelletier/go-toml/v2"
@@ -48,7 +47,7 @@ var codexDialogHookEvents = []string{
 
 // codexDialogHookCommand is the command one Codex hook runs under the user's
 // $SHELL -c. Without AM_ME, the receiver can find the seat only through the
-// codexidentity store, so with neither the gate starts nothing. A close
+// codex-threads identity store, so with neither the gate starts nothing. A close
 // with AM_ME also skips when the agent directory holds no marker. Exit 2
 // means something to Codex on several events, and an older amq at this path
 // would exit 2 on the unknown flag, so the shell stays as the parent and
@@ -88,13 +87,13 @@ func codexDialogHooks(bin, store string) []hookfile.CommandHook {
 	return hooks
 }
 
-// codexDialogStore is the codexidentity directory the gate tests.
+// codexDialogStore is the codex-threads identity directory the gate tests.
 func codexDialogStore() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	return codexidentity.CurrentDir(home), nil
+	return harnessidentity.CodexCurrentDir(home), nil
 }
 
 // adoptCodexHookIdentity gives a Codex hook with no AM_* the identity AMQ
@@ -111,7 +110,7 @@ func adoptCodexHookIdentity(sessionID string) error {
 			return nil
 		}
 	}
-	if !codexidentity.ValidThread(sessionID) {
+	if !harnessidentity.ValidCodexThread(sessionID) {
 		return nil
 	}
 	if err := os.Setenv("CODEX_THREAD_ID", sessionID); err != nil {
@@ -199,17 +198,17 @@ func hasOwnHookIdentity() bool {
 // the seat already points at thread, and proves the hook runs under the seat's
 // launch (proof for Startup release, or the recorded Codex exec launch).
 func publishCodexLaunchThread(ownIdentity bool, thread, agentID, agentType string, proof *launch.HolderIdentity) {
-	if !ownIdentity || agentID != "" || agentType != "" || !codexidentity.ValidThread(thread) {
+	if !ownIdentity || agentID != "" || agentType != "" || !harnessidentity.ValidCodexThread(thread) {
 		return
 	}
-	id, err := validateRecordedIdentity(launch.IdentityFromEnv(os.Environ()), "this Codex seat's")
+	id, err := validateRecordedIdentity(harnessidentity.IdentityFromEnv(os.Environ()), "this Codex seat's")
 	if err != nil {
 		return
 	}
 	if !codexThreadMayBe(thread, id.Root, id.Me) {
 		return
 	}
-	cur, ok, err := codexidentity.Holder(id.Root, id.RootID, id.Me)
+	cur, ok, err := harnessidentity.CodexHolder(id.Root, id.RootID, id.Me)
 	if err != nil || (ok && cur == thread) {
 		return
 	}
@@ -224,7 +223,7 @@ func publishCodexLaunchThread(ownIdentity bool, thread, agentID, agentType strin
 	if err != nil {
 		return
 	}
-	_ = codexidentity.Publish(codexidentity.Record{
+	_ = harnessidentity.CodexPublish(harnessidentity.CodexRecord{
 		Thread:     thread,
 		CodexHome:  absPath(filepath.Clean(codexHome)),
 		Root:       id.Root,
@@ -236,8 +235,12 @@ func publishCodexLaunchThread(ownIdentity bool, thread, agentID, agentType strin
 	})
 }
 
-func runsUnderRecordedCodexExec(id launch.Identity) bool {
-	entries, err := execidentity.List()
+func runsUnderRecordedCodexExec(id harnessidentity.Identity) bool {
+	ancestors := launch.Ancestors()
+	if len(ancestors) < 2 {
+		return false
+	}
+	entries, err := harnessidentity.ExecList()
 	if err != nil {
 		return false
 	}
@@ -246,7 +249,24 @@ func runsUnderRecordedCodexExec(id launch.Identity) bool {
 			entry.Record.Me != id.Me || !fsq.SamePersistedTreeIdentity(entry.Record.RootID, id.RootID) {
 			continue
 		}
-		if launch.RunsUnderProcess(entry.Record.Holder) {
+		holder := entry.Record.Holder
+		if holder == ancestors[1] {
+			return true
+		}
+		if len(ancestors) < 3 || holder != ancestors[2] {
+			continue
+		}
+		process := inspectCodexNamingProcess(holder.PID)
+		if !process.Running || process.StartToken != holder.ProcessStart || process.BootID != holder.BootID {
+			continue
+		}
+		executable := process.ExecutablePath
+		if executable == "" {
+			executable = process.Executable
+		}
+		// Older Node without process.execve and Volta keep the recorded launcher
+		// above the native Codex child. No other holder proves this position.
+		if name := filepath.Base(executable); name == "node" || name == "nodejs" || name == "volta-shim" {
 			return true
 		}
 	}

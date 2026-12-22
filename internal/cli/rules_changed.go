@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
+	"github.com/avivsinai/agent-message-queue/internal/semver"
 	"github.com/avivsinai/agent-message-queue/internal/update"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
@@ -83,7 +84,7 @@ func currentRulesVersion(binaryVersion string) string {
 		if candidate == "" {
 			continue
 		}
-		if cmp, ok := update.CompareVersions(version, candidate); ok && cmp < 0 {
+		if cmp, ok := semver.Compare(version, candidate); ok && cmp < 0 {
 			version = candidate
 		}
 	}
@@ -91,11 +92,11 @@ func currentRulesVersion(binaryVersion string) string {
 }
 
 func releaseRulesVersion(version string) string {
-	version = update.NormalizeVersion(version)
+	version = semver.Normalize(version)
 	if version == "" || update.IsUnpublishedTestVersion(version) || strings.ContainsAny(version, "-+") {
 		return ""
 	}
-	if _, ok := update.CompareVersions(version, version); !ok {
+	if _, ok := semver.Compare(version, version); !ok {
 		return ""
 	}
 	return version
@@ -156,7 +157,7 @@ func rulesChangeStatus(root, seat, version string) (recorded, current bool, err 
 	if err != nil || !recorded {
 		return recorded, false, err
 	}
-	cmp, ok := update.CompareVersions(state.Version, version)
+	cmp, ok := semver.Compare(state.Version, version)
 	if !ok {
 		return true, false, fmt.Errorf("invalid rules-change record version %q in %s", state.Version, filepath.Join(fsq.AgentBase(root, seat), rulesChangeStateFile))
 	}
@@ -220,7 +221,7 @@ func readRulesChangePending(root, seat, version string) (bool, error) {
 	if !recorded || err != nil {
 		return false, err
 	}
-	cmp, ok := update.CompareVersions(state.Version, version)
+	cmp, ok := semver.Compare(state.Version, version)
 	if !ok {
 		return false, fmt.Errorf("invalid pending rules-change version %q in %s", state.Version, filepath.Join(fsq.AgentBase(root, seat), rulesChangePendingFile))
 	}
@@ -290,7 +291,7 @@ func sendRulesChangeNotice(admission *zapgate.Handle, root, seat, version string
 		args = append(args, "--ignore-session-pin")
 	}
 	// The self-notice and its delivery record share one root and admission.
-	return planSendStep(args, nil, false, false, func(message outgoingMessage) error {
+	return planSendStep(args, nil, false, false, "", func(message outgoingMessage) error {
 		message.admission = admission
 		message.body = rulesChangeSteps(seatRole(root, seat), version)
 		message.silent = true

@@ -9,12 +9,9 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 const (
@@ -24,8 +21,6 @@ const (
 	teamCreateSchemaVersionTwo = 2
 	teamCreatePayloadMaxBytes  = 16 << 10
 )
-
-var teamCreateNamePattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`)
 
 // TeamCreateCoder names a configured model alias, not a provider argument.
 type TeamCreateCoder struct {
@@ -74,6 +69,7 @@ type TeamCreateChoice struct {
 	ActionID         string   `json:"action_id"`
 	Kind             string   `json:"kind"`
 	ReasonCode       string   `json:"reason_code"`
+	Authority        []string `json:"authority,omitempty"`
 	AllowedDecisions []string `json:"allowed_decisions"`
 }
 
@@ -166,7 +162,7 @@ func decodeTeamCreatePayload(payload string, allowEmptyMission bool) (TeamCreate
 			return TeamCreateRequest{}, errors.New("team request coders must be a list")
 		}
 		var coders []json.RawMessage
-		if err := json.Unmarshal(rawCoders, &coders); err != nil || len(coders) > newTeamMaxCoders {
+		if err := json.Unmarshal(rawCoders, &coders); err != nil || len(coders) > TeamCreateMaxFollowers {
 			return TeamCreateRequest{}, errors.New("invalid team coder list")
 		}
 		request.Coders = make([]TeamCreateCoder, 0, len(coders))
@@ -187,11 +183,11 @@ func decodeTeamCreatePayload(payload string, allowEmptyMission bool) (TeamCreate
 	} else if err := decodeTeamCreateSeats(fields, &request); err != nil {
 		return TeamCreateRequest{}, err
 	}
-	if !teamCreateNamePattern.MatchString(request.Name) || request.Name == "collab" || fsq.BaseOwnsDirName(request.Name) || len(request.Name) > newTeamNameMaxBytes ||
+	if ValidateTeamName(request.Name) != nil ||
 		!newTeamAliasPattern.MatchString(request.Repository) || strings.TrimSpace(request.Repository) != request.Repository {
 		return TeamCreateRequest{}, errors.New("invalid team name or repository")
 	}
-	if len(request.Name) > newTeamNameMaxBytes || utf8.RuneCountInString(request.Mission) > newTeamMissionCharacters ||
+	if utf8.RuneCountInString(request.Mission) > newTeamMissionCharacters ||
 		!utf8.ValidString(request.Mission) || !allowEmptyMission && strings.TrimSpace(request.Mission) == "" || strings.ContainsRune(request.Mission, '\x00') {
 		return TeamCreateRequest{}, errors.New("invalid team instructions")
 	}
@@ -203,20 +199,35 @@ func decodeTeamCreatePayload(payload string, allowEmptyMission bool) (TeamCreate
 	return request, nil
 }
 
+// ValidateBrowserTeamCreateRequest keeps consultant creation on the CLI.
+// The browser form has no consultant control or authority preview.
+func ValidateBrowserTeamCreateRequest(request TeamCreateRequest) error {
+	for _, seat := range request.Seats {
+		if seat.Type == "consultant" {
+			return errors.New("the New team form cannot add consultants; use amq team new --consultant")
+		}
+	}
+	return nil
+}
+
 func decodeTeamCreateSeats(fields map[string]json.RawMessage, request *TeamCreateRequest) error {
 	rawSeats, present := fields["seats"]
 	if !present || bytes.Equal(bytes.TrimSpace(rawSeats), []byte("null")) {
 		return errors.New("schema-2 team request seats must be a list")
 	}
 	var seats []json.RawMessage
-	if err := json.Unmarshal(rawSeats, &seats); err != nil || len(seats) == 0 || len(seats) > newTeamMaxCoders+1 {
+	if err := json.Unmarshal(rawSeats, &seats); err != nil || len(seats) == 0 {
 		return errors.New("invalid schema-2 seat list")
+	}
+	if len(seats) > TeamCreateMaxFollowers+1 {
+		return fmt.Errorf("schema-2 team allows at most %d followers, including consultants", TeamCreateMaxFollowers)
 	}
 	rawLauncher, present := fields["launcher"]
 	if !present || json.Unmarshal(rawLauncher, &request.Launcher) != nil || !newTeamAliasPattern.MatchString(request.Launcher) || request.Launcher == "commands" {
 		return errors.New("invalid schema-2 launcher")
 	}
 	request.Seats = make([]TeamCreateSeat, 0, len(seats))
+	coderSeen := false
 	for i, raw := range seats {
 		seatFields, err := teamCreateObject(string(raw))
 		if err != nil || len(seatFields) != 3 {
@@ -229,15 +240,18 @@ func decodeTeamCreateSeats(fields map[string]json.RawMessage, request *TeamCreat
 				return errors.New("invalid schema-2 seat text")
 			}
 		}
-		if i > 0 && seat.Type == "consultant" {
-			return errors.New("consultant seats in a new team need the writer, which ships separately")
-		}
-		wantType := "coder"
+		validType := seat.Type == "coder" || seat.Type == "consultant"
 		if i == 0 {
-			wantType = "lead"
+			validType = seat.Type == "lead"
 		}
-		if seat.Type != wantType || seat.Harness != "claude" && seat.Harness != "codex" && seat.Harness != "pi" && seat.Harness != "agy" || !newTeamModelPattern.MatchString(seat.Model) {
+		if !validType || seat.Harness != "claude" && seat.Harness != "codex" && seat.Harness != "pi" && seat.Harness != "agy" || !newTeamModelPattern.MatchString(seat.Model) {
 			return errors.New("invalid schema-2 seat")
+		}
+		if seat.Type == "coder" {
+			coderSeen = true
+		}
+		if seat.Type == "consultant" && coderSeen {
+			return errors.New("schema-2 seats must be ordered lead, consultants, then coders")
 		}
 		request.Seats = append(request.Seats, seat)
 	}

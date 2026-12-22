@@ -38,6 +38,15 @@ Configuration reloads on refresh; a refused edit keeps the last good value.
 The project identity is fixed at start. Ctrl-C or SIGTERM stops the view.
 `
 
+func liveOwnerWriteRefusal(store board.Store, env board.Env) func() (string, bool) {
+	return func() (string, bool) {
+		if notice := ownerAnswerNotice(env); notice != "" {
+			return notice, true
+		}
+		return boardOwnerWriteRefusalWithEnv(store, env)
+	}
+}
+
 func runServe(args []string) int {
 	flags := flag.NewFlagSet("amq-board serve", flag.ContinueOnError)
 	log := boardServeLog(os.Stderr)
@@ -99,29 +108,27 @@ func runServe(args []string) int {
 		_, _ = fmt.Fprintln(log, "amq-board:", err)
 		return exitcode.GetExitCode(err)
 	}
-	initial, err := store.ReadView(ctx)
+	project, err := store.ReadProjectID(ctx)
 	if err != nil {
 		_, _ = fmt.Fprintln(log, "amq-board:", err)
-		return exitGeneral
+		return exitcode.GetExitCode(err)
 	}
-	store.ProjectID = initial.ProjectID
-	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial, memo: board.NewRequestMemo(), history: readHistoryViewStore}
+	store.ProjectID = project
+	cache := &serveSnapshot{store: &store, now: time.Now, history: readHistoryViewStore, retroDir: dir, retroRunner: execRunner{amqExe: amq}}
 	passkeyStore := passkey.KeychainStore(passkeyProfile(store.BaseRoot, store.BaseRootID))
 	passkeyStatus, signoffKey := passkey.ReadStatusWithKey(ctx, passkeyStore)
-	host, signoffReason := "", ""
+	host := ""
 	build := serveBuilder(cache, time.Now, logf, stop)
 	live := &board.Live{
-		Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: logf, Ctx: ctx,
-		Build: func(ctx context.Context, cfg board.FileConfig, force bool) board.Model {
-			model := build(ctx, cfg, force)
+		StoreDir: store.Dir,
+		Load:     func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: logf, Ctx: ctx,
+		Build: func(ctx context.Context, cfg board.FileConfig) board.Model {
+			model := build(ctx, cfg)
 			status := passkeyStatus
 			model.Passkey = &status
-			if signoffReason != "" {
-				board.SetSignoffUnavailable(&model, signoffReason)
-			}
 			return model
 		},
-		ReadyBytes: cache.ready, RequestAcquire: requestFromServe(cache),
+		ReadyBytes: cache.ready,
 	}
 	live.AnswerNotice = ownerAnswerNotice(pinned)
 	if live.AnswerNotice != "" {
@@ -140,6 +147,16 @@ func runServe(args []string) int {
 	live.Submit = ownerAnswerWithTeamAuthority(ctx, store, pinned, browserTeams)
 	live.TeamCreateDigest = func(ctx context.Context, q board.AnswerRequest, credentialID string) (string, error) {
 		return browserTeams.signoffDigest(ctx, store, pinned, q, credentialID)
+	}
+	live.OwnerWriteRefusal = liveOwnerWriteRefusal(store, pinned)
+	live.RetroRun = func(ctx context.Context) (bool, error) {
+		scheduler := newProductionRetroScheduler(store, dir, execRunner{amqExe: amq})
+		cache.copyRetroConfig(scheduler)
+		_, attempted, err := scheduler.RunNow(ctx, time.Now(), time.Local)
+		cache.mu.Lock()
+		cache.bucket = -1
+		cache.mu.Unlock()
+		return attempted, err
 	}
 	live.PermlearnDigest = func(ctx context.Context, q board.AnswerRequest, credentialID string) (string, error) {
 		state, err := store.ReadContext(ctx)
@@ -250,10 +267,10 @@ func runServe(args []string) int {
 		}
 	}
 	if v6 == nil {
-		signoffReason = board.SignoffIPv4OnlyReason
+		live.SignoffReason = board.SignoffIPv4OnlyReason
 	}
 	live.ReadRequests()
-	live.Refresh(ctx, false)
+	live.Refresh(ctx)
 	if ctx.Err() != nil {
 		return 0
 	}

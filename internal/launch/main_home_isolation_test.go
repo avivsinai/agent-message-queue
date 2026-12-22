@@ -12,6 +12,11 @@ import (
 // override; the home-isolation regression test compares against it.
 var testRealHome string
 
+// launchIsolatedHomeEnv records the fake home created by the parent TestMain
+// so re-exec'd helper subprocesses only skip TestMain isolation when they
+// actually inherited that isolated HOME.
+const launchIsolatedHomeEnv = "AMQ_LAUNCH_TEST_ISOLATED_HOME"
+
 // TestMain isolates HOME for the whole package run (issue #988). The tmux
 // backend tests spawn real `tmux new-session` shells; a spawned login shell
 // inherits the test process environment and writes its history file into
@@ -31,6 +36,18 @@ var testRealHome string
 // --inject-via ancestor check refuses group/world-writable ancestors and
 // os.TempDir() is /tmp (mode 1777) on Linux CI runners.
 func TestMain(m *testing.M) {
+	// Helper subprocesses re-exec'd by tests must inherit the parent's isolated
+	// HOME rather than creating a nested home or writing to captured stderr.
+	// Refuse if the parent did not export a matching isolated home so setting
+	// AMQ_TEST_HELPER_LIVE=1 in a shell can never bypass home isolation.
+	if os.Getenv("AMQ_TEST_HELPER_LIVE") == "1" {
+		isolated := os.Getenv(launchIsolatedHomeEnv)
+		if isolated == "" || os.Getenv("HOME") != isolated {
+			_, _ = fmt.Fprintf(os.Stderr, "launch test helper: %s must be set and equal HOME\n", launchIsolatedHomeEnv)
+			os.Exit(1)
+		}
+		os.Exit(m.Run())
+	}
 	realHome, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(realHome) == "" {
 		_, _ = fmt.Fprintf(os.Stderr, "resolve real home directory for test isolation: %v\n", err)
@@ -71,6 +88,7 @@ func TestMain(m *testing.M) {
 	}
 	for _, env := range []struct{ key, value string }{
 		{"HOME", fakeHome},
+		{launchIsolatedHomeEnv, fakeHome},
 		{"USERPROFILE", fakeHome},
 		{"HOMEDRIVE", filepath.VolumeName(fakeHome)},
 		{"HOMEPATH", strings.TrimPrefix(fakeHome, filepath.VolumeName(fakeHome))},

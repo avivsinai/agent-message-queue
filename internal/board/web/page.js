@@ -11,14 +11,16 @@
   var serverViews = {};
   views.forEach(function (view) { serverViews[view.dataset.view] = view.cloneNode(true); });
   var links = Array.prototype.slice.call(document.querySelectorAll("[data-view-link]"));
-  var secondary = document.querySelector(".secondary-nav");
-  var wide = window.matchMedia("(min-width: 960px)");
+  var app = document.getElementById("app");
+  var menuButton = document.getElementById("menu-btn");
+  var desktop = window.matchMedia("(min-width: 861px)");
   var snapshot = {};
   try { snapshot = JSON.parse(document.getElementById("model").textContent); } catch (e) { /* the server still renders every record */ }
   var storageKey = "amq-board-ui:" + (snapshot.dir || "");
   var saved = {};
   try { saved = JSON.parse(window.sessionStorage.getItem(storageKey) || "{}"); } catch (e) { /* storage is optional */ }
   var current;
+  var showNewTeamFolders = function () {};
   var keyboardNav = false;
   document.addEventListener("keydown", function (event) {
     if ((event.key === "Enter" || event.key === " ") && event.target && event.target.closest && event.target.closest("a")) {
@@ -146,7 +148,96 @@
     var list = view.querySelector(".work-list");
     if (list) { list.hidden = !!query && matched === 0; }
   }
-  // A fragment names a view (#view-inbox) or a record inside one, such as
+  var inboxFilter = "all";
+  function applyInboxFilter(view, kind) {
+    if (!view) { return; }
+    var buttons = Array.prototype.slice.call(view.querySelectorAll("[data-inbox-filter]"));
+    var valid = buttons.some(function (button) { return button.dataset.inboxFilter === kind; });
+    inboxFilter = valid ? kind : "all";
+    var bar = view.querySelector("[data-inbox-filters]");
+    if (bar) { bar.hidden = false; }
+    buttons.forEach(function (button) { button.setAttribute("aria-pressed", String(button.dataset.inboxFilter === inboxFilter)); });
+    var shown = 0;
+    var current = view.querySelector("[data-inbox-current]") || view;
+    Array.prototype.forEach.call(current.querySelectorAll("[data-inbox-kind]"), function (row) {
+      var visible = inboxFilter === "all" ? row.dataset.inboxBeyondLimit !== "true" : row.dataset.inboxKind === inboxFilter;
+      row.hidden = !visible;
+      if (visible) { shown++; }
+    });
+    var empty = view.querySelector("[data-inbox-filter-empty]");
+    if (empty) { empty.hidden = shown !== 0; }
+    var more = view.querySelector("[data-inbox-more]");
+    if (more) { more.hidden = inboxFilter !== "all"; }
+  }
+  function syncInboxTabs(view) {
+    if (!view || view.dataset.view !== "inbox") { return; }
+    var requested = "";
+    try { requested = decodeURIComponent(window.location.hash); } catch (e) { /* Waiting is the safe route. */ }
+    var selected = {"#inbox/mail":"mail", "#inbox/answered":"answered", "#inbox/between":"between"}[requested] || "waiting";
+    Array.prototype.forEach.call(view.querySelectorAll("[data-inbox-panel]"), function (panel) { panel.hidden = panel.dataset.inboxPanel !== selected; });
+    Array.prototype.forEach.call(view.querySelectorAll("[data-inbox-tab]"), function (tab) {
+      if (tab.dataset.inboxTab === selected) { tab.setAttribute("aria-current", "page"); }
+      else { tab.removeAttribute("aria-current"); }
+    });
+    applyInboxFilter(view, inboxFilter);
+  }
+  function syncWorkTabs(view) {
+    if (!view || view.dataset.view !== "work") { return; }
+    var requested = "";
+    try { requested = decodeURIComponent(window.location.hash); } catch (e) { /* Board is the safe route. */ }
+    var selected = {"#work/done":"done", "#work/retro":"retro"}[requested] || "board";
+    Array.prototype.forEach.call(view.querySelectorAll("[data-work-panel]"), function (panel) { panel.hidden = panel.dataset.workPanel !== selected; });
+    Array.prototype.forEach.call(view.querySelectorAll("[data-work-tab]"), function (tab) {
+      if (tab.dataset.workTab === selected) { tab.setAttribute("aria-current", "page"); }
+      else { tab.removeAttribute("aria-current"); }
+    });
+  }
+  var permissionFilter = "all";
+  function applyPermissionFilter(view, kind) {
+    if (!view || view.dataset.view !== "rules") { return; }
+    var bar = view.querySelector("[data-permission-filters]");
+    if (!bar) { return; }
+    var buttons = Array.prototype.slice.call(bar.querySelectorAll("[data-permission-filter]"));
+    var valid = buttons.some(function (button) { return button.dataset.permissionFilter === kind; });
+    permissionFilter = valid ? kind : "all";
+    bar.hidden = false;
+    buttons.forEach(function (button) { button.setAttribute("aria-pressed", String(button.dataset.permissionFilter === permissionFilter)); });
+    var shown = 0;
+    Array.prototype.forEach.call(view.querySelectorAll("[data-permission-kind]"), function (row) {
+      var visible = permissionFilter === "all" || row.dataset.permissionKind === permissionFilter;
+      row.hidden = !visible;
+      if (visible) { shown++; }
+    });
+    var empty = view.querySelector("[data-permission-empty]");
+    if (empty) { empty.hidden = shown !== 0; }
+  }
+  async function runRetro(button) {
+    var view = button.closest(".view"), result = view.querySelector("[data-retro-result]");
+    button.disabled = true; button.textContent = "Running…";
+    if (result) { result.textContent = ""; }
+    try {
+      var response = await fetch("retro/run", {method:"POST", headers:{"Content-Type":"application/json", "X-AMQ-Write-Token":view.dataset.writeToken}, body:"{}"});
+      var body = await response.json();
+      if (result) { result.textContent = body.reason || (response.ok ? "Retro run complete." : "Retro run failed."); }
+    } catch (error) {
+      if (result) { result.textContent = "Retro run could not be reached."; }
+    } finally {
+      button.disabled = false; button.textContent = "Run now";
+      check(false);
+    }
+  }
+  document.addEventListener("click", function (event) {
+    var retro = event.target.closest && event.target.closest("[data-retro-run]");
+    if (retro) { event.preventDefault(); runRetro(retro); return; }
+    var permission = event.target.closest && event.target.closest("[data-permission-filter]");
+    if (permission) { event.preventDefault(); applyPermissionFilter(permission.closest(".view"), permission.dataset.permissionFilter); return; }
+    var button = event.target.closest && event.target.closest("[data-inbox-filter]");
+    if (!button) { return; }
+    var view = button.closest(".view-inbox");
+    if (view) { event.preventDefault(); applyInboxFilter(view, button.dataset.inboxFilter); }
+  });
+
+  // A fragment names a view (#inbox) or a record inside one, such as
   // an Inbox item the Needs-you attention line links to; a record opens its view.
   function hashTarget() {
     var id = "";
@@ -155,27 +246,33 @@
     return node && !node.matches(".view") && node.closest(".view") ? node : null;
   }
   function selectView(focus, preserveScroll) {
-    var requested = window.location.hash.replace(/^#view-/, "");
+    var requested = "";
+    try { requested = decodeURIComponent(window.location.hash.slice(1)); } catch (e) { /* use the default view */ }
     var target = hashTarget();
     var teamRequested = false;
     try { teamRequested = decodeURIComponent(window.location.hash).indexOf("#team/") === 0; } catch (e) {}
-    var chosen = target ? target.closest(".view") : views.find(function (view) { return view.dataset.view === requested || (teamRequested && view.dataset.view === "team"); });
+    var chosen = target ? target.closest(".view") : views.find(function (view) { return view.dataset.view === requested || (teamRequested && view.dataset.view === "teams"); });
     if (!chosen) { chosen = views.find(function (view) { return view.dataset.view === saved.view; }); }
     if (!chosen) { chosen = views.find(function (view) { return view.dataset.view === document.body.dataset.defaultView; }) || views[0]; }
     if (!chosen) { return; }
     current = chosen.dataset.view;
     root.setAttribute("data-view", current);
+    var content = document.getElementById("content");
+    if (content) { content.classList.toggle("is-wide", current === "teams" || current === "work"); }
     views.forEach(function (view) { view.hidden = view !== chosen; });
-    if (current === "team" && typeof window.amqRestoreTeamChat === "function") { window.amqRestoreTeamChat(chosen); }
+    if (current === "inbox") { syncInboxTabs(chosen); }
+    if (current === "work") { syncWorkTabs(chosen); }
+    if (current === "rules") { applyPermissionFilter(chosen, permissionFilter); }
+    if (current === "new-team") { showNewTeamFolders(); }
+    if (current === "teams" && typeof window.amqRestoreTeamChat === "function") { window.amqRestoreTeamChat(chosen); }
     links.forEach(function (link) {
-      if (current === "team" && link.dataset.viewLink === "team") { return; }
+      if (link.closest(".team-index")) { return; }
       if (link.dataset.viewLink === current) { link.setAttribute("aria-current", "page"); }
       else { link.removeAttribute("aria-current"); }
     });
     filter(chosen);
-    placeSecondary();
     var detail = document.activeElement && document.activeElement.closest ? document.activeElement.closest("[data-team-detail]") : null;
-    var keepTeamPanelFocus = current === "team" && detail && !detail.hidden;
+    var keepTeamPanelFocus = current === "teams" && detail && !detail.hidden;
     if (keepTeamPanelFocus) { preserveScroll = true; target = null; }
     // The page decides its own scroll for every entry: a view address opens
     // at the top, a record fragment scrolls to its record. The browser
@@ -186,12 +283,14 @@
     if (target && !preserveScroll) {
       keyboardNav = false;
       // A selected Team article starts below its shared title. Scroll the
-      // view so a Projects, Roadmap, or Teams link never cuts off that title.
+      // view so a Teams link never cuts off that title.
       if (target.matches(".team-session")) { target = target.closest(".view"); }
       if (target.matches(".card-sheet")) { target.open = true; }
       var disclosure = target.closest("details");
       if (disclosure) { disclosure.open = true; }
       var title = target.querySelector("h2") || target;
+      var titleDisclosure = title.closest && title.closest("details");
+      if (titleDisclosure) { titleDisclosure.open = true; }
       target.scrollIntoView({block:"start"});
       title.tabIndex = -1; title.focus({preventScroll:true});
     } else if (focus && !preserveScroll) {
@@ -290,13 +389,14 @@
     var id = (link.getAttribute("href") || link.dataset.viewHref).slice(1);
     if (window.location.hash !== "#" + id) { history.pushState(null, "", "#" + id); }
     if (event.detail === 0) { keyboardNav = true; }
+    closeMenu(false);
     selectView(true);
   });
   window.addEventListener("popstate", function () { selectView(true); });
   window.addEventListener("hashchange", function () { selectView(true); });
   // The browser scrolls to the fragment after load, so the view opens from
   // the top once that scroll has happened.
-  window.addEventListener("load", function () { window.setTimeout(function () { if (window.location.hash === "#view-" + current) { window.scrollTo(0, 0); document.body.setAttribute("tabindex", "-1"); document.body.focus({preventScroll: true}); document.body.removeAttribute("tabindex"); } }, 0); });
+  window.addEventListener("load", function () { window.setTimeout(function () { if (window.location.hash === "#" + current) { window.scrollTo(0, 0); document.body.setAttribute("tabindex", "-1"); document.body.focus({preventScroll: true}); document.body.removeAttribute("tabindex"); } }, 0); });
   document.addEventListener("toggle", function (event) { if (event.target.matches(".item-details")) { save(); } }, true);
 
   // Include older than 14 days folds the old Older-requests view into
@@ -307,24 +407,26 @@
     filter(olderGroup.closest(".view"));
     save();
   });
-  // Desktop keeps secondary navigation persistent. Narrow screens keep a
-  // dismissible compact menu.
-  function sidebarActive() { return wide.matches; }
-  function placeSecondary() {
-    if (!secondary) { return; }
-    var inside = secondary.contains(document.activeElement);
-    secondary.open = secondary.classList.contains("settings-nav") ? secondary.open : sidebarActive();
-    if (!secondary.open && inside) { secondary.querySelector("summary").focus({preventScroll:true}); }
+  function setMenu(open) {
+    if (!app || !menuButton) { return; }
+    app.classList.toggle("nav-open", open);
+    menuButton.setAttribute("aria-expanded", String(open));
+    if (open) {
+      var first = document.querySelector("#sidebar .btn-new");
+      if (first) { first.focus(); }
+    }
   }
-  wide.addEventListener("change", placeSecondary);
-  placeSecondary();
   function closeMenu(focus) {
-    if (sidebarActive() || !secondary || !secondary.open) { return false; }
-    secondary.open = false;
-    if (focus) { secondary.querySelector("summary").focus({preventScroll:true}); }
+    if (!app || !app.classList.contains("nav-open")) { return false; }
+    setMenu(false);
+    if (focus && menuButton) { menuButton.focus({preventScroll:true}); }
     return true;
   }
-  document.addEventListener("click", function (event) { if (secondary && !secondary.contains(event.target)) { closeMenu(false); } });
+  document.addEventListener("click", function (event) {
+    if (event.target.closest("[data-menu-toggle]")) { setMenu(!app.classList.contains("nav-open")); }
+    if (event.target.closest("[data-menu-close]")) { closeMenu(true); }
+  });
+  desktop.addEventListener("change", function () { if (desktop.matches) { closeMenu(false); } });
 
   function sheets() { return Array.prototype.slice.call(document.querySelectorAll(".card-sheet[open]")); }
   function closeSheet(sheet, focus) {
@@ -340,7 +442,7 @@
   }, true);
   document.addEventListener("keydown", function (event) {
     if (event.key !== "Escape") { return; }
-    if (closeMenu(!!secondary && secondary.contains(document.activeElement))) { return; }
+    if (closeMenu(document.activeElement && document.activeElement.closest && document.activeElement.closest("#sidebar"))) { return; }
     sheets().forEach(function (sheet) { closeSheet(sheet, true); });
   });
   document.addEventListener("click", function (event) {
@@ -349,21 +451,6 @@
     if (!event.target.closest(".card-sheet")) {
       sheets().forEach(function (sheet) { closeSheet(sheet, false); });
     }
-  });
-
-  var theme = document.body.dataset.appearance || "system";
-  try { theme = window.localStorage.getItem("amq-board-appearance") || theme; } catch (e) { /* use the configured theme */ }
-  function applyTheme(value) {
-    if (value === "light" || value === "dark") { root.setAttribute("data-theme", value); }
-    else { value = "system"; root.removeAttribute("data-theme"); }
-    var appearance = document.getElementById("appearance");
-    if (appearance) { appearance.value = value; }
-  }
-  applyTheme(theme);
-  document.addEventListener("change", function (event) {
-    if (!event.target.matches("#appearance")) { return; }
-    applyTheme(event.target.value);
-    try { window.localStorage.setItem("amq-board-appearance", event.target.value); } catch (e) { /* theme still applies to this view */ }
   });
 
   function manualCopy(button, command) {
@@ -420,23 +507,13 @@
     field.value = command; button.setAttribute("data-command", command); button.disabled = false;
   });
 
-  var timeNode = document.querySelector(".mast-gen time");
-  var ageNode = document.getElementById("page-age");
-  var sidebarAgeNode = document.getElementById("sidebar-page-age");
+  var timeNode = document.getElementById("live-time");
   var publishedAt = timeNode ? Date.parse(timeNode.dateTime) : NaN;
   var confirmedAt = timeNode && timeNode.dataset.confirmed ? Date.parse(timeNode.dataset.confirmed) : publishedAt;
   var staleNode = document.querySelector(".snapshot-stale");
   var freshnessNode = document.getElementById("freshness-window");
   // No bound from the server means no client timer: the page must not guess one.
   var freshnessWindow = freshnessNode ? Number(freshnessNode.textContent) : Infinity;
-  function syncStaleOffset() {
-    var height = sidebarAgeNode && staleNode && !staleNode.hidden ? staleNode.getBoundingClientRect().height : 0;
-    root.style.setProperty("--snapshot-offset", height + "px");
-  }
-  if (staleNode && sidebarAgeNode) {
-    window.addEventListener("resize", syncStaleOffset);
-    if ("ResizeObserver" in window) { new ResizeObserver(syncStaleOffset).observe(staleNode); }
-  }
   function ageText(milliseconds) {
     var seconds = Math.floor(milliseconds / 1000);
     if (seconds < 60) { return seconds + "s"; }
@@ -447,67 +524,253 @@
     return Math.floor(hours / 24) + "d";
   }
   function tick() {
-    if (!ageNode || isNaN(publishedAt)) { return; }
+    if (!timeNode || isNaN(publishedAt)) { return; }
     var publishedSeconds = Math.max(0, Date.now() - publishedAt) / 1000;
     var seconds = Math.max(0, Date.now() - confirmedAt) / 1000;
     var old = seconds > freshnessWindow;
-    // This one class selects the template's whole current or stale
-    // drawing. The timer owns no floor, station, health or age element.
     document.documentElement.classList.toggle("is-stale-snapshot", old);
-    if (!old) { ageNode.textContent = " (" + (publishedSeconds < 60 ? "just now" : ageText(publishedSeconds * 1000) + " ago") + ")"; }
-    if (sidebarAgeNode) { sidebarAgeNode.textContent = ageNode.textContent; }
-    if (!staleNode) { return; }
-    staleNode.hidden = !old;
-    staleNode.textContent = old ? "STALE: published " + ageText(publishedSeconds * 1000) + " ago (" + timeNode.dateTime + "). Every number below is from then. Run amq-board sync." : "";
-    syncStaleOffset();
+    if (staleNode) {
+      staleNode.hidden = !old;
+      staleNode.textContent = old ? "STALE: published " + ageText(publishedSeconds * 1000) + " ago (" + timeNode.dateTime + "). Every number below is from then. Run amq-board sync." : "";
+    }
+    syncLiveStatus();
   }
-  syncStaleOffset(); tick(); window.setInterval(tick, 30000);
+  tick(); window.setInterval(tick, 30000);
   function initializeNewTeam() {
-    var page = document.getElementById("view-newteam");
+    var page = document.getElementById("new-team");
     if (!page) { return; }
     var config = snapshot.newteam;
     if (!config || !config.available) { return; }
+    var namePattern = new RegExp(config.name_pattern);
     var nameField = document.getElementById("newteam-name");
     var missionField = document.getElementById("newteam-mission");
     var missionCount = page.querySelector("[data-new-team-mission-count]");
+    var leadHarness = document.getElementById("newteam-lead-harness");
+    var leadModel = document.getElementById("newteam-lead-model");
+    var launcherField = document.getElementById("newteam-launcher");
     var repoField = document.getElementById("newteam-repo");
     var rows = page.querySelector("[data-new-team-coders]");
     var add = page.querySelector(".newteam-add");
+    // A removed coder leaves no field behind, so the number of coders is a field of its own.
+    var coderCount = document.createElement("input");
+    coderCount.type = "text"; coderCount.autocomplete = "off"; coderCount.hidden = true; coderCount.setAttribute("aria-hidden", "true");
+    rows.after(coderCount);
     var start = page.querySelector("[data-new-team-start]");
     var result = page.querySelector(".newteam-result");
-    var key = storageKey + ":newteam:v1";
+    var key = storageKey + ":newteam:v2";
     var pending = false;
     var pendingChoice = null;
+    var prepared = null;
 
     function repository(name) {
       return (config.repositories || []).find(function (repo) { return repo.name === name; });
     }
+    var folderRecent = [], folderRequest = 0, folderCompletion;
+    var folderState = {path:"~", parent:"", folders:[], selection:"", truncated:false};
+    function folderError(text) {
+      var node = page.querySelector("[data-folder-error]");
+      node.textContent = text; node.hidden = !text;
+    }
+    function folderLabel(path) {
+      if (path === "~") { return "Home"; }
+      var parts = path.split("/"); return parts[parts.length - 1] || path;
+    }
+    function folderShellPart(value) {
+      if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(value)) { return value; }
+      return "'" + value.replace(/'/g, "'\\''") + "'";
+    }
+    function folderShellPath(path) {
+      if (path === "~") { return "~"; }
+      if (path.indexOf("~/") === 0) { return "~/" + folderShellPart(path.slice(2)); }
+      return folderShellPart(path);
+    }
+    function showFolderGuidance(alias, path) {
+      var guidance = page.querySelector("[data-folder-guidance]");
+      guidance.hidden = !!alias;
+      var example = (config.repositories || []).find(function (repo) {
+        var entry = catalog(repo, repo.harness);
+        return entry && entry.models.length;
+      });
+      var models = example ? catalog(example, example.harness).models : [];
+      var modelFlags = models.length ? " --model " + folderShellPart(models[0].alias + "=" + models[0].id) + " --default-coder " + folderShellPart(models[0].alias) : "";
+      page.querySelector("[data-folder-root-command]").value = alias ? "" : "amq-board team roots add " + folderShellPath(path) + " --name my-repo --harness " + folderShellPart(example ? example.harness : "claude") + " --launcher tmux" + modelFlags;
+    }
+    function catalog(repo, harness) {
+      return repo && (repo.harnesses || []).find(function (entry) { return entry.harness === harness; });
+    }
+    function fillModels(select, repo, harness, selected) {
+      select.replaceChildren();
+      var entry = catalog(repo, harness), models = entry && entry.models || [];
+      var found = models.some(function (model) { return model.id === selected; });
+      var prompt = document.createElement("option");
+      prompt.value = ""; prompt.textContent = "Choose a model"; prompt.selected = !found;
+      select.appendChild(prompt);
+      models.forEach(function (model) {
+        var option = document.createElement("option");
+        option.value = model.id; option.textContent = model.alias + " · " + model.id;
+        option.selected = model.id === selected;
+        select.appendChild(option);
+      });
+    }
+    function fillHarnesses(select, repo, selected) {
+      select.replaceChildren();
+      (repo.harnesses || []).forEach(function (entry) {
+        var option = document.createElement("option");
+        option.value = entry.harness; option.textContent = entry.harness; option.selected = entry.harness === selected;
+        select.appendChild(option);
+      });
+    }
+    function fillLaunchers(repo, selected) {
+      launcherField.replaceChildren();
+      (repo.launchers || []).forEach(function (launcher) {
+        var option = document.createElement("option");
+        option.value = launcher; option.textContent = launcher; option.selected = launcher === selected;
+        launcherField.appendChild(option);
+      });
+      launcherField.value = (repo.launchers || []).includes(selected) ? selected : (repo.launchers || [])[0] || "";
+    }
+    function renderLead() {
+      var repo = repository(repoField.value);
+      if (!repo) { return; }
+      fillHarnesses(leadHarness, repo, repo.harness);
+      fillModels(leadModel, repo, leadHarness.value, repo.lead_model);
+    }
+    function renderRepository(repo) {
+      if (!repo) { return; }
+      repoField.value = repo.name;
+      renderRows(repo, repo.default_coders || []);
+      renderLead();
+      fillLaunchers(repo, (repo.launchers || [])[0] || "");
+    }
+    function checkFolder() {
+      page.querySelectorAll("[data-new-team-repository]").forEach(function (radio) { radio.checked = radio.value === repoField.value; });
+    }
+    function filterFolders() {
+      var query = page.querySelector("[data-folder-search]").value.trim().toLowerCase(), shown = 0;
+      page.querySelectorAll("[data-folder-option]").forEach(function (row) {
+        row.hidden = !!query && row.textContent.toLowerCase().indexOf(query) < 0;
+        if (!row.hidden) { shown++; }
+      });
+      page.querySelector("[data-folder-none]").hidden = shown !== 0;
+    }
+    function renderRecent(entries) {
+      folderRecent = entries;
+      var list = page.querySelector("[data-folder-recent]");
+      list.replaceChildren();
+      entries.forEach(function (entry) {
+        var alias = repository(entry.name) ? entry.name : "";
+        var label = document.createElement("label"); label.className = "folder-opt"; label.dataset.folderOption = "";
+        var radio = document.createElement("input");
+        radio.type = "radio"; radio.autocomplete = "off"; radio.name = "newteam-folder"; radio.value = alias || entry.path || "";
+        radio.disabled = pending || !!pendingChoice || (!alias && !entry.path);
+        if (alias) { radio.dataset.newTeamRepository = alias; } else if (entry.path) { radio.dataset.folderCustom = entry.path; }
+        radio.defaultChecked = !!alias && alias === config.repositories[0].name;
+        radio.checked = !!alias && alias === repoField.value;
+        var name = document.createElement("span"); name.className = "folder-name"; name.textContent = entry.name || folderLabel(entry.path || "");
+        label.appendChild(radio); label.appendChild(name);
+        if (entry.git === true) { var git = document.createElement("span"); git.className = "git"; git.textContent = "Git"; label.appendChild(git); }
+        if (entry.path || entry.why) {
+          var path = document.createElement("span"); path.className = "folder-path"; path.textContent = entry.path || "";
+          if (entry.why) { var why = document.createElement("span"); why.className = "folder-why"; why.textContent = entry.why; path.appendChild(why); }
+          label.appendChild(path);
+        }
+        list.appendChild(label);
+      });
+      filterFolders();
+    }
+    function renderFolderBrowser(preserveInput) {
+      var crumbs = page.querySelector("[data-folder-crumbs]"); crumbs.replaceChildren();
+      var parts = folderState.path === "~" ? [] : folderState.path.slice(2).split("/");
+      parts.unshift("");
+      parts.forEach(function (part, index) {
+        var item = document.createElement("li"), label = index === 0 ? "Home" : part;
+        var current = index === parts.length - 1;
+        if (current) { var text = document.createElement("span"); text.setAttribute("aria-current", "location"); text.textContent = label; item.appendChild(text); }
+        else {
+          var button = document.createElement("button"); button.type = "button"; button.className = "linkish"; button.textContent = label;
+          button.dataset.folderPath = index === 0 ? "~" : "~/" + parts.slice(1, index + 1).join("/");
+          item.appendChild(button);
+        }
+        crumbs.appendChild(item);
+      });
+      var list = page.querySelector("[data-folder-list]"); list.replaceChildren();
+      folderState.folders.forEach(function (entry) {
+        var item = document.createElement("li"), label = document.createElement("label"); label.className = "frow";
+        var radio = document.createElement("input"); radio.type = "radio"; radio.autocomplete = "off"; radio.name = "newteam-browse-folder"; radio.value = entry.path;
+        radio.dataset.folderBrowseSelect = entry.path; radio.checked = entry.path === folderState.selection; radio.disabled = pending || !!pendingChoice;
+        var icon = document.createElement("span"); icon.className = "ficon"; icon.setAttribute("aria-hidden", "true");
+        var name = document.createElement("span"); name.className = "fname"; name.textContent = entry.name;
+        label.appendChild(radio); label.appendChild(icon); label.appendChild(name);
+        if (entry.git === true) { var git = document.createElement("span"); git.className = "git"; git.textContent = "Git"; label.appendChild(git); }
+        item.appendChild(label); list.appendChild(item);
+      });
+      if (!folderState.folders.length) { var empty = document.createElement("li"); empty.className = "picker-none"; empty.textContent = "No folders inside this one."; list.appendChild(empty); }
+      page.querySelector("[data-folder-up]").disabled = !folderState.parent;
+      page.querySelector("[data-folder-open]").disabled = !folderState.selection;
+      page.querySelector("[data-folder-use]").textContent = "Use " + folderLabel(folderState.selection || folderState.path);
+      page.querySelector("[data-folder-truncated]").hidden = !folderState.truncated;
+      var pathInput = page.querySelector("[data-folder-path-input]");
+      if (page.querySelector("[data-folder-browser]").hidden) { pathInput.defaultValue = folderState.path; }
+      if (!preserveInput) { pathInput.value = folderState.path; }
+    }
+    async function loadFolders(path, prefix, preserveInput) {
+      var request = ++folderRequest;
+      folderError("");
+      try {
+        var response = await fetch("folders?path=" + encodeURIComponent(path) + "&prefix=" + encodeURIComponent(prefix || ""), {headers:{"X-AMQ-Write-Token":page.dataset.writeToken}});
+        var reply = await response.json().catch(function () { return null; });
+        if (request !== folderRequest) { return; }
+        if (!response.ok || !reply || typeof reply.path !== "string" || !Array.isArray(reply.folders)) { throw new Error("folder read failed"); }
+        folderState.path = reply.path; folderState.parent = typeof reply.parent === "string" ? reply.parent : "";
+        folderState.selection = ""; folderState.truncated = reply.truncated === true;
+        folderState.folders = reply.folders.filter(function (entry) { return entry && typeof entry.name === "string" && typeof entry.path === "string"; });
+        if (!prefix && Array.isArray(reply.repositories)) { renderRecent(reply.repositories.filter(function (entry) { return entry && typeof entry.name === "string"; })); }
+        renderFolderBrowser(preserveInput);
+      } catch (_) {
+        if (request === folderRequest) { folderError("Folders could not be read. Check the path and try again."); }
+      }
+    }
+    function closeFolderBrowser(focus) {
+      ++folderRequest;
+      page.querySelector("[data-folder-browser]").hidden = true;
+      folderState.selection = ""; renderFolderBrowser(false);
+      page.querySelector("[data-folder-browse]").setAttribute("aria-expanded", "false");
+      if (focus) { page.querySelector("[data-folder-browse]").focus({preventScroll:true}); }
+    }
+    function chooseFolder(path) {
+      var recent = folderRecent.find(function (entry) { return entry.path === path && repository(entry.name); });
+      var alias = recent ? recent.name : "";
+      repoField.value = alias;
+      showFolderGuidance(alias, path);
+      if (alias) { renderRepository(repository(alias)); }
+      closeFolderBrowser(false); update(true);
+      var selected = Array.prototype.slice.call(page.querySelectorAll("[data-new-team-repository]")).find(function (radio) { return radio.value === alias; });
+      if (selected) { selected.checked = true; selected.focus({preventScroll:true}); }
+      else { page.querySelector("[data-folder-browse]").focus({preventScroll:true}); }
+    }
     function readStore() {
       try {
         var value = JSON.parse(window.sessionStorage.getItem(key) || "{}");
-        return {working:value.working || null, attempts:Array.isArray(value.attempts) ? value.attempts : []};
+        // An older version also saved its untouched defaults; only the owner's text makes that form a draft.
+        var older = value.working && (value.working.name || value.working.mission) ? value.working : null;
+        return {working:value.draft || older, attempts:Array.isArray(value.attempts) ? value.attempts : []};
       } catch (e) { return {working:null, attempts:[]}; }
     }
     function writeStore(working, attempts) {
-      try { window.sessionStorage.setItem(key, JSON.stringify({working:working, attempts:attempts.slice(-8)})); } catch (e) { /* tab storage is optional */ }
+      try { window.sessionStorage.setItem(key, JSON.stringify({draft:working, attempts:attempts.slice(-8)})); } catch (e) { /* tab storage is optional */ }
     }
-    function modelSelect(repo, selected, number) {
+    function modelSelect(repo, selected, number, harness) {
       var select = document.createElement("select");
-      select.className = "newteam-coder-select";
+      select.className = "newteam-coder-select"; select.autocomplete = "off";
       select.setAttribute("aria-label", "Model of coder " + number);
-      repo.models.forEach(function (model) {
-        var option = document.createElement("option");
-        option.value = model.alias;
-        option.textContent = model.alias + " · " + model.id;
-        if (model.alias === selected) { option.selected = true; }
-        select.appendChild(option);
-      });
+      fillModels(select, repo, harness, selected);
       return select;
     }
     function numberRows() {
       Array.prototype.slice.call(rows.querySelectorAll(".newteam-coder")).forEach(function (row, index) {
         var number = index + 1;
         row.querySelector(".newteam-coder-name").textContent = "Coder " + number;
+        row.querySelector(".newteam-seat-harness").setAttribute("aria-label", "Provider of coder " + number);
         row.querySelector(".newteam-coder-select").setAttribute("aria-label", "Model of coder " + number);
         row.querySelector(".newteam-remove").setAttribute("aria-label", "Remove coder " + number);
       });
@@ -522,50 +785,120 @@
         empty.textContent = "No coders: the team lead works alone.";
         rows.appendChild(empty);
       }
-      add.disabled = !!pendingChoice || count >= config.max_coders;
+      add.disabled = pending || !!pendingChoice || count >= config.max_coders;
     }
-    function appendRow(repo, alias, focus) {
+    function appendRow(repo, model, focus, harness) {
       var current = rows.querySelectorAll(".newteam-coder");
       if (current.length >= config.max_coders) { return; }
       var number = current.length + 1;
+      harness = harness || repo.harness;
       var row = document.createElement("div");
       row.className = "newteam-coder";
       var label = document.createElement("span");
-      label.className = "newteam-coder-name";
-      label.textContent = "Coder " + number;
-      var select = modelSelect(repo, alias, number);
+      label.className = "newteam-coder-name"; label.textContent = "Coder " + number;
+      var harnessSelect = document.createElement("select");
+      harnessSelect.className = "newteam-seat-harness"; harnessSelect.autocomplete = "off"; harnessSelect.setAttribute("aria-label", "Provider of coder " + number);
+      repo.harnesses.forEach(function (entry) {
+        var option = document.createElement("option"); option.value = entry.harness; option.textContent = entry.harness; option.selected = entry.harness === harness;
+        harnessSelect.appendChild(option);
+      });
+      var select = modelSelect(repo, model, number, harness);
       var remove = document.createElement("button");
-      remove.type = "button"; remove.className = "newteam-remove"; remove.textContent = "×";
+      remove.type = "button"; remove.className = "btn small newteam-remove"; remove.textContent = "×";
       remove.setAttribute("aria-label", "Remove coder " + number);
-      row.appendChild(label); row.appendChild(select); row.appendChild(remove);
+      row.appendChild(label); row.appendChild(harnessSelect); row.appendChild(select); row.appendChild(remove);
       rows.appendChild(row);
-      if (focus) { select.focus({preventScroll:true}); }
+      if (focus) { harnessSelect.focus({preventScroll:true}); }
+    }
+    function coderModel(repo, alias) {
+      var entry = catalog(repo, repo.harness);
+      var model = entry && entry.models.find(function (item) { return item.alias === alias; });
+      return model ? model.id : repo.lead_model;
     }
     function renderRows(repo, aliases) {
       rows.replaceChildren();
       var empty = document.createElement("p");
       empty.className = "newteam-none"; empty.textContent = "No coders: the team lead works alone.";
       rows.appendChild(empty);
-      aliases.slice(0, config.max_coders).forEach(function (alias) { appendRow(repo, alias, false); });
+      aliases.slice(0, config.max_coders).forEach(function (alias) { appendRow(repo, coderModel(repo, alias), false, repo.harness); });
       updateEmpty();
     }
-    function aliases() {
-      return Array.prototype.slice.call(rows.querySelectorAll(".newteam-coder-select")).map(function (select) { return select.value; });
+    function renderSavedSeats(repo, savedSeats) {
+      if (!Array.isArray(savedSeats) || !savedSeats.length || savedSeats[0].type !== "lead" || !catalog(repo, savedSeats[0].harness)) { return false; }
+      leadHarness.value = savedSeats[0].harness;
+      fillModels(leadModel, repo, leadHarness.value, savedSeats[0].model);
+      rows.replaceChildren();
+      var empty = document.createElement("p");
+      empty.className = "newteam-none"; empty.textContent = "No coders: the team lead works alone.";
+      rows.appendChild(empty);
+      savedSeats.slice(1, config.max_coders + 1).forEach(function (seat) {
+        if (seat.type === "coder" && catalog(repo, seat.harness)) { appendRow(repo, seat.model, false, seat.harness); }
+      });
+      updateEmpty();
+      return true;
+    }
+    function seats() {
+      var result = [{type:"lead", harness:leadHarness.value, model:leadModel.value}];
+      Array.prototype.slice.call(rows.querySelectorAll(".newteam-coder")).forEach(function (row) {
+        result.push({type:"coder", harness:row.querySelector(".newteam-seat-harness").value, model:row.querySelector(".newteam-coder-select").value});
+      });
+      return result;
     }
     function draft() {
-      return {name:nameField.value.trim(), repository:repoField.value, mission:missionField.value, coders:aliases()};
+      return {name:nameField.value.trim(), repository:repoField.value, mission:missionField.value, launcher:launcherField.value, seats:seats()};
+    }
+    function configuredDraft(repo) {
+      var coders = (repo.default_coders || []).slice(0, config.max_coders).map(function (alias) {
+        return {type:"coder", harness:repo.harness, model:coderModel(repo, alias)};
+      });
+      return {name:"", repository:repo.name, mission:"", launcher:(repo.launchers || [])[0] || "",
+        seats:[{type:"lead", harness:repo.harness, model:repo.lead_model}].concat(coders)};
+    }
+    function setSelectDefault(select, value) {
+      var index = select.selectedIndex;
+      Array.prototype.forEach.call(select.options, function (option) { option.defaultSelected = option.value === value; });
+      select.selectedIndex = index;
+    }
+    // The DOM defaults are the configured team, never the current values, so a
+    // user's choice stays a draft when it rebuilds other controls.
+    function markDefaults() {
+      setSelectDefault(repoField, config.repositories[0].name);
+      var repo = repository(repoField.value);
+      if (!repo) { return; }
+      var configured = configuredDraft(repo), coders = rows.querySelectorAll(".newteam-coder");
+      setSelectDefault(launcherField, configured.launcher);
+      setSelectDefault(leadHarness, configured.seats[0].harness);
+      setSelectDefault(leadModel, configured.seats[0].model);
+      Array.prototype.forEach.call(coders, function (row, index) {
+        var seat = configured.seats[index + 1] || {harness:"", model:""};
+        setSelectDefault(row.querySelector(".newteam-seat-harness"), seat.harness);
+        setSelectDefault(row.querySelector(".newteam-coder-select"), seat.model);
+      });
+      coderCount.defaultValue = String(configured.seats.length - 1); coderCount.value = String(coders.length);
+    }
+    function syncDraft(value) {
+      markDefaults();
+      // Only a draft is restored; an untouched form follows the configuration.
+      var untouched = signature(value) === signature(configuredDraft(config.repositories[0]));
+      writeStore(untouched ? null : value, readStore().attempts);
     }
     function signature(value) {
-      return JSON.stringify({schema_version:1, name:value.name, repository:value.repository, mission:value.mission, coders:value.coders.map(function (alias) { return {model:alias}; })});
+      return JSON.stringify({schema_version:2, name:value.name, repository:value.repository, mission:value.mission, seats:value.seats, launcher:value.launcher});
     }
     function issue(value, characters) {
-      if (!/^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(value.name) || value.name === "collab") { return value.name === "collab" ? "Choose a name other than collab, the shared root default." : "Name must use 1–40 lowercase letters, digits, or internal hyphens."; }
+      if (!namePattern.test(value.name)) { return "Name must use 1–" + config.name_max_bytes + " lowercase letters, digits, or internal hyphens."; }
+      if (Object.prototype.hasOwnProperty.call(config.reserved_names, value.name)) { return config.reserved_names[value.name]; }
       if (!repository(value.repository)) { return "Choose a configured repository."; }
       if (!value.mission.trim()) { return "Mission is required."; }
       if (characters > config.mission_max_characters) { return "Mission exceeds " + config.mission_max_characters + " characters."; }
-      if (value.coders.length > config.max_coders) { return "At most " + config.max_coders + " coders are allowed."; }
+      if (value.seats.length - 1 > config.max_coders) { return "At most " + config.max_coders + " coders are allowed."; }
       var repo = repository(value.repository);
-      if (value.coders.some(function (alias) { return !repo.models.some(function (model) { return model.alias === alias; }); })) { return "Choose a configured model for every coder."; }
+      if (!Array.isArray(repo.launchers) || repo.launchers.length === 0) { return repo.reason || "No managed launcher is configured for this repository."; }
+      if (!repo.launchers.includes(value.launcher)) { return "Choose a configured launcher."; }
+      if (value.seats.some(function (seat, index) {
+        var wrongType = index === 0 ? seat.type !== "lead" : seat.type === "lead" || !config.seat_types.includes(seat.type);
+        return wrongType || !catalog(repo, seat.harness) || !catalog(repo, seat.harness).models.some(function (model) { return model.id === seat.model; });
+      })) { return "Choose a configured type, provider, and model for every seat."; }
       return "";
     }
     function attempt(value) {
@@ -580,6 +913,7 @@
     }
     function clearAttempt(value) {
       var store = readStore(), sig = signature(value);
+      clearPrepared();
       writeStore(value, store.attempts.filter(function (record) { return record.signature !== sig; }));
     }
     function lockForm(locked) {
@@ -594,6 +928,17 @@
       pendingChoice = null; renderChoices();
       saveAttempt(value, id, true);
       showResult(text + " Inspect the saved action before retrying: " + id, true);
+    }
+    async function requestPreview(value) {
+      var response = await fetch("actions", {method:"POST", headers:{"Content-Type":"application/json", "X-AMQ-Write-Token":page.dataset.writeToken},
+        body:JSON.stringify({action:"team.create.preview", payload:signature(value)})});
+      var reply = await response.json().catch(function () { return null; });
+      return {ok:response.ok, status:response.status, reply:reply};
+    }
+    function startPayload(value) {
+      if (!prepared || prepared.request !== signature(value)) { return null; }
+      return JSON.stringify({version:1, action_id:prepared.action_id, previewed_at:prepared.previewed_at,
+        confirmation_digest:prepared.confirmation_digest, request:prepared.request});
     }
     function renderChoices() {
       var panel = page.querySelector(".newteam-decisions");
@@ -612,6 +957,16 @@
           var item = document.createElement("li");
           item.textContent = kind(choice) + ": " + reason(choice);
           notes.appendChild(item);
+          if ((choice.authority || []).length) {
+            var header = document.createElement("li");
+            header.textContent = "Authority:";
+            notes.appendChild(header);
+          }
+          (choice.authority || []).forEach(function (line) {
+            var authority = document.createElement("li");
+            authority.textContent = "  " + line;
+            notes.appendChild(authority);
+          });
         });
       }
       if (!pendingChoice) { return; }
@@ -624,7 +979,7 @@
           button.type = "button";
           button.dataset.newTeamChoiceIndex = index;
           button.dataset.newTeamDecision = decision;
-          if (decision === "abort" || decision === "deny") { button.className = "newteam-cancel-choice"; }
+          button.className = (decision === "abort" || decision === "deny") ? "btn small newteam-cancel-choice" : "btn small";
           button.textContent = kind(choice) + ": " + (labels[decision] || "A launch choice this board does not know. Update AMQ, or abort.");
           list.appendChild(button);
         });
@@ -640,6 +995,7 @@
         return choice && typeof choice.action_id === "string" && choice.action_id !== "" &&
           typeof choice.kind === "string" && choice.kind !== "" && typeof choice.reason_code === "string" && choice.reason_code !== "" &&
           Array.isArray(choice.allowed_decisions) && choice.allowed_decisions.length > 0 &&
+          (choice.authority === undefined || Array.isArray(choice.authority) && choice.authority.every(function (line) { return typeof line === "string"; })) &&
           choice.allowed_decisions.every(function (decision) { return typeof decision === "string" && decision !== ""; });
       })) { return false; }
       pendingChoice = {value:value, id:id, choices:choices};
@@ -647,12 +1003,79 @@
       showResult("Choose an offered launch decision to continue this prepared launch.", false);
       return true;
     }
-    async function requestTeam(value, id, item, option) {
-      var body = {action:"team.create", action_id:id, payload:signature(value)};
+    function startEnvelope(value) {
+      var payload = startPayload(value);
+      return payload ? {action:"team.create", action_id:prepared.action_id, payload:payload} : null;
+    }
+    async function requestStart(value, item, option) {
+      var body = startEnvelope(value);
+      if (!body) { return {ok:false, status:0, reply:null}; }
       if (item && option) { body.item = item; body.option = option; }
       var response = await fetch("actions", {method:"POST", headers:{"Content-Type":"application/json", "X-AMQ-Write-Token":page.dataset.writeToken}, body:JSON.stringify(body)});
       var reply = await response.json().catch(function () { return null; });
       return {ok:response.ok, status:response.status, reply:reply};
+    }
+    function clearPrepared() {
+      prepared = null;
+      var panel = page.querySelector("[data-new-team-preview]");
+      if (panel) { panel.hidden = true; }
+    }
+    function previewText(target, text) {
+      var node = page.querySelector(target);
+      node.textContent = text || "";
+      node.hidden = !text;
+    }
+    function showPrepared(value, reply) {
+      if (!reply || !reply.payload || reply.action_id !== reply.payload.action_id || reply.payload.request !== signature(value) ||
+        !/^A-[0-9a-f]{8}-[0-9a-f]{12}$/.test(reply.payload.action_id) || !/^[0-9a-f]{64}$/.test(reply.payload.confirmation_digest || "") ||
+        !Array.isArray(reply.payload.seats)) { return false; }
+      prepared = reply.payload;
+      previewText("[data-new-team-preview-root]", [prepared.project_root, prepared.launcher, prepared.outcome].filter(Boolean).join(" · "));
+      previewText("[data-new-team-preview-reason]", prepared.reason);
+      var authority = page.querySelector("[data-new-team-authority]");
+      authority.replaceChildren();
+      var authorityLines = prepared.authority || [];
+      authority.hidden = authorityLines.length === 0;
+      if (authorityLines.length) {
+        var header = document.createElement("p"); header.textContent = "Authority:"; authority.appendChild(header);
+      }
+      authorityLines.forEach(function (line) {
+        var item = document.createElement("p"); item.textContent = "  " + line; authority.appendChild(item);
+      });
+      var list = page.querySelector("[data-new-team-preview-seats]");
+      list.replaceChildren();
+      prepared.seats.forEach(function (seat) {
+        var card = document.createElement("article");
+        card.className = "newteam-preview-seat";
+        var heading = document.createElement("h3");
+        heading.textContent = seat.type + " · " + seat.handle + " · " + seat.harness + " · " + seat.model;
+        card.appendChild(heading);
+        var command = document.createElement("code");
+        command.textContent = (seat.argv || []).join(" ");
+        card.appendChild(command);
+        var facts = [seat.executable_identity && "Executable identity: " + seat.executable_identity,
+          seat.cwd && "Working directory: " + seat.cwd, seat.worktree && "Worktree: " + seat.worktree,
+          seat.wrapper && "Wrapper: " + seat.wrapper, seat.wrapper_identity && "Wrapper identity: " + seat.wrapper_identity,
+          seat.approval_reviewer && "Approvals reviewer: " + seat.approval_reviewer,
+          seat.terminal_only_reason && "Terminal only: " + seat.terminal_only_reason,
+          seat.env_overlay_keys && seat.env_overlay_keys.length && "Environment keys: " + seat.env_overlay_keys.join(", "),
+          seat.bypass_args && seat.bypass_args.length && "Approval bypass: " + seat.bypass_args.join(" ")].filter(Boolean);
+        facts.forEach(function (fact) {
+          var line = document.createElement("p"); line.textContent = fact; card.appendChild(line);
+        });
+        list.appendChild(card);
+      });
+      previewText("[data-new-team-trust-question]", prepared.trust_question);
+      page.querySelector("[data-new-team-preview]").hidden = false;
+      saveAttempt(value, prepared.action_id, false);
+      return true;
+    }
+    // A started team is no longer a draft: the form returns to the configured team.
+    function resetForm() {
+      nameField.value = ""; missionField.value = "";
+      renderRepository(config.repositories[0]); checkFolder(); showFolderGuidance(repoField.value, "");
+      page.querySelector("[data-folder-search]").value = ""; filterFolders();
+      closeFolderBrowser(false);
     }
     function receiveTeam(value, id, outcome) {
       var reply = outcome.reply;
@@ -672,9 +1095,10 @@
       }
       if (reply.indeterminate) {
         if (reply.outcome === "compensating") {
-          saveAttempt(value, id, false);
           pendingChoice = null; renderChoices();
-          showResult(reply.reason || "Launch undo did not complete. Retry this action.", true);
+          saveAttempt(value, id, true);
+          showResult("Launch undo did not complete. Resume it in the owner terminal: amq team new --action-id " + id +
+            " --mission " + quoteArg(value.mission), true);
         } else {
           markUncertain(value, id, reply.reason || "The team action is uncertain.");
         }
@@ -683,9 +1107,9 @@
       if (outcome.ok && reply.recipient === value.name + "-lead" && reply.id) {
         saveAttempt(value, id, false);
         pendingChoice = null; renderChoices();
+        clearPrepared();
         showResult(reply.id + ": the lead has your ask. It stays on Requests until the lead closes it.", false);
-        nameField.value = ""; missionField.value = "";
-        renderRows(repository(repoField.value), repository(repoField.value).default_coders || []);
+        resetForm();
         return;
       }
       pendingChoice = null; renderChoices();
@@ -704,7 +1128,7 @@
       pending = true; lockForm(true);
       page.querySelectorAll("[data-new-team-choices] button").forEach(function (node) { node.disabled = true; });
       try {
-        receiveTeam(value, id, await requestTeam(value, id, choice.action_id, decision));
+        receiveTeam(value, id, await requestStart(value, choice.action_id, decision));
       } catch (_) {
         markUncertain(value, id, "No response. The action may have run.");
       } finally {
@@ -712,26 +1136,56 @@
       }
     }
     function update(clearResult) {
+      if (clearResult) { clearPrepared(); }
       var value = draft(), characters = Array.from(value.mission).length;
       var problem = issue(value, characters), prior = attempt(value);
       if (missionCount) { missionCount.textContent = characters + " / " + config.mission_max_characters + " characters"; }
-      if (start) { start.hidden = !!pendingChoice; start.disabled = pending || !!pendingChoice || !!(prior && prior.uncertain) || !live || !page.dataset.writeToken; start.title = prior && prior.uncertain ? "Inspect this saved action before retrying." : ""; }
+      if (start) { start.hidden = !!prepared || !!pendingChoice; start.disabled = pending || !!pendingChoice || !!(prior && prior.uncertain) || !live || !page.dataset.writeToken; start.title = prior && prior.uncertain ? "Inspect this saved action before retrying." : ""; }
+      var confirm = page.querySelector("[data-new-team-confirm-start]");
+      if (confirm) { confirm.disabled = pending || !!pendingChoice || !prepared || !!(prior && prior.uncertain); }
       if (clearResult && result) { result.textContent = ""; result.classList.remove("is-error"); }
-      var store = readStore(); writeStore(value, store.attempts);
+      syncDraft(value);
     }
     page.addEventListener("input", function (event) {
       if (event.target === nameField || event.target === missionField || event.target.matches(".newteam-coder-select")) { update(true); }
+      if (event.target.matches("[data-folder-search]")) { filterFolders(); }
+      if (event.target.matches("[data-folder-path-input]")) {
+        window.clearTimeout(folderCompletion);
+        var typed = event.target.value.trim(), cut = typed.lastIndexOf("/");
+        if (cut > 0) {
+          var parent = typed.slice(0, cut) || "/", prefix = typed.slice(cut + 1);
+          folderCompletion = window.setTimeout(function () { loadFolders(parent, prefix, true); }, 200);
+        }
+      }
     });
     page.addEventListener("change", function (event) {
-      if (event.target === repoField) {
-        var repo = repository(repoField.value);
-        renderRows(repo, repo.default_coders || []);
+      if (event.target === repoField) { renderRepository(repository(repoField.value)); }
+      if (event.target === leadHarness) { fillModels(leadModel, repository(repoField.value), leadHarness.value, ""); }
+      if (event.target.matches(".newteam-seat-harness")) {
+        var row = event.target.closest(".newteam-coder");
+        fillModels(row.querySelector(".newteam-coder-select"), repository(repoField.value), event.target.value, "");
+      }
+      if (event.target.matches("[data-new-team-repository]")) {
+        var selected = repository(event.target.value);
+        showFolderGuidance(selected.name, "");
+        renderRepository(selected);
+      }
+      if (event.target.matches("[data-folder-custom]")) {
+        repoField.value = "";
+        showFolderGuidance("", event.target.dataset.folderCustom);
+      }
+      if (event.target.matches("[data-folder-browse-select]")) {
+        folderState.selection = event.target.dataset.folderBrowseSelect;
+        page.querySelector("[data-folder-open]").disabled = false;
+        page.querySelector("[data-folder-use]").textContent = "Use " + folderLabel(folderState.selection);
       }
       update(true);
     });
     add.addEventListener("click", function () {
       var repo = repository(repoField.value), before = rows.querySelectorAll(".newteam-coder-select");
-      appendRow(repo, before.length ? before[before.length - 1].value : repo.models[0].alias, true);
+      var harnesses = rows.querySelectorAll(".newteam-seat-harness");
+      appendRow(repo, before.length ? before[before.length - 1].value : repo.lead_model, true,
+        harnesses.length ? harnesses[harnesses.length - 1].value : repo.harness);
       updateEmpty(); update(true);
     });
     rows.addEventListener("click", function (event) {
@@ -742,32 +1196,47 @@
       removeRow.remove(); numberRows(); updateEmpty(); update(true);
       (next || add).focus({preventScroll:true});
     });
+    page.querySelector("[data-folder-browse]").addEventListener("click", function () {
+      page.querySelector("[data-folder-browser]").hidden = false;
+      this.setAttribute("aria-expanded", "true");
+      page.querySelector("#browser-title").focus({preventScroll:true});
+      loadFolders(folderState.path, "", false);
+    });
+    page.querySelector("[data-folder-cancel]").addEventListener("click", function () { closeFolderBrowser(true); });
+    page.querySelector("[data-folder-up]").addEventListener("click", function () { if (folderState.parent) { loadFolders(folderState.parent, "", false); } });
+    page.querySelector("[data-folder-open]").addEventListener("click", function () { if (folderState.selection) { loadFolders(folderState.selection, "", false); } });
+    page.querySelector("[data-folder-use]").addEventListener("click", function () { chooseFolder(folderState.selection || folderState.path); });
+    page.querySelector("[data-folder-path-go]").addEventListener("click", function () {
+      window.clearTimeout(folderCompletion);
+      var input = page.querySelector("[data-folder-path-input]");
+      if (input.value.trim()) { loadFolders(input.value.trim(), "", false); }
+    });
+    page.querySelector("[data-folder-crumbs]").addEventListener("click", function (event) {
+      var button = event.target.closest("[data-folder-path]");
+      if (button) { loadFolders(button.dataset.folderPath, "", false); }
+    });
     if (start) {
       start.addEventListener("click", async function () {
         var value = draft(), problem = issue(value, Array.from(value.mission).length), prior = attempt(value);
         if (problem) { showResult(problem, true); update(false); return; }
         if (pending || pendingChoice || !live || !page.dataset.writeToken) { update(false); return; }
-        if (prior && prior.uncertain) {
-          showResult("Inspect the saved action before retrying: " + prior.id, true); return;
-        }
-        var id = prior ? prior.id : "";
-        if (!id) {
-          try { id = "A-" + Math.floor(Date.now() / 60000).toString(16).padStart(8, "0") + "-" + Array.from(crypto.getRandomValues(new Uint8Array(6))).map(function (b) { return b.toString(16).padStart(2, "0"); }).join(""); }
-          catch (_) { showResult("Could not create a secure action id. Use a fresh authenticated board tab.", true); return; }
-        }
-        pending = true;
-        saveAttempt(value, id, false);
-        lockForm(true);
-        start.setAttribute("aria-busy", "true");
-        showResult("Sending...", false);
+        if (prior && prior.uncertain) { showResult("Inspect the saved action before retrying: " + prior.id, true); return; }
+        clearPrepared();
+        pending = true; lockForm(true); start.setAttribute("aria-busy", "true");
+        showResult("Preparing the team...", false);
         try {
-          receiveTeam(value, id, await requestTeam(value, id, "", ""));
+          var outcome = await requestPreview(value);
+          if (outcome.reply && outcome.reply.reason && !outcome.reply.payload) {
+            showResult("Could not preview the team: " + outcome.reply.reason, true);
+          } else if (!showPrepared(value, outcome.reply)) {
+            showResult("The board returned an invalid team preview. Nothing was started.", true);
+          } else {
+            showResult("Review the prepared team, then start it.", false);
+          }
         } catch (_) {
-          markUncertain(value, id, "No response. The action may have run.");
+          showResult("Could not preview the team. Nothing was started.", true);
         } finally {
-          pending = false;
-          lockForm(!!pendingChoice);
-          start.removeAttribute("aria-busy");
+          pending = false; lockForm(false); start.removeAttribute("aria-busy");
           updateEmpty(); update(false);
         }
       });
@@ -779,22 +1248,68 @@
         if (button) { chooseDecision(Number(button.dataset.newTeamChoiceIndex), button.dataset.newTeamDecision); }
       });
     }
-    var cancel = page.querySelector(".newteam-cancel");
-    if (cancel) {
-      var destination = document.getElementById("view-home") ? "home" : "inbox";
-      cancel.dataset.viewHref = "#view-" + destination; cancel.dataset.viewLink = destination;
+    var confirmStart = page.querySelector("[data-new-team-confirm-start]");
+    if (confirmStart) {
+      confirmStart.addEventListener("click", async function () {
+        var value = draft(), id = prepared && prepared.action_id;
+        if (pending || pendingChoice || !id || !startPayload(value)) { showResult("Preview the current team settings again.", true); clearPrepared(); update(false); return; }
+        pending = true; lockForm(true); confirmStart.setAttribute("aria-busy", "true");
+        showResult("Starting the confirmed team...", false);
+        try {
+          if (prepared.passkey_required) {
+            if (!signoff) { showResult("Passkey support is unavailable. Use amq team new.", true); return; }
+            var signed = await signoff(page, startEnvelope(value), function (message, error) { showResult(message, error); });
+            if (!signed) { return; }
+            if (!signed.response) { markUncertain(value, id, "No response. The action may have run."); return; }
+            receiveTeam(value, id, {ok:signed.response.ok, status:signed.response.status, reply:signed.reply});
+          } else {
+            receiveTeam(value, id, await requestStart(value));
+          }
+        } catch (_) {
+          markUncertain(value, id, "No response. The action may have run.");
+        } finally {
+          pending = false; lockForm(!!pendingChoice); confirmStart.removeAttribute("aria-busy");
+          updateEmpty(); update(false);
+        }
+      });
     }
     var saved = readStore(), selected = saved.working;
-    if (selected && repository(selected.repository)) {
+    if (selected) {
       nameField.value = typeof selected.name === "string" ? selected.name : "";
       missionField.value = typeof selected.mission === "string" ? selected.mission : "";
-      repoField.value = selected.repository;
+      if (repository(selected.repository)) { repoField.value = selected.repository; }
     }
     var repo = repository(repoField.value);
-    renderRows(repo, selected && Array.isArray(selected.coders) ? selected.coders : repo.default_coders || []);
+    renderRepository(repo); checkFolder();
+    if (selected) {
+      renderSavedSeats(repo, selected.seats);
+      if (repo.launchers.includes(selected.launcher)) { fillLaunchers(repo, selected.launcher); }
+    }
     update(false);
+    if (selected && !repository(selected.repository)) {
+      showResult((selected.repository ? "Folder " + selected.repository : "The folder of this draft") + " is not configured. The draft now uses " + repo.name + ".", true);
+    }
+    var foldersRead = false;
+    showNewTeamFolders = function () {
+      if (foldersRead || !live || !page.dataset.writeToken) { return; }
+      foldersRead = true; loadFolders("~", "", false);
+    };
+    if (current === "new-team") { showNewTeamFolders(); }
   }
-  initializeNewTeam();
+  var signoff = null;
+  if (typeof amqSignoffFlow === "function") { signoff = amqSignoffFlow({fetch: fetch.bind(window), credentials: navigator.credentials, setTimeout: window.setTimeout.bind(window), clearTimeout: window.clearTimeout.bind(window)}); }
+  function startNewTeam() {
+    try { initializeNewTeam(); } catch (error) {
+      console.error("New team initialization failed", error);
+      var newTeamResult = document.querySelector("#new-team .newteam-result");
+      if (newTeamResult) {
+        newTeamResult.textContent = "New team could not be loaded. Reload the board or use amq team new.";
+        newTeamResult.classList.toggle("is-error", true);
+        newTeamResult.classList.toggle("is-load-failure", true);
+      }
+    }
+  }
+  startNewTeam();
 
   if (!live) { return; }
   var restoreReplacedControls = function () {};
@@ -808,14 +1323,14 @@
   function newActionId() {
     return "A-" + Math.floor(Date.now() / 60000).toString(16).padStart(8, "0") + "-" + Array.from(crypto.getRandomValues(new Uint8Array(6))).map(function (b) { return b.toString(16).padStart(2, "0"); }).join("");
   }
-  var orders = document.getElementById("view-orders");
+  var orders = document.getElementById("rules");
   if (orders && orders.dataset.writeToken) {
     orders.querySelectorAll("form").forEach(function (form) { form.hidden = false; });
   }
   if (writeAuthority) {
     document.addEventListener("submit", async function (event) {
       var form = event.target;
-      if (!form.matches || !form.closest("#view-orders")) { return; }
+      if (!form.matches || !form.closest("#rules")) { return; }
       event.preventDefault();
       var button = form.querySelector("button");
       var status = form.querySelector('[role="status"]');
@@ -1201,11 +1716,8 @@
               return;
             }
             report((payload.action === "resume.session" ? "Resume" : "Close") + " confirmed by AMQ. Updating the board…", false);
-            try {
-              var refreshed = await fetch("refresh", {cache: "no-store"});
-              if (refreshed.ok) { window.location.reload(); return; }
-            } catch (_) { /* the confirmed state will arrive at the next publication */ }
-            report("AMQ confirmed the action. Click Refresh to read the new state.", false);
+            await check(false);
+            report("AMQ confirmed the action. The board will show the new state when its publication arrives.", false);
             return;
           }
           if (reply && reply.indeterminate) {
@@ -1423,10 +1935,10 @@
     });
   }
   }
-  var inbox = document.getElementById("view-inbox");
+  var inbox = document.getElementById("inbox");
   if (inbox && inbox.dataset.writeToken) {
     function awayResult(message, error) {
-      document.getElementById("view-inbox").querySelectorAll("[data-away-result]").forEach(function (node) {
+      document.getElementById("inbox").querySelectorAll("[data-away-result]").forEach(function (node) {
         node.textContent = message;
         node.classList.toggle("answer-error", error);
       });
@@ -1437,7 +1949,7 @@
       return value.getFullYear() + "-" + pad(value.getMonth() + 1) + "-" + pad(value.getDate()) + "T" + pad(value.getHours()) + ":" + pad(value.getMinutes());
     }
     function restoreAwayControls() {
-      var current = document.getElementById("view-inbox");
+      var current = document.getElementById("inbox");
       if (!current || typeof current.querySelector !== "function") { return; }
       var startButton = current.querySelector("[data-away-start]");
       var returnButton = current.querySelector("[data-away-return]");
@@ -1462,8 +1974,8 @@
       var starting = button.hasAttribute("data-away-start");
       var payload = {action: starting ? "away.start" : "away.return"};
       if (starting) {
-        var startValue = document.getElementById("view-inbox").querySelector("[data-away-start-at]").value;
-        var untilValue = document.getElementById("view-inbox").querySelector("[data-away-until]").value;
+        var startValue = document.getElementById("inbox").querySelector("[data-away-start-at]").value;
+        var untilValue = document.getElementById("inbox").querySelector("[data-away-until]").value;
         var startDate = new Date(startValue);
         var untilDate = new Date(untilValue);
         if (!startValue || !untilValue || !Number.isFinite(startDate.getTime()) || !Number.isFinite(untilDate.getTime())) {
@@ -1489,8 +2001,6 @@
     }
     restoreAwayControls();
     var auditChoices = new WeakMap();
-    var signoff = null;
-    if (typeof amqSignoffFlow === "function") { signoff = amqSignoffFlow({fetch: fetch.bind(window), credentials: navigator.credentials, setTimeout: window.setTimeout.bind(window), clearTimeout: window.clearTimeout.bind(window)}); }
     var validAuditDispositions = ["agree", "false_alarm", "not_worth_it"];
     var content = document.getElementById("content");
     function rows() { return content.querySelectorAll("[data-question], [data-overrule], [data-tool-approval], [data-dialog-item]"); }
@@ -1860,7 +2370,7 @@
     restoreReplacedInbox = function (focusIndex, armedAnswers, deliveryStates) {
       var currentRows = rows();
       var currentAnswerRows = new Map();
-      var currentInbox = document.getElementById("view-inbox");
+      var currentInbox = document.getElementById("inbox");
       var currentQuestions = currentInbox ? Array.prototype.slice.call(currentInbox.querySelectorAll("[data-question]")) : [];
       // A settled card can disappear. Keep keyboard focus at the same position.
       var nextFocus = null;
@@ -1901,17 +2411,34 @@
     restoreReplacedInbox();
     window.setInterval(function () { rows().forEach(function (row) { if (!row.dataset.delivery) { stale(row); } }); }, 30000);
   }
-  var states = Array.prototype.slice.call(document.querySelectorAll("#live-state, #sidebar-live-state"));
-  var refreshButtons = Array.prototype.slice.call(document.querySelectorAll("#refresh, #sidebar-refresh"));
-  function stateText(value) { states.forEach(function (node) { node.textContent = value; }); }
-  function stateError(value) { states.forEach(function (node) { node.classList.toggle("is-error", value); }); }
-  function refreshBusy(value) {
-    refreshButtons.forEach(function (button) {
-      button.disabled = value;
-      if (value) { button.setAttribute("aria-busy", "true"); }
-      else { button.removeAttribute("aria-busy"); }
-    });
+  var liveNode = document.getElementById("live");
+  var liveText = document.getElementById("live-text");
+  var liveFail = document.getElementById("live-fail");
+  var liveFailText = document.getElementById("live-fail-text");
+  var liveFailAge = document.getElementById("live-fail-age");
+  var liveMessage = "", liveError = false, liveWaiting = false;
+  function liveAge() {
+    if (isNaN(publishedAt)) { return "the existing snapshot"; }
+    var seconds = Math.max(0, Math.round((Date.now() - (isNaN(confirmedAt) ? publishedAt : confirmedAt)) / 1000));
+    if (seconds < 60) { return seconds + " s ago"; }
+    return ageText(seconds * 1000) + " ago";
   }
+  function syncLiveStatus() {
+    if (!liveNode || !liveFail) { return; }
+    liveNode.hidden = liveError;
+    liveFail.hidden = !liveError;
+    liveFailAge.textContent = "Showing data from " + liveAge() + ".";
+    if (liveError) {
+      liveFailText.textContent = liveMessage || "Update failed. The board server did not answer.";
+      return;
+    }
+    liveNode.classList.toggle("is-paused", liveWaiting);
+    liveText.textContent = liveMessage || (liveWaiting ? "Live, the next update waits while you work" : "Live, updated " + liveAge());
+  }
+  function stateText(value) { liveMessage = value; syncLiveStatus(); }
+  function stateError(value) { liveError = value; syncLiveStatus(); }
+  syncLiveStatus();
+  window.setInterval(syncLiveStatus, 1000);
   function freshPage(expected) {
     return fetch("", {cache:"no-store", credentials:"same-origin"}).then(function (response) {
       if (!response.ok) { throw new Error("page read failed"); }
@@ -1937,14 +2464,18 @@
     });
   }
   function restoreOrderControls() {
-    var currentOrders = document.getElementById("view-orders");
+    var currentOrders = document.getElementById("rules");
     if (currentOrders) { currentOrders.querySelectorAll("form").forEach(function (form) { form.hidden = false; }); }
   }
   function applyFreshPage(page) {
     var scrollAnchor = captureSnapshotScrollAnchor();
+    var detailPanel = document.querySelector("[data-team-detail]");
+    var detailItem = detailPanel && !detailPanel.hidden ? detailPanel.querySelector("[data-team-detail-body] > [id]") : null;
+    var detailScrollTop = detailItem && detailItem.id ? detailPanel.scrollTop : null;
+    var detailItemId = detailItem ? detailItem.id : "";
     page.views.forEach(function (view) { serverViews[view.dataset.view] = view.cloneNode(true); });
     var currentViews = Array.prototype.slice.call(document.querySelectorAll("main#content > section.view"));
-    var cards = Array.prototype.slice.call(document.querySelectorAll("#view-inbox [data-question]"));
+    var cards = Array.prototype.slice.call(document.querySelectorAll("#inbox [data-question]"));
     var focusIndex = cards.indexOf(document.activeElement);
     var armedAnswers = new Map();
     var deliveryStates = captureAnswerDeliveries(cards);
@@ -1962,6 +2493,10 @@
     document.querySelectorAll("[data-dispatch-form]").forEach(function (form) {
       dispatchForms.set(dispatchKey(form), form);
     });
+    var replacedNewTeam = false;
+    // The outcome of a start stays readable. The note of a preview goes with the preview.
+    var teamOutcome = document.querySelector("#new-team .newteam-result:not(.is-load-failure)");
+    if (teamOutcome && !teamOutcome.classList.contains("is-error") && document.querySelector("#new-team [data-new-team-preview]:not([hidden])")) { teamOutcome = null; }
     currentViews.forEach(function (view, i) {
       var nextView = page.views[i];
       nextView.querySelectorAll("[data-dispatch-form]").forEach(function (nextForm) {
@@ -1969,8 +2504,10 @@
         var currentForm = dispatchForms.get(key);
         if (currentForm) { nextForm.replaceWith(currentForm); }
       });
-      if (typeof amqSignoffPreserveRows === "function") { amqSignoffPreserveRows(view, nextView); }
-      view.replaceWith(nextView);
+      var preserveView = typeof amqSignoffPreserveRows === "function" && amqSignoffPreserveRows(view, nextView);
+      // A running launch and its open decision exist only in the current form.
+      var launching = view.id === "new-team" && view.querySelector('[aria-busy="true"], .newteam-decisions:not([hidden])');
+      if (!preserveView && !launching) { view.replaceWith(nextView); replacedNewTeam = replacedNewTeam || view.id === "new-team"; }
     });
     views = Array.prototype.slice.call(document.querySelectorAll("main#content > section.view"));
     writeAuthority = document.querySelector("[data-write-token]");
@@ -1986,14 +2523,8 @@
     var currentNavigation = document.querySelector("nav.navigation");
     var nextNavigation = page.document.querySelector("nav.navigation");
     if (currentNavigation && nextNavigation) { currentNavigation.replaceWith(nextNavigation); }
-    [".mast-gen time", ".sidebar-meta time"].forEach(function (selector) {
-      var before = document.querySelector(selector), after = page.document.querySelector(selector);
-      if (before && after) { before.replaceWith(after); }
-    });
-    var health = document.querySelector(".fleet-health"), nextHealth = page.document.querySelector(".fleet-health");
-    if (health && nextHealth) { health.replaceWith(nextHealth); }
-    else if (nextHealth && !health) { document.querySelector(".mast").appendChild(nextHealth); }
-    else if (health) { health.remove(); }
+    var beforeTime = document.getElementById("live-time"), afterTime = page.document.getElementById("live-time");
+    if (beforeTime && afterTime) { beforeTime.replaceWith(afterTime); }
     var currentStale = document.querySelector(".snapshot-stale"), nextStale = page.document.querySelector(".snapshot-stale");
     if (currentStale && nextStale) { currentStale.replaceWith(nextStale); }
     ["freshness-window", "board-tasks", "model"].forEach(function (id) {
@@ -2002,19 +2533,14 @@
     });
     document.body.dataset.defaultView = page.document.body.dataset.defaultView;
     document.body.dataset.answerHoldMs = page.document.body.dataset.answerHoldMs;
-    document.body.dataset.appearance = page.document.body.dataset.appearance;
-    var configuredProjects = page.document.querySelectorAll ? page.document.querySelectorAll(".project") : [];
-    Array.prototype.slice.call(document.querySelectorAll(".project")).forEach(function (project, i) {
-      if (configuredProjects[i]) { project.textContent = configuredProjects[i].textContent; }
-    });
-    var savedAppearance = null;
-    try { savedAppearance = window.localStorage.getItem("amq-board-appearance"); } catch (e) { /* use the configured theme */ }
-    if (!savedAppearance) { applyTheme(document.body.dataset.appearance || "system"); }
     snapshot = page.model;
     ownerOverlayCleared = false;
     document.title = page.document.title;
-    secondary = document.querySelector(".secondary-nav");
-    timeNode = document.querySelector(".mast-gen time");
+    var menuCount = document.getElementById("menu-count");
+    var waitingCount = snapshot.inbox && snapshot.inbox.count || 0;
+    if (menuCount) { menuCount.textContent = waitingCount || ""; }
+    if (menuButton) { menuButton.setAttribute("aria-label", waitingCount ? "Menu, " + waitingCount + " waiting in Inbox" : "Menu"); }
+    timeNode = document.getElementById("live-time");
     publishedAt = timeNode ? Date.parse(timeNode.dateTime) : NaN;
     confirmedAt = timeNode && timeNode.dataset.confirmed ? Date.parse(timeNode.dataset.confirmed) : publishedAt;
     staleNode = document.querySelector(".snapshot-stale");
@@ -2027,12 +2553,24 @@
       if (attachableTasks.has(option.dataset.taskId)) { taskLabels.set(option.value, option.dataset.taskId); }
     });
     restoreOrderControls();
+    if (replacedNewTeam) {
+      startNewTeam();
+      var teamResult = document.querySelector("#new-team .newteam-result");
+      if (teamOutcome && teamResult && !teamResult.textContent) { teamResult.textContent = teamOutcome.textContent; teamResult.className = teamOutcome.className; }
+    }
     restoreReplacedControls();
     restoreReplacedInbox(focusIndex, armedAnswers, deliveryStates);
     restoreContentState(true);
+    function restoreDetailScroll() {
+      if (detailScrollTop === null || !detailItemId) { return; }
+      var nextDetail = document.querySelector("[data-team-detail]");
+      var nextItem = nextDetail && !nextDetail.hidden ? nextDetail.querySelector("[data-team-detail-body] > [id]") : null;
+      if (nextItem && nextItem.id === detailItemId) { nextDetail.scrollTop = detailScrollTop; }
+    }
+    restoreDetailScroll();
     restoreSnapshotScrollAnchor(scrollAnchor);
     // selectView also restores the saved viewport on the next turn.
-    window.setTimeout(function () { restoreSnapshotScrollAnchor(scrollAnchor); }, 0);
+    window.setTimeout(function () { restoreDetailScroll(); restoreSnapshotScrollAnchor(scrollAnchor); }, 0);
     syncOwnerNoticeButton();
     notifyOwnerItems();
     tick();
@@ -2043,7 +2581,7 @@
     var anchor = {x:window.scrollX || window.pageXOffset || 0, y:window.scrollY || window.pageYOffset || 0, id:"", top:0};
     var best = null;
     document.querySelectorAll(".view:not([hidden]) [id]").forEach(function (node) {
-      if (!node.id || typeof node.getBoundingClientRect !== "function" || node.closest("[data-team-org-stage]")) { return; }
+      if (!node.id || typeof node.getBoundingClientRect !== "function" || node.closest("[data-team-org-stage]") || node.closest("[data-team-detail]")) { return; }
       if (typeof node.getClientRects === "function" && !node.getClientRects().length) { return; }
       var top = node.getBoundingClientRect().top;
       if (top <= 0 && (!best || top > best.top)) { best = {node:node, top:top}; }
@@ -2071,7 +2609,7 @@
   var ownerOverlayCleared = false;
   function clearOwnerOverlay() {
     ownerOverlayCleared = true;
-    var section = document.getElementById("view-instructions");
+    var section = document.querySelector("[data-owner-instructions]");
     if (section) { section.textContent = "Owner instructions not read."; }
   }
   var deferredSnapshot = null;
@@ -2079,7 +2617,8 @@
   var snapshotResumeTimer = null, snapshotRecheck = false, snapshotRecheckAutomatic = true;
   var lastSnapshotAnnouncement = -60000;
   function setSnapshotUpdateWaiting(waiting) {
-    refreshButtons.forEach(function (button) { button.textContent = waiting ? "Update" : "Refresh"; });
+    liveWaiting = waiting;
+    syncLiveStatus();
   }
   function deferSnapshot(model) {
     deferredSnapshot = model;
@@ -2088,17 +2627,17 @@
   }
   function snapshotOwnerActionPending() {
     if (window.amqInboxKeys && window.amqInboxKeys.pending()) { return true; }
-    var rows = document.querySelectorAll("#view-inbox [data-question], #view-inbox [data-overrule], #view-inbox [data-tool-approval], #view-inbox [data-dialog-item]");
+    var rows = document.querySelectorAll("#inbox [data-question], #inbox [data-overrule], #inbox [data-tool-approval], #inbox [data-dialog-item]");
     if (Array.prototype.some.call(rows, function (row) {
       return row.dataset.armedOption || row.dataset.reselectRequired || row.dataset.dialogConfirm || row.dataset.gateConfirm || row.dataset.delivery === "holding" || row.dataset.delivery === "sending" ||
         (!row.dataset.delivery && !!row.querySelector('[data-audit-disposition][aria-pressed="true"]'));
     })) { return true; }
-    return !!document.querySelector('[aria-busy="true"]:not(#refresh):not(#sidebar-refresh)');
+    return !!document.querySelector('[aria-busy="true"]');
   }
   function snapshotFormDirty() {
     return Array.prototype.some.call(document.querySelectorAll("input, textarea, select"), function (field) {
       // Restored view state and generated copy commands are not drafts.
-      if (field.id === "appearance" || field.id === "navigation" || field.id === "include-older" || field.readOnly || field.disabled ||
+      if (field.id === "include-older" || field.readOnly || field.disabled ||
           (field.classList && field.classList.contains("view-search"))) { return false; }
       if (field.type === "checkbox" || field.type === "radio") { return field.checked !== field.defaultChecked; }
       if (field.tagName === "SELECT") {
@@ -2113,11 +2652,11 @@
     automatic = automatic !== false;
     if (!automatic) { return !!(window.amqInboxKeys && window.amqInboxKeys.pending()); }
     if (document.hidden || snapshotOwnerActionPending()) { return true; }
-    if (document.querySelector("dialog[open], .card-sheet[open]") || snapshotFormDirty()) { return true; }
+    if (document.querySelector("dialog[open], .card-sheet[open]") || document.querySelector("[data-folder-browser]:not([hidden])") || snapshotFormDirty()) { return true; }
     var selection = window.getSelection && window.getSelection();
     if (selection && selection.isCollapsed === false) { return true; }
     var focused = document.activeElement;
-    if (focused && focused !== document.body && focused.closest && !focused.closest('#refresh, #sidebar-refresh') &&
+    if (focused && focused !== document.body && focused.closest &&
         focused.closest('main#content, nav.navigation')) { return true; }
     return snapshotPointerActive || Date.now() - lastSnapshotInteraction < 1000;
   }
@@ -2201,7 +2740,7 @@
       if (newer) { return updateSnapshot(model, automatic); }
       stateError(false); stateText("");
     }).catch(function () {
-      stateError(true); stateText("Refresh failed. Showing the existing snapshot.");
+      stateError(true); stateText("Update failed. The board server did not answer.");
     }).finally(function () {
       checking = false;
       var recheck = snapshotRecheck;
@@ -2210,21 +2749,12 @@
       if (recheck && deferredSnapshot && !snapshotUpdateBlocked(recheckAutomatic)) { check(recheckAutomatic); }
     });
   }
-  refreshButtons.forEach(function (button) { button.addEventListener("click", function () {
-    if (window.amqInboxKeys && window.amqInboxKeys.pending()) {
-      stateError(false); stateText("Refresh waits for the pending answer"); return;
-    }
-    refreshBusy(true); stateError(false); stateText("Checking for updates…");
-    fetch("refresh", {cache:"no-store"}).then(function (response) {
-      if (!response.ok) { throw new Error("refresh failed"); }
-      return response.json();
-    }).then(function () {
-      stateText("");
-      return check(false);
-    }).catch(function () {
-      stateError(true); stateText("Refresh failed. Showing the existing snapshot.");
-    }).finally(function () { refreshBusy(false); });
-  }); });
+  document.addEventListener("click", function (event) {
+    if (!event.target.closest("[data-retry]")) { return; }
+    stateError(false);
+    stateText("");
+    return check(false);
+  });
   ["pointerdown", "pointermove", "pointerup", "pointercancel", "wheel", "keydown", "keyup", "input", "change", "selectionchange", "toggle", "close"].forEach(function (name) {
     document.addEventListener(name, function (event) { noteSnapshotInteraction(event); scheduleSnapshotResume(); }, true);
   });

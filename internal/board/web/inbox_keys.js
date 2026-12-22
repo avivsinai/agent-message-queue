@@ -3,7 +3,7 @@
   var holds = new Map();
 
   function rows(list) {
-    return Array.prototype.slice.call(list.querySelectorAll("[data-question]"));
+    return Array.prototype.slice.call(list.querySelectorAll("[data-question]")).filter(function (row) { return !row.hidden; });
   }
   function options(row) {
     return Array.prototype.slice.call(row.querySelectorAll("[data-option]"));
@@ -72,6 +72,7 @@
     line.appendChild(document.createTextNode("Sending \"" + (label || "answer") + "\" in " + Math.ceil(ms / 1000) + " s. "));
     var undo = document.createElement("button");
     undo.type = "button";
+    undo.className = "btn small";
     undo.dataset.undoAnswer = "";
     undo.textContent = "Undo (z)";
     line.appendChild(undo);
@@ -106,7 +107,7 @@
   }
 
   window.amqInboxKeys = {holdThenSend: holdThenSend, restoreOption: restoreOption, requireReselect: requireReselect, pending: function () { return holds.size > 0; }};
-  var inbox = document.getElementById("view-inbox");
+  var inbox = document.getElementById("inbox");
   var content = document.getElementById("content");
   if (!inbox || !inbox.dataset.writeToken || !content) { return; }
 
@@ -117,7 +118,7 @@
     held = held && holds.get(held);
     if ((event.key === "z" || event.key === "Escape") && held) { event.preventDefault(); held.cancel(); return; }
     var row = event.target.closest("[data-question]");
-    var currentInbox = document.getElementById("view-inbox");
+    var currentInbox = document.getElementById("inbox");
     if (!row || !currentInbox || !currentInbox.contains(row)) { return; }
     var key = event.key;
     var hold = holds.get(row);

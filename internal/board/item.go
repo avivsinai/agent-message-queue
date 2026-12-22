@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
 
@@ -91,7 +92,7 @@ type Item struct {
 // Both dispatch's ActiveFor validation and the floor's idle check use this
 // rule so they cannot disagree about held work.
 func DispatchCardHeld(status, assignee, seat string) bool {
-	return status == "in_progress" && assignee == seat && seat != ""
+	return boardcontract.DispatchCardHeld(status, assignee, seat)
 }
 
 // TrackerItemHeld applies DispatchCardHeld to a source-shaped tracker item.

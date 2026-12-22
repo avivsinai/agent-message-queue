@@ -48,7 +48,7 @@ func TestInboxKeyboardGuardsReachLiveMarkup(t *testing.T) {
 	for _, want := range []string{
 		`data-door="one-way"`,
 		`tabindex="0"`,
-		`data-option="Deny deploy" data-effect="deny" data-deny class="recommended-choice"`,
+		`class="btn primary recommended-choice" data-option="Deny deploy" data-effect="deny" data-deny`,
 		`data-option="Keep blocked" data-effect="deny" data-deny`,
 		`data-option="Go" data-effect="allow"`,
 		`data-option="Uppercase" data-effect="" data-deny hidden`,
@@ -118,7 +118,7 @@ func TestInboxKeyboardAnswerFlow(t *testing.T) {
 	if err := writeLiveHTML(&rendered, model, "live-token", ""); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(rendered.String(), `data-option="Keep blocked" data-effect="" data-deny class="recommended-choice"`) {
+	if !strings.Contains(rendered.String(), `class="btn primary recommended-choice" data-option="Keep blocked" data-effect="" data-deny`) {
 		t.Fatal("published untyped Keep blocked does not require a digit")
 	}
 	decision, ok, err := format.ParseDecision(published.Header.Context)
@@ -144,8 +144,8 @@ func TestInboxKeyboardAnswerFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := string(page)
-	start := strings.Index(source, "  var inbox = document.getElementById(\"view-inbox\");")
-	end := strings.Index(source[start:], "\n  var states =")
+	start := strings.Index(source, "  var inbox = document.getElementById(\"inbox\");")
+	end := strings.Index(source[start:], "\n  var liveNode =")
 	if start < 0 || end < 0 {
 		t.Fatal("Inbox answer script block not found")
 	}
@@ -217,7 +217,7 @@ let inbox = {dataset:{writeToken:"token"},
 const content = {querySelectorAll(){return inbox.rows;},
   addEventListener(name, fn){if (name === "click") clicks.push(fn); if (name === "keydown") keydown = fn; if (name === "focusin") focusin = fn;}};
 const document = {body:{dataset:{answerHoldMs:"15000"}},
-  getElementById(id){if (id === "view-inbox") return inbox; if (id === "content") return content; return null;},
+  getElementById(id){if (id === "inbox") return inbox; if (id === "content") return content; return null;},
   createElement(){return node();}, createTextNode(value){return node(value);}};
 const window = {
   setTimeout(fn, ms){const timer = {fn:fn, at:now + ms, done:false}; timers.push(timer); return timer;},
@@ -225,6 +225,9 @@ const window = {
   dispatchEvent(event){dispatched.push(event.type);},
   addEventListener(name, fn){if (name === "pagehide") pagehide = fn;}};
 makeRow("");
+// Review finding: j/k navigation must skip rows hidden by the type filter.
+const filteredRow = {hidden:true, dataset:{question:"filtered"}, focus(){throw new Error("filtered row received focus");}, closest(){return this;}, querySelector(selector){if (selector === ".answer-controls") return controls; if (selector === ".answer-result") return result; if (selector === ".answer-note") return note; return null;}, querySelectorAll(){return [];}};
+inbox.rows.push(filteredRow);
 const context = {document, window, Map, WeakMap, Number, console, Event:function(type){this.type = type;}, writeToken:"token",
   confirmedAt:Date.now(), freshnessWindow:60, navigator:{onLine:true}, say(){},
   validActionId(){return true;}, newActionId(){return "A-01234567-abcdef012345";},
@@ -252,6 +255,9 @@ function key(value, target, extra) {
 function newRow(door) { makeRow(door); }
 function focus(target) { activeElement = target; if (focusin) focusin({target:target}); }
 function click(target) { clicks.forEach(fn => fn({target:target, preventDefault(){}})); }
+
+key("j", row);
+assert.strictEqual(activeElement, row, "j focused a row hidden by the type filter");
 
 newRow("");
 key("2");

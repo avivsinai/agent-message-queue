@@ -104,7 +104,7 @@ func visitBackfillRoots(base *fsq.DeliveryRoot, visit func(*fsq.DeliveryRoot, st
 		return err
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() || entry.Name() == "threads" || fsq.BaseOwnsDirName(entry.Name()) {
+		if !entry.IsDir() || fsq.BaseOwnsDirName(entry.Name()) {
 			continue
 		}
 		session, err := base.OpenDirectChild(entry.Name())

@@ -71,6 +71,9 @@ func TestInspectRebootOffersOnlyPreviousBootSeatRecovery(t *testing.T) {
 	if state.Status != "eligible" || state.Reason != "present_layout_seat_recovery" {
 		t.Fatalf("InspectReboot() = %+v; want previous-boot seat recovery", state)
 	}
+	if state.Remedy != "Run amq launch resume --all to restore eligible sessions after a reboot." {
+		t.Fatalf("InspectReboot() remedy = %q", state.Remedy)
+	}
 }
 
 func TestPreviousBootRecoveryReconcilesOnce(t *testing.T) {
@@ -877,7 +880,7 @@ func TestInspectRebootRefusesMixedBootStaleSeats(t *testing.T) {
 	setGhosttyRebootHolderForSeat(t, f, "first", &previous, "previous process start")
 	setGhosttyRebootHolderForSeat(t, f, "second", &current.BootID, "previous process start")
 	state := InspectReboot(f.request.Root, f.request.HostIdentity, f.request.Backends)
-	if state.Status != "action_required" || state.Reason != RebootReasonMixedBootStaleSeats || !strings.Contains(state.Remedy, "second") || !strings.Contains(state.Remedy, "amq session resume") {
+	if state.Status != "action_required" || state.Reason != RebootReasonMixedBootStaleSeats || !strings.Contains(state.Remedy, "second") || !strings.Contains(state.Remedy, "amq launch --session") {
 		t.Fatalf("InspectReboot() = %+v; want mixed-boot refusal with named remedy", state)
 	}
 }

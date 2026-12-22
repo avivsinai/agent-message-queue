@@ -20,10 +20,9 @@ func actionButtonLabel(action Action, label string) string {
 	return label
 }
 
-// pageInbox is the Inbox view: the headline sentence, the first viewLimit
-// owner items in the model's order (blocking first, then oldest), and the
-// owner's unread mail. More counts the items not shown, so the page does not
-// grow with history; --json keeps every item.
+// pageInbox is the Inbox view. The default shows the first viewLimit owner
+// items; every item stays in the document so a type filter can show all its
+// matches. More counts the rows hidden only from that default.
 type pageInbox struct {
 	Headline, More string
 	GateWarning    string
@@ -40,6 +39,22 @@ type pageInbox struct {
 	AwayUntilAt    string
 	DecidedAway    []pageDecided
 	Mail           []pageMail
+	Filters        []pageInboxFilter
+	MailUnread     int
+	Oldest         string
+	TeamCount      int
+	Progress       int
+	NeedsLook      int
+	BetweenOpen    int
+	BetweenReplied int
+	BetweenUnknown int
+	BetweenClosed  int
+	OpenBetween    []InboxBetweenRow
+	RepliedBetween []InboxBetweenRow
+	ClosedBetween  []InboxBetweenRow
+	UnknownBetween []InboxBetweenRow
+	HasTeams       bool
+	HasWork        bool
 	// OldMail is the unread mail older than the mail split age, folded to
 	// one line; MaxAge names that age.
 	OldMail *pageOldMail
@@ -48,10 +63,16 @@ type pageInbox struct {
 	shown map[string]bool
 }
 
+type pageInboxFilter struct {
+	Kind, Label string
+	Count       int
+}
+
 type inboxTemplateItem struct {
 	pageInboxItem
 	WriteToken  string
 	AnswerLimit string
+	BeyondLimit bool
 }
 
 type pageOlderObligations struct {
@@ -65,7 +86,9 @@ type pageOlderObligations struct {
 }
 
 func newInboxTemplateItem(it OwnerItem, now time.Time, writeToken string, answerLimit string) inboxTemplateItem {
-	return inboxTemplateItem{pageInboxItem: buildInboxItem(it, now), WriteToken: writeToken, AnswerLimit: answerLimit}
+	item := buildInboxItem(it, now)
+	item.FilterKind = ownerItemFilterKind(it)
+	return inboxTemplateItem{pageInboxItem: item, WriteToken: writeToken, AnswerLimit: answerLimit}
 }
 
 // pageAnswered is one closed-history row: the chosen words, when, and the
@@ -123,6 +146,7 @@ type pageInboxItem struct {
 	LookFor, Effort                            string
 	Links                                      []format.Link
 	Kind, From                                 string
+	FilterKind                                 string
 	Age, AgeAt                                 string
 	ReplyBy, ReplyByAt, ReplyIn, DeadlineLabel string
 	Overdue, Blocking                          bool
@@ -221,6 +245,96 @@ func buildDecidedPage(rec DecidedRecord, now time.Time) pageDecided {
 	return pd
 }
 
+func ownerItemFilterKind(it OwnerItem) string {
+	switch {
+	case it.ToolApproval != nil || it.Kind == "tool_approval":
+		return "approval"
+	case it.dialog != nil || it.permissionLearning || it.Kind == "permission" || it.Kind == "prompt":
+		return "permission"
+	case it.Kind == "decision":
+		return "decision"
+	case it.Kind == "question" || it.Kind == "todo":
+		return "question"
+	case it.Kind == "review_request":
+		return "review"
+	case it.Kind == "task" || it.Kind == "bead":
+		return "task"
+	default:
+		return ""
+	}
+}
+
+func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) pageInbox {
+	now := m.GeneratedAt
+	p := buildInboxPage(m.Inbox, now)
+	for i := range p.Items {
+		p.Items[i].WriteToken = writeToken
+	}
+	if p.Older != nil {
+		for i := range p.Older.Owner {
+			p.Older.Owner[i].WriteToken = writeToken
+		}
+	}
+	p.HasTeams, p.HasWork = available["teams"], available["work"]
+	p.Filters = append(p.Filters, pageInboxFilter{Kind: "all", Label: "All", Count: p.Count})
+	for _, kind := range []struct{ id, label string }{{"decision", "Decisions"}, {"question", "Questions"}, {"approval", "Approvals"}, {"permission", "Permissions"}, {"review", "Reviews"}, {"task", "Tasks"}} {
+		filter := pageInboxFilter{Kind: kind.id, Label: kind.label}
+		for _, item := range m.Inbox.Items {
+			if ownerItemFilterKind(item) == kind.id {
+				filter.Count++
+			}
+		}
+		p.Filters = append(p.Filters, filter)
+	}
+	var oldest time.Time
+	for _, item := range m.Inbox.Items {
+		if item.Since.IsZero() {
+			continue
+		}
+		if oldest.IsZero() || item.Since.Before(oldest) {
+			oldest = item.Since
+		}
+	}
+	if !oldest.IsZero() {
+		p.Oldest = age(now.Sub(oldest))
+	}
+	for _, mail := range m.Inbox.Mail {
+		p.MailUnread += mail.Unread
+	}
+	if m.Inbox.OldMail != nil {
+		p.MailUnread += m.Inbox.OldMail.Unread
+	}
+	if m.TeamPage.Org != nil {
+		p.TeamCount = len(m.TeamPage.Org.Teams)
+	} else {
+		for _, team := range m.TeamPage.Sessions {
+			if !team.Closed {
+				p.TeamCount++
+			}
+		}
+	}
+	for _, stage := range m.Flow {
+		if stage.ID == StageInProgress {
+			p.Progress = len(stage.CardIDs) + stage.Omitted
+		}
+	}
+	p.NeedsLook = teamNeedsLookCount(m)
+	betweenRequests := make([]Request, 0, len(m.Requests.Recent)+len(m.Requests.Undated))
+	betweenRequests = append(betweenRequests, m.Requests.Recent...)
+	betweenRequests = append(betweenRequests, m.Requests.Undated...)
+	p.OpenBetween, p.RepliedBetween, p.ClosedBetween, p.UnknownBetween = buildInboxBetween(betweenRequests, now)
+	p.BetweenOpen, p.BetweenReplied, p.BetweenClosed, p.BetweenUnknown = len(p.OpenBetween), len(p.RepliedBetween), len(p.ClosedBetween), len(p.UnknownBetween)
+	for _, rows := range [][]InboxBetweenRow{p.OpenBetween, p.RepliedBetween, p.ClosedBetween, p.UnknownBetween} {
+		for i := range rows {
+			rows[i].ID = inboxAnchor("between/" + rows[i].ID)
+			if !p.HasTeams {
+				rows[i].TeamLink = ""
+			}
+		}
+	}
+	return p
+}
+
 func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	p := pageInbox{Count: len(inbox.Items), Headline: "Nothing waits on you.", shown: map[string]bool{}}
 	if inbox.ToolApprovalsUnavailable {
@@ -234,13 +348,14 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 		if it.Blocking {
 			blocking++
 		}
+		item := newInboxTemplateItem(it, now, "", answerTextLimit())
+		item.BeyondLimit = i >= viewLimit
 		if i < viewLimit {
-			item := newInboxTemplateItem(it, now, "", answerTextLimit())
 			p.shown[item.ID] = true
-			p.Items = append(p.Items, item)
 		}
+		p.Items = append(p.Items, item)
 	}
-	if n := len(inbox.Items) - len(p.Items); n > 0 {
+	if n := max(0, len(inbox.Items)-viewLimit); n > 0 {
 		p.More = omittedLine(n, "item")
 	}
 	for _, it := range inbox.Answered {
@@ -335,13 +450,25 @@ func formatConfiguredDuration(raw string) string {
 	return strings.Join(words, " ")
 }
 
-// link is the fragment the Flow attention line links to: the item's row when
-// the Inbox view shows it, else the Inbox view.
+// link supplies TeamOrg machine targets and htmlLink targets for Flow and
+// notices: the item's row when shown, else the registered Inbox view ID.
 func (p pageInbox) link(id string) string {
 	if anchor := inboxAnchor(id); p.shown[anchor] {
 		return anchor
 	}
 	return "view-inbox"
+}
+
+func inboxHTMLTarget(target string) string {
+	if target == "view-inbox" {
+		return "inbox"
+	}
+	return target
+}
+
+// htmlLink maps the machine fallback to the HTML route for Flow and notices.
+func (p pageInbox) htmlLink(id string) string {
+	return inboxHTMLTarget(p.link(id))
 }
 
 func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
@@ -366,7 +493,7 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 			pi.Audit.Findings = append(pi.Audit.Findings, pageOwnerAuditFinding{Number: finding.Index + 1, Index: finding.Index, Label: label, Link: reviewLink, Summary: finding.Summary})
 		}
 		if it.question != nil {
-			answer := it.question.copy("complete: review audit", format.KindDecision, "Owner review dispositions.")
+			answer := it.question.copy(projectIdentityCache{}, "complete: review audit", format.KindDecision, "Owner review dispositions.")
 			answer.Argv = append(answer.Argv, "--labels", "done", "--context", "@dispositions.json")
 			answer.Command += " --labels done --context @dispositions.json"
 			it.Answer = []Action{answer}

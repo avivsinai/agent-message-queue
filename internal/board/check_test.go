@@ -731,12 +731,9 @@ func TestCheckRequesterUnreachableIsNeverOverdue(t *testing.T) {
 	if s := unreachableRequesterSentence(m.UnreachableRequesters[0]); s != want {
 		t.Fatalf("sentence = %q, want %q", s, want)
 	}
-	text, page := renderFaces(t, m)
+	text, _ := renderFaces(t, m)
 	if !strings.Contains(text, "== Floor ==\n") || !strings.Contains(text, "\n  "+want+"\n") {
 		t.Errorf("the Floor and Requests text miss the fact:\n%s", text)
-	}
-	if !strings.Contains(page, want) {
-		t.Errorf("the page misses the fact")
 	}
 	// A configured peer whose root is gone gets the same treatment with
 	// the gone sentence, and a peer that is reachable never shows.

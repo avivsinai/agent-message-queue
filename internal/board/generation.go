@@ -1,8 +1,11 @@
 package board
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -21,6 +24,62 @@ type GenerationMemo struct {
 	journal  fsq.FileVersion
 	doc      document
 	valid    bool
+}
+
+// ReadProjectID validates the publication identity without retaining its model.
+// Callers that construct long-lived write closures pin the returned project
+// before any closure captures the store.
+func (s Store) ReadProjectID(ctx context.Context) (string, error) {
+	if err := s.validateIdentity(ctx); err != nil {
+		return "", err
+	}
+	var head publicationHeader
+	err := lock.WithSharedFileLockUntil(filepath.Join(s.Dir, "writer.lock"), func() bool { return ctx.Err() != nil }, func() error {
+		if err := s.validateIdentity(ctx); err != nil {
+			return err
+		}
+		raw, err := s.readPendingPublication()
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(raw.base, &head); err != nil {
+			return fmt.Errorf("board snapshot recovery required: %w", err)
+		}
+		for rest := raw.journal; len(rest) > 0; {
+			i := bytes.IndexByte(rest, '\n')
+			if i < 0 {
+				return errors.New("board journal ends in a partial record")
+			}
+			var record journalRecord
+			if err := json.Unmarshal(rest[:i], &record); err != nil {
+				return fmt.Errorf("board journal record unreadable: %w", err)
+			}
+			if err := validateJournalProject(record, head.ProjectID); err != nil {
+				return err
+			}
+			rest = rest[i+1:]
+		}
+		if err := s.safeDirectory(); err != nil {
+			return err
+		}
+		if err := s.validatePublicationBase(head); err != nil {
+			return err
+		}
+		if head.Schema == "" || head.Schema != SnapshotSchema && head.Schema != v2SnapshotSchema && head.Schema != legacySnapshotSchema {
+			return fmt.Errorf("unsupported board schema %q", head.Schema)
+		}
+		if head.ProjectID == "" {
+			return errors.New("board snapshot has no project identity")
+		}
+		if head.Generation == 0 {
+			return errors.New("board snapshot has no generation")
+		}
+		return nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("read published project identity: %w", err)
+	}
+	return head.ProjectID, nil
 }
 
 // PublishedGeneration reports the effective generation from one committed

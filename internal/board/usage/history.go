@@ -190,12 +190,18 @@ func (m *HistoryMerger) MergeListPricesLocked(prices Prices) (HistoryMerge, erro
 }
 
 // Commit records that the view of the merge at revision is written and
-// hash-verified, so the next list-price merge may start from it. It reports
-// false when this merger holds no retained state for revision; such a merger
-// cannot start an incremental merge.
+// hash-verified, so the next list-price merge may start from it. Every
+// retained record needs a captured identity. An identity sampled while
+// unsettled is read once more before it can authenticate unchanged reuse.
 func (m *HistoryMerger) Commit(revision uint64) bool {
 	if m == nil || m.incremental == nil || m.incremental.revision != revision {
 		return false
+	}
+	for _, file := range m.incremental.files {
+		if !file.versionCaptured {
+			m.incremental, m.committed = nil, false
+			return false
+		}
 	}
 	m.committed = true
 	return true
@@ -755,6 +761,11 @@ func (m *HistoryMerger) mergeOnce(prices Prices, listPrices bool, responseFilter
 		path := entry.path
 		pass2Sig.noteRecord(path, record)
 		pass2Sigs[fileIndex].noteRecord(path, record)
+		if retained != nil {
+			facts := retained.files[entry.path]
+			facts.version, facts.versionCaptured = pass2Versions[fileIndex], true
+			retained.files[entry.path] = facts
+		}
 		for _, row := range record.Rows {
 			if retained != nil {
 				retained.seen.add(row.Hash)

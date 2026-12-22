@@ -57,6 +57,7 @@ func TestServeMachineHistoryTracksPublicationFailureAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	view.Pass = nil
 	data, err := boardusage.EncodeHistoryView(view)
 	if err != nil {
 		t.Fatal(err)
@@ -64,8 +65,9 @@ func TestServeMachineHistoryTracksPublicationFailureAndRecovery(t *testing.T) {
 	if err := testHTTP.store.SaveHistoryView(data); err != nil {
 		t.Fatal(err)
 	}
-	journal := edge.Journal{History: view.Pass, HistoryPublish: &edge.HistoryPublishAttempt{At: *testHTTP.clock}}
-	if err := testHTTP.store.SaveJournal(journal); err != nil {
+	writeHistoryFixtureJournal(t, testHTTP.store, &edge.HistoryPublishAttempt{At: *testHTTP.clock})
+	journal, err := testHTTP.store.LoadJournal()
+	if err != nil {
 		t.Fatal(err)
 	}
 	fresh := readPublishedMachineHistory(t, testHTTP)

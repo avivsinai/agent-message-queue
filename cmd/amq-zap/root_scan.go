@@ -115,7 +115,7 @@ func familyManifest(b *fsq.DeliveryRoot, m zapgate.Marker, empty bool) (*zapstat
 	err := walkSlot(b, "", func(rel string, dir bool) error {
 		top, name, sub := strings.Cut(rel, "/")
 		key := "base"
-		if !fsq.BaseOwnsDirName(top) && top != "threads" {
+		if !fsq.BaseOwnsDirName(top) {
 			if !zapstate.Session(top) {
 				return unsupported(rel)
 			}
@@ -310,7 +310,7 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 	switch leaf {
 	case ".rules-change.lock", ".wake.lifecycle.lock", ".wake.dialog.lock", ".wake.log", ".wake.repair.log", ".presence.lock", "follow-ups/.lock", "receipts/" + fsq.NotificationJournal + ".lock":
 		return true, nil
-	case fsq.OwnerEvidenceCaptureLock, fsq.OwnerEvidenceCleanupLock:
+	case fsq.OwnerEvidenceCaptureLock, fsq.OwnerEvidenceCleanupLock, fsq.StandingOrderNoticeDeliveryLock:
 		if p[1] != "user" {
 			return true, unsupported(rel)
 		}

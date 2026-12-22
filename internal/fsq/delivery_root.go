@@ -12,8 +12,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-
-	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 const deliveryRootChangedRemedy = "re-run the command against the current root"
@@ -97,6 +95,15 @@ func SetPackageSyncDirFaultForTest(fn func(dir string) error) (restore func()) {
 	packageSyncDirFaultForTest = fn
 	return func() { packageSyncDirFaultForTest = prev }
 }
+
+// stateBatchOpenCollisionForTest prepares one staged temp name so its real
+// O_EXCL open fails. The test owns that file and proves cleanup does not
+// remove a file this batch never created.
+var stateBatchOpenCollisionForTest func(name string) error
+
+// syncDirPlatformFaultForTest overrides DeliveryRoot platform directory syncs
+// before unsupported-error mapping; tests save and restore the nil default.
+var syncDirPlatformFaultForTest func() error
 
 // packageFileSyncFaultForTest, when set, makes every file-content sync in this
 // package (syncFile) fail with the injected error (out-of-package regression hook
@@ -217,7 +224,7 @@ func (r *DeliveryRoot) FileInfo() os.FileInfo {
 // the authorized root. The before/open/after identity checks prevent a child
 // swapped during validation from redirecting later writes through a symlink.
 func (r *DeliveryRoot) OpenOrCreateDirectChild(name string, perm os.FileMode) (*DeliveryRoot, error) {
-	release, guardErr := zapfence.Guard(r.queueBase())
+	release, guardErr := guardWrite(r.queueBase())
 	if guardErr != nil {
 		return nil, guardErr
 	}
@@ -253,7 +260,7 @@ func (r *DeliveryRoot) OpenOrCreateDirectChild(name string, perm os.FileMode) (*
 // and fails if the name already exists. Session create uses this so a racing
 // creator cannot silently open an existing session.
 func (r *DeliveryRoot) CreateDirectChildExclusive(name string, perm os.FileMode) (*DeliveryRoot, error) {
-	release, guardErr := zapfence.Guard(r.queueBase())
+	release, guardErr := guardWrite(r.queueBase())
 	if guardErr != nil {
 		return nil, guardErr
 	}
@@ -301,7 +308,7 @@ func (r *DeliveryRoot) CreateDirectChildExclusive(name string, perm os.FileMode)
 // uses the platform's no-replace primitive, so even an uncooperative racing
 // creator can never be overwritten.
 func (r *DeliveryRoot) PublishInitializedDirectChildExclusive(name string, perm os.FileMode, initialize func(*DeliveryRoot) error) (*DeliveryRoot, error) {
-	release, guardErr := zapfence.Guard(r.queueBase())
+	release, guardErr := guardWrite(r.queueBase())
 	if guardErr != nil {
 		return nil, guardErr
 	}
@@ -554,7 +561,7 @@ func (r *DeliveryRoot) ensureAgentDirs(agent string, mode durability) error {
 // destination holds its control lock and the transfer fence is closed.
 // Ordinary writers must use EnsureAgentDirs or EnsureAgentDirsSynced.
 func (r *DeliveryRoot) EnsureAgentDirsTransfer(session, agent string) error {
-	if session != "" && (!handleRe.MatchString(session) || BaseOwnsDirName(session) || session == "threads") {
+	if session != "" && (!handleRe.MatchString(session) || BaseOwnsDirName(session)) {
 		return fmt.Errorf("invalid mailbox session %q", session)
 	}
 	dirs, err := r.mailboxDirs(session, agent)
@@ -719,7 +726,7 @@ const (
 // reported as a plain error: nothing is committed at a leaf yet, so the
 // caller's staging cleanup still applies.
 func (r *DeliveryRoot) mkdirAllSynced(mode durability, dirs ...string) error {
-	release, guardErr := zapfence.Guard(r.queueBase())
+	release, guardErr := guardWrite(r.queueBase())
 	if guardErr != nil {
 		return guardErr
 	}
@@ -835,7 +842,7 @@ func (r *DeliveryRoot) CreateExclusiveFile(relPath string, data []byte, perm os.
 // CreateExclusiveStream streams and syncs a new file below the pinned root.
 // As with CreateExclusiveFile, the caller owns parent directory sync.
 func (r *DeliveryRoot) CreateExclusiveStream(relPath string, perm os.FileMode, write func(io.Writer) error) error {
-	release, guardErr := zapfence.Guard(r.queueBase())
+	release, guardErr := guardWrite(r.queueBase())
 	if guardErr != nil {
 		return guardErr
 	}
@@ -962,6 +969,35 @@ func (r *DeliveryRoot) replaceInExistingDir(dir, filename string, perm os.FileMo
 	return committedPath, nil
 }
 
+// writeStateBatchFile stages a file without publishing it. The caller owns
+// the batch-wide durability barrier and temporary-file cleanup.
+func (r *DeliveryRoot) writeStateBatchFile(dir, filename string, perm os.FileMode, write func(io.Writer) error, flush func(*os.File) error) (tmpName string, err error) {
+	name := fmt.Sprintf(".%s.tmp-%d", filename, time.Now().UnixNano())
+	if stateBatchOpenCollisionForTest != nil {
+		if err := stateBatchOpenCollisionForTest(name); err != nil {
+			return "", err
+		}
+	}
+	tmpPath := filepath.Join(dir, name)
+	file, err := r.root.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return "", err
+	}
+	tmpName = name
+	defer func() {
+		if closeErr := file.Close(); closeErr != nil && err == nil {
+			err = closeErr
+		}
+	}()
+	if err = write(file); err != nil {
+		return tmpName, err
+	}
+	if err = flush(file); err != nil {
+		return tmpName, err
+	}
+	return tmpName, nil
+}
+
 // WriteHeartbeatFile replaces a root-relative heartbeat: a file its writer
 // rewrites every few seconds and whose readers treat absent, malformed or
 // old content as "not live". The rename keeps every read whole, but nothing
@@ -1001,7 +1037,7 @@ func (r *DeliveryRoot) WriteHeartbeatFile(dir, filename string, data []byte, per
 // replaces an existing final name; callers that use content-addressed names
 // must treat os.ErrExist as a collision or an explicit idempotence decision.
 func (r *DeliveryRoot) WriteFileExclusive(dir, filename string, data []byte, perm os.FileMode) (string, error) {
-	release, err := zapfence.Guard(r.queueBase())
+	release, err := guardWrite(r.queueBase())
 	if err != nil {
 		return "", err
 	}
@@ -1034,7 +1070,7 @@ func (r *DeliveryRoot) WriteFileExclusive(dir, filename string, data []byte, per
 // wraps os.ErrExist and the existing file is untouched. The caller
 // supplies dir that already exists; the write never creates directories.
 func (r *DeliveryRoot) WriteFileWholeExclusive(dir, filename string, data []byte, perm os.FileMode) error {
-	release, err := zapfence.Guard(r.queueBase())
+	release, err := guardWrite(r.queueBase())
 	if err != nil {
 		return err
 	}
@@ -1130,7 +1166,7 @@ func (r *DeliveryRoot) ScanDirNames(name string, visit func(string) error) error
 // the file NAME is as durable as the record. See ensureLedgerDirDurability.
 // On any error the return value is unspecified.
 func (r *DeliveryRoot) AppendLedgerLine(dir, filename string, data []byte) (created bool, err error) {
-	release, guardErr := zapfence.Guard(r.queueBase())
+	release, guardErr := guardWrite(r.queueBase())
 	if guardErr != nil {
 		return false, guardErr
 	}
@@ -1269,7 +1305,7 @@ func (r *DeliveryRoot) Stat(name string) (os.FileInfo, error) {
 
 // Remove removes a root-relative path through the pinned capability.
 func (r *DeliveryRoot) Remove(name string) error {
-	release, err := zapfence.Guard(r.queueBase())
+	release, err := guardWrite(r.queueBase())
 	if err != nil {
 		return err
 	}
@@ -1352,7 +1388,7 @@ func (r *DeliveryRoot) RemoveDLQEnvelopeLock(agent, filename string) error {
 // handle lock is released by the kernel on close or process crash, so no stale
 // O_EXCL sentinel can block a later recovery. Only a purge removes it.
 func (r *DeliveryRoot) WithDLQEnvelopeLock(agent, filename string, fn func(*DeliveryRoot) error) error {
-	release, guardErr := zapfence.Guard(r.queueBase())
+	release, guardErr := guardWrite(r.queueBase())
 	if guardErr != nil {
 		return guardErr
 	}
@@ -1471,4 +1507,20 @@ func (r *DeliveryRoot) SyncRegularNoFollow(name string) error {
 		return syncErr
 	}
 	return closeErr
+}
+
+// fullFlushStateBatchFile is the fallback when a filesystem cannot flush the
+// batch directory. It restores the per-file durability guarantee before any
+// staged file is published.
+func (r *DeliveryRoot) fullFlushStateBatchFile(path string) (err error) {
+	file, err := r.root.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := file.Close(); closeErr != nil && err == nil {
+			err = closeErr
+		}
+	}()
+	return syncFile(file)
 }

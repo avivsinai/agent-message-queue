@@ -39,7 +39,7 @@ func TestUsagePageKeepsLocalHistoryAndProjectFactsDistinct(t *testing.T) {
 	if note := `<p class="cost-note project-facts-source">` + projectFactsSourceNote(true) + `</p>`; !strings.Contains(html, note) {
 		t.Fatal("source note did not render as one text field")
 	}
-	for _, wanted := range []string{`class="cost-headline project-cost-line"`, `class="cost-summary plan-limits-card"`, ">Plan limits</h3>"} {
+	for _, wanted := range []string{`class="cost-headline project-cost-line"`, `class="cost-summary plan-limits-card"`, ">Plan limits</h2>"} {
 		if !strings.Contains(html, wanted) {
 			t.Errorf("combined page lacks %s", wanted)
 		}

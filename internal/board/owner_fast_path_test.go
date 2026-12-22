@@ -27,7 +27,7 @@ func TestOwnerFastPathTitleAndNoticeProjection(t *testing.T) {
 	if err := WriteHTML(&page, m, ""); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(page.String(), "<title>(2) demo · AMQ</title>") {
+	if !strings.Contains(page.String(), "<title>(2) demo · AMQ board</title>") {
 		t.Fatal("title does not include the visible Inbox count")
 	}
 	if !strings.Contains(page.String(), `id="inbox-drGMQImzTZ_wQWj9"`) {
@@ -38,7 +38,7 @@ func TestOwnerFastPathTitleAndNoticeProjection(t *testing.T) {
 	if err := WriteHTML(&page, m, ""); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(page.String(), "<title>demo · AMQ</title>") {
+	if !strings.Contains(page.String(), "<title>demo · AMQ board</title>") {
 		t.Fatal("title retains its count after the Inbox becomes empty")
 	}
 	m.Inbox.Items = make([]OwnerItem, 26)
@@ -78,7 +78,7 @@ func TestOwnerFastPathNoticeControlRequiresEligibleOwnerPage(t *testing.T) {
 
 func TestOwnerFastPathNoticesOmitRealDerivedHandles(t *testing.T) {
 	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
-	question := ownerItemForAsk(Snapshot{}, Ask{Key: "question", Kind: "question", From: Participant{Session: "s1", Handle: "private-questioner"}}, nil, nil, "")
+	question := ownerItemForAsk(Snapshot{}, Ask{Key: "question", Kind: "question", From: Participant{Session: "s1", Handle: "private-questioner"}}, nil, nil, "", projectIdentityCache{})
 	question.Blocking = true
 	prompt := dialogOwnerItem("/q/s1", RosterAgent{RosterEntry: RosterEntry{Session: "s1", Handle: "private-seat", Dialog: &RosterDialog{State: "open", OpenedAt: now.Add(-time.Hour).Format(time.RFC3339)}}}, now, DefaultConfig())
 	if prompt == nil || !strings.Contains(question.Title, "private-questioner") || !strings.Contains(prompt.Title, "private-seat") {

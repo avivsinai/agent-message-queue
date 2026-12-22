@@ -97,8 +97,12 @@ func TestWatchHistoryDoesNotRunFactsCommands(t *testing.T) {
 	if err != nil || view == nil {
 		t.Fatalf("derived view: %v, %v", view, err)
 	}
-	if len(view.Merge.Buckets) != 1 || view.Pass == nil || view.Pass.State != "complete" || view.Pass.FilesDiscovered != 1 || view.Pass.FilesRead != 1 || view.SourceTime.IsZero() {
+	if len(view.Merge.Buckets) != 1 || view.SourceTime.IsZero() {
 		t.Fatalf("derived view is incomplete: %+v", view)
+	}
+	journal, err := history.LoadJournal()
+	if err != nil || journal.History == nil || journal.History.State != "complete" || journal.History.FilesDiscovered != 1 || journal.History.FilesRead != 1 {
+		t.Fatalf("history journal pass is incomplete: %+v, %v", journal.History, err)
 	}
 	bucket := view.Merge.Buckets[0]
 	if bucket.CostKind != "" || bucket.Counts.Cost != nil || bucket.Counts.Unpriced != 3 {

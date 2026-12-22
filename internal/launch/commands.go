@@ -9,8 +9,11 @@ import (
 
 const (
 	CommandsBackendName = "commands"
-	// InternalLaunchNonceEnv marks a command emitted by the trusted launch
-	// reconciler. coop exec consumes it and never forwards it to the provider.
+	// InternalLaunchNonceEnv marks a single managed command emitted by the
+	// trusted launch reconciler. coop exec reads and consumes it and never
+	// forwards it to the provider. It stays separate from tmuxNonceEnvironment
+	// (AMQ_LAUNCH_NONCE), which tmux sets on the session environment and every
+	// later pane and window inherits.
 	InternalLaunchNonceEnv    = "AMQ_INTERNAL_LAUNCH_NONCE"
 	PlanOnlyInspectEvidence   = "plan_only backend has no query surface"
 	PlanOnlyCloseReason       = "plan_only backend owns no terminal resource"
@@ -147,12 +150,6 @@ func coopExecOptionArgs(options *PrepareExecutionOptions) []string {
 				args = append(args, "--wake-inject-arg", arg)
 			}
 		}
-	}
-	for _, event := range options.SymphonyEvents {
-		args = append(args, "--managed-symphony-event", event)
-	}
-	if options.SymphonyWorkspaceKey != "" {
-		args = append(args, "--managed-symphony-workspace-key", options.SymphonyWorkspaceKey)
 	}
 	return args
 }

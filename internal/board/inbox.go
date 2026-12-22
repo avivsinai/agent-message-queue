@@ -22,13 +22,14 @@ type OwnerItem struct {
 	// ToolApproval is private server-side routing for the owner resolver.
 	// The browser receives only the request ID in the rendered control.
 	toolApprovalID string
-	ToolApproval   *InboxToolApproval `json:"-"`
+	ToolApproval   *InboxToolApproval  `json:"-"`
+	Permission     *PermissionQuestion `json:"permission,omitempty"`
 	// dialog is the private ordinary-dialog write route. dialogPromptID joins
 	// the older terminal-only prompt card to its replacement.
 	dialog         *InboxDialog
 	dialogPromptID string
 	ID             string        `json:"id"`   // the card or request it links to
-	Kind           string        `json:"kind"` // question, review_request, todo, bead, task
+	Kind           string        `json:"kind"` // question, permission, review_request, todo, bead, task
 	Bead           string        `json:"bead,omitempty"`
 	Title          string        `json:"title"`
 	Summary        string        `json:"summary,omitempty"`
@@ -63,6 +64,7 @@ type OwnerItem struct {
 
 	signoffUnavailable bool
 	permissionLearning bool
+	permissionRoot     string
 }
 
 // OwnerOption is one option of a decision.
@@ -224,7 +226,7 @@ func PermissionLearningAnswerRefusal(message Message) string {
 	return ""
 }
 
-func ownerItemForAsk(s Snapshot, a Ask, sessionPaths map[string]string, peers map[string]bool, baseRoot string) OwnerItem {
+func ownerItemForAsk(s Snapshot, a Ask, sessionPaths map[string]string, peers map[string]bool, baseRoot string, identities projectIdentityCache) OwnerItem {
 	message := s.messageEnvelope(a.Key)
 	it := OwnerItem{ruling: a.Ruling, ID: a.Key, Kind: a.Kind, Title: a.Subject, Summary: s.messageSummary(a.Key), From: participantLabel(a.From), Since: a.Opened}
 	// Triage is independent of the decision: an invalid stored block hides
@@ -272,6 +274,7 @@ func ownerItemForAsk(s Snapshot, a Ask, sessionPaths map[string]string, peers ma
 	}
 	if refusal := PermissionLearningAnswerRefusal(message); refusal != "" {
 		it.permissionLearning = true
+		it.permissionRoot = message.Root
 		it.Options = slices.DeleteFunc(it.Options, func(option OwnerOption) bool {
 			return option.Label != permlearn.LabelBlock && option.Label != permlearn.DenyDecisionLabel() &&
 				option.Label != permlearn.WriteDecisionLabel()
@@ -300,7 +303,7 @@ func ownerItemForAsk(s Snapshot, a Ask, sessionPaths map[string]string, peers ma
 		// A not-valid decision block leaves no answer to click: the
 		// owner reads the thread and answers there.
 		if !notValid {
-			it.Answer, it.question, it.NoAnswer = AnswerActions(a.answer, peers, root, labels...)
+			it.Answer, it.question, it.NoAnswer = answerActionsCached(identities, a.answer, peers, root, labels...)
 			if it.permissionLearning {
 				it.Answer = nil
 			}
@@ -312,7 +315,7 @@ func ownerItemForAsk(s Snapshot, a Ask, sessionPaths map[string]string, peers ma
 	return it
 }
 
-func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, sessionPaths map[string]string, peers map[string]bool, cfg Config, now time.Time, decidedWindow time.Duration) {
+func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, sessionPaths map[string]string, peers map[string]bool, cfg Config, now time.Time, decidedWindow time.Duration, identities projectIdentityCache) {
 	inbox := Inbox{Items: []OwnerItem{}}
 	sessionRoot := func(session string) string {
 		root := sessionPaths[session]
@@ -346,12 +349,12 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 		if !a.Human {
 			continue
 		}
-		inbox.Items = append(inbox.Items, ownerItemForAsk(s, a, sessionPaths, peers, m.BaseRoot))
+		inbox.Items = append(inbox.Items, ownerItemForAsk(s, a, sessionPaths, peers, m.BaseRoot, identities))
 	}
 	// These rows come from obligations already retained by projectAsks.
 	// Their Expired flag is a window fact, not settlement: closed records
 	// stay closed and never acquire a new answer action.
-	inbox.Older = olderObligations(s, m, sessionPaths, peers, cfg)
+	inbox.Older = olderObligations(s, m, sessionPaths, peers, cfg, identities)
 	inbox.MaxAge = obligationMaxAgeString(cfg)
 	for _, g := range m.Gates {
 		mail := OwnerMail{Session: g.Session, Unread: g.OpenCount, OldestAgeSeconds: g.OldestAgeSeconds}
@@ -370,12 +373,12 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 	}
 	// One order rule for every item kind: blocking first, then oldest.
 	sortOwnerItems(inbox.Items)
-	inbox.Answered = answeredItems(messages, answerReceipts, now)
+	inbox.Answered = answeredItems(messages, answerReceipts, now, identities)
 	inbox.Answered = append(inbox.Answered, settledInChatItems(s, m.obligations, now)...)
 	slices.SortStableFunc(inbox.Answered, func(a, b AnsweredItem) int {
 		return cmp.Or(b.AnsweredAt.Compare(a.AnsweredAt), cmp.Compare(a.ID, b.ID))
 	})
-	decided := s.decidedRecords(now, decidedWindow, peers, sessionPaths)
+	decided := s.decidedRecords(now, decidedWindow, peers, sessionPaths, identities)
 	period, away := activeAwayPeriod(s.AwayPeriods, now)
 	if away {
 		until := period.end()
@@ -404,7 +407,7 @@ func answerText(answer Message) string {
 
 // answeredItems pairs recent owner answers with their original questions.
 // Only the matching receipt in the asker's exact mailbox proves a read.
-func answeredItems(messages map[string]Message, receipts map[string]AnswerReceipt, now time.Time) []AnsweredItem {
+func answeredItems(messages map[string]Message, receipts map[string]AnswerReceipt, now time.Time, identities projectIdentityCache) []AnsweredItem {
 	cutoff := now.Add(-answeredWindow)
 	var out []AnsweredItem
 	for key, answer := range messages {
@@ -424,7 +427,7 @@ func answeredItems(messages map[string]Message, receipts map[string]AnswerReceip
 			it.Title = "Question answered"
 		}
 		if validThread(question.Thread) && !hasControl(question.Root) && !hasControl(question.Key) {
-			read := newProjectAction(question.Root, question.Session, "", "Read exact thread", "amq", "thread", "--id", question.Thread, "--include-body", "--json")
+			read := newProjectActionCached(identities, question.Root, question.Session, "", "Read exact thread", "amq", "thread", "--id", question.Thread, "--include-body", "--json")
 			it.Read = &read
 		}
 		if receipt, ok := receipts[answer.Key]; ok && receipt.Asker == answer.To[0] && !receipt.ReadAt.IsZero() && !receipt.ReadAt.Before(answeredAt) && !receipt.ReadAt.After(now) {
@@ -526,7 +529,7 @@ func (s Snapshot) messageDecision(key string) (format.Decision, bool, string) {
 // records and records between agents are not listed: only what an agent
 // decided for the owner waits here. The overrule command replies with kind
 // todo: the answer opens an obligation the decider owes.
-func (s Snapshot) decidedRecords(now time.Time, window time.Duration, peers map[string]bool, sessionPaths map[string]string) []DecidedRecord {
+func (s Snapshot) decidedRecords(now time.Time, window time.Duration, peers map[string]bool, sessionPaths map[string]string, identities projectIdentityCache) []DecidedRecord {
 	if window <= 0 {
 		return nil
 	}
@@ -554,10 +557,10 @@ func (s Snapshot) decidedRecords(now time.Time, window time.Duration, peers map[
 			rec.Replied, rec.RepliedAge = firstLine(reply.Body), age(now.Sub(mustTime(reply.Created, now)))
 		} else {
 			var reason string
-			rec.Overrule, rec.OverrulePlan, reason = overruleActionsReasoned(m, rec.NotTaken, peers, sessionPaths)
+			rec.Overrule, rec.OverrulePlan, reason = overruleActionsReasoned(m, rec.NotTaken, peers, sessionPaths, identities)
 			rec.NoOverrule = reason
 		}
-		for _, a := range messageActions(m) {
+		for _, a := range messageActionsCached(m, identities) {
 			read := a
 			rec.Read = &read
 		}
@@ -621,7 +624,7 @@ func mustTime(created string, now time.Time) time.Time {
 // decision: one routed reply per option not taken, through the one answer
 // builder; a row without a command says why, the way a question without an
 // answer command does.
-func overruleActionsReasoned(m Message, notTaken []string, peers map[string]bool, sessionPaths map[string]string) ([]Action, *QuestionPlan, string) {
+func overruleActionsReasoned(m Message, notTaken []string, peers map[string]bool, sessionPaths map[string]string, identities projectIdentityCache) ([]Action, *QuestionPlan, string) {
 	if len(notTaken) == 0 {
 		return nil, nil, ""
 	}
@@ -645,7 +648,7 @@ func overruleActionsReasoned(m Message, notTaken []string, peers map[string]bool
 	}
 	out := make([]Action, 0, len(notTaken))
 	for _, label := range notTaken {
-		out = append(out, plan.copy("Copy overrule: "+label, format.KindTodo, "Overrule: choose "+label))
+		out = append(out, plan.copy(identities, "Copy overrule: "+label, format.KindTodo, "Overrule: choose "+label))
 	}
 	return out, &plan, ""
 }

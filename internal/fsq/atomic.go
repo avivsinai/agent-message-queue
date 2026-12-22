@@ -7,11 +7,117 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
-
-	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
+
+// StateFile describes one durable file in a batch.
+type StateFile struct {
+	Name string
+	Data []byte
+	Perm os.FileMode
+}
+
+// StateBatchPathError rejects a path reserved for an independently guarded
+// single-file write. Content-addressed batches never disable the fence guard.
+type StateBatchPathError struct {
+	Name string
+}
+
+func (e *StateBatchPathError) Error() string {
+	return fmt.Sprintf("state batch contains exempt path %q", e.Name)
+}
+
+// WriteStateFiles writes independent files in one directory through one pinned
+// root. Stage one file with a full flush, or stage several files with plain
+// fsync and one Darwin-only pre-publish barrier, rename in order, then sync
+// the parent once. A rename failure before any final name is published is a
+// plain error. A later rename or directory-sync failure reports
+// CommittedDurabilityError. A final name never points at data that is not
+// durable. Readers see only whole files.
+func WriteStateFiles(root string, files []StateFile) error {
+	if len(files) == 0 {
+		return nil
+	}
+	dir, _ := filepath.Split(files[0].Name)
+	dir = filepath.Clean(dir)
+	for _, file := range files {
+		fileDir, fileName := filepath.Split(file.Name)
+		if !filepath.IsLocal(file.Name) || fileName == "." || fileName == ".." || fileName != filepath.Base(file.Name) {
+			return fmt.Errorf("state file %q has no local final name", file.Name)
+		}
+		if filepath.Clean(fileDir) != dir {
+			return fmt.Errorf("state batch spans directories %q and %q", dir, filepath.Clean(fileDir))
+		}
+		if exemptStatePath(filepath.Clean(fileDir), fileName) {
+			return &StateBatchPathError{Name: file.Name}
+		}
+	}
+	return withStateDir(root, files[0].Name, func(r *DeliveryRoot, dir, name string) error {
+		staged := make([]string, len(files))
+		published := make([]bool, len(files))
+		cleanupStaged := func(primary error) error {
+			for i := range files {
+				if staged[i] == "" || published[i] {
+					continue
+				}
+				primary = r.cleanupTemp(filepath.Join(dir, staged[i]), primary)
+			}
+			return primary
+		}
+		stageFlush := func(file *os.File) error { return syncFile(file) }
+		if len(files) > 1 {
+			stageFlush = flushStateBatchFile
+		}
+		for i, file := range files {
+			_, fileName := filepath.Split(file.Name)
+			tmpName, err := r.writeStateBatchFile(dir, fileName, file.Perm, func(w io.Writer) error {
+				return writeAll(w, file.Data)
+			}, stageFlush)
+			staged[i] = tmpName
+			if err != nil {
+				return cleanupStaged(err)
+			}
+		}
+		// One file needs no additional barrier: its staging sync is a full flush.
+		// Larger Darwin batches need one full-flush barrier after plain fsync.
+		if len(files) > 1 {
+			if err := r.syncStateBatchBarrier(dir); err != nil {
+				if !isStateBatchBarrierUnsupported(err) {
+					return cleanupStaged(err)
+				}
+				for i := range staged {
+					if err := r.fullFlushStateBatchFile(filepath.Join(dir, staged[i])); err != nil {
+						return cleanupStaged(err)
+					}
+				}
+			}
+		}
+		var writeErr error
+		for i, file := range files {
+			_, fileName := filepath.Split(file.Name)
+			if err := r.root.Rename(filepath.Join(dir, staged[i]), filepath.Join(dir, fileName)); err != nil {
+				writeErr = err
+				break
+			}
+			published[i] = true
+		}
+		syncErr := r.syncDir(dir)
+		committedPath := r.displayPath(dir)
+		if writeErr != nil {
+			writeErr = cleanupStaged(writeErr)
+			if slices.Contains(published, true) {
+				return &CommittedDurabilityError{FinalPath: committedPath, Err: errors.Join(writeErr, syncErr)}
+			}
+			return errors.Join(writeErr, syncErr)
+		}
+		if syncErr != nil {
+			return &CommittedDurabilityError{FinalPath: committedPath, Err: syncErr}
+		}
+		return nil
+	})
+}
 
 // WriteStateFile atomically replaces root/rel with data. root is the trust
 // anchor: it is created 0700 when missing, and links in its own path are the
@@ -49,14 +155,19 @@ func WriteStateFileUnsynced(root, rel string, data []byte, perm os.FileMode) err
 
 // Presence and its lock describe the local seat. Only the two exact
 // agent paths are local, even when a portable file has the same basename.
-func guardStateFile(root, base, dir, name string) (func(), error) {
-	if base == root && (name == "presence.json" || name == ".presence.lock") {
-		handle := filepath.Base(dir)
-		if dir == filepath.Join("agents", handle) && ValidateHandle(handle) == nil {
-			return func() {}, nil
-		}
+func exemptStatePath(dir, name string) bool {
+	if name != "presence.json" && name != ".presence.lock" {
+		return false
 	}
-	return zapfence.Guard(root)
+	handle := filepath.Base(dir)
+	return dir == filepath.Join("agents", handle) && ValidateHandle(handle) == nil
+}
+
+func guardStateFile(root, base, dir, name string) (func(), error) {
+	if base == root && exemptStatePath(dir, name) {
+		return func() {}, nil
+	}
+	return guardWrite(root)
 }
 
 // withStateDir opens root, creates the directories of rel below it without

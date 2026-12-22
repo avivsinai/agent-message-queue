@@ -955,7 +955,7 @@ applies with these differences:
   event.
 - The host ignores a request's `event`.
 - Each `session/request_permission` writes a dialog request for Buzz (see
-  [approvals from Buzz](amq-remote-approvals.md)) with the options the agent
+  [approvals from Buzz](../cmd/amq-remote/README.md#approvals-from-buzz)) with the options the agent
   offered. The first of the owner's answer in Buzz and the terminal decides,
   and the agent receives the chosen option. A cancelled turn answers a
   pending approval `cancelled`; the terminal event closes it. An approval
@@ -1016,7 +1016,7 @@ cancel through `cancels/` from bridge revision 5, and granted tasks under a
 terminal guard from bridge revision 6. Steering, question answers, tool
 approvals, and terminal access are not part of the protocol; the adapter
 refuses a steer submit before it writes anything. A tool approval is a
-[dialog in Buzz](amq-remote-approvals.md); the guard's dialog is answered
+[dialog in Buzz](../cmd/amq-remote/README.md#approvals-from-buzz); the guard's dialog is answered
 only at pi's terminal.
 
 ## Bridge revision 12: prompt provenance

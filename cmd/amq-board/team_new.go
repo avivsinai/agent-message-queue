@@ -20,9 +20,9 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
+	"github.com/avivsinai/agent-message-queue/internal/semver"
 	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
-	"github.com/avivsinai/agent-message-queue/internal/update"
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
@@ -34,7 +34,7 @@ type teamNewOptions struct {
 	actionID, trust                                          string
 	coders                                                   int
 	dryRun, plan, yes                                        bool
-	choices                                                  teamNewChoiceList
+	choices, consultants                                     teamNewChoiceList
 	explicit                                                 map[string]bool
 }
 
@@ -90,6 +90,7 @@ type teamNewPreview struct {
 	Expected    teamNewExpectedTrust      `json:"-"`
 
 	trustConfirmation         bool
+	confirmedTrust            bool
 	prepareDetailed           teamNewDetailedPrepareFunc
 	browserConfirmationDigest string
 	afterCommit               func()
@@ -165,9 +166,32 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 		return board.TeamCreateRequest{}, exitcode.UsageError("invalid --lead: %v", err)
 	}
 	seats := []board.TeamCreateSeat{{Type: "lead", Harness: leadHarness, Model: leadModel}}
-	var coderSeats []board.TeamCreateSeat
+	var coderSeats, consultantSeats []board.TeamCreateSeat
 	if haveDefaults {
-		coderSeats = append([]board.TeamCreateSeat(nil), defaults.Seats[1:]...)
+		for _, seat := range defaults.Seats[1:] {
+			switch seat.Type {
+			case "coder":
+				coderSeats = append(coderSeats, seat)
+			case "consultant":
+				consultantSeats = append(consultantSeats, seat)
+			default:
+				return board.TeamCreateRequest{}, exitcode.UsageError("invalid saved follower type %q", seat.Type)
+			}
+		}
+	}
+	if options.explicit["consultant"] {
+		if len(options.consultants) == 1 && options.consultants[0] == "none" {
+			consultantSeats = nil
+		} else {
+			if slices.Contains(options.consultants, "none") {
+				return board.TeamCreateRequest{}, exitcode.UsageError("invalid --consultant: none cannot be combined with another consultant")
+			}
+			var err error
+			consultantSeats, err = parseTeamConsultants(options.consultants)
+			if err != nil {
+				return board.TeamCreateRequest{}, exitcode.UsageError("invalid --consultant: %v", err)
+			}
+		}
 	}
 	if options.coders >= 0 && options.coders != len(coderSeats) {
 		template := board.TeamCreateSeat{Type: "coder", Harness: repository.Harness}
@@ -184,6 +208,9 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 			coderSeats[i] = template
 		}
 	}
+	if len(coderSeats) == 0 && (options.harness != "" || options.coderModel != "") {
+		return board.TeamCreateRequest{}, exitcode.UsageError("--harness and --coder-model require at least one coder seat; pass --coders greater than 0")
+	}
 	for i := range coderSeats {
 		if options.harness != "" {
 			coderSeats[i].Harness = options.harness
@@ -195,6 +222,7 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 			return board.TeamCreateRequest{}, exitcode.UsageError("coder harness and full model are required; pass --harness and --coder-model or save defaults")
 		}
 	}
+	seats = append(seats, consultantSeats...)
 	seats = append(seats, coderSeats...)
 	launcher := options.launcher
 	if launcher == "" {
@@ -217,7 +245,12 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 	}
 	name := options.name
 	if name == "" {
-		name = repository.Name
+		name, err = board.NormalizeTeamName(repository.Name)
+		if err != nil {
+			return board.TeamCreateRequest{}, exitcode.UsageError("%v; pass --name", err)
+		}
+	} else if err := board.ValidateTeamName(name); err != nil {
+		return board.TeamCreateRequest{}, exitcode.UsageError("%v; pass --name", err)
 	}
 	request := board.TeamCreateRequest{SchemaVersion: 2, Name: name, Repository: repository.Name, Mission: mission, Seats: seats, Launcher: launcher}
 	raw, err := json.Marshal(request)
@@ -315,10 +348,15 @@ func teamNewTrustFacts(plan teamCreatePlan, request board.TeamCreateRequest, pre
 	if len(detailed.Participants) != len(prepared.Preview.Participants) {
 		return expected, nil, errors.New("launch preview trust facts do not match the team plan")
 	}
+	allocations, err := allocateTeamCreateSeats(request)
+	if err != nil || len(allocations) != len(plan.Fleet.Agents) {
+		return expected, nil, errors.New("launch preview allocation does not match the team plan")
+	}
 	for i, participant := range prepared.Preview.Participants {
 		agent := plan.Fleet.Agents[i]
 		detail := detailed.Participants[i]
-		if participant.Handle != agent.Handle || detail.Handle != agent.Handle {
+		allocation := allocations[i]
+		if participant.Handle != agent.Handle || detail.Handle != agent.Handle || allocation.Handle != agent.Handle {
 			return expected, nil, errors.New("launch preview participant does not match the team plan")
 		}
 		if participant.PlannedOutcome == launchapi.PrepareOutcomeUnsupported {
@@ -346,8 +384,8 @@ func teamNewTrustFacts(plan teamCreatePlan, request board.TeamCreateRequest, pre
 			keys = append(keys, key)
 		}
 		slices.Sort(keys)
-		seat := teamNewSeatPreview{Type: request.Seats[i].Type, Handle: agent.Handle, Harness: request.Seats[i].Harness,
-			Model: request.Seats[i].Model, Executable: executable, Argv: slices.Clone(participant.Command.Argv),
+		seat := teamNewSeatPreview{Type: allocation.Seat.Type, Handle: agent.Handle, Harness: allocation.Seat.Harness,
+			Model: allocation.Seat.Model, Executable: executable, Argv: slices.Clone(participant.Command.Argv),
 			Cwd: participant.Command.Cwd, EnvOverlayKeys: keys, ExecutableIdentity: string(detail.Executable.Identity),
 			Wrapper: wrapper, WrapperIdentity: wrapperIdentity, ApprovalReviewer: detail.ApprovalReviewer,
 			TerminalOnlyReason: detail.TerminalOnlyReason, BypassArgs: slices.Clone(detail.BypassArgs)}
@@ -412,8 +450,8 @@ func checkTeamNewTrust(expected teamNewExpectedTrust, plan teamCreatePlan, prepa
 }
 
 func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
-	if _, err := fmt.Fprintf(writer, "Action: %s\nRepository: %s (%s)\nMission: %s\nLauncher: %s\nOutcome: %s\nPlan digest: %s\n",
-		preview.ActionID, preview.Request.Repository, preview.ProjectRoot, preview.Request.Mission, preview.Launcher, preview.Outcome, preview.PlanDigest); err != nil {
+	if _, err := fmt.Fprintf(writer, "Action: %s\nTeam: %s\nRepository: %s (%s)\nMission: %s\nLauncher: %s\nOutcome: %s\nPlan digest: %s\n",
+		preview.ActionID, preview.Request.Name, preview.Request.Repository, preview.ProjectRoot, preview.Request.Mission, preview.Launcher, preview.Outcome, preview.PlanDigest); err != nil {
 		return err
 	}
 	if _, err := fmt.Fprintf(writer, "Trust token: %s\n", preview.TrustToken); err != nil {
@@ -422,6 +460,17 @@ func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
 	if preview.trustConfirmation {
 		if _, err := fmt.Fprintln(writer, "Trust: exact launch subject confirmation required"); err != nil {
 			return err
+		}
+	}
+	authority := preview.Prepared.Preview.Authority
+	if len(authority) > 0 {
+		if _, err := fmt.Fprintln(writer, "Authority:"); err != nil {
+			return err
+		}
+		for _, line := range authority {
+			if _, err := fmt.Fprintf(writer, "  %s\n", line); err != nil {
+				return err
+			}
 		}
 	}
 	for _, seat := range preview.Seats {
@@ -466,6 +515,11 @@ func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
 				return err
 			}
 		}
+		if seat.Type == "consultant" {
+			if _, err := fmt.Fprintf(writer, "  Consultant: the lead is instructed to request advice only; the consultant can still edit files in %s.\n", preview.ProjectRoot); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -477,12 +531,13 @@ func runTeamNew(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 	flags := flag.NewFlagSet("amq-board team new", flag.ContinueOnError)
 	var options teamNewOptions
-	flags.StringVar(&options.name, "name", "", "team name (defaults to repository name)")
+	flags.StringVar(&options.name, "name", "", "team name (default: normalized repository name; repeated dashes collapse, edge dashes are trimmed)")
 	flags.StringVar(&options.repo, "repo", "", "configured repository name or Git path")
 	flags.StringVar(&options.lead, "lead", "", "lead as [harness:]full-model-id")
 	flags.IntVar(&options.coders, "coders", -1, "number of coders")
 	flags.StringVar(&options.harness, "harness", "", "coder harness")
 	flags.StringVar(&options.coderModel, "coder-model", "", "full model ID for every coder")
+	flags.Var(&options.consultants, "consultant", "consultant as harness:full-model-id; repeat or use none")
 	flags.StringVar(&options.launcher, "launcher", "", "managed launcher from the repository preference")
 	flags.StringVar(&options.mission, "mission", teamNewDefaultMission, "initial mission")
 	flags.BoolVar(&options.dryRun, "dry-run", false, "print the preview without creating anything")
@@ -545,7 +600,7 @@ func validateTeamNewSiblingVersion(ctx context.Context, path string) error {
 	if err != nil {
 		return fmt.Errorf("read sibling amq version: %w", err)
 	}
-	if update.NormalizeVersion(strings.TrimSpace(string(output))) != update.NormalizeVersion(version) {
+	if semver.Normalize(strings.TrimSpace(string(output))) != semver.Normalize(version) {
 		return errors.New("installed amq and amq-board versions differ; reinstall the matching release")
 	}
 	return nil

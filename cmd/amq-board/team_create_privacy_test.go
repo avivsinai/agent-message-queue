@@ -38,7 +38,7 @@ func TestTeamCreatePlanFieldsClassifiedPrivate(t *testing.T) {
 		"Version": "version", "Request": "request", "Repository": "repository", "Coordinator": "coordinator",
 		"SessionRoot": "session_root", "SessionRootID": "session_root_id", "HubConfigSHA256": "hub_config_sha256",
 		"Fleet": "-", "FleetData": "fleet_data", "FleetPath": "fleet_path", "Launcher": "launcher", "Created": "created",
-		"SetupDigest": "setup_digest", "DeclarationFiles": "declaration_files", "DeclarationDirCreated": "declaration_dir_created", "SubjectDigest": "subject_digest", "LaunchGeneration": "launch_generation", "Choices": "choices", "Mission": "mission",
+		"SetupDigest": "setup_digest", "DeclarationFiles": "declaration_files", "DeclarationDirCreated": "declaration_dir_created", "SubjectDigest": "subject_digest", "LaunchGeneration": "launch_generation", "Choices": "choices", "Decisions": "decisions", "Mission": "mission",
 	}
 	for i := 0; i < typeOfPlan.NumField(); i++ {
 		field := typeOfPlan.Field(i)
@@ -180,8 +180,7 @@ var (
 // buildTeamBoardCLI returns the shared amq-board binary, built once per
 // package. Uses the same sync.Once pattern as buildAMQTestBinary so a slow
 // CI runner pays the go build cost only once.
-func buildTeamBoardCLI(ctx context.Context, t *testing.T) (string, []byte, error) {
-	t.Helper()
+func buildTeamBoardCLI(ctx context.Context) (string, []byte, error) {
 	boardTestMu.Lock()
 	defer boardTestMu.Unlock()
 	boardTestOnce.Do(func() {
@@ -221,7 +220,7 @@ func buildTeamBoardCLI(ctx context.Context, t *testing.T) (string, []byte, error
 
 func teamBoardCLIFaces(ctx context.Context, t *testing.T, f teamRealCLIFixture) (map[string][]byte, error) {
 	t.Helper()
-	boardExe, output, err := buildTeamBoardCLI(ctx, t)
+	boardExe, output, err := buildTeamBoardCLI(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s", err, output)
 	}
@@ -276,9 +275,6 @@ func teamServedFaces(t *testing.T, client *http.Client, serverURL, readToken str
 			t.Fatal(readErr)
 		}
 		want := http.StatusOK
-		if path == "refresh" {
-			want = http.StatusAccepted
-		}
 		if response.StatusCode != want {
 			t.Fatalf("served %s: HTTP %d: %s", path, response.StatusCode, data)
 		}
@@ -287,9 +283,9 @@ func teamServedFaces(t *testing.T, client *http.Client, serverURL, readToken str
 	for _, path := range []string{"", "model.json", "pane.json"} {
 		faces["served/"+path] = get(path)
 	}
-	faces["served/refresh"] = get("refresh")
+	live.Refresh(t.Context())
 	live.Wait()
-	faces["served/model-after-refresh.json"] = get("model.json")
+	faces["served/model-after-check.json"] = get("model.json")
 	return faces
 }
 

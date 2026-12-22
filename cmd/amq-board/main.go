@@ -26,8 +26,13 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 	usagefacts "github.com/avivsinai/agent-message-queue/usage"
 )
+
+func init() {
+	zapfence.Register()
+}
 
 var version = "dev"
 
@@ -49,8 +54,8 @@ var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board service status [--json]
        amq-board service restart [--json]
        amq-board service uninstall [--json]
-       amq-board team new [--repo NAME|PATH] [--lead [harness:]model] [--coders N] [--harness HARNESS] [--coder-model MODEL] [--launcher LAUNCHER] [--name NAME] [--mission TEXT] [--dry-run|--plan] [--yes --trust TRUST_TOKEN] [--action-id ID --choice ITEM=OPTION]
-       amq-board team defaults --lead [harness:]model --coders N:harness:model --launcher LAUNCHER
+       amq-board team new [--repo NAME|PATH] [--lead [harness:]model] [--coders N] [--harness HARNESS] [--coder-model MODEL] [--consultant harness:model] [--launcher LAUNCHER] [--name NAME] [--mission TEXT] [--dry-run|--plan] [--yes --trust TRUST_TOKEN] [--action-id ID --choice ITEM=OPTION]
+       amq-board team defaults --lead [harness:]model --coders N:harness:model [--consultant harness:model] --launcher LAUNCHER
        amq-board team defaults --reset
        amq-board retro [--since DUR] [--compare] [--reviews] [--json]
        amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]
@@ -65,6 +70,7 @@ var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board bind-claude-list|unbind-claude-list --home HOME --list LIST
        amq-board unbind-claude-list --binding-key KEY
        amq-board catalogue [--task ID]
+       amq-board query <` + boardQueryUsageList() + `> --root DIR [options]
 
 Board views: ` + viewList + `.
 Views read the published project snapshot. Only sync reads sources.
@@ -213,6 +219,11 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 		err = enc.Encode(model)
 	case *asHTML:
 		if err = state.FillModel(readCtx, &model, false); err == nil {
+			var retroErr error
+			model.Retro, retroErr = loadRetroSchedulePage(store)
+			if retroErr != nil {
+				fmt.Fprintln(os.Stderr, "amq-board:", board.PublicCommandDetail("Retro schedule state could not be read", retroErr))
+			}
 			err = writePage(model, *out)
 		}
 	default:

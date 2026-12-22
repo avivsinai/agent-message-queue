@@ -66,9 +66,13 @@ issue `n: 1` again even if an old mailbox remains.
 
 ### Consultant message peers
 
-When consultants are declared, setup reads `.amqrc` `dispatch.lead`. If that
-is unset, it requires exactly one agent with the explicit `lead` role. Setup
-writes `send_peers` to the root `meta/config.json`:
+When consultants are declared, setup uses `.amqrc` `dispatch.lead` when it
+is set. Otherwise the first declared agent is the consultant lead, matching
+the main layout's lead row. A role file named `lead` does not select that
+position. Without `dispatch.lead`, a later seat with `role: "lead"` is refused
+with an instruction to move it first, so an existing project cannot silently
+reroute consultant mail. Setup writes `send_peers` to the root
+`meta/config.json`:
 
 ```json
 {
@@ -212,6 +216,19 @@ A restarted watch catches up later that day. A skipped local time can fire
 early; a doubled local time sends once. The watch reloads this setting on
 each refresh; a refused edit keeps the last good value.
 
+## Board Retro mail
+
+`retro_mail` in `~/.amq/board.json` or `.amq/board.json` controls owner mail
+for a scheduled Retro. The default is `false`. Set it to `true` to send one
+notice after a successful scheduled run. The schedule runs every Sunday at
+06:30 in the owner's time zone and measures the previous seven days. Manual
+**Run now** requests never send mail and never move the schedule anchor. Board
+sync and serve reload this setting with the rest of the board configuration. A
+`retro_mail` value refused at start leaves mail off. A refused later edit
+keeps the last good value.
+Retro configuration warnings appear on **Work > Retro** under serve. Under
+`sync --watch`, each changed warning produces one log line.
+
 ## Owner question reminders
 
 `owner_question_reminder` in `~/.amq/board.json` or `.amq/board.json` opts a
@@ -251,7 +268,7 @@ nothing until the record is readable again. The dial tick runs only while at
 least one record is scheduled. `amq-chatwatch run` reads subscriptions and configuration on
 each pass. Subscription changes take effect on that pass; reader command,
 alert route and rooted identity changes still need a restart. A refused
-configuration keeps the last good value. See [Chat watch](chat-watch.md).
+configuration keeps the last good value. See [Chat watch](../cmd/amq-chatwatch/README.md).
 For owner-terminal capture, `amq-remote serve` reads the seat directory and
 `extensions/instructions/capture.json` on each native prompt report. More than
 512 entries refuses capture for every seat. Exactly one enabled configuration
@@ -285,7 +302,7 @@ to refresh the granted tool profiles and the default profile.
   and `true` enables them again in a process that started enabled. `true`
   cannot enable a process started with `--no-self-upgrade`, because enabling
   needs the baseline a process captures at start; restart it.
-  `AMQ_NO_SELF_UPGRADE=1` also disables replacement, at process start.
+  `AMQ_NO_SELF_UPGRADE=1` also disables replacement, at process start (for `amq wake`, `AMQ_WAKE_NO_SELF_UPGRADE=1` is a legacy alias).
 - Identity is the exception. A value bound into a lock, a target, or resume
   state is fixed for the life of the process: `--me`, `--root`, `--harness`,
   `--inject-mode`, `--inject-via`, `--inject-arg`, `--inject-cmd`,
@@ -419,25 +436,44 @@ remote snapshot. Transcript history lives under `history-v1/`:
   can be retried by a later HTTP probe. The view uses its size and nanosecond
   modification time to avoid unchanged reads and repeated directory opens.
   It never reads transcripts, history indexes, prices, or provider processes
-  for this view.
+  for this view. Collection-pass metadata stays in the history journal, not
+  the view; serving joins it to the verified document. Older views containing
+  a pass remain readable, but their embedded pass is ignored.
   The derived document is not a plan-facts result, project snapshot, or
   sync/remote payload.
 - The independent history journal records `history_publish.at` for each
   publication attempt, including a healthy refresh that leaves `view.json`
   unchanged. Its `error_code` is `history_write` after a failed document
-  write and empty after a successful attempt. A failed document write retains
-  the last good document and last-pass summary. Journal validation admits only
-  those outcomes; an unreadable or unwritable journal is not replaced.
+  write and empty after a successful attempt. On a failed attempt,
+  `history_publish.verified_at` carries forward the last healthy publication
+  time (from the previous healthy `at` or previous failed `verified_at`,
+  omitted when no earlier healthy time is known) so serving keeps that anchor
+  across consecutive failed passes and restarts; a healthy attempt omits
+  `verified_at`. Journal validation admits only those outcomes; an unreadable
+  or unwritable journal is not replaced. A failed document write retains the
+  last good document; the pass summary always comes from the journal. Serving
+  anchors the projection at the later of the document's source time and the
+  last healthy publication verified together with a valid document, without
+  rewriting the document. A later failed write, corrupt document read, or
+  failed journal read keeps that last verified publication anchor (without
+  advancing to a failed attempt or to a newer journal read next to an
+  unreadable document) while marking retained figures STALE and recording the
+  failure. If `serve` has seen no healthy publication and the journal gives no
+  healthy time (it is missing, unreadable, was set aside and rebuilt — including
+  while that recovery pass still runs — or an older `watch` wrote a failed
+  attempt without `verified_at`), serving anchors at the document's
+  `source_time`, marked STALE (an unreadable document with no cached snapshot
+  produces no figures).
   Serving also detects journal changes through a size/nanosecond timestamp
   probe and reads the bounded metadata when needed. A validated document whose
   stamp is unchanged is reused, not decoded again. The rendered view carries
   publication age and error state. An attempt older than twice the ten-minute
   publication cadence is overdue, while a failed write/read reports its
-  normalized error code. After a failed write or document read, the displayed
-  age comes from the retained document's `source_time`; the journal attempt
-  time remains separate. Either marks retained figures STALE and records the
-  cause in History status. These history-local states never change plan-facts
-  results.
+  normalized error code. After a failed write or read, the displayed age comes
+  from that retained verified anchor (or the document's `source_time` when no
+  healthy time is known); the journal attempt time remains separate. Either
+  marks retained figures STALE and records the cause in History status. These
+  history-local states never change plan-facts results.
 - To clear derived history, stop usage collectors and remove `history-v1/`.
   The next watch pass rebuilds it from surviving source transcripts, capped as
   above. This reset permanently discards retained history for deleted
@@ -476,19 +512,30 @@ keeps its credential in the user scope, in
 
 ## Seat turn status
 
-Managed Claude launches report turn activity through inline `--settings`
-hooks when `AMQ_SEAT_STATUS=1` is present. The JSON contains only the `hooks`
-key and uses the stable installed `amq` path; it does not modify the user's
-Claude settings files. Set `AMQ_SEAT_STATUS=1` in a seat's `env` in
-`.amq/launch.json`, or in launch API `env_overlay`, to opt in. An existing declaration without the key keeps its released argv and
-trust digest, with no inline hooks. The value `0` explicitly disables
-reporting. Pi's extension also stays off until `1` is present. Every
-provider without a turn-status reporter — Codex, agy, Grok, Cursor and ACP —
-refuses either value with `seat_status_unsupported`. Activation or hook-path failure adds a seat warning and
-does not block the launch.
+Managed Claude launches report turn activity through inline `--settings` hooks
+when `AMQ_SEAT_STATUS=1` is present. The JSON contains only the `hooks` key
+and uses the stable installed `amq` path; it does not modify the user's Claude
+settings files. Set `AMQ_SEAT_STATUS=1` in a seat's `env` in `.amq/launch.json`,
+or in launch API `env_overlay`, to opt in. An existing declaration without the
+key keeps its released argv and trust digest, with no inline hooks. The value
+`0` explicitly disables reporting. Pi's extension also stays off until `1` is
+present. Every provider without a turn-status reporter — agy, Grok, Cursor and
+ACP — refuses either value with `seat_status_unsupported`. Activation or
+hook-path failure adds a seat warning and does not block the launch.
 
-Adding the opt-in key changes the Claude launch plan and requires trust
-confirmation for that declaration. An unattended launch returns
+Codex reports through the existing user-level co-op `UserPromptSubmit` and
+`Stop` hooks when the switch is `1`. Those hooks must already be installed in
+`$CODEX_HOME/hooks.json` and approved in Codex `/hooks`; without them Codex
+reports no seat status. Launch warns when the entries are absent. The switch
+does not change the hook commands, hook trust, or provider argv. A prompt marks
+the seat running and Stop marks it idle. An interrupted or crashed Codex turn
+keeps `running` until the next prompt or Stop; the board hides it after
+`liveness_window`. An environment overlay makes a fresh Codex launch use
+embedded Codex, where seat status works, and refuses to resume a conversation
+captured on the daemon.
+
+Adding the opt-in key changes the Claude or Codex launch plan and requires
+trust confirmation for that declaration. The first unattended launch returns
 `untrusted_config_digest` until the owner confirms it. See
 [Claude launch plan trust](launch-api.md#claude-launch-plan-trust-and-preview-placeholder).
 
@@ -498,69 +545,30 @@ Launch trust lives in `~/.amq/state/launch`, keyed by the canonical path and
 file ID of the project and session root. While the legacy platform directory
 `<legacy>/launch` exists, it is authoritative and `~/.amq/state/launch` is
 inert, so old and new binaries share one record set. `<legacy>` is
-`$XDG_STATE_HOME/amq`, else the user configuration directory on macOS and
-Windows, else `~/.local/state/amq`. `XDG_STATE_HOME` does not move `~/.amq`.
+`$XDG_STATE_HOME/amq` when that variable is set, else
+`~/Library/Application Support/amq/state` on macOS, `%AppData%\amq\state` on
+Windows, and `~/.local/state/amq` on Linux. `XDG_STATE_HOME` does not move
+`~/.amq`.
+
+An existing `<legacy>/launch` stays in use, and no move is needed. Do not
+delete it: `~/.amq/state/launch` then becomes active and can hold older trust
+grants.
 
 Old records keyed by device number are neither read nor deleted: a reboot can
-renumber a device, so the first new launch asks for trust once. Running
-`amq doctor --migrate-home` moves `<legacy>/launch` to `~/.amq/state/launch`
-in one rename; `--dry-run` shows the plan first. See
-[Migration safety](#migration-safety).
-
-## Migration safety
-
-`amq doctor --migrate-home` also moves the keepalive home. Check the dry run,
-stop the supervisor without uninstalling it, stop amq-remote and every
-keepalive process, and upgrade or remove every binary the dry run names:
-
-```sh
-launchctl bootout gui/$(id -u)/io.github.avivsinai.amq-keepalive
-launchctl bootout gui/$(id -u)/io.github.avivsinai.amq-remote
-amq doctor --migrate-home --dry-run
-amq doctor --migrate-home
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.avivsinai.amq-remote.plist
-```
-
-On Linux use `systemctl --user stop|start amq-remote.service`; restart a
-keepalive supervisor with no `--registry`, or with
-`--registry ~/.amq/keepalive/registry.json`. Programs embedding `launchapi`
-cannot be checked: one below the version floor recreates the legacy directory
-and triggers another trust prompt.
-
-Checks and moves are independent for launch trust and keepalive. Fix and rerun
-the part that the command's per-part JSON results report as refused; exit 6
-can accompany a completed move of the other part. Preflight blockers prevent
-that part from starting; a failure while applying a part can leave completed
-steps in place. Use that part's status and completed-step list to guide the
-rerun. Binary version checks read the file on `PATH`
-without executing it; an unreadable version refuses. Any amq-keepalive or
-amq-remote process, at any version, blocks the move, as do a loaded service,
-a held lock, a mismatched supervisor plist or symlink, a lower-floor executable
-on `PATH` or in a service or hook, or a move across filesystems. An interrupted
-move resumes on rerun; a recreated registry is removed only when it is empty
-and no process holds its lock files. If both launch directories exist, remove
-only `~/.amq/state/launch` and migrate again, accepting new trust prompts for
-the projects it holds; never delete `<legacy>/launch`. Avoid launches during
-migration because an old process can recreate that conflict.
+renumber a device, so the first new launch asks for trust once.
 
 ## Keepalive home
 
 `amq-keepalive` keeps its registry, hook script, hook log and adapter state in
-`~/.amq/keepalive`. The legacy `~/.amq-keepalive` remains authoritative until
-`amq doctor --migrate-home` moves it in one rename, as described in
-[Migration safety](#migration-safety). A symlink or non-directory at either
-path is refused. If both exist, every default-path command refuses until one
-is removed; a supervisor explicitly started with `--registry` keeps its own
-path.
-
-The migration rewrites `--registry` in the supervisor plist and the
-SessionStart hooks in `$CLAUDE_CONFIG_DIR/settings.json` (default
-`~/.claude/settings.json`) and `$CODEX_HOME/hooks.json` (default
-`~/.codex/hooks.json`). An installed, stopped supervisor is bootstrapped only
-when the home moved or the plist was rewritten. Otherwise the command prints any needed manual start
-instruction. Registered seats and their wakes do not change. Follow that
-instruction and start amq-remote again after the move, without running
-`amq-keepalive uninstall` first because that removes the plist.
+`~/.amq/keepalive`. An existing `~/.amq-keepalive` stays in use instead, and no
+move is needed. A symlink or non-directory at either path is refused. If both
+exist, every default-path command refuses and names the directory to remove;
+check first that its registry has no entries that you need:
+`amq-keepalive doctor --registry ~/.amq-keepalive/registry.json`. If the
+directory comes back, an older `amq-keepalive` or a supervisor started with
+that `--registry` still uses it: upgrade the binary, or remove the directory
+and run `amq-keepalive install-launchd` again on macOS. A supervisor
+explicitly started with `--registry` keeps its own path.
 
 ## Darwin wake restart stages
 
@@ -620,7 +628,8 @@ from its owning terminal or supervisor to change these values. The
 next held attempt. The terminal attention floor stays. `self_upgrade` defaults
 to true. False stops new candidates at the next 30-second maintenance tick. An
 already published replacement finishes. True cannot enable a wake started with
-`--no-self-upgrade` or `AMQ_WAKE_NO_SELF_UPGRADE=1`. Restart that wake.
+`--no-self-upgrade`, `AMQ_NO_SELF_UPGRADE=1`, or its legacy alias
+`AMQ_WAKE_NO_SELF_UPGRADE=1`. Restart that wake.
 Schema-2 `wake check` reports the decision under `self_upgrade`.
 
 A fresh `amq wake` with explicit policy flags writes those keys, including a
@@ -691,7 +700,11 @@ effect.
 
 **Pause** refuses with `WRITERS_ACTIVE` while any writer lease is held.
 After all leases are released, pause proceeds. Wake can start or restart
-during a pause. It defers follow-up delivery. The host can still create or
+during a manual pause. During recovery (after `reclaim` or `fork`, until
+`amq-zap reconcile ENV --discharge DIGEST`), wake refuses to start, and Stop
+hooks, wait hooks and wake do not notify about mail.
+
+During a pause, wake defers follow-up delivery. The host can still create or
 refresh `presence.json`, including status, last seen and doorbell state.
 The file stays local and is excluded from queue exports.
 One-way actions that require an approval state write fail closed.
@@ -703,3 +716,20 @@ the registration lock exists.
 **Known limit**: the gate does not prevent writes that bypass AMQ
 entirely (direct file edits, non-AMQ tools). The gate covers AMQ
 commands and companions only.
+
+## Environment variables and legacy aliases
+
+Operators can override specific runtime behaviors with environment variables.
+Prefer the canonical name when both a canonical variable and a legacy alias exist;
+legacy aliases remain supported so existing environments keep their behavior.
+
+| Variable | Canonical / Scope | Effect |
+| --- | --- | --- |
+| `AMQ_NO_SELF_UPGRADE` | All self-upgrading processes | Disables automatic self-upgrade at process start (`1`/`true`/`yes`/`on`). |
+| `AMQ_WAKE_NO_SELF_UPGRADE` | Legacy alias of `AMQ_NO_SELF_UPGRADE` (`amq wake`) | Disables automatic wake self-upgrade at process start (`1`/`true`/`yes`/`on`). |
+| `AMQ_CACHE_DIR` | `amq` update check | Moves the update-check cache directory; must be an absolute path. |
+| `AMQ_KEEPALIVE_CACHE_DIR` | `amq-keepalive` | Moves keepalive readiness files; when unset, the platform cache directory is used. |
+| `AMQ_KEEPALIVE_NO_START` | Keepalive SessionStart hook | When set to `1`, passes `--no-start` to `amq-keepalive reattach`. |
+| `AMQ_KEEPALIVE_SELF` | Keepalive SessionStart hook | When non-empty, passes `--self <path>` to `amq-keepalive reattach`. |
+| `AMQ_COOP_NAMED` | `amq coop exec` | Sets whether `amq coop exec` stamps the session and `AM_ME` onto the spawned harness session name (`1`/`0`, `true`/`false`, `on`/`off`, `yes`/`no`, overriding `.amq/launch.json` `"named"`; an explicit `--named` flag wins over it). |
+| `AMQ_KEEPALIVE_BASELINE_EXISTING` | `amq-keepalive` | When set (`1`/`true`/`yes`/`on`), suppresses inbox mail that was already queued before a replacement wake starts. |

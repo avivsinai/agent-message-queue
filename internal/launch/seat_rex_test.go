@@ -356,6 +356,8 @@ func TestRexReplaceSeatCrashPartialAndAbandonFailed(t *testing.T) {
 		tab := f.base.fake.launched()
 		tab.Panes = slices.DeleteFunc(tab.Panes, func(p fakeRexPane) bool { return p.ID == newBlock })
 
+		failProviderExecForTest(t, f.replace.Root, "coder", j.SeatOp.SeatNonce)
+
 		ab := f.replace
 		ab.AbandonFailed = true
 		if res := ReplaceSeat(ab); res.ExitCode != 0 || res.Outcome != "abandoned_failed" || res.Binding != "updated" {

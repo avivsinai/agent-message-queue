@@ -5,8 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	stdhtml "html"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -224,10 +222,6 @@ func TestStatusCountsDeclaredWorkingRolesAndOpenRequests(t *testing.T) {
 			t.Fatalf("declared roles are still reported missing: %v", v.Missing)
 		}
 	}
-	page := statusViewPage(nil, m).(statusPage)
-	if page.Tiles[1].Value != "1" || page.Tiles[1].Note != "of 2 teams" || page.Tiles[2].Value != "1" || page.Tiles[2].Note != "of 2 coders" || page.Tiles[4].Value != "1" || page.Tiles[4].Note != "open" {
-		t.Fatalf("working tiles = %+v", page.Tiles)
-	}
 	var text strings.Builder
 	writeStatus(&text, m)
 	for _, want := range []string{"Teams working: 1 of 2 teams", "Coders working: 1 of 2 coders", "Open requests: 1 open"} {
@@ -280,18 +274,11 @@ func TestStatusWithholdsAllTilesOnStalePublication(t *testing.T) {
 		t.Fatalf("stale publication retained counts: %+v", v)
 	}
 	page := statusViewPage(&pageData{}, m).(statusPage)
-	for _, tile := range page.Tiles {
-		if tile.Value != "-" {
-			t.Errorf("stale %s tile = %q, want dash", tile.Label, tile.Value)
-		}
+	if page.Board.State != "STALE" || !page.Board.Alert {
+		t.Errorf("stale board row = %+v", page.Board)
 	}
 	if page.Age != "board 1 h old" {
 		t.Fatalf("section snapshot age = %q", page.Age)
-	}
-	for _, tile := range page.Tiles[:5] {
-		if tile.Note != "check unavailable" {
-			t.Errorf("stale %s note = %q, want check unavailable", tile.Label, tile.Note)
-		}
 	}
 	var text strings.Builder
 	writeStatus(&text, m)
@@ -315,10 +302,6 @@ func TestStatusMarksPartialRequestCountAsLowerBound(t *testing.T) {
 	v := statusForModel(m)
 	if v.OpenRequests == nil || *v.OpenRequests != 1 || !v.OpenRequestsPartial {
 		t.Fatalf("partial request count = %+v", v)
-	}
-	page := statusViewPage(&pageData{}, m).(statusPage)
-	if got := page.Tiles[4].Note; got != "at least 1 open" {
-		t.Fatalf("partial request note = %q", got)
 	}
 	var b strings.Builder
 	writeStatus(&b, m)
@@ -347,24 +330,6 @@ func TestStatusUsesDeclaredNonLeadRolesAndExactSession(t *testing.T) {
 	if v.TeamsWorking == nil || *v.TeamsWorking != 1 || v.TeamsTotal != 2 || v.CodersWorking == nil || *v.CodersWorking != 1 || v.CodersTotal != 2 {
 		t.Fatalf("non-lead/exact-session counts = %+v", v)
 	}
-	page := statusViewPage(&pageData{}, m).(statusPage)
-	if len(page.Teams) != 3 || page.Teams[2].Name != "Not on a team" || page.Teams[2].Seats[0].Handle != "observer" {
-		t.Fatalf("declared/unpaired team grouping = %+v", page.Teams)
-	}
-	for _, team := range page.Teams {
-		for _, seat := range team.Seats {
-			if seat.Role == "coordinator" || seat.Handle == "coordinator" {
-				t.Fatalf("coordinator became a team member or coder: %+v", page.Teams)
-			}
-			if seat.Handle == "unknown-seat" && seat.Role != "unknown role" {
-				t.Fatalf("undeclared role was inferred: %+v", seat)
-			}
-		}
-	}
-	single := Model{GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{declaredStatusAgent("alpha", "worker", "implementer")}}}, Stations: []Station{{Session: "alpha", Handle: "worker", State: StationQuiet}}}
-	if got := statusViewPage(&pageData{}, single).(statusPage).Tiles[2].Note; got != "of 1 coder" {
-		t.Fatalf("singular coder note = %q", got)
-	}
 }
 
 func TestStatusCoordinatorOnlySessionIsNotATeam(t *testing.T) {
@@ -389,10 +354,6 @@ func TestStatusCoordinatorOnlySessionIsNotATeam(t *testing.T) {
 			if !missing {
 				t.Fatalf("coordinator-only session hid missing team roles: %v", v.Missing)
 			}
-			page := statusViewPage(&pageData{}, m).(statusPage)
-			if page.Tiles[1].Note != "no declared team roles" {
-				t.Fatalf("coordinator-only HTML count = %+v", page.Tiles[1])
-			}
 			var text strings.Builder
 			writeStatus(&text, m)
 			if !strings.Contains(text.String(), "Teams working: not measured (no declared team roles)") {
@@ -410,7 +371,7 @@ func TestStatusViewMatchesFacesAndLeavesMissingDataExplicit(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := html.String()
-	for _, text := range []string{"Needs you", "Teams working", "Coders working", "Problems", "Open requests", "Problems the lead owns", "Machine", "Lead turns", "seat_silent_on_work", "idle,", "2 more", "one unreadable task", "1 of 3 live", `<a class="status-tile hot" href="#view-inbox" data-view-link="inbox">`} {
+	for _, text := range []string{"Problems a lead should fix", "Sources", "This Mac", "seat_silent_on_work", "one unreadable task", "1 of 3 live"} {
 		if !strings.Contains(page, text) {
 			t.Errorf("Status HTML lacks %q", text)
 		}
@@ -420,8 +381,8 @@ func TestStatusViewMatchesFacesAndLeavesMissingDataExplicit(t *testing.T) {
 	if got := statusViewPage(nil, noChecks).(statusPage).Empty; got != "No check rule fired; coverage is incomplete." {
 		t.Fatalf("partial-read empty state = %q", got)
 	}
-	if tile := statusViewPage(nil, m).(statusPage).Tiles[3]; tile.Value != "1" || tile.Note != "coverage incomplete" {
-		t.Fatalf("listed problems do not match the tile: %+v", tile)
+	if got := statusViewPage(nil, m).(statusPage).ProblemCount; got != 1 {
+		t.Fatalf("listed problems = %d, want 1", got)
 	}
 	if strings.Contains(page, "0 of $0.00") {
 		t.Fatalf("Status invented a missing zero: %s", page)
@@ -467,19 +428,19 @@ func TestStatusOnlyPageSetHasNoCrossViewLinks(t *testing.T) {
 	if err := WriteHTML(&html, m, ""); err != nil {
 		t.Fatal(err)
 	}
-	page := html.String()
-	start := strings.Index(page, `id="view-status"`)
+	page := withoutEmbeddedAssets(html.String())
+	start := strings.Index(page, `id="health"`)
 	if start < 0 {
 		t.Fatal("Status-only page set has no Status section")
 	}
 	status := page[start:]
-	for _, link := range []string{`href="#view-inbox"`, `href="#view-floor"`, `href="#view-sources"`, `data-view-link="inbox"`, `class="status-tile" href=`} {
+	for _, link := range []string{`href="#inbox"`, `href="#teams"`, `data-view-link="inbox"`, `data-view-link="teams"`, `class="status-tile" href=`} {
 		if strings.Contains(status, link) {
 			t.Errorf("Status-only page set retains cross-view link %q", link)
 		}
 	}
-	if !strings.Contains(status, "Owner question") {
-		t.Error("Status needs-you facts disappeared with their links")
+	if !strings.Contains(status, "Problems a lead should fix") {
+		t.Error("Status problems disappeared with their links")
 	}
 	assertNoDanglingFragments(t, page)
 }
@@ -524,44 +485,6 @@ func TestStatusUnresolvedCardOwnerCannotAttachToBaseRoot(t *testing.T) {
 				t.Fatalf("unresolved owner attached to base-root worker: %+v", view.Seats[2])
 			}
 		})
-	}
-}
-
-func statusVisibleText(t *testing.T, document string) string {
-	t.Helper()
-	start := strings.Index(document, `id="view-status"`)
-	if start < 0 {
-		t.Fatal("Status view is absent")
-	}
-	document = document[start:]
-	if end := strings.Index(document, `id="view-requests"`); end >= 0 {
-		document = document[:end]
-	}
-	text := regexp.MustCompile(`<[^>]*>`).ReplaceAllString(document, " ")
-	return stdhtml.UnescapeString(text)
-}
-
-// Browser-shaped review data exposed full absolute mailbox IDs as row labels.
-func TestStatusNeedsYouUsesTitlesAndExactLinks(t *testing.T) {
-	now := time.Date(2026, 12, 9, 4, 0, 0, 0, time.UTC)
-	m := statusFixture(now)
-	p := &pageData{views: map[string]bool{"inbox": true}}
-	p.Inbox.shown = map[string]bool{inboxAnchor(m.Inbox.Items[0].ID): true}
-	rows := statusViewPage(p, m).(statusPage).Needs
-	if len(rows) != 5 || rows[0].Title != "Owner question" || rows[0].Kind != "question" || rows[0].Link != "#"+inboxAnchor(m.Inbox.Items[0].ID) {
-		t.Fatalf("needs-you rows = %+v", rows)
-	}
-	var html bytes.Buffer
-	if err := WriteHTML(&html, m, ""); err != nil {
-		t.Fatal(err)
-	}
-	if text := statusVisibleText(t, html.String()); strings.Contains(text, "/srv/agent-mail") || !strings.Contains(text, "Owner question") {
-		t.Fatalf("visible Status rows expose a mailbox ID: %s", text)
-	}
-	var text strings.Builder
-	writeStatus(&text, m)
-	if strings.Contains(text.String(), "/srv/agent-mail") {
-		t.Fatalf("text Status exposes a mailbox ID: %s", text.String())
 	}
 }
 
@@ -654,12 +577,12 @@ func TestStatusLeadTurnsUsesCountsAndPricedShares(t *testing.T) {
 		{Session: "s1", Handle: "worker", DoorbellTurns: 1, OwnerTurns: 3, DoorbellCost: &doorbell, OwnerCost: &owner, PromptsSince: now.Add(-time.Hour)},
 		{Session: "s2", Handle: "worker", DoorbellTurns: 2, OwnerTurns: 2, DoorbellUnpriced: 10, Unmeasured: 1},
 	}
-	p := statusViewPage(nil, m).(statusPage)
-	if len(p.Turns) != 2 || p.Turns[0].Share != 25 || p.Turns[0].CostShare != "12.5%" {
-		t.Fatalf("priced turn rows = %+v", p.Turns)
+	p := statusTurnRows(m.Usage, m.GeneratedAt)
+	if len(p) != 2 || p[0].Share != 25 || p[0].CostShare != "12.5%" {
+		t.Fatalf("priced turn rows = %+v", p)
 	}
-	if p.Turns[1].Share != 50 || p.Turns[1].CostShare != "" {
-		t.Fatalf("unpriced turns acquired a zero cost share: %+v", p.Turns[1])
+	if p[1].Share != 50 || p[1].CostShare != "" {
+		t.Fatalf("unpriced turns acquired a zero cost share: %+v", p[1])
 	}
 	var text strings.Builder
 	writeStatus(&text, m)

@@ -237,7 +237,7 @@ func runSyncWithContext(parent context.Context, args []string) int {
 	token := &ghToken{}
 	memos := map[string]*providerMemo{}
 	limits := &serveLimits{}
-	run := &syncRun{dir: dir, env: env, store: store, session: bc.Session, root: bc.Root, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, notifier: *as, held: initial}
+	run := &syncRun{dir: dir, env: env, store: store, session: bc.Session, root: bc.Root, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, notifier: *as, held: initial, retroRunner: env.Run}
 	floor := floorStep(run, *as, recipients, log)
 	logf := func(format string, args ...any) { _, _ = fmt.Fprintf(log, format, args...) }
 	if *watch {
@@ -309,6 +309,9 @@ type syncRun struct {
 	unrecordedHas          bool
 	unrecordedEvidenceRead bool
 	unrecordedMemo         unrecordedMemo
+	retro                  *retroScheduler
+	retroRunner            retroScheduleRunner
+	retroWarning           string
 }
 
 // sourceOptions bounds a pass by who waits for it. A one-shot sync has a
@@ -508,7 +511,6 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 		nextUnrecordedMemo.checkedAt = now
 	}
 	acquisition.Input.Results = r.withWatcherHealth(acquisition.Input.Results)
-	acquisition.ProjectsDigest = store.ReadProjectsDigest(ctx)
 	if ctx.Err() != nil {
 		return board.Snapshot{}, ctx.Err()
 	}
@@ -532,6 +534,18 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	}
 	if err != nil {
 		return board.Snapshot{}, fmt.Errorf("amq-board sync: %w", err)
+	}
+	if r.retro == nil {
+		r.retro = newProductionRetroScheduler(store, r.dir, r.retroRunner)
+	}
+	if _, _, retroErr := r.retro.Sync(ctx, now, time.Local); retroErr != nil {
+		r.loader.Logf("%s", board.PublicCommandDetail("Retro schedule did not run", retroErr))
+	}
+	if warning := r.retro.configWarning(); warning != r.retroWarning {
+		if warning != "" {
+			r.loader.Logf("%s", warning)
+		}
+		r.retroWarning = warning
 	}
 	nextUnrecordedMemo.generation = state.Generation
 	r.unrecordedMemo = nextUnrecordedMemo

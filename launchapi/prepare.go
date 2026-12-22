@@ -216,12 +216,6 @@ func toInternalExecutionOptions(options ExecutionOptionsV1) internallaunch.Prepa
 		result.InjectorVia = options.Wake.Injector.Via
 		result.InjectorArgs = slices.Clone(options.Wake.Injector.Args)
 	}
-	if options.Integrations.Symphony != nil {
-		result.SymphonyWorkspaceKey = options.Integrations.Symphony.WorkspaceKey
-		for _, event := range options.Integrations.Symphony.Events {
-			result.SymphonyEvents = append(result.SymphonyEvents, string(event))
-		}
-	}
 	return result
 }
 
@@ -233,7 +227,7 @@ func fromInternalPrepareResult(result internallaunch.PrepareResult) PrepareResul
 		RequiredActions: make([]RequiredActionV1, 0, len(result.RequiredActions)),
 		Preview: PreviewV1{
 			Target:  TargetV1{ProjectRoot: result.Target.ProjectRoot, BaseRoot: result.Target.BaseRoot, SessionRoot: result.Target.SessionRoot, Session: result.Target.Session},
-			Backend: result.Backend, Profile: result.Profile,
+			Backend: result.Backend, Profile: result.Profile, Authority: slices.Clone(result.Authority),
 			Participants: make([]ParticipantPreviewV1, 0, len(result.Participants)),
 			Roster: RosterDriftV1{
 				Desired: slices.Clone(result.Roster.Desired), Present: slices.Clone(result.Roster.Present),
@@ -260,6 +254,7 @@ func fromInternalPrepareResult(result internallaunch.PrepareResult) PrepareResul
 			ActionID: action.ActionID, Kind: RequiredActionKindV1(action.Kind),
 			Handles: slices.Clone(action.Handles), Resources: slices.Clone(action.Resources),
 			AllowedDecisions: allowed, ReasonCode: action.ReasonCode, Detail: action.Detail,
+			Authority: slices.Clone(action.Authority),
 		})
 	}
 	for _, participant := range result.Participants {
@@ -333,13 +328,6 @@ func fromInternalExecutionOptions(options internallaunch.PrepareExecutionOptions
 		result.Wake.Injector = &InjectorOptionsV1{
 			Mode: InjectorMode(options.InjectorMode), Via: options.InjectorVia, Args: slices.Clone(options.InjectorArgs),
 		}
-	}
-	if len(options.SymphonyEvents) > 0 || options.SymphonyWorkspaceKey != "" {
-		symphony := &SymphonyOptionsV1{WorkspaceKey: options.SymphonyWorkspaceKey}
-		for _, event := range options.SymphonyEvents {
-			symphony.Events = append(symphony.Events, SymphonyEvent(event))
-		}
-		result.Integrations.Symphony = symphony
 	}
 	return result
 }

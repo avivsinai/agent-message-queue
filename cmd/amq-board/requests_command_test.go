@@ -147,7 +147,7 @@ func TestRequestsPageExactThreadCommandExecutes(t *testing.T) {
 		out, err := cmd.CombinedOutput()
 		cancel()
 		if err != nil {
-			t.Fatalf("printed command failed: %v: %s", err, out)
+			t.Fatalf("printed command failed: %v: %s\ncommand: %s", err, out, command)
 		}
 		if !bytes.Contains(out, []byte(want)) || bytes.Contains(out, []byte(unwanted)) {
 			t.Fatalf("printed command selected the wrong thread: %s", out)

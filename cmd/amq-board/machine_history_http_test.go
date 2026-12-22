@@ -24,6 +24,22 @@ func mustReadHistoryFixture(t *testing.T) []byte {
 	return data
 }
 
+func writeHistoryFixtureJournal(t *testing.T, store edge.HistoryViewPersistence, publication *edge.HistoryPublishAttempt) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "internal", "board", "testdata", "usage-history-journal.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var journal edge.Journal
+	if err := json.Unmarshal(data, &journal); err != nil {
+		t.Fatal(err)
+	}
+	journal.HistoryPublish = publication
+	if err := store.SaveJournal(journal); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestServeMachineHistoryProjectsVerifiedView(t *testing.T) {
 	t.Parallel()
 	testHTTP := newHistoryViewHTTPTest(t, func(store edge.HistoryViewPersistence) (edge.HistoryViewPersistence, error) {
@@ -33,6 +49,7 @@ func TestServeMachineHistoryProjectsVerifiedView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	view.Pass = nil
 	data, err := boardusage.EncodeHistoryView(view)
 	if err != nil {
 		t.Fatal(err)
@@ -40,6 +57,7 @@ func TestServeMachineHistoryProjectsVerifiedView(t *testing.T) {
 	if err := testHTTP.store.SaveHistoryView(data); err != nil {
 		t.Fatal(err)
 	}
+	writeHistoryFixtureJournal(t, testHTTP.store, nil)
 	testHTTP.decorate = func(model board.Model) board.Model {
 		model.Conversations = []board.Conversation{
 			{Session: "alpha", Handle: "red-seat", Provider: "claude", ID: "native-red", State: "ready"},
@@ -69,6 +87,9 @@ func TestServeMachineHistoryProjectsVerifiedView(t *testing.T) {
 	first := read()
 	if first == nil || first.CostUSD == nil || math.Abs(*first.CostUSD-0.86) > 1e-9 || first.IndexRevision != 42 {
 		t.Fatalf("first projected view = %+v", first)
+	}
+	if first.Pass.State != "complete" {
+		t.Fatalf("first served pass = %+v, want complete", first.Pass)
 	}
 	if len(first.Teams) != 2 {
 		t.Fatalf("declared teams did not reach the serving view: %+v", first.Teams)
@@ -100,6 +121,22 @@ func TestServeMachineHistoryProjectsVerifiedView(t *testing.T) {
 	}
 	if reads := testHTTP.store.reads.Load(); reads != 1 {
 		t.Fatalf("first valid view was read %d times", reads)
+	}
+	retained := testHTTP.cache.historySnapshot
+	journal, err := testHTTP.store.LoadJournal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal.History = &edge.HistoryPass{State: "partial", StartedAt: journal.History.StartedAt.Add(time.Hour), FinishedAt: journal.History.FinishedAt.Add(time.Hour)}
+	if err := testHTTP.store.SaveJournal(journal); err != nil {
+		t.Fatal(err)
+	}
+	updated := read()
+	if updated == nil || updated.Pass.State != "partial" || updated.Pass.FinishedAt == nil || !updated.Pass.FinishedAt.Equal(journal.History.FinishedAt) {
+		t.Fatalf("served pass did not reflect journal update: got=%+v want state=partial finished_at=%v", updated, journal.History.FinishedAt)
+	}
+	if retained.Pass != nil {
+		t.Fatalf("journal join mutated the retained snapshot: %+v", retained.Pass)
 	}
 	_ = read()
 	if reads := testHTTP.store.reads.Load(); reads != 1 {

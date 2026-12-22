@@ -173,8 +173,8 @@ func startupEvidenceAvailable(binaryPath string, args []string, managed bool) bo
 func providerReleaseAtLeast(binaryPath, floor string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), codexVersionProbeTimeout)
 	defer cancel()
-	output, ok := harness.ProbeVersion(ctx, binaryPath)
-	if !ok {
+	output, err := harness.ProbeVersion(ctx, binaryPath)
+	if err != nil {
 		return false
 	}
 	got, ok := parseCodexVersion(output)

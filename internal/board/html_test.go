@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
-	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
 // Design 9.1 and slice 6 (finding 15): source text reaches the page only
@@ -205,7 +204,7 @@ func TestHTMLCardShowsSummaryAndPrefixChip(t *testing.T) {
 // field), and otherwise says neither.
 func TestHTMLCoverageNamesTheGaps(t *testing.T) {
 	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
-	sources := `<p><a href="#view-sources">Sources</a> says why.</p></div></details>`
+	sources := `<p><a href="#health" data-view-link="health">Health</a> says why.</p></div></details>`
 	bindStep := func(home, list string) string {
 		homeRef := publicClaudeBindingRef(testLabelKey, claudeHomeRefSource, home)
 		listRef := claudeBindingRef(claudeTasksSource, list)
@@ -244,26 +243,6 @@ func TestHTMLCoverageNamesTheGaps(t *testing.T) {
 }
 
 // The Agents view lists sessions with a live wake or recent presence first
-// and folds the rest into one closed disclosure at its end.
-func TestHTMLFloorFoldsQuietSessionsIntoTheDisclosure(t *testing.T) {
-	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
-	m := Build(Input{Config: DefaultConfig(), Now: now})
-	m.Roster = []RosterSession{
-		{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "quietone"}, Liveness: "quiet"}}},
-		{Session: "s2", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s2", Handle: "liveone"}, Liveness: "live"}}},
-	}
-	var page strings.Builder
-	if err := WriteHTML(&page, m, "amq-board --html"); err != nil {
-		t.Fatal(err)
-	}
-	html := page.String()
-	live, fold, quiet := strings.Index(html, "<h2>s2</h2>"), strings.Index(html, "Quiet mailboxes"), strings.Index(html, "<h2>s1</h2>")
-	if live < 0 || fold < 0 || live >= fold || fold >= quiet {
-		t.Errorf("the Floor lists the live session first and folds the quiet one into the disclosure (live %d, fold %d, quiet %d)", live, fold, quiet)
-	}
-}
-
-// the recommended option first, then the free answer.
 func TestHTMLInboxDecisionCopiesOneAnswerPerOption(t *testing.T) {
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	answer := func(label, body string) Action {
@@ -328,201 +307,62 @@ func TestHTMLCostListsEachModelWithCostAndShare(t *testing.T) {
 	}
 }
 
-// The registry supplies one navigation tree. Desktop uses it as a sidebar;
-// narrow screens retain the compact bar and closed More menu.
-func TestHTMLNavigationBarIsOneBarWithAClosedMoreMenu(t *testing.T) {
-	m := Model{}
-	var page strings.Builder
-	if err := WriteHTML(&page, m, ""); err != nil {
-		t.Fatal(err)
-	}
-	html := page.String()
-	if strings.Count(html, `class="navigation"`) != 1 {
-		t.Fatalf("the page holds more than one navigation bar")
-	}
-	if strings.Contains(html, "primary-nav") || strings.Contains(html, "nav-note") {
-		t.Error("the navigation rail or its note is still on the page")
-	}
-	if strings.Contains(html, `<details class="secondary-nav" open>`) {
-		t.Error("the More menu does not start closed")
-	}
-	navStart := strings.Index(html, `</header>`)
-	navEnd := strings.Index(html, `<main id="content">`)
-	if navStart < 0 || navEnd < 0 || navEnd < navStart {
-		t.Fatal("the navigation bar does not sit between the header and the content")
-	}
-	bar := html[navStart:navEnd]
-	for _, link := range []string{"inbox", "flow", "floor", "cost", "requests", "history", "sources"} {
-		if !strings.Contains(bar, `data-view-link="`+link+`"`) {
-			t.Errorf("the bar does not link the %s view", link)
+func TestHTMLCostEmptyUsageNote(t *testing.T) {
+	const sentence = "No token usage is recorded in this snapshot."
+	usageView := func() *UsageView {
+		seven := Usage{Window: usage.Window7d, In: 15_000, CacheRead: 70_000, CacheWrite: 6_500, Out: 3_000, Fresh: 24_500}
+		return &UsageView{
+			Fleet:       []Usage{seven},
+			FleetModels: []ModelUsage{{Model: "claude-sonnet-4-6", Harness: usage.Claude, Usage: []Usage{seven}}},
 		}
 	}
-	for _, link := range []string{"next", "work", "backlog", "older-requests", "agents"} {
-		if strings.Contains(html, `data-view-link="`+link+`"`) || strings.Contains(html, "view-"+link) {
-			t.Errorf("the removed %s view still has a link or a section", link)
-		}
-	}
-	if !strings.Contains(bar, `id="appearance"`) {
-		t.Error("Appearance is not in the More menu")
-	}
-	navOnly := bar[strings.Index(bar, `<nav `):strings.Index(bar, "</nav>")]
-	if strings.Count(navOnly, `class="nav-icon"`) != 5 || strings.Count(navOnly, `aria-hidden="true"`) != 5 || strings.Contains(navOnly, "<image") {
-		t.Error("the five decorative navigation icons must be direct inline SVG")
-	}
-	if !strings.Contains(html[:navStart], `<rect width="16" height="16" rx="3"`) {
-		t.Error("the brand mark is not a direct inline SVG")
-	}
-	var live strings.Builder
-	if err := WriteLiveHTML(&live, Model{}); err != nil {
-		t.Fatal(err)
-	}
-	liveHTML := live.String()
-	if !strings.Contains(liveHTML, "Answers and messages you choose here are sent as you. Team launches run only when you confirm them.") {
-		t.Error("the live footer does not say what the served page sends")
-	}
-	if !strings.Contains(html, "Commands are copied, never run by this page.") {
-		t.Error("the static footer does not say the page only copies")
-	}
-}
-
-func TestHTMLAlwaysUsesSidebarWithoutNavigationChoice(t *testing.T) {
-	var page strings.Builder
-	if err := WriteHTML(&page, Model{}, ""); err != nil {
-		t.Fatal(err)
-	}
-	html := page.String()
-	if !strings.Contains(html, `data-default-view="inbox" data-navigation="sidebar" data-appearance=""`) {
-		t.Error("the static page does not use the sidebar with system appearance")
-	}
-	if strings.Count(html, "<nav ") != 1 || !strings.Contains(html, `aria-label="Board views"`) {
-		t.Error("the navigation choice must keep one navigation landmark")
-	}
-	if strings.Contains(html, `id="navigation"`) {
-		t.Error("the Navigation control must be removed")
-	}
-	if strings.Contains(html, `<summary>Settings</summary>`) || strings.Contains(html, `class="sidebar-owner"`) || strings.Contains(html, `class="sidebar-brand"`) {
-		t.Error("default navigation gained configured-page chrome")
-	}
-	brand := html[strings.Index(html, `<header class="mast-band">`):strings.Index(html, `</header>`)]
-	if !strings.Contains(brand, `class="brand"`) || !strings.Contains(brand, `<rect width="16" height="16" rx="3"`) {
-		t.Error("one direct inline SVG brand must remain in the mast")
-	}
-	for _, want := range []struct{ id, label string }{{"floor", "Floor"}, {"cost", "Usage"}} {
-		_, link, ok := strings.Cut(html, `data-view-link="`+want.id+`"`)
-		if !ok {
-			t.Errorf("the canonical navigation lacks %q", want.id)
-			continue
-		}
-		link, _, _ = strings.Cut(link, "</a>")
-		if !strings.Contains(link, want.label) {
-			t.Errorf("%q link lacks label %q: %s", want.id, want.label, link)
-		}
-	}
-	for _, want := range []string{
-		`<h1 id="heading-floor">Floor</h1>`,
-		`<h1 id="heading-cost">Usage</h1>`,
-		`<label class="search">Search Floor`,
-		`dialog_wait is not a Floor threshold:`,
-		`data-view-link="orders"`,
+	for _, test := range []struct {
+		name  string
+		model func(t *testing.T) Model
+		note  string
+		want  int
+	}{
+		{
+			name: "30 d window with 7 d usage",
+			// Review finding: PR #2837 review item 2: an unsupported window must not claim that the board has no usage.
+			model: func(t *testing.T) Model {
+				m, _ := machineHistoryFixtureModel(t)
+				m.Usage = usageView()
+				return WithMachineHistoryWindow(m, "30d")
+			},
+			want: 0,
+		},
+		{
+			name: "30 d window without project history",
+			// Review finding: PR #2837 review item 2: an unsupported window must not claim that the board has no usage.
+			model: func(t *testing.T) Model {
+				m := WithMachineHistoryStatus(Model{GeneratedAt: time.Now(), UsageState: "ready", Usage: usageView()}, false, false)
+				return WithMachineHistoryWindow(m, "30d")
+			},
+			want: 0,
+		},
+		{
+			name: "project history without usage",
+			// Review finding: PR #2837 review item 9: project history keeps one plain empty-usage explanation.
+			model: func(t *testing.T) Model {
+				return WithMachineHistoryStatus(Model{GeneratedAt: time.Now(), UsageState: "ready"}, true, false)
+			},
+			note: `<p class="request-note">No token usage is recorded in this snapshot.</p>`,
+			want: 1,
+		},
 	} {
-		if !strings.Contains(html, want) {
-			t.Errorf("the canonical navigation or view lacks %q", want)
-		}
-	}
-}
-
-// Builder rule for the prompt wait: one page render executes the template
-// with an open-prompt item, an unconfirmed item and a Floor seat in the
-// Waits-on-a-prompt state, so the row's markup and the state word are
-// exercised together, not by eye.
-func TestHTMLRendersAPromptWaitOnTheInboxAndTheFloor(t *testing.T) {
-	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
-	open := RosterAgent{RosterEntry: RosterEntry{
-		Session: "s1", Handle: "stuck", ValidHandle: true, Counted: true, Harness: harness.Claude,
-		Dialog: &RosterDialog{State: "open", OpenedAt: now.Add(-10 * time.Minute).Format(time.RFC3339), Harness: harness.Claude, What: "Bash"},
-	}}
-	unconfirmed := RosterAgent{RosterEntry: RosterEntry{
-		Session: "s2", Handle: "dim", ValidHandle: true, Counted: true,
-		Dialog: &RosterDialog{State: "unconfirmed", OpenedAt: now.Add(-4 * time.Hour).Format(time.RFC3339), Harness: harness.Pi, What: "ui_prompt"},
-	}}
-	station := Station{
-		Session: "s1", Handle: "stuck", Harness: harness.Claude, Counted: true,
-		State: StationDialog, StateWhy: "its terminal shows a prompt (Bash), opened 10 min ago",
-		Dialog: &SeatDialog{State: "open", OpenedAt: now.Add(-10 * time.Minute), What: "Bash"},
-		Wake:   StationWake{Live: true, Mode: "doorbell"},
-	}
-	// The may wait is its own plate: a neutral state with the may words.
-	mayStation := Station{
-		Session: "s2", Handle: "dim", Harness: harness.Pi, Counted: true,
-		State: StationDialogMay, StateWhy: "its terminal may still show a prompt (ui_prompt), opened 4 h ago, not confirmed",
-		Dialog: &SeatDialog{State: "unconfirmed", OpenedAt: now.Add(-4 * time.Hour), What: "ui_prompt"},
-		Wake:   StationWake{Live: true},
-	}
-	m := Model{BaseRoot: "/q", GeneratedAt: now, Config: DefaultConfig(), Roster: []RosterSession{
-		{Session: "s1", Agents: []RosterAgent{open}},
-		{Session: "s2", Agents: []RosterAgent{unconfirmed}},
-	}, Stations: []Station{station, mayStation}}
-	buildInbox(&m, Snapshot{}, nil, map[string]string{}, map[string]bool{}, DefaultConfig(), now, decidedWindow(DefaultConfig()))
-	var page strings.Builder
-	if err := WriteHTML(&page, m, ""); err != nil {
-		t.Fatal(err)
-	}
-	html := page.String()
-	for _, want := range []string{
-		`aria-label="Inbox, 2 waiting"`,
-		"2 items wait on you, 1 blocks work.",
-		"stuck waits on a prompt",
-		"may still show a prompt (ui_prompt)",
-		"amq env --session s1 --me stuck",
-		"amq wake check --me stuck --json --locate-seat",
-	} {
-		if !strings.Contains(html, want) {
-			t.Errorf("Inbox view lacks %q", want)
-		}
-	}
-	if !strings.Contains(html, "Waits on a prompt") || !strings.Contains(html, "opened 10 min ago") {
-		t.Errorf("Floor view lacks the waits-on-a-prompt state and its why")
-	}
-	if !strings.Contains(html, "May wait on a prompt") || !strings.Contains(html, "◇") {
-		t.Errorf("Floor view lacks the may-wait state and its glyph")
-	}
-}
-
-// P2-J, round three: the Floor page names each silent state with its own
-// word, carries the state reason and the older notes, and marks the
-// usage-off plate so a visitor reads why work is not measured.
-func TestHTMLFloorPageNamesTheSilentStates(t *testing.T) {
-	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
-	cfg := DefaultConfig()
-	unmeasured := RosterAgent{RosterEntry: RosterEntry{
-		Session: "s1", Handle: "alpha", ValidHandle: true, Counted: true,
-		PresenceSource: "notifier_live", PresenceStatus: "active", PresenceAgeSeconds: 30,
-	}}
-	quiet := unmeasured
-	quiet.Handle = "beta"
-	quiet.PiBridge = "unloaded"
-	quiet.NotifierReason = "terminal ready"
-	quiet.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-time.Hour)}}
-	off := unmeasured
-	off.Handle = "gamma"
-	off.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-5 * time.Hour)}}
-	m := Model{Config: cfg}
-	for _, a := range []RosterAgent{unmeasured, quiet, off} {
-		m.Stations = append(m.Stations, newStation(&m, a, false, now, cfg, now))
-	}
-	var page strings.Builder
-	if err := WriteHTML(&page, m, "amq-board --html"); err != nil {
-		t.Fatal(err)
-	}
-	html := page.String()
-	for _, want := range []string{
-		"Not measured", "Quiet", "Off",
-		"The usage read failed in this snapshot.",
-		"No mail activity seen.",
-		"wake live · bridge not loaded: terminal ready</dd>",
-	} {
-		if !strings.Contains(html, want) {
-			t.Errorf("floor page misses %q", want)
-		}
+		t.Run(test.name, func(t *testing.T) {
+			var page strings.Builder
+			if err := WriteHTML(&page, test.model(t), ""); err != nil {
+				t.Fatal(err)
+			}
+			note := test.note
+			if note == "" {
+				note = sentence
+			}
+			if got := strings.Count(page.String(), note); got != test.want {
+				t.Fatalf("empty-usage sentence count = %d, want %d", got, test.want)
+			}
+		})
 	}
 }

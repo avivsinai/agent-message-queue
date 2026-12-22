@@ -12,11 +12,11 @@ import (
 	"reflect"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zapstate"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
+	"github.com/avivsinai/agent-message-queue/internal/zapworktree"
 )
 
 // Keep the sealed files pinned until Offer has consumed them.
@@ -117,7 +117,7 @@ func (s *sourceSeal) build(ctx context.Context, slot zapslot.Slot, p planReport,
 			if err := dir.VerifyBase(); err != nil {
 				return err
 			}
-			exported, err := workspace.ZapWorktreeExport(ctx, paths[0], paths, filepath.Join(dir.Base(), name))
+			exported, err := zapworktree.ZapWorktreeExport(ctx, paths[0], paths, filepath.Join(dir.Base(), name))
 			if err != nil {
 				return err
 			}

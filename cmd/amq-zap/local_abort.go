@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
@@ -31,7 +30,7 @@ func runLocalAbort(root, tx string, jsonOut bool) int {
 	if _, err := reclaimConfirmation("settle-local " + tx); err != nil {
 		return rootError(err, false)
 	}
-	err = amqhome.LockZapSlot(b.Env, func() error {
+	err = zapslot.Lock(b.Env, func() error {
 		current, err := zapslot.Load(b.Env)
 		if err != nil {
 			return err

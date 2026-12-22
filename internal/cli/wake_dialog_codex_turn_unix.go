@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	codexrollout "github.com/avivsinai/agent-message-queue/internal/remote/codex"
 )
@@ -114,18 +114,13 @@ func codexEmbeddedStartupReady(marker wakeDialogMarker) bool {
 func codexEmbeddedRollout(marker wakeDialogMarker) (string, codexFileIdentity, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	parents, err := codexProcessParents(ctx)
-	if err != nil {
-		return "", codexFileIdentity{}, err
-	}
-	providerPIDs := codexDescendantPIDs(marker.Launch.PID, parents)
-	path, identity, err := codexExactOpenRollout(ctx, providerPIDs, marker.SessionID)
+	path, identity, launchRollouts, err := codexExactOpenRollout(ctx, marker.Launch.PID, marker.SessionID)
 	if err != nil || path == "" {
 		return "", codexFileIdentity{}, err
 	}
-	owned := make(map[int]bool, len(providerPIDs))
-	for _, pid := range providerPIDs {
-		owned[pid] = true
+	owned := make(map[int]bool)
+	for _, rollout := range launchRollouts {
+		owned[rollout.HolderPID] = true
 	}
 	// Once the exact rollout exists, a second process holding it makes the
 	// turn ambiguous. macOS checks all holders with one path-scoped call.
@@ -139,30 +134,43 @@ func codexEmbeddedRollout(marker wakeDialogMarker) (string, codexFileIdentity, e
 		}
 		return path, identity, nil
 	}
+	parents, err := codexProcessParents(ctx)
+	if err != nil {
+		return "", codexFileIdentity{}, err
+	}
+	pids := codexCandidateRolloutHolders(parents, owned)
+	rollouts, err := codexStableProcessRollouts(ctx, 0, pids, false)
+	if err != nil {
+		return "", codexFileIdentity{}, err
+	}
+	for _, rollout := range rollouts {
+		if rollout.Path == path || rollout.Identity == identity {
+			return "", codexFileIdentity{}, errCodexThreadNotReady
+		}
+	}
+	return path, identity, nil
+}
+
+func codexCandidateRolloutHolders(parents map[int]int, owned map[int]bool) []int {
+	var candidates []int
 	for pid := range parents {
 		if owned[pid] {
 			continue
 		}
 		info := inspectCodexNamingProcess(pid)
+		if !info.Running || info.InspectError != nil || info.StartToken == "" || info.BootID == "" {
+			continue
+		}
 		name := info.ExecutablePath
 		if name == "" {
 			name = info.Executable
 		}
 		name = strings.ToLower(filepath.Base(name))
-		if name != "codex" && name != "node" && name != "nodejs" {
-			continue
-		}
-		rollouts, err := codexOpenRolloutsForPID(ctx, pid)
-		if err != nil {
-			return "", codexFileIdentity{}, err
-		}
-		for _, rollout := range rollouts {
-			if rollout.Path == path || rollout.Identity == identity {
-				return "", codexFileIdentity{}, errCodexThreadNotReady
-			}
+		if name == "codex" || name == "node" || name == "nodejs" {
+			candidates = append(candidates, pid)
 		}
 	}
-	return path, identity, nil
+	return candidates
 }
 
 func codexDarwinOtherRolloutHolder(ctx context.Context, path string, owned map[int]bool) (bool, error) {
@@ -203,26 +211,24 @@ func codexDarwinOtherRolloutHolder(ctx context.Context, path string, owned map[i
 	return false, nil
 }
 
-func codexExactOpenRollout(ctx context.Context, pids []int, sessionID string) (string, codexFileIdentity, error) {
+func codexExactOpenRollout(ctx context.Context, rootPID int, sessionID string) (string, codexFileIdentity, []codexOpenRollout, error) {
+	rollouts, err := codexStableDescendantRollouts(ctx, rootPID)
+	if err != nil {
+		return "", codexFileIdentity{}, nil, err
+	}
 	var path string
 	var identity codexFileIdentity
-	for _, pid := range pids {
-		rollouts, err := codexOpenRolloutsForPID(ctx, pid)
-		if err != nil {
-			return "", identity, err
+	for _, rollout := range rollouts {
+		if filepath.Ext(rollout.Path) != ".jsonl" ||
+			(sessionID != "" && !strings.HasSuffix(filepath.Base(rollout.Path), "-"+sessionID+".jsonl")) {
+			continue
 		}
-		for _, rollout := range rollouts {
-			if filepath.Ext(rollout.Path) != ".jsonl" ||
-				(sessionID != "" && !strings.HasSuffix(filepath.Base(rollout.Path), "-"+sessionID+".jsonl")) {
-				continue
-			}
-			if path != "" && (path != rollout.Path || identity != rollout.Identity) {
-				return "", codexFileIdentity{}, errCodexThreadNotReady
-			}
-			path, identity = rollout.Path, rollout.Identity
+		if path != "" && (path != rollout.Path || identity != rollout.Identity) {
+			return "", codexFileIdentity{}, nil, errCodexThreadNotReady
 		}
+		path, identity = rollout.Path, rollout.Identity
 	}
-	return path, identity, nil
+	return path, identity, rollouts, nil
 }
 
 // scanCodexTurn reads only new rollout bytes. A pass is bounded, a partial
@@ -294,13 +300,13 @@ func scanCodexTurn(state *codexTurnScan, path string, identity codexFileIdentity
 		if state.first {
 			state.first = false
 			if parsed.Type != "session_meta" || parsed.ThreadSource != "user" ||
-				!codexidentity.ValidThread(parsed.SessionID) || (sessionID != "" && parsed.SessionID != sessionID) {
+				!harnessidentity.ValidCodexThread(parsed.SessionID) || (sessionID != "" && parsed.SessionID != sessionID) {
 				state.invalid = true
 				return false
 			}
 		}
 		if parsed.Type == "session_meta" && parsed.ThreadSource == "user" &&
-			codexidentity.ValidThread(parsed.SessionID) && (sessionID == "" || parsed.SessionID == sessionID) &&
+			harnessidentity.ValidCodexThread(parsed.SessionID) && (sessionID == "" || parsed.SessionID == sessionID) &&
 			parsed.TS >= openedAt.UnixMilli() {
 			state.final = true
 			return true
