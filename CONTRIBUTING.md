@@ -35,10 +35,12 @@ committer names for configured terms. Without remote-tracking
 refs it refuses to run rather than scanning the whole history. Paths are
 scanned only for files added by a commit or the staged diff; deleting or
 renaming away a private path is allowed. Every message line is scanned for
-work-domain addresses. The check makes no
-network requests and runs only locally: CI runs its synthetic tests but never
-the live scan, because only the local user knows which terms and work domains
-must stay private.
+work-domain addresses. Binary file contents and files with the `-diff`
+attribute are outside this text check. Staged path matching uses Git's fixed
+`a/` and `b/` prefixes; unusual source-tree names can hide a path leak. The check makes no
+network requests and runs only locally: CI runs its synthetic and real-Git
+merge tests but never the live scan, because only the local user knows which
+terms and work domains must stay private.
 
 Set optional multi-valued Git configuration for literal, case-insensitive
 private terms and work-email domains. Git config is shared by linked worktrees

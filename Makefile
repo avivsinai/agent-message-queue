@@ -112,6 +112,7 @@ check-skills:
 	@bash scripts/test_check_skills.sh
 	@python3 scripts/test_check_skill_commands.py
 	@python3 scripts/test_check_public_source.py
+	@AMQ_SCRATCH="$${TMPDIR:-/tmp}" LOGNAME=example HOME="$${TMPDIR:-/tmp}" python3 scripts/test_check_public_source_git.py
 	@bash scripts/check-skills.sh
 	@set -eu; \
 		tmp_dir="$$(mktemp -d "$${TMPDIR:-/tmp}/amq-skill-commands.XXXXXX")"; \

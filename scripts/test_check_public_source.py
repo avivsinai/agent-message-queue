@@ -16,7 +16,7 @@ spec.loader.exec_module(check)
 
 
 PATHS = check.private_home_paths("/Users/example", "/private/Users/example", "example")
-HOME_DIFF = "diff --git a/docs/example.md b/docs/example.md\n--- a/docs/example.md\n+++ b/docs/example.md\n@@ -0,0 +1 @@\n"
+HOME_DIFF = "diff --git a/docs/example.md b/docs/example.md\nnew file mode 100644\n--- /dev/null\n+++ b/docs/example.md\n@@ -0,0 +1 @@\n"
 
 
 def record(*, author: str = "person@qq.com", committer: str = "person@qq.com", message: str = "chore: change\n") -> str:
@@ -99,25 +99,27 @@ def test_patch_headers_merges_and_new_paths() -> None:
     assert check.scan_patch(combined, label="combined", private_paths=PATHS, private_terms=[]) == ["combined: docs/example.md:4: personal home path"]
     combined = "diff --cc docs/example.md\n+++ b/docs/example.md\n@@@ -1,0 -1,0 +2 @@@\n +/Users/example\n+ /Users/example\n -gone\n++/Users/example\n"
     assert check.scan_patch(combined, label="combined", private_paths=PATHS, private_terms=[]) == ["combined: docs/example.md:4: personal home path"]
-    # r4 P2: deleting or renaming away a leaked path is remediation, not a leak.
+    # r4/r5 P2: real delete, edit, rename-away and mode headers are not additions.
     for diff in (
-        "diff --git a/Users/example/old b/Users/example/old\ndeleted file mode 100644\n",
-        "diff --git a/acme-secret-old.txt b/acme-secret-old.txt\ndeleted file mode 100644\n",
+        "diff --git a/acme-secret-old.txt b/acme-secret-old.txt\ndeleted file mode 100644\nindex e69de29..0000000\n--- a/acme-secret-old.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-secret\n",
+        "diff --git a/acme-secret-old.txt b/acme-secret-old.txt\nindex e69de29..1111111 100644\n--- a/acme-secret-old.txt\n+++ b/acme-secret-old.txt\n@@ -1 +1 @@\n-old\n+new\n",
         "diff --git a/acme-secret-old.txt b/safe.txt\nsimilarity index 100%\nrename from acme-secret-old.txt\nrename to safe.txt\n",
         "diff --git a/acme-secret-old.txt b/acme-secret-old.txt\nold mode 100644\nnew mode 100755\n",
+        "diff --git a/new b/new\nnew file mode 100644\nindex 0000000..e69de29\ndiff --git a/acme-secret-old.txt b/acme-secret-old.txt\nindex e69de29..1111111 100644\n--- a/acme-secret-old.txt\n+++ b/acme-secret-old.txt\n@@ -1 +1 @@\n-old\n+new\n",
     ):
         assert check.scan_patch(diff, label="removed", private_paths=PATHS, private_terms=["acme-secret"]) == []
+    # r5 P1: real new-file shapes, including empty and binary files without +++.
     for diff in (
         "diff --git a/acme-secret b/z b/acme-secret b/z\nnew file mode 100644\n+++ b/acme-secret b/z\n",
-        "diff --git a/new b/acme-secret-new.txt\nnew file mode 100644\n+++ b/acme-secret-new.txt\n",
-        "diff --git a/new b/new\nnew empty file\n+++ b/acme-secret-new.txt\n",
-        "diff --git a/safe b/acme-secret-new.txt\nnew file mode 100644\nrename from safe\nrename to acme-secret-new.txt\n+++ b/acme-secret-new.txt\n",
+        "diff --git a/acme-secret-e b/acme-secret-e\nnew file mode 100644\nindex 0000000..e69de29\n",
+        "diff --git a/acme-secret-e b/acme-secret-e\nnew file mode 100644\nindex 0000000..e69de29\ndiff --git a/safe b/safe\nnew file mode 100644\nindex 0000000..e69de29\n",
+        "diff --git a/acme-secret.bin b/acme-secret.bin\nnew file mode 100644\nindex 0000000..1111111\nBinary files /dev/null and b/acme-secret.bin differ\n",
     ):
         assert check.scan_patch(diff, label="added", private_paths=[], private_terms=["acme-secret"]), diff
     assert check.scan_patch(
-        "diff --git a/old b/docs/private-example\nnew file mode 100644\n+++ b/docs/private-example\n",
+        "diff --git a/old b/docs/private-example\nnew file mode 100644\n--- /dev/null\n+++ b/docs/private-example\n",
         label="path", private_paths=[], private_terms=["private-example"],
-    ) == ["path file header: configured private term", "path file header line 3: configured private term"]
+    ) == ["path added file: configured private term"]
     assert check.scan_patch(
         HOME_DIFF + "+C:\\Users\\example\\project\n", label="windows",
         private_paths=PATHS, private_terms=[],
@@ -157,7 +159,15 @@ def test_config_value_parsing_and_pure_log_scan() -> None:
         "commit aaaaaaaaaaaa: docs/example.md:1: personal home path",
     ], errors
     assert check.scan_addresses("contact a@work-example.invalid\n", commit="a" * 40, work_domains=["work-example.invalid"])
-    assert "malformed" in check.work_address_reason("a@b@c", [])
+    assert check.work_address_reason("a@b@c", []) == "contains more than one address or is malformed"
+    # r5: scan later message lines, subdomains and sentence-final punctuation.
+    assert check.scan_addresses("safe\nAsk a@work-example.invalid.\n", commit="a" * 40, work_domains=["work-example.invalid"])
+    assert check.scan_addresses("Ask a@sub.work-example.invalid...\n", commit="a" * 40, work_domains=["work-example.invalid"])
+    assert check.scan_addresses("Ask <p@work-example.invalid.>\n", commit="a" * 40, work_domains=["work-example.invalid"])
+    assert check.scan_text("/Users/example.", label="m", private_paths=PATHS, private_terms=[])
+    # r5: only LF separates patch lines; CR, form feed and U+2028 stay in content.
+    assert check.scan_patch(HOME_DIFF + "+safe\f/Users/example/x\n", label="lf", private_paths=PATHS, private_terms=[])
+    assert check.scan_patch(HOME_DIFF + "-a\f+/Users/example/x\n", label="lf", private_paths=PATHS, private_terms=[]) == []
 
 
 def run() -> None:
