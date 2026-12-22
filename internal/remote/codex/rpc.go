@@ -413,7 +413,7 @@ func (c *Client) Close() error {
 			// Queue drained and nothing executing; reqWorker is exiting.
 			select {
 			case <-c.reqWorkerDone:
-			case <-time.After(50 * time.Millisecond):
+			case <-deadline:
 			}
 			return nil
 		}

@@ -124,6 +124,10 @@ func (s *Store) transaction(now time.Time, apply func(*State) error) error {
 		if err := state.expire(now); err != nil {
 			return err
 		}
+		before, err := json.Marshal(state)
+		if err != nil {
+			return err
+		}
 		applyErr := apply(&state)
 		if errors.Is(applyErr, errReadOnly) {
 			return nil
@@ -132,6 +136,13 @@ func (s *Store) transaction(now time.Time, apply func(*State) error) error {
 			return applyErr
 		}
 		state.trim(now.Add(-7 * 24 * time.Hour))
+		after, err := json.Marshal(state)
+		if err != nil {
+			return err
+		}
+		if string(before) == string(after) {
+			return applyErr
+		}
 		saveErr := state.save(s.root)
 		return errors.Join(applyErr, saveErr)
 	})

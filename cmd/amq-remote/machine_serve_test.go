@@ -107,11 +107,17 @@ func (f *enrolledAgent) serveAndBind(t *testing.T, name string) (*machineSet, *b
 	t.Cleanup(cancel)
 	var log bytes.Buffer
 	ms := newMachineSet(ctx, &log)
+	// Exercise the real route polling, reconnect and replay paths without
+	// spending multiple production one-second polls in each real-serve test.
+	ms.inboundEvery = 10 * time.Millisecond
 	t.Cleanup(ms.close)
+	// Create the fixture binding before the first machine pass. The agent's
+	// initial discovery then creates the channel immediately instead of the
+	// fixture spending a production scan interval before it can start.
+	root := f.bind(t, name)
 	await(t, ms, "the enrolled machine agent to start", func() bool {
 		return ms.run != nil && ms.run.started
 	}, &log)
-	root := f.bind(t, name)
 	// Run 49005084878 failed before replay. Give the accepted create its own
 	// deadline after startup and binding; the machine agent's paced worker
 	// discovers the binding without a serve tick.
