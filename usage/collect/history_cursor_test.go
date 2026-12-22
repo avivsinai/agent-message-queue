@@ -73,7 +73,7 @@ func TestHistoryAppendAfterEOFIsCollected(t *testing.T) {
 		}
 		return f.Close()
 	}
-	_, first, err := collectHistoryFile(file, index.Files[path], history, pass, decoder)
+	_, first, err := collectHistoryFile(file, index.Files[path], history, pass, decoder, false)
 	if err != nil || !appended || first == nil || first.record == nil {
 		t.Fatalf("late append was not injected: %+v, %v", first, err)
 	}
@@ -81,7 +81,7 @@ func TestHistoryAppendAfterEOFIsCollected(t *testing.T) {
 		t.Fatal("scan did not reach the injection point at EOF")
 	}
 	pass.bytes, pass.afterScan = 1<<20, nil
-	_, _, err = collectHistoryFile(file, *first.record, history, pass, decoder)
+	_, _, err = collectHistoryFile(file, *first.record, history, pass, decoder, false)
 	if err != nil {
 		t.Fatal(err)
 	}
