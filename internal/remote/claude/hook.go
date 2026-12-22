@@ -60,16 +60,6 @@ func gateSpecs() []hookfile.Spec {
 	return []hookfile.Spec{gateHook, gatePostHook, gateFailureHook, gateDeniedHook}
 }
 
-// InstallPermissionHookAt adds the PermissionRequest hook to the settings
-// file settings with no opt-in record, as a binary before the opt-in did,
-// and reports whether it changed the file. bin must be absolute.
-func InstallPermissionHookAt(home, settings, bin string) (bool, error) {
-	if !filepath.IsAbs(bin) {
-		return false, fmt.Errorf("the hook binary %q must be an absolute path", bin)
-	}
-	return hookfile.Replace(settings, permissionSpec, permissionHookEntry(home, bin, permissionHookType))
-}
-
 // InstallCommandHooks is hookfile.InstallCommandHooksAt for the user
 // settings file.
 func InstallCommandHooks(home string, hooks []hookfile.CommandHook) error {
@@ -379,7 +369,7 @@ func promptHookCommand(home, bin string) string {
 // hook starts nothing.
 func gatedCommand(marker, home, bin, sub string) string {
 	remote := filepath.Join(amqhome.Under(home), "remote")
-	return marker + `[ -z "${` + binding.EnvPath + `-}" ] && [ ! -e ` + shellQuote(filepath.Join(remote, "binding.json")) +
+	return marker + `[ -z "${` + binding.EnvPath + `-}" ] && [ ! -e ` + hookfile.ShellQuote(filepath.Join(remote, "binding.json")) +
 		` ] && [ ! -e "$HOME/.claude/sessions/amq-bound" ] && ` + noLiveBindingTest(filepath.Join(remote, "bindings")) +
 		` || ` + hookfile.GuardAbsentBinary(bin, "exec ", "claude "+sub)
 }
@@ -392,16 +382,10 @@ func gatedCommand(marker, home, bin, sub string) string {
 // turns on nullglob there; sh and bash keep the pattern itself, which
 // names no file.
 func noLiveBindingTest(dir string) string {
-	d := shellQuote(dir)
+	d := hookfile.ShellQuote(dir)
 	return `{ [ -z "${ZSH_VERSION-}" ] || setopt nullglob; } && [ ! -L ` + d + ` ] && { [ ! -e ` + d +
 		` ] || { [ -d ` + d + ` ] && [ -r ` + d + ` ] && [ -x ` + d + ` ] && f= && for f in ` + d +
 		`/*.json; do case $f in *` + binding.TombstoneSuffix + `) f= ;; esac; { [ -z "$f" ] || [ ! -e "$f" ]; } && [ ! -L "$f" ] || break; f=; done && [ -z "$f" ]; }; }`
-}
-
-// shellQuote single-quotes s for POSIX sh (Claude Code runs hook commands
-// through the shell).
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // permissionHookCommand runs the PermissionRequest receiver by its
@@ -413,9 +397,9 @@ func shellQuote(s string) string {
 // decides.
 func permissionHookCommand(home, bin string) string {
 	remote := filepath.Join(amqhome.Under(home), "remote")
-	return permissionHookMarker + `[ ! -e "${` + binding.EnvPath + `-}" ] && [ ! -e ` + shellQuote(filepath.Join(remote, "binding.json")) +
+	return permissionHookMarker + `[ ! -e "${` + binding.EnvPath + `-}" ] && [ ! -e ` + hookfile.ShellQuote(filepath.Join(remote, "binding.json")) +
 		` ] && ` + noLiveBindingTest(filepath.Join(remote, "bindings")) + ` && f= && for f in ` +
-		shellQuote(filepath.Join(remote, "acp", "agents", "_machine")) + `/*.json; do [ -e "$f" ] && break; f=; done && [ -z "$f" ] || ` +
+		hookfile.ShellQuote(filepath.Join(remote, "acp", "agents", "_machine")) + `/*.json; do [ -e "$f" ] && break; f=; done && [ -z "$f" ] || ` +
 		hookfile.GuardAbsentBinary(bin, "exec ", "claude permission-hook")
 }
 
@@ -437,19 +421,19 @@ func permissionHookEntry(home, bin, _ string) []byte {
 // configured ten-second timeout leaves room for that receiver to answer.
 func gateHookEntry(home, bin, event string) []byte {
 	if event == gateDeniedHookType {
-		command := gateHookMarker + `:; if [ -e ` + shellQuote(bin) + ` ]; then ` + gateHookMarker + shellQuote(bin) + ` claude gate-hook || :; fi`
+		command := gateHookMarker + `:; if [ -e ` + hookfile.ShellQuote(bin) + ` ]; then ` + gateHookMarker + hookfile.ShellQuote(bin) + ` claude gate-hook || :; fi`
 		return hookfile.CommandEntry(hookfile.CommandHook{Command: command, Timeout: 5})
 	}
-	policy := shellQuote(filepath.Join(amqhome.Under(home), "one-way-actions.json"))
+	policy := hookfile.ShellQuote(filepath.Join(amqhome.Under(home), "one-way-actions.json"))
 	missing := `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"AMQ gate executable is unavailable; owner approval is required for this call."}}`
-	failure := `printf '%s\n' ` + shellQuote(missing) + ` || exit 2;`
+	failure := `printf '%s\n' ` + hookfile.ShellQuote(missing) + ` || exit 2;`
 	if event != gateHookType {
-		failure = `printf '%s\n' ` + shellQuote("AMQ gate executable is unavailable; tool completion evidence was not recorded.") + ` >&2; exit 2;`
+		failure = `printf '%s\n' ` + hookfile.ShellQuote("AMQ gate executable is unavailable; tool completion evidence was not recorded.") + ` >&2; exit 2;`
 	}
 	// A selected queue root holds the policy in its configuration. Without
 	// the executable it is not safe to infer that policy is absent.
 	policyTest := `[ -n "${AM_ROOT:-}" ] || [ -e ` + policy + ` ] || [ -L ` + policy + ` ]`
-	command := gateHookMarker + `:; if [ ! -e ` + shellQuote(bin) + ` ]; then if ` + policyTest + `; then ` + failure + ` fi; else ` + gateHookMarker + `exec ` + shellQuote(bin) + ` claude gate-hook; fi`
+	command := gateHookMarker + `:; if [ ! -e ` + hookfile.ShellQuote(bin) + ` ]; then if ` + policyTest + `; then ` + failure + ` fi; else ` + gateHookMarker + `exec ` + hookfile.ShellQuote(bin) + ` claude gate-hook; fi`
 	return hookfile.CommandEntry(hookfile.CommandHook{Command: command, Timeout: 10, OnFailure: "block"})
 }
 

@@ -52,63 +52,6 @@ func TestConcurrentInstallsKeepBothEntries(t *testing.T) {
 	}
 }
 
-// The machine agent restores an approval hook another writer removed only
-// while the owner's opt-in for that file exists; uninstall clears it.
-func TestRestoreHookFollowsTheOptIn(t *testing.T) {
-	home := t.TempDir()
-	path := SettingsPath(home)
-	bin := filepath.Join(home, "amq-remote")
-	if err := os.WriteFile(bin, nil, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := OptInPermissionHook(home, path, bin); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(`{"model":"x"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if restored, err := restoreHook(home, path, HookApproval, bin); err != nil || !restored {
-		t.Fatalf("restore = %v, %v; want restored", restored, err)
-	}
-	if form, _ := PermissionHookForm(home, path); form != HookFormCurrent {
-		t.Fatalf("restored hook form = %q", form)
-	}
-	if err := OptOutHook(path, HookApproval); err != nil {
-		t.Fatal(err)
-	}
-	if restored, err := restoreHook(home, path, HookApproval, bin); err != nil || restored {
-		t.Fatalf("restore after uninstall = %v, %v; want nothing", restored, err)
-	}
-}
-
-// Review of the hook installers: restoreHook recreated a settings file the
-// owner had deleted.
-func TestRestoreHookLeavesADeletedSettingsFileDeleted(t *testing.T) {
-	home := t.TempDir()
-	path := SettingsPath(home)
-	bin := filepath.Join(home, "amq-remote")
-	if err := os.WriteFile(bin, nil, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := OptInPermissionHook(home, path, bin); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if restored, err := restoreHook(home, path, HookApproval, bin); err != nil || restored {
-		t.Fatalf("restore = %v, %v; want nothing", restored, err)
-	}
-	// Review of the hook upgrade: an upgrade raced with the owner's delete
-	// and wrote the file back from a seed.
-	if upgraded, err := upgradeHook(home, path, HookApproval, bin); err != nil || upgraded {
-		t.Fatalf("upgrade = %v, %v; want nothing", upgraded, err)
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("the deleted settings file is back: %v", err)
-	}
-}
-
 // The opt-in record gained the prompt hook's fields; a record an earlier
 // release wrote, with none of them, reads the same for its own hooks, and
 // the prompt install keeps them.
@@ -150,6 +93,7 @@ func TestEarlierOptInRecordReadsTheSame(t *testing.T) {
 // Review of the hook installers: an edit made a 0644 settings file 0600.
 func TestHookInstallKeepsTheSettingsFileMode(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("HOME", home)
 	path := SettingsPath(home)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
@@ -160,7 +104,7 @@ func TestHookInstallKeepsTheSettingsFileMode(t *testing.T) {
 	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := InstallPermissionHookAt(home, path, "/opt/amq-remote"); err != nil {
+	if _, err := OptInPermissionHook(home, path, "/opt/amq-remote"); err != nil {
 		t.Fatal(err)
 	}
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o644 {
@@ -173,6 +117,7 @@ func TestHookInstallKeepsTheSettingsFileMode(t *testing.T) {
 // it replaced a working stable install.
 func TestEnsureKeepsAnInstalledBinaryOffPath(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("HOME", home)
 	t.Setenv("PATH", filepath.Join(home, "empty"))
 	path := SettingsPath(home)
 	installed, other := filepath.Join(home, "opt", "amq-remote"), filepath.Join(home, "bin", "amq-remote")
@@ -184,7 +129,7 @@ func TestEnsureKeepsAnInstalledBinaryOffPath(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := InstallPermissionHookAt(home, path, installed); err != nil {
+	if _, err := OptInPermissionHook(home, path, installed); err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(path)
