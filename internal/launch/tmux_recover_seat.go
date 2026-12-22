@@ -30,8 +30,15 @@ var ErrResumeProofUnavailable = errors.New("resume proof unavailable")
 
 // ResumeProofSupported admits a ticket to backend-specific runtime proof.
 // Embedded Codex uses rollout and lock proof; daemon capture remains refused.
+// The Codex replacement proof needs the previous seat generation, which only
+// the tmux backend records in RecoveryAttempt, so Codex resume is supported on
+// tmux alone; Rex and Ghostty refuse it with a typed reason before any pane
+// changes.
 func ResumeProofSupported(ticket ExecutionTicket) bool {
-	return ResumeProven(ticket.Provider) || embeddedCodexExecutionProven(ticket)
+	if ResumeProven(ticket.Provider) {
+		return true
+	}
+	return ticket.Backend == LauncherTMux && embeddedCodexExecutionProven(ticket)
 }
 
 // embeddedCodexExecutionProven accepts the state PrepareExecution persists
