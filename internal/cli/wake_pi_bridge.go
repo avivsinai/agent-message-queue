@@ -1227,8 +1227,6 @@ func (cfg *wakeConfig) endPiBridgeHoldNotice() {
 	}
 }
 
-// Uncertain or legacy-busy holds use the shared attention ladder, which
-// is paced independently of log transitions.
 func wakeOwnerProcessAlive(owner *wakeOwner) bool {
 	if owner == nil || owner.PID <= 0 {
 		return false
@@ -1255,6 +1253,8 @@ func (cfg *wakeConfig) uncertainHoldResult(branch, detail, reason string, facts 
 	}
 }
 
+// Uncertain or legacy-busy holds use the shared attention ladder, which
+// is paced independently of log transitions.
 func (cfg *wakeConfig) holdPiBridgeUncertain(output wakePayload, files map[string]os.FileInfo, now time.Time, text piBridgeHoldText) error {
 	cfg.piBridgeHoldActive = true
 	cfg.doorbell.recordDialogHold(now, wakeDialogRecheck)

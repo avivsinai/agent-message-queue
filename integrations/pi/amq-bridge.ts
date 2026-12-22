@@ -2200,12 +2200,12 @@ function reportedFields(outcome: unknown): EventFields {
 	return { event: "uncertain", error: `the host reported an outcome that is not an AmqOutcome: ${truncateUtf8(sent, 1024)}` };
 }
 
-// busyReason returns the stable refusal reason and optional host detail.
-// An empty reason means no wait. A host busy check that throws counts as busy.
 function sanitizeBusyDetail(detail: string): string {
 	return truncateUtf8(visible(detail.trim().replace(/[\r\n]+/g, " ")), 200);
 }
 
+// busyReason returns the stable refusal reason and optional host detail.
+// An empty reason means no wait. A host busy check that throws counts as busy.
 function busyReason(b: Bridge): { reason: string; detail: string } {
 	if (b.inflight) return { reason: "another remote request is in flight", detail: "" };
 	if (!b.deliver) return { reason: !b.ctx.isIdle() || b.ctx.hasPendingMessages() ? "pi is busy with other work" : "", detail: "" };
