@@ -15,7 +15,7 @@ var bridgeBinaryForTest = sync.OnceValues(func() (string, error) {
 	bin := filepath.Join(bridgeTestDir, "amq-bridge")
 	cmd := exec.Command("go", "build", "-o", bin, ".")
 	if output, err := cmd.CombinedOutput(); err != nil {
-		_ = os.RemoveAll(dir)
+		_ = os.RemoveAll(bridgeTestDir)
 		return "", fmt.Errorf("go build: %w\n%s", err, output)
 	}
 	return bin, nil
