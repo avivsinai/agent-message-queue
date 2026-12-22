@@ -322,7 +322,7 @@ before shutdown. Every failure after a proven stop keeps its specific reason
 with `stop_state: stopped`. When the live ticket already has the requested
 model, replacement writes any differing declaration and its trust before
 returning `model_already_applied`; it does not plan a stop. This does not
-enable live stops for other providers, seats running in a terminal tab without
+enable live stops for other providers, live tmux seats created without
 `recover_exited_seats: true`, or ordinary model-independent replacement.
 
 Add `--remove-worktrees` to audit the exact working directories in the closed

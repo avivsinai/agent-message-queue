@@ -100,7 +100,7 @@ vm.createContext(context);
   if (JSON.parse(requests[4].init.body).action_id === third) throw new Error("Try again did not start a new action id");
   mode = "lost";
   await submit({target:form, preventDefault(){}});
-  if (output.textContent !== "No response. Retry with the same action id; the board prevents a duplicate action.") {
+  if (output.textContent !== "No response. Retry the same id or try again; the board prevents a duplicate action.") {
     throw new Error("wrong execute no-response text: " + output.textContent);
   }
   if (JSON.parse(requests[5].init.body).action_id !== JSON.parse(requests[4].init.body).action_id) throw new Error("lost response changed its action id");

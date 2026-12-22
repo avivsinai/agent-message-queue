@@ -808,9 +808,100 @@ func TestReplaceSeatPiExitedResumeAllowsDeclaredModel(t *testing.T) {
 	}
 }
 
+// Review finding: removing the model-change guard for every caller let a live
+// same-model request plan a stop without already-running or exited-seat proof.
+func TestReplaceSeatLiveDeclaredModelRequiresModelChangeBeforeStop(t *testing.T) {
+	f := testReplaceSeatModelStopNativePi(t, "")
+	previousInspect := inspectProcess
+	inspectProcess = func(pid int) processInfo {
+		if pid == 2147483645 {
+			return processInfo{PID: pid, Running: false}
+		}
+		return previousInspect(pid)
+	}
+	t.Cleanup(func() { inspectProcess = previousInspect })
+	declaredCfg := f.req.Config
+	edit, updated, err := PlanModelDeclaration(f.req.DeclarationPath, "coder", "provider/new-model", declaredCfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry := f.req
+	retry.Model, retry.ModelEdit, retry.Config = "provider/new-model", &edit, updated
+	retry.ReloadConfig = func() (ProjectConfig, error) { return declaredCfg, nil }
+	stopCalls := 0
+	retry.PlanStopSeats = func(StopSeatsRequest) (StopSeatPlan, string, string, error) {
+		stopCalls++
+		return nil, "", "", errors.New("same-model live request planned a stop")
+	}
+	result := ReplaceSeat(retry)
+	if result.ExitCode != 6 || result.Reason != "keep_conversation_requires_model_only" ||
+		!strings.Contains(seatRemedy(result), "requires a model or reasoning-effort change") {
+		t.Fatalf("same-model live refusal = %+v remedy=%s", result, seatRemedy(result))
+	}
+	if stopCalls != 0 {
+		t.Fatalf("same-model live request planned %d stops", stopCalls)
+	}
+}
+
 // Review finding: PR #2818 review: an already-running model with a stale
 // declaration must save the requested declaration and trust before completion.
 func TestReplaceSeatAlreadyAppliedUpdatesDeclarationAndTrust(t *testing.T) {
+	f, declarationPath := newAlreadyAppliedModelReplaceFixture(t)
+	stopCalls := 0
+	f.req.PlanStopSeats = func(StopSeatsRequest) (StopSeatPlan, string, string, error) {
+		stopCalls++
+		return nil, "", "", errors.New("already-applied request planned a stop")
+	}
+	result := ReplaceSeat(f.req)
+	if result.Reason != "model_already_applied" || result.SeatGeneration != testLaunchNonce || !result.DeclarationReplaced {
+		t.Fatalf("already-applied result = %+v remedy=%s", result, seatRemedy(result))
+	}
+	if stopCalls != 0 {
+		t.Fatalf("already-applied request planned %d stops", stopCalls)
+	}
+	written, err := os.ReadFile(declarationPath)
+	if err != nil || !strings.Contains(string(written), `"opus"`) || strings.Contains(string(written), `"sonnet"`) {
+		t.Fatalf("declaration after already-applied = %s, err=%v", written, err)
+	}
+	if _, trusted, err := f.req.TrustStore.LoadForDigest(result.TrustDigest); err != nil || !trusted {
+		t.Fatalf("new declaration trust = %t, err=%v", trusted, err)
+	}
+}
+
+// Review finding: a failed already-applied trust write rolled back the result
+// but left the new declaration on disk. The live seat already runs that model,
+// so the declaration must stay applied and trust must be confirmed next launch.
+func TestReplaceSeatAlreadyAppliedTrustFailureKeepsDeclarationResult(t *testing.T) {
+	f, declarationPath := newAlreadyAppliedModelReplaceFixture(t)
+	stopCalls := 0
+	f.req.PlanStopSeats = func(StopSeatsRequest) (StopSeatPlan, string, string, error) {
+		stopCalls++
+		return nil, "", "", errors.New("already-applied request planned a stop")
+	}
+	blockedTrustDir := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(blockedTrustDir, []byte("block trust writes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.req.TrustStore.stateDir = blockedTrustDir
+	result := ReplaceSeat(f.req)
+	if result.ExitCode != 6 || result.Reason != "trust_state_unwritable" || result.SeatGeneration != testLaunchNonce || !result.DeclarationReplaced {
+		t.Fatalf("already-applied trust failure = %+v remedy=%s", result, seatRemedy(result))
+	}
+	if stopCalls != 0 {
+		t.Fatalf("already-applied trust failure planned %d stops", stopCalls)
+	}
+	written, err := os.ReadFile(declarationPath)
+	if err != nil || !strings.Contains(string(written), `"opus"`) || strings.Contains(string(written), `"sonnet"`) {
+		t.Fatalf("declaration after trust failure = %s, err=%v", written, err)
+	}
+	remedy := seatRemedy(result)
+	if !strings.Contains(remedy, "before the next launch") || strings.Contains(remedy, "dispatch") {
+		t.Fatalf("trust failure remedy = %q", remedy)
+	}
+}
+
+func newAlreadyAppliedModelReplaceFixture(t *testing.T) (*seatReplaceFixture, string) {
+	t.Helper()
 	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "lead")
 	f.req.Handle = "coder"
 	f.req.Config.Agents[1].Command = []string{ClaudeProvider, "--model", "sonnet"}
@@ -850,25 +941,7 @@ func TestReplaceSeatAlreadyAppliedUpdatesDeclarationAndTrust(t *testing.T) {
 	f.req.Model, f.req.ModelEdit, f.req.Config, f.req.DeclarationPath = "opus", &edit, updated, declarationPath
 	f.req.ReloadConfig = func() (ProjectConfig, error) { return originalCfg, nil }
 	f.req.KeepConversation = true
-	stopCalls := 0
-	f.req.PlanStopSeats = func(StopSeatsRequest) (StopSeatPlan, string, string, error) {
-		stopCalls++
-		return nil, "", "", errors.New("already-applied request planned a stop")
-	}
-	result := ReplaceSeat(f.req)
-	if result.Reason != "model_already_applied" || result.SeatGeneration != testLaunchNonce || !result.DeclarationReplaced {
-		t.Fatalf("already-applied result = %+v remedy=%s", result, seatRemedy(result))
-	}
-	if stopCalls != 0 {
-		t.Fatalf("already-applied request planned %d stops", stopCalls)
-	}
-	written, err := os.ReadFile(declarationPath)
-	if err != nil || !strings.Contains(string(written), `"opus"`) || strings.Contains(string(written), `"sonnet"`) {
-		t.Fatalf("declaration after already-applied = %s, err=%v", written, err)
-	}
-	if _, trusted, err := f.req.TrustStore.LoadForDigest(result.TrustDigest); err != nil || !trusted {
-		t.Fatalf("new declaration trust = %t, err=%v", trusted, err)
-	}
+	return f, declarationPath
 }
 
 // Review finding: PR #2818 review: deriving the previous trust digest must not

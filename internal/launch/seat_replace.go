@@ -53,9 +53,12 @@ type SeatReplaceRequest struct {
 	CheckTargetVacant        func(root *fsq.DeliveryRoot, handle string) (string, error)
 	PlanStopSeats            func(StopSeatsRequest) (StopSeatPlan, string, string, error)
 	CheckSeatRuntime         func(ExecutionTicket, SeatRuntimeState) (string, error)
-	GateWarningOutput        io.Writer
-	AllowExternalCwd         bool
-	CrashHook                func(stage string) error
+	// keepConversationAllowDeclaredModel is set only for an already-running
+	// requested model or a proven-exited retained tmux resume.
+	keepConversationAllowDeclaredModel bool
+	GateWarningOutput                  io.Writer
+	AllowExternalCwd                   bool
+	CrashHook                          func(stage string) error
 	// Preflight runs after each replacement lease acquisition and before mutation.
 	Preflight func() error
 }
@@ -321,6 +324,7 @@ func applyAlreadyRunningModelDeclaration(req SeatReplaceRequest, tmuxBackend *Tm
 		return r
 	}
 	req.KeepConversationPrevious = &priorTicket
+	req.keepConversationAllowDeclaredModel = true
 	allFreshPlan, _, freshDigest, authSnapshot, planReason, planErr := buildSeatReplaceFreshPlan(req, req.Config, amqExecutable, priorTicket.LaunchNonce)
 	if planErr != nil {
 		if planReason == "" {
@@ -376,6 +380,9 @@ func applyAlreadyRunningModelDeclaration(req SeatReplaceRequest, tmuxBackend *Tm
 		r.refuse(reason, err.Error())
 		return r
 	}
+	// The acknowledged live seat already runs this declaration. Keep the
+	// declaration and its result together even if the final trust write fails.
+	r.SeatGeneration = priorTicket.LaunchNonce
 	if !writeSeatReplaceTrust(req, &r) {
 		return r
 	}
@@ -787,6 +794,7 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 	r.Target.ConversationDisposition = "fresh"
 	if req.KeepConversation {
 		r.Target.ConversationDisposition = string(DispositionResumed)
+		req.keepConversationAllowDeclaredModel = view.dead
 		if err := validateKeepConversationPreflight(&req, *req.KeepConversationPrevious, targetPlanned); err != nil {
 			r.refuse("keep_conversation_requires_model_only", err.Error())
 			return r
@@ -2746,7 +2754,7 @@ func writeSeatReplaceTrust(req SeatReplaceRequest, r *SeatReplaceResult) bool {
 	}
 	approval.writeAttempted = true
 	if err := req.TrustStore.Replace(TrustRecord{SemanticDigest: approval.digest}); err != nil {
-		r.refuse("trust_state_unwritable", "the trust record could not be written before dispatch; confirm trust and retry: "+err.Error())
+		r.refuse("trust_state_unwritable", "the trust record could not be written; confirm trust before the next launch and retry: "+err.Error())
 		return false
 	}
 	approval.needsWrite = false

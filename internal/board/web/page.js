@@ -1494,8 +1494,8 @@
           report(reply.reason, true);
           delete form.dataset.actionId;
           clearModel(form);
-        } else { report("No response. Retry with the same action id; the board prevents a duplicate action.", true, true); }
-      } catch (_) { report("No response. Retry with the same action id; the board prevents a duplicate action.", true, true); }
+        } else { report("No response. Retry the same id or try again; the board prevents a duplicate action.", true, true); }
+      } catch (_) { report("No response. Retry the same id or try again; the board prevents a duplicate action.", true, true); }
       finally {
         delete form.dataset.busy;
         button.removeAttribute("aria-busy");

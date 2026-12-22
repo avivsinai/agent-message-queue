@@ -89,11 +89,13 @@ func TestModelReplacementOutcome(t *testing.T) {
 	result := func(reason string) launch.SeatReplaceResult {
 		rawRemedy := "raw launch failure"
 		return launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: launch.SeatOpReplace, Outcome: "action_required",
-			ExitCode: 6, Reason: reason, Remedy: &rawRemedy, Session: q.Session, Handle: q.Handle, Model: q.Model, Stop: true, WaitSeconds: 15}
+			ExitCode: 6, ActionRequired: true, Reason: reason, Remedy: &rawRemedy, Session: q.Session, Handle: q.Handle, Model: q.Model,
+			Binding: "retained", SiblingsUntouched: []string{}, Stop: true, WaitSeconds: 15,
+			Target: launch.SeatReplaceTarget{Handle: q.Handle, Mailbox: "preserved"}}
 	}
 	success := result("")
-	success.Outcome, success.ExitCode, success.Remedy = "replaced", 0, nil
-	success.SeatGeneration, success.DeclarationReplaced = "01a4655d-6b95-4538-8fba-9cb388c5a059", true
+	success.Outcome, success.ExitCode, success.ActionRequired, success.Remedy = "replaced", 0, false, nil
+	success.SeatGeneration, success.DeclarationReplaced = testModelChangeGeneration, true
 	success.Target.ConversationDisposition = string(launch.DispositionResumed)
 	alreadyApplied := result("model_already_applied")
 	alreadyApplied.SeatGeneration = success.SeatGeneration
@@ -104,8 +106,10 @@ func TestModelReplacementOutcome(t *testing.T) {
 	trustWriteFailed.Target.StopState = "stopped"
 	trustWriteFailed.SeatGeneration = success.SeatGeneration
 	trustWriteFailed.DeclarationReplaced = true
+	alreadyAppliedTrustWriteFailed := trustWriteFailed
+	alreadyAppliedTrustWriteFailed.Target.StopState = "still_running"
 	recoveryTrustRefusal := result("untrusted_config_digest")
-	recoveryTrustRefusal.SeatGeneration = "replacement-generation"
+	recoveryTrustRefusal.SeatGeneration = "4b01491f-92a1-4d50-a2af-82ab163a98f6"
 	type outcomeCase struct {
 		name              string
 		result            launch.SeatReplaceResult
@@ -138,6 +142,8 @@ func TestModelReplacementOutcome(t *testing.T) {
 			wantReason: "This change needs trust confirmation in a terminal. From the project directory, run `amq launch seat replace --session source --handle source-1 --model fast --keep-conversation --stop --wait 15s`"},
 		{name: "trust write after replacement", result: trustWriteFailed, wantIndeterminate: true,
 			wantReason: "Trust was not saved. Run amq launch from the project directory, confirm trust, then retry."},
+		{name: "trust write after already-applied declaration", result: alreadyAppliedTrustWriteFailed, wantIndeterminate: true,
+			wantReason: "Trust was not saved. Run amq launch from the project directory, confirm trust, then retry."},
 		{name: "trust change during recovery", result: recoveryTrustRefusal, wantIndeterminate: true, wantReason: uncertainText},
 		{name: "stop preconditions", result: result("stop_preconditions_unproven"), wantState: board.OwnerActionRefused, wantTerminal: true, wantCommit: true,
 			wantReason: "This live seat cannot change model yet. Exit the seat, then retry."},
@@ -156,7 +162,7 @@ func TestModelReplacementOutcome(t *testing.T) {
 	for _, reason := range []string{"lease_release_failed", "binding_write_failed", "seat_replace_exited_after_ack", "seat_rollback_conflict", "conversation_write_failed", "ticket_write_failed", "seat_replace_unfinished"} {
 		stopped := result(reason)
 		stopped.Target.StopState = "stopped"
-		stopped.SeatGeneration, stopped.DeclarationReplaced = "sg-2", true
+		stopped.SeatGeneration, stopped.DeclarationReplaced = "72c7dc8c-7cb4-4f6d-b0a8-e3c18420f6f2", true
 		tests = append(tests, outcomeCase{name: "post-stop " + reason, result: stopped, commandErr: errors.New("exit 6"), wantIndeterminate: true, wantReason: uncertainText})
 	}
 	for _, test := range tests {
@@ -207,11 +213,13 @@ func TestOwnerModelReplacementHTTPCommitsResult(t *testing.T) {
 	}{
 		{name: "replaced", replacement: launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: launch.SeatOpReplace, Outcome: "replaced",
 			Session: "source", Handle: "source-1", Model: "fast", SeatGeneration: seatGeneration, DeclarationReplaced: true,
-			Stop: true, WaitSeconds: 15, Target: launch.SeatReplaceTarget{ConversationDisposition: string(launch.DispositionResumed)}}},
+			Binding: "retained", SiblingsUntouched: []string{}, Stop: true, WaitSeconds: 15,
+			Target: launch.SeatReplaceTarget{Handle: "source-1", Mailbox: "preserved", ConversationDisposition: string(launch.DispositionResumed)}}},
 		// PR #2818 review: a confirmed running model must update the team record.
 		{name: "already applied", commandExit: 6, replacement: launch.SeatReplaceResult{Schema: launch.SeatSchema, Operation: launch.SeatOpReplace, Outcome: "action_required",
-			Session: "source", Handle: "source-1", Model: "fast", SeatGeneration: seatGeneration, Reason: "model_already_applied", ExitCode: 6,
-			Stop: true, WaitSeconds: 15, Target: launch.SeatReplaceTarget{StopState: "still_running"}}},
+			Session: "source", Handle: "source-1", Model: "fast", SeatGeneration: seatGeneration, Reason: "model_already_applied", ExitCode: 6, ActionRequired: true,
+			Binding: "retained", SiblingsUntouched: []string{}, Stop: true, WaitSeconds: 15,
+			Target: launch.SeatReplaceTarget{Handle: "source-1", Mailbox: "preserved", StopState: "still_running"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

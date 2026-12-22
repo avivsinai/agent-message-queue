@@ -4,9 +4,11 @@ package cli
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,8 +16,8 @@ import (
 )
 
 // The constructor preserves the direct config path and original reload source.
-// Review finding: PR #2818 review: a Pi process that exits before its bridge
-// confirms the saved conversation must not produce a successful replacement.
+// Review finding: the Pi resume-proof test stopped at wake ownership, and the
+// new managed check rejected a replacement seat launched without a wake.
 func TestExecuteLaunchSeatReplaceRequiresPiResumeProof(t *testing.T) {
 	project, _ := launchCLIFixture(t, "demo")
 	bin := t.TempDir()
@@ -40,15 +42,72 @@ func TestExecuteLaunchSeatReplaceRequiresPiResumeProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ticket := launch.ExecutionTicket{
-		Handle: "coder", Provider: launch.PiProvider, Backend: launch.LauncherTMux,
-		SessionRoot: secureTempDirForTest(t), ConversationID: "019c5a10-75d8-7eef-8db7-5ee77f70eabc",
-		RecoverExitedSeat: true, TmuxPane: &launch.TmuxSeatProcess{Exec: self},
-		Execution: &launch.PrepareExecutionOptions{WakeMode: "disabled"},
+	amqBin := writeExecutableScriptForTest(t, "amq", "#!/bin/sh\n")
+	const (
+		nonce          = "019c5a10-75d8-7eef-8db7-5ee77f70eabb"
+		conversationID = "019c5a10-75d8-7eef-8db7-5ee77f70eabc"
+	)
+	check := func(t *testing.T, wakeMode string, withWake, withReport bool) (string, error) {
+		t.Helper()
+		root := secureTempDirForTest(t)
+		ticket, err := launch.NewExecutionTicket(launch.ExecutionTicketRequest{
+			Handle: "coder", LaunchNonce: nonce, Mode: launch.AdapterModeMint,
+			Provider: launch.PiProvider, ConversationID: conversationID,
+			Backend: launch.LauncherTMux, Profile: launch.TmuxProfile().Identity(),
+			ProjectRoot: project, SessionRoot: root, Cwd: project,
+			ProviderExecutable: piBin, AMQExecutable: amqBin,
+			TargetArgv:  []string{piBin, "--session-id", conversationID},
+			DynamicArgv: []launch.DynamicArg{{Index: 2, Kind: launch.DynamicArgConversationID}},
+			State:       launch.ExecutionAcknowledged, Reason: "acknowledged",
+			Execution: &launch.PrepareExecutionOptions{WakeMode: wakeMode},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ticket.RecoverExitedSeat = true
+		ticket.TmuxPane = &launch.TmuxSeatProcess{Exec: self}
+		if withWake {
+			lock := validWakeResumeLockForTest()
+			lock.Agent = "coder"
+			lock.Root = canonicalWakeRoot(root)
+			lock.PID, lock.ProcessStart, lock.BootID = self.PID, self.ProcessStart, self.BootID
+			lock.ResumeOwner.PID, lock.ResumeOwner.ProcessStart, lock.ResumeOwner.BootID = self.PID, self.ProcessStart, self.BootID
+			lock.ControlSocket = wakeControlSocketPath(lock.Root, lock.Agent, lock.Generation)
+			writeWakeLockForTest(t, root, lock.Agent, lock)
+			stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+				return wakeProcessInfo{PID: pid, Running: true, StartToken: lock.ProcessStart, BootID: lock.BootID, Executable: lock.ImagePath, Args: []string{"amq", "wake", "--root", root, "--me", lock.Agent}}
+			})
+		}
+		if withReport {
+			dir := filepath.Join(root, "agents", "coder", "extensions", "pi-bridge")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			report := fmt.Sprintf(`{"protocol":"amq:pi-bridge:v1","live":true,"pid":%d,"at":%q,"session_id":%q}`, self.PID, time.Now().UTC().Format(time.RFC3339Nano), conversationID)
+			if err := os.WriteFile(filepath.Join(dir, "bridge.liveness"), []byte(report), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return captured.CheckSeatRuntime(ticket, launch.SeatReplacement)
 	}
-	if _, err := captured.CheckSeatRuntime(ticket, launch.SeatReplacement); err == nil {
-		t.Fatal("seat replace accepted a live exec with no Pi bridge report for the saved conversation")
-	}
+	t.Run("missing Pi report", func(t *testing.T) {
+		_, err := check(t, "enabled", true, false)
+		if err == nil || !strings.Contains(err.Error(), "has not confirmed saved conversation") {
+			t.Fatalf("seat replace without Pi report = %v, want saved-conversation refusal", err)
+		}
+	})
+	t.Run("live Pi report", func(t *testing.T) {
+		wake, err := check(t, "enabled", true, true)
+		if err != nil || wake == "" || wake == "disabled" {
+			t.Fatalf("seat replace with live Pi report = wake %q, err %v", wake, err)
+		}
+	})
+	t.Run("live Pi report without wake", func(t *testing.T) {
+		wake, err := check(t, "disabled", false, true)
+		if err != nil || wake != "disabled" {
+			t.Fatalf("no-wake seat with live Pi report = wake %q, err %v", wake, err)
+		}
+	})
 }
 
 func TestExecuteLaunchSeatReplaceConstructsModelDeclaration(t *testing.T) {
