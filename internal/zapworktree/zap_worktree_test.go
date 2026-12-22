@@ -11,11 +11,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 )
 
 func zapTestContext(t *testing.T) context.Context {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(WithZapGitConfig(context.Background()))
 	t.Cleanup(cancel)
 	return ctx
 }
@@ -329,10 +331,12 @@ func TestZapWorktreeExportRefusesUnsafeStates(t *testing.T) {
 			code: "ASSUME_UNCHANGED",
 		},
 	}
+	preparedRepo := zapInitRepo(t)
+	preparedWorktree := zapAddWorktree(t, preparedRepo, "unsafe")
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			repo := zapInitRepo(t)
-			wt := zapAddWorktree(t, repo, "wt-"+tc.name)
+			plan, repo := zapClonePreparedReturnPlan(t, zaptx.PlanWorktree{}, preparedRepo, preparedWorktree)
+			wt := plan.Target
 			tc.arm(t, wt)
 			artifact := filepath.Join(t.TempDir(), "zap.tar")
 			_, err := ZapWorktreeExport(ctx, repo, []string{wt}, artifact)
@@ -391,18 +395,14 @@ func TestZapWorktreeExportSelectionErrors(t *testing.T) {
 
 func TestZapWorktreeImportRefusesDestinationCollisions(t *testing.T) {
 	ctx := zapTestContext(t)
-	repo := zapInitRepo(t)
-	wt := zapAddWorktree(t, repo, "twice")
+	preparedRepo := zapInitRepo(t)
+	wt := zapAddWorktree(t, preparedRepo, "twice")
 	zapWrite(t, filepath.Join(wt, "data.txt"), "payload\n", 0o644)
 	artifact := filepath.Join(t.TempDir(), "zap.tar")
-	if _, err := ZapWorktreeExport(ctx, repo, []string{wt}, artifact); err != nil {
+	if _, err := ZapWorktreeExport(ctx, preparedRepo, []string{wt}, artifact); err != nil {
 		t.Fatalf("export: %v", err)
 	}
-	dest := filepath.Join(t.TempDir(), "clone")
-	cmd := exec.Command("git", "clone", "--quiet", "--no-local", repo, dest)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("clone: %v: %s", err, out)
-	}
+	_, dest := zapCopyPreparedScenario(t, zaptx.PlanWorktree{}, preparedRepo, false, wt)
 	// First import succeeds.
 	if _, err := ZapWorktreeImport(ctx, dest, artifact, nil, zapAtManifest(t, artifact)); err != nil {
 		t.Fatalf("import: %v", err)
@@ -458,15 +458,15 @@ func TestZapWorktreeImportRefusesCorruptArtifact(t *testing.T) {
 // attacker-chosen tree into the index.
 func TestZapWorktreeImportRefusesMismatchedBundledIndex(t *testing.T) {
 	ctx := zapTestContext(t)
-	repo := zapInitRepo(t)
-	wt := zapAddWorktree(t, repo, "victim")
+	preparedRepo := zapInitRepo(t)
+	wt := zapAddWorktree(t, preparedRepo, "victim")
 	// Stage a change so the exported index tree differs from HEAD's tree.
 	zapWrite(t, filepath.Join(wt, "tracked.txt"), "staged\n", 0o644)
 	if out, err := exec.Command("git", "-C", wt, "add", "tracked.txt").CombinedOutput(); err != nil {
 		t.Fatalf("stage: %v: %s", err, out)
 	}
 	artifact := filepath.Join(t.TempDir(), "zap.tar")
-	if _, err := ZapWorktreeExport(ctx, repo, []string{wt}, artifact); err != nil {
+	if _, err := ZapWorktreeExport(ctx, preparedRepo, []string{wt}, artifact); err != nil {
 		t.Fatalf("export: %v", err)
 	}
 	manifest := zapReadManifest(t, artifact)
@@ -474,10 +474,7 @@ func TestZapWorktreeImportRefusesMismatchedBundledIndex(t *testing.T) {
 		t.Fatalf("expected a staged index tree")
 	}
 
-	dest := filepath.Join(t.TempDir(), "clone")
-	if out, err := exec.Command("git", "clone", "--quiet", "--no-local", repo, dest).CombinedOutput(); err != nil {
-		t.Fatalf("clone: %v: %s", err, out)
-	}
+	_, dest := zapCopyPreparedScenario(t, zaptx.PlanWorktree{}, preparedRepo, false, wt)
 	// The decoy tree is HEAD's own tree (no staged edit), present in the
 	// destination and different from the exported staged index tree.
 	headTree, err := runZapGit(ctx, dest, "rev-parse", manifest.Worktrees[0].HeadOID+"^{tree}")

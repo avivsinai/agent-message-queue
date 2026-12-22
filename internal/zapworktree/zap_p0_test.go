@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 )
 
 // zapCraftArtifact builds a minimal tar artifact with the given manifest
@@ -136,20 +138,10 @@ func TestZapImportRefusesWriteThroughArtifactSymlink(t *testing.T) {
 // deleted a file outside the repo mid-import).
 func TestZapImportRollsBackOnMidImportDigestMismatch(t *testing.T) {
 	ctx := zapTestContext(t)
-	repoRoot := zapInitRepo(t)
-	wt := zapAddWorktree(t, repoRoot, "victim")
-	zapWrite(t, filepath.Join(wt, "note.txt"), "hello", 0o644)
-	zapGit(t, repoRoot, "-C", wt, "add", "-A")
-	zapGit(t, repoRoot, "-C", wt, "commit", "-qm", "note")
+	preparedRepo, preparedArtifact, preparedWorktree := zapPreparedP0Import(t)
+	_, repoRoot := zapCopyPreparedScenario(t, zaptx.PlanWorktree{}, preparedRepo, false, preparedWorktree)
 	artifact := filepath.Join(t.TempDir(), "zap.tar")
-	if _, err := ZapWorktreeExport(ctx, repoRoot, []string{wt}, artifact); err != nil {
-		t.Fatalf("export: %v", err)
-	}
-	// Drop the source worktree so the destination has no conflicting
-	// registration, then corrupt one sidecar byte in place.
-	if _, err := runZapGit(ctx, repoRoot, "worktree", "remove", "--force", wt); err != nil {
-		t.Fatalf("remove source worktree: %v", err)
-	}
+	zapCopyFixtureTree(t, preparedArtifact, artifact)
 	// The branch existed before the import: its presence after rollback is
 	// fine. Only import-created effects must be gone.
 	preExisting := zapGit(t, repoRoot, "-C", repoRoot, "rev-parse", "--verify", "--quiet", "refs/heads/wt-victim")
@@ -173,6 +165,27 @@ func TestZapImportRollsBackOnMidImportDigestMismatch(t *testing.T) {
 	}
 	// Pre-effect verification: nothing was created at all.
 	zapRefuseNoEffects(t, repoRoot, manifest, preExisting)
+}
+
+// zapPreparedP0Import prepares the real repository and artifact for an
+// import after its source worktree has been removed. Each case receives
+// its own repository copy with that same registration state.
+func zapPreparedP0Import(t *testing.T) (repo, artifact, worktree string) {
+	t.Helper()
+	ctx := zapTestContext(t)
+	repo = zapInitRepo(t)
+	worktree = zapAddWorktree(t, repo, "victim")
+	zapWrite(t, filepath.Join(worktree, "note.txt"), "hello", 0o644)
+	zapGit(t, repo, "-C", worktree, "add", "-A")
+	zapGit(t, repo, "-C", worktree, "commit", "-qm", "note")
+	artifact = filepath.Join(t.TempDir(), "zap.tar")
+	if _, err := ZapWorktreeExport(ctx, repo, []string{worktree}, artifact); err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	if _, err := runZapGit(ctx, repo, "worktree", "remove", "--force", worktree); err != nil {
+		t.Fatalf("remove source worktree: %v", err)
+	}
+	return repo, artifact, worktree
 }
 
 // zapRefuseNoEffects asserts the destination holds none of the import's

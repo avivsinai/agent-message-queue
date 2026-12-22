@@ -2,9 +2,12 @@ package zapworktree
 
 import (
 	"context"
+	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -44,7 +47,7 @@ func TestZapInstallWorktreesMovesPreparedWorktree(t *testing.T) {
 		PriorContentDigest: targetContent, PriorIndexDigest: targetEntry.IndexTree,
 		FinalContentDigest: prepared.content, FinalIndexDigest: prepared.entry.IndexTree,
 	}
-	if err := InstallWorktrees(context.Background(), []zaptx.PlanWorktree{plan}); err != nil {
+	if err := InstallWorktrees(zapTestContext(t), []zaptx.PlanWorktree{plan}); err != nil {
 		t.Fatal(err)
 	}
 	if got := zapRead(t, filepath.Join(target, "prepared.txt")); got != "prepared\n" {
@@ -64,7 +67,7 @@ func TestZapInstallWorktreesMovesPreparedWorktree(t *testing.T) {
 	if err != nil || strings.TrimSpace(string(displacedRaw)) != oldHead {
 		t.Fatalf("displaced ref = %q, want %s: %v", displacedRaw, oldHead, err)
 	}
-	if err := InstallWorktrees(context.Background(), []zaptx.PlanWorktree{plan}); err != nil {
+	if err := InstallWorktrees(zapTestContext(t), []zaptx.PlanWorktree{plan}); err != nil {
 		t.Fatalf("terminal replay: %v", err)
 	}
 }
@@ -76,37 +79,19 @@ type zapPreparedInstallStage struct {
 
 func zapPrepareInstallStage(t *testing.T, repo, stage, tx string, raw []byte) zapPreparedInstallStage {
 	t.Helper()
-	source := filepath.Join(t.TempDir(), "source")
-	if err := os.MkdirAll(source, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, args := range [][]string{{"init"}, {"config", "user.email", "zap@example.invalid"}, {"config", "user.name", "Zap Test"}} {
-		if out, err := exec.Command("git", append([]string{"-C", source}, args...)...).CombinedOutput(); err != nil {
-			t.Fatalf("source %v: %v: %s", args, err, out)
-		}
-	}
+	ctx := zapTestContext(t)
+	source := zapInitRepo(t)
 	zapWrite(t, filepath.Join(source, "prepared.txt"), string(raw), 0o644)
-	for _, args := range [][]string{{"add", "prepared.txt"}, {"commit", "-m", "prepared"}} {
-		if out, err := exec.Command("git", append([]string{"-C", source}, args...)...).CombinedOutput(); err != nil {
-			t.Fatalf("source %v: %v: %s", args, err, out)
-		}
+	zapGit(t, source, "add", "prepared.txt")
+	zapGit(t, source, "commit", "-q", "-m", "prepared")
+	entry := ZapWorktreeEntry{ID: "incoming", Path: "incoming", HeadOID: zapHeadOID(t, source), IndexTree: zapIndexTree(t, source), Files: []ZapWorktreeFile{{Path: "prepared.txt", Mode: "100644", Size: int64(len(raw)), SHA256: zapSHA256Hex(raw)}}}
+	if _, err := runZapGit(ctx, repo, "fetch", source, "HEAD:refs/amq-zap/"+tx+"/incoming/head"); err != nil {
+		t.Fatalf("fetch staged objects: %v", err)
 	}
-	headRaw, err := exec.Command("git", "-C", source, "rev-parse", "HEAD").Output()
-	if err != nil {
+	if err := zapBuildStagedWorktree(ctx, repo, stage, tx, entry, map[string][]byte{"incoming/prepared.txt": raw}); err != nil {
 		t.Fatal(err)
 	}
-	treeRaw, err := exec.Command("git", "-C", source, "rev-parse", "HEAD^{tree}").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	entry := ZapWorktreeEntry{ID: "incoming", Path: "incoming", HeadOID: strings.TrimSpace(string(headRaw)), IndexTree: strings.TrimSpace(string(treeRaw)), Files: []ZapWorktreeFile{{Path: "prepared.txt", Mode: "100644", Size: int64(len(raw)), SHA256: zapSHA256Hex(raw)}}}
-	if out, err := exec.Command("git", "-C", repo, "fetch", source, "HEAD:refs/amq-zap/"+tx+"/incoming/head").CombinedOutput(); err != nil {
-		t.Fatalf("fetch staged objects: %v: %s", err, out)
-	}
-	if err := zapBuildStagedWorktree(context.Background(), repo, stage, tx, entry, map[string][]byte{"incoming/prepared.txt": raw}); err != nil {
-		t.Fatal(err)
-	}
-	snapshot, err := zapSnapshotWorktree(context.Background(), repo, stage, tx)
+	snapshot, err := zapSnapshotWorktree(ctx, repo, stage, tx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,13 +113,13 @@ func TestZapInstallWorktreesFreshImportAndLostStage(t *testing.T) {
 	plan := zaptx.PlanWorktree{Target: target, Stage: stage, Head: prepared.entry.HeadOID, PriorHead: "absent", BranchOld: "absent",
 		FinalCommonDir: filepath.Join(repo, ".git"), FinalAdminDir: zapWorktreeGitDir(stage),
 		PriorContentDigest: "absent", PriorIndexDigest: "absent", FinalContentDigest: prepared.content, FinalIndexDigest: prepared.entry.IndexTree}
-	if err := InstallWorktrees(context.Background(), []zaptx.PlanWorktree{plan}); err != nil {
+	if err := InstallWorktrees(zapTestContext(t), []zaptx.PlanWorktree{plan}); err != nil {
 		t.Fatal(err)
 	}
 	if got := zapRead(t, filepath.Join(target, "prepared.txt")); got != "fresh\n" {
 		t.Fatalf("fresh import = %q", got)
 	}
-	if err := InstallWorktrees(context.Background(), []zaptx.PlanWorktree{plan}); err != nil {
+	if err := InstallWorktrees(zapTestContext(t), []zaptx.PlanWorktree{plan}); err != nil {
 		t.Fatalf("terminal fresh replay: %v", err)
 	}
 	if out, err := exec.Command("git", "-C", repo, "worktree", "move", target, stage).CombinedOutput(); err != nil {
@@ -143,7 +128,7 @@ func TestZapInstallWorktreesFreshImportAndLostStage(t *testing.T) {
 	if out, err := exec.Command("git", "-C", repo, "worktree", "remove", "--force", stage).CombinedOutput(); err != nil {
 		t.Fatalf("remove lost stage fixture: %v: %s", err, out)
 	}
-	if err := InstallWorktrees(context.Background(), []zaptx.PlanWorktree{plan}); err == nil {
+	if err := InstallWorktrees(zapTestContext(t), []zaptx.PlanWorktree{plan}); err == nil {
 		t.Fatal("missing stage and target was accepted")
 	}
 }
@@ -189,7 +174,7 @@ func TestZapInstallWorktreesUnchangedContentUsesAdminTuple(t *testing.T) {
 		Branch: entry.Branch, BranchOld: entry.HeadOID, Head: entry.HeadOID,
 		PriorHead: entry.HeadOID, PriorBranch: entry.Branch,
 		PriorContentDigest: content, PriorIndexDigest: entry.IndexTree, FinalContentDigest: content, FinalIndexDigest: entry.IndexTree}
-	if err := InstallWorktrees(context.Background(), []zaptx.PlanWorktree{plan}); err != nil {
+	if err := InstallWorktrees(zapTestContext(t), []zaptx.PlanWorktree{plan}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(stage); !os.IsNotExist(err) {
@@ -231,7 +216,7 @@ func TestZapInstallWorktreesResumesMoveBeforeLock(t *testing.T) {
 	if _, err := os.Lstat(target); !os.IsNotExist(err) {
 		t.Fatalf("manual displacement left target: %v", err)
 	}
-	if err := InstallWorktrees(context.Background(), []zaptx.PlanWorktree{plan}); err != nil {
+	if err := InstallWorktrees(zapTestContext(t), []zaptx.PlanWorktree{plan}); err != nil {
 		t.Fatalf("resume install: %v", err)
 	}
 	if got := zapRead(t, filepath.Join(target, "prepared.txt")); got != "resumed\n" {
@@ -245,7 +230,7 @@ func TestZapInstallWorktreesResumesMoveBeforeLock(t *testing.T) {
 	}
 	// A crash after detachment but before locking resumes the lock only.
 	zapGit(t, repo, "worktree", "unlock", displaced)
-	if err := InstallWorktrees(context.Background(), []zaptx.PlanWorktree{plan}); err != nil {
+	if err := InstallWorktrees(zapTestContext(t), []zaptx.PlanWorktree{plan}); err != nil {
 		t.Fatalf("resume detached before lock: %v", err)
 	}
 	if got := zapRead(t, filepath.Join(zapWorktreeGitDir(displaced), "locked")); got != "amq-zap-displaced:"+tx+"\n" {
@@ -272,11 +257,121 @@ func TestZapInstallWorktreesRejectsMainTarget(t *testing.T) {
 	prepared := zapPrepareInstallStage(t, repo, stage, tx, []byte("no-main\n"))
 	plan := zaptx.PlanWorktree{Target: repo, Stage: stage, Head: prepared.entry.HeadOID,
 		FinalCommonDir: filepath.Join(repo, ".git"), FinalAdminDir: zapWorktreeGitDir(stage), PriorContentDigest: "absent", PriorIndexDigest: "absent", FinalContentDigest: prepared.content, FinalIndexDigest: prepared.entry.IndexTree}
-	if err := InstallWorktrees(context.Background(), []zaptx.PlanWorktree{plan}); err == nil {
+	if err := InstallWorktrees(zapTestContext(t), []zaptx.PlanWorktree{plan}); err == nil {
 		t.Fatal("main worktree target was accepted")
 	}
 	if _, err := os.Stat(stage); err != nil {
 		t.Fatalf("main-target refusal changed stage: %v", err)
+	}
+}
+
+// zapClonePreparedReturnPlan makes an independent, real Git copy of a
+// prepared scenario. Git repairs the copied links without changing refs,
+// objects, indexes or branches, so each table row keeps the same starting
+// state without repeating the export, import and stage preparation.
+func zapClonePreparedReturnPlan(t *testing.T, plan zaptx.PlanWorktree, repo string, sourceWorktrees ...string) (zaptx.PlanWorktree, string) {
+	return zapCopyPreparedScenario(t, plan, repo, true, sourceWorktrees...)
+}
+
+func zapCopyPreparedScenario(t *testing.T, plan zaptx.PlanWorktree, repo string, keepSources bool, sourceWorktrees ...string) (zaptx.PlanWorktree, string) {
+	t.Helper()
+	root := t.TempDir()
+	copyRepo := filepath.Join(root, "repo")
+	copyTarget := filepath.Join(root, "target")
+	copyStage := filepath.Join(root, "stage")
+	copies := map[string]string{repo: copyRepo, plan.Target: copyTarget}
+	if plan.Stage != "" {
+		copies[plan.Stage] = copyStage
+	}
+	copySources := make([]string, 0, len(sourceWorktrees))
+	for i, source := range sourceWorktrees {
+		copySource := filepath.Join(root, "source-"+strconv.Itoa(i))
+		copies[source] = copySource
+		copySources = append(copySources, copySource)
+	}
+	for src, dest := range copies {
+		zapCopyFixtureTree(t, src, dest)
+	}
+	ctx := zapTestContext(t)
+	registered := []string{copyTarget}
+	if plan.Stage != "" {
+		registered = append(registered, copyStage)
+	}
+	registered = append(registered, copySources...)
+	if _, err := runZapGit(ctx, copyRepo, append([]string{"worktree", "repair"}, registered...)...); err != nil {
+		t.Fatalf("repair copied registrations: %v", err)
+	}
+	for _, worktree := range registered {
+		if _, err := runZapGit(ctx, worktree, "worktree", "repair"); err != nil {
+			t.Fatalf("repair copied Git file: %v", err)
+		}
+	}
+	if !keepSources {
+		for _, source := range copySources {
+			if _, err := runZapGit(ctx, copyRepo, "worktree", "remove", "--force", source); err != nil {
+				t.Fatalf("remove copied source worktree: %v", err)
+			}
+		}
+	}
+	plan.Target = copyTarget
+	plan.Stage = copyStage
+	plan.Displaced = filepath.Join(root, "displaced")
+	plan.CommonDir = filepath.Join(copyRepo, ".git")
+	plan.FinalCommonDir = plan.CommonDir
+	plan.AdminDir = zapWorktreeGitDir(copyTarget)
+	plan.FinalAdminDir = zapWorktreeGitDir(copyStage)
+	return plan, copyRepo
+}
+
+func zapCopiedExportSource(t *testing.T, repo string, worktrees ...string) (string, string) {
+	t.Helper()
+	plan, copiedRepo := zapClonePreparedReturnPlan(t, zaptx.PlanWorktree{}, repo, worktrees...)
+	return copiedRepo, plan.Target
+}
+
+func zapCopyFixtureTree(t *testing.T, source, destination string) {
+	t.Helper()
+	if err := filepath.WalkDir(source, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		relative, err := filepath.Rel(source, path)
+		if err != nil {
+			return err
+		}
+		dest := filepath.Join(destination, relative)
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		switch {
+		case entry.IsDir():
+			return os.MkdirAll(dest, info.Mode().Perm())
+		case entry.Type()&os.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			return os.Symlink(target, dest)
+		case !entry.Type().IsRegular():
+			t.Fatalf("unsupported fixture file type: %s", path)
+		}
+		in, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		out, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(out, in); err != nil {
+			_ = out.Close()
+			return err
+		}
+		return out.Close()
+	}); err != nil {
+		t.Fatalf("copy prepared Git fixture: %v", err)
 	}
 }
 
@@ -311,6 +406,7 @@ func zapPreparedReturnPlan(t *testing.T, branch string) (zaptx.PlanWorktree, str
 }
 
 func TestZapInstallWorktreesRejectsHeadAndLockDrift(t *testing.T) {
+	preparedPlan, preparedRepo := zapPreparedReturnPlan(t, "wt-target")
 	for _, test := range []struct {
 		name  string
 		drift func(*testing.T, zaptx.PlanWorktree, string)
@@ -359,9 +455,9 @@ func TestZapInstallWorktreesRejectsHeadAndLockDrift(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			plan, repo := zapPreparedReturnPlan(t, "wt-target")
+			plan, repo := zapClonePreparedReturnPlan(t, preparedPlan, preparedRepo)
 			test.drift(t, plan, repo)
-			if err := InstallWorktrees(context.Background(), []zaptx.PlanWorktree{plan}); err == nil {
+			if err := InstallWorktrees(zapTestContext(t), []zaptx.PlanWorktree{plan}); err == nil {
 				t.Fatal("drift accepted")
 			}
 			test.check(t, plan)
@@ -399,6 +495,7 @@ func TestZapInstallWorktreesDetachedReturnRoundTrip(t *testing.T) {
 func TestZapInstallWorktreesResumesBranchTransition(t *testing.T) {
 	// Review #2464: placement, incoming ref CAS, and symbolic attachment are
 	// separate durable steps. Replay accepts each exact intermediate identity.
+	preparedPlan, preparedRepo := zapPreparedReturnPlan(t, "wt-target")
 	for _, test := range []struct {
 		name    string
 		branch  string
@@ -415,14 +512,15 @@ func TestZapInstallWorktreesResumesBranchTransition(t *testing.T) {
 		{name: "new incoming branch", branch: "zap-new-branch"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			w, repo := zapPreparedReturnPlan(t, test.branch)
+			w, repo := zapClonePreparedReturnPlan(t, preparedPlan, preparedRepo)
+			w.Branch = test.branch
 			if test.branch == "" || test.branch == "zap-new-branch" {
 				w.BranchOld = "absent"
 			}
 			if test.prepare != nil {
 				test.prepare(t, w, repo)
 			}
-			if err := InstallWorktrees(context.Background(), []zaptx.PlanWorktree{w}); err != nil {
+			if err := InstallWorktrees(zapTestContext(t), []zaptx.PlanWorktree{w}); err != nil {
 				t.Fatal(err)
 			}
 			if got := priorBranch(t, w.Target); got != test.branch {

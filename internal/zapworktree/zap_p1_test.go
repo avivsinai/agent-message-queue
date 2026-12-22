@@ -190,8 +190,9 @@ func TestZapExportHonorsUserExcludesFile(t *testing.T) {
 // real stash count (review P1: stash count/report).
 func TestZapExportReportsStashCount(t *testing.T) {
 	ctx := zapTestContext(t)
-	repo := zapInitRepo(t)
-	wt := zapAddWorktree(t, repo, "stashed")
+	preparedRepo := zapInitRepo(t)
+	preparedWorktree := zapAddWorktree(t, preparedRepo, "stashed")
+	repo, wt := zapCopiedExportSource(t, preparedRepo, preparedWorktree)
 	zapWrite(t, filepath.Join(wt, "a.txt"), "one", 0o644)
 	zapGit(t, repo, "-C", wt, "add", "-A")
 	zapGit(t, repo, "-C", wt, "commit", "-qm", "one")
@@ -216,8 +217,9 @@ func TestZapExportReportsStashCount(t *testing.T) {
 // refuses before any effect (review P1: branch restore by name).
 func TestZapImportRestoresBranchAndRefusesCheckoutElsewhere(t *testing.T) {
 	ctx := zapTestContext(t)
-	repo := zapInitRepo(t)
-	wt := zapAddWorktree(t, repo, "branched")
+	preparedRepo := zapInitRepo(t)
+	preparedWorktree := zapAddWorktree(t, preparedRepo, "branched")
+	repo, wt := zapCopiedExportSource(t, preparedRepo, preparedWorktree)
 	zapWrite(t, filepath.Join(wt, "b.txt"), "b", 0o644)
 	zapGit(t, repo, "-C", wt, "add", "-A")
 	zapGit(t, repo, "-C", wt, "commit", "-qm", "b")
@@ -255,15 +257,7 @@ func TestZapImportRestoresBranchAndRefusesCheckoutElsewhere(t *testing.T) {
 // <worktree-id>=PATH).
 func TestZapImportPlacesWorktreeWithAt(t *testing.T) {
 	ctx := zapTestContext(t)
-	repo := zapInitRepo(t)
-	wt := zapAddWorktree(t, repo, "origin-name")
-	zapWrite(t, filepath.Join(wt, "at.txt"), "at", 0o644)
-	zapGit(t, repo, "-C", wt, "add", "-A")
-	zapGit(t, repo, "-C", wt, "commit", "-qm", "at")
-	artifact := filepath.Join(t.TempDir(), "zap.tar")
-	if _, err := ZapWorktreeExport(ctx, repo, []string{wt}, artifact); err != nil {
-		t.Fatalf("export: %v", err)
-	}
+	repo, artifact, _ := zapPreparedP0Import(t)
 	manifest := zapReadManifest(t, artifact)
 	id := manifest.Worktrees[0].ID
 	dest := filepath.Join(t.TempDir(), "dest-repo")
@@ -273,10 +267,10 @@ func TestZapImportPlacesWorktreeWithAt(t *testing.T) {
 	if _, err := ZapWorktreeImport(ctx, dest, artifact, []string{id}, map[string]string{id: "moved-here"}); err != nil {
 		t.Fatalf("import: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dest, "moved-here", "at.txt")); err != nil {
+	if _, err := os.Stat(filepath.Join(dest, "moved-here", "note.txt")); err != nil {
 		t.Fatalf("--at placement missing: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dest, "origin-name")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dest, "victim")); !os.IsNotExist(err) {
 		t.Fatal("the recorded path was used instead of the --at path")
 	}
 }
@@ -285,8 +279,9 @@ func TestZapImportPlacesWorktreeWithAt(t *testing.T) {
 // survives the round trip (review P1: exec bit from working file).
 func TestZapImportKeepsExecBitFromWorkingFile(t *testing.T) {
 	ctx := zapTestContext(t)
-	repo := zapInitRepo(t)
-	wt := zapAddWorktree(t, repo, "exec")
+	preparedRepo := zapInitRepo(t)
+	preparedWorktree := zapAddWorktree(t, preparedRepo, "exec")
+	repo, wt := zapCopiedExportSource(t, preparedRepo, preparedWorktree)
 	zapWrite(t, filepath.Join(wt, "tool.sh"), "#!/bin/sh\n", 0o644)
 	zapGit(t, repo, "-C", wt, "add", "-A")
 	zapGit(t, repo, "-C", wt, "commit", "-qm", "tool")
