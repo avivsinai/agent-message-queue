@@ -171,7 +171,7 @@ func Install(ctx context.Context, opts Options) error {
 	if !opts.Load {
 		return nil
 	}
-	for _, step := range LoadSteps(opts.Label, opts.PlistPath) {
+	for _, step := range loadSteps(opts.Label, opts.PlistPath) {
 		if err := runLaunchctl(ctx, step.Args...); err != nil && !step.MayFail {
 			return err
 		}
@@ -179,20 +179,20 @@ func Install(ctx context.Context, opts Options) error {
 	return nil
 }
 
-// LaunchctlStep is one launchctl call of a load. The load ignores the failure
+// launchctlStep is one launchctl call of a load. The load ignores the failure
 // of a step that MayFail.
-type LaunchctlStep struct {
+type launchctlStep struct {
 	Args    []string
 	MayFail bool
 }
 
-// LoadSteps are the launchctl calls that start the job from its plist again:
+// loadSteps are the launchctl calls that start the job from its plist again:
 // bootout (the job may not be loaded), bootstrap, and kickstart.
-func LoadSteps(label, plistPath string) []LaunchctlStep {
-	return []LaunchctlStep{
-		{Args: []string{"bootout", ServiceTarget(label)}, MayFail: true},
+func loadSteps(label, plistPath string) []launchctlStep {
+	return []launchctlStep{
+		{Args: []string{"bootout", serviceTarget(label)}, MayFail: true},
 		{Args: []string{"bootstrap", userDomain(), plistPath}},
-		{Args: []string{"kickstart", "-k", ServiceTarget(label)}},
+		{Args: []string{"kickstart", "-k", serviceTarget(label)}},
 	}
 }
 
@@ -217,7 +217,7 @@ func Uninstall(ctx context.Context, label string, plistPath string, unload bool)
 	}
 	if unload {
 		if serviceLoaded(ctx, label) {
-			if err := runLaunchctl(ctx, "bootout", ServiceTarget(label)); err != nil {
+			if err := runLaunchctl(ctx, "bootout", serviceTarget(label)); err != nil {
 				return err
 			}
 		}
@@ -470,7 +470,7 @@ const launchctlNotFound = 113
 // own error.
 func serviceLoaded(ctx context.Context, label string) bool {
 	var exit *exec.ExitError
-	err := runLaunchctl(ctx, "print", ServiceTarget(label))
+	err := runLaunchctl(ctx, "print", serviceTarget(label))
 	return !errors.As(err, &exit) || exit.ExitCode() != launchctlNotFound
 }
 
@@ -486,8 +486,8 @@ func userDomain() string {
 	return "gui/" + strconv.Itoa(os.Getuid())
 }
 
-// ServiceTarget names the job for label in the user's launchd domain.
-func ServiceTarget(label string) string {
+// serviceTarget names the job for label in the user's launchd domain.
+func serviceTarget(label string) string {
 	return userDomain() + "/" + label
 }
 

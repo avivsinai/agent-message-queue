@@ -534,64 +534,26 @@ Launch trust lives in `~/.amq/state/launch`, keyed by the canonical path and
 file ID of the project and session root. While the legacy platform directory
 `<legacy>/launch` exists, it is authoritative and `~/.amq/state/launch` is
 inert, so old and new binaries share one record set. `<legacy>` is
-`$XDG_STATE_HOME/amq`, else the user configuration directory on macOS and
-Windows, else `~/.local/state/amq`. `XDG_STATE_HOME` does not move `~/.amq`.
+`$XDG_STATE_HOME/amq` when that variable is set, else
+`~/Library/Application Support/amq/state` on macOS, `%AppData%\amq\state` on
+Windows, and `~/.local/state/amq` on Linux. `XDG_STATE_HOME` does not move
+`~/.amq`.
+
+An existing `<legacy>/launch` stays in use, and no move is needed. Do not
+delete it: `~/.amq/state/launch` then becomes active and can hold older trust
+grants.
 
 Old records keyed by device number are neither read nor deleted: a reboot can
-renumber a device, so the first new launch asks for trust once. To move
-`<legacy>/launch` to `~/.amq/state/launch`:
-
-1. Ensure every `amq` binary on `PATH` and any program embedding `launchapi` is
-   `v0.97.0` or later; no older binary may run after the move or it will
-   recreate `<legacy>/launch`.
-2. Stop running AMQ launches and verify `<legacy>/launch` and `~/.amq/state`
-   are on the same filesystem so the move is one atomic rename.
-3. Check that `~/.amq/state/launch` does not exist. If both `<legacy>/launch`
-   and `~/.amq/state/launch` exist, remove only `~/.amq/state/launch` first and
-   accept new trust prompts for the projects it held; never delete
-   `<legacy>/launch`, because `~/.amq/state/launch` is inert while
-   `<legacy>/launch` exists and moving into an existing destination nests
-   `<legacy>/launch` and activates stale grants.
-4. Create `~/.amq/state` with mode `0700` if absent and rename `<legacy>/launch`
-   to `~/.amq/state/launch`.
+renumber a device, so the first new launch asks for trust once.
 
 ## Keepalive home
 
 `amq-keepalive` keeps its registry, hook script, hook log and adapter state in
-`~/.amq/keepalive`. A legacy `~/.amq-keepalive` remains authoritative until you
-move it manually. A symlink or non-directory at either path is refused. If both
-exist, every default-path command refuses until one is removed; a supervisor
+`~/.amq/keepalive`. An existing `~/.amq-keepalive` stays in use instead, and no
+move is needed. A symlink or non-directory at either path is refused. If both
+exist, every default-path command refuses and names the directory to remove;
+check first that its `registry.json` has no entries that you need. A supervisor
 explicitly started with `--registry` keeps its own path.
-
-To move `~/.amq-keepalive` to `~/.amq/keepalive`:
-
-1. Ensure every `amq`, `amq-keepalive`, and `amq-remote` binary on `PATH` and
-   in installed services or hooks is `v0.97.0` or later; no older binary may
-   run after the move or it will recreate `~/.amq-keepalive`.
-2. Stop both services and any running `amq-keepalive` or `amq-remote`
-   processes. Do not run `amq-keepalive uninstall`, because that removes the
-   supervisor plist. On macOS:
-
-   ```sh
-   launchctl bootout gui/$(id -u)/io.github.avivsinai.amq-keepalive
-   launchctl bootout gui/$(id -u)/io.github.avivsinai.amq-remote
-   ```
-
-   On Linux, run `systemctl --user stop amq-remote.service` and stop any
-   running `amq-keepalive supervise` process.
-3. Confirm that `~/.amq/keepalive` does not exist and that `~/.amq-keepalive`
-   and `~/.amq` are on the same filesystem.
-4. Move the directory in one rename: `mkdir -p -m 0700 ~/.amq && mv ~/.amq-keepalive ~/.amq/keepalive`.
-5. Refresh the installed supervisor definition and SessionStart hooks so the
-   plist `--registry` flag and hook script path point to `~/.amq/keepalive`:
-   - On macOS, run `amq-keepalive install-launchd`.
-   - On Linux, start `amq-keepalive supervise` again with no `--registry` flag
-     or with `--registry ~/.amq/keepalive/registry.json`.
-   - If you use SessionStart hooks, run `amq-keepalive install-hook --agent both`
-     (or `--agent claude` / `--agent codex` matching your installed hooks).
-6. Start `amq-remote` again (`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.avivsinai.amq-remote.plist`
-   on macOS, or `systemctl --user start amq-remote.service` on Linux). Registered
-   seats and their wakes do not change.
 
 ## Darwin wake restart stages
 

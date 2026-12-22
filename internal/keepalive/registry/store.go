@@ -127,7 +127,7 @@ func DefaultPath() (string, error) {
 // authority, and a wrong guess sends new attaches to a registry that no
 // supervisor reads. A symlink or a non-directory at either path is refused.
 func DefaultHome() (string, error) {
-	legacy, current, err := HomeCandidates()
+	legacy, current, err := homeCandidates()
 	if err != nil {
 		return "", err
 	}
@@ -159,9 +159,9 @@ func DefaultHome() (string, error) {
 	return current, nil
 }
 
-// HomeCandidates returns the two keepalive homes DefaultHome chooses from:
+// homeCandidates returns the two keepalive homes DefaultHome chooses from:
 // the legacy ~/.amq-keepalive and ~/.amq/keepalive. It checks neither.
-func HomeCandidates() (legacy, current string, err error) {
+func homeCandidates() (legacy, current string, err error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", "", err

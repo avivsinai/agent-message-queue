@@ -9,7 +9,7 @@ type removedCommandEntry struct {
 	message string
 }
 
-const removedDoctorMigrateHomeMessage = `amq doctor --migrate-home was removed. See docs/configuration.md (Launch trust state and Keepalive home) for the manual move procedures. The CLI exits with code 2.`
+const removedDoctorMigrateHomeMessage = `amq doctor --migrate-home was removed. No move is needed: an existing launch trust or keepalive directory in the old location stays in use. The CLI exits with code 2.`
 
 var removedCommands = []removedCommandEntry{
 	{

@@ -2,12 +2,11 @@
 
 `amq-keepalive` keeps an AMQ wake bound to a terminal adapter target that an
 operator explicitly registers. It is a companion binary, not a daemon and not
-part of the core `amq` process. Its private registry lives in the keepalive
-home: `~/.amq/keepalive/` on a new install, or an existing `~/.amq-keepalive/`.
-If both exist, keepalive refuses until you remove one. For the ordered manual
-procedure to move an existing `~/.amq-keepalive/` to `~/.amq/keepalive/`, see
-[Configuration](configuration.md#keepalive-home). Wake state is created and
-retired through the public AMQ CLI.
+part of the core `amq` process. Wake state is created and retired through the
+public AMQ CLI. Its private registry lives in the keepalive home:
+`~/.amq/keepalive/` on a new install, or an existing `~/.amq-keepalive/`. If
+both exist, keepalive refuses until you remove one. See
+[Configuration](configuration.md#keepalive-home).
 
 ## Build and version
 
