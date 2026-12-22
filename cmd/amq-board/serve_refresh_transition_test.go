@@ -313,6 +313,20 @@ func refreshFixtureDriverLog(ctrl refreshController, logf func(string, ...any)) 
 	return &boardRefreshDriver{ctrl: ctrl, process: "serve", logf: logf, now: time.Now}
 }
 
+type completedPageWorkController struct {
+	recordingRefreshController
+	buildReturned <-chan struct{}
+}
+
+func (c *completedPageWorkController) Arm(candidate selfupgrade.ImageEvidence, checkedAt time.Time) error {
+	select {
+	case <-c.buildReturned:
+		return c.recordingRefreshController.Arm(candidate, checkedAt)
+	default:
+		return errors.New("page work has not returned")
+	}
+}
+
 func TestServeRefreshHeldPageWorkBlocksArmUntilCompletion(t *testing.T) {
 	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -323,17 +337,21 @@ func TestServeRefreshHeldPageWorkBlocksArmUntilCompletion(t *testing.T) {
 	srv := &http.Server{Handler: admitted.wrap(http.NotFoundHandler())}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
+	started := make(chan struct{})
+	buildReturned := make(chan struct{})
 	live := &board.Live{Ctx: context.Background(), Now: time.Now, Logf: t.Logf, Build: func(context.Context, board.FileConfig) board.Model {
+		close(started)
 		time.Sleep(30 * time.Millisecond)
+		close(buildReturned)
 		return board.Model{GeneratedAt: time.Now()}
 	}}
 	// Refresh uses the same WaitGroup that Live.Wait and the production helper
 	// share, without manufacturing work unrelated to the production counter.
 	live.Load = func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }
-	if !live.Refresh(context.Background()) {
-		t.Fatal("could not start page work")
-	}
-	ctrl := &recordingRefreshController{replaceErr: errors.New("injected exec refusal")}
+	go live.Refresh(context.Background())
+	<-started
+	ctrl := &completedPageWorkController{buildReturned: buildReturned}
+	ctrl.replaceErr = errors.New("injected exec refusal")
 	nextLn, _, outcome := stepBoardServeRefresh(serveRefreshInput{
 		srv: &srv, ln: ln, admitted: admitted,
 		dec:     selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate},

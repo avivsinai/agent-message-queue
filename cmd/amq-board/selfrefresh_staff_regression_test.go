@@ -58,13 +58,19 @@ func TestPageWorkSharesAdmissionDeadline(t *testing.T) {
 	defer func() { _ = ln.Close() }()
 	admitted := newServeAdmissions()
 	entered := make(chan struct{})
+	stopped := make(chan struct{})
 	server := &http.Server{Handler: admitted.wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		close(entered)
+		<-stopped
 		time.Sleep(40 * time.Millisecond)
 		w.WriteHeader(http.StatusNoContent)
 	}))}
 	done := make(chan error, 1)
-	go func() { done <- server.Serve(ln) }()
+	go func() {
+		err := server.Serve(ln)
+		close(stopped)
+		done <- err
+	}()
 	clientDone := make(chan error, 1)
 	go func() {
 		response, err := http.Get("http://" + ln.Addr().String() + "/page")
