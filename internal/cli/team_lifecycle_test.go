@@ -62,7 +62,7 @@ func TestTeamLifecycleRefusals(t *testing.T) {
 		reason  string
 	}{
 		{name: "launched close", want: "close", origin: team.OriginLaunched, session: "alpha", exit: ExitError, reason: "this team was launched; use amq launch close --session alpha"},
-		{name: "launched open", want: "open", origin: team.OriginLaunched, session: "alpha", exit: ExitError, reason: "this team was launched; use amq session resume alpha"},
+		{name: "launched open", want: "open", origin: team.OriginLaunched, session: "alpha", exit: ExitError, reason: "this team was launched; use amq launch --session alpha --resume-only"},
 		{name: "missing record", want: "close", origin: team.OriginDeclared, session: "missing", exit: ExitNotFound},
 		{name: "corrupt record", want: "open", origin: team.OriginDeclared, session: "alpha", corrupt: true, exit: ExitActionRequired},
 		{name: "reopen without child", want: "open", origin: team.OriginDeclared, session: "alpha", exit: ExitNotFound, reason: `session "alpha" not found at `, setup: func(t *testing.T, root string) {

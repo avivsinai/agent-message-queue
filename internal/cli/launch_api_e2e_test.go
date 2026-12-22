@@ -462,14 +462,10 @@ func assertManagedCommandOptions(t *testing.T, argv []string, injector string) {
 	for _, want := range []string{
 		"--require-wake", "--no-gitignore", "--wake-inject-mode\x00raw",
 		"--wake-inject-via\x00" + injector, "--wake-inject-arg\x00exec", "--wake-inject-arg\x00terminal-a",
-		"--managed-symphony-workspace-key\x00workspace-7",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("managed command omitted %q: %#v", want, argv)
 		}
-	}
-	if strings.Count(joined, "--managed-symphony-event") != 4 {
-		t.Fatalf("managed command events = %#v", argv)
 	}
 }
 

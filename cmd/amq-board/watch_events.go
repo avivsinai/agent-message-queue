@@ -101,15 +101,6 @@ func WatchDirectories(state board.Snapshot, root boardContext, current string) (
 	if err := addRoot(state.BaseRoot, ""); err != nil {
 		return answer, err
 	}
-	// The optional Projects companion uses the same canonical base. An unsafe
-	// or absent companion directory refuses only Projects; its parent remains
-	// sufficient to discover an eventual real directory without stopping watch.
-	projectDir := filepath.Join(canonical, board.ProjectDirectory)
-	if err := addExisting(projectDir); err != nil {
-		if err := addExisting(filepath.Dir(projectDir)); err != nil {
-			return answer, err
-		}
-	}
 	// Session membership is a child of the base queue. Watching the parent
 	// discovers a newly named session before its first mail arrives.
 	addExact(canonical)

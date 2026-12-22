@@ -32,7 +32,6 @@ const (
 	EnvHeartbeatInterval = "AMQ_ACP_HEARTBEAT_INTERVAL"
 	EnvRemoteTarget      = "AMQ_ACP_REMOTE_TARGET"
 	EnvRemoteNative      = "AMQ_ACP_REMOTE_NATIVE_SESSION"
-	EnvRemote            = "AMQ_ACP_REMOTE"
 )
 
 const (
@@ -71,11 +70,6 @@ type Config struct {
 // an unusable handle, or a session pin that cannot be authenticated all refuse;
 // there is no fallback to a guessed root.
 func LoadConfig() (Config, error) {
-	// No value of EnvRemote selects a mode: the machine agent is not an
-	// amq-acp process.
-	if mode := strings.TrimSpace(os.Getenv(EnvRemote)); mode != "" {
-		return Config{}, contextError("invalid %s=%q: no value is allowed; set %s or %s. The machine agent runs inside `amq-remote serve`; `amq-remote machine request` starts its one-time setup", EnvRemote, mode, EnvTo, EnvRemoteTarget)
-	}
 	root := strings.TrimSpace(os.Getenv(EnvRoot))
 	if root == "" {
 		return Config{}, contextError("%s is not set; amq-acp requires an explicit queue root", EnvRoot)

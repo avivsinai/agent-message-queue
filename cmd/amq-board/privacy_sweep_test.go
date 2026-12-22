@@ -27,6 +27,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 )
@@ -72,10 +73,10 @@ var (
 	privacyBoardExe  string
 )
 
-func buildPrivacyBoard() string {
+func buildPrivacyBoard(ctx context.Context) string {
 	buildAMQTestBinary()
 	privacyBoardOnce.Do(func() {
-		boardExe, _, err := buildTeamBoardCLI(context.Background(), &testing.T{})
+		boardExe, _, err := buildTeamBoardCLI(ctx)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "build amq-board for privacy test: %v\n", err)
 			os.Exit(1)
@@ -85,9 +86,76 @@ func buildPrivacyBoard() string {
 	return privacyBoardExe
 }
 
+func newTaskRecoverySweep(t *testing.T) privacySweep {
+	t.Helper()
+	buildAMQTestBinary()
+	rootDir, projectDir, home := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(projectDir, ".amqrc"), []byte(`{"root":`+strconv.Quote(rootDir)+`}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", "board-label-key"), testLabelKey, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	tools := t.TempDir()
+	if err := os.Symlink(amqTestExe, filepath.Join(tools, "amq")); err != nil {
+		t.Fatal(err)
+	}
+	environment := []string{"HOME=" + home, "USERPROFILE=" + home, "PATH=" + tools, "AM_ROOT=" + rootDir, "AMQ_NO_UPDATE_CHECK=1", "SystemRoot=" + os.Getenv("SystemRoot")}
+	runner := execRunner{amqExe: amqTestExe, amqEnv: environment}
+	if out, err := runner.Run(t.Context(), projectDir, []string{"amq", "init", "--root", rootDir, "--agents", "user"}); err != nil {
+		t.Fatalf("init recovery fixture: %v: %s", err, out)
+	}
+	hostID, err := boardHostID(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.StableTreeIdentity(rootDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(rootDir, identity, hostID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	claudeHome := filepath.Join(projectDir, "claude")
+	claudeList := "11111111-2222-4333-8444-555555555555"
+	claude := board.Result{Status: board.StatusOK, Items: []board.Item{{Source: "claude-tasks", Ref: board.Ref{Kind: "claude-task", ID: "native-task"}, Container: claudeList, Namespace: board.ClaudeListKey(claudeHome, claudeList), Title: "Native task", State: board.StateActive, Structural: true, UpdatedAt: time.Now()}}, NativeScopes: map[string]board.NativeScope{board.ClaudeListKey(claudeHome, claudeList): {Complete: true}}}
+	codexHome := filepath.Join(projectDir, "codex")
+	codex := board.Result{Status: board.StatusOK, Items: []board.Item{{Source: "codex-goals", Ref: board.Ref{Kind: "codex-goal", ID: "31111111-2222-4333-8444-555555555555"}, Container: "21111111-2222-4333-8444-555555555555", Namespace: codexHome, Title: "Native goal", State: board.StateActive, Structural: true, UpdatedAt: time.Now()}}, NativeScopes: map[string]board.NativeScope{codexHome: {Complete: true}}}
+	results := []board.NamedResult{{Name: "claude-tasks", Result: claude}, {Name: "codex-goals", Result: codex}}
+	state, err = store.CommitStateFrom(t.Context(), board.Acquisition{ProjectID: state.ProjectID, Input: board.Input{Dir: projectDir, Now: time.Now(), Results: results}}, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	environment = append(environment, "AM_ME=user", "AMQ_NO_SELF_UPGRADE=1")
+	markers := map[string]string{
+		"native-task": "native-task", "claude-list": claudeList,
+		"codex-goal": "31111111-2222-4333-8444-555555555555", "codex-thread": "21111111-2222-4333-8444-555555555555",
+		"claude-home": claudeHome, "codex-home": codexHome,
+		"project-dir": projectDir, "actual-home": home,
+		"native-control": "\x1b",
+	}
+	return privacySweep{
+		exe: buildPrivacyBoard(t.Context()), dir: projectDir, env: environment, model: state.ProjectFresh(board.DefaultConfig(), time.Now(), "recovery", store.Freshness()), catalogue: state.Catalogue(), store: store, knownHits: map[knownPrivacyLeak]int{}, knownMu: &sync.Mutex{},
+		markers: markers,
+	}
+}
+
 func newPrivacySweep(t *testing.T) privacySweep {
 	t.Helper()
-	bin := buildPrivacyBoard()
+	bin := buildPrivacyBoard(t.Context())
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	f.env = f.store.LabelEnv(f.env)
 	if err := os.WriteFile(filepath.Join(f.projectDir, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
@@ -324,30 +392,6 @@ func newPrivacySweep(t *testing.T) privacySweep {
 			Key: "openai@" + legacyAccountHome, Harness: "codex", Provider: "openai", Label: "Legacy Codex",
 			Limits: []boardusage.Limit{{Kind: "unknown", Name: "legacy limit"}, {Kind: "cap", Name: "legacy cap", Status: "fresh", AsOf: now.Add(-time.Minute), UsedPercent: &nearCap}}, Other: []board.Usage{row}, OtherSessions: 1,
 		}},
-	}
-	lead := "OWNER"
-	record := board.ProjectRecord{
-		SchemaVersion: 1, Key: "privacy-demo", Title: "Publish privacy checks", Status: "active", Lead: &lead, Why: "Keep paths private", Recorded: true, UpdatedAt: now.UTC().Format(time.RFC3339),
-		Areas:  []board.ProjectArea{{Key: "core", Title: "Core checks"}},
-		Pieces: []board.ProjectPiece{{N: 1, Area: "core", Title: "Publish privacy checks", State: "being_built", PRs: []board.ProjectPR{}, Waits: []board.ProjectWait{}}},
-		Tasks:  []board.ProjectTask{},
-	}
-	recordData, err := json.Marshal(record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	projectsDir := filepath.Join(f.store.BaseRoot, board.ProjectDirectory)
-	if err := os.MkdirAll(projectsDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for name, data := range map[string][]byte{
-		"manifest.json":     []byte(`{"schema_version":1,"layer":"projects","owns":["extensions/projects/*.json"]}`),
-		"_teams.json":       []byte(`{"schema_version":1,"teams":[]}`),
-		"privacy-demo.json": recordData,
-	} {
-		if err := os.WriteFile(filepath.Join(projectsDir, name), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
 	}
 	if err := team.EnsureRecord(f.store.BaseRoot, team.Record{
 		Schema: 1, Name: "owner", Session: "owner", Repo: f.projectDir, State: "open", Origin: team.OriginDeclared,
@@ -598,8 +642,16 @@ func privacyLeakFollowUp(face, field, class string) string {
 
 func (p privacySweep) check(t *testing.T, label string, output []byte) {
 	t.Helper()
+	p.checkExcept(t, label, output)
+}
+
+func (p privacySweep) checkExcept(t *testing.T, label string, output []byte, publicClasses ...string) {
+	t.Helper()
 	face := privacyLeakFace(t.Name())
 	for class, marker := range p.markers {
+		if slices.Contains(publicClasses, class) {
+			continue
+		}
 		fields := privacyLeakLocations(output, marker, class)
 		if len(fields) == 0 && bytes.Contains(output, []byte(marker)) {
 			fields = []string{"unparsed"}
@@ -620,7 +672,14 @@ func (p privacySweep) check(t *testing.T, label string, output []byte) {
 
 func (p privacySweep) run(t *testing.T, args ...string) []byte {
 	t.Helper()
-	out, code := p.runInput(t, "", args...)
+	out := p.runRaw(t, args...)
+	p.check(t, "amq-board "+strings.Join(args, " "), out)
+	return out
+}
+
+func (p privacySweep) runRaw(t *testing.T, args ...string) []byte {
+	t.Helper()
+	out, code := p.runInputRaw(t, "", args...)
 	if code != 0 {
 		t.Fatalf("amq-board %s exited %d: %s", args, code, out)
 	}
@@ -645,6 +704,13 @@ func (p privacySweep) commandEnvironment(args []string) []string {
 
 func (p privacySweep) runInput(t *testing.T, input string, args ...string) ([]byte, int) {
 	t.Helper()
+	out, code := p.runInputRaw(t, input, args...)
+	p.check(t, "amq-board "+strings.Join(args, " "), out)
+	return out, code
+}
+
+func (p privacySweep) runInputRaw(t *testing.T, input string, args ...string) ([]byte, int) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, p.exe, args...)
@@ -661,7 +727,6 @@ func (p privacySweep) runInput(t *testing.T, input string, args ...string) ([]by
 	if ctx.Err() != nil {
 		t.Fatalf("amq-board %s exceeded its privacy sweep bound", args)
 	}
-	p.check(t, "amq-board "+strings.Join(args, " "), out)
 	return out, code
 }
 
@@ -850,6 +915,7 @@ func checkCommandRegistry(t *testing.T) {
 }
 
 func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
+	// The privacy process and fake CLI setup below replace HOME and PATH.
 	fakeTools := t.TempDir()
 	fakeAMQ := "#!/bin/sh\necho 'privacy sweep executed fake PATH amq' >&2\nexit 97\n"
 	if err := os.WriteFile(filepath.Join(fakeTools, "amq"), []byte(fakeAMQ), 0o700); err != nil {
@@ -872,8 +938,8 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 		expectedByView := map[string]string{
 			"inbox": "When?", "home": "question from asker in source", "decisions": "Concise",
 			"flow": "Unclaimed task", "floor": "worker", "team": "worker", "coders": "worker", "status": "worker", "models": "model", "cost": "privacy-model",
-			"requests": "shown", "orders": "Publish weekly digest", "instructions": "instructions", "projects": "Publish privacy checks",
-			"roadmap": "Publish privacy checks", "history": "Completed task", "sources": "amq-history",
+			"requests": "shown", "orders": "Publish weekly digest", "instructions": "instructions",
+			"history": "Completed task", "sources": "amq-history",
 			"next": "Unclaimed task", "newteam": "No repositories are configured",
 		}
 		var cases []struct {
@@ -1271,6 +1337,7 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 		}
 		assertClean := func(label string, output []byte) {
 			t.Helper()
+			sweep.check(t, label, output)
 			for _, value := range rawValues {
 				if bytes.Contains(output, []byte(value)) {
 					t.Errorf("%s publishes legacy value %q", label, value)

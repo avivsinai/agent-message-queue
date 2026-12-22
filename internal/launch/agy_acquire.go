@@ -57,10 +57,11 @@ func agyAcquire(ctx context.Context, executable, cwd string, stderrOutput io.Wri
 	_ = writer.Close()
 	_ = stderrWriter.Close()
 	stderrDone := make(chan string, 1)
-	go func() { stderrDone <- readAgyProviderStderr(stderr) }()
+	firstDiagnostic := make(chan string, 1)
+	go func() { stderrDone <- readAgyProviderStderr(stderr, firstDiagnostic) }()
 	defer func() {
 		if returnErr != nil {
-			writeAgyProviderStderr(stderrOutput, <-stderrDone)
+			drainAgyProviderStderr(firstDiagnostic, stderrDone, closeStderr, stderrOutput)
 		}
 	}()
 	streamCtx, stopScanner := context.WithCancel(ctx)
@@ -76,9 +77,14 @@ func agyAcquire(ctx context.Context, executable, cwd string, stderrOutput io.Wri
 	case result := <-readDone:
 		read = &result
 	case <-ctx.Done():
-		// The caller-bound wait is the only applicable timeout; a later
-		// cleanup deadline cannot erase already-reported provider init.
+		// Prefer an init event already available when the wait ended.
+		select {
+		case result := <-readDone:
+			read = &result
+		default:
+		}
 	}
+	waitErr := ctx.Err()
 	// Stop while the initialized owned-group identity is still held. This is
 	// the sole positive-stop authority: a later read-only probe cannot kill.
 	stopResult, stopErr := stopAgyAcquireProcess(cmd)
@@ -92,7 +98,6 @@ func agyAcquire(ctx context.Context, executable, cwd string, stderrOutput io.Wri
 	}()
 	wait := waitForAgyStopped(waitDone)
 	closeStdout()
-	closeStderr()
 
 	if !wait.completed {
 		return harnessidentity.AgyEvent{}, errors.Join(stopErr, wait.err, errors.New("agy identity acquisition did not establish observed process wait status"))
@@ -106,7 +111,7 @@ func agyAcquire(ctx context.Context, executable, cwd string, stderrOutput io.Wri
 	inspectCtx, cancel := boundedAgyCleanupContext()
 	defer cancel()
 	inspectErr := verifyAgyAcquireStopped(inspectCtx, cmd)
-	if ctxErr := ctx.Err(); ctxErr != nil && read == nil {
+	if waitErr != nil && (read == nil || read.err != nil) {
 		var cleanupErr error
 		if stopErr != nil {
 			cleanupErr = agyAcquisitionCleanupError{error: stopErr}
@@ -114,7 +119,7 @@ func agyAcquire(ctx context.Context, executable, cwd string, stderrOutput io.Wri
 		if inspectErr != nil {
 			cleanupErr = errors.Join(cleanupErr, agyAcquisitionCleanupError{error: inspectErr})
 		}
-		return harnessidentity.AgyEvent{}, errors.Join(ctxErr, cleanupErr, wait.err, inspectErr, stopErr)
+		return harnessidentity.AgyEvent{}, errors.Join(waitErr, cleanupErr, wait.err, inspectErr, stopErr)
 	}
 	if stopErr != nil || inspectErr != nil {
 		return harnessidentity.AgyEvent{}, errors.Join(stopErr, inspectErr)
@@ -155,6 +160,23 @@ func waitForAgyStopped(result <-chan agyProcessWait) agyWaitOutcome {
 
 func boundedAgyCleanupContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), agyStopDelay)
+}
+
+// drainAgyProviderStderr gives buffered diagnostics a short EOF grace. Closing
+// the read end then releases a reader whose writer escaped the stopped group.
+func drainAgyProviderStderr(firstDiagnostic, done <-chan string, closeReader func(), output io.Writer) {
+	var diagnostic string
+	select {
+	case diagnostic = <-firstDiagnostic:
+	case diagnostic = <-done:
+	case <-time.After(100 * time.Millisecond):
+		closeReader()
+		select {
+		case diagnostic = <-firstDiagnostic:
+		case diagnostic = <-done:
+		}
+	}
+	writeAgyProviderStderr(output, diagnostic)
 }
 
 type agyWaitingForConversationError struct{ error }
@@ -206,7 +228,7 @@ func agyAcquisitionDeadlineError(bound time.Duration, err error) error {
 // readAgyProviderStderr retains one first non-empty diagnostic line only
 // while draining all later input until EOF. Retention is bounded, not the
 // provider's pipe capacity. It is neither returned nor persisted.
-func readAgyProviderStderr(reader io.Reader) string {
+func readAgyProviderStderr(reader io.Reader, firstDiagnostic chan<- string) string {
 	buf := bufio.NewReaderSize(reader, 4096)
 	var line strings.Builder
 	var text string
@@ -224,6 +246,9 @@ func readAgyProviderStderr(reader io.Reader) string {
 		if r == '\n' || r == '\r' {
 			text = strings.TrimSpace(line.String())
 			line.Reset()
+			if text != "" && firstDiagnostic != nil {
+				firstDiagnostic <- text
+			}
 			continue
 		}
 		if unicode.IsControl(r) || unicode.In(r, unicode.Cf) || line.Len() >= 200 {

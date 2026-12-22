@@ -3,6 +3,8 @@ package board
 import (
 	"cmp"
 	"encoding/json"
+	"io/fs"
+	"os"
 	"slices"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -115,10 +117,10 @@ func (s Snapshot) ProjectOwnerAudits() []OwnerAudit {
 		}
 	}
 
-	readers := map[string]*projectReader{}
+	readers := map[string]*fsq.DeliveryRoot{}
 	defer func() {
 		for _, reader := range readers {
-			reader.Close()
+			_ = reader.Close()
 		}
 	}()
 	for _, message := range messages {
@@ -244,12 +246,12 @@ func reviewedEventFindings(message Message) (string, int, bool) {
 
 // ownerDecisionProofRoot accepts only one exact owner sent record. Inbox
 // copies cannot prove ownership; answeredAuditRoot binds the review next.
-func ownerDecisionProofRoot(message Message, readers map[string]*projectReader) (string, bool) {
+func ownerDecisionProofRoot(message Message, readers map[string]*fsq.DeliveryRoot) (string, bool) {
 	proofRoot := ""
 	for _, sessionRoot := range ownerAuditSessionRoots(message) {
 		reader, ok := readers[sessionRoot]
 		if !ok && sessionRoot != "" {
-			reader, _ = openProjectReader(sessionRoot)
+			reader, _ = openVerifiedDeliveryRoot(sessionRoot)
 			if reader != nil {
 				readers[sessionRoot] = reader
 			}
@@ -257,7 +259,7 @@ func ownerDecisionProofRoot(message Message, readers map[string]*projectReader) 
 		if reader == nil {
 			continue
 		}
-		sent, err := instruction.LookupSentEntry(reader.files, sessionRoot, message.ID)
+		sent, err := instruction.LookupSentEntry(reader, sessionRoot, message.ID)
 		boardContext, boardErr := json.Marshal(message.Context)
 		sentContext, sentErr := json.Marshal(sent.Context)
 		if err != nil || boardErr != nil || sentErr != nil || message.Kind != sent.Kind || message.Thread != sent.Thread || string(boardContext) != string(sentContext) {
@@ -269,6 +271,26 @@ func ownerDecisionProofRoot(message Message, readers map[string]*projectReader) 
 		proofRoot = sessionRoot
 	}
 	return proofRoot, proofRoot != ""
+}
+
+func openVerifiedDeliveryRoot(baseRoot string) (*fsq.DeliveryRoot, error) {
+	root, err := os.OpenRoot(baseRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	rootInfo, err := root.Stat(".")
+	if err != nil {
+		return nil, err
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(baseRoot)
+	if err != nil || !os.SameFile(rootInfo, identity.FileInfo()) {
+		if err == nil {
+			err = fs.ErrPermission
+		}
+		return nil, err
+	}
+	return fsq.OpenDeliveryRoot(baseRoot, identity)
 }
 
 // answeredAuditRoot joins a proved decision to the review its audit question

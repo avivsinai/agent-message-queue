@@ -8,7 +8,7 @@ import (
 )
 
 func TestRecoverDryRunApplyAndReadback(t *testing.T) {
-	p := newPrivacySweep(t)
+	p := newTaskRecoverySweep(t)
 	marker := []byte("durability uncertain\n")
 	markerPath := filepath.Join(p.store.Dir, "write-pending")
 	if err := os.WriteFile(markerPath, marker, 0o600); err != nil {

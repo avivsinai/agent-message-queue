@@ -290,7 +290,7 @@ func sendRulesChangeNotice(admission *zapgate.Handle, root, seat, version string
 		args = append(args, "--ignore-session-pin")
 	}
 	// The self-notice and its delivery record share one root and admission.
-	return planSendStep(args, nil, false, false, func(message outgoingMessage) error {
+	return planSendStep(args, nil, false, false, "", func(message outgoingMessage) error {
 		message.admission = admission
 		message.body = rulesChangeSteps(seatRole(root, seat), version)
 		message.silent = true

@@ -28,6 +28,22 @@ var removedCommands = []removedCommandEntry{
 		path:    []string{"zap"},
 		message: `amq zap was removed. Run "amq-zap" directly instead. The CLI exits with code 2.`,
 	},
+	{
+		path:    []string{"watch"},
+		message: `amq watch was removed. Run "amq monitor --peek" instead. The CLI exits with code 2.`,
+	},
+	{
+		path:    []string{"session", "resume"},
+		message: `amq session resume was removed. Run "amq launch --session <name> --resume-only" instead. The CLI exits with code 2.`,
+	},
+	{
+		path:    []string{"peer", "pair"},
+		message: `amq peer pair was removed. Run "amq-bridge peer add --root <dir> --from-line <line> ..." for a pairing line, or "amq-bridge peer pair --root <dir> --dial <host> ..." to dial a host. The CLI exits with code 2.`,
+	},
+	{
+		path:    []string{"peer"},
+		message: `amq peer was removed. Run "amq-bridge peer add --root <dir> --from-line <line> ..." for a pairing line, or "amq-bridge peer pair --root <dir> --dial <host> ..." to dial a host. The CLI exits with code 2.`,
+	},
 }
 
 // matchRemovedCommand checks whether args starts with a retired command path,

@@ -70,7 +70,7 @@ var errHistoryFull = errors.New("history index reached capacity")
 
 func historyDue(req Request, attempts []usage.Attempt, store edge.HistoryPersistence, now time.Time) bool {
 	last := latestAttempt(historyProvider, historyHome, attempts)
-	if last.IsZero() || now.Sub(last) >= req.Interval {
+	if last.IsZero() || last.After(now) || now.Sub(last) >= req.Interval {
 		return true
 	}
 	index, err := store.LoadIndex()
