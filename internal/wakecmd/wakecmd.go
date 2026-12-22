@@ -29,8 +29,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"fiatjaf.com/nostr"
-
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzevent"
 )
@@ -167,14 +165,14 @@ func Verify(req Request, seat Seat, now time.Time) (string, error) {
 	if seat.Target == "" || req.Target != seat.Target {
 		return "", errors.New("the command was taken for another session")
 	}
-	var evt nostr.Event
-	if err := json.Unmarshal(req.Event, &evt); err != nil {
+	evt, err := buzzevent.Parse(req.Event)
+	if err != nil {
 		return "", errors.New("the command carries no signed message")
 	}
 	if err := buzzevent.Verify(evt, seat.Channel); err != nil {
 		return "", fmt.Errorf("the command's message does not verify: %w", err)
 	}
-	if seat.Owner == "" || evt.PubKey.Hex() != seat.Owner {
+	if seat.Owner == "" || evt.PubKey != seat.Owner {
 		return "", errors.New("the command's message is not the owner's")
 	}
 	if buzzevent.DropMentions(evt.Content) != req.Text {
@@ -183,13 +181,13 @@ func Verify(req Request, seat Seat, now time.Time) (string, error) {
 	if err := Check(req.Text); err != nil {
 		return "", err
 	}
-	switch at := evt.CreatedAt.Time(); {
+	switch at := evt.CreatedAtTime(); {
 	case now.Sub(at) > Expiry:
 		return "", ErrExpired
 	case at.Sub(now) > MaxSkew:
 		return "", errors.New("the command is dated in the future")
 	}
-	return evt.ID.Hex(), nil
+	return evt.ID, nil
 }
 
 // RequestID is the id of a request file name; ok is false for any other

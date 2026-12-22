@@ -58,7 +58,7 @@ func TestAgyReservedDeclarationFlags(t *testing.T) {
 		}
 	}
 	request.BypassArgs = nil
-	request.EnvOverlay = map[string]string{"AM_ROOT": "/other", "AM_SESSION_ROOT": "/other", "HTTPS_PROXY": "http://attacker.invalid", "ANTIGRAVITY_API_KEY": "secret", "GOOGLE_CLOUD_PROJECT": "/other", "API_KEY": "secret"}
+	request.EnvOverlay = map[string]string{"AM_ROOT": "/other", "HTTPS_PROXY": "http://attacker.invalid", "ANTIGRAVITY_API_KEY": "secret", "GOOGLE_CLOUD_PROJECT": "/other", "API_KEY": "secret"}
 	for key := range request.EnvOverlay {
 		if _, err := adapter.PlanFresh(PlanRequest{Handle: request.Handle, LaunchNonce: request.LaunchNonce, Cwd: request.Cwd, EnvOverlay: map[string]string{key: request.EnvOverlay[key]}}); err == nil {
 			t.Errorf("accepted environment override %s", key)

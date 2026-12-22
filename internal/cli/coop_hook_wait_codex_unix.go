@@ -12,9 +12,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/keepalive/adapter"
 	"github.com/avivsinai/agent-message-queue/internal/writerlock"
 )
@@ -41,7 +41,7 @@ func runCoopWaitCodex(ctx context.Context, stdin io.Reader) error {
 	var in struct {
 		SessionID string `json:"session_id"`
 	}
-	if json.NewDecoder(io.LimitReader(stdin, maxWakeDialogHookInputBytes)).Decode(&in) != nil || !codexidentity.ValidThread(in.SessionID) {
+	if json.NewDecoder(io.LimitReader(stdin, maxWakeDialogHookInputBytes)).Decode(&in) != nil || !harnessidentity.ValidCodexThread(in.SessionID) {
 		return nil
 	}
 	thread := in.SessionID
@@ -138,7 +138,7 @@ func runCoopStopCodex(stdin io.Reader, w io.Writer) error {
 // valid input thread, whose identity the process carries or the thread owns.
 // The caller clears its output on any error; none reaches the user or model.
 func coopHookIdentity(thread string) (root, me, session string, err error) {
-	if !codexidentity.ValidThread(thread) || adoptCodexHookIdentity(thread) != nil {
+	if !harnessidentity.ValidCodexThread(thread) || adoptCodexHookIdentity(thread) != nil {
 		return "", "", "", errors.New("codex hook identity unavailable")
 	}
 	root, me, session, err = coopHookContext()
@@ -154,7 +154,7 @@ func coopHookIdentity(thread string) (root, me, session string, err error) {
 // amq command of that thread is.
 func codexThreadMayBe(thread, root, me string) bool {
 	id, err := recordedCodexIdentity(thread)
-	if errors.Is(err, codexidentity.ErrNone) {
+	if errors.Is(err, harnessidentity.ErrCodexNone) {
 		return true
 	}
 	return err == nil && id.Me == me && canonicalWakeRoot(id.Root) == canonicalWakeRoot(root)
@@ -211,6 +211,6 @@ func ringCodexThread(ctx context.Context, thread, codexHome string, checkMail fu
 // codexBindingStillHeld reports whether thread under codexHome still
 // carries the identity (root, me) its waiter adopted.
 func codexBindingStillHeld(thread, codexHome, root, me string) bool {
-	rec, err := codexidentity.Lookup(thread, codexHome)
+	rec, err := harnessidentity.CodexLookup(thread, codexHome)
 	return err == nil && rec.Me == me && canonicalWakeRoot(rec.Root) == canonicalWakeRoot(root)
 }

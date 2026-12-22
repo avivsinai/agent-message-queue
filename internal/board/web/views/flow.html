@@ -36,8 +36,6 @@
     </section>{{end}}
   </div>
   {{template "dispatch-work" (dispatchWorkArgs "work" .Dispatch $.WriteToken $.OwnerSendMaxBytes $.AnswerLimit)}}
-  {{template "work-projects" $section}}
-  {{template "work-roadmap" $section}}
   </section>
   <section class="work-done" data-work-panel="done" id="work/done" aria-labelledby="heading-done"><div class="view-heading"><div><h2 id="heading-done">Done</h2><p class="view-description">Tasks that shipped, were completed, were cancelled, or are no longer tracked.</p></div></div>
     {{if .DoneNote}}<p class="request-note">{{.DoneNote}}</p>{{end}}
@@ -64,6 +62,6 @@
     {{if .Retro.AskRouteNote}}<p class="muted small">{{.Retro.AskRouteNote}}</p>{{end}}
     {{else}}<div class="list"><div class="empty"><h2>No retro result is stored.</h2><p>The scheduler stores a result after its next run.</p></div></div>{{end}}
   </section>
-  <p class="filter-result" hidden>No matches in this view. <button type="button" class="clear-search">Clear search</button></p>
+  <p class="filter-result" hidden>No matches in this view. <button type="button" class="btn small clear-search">Clear search</button></p>
 </section>
 {{end}}

@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/avivsinai/agent-message-queue/internal/execidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -52,7 +52,7 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 			return nil, t.Handle, "ticket_unverified", err
 		}
 	}
-	entries, err := execidentity.List()
+	entries, err := harnessidentity.ExecList()
 	if err != nil {
 		return nil, "", "runtime_unverified", err
 	}
@@ -82,6 +82,24 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 			return nil, record.Me, launch.StopLiveSeatReason(ticket.Provider), fmt.Errorf("live %s seat %s has no native conditional stop seam yet (%s); exit it gracefully, then retry", ticket.Provider, record.Me, why)
 		}
 	}
+	for i := range req.Targets {
+		t := &req.Targets[i]
+		ticket := tickets[t.Handle]
+		if ticket == nil || !req.StopLive {
+			continue
+		}
+		switch state, why := ticket.SeatProcessState(); state {
+		case launch.LeaseMissing:
+		case launch.LeaseStale:
+			t.StopState = "already_exited"
+		case launch.LeaseValid:
+			t.StopState = "still_running"
+			return nil, t.Handle, launch.StopLiveSeatReason(ticket.Provider), fmt.Errorf("live %s seat %s has no native conditional stop seam on this platform (%s); exit it gracefully, then retry", ticket.Provider, t.Handle, why)
+		default:
+			t.StopState = "unknown"
+			return nil, t.Handle, "seat_ownership_unverified", fmt.Errorf("process state for %s could not be verified (%s)", t.Handle, why)
+		}
+	}
 	root := req.Root.Base()
 	plan := &closeStopPlanOther{root: root, handles: make([]string, len(req.Targets))}
 	for i := range req.Targets {
@@ -89,7 +107,6 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 		plan.handles[i] = t.Handle
 		wake := inspectWakeLock(root, t.Handle)
 		if !wake.Exists && wake.Status == wakeLockMissing {
-			t.StopState = "already_exited"
 			t.WakeState = "none"
 			continue
 		}

@@ -29,7 +29,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/relay"
+	"github.com/avivsinai/agent-message-queue/internal/relayurl"
 	"github.com/avivsinai/agent-message-queue/internal/remote/bodykey"
 )
 
@@ -59,7 +59,7 @@ type Credential struct {
 	Key *bodykey.BodyKey
 	Tag bodykey.AuthTag
 	// Relay is the relay URL the owner named when signing. It passes
-	// relay.ValidateURL. It is not covered by the signature: it says where
+	// relayurl.Validate. It is not covered by the signature: it says where
 	// to connect, and the relay's AUTH decides what the grant is worth.
 	Relay string
 }
@@ -398,7 +398,7 @@ func Enroll(home string, grant []byte) (Credential, error) {
 	if err != nil {
 		return Credential{}, err
 	}
-	if err := relay.ValidateURL(g.Relay); err != nil {
+	if err := relayurl.Validate(g.Relay); err != nil {
 		return Credential{}, fmt.Errorf("grant file: relay: %w", err)
 	}
 	raw, err := json.MarshalIndent(storedGrant{OwnerPubKey: tag.OwnerPubKey, Conditions: tag.Conditions, Sig: tag.SigHex(), Relay: g.Relay}, "", "  ")
@@ -447,7 +447,7 @@ func load(home, agent string, verify grantVerifier) (Credential, error) {
 	if err != nil {
 		return Credential{}, fmt.Errorf("%s: %w", path, err)
 	}
-	if err := relay.ValidateURL(g.Relay); err != nil {
+	if err := relayurl.Validate(g.Relay); err != nil {
 		return Credential{}, fmt.Errorf("%s: relay: %w", path, err)
 	}
 	return Credential{Key: k, Tag: tag, Relay: g.Relay}, nil

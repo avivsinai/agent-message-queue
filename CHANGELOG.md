@@ -8,6 +8,50 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.290.0](https://github.com/avivsinai/agent-message-queue/compare/v0.289.0...v0.290.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **cli:** remove amq zap and doctor --migrate-home ([#2833](https://github.com/avivsinai/agent-message-queue/issues/2833))
+
+### refactor
+
+* **cli:** remove amq zap and doctor --migrate-home ([#2833](https://github.com/avivsinai/agent-message-queue/issues/2833)) ([c09c922](https://github.com/avivsinai/agent-message-queue/commit/c09c922379f9417f625c3690ec3b20ce05560343))
+
+
+### Bug Fixes
+
+* **board:** reflow every view at narrow widths and restore shared control styles ([#2837](https://github.com/avivsinai/agent-message-queue/issues/2837)) ([b3045ae](https://github.com/avivsinai/agent-message-queue/commit/b3045ae12faaa7d1f8fe53fc24f881b5ea03569f))
+* **board:** stack Teams detail panel and style buttons with shared classes ([#2834](https://github.com/avivsinai/agent-message-queue/issues/2834)) ([b17466d](https://github.com/avivsinai/agent-message-queue/commit/b17466d8c6ef60d670f4c6fef9115f234774c36e))
+* **keepalive:** omit --permission-mode flag in claude-print and align docs ([#2822](https://github.com/avivsinai/agent-message-queue/issues/2822)) ([f4705e8](https://github.com/avivsinai/agent-message-queue/commit/f4705e84c865551f381649d2e59ed4e6bc432556))
+
+
+### Performance Improvements
+
+* **board:** return freed memory to the system after an idle floor pass ([#2838](https://github.com/avivsinai/agent-message-queue/issues/2838)) ([f6f45e3](https://github.com/avivsinai/agent-message-queue/commit/f6f45e331ac74144db77531b389defc180c784ed))
+
+## [0.289.0](https://github.com/avivsinai/agent-message-queue/compare/v0.288.0...v0.289.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **board:** pick type, provider and model for each seat in New team ([#2816](https://github.com/avivsinai/agent-message-queue/issues/2816))
+
+### Features
+
+* **board:** expose per-seat 5m and 1h cache-write split across usage views ([#2823](https://github.com/avivsinai/agent-message-queue/issues/2823)) ([0fa4071](https://github.com/avivsinai/agent-message-queue/commit/0fa4071ef7eb187a558f94ff5899bcd1015b32bd))
+* **board:** pick type, provider and model for each seat in New team ([#2816](https://github.com/avivsinai/agent-message-queue/issues/2816)) ([1fd09df](https://github.com/avivsinai/agent-message-queue/commit/1fd09df06bd005b7e24a41ca355c4914a85fca8f))
+* **board:** run the scheduled Retro weekly on Sunday ([#2806](https://github.com/avivsinai/agent-message-queue/issues/2806)) ([e564cef](https://github.com/avivsinai/agent-message-queue/commit/e564cef0069adc6b76701375be5fb049dc5e0a23))
+
+
+### Bug Fixes
+
+* **board:** keep every view inside the desktop shell ([#2831](https://github.com/avivsinai/agent-message-queue/issues/2831)) ([2016b3d](https://github.com/avivsinai/agent-message-queue/commit/2016b3d8e7694fce8a00b07e038ac3a07feb93bb))
+* **board:** keep history view schema 1 and preserve journal pass on read failure ([#2832](https://github.com/avivsinai/agent-message-queue/issues/2832)) ([ed81eeb](https://github.com/avivsinai/agent-message-queue/commit/ed81eeb14f6258189743c0417ebcefcce69ac59e))
+* **board:** stop rewriting unchanged history views ([#2828](https://github.com/avivsinai/agent-message-queue/issues/2828)) ([a42a6c2](https://github.com/avivsinai/agent-message-queue/commit/a42a6c21e9783185ee2f136ae814c11af52fcc81))
+* **launch:** restore recovery after a provider exec failure ([#2796](https://github.com/avivsinai/agent-message-queue/issues/2796)) ([e110205](https://github.com/avivsinai/agent-message-queue/commit/e110205946e381ca0a81e281904d231b593fc099))
+
 ## [0.288.0](https://github.com/avivsinai/agent-message-queue/compare/v0.287.0...v0.288.0) (2026-12-21)
 
 

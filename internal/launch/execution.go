@@ -2180,6 +2180,38 @@ func canonicalOrRaw(path string) string {
 	return filepath.Clean(value)
 }
 
+// seatProcesses lists every process that the ticket recorded for its seat. The
+// wrapper execs its target, so ExecutionProcess keeps naming the seat's own
+// process after the provider starts. Only SeatExecHolder may be stopped; the
+// others only prove that a seat runs.
+func (t ExecutionTicket) seatProcesses() []HolderIdentity {
+	var processes []HolderIdentity
+	for _, holder := range []*HolderIdentity{t.SeatExecHolder(), t.ProviderProcess, t.ExecutionProcess} {
+		if holder != nil {
+			processes = append(processes, *holder)
+		}
+	}
+	return processes
+}
+
+// SeatProcessState reports whether the processes that the ticket recorded for
+// its seat still run: LeaseMissing when it recorded none, LeaseStale only when
+// every one is proven gone.
+func (t ExecutionTicket) SeatProcessState() (LeaseState, string) {
+	result, why := LeaseMissing, "the launch recorded no process for this seat"
+	for _, holder := range t.seatProcesses() {
+		state, reason := InspectHolder(holder)
+		reason = fmt.Sprintf("pid %d: %s", holder.PID, reason)
+		if state != LeaseStale && state != LeaseValid {
+			return LeaseUnverified, reason
+		}
+		if state == LeaseValid || result == LeaseMissing {
+			result, why = state, reason
+		}
+	}
+	return result, why
+}
+
 // SeatExecHolder is the process that execs the provider in this managed terminal.
 func (t ExecutionTicket) SeatExecHolder() *HolderIdentity {
 	if seat := t.seatExecution(); seat != nil {

@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/agyidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 )
 
 type CaptureState string
@@ -290,7 +290,7 @@ func ParseAgyInitEvidence(raw []byte, launchNonce, handle, providerVersion strin
 	if !releaseAtLeast(providerVersion, AgyInitVerifiedVersion) {
 		return CaptureEvidence{}, fmt.Errorf("agy init acquisition requires %s or later, got %q", AgyInitVerifiedVersion, providerVersion)
 	}
-	event, err := agyidentity.RawInit(raw)
+	event, err := harnessidentity.AgyRawInit(raw)
 	if err != nil || !validUUID(event.ConversationID) {
 		return CaptureEvidence{}, fmt.Errorf("agy init evidence must carry a conversation UUID")
 	}
@@ -308,7 +308,7 @@ func decodeAgyStreamInitPayload(raw []byte) (agyStreamInitPayload, error) {
 	if err := fsq.ValidateHandle(payload.Handle); err != nil {
 		return payload, fmt.Errorf("agy stream init evidence handle: %w", err)
 	}
-	event, err := agyidentity.RawInit(payload.Init)
+	event, err := harnessidentity.AgyRawInit(payload.Init)
 	if err != nil || !validUUID(event.ConversationID) || event.ConversationID != payload.ConversationID ||
 		!validUUID(payload.LaunchNonce) || !releaseAtLeast(payload.ProviderVersion, AgyInitVerifiedVersion) {
 		return payload, fmt.Errorf("agy stream init evidence identity is invalid")

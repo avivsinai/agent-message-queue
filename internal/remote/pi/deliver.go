@@ -188,6 +188,8 @@ type livenessRecord struct {
 	PID      int    `json:"pid"`
 	Surface  string `json:"surface"`
 	HasUI    bool   `json:"has_ui"`
+	// OpenPrompts counts the extension prompts that wait for an answer.
+	OpenPrompts int `json:"open_prompts,omitempty"`
 	// SessionGeneration is advisory: /new, reload, and fork keep the pid but
 	// change the generation, so it may drop a pin that no longer matches,
 	// never set one (protocol: session generation and epoch).
@@ -271,6 +273,7 @@ type livenessState struct {
 	activity       int    // the live bridge's activity version (0 = not published)
 	surface        string // the live bridge's pi run mode ("" = not published)
 	hasUI          bool
+	openPrompts    int    // extension prompts open in the live bridge
 	gate           bool   // the live bridge gates a granted run's tool calls
 	doorbell       bool   // the live bridge serves the wake doorbell exchange
 	promptStateDir string // the serving endpoint's state directory
@@ -432,7 +435,7 @@ func (b bridgeDir) liveness(now time.Time) livenessState {
 	if len(sessionFile) > MaxSessionFileBytes {
 		sessionFile = ""
 	}
-	return livenessState{live: true, reportedAt: rec.At, age: age, pid: rec.PID, gen: rec.SessionGeneration, revision: rec.BridgeRevision, sessionID: rec.SessionID, sessionFile: sessionFile, upgrade: rec.Upgrade, activity: rec.Activity, surface: rec.Surface, hasUI: rec.HasUI, gate: rec.Gate, doorbell: rec.Doorbell, promptStateDir: rec.PromptStateDir, promptTarget: rec.PromptTarget}
+	return livenessState{live: true, reportedAt: rec.At, age: age, pid: rec.PID, gen: rec.SessionGeneration, revision: rec.BridgeRevision, sessionID: rec.SessionID, sessionFile: sessionFile, upgrade: rec.Upgrade, activity: rec.Activity, surface: rec.Surface, hasUI: rec.HasUI, openPrompts: rec.OpenPrompts, gate: rec.Gate, doorbell: rec.Doorbell, promptStateDir: rec.PromptStateDir, promptTarget: rec.PromptTarget}
 }
 
 // sessionAsks is whether the live bridge asks the person at the terminal

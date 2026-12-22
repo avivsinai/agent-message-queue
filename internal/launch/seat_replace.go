@@ -448,9 +448,9 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 	}
 
 	// Independent caller check across all bound seats (tickets + CLI runtime).
-	// Target vacancy (wake / execidentity) is checked ONLY when initiating a new
+	// Target vacancy (wake / exec identity) is checked ONLY when initiating a new
 	// replacement or abandoning an unconfirmed attempt, never before resuming a
-	// live or published replacement whose own wake/execidentity may already be live.
+	// live or published replacement whose own wake/exec identity may already be live.
 	allHandles := boundHandlesSorted(binding)
 	if err := verifyCallerOutsideBoundSeats(req.Root, binding, allHandles); err != nil {
 		r.refuse("caller_in_target_session", err.Error())
@@ -670,6 +670,9 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		})
 		r.Target.StopSeam = "none"
 		r.Target.StopState = stopTargets[0].StopState
+		if r.Target.StopState == "" && err == nil {
+			r.Target.StopState = "already_exited" // the retained pane is proven dead above
+		}
 		r.Target.WakeState = stopTargets[0].WakeState
 		if err != nil {
 			if stopReason == "" {

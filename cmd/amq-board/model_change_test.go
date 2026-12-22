@@ -36,7 +36,7 @@ func newModelChangeFixture(t *testing.T, options ...func(*answerFixture)) *answe
 		}
 	})
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "", options...)
-	f.run("init", "--root", f.rootDir, "--agents", "source-lead,source-1")
+	provisionAnswerQueue(t, f.rootDir, []string{"source-lead", "source-1"})
 	declareOwnerTestRole(t, f.rootDir, "source-lead", "lead")
 	declareOwnerTestRole(t, f.rootDir, "source-1", "coder")
 	if err := team.EnsureRecord(f.store.BaseRoot, team.Record{

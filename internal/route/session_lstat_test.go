@@ -90,6 +90,24 @@ func TestPlanDeliveryBadSessionIsUsageError(t *testing.T) {
 	}
 }
 
+func TestPlanDeliveryBaseSourceRequiresImportOptIn(t *testing.T) {
+	base := t.TempDir()
+	target := filepath.Join(base, "qa")
+	if err := os.MkdirAll(filepath.Join(target, "agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Review finding: the import route fallback also reached ordinary sends.
+	opts := DeliveryOptions{SourceBaseRoot: base}
+	if _, err := (Walker{}).PlanDelivery(base, "", "qa", opts); exitcode.GetExitCode(err) != exitcode.ExitUsage {
+		t.Fatalf("ordinary source-base route error = %v", err)
+	}
+	opts.AllowSourceBaseRoot = true
+	plan, err := (Walker{}).PlanDelivery(base, "", "qa", opts)
+	if err != nil || plan.DeliveryRoot != target {
+		t.Fatalf("import source-base route = %#v, %v", plan, err)
+	}
+}
+
 // A project whose .amqrc root reaches its queue through a symlink still owns
 // that queue when the source root is given in its physical form
 // (audit 2026-11-10).

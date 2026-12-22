@@ -171,9 +171,6 @@ if (futureButtons.length !== 1 || futureButtons[0].dataset.newTeamDecision !== "
 if (text.includes("future_reason") || text.includes("future_decision_z") || text.includes("_") || text.includes("board log")) throw new Error("unmapped code or a missing log was shown: "+text);
 `
 	runNewTeamNode(t, program)
-	if !strings.Contains(pageCSS, ".newteam-start:not(:disabled):hover, .newteam-start:not(:disabled):active { border-color: var(--ink); background: var(--ink); color: var(--page); }") {
-		t.Fatal("Start hover does not preserve its contrasting colors")
-	}
 }
 
 func TestNewTeamBuildsSchemaTwoRequestForMixedProviders(t *testing.T) {
@@ -320,7 +317,7 @@ function draft(){return {name:"example-team",mission:"Mission"};}
 function issue(){return "";}
 function attempt(){return null;}
 function readStore(){return {attempts:[]};}
-function writeStore(){}
+function syncDraft(){}
 ` + blocks + `
 update(true);
 if (prepared !== null || !panel.hidden) throw new Error("change retained the old Preview");
@@ -479,7 +476,7 @@ if (!leadModel.children.length || leadModel.children[0].value !== "" || !leadMod
 func TestNewTeamInitializationFailureIsContained(t *testing.T) {
 	// PR #2816 review: a New team initialization exception prevented all later
 	// Inbox, signoff, and answer event wiring from running.
-	block := pageScriptBlock(t, "  try { initializeNewTeam(); } catch", "\n\n  if (!live)")
+	block := pageScriptBlock(t, "  function startNewTeam() {", "\n\n  if (!live)")
 	program := `
 var document={querySelector:function(){return {textContent:"",classList:{toggle:function(){}}};}};
 function initializeNewTeam() { throw new Error("broken New team fixture"); }
@@ -594,14 +591,13 @@ var config={mission_max_characters:4000};
 function renderChoices() {}
 function clearPrepared() { prepared=null; }
 function clearAttempt() { cleared++;clearPrepared(); }
-function repository() { return {default_coders:[]}; }
-function renderRows() {}
+function resetForm() { nameField.value="";missionField.value=""; }
 function draft() { return {name:"example-team",repository:"example",mission:"Mission",launcher:"ghostty",seats:[{type:"lead",harness:"claude",model:"claude-opus-5-5"}]}; }
 function issue() { return ""; }
 function attempt() { return {id:actionID,uncertain:savedUncertain}; }
 function saveAttempt(value,id,uncertain) { savedUncertain=uncertain; }
 function readStore() { return {attempts:[]}; }
-function writeStore() {}
+function syncDraft() {}
 function showResult(text,error) { lastText=text;lastError=error; }
 function presentChoices(value,id,choices) {
   if (!Array.isArray(choices) || !choices.length || !choices[0].action_id) return false;

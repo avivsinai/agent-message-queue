@@ -52,7 +52,7 @@ layout without holder evidence or a holder without a boot ID returns
 layout, and launch again with recovery enabled. An unverified holder has the
 same reason, but a retry may clear a transient inspection failure. Otherwise
 the refusal repeats until relaunch. Mixed stale holders from different boots
-return `mixed_boot_stale_seats`; `amq session resume NAME` is the explicit
+return `mixed_boot_stale_seats`; `amq launch --session NAME --resume-only` is the explicit
 remedy and also restarts the other stale seat. A holder from the current boot is
 never revived by `launch resume`. A second resume after recovery is a no-op.
 Dry-run returns `recovery_not_previewed` for this path and does not claim
@@ -306,8 +306,13 @@ bridge. The bridge refuses a busy turn, a nonempty editor, an open extension
 prompt, a changed session generation, or an expired request without stopping
 the seat. Its dialog check covers only extension `ctx.ui` select, confirm,
 input, and editor prompts; built-in pi selectors hold no session work and are
-not refusal reasons. Other live providers remain refused until they expose a
-native conditional stop seam. `--wait` is one absolute deadline for wake
+not refusal reasons. A live pi seat is stopped only in tmux or Rex, and only
+when AMQ recorded the seat's own terminal process: a launch does so with
+`recover_exited_seats`, and `amq launch seat replace` always does. Otherwise it
+stays refused. Other live providers remain refused until they expose a native
+conditional stop seam. Seats stop one after another, so an earlier seat can
+already be stopped when a later one refuses. The layout then stays open, and a
+second run continues with the seats that still run. `--wait` is one absolute deadline for wake
 retirement, stop dispatch, exit observation, and owner-bound wake recovery.
 AMQ closes the layout and releases the binding only after every seat has
 exited and every wake is absent, retired, or recovered.

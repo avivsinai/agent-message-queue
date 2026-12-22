@@ -364,9 +364,8 @@ func TestSessionStartScriptNormalizesInvalidTimeoutAndReturns(t *testing.T) {
 		"AMQ_KEEPALIVE_DISABLED=0",
 		"AMQ_KEEPALIVE_LOG="+logPath,
 		"AMQ_KEEPALIVE_TIMEOUT_SECONDS=0",
-		"AMQ_KEEPALIVE_DEFAULT_TIMEOUT_SECONDS=1",
 		"AMQ_KEEPALIVE_STDIN_TIMEOUT_SECONDS=1",
-		"AMQ_KEEPALIVE_WAKE_TIMEOUT_MILLISECONDS=1000",
+		"AMQ_KEEPALIVE_WAKE_TIMEOUT_MILLISECONDS=10000",
 	)
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
@@ -384,12 +383,12 @@ func TestSessionStartScriptNormalizesInvalidTimeoutAndReturns(t *testing.T) {
 		t.Fatalf("read log: %v", err)
 	}
 	logText := string(logData)
-	if !strings.Contains(logText, "invalid timeout 0; using 1s") {
+	if !strings.Contains(logText, "invalid timeout 0; using 10s") {
 		t.Fatalf("log missing invalid timeout normalization:\n%s", logText)
 	}
-	// The clamp proves the normalized outer timeout (1000ms) is consumed by the
+	// The clamp proves the normalized outer timeout (10000ms) is consumed by the
 	// wake-timeout derivation, not just printed.
-	if !strings.Contains(logText, "wake timeout 1000ms must be shorter than outer 1000ms; using 500ms") {
+	if !strings.Contains(logText, "wake timeout 10000ms must be shorter than outer 10000ms; using 9500ms") {
 		t.Fatalf("log missing wake timeout clamp against normalized outer:\n%s", logText)
 	}
 	if !strings.Contains(logText, "skip: no exact terminal target adapter=ghostty") {
@@ -401,22 +400,26 @@ func TestSessionStartWatchdogSleepsNormalizedTimeout(t *testing.T) {
 	requireHookScriptLane(t)
 	dir := t.TempDir()
 	scriptPath := writeSessionStartScript(t, dir)
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatalf("mkdir bin: %v", err)
+	}
 	sleepLog := filepath.Join(dir, "sleep.log")
-	sleepPath := writeExecutableBody(t, filepath.Join(dir, "sleep"), `#!/bin/sh
+	writeExecutableBody(t, filepath.Join(binDir, "sleep"), `#!/bin/sh
 printf '%s\n' "$1" >> "$AMQ_KEEPALIVE_SLEEP_LOG"
 `)
-	binaryPath := writeExecutableBody(t, filepath.Join(dir, "amq-keepalive"), "#!/bin/sh\nsleep 30\n")
+	binaryPath := writeExecutableBody(t, filepath.Join(dir, "amq-keepalive"), "#!/bin/sh\n/bin/sleep 30\n")
 	logPath := filepath.Join(dir, "session-start.log")
 
 	ctx, cancel := context.WithTimeout(context.Background(), hookHangGuard)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "bash", scriptPath)
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(withoutEnv(os.Environ(), "PATH"),
+		"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"AMQ_KEEPALIVE_BIN="+binaryPath,
 		"AMQ_KEEPALIVE_LOG="+logPath,
 		"AMQ_KEEPALIVE_TARGET=ghostty:terminal:BEDE3893-CE56-4309-8AEC-3D930F11225D",
 		"AMQ_KEEPALIVE_TIMEOUT_SECONDS=2",
-		"AMQ_KEEPALIVE_SLEEP="+sleepPath,
 		"AMQ_KEEPALIVE_SLEEP_LOG="+sleepLog,
 	)
 	var stdout bytes.Buffer
@@ -728,10 +731,8 @@ sleep 30
 		"AMQ_KEEPALIVE_ADAPTER",
 		"AMQ_KEEPALIVE_TARGET",
 		"AMQ_KEEPALIVE_BIN",
-		"AMQ_KEEPALIVE_SLEEP",
 		"AMQ_KEEPALIVE_DISABLED",
 		"AMQ_KEEPALIVE_TIMEOUT_SECONDS",
-		"AMQ_KEEPALIVE_DEFAULT_TIMEOUT_SECONDS",
 		"AMQ_KEEPALIVE_STDIN_TIMEOUT_SECONDS",
 		"AMQ_KEEPALIVE_WAKE_TIMEOUT_MILLISECONDS",
 		"CMUX_SURFACE_ID",
@@ -786,7 +787,11 @@ func TestSessionStartTimeoutKillsReattachProcessGroup(t *testing.T) {
 	grandchildPidPath := filepath.Join(dir, "grandchild.pid")
 	grandchildReadyPath := filepath.Join(dir, "grandchild.ready")
 	grandchildReapedPath := filepath.Join(dir, "grandchild.reaped")
-	sleepPath := writeExecutableBody(t, filepath.Join(dir, "sleep"), `#!/bin/sh
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatalf("mkdir bin: %v", err)
+	}
+	writeExecutableBody(t, filepath.Join(binDir, "sleep"), `#!/bin/sh
 if [ "$1" = "2" ]; then
   while [ ! -f "$AMQ_KEEPALIVE_GRANDCHILD_READY" ]; do
     /bin/sleep 0.01
@@ -795,7 +800,7 @@ fi
 /bin/sleep "$1"
 `)
 	binaryPath := writeExecutableBody(t, filepath.Join(dir, "amq-keepalive"), `#!/bin/sh
-sleep 60 &
+/bin/sleep 60 &
 grandchild_pid=$!
 printf '%s\n' "$grandchild_pid" > "$AMQ_KEEPALIVE_GRANDCHILD_PID.tmp"
 mv "$AMQ_KEEPALIVE_GRANDCHILD_PID.tmp" "$AMQ_KEEPALIVE_GRANDCHILD_PID"
@@ -811,13 +816,12 @@ wait "$grandchild_pid"
 	cmd := exec.CommandContext(ctx, "bash", scriptPath)
 	cmd.Stdin = strings.NewReader("{}\n")
 	cmd.Env = append(withoutEnv(os.Environ(),
+		"PATH",
 		"AMQ_KEEPALIVE_ADAPTER",
 		"AMQ_KEEPALIVE_TARGET",
 		"AMQ_KEEPALIVE_BIN",
-		"AMQ_KEEPALIVE_SLEEP",
 		"AMQ_KEEPALIVE_DISABLED",
 		"AMQ_KEEPALIVE_TIMEOUT_SECONDS",
-		"AMQ_KEEPALIVE_DEFAULT_TIMEOUT_SECONDS",
 		"AMQ_KEEPALIVE_STDIN_TIMEOUT_SECONDS",
 		"AMQ_KEEPALIVE_WAKE_TIMEOUT_MILLISECONDS",
 		"CMUX_SURFACE_ID",
@@ -826,13 +830,13 @@ wait "$grandchild_pid"
 		"AMQ_KEEPALIVE_GRANDCHILD_READY",
 		"AMQ_KEEPALIVE_GRANDCHILD_REAPED",
 	),
+		"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"TMPDIR="+dir,
 		"AMQ_KEEPALIVE_BIN="+binaryPath,
 		"AMQ_KEEPALIVE_LOG="+logPath,
 		"AMQ_KEEPALIVE_TARGET=ghostty:terminal:BEDE3893-CE56-4309-8AEC-3D930F11225D",
 		"AMQ_KEEPALIVE_TIMEOUT_SECONDS=2",
 		"AMQ_KEEPALIVE_STDIN_TIMEOUT_SECONDS=1",
-		"AMQ_KEEPALIVE_SLEEP="+sleepPath,
 		"AMQ_KEEPALIVE_GRANDCHILD_PID="+grandchildPidPath,
 		"AMQ_KEEPALIVE_GRANDCHILD_READY="+grandchildReadyPath,
 		"AMQ_KEEPALIVE_GRANDCHILD_REAPED="+grandchildReapedPath,
@@ -886,10 +890,8 @@ exit 0
 		"AMQ_KEEPALIVE_ADAPTER",
 		"AMQ_KEEPALIVE_TARGET",
 		"AMQ_KEEPALIVE_BIN",
-		"AMQ_KEEPALIVE_SLEEP",
 		"AMQ_KEEPALIVE_DISABLED",
 		"AMQ_KEEPALIVE_TIMEOUT_SECONDS",
-		"AMQ_KEEPALIVE_DEFAULT_TIMEOUT_SECONDS",
 		"AMQ_KEEPALIVE_STDIN_TIMEOUT_SECONDS",
 		"AMQ_KEEPALIVE_WAKE_TIMEOUT_MILLISECONDS",
 		"CMUX_SURFACE_ID",
@@ -1473,9 +1475,9 @@ func TestReinstallWithNewCommandLeavesOneOwnedEntry(t *testing.T) {
 		t.Fatalf("Install() error = %v", err)
 	}
 	for agent, config := range map[string]string{AgentClaude: claudeConfig, AgentCodex: codexConfig} {
-		owned, err := OwnedSessionStartHooks(config)
-		if err != nil || len(owned) != 1 || owned[0].Command != result.Commands[agent] {
-			t.Fatalf("%s owned hooks = %+v, %v; want only %q", agent, owned, err, result.Commands[agent])
+		doc := readJSON(t, config)
+		if got := countCommand(doc, result.Commands[agent]); got != 1 {
+			t.Fatalf("%s installed hook count = %d, want 1 (%q)", agent, got, result.Commands[agent])
 		}
 		if outdated, err := OutdatedSessionStartHooks(config, agent); err != nil || len(outdated) != 0 {
 			t.Fatalf("%s outdated after install = %+v, %v", agent, outdated, err)

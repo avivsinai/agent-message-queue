@@ -36,6 +36,7 @@ amq-board retro [--since DUR] [--compare] [--reviews] [--json]  # request histor
 amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]  # model quality and audits
 amq-board retro --gate owner-audit --json
 amq-board retro --owner-audit-batch --json
+amq-board query <review-models|reviewer-capacity|stale-settled> --root DIR [options]  # read-only JSON queries (schema amq/board-query/v1) for amq
 ```
 
 ## Passkey setup
@@ -173,7 +174,7 @@ The page-header links select one local-history window for machine-wide totals, t
 
 Native history session IDs and paths do not enter the public machine projection. An ordinary project uses its folder name. The exact home directory uses the label `Home`. A folder name containing a native transcript UUID uses its opaque project reference.
 
-History has a separate publication age from the project facts. JSON exposes `published_at`, `published_age_seconds`, `stale` and any normalized publication error code. The page shows `Usage N old, STALE` when an attempt is older than twice the ten-minute publication cadence or a document write/read failed. After a failed write or document read, that age is the retained document's age, not the failed attempt's age; the attempt time remains visible separately. An overdue publication is described as overdue, not failed. A failed write retains the last verified figures when available and exposes `history_write`; the cause stays under History status. A later healthy publication clears that state.
+History has a separate publication age from the project facts. JSON exposes `published_at`, `published_age_seconds`, `stale` and any normalized publication error code. The page shows `Usage N old, STALE` when an attempt is older than twice the ten-minute publication cadence or a document write/read or journal read fails (reporting `history_write` or `cache_read`). Failed publish attempts carry the last healthy publication time in `history_publish.verified_at` (omitted when no earlier healthy time is known) so the age and window end survive consecutive failed writes and server restarts. If `serve` has seen no healthy publication and the journal gives no healthy time (it is missing, unreadable, was set aside and rebuilt — including while that recovery pass still runs — or an older `watch` wrote a failed attempt without `verified_at`), serving anchors at the document's `source_time`, marked STALE (an unreadable document with no cached snapshot shows no figures). The failed attempt's time remains visible separately. An overdue publication is described as overdue, not failed. A failed write retains the last verified figures when available and exposes `history_write`; the cause stays under History status. A later healthy publication clears that state.
 
 Home JSON keeps bounded raw records, integer totals and allocated empty arrays.
 `decided[].reply_disposition` is `recorded` or `not_recorded` from the published
@@ -948,8 +949,10 @@ different observation shows `<declared> requested · running <observed>`. An
 observation without a declaration is plain, and neither keeps the existing
 empty presentation. Usage-off views show plain declarations because no
 observation will arrive. Each value and the observation detail are trimmed,
-cleaned, and capped at 80 runes with an ellipsis. JSON keeps the separate raw `model` and `observed_model`
-fields without a derived display duplicate. If a team record is unreadable,
+cleaned, and capped at 80 runes with an ellipsis. JSON keeps the separate raw
+`model` and `observed_model` fields. Team chart nodes also carry the optional
+`model_label`, the same display label the page shows; `model` there stays the
+declaration only. If a team record is unreadable,
 roster models stay plain and the face explains that declaration status is
 unavailable.
 
@@ -1242,54 +1245,18 @@ and managed-launch role. This read uses the canonical base records, so a seat
 created after an order also receives it at startup. Notices and the SessionStart
 list are advisory context; agents decide how to act on the orders.
 
-## Projects
+## Work dispatch controls
 
-Open **Work → Projects** for read-only project cards with areas, piece chips,
-lead lanes, tasks, and exact team joins. Piece chips link to a published PR URL
-when one exists. Team tags link only when the Team view exists.
-
-Use `amq-board --view projects` for source-shaped text, or add `--json`
-for the typed record set. The command does not mutate project records.
-
-The companion stores records beside the board's **base root** in
-`extensions/projects`. The board does not infer these projects from tasks,
-mail, routing, or session names. Records include title, status, lead lane,
-optional order, recorded state, areas, pieces, PRs, waits, tasks, and
-`updated_at` normalized to UTC. Projects sort by order, then key. Piece array
-order is retained. Separate team records join through `repo_key == repo`.
-
-The machine view supplies `schema_version`, `state`, `state_labels`,
-`projects`, `teams`, `teams_recorded`, and `error_codes` under its `projects`
-field. Healthy reads allocate their record arrays, including empty ones. An
-absent optional directory is `empty`; a complete directory with no records is
-`ready`. Record-local failures retain their key and a stable error code beside
-healthy records. Readiness errors never expose raw filesystem errors or paths,
-and do not remove facts from other views. See [Layer extension surfaces](../../docs/adr-layer-extensions.md#projects-companion-data)
-for the v1 storage and validation contract.
-
-## Roadmap
-
-Open **Work → Roadmap** for a table of project areas and pieces by
-state. Each project area is one row. Its columns are `Done`, `PR open`,
-`Being built`, `Waiting on you`, `Not started`, then `Failed` and any other
-in-use piece state. Piece order is preserved within a cell, with waits or the
-newest PR ref below the title.
-
-Use `amq-board --view roadmap` for text or add `--json` for the same typed
-record set. The table scrolls horizontally when a small viewport needs it.
-It shows no live, staging or release batch.
-
-On a live served page (`amq-board serve`), both **Roadmap** and **Projects**
-also show ready and in-progress beads with owner dispatch controls: **Assign**
-(roster seat picker and optional brief), **Move** (seat and reason), and
-**Finish** (PR number or disposition and reason). A ready bead with a closed
-assignment offers **Reopen** in the session that holds its history. Move and
-Finish pass the opener ID shown by the board as `--expect`. A partial move
-resumes against its predecessor. Each control runs the allowlisted
-`amq dispatch assign|move|finish` command as `--me user` with no shell through
-the shared owner-action runner and displays any typed refusal verbatim. AMQ's
-`dispatch` authority rules remain the sole authority; static exports stay
-read-only.
+On a live served page (`amq-board serve`), **Work** shows ready and in-progress
+beads with owner dispatch controls: **Assign** (roster seat picker and optional
+brief), **Move** (seat and reason), and **Finish** (PR number or disposition
+and reason). A ready bead with a closed assignment offers **Reopen** in the
+session that holds its history. Move and Finish pass the opener ID shown by the
+board as `--expect`. A partial move resumes against its predecessor. Each
+control runs the allowlisted `amq dispatch assign|move|finish` command as
+`--me user` with no shell through the shared owner-action runner and displays
+any typed refusal verbatim. AMQ's `dispatch` authority rules remain the sole
+authority; static exports stay read-only.
 
 ## Models
 
@@ -2244,8 +2211,8 @@ except for the same-port localhost and 127.0.0.1 aliases. Existing
 `http://127.0.0.1:<port>` pages keep ordinary actions with their matching Host
 and Origin; signoff routes require localhost. The page opens on
 Inbox. Its seven HTML routes are New team, Inbox, Teams, Work, Rules, Health,
-and Usage. Work contains the board, dispatch actions, Projects, Roadmap, and
-Done. Rules contains standing rules and owner instructions. Usage contains
+and Usage. Work contains the board, dispatch actions, and Done. Rules contains
+standing rules and owner instructions. Usage contains
 cost and model outcomes. Every figure comes from the published model. The page shows publication freshness and
 each source not fully read. An unanswered copy action falls back to a
 selectable command field. The live page polls `pane.json` every
@@ -2345,7 +2312,7 @@ multiple published leads disable the handoff; the board does not guess.
 Confirmed Close and Resume, or a publication outside the waiting state, clear
 the stored close-request wait before the next team generation.
 
-Resume uses `amq session resume NAME --json` for a closed session only after
+Resume uses `amq launch --session NAME --resume-only --json` for a closed session only after
 every configured non-human seat has a ready saved launch conversation, and
 requires every returned conversation disposition to be `resumed`. An eligible
 previous-boot launch instead uses `amq launch resume --session NAME
@@ -2360,7 +2327,7 @@ retried automatically; the page tells the owner to inspect the selected
 session's state.
 
 Each owner-action attempt (`send.handle` on Floor, and `dispatch.assign`, `dispatch.reopen`,
-`dispatch.move`, `dispatch.finish` on Roadmap and Projects) carries an
+`dispatch.move`, `dispatch.finish` on Work) carries an
 `A-<8 hex UTC creation minute>-<12 hex random
 digits>` action id and runs through one typed allowlisted runner as `--me user`
 with no shell. Before execution, the

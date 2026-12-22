@@ -149,7 +149,7 @@ amq setup --apply "$setup_digest" "${setup_args[@]}"
 amq launch
 amq session create feature-x   # once, before the first named-session launch
 amq launch --session feature-x
-amq session resume feature-x
+amq launch --session feature-x --resume-only
 ```
 
 `setup --preview` performs zero writes. On a fresh non-interactive setup,
@@ -230,7 +230,7 @@ trusted (structured `--apply ... --json` callers supply an explicit
 `.amq/launch.json` (first declared seat full width on top, followers below in
 declaration order—one lower row on tmux or up to two lower rows on Ghostty;
 `cmux` falls back to `columns` with a warning). An unknown
-`session resume` name exits `3` and writes nothing. Registered launchers are
+`--session` name exits `3` and writes nothing. Registered launchers are
 `commands`, `tmux`, `cmux`, `ghostty`, and `rex`. `launcher_preference` lives in local
 `.amq/launch.local.json`, not in `.amq/launch.json`; `--launcher auto` walks
 that local preference, and an explicit `--launcher <name>` wins. Inside cmux (`CMUX_SURFACE_ID`) is preferred over
@@ -403,11 +403,11 @@ quiescent boundary, preserving PID, terminal ownership, and unread messages.
 Use `wake check --json --json-schema=2` to inspect `self_upgrade`; a failed
 upgrade candidate is attempted at most once per candidate within one wake
 generation, bounded to the 8 most recent distinct candidates, and a new
-generation resets that refusal memory. `--no-self-upgrade` and `AMQ_WAKE_NO_SELF_UPGRADE=1` disable
+generation resets that refusal memory. `--no-self-upgrade`, `AMQ_NO_SELF_UPGRADE=1`, and legacy `AMQ_WAKE_NO_SELF_UPGRADE=1` disable
 this only for the launched wake. Ownerless, keepalive, repair, destructive
 interrupt, arbitrary-inject, and pinned-path wakes remain manual.
 
-Those consuming commands, `watch`, and all DLQ commands refuse a raw
+Those consuming commands and all DLQ commands refuse a raw
 target that conflicts with a complete `AM_BASE_ROOT`/`AM_SESSION` pin before
 touching mailbox state. `send` and `reply` apply the same check to their source
 context. Use `--session <name>` for deliberate sibling access. The raw-root
@@ -469,7 +469,7 @@ lane in [registered-machine execution](registered-machine.md); it does not trans
   uses pinned `amq-bridge enqueue`, `sync`, and `listen`) or manual
   `amq-bridge apply-file`. AMQ does not ship a hosted relay; do not
   remote-drain or copy Maildirs.
-- Agents never run `amq peer pair`, `amq-bridge peer add`, or
+- Agents never run `amq-bridge peer pair`, `amq-bridge peer add`, or
   `amq-bridge peer remove`. Pin writes are operator-only after a
   fingerprint compare.
 
@@ -516,7 +516,7 @@ amq drain --include-body --limit 20               # Continue with another bounde
 amq drain --include-body --limit 0                # All pending mail, only for a manageable batch
 amq drain --session auth --include-body           # Deliberate sibling-session receive
 amq reply --id "<msg_id>" --body "Response"          # Reply in thread
-amq watch --timeout 60s                           # Block until message arrives (only when no wake or wait hook rings for you)
+amq monitor --peek --timeout 60s                  # Block until message arrives without draining (only when no wake or wait hook rings for you)
 amq list --new                                    # Peek without side effects
 amq send --to grok --body "hello"                 # Grok is a normal peer handle, like codex or claude
 ```
