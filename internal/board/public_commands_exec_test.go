@@ -1,6 +1,7 @@
 package board
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -471,9 +472,12 @@ func (p publicExecProject) amq(t *testing.T, args ...string) []byte {
 	if !slices.Contains(args, "--root") {
 		cmd.Env = append(cmd.Env, "AM_ROOT="+p.base)
 	}
-	out, err := cmd.CombinedOutput()
+	// Review finding: advisory stderr corrupted JSON parsed from CombinedOutput.
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("amq %s: %v\n%s", args[0], err, out)
+		t.Fatalf("amq %s: %v\n%s\n%s", args[0], err, out, stderr.Bytes())
 	}
 	return out
 }
