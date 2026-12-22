@@ -45,14 +45,19 @@ func stopBackground(raw json.RawMessage) *bool {
 	return &background
 }
 
-// claudeSeatStatusFence keeps native conversation IDs out of released
-// presence and doctor JSON. An empty native ID stays empty.
-func claudeSeatStatusFence(sessionID string) string {
-	if sessionID == "" {
+// seatStatusFence keeps native conversation IDs out of released presence and
+// doctor JSON. The provider prefix separates ID namespaces. An empty native ID
+// stays empty.
+func seatStatusFence(prefix, nativeID string) string {
+	if nativeID == "" {
 		return ""
 	}
-	sum := sha256.Sum256([]byte("claude\x00" + sessionID))
+	sum := sha256.Sum256([]byte(prefix + "\x00" + nativeID))
 	return hex.EncodeToString(sum[:16])
+}
+
+func claudeSeatStatusFence(sessionID string) string {
+	return seatStatusFence("claude", sessionID)
 }
 
 // writeClaudeSeatStatus applies one Claude hook payload to activity. A real

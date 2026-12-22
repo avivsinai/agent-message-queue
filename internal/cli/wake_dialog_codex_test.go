@@ -16,7 +16,22 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
+
+func stubCodexHolderExecutable(t *testing.T, holder launch.HolderIdentity, executable string) {
+	t.Helper()
+	previous := inspectCodexNamingProcess
+	t.Cleanup(func() { inspectCodexNamingProcess = previous })
+	inspectCodexNamingProcess = func(pid int) wakeProcessInfo {
+		process := previous(pid)
+		if pid == holder.PID {
+			process.ExecutablePath = executable
+			process.Executable = filepath.Base(executable)
+		}
+		return process
+	}
+}
 
 // The Codex approval guard, happy path. The installed Codex commands run
 // under /bin/sh and zsh (Codex runs hooks under the user's $SHELL) with a
@@ -415,7 +430,18 @@ func TestCodexHooksPublishLiveThreadOncePerLaunch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	startUnix, err := launch.ProcessStartUnix(self)
+	ancestors := launch.Ancestors()
+	if len(ancestors) < 3 {
+		t.Skip("test needs a recorded holder at each proven hook position")
+	}
+	execHolder := ancestors[1]
+	startUnix, err := launch.ProcessStartUnix(execHolder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err = withDirectSeatHostOwner(env, root, "codex", wakeOwner{
+		PID: execHolder.PID, ProcessStart: execHolder.ProcessStart, BootID: execHolder.BootID,
+	}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,6 +452,8 @@ func TestCodexHooksPublishLiveThreadOncePerLaunch(t *testing.T) {
 	for k, v := range id.Env() {
 		t.Setenv(k, v)
 	}
+	t.Setenv(envSeatHostOwner, envValue(env, envSeatHostOwner))
+	t.Setenv("AMQ_SEAT_STATUS", "1")
 
 	const threadStartup = "019a165a-5f6d-7270-bb60-671490b46ea1"
 	const threadPrompt = "019a165a-5f6d-7270-bb60-671490b46ea2"
@@ -462,9 +490,10 @@ func TestCodexHooksPublishLiveThreadOncePerLaunch(t *testing.T) {
 		t.Fatalf("without exec record: holder=(%q,%v,%v), want %q", got, ok, err, threadStartup)
 	}
 
-	// 3. Record Codex exec launch for this process; prompt seam publishes once for a new thread.
+	// 3. Record the Codex exec launch at the hook shell's parent; the prompt
+	// seam publishes once for a new thread.
 	if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
-		Harness: launch.CodexProvider, Holder: self, StartUnix: startUnix,
+		Harness: launch.CodexProvider, Holder: execHolder, StartUnix: startUnix,
 		Root: id.Root, BaseRoot: id.BaseRoot, Session: id.Session,
 		Me: id.Me, RootID: id.RootID, BaseRootID: id.BaseRootID,
 	}); err != nil {
@@ -503,7 +532,53 @@ func TestCodexHooksPublishLiveThreadOncePerLaunch(t *testing.T) {
 		t.Fatalf("after child thread prompt: holder=(%q,%v,%v), want %q", got, ok, err, threadPrompt)
 	}
 
-	// 5. Adopted identity at the Startup seam must never publish (even when
+	// Review finding: PR #2815 review: a nested Codex prompt replaced the main
+	// thread record, so the main seat could not return to idle.
+	// 5. A nested prompt with the recorded holder at ancestors[2] must not
+	// replace the main thread. The main Stop still returns the seat to idle.
+	nestedHolder := ancestors[2]
+	nestedStartUnix, err := launch.ProcessStartUnix(nestedHolder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
+		Harness: launch.CodexProvider, Holder: nestedHolder, StartUnix: nestedStartUnix,
+		Root: id.Root, BaseRoot: id.BaseRoot, Session: id.Session,
+		Me: id.Me, RootID: id.RootID, BaseRootID: id.BaseRootID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	nestedEnv, err := withDirectSeatHostOwner(append([]string(nil), env...), root, "codex", wakeOwner{
+		PID: nestedHolder.PID, ProcessStart: nestedHolder.ProcessStart, BootID: nestedHolder.BootID,
+	}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envSeatHostOwner, envValue(nestedEnv, envSeatHostOwner))
+	const threadNested = "019a165a-5f6d-7270-bb60-671490b46ea6"
+	inNested := `{"session_id":"` + threadNested + `","prompt":"nested"}`
+	provider, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stubCodexHolderExecutable(t, nestedHolder, provider)
+	if err := runCoopPromptCodex(strings.NewReader(inNested), &buf); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envSeatHostOwner, envValue(env, envSeatHostOwner))
+	inMainStop := `{"session_id":"` + threadPrompt + `","hook_event_name":"Stop"}`
+	if err := runCoopStopCodex(strings.NewReader(inMainStop), &buf); err != nil {
+		t.Fatal(err)
+	}
+	activity, err := presence.Read(id.Root, id.Me)
+	if err != nil || activity.HookActivity == nil || activity.HookActivity.State != "idle" || activity.HookActivity.SessionID != codexSeatStatusFence(threadPrompt) {
+		t.Fatalf("main Stop after nested prompt: activity=%+v, err=%v", activity.HookActivity, err)
+	}
+	if got, ok, err := harnessidentity.CodexHolder(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadPrompt {
+		t.Fatalf("after nested thread prompt: holder=(%q,%v,%v), want main thread %q", got, ok, err, threadPrompt)
+	}
+
+	// 6. Adopted identity at the Startup seam must never publish (even when
 	// the process descends from marker.Launch and adopts a thread record).
 	const threadAdopted = "019a165a-5f6d-7270-bb60-671490b46ea5"
 	if err := os.WriteFile(marker, append(raw, '\n'), 0o600); err != nil {
@@ -524,7 +599,7 @@ func TestCodexHooksPublishLiveThreadOncePerLaunch(t *testing.T) {
 		t.Fatalf("adopted identity at Startup seam published: holder=(%q,%v,%v), want %q", got, ok, err, threadPrompt)
 	}
 
-	// 6. Unauthenticated env (missing AM_ROOT_ID) refuses to publish.
+	// 7. Unauthenticated env (missing AM_ROOT_ID) refuses to publish.
 	for k, v := range id.Env() {
 		t.Setenv(k, v)
 	}
@@ -534,5 +609,44 @@ func TestCodexHooksPublishLiveThreadOncePerLaunch(t *testing.T) {
 	}
 	if got, ok, err := harnessidentity.CodexHolder(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadPrompt {
 		t.Fatalf("without root token: holder=(%q,%v,%v), want %q", got, ok, err, threadPrompt)
+	}
+
+	// 8. An older Node launcher remains valid at ancestors[2]. Its native
+	// Codex child runs the hook shell at ancestors[1].
+	for k, v := range id.Env() {
+		t.Setenv(k, v)
+	}
+	const threadOlderNode = "019a165a-5f6d-7270-bb60-671490b46ea7"
+	inOlderNode := `{"session_id":"` + threadOlderNode + `","prompt":"older Node"}`
+	node := filepath.Join(t.TempDir(), "node")
+	stubCodexHolderExecutable(t, nestedHolder, node)
+	if err := runCoopPromptCodex(strings.NewReader(inOlderNode), &buf); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := harnessidentity.CodexHolder(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadOlderNode {
+		t.Fatalf("older Node prompt: holder=(%q,%v,%v), want %q", got, ok, err, threadOlderNode)
+	}
+
+	// 9. A distribution that installs Node as nodejs is the same launcher.
+	const threadNodejs = "019a165a-5f6d-7270-bb60-671490b46ea8"
+	inNodejs := `{"session_id":"` + threadNodejs + `","prompt":"nodejs"}`
+	stubCodexHolderExecutable(t, nestedHolder, filepath.Join(t.TempDir(), "nodejs"))
+	if err := runCoopPromptCodex(strings.NewReader(inNodejs), &buf); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := harnessidentity.CodexHolder(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadNodejs {
+		t.Fatalf("nodejs prompt: holder=(%q,%v,%v), want %q", got, ok, err, threadNodejs)
+	}
+
+	// Review finding: PR #2815 review: a Volta launcher (volta-shim) at ancestors[2] lost thread publication
+	// 10. Volta keeps its shim above the native Codex child at the same position.
+	const threadVolta = "019a165a-5f6d-7270-bb60-671490b46ea9"
+	inVolta := `{"session_id":"` + threadVolta + `","prompt":"volta"}`
+	stubCodexHolderExecutable(t, nestedHolder, filepath.Join(t.TempDir(), "volta-shim"))
+	if err := runCoopPromptCodex(strings.NewReader(inVolta), &buf); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := harnessidentity.CodexHolder(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadVolta {
+		t.Fatalf("Volta prompt: holder=(%q,%v,%v), want %q", got, ok, err, threadVolta)
 	}
 }

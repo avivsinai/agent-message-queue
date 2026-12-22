@@ -7,13 +7,13 @@ import (
 	"encoding/json"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 	"unsafe"
 
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
 // claudeLine is the part of a Claude Code transcript line the reader keeps.
@@ -480,7 +480,7 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 		case readUnverified:
 			acct.Unverified++
 		}
-		nativeFile := filepath.Base(filepath.Dir(fl.path)) != "subagents"
+		nativeFile := edge.ClaudeSubagentSession(fl.path) == ""
 		if nativeFile && (!data.inProject || data.start != 0 || file.outcome != readDone || file.skipped != 0) {
 			ownerEvidenceComplete = false
 		}

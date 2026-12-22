@@ -1,0 +1,158 @@
+//go:build darwin || linux
+
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/presence"
+)
+
+func prepareCodexSeatStatus(t *testing.T, thread string) string {
+	t.Helper()
+	joinCodexThread(t, thread)
+	root := absPath(filepath.Join(defaultCoopRoot, defaultSessionName))
+	ancestors := launch.Ancestors()
+	if len(ancestors) < 2 {
+		t.Fatal("no proven hook host and provider")
+	}
+	raw, err := json.Marshal(seatHostOwner{Root: root, Handle: "codex", Holder: ancestors[1]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envSeatHostOwner, string(raw))
+	t.Setenv("AMQ_SEAT_STATUS", "1")
+	return root
+}
+
+func TestCodexSeatStatusPromptAndStop(t *testing.T) {
+	const thread = "019a1166-dd8e-77c0-bc3b-a4b7e24e91f1"
+	root := prepareCodexSeatStatus(t, thread)
+	var out bytes.Buffer
+	prompt := fmt.Sprintf(`{"session_id":%q,"hook_event_name":"UserPromptSubmit","prompt":"hello"}`, thread)
+	if err := runCoopPromptCodex(strings.NewReader(prompt), &out); err != nil {
+		t.Fatal(err)
+	}
+	got, err := presence.Read(root, "codex")
+	if err != nil || got.HookActivity == nil || got.HookActivity.State != "running" || got.HookActivity.SessionID != codexSeatStatusFence(thread) {
+		t.Fatalf("prompt activity = %+v, err=%v", got.HookActivity, err)
+	}
+	stop := fmt.Sprintf(`{"session_id":%q,"hook_event_name":"Stop"}`, thread)
+	if err := runCoopStopCodex(strings.NewReader(stop), &out); err != nil {
+		t.Fatal(err)
+	}
+	got, err = presence.Read(root, "codex")
+	if err != nil || got.HookActivity == nil || got.HookActivity.State != "idle" || got.HookActivity.SessionID != codexSeatStatusFence(thread) {
+		t.Fatalf("Stop activity = %+v, err=%v", got.HookActivity, err)
+	}
+}
+
+// Review finding: PR #2815 review found that ownerless wake proof must accept
+// a wake only at the native provider.
+func TestCodexSeatStatusOwnerlessWakeLock(t *testing.T) {
+	const thread = "019a1166-dd8e-77c0-bc3b-a4b7e24e91f1"
+	root := prepareCodexSeatStatus(t, thread)
+	ancestors := wakeDialogAncestors()
+	host := wakeDialogHookHost(os.Getppid())
+	if host == nil || len(ancestors) < 2 || ancestors[0] != *host {
+		t.Fatal("no proven Codex hook shell and provider")
+	}
+	owner := ancestors[1]
+	ownerProcess := inspectWakeProcess(owner.PID)
+	if !ownerProcess.Running || ownerProcess.StartToken != owner.ProcessStart {
+		t.Fatalf("wake inspection = %+v, ancestor = %+v", ownerProcess, owner)
+	}
+	lock, err := newWakeLock(root, "codex", wakeLockAcquireOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock.PID = owner.PID
+	lock.ProcessStart = ownerProcess.StartToken
+	lock.BootID = ownerProcess.BootID
+	lock.Executable = "amq"
+	lock.Args = []string{"amq", "wake", "--root", root, "--me", "codex"}
+	lock.ResumeOwner = nil
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		process := inspectWakeProcessPlatform(pid)
+		if pid == owner.PID {
+			process.Executable = lock.Executable
+			process.Args = lock.Args
+		}
+		return process
+	})
+	writeWakeLockForTest(t, root, "codex", lock)
+	if inspection := inspectWakeLock(root, "codex"); inspection.Status != wakeLockValid || inspection.Lock.ResumeOwner != nil {
+		t.Fatalf("ownerless wake inspection = %+v", inspection)
+	}
+	var out bytes.Buffer
+	prompt := fmt.Sprintf(`{"session_id":%q,"hook_event_name":"UserPromptSubmit","prompt":"hello"}`, thread)
+	if err := runCoopPromptCodex(strings.NewReader(prompt), &out); err != nil {
+		t.Fatal(err)
+	}
+	got, err := presence.Read(root, "codex")
+	if err != nil || got.HookActivity == nil || got.HookActivity.State != "running" || got.HookActivity.SessionID != codexSeatStatusFence(thread) {
+		t.Fatalf("ownerless wake activity = %+v, err=%v", got.HookActivity, err)
+	}
+}
+
+// Review finding: PR #2815 review found that a nested Codex inherited the
+// seat's authority. A holder two levels above the hook shell does not prove
+// the hook shell's parent. That position is a nested Codex, or the launcher of
+// an older Node that starts Codex as a child.
+func TestCodexSeatStatusRefusesUnprovenProcessChain(t *testing.T) {
+	const mainThread = "019a1166-dd8e-77c0-bc3b-a4b7e24e91f1"
+	const nestedThread = "019a1166-dd8e-77c0-bc3b-a4b7e24e91f3"
+	root := prepareCodexSeatStatus(t, mainThread)
+	ancestors := wakeDialogAncestors()
+	if len(ancestors) < 3 {
+		t.Skip("test needs a trusted holder two levels above the hook shell")
+	}
+	raw, err := json.Marshal(seatHostOwner{Root: root, Handle: "codex", Holder: ancestors[2]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envSeatHostOwner, string(raw))
+	t.Setenv(envRoot, root)
+	t.Setenv(envMe, "codex")
+	var out bytes.Buffer
+	prompt := fmt.Sprintf(`{"session_id":%q,"hook_event_name":"UserPromptSubmit","prompt":"nested"}`, nestedThread)
+	if err := runCoopPromptCodex(strings.NewReader(prompt), &out); err != nil {
+		t.Fatal(err)
+	}
+	got, err := presence.Read(root, "codex")
+	if got.HookActivity != nil || err != nil && !os.IsNotExist(err) {
+		t.Fatalf("unproven process chain wrote activity = %+v, err=%v", got.HookActivity, err)
+	}
+}
+
+func TestCodexChildHooksDoNotTakeOverSeatStatus(t *testing.T) {
+	const thread = "019a1166-dd8e-77c0-bc3b-a4b7e24e91f1"
+	const child = "019a1166-dd8e-77c0-bc3b-a4b7e24e91f3"
+	root := prepareCodexSeatStatus(t, thread)
+	t.Setenv(envRoot, root)
+	t.Setenv(envMe, "codex")
+	var out bytes.Buffer
+	mainPrompt := fmt.Sprintf(`{"session_id":%q,"hook_event_name":"UserPromptSubmit","prompt":"main"}`, thread)
+	if err := runCoopPromptCodex(strings.NewReader(mainPrompt), &out); err != nil {
+		t.Fatal(err)
+	}
+	childPrompt := fmt.Sprintf(`{"session_id":%q,"hook_event_name":"UserPromptSubmit","prompt":"child","agent_id":"child-agent","agent_type":"child"}`, child)
+	if err := runCoopPromptCodex(strings.NewReader(childPrompt), &out); err != nil {
+		t.Fatal(err)
+	}
+	mainStop := fmt.Sprintf(`{"session_id":%q,"hook_event_name":"Stop"}`, thread)
+	if err := runCoopStopCodex(strings.NewReader(mainStop), &out); err != nil {
+		t.Fatal(err)
+	}
+	got, err := presence.Read(root, "codex")
+	if err != nil || got.HookActivity == nil || got.HookActivity.State != "idle" || got.HookActivity.SessionID != codexSeatStatusFence(thread) {
+		t.Fatalf("main Stop after child hooks = %+v, err=%v", got.HookActivity, err)
+	}
+}

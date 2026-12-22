@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
 // Harness names.
@@ -757,8 +758,8 @@ func readHome(harness, home string, files []file, now time.Time, eligible Eligib
 // prefix before the id. Both listed ids and read-priority mapping use it.
 func sessionFileID(harness, path string) string {
 	if harness == Claude {
-		if dir := filepath.Dir(path); filepath.Base(dir) == "subagents" {
-			return filepath.Base(filepath.Dir(dir))
+		if id := edge.ClaudeSubagentSession(path); id != "" {
+			return id
 		}
 		return strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	}
@@ -976,7 +977,11 @@ func sessionFiles(harness, home string, since time.Time, first func(string) bool
 	var patterns [][]string
 	switch harness {
 	case Claude:
-		patterns = [][]string{{"projects", "*", "*.jsonl"}, {"projects", "*", "*", "subagents", "agent-*.jsonl"}}
+		patterns = [][]string{
+			{"projects", "*", "*.jsonl"},
+			{"projects", "*", "*", "subagents", "agent-*.jsonl"},
+			{"projects", "*", "*", "subagents", "workflows", "*", "agent-*.jsonl"},
+		}
 	case Codex:
 		patterns = [][]string{{"sessions", "*", "*", "*", "rollout-*.jsonl"}, {"archived_sessions", "rollout-*.jsonl"}}
 	case Pi:

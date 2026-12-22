@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/update"
+	"github.com/avivsinai/agent-message-queue/internal/semver"
 )
 
 const teamNewHelp = `Usage:
@@ -107,7 +107,7 @@ func validateTeamBoardCompanionVersion(ctx context.Context, path string) error {
 	if err != nil {
 		return fmt.Errorf("read amq-board version: %w", err)
 	}
-	if update.NormalizeVersion(strings.TrimSpace(string(output))) != update.NormalizeVersion(cliVersion) {
+	if semver.Normalize(strings.TrimSpace(string(output))) != semver.Normalize(cliVersion) {
 		return ActionRequiredError("amq and amq-board versions differ; reinstall the matching release")
 	}
 	return nil

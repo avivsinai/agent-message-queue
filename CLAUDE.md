@@ -315,11 +315,14 @@ in place to reach the pre-fix state.
 
 ## Merge and Release Authority
 
-The reviewer of a fleet or contributor PR squash-merges it after GO on its
-unchanged head with required checks green, then reports the user-visible result
-to the builder. A changed head requires review again; disagreement or
-owner-visible risk returns to the lead. This applies to locally assigned seats
-and outside contributions alike. An AMQ verdict and a GitHub review retain
+When a fleet names a merge seat, only that seat squash-merges a fleet or
+contributor PR: the reviewer sends the merge seat its GO with the exact head,
+and the merge seat lands it after required checks are green. When no merge
+seat is named, the reviewer of the exact head squash-merges after GO on its
+unchanged head with required checks green. A builder never merges its own PR.
+The merger reports the user-visible result to the builder. A changed head
+requires review again; disagreement or owner-visible risk returns to the lead.
+This applies to locally assigned seats and outside contributions alike. An AMQ verdict and a GitHub review retain
 their own provenance. Release handling is separate: the release owner verifies
 a release PR's release-only file list, version metadata, and green CI before
 landing, publication, and Homebrew verification; extra files use ordinary
