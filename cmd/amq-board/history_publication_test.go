@@ -120,9 +120,7 @@ func (s *historySpliceCountStore) SetAlternateSource(other *usagecache.HistorySt
 }
 
 func (s *historySpliceCountStore) LoadHistoryView() ([]byte, bool, error) {
-	if s != nil {
-		s.viewLoads++
-	}
+	s.viewLoads++
 	return s.HistoryStore.LoadHistoryView()
 }
 
@@ -489,9 +487,7 @@ func TestHistoryPublicationReleasesMergerBuckets(t *testing.T) {
 					t.Fatalf("first view: found=%v err=%v", found, err)
 				}
 				at = at.Add(time.Hour)
-				if streamStore != nil {
-					streamStore.viewLoads = 0
-				}
+				streamStore.viewLoads = 0
 				if err := publisher.publishHistoryView(context.Background(), cfg, fx, publishStore); err != nil {
 					t.Fatal(err)
 				}
@@ -617,9 +613,6 @@ func TestHistoryPublicationReleasesMergerBuckets(t *testing.T) {
 				}
 				store.recordLoads = 0
 				at = at.Add(time.Hour)
-				if streamStore != nil {
-					streamStore.viewLoads = 0
-				}
 				if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 					t.Fatal(err)
 				}
@@ -788,8 +781,11 @@ func TestHistoryPublicationStreamingStoreVerifiesAndRepairsView(t *testing.T) {
 	if err != nil || firstView == nil || len(firstView.Merge.Buckets) != 1 || firstView.Merge.Buckets[0].Counts.In != 1000 {
 		t.Fatalf("first streamed view = %+v, %v", firstView, err)
 	}
-	if firstView.Pass == nil {
-		t.Fatalf("first streamed view missing Pass: %+v", firstView)
+	if firstView.Pass != nil {
+		t.Fatalf("first streamed view persisted Pass: %+v", firstView.Pass)
+	}
+	if j, err := base.LoadJournal(); err != nil || j.History == nil {
+		t.Fatalf("first streamed journal missing Pass: %+v, %v", j.History, err)
 	}
 
 	// 2. Append a second turn (revision advances with verified on-disk view).
@@ -805,13 +801,16 @@ func TestHistoryPublicationStreamingStoreVerifiesAndRepairsView(t *testing.T) {
 	if err != nil || secondView == nil || len(secondView.Merge.Buckets) != 1 || secondView.Merge.Buckets[0].Counts.In != 1500 {
 		t.Fatalf("updated streamed view = %+v, %v", secondView, err)
 	}
-	if secondView.Pass == nil {
-		t.Fatalf("second streamed view missing Pass: %+v", secondView)
+	if secondView.Pass != nil {
+		t.Fatalf("second streamed view persisted Pass: %+v", secondView.Pass)
+	}
+	if j, err := base.LoadJournal(); err != nil || j.History == nil {
+		t.Fatalf("second streamed journal missing Pass: %+v, %v", j.History, err)
 	}
 
 	// 3. Revision advance with hash-verified on-disk view and LoadJournal failure
-	// skips decoding the previous view yet must still join the journal pass,
-	// publish the new buckets, and record collection_error.
+	// skips decoding the previous view yet must still publish the new buckets
+	// and record collection_error while keeping the journal pass updated.
 	line3 := `{"type":"assistant","timestamp":"2026-12-12T10:10:00Z","sessionId":"s1","cwd":"/work/repo","requestId":"req-3","message":{"id":"msg-3","model":"claude-opus-4-6","usage":{"input_tokens":250,"output_tokens":50}}}` + "\n"
 	if err := os.WriteFile(sessionPath, []byte(line1+line2+line3), 0o600); err != nil {
 		t.Fatal(err)
@@ -837,8 +836,8 @@ func TestHistoryPublicationStreamingStoreVerifiesAndRepairsView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if afterJournalFail.Pass == nil || !reflect.DeepEqual(afterJournalFail.Pass, journalAfterFailure.History) || reflect.DeepEqual(afterJournalFail.Pass, journalBeforeFailure.History) {
-		t.Fatalf("view after journal failure did not join the new journal pass: got=%+v journal=%+v previous=%+v", afterJournalFail.Pass, journalAfterFailure.History, journalBeforeFailure.History)
+	if afterJournalFail.Pass != nil || journalAfterFailure.History == nil || reflect.DeepEqual(journalAfterFailure.History, journalBeforeFailure.History) {
+		t.Fatalf("journal after failure did not record the new pass: view.Pass=%+v journal=%+v previous=%+v", afterJournalFail.Pass, journalAfterFailure.History, journalBeforeFailure.History)
 	}
 	if !slices.Contains(afterJournalFail.ErrorCodes, "collection_error") {
 		t.Fatalf("view after journal failure error codes = %v, want collection_error", afterJournalFail.ErrorCodes)
@@ -894,13 +893,14 @@ func TestHistoryPublicationUpgradesLegacyViewOnce(t *testing.T) {
 			t.Fatalf("view read: found=%t %v", found, err)
 		}
 		var head struct {
-			Schema int `json:"schema"`
+			Schema int             `json:"schema"`
+			Pass   json.RawMessage `json:"pass"`
 		}
 		if err := json.Unmarshal(raw, &head); err != nil {
 			t.Fatal(err)
 		}
-		if head.Schema != 2 {
-			t.Fatalf("pass %d left schema %d on disk", pass, head.Schema)
+		if head.Schema != boardusage.HistoryViewSchema || len(head.Pass) != 0 {
+			t.Fatalf("pass %d left schema %d pass=%s on disk", pass, head.Schema, string(head.Pass))
 		}
 		if pass == 0 {
 			continue
@@ -912,7 +912,7 @@ func TestHistoryPublicationUpgradesLegacyViewOnce(t *testing.T) {
 		}
 		after, found, err := store.LoadHistoryView()
 		if err != nil || !found || !slices.Equal(before, after) {
-			t.Fatalf("second idle pass rewrote schema-2 view: found=%t equal=%t %v", found, slices.Equal(before, after), err)
+			t.Fatalf("second idle pass rewrote pass-free schema-1 view: found=%t equal=%t %v", found, slices.Equal(before, after), err)
 		}
 	}
 }

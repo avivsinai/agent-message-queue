@@ -69,6 +69,28 @@ func TestRemotePackagesDoNotLinkACP(t *testing.T) {
 	}
 }
 
+// TestAMQCLIDoesNotLinkBoard keeps the core amq CLI binary and dispatch
+// package free of internal/board (including internal/board/source,
+// internal/board/usage, and the embedded internal/board/web UI).
+func TestAMQCLIDoesNotLinkBoard(t *testing.T) {
+	graph := loadImportGraph(t)
+	boardPrefix := module + "/internal/board"
+	for _, root := range []string{
+		module + "/cmd/amq",
+		cliPkg,
+		module + "/internal/dispatch",
+	} {
+		for pkg := range graph.deps {
+			if pkg != boardPrefix && !strings.HasPrefix(pkg, boardPrefix+"/") {
+				continue
+			}
+			if chain := graph.prodChain(root, pkg); chain != nil {
+				t.Errorf("%s reaches %s in production code: %s", root, pkg, strings.Join(chain, " -> "))
+			}
+		}
+	}
+}
+
 // TestAMQCLIDoesNotImportNostrOrRelay keeps the non-relay command binaries free
 // of Nostr relay and WebSocket client stacks through module packages.
 func TestAMQCLIDoesNotImportNostrOrRelay(t *testing.T) {
@@ -196,6 +218,32 @@ func (g importGraph) chain(pkg, target string) []string {
 			next = append(append([]string(nil), next...), g.tests[pkg]...)
 		}
 		for _, dep := range next {
+			if _, seen := parent[dep]; seen {
+				continue
+			}
+			parent[dep] = cur
+			if dep == target {
+				var chain []string
+				for at := dep; at != ""; at = parent[at] {
+					chain = append([]string{at}, chain...)
+				}
+				return chain
+			}
+			queue = append(queue, dep)
+		}
+	}
+	return nil
+}
+
+// prodChain returns one production-only import path from pkg to target, or nil
+// when target is unreachable without test-file edges.
+func (g importGraph) prodChain(pkg, target string) []string {
+	parent := map[string]string{pkg: ""}
+	queue := []string{pkg}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, dep := range g.deps[cur] {
 			if _, seen := parent[dep]; seen {
 				continue
 			}

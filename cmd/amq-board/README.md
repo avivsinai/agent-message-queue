@@ -36,6 +36,7 @@ amq-board retro [--since DUR] [--compare] [--reviews] [--json]  # request histor
 amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]  # model quality and audits
 amq-board retro --gate owner-audit --json
 amq-board retro --owner-audit-batch --json
+amq-board query <review-models|reviewer-capacity|stale-settled> --root DIR [options]  # read-only JSON queries (schema amq/board-query/v1) for amq
 ```
 
 ## Passkey setup
@@ -173,7 +174,7 @@ The page-header links select one local-history window for machine-wide totals, t
 
 Native history session IDs and paths do not enter the public machine projection. An ordinary project uses its folder name. The exact home directory uses the label `Home`. A folder name containing a native transcript UUID uses its opaque project reference.
 
-History has a separate publication age from the project facts. JSON exposes `published_at`, `published_age_seconds`, `stale` and any normalized publication error code. The page shows `Usage N old, STALE` when an attempt is older than twice the ten-minute publication cadence or a document write/read failed. After a failed write or document read, that age is the retained document's age, not the failed attempt's age; the attempt time remains visible separately. An overdue publication is described as overdue, not failed. A failed write retains the last verified figures when available and exposes `history_write`; the cause stays under History status. A later healthy publication clears that state.
+History has a separate publication age from the project facts. JSON exposes `published_at`, `published_age_seconds`, `stale` and any normalized publication error code. The page shows `Usage N old, STALE` when an attempt is older than twice the ten-minute publication cadence or a document write/read or journal read fails (reporting `history_write` or `cache_read`). Failed publish attempts carry the last healthy publication time in `history_publish.verified_at` (omitted when no earlier healthy time is known) so the age and window end survive consecutive failed writes and server restarts. If `serve` has seen no healthy publication and the journal gives no healthy time (it is missing, unreadable, was set aside and rebuilt — including while that recovery pass still runs — or an older `watch` wrote a failed attempt without `verified_at`), serving anchors at the document's `source_time`, marked STALE (an unreadable document with no cached snapshot shows no figures). The failed attempt's time remains visible separately. An overdue publication is described as overdue, not failed. A failed write retains the last verified figures when available and exposes `history_write`; the cause stays under History status. A later healthy publication clears that state.
 
 Home JSON keeps bounded raw records, integer totals and allocated empty arrays.
 `decided[].reply_disposition` is `recorded` or `not_recorded` from the published
