@@ -16,8 +16,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 )
 
 // zapCraftArtifact builds a minimal tar artifact with the given manifest
@@ -138,10 +136,10 @@ func TestZapImportRefusesWriteThroughArtifactSymlink(t *testing.T) {
 // deleted a file outside the repo mid-import).
 func TestZapImportRollsBackOnMidImportDigestMismatch(t *testing.T) {
 	ctx := zapTestContext(t)
-	preparedRepo, preparedArtifact, preparedWorktree := zapPreparedP0Import(t)
-	_, repoRoot := zapCopyPreparedScenario(t, zaptx.PlanWorktree{}, preparedRepo, false, preparedWorktree)
-	artifact := filepath.Join(t.TempDir(), "zap.tar")
-	zapCopyFixtureTree(t, preparedArtifact, artifact)
+	repoRoot, artifact, wt := zapPreparedP0Import(t)
+	if _, err := runZapGit(ctx, repoRoot, "worktree", "remove", "--force", wt); err != nil {
+		t.Fatalf("remove source worktree: %v", err)
+	}
 	// The branch existed before the import: its presence after rollback is
 	// fine. Only import-created effects must be gone.
 	preExisting := zapGit(t, repoRoot, "-C", repoRoot, "rev-parse", "--verify", "--quiet", "refs/heads/wt-victim")
@@ -167,9 +165,8 @@ func TestZapImportRollsBackOnMidImportDigestMismatch(t *testing.T) {
 	zapRefuseNoEffects(t, repoRoot, manifest, preExisting)
 }
 
-// zapPreparedP0Import prepares the real repository and artifact for an
-// import after its source worktree has been removed. Each case receives
-// its own repository copy with that same registration state.
+// zapPreparedP0Import prepares a real repository and export artifact.
+// Each import case explicitly sets its required source registration state.
 func zapPreparedP0Import(t *testing.T) (repo, artifact, worktree string) {
 	t.Helper()
 	ctx := zapTestContext(t)

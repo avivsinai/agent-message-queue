@@ -11,8 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 )
 
 func zapTestContext(t *testing.T) context.Context {
@@ -394,14 +392,18 @@ func TestZapWorktreeExportSelectionErrors(t *testing.T) {
 
 func TestZapWorktreeImportRefusesDestinationCollisions(t *testing.T) {
 	ctx := zapTestContext(t)
-	preparedRepo := zapInitRepo(t)
-	wt := zapAddWorktree(t, preparedRepo, "twice")
+	repo := zapInitRepo(t)
+	wt := zapAddWorktree(t, repo, "twice")
 	zapWrite(t, filepath.Join(wt, "data.txt"), "payload\n", 0o644)
 	artifact := filepath.Join(t.TempDir(), "zap.tar")
-	if _, err := ZapWorktreeExport(ctx, preparedRepo, []string{wt}, artifact); err != nil {
+	if _, err := ZapWorktreeExport(ctx, repo, []string{wt}, artifact); err != nil {
 		t.Fatalf("export: %v", err)
 	}
-	_, dest := zapCopyPreparedScenario(t, zaptx.PlanWorktree{}, preparedRepo, false, wt)
+	dest := filepath.Join(t.TempDir(), "clone")
+	cmd := exec.Command("git", "clone", "--quiet", "--no-local", repo, dest)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("clone: %v: %s", err, out)
+	}
 	// First import succeeds.
 	if _, err := ZapWorktreeImport(ctx, dest, artifact, nil, zapAtManifest(t, artifact)); err != nil {
 		t.Fatalf("import: %v", err)
@@ -457,15 +459,15 @@ func TestZapWorktreeImportRefusesCorruptArtifact(t *testing.T) {
 // attacker-chosen tree into the index.
 func TestZapWorktreeImportRefusesMismatchedBundledIndex(t *testing.T) {
 	ctx := zapTestContext(t)
-	preparedRepo := zapInitRepo(t)
-	wt := zapAddWorktree(t, preparedRepo, "victim")
+	repo := zapInitRepo(t)
+	wt := zapAddWorktree(t, repo, "victim")
 	// Stage a change so the exported index tree differs from HEAD's tree.
 	zapWrite(t, filepath.Join(wt, "tracked.txt"), "staged\n", 0o644)
 	if out, err := exec.Command("git", "-C", wt, "add", "tracked.txt").CombinedOutput(); err != nil {
 		t.Fatalf("stage: %v: %s", err, out)
 	}
 	artifact := filepath.Join(t.TempDir(), "zap.tar")
-	if _, err := ZapWorktreeExport(ctx, preparedRepo, []string{wt}, artifact); err != nil {
+	if _, err := ZapWorktreeExport(ctx, repo, []string{wt}, artifact); err != nil {
 		t.Fatalf("export: %v", err)
 	}
 	manifest := zapReadManifest(t, artifact)
@@ -473,7 +475,10 @@ func TestZapWorktreeImportRefusesMismatchedBundledIndex(t *testing.T) {
 		t.Fatalf("expected a staged index tree")
 	}
 
-	_, dest := zapCopyPreparedScenario(t, zaptx.PlanWorktree{}, preparedRepo, false, wt)
+	dest := filepath.Join(t.TempDir(), "clone")
+	if out, err := exec.Command("git", "clone", "--quiet", "--no-local", repo, dest).CombinedOutput(); err != nil {
+		t.Fatalf("clone: %v: %s", err, out)
+	}
 	// The decoy tree is HEAD's own tree (no staged edit), present in the
 	// destination and different from the exported staged index tree.
 	headTree, err := runZapGit(ctx, dest, "rev-parse", manifest.Worktrees[0].HeadOID+"^{tree}")
@@ -502,16 +507,12 @@ func TestZapWorktreeImportRefusesMismatchedBundledIndex(t *testing.T) {
 	// Assert no transaction ref and no worktree branch remain, failing on any
 	// git error rather than ignoring it. for-each-ref over both namespaces in
 	// one call must print nothing.
-	preExisting := zapGit(t, dest, "-C", dest, "rev-parse", "--verify", "--quiet", "refs/heads/wt-victim")
-	if got := zapGit(t, dest, "-C", dest, "rev-parse", "--verify", "--quiet", "refs/heads/wt-victim"); got != preExisting {
-		t.Fatalf("refused import changed the pre-existing branch: %q -> %q", preExisting, got)
-	}
-	refs, refErr := runZapGit(ctx, dest, "for-each-ref", "--format=%(refname)", zapRefNamespace)
+	refs, refErr := runZapGit(ctx, dest, "for-each-ref", "--format=%(refname)", zapRefNamespace, "refs/heads/wt-victim")
 	if refErr != nil {
 		t.Fatalf("list surviving refs: %v", refErr)
 	}
 	if strings.TrimSpace(refs.String()) != "" {
-		t.Fatalf("refused import left transaction refs: %s", refs.String())
+		t.Fatalf("refused import left transaction or branch refs: %s", refs.String())
 	}
 	// The worktree must not be registered either.
 	registered, regErr := runZapGit(ctx, dest, "worktree", "list", "--porcelain")

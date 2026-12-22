@@ -190,9 +190,8 @@ func TestZapExportHonorsUserExcludesFile(t *testing.T) {
 // real stash count (review P1: stash count/report).
 func TestZapExportReportsStashCount(t *testing.T) {
 	ctx := zapTestContext(t)
-	preparedRepo := zapInitRepo(t)
-	preparedWorktree := zapAddWorktree(t, preparedRepo, "stashed")
-	repo, wt := zapCopiedExportSource(t, preparedRepo, preparedWorktree)
+	repo := zapInitRepo(t)
+	wt := zapAddWorktree(t, repo, "stashed")
 	zapWrite(t, filepath.Join(wt, "a.txt"), "one", 0o644)
 	zapGit(t, repo, "-C", wt, "add", "-A")
 	zapGit(t, repo, "-C", wt, "commit", "-qm", "one")
@@ -217,9 +216,8 @@ func TestZapExportReportsStashCount(t *testing.T) {
 // refuses before any effect (review P1: branch restore by name).
 func TestZapImportRestoresBranchAndRefusesCheckoutElsewhere(t *testing.T) {
 	ctx := zapTestContext(t)
-	preparedRepo := zapInitRepo(t)
-	preparedWorktree := zapAddWorktree(t, preparedRepo, "branched")
-	repo, wt := zapCopiedExportSource(t, preparedRepo, preparedWorktree)
+	repo := zapInitRepo(t)
+	wt := zapAddWorktree(t, repo, "branched")
 	zapWrite(t, filepath.Join(wt, "b.txt"), "b", 0o644)
 	zapGit(t, repo, "-C", wt, "add", "-A")
 	zapGit(t, repo, "-C", wt, "commit", "-qm", "b")
@@ -279,9 +277,8 @@ func TestZapImportPlacesWorktreeWithAt(t *testing.T) {
 // survives the round trip (review P1: exec bit from working file).
 func TestZapImportKeepsExecBitFromWorkingFile(t *testing.T) {
 	ctx := zapTestContext(t)
-	preparedRepo := zapInitRepo(t)
-	preparedWorktree := zapAddWorktree(t, preparedRepo, "exec")
-	repo, wt := zapCopiedExportSource(t, preparedRepo, preparedWorktree)
+	repo := zapInitRepo(t)
+	wt := zapAddWorktree(t, repo, "exec")
 	zapWrite(t, filepath.Join(wt, "tool.sh"), "#!/bin/sh\n", 0o644)
 	zapGit(t, repo, "-C", wt, "add", "-A")
 	zapGit(t, repo, "-C", wt, "commit", "-qm", "tool")
