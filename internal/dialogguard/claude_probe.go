@@ -2,7 +2,6 @@ package dialogguard
 
 import (
 	"errors"
-	"fmt"
 	"os/exec"
 )
 
@@ -30,5 +29,5 @@ func RefuseClaudeProbeError(err error) error {
 	if err == nil || ClaudeProbeMayInstallBase(err) {
 		return nil
 	}
-	return &ClaudeProbeError{Err: fmt.Errorf("%w", err)}
+	return &ClaudeProbeError{Err: err}
 }
