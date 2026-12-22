@@ -313,6 +313,20 @@ func refreshFixtureDriverLog(ctrl refreshController, logf func(string, ...any)) 
 	return &boardRefreshDriver{ctrl: ctrl, process: "serve", logf: logf, now: time.Now}
 }
 
+type completedPageWorkController struct {
+	recordingRefreshController
+	buildReturned <-chan struct{}
+}
+
+func (c *completedPageWorkController) Arm(candidate selfupgrade.ImageEvidence, checkedAt time.Time) error {
+	select {
+	case <-c.buildReturned:
+		return c.recordingRefreshController.Arm(candidate, checkedAt)
+	default:
+		return errors.New("page work has not returned")
+	}
+}
+
 func TestServeRefreshHeldPageWorkBlocksArmUntilCompletion(t *testing.T) {
 	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -323,23 +337,34 @@ func TestServeRefreshHeldPageWorkBlocksArmUntilCompletion(t *testing.T) {
 	srv := &http.Server{Handler: admitted.wrap(http.NotFoundHandler())}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
+	started := make(chan struct{})
+	releaseBuild := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseBuild) }) }
+	defer release()
+	buildReturned := make(chan struct{})
 	live := &board.Live{Ctx: context.Background(), Now: time.Now, Logf: t.Logf, Build: func(context.Context, board.FileConfig) board.Model {
-		time.Sleep(30 * time.Millisecond)
+		close(started)
+		<-releaseBuild
+		close(buildReturned)
 		return board.Model{GeneratedAt: time.Now()}
 	}}
 	// Refresh uses the same WaitGroup that Live.Wait and the production helper
 	// share, without manufacturing work unrelated to the production counter.
 	live.Load = func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }
-	if !live.Refresh(context.Background()) {
-		t.Fatal("could not start page work")
-	}
-	ctrl := &recordingRefreshController{replaceErr: errors.New("injected exec refusal")}
+	go live.Refresh(context.Background())
+	<-started
+	ctrl := &completedPageWorkController{buildReturned: buildReturned}
+	ctrl.replaceErr = errors.New("injected exec refusal")
 	nextLn, _, outcome := stepBoardServeRefresh(serveRefreshInput{
 		srv: &srv, ln: ln, admitted: admitted,
 		dec:     selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate},
 		refresh: refreshFixtureDriverLog(ctrl, t.Logf), argv: []string{"amq-board", "serve"},
-		env: []string{}, logf: t.Logf, drainTimeout: time.Second,
-		receiveStopped: func() { <-served }, waitPageWork: live.WaitTimeout,
+		env: []string{}, logf: t.Logf, drainTimeout: 30 * time.Second,
+		receiveStopped: func() { <-served }, waitPageWork: func(left time.Duration) bool {
+			release()
+			return live.WaitTimeout(left)
+		},
 	})
 	if outcome != serveResumedOld {
 		t.Fatalf("returned Replace outcome = %v", outcome)
@@ -347,6 +372,7 @@ func TestServeRefreshHeldPageWorkBlocksArmUntilCompletion(t *testing.T) {
 	if nextLn != nil {
 		_ = nextLn.Close()
 	}
+	release()
 	live.Wait()
 	if len(ctrl.arms) != 1 || ctrl.replaces != 1 {
 		t.Fatalf("completed page work did not permit one Arm/Replace: %d %d", len(ctrl.arms), ctrl.replaces)

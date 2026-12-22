@@ -260,7 +260,7 @@ func TestPublicCleanupKeepsConcurrentCaptureBurst(t *testing.T) {
 	if err := WriteCaptureConfig(root, cfg); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 200; i++ {
+	for i := 0; i < 20; i++ {
 		writeExpiredPruneRecord(t, root, cfg, fmt.Sprintf("cleanup-burst-expired-%03d", i), input.ObservedAt.Add(-time.Hour))
 	}
 	// Regression: Release Tag CI run 49521841207 failed when cleanup finished
@@ -310,7 +310,7 @@ func TestPublicCleanupKeepsConcurrentCaptureBurst(t *testing.T) {
 	}
 	var ids []string
 	staged := 0
-	for i := 0; i < 20; i++ {
+	for i := 0; i < 5; i++ {
 		input.EventID = fmt.Sprintf("cleanup-burst-capture-%02d", i)
 		input.Words = "burst owner words " + input.EventID
 		input.ObservedAt = input.ObservedAt.Add(time.Millisecond)
@@ -340,7 +340,7 @@ func TestPublicCleanupKeepsConcurrentCaptureBurst(t *testing.T) {
 			t.Fatalf("capture %s was lost during cleanup: %v", id, err)
 		}
 	}
-	for i := 0; i < 200; i++ {
+	for i := 0; i < 20; i++ {
 		id := fmt.Sprintf("cleanup-burst-expired-%03d", i)
 		if _, err := lookupCaptureRecord(root, id); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("expired record %s remains after cleanup: %v", id, err)

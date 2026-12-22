@@ -154,6 +154,8 @@ function save() {}
 function dispatchKey() { return ""; }
 function addTask() {}
 function restoreOrderControls() {}
+var teamStarts = 0;
+function startNewTeam() { teamStarts++; }
 function restoreReplacedControls() {}
 function restoreReplacedInbox() {}
 function restoreContentState() {}
@@ -209,11 +211,11 @@ row.closest = function (selector) { if (selector === "[data-write-token]") { ret
   await flush();
   undo = teamControls.children[teamControls.children.length - 1];
   applyFreshPage({views: [nextTeamView], document: nextTeamDocument, model: {catalogue: []}});
-  if (currentDocumentView !== teamView || teamView.replacedBy || !undo || undo.parentNode !== teamControls) { throw new Error("manual refresh detached the New team Undo hold"); }
+  if (currentDocumentView !== teamView || teamView.replacedBy || teamStarts !== 0 || !undo || undo.parentNode !== teamControls) { throw new Error("manual refresh detached the New team Undo hold"); }
   undo.listeners.click();
   if (await pending !== null || refreshedTeam.answers.length !== 0 || refreshedTeam.cancels.length !== 1) { throw new Error("Undo after New team refresh posted an answer or missed cancel"); }
   applyFreshPage({views: [nextTeamView], document: nextTeamDocument, model: {catalogue: []}});
-  if (currentDocumentView !== nextTeamView || teamView.replacedBy !== nextTeamView) { throw new Error("New team view stayed stale after the Undo hold ended"); }
+  if (currentDocumentView !== nextTeamView || teamView.replacedBy !== nextTeamView || teamStarts !== 1) { throw new Error("New team view stayed stale after the Undo hold ended"); }
 
   var undone = fixture();
   flow = amqSignoffFlow(undone.deps);

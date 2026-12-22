@@ -1449,7 +1449,7 @@ Usage:
 
 Close a vacant managed layout and release its binding. Run from the target project, outside the seats being closed.
 A live seat, active wake, pending journal, or uncertain terminal ownership requires operator action (exit 6).
-With --stop, leftover wakes of already-exited seats are retired or recovered under exact generation/owner CAS before closing; live seats stay refused until their provider exposes a native conditional stop seam.
+With --stop, AMQ first asks each live idle pi seat to exit through its bridge; a busy turn, unsent editor text, an open extension prompt, or a seat process or terminal that AMQ cannot verify refuses the stop, and live seats of other providers stay refused. Seats stop one after another, so an earlier seat can already be stopped when a later one refuses; the layout then stays open, and a second run continues with the seats that still run. Leftover wakes of exited seats are retired or recovered under exact generation/owner CAS before closing.
 With --remove-worktrees, seat worktrees are audited after a successful close. Only merged, clean, unlocked linked worktrees are removed without force; kept paths and reasons are reported without changing the close result.
 
 Options:
@@ -1466,9 +1466,9 @@ Options:
   -session string
         Existing session under the current project
   -stop
-        Retire or recover leftover wakes of exited seats before closing; live seats stay refused
+        Ask live idle pi seats to exit, and retire or recover leftover wakes of exited seats, before closing; other live seats stay refused
   -wait duration
-        Wait deadline for --stop wake retirement and recovery (1s..120s) (default 15s)
+        Wait deadline for --stop seat exit, wake retirement and recovery (1s..120s) (default 15s)
 ```
 
 ## amq launch resume

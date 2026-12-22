@@ -300,13 +300,27 @@ func daemonTemplate(t *testing.T, executable, home, project string) []string {
 		"-c", "check_for_update_on_startup=false", "resume", "-C", project}
 }
 
+var nativeProviders sync.Map
+
 func nativeProvider(t *testing.T, version string) string {
 	t.Helper()
-	executable := filepath.Join(t.TempDir(), "codex")
-	// resume --help dumps the real lines from `codex resume --help` at 0.167.0.
-	// The daemon-attach fixture depends on these tokens for DaemonSeatReason.
-	script := "#!/bin/sh\ncase \"$1 $2\" in\n'--version ') echo 'codex-cli " + version + "';;\n'--help ') echo resume;;\n'resume --help') printf '%s\\n' '[SESSION_ID]' '      --remote <ADDR>' '          Accepted forms: `ws://host:port`, `wss://host:port`, `unix://`, or `unix://PATH`.';;\n'login status') exit 0;;\n*) exit 1;;\nesac\n"
-	if err := os.WriteFile(executable, []byte(script), 0o700); err != nil {
+	cached, _ := nativeProviders.LoadOrStore(version, sync.OnceValues(func() (string, error) {
+		dir, err := os.MkdirTemp("", "amq-native-provider-")
+		if err != nil {
+			return "", err
+		}
+		executable := filepath.Join(dir, "codex")
+		// resume --help dumps the real lines from `codex resume --help` at 0.167.0.
+		// The daemon-attach fixture depends on these tokens for DaemonSeatReason.
+		script := "#!/bin/sh\ncase \"$1 $2\" in\n'--version ') echo 'codex-cli " + version + "';;\n'--help ') echo resume;;\n'resume --help') printf '%s\\n' '[SESSION_ID]' '      --remote <ADDR>' '          Accepted forms: `ws://host:port`, `wss://host:port`, `unix://`, or `unix://PATH`.';;\n'login status') exit 0;;\n*) exit 1;;\nesac\n"
+		if err := os.WriteFile(executable, []byte(script), 0o700); err != nil {
+			_ = os.RemoveAll(dir)
+			return "", err
+		}
+		return executable, nil
+	}))
+	executable, err := cached.(func() (string, error))()
+	if err != nil {
 		t.Fatal(err)
 	}
 	return executable
@@ -356,6 +370,17 @@ func sharedDaemonDir(t *testing.T) {
 }
 
 var sharedDaemonDirs = map[*testing.T]string{}
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	nativeProviders.Range(func(_, cached any) bool {
+		if executable, err := cached.(func() (string, error))(); err == nil {
+			_ = os.RemoveAll(filepath.Dir(executable))
+		}
+		return true
+	})
+	os.Exit(code)
+}
 
 type recordedDaemonCall struct {
 	method string

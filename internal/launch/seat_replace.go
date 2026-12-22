@@ -670,6 +670,9 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		})
 		r.Target.StopSeam = "none"
 		r.Target.StopState = stopTargets[0].StopState
+		if r.Target.StopState == "" && err == nil {
+			r.Target.StopState = "already_exited" // the retained pane is proven dead above
+		}
 		r.Target.WakeState = stopTargets[0].WakeState
 		if err != nil {
 			if stopReason == "" {
