@@ -1352,8 +1352,9 @@ same revision-11 bridge used by `launch close --stop`. The exact session
 generation, the `--wait` deadline (the board uses 15s), an idle TUI, an empty
 editor, and no open extension prompt are required. The bridge checks these
 facts again immediately before shutdown, so a wake that starts a turn returns
-`seat_busy_in_turn` and does not signal Pi. An external inject-via wake refuses
-with `wake_retire_unsupported` before shutdown. After the native stop,
+`seat_busy_in_turn` and does not signal Pi. Before shutdown,
+`wake_retire_unsupported` refuses an external inject-via wake or a terminal
+wake that does not end with the seat. After the native stop,
 replacement requires a dead bound pane and a stale lease for every previous
 holder; otherwise it returns `stop_indeterminate` without continuing to a new
 generation. Once the stop is proven, failures keep their specific reason and
