@@ -64,7 +64,12 @@ def main() -> None:
         assert check(work, checker).returncode != 0
         git(work, "reset", "-q", "--hard", "HEAD^")
 
-        # r6 P2: signature display cannot displace the parser's patch marker.
+        # r7 P2: an actual signature cannot displace the parser's patch marker.
+        signer = root / "signer"
+        signer.write_text("#!/bin/sh\ncase \"$*\" in\n*--verify*) echo 'gpg: Good signature' >&2 ;;\n*) cat >/dev/null; printf -- '-----BEGIN PGP SIGNATURE-----\\n\\nx\\n-----END PGP SIGNATURE-----\\n'; printf '\\n[GNUPG:] SIG_CREATED \\n' >&2 ;;\nesac\n")
+        signer.chmod(0o700)
+        git(work, "config", "gpg.program", str(signer))
+        git(work, "commit", "-q", "--allow-empty", "-S", "-m", "signed")
         git(work, "config", "log.showSignature", "true")
         result = check(work, checker)
         assert result.returncode == 0, result.stdout + result.stderr
