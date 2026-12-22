@@ -350,7 +350,7 @@ func MergeNewTeamRepositories(repositories []TeamRepository) []TeamRepository {
 
 func newTeamProjectRootKey(projectRoot string) string {
 	clean := filepath.Clean(projectRoot)
-	canonical, err := filepath.EvalSymlinks(clean)
+	canonical, err := launch.ResolveProjectRoot(clean, "/")
 	if err != nil {
 		return clean
 	}

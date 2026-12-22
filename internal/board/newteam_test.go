@@ -146,19 +146,34 @@ func TestNewTeamProjectionMergesSameFolderProviders(t *testing.T) {
 	}
 }
 
-// Review finding: symlinked spellings of one folder produced duplicate New team choices.
-func TestNewTeamProjectionMergesSymlinkedFolderSpellings(t *testing.T) {
-	projectRoot := t.TempDir()
-	linkedRoot := filepath.Join(t.TempDir(), "linked-products")
-	if err := os.Symlink(projectRoot, linkedRoot); err != nil {
+// Review finding: the view and roots writer disagreed on symlinked path identity.
+func TestNewTeamProjectionMatchesRootsAddPathIdentity(t *testing.T) {
+	parent := t.TempDir()
+	projectRoot := filepath.Join(parent, "products")
+	if err := os.Mkdir(projectRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkedParent := filepath.Join(t.TempDir(), "linked-parent")
+	if err := os.Symlink(parent, linkedParent); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	view := newTeam([]TeamRepository{
-		{Name: "products", ProjectRoot: projectRoot, Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5"}},
-		{Name: "products-codex", ProjectRoot: linkedRoot, Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}},
-	}, nil)
+	roots := func(second string) []TeamRepository {
+		return []TeamRepository{
+			{Name: "products", ProjectRoot: projectRoot, Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5"}},
+			{Name: "products-codex", ProjectRoot: second, Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}},
+		}
+	}
+	view := newTeam(roots(filepath.Join(linkedParent, "products")), nil)
 	if len(view.Repositories) != 1 || len(view.Repositories[0].Harnesses) != 2 {
-		t.Fatalf("symlinked repositories = %+v", view.Repositories)
+		t.Fatalf("symlinked-parent repositories = %+v", view.Repositories)
+	}
+	linkedLeaf := filepath.Join(t.TempDir(), "linked-leaf")
+	if err := os.Symlink(projectRoot, linkedLeaf); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	view = newTeam(roots(linkedLeaf), nil)
+	if len(view.Repositories) != 2 {
+		t.Fatalf("symlinked-leaf repositories = %+v", view.Repositories)
 	}
 }
 
