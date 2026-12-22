@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-
-	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 const (
@@ -15,7 +13,7 @@ const (
 )
 
 func MoveNewToCur(root *DeliveryRoot, agent, filename string) error {
-	release, err := zapfence.Guard(root.queueBase())
+	release, err := guardWrite(root.queueBase())
 	if err != nil {
 		return err
 	}

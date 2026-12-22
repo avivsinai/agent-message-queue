@@ -84,6 +84,12 @@ func runLaunchExec(args []string) error {
 	}
 	prepared, err := launch.PrepareExecutionOnTerminal(root, *handleFlag, *nonceFlag, envelope, os.Stderr)
 	if err != nil {
+		if launch.IsArgvResolutionError(err) {
+			if failed, loadErr := launch.LoadExecutionTicket(root, *handleFlag); loadErr != nil || !launch.FailedSeatTicketAbandonable(failed, *nonceFlag) {
+				return ActionRequiredError("recover managed launch spawn failure: %v", errors.Join(err, loadErr))
+			}
+			return WithExitCode(ExitError, err)
+		}
 		return ActionRequiredError("refusing managed launch execution: %v", err)
 	}
 	if prepared.PiAlias() != "" {
@@ -116,6 +122,7 @@ func runLaunchExec(args []string) error {
 		startupHeld = false
 	}
 	var signalPaths []string
+	startupSlotsDropped := false
 	defer func() { removeStartupSignalFiles(signalPaths) }()
 	startupSignalErr := markerErr
 	if startupHeld && startupSignalErr == nil && prepared.ConversationID != "" {
@@ -133,15 +140,23 @@ func runLaunchExec(args []string) error {
 			}
 			startupHeld = false
 		}
-		prepared = dropStartupSignalSlots(prepared)
+		startupSlotsDropped = true
 	}
 	if !startupHeld {
+		startupSlotsDropped = true
+	}
+	// A dropped Startup hold also drops its arguments. Never inspect a
+	// launch-local signal path that this launch did not create.
+	if startupSlotsDropped {
 		prepared = dropStartupSignalSlots(prepared)
 	}
 	resolvedArgv, err := launch.ResolveExecutionArgv(prepared, environment)
 	if err != nil {
-		revertErr := launch.RevertExecution(root, *handleFlag, *nonceFlag)
-		return errors.Join(ActionRequiredError("refusing unresolved managed launch execution: %v", err), revertErr)
+		failureErr := launch.FailExecutionArgv(root, *handleFlag, *nonceFlag, err)
+		if failureErr != nil {
+			return errors.Join(ActionRequiredError("record managed launch spawn failure: %v", failureErr), err)
+		}
+		return WithExitCode(ExitError, fmt.Errorf("spawn_failed: %w", err))
 	}
 	if startupHold != nil {
 		if err := startupHold.Close(); err != nil {

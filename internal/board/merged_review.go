@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
@@ -13,16 +14,7 @@ import (
 // request: explicit canonical repository scope, exact reviewed head,
 // verified default branch, merge commit, merge time, and any explicit bead
 // links attached to the PR.
-type MergedReviewPR struct {
-	RefID       string
-	Repo        string
-	Number      int
-	Head        string
-	MergeCommit string
-	Base        string
-	MergedAt    time.Time
-	LinkedBeads []string
-}
+type MergedReviewPR = boardcontract.MergedReviewPR
 
 // mergedReviewAsk records one open local review_request whose exact bound head
 // merged onto the repository's default branch. The floor suppresses reviewer
@@ -194,61 +186,7 @@ func (idx mergedReviewIndex) match(m Message) (MergedReviewPR, bool, bool) {
 // matches one verified default-branch merged PR and honors any explicit
 // handoff.pull_request and task_ref bindings.
 func MatchMergedReviewRequest(ctx map[string]any, contextError string, candidates []MergedReviewPR) (MergedReviewPR, bool, bool) {
-	if contextError != "" {
-		return MergedReviewPR{}, true, false
-	}
-	headBound := false
-	if ctx != nil {
-		if _, present := ctx[format.HandoffKey]; present {
-			headBound = true
-		}
-	}
-	head, hasHead, headErr := format.ParseHandoffCommit(ctx)
-	if headErr != nil {
-		return MergedReviewPR{}, true, false
-	}
-	prRef, hasPR := parseHandoffPullRequestRef(ctx)
-	if !hasHead {
-		return MergedReviewPR{}, headBound || hasPR, false
-	}
-	if hasPR && prRef == "" {
-		return MergedReviewPR{}, true, false
-	}
-	taskRef, hasTask, taskErr := format.ParseTaskRef(ctx)
-	if hasTask && taskErr != nil {
-		return MergedReviewPR{}, true, false
-	}
-
-	var matched []MergedReviewPR
-	for _, cand := range candidates {
-		if cand.Head != head || cand.Number <= 0 || cand.Base == "" || cand.MergedAt.IsZero() {
-			continue
-		}
-		repo, ok := canonicalRetroRepository(strings.ToLower(strings.TrimSpace(cand.Repo)))
-		if !ok {
-			continue
-		}
-		refID := fmt.Sprintf("github.com/%s#%d", repo, cand.Number)
-		if cand.RefID != "" && !strings.EqualFold(cand.RefID, refID) {
-			continue
-		}
-		if !format.IsValidCommitOID(cand.MergeCommit) {
-			continue
-		}
-		if hasPR && !strings.EqualFold(refID, prRef) {
-			continue
-		}
-		if hasTask && len(cand.LinkedBeads) > 0 && !slices.Contains(cand.LinkedBeads, taskRef) {
-			continue
-		}
-		cand.Repo = repo
-		cand.RefID = refID
-		matched = append(matched, cand)
-	}
-	if len(matched) != 1 {
-		return MergedReviewPR{}, true, false
-	}
-	return matched[0], true, true
+	return boardcontract.MatchMergedReviewRequest(ctx, contextError, candidates)
 }
 
 func formatMergedReviewReason(pr MergedReviewPR) string {

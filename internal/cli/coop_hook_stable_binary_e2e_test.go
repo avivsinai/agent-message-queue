@@ -20,16 +20,14 @@ func TestCoopHooksUseStableLinkWhenStartedFromCellarImage(t *testing.T) {
 	if err := os.Mkdir(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	repo, err := cliTestRepoRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
 	cellar := filepath.Join(root, "Cellar", "amq", "9.9.9", "bin")
 	if err := os.MkdirAll(cellar, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	image := filepath.Join(cellar, "amq")
-	buildTestAMQ(t, repo, image)
+	if err := os.Link(sharedTestAMQ(t), image); err != nil {
+		t.Fatal(err)
+	}
 	bin := filepath.Join(root, "bin")
 	if err := os.Mkdir(bin, 0o700); err != nil {
 		t.Fatal(err)

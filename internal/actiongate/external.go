@@ -4,17 +4,16 @@ import (
 	"fmt"
 	"time"
 
-	"fiatjaf.com/nostr"
-
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
+	"github.com/avivsinai/agent-message-queue/internal/remote/buzzevent"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
 
 // ExternalApprovalVerifier checks the enrolled pairing behind an already
 // signature-verified owner event. Implementations must reject a body-signed
 // event, a different owner, and an expired pairing at any supplied time.
-type ExternalApprovalVerifier func(request Request, dialogRequest dialog.Request, event nostr.Event, receivedAt, now time.Time) error
+type ExternalApprovalVerifier func(request Request, dialogRequest dialog.Request, event buzzevent.Event, receivedAt, now time.Time) error
 
 // refuseExternal records why a matched external retry did not execute. Proof
 // failures do not resolve the request or consume an execution reservation.
