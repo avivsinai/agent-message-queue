@@ -317,7 +317,7 @@ function draft(){return {name:"example-team",mission:"Mission"};}
 function issue(){return "";}
 function attempt(){return null;}
 function readStore(){return {attempts:[]};}
-function writeStore(){}
+function syncDraft(){}
 ` + blocks + `
 update(true);
 if (prepared !== null || !panel.hidden) throw new Error("change retained the old Preview");
@@ -476,7 +476,7 @@ if (!leadModel.children.length || leadModel.children[0].value !== "" || !leadMod
 func TestNewTeamInitializationFailureIsContained(t *testing.T) {
 	// PR #2816 review: a New team initialization exception prevented all later
 	// Inbox, signoff, and answer event wiring from running.
-	block := pageScriptBlock(t, "  try { initializeNewTeam(); } catch", "\n\n  if (!live)")
+	block := pageScriptBlock(t, "  function startNewTeam() {", "\n\n  if (!live)")
 	program := `
 var document={querySelector:function(){return {textContent:"",classList:{toggle:function(){}}};}};
 function initializeNewTeam() { throw new Error("broken New team fixture"); }
@@ -598,7 +598,7 @@ function issue() { return ""; }
 function attempt() { return {id:actionID,uncertain:savedUncertain}; }
 function saveAttempt(value,id,uncertain) { savedUncertain=uncertain; }
 function readStore() { return {attempts:[]}; }
-function writeStore() {}
+function syncDraft() {}
 function showResult(text,error) { lastText=text;lastError=error; }
 function presentChoices(value,id,choices) {
   if (!Array.isArray(choices) || !choices.length || !choices[0].action_id) return false;
