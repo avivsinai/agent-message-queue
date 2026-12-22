@@ -234,24 +234,19 @@ func TestWorktreeCreationFinishesAfterCancellation(t *testing.T) {
 	script := `#!/bin/sh
 case " $* " in
 *"config --local "*) exit 1 ;;
-*"worktree list "*)
-  if [ -f "` + quoteWorktreeTestShell(release) + `" ]; then
-    printf 'worktree %s\0HEAD 1111111111111111111111111111111111111111\0branch refs/heads/main\0\0worktree %s\0HEAD 1111111111111111111111111111111111111111\0branch refs/heads/main\0\0' ` + root + " " + quoteWorktreeTestShell(filepath.Join(canonicalRepo, ".worktrees", "coder")) + `
-  else
-    printf 'worktree %s\0HEAD 1111111111111111111111111111111111111111\0branch refs/heads/main\0\0' ` + root + `
-  fi
-  ;;
+*"worktree list "*) printf 'worktree %s\0HEAD 1111111111111111111111111111111111111111\0branch refs/heads/main\0\0' ` + root + ` ;;
 *"rev-parse "*) printf '1111111111111111111111111111111111111111\n' ;;
 *"show -s "*) printf '2024-01-02T03:04:05Z\n' ;;
 *"check-ignore "*) exit 1 ;;
 *"worktree add "*)
   : > ` + quoteWorktreeTestShell(ready) + `
-  while [ ! -f ` + quoteWorktreeTestShell(release) + ` ]; do sleep 0.25; done &
-  releaser=$!
+  started=$(date +%s)
+  while [ ! -f ` + quoteWorktreeTestShell(release) + ` ]; do
+    if [ $(( $(date +%s) - started )) -ge 60 ]; then exit 1; fi
+    sleep 0.25
+  done
   sleep 0.25
   : > ` + quoteWorktreeTestShell(finished) + `
-  kill "$releaser" 2>/dev/null || :
-  wait "$releaser" 2>/dev/null || :
   ;;
 esac
 `
