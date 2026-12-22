@@ -310,8 +310,10 @@ func TestClaudeSubagentDoesNotReplaceIdentityFile(t *testing.T) {
 	child := filepath.Join(home, "projects/-work/session/subagents/agent-one.jsonl")
 	writeFile(t, parent, claudeUserRow("login", "org", "2026-12-06T11:50:00Z")+"\n"+claudeUsageRow("parent", "2026-12-06T11:51:00Z", 100))
 	tool := `{"type":"user","sessionId":"session","cwd":"/work","accountUuid":"child-login","organizationUuid":"org","version":"2.1.267","timestamp":"2026-12-06T11:53:00Z","isSidechain":true,"message":{"content":[{"type":"tool_result","tool_use_id":"t"}]}}`
+	workflowChild := filepath.Join(home, "projects/-work/session/subagents/workflows/review/agent-two.jsonl")
 	writeFile(t, child, tool)
-	for _, p := range []string{parent, child} {
+	writeFile(t, workflowChild, tool)
+	for _, p := range []string{parent, child, workflowChild} {
 		if err := os.Chtimes(p, now, now); err != nil {
 			t.Fatal(err)
 		}
@@ -329,6 +331,48 @@ func TestClaudeSubagentDoesNotReplaceIdentityFile(t *testing.T) {
 			t.Fatalf("FilePath=%q want parent %q", s.FilePath, parent)
 		}
 	}
+}
+
+// agent-message-queue-fo8i: workflow children belong to the same parent once.
+func TestClaudeWorkflowSubagentCountsExactlyOnce(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	home := t.TempDir()
+	dir := filepath.Join(home, "projects", "-work", "session")
+	paths := []string{
+		filepath.Join(home, "projects", "-work", "session.jsonl"),
+		filepath.Join(dir, "subagents", "agent-direct.jsonl"),
+		filepath.Join(dir, "subagents", "workflows", "review", "agent-workflow.jsonl"),
+	}
+	for i, path := range paths {
+		id := "response-" + strconv.Itoa(i)
+		input := int64(10 * (i + 1))
+		if i == 2 {
+			// Copy the parent response exactly: it must not add or replace spend.
+			id, input = "response-0", 10
+		}
+		lines := []string{claudeUserRow("login", "org", "2026-12-06T11:50:00Z"), claudeUsageRow(id, "2026-12-06T11:51:00Z", input)}
+		if i == 2 {
+			lines = append(lines, claudeUsageRow("workflow-only", "2026-12-06T11:52:00Z", 30))
+		}
+		writeFile(t, path, lines...)
+		if err := os.Chtimes(path, now, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := Config{Homes: map[string][]string{Claude: {home}}}
+	reader := &Reader{claude: map[string]transcript[claudeFile]{}}
+	clock := func() time.Time { return now.Add(2 * time.Second) }
+	for pass := 0; pass < 2; pass++ {
+		a := readWithCheckpoints(cfg, now, []string{"/work"}, nil, clock, reader).Accounts[0]
+		if a.Read != 3 || a.Files != 3 || len(a.Sessions) != 1 || a.Sessions[0].ID != "session" {
+			t.Fatalf("pass %d read %d/%d files, sessions %+v", pass, a.Read, a.Files, a.Sessions)
+		}
+		counts, _ := a.Sessions[0].Totals(now.Add(-span), now)
+		if counts.In != 60 {
+			t.Fatalf("pass %d input = %d, want parent+direct+workflow = 60", pass, counts.In)
+		}
+	}
+
 }
 
 // agent-message-queue-jx7u: a child names its parent session, never its own owner.
