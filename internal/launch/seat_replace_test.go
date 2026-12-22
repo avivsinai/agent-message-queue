@@ -635,10 +635,16 @@ func TestReplaceSeatOrdinaryStateChangeKeepsReason(t *testing.T) {
 	}
 }
 
-// Review finding: live Pi model replacement had no native conditional-stop
-// path even though the existing close command already proved that path.
+// Review finding: PR #2818 review: model replacement omitted StopLive, so
+// the merged planner could not stop the live Pi seat.
 func TestReplaceSeatModelStopPlansNativePiShutdown(t *testing.T) {
 	testReplaceSeatModelStopNativePi(t, "")
+}
+
+// Review finding: PR #2818 review: tmux can report the old pane alive once
+// after the native stop succeeds, so one read returned stop_indeterminate.
+func TestReplaceSeatModelStopWaitsForPaneExit(t *testing.T) {
+	testReplaceSeatModelStopNativePi(t, "delayed")
 }
 
 // Review finding: a wake-retirement failure after native shutdown left the old
@@ -735,18 +741,33 @@ func testReplaceSeatModelStopNativePi(t *testing.T, mode string) *seatReplaceFix
 	}
 	f.req.PlanStopSeats = func(request StopSeatsRequest) (StopSeatPlan, string, string, error) {
 		planned = true
+		if !request.StopLive || !request.ModelOnlyReplacement {
+			t.Fatalf("native stop request = %+v", request)
+		}
 		request.Targets[0].StopState = "still_running"
 		request.Targets[0].StopSeam = "pi_bridge_shutdown"
 		return removeStopSeatPlan{apply: func(targets []LayoutCloseTarget, _ func() error) (string, string, error) {
 			stopped = true
 			targets[0].StopState, targets[0].WakeState = "stopped", "retired"
-			pane := f.panes["%11"]
-			pane.dead, pane.deadTime, pane.panePID = true, "12345", 0
-			inspectProcess = func(pid int) processInfo {
-				if pid == 2147483645 {
-					return processInfo{PID: pid, Running: false}
+			markPaneDead := func() {
+				pane := f.panes["%11"]
+				pane.dead, pane.deadTime, pane.panePID = true, "12345", 0
+				inspectProcess = func(pid int) processInfo {
+					if pid == 2147483645 {
+						return processInfo{PID: pid, Running: false}
+					}
+					return previousInspect(pid)
 				}
-				return previousInspect(pid)
+			}
+			if mode == "delayed" {
+				previousSleep := f.backend.sleep
+				f.backend.sleep = func(context.Context, time.Duration) error {
+					f.backend.sleep = previousSleep
+					markPaneDead()
+					return nil
+				}
+			} else {
+				markPaneDead()
 			}
 			if mode == "wake" {
 				targets[0].WakeState = "unknown"

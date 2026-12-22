@@ -40,9 +40,9 @@ type StopSeatsRequest struct {
 	// ModelOnlyReplacement requires a bridge-owned wake so no external
 	// injector can write to the provider while native shutdown is in flight.
 	ModelOnlyReplacement bool
-	// StopLive lets the plan stop a verified live pi seat. Only a layout close
-	// sets it. Seat replace and remove prove the exit themselves, and the
-	// handle's current ticket may already name their new live seat.
+	// StopLive lets the plan stop a verified live Pi seat. Layout close and
+	// native model replacement set it. Other replacement and removal paths
+	// prove the exit themselves; the current ticket may name their new seat.
 	StopLive bool
 }
 

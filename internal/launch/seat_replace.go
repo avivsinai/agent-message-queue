@@ -823,6 +823,7 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		stopPlan, stopHandle, stopReason, err = req.PlanStopSeats(StopSeatsRequest{
 			Root: req.Root, Binding: binding, Targets: stopTargets, DryRun: req.DryRun, Wait: stopWait,
 			ModelOnlyReplacement: req.nativeModelStop(priorTicket),
+			StopLive:             req.nativeModelStop(priorTicket),
 		})
 		r.Target.StopSeam = stopTargets[0].StopSeam
 		if r.Target.StopSeam == "" {
@@ -951,10 +952,20 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 			return r
 		}
 		if req.nativeModelStop(priorTicket) {
-			view, viewErr = tmuxBackend.seatView(req.Context, paneID)
-			if viewErr != nil || !view.dead || view.handle != req.Handle || view.layout != binding.LaunchNonce || strconv.Itoa(view.serverPID) != parseTmuxEpoch(binding) {
-				r.refuse("stop_indeterminate", fmt.Sprintf("native stop for %s did not prove the retained pane exited", req.Handle))
-				return r
+			timing := backendTiming{sleep: tmuxBackend.sleep}
+			for {
+				view, viewErr = tmuxBackend.seatView(stopCtx, paneID)
+				if viewErr == nil && (view.handle != req.Handle || view.layout != binding.LaunchNonce || strconv.Itoa(view.serverPID) != parseTmuxEpoch(binding)) {
+					r.refuse("stop_indeterminate", fmt.Sprintf("native stop for %s did not prove the retained pane exited", req.Handle))
+					return r
+				}
+				if viewErr == nil && view.dead {
+					break
+				}
+				if timing.doSleep(stopCtx, stopVacancyPoll) != nil {
+					r.refuse("stop_indeterminate", fmt.Sprintf("native stop for %s did not prove the retained pane exited", req.Handle))
+					return r
+				}
 			}
 			for _, holder := range []*HolderIdentity{priorTicket.SeatExecHolder(), priorTicket.ProviderProcess} {
 				if holder != nil {
