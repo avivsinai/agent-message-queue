@@ -173,6 +173,13 @@ func validateCodexNamingTarget(target codexNamingTarget) (bool, error) {
 	}
 	base := strings.ToLower(filepath.Base(executable))
 	if base != "node" && base != "nodejs" {
+		proven, npmErr := codexNPMExecveTarget(target, actualID)
+		if npmErr != nil {
+			return false, fmt.Errorf("spawned process executable %q is not the pinned Codex binary: %w", executable, npmErr)
+		}
+		if proven {
+			return true, nil
+		}
 		return false, fmt.Errorf("spawned process executable %q is not the pinned Codex binary", executable)
 	}
 	args, err := launch.ProcessArgs(target.PID)
@@ -192,6 +199,90 @@ func validateCodexNamingTarget(target codexNamingTarget) (bool, error) {
 		}
 	}
 	return false, errors.New("codex Node launcher does not contain the pinned executable path")
+}
+
+// codex.js replaces Node with the native executable selected by its package
+// resolution when process.execve is available. No other native path proves
+// that the running process is the pinned launcher.
+func codexNPMExecveTarget(target codexNamingTarget, actualID codexFileIdentity) (bool, error) {
+	launcher, err := filepath.EvalSymlinks(target.ProviderBinary)
+	if err != nil {
+		return false, fmt.Errorf("resolve npm Codex launcher: %w", err)
+	}
+	if filepath.Base(launcher) != "codex.js" || filepath.Base(filepath.Dir(launcher)) != "bin" {
+		return false, nil
+	}
+	launcherID, err := fileIdentity(launcher)
+	if err != nil {
+		return false, fmt.Errorf("inspect npm Codex launcher: %w", err)
+	}
+	if launcherID != target.ProviderIdentity {
+		return false, errors.New("npm Codex launcher identity changed")
+	}
+
+	packageRoot := filepath.Dir(filepath.Dir(launcher))
+	manifestData, err := os.ReadFile(filepath.Join(packageRoot, "package.json"))
+	if err != nil {
+		return false, fmt.Errorf("read npm Codex package: %w", err)
+	}
+	var manifest struct {
+		Name string `json:"name"`
+		Bin  struct {
+			Codex string `json:"codex"`
+		} `json:"bin"`
+	}
+	if err := json.Unmarshal(manifestData, &manifest); err != nil {
+		return false, fmt.Errorf("decode npm Codex package: %w", err)
+	}
+	if manifest.Name != "@openai/codex" || manifest.Bin.Codex != "bin/codex.js" {
+		return false, nil
+	}
+
+	var triple, platformPackage string
+	switch runtime.GOOS + "/" + runtime.GOARCH {
+	case "darwin/amd64":
+		triple, platformPackage = "x86_64-apple-darwin", "codex-darwin-x64"
+	case "darwin/arm64":
+		triple, platformPackage = "aarch64-apple-darwin", "codex-darwin-arm64"
+	case "linux/amd64":
+		triple, platformPackage = "x86_64-unknown-linux-musl", "codex-linux-x64"
+	case "linux/arm64":
+		triple, platformPackage = "aarch64-unknown-linux-musl", "codex-linux-arm64"
+	default:
+		return false, nil
+	}
+
+	// createRequire(codex.js).resolve searches ancestor node_modules folders.
+	// A resolved platform package selects its vendor tree even when its native
+	// binary is missing; codex.js does not use the main-package fallback then.
+	vendorRoot := filepath.Join(packageRoot, "vendor")
+	for dir := filepath.Dir(launcher); ; dir = filepath.Dir(dir) {
+		if filepath.Base(dir) != "node_modules" {
+			platformManifest := filepath.Join(dir, "node_modules", "@openai", platformPackage, "package.json")
+			resolved, resolveErr := filepath.EvalSymlinks(platformManifest)
+			if resolveErr == nil {
+				vendorRoot = filepath.Join(filepath.Dir(resolved), "vendor")
+				break
+			}
+			if !errors.Is(resolveErr, os.ErrNotExist) {
+				return false, fmt.Errorf("resolve Codex platform package: %w", resolveErr)
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+	}
+
+	expected, err := filepath.EvalSymlinks(filepath.Join(vendorRoot, triple, "bin", "codex"))
+	if err != nil {
+		return false, fmt.Errorf("resolve npm Codex native binary: %w", err)
+	}
+	expectedID, err := fileIdentity(expected)
+	if err != nil {
+		return false, fmt.Errorf("inspect npm Codex native binary: %w", err)
+	}
+	return actualID == expectedID, nil
 }
 
 func locateCodexProcessThread(ctx context.Context, target codexNamingTarget) (codexProcessThread, error) {
