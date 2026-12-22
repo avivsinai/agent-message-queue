@@ -306,7 +306,9 @@ bridge. The bridge refuses a busy turn, a nonempty editor, an open extension
 prompt, a changed session generation, or an expired request without stopping
 the seat. Its dialog check covers only extension `ctx.ui` select, confirm,
 input, and editor prompts; built-in pi selectors hold no session work and are
-not refusal reasons. Other live providers remain refused until they expose a
+not refusal reasons. A live pi seat is stopped only in tmux or Rex, and only
+when the launch recorded its process, as it does with `recover_exited_seats`;
+otherwise it stays refused. Other live providers remain refused until they expose a
 native conditional stop seam. `--wait` is one absolute deadline for wake
 retirement, stop dispatch, exit observation, and owner-bound wake recovery.
 AMQ closes the layout and releases the binding only after every seat has

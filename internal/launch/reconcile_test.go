@@ -749,7 +749,7 @@ func TestReconcileOnLiveKeepJoinWritesTicketsUnderLeaseNonce(t *testing.T) {
 	// refused the joined seat because its ticket named only its own launch.
 	joined := ResourceIdentity{OpaqueID: tmuxPaneResource("%2"), Agent: "codex"}
 	target := LayoutCloseTarget{Handle: "codex", Resource: joined.OpaqueID}
-	if reason, err := (LayoutCloseRequest{Root: req.Root}).checkSeat(published, target); err != nil {
+	if reason, err := (LayoutCloseRequest{Root: req.Root}).checkSeat(published, target, false); err != nil {
 		t.Fatalf("close joined seat = %s, %v", reason, err)
 	}
 	if err := validateSeatTicketForBinding(req.Root, published, joined, ticket); err != nil {

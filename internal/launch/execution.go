@@ -2180,6 +2180,26 @@ func canonicalOrRaw(path string) string {
 	return filepath.Clean(value)
 }
 
+// SeatProcessState reports whether the processes that the ticket recorded for
+// its seat still run: LeaseMissing when it recorded none, LeaseStale only when
+// every one is proven gone.
+func (t ExecutionTicket) SeatProcessState() (LeaseState, string) {
+	result, why := LeaseMissing, "the launch recorded no process for this seat"
+	for _, holder := range []*HolderIdentity{t.SeatExecHolder(), t.ProviderProcess} {
+		if holder == nil {
+			continue
+		}
+		state, reason := InspectHolder(*holder)
+		if state != LeaseStale && state != LeaseValid {
+			return LeaseUnverified, reason
+		}
+		if state == LeaseValid || result == LeaseMissing {
+			result, why = state, reason
+		}
+	}
+	return result, why
+}
+
 // SeatExecHolder is the process that execs the provider in this managed terminal.
 func (t ExecutionTicket) SeatExecHolder() *HolderIdentity {
 	if seat := t.seatExecution(); seat != nil {

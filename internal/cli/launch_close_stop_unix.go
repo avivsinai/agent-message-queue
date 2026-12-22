@@ -24,12 +24,16 @@ const (
 	closeStopWakeNone closeStopWakeKind = iota
 	closeStopWakeRetireInjectVia
 	closeStopWakeRecoverStaleOwner
+	// closeStopWakeEndsWithSeat is the terminal wake that amq launch starts for
+	// the seat. It ends itself when the seat's process exits; AMQ only observes
+	// that and never signals it.
+	closeStopWakeEndsWithSeat
 )
 
 type closeStopWakeItem struct {
 	index                int
 	handle               string
-	holder               launch.HolderIdentity
+	holder               launch.HolderIdentity // set only for a live seat to stop
 	kind                 closeStopWakeKind
 	expectedLockPresent  bool
 	expectedGen          string
@@ -48,6 +52,19 @@ type closeStopPlan struct {
 var stopPiSeat = func(ctx context.Context, root, handle string, deadline time.Time) (string, error) {
 	result := remotePi.Shutdown(ctx, root, handle, deadline)
 	return result.Reason, result.Err
+}
+
+// preflightPiSeat reads the refusals that the bridge already publishes and
+// proves that the bridge belongs to the seat process. It sends nothing.
+var preflightPiSeat = func(root, handle string, holder launch.HolderIdentity) (string, error) {
+	pid, result := remotePi.ShutdownPreflight(root, handle)
+	if result.Reason != "" {
+		return result.Reason, result.Err
+	}
+	if !launch.ProcessRunsUnder(pid, holder) {
+		return "seat_ownership_unverified", fmt.Errorf("the live pi bridge for %s does not run under the seat process that the launch recorded", handle)
+	}
+	return "", nil
 }
 
 func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, string, string, error) {
@@ -91,17 +108,50 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 			if ticket == nil {
 				return nil, record.Me, "seat_ownership_unverified", fmt.Errorf("live process for %s has no matching launch execution ticket (%s)", record.Me, why)
 			}
-			if ticket.Provider != launch.PiProvider {
+			if ticket.Provider != launch.PiProvider || !req.StopLive {
 				return nil, record.Me, launch.StopLiveSeatReason(ticket.Provider), fmt.Errorf("live %s seat %s has no native conditional stop seam yet (%s); exit it gracefully, then retry", ticket.Provider, record.Me, why)
 			}
 			if holder := ticket.SeatExecHolder(); holder == nil || *holder != record.Holder {
 				return nil, record.Me, "seat_ownership_unverified", fmt.Errorf("live pi seat %s does not match its launch execution holder", record.Me)
 			}
-			req.Targets[idx].StopSeam = "pi_bridge_shutdown"
-			req.Targets[idx].StopState = "still_running"
 		default:
 			req.Targets[idx].StopState = "unknown"
 			return nil, record.Me, "seat_ownership_unverified", fmt.Errorf("process state for %s could not be verified (%s)", record.Me, why)
+		}
+	}
+
+	// The ticket is the launch's own record of the seat process. coop exec
+	// publishes no exec identity for pi, so the records above cannot prove that
+	// a pi seat exited. StopState stays as the caller set it when nothing was
+	// recorded: only the terminal can then prove the exit.
+	live := make(map[string]launch.HolderIdentity)
+	for i := range req.Targets {
+		t := &req.Targets[i]
+		ticket := tickets[t.Handle]
+		if ticket == nil || !req.StopLive {
+			continue
+		}
+		switch state, why := ticket.SeatProcessState(); state {
+		case launch.LeaseMissing:
+		case launch.LeaseStale:
+			t.StopState = "already_exited"
+		case launch.LeaseValid:
+			t.StopState = "still_running"
+			if ticket.Provider != launch.PiProvider {
+				return nil, t.Handle, launch.StopLiveSeatReason(ticket.Provider), fmt.Errorf("live %s seat %s has no native conditional stop seam yet (%s); exit it gracefully, then retry", ticket.Provider, t.Handle, why)
+			}
+			holder := ticket.SeatExecHolder()
+			if holder == nil {
+				return nil, t.Handle, "seat_ownership_unverified", fmt.Errorf("live pi seat %s has no recorded launch execution holder", t.Handle)
+			}
+			if state, why := launch.InspectHolder(*holder); state != launch.LeaseValid {
+				return nil, t.Handle, "seat_ownership_unverified", fmt.Errorf("live pi seat %s does not run under its launch execution holder (%s)", t.Handle, why)
+			}
+			t.StopSeam = launch.StopSeamPiBridge
+			live[t.Handle] = *holder
+		default:
+			t.StopState = "unknown"
+			return nil, t.Handle, "seat_ownership_unverified", fmt.Errorf("process state for %s could not be verified (%s)", t.Handle, why)
 		}
 	}
 
@@ -109,7 +159,7 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 	items := make([]closeStopWakeItem, 0, len(req.Targets))
 	for i := range req.Targets {
 		t := &req.Targets[i]
-		item, reason, err := classifyCloseStopWake(root, t.Handle, tickets[t.Handle])
+		item, reason, err := classifyCloseStopWake(root, t.Handle, tickets[t.Handle], live[t.Handle].PID != 0)
 		if err != nil {
 			switch reason {
 			case "stop_preconditions_unproven", "stop_unsupported_provider":
@@ -123,20 +173,7 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 			return nil, t.Handle, reason, err
 		}
 		item.index = i
-		if ticket := tickets[t.Handle]; ticket != nil {
-			if holder := ticket.SeatExecHolder(); holder != nil {
-				item.holder = *holder
-			}
-		}
-		if t.StopState != "still_running" {
-			t.StopState = "already_exited"
-		}
-		if t.StopState == "still_running" && req.DryRun {
-			t.StopState = "would_stop"
-			t.WakeState = "would_recover_after_exit"
-			items = append(items, item)
-			continue
-		}
+		item.holder = live[t.Handle]
 		switch item.kind {
 		case closeStopWakeNone:
 			t.WakeState = "none"
@@ -152,8 +189,35 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 			} else {
 				t.WakeState = "still_active"
 			}
+		case closeStopWakeEndsWithSeat:
+			t.WakeState = "still_active"
 		}
 		items = append(items, item)
+	}
+	// Ask every live seat's bridge before any seat stops, so a refusal that is
+	// already visible leaves the whole layout running.
+	for _, item := range items {
+		if item.holder.PID == 0 {
+			continue
+		}
+		if reason, err := preflightPiSeat(root, item.handle, item.holder); reason != "" {
+			return nil, item.handle, reason, err
+		}
+	}
+	if req.DryRun {
+		for _, item := range items {
+			if item.holder.PID == 0 {
+				continue
+			}
+			t := &req.Targets[item.index]
+			t.StopState = "would_stop"
+			switch item.kind {
+			case closeStopWakeEndsWithSeat:
+				t.WakeState = "would_exit_with_seat"
+			case closeStopWakeRecoverStaleOwner:
+				t.WakeState = "would_recover_after_exit"
+			}
+		}
 	}
 	return &closeStopPlan{root: root, items: items}, "", "", nil
 }
@@ -162,10 +226,16 @@ func (p *closeStopPlan) Apply(
 	ctx context.Context,
 	targets []launch.LayoutCloseTarget,
 	checkState func() error,
-) (string, string, error) {
+) (handle, reason string, err error) {
 	if p == nil {
 		return "", "", nil
 	}
+	asked := -1 // the seat that was last asked to stop
+	defer func() {
+		if err != nil {
+			p.reportSeatStates(targets, asked)
+		}
+	}()
 	for _, item := range p.items {
 		if ctx != nil && ctx.Err() != nil {
 			if item.kind != closeStopWakeNone {
@@ -178,19 +248,22 @@ func (p *closeStopPlan) Apply(
 				return item.handle, "launch_state_changed", err
 			}
 		}
-		if targets[item.index].StopState == "still_running" {
+		if item.holder.PID != 0 {
 			deadline := time.Now().Add(launch.DefaultCloseStopWait)
 			if ctx != nil {
 				if d, ok := ctx.Deadline(); ok {
 					deadline = d
 				}
 			}
+			if reason, err := preflightPiSeat(p.root, item.handle, item.holder); reason != "" {
+				return item.handle, reason, err
+			}
+			asked = item.index
 			reason, err := stopPiSeat(ctx, p.root, item.handle, deadline)
 			if err != nil || reason != "" {
 				if err == nil {
 					err = fmt.Errorf("pi bridge refused shutdown for %s (%s)", item.handle, reason)
 				}
-				targets[item.index].StopState = "still_running"
 				return item.handle, reason, err
 			}
 			for {
@@ -278,9 +351,74 @@ func (p *closeStopPlan) Apply(
 				return item.handle, "wake_retire_failed", err
 			}
 			targets[item.index].WakeState = "recovered"
+		case closeStopWakeEndsWithSeat:
+			if reason, err := p.waitWakeEnd(ctx, item, targets); err != nil {
+				return item.handle, reason, err
+			}
 		}
 	}
 	return "", "", nil
+}
+
+// waitWakeEnd observes the exit of a wake that ends with its seat.
+func (p *closeStopPlan) waitWakeEnd(ctx context.Context, item closeStopWakeItem, targets []launch.LayoutCloseTarget) (string, error) {
+	for {
+		wake := inspectWakeLock(p.root, item.handle)
+		switch {
+		case !wake.Exists && wake.Status == wakeLockMissing:
+			targets[item.index].WakeState = "none"
+			return "", nil
+		case wake.Exists && wake.Lock.Generation != "" && wake.Lock.Generation != item.expectedGen:
+			targets[item.index].WakeState = "unknown"
+			return "wake_changed", fmt.Errorf("wake changed for %s after preflight; retry", item.handle)
+		case wake.Exists && wakeLockStaleFromProcessExamination(wake):
+			targets[item.index].WakeState = "none"
+			return "", nil
+		}
+		select {
+		case <-ctx.Done():
+			if wake.Status != wakeLockValid || !wake.IdentityConfirmed {
+				targets[item.index].WakeState = "unknown"
+			}
+			return "wake_unverified", fmt.Errorf("the wake for %s did not exit with its seat before the stop deadline; inspect amq wake check --me %s", item.handle, item.handle)
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+}
+
+// reportSeatStates reads every planned seat again after a stop that did not
+// finish, so each target names what its own process does now.
+func (p *closeStopPlan) reportSeatStates(targets []launch.LayoutCloseTarget, asked int) {
+	for _, item := range p.items {
+		t := &targets[item.index]
+		if item.holder.PID == 0 || t.StopState == "stopped" {
+			continue
+		}
+		switch state, _ := launch.InspectHolder(item.holder); state {
+		case launch.LeaseValid:
+			t.StopState = "still_running"
+		case launch.LeaseStale:
+			t.StopState = "already_exited"
+			if item.index == asked {
+				t.StopState = "stopped"
+			}
+		default:
+			t.StopState = "unknown"
+		}
+	}
+}
+
+// wakeEndsWithSeat reports whether a terminal wake names the live seat process
+// as its owner. Its lock carries the seat only as resume_owner.
+func wakeEndsWithSeat(lock wakeLock, handle string, ticket *launch.ExecutionTicket) bool {
+	if ticket == nil || ticket.Provider != launch.PiProvider || lock.ResumeSchema != wakelock.ResumeSchemaV2 || lock.ResumeOwner == nil {
+		return false
+	}
+	holder, owner := ticket.SeatExecHolder(), *lock.ResumeOwner
+	return holder != nil && wakelock.ValidateAuthoritativeOwner(owner) == nil &&
+		owner.PID == holder.PID && owner.ProcessStart == holder.ProcessStart &&
+		launch.CompareBootID(owner.BootID, holder.BootID) == launch.BootIDMatch &&
+		lock.Agent == handle && lock.Generation != ""
 }
 
 func wakeRetireDriftError(err error) bool {
@@ -294,7 +432,7 @@ func wakeRetireDriftError(err error) bool {
 		strings.Contains(msg, "disappeared before")
 }
 
-func classifyCloseStopWake(root, handle string, ticket *launch.ExecutionTicket) (closeStopWakeItem, string, error) {
+func classifyCloseStopWake(root, handle string, ticket *launch.ExecutionTicket, liveSeat bool) (closeStopWakeItem, string, error) {
 	wake := inspectWakeLock(root, handle)
 	if !wake.Exists && wake.Status == wakeLockMissing {
 		return closeStopWakeItem{handle: handle, kind: closeStopWakeNone, expectedLockPresent: false}, "", nil
@@ -372,6 +510,14 @@ func classifyCloseStopWake(root, handle string, ticket *launch.ExecutionTicket) 
 			return closeStopWakeItem{}, "wake_unverified", fmt.Errorf("wake process identity for %s is not confirmed; inspect amq wake check --me %s", handle, handle)
 		}
 		if wake.Lock.WakeMode != wakeTargetInjectVia {
+			if liveSeat && wakeEndsWithSeat(wake.Lock, handle, ticket) {
+				return closeStopWakeItem{handle: handle, kind: closeStopWakeEndsWithSeat, expectedGen: wake.Lock.Generation}, "", nil
+			}
+			if ticket != nil && wake.Lock.ResumeOwner != nil {
+				if state, why := ticket.SeatProcessState(); state == launch.LeaseMissing {
+					return closeStopWakeItem{}, "seat_ownership_unverified", fmt.Errorf("the terminal wake of seat %s is live, and %s; exit the seat, then retry", handle, why)
+				}
+			}
 			return closeStopWakeItem{}, "wake_retire_unsupported", fmt.Errorf("live raw wake for %s is owned by its terminal or supervisor", handle)
 		}
 		if wake.Lock.Generation == "" {

@@ -119,6 +119,32 @@ func TestShutdownExpiredRequestProducesNoTerminalProof(t *testing.T) {
 	}
 }
 
+// Review finding on PR 2818: a prompt that the heartbeat already reports must
+// refuse before any seat of the layout is asked to stop.
+func TestShutdownPreflightReportsOpenPromptWithoutRequest(t *testing.T) {
+	root := t.TempDir()
+	dir := bridgePath(root, "seat", piWire)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for prompts, want := range map[int]string{0: "", 1: "seat_waits_on_dialog"} {
+		data, err := json.Marshal(livenessRecord{Protocol: piWire.protocol, Live: true, PID: 42, Surface: "tui", OpenPrompts: prompts,
+			SessionGeneration: "4e357c5d-876b-453b-b521-cce00a49c6ad", BridgeRevision: ShutdownBridgeRevision})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "bridge.liveness"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if pid, got := ShutdownPreflight(root, "seat"); got.Reason != want || (want == "") != (pid == 42) {
+			t.Fatalf("%d prompts: pid=%d result=%+v", prompts, pid, got)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "requests")); !os.IsNotExist(err) {
+		t.Fatalf("preflight sent a request: %v", err)
+	}
+}
+
 func writeTestLiveness(t *testing.T, dir, generation string, revision int) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
