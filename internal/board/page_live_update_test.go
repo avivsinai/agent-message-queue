@@ -522,7 +522,7 @@ const nextDocument = {
   getElementById(id){if (id === "live-time") return time; return id === "content" ? {querySelector(){return null;}} : {replaceWith(){}};}
 };
 const currentContent = {querySelector(){return null;}};
-let detailPanel = {hidden:false, scrollTop:120, querySelector(s){return s === ".team-session" ? {id:"team-alpha"} : null;}};
+let detailPanel = {hidden:false, scrollTop:120, querySelector(s){return s === "[data-team-detail-body] > [id]" ? {id:"team-coordinator"} : null;}};
 let nextDetailPanel = null;
 const context = {
   document:{
@@ -551,19 +551,19 @@ const context = {
 };
 vm.createContext(context);
 vm.runInContext(SOURCE, context);
-nextDetailPanel = {hidden:false, scrollTop:0, querySelector(s){return s === ".team-session" ? {id:"team-alpha"} : null;}};
+nextDetailPanel = {hidden:false, scrollTop:0, querySelector(s){return s === "[data-team-detail-body] > [id]" ? {id:"team-coordinator"} : null;}};
 context.applyFreshPage({document:nextDocument, model:{generation:2, catalogue:[]}, views:[nextView]});
 assert.strictEqual(nextForm.replacement, oldForm, "the exact live dispatch form was not retained");
 assert.strictEqual(oldForm.dataset.actionId, "A-01234567-abcdef012345");
 assert.strictEqual(oldForm.dataset.draft, "saved-signature");
 assert.strictEqual(brief.value, "keep this brief");
-assert.strictEqual(detailPanel.scrollTop, 120, "same team did not keep its detail panel scroll offset");
+assert.strictEqual(detailPanel.scrollTop, 120, "same panel content did not keep its detail panel scroll offset");
 nextForm.replacement = null;
 nextForm.dataset.expect = "changed-assignment";
-nextDetailPanel = {hidden:false, scrollTop:0, querySelector(s){return s === ".team-session" ? {id:"team-beta"} : null;}};
+nextDetailPanel = {hidden:false, scrollTop:0, querySelector(s){return s === "[data-team-detail-body] > [id]" ? {id:"team-beta"} : null;}};
 context.applyFreshPage({document:nextDocument, model:{generation:3, catalogue:[]}, views:[nextView]});
 assert.strictEqual(nextForm.replacement, null, "a changed assignment retained an obsolete retry form");
-assert.strictEqual(detailPanel.scrollTop, 0, "a different team inherited the old detail panel scroll offset");
+assert.strictEqual(detailPanel.scrollTop, 0, "different panel content inherited the old detail panel scroll offset");
 `
 	runPageScript(t, harness, block)
 }
