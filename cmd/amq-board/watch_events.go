@@ -687,7 +687,7 @@ func (s *eventScheduler) await(ctx context.Context) int {
 			if s.floor != nil {
 				s.floor.passWithReadiness(ctx, s.run.held, nil, false, !s.timing.pending && !acquire)
 				lastFloor, interval = s.now(), watchFloorGap
-				// An idle floor pass allocates about 40 MB that no later work releases until the next slow pass.
+				// The heap that an idle floor pass frees would stay with the process until the next slow pass.
 				debug.FreeOSMemory()
 			}
 			s.nextFloor = now.Add(watchFloorGap)
