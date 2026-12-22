@@ -7,9 +7,18 @@
 //
 //   - claude-sessions: binds a Claude session key — the host application chat
 //     id (which survives /clear) or, without a host, the Claude session id —
-//     to an AMQ identity. Released records stay as tombstones.
-//   - codex-threads: binds a Codex thread id to an AMQ identity, with binding
-//     history under bindings/ and released tombstones under released/.
+//     to an AMQ identity under sessions/, with current/ recording the session
+//     that currently holds each (root identity, handle). A record whose
+//     session is no longer current for its handle is revoked; released records
+//     stay as tombstones.
+//   - codex-threads: binds a Codex thread id to an AMQ identity under
+//     threads/, with current/ recording the thread that currently holds each
+//     (root identity, handle), binding history under bindings/, and released
+//     tombstones under released/. Codex runs a thread's tool commands without
+//     any of the AM_* variables while exposing CODEX_THREAD_ID, so a command
+//     finds its identity here by that id. A record whose thread is no longer
+//     current for its handle is revoked (replaced by a later coop exec or join
+//     for the same handle).
 //   - exec-records: records the pid and start identity of each harness process
 //     that amq coop exec replaced itself with, so a reader can join harness-
 //     owned per-process state (such as Claude Code's sessions/<pid>.json) to
@@ -179,7 +188,9 @@ func openStoreDir(layout storeLayout, create bool) (string, error) {
 }
 
 // syncStoreDirs makes the store directory, its parents, and optional
-// subdirectories durable on every publication.
+// subdirectories durable on every publication, not only when this call created
+// them: an earlier publication may have failed after mkdir, or another may
+// still be between its mkdir and its sync.
 func syncStoreDirs(dir string, subdirs []string, includeGrandparent bool) error {
 	dirs := make([]string, 0, len(subdirs)+3)
 	if includeGrandparent {
@@ -251,8 +262,6 @@ func legacyCurrentMarkerKey(rootID, me string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-// resolvedPath returns dir with symlinks resolved, or cleaned dir when it
-// cannot be resolved, so two spellings of one directory match.
 // resolvedPath returns dir with its symlinks resolved, or dir itself when it
 // cannot be resolved, so two spellings of one harness directory match (Codex
 // canonicalizes CODEX_HOME, and Claude config dirs may traverse symlinks).

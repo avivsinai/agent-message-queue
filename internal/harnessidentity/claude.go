@@ -300,6 +300,8 @@ func (r ClaudeRecord) check() error {
 	return nil
 }
 
+// claudeReadHolder returns the session named by the holder marker of key, or
+// "" when the marker is missing or names no valid session.
 func claudeReadHolder(dir, key string) (string, error) {
 	var cur claudeCurrentRecord
 	if _, err := readStrictJSON(claudeCurrentPath(dir, key), claudeLayout.maxBytes, ErrClaudeNone, &cur); err != nil {
@@ -314,10 +316,15 @@ func claudeReadHolder(dir, key string) (string, error) {
 	return cur.ClaudeSession, nil
 }
 
+// claudeWriteHolder makes session the holder of key; "" leaves the handle with
+// no holder.
 func claudeWriteHolder(dir, key, session string) error {
 	return writeStrictJSON(dir, claudeLayout.name, filepath.Join("current", key+".json"), claudeCurrentRecord{Schema: storeSchema, ClaudeSession: session}, "record the holder of the handle")
 }
 
+// claudeClearHolder overwrites the holder marker of r's handle with an empty
+// holder when it still names r's session; when the marker is missing or names
+// another session it does nothing.
 func claudeClearHolder(dir string, r ClaudeRecord) error {
 	key := currentMarkerKey(r.Root, r.RootID, r.Me)
 	holder, err := claudeReadHolder(dir, key)

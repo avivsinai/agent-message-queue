@@ -472,10 +472,15 @@ func readCodexThreadOf(dir, thread, codexHome string) (CodexRecord, error) {
 	return r, nil
 }
 
+// codexWriteCurrent makes thread the current thread of r's handle; "" leaves
+// the handle with no holder.
 func codexWriteCurrent(dir string, r CodexRecord, thread string) error {
 	return writeStrictJSON(dir, codexLayout.name, filepath.Join("current", currentMarkerKey(r.Root, r.RootID, r.Me)+".json"), codexCurrentRecord{Schema: storeSchema, Thread: thread}, "record the current Codex thread")
 }
 
+// codexClearCurrent leaves r's handle with no holder when its marker still
+// names r's thread; when the marker is missing or names another thread it does
+// nothing.
 func codexClearCurrent(dir string, r CodexRecord) error {
 	var cur codexCurrentRecord
 	if err := readCodexCurrent(dir, r, &cur); err != nil {
