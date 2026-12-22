@@ -28,9 +28,10 @@ const (
 // imports are kept apart: they count only for the package under check, never
 // for the packages it reaches.
 type importGraph struct {
-	deps  map[string][]string
-	tests map[string][]string
-	files []string // production Go source paths relative to the module root
+	deps    map[string][]string
+	extDeps map[string][]string
+	tests   map[string][]string
+	files   []string // production Go source paths relative to the module root
 }
 
 // TestOnlyAMQCommandLinksCLI keeps internal/cli a leaf of the amq binary:
@@ -90,6 +91,32 @@ func TestAMQCLIDoesNotLinkBoard(t *testing.T) {
 	}
 }
 
+// TestAMQCLIDoesNotImportNostrOrRelay keeps the non-relay command binaries free
+// of Nostr relay and WebSocket client stacks through module packages.
+func TestAMQCLIDoesNotImportNostrOrRelay(t *testing.T) {
+	graph := loadImportGraph(t)
+	for _, cmd := range []string{
+		"cmd/amq",
+		"cmd/amq-board",
+		"cmd/amq-acp",
+		"cmd/amq-zap",
+		"cmd/amq-keepalive",
+		"cmd/amq-bridge",
+		"cmd/amq-chatwatch",
+	} {
+		cmdPkg := module + "/" + cmd
+		for _, forbidden := range []string{
+			module + "/internal/relay",
+			"fiatjaf.com/nostr",
+			"github.com/coder/websocket",
+		} {
+			if chain := graph.prodChainToPrefix(cmdPkg, forbidden); chain != nil {
+				t.Errorf("%s reaches %s: %s", cmd, forbidden, strings.Join(chain, " -> "))
+			}
+		}
+	}
+}
+
 func loadImportGraph(t *testing.T) importGraph {
 	t.Helper()
 	// go test runs in the package directory, internal/archtest.
@@ -97,7 +124,11 @@ func loadImportGraph(t *testing.T) importGraph {
 	if err != nil {
 		t.Fatalf("resolve the module root: %v", err)
 	}
-	graph := importGraph{deps: map[string][]string{}, tests: map[string][]string{}}
+	graph := importGraph{
+		deps:    map[string][]string{},
+		extDeps: map[string][]string{},
+		tests:   map[string][]string{},
+	}
 	fset := token.NewFileSet()
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -142,6 +173,8 @@ func loadImportGraph(t *testing.T) importGraph {
 			}
 			if imp == module || strings.HasPrefix(imp, module+"/") {
 				target[pkg] = append(target[pkg], imp)
+			} else if !strings.HasSuffix(name, "_test.go") {
+				graph.extDeps[pkg] = append(graph.extDeps[pkg], imp)
 			}
 		}
 		return nil
@@ -216,6 +249,44 @@ func (g importGraph) prodChain(pkg, target string) []string {
 			}
 			parent[dep] = cur
 			if dep == target {
+				var chain []string
+				for at := dep; at != ""; at = parent[at] {
+					chain = append([]string{at}, chain...)
+				}
+				return chain
+			}
+			queue = append(queue, dep)
+		}
+	}
+	return nil
+}
+
+// prodChainToPrefix returns one production-only import path from pkg to a
+// module-local or third-party package matching prefix (exact or subpackage).
+func (g importGraph) prodChainToPrefix(pkg, prefix string) []string {
+	matches := func(imp string) bool {
+		return imp == prefix || strings.HasPrefix(imp, prefix+"/")
+	}
+	parent := map[string]string{pkg: ""}
+	queue := []string{pkg}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, imp := range g.extDeps[cur] {
+			if matches(imp) {
+				chain := []string{imp}
+				for at := cur; at != ""; at = parent[at] {
+					chain = append([]string{at}, chain...)
+				}
+				return chain
+			}
+		}
+		for _, dep := range g.deps[cur] {
+			if _, seen := parent[dep]; seen {
+				continue
+			}
+			parent[dep] = cur
+			if matches(dep) {
 				var chain []string
 				for at := dep; at != ""; at = parent[at] {
 					chain = append([]string{at}, chain...)

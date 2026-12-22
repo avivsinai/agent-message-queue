@@ -20,6 +20,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/bodykey"
+	"github.com/avivsinai/agent-message-queue/internal/remote/buzzevent"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 	"github.com/avivsinai/agent-message-queue/internal/remote/machinecred"
 )
@@ -787,7 +788,15 @@ func TestGateBypassPermissionModeRequestsExternalApproval(t *testing.T) {
 	if err := event.Sign(nostr.SecretKey{9}); err != nil {
 		t.Fatal(err)
 	}
-	if err := verify(requests[0], open[0], event, time.Now(), time.Now()); err != nil {
+	rawEvt, err := event.MarshalJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsedEvt, err := buzzevent.Parse(rawEvt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verify(requests[0], open[0], parsedEvt, time.Now(), time.Now()); err != nil {
 		t.Fatalf("signed published action did not verify: %v", err)
 	}
 	failure := strings.Replace(payload, `"hook_event_name":"PreToolUse"`, `"hook_event_name":"PostToolUseFailure"`, 1)
