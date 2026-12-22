@@ -143,6 +143,10 @@ if (title.textContent !== "alpha" || alpha.hidden || !beta.hidden || links[0].at
 }
 assert.strictEqual(links[2].href, "#team/alpha", "encoded top-level Teams link");
 assert.strictEqual(empty.hidden, true, "valid team hides notice");
+view.hidden = true;
+context.window.amqRestoreTeamChat(view);
+assert.ok(links.every(l => !l.attrs["aria-current"]), "hidden Teams view marks a link");
+view.hidden = false;
 assert.strictEqual(chartSelections.at(-1), "alpha", "valid team restores chart");
 articles.length = 0;
 context.window.location.hash = "";
