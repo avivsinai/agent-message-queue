@@ -13,6 +13,10 @@ syntax comes from the [generated CLI reference](cli.md).
   notification setup.
 - [Configuration](configuration.md) — where configuration lives, per-key
   precedence, and the hot-reload contract.
+- [One-way actions](one-way-actions.md) — policy rules and approval workflow
+  for irreversible tool calls.
+- [Permission learning](permission-learning.md) — sanitized permission-prompt
+  grouping and owner-consented `autoMode.allow` rules.
 - [Owner instruction evidence](owner-instructions.md) — configure native
   terminal capture, inspect immutable message provenance and lifecycle, and
   apply retention without changing instruction permission.
@@ -43,7 +47,7 @@ syntax comes from the [generated CLI reference](cli.md).
   [golden fixtures](../testdata/link/README.md).
 - [Board guide](../cmd/amq-board/README.md) — publish a fleet board, read its
   views, and run the owner's local corrections.
-- [Zap guide](../cmd/amq-zap/README.md#move-a-project-to-another-host) — move a queue and Git worktrees between hosts.
+- [Zap guide](../cmd/amq-zap/README.md#move-a-project-to-another-host) — move a queue and Git worktrees between hosts (see also [zap mutation sites](zap-mutation-sites.md)).
 - [Team records](../internal/team/README.md) — persist completed launch
   declarations for board team views.
 - [Chat watch companion](chat-watch.md) — deliver selected conversation
@@ -55,6 +59,7 @@ syntax comes from the [generated CLI reference](cli.md).
 
 ## Understand the design
 
+- **Architecture:** [factory layer boundaries](adr-factory-layer.md).
 - **Routing:** [session routing and guard decisions](session-routing.md#session-guard).
 - **Reviews:** [reviewer verdict field specification](review-verdict.md).
 - **Launch:** [recovery and ownership](launch-recovery.md).
@@ -78,7 +83,9 @@ syntax comes from the [generated CLI reference](cli.md).
 
 ## Contribute or configure an agent
 
-[Contributing](../CONTRIBUTING.md) covers development. [CLAUDE.md](../CLAUDE.md)
+[Contributing](../CONTRIBUTING.md) covers development, and
+[release procedures](release.md) cover tagging, signing, and Homebrew verification.
+[CLAUDE.md](../CLAUDE.md)
 contains repository-specific instructions for coding agents, not the public
 CLI manual. The published [AMQ skill](../skills/amq-cli/SKILL.md) teaches agents
 how to use AMQ; the [spec skill](../skills/amq-spec/SKILL.md) adds a collaborative

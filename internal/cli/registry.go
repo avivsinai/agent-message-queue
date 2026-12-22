@@ -39,7 +39,14 @@ func init() {
 	commands = []CommandInfo{
 		{Name: "init", Summary: "Initialize the queue root and agent mailboxes", Handler: runInit},
 		{Name: "setup", Summary: "Configure project launch and session defaults", Handler: runSetup},
-		{Name: "launch", Summary: "Launch or resume a configured AMQ session", Handler: runLaunch},
+		{
+			Name: "launch", Summary: "Launch or resume a configured AMQ session", Handler: runLaunch,
+			Children: []CommandInfo{
+				{Name: "close", Summary: "Close a vacant managed layout and release its binding"},
+				{Name: "resume", Summary: "Restore sessions after a proven host reboot"},
+				{Name: "seat", Summary: "Add, replace, or remove one seat of a running managed launch"},
+			},
+		},
 		{
 			Name: "team", Summary: "Record existing and managed teams", Handler: runTeam,
 			Children: []CommandInfo{
@@ -81,6 +88,7 @@ func init() {
 			Children: []CommandInfo{
 				{Name: "open", Summary: "List open review requests, questions, and todos"},
 				{Name: "list", Summary: "List retained thread IDs and message IDs"},
+				{Name: "settle", Summary: "Settle open requests older than a duration or resolved on the board"},
 			},
 		},
 		{Name: "trace", Summary: "Join current evidence for a message", Handler: runTrace},
@@ -160,10 +168,6 @@ func init() {
 			},
 		},
 		{Name: "upgrade", Summary: "Upgrade amq to the latest release", Handler: runUpgradeRegistry},
-		{
-			Name: "zap", Summary: "Move an environment to another host and back", Handler: runZap,
-			LongDescription: []string{"Run the amq-zap companion with the supplied arguments unchanged. Install the companion next to amq or on PATH."},
-		},
 		{Name: "env", Summary: "Output shell commands to set environment variables", Handler: runEnv},
 		{
 			Name:        "coop",

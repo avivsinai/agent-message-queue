@@ -7,7 +7,12 @@ import (
 	"runtime/debug"
 
 	"github.com/avivsinai/agent-message-queue/internal/cli"
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
+
+func init() {
+	zapfence.Register()
+}
 
 var version = "dev"
 

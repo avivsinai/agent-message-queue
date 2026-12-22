@@ -11,6 +11,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 )
 
+const noTokenUsageNote = "No token usage is recorded in this snapshot."
+
 // pageCost is the Cost view: the fleet's list-price sentence, the spend per
 // model and per seat over the longest window, and each account's limits.
 // Every figure is the text view's wording of the published usage view.
@@ -26,6 +28,7 @@ type pageCost struct {
 	Limits        []pageCostLimit
 	ModelsEmpty   string
 	SeatsEmpty    string
+	NoUsage       string
 	HasUsage      bool
 	WindowNotice  string
 	ProjectSource string
@@ -114,7 +117,7 @@ type pageLimitLine struct {
 }
 
 func buildCostPage(u *UsageView, now time.Time) pageCost {
-	p := pageCost{Window: windowName(usage.Window7d), Limits: accountLimitPages(u, now)}
+	p := pageCost{Window: windowName(usage.Window7d), Limits: accountLimitPages(u, now), NoUsage: noTokenUsageNote}
 	if u != nil && len(u.Fleet) > 0 {
 		p.Quotas = quotaItems(u.Accounts, now)
 	}
@@ -562,7 +565,7 @@ func fleetCostHeadline(u *UsageView, now time.Time) string {
 
 func fleetCostHeadlineWithoutQuota(u *UsageView) string {
 	if u == nil || len(u.Fleet) == 0 {
-		return "No token usage is recorded in this snapshot."
+		return ""
 	}
 	if splitsUsageKinds(u) {
 		var parts []string

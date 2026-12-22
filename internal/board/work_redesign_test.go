@@ -9,7 +9,7 @@ import (
 
 func TestWorkPanelsRetroAndRulesRenderRealData(t *testing.T) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
-	slot := now.AddDate(0, 0, -14)
+	slot := time.Date(2026, 12, 6, 6, 30, 0, 0, time.Local)
 	m := Model{GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(), RetroRunEnabled: true,
 		Historical: []Card{{ID: "done-1", Title: "Finished work"}},
 		Retro: &RetroScheduleData{LastSlot: &slot, RanAt: now, View: &RetroView{
@@ -28,7 +28,7 @@ func TestWorkPanelsRetroAndRulesRenderRealData(t *testing.T) {
 	for _, want := range []string{
 		`href="#work"`, `href="#work/done"`, `href="#work/retro"`,
 		`data-work-panel="board"`, `data-work-panel="done"`, `data-work-panel="retro"`,
-		"Your average wait", "5 min", "coder", "1 min / 2 min", "Next: due now.", ">2</strong> through AMQ", ">1</strong> left in chat",
+		"Your average wait", "5 min", "coder", "1 min / 2 min", "Next: due now.", "every Sunday at 06:30", "How the last week went", ">2</strong> through AMQ", ">1</strong> left in chat",
 		`data-retro-run`, "Tool permissions", "git push", "Rule written", "amq permissions forget p1",
 		`data-permission-filter="rule"`, `data-permission-filter="blocked"`,
 		// Review finding: PR #2767 review found raw Go time in Rules > Tool permissions.
@@ -50,6 +50,24 @@ func TestWorkPanelsRetroAndRulesRenderRealData(t *testing.T) {
 		if strings.Contains(html, `data-work-panel="`+panel+`" hidden`) {
 			t.Errorf("server hid Work %s without JavaScript", panel)
 		}
+	}
+	for _, test := range []struct {
+		name string
+		zone *time.Location
+		want string
+	}{
+		{name: "old Monday slot shows following Sunday", zone: time.UTC, want: "Dec 13, 06:30 UTC"},
+		// Review finding: PR #2806 review found that the next run was computed in the schedule zone but printed in the machine zone.
+		{name: "next run uses schedule zone", zone: time.FixedZone("JST", 9*3600), want: "Dec 13, 06:30 JST"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			slot := time.Date(2026, 12, 7, 6, 30, 0, 0, test.zone)
+			lastSlot := slot.UTC()
+			page := buildRetroPage(Model{Retro: &RetroScheduleData{LastSlot: &lastSlot}}, slot.Add(24*time.Hour), test.zone)
+			if page.Next != test.want {
+				t.Fatalf("Next = %q, want %q", page.Next, test.want)
+			}
+		})
 	}
 }
 
