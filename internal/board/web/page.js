@@ -751,7 +751,9 @@
     function readStore() {
       try {
         var value = JSON.parse(window.sessionStorage.getItem(key) || "{}");
-        return {working:value.draft || null, attempts:Array.isArray(value.attempts) ? value.attempts : []};
+        // An older version also saved its untouched defaults; only the owner's text makes that form a draft.
+        var older = value.working && (value.working.name || value.working.mission) ? value.working : null;
+        return {working:value.draft || older, attempts:Array.isArray(value.attempts) ? value.attempts : []};
       } catch (e) { return {working:null, attempts:[]}; }
     }
     function writeStore(working, attempts) {

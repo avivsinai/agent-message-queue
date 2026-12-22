@@ -164,8 +164,9 @@ const window = {location: {hash: "#inbox"}, sessionStorage: storage, localStorag
 const errors = [];
 let folderReads = 0, decision = "";
 // A saved form of an older release holds its defaults; it is not a draft.
-store["amq-board-ui:" + (JSON.parse(document.getElementById("model").textContent).dir || "") + ":newteam:v2"] =
-  JSON.stringify({working: {name: "", repository: "beta", mission: "", launcher: "tmux", seats: []}, attempts: []});
+const formKey = "amq-board-ui:" + (JSON.parse(document.getElementById("model").textContent).dir || "") + ":newteam:v2";
+const olderForm = (name, mission) => JSON.stringify({working: {name, repository: "beta", mission, launcher: "tmux", seats: []}, attempts: []});
+store[formKey] = olderForm("", "");
 function answer(url, options) {
   if (url === "pane.json") return Object.assign(JSON.parse(published().getElementById("model").textContent), {stale: false, published_age_seconds: 0});
   if (url !== "actions") { folderReads++; return {path: "~", parent: "", folders: [], repositories}; }
@@ -205,6 +206,12 @@ async function edited(what, edit, undo) {
   window.location.hash = "#new-team"; navigate.forEach(fn => fn()); await settle(); await settle();
   assert.strictEqual(folderReads, 1, "opening New team did not read its folders");
   assert.strictEqual(coders(), "claude-sonnet-example,claude-haiku-example");
+  for (const [name, mission] of [["payments", ""], ["", "Fix the cart."]]) {
+    store[formKey] = olderForm(name, mission);
+    assert.strictEqual(await publish(), true);
+    assert.deepStrictEqual([byId("newteam-name").value, byId("newteam-mission").value], [name, mission], "the owner's text in an older saved form was lost");
+    pick(byId("newteam-name"), ""); pick(byId("newteam-mission"), ""); pick(get('[data-new-team-repository="alpha"]'));
+  }
   await edited("name", () => pick(byId("newteam-name"), "payments"), () => pick(byId("newteam-name"), ""));
   await edited("folder", () => pick(get('[data-new-team-repository="beta"]')), () => pick(get('[data-new-team-repository="alpha"]')));
   await edited("provider", () => pick(byId("newteam-lead-harness"), "agy"),
