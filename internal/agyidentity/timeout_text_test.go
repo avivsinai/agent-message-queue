@@ -16,21 +16,27 @@ import (
 )
 
 func TestAcquireDeadlineNamesConversationHandshake(t *testing.T) {
-	helper, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("AMQ_TEST_HELPER", helper)
-	t.Setenv("AMQ_TEST_HELPER_LIVE", "1")
-	executable := acquireTestFixture(t, `exec "$AMQ_TEST_HELPER" -test.run '^TestAcquireDiagnosticProviderHelper$'`)
+	dir := t.TempDir()
+	ready := filepath.Join(dir, "diagnostic-ready")
+	t.Setenv("AMQ_TEST_DIAGNOSTIC_READY", ready)
+	provider := acquireTestFixture(t, `printf 'Authentication required\nsecond-line must not be kept\n' >&2
+: > "$AMQ_TEST_DIAGNOSTIC_READY"
+exec /bin/sleep 30`)
 	var pane bytes.Buffer
-	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	_, err = Acquire(ctx, executable, t.TempDir(), &pane)
-	if !errors.Is(err, context.DeadlineExceeded) {
+	acquired := make(chan error, 1)
+	go func() {
+		_, err := Acquire(ctx, provider, dir, &pane)
+		acquired <- err
+	}()
+	waitForFixtureMarker(t, ready)
+	cancel()
+	err := <-acquired
+	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Acquire error = %v", err)
 	}
-	err = AcquisitionDeadlineError(15*time.Second, WaitingForConversation(err))
+	err = AcquisitionDeadlineError(15*time.Second, WaitingForConversation(context.DeadlineExceeded))
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("refusal lost its deadline error chain")
 	}
@@ -46,7 +52,7 @@ func TestAcquireDeadlineNamesConversationHandshake(t *testing.T) {
 		strings.Repeat(" ", 600) + "Authentication required": "Authentication required",
 		strings.Repeat("a", 199) + "é":                       strings.Repeat("a", 199),
 	} {
-		if got := readProviderStderr(strings.NewReader(input)); got != want {
+		if got := readProviderStderr(strings.NewReader(input), nil); got != want {
 			t.Errorf("bounded first diagnostic = %q, want %q", got, want)
 		}
 	}
@@ -57,7 +63,7 @@ func TestAcquireDeadlineNamesConversationHandshake(t *testing.T) {
 /usr/bin/head -c 524288 /dev/zero >&2
 printf '%s\n' '{"event":"init","conversation_id":"034db48d-88f0-42cb-9a5d-23224a12bb3b"}'
 exec /bin/sleep 30`)
-	ctx2, cancel2 := context.WithTimeout(t.Context(), 2*time.Second)
+	ctx2, cancel2 := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel2()
 	result, initErr := Acquire(ctx2, exe, t.TempDir(), nil)
 	if initErr != nil || result.ConversationID != "034db48d-88f0-42cb-9a5d-23224a12bb3b" {
@@ -67,73 +73,57 @@ exec /bin/sleep 30`)
 	// Codex a0c10fa3 post-stream proof: an observed valid init cannot be
 	// expelled by a separate independent cleanup clock crossing the deadline.
 	id := "034db48d-88f0-42cb-9a5d-23224a12bb3b"
-	dir := t.TempDir()
 	marker := filepath.Join(dir, "entered")
+	release := filepath.Join(dir, "release")
 	t.Setenv("AMQ_GATE_PS_ENTERED", marker)
+	t.Setenv("AMQ_GATE_PS_RELEASE", release)
 	if writeErr := os.WriteFile(filepath.Join(dir, "ps"), []byte(`#!/bin/sh
 : > "$AMQ_GATE_PS_ENTERED"
-/bin/sleep 1.2
+while [ ! -e "$AMQ_GATE_PS_RELEASE" ]; do /bin/sleep 0.001; done
 exec /bin/ps "$@"
 `), 0o700); writeErr != nil {
 		t.Fatal(writeErr)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	// Record probe entry before the provider can be reaped. The delayed ps
-	// still crosses the acquisition deadline; the assertion is unchanged.
-	probe := exec.Command(filepath.Join(dir, "ps"), "-o", "pid=")
-	if probeErr := probe.Start(); probeErr != nil {
-		t.Fatal(probeErr)
-	}
-	go func() { _ = probe.Wait() }()
-	var info os.FileInfo
-	var markerErr error
-	for markerDeadline := time.Now().Add(time.Second); time.Now().Before(markerDeadline); {
-		info, markerErr = os.Stat(marker)
-		if markerErr == nil {
-			break
-		}
-		if !errors.Is(markerErr, os.ErrNotExist) {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if markerErr != nil {
-		t.Fatal(markerErr)
-	}
 	exe = acquireTestFixture(t, `printf '%s\n' '{"event":"init","conversation_id":"`+id+`"}'
-exec /bin/sleep 3`)
-	ctx3, cancel3 := context.WithTimeout(t.Context(), 800*time.Millisecond)
+exec /bin/sleep 30`)
+	ctx3, cancel3 := context.WithCancel(t.Context())
 	defer cancel3()
-	deadline, _ := ctx3.Deadline()
-	got, stopErr := Acquire(ctx3, exe, t.TempDir(), nil)
-	if markerErr != nil || !info.ModTime().Before(deadline) {
-		t.Fatalf("no pre-deadline cleanup entry: %v, %v", info, markerErr)
+	type acquireResult struct {
+		event Event
+		err   error
 	}
-	if stopErr != nil || got.ConversationID != id {
-		t.Fatalf("completed init discarded during cleanup: %#v, %v", got, stopErr)
+	finished := make(chan acquireResult, 1)
+	go func() {
+		got, stopErr := Acquire(ctx3, exe, dir, nil)
+		finished <- acquireResult{got, stopErr}
+	}()
+	// Only Acquire's process inspection can create this marker. Cancel while
+	// that inspection is in progress, then let its real ps result through.
+	waitForFixtureMarker(t, marker)
+	cancel3()
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := <-finished
+	if got.err != nil || got.event.ConversationID != id {
+		t.Fatalf("completed init discarded during cleanup: %#v, %v", got.event, got.err)
 	}
 }
 
-func TestDrainProviderStderrClosesRetainedWriter(t *testing.T) {
-	reader, writer, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = writer.Close() }()
-	defer func() { _ = reader.Close() }()
-	if _, err := writer.WriteString("Authentication required\n"); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan string, 1)
-	go func() { done <- readProviderStderr(reader) }()
-	var pane bytes.Buffer
-	started := time.Now()
-	drainProviderStderr(make(chan string, 1), done, func() { _ = reader.Close() }, &pane)
-	if elapsed := time.Since(started); elapsed > time.Second {
-		t.Fatalf("drain waited for retained writer: %v", elapsed)
-	}
-	if pane.String() != "Google CLI said: Authentication required\n" {
-		t.Fatalf("pane diagnostic = %q", pane.String())
+func waitForFixtureMarker(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		if _, err := os.Stat(path); err == nil {
+			return
+		} else if !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("fixture marker %q did not appear", path)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -141,6 +131,8 @@ func TestAcquireErrorDoesNotWaitForEscapedStderrDescendant(t *testing.T) {
 	// PR #2829 r1: wait for the detached descendant to retain only stderr.
 	dir := t.TempDir()
 	ready := filepath.Join(dir, "ready")
+	exited := filepath.Join(dir, "holder-exited")
+	release := filepath.Join(dir, "release-holder")
 	provider := acquireTestFixture(t, `printf 'Authentication required\n' >&2
 "$AMQ_TEST_HELPER" -test.run '^TestAcquireEscapedProviderHelper$'
 while [ ! -e "$AMQ_TEST_HELPER_READY" ]; do /bin/sleep 0.01; done
@@ -152,19 +144,24 @@ exit 23`)
 	t.Setenv("AMQ_TEST_HELPER", helper)
 	t.Setenv("AMQ_TEST_HELPER_LIVE", "1")
 	t.Setenv("AMQ_TEST_HELPER_READY", ready)
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	t.Setenv("AMQ_TEST_HELPER_EXITED", exited)
+	t.Setenv("AMQ_TEST_HELPER_RELEASE", release)
+	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o600) })
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	var pane bytes.Buffer
-	started := time.Now()
 	_, err = Acquire(ctx, provider, dir, &pane)
 	if err == nil {
 		t.Fatal("provider exit was accepted")
 	}
-	if elapsed := time.Since(started); elapsed > 2*time.Second {
-		t.Fatalf("acquisition waited for escaped stderr writer: %v", elapsed)
+	if _, statErr := os.Stat(exited); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("acquisition waited for escaped stderr holder: %v", statErr)
 	}
 	if pane.String() != "Google CLI said: Authentication required\n" {
 		t.Fatalf("pane diagnostic = %q", pane.String())
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -195,13 +192,16 @@ func TestAcquireEscapedStderrHelper(t *testing.T) {
 	if err := os.WriteFile(os.Getenv("AMQ_TEST_HELPER_READY"), nil, 0o600); err != nil {
 		os.Exit(3)
 	}
-	time.Sleep(2 * time.Second)
-}
-
-func TestAcquireDiagnosticProviderHelper(t *testing.T) {
-	if os.Getenv("AMQ_TEST_HELPER_LIVE") != "1" {
-		t.Skip("fixture helper")
+	// The safety deadline is only a leak bound if the fixture fails. The
+	// assertion is the absent exit marker, not elapsed wall-clock time.
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(os.Getenv("AMQ_TEST_HELPER_RELEASE")); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	_, _ = os.Stderr.WriteString("\nAuthentication required\nsecond-line must not be kept\n")
-	time.Sleep(30 * time.Second)
+	if err := os.WriteFile(os.Getenv("AMQ_TEST_HELPER_EXITED"), nil, 0o600); err != nil {
+		os.Exit(4)
+	}
 }

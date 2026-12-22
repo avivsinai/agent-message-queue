@@ -57,7 +57,7 @@ func acquire(ctx context.Context, executable, cwd string, stderrOutput io.Writer
 	_ = stderrWriter.Close()
 	stderrDone := make(chan string, 1)
 	firstDiagnostic := make(chan string, 1)
-	go func() { stderrDone <- readProviderStderrProgress(stderr, firstDiagnostic) }()
+	go func() { stderrDone <- readProviderStderr(stderr, firstDiagnostic) }()
 	defer func() {
 		if returnErr != nil {
 			drainProviderStderr(firstDiagnostic, stderrDone, closeStderr, stderrOutput)
