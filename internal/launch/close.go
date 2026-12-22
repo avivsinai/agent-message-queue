@@ -450,9 +450,12 @@ func (req LayoutCloseRequest) checkSeat(b BindingRecord, t LayoutCloseTarget, pl
 				if state == LeaseValid {
 					return StopLiveSeatReason(ticket.Provider), fmt.Errorf("live %s seat %s has no native conditional stop seam yet (%s); exit it gracefully, then retry", ticket.Provider, t.Handle, why)
 				}
+				if HolderFromOtherNamespace(holder) {
+					return "seat_ownership_unverified", SeatExitRefusal(t.Handle, holder, why)
+				}
 				return "seat_ownership_unverified", fmt.Errorf("seat process identity for %s is unverified (%s)", t.Handle, why)
 			}
-			return "seat_live_or_unverified", fmt.Errorf("exit the harness for %s: %s", t.Handle, why)
+			return "seat_live_or_unverified", SeatExitRefusal(t.Handle, holder, why)
 		}
 	}
 	return "", nil

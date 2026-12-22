@@ -94,9 +94,9 @@ func TestLandEvidenceExplainsUntypedReview(t *testing.T) {
 	if got != nil || err == nil || err.Error() != "review_untyped: "+want {
 		t.Fatalf("approvals = %+v, err = %v; want review_untyped: %s", got, err, want)
 	}
-	var refusal *ModelRefusal
+	var refusal *ReviewRefusal
 	if !errors.As(err, &refusal) || refusal.Reason != "review_untyped" {
-		t.Fatalf("approval error = %#v; want review_untyped ModelRefusal", err)
+		t.Fatalf("approval error = %#v; want review_untyped ReviewRefusal", err)
 	}
 }
 
@@ -120,7 +120,7 @@ func TestLandEvidenceDisagreementPrecedesUntypedReview(t *testing.T) {
 	}}
 	for i := 0; i < 100; i++ {
 		got, err := h.approvals("work/work-123", "work-123", head, assignment)
-		var refusal *ModelRefusal
+		var refusal *ReviewRefusal
 		if got != nil || !errors.As(err, &refusal) || refusal.Reason != "review_disagreement" {
 			t.Fatalf("approvals = %+v, err = %v; want review_disagreement", got, err)
 		}
