@@ -574,6 +574,9 @@ func checkSeatReplaceTargetVacant(root *fsq.DeliveryRoot, targetHandle string) (
 		if state == launch.LeaseStale {
 			continue
 		}
+		if launch.HolderFromOtherNamespace(record.Holder) {
+			return "seat_live_or_unverified", launch.SeatExitRefusal(targetHandle, record.Holder, why)
+		}
 		if state == launch.LeaseValid {
 			return "seat_live_or_unverified", fmt.Errorf("exit the harness for %s before continuing: %s", targetHandle, why)
 		}
