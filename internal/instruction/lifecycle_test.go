@@ -267,7 +267,7 @@ func TestProjectOpenReparsesReplacedMessageID(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.sameSize && tc.sameMTime {
-				time.Sleep(1100 * time.Millisecond)
+				time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
 			}
 			projections, err := ProjectOpen(root)
 			if err != nil || len(projections) != 0 {
@@ -324,7 +324,7 @@ func TestProjectOpenCachesOnlySettledHeaders(t *testing.T) {
 	}
 	key := filepath.Join(string(fsq.MailboxInboxNew), "legacy-fresh.md")
 	// Settle the capture so that the cache has evidence to save.
-	time.Sleep(1100 * time.Millisecond)
+	time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
 	if _, err := root.WriteFileAtomic(filepath.Join("agents", thread.HumanHandle, "inbox", "new"), "legacy-fresh.md", data, 0o600); err != nil {
 		t.Fatal(err)
 	}

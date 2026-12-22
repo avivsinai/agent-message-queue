@@ -610,7 +610,7 @@ func TestGateConcurrentAnswersApplyOnlyWinner(t *testing.T) {
 	// Only the hook writes decisions/<its own dialog ID>, so two private
 	// decisions cannot race in a normal run. The reachable race is answers/;
 	// dialog.RecordOwnerDecision has its own exclusive-create coverage.
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 10; i++ {
 		cwd := t.TempDir()
 		learningGit(t, cwd, "init", "--quiet")
 		home, dir, _, input := approvalFixture(t, cwd, "gh pr merge 42")
