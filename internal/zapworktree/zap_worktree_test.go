@@ -335,8 +335,7 @@ func TestZapWorktreeExportRefusesUnsafeStates(t *testing.T) {
 	preparedWorktree := zapAddWorktree(t, preparedRepo, "unsafe")
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			plan, repo := zapClonePreparedReturnPlan(t, zaptx.PlanWorktree{}, preparedRepo, preparedWorktree)
-			wt := plan.Target
+			repo, wt := zapCopiedExportSource(t, preparedRepo, preparedWorktree)
 			tc.arm(t, wt)
 			artifact := filepath.Join(t.TempDir(), "zap.tar")
 			_, err := ZapWorktreeExport(ctx, repo, []string{wt}, artifact)

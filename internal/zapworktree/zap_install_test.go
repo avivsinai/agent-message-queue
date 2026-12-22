@@ -336,6 +336,9 @@ func zapCopyPreparedScenario(t *testing.T, plan zaptx.PlanWorktree, repo string,
 	}
 	if plan.Displaced != "" {
 		plan.Displaced = filepath.Join(root, "amq-zap-displaced-"+planWorktreeTx(plan.Stage), filepath.Base(plan.Displaced))
+		if err := os.MkdirAll(filepath.Dir(plan.Displaced), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if plan.CommonDir != "" {
 		plan.CommonDir = filepath.Join(copyRepo, ".git")
