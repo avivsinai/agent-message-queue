@@ -1445,11 +1445,13 @@ Usage:
 
 Outputs shell aliases for quick co-op session management.
 
-Defines four functions (names customizable via flags):
+Defines four opt-in functions (names customizable via flags):
   amc [session] [flags]  → amq coop exec [--session <s>] claude [flags]
   amx [session] [flags]  → amq coop exec [--session <s>] codex -- --dangerously-bypass-approvals-and-sandbox [flags]
   amg [session] [flags]  → amq coop exec [--session <s>] grok [flags]
   amy [session] [flags]  → amq coop exec [--session <s>] agy [flags]
+
+Note: amx is opt-in and runs Codex with its approvals and sandbox bypassed.
 
 Usage:
   eval "$(amq shell-setup)"           # Add to current shell (default names)

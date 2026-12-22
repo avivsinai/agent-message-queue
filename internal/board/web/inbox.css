@@ -1,6 +1,6 @@
 /* Keyboard state uses text and an outline, never colour alone. */
 .owner-item[tabindex]:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
-[data-option].is-armed { border-color: var(--accent); background: var(--selected); }
+[data-option].is-armed:not(:disabled), [data-option].is-armed:not(:disabled):hover { border-color: var(--accent); background: var(--selected); color: var(--accent); }
 .answer-hold { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; color: var(--ink); }
 .answer-hold button { flex: none; }
 .owner-item kbd { padding: .125rem .375rem; border: 1px solid var(--line); border-radius: .375rem; background: var(--subtle); color: var(--ink); font: .75rem var(--font-code); }
