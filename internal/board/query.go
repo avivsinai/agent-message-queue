@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
-	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
@@ -223,64 +222,6 @@ func openVerifiedBoardView(ctx context.Context, baseRoot, expectedIdentity strin
 		return Snapshot{}, Config{}, Freshness{}, home, err
 	}
 	return s, cfg.Board, freshness, home, nil
-}
-
-// QueryReviewModels reads the published board view for baseRoot and evaluates
-// source coverage plus ModelAt for each requested seat event.
-func QueryReviewModels(ctx context.Context, baseRoot, expectedIdentity string, events []boardcontract.ReviewModelEvent) (boardcontract.ReviewModelsResponse, error) {
-	s, _, _, _, err := openVerifiedBoardView(ctx, baseRoot, expectedIdentity)
-	if err != nil {
-		return boardcontract.ReviewModelsResponse{}, err
-	}
-	resp := boardcontract.ReviewModelsResponse{
-		Schema:      boardcontract.QuerySchemaV1,
-		SnapshotNow: s.Input.Now,
-		Events:      make([]boardcontract.ReviewModelResult, len(events)),
-	}
-	for _, source := range s.Input.Results {
-		if source.Name == "amq" {
-			r := source.Result
-			if r.Status == StatusOK && !r.ReadFailed && !r.Coverage.Partial() && r.AMQ != nil {
-				resp.AMQComplete = true
-				resp.AMQObservedAt = r.ObservedAt
-			}
-			break
-		}
-	}
-	usageReady := s.Usage != nil && s.UsageState != UsageOff && s.Usage.HeldSince.IsZero() && len(s.Usage.Fleet) > 0
-	var minWindow time.Time
-	if usageReady {
-		for _, row := range s.Usage.Fleet {
-			if row.Partial {
-				usageReady = false
-				break
-			}
-			if minWindow.IsZero() || row.WindowTo.Before(minWindow) {
-				minWindow = row.WindowTo
-			}
-		}
-	}
-	if usageReady {
-		for _, account := range s.Usage.Accounts {
-			if account.Partial || account.Unlisted || !account.Listed {
-				usageReady = false
-				break
-			}
-		}
-	}
-	resp.UsageReady = usageReady
-	if usageReady {
-		resp.UsageWindowMin = minWindow
-	}
-	for i, ev := range events {
-		m := s.ModelAt(usage.RosterKey{Session: ev.Session, Handle: ev.Handle}, ev.At)
-		resp.Events[i] = boardcontract.ReviewModelResult{
-			Status: m.Status,
-			Model:  m.Model,
-			Reason: m.Reason,
-		}
-	}
-	return resp, nil
 }
 
 // QueryReviewerCapacity reads the published board view for baseRoot and

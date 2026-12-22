@@ -36,7 +36,7 @@ amq-board retro [--since DUR] [--compare] [--reviews] [--json]  # request histor
 amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]  # model quality and audits
 amq-board retro --gate owner-audit --json
 amq-board retro --owner-audit-batch --json
-amq-board query <review-models|reviewer-capacity|stale-settled> --root DIR [options]  # read-only JSON queries (schema amq/board-query/v1) for amq
+amq-board query <reviewer-capacity|stale-settled> --root DIR [options]  # read-only JSON queries (schema amq/board-query/v1) for amq
 ```
 
 ## Passkey setup
@@ -1973,8 +1973,8 @@ its timestamp must be strictly before the review. Unknown or conflicting
 candidates contribute no commit. Conflicting verdicts increment
 `verdict_conflicts` and none of the three verdict buckets.
 
-Reviewer model attribution uses `Snapshot.ModelAt` at the latest review's UTC
-timestamp. Never substitute the worker's finding metadata. `unknown` counts
+Reviewer model attribution resolves the reviewer's model at the latest review's
+UTC timestamp. Never substitute the worker's finding metadata. `unknown` counts
 unknown reviewer attribution; `declared_unconfirmed` remains a separate
 counter. Model identity belongs to the latest review; counts are not
 partitioned by model or presented as a model-quality score.
