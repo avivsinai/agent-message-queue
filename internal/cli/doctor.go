@@ -207,7 +207,7 @@ func runDoctor(args []string) error {
 			mailbox := &result.Mailboxes[i]
 			if reason := heldHookUncertainty(root, mailbox.Handle); reason != "" {
 				result.Checks = append(result.Checks, doctorCheck{Name: "Held doorbell", Status: "warn", Message: reason})
-			} else if hold := inspectWakeHolds(root, mailbox.Handle, time.Now(), recipientHoldView).delivery; hold != nil {
+			} else if hold := inspectWakeHolds(root, mailbox.Handle, time.Now(), recipientHoldView).delivery; hold != nil && hold.Event != "bridge_busy" {
 				message := hold.HookDelivery
 				if hold.Transport == "pi_bridge" {
 					message = hold.Cause + "; " + hold.Remedy

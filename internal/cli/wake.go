@@ -1475,8 +1475,7 @@ func deliverNewMessageNotification(
 		persistWakeDoorbellStatusBestEffort(cfg)
 		return nil
 	case wakePiBridgeUncertainHold:
-		bridge.holdText = inspectWakeHolds(cfg.root, cfg.me, cfg.wakeDoorbellNow(), recipientHoldView).delivery
-		return cfg.holdPiBridgeUncertain(notice.output, currentPending, cfg.wakeDoorbellNow(), bridge.holdCause, bridge.holdDetail, bridge.holdText)
+		return cfg.holdPiBridgeUncertain(notice.output, currentPending, cfg.wakeDoorbellNow(), bridge.holdText)
 	case wakePiBridgeTerminalAllowed:
 		cfg.endPiBridgeHoldNotice()
 	case wakePiBridgeNotApplicable:

@@ -409,10 +409,9 @@ type wakePiBridgeDoorbellResult struct {
 	// line, never a submit-only Enter.
 	fullLine bool
 	// Hold identity stays stable as diagnostic details such as heartbeat age change.
-	holdCause  string
-	holdDetail string
-	holdText   *wakeDeliveryHold
-	reason     string
+	holdCause string
+	holdText  piBridgeHoldText
+	reason    string
 	// attemptID: the claimed attempt, for the ledger detail.
 	attemptID string
 	// branch: the decision branch that produced this result, for the wake to
@@ -973,18 +972,23 @@ func (cfg *wakeConfig) executePiBridgeDecision(
 		}
 		return wakePiBridgeDoorbellResult{outcome: wakePiBridgeBusyHold, holdCause: dec.branch, reason: dec.detail}
 	case piBridgeActionUncertainHold:
-		holdDetail := ""
+		detail := ""
 		if facts.CohortAsk != nil {
-			holdDetail = facts.CohortAsk.DecisionDetail
+			detail = facts.CohortAsk.DecisionDetail
 			if facts.CohortAsk.DecisionExists && dec.branch != "bridge_busy" {
 				cfg.piBridgeAttemptsProcessed[facts.CohortAsk.AttemptID] = true
 			}
 		}
+		owner := cfg.wakeOwner
+		ownerAlive := false
+		if owner != nil {
+			ownerAlive = inspectWakeProcess(owner.PID).Running
+		}
 		return wakePiBridgeDoorbellResult{
-			outcome:    wakePiBridgeUncertainHold,
-			holdCause:  dec.branch,
-			holdDetail: holdDetail,
-			reason:     formatPiBridgeReason(dec.branch, facts.Liveness, proofDetail),
+			outcome:   wakePiBridgeUncertainHold,
+			holdCause: dec.branch,
+			holdText:  piBridgeHoldTextFor(cfg.me, dec.branch, detail, facts, owner, ownerAlive),
+			reason:    formatPiBridgeReason(dec.branch, facts.Liveness, proofDetail),
 		}
 	case piBridgeActionTerminalAllowed:
 		if facts.CohortAsk != nil && facts.CohortAsk.DecisionExists {
@@ -1243,14 +1247,14 @@ func (cfg *wakeConfig) endPiBridgeHoldNotice() {
 
 // Uncertain or legacy-busy holds use the shared attention ladder, which
 // is paced independently of log transitions.
-func (cfg *wakeConfig) holdPiBridgeUncertain(output wakePayload, files map[string]os.FileInfo, now time.Time, holdCause, detail string, inspected *wakeDeliveryHold) error {
+func (cfg *wakeConfig) holdPiBridgeUncertain(output wakePayload, files map[string]os.FileInfo, now time.Time, text piBridgeHoldText) error {
 	cfg.piBridgeHoldActive = true
 	cfg.doorbell.recordDialogHold(now, wakeDialogRecheck)
 	persistWakeDoorbellStatusBestEffort(cfg)
 	cause := wakeDialogHoldCause{
 		marker: true,
 		noticeReason: func() string {
-			return piBridgeHoldNotice(cfg.me, holdCause, detail, inspected)
+			return strings.TrimSuffix(text.cause, ".") + ". " + strings.TrimSuffix(text.remedy, ".") + "."
 		},
 	}
 	return presentWakeDialogHold(cfg, output, len(files), cause, false)
@@ -1306,17 +1310,6 @@ func piBridgeHoldTextFor(handle, branch, detail string, facts piBridgeFacts, own
 			remedy:  "Run in that seat: amq drain --me " + handle + " --for-turn",
 		}
 	}
-}
-
-func piBridgeHoldNotice(me, holdCause, detail string, inspected *wakeDeliveryHold) string {
-	if inspected == nil && holdCause == "bridge_not_ready" {
-		return "pi has no active model yet; select a model in pi to release this hold"
-	}
-	text := piBridgeHoldTextFor(me, holdCause, detail, piBridgeFacts{}, nil, false)
-	if inspected != nil {
-		text.cause, text.remedy = inspected.Cause, inspected.Remedy
-	}
-	return strings.TrimSuffix(text.cause, ".") + ". " + strings.TrimSuffix(text.remedy, ".") + "."
 }
 
 // piBridgeAttemptAccounting advances the cohort's cadence and budget for

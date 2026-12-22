@@ -52,6 +52,7 @@ const (
 // "turn_running", or "held". Held carries a cause and remedy, not proof of work.
 type wakeDoorbellDelivery struct {
 	State      string `json:"state"`
+	Event      string `json:"event,omitempty"`
 	AttemptID  string `json:"attempt_id,omitempty"`
 	Generation string `json:"generation,omitempty"`
 	ObservedAt string `json:"observed_at,omitempty"`

@@ -480,7 +480,7 @@ func readOpsAgentFacts(root string, row inventoryAgent, now time.Time) (opsAgent
 			}
 		} else {
 			agent.DoorbellDelivery = inspectOpsPiBridgeDelivery(root, handle, now)
-			if agent.DoorbellDelivery != nil && agent.DoorbellDelivery.State == "held" {
+			if agent.DoorbellDelivery != nil && agent.DoorbellDelivery.State == "held" && agent.DoorbellDelivery.Event != "bridge_busy" {
 				hint = &opsHint{
 					Code: "pi_bridge_held", Status: "warn",
 					Message: fmt.Sprintf("Agent %s: %s", handle, agent.DoorbellDelivery.Summary),

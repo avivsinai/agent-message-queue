@@ -431,8 +431,8 @@ func TestWakePiBridgeStartupReadinessTransition(t *testing.T) {
 	if got := decidePiBridge(facts); got.branch != "bridge_not_ready" {
 		t.Fatalf("startup decision branch = %q, want bridge_not_ready (action=%v)", got.branch, got.action)
 	}
-	if notice := piBridgeHoldNotice(h.cfg.me, "bridge_not_ready", "", nil); notice != "pi has no active model yet; select a model in pi to release this hold" {
-		t.Fatalf("startup hold notice = %q, want active-model guidance", notice)
+	if text := piBridgeHoldTextFor(h.cfg.me, "bridge_not_ready", "", facts, nil, false); text.cause != "pi has no active model yet; select a model in pi to release this hold" {
+		t.Fatalf("startup hold notice = %q, want active-model guidance", text.cause)
 	}
 	h.deliverPending()
 	h.deliver()
@@ -554,7 +554,8 @@ func TestWakePiBridgeNewestBusyRefusalRetriesAndAccepts(t *testing.T) {
 			if snapshot.DecisionDetail != detail {
 				t.Fatalf("busy snapshot = %+v", snapshot)
 			}
-			notice := piBridgeHoldNotice(h.cfg.me, "bridge_busy", detail, nil)
+			text := piBridgeHoldTextFor(h.cfg.me, "bridge_busy", detail, facts, nil, false)
+			notice := text.cause + " " + text.remedy
 			if detail != "" && (!strings.Contains(notice, detail) || strings.Contains(notice, "when the turn ends")) {
 				t.Fatalf("busy notice = %q", notice)
 			}

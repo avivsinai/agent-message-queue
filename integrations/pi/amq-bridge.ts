@@ -1692,7 +1692,7 @@ function scanDoorbell(pi: ExtensionAPI, b: Bridge): void {
 		if (!allowBusy) {
 			const busy = busyReason(b);
 			if (busy.reason) {
-				writeDoorbellDecision(b, attempt, { decision: "refused", reason: busy.reason, ...(busy.detail ? { detail: busy.detail } : {}) });
+				writeDoorbellDecision(b, attempt, { decision: "refused", reason: "pi is busy with other work", detail: busy.detail || busy.reason });
 				b.doorbell.done.add(attempt);
 				continue;
 			}

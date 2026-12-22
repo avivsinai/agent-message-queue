@@ -167,6 +167,7 @@ func inspectOpsPiBridgeDelivery(root, handle string, now time.Time) *wakeDoorbel
 	if hold := inspectWakePiBridgeHold(root, handle, now); hold != nil {
 		return &wakeDoorbellDelivery{
 			State:      "held",
+			Event:      hold.Event,
 			ObservedAt: hold.OpenedAt,
 			AgeSource:  "oldest_unread",
 			AgeSeconds: hold.AgeSeconds,
