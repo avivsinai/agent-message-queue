@@ -671,7 +671,7 @@
         if (entry.git === true) { var git = document.createElement("span"); git.className = "git"; git.textContent = "Git"; label.appendChild(git); }
         if (entry.path || entry.why) {
           var path = document.createElement("span"); path.className = "folder-path"; path.textContent = entry.path || "";
-          if (entry.why) { var why = document.createElement("span"); why.className = "folder-why"; why.textContent = entry.why; path.appendChild(why); }
+          if (entry.why) { var why = document.createElement("span"); why.className = "folder-why"; why.textContent = (entry.path ? " · " : "") + entry.why; path.appendChild(why); }
           label.appendChild(path);
         }
         list.appendChild(label);

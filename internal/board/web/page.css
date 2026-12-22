@@ -573,7 +573,7 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
    authorizes every field again from its own trusted repository registry. */
 .newteam-form { display: grid; gap: .75rem; max-width: 40rem; }
 .newteam-field { display: grid; gap: .375rem; color: var(--muted); font-size: .875rem; }
-.newteam-field input, .newteam-field select, .newteam-seat select { width: 100%; min-height: 2.75rem; padding: .625rem .75rem; border: 1px solid var(--control); border-radius: .5rem; background: var(--surface); color: var(--ink); font-size: 1rem; }
+.newteam-field input, .newteam-field select, .newteam-seat select, .newteam-coder select { width: 100%; min-height: 2.75rem; padding: .625rem .75rem; border: 1px solid var(--control); border-radius: .5rem; background: var(--surface); color: var(--ink); font-size: 1rem; }
 .newteam-field textarea { resize: vertical; border-color: var(--control); border-radius: .5rem; padding: .625rem .75rem; font: 400 1rem/1.5 var(--font-ui); }
 .newteam-note, .newteam-none { margin-top: -.375rem; color: var(--muted); font-size: .875rem; }
 [data-newteam-coordinator] { margin: 0 0 .375rem; }
@@ -615,10 +615,10 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
 .folder-opt { display: grid; grid-template-columns: 1.25rem minmax(0,1fr) auto; gap: .125rem .625rem; align-items: start; padding: .625rem .75rem; border-top: 1px solid var(--line); cursor: pointer; }
 .folder-opt:hover, .frow:hover { background: var(--subtle); }
 .folder-opt:has(input:checked), .frow:has(input:checked) { background: var(--selected); }
-.folder-opt input, .frow input { margin: .25rem 0 0; accent-color: var(--accent); }
+.folder-opt input, .frow input { width: auto; min-height: 0; margin: .25rem 0 0; padding: 0; accent-color: var(--accent); }
 .folder-name { font-weight: 500; }
-.folder-path { display: contents; }
-.folder-why { grid-column: 3; grid-row: 1; align-self: baseline; color: var(--muted); font: .8125rem var(--font-ui); }
+.folder-path { grid-column: 2; overflow-wrap: anywhere; color: var(--muted); font: .8125rem var(--font-code); }
+.folder-why { font-family: var(--font-ui); }
 .git { padding: 0 .4375rem; border: 1px solid var(--accent); border-radius: 999px; color: var(--accent); font-size: .75rem; font-weight: 700; white-space: nowrap; }
 .picker-more { width: 100%; min-height: 2.75rem; padding: .625rem .75rem; border: 0; border-top: 1px solid var(--line); background: var(--surface); color: var(--accent); text-align: left; cursor: pointer; }
 .picker-none { margin: 0; padding: .625rem .75rem; border-top: 1px solid var(--line); color: var(--muted); font-size: .875rem; }
