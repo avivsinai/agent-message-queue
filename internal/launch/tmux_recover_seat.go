@@ -38,7 +38,16 @@ func ResumeProofSupported(ticket ExecutionTicket) bool {
 	if ResumeProven(ticket.Provider) {
 		return true
 	}
-	return ticket.Backend == LauncherTMux && embeddedCodexExecutionProven(ticket)
+	if ticket.Backend != LauncherTMux {
+		return false
+	}
+	// A launch that stopped after writing the attempt ticket but before
+	// respawn-pane leaves a pending ticket with no provider process. Judge
+	// that unexecuted attempt from the previous execution it would resume.
+	if ticket.ProviderProcess == nil && ticket.RecoveryAttempt != nil && ticket.RecoveryAttempt.PriorTicket != nil {
+		return embeddedCodexExecutionProven(*ticket.RecoveryAttempt.PriorTicket)
+	}
+	return embeddedCodexExecutionProven(ticket)
 }
 
 // embeddedCodexExecutionProven accepts the state PrepareExecution persists

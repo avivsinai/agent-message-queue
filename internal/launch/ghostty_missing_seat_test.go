@@ -420,7 +420,10 @@ func TestGhosttyReconcileResumesExitedSeatInIdlePane(t *testing.T) {
 }
 
 // Review finding: The managed Codex recovery design requires Ghostty proof before a split or terminal input.
-func TestGhosttyEmbeddedCodexProofRunsBeforeInput(t *testing.T) {
+// Review finding: only tmux records the previous generation the Codex
+// replacement proof needs, so Ghostty must refuse embedded Codex recovery
+// before sending any terminal input.
+func TestGhosttyEmbeddedCodexRecoveryRefused(t *testing.T) {
 	f := newGhosttyRecoveryFixture(t, "codex")
 	r := f.request
 	home := t.TempDir()
@@ -430,53 +433,18 @@ func TestGhosttyEmbeddedCodexProofRunsBeforeInput(t *testing.T) {
 	}
 	f.markSeatProcessExited(t, "codex")
 	f.useIdleShell(t, "399327 1 399327 9999 /usr/bin/login\n9999 399327 9999 9999 -/bin/zsh\n")
-	called := false
-	r.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
-		if state == SeatExited {
-			called = true
-			return "", errors.Join(ErrResumeProofUnavailable, errors.New("proof refused"))
-		}
-		return "wake/" + ticket.LaunchNonce, nil
-	}
 	beforeOps := len(f.fake.ops())
 	got, err := Reconcile(r)
-	if err != nil || got.AggregateCode != 6 || !called {
-		t.Fatalf("proof result = %+v called=%t error=%v", got, called, err)
+	if got.AggregateCode != 6 {
+		t.Fatalf("Codex recovery = %+v, %v, want action_required", got, err)
 	}
 	if want := seatReplaceRecoveryRemedy(r.Session, "codex"); got.Remedy != want {
-		t.Fatalf("proof refusal remedy = %q, want %q", got.Remedy, want)
+		t.Fatalf("refusal remedy = %q, want %q", got.Remedy, want)
 	}
 	for _, op := range f.fake.ops()[beforeOps:] {
 		if op[0] == "input-text" || op[0] == "send-key-enter" || op[0] == "new-terminal" {
-			t.Fatalf("proof failure sent terminal input: %v", op)
+			t.Fatalf("refused Codex recovery sent terminal input: %v", op)
 		}
-	}
-}
-
-// Review finding: Real embedded Codex execution stays spawn_attempted; Ghostty must recover and confirm that state.
-func TestGhosttyEmbeddedCodexRecoverySucceeds(t *testing.T) {
-	f := newGhosttyRecoveryFixture(t, "codex")
-	r := f.request
-	home := t.TempDir()
-	writeCodexRollout(t, home, testConversationID, r.ProjectRoot)
-	if _, err := RecordCodexNotify(r.Root, "codex", r.AMQPath, home, codexNotifyTestPayload(testConversationID, r.ProjectRoot)); err != nil {
-		t.Fatal(err)
-	}
-	f.markSeatProcessExited(t, "codex")
-	f.useIdleShell(t, "399327 1 399327 9999 /usr/bin/login\n9999 399327 9999 9999 -/bin/zsh\n")
-	r.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
-		if state == SeatReplacement && !realCodexSpawnExecution(ticket) {
-			return "", errors.New("replacement execution is not proven")
-		}
-		return "wake/" + ticket.LaunchNonce, nil
-	}
-	got, err := Reconcile(r)
-	if err != nil || got.Outcome != OutcomeRecovered || got.AggregateCode != 0 {
-		t.Fatalf("Codex recovery = %+v, %v", got, err)
-	}
-	ticket, err := LoadExecutionTicket(r.Root, "codex")
-	if err != nil || !realCodexSpawnExecution(ticket) {
-		t.Fatalf("real Codex replacement was not confirmed: state=%s ready=%t error=%v", ticket.State, realCodexSpawnExecution(ticket), err)
 	}
 }
 

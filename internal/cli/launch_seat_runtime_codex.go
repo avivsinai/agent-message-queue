@@ -98,6 +98,9 @@ func loadCodexRecoveryProof(ticket launch.ExecutionTicket, closed bool) (codexRe
 		return proof, fmt.Errorf("resolve CODEX_HOME: %w", err)
 	}
 	identityRecord, err := harnessidentity.CodexLookup(conversationID, home)
+	if errors.Is(err, harnessidentity.ErrCodexNone) {
+		return proof, fmt.Errorf("seat %s has no Codex identity record for this conversation; the seat publishes it when Codex starts, so start fresh with the seat replace remedy", ticket.Handle)
+	}
 	if err != nil || identityRecord.Me != ticket.Handle || identityRecord.Thread != conversationID || !fsq.SamePersistedTreeIdentity(identityRecord.RootID, liveRootID) {
 		return proof, errors.New("codex identity record does not match this seat")
 	}
@@ -113,8 +116,14 @@ func loadCodexRecoveryProof(ticket launch.ExecutionTicket, closed bool) (codexRe
 	if err != nil || ticket.CwdIdentity != "" && !fsq.SamePersistedTreeIdentity(ticket.CwdIdentity, cwdIdentity) {
 		return proof, errors.New("ticket working directory identity changed")
 	}
-	if err := launch.ValidateProviderExecutable(ticket); err != nil {
-		return proof, err
+	// Only the replacement proof checks the ticket's executable: the closed
+	// proof runs after the old process is gone, and a Codex upgrade must not
+	// block reopening. The new ticket's executable is validated at exec time
+	// (PrepareExecution).
+	if !closed {
+		if err := launch.ValidateProviderExecutable(ticket); err != nil {
+			return proof, err
+		}
 	}
 	// Read the ticket's committed argv directly rather than resolving it: the
 	// AM_* identity slots fill from the environment of whoever runs `amq

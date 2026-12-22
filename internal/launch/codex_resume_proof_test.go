@@ -2,7 +2,7 @@ package launch
 
 import (
 	"context"
-	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -98,51 +98,29 @@ func syncFirstGenerationCodexRexHolder(t *testing.T, fixture *rexRecoveryFixture
 	})
 }
 
-// Review finding: Real embedded Codex execution stays spawn_attempted; Rex must recover and confirm that state.
-func TestRexEmbeddedCodexRecoverySucceeds(t *testing.T) {
+// Review finding: only tmux records the previous generation the Codex
+// replacement proof needs, so Rex must refuse embedded Codex recovery with a
+// typed reason before replacing any pane.
+func TestRexEmbeddedCodexRecoveryRefused(t *testing.T) {
 	fixture := newFirstGenerationCodexRexFixture(t)
 	fixture.exit(t, "codex-worker")
 	syncFirstGenerationCodexRexHolder(t, fixture)
-	fixture.request.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
-		if state == SeatReplacement && !realCodexSpawnExecution(ticket) {
-			return "", errors.New("replacement execution is not proven")
-		}
-		return "wake/" + ticket.LaunchNonce, nil
-	}
 	got, err := Reconcile(fixture.request)
-	if err != nil || got.Outcome != OutcomeRecovered || len(fixture.replaced) != 1 {
-		t.Fatalf("result=%+v replaced=%v error=%v", got, fixture.replaced, err)
+	if len(fixture.replaced) != 0 {
+		t.Fatalf("unproven Codex recovery replaced panes %v", fixture.replaced)
 	}
-	ticket, err := LoadExecutionTicket(fixture.request.Root, "codex-worker")
-	if err != nil || !realCodexSpawnExecution(ticket) {
-		t.Fatalf("real Codex replacement was not confirmed: state=%s ready=%t error=%v", ticket.State, realCodexSpawnExecution(ticket), err)
-	}
-}
-
-// Review finding: The managed Codex recovery design requires Rex to finish proof before replacing the old pane.
-func TestRexEmbeddedCodexProofRunsBeforeReplacement(t *testing.T) {
-	fixture := newFirstGenerationCodexRexFixture(t)
-	fixture.exit(t, "codex-worker")
-	syncFirstGenerationCodexRexHolder(t, fixture)
-	called := false
-	fixture.request.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
-		if state == SeatExited {
-			called = true
-			return "", errors.Join(ErrResumeProofUnavailable, errors.New("proof refused"))
-		}
-		return "wake/" + ticket.LaunchNonce, nil
-	}
-	got, err := Reconcile(fixture.request)
-	if !called || len(fixture.replaced) != 0 {
-		t.Fatalf("result=%+v called=%t replaced=%v error=%v", got, called, fixture.replaced, err)
+	if !strings.Contains(got.Reason, "runtime conversation evidence unavailable for codex") {
+		t.Fatalf("refusal reason = %q, want typed Codex refusal", got.Reason)
 	}
 	if want := seatReplaceRecoveryRemedy(fixture.request.Session, "codex-worker"); got.Remedy != want {
-		t.Fatalf("proof refusal remedy = %q, want %q", got.Remedy, want)
+		t.Fatalf("refusal remedy = %q, want %q", got.Remedy, want)
 	}
+	_ = err
 }
 
-// Review finding: A restarted Rex layout must admit the real embedded Codex execution shape before any pane changes.
-func TestRexEmbeddedCodexAdoptionSucceeds(t *testing.T) {
+// Review finding: a restarted Rex layout cannot prove embedded Codex resume,
+// so adoption must refuse with a typed reason rather than admit the seat.
+func TestRexEmbeddedCodexAdoptionRefused(t *testing.T) {
 	fixture := newFirstGenerationCodexRexFixture(t)
 	fixture.restart(t, "", false)
 	fixture.fake.restart("019c5a10-75d8-7eef-8db7-ffffffffffff", "")
@@ -161,7 +139,10 @@ func TestRexEmbeddedCodexAdoptionSucceeds(t *testing.T) {
 	request := fixture.request
 	request.Context = context.Background()
 	adopted, evidence, err := adoptRestartedLayout(request, lease, fixture.backend, fixture.backend.Detect(), binding, LauncherRex)
-	if adopted == nil || err != nil || evidence != "" {
-		t.Fatalf("adopted=%+v evidence=%q error=%v", adopted, evidence, err)
+	if adopted != nil || err != nil {
+		t.Fatalf("adopted=%+v error=%v, want typed refusal", adopted, err)
+	}
+	if !strings.Contains(evidence, "runtime conversation evidence unavailable for codex") {
+		t.Fatalf("evidence = %q, want typed Codex refusal", evidence)
 	}
 }

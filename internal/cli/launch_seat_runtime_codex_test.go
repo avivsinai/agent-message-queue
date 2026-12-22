@@ -244,7 +244,9 @@ func TestCodexRecoveryRefusesChangedProof(t *testing.T) {
 			t.Fatal("rollout from another working directory passed")
 		}
 	})
-	t.Run("changed provider executable", func(t *testing.T) {
+	// Point 6: the closed proof runs after the old process is gone, so an
+	// upgraded Codex binary at the same path must not block reopening.
+	t.Run("upgraded provider executable still reopens", func(t *testing.T) {
 		closed, _, _ := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "78787878-7878-4787-8787-787878787878", home: newCodexRecoveryHome(t), providerSymlink: true})
 		replacement := closed.ProviderExecutable + ".replacement"
 		if err := os.WriteFile(replacement, []byte("changed provider"), 0o700); err != nil {
@@ -253,8 +255,8 @@ func TestCodexRecoveryRefusesChangedProof(t *testing.T) {
 		if err := os.Rename(replacement, closed.ProviderExecutable); err != nil {
 			t.Fatal(err)
 		}
-		if err := proveCodexExited(closed); err == nil {
-			t.Fatal("reinstalled provider at the same path passed")
+		if err := proveCodexExited(closed); err != nil {
+			t.Fatalf("upgraded provider blocked the closed reopen: %v", err)
 		}
 	})
 	t.Run("daemon shape", func(t *testing.T) {
