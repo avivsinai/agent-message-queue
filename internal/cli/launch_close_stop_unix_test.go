@@ -484,6 +484,43 @@ func TestLaunchCloseRefusesSeatThatOutlivedItsPane(t *testing.T) {
 	}
 }
 
+// agent-message-queue-mosy: a seat recorded in another pid namespace (a
+// container that shares the project folder) cannot be checked from here, so the
+// refusal must say so and point at the container instead of telling the user to
+// "exit the harness", which cannot help for a process in another namespace. The
+// close keeps the binding and exits 6; it never claims the seat is gone.
+func TestLaunchCloseOtherNamespaceNamesContainer(t *testing.T) {
+	backend := &fakeCloseStopBackend{}
+	root, pinned, binding := setupCloseStopSession(t, "collab", "coder", backend)
+	// A fixed holder in another pid namespace: InspectHolder returns at the
+	// namespace gate without inspecting the pid, so no live process is needed.
+	// The namespace value differs from any real one (a Linux inode number, or
+	// empty on macOS/other), so the holder always reads as from another namespace.
+	holder := launch.HolderIdentity{PID: 424242, ProcessStart: "start", BootID: "boot", PIDNamespace: "another-namespace"}
+	writeCloseStopTicket(t, root, pinned, binding, "coder", launch.ClaudeProvider, holder)
+
+	out, _, err := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"close", "--session", "collab", "--json"})
+	})
+	var got launch.LayoutCloseResult
+	if GetExitCode(err) != ExitActionRequired || json.Unmarshal([]byte(out), &got) != nil {
+		t.Fatalf("close of an other-namespace seat: err=%v out=%q", err, out)
+	}
+	if got.Reason != "seat_live_or_unverified" || got.Binding != "retained" || backend.closed != 0 {
+		t.Fatalf("other-namespace close must refuse and keep the binding: result=%+v closed=%d", got, backend.closed)
+	}
+	remedy := ""
+	if got.Remedy != nil {
+		remedy = *got.Remedy
+	}
+	if !strings.Contains(remedy, "container") {
+		t.Fatalf("refusal must name the container: remedy=%q", remedy)
+	}
+	if strings.Contains(remedy, "exit the harness") {
+		t.Fatalf("refusal must not say exit the harness for another namespace: remedy=%q", remedy)
+	}
+}
+
 // Review finding on PR 2818: when a later seat refuses, the result must name
 // what each seat does, not what the plan expected.
 func TestCloseStopPlanReportsEachSeatWhenLaterOneRefuses(t *testing.T) {

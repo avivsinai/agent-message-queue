@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/keepalive/hookinstall"
 )
 
 // TestCheckHookConfigsFlagsStaleAMQHooks runs `amq doctor --json` under an
@@ -58,6 +60,12 @@ func TestCheckHookConfigsFlagsStaleAMQHooks(t *testing.T) {
 	// R7: remedy is scoped to the agent actually found stale (codex), not always both.
 	if !strings.Contains(got.Message, "install-hook --agent codex") {
 		t.Fatalf("message does not name the codex-scoped remedy: %q", got.Message)
+	}
+	if !strings.Contains(got.Message, "uninstall-hook --agent codex") {
+		t.Fatalf("message does not name the codex-scoped uninstall remedy: %q", got.Message)
+	}
+	if !strings.Contains(got.Message, "install-hook --agent codex ("+hookinstall.CodexRetrustNote+")") {
+		t.Fatalf("Codex trust note must follow install-hook directly: %q", got.Message)
 	}
 	if strings.Contains(got.Message, "--agent both") {
 		t.Fatalf("remedy should be scoped to codex, not both: %q", got.Message)

@@ -14,7 +14,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
-	legacyloginservice "github.com/avivsinai/agent-message-queue/internal/remote/loginservice"
 	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
@@ -25,8 +24,8 @@ import (
 // step: a launchd user agent on macOS, a systemd user unit on
 // Linux. `up` keeps its single-instance lock, so a manual `up` while the
 // service runs still refuses. The unit renderer and the manager calls live
-// in internal/loginservice, which amq-board also uses; the amq-remote names
-// stay in internal/remote/loginservice for its readers.
+// in internal/loginservice, which amq-board also uses; the amq-remote identity
+// and installed-unit parser stay in this command.
 
 // service installs, removes, or reports the login service.
 func service(args []string, stdout io.Writer, probe ...*jsonProbe) (int, error) {
@@ -44,7 +43,7 @@ func service(args []string, stdout io.Writer, probe ...*jsonProbe) (int, error) 
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		return protocol.ExitUsage, protocol.Refuse(protocol.CodeUnsupported, "the login service is supported on macOS and Linux")
 	}
-	path, err := legacyloginservice.Path()
+	path, err := remoteLoginServicePath()
 	if err != nil {
 		return protocol.ExitActionRequired, err
 	}
@@ -63,7 +62,7 @@ func service(args []string, stdout io.Writer, probe ...*jsonProbe) (int, error) 
 		if err != nil {
 			return protocol.ExitActionRequired, err
 		}
-		running := st.State != "missing" && legacyloginservice.Definition().Running() == nil
+		running := st.State != "missing" && remoteLoginServiceDefinition().Running() == nil
 		if c.json {
 			emitJSON(stdout, map[string]any{"state": st.State, "path": path, "root": root, "installed_root": st.Root, "service_path": st.PathEnv, "running": running})
 			return 0, nil
@@ -118,7 +117,7 @@ func serviceRoot(flagRoot string, create bool) (string, error) {
 
 // serviceUnit is the unit that runs exe's `up` for root.
 func serviceUnit(exe, root string) loginservice.Unit {
-	u := legacyloginservice.Definition()
+	u := remoteLoginServiceDefinition()
 	u.Description = "AMQ Remote endpoint for " + root
 	u.Exe = exe
 	u.Args = []string{"up", "--root", root}
@@ -127,7 +126,7 @@ func serviceUnit(exe, root string) loginservice.Unit {
 }
 
 func serviceInstall(root, path string, asJSON bool, stdout io.Writer) (int, error) {
-	before, err := legacyloginservice.Read(path)
+	before, err := readRemoteLoginService(path)
 	if err != nil {
 		return protocol.ExitActionRequired, err
 	}
@@ -181,14 +180,14 @@ func serviceInstall(root, path string, asJSON bool, stdout io.Writer) (int, erro
 }
 
 func serviceUninstall(path string, asJSON bool, stdout io.Writer) (int, error) {
-	st, err := legacyloginservice.Read(path)
+	st, err := readRemoteLoginService(path)
 	if err != nil {
 		return protocol.ExitActionRequired, err
 	}
 	var stopErr error
 	if st.Owned {
-		stopErr = legacyloginservice.Definition().Unload()
-		if err := legacyloginservice.Definition().Remove(path); err != nil {
+		stopErr = remoteLoginServiceDefinition().Unload()
+		if err := remoteLoginServiceDefinition().Remove(path); err != nil {
 			return protocol.ExitActionRequired, err
 		}
 	}
@@ -217,7 +216,7 @@ type serviceStatus struct {
 // inspectService compares the unit at path with the one install would write
 // for root now.
 func inspectService(root, path string) (serviceStatus, error) {
-	st, err := legacyloginservice.Read(path)
+	st, err := readRemoteLoginService(path)
 	if err != nil || !st.Owned {
 		return serviceStatus{State: "missing"}, err
 	}
@@ -285,7 +284,7 @@ func noteEndpointVersion(note func(boundary, subject, detail, remedy string), ro
 	remedy := "stop `amq-remote up` for this root and start it again"
 	action := remedy
 	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
-		if path, err := legacyloginservice.Path(); err == nil {
+		if path, err := remoteLoginServicePath(); err == nil {
 			if canonical, err := karegistry.CanonicalRoot(root); err == nil {
 				root = canonical
 			}
@@ -336,7 +335,7 @@ func noteNoService(note func(boundary, subject, detail, remedy string), root, st
 	if err != nil || len(f.Links) == 0 {
 		return
 	}
-	path, err := legacyloginservice.Path()
+	path, err := remoteLoginServicePath()
 	if err != nil {
 		return
 	}

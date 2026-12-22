@@ -535,10 +535,30 @@ func InspectHolder(h HolderIdentity) (LeaseState, string) {
 	if h.PID <= 0 {
 		return LeaseUnverified, "holder has no pid"
 	}
-	if h.PIDNamespace != pidNamespace() {
+	if HolderFromOtherNamespace(h) {
 		return LeaseUnverified, "holder pid was read in another pid namespace"
 	}
 	return classifyHolder(h, inspectProcess(h.PID))
+}
+
+// HolderFromOtherNamespace reports whether h was recorded with a pid in another
+// pid namespace than this process's (a container or sandbox), so this process
+// cannot inspect it. It is the condition SeatExitRefusal uses to name the
+// container; the close --stop branches switch on it to keep their other texts.
+func HolderFromOtherNamespace(h HolderIdentity) bool {
+	return h.PID > 0 && h.PIDNamespace != pidNamespace()
+}
+
+// SeatExitRefusal says what the user can do about a seat process not proven
+// gone. A holder recorded in another pid namespace (a container or sandbox that
+// shares the project folder) cannot be checked from here, so the refusal names
+// the container and keeps the layout rather than telling the user to exit a
+// harness they cannot reach. Any other cause keeps the plain refusal.
+func SeatExitRefusal(handle string, h HolderIdentity, why string) error {
+	if HolderFromOtherNamespace(h) {
+		return fmt.Errorf("seat %s was started in another container or PID namespace, so AMQ cannot check from here whether it still runs (%s); run this command in the container or host that started it. If that container no longer exists, AMQ cannot prove the exit and keeps this layout; use another session name for new work", handle, why)
+	}
+	return fmt.Errorf("exit the harness for %s: %s", handle, why)
 }
 
 // maxProcessAncestry bounds the parent walk; a provider wrapper chain is a

@@ -270,7 +270,7 @@ func checkCloseRuntime(root *fsq.DeliveryRoot, targets []launch.LayoutCloseTarge
 			return record.Me, "caller_in_target_session", errors.New("run close from outside the targeted seat")
 		}
 		if state, why := launch.InspectHolder(record.Holder); state != launch.LeaseStale {
-			return record.Me, "seat_live_or_unverified", fmt.Errorf("exit the harness for %s: %s", record.Me, why)
+			return record.Me, "seat_live_or_unverified", launch.SeatExitRefusal(record.Me, record.Holder, why)
 		}
 	}
 	return "", "", nil

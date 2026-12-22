@@ -161,7 +161,7 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 		question := requestMessage(questionID, "question", "publish", "lead", []string{"user"}, "s1", requestNow.Add(-time.Hour))
 		question.Root = filepath.Join(p.base, "s1")
 		answer := requestMessage(sent.ID, "answer", "publish", "user", []string{"lead"}, "s1", requestNow, questionID)
-		items := answeredItems(map[string]Message{question.Key: question, answer.Key: answer}, nil, requestNow)
+		items := answeredItems(map[string]Message{question.Key: question, answer.Key: answer}, nil, requestNow, projectIdentityCache{})
 		if len(items) != 1 || items[0].Read == nil {
 			t.Fatalf("answered items = %+v", items)
 		}
