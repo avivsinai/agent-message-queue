@@ -119,14 +119,14 @@ func TestTeamRootsAddWithoutHarnessListsInstalledProvidersAndExample(t *testing.
 	if err := os.Mkdir(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, provider := range []string{"claude", "codex", "agy"} {
+	for _, provider := range []string{"claude", "codex", "agy", "pi"} {
 		if err := os.WriteFile(filepath.Join(bin, provider), []byte("#!/bin/sh\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	t.Setenv("PATH", bin)
 	code, _, stderr := runTeamRootsCommand(t, removeTeamRootFlag(validTeamRootsArgs(repo), "--harness")...)
-	if code == 0 || !strings.Contains(stderr, "Installed providers: claude, codex, agy.") {
+	if code == 0 || !strings.Contains(stderr, "Installed providers: claude, codex, agy, pi.") {
 		t.Fatalf("missing-harness exit=%d stderr=%q", code, stderr)
 	}
 	example := "Example: amq-board team roots add " + repo + " --name demo --harness claude --model opus=claude-opus-5-5 --default-coder opus --harness codex --model codex:gpt=gpt-5.5 --launcher tmux"
@@ -151,8 +151,12 @@ func TestTeamRootsAddMergesProviderAndLauncherIntoSameRoot(t *testing.T) {
 	}
 	args := []string{"team", "roots", "add", repo, "--name", "demo", "--harness", "codex",
 		"--model", "gpt=gpt-5.5", "--launcher", "ghostty"}
-	if code, _, stderr := runTeamRootsCommand(t, args...); code != 0 {
+	code, stdout, stderr := runTeamRootsCommand(t, args...)
+	if code != 0 {
 		t.Fatalf("same-root roots add exit=%d stderr=%q", code, stderr)
+	}
+	if !strings.Contains(stdout, "Updated team repository") {
+		t.Fatalf("same-root output = %q", stdout)
 	}
 	cfg, warnings := board.LoadConfig(filepath.Join(home, ".amq", board.ConfigFile), "")
 	if len(warnings) != 0 || len(cfg.Board.TeamRoots) != 1 {
@@ -166,6 +170,89 @@ func TestTeamRootsAddMergesProviderAndLauncherIntoSameRoot(t *testing.T) {
 	data, err = os.ReadFile(configPath)
 	if err != nil || !bytes.Contains(data, []byte(`"future":{"keep":true}`)) {
 		t.Fatalf("matched root lost its unknown field: %s, %v", data, err)
+	}
+}
+
+// Review finding: same-root updates silently dropped conflicting values.
+func TestTeamRootsAddRefusesConflictingSameRootChanges(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		edit func([]string) []string
+		want []string
+	}{
+		{name: "model alias", edit: func(args []string) []string {
+			return replaceTeamRootFlag(args, "--model", "sonnet=claude-sonnet-4-6")
+		}, want: []string{"sonnet", "claude-sonnet-4-5", "claude-sonnet-4-6"}},
+		{name: "base", edit: func(args []string) []string {
+			return append(args, "--base", "refs/heads/main")
+		}, want: []string{"--base", "refs/heads/main"}},
+		{name: "default coder", edit: func(args []string) []string {
+			args = replaceTeamRootFlag(args, "--default-coder", "other")
+			return append(args, "--model", "other=claude-other")
+		}, want: []string{"--default-coder", "sonnet", "other"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home, repo := teamRootsFixture(t)
+			if code, _, stderr := runTeamRootsCommand(t, validTeamRootsArgs(repo)...); code != 0 {
+				t.Fatalf("first roots add exit=%d stderr=%q", code, stderr)
+			}
+			path := filepath.Join(home, ".amq", board.ConfigFile)
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			code, _, stderr := runTeamRootsCommand(t, test.edit(validTeamRootsArgs(repo))...)
+			if code == 0 {
+				t.Fatal("conflicting same-root update succeeded")
+			}
+			for _, want := range test.want {
+				if !strings.Contains(stderr, want) {
+					t.Errorf("refusal %q does not contain %q", stderr, want)
+				}
+			}
+			after, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(after, before) {
+				t.Fatalf("conflicting update changed config: before=%s after=%s err=%v", before, after, err)
+			}
+		})
+	}
+}
+
+// Review finding: an earlier partial duplicate blocked an exact name and root match.
+func TestTeamRootsAddFindsExactMatchAfterPartialDuplicates(t *testing.T) {
+	home, repo := teamRootsFixture(t)
+	roots := []board.TeamRepository{
+		{Name: "demo", ProjectRoot: repo, Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5"}, LauncherPreference: []string{"tmux", "commands"}},
+		{Name: "demo-codex", ProjectRoot: repo, Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}, LauncherPreference: []string{"tmux", "commands"}},
+	}
+	for index, root := range roots {
+		validated, err := board.ValidateTeamRepository(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots[index] = validated
+	}
+	rawRoots, err := json.Marshal(roots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(home, ".amq")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(`{"team":{"roots":` + string(rawRoots) + "}}\n")
+	if err := os.WriteFile(filepath.Join(dir, board.ConfigFile), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"team", "roots", "add", repo, "--name", "demo-codex", "--harness", "codex",
+		"--model", "gpt=gpt-5.5", "--launcher", "tmux"}
+	code, stdout, stderr := runTeamRootsCommand(t, args...)
+	if code != 0 || !strings.Contains(stdout, "Updated team repository") {
+		t.Fatalf("equal same-root update exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	cfg, warnings := board.LoadConfig(filepath.Join(dir, board.ConfigFile), "")
+	if len(warnings) != 0 || len(cfg.Board.TeamRoots) != 2 || cfg.Board.TeamRoots[1].Models["gpt"] != "gpt-5.5" {
+		t.Fatalf("equal same-root update changed roots: %+v, warnings=%v", cfg.Board.TeamRoots, warnings)
 	}
 }
 

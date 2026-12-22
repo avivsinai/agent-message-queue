@@ -146,6 +146,22 @@ func TestNewTeamProjectionMergesSameFolderProviders(t *testing.T) {
 	}
 }
 
+// Review finding: symlinked spellings of one folder produced duplicate New team choices.
+func TestNewTeamProjectionMergesSymlinkedFolderSpellings(t *testing.T) {
+	projectRoot := t.TempDir()
+	linkedRoot := filepath.Join(t.TempDir(), "linked-products")
+	if err := os.Symlink(projectRoot, linkedRoot); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	view := newTeam([]TeamRepository{
+		{Name: "products", ProjectRoot: projectRoot, Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5"}},
+		{Name: "products-codex", ProjectRoot: linkedRoot, Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}},
+	}, nil)
+	if len(view.Repositories) != 1 || len(view.Repositories[0].Harnesses) != 2 {
+		t.Fatalf("symlinked repositories = %+v", view.Repositories)
+	}
+}
+
 // A root without a managed launcher keeps an empty launcher list and explains
 // why that root cannot start a team.
 func TestNewTeamProjectionRootWithoutLauncher(t *testing.T) {

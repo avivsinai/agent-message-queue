@@ -281,10 +281,10 @@ func folderRecentRepositories(ctx context.Context, root *os.Root, configured []T
 	matched := map[string]TeamRepository{}
 	choices := make(map[string]TeamRepository, len(merged))
 	for _, choice := range merged {
-		choices[filepath.Clean(choice.ProjectRoot)] = choice
+		choices[newTeamProjectRootKey(choice.ProjectRoot)] = choice
 	}
 	for _, repository := range configured {
-		matched[repository.Name+"\x00"+filepath.Clean(repository.ProjectRoot)] = choices[filepath.Clean(repository.ProjectRoot)]
+		matched[repository.Name+"\x00"+filepath.Clean(repository.ProjectRoot)] = choices[newTeamProjectRootKey(repository.ProjectRoot)]
 	}
 	recents, err := readFolderRecentTeams(ctx, state)
 	if err != nil {

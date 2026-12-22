@@ -337,7 +337,7 @@ func MergeNewTeamRepositories(repositories []TeamRepository) []TeamRepository {
 	merged := make([]TeamRepository, 0, len(repositories))
 	byPath := make(map[string]int, len(repositories))
 	for _, repository := range repositories {
-		key := filepath.Clean(repository.ProjectRoot)
+		key := newTeamProjectRootKey(repository.ProjectRoot)
 		if index, found := byPath[key]; found {
 			mergeNewTeamRepository(&merged[index], repository)
 			continue
@@ -346,6 +346,15 @@ func MergeNewTeamRepositories(repositories []TeamRepository) []TeamRepository {
 		merged = append(merged, cloneNewTeamRepository(repository))
 	}
 	return merged
+}
+
+func newTeamProjectRootKey(projectRoot string) string {
+	clean := filepath.Clean(projectRoot)
+	canonical, err := filepath.EvalSymlinks(clean)
+	if err != nil {
+		return clean
+	}
+	return filepath.Clean(canonical)
 }
 
 func cloneNewTeamRepository(repository TeamRepository) TeamRepository {

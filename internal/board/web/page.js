@@ -629,19 +629,6 @@
       });
       launcherField.value = (repo.launchers || []).includes(selected) ? selected : (repo.launchers || [])[0] || "";
     }
-    function providerAddCommand(repo, path) {
-      var harness = repo.harness === "codex" ? "claude" : "codex";
-      var model = harness === "codex" ? "gpt=gpt-5.5" : "opus=claude-opus-5-5";
-      return "amq-board team roots add " + folderShellPath(path) + " --name " + folderShellPart(repo.name) +
-        " --harness " + harness + " --model " + model + " --launcher " + folderShellPart((repo.launchers || [])[0] || "tmux");
-    }
-    function renderProviderHint(repo) {
-      var hint = page.querySelector("[data-new-team-provider-hint]");
-      if (!repo || (repo.harnesses || []).length !== 1) { hint.hidden = true; hint.textContent = ""; return; }
-      var recent = folderRecent.find(function (entry) { return entry.name === repo.name && entry.path; });
-      hint.textContent = "Add another provider: " + providerAddCommand(repo, recent ? recent.path : "/absolute/path/to/repo");
-      hint.hidden = false;
-    }
     function renderLead() {
       var repo = repository(repoField.value);
       if (!repo) { return; }
@@ -654,7 +641,6 @@
       renderRows(repo, repo.default_coders || []);
       renderLead();
       fillLaunchers(repo, (repo.launchers || [])[0] || "");
-      renderProviderHint(repo);
     }
     function checkFolder() {
       page.querySelectorAll("[data-new-team-repository]").forEach(function (radio) { radio.checked = radio.value === repoField.value; });
@@ -691,7 +677,6 @@
         list.appendChild(label);
       });
       filterFolders();
-      renderProviderHint(repository(repoField.value));
     }
     function renderFolderBrowser(preserveInput) {
       var crumbs = page.querySelector("[data-folder-crumbs]"); crumbs.replaceChildren();

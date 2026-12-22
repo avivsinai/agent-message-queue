@@ -291,16 +291,17 @@ HARNESS:ALIAS=MODEL ...] [--default-coder ALIAS] [--base REF]`. The first
 provider is the legacy primary. Later providers use `harness_models`; agy is
 valid only as an additional provider. Unqualified model aliases belong to the
 first provider. With no `--harness`, the command lists installed claude, codex,
-and agy executables and prints a complete two-provider example.
+agy, and pi executables and prints a complete two-provider example.
 
 The helper validates the canonical Git worktree root, appends `commands` to the
 launcher preference, and prints the lead model that New team uses. Repeating
 it with the same name and path merges new providers and launchers in argument
-order without duplicates. It preserves existing values, unknown fields, and
+order without duplicates and prints `Updated team repository`. Equal existing
+values are no-ops. Conflicting model aliases, `--base`, or `--default-coder`
+are refused without changing the file. The helper preserves unknown fields and
 other roots, refuses invalid JSON and different duplicate names or roots, and
 atomically updates only the user file. With no roots, New team prints the
-single-provider command form. A one-provider form shows the same-root command
-for adding another provider. The `--view newteam --json` schema is unchanged;
+single-provider command form. The `--view newteam --json` schema is unchanged;
 its `repositories` array combines same-folder roots instead of repeating them.
 
 `amq team new` and `amq team defaults` are not supported on Windows because

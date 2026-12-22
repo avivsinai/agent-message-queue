@@ -181,12 +181,13 @@ func runTeamRootsAdd(args []string, stdout io.Writer) error {
 		return err
 	}
 	path := filepath.Join(dir, board.ConfigFile)
+	updated := false
 	if err := lock.WithExclusiveFileLock(path+".lock", func() error {
 		original, mode, err := readTeamRootsConfig(path)
 		if err != nil {
 			return err
 		}
-		candidate, err := addTeamRootJSON(original, &repository, cwd)
+		candidate, err := addTeamRootJSON(original, &repository, &updated, cwd)
 		if err != nil {
 			return err
 		}
@@ -207,18 +208,22 @@ func runTeamRootsAdd(args []string, stdout io.Writer) error {
 	}); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(stdout, "Added team repository %s at %s. Lead model: %s\n", repository.Name, repository.ProjectRoot, repository.LeadModel())
+	action := "Added"
+	if updated {
+		action = "Updated"
+	}
+	_, err = fmt.Fprintf(stdout, "%s team repository %s at %s. Lead model: %s\n", action, repository.Name, repository.ProjectRoot, repository.LeadModel())
 	return err
 }
 
 func teamRootsMissingHarness(path, name string) error {
 	installed := []string{}
-	for _, provider := range []string{launch.ClaudeProvider, launch.CodexProvider, launch.AgyProvider} {
+	for _, provider := range []string{launch.ClaudeProvider, launch.CodexProvider, launch.AgyProvider, launch.PiProvider} {
 		if _, err := exec.LookPath(provider); err == nil {
 			installed = append(installed, provider)
 		}
 	}
-	providers := "Installed providers: none of claude, codex, agy found on PATH."
+	providers := "Installed providers: none of claude, codex, agy, pi found on PATH."
 	if len(installed) != 0 {
 		providers = "Installed providers: " + strings.Join(installed, ", ") + "."
 	}
@@ -289,7 +294,7 @@ func readTeamRootsConfig(path string) ([]byte, os.FileMode, error) {
 	return data, info.Mode().Perm(), err
 }
 
-func addTeamRootJSON(original []byte, repository *board.TeamRepository, cwd string) ([]byte, error) {
+func addTeamRootJSON(original []byte, repository *board.TeamRepository, changed *bool, cwd string) ([]byte, error) {
 	if original == nil {
 		original = []byte("{}")
 	}
@@ -314,6 +319,7 @@ func addTeamRootJSON(original []byte, repository *board.TeamRepository, cwd stri
 		}
 	}
 	mergedExisting := false
+	var conflict error
 	for index, raw := range roots {
 		var existing board.TeamRootFile
 		if json.Unmarshal(raw, &existing) != nil {
@@ -326,6 +332,9 @@ func addTeamRootJSON(original []byte, repository *board.TeamRepository, cwd stri
 			sameRoot = filepath.Clean(existing.ProjectRoot) == repository.ProjectRoot || resolveErr == nil && canonical == repository.ProjectRoot
 		}
 		if sameName && sameRoot {
+			if err := validateTeamRootUpdate(existing.TeamRepository, *repository); err != nil {
+				return nil, err
+			}
 			merged := board.MergeNewTeamRepositories([]board.TeamRepository{existing.TeamRepository, *repository})[0]
 			validated, validateErr := board.ValidateTeamRepository(merged)
 			if validateErr != nil {
@@ -335,15 +344,18 @@ func addTeamRootJSON(original []byte, repository *board.TeamRepository, cwd stri
 			if updateErr != nil {
 				return nil, updateErr
 			}
-			roots[index], *repository, mergedExisting = updated, validated, true
+			roots[index], *repository, mergedExisting, *changed = updated, validated, true, true
 			break
 		}
-		if sameName {
-			return nil, exitcode.UsageError("team repository name %q already exists", existing.Name)
+		if conflict == nil && sameName {
+			conflict = exitcode.UsageError("team repository name %q already exists", existing.Name)
 		}
-		if sameRoot {
-			return nil, exitcode.UsageError("team repository root %q already exists", repository.ProjectRoot)
+		if conflict == nil && sameRoot {
+			conflict = exitcode.UsageError("team repository root %q already exists", repository.ProjectRoot)
 		}
+	}
+	if !mergedExisting && conflict != nil {
+		return nil, conflict
 	}
 	if !mergedExisting {
 		if repository.Harness == launch.AgyProvider {
@@ -362,6 +374,36 @@ func addTeamRootJSON(original []byte, repository *board.TeamRepository, cwd stri
 		return nil, fmt.Errorf("refusing board.json with case-variant team or roots keys: %w", err)
 	}
 	return candidate, nil
+}
+
+func validateTeamRootUpdate(existing, update board.TeamRepository) error {
+	if update.Base != "" && update.Base != existing.Base {
+		return exitcode.UsageError("cannot change --base from %q to %q", existing.Base, update.Base)
+	}
+	if len(update.DefaultCoders) != 0 && !slices.Equal(update.DefaultCoders, existing.DefaultCoders) {
+		return exitcode.UsageError("cannot change --default-coder from %v to %v", existing.DefaultCoders, update.DefaultCoders)
+	}
+	checkCatalog := func(harness string, catalog map[string]string) error {
+		existingCatalog := existing.HarnessModels[harness]
+		if harness == existing.Harness {
+			existingCatalog = existing.Models
+		}
+		for alias, model := range catalog {
+			if current, found := existingCatalog[alias]; found && current != model {
+				return exitcode.UsageError("team repository provider %q model alias %q already maps to %q, not %q", harness, alias, current, model)
+			}
+		}
+		return nil
+	}
+	if err := checkCatalog(update.Harness, update.Models); err != nil {
+		return err
+	}
+	for harness, catalog := range update.HarnessModels {
+		if err := checkCatalog(harness, catalog); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func mergeTeamRootJSON(original json.RawMessage, repository board.TeamRepository) (json.RawMessage, error) {
