@@ -48,7 +48,7 @@ func TestInboxKeyboardGuardsReachLiveMarkup(t *testing.T) {
 	for _, want := range []string{
 		`data-door="one-way"`,
 		`tabindex="0"`,
-		`data-option="Deny deploy" data-effect="deny" data-deny class="recommended-choice"`,
+		`class="btn primary recommended-choice" data-option="Deny deploy" data-effect="deny" data-deny`,
 		`data-option="Keep blocked" data-effect="deny" data-deny`,
 		`data-option="Go" data-effect="allow"`,
 		`data-option="Uppercase" data-effect="" data-deny hidden`,
@@ -118,7 +118,7 @@ func TestInboxKeyboardAnswerFlow(t *testing.T) {
 	if err := writeLiveHTML(&rendered, model, "live-token", ""); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(rendered.String(), `data-option="Keep blocked" data-effect="" data-deny class="recommended-choice"`) {
+	if !strings.Contains(rendered.String(), `class="btn primary recommended-choice" data-option="Keep blocked" data-effect="" data-deny`) {
 		t.Fatal("published untyped Keep blocked does not require a digit")
 	}
 	decision, ok, err := format.ParseDecision(published.Header.Context)

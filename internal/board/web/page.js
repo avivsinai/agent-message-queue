@@ -264,7 +264,7 @@
     if (current === "rules") { applyPermissionFilter(chosen, permissionFilter); }
     if (current === "teams" && typeof window.amqRestoreTeamChat === "function") { window.amqRestoreTeamChat(chosen); }
     links.forEach(function (link) {
-      if (current === "teams" && link.dataset.viewLink === "teams") { return; }
+      if (link.closest(".team-index")) { return; }
       if (link.dataset.viewLink === current) { link.setAttribute("aria-current", "page"); }
       else { link.removeAttribute("aria-current"); }
     });
@@ -789,7 +789,7 @@
       });
       var select = modelSelect(repo, model, number, harness);
       var remove = document.createElement("button");
-      remove.type = "button"; remove.className = "newteam-remove"; remove.textContent = "×";
+      remove.type = "button"; remove.className = "btn small newteam-remove"; remove.textContent = "×";
       remove.setAttribute("aria-label", "Remove coder " + number);
       row.appendChild(label); row.appendChild(harnessSelect); row.appendChild(select); row.appendChild(remove);
       rows.appendChild(row);
@@ -928,7 +928,7 @@
           button.type = "button";
           button.dataset.newTeamChoiceIndex = index;
           button.dataset.newTeamDecision = decision;
-          if (decision === "abort" || decision === "deny") { button.className = "newteam-cancel-choice"; }
+          button.className = (decision === "abort" || decision === "deny") ? "btn small newteam-cancel-choice" : "btn small";
           button.textContent = kind(choice) + ": " + (labels[decision] || "A launch choice this board does not know. Update AMQ, or abort.");
           list.appendChild(button);
         });
@@ -2350,7 +2350,7 @@
   var liveMessage = "", liveError = false, liveWaiting = false;
   function liveAge() {
     if (isNaN(publishedAt)) { return "the existing snapshot"; }
-    var seconds = Math.max(0, Math.round((Date.now() - publishedAt) / 1000));
+    var seconds = Math.max(0, Math.round((Date.now() - (isNaN(confirmedAt) ? publishedAt : confirmedAt)) / 1000));
     if (seconds < 60) { return seconds + " s ago"; }
     return ageText(seconds * 1000) + " ago";
   }
@@ -2400,6 +2400,10 @@
   }
   function applyFreshPage(page) {
     var scrollAnchor = captureSnapshotScrollAnchor();
+    var detailPanel = document.querySelector("[data-team-detail]");
+    var detailItem = detailPanel && !detailPanel.hidden ? detailPanel.querySelector("[data-team-detail-body] > [id]") : null;
+    var detailScrollTop = detailItem && detailItem.id ? detailPanel.scrollTop : null;
+    var detailItemId = detailItem ? detailItem.id : "";
     page.views.forEach(function (view) { serverViews[view.dataset.view] = view.cloneNode(true); });
     var currentViews = Array.prototype.slice.call(document.querySelectorAll("main#content > section.view"));
     var cards = Array.prototype.slice.call(document.querySelectorAll("#inbox [data-question]"));
@@ -2477,9 +2481,16 @@
     restoreReplacedControls();
     restoreReplacedInbox(focusIndex, armedAnswers, deliveryStates);
     restoreContentState(true);
+    function restoreDetailScroll() {
+      if (detailScrollTop === null || !detailItemId) { return; }
+      var nextDetail = document.querySelector("[data-team-detail]");
+      var nextItem = nextDetail && !nextDetail.hidden ? nextDetail.querySelector("[data-team-detail-body] > [id]") : null;
+      if (nextItem && nextItem.id === detailItemId) { nextDetail.scrollTop = detailScrollTop; }
+    }
+    restoreDetailScroll();
     restoreSnapshotScrollAnchor(scrollAnchor);
     // selectView also restores the saved viewport on the next turn.
-    window.setTimeout(function () { restoreSnapshotScrollAnchor(scrollAnchor); }, 0);
+    window.setTimeout(function () { restoreDetailScroll(); restoreSnapshotScrollAnchor(scrollAnchor); }, 0);
     syncOwnerNoticeButton();
     notifyOwnerItems();
     tick();
@@ -2490,7 +2501,7 @@
     var anchor = {x:window.scrollX || window.pageXOffset || 0, y:window.scrollY || window.pageYOffset || 0, id:"", top:0};
     var best = null;
     document.querySelectorAll(".view:not([hidden]) [id]").forEach(function (node) {
-      if (!node.id || typeof node.getBoundingClientRect !== "function" || node.closest("[data-team-org-stage]")) { return; }
+      if (!node.id || typeof node.getBoundingClientRect !== "function" || node.closest("[data-team-org-stage]") || node.closest("[data-team-detail]")) { return; }
       if (typeof node.getClientRects === "function" && !node.getClientRects().length) { return; }
       var top = node.getBoundingClientRect().top;
       if (top <= 0 && (!best || top > best.top)) { best = {node:node, top:top}; }

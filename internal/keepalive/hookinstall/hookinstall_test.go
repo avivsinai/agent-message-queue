@@ -1473,9 +1473,9 @@ func TestReinstallWithNewCommandLeavesOneOwnedEntry(t *testing.T) {
 		t.Fatalf("Install() error = %v", err)
 	}
 	for agent, config := range map[string]string{AgentClaude: claudeConfig, AgentCodex: codexConfig} {
-		owned, err := OwnedSessionStartHooks(config)
-		if err != nil || len(owned) != 1 || owned[0].Command != result.Commands[agent] {
-			t.Fatalf("%s owned hooks = %+v, %v; want only %q", agent, owned, err, result.Commands[agent])
+		doc := readJSON(t, config)
+		if got := countCommand(doc, result.Commands[agent]); got != 1 {
+			t.Fatalf("%s installed hook count = %d, want 1 (%q)", agent, got, result.Commands[agent])
 		}
 		if outdated, err := OutdatedSessionStartHooks(config, agent); err != nil || len(outdated) != 0 {
 			t.Fatalf("%s outdated after install = %+v, %v", agent, outdated, err)

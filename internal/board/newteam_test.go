@@ -183,7 +183,7 @@ func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {
 		}
 	}
 	at := -1
-	for _, want := range []string{"New team", ">Team name<", ">What should the team do?<", ">Code folder<", "Recent and detected", "Choose another folder", "<legend>Who is on the team</legend>", "Add a coder", "Check and start", "<button type=\"button\" class=\"newteam-cancel\""} {
+	for _, want := range []string{"New team", ">Team name<", ">What should the team do?<", ">Code folder<", "Recent and detected", "Choose another folder", "<legend>Who is on the team</legend>", "Add a coder", "Check and start", "<button type=\"button\" class=\"btn newteam-cancel\""} {
 		next := strings.Index(section, want)
 		if next <= at {
 			t.Fatalf("New team section order is wrong near %q", want)

@@ -364,12 +364,16 @@ func TestServeRefreshPageWorkTimeoutDoesNotArm(t *testing.T) {
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 	release := make(chan struct{})
+	started := make(chan struct{})
 	live := &board.Live{Ctx: context.Background(), Now: time.Now, Logf: t.Logf, Build: func(context.Context, board.FileConfig) board.Model {
+		close(started)
 		<-release
 		return board.Model{GeneratedAt: time.Now()}
 	}}
 	live.Load = func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }
 	go live.Refresh(context.Background())
+	// CI run 50960646205: without this wait, the refresh could start after WaitTimeout had already found no work.
+	<-started
 	ctrl := &recordingRefreshController{}
 	nextLn, _, outcome := stepBoardServeRefresh(serveRefreshInput{
 		srv: &srv, ln: ln, admitted: admitted,

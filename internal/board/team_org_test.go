@@ -185,6 +185,25 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 	}
 }
 
+// Review finding: user report on the v0.288.0 board: a chart card said "model not recorded" while Details showed the seat's observed model.
+func TestTeamOrgPreservesRawModelWithDisplayLabel(t *testing.T) {
+	face := teamAgentFace{Handle: "alpha-lead", Model: "declared/raw-model", modelDisplay: "declared display label",
+		ObservedModel: &ObservedModel{Model: "observed/raw-model"}}
+	node := teamOrgNodeFromFace(teamOrgIndex{}, "alpha", face)
+	// The published model field contains only the declaration; the label is additive.
+	if node.Model != "declared/raw-model" {
+		t.Fatalf("chart model = %q, want declared raw model", node.Model)
+	}
+	raw, err := json.Marshal(node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil || fields["model_label"] != "declared display label" {
+		t.Fatalf("chart JSON = %s, %v", raw, err)
+	}
+}
+
 func TestTeamOrgUsesOneRecordedRootForAllSessions(t *testing.T) {
 	m := Model{Roster: []RosterSession{{Quiet: []RosterAgent{{RosterEntry: RosterEntry{Handle: "hub", Role: "coordinator", Model: "opus"}}}}},
 		Stations: []Station{{Handle: "hub", State: StationWorking}},

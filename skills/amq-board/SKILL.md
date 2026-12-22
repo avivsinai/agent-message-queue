@@ -1,6 +1,6 @@
 ---
 name: amq-board
-version: 0.289.0 # x-release-please-version
+version: 0.290.0 # x-release-please-version
 description: "Read the AMQ fleet board when asked for current work, check the floor for stalled seats, or measure request history in a retrospective."
 metadata:
   short-description: Fleet board
@@ -41,24 +41,19 @@ An unconfigured folder only shows the terminal root-add command; browser paths
 never enter the creation payload. The authenticated folder endpoint lists
 folders only and never changes configuration.
 
-New team is the owner-only Preview and confirmed-Start team/session creation
-view. It requires user-owned `team.roots` and an unpinned owner terminal. Entry
-calls `internal/ownerproof.GuardWrite` on the base and new session root before
-any lookup, reservation, or write. Marked agent sessions get HTTP 403 before
-mutation. After committed launch and a fresh real child-roster check, it sends
-Mission as `user` through the shared inner owner-delivery helper in the
-authenticated child. `team.create` owns replay; a saved Mission ID never sends
-again. A proven missing lead after launch closes that exact generation, removes
-only action-created files, and ends as `launch undone`. The session name stays
-used; choose a new name. Refused Apply results use the same cleanup without a
-close. Failed compensation resumes under the same action, while roster read
-errors and Mission-sent retries never compensate. Ambiguous coordinators and
-unnamed coordinator sessions fail without guessing a route. The shared record
-lives at `extensions/amq-team/teams/<name>.json` and excludes Mission. After
-Start, another decision appears only for a real native launch choice. An
-in-flight or uncertain mutation is indeterminate and must not be blindly
-retried. See `cmd/amq-board/README.md#new-team` for configuration, trusted
-launch boundaries, relay/quality rules, and recovery.
+New team is an owner-only Preview and confirmed-Start team/session creation
+flow requiring user-owned `team.roots` and an unpinned owner terminal (marked
+agent sessions are refused before any mutation). After launch and a fresh
+child-roster check, it sends Mission as `user` once (never re-sent on replay)
+and records the shared team metadata without Mission. If Apply refuses before
+mutation, or the child roster proves the lead absent, the action closes its
+exact launch generation if one exists, removes only the files it created, and
+ends as `launch undone`; the session name stays used (choose a new name). If
+that cleanup itself fails, retry the same action: it resumes only the cleanup.
+An uncertain Apply or a roster read error never cleans up. Any other uncertain
+or in-flight mutation is indeterminate and must not be blindly retried. See
+[cmd/amq-board/README.md#new-team](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-board/README.md#new-team)
+for configuration, trusted launch boundaries, relay/quality rules, and recovery.
 
 To feed Claude plan quotas in a status-line script, pipe the hook JSON with `amq-board statusline` (silent exit 0, no transcripts or credentials read).
 
