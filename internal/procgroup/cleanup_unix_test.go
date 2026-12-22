@@ -22,7 +22,7 @@ func TestCleanupAfterWaitRetriesEPERM(t *testing.T) {
 		wantElapsed time.Duration
 	}{
 		{name: "empty after exit", wantCalls: 2, wantElapsed: retryDelay},
-		{name: "bound", persistent: true, wantCalls: 201, wantElapsed: 2 * time.Second},
+		{name: "bound", persistent: true, wantElapsed: 2 * time.Second},
 		{name: "cancelled", cancelled: true, persistent: true, wantCalls: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -50,7 +50,12 @@ func TestCleanupAfterWaitRetriesEPERM(t *testing.T) {
 				} else if !tc.persistent && err != nil {
 					t.Fatalf("EPERM then empty = %v, want success", err)
 				}
-				if calls != tc.wantCalls || time.Since(start) != tc.wantElapsed {
+				// At the two-second boundary the limit and last retry
+				// timers can run in either order; both call counts are valid.
+				if tc.wantCalls > 0 && calls != tc.wantCalls {
+					t.Fatalf("calls = %d, want %d", calls, tc.wantCalls)
+				}
+				if time.Since(start) != tc.wantElapsed {
 					t.Fatalf("calls = %d, elapsed = %v; want %d, %v", calls, time.Since(start), tc.wantCalls, tc.wantElapsed)
 				}
 			})
