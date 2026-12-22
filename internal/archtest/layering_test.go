@@ -80,13 +80,8 @@ func TestAMQCLIDoesNotLinkBoard(t *testing.T) {
 		cliPkg,
 		module + "/internal/dispatch",
 	} {
-		for pkg := range graph.deps {
-			if pkg != boardPrefix && !strings.HasPrefix(pkg, boardPrefix+"/") {
-				continue
-			}
-			if chain := graph.prodChain(root, pkg); chain != nil {
-				t.Errorf("%s reaches %s in production code: %s", root, pkg, strings.Join(chain, " -> "))
-			}
+		if chain := graph.prodChainToPrefix(root, boardPrefix); chain != nil {
+			t.Errorf("%s reaches %s in production code: %s", root, boardPrefix, strings.Join(chain, " -> "))
 		}
 	}
 }
@@ -218,32 +213,6 @@ func (g importGraph) chain(pkg, target string) []string {
 			next = append(append([]string(nil), next...), g.tests[pkg]...)
 		}
 		for _, dep := range next {
-			if _, seen := parent[dep]; seen {
-				continue
-			}
-			parent[dep] = cur
-			if dep == target {
-				var chain []string
-				for at := dep; at != ""; at = parent[at] {
-					chain = append([]string{at}, chain...)
-				}
-				return chain
-			}
-			queue = append(queue, dep)
-		}
-	}
-	return nil
-}
-
-// prodChain returns one production-only import path from pkg to target, or nil
-// when target is unreachable without test-file edges.
-func (g importGraph) prodChain(pkg, target string) []string {
-	parent := map[string]string{pkg: ""}
-	queue := []string{pkg}
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		for _, dep := range g.deps[cur] {
 			if _, seen := parent[dep]; seen {
 				continue
 			}

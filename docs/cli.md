@@ -32,7 +32,6 @@ options not repeated here.
 - [amq dlq](#amq-dlq)
 - [amq wake](#amq-wake)
 - [amq upgrade](#amq-upgrade)
-- [amq zap](#amq-zap)
 - [amq env](#amq-env)
 - [amq coop](#amq-coop)
 - [amq swarm](#amq-swarm)
@@ -158,7 +157,6 @@ Commands:
   dlq          Dead letter queue management
   wake         Background waker (TIOCSTI injection)
   upgrade      Upgrade amq to the latest release
-  zap          Move an environment to another host and back
   env          Output shell commands to set environment variables
   coop         Co-op mode setup (init, exec, join, hooks)
   swarm        Claude Code Agent Teams integration (join, tasks, bridge)
@@ -1190,19 +1188,6 @@ Options:
   -y    Run the package-manager delegate without an AMQ confirmation; the manager may still prompt
 ```
 
-## amq zap
-
-```text
-$ amq zap --help
-Usage:
-  amq zap ARGS...
-
-Run the amq-zap companion with ARGS unchanged. The companion is resolved next
-to the running amq executable first, then on PATH.
-
-Use "amq-zap --help" for companion commands and options.
-```
-
 ## amq env
 
 ```text
@@ -1428,31 +1413,11 @@ With --ops, also checks runtime health:
   - Git worktree mailbox divergence
   - Wake lock health
 
-With --migrate-home, move <legacy>/launch to ~/.amq/state/launch in one
-rename, so launches keep their trust. It refuses (exit 6) and changes
-nothing when an amq on PATH is older than 0.97.0 or its version cannot be
-read, when ~/.amq/state/launch already exists, or when the two directories
-are on different filesystems. <legacy> is $XDG_STATE_HOME/amq, else the
-user config directory (macOS, Windows), else ~/.local/state/amq.
-
-It also moves ~/.amq-keepalive to ~/.amq/keepalive, changes --registry in
-the supervisor plist and the AMQ SessionStart hooks that run the moved
-script, and bootstraps the supervisor job again. First stop the job
-(launchctl bootout, keep the plist), the amq-remote login service, and
-every amq-keepalive and amq-remote process. It refuses while one runs,
-while a unit is loaded or a lock is held, or when an amq, amq-keepalive or
-amq-remote older than 0.97.0 can run. Each part runs when its own checks
-pass. A rerun finishes an interrupted move.
-
---json requires --dry-run or --yes.
-
 Options:
   -all-sessions
         Include canonical sessions and the base queue in the facts view
   -base-root string
         Config-authority root for an explicit session --root
-  -dry-run
-        With --migrate-home, show the move without changing anything
   -facts
         With --all-sessions --json, report mailbox, activity, wake and operator gate facts by queue path
   -fix-mailboxes
@@ -1465,14 +1430,10 @@ Options:
         Output as JSON
   -json-schema int
         JSON schema version: 1 or 2 (requires --json) (default 1)
-  -migrate-home
-        Move launch trust and the keepalive home from their legacy locations into ~/.amq
   -ops
         Include runtime operational checks
   -root string
         Exact AMQ root to inspect or repair
-  -yes
-        With --migrate-home, skip the confirmation prompt
 ```
 
 ## amq shell-setup
@@ -1484,11 +1445,13 @@ Usage:
 
 Outputs shell aliases for quick co-op session management.
 
-Defines four functions (names customizable via flags):
+Defines four opt-in functions (names customizable via flags):
   amc [session] [flags]  → amq coop exec [--session <s>] claude [flags]
   amx [session] [flags]  → amq coop exec [--session <s>] codex -- --dangerously-bypass-approvals-and-sandbox [flags]
   amg [session] [flags]  → amq coop exec [--session <s>] grok [flags]
   amy [session] [flags]  → amq coop exec [--session <s>] agy [flags]
+
+Note: amx is opt-in and runs Codex with its approvals and sandbox bypassed.
 
 Usage:
   eval "$(amq shell-setup)"           # Add to current shell (default names)
