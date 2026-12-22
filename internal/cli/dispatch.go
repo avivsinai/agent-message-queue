@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/dispatch"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -78,7 +77,7 @@ func dispatchWithOrigin(args []string, run func([]string) ([]byte, error), readO
 		fs.StringVar(&r.Reason, "reason", "", "Reason for reassignment or disposition")
 	}
 	if action == "land" {
-		fs.StringVar(&r.Head, "head", "", "Full reviewed commit ID. When dispatch.require_different_review_model is enabled in base-root meta/config.json, a bound GO must confirm a different model via the amq-board companion (missing or incompatible amq-board refuses with exit 6).")
+		fs.StringVar(&r.Head, "head", "", "Full reviewed commit ID.")
 	}
 	if action == "finish" || action == "land" {
 		fs.IntVar(&r.PR, "pr", 0, "Associated pull request number")
@@ -212,8 +211,8 @@ func dispatchWithOrigin(args []string, run func([]string) ([]byte, error), readO
 				}
 				defer func() { _ = authority.Close() }()
 			}
-			svc.LoadReviewModels = func(events []boardcontract.ReviewModelEvent) (*boardcontract.ReviewModelsResponse, error) {
-				return loadDispatchReviewModels(authority, events)
+			if err := checkRemovedReviewModelOption(authority); err != nil {
+				return err
 			}
 		}
 		if body != "" {

@@ -9,9 +9,20 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
+
+// ModelRefusal identifies the action an operator can take before retrying land.
+type ModelRefusal struct {
+	Reason string
+	Detail string
+}
+
+func (e *ModelRefusal) Error() string { return e.Reason + ": " + e.Detail }
+
+func (e *ModelRefusal) Unwrap() error { return exitcode.ActionRequiredError("%s", e.Detail) }
 
 type LandingResult struct {
 	Head           string   `json:"head"`
@@ -81,13 +92,7 @@ func (o *operation) land() error {
 		if err != nil {
 			return err
 		}
-		steps.Review, err = o.selectReview(reviews)
-		if errors.As(err, &refusal) {
-			steps.Reason = refusal.Reason
-		}
-		if err != nil {
-			return err
-		}
+		steps.Review = reviews[0].response.ID
 		if err := o.preflightFinish(current); err != nil {
 			return err
 		}

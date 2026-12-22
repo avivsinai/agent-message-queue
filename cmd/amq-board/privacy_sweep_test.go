@@ -772,13 +772,6 @@ func (p privacySweep) commandSpec(name, child string) (privacyCommandSpec, bool)
 	}
 	if name == "query" && child != "" {
 		switch child {
-		case "review-models":
-			return privacyCommandSpec{
-				args:     []string{child, "--root", p.store.BaseRoot},
-				stdin:    fmt.Sprintf(`[{"session":"owner","handle":"worker","at":%q}]`, p.modelAt.UTC().Format(time.RFC3339Nano)),
-				exit:     []int{0},
-				expected: `"model"`,
-			}, true
 		case "reviewer-capacity":
 			return privacyCommandSpec{
 				args:     []string{child, "--root", p.store.BaseRoot},
