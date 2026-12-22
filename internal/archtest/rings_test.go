@@ -39,7 +39,7 @@ var layerMembers = map[string]string{
 		internal/remote/outbox internal/remote/pi internal/remote/protocol internal/remote/registry
 		internal/remote/requests internal/remote/sender internal/remote/sharestate
 		internal/remote/turn internal/seatstatus internal/selfupgrade internal/semver internal/sessionguard
-		internal/ownerproof internal/permlearn internal/terminalrelay internal/update internal/usagecache internal/usageformat/codexrpc
+		internal/ownerproof internal/permlearn internal/procgroup internal/terminalrelay internal/update internal/usagecache internal/usageformat/codexrpc
 		internal/remote/adoption internal/zapfence internal/zapgate internal/zapprocess internal/zapstate internal/zaptx
 		internal/usagehold internal/usagenormalize/claude internal/usagenormalize/codex
 		internal/zapslot internal/zapwire internal/zapworktree

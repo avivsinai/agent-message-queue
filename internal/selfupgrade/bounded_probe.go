@@ -54,7 +54,7 @@ func RunBoundedProbe(
 	}
 	pid := command.Process.Pid
 	waitErr := command.Wait()
-	cleanupErr := cleanupBoundedProbeProcessGroup(pid)
+	cleanupErr := cleanupBoundedProbeProcessGroup(ctx, pid)
 	errStderrOverflow := fmt.Errorf("bounded probe stderr exceeds %d bytes", boundedProbeMaxOutput)
 	wrapProbeError := func(probeErr error) error {
 		if probeErr == nil {

@@ -2,8 +2,11 @@
 
 package selfupgrade
 
-import "os/exec"
+import (
+	"context"
+	"os/exec"
+)
 
 func configureBoundedProbe(*exec.Cmd) {}
 
-func cleanupBoundedProbeProcessGroup(int) error { return nil }
+func cleanupBoundedProbeProcessGroup(context.Context, int) error { return nil }
