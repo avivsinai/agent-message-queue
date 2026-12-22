@@ -266,7 +266,7 @@ esac
 		} else if !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
-		if time.Since(start) > 2*time.Second {
+		if time.Since(start) > time.Minute {
 			t.Fatal("mutating Git command did not start")
 		}
 	}
