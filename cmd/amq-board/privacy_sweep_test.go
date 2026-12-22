@@ -776,7 +776,7 @@ func (p privacySweep) commandSpec(name, child string) (privacyCommandSpec, bool)
 			return privacyCommandSpec{
 				args:     []string{child, "--root", p.store.BaseRoot},
 				exit:     []int{exitGeneral},
-				expected: "coordinator",
+				expected: "unavailable",
 			}, true
 		case "review-models":
 			return privacyCommandSpec{
