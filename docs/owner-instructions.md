@@ -470,10 +470,13 @@ replacements, and withdrawals without a format migration. Canonical owner
 copies are outbox-only. Unlike an interactive self-send, the import creates
 no owner inbox copy or unread owner mail. Board prune retains imported orders
 so a later replay can reserve their existing aliases. A board from a release
-without this change can prune a withdrawn imported order with its withdrawal,
-and the next import then fails at `Reserve`; reinstall the current board
-before you import again
-([#2841](https://github.com/avivsinai/agent-message-queue/issues/2841)).
+without this change can prune a withdrawn imported order with its withdrawal.
+The import recovers from that state: an alias whose target carries the same
+import identity suffix keeps its target, the replay restores the missing pair
+under that identity, and a different suffix, an unreadable alias, or an
+existing target with other content still refuses. A closed pair publishes its
+withdrawal before its order, so a crash never leaves the order readable as
+active ([#2841](https://github.com/avivsinai/agent-message-queue/issues/2841)).
 
 The explicit digest-checked import from an owner terminal is the owner act,
 with the same authority as `amq send --me user`. The board can withdraw or

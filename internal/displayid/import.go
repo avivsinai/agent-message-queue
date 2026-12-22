@@ -237,7 +237,15 @@ func validateAssignments(doc writerDocument, assignments []Assignment) (map[Kind
 		}
 		identity := assignmentIdentity{kind: assignment.Kind, number: assignment.Number}
 		if target, found := numbers[assignment.Kind][assignment.Number]; found && target != assignment.Target {
-			return nil, errorf("collision", "duplicate_number", "%s %d", assignment.Kind, assignment.Number)
+			if !SameImportSuffix(target.ID, assignment.Target.ID) {
+				return nil, errorf("collision", "duplicate_number", "%s %d", assignment.Kind, assignment.Number)
+			}
+			// An older board could prune the imported evidence and keep the
+			// alias. Reuse its target so replay restores the record under the
+			// stable alias instead of minting a new timestamp.
+			assignment.Target = target
+			targets[target] = identity
+			continue
 		}
 		if previous, found := targets[assignment.Target]; found && previous != identity {
 			return nil, errorf("collision", "duplicate_target", "%s %d", assignment.Kind, assignment.Number)
@@ -256,6 +264,50 @@ func validateAssignments(doc writerDocument, assignments []Assignment) (map[Kind
 		}
 	}
 	return maxima, nil
+}
+
+// ImportedAliasTargets returns the base-root targets of standing-order
+// aliases whose canonical IDs carry an import identity suffix, keyed by that
+// suffix. An older board could prune imported evidence while keeping these
+// aliases; planning reuses the targets to restore the records. A missing
+// sidecar is an empty map; an unreadable one stays an error.
+func ImportedAliasTargets(root *fsq.DeliveryRoot) (map[string]Target, error) {
+	data, err := readSidecar(root)
+	if err != nil {
+		if ErrorReason(err) == "not_initialized" {
+			return map[string]Target{}, nil
+		}
+		return nil, err
+	}
+	if _, err := Decode(data); err != nil {
+		return nil, err
+	}
+	var doc writerDocument
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, errorf("unavailable", "unreadable", "%v", err)
+	}
+	targets := map[string]Target{}
+	for _, target := range doc.Aliases[KindStandingOrder] {
+		if target.Root != "base" {
+			continue
+		}
+		if _, suffix, found := strings.Cut(target.ID, "_import_"); found {
+			targets["_import_"+suffix] = target
+		}
+	}
+	return targets, nil
+}
+
+// SameImportSuffix reports whether two canonical IDs name the same imported
+// record: identical `_import_` identity suffixes with possibly different ID
+// timestamps. IDs without the marker never match.
+func SameImportSuffix(a, b string) bool {
+	if a == b {
+		return false
+	}
+	_, sa, aok := strings.Cut(a, "_import_")
+	_, sb, bok := strings.Cut(b, "_import_")
+	return aok && bok && sa == sb
 }
 
 func advanceNext(doc *writerDocument, maxima map[Kind]uint64) {

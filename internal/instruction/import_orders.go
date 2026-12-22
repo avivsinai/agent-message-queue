@@ -193,11 +193,11 @@ func standingOrderImportRecordByNumber(bundle ImportBundle, number uint64) Impor
 	return ImportRecord{}
 }
 
-func standingOrderImportMessageID(state standingOrderImportState, system string, record ImportRecord, role string, importStamp time.Time) string {
+func standingOrderImportMessageID(state standingOrderImportState, system string, record ImportRecord, role, importStamp string) string {
 	if id := state.imported[importSuffix(system, record, role)]; id != "" {
 		return id
 	}
-	return CanonicalImportID(system, record, role, importStamp.UTC().Format(time.RFC3339Nano))
+	return CanonicalImportID(system, record, role, importStamp)
 }
 
 func standingOrderImportMessages(bundle ImportBundle, record ImportRecord, predecessors map[uint64]uint64, state standingOrderImportState, importStamp time.Time) (format.Message, []byte, *format.Message, []byte, error) {
@@ -213,7 +213,7 @@ func standingOrderImportMessages(bundle ImportBundle, record ImportRecord, prede
 	if len(context) == 0 {
 		context = nil
 	}
-	id := standingOrderImportMessageID(state, bundle.Source.System, record, importRoleRecord, importStamp)
+	id := standingOrderImportMessageID(state, bundle.Source.System, record, importRoleRecord, importStamp.UTC().Format(time.RFC3339Nano))
 	created, err := time.Parse(time.RFC3339Nano, record.CreatedAt)
 	if err != nil {
 		return format.Message{}, nil, nil, nil, err
@@ -227,7 +227,7 @@ func standingOrderImportMessages(bundle ImportBundle, record ImportRecord, prede
 	if predecessor, found := predecessors[number]; found {
 		previous := standingOrderImportRecordByNumber(bundle, predecessor)
 		if !standingOrderSourceOnly(previous) {
-			message.Header.Refs = []string{standingOrderImportMessageID(state, bundle.Source.System, previous, importRoleRecord, importStamp)}
+			message.Header.Refs = []string{standingOrderImportMessageID(state, bundle.Source.System, previous, importRoleRecord, importStamp.UTC().Format(time.RFC3339Nano))}
 		}
 	}
 	data, err := message.Marshal()
@@ -240,7 +240,16 @@ func standingOrderImportMessages(bundle ImportBundle, record ImportRecord, prede
 	if record.State == "active" {
 		return message, data, nil, nil, nil
 	}
-	withdrawalID := standingOrderImportMessageID(state, bundle.Source.System, record, importRoleWithdrawal, importStamp)
+	// The withdrawal has no alias of its own. When the order's identity was
+	// recovered from a surviving alias, the pruned withdrawal restores under
+	// the same import timestamp; stored withdrawal evidence still wins above.
+	withdrawalStamp := importStamp.UTC().Format(time.RFC3339Nano)
+	if stamp, _, found := strings.Cut(id, "_import_"); found {
+		if parsed, err := time.Parse(fsq.IDStampLayout, stamp); err == nil {
+			withdrawalStamp = parsed.UTC().Format(time.RFC3339Nano)
+		}
+	}
+	withdrawalID := standingOrderImportMessageID(state, bundle.Source.System, record, importRoleWithdrawal, withdrawalStamp)
 	closed, err := time.Parse(time.RFC3339Nano, record.ClosedAt)
 	if err != nil {
 		return format.Message{}, nil, nil, nil, err
@@ -325,6 +334,19 @@ func readStandingOrderImportState(root *fsq.DeliveryRoot) (standingOrderImportSt
 			}
 		}
 	}
+	// An older board could prune imported evidence while keeping its aliases.
+	// Reuse each surviving alias target so the replay restores the record
+	// under its stable identity instead of minting a new timestamp. Stored
+	// evidence above wins over an alias pointing at another timestamp.
+	aliases, err := displayid.ImportedAliasTargets(root)
+	if err != nil {
+		return state, err
+	}
+	for suffix, target := range aliases {
+		if state.imported[suffix] == "" {
+			state.imported[suffix] = target.ID
+		}
+	}
 	return state, nil
 }
 
@@ -376,6 +398,10 @@ func commitStandingOrderImport(root *fsq.DeliveryRoot, plan ImportPlan) error {
 	if err != nil {
 		return err
 	}
+	aliases, err := displayid.ImportedAliasTargets(root)
+	if err != nil {
+		return err
+	}
 	for _, record := range plan.Records {
 		if record.record.Kind != ImportKindStandingOrder || record.Disposition == "source_only" {
 			continue
@@ -390,6 +416,13 @@ func commitStandingOrderImport(root *fsq.DeliveryRoot, plan ImportPlan) error {
 			}
 			if committed := state.imported[importSuffix(record.source.System, record.record, role)]; committed != "" && committed != id {
 				return fmt.Errorf("%w: another import committed %s; rerun the same bundle", ErrImportConflict, record.LegacyID)
+			}
+		}
+		// A stored record and its surviving alias must name one identity;
+		// otherwise the replay would write a second timestamped copy.
+		for _, target := range aliases {
+			if displayid.SameImportSuffix(target.ID, record.message.Header.ID) && target.ID != record.message.Header.ID {
+				return fmt.Errorf("%w: %s alias target changed during import", ErrImportConflict, record.LegacyID)
 			}
 		}
 	}
