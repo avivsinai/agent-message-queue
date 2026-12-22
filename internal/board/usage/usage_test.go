@@ -228,8 +228,12 @@ func TestReaderStaysInsideItsBudget(t *testing.T) {
 		// third batch, so no session below it is listed.
 		root := t.TempDir()
 		for i := 0; i < 3*listBatch; i++ {
-			if err := os.Mkdir(filepath.Join(root, fmt.Sprintf("d%04d", i)), 0o700); err != nil {
+			dir := filepath.Join(root, fmt.Sprintf("d%04d", i))
+			if err := os.Mkdir(dir, 0o700); err != nil {
 				t.Fatal(err)
+			}
+			if i >= 2*listBatch {
+				writeFile(t, filepath.Join(dir, "s.jsonl"), "{}")
 			}
 		}
 		t0 := time.Now()

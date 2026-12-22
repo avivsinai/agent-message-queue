@@ -349,9 +349,9 @@ func checkProjectOpenDirectorySwap(t *testing.T, rounds int, reread bool) {
 		t.Skip("Windows has no change time, so it never caches headers")
 	}
 	root, _, action, _ := promotedFixture(t, "lead", "coder")
-	noiseCount, swapDelay := 150, 5
+	noiseCount, swapDelay := 1500, 15
 	if reread {
-		noiseCount, swapDelay = 30, 3
+		noiseCount, swapDelay = 50, 3
 	}
 	inbox := filepath.Join(root.Base(), "agents", thread.HumanHandle, "inbox", "new")
 	other := inbox + ".other"
@@ -437,7 +437,7 @@ func checkProjectOpenDirectorySwap(t *testing.T, rounds int, reread bool) {
 }
 
 func TestProjectOpenCachesOnlyTheFileItRead(t *testing.T) {
-	checkProjectOpenDirectorySwap(t, 2, false)
+	checkProjectOpenDirectorySwap(t, 6, false)
 }
 
 func TestProjectOpenRereadsReplacedMailboxDirectory(t *testing.T) {
