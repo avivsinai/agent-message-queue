@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 )
 
@@ -25,8 +24,8 @@ import (
 // plus its comma. By default it preserves containers: formatting cannot prove
 // who created an empty event array or "hooks" object, so an operator's
 // containers are preserved and ours may be left behind empty, which a harness
-// treats as no hooks. An owner can opt into pruning those empty containers.
-// A file that already had the event array round-trips byte for byte.
+// treats as no hooks. An owner can opt into pruning those empty containers,
+// including one that was already empty before install.
 
 // jsonSpan is one container value in the raw bytes: open is the index of
 // its '{' or '[', close the index of the matching '}' or ']'.
@@ -60,7 +59,6 @@ type locFrame struct {
 // A hooks object without the event is recognized, so no duplicate top-level hooks
 // key is added.
 func locateSettings(raw []byte, event string) (settingsLoc, error) {
-	hooksPath, stopPath := "$/hooks", "$/hooks/"+event
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var loc settingsLoc
@@ -71,17 +69,18 @@ func locateSettings(raw []byte, event string) (settingsLoc, error) {
 		}
 		return stack[len(stack)-1]
 	}
-	// childPath is the path of a value about to be read under the top frame.
-	childPath := func() string {
-		f := top()
-		switch {
-		case f == nil:
-			return "$"
-		case f.isObj:
-			return f.path + "/" + f.key
-		default:
-			return f.path + "/[]"
+	// pathKind distinguishes actual nesting from a key containing '/'.
+	pathKind := func(path string) int {
+		if path == "$" {
+			return 0
 		}
+		if path == "hooks" {
+			return 1
+		}
+		if path == "event" {
+			return 2
+		}
+		return -1
 	}
 	valueDone := func() {
 		if f := top(); f != nil {
@@ -91,11 +90,11 @@ func locateSettings(raw []byte, event string) (settingsLoc, error) {
 			}
 		}
 	}
-	refuseShape := func(path string, isObj, isArr bool) error {
+	refuseShape := func(kind int, isObj, isArr bool) error {
 		switch {
-		case path == hooksPath && !isObj:
+		case kind == 1 && !isObj:
 			return errors.New("settings hooks is not an object; refusing to edit")
-		case path == stopPath && !isArr:
+		case kind == 2 && !isArr:
 			return fmt.Errorf("settings hooks.%s is not an array; refusing to edit", event)
 		}
 		return nil
@@ -113,12 +112,12 @@ func locateSettings(raw []byte, event string) (settingsLoc, error) {
 			f := top()
 			stack = stack[:len(stack)-1]
 			sp := jsonSpan{open: f.open, close: off - 1, empty: f.members == 0}
-			switch f.path {
-			case "$":
+			switch pathKind(f.path) {
+			case 0:
 				loc.root = sp
-			case hooksPath:
+			case 1:
 				loc.hooks = &sp
-			case stopPath:
+			case 2:
 				loc.stop = &sp
 			}
 			valueDone()
@@ -130,19 +129,29 @@ func locateSettings(raw []byte, event string) (settingsLoc, error) {
 				continue
 			}
 		}
-		path := childPath()
+		path := ""
+		if f := top(); f == nil {
+			path = "$"
+		} else if f.path == "$" && f.isObj && f.key == "hooks" {
+			path = "hooks"
+		} else if f.path == "hooks" && f.isObj && f.key == event {
+			path = "event"
+		} else {
+			path = "other"
+		}
+		kind := pathKind(path)
 		d, isDelim := tok.(json.Delim)
 		if path == "$" && (!isDelim || d != '{') {
 			return loc, errors.New("settings root is not a JSON object; refusing")
 		}
-		if err := refuseShape(path, isDelim && d == '{', isDelim && d == '['); err != nil {
+		if err := refuseShape(kind, isDelim && d == '{', isDelim && d == '['); err != nil {
 			return loc, err
 		}
 		if !isDelim {
 			valueDone()
 			continue
 		}
-		if (path == hooksPath && loc.hooks != nil) || (path == stopPath && loc.stop != nil) {
+		if (kind == 1 && loc.hooks != nil) || (kind == 2 && loc.stop != nil) {
 			return loc, fmt.Errorf("settings has a duplicate %s key; refusing to edit", strings.TrimPrefix(path, "$/"))
 		}
 		stack = append(stack, &locFrame{isObj: d == '{', wantKey: d == '{', path: path, open: off - 1})
@@ -312,6 +321,10 @@ func objectMember(raw []byte, object jsonSpan, key string) ([2]int, error) {
 		return [2]int{}, err
 	}
 	for dec.More() {
+		start := int(dec.InputOffset())
+		for start < len(seg) && (isJSONSpace(seg[start]) || seg[start] == ',') {
+			start++
+		}
 		k, err := dec.Token()
 		if err != nil {
 			return [2]int{}, err
@@ -321,10 +334,6 @@ func objectMember(raw []byte, object jsonSpan, key string) ([2]int, error) {
 			return [2]int{}, err
 		}
 		if k == key {
-			start := bytes.LastIndex(seg[:int(dec.InputOffset())-len(value)], []byte(strconv.Quote(key)))
-			if start < 0 {
-				return [2]int{}, errors.New("settings container key not found")
-			}
 			return [2]int{object.open + start, object.open + int(dec.InputOffset())}, nil
 		}
 	}
@@ -336,6 +345,9 @@ func objectMember(raw []byte, object jsonSpan, key string) ([2]int, error) {
 // container the operator had before install from one install created.
 func removeEmptyContainers(raw []byte, loc settingsLoc, event string) ([]byte, error) {
 	if loc.stop == nil || !loc.stop.empty {
+		return raw, nil
+	}
+	if loc.hooks == nil {
 		return raw, nil
 	}
 	member, err := objectMember(raw, *loc.hooks, event)

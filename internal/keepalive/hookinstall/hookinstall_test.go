@@ -106,36 +106,48 @@ func TestInstallBothWritesScriptAndMergesConfigs(t *testing.T) {
 // Regression: the v0.293.0 install-then-uninstall acceptance left an empty
 // SessionStart array, and sometimes an empty hooks object, behind.
 func TestUninstallRestoresSettingsWithoutOwnedContainers(t *testing.T) {
-	dir := t.TempDir()
-	claudeConfig := filepath.Join(dir, "claude", "settings.json")
-	codexConfig := filepath.Join(dir, "codex", "hooks.json")
-	claudeOriginal := `{"theme":"dark"}`
-	codexOriginal := `{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"keep-me"}]}]},"theme":"dark"}`
-	mustWrite(t, claudeConfig, []byte(claudeOriginal))
-	mustWrite(t, codexConfig, []byte(codexOriginal))
-
-	if _, err := Install(Options{
-		Agent:        AgentBoth,
-		ScriptPath:   filepath.Join(dir, "hook.sh"),
-		BinaryPath:   writeExecutable(t, filepath.Join(dir, "amq-keepalive")),
-		ClaudeConfig: claudeConfig,
-		CodexConfig:  codexConfig,
-		Timeout:      time.Second,
-	}); err != nil {
-		t.Fatalf("Install() error = %v", err)
+	tests := []struct {
+		name  string
+		json  string
+		agent string
+		path  string
+		want  string
+	}{
+		{name: "unrelated claude key", json: `{"theme":"dark"}`, agent: AgentClaude, path: "claude/settings.json"},
+		{name: "unrelated codex hook", json: `{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"keep-me"}]}]},"theme":"dark"}`, agent: AgentCodex, path: "codex/hooks.json"},
+		{name: "escaped event key", json: `{"hooks":{"\u0053essionStart":[]},"theme":"dark"}`, agent: AgentClaude, path: "claude/settings.json", want: `{"theme":"dark"}`},
+		{name: "root key containing slash", json: `{"hooks/SessionStart":true,"theme":"dark"}`, agent: AgentClaude, path: "claude/settings.json"},
 	}
-	if _, err := Uninstall(UninstallOptions{Agent: AgentBoth, ClaudeConfig: claudeConfig, CodexConfig: codexConfig}); err != nil {
-		t.Fatalf("Uninstall() error = %v", err)
-	}
-
-	for path, want := range map[string]string{claudeConfig: claudeOriginal, codexConfig: codexOriginal} {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(raw) != want {
-			t.Errorf("file after uninstall differs from its original bytes in %s:\ngot  %s\nwant %s", path, raw, want)
-		}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			config := filepath.Join(dir, tt.path)
+			mustWrite(t, config, []byte(tt.json))
+			if _, err := Install(Options{
+				Agent:        tt.agent,
+				ScriptPath:   filepath.Join(dir, "hook.sh"),
+				BinaryPath:   writeExecutable(t, filepath.Join(dir, "amq-keepalive")),
+				ClaudeConfig: config,
+				CodexConfig:  config,
+				Timeout:      time.Second,
+			}); err != nil {
+				t.Fatalf("Install() error = %v", err)
+			}
+			if _, err := Uninstall(UninstallOptions{Agent: tt.agent, ClaudeConfig: config, CodexConfig: config}); err != nil {
+				t.Fatalf("Uninstall() error = %v", err)
+			}
+			raw, err := os.ReadFile(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := tt.want
+			if want == "" {
+				want = tt.json
+			}
+			if string(raw) != want {
+				t.Errorf("file after uninstall = %s; want %s", raw, want)
+			}
+		})
 	}
 }
 
