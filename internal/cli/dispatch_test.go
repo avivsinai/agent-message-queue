@@ -160,7 +160,17 @@ func TestDispatchMoveTransfersHeldCard(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || len(updates) != 2 || slices.Contains(updates[1], "--force") || slices.Contains(updates[0], "--force") || assignee != target || !slices.Contains(updates[1], "--if-status") || !slices.Contains(updates[1], "--if-assignee") || updates[1][len(updates[1])-1] != map[string]string{"predecessor": "first", "unheld": "", "self": "first"}[holder] {
+			if holder == "self" {
+				firstEntries, _ := os.ReadDir(fsq.AgentInboxNew(root, "first"))
+				leadEntries, _ := os.ReadDir(fsq.AgentInboxNew(root, "lead"))
+				original, readErr := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "first"), assigned.Opener+".md"))
+				want := "a seat cannot assign an item to itself, because an assignee cannot finish its own item; another seat must be the requester; user runs the move, or the requester runs amq dispatch finish work-6enc --disposition withdrawn --reason ... and another seat runs amq dispatch assign work-6enc --to <seat> --reopen"
+				if GetExitCode(err) != ExitUsage || out != "" || err.Error() != want || readErr != nil || original.Header.Thread != assigned.Thread || len(updates) != 1 || assignee != "first" || status != "in_progress" || len(firstEntries) != 1 || len(leadEntries) != 0 {
+					t.Fatalf("self move: output=%q err=%v updates=%v card=%s/%s first=%d lead=%d read=%v", out, err, updates, assignee, status, len(firstEntries), len(leadEntries), readErr)
+				}
+				return
+			}
+			if err != nil || len(updates) != 2 || slices.Contains(updates[1], "--force") || slices.Contains(updates[0], "--force") || assignee != target || !slices.Contains(updates[1], "--if-status") || !slices.Contains(updates[1], "--if-assignee") || updates[1][len(updates[1])-1] != map[string]string{"predecessor": "first", "unheld": ""}[holder] {
 				t.Fatalf("%s holder: output=%q err=%v updates=%v assignee=%q", holder, out, err, updates, assignee)
 			}
 			entries, readErr := os.ReadDir(fsq.AgentInboxNew(root, target))
@@ -168,19 +178,8 @@ func TestDispatchMoveTransfersHeldCard(t *testing.T) {
 				t.Fatalf("%s destination: entries=%v err=%v", holder, entries, readErr)
 			}
 			moved, readErr := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, target), entries[0].Name()))
-			var movedResult dispatch.Result
-			if readErr != nil || strings.Count(moved.Body, "Bead: work-6enc") != 1 || json.Unmarshal([]byte(out), &movedResult) != nil || movedResult.Assignee != target || movedResult.Thread != assigned.Thread || moved.Header.Thread != assigned.Thread {
-				t.Fatalf("%s moved body = %q, result = %+v, thread = %q, err = %v", holder, moved.Body, movedResult, moved.Header.Thread, readErr)
-			}
-			if holder == "self" {
-				finishOut, _, finishErr := captureEnvOutput(t, func() error {
-					return dispatchWithTools([]string{"finish", "work-6enc", "--me", "lead", "--disposition", "done", "--reason", "complete", "--tracker", "beads", "--root", root, "--json"}, run, syncSharedPR)
-				})
-				var finishResult dispatch.Result
-				if finishErr == nil || json.Unmarshal([]byte(finishOut), &finishResult) != nil || finishResult.BusCommitted || finishResult.Error == "" {
-					t.Fatalf("self finish: output=%q err=%v", finishOut, finishErr)
-				}
-				return
+			if readErr != nil || strings.Count(moved.Body, "Bead: work-6enc") != 1 {
+				t.Fatalf("%s moved body = %q, err = %v", holder, moved.Body, readErr)
 			}
 			dispatchResult(t, root, run, args...)
 			if len(updates) != 2 {
