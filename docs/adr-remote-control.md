@@ -201,9 +201,11 @@ credential. The owner detach stays authoritative. Their mailbox route carries
 owner messages and replies, and approval dialogs reach the phone when the
 seat's harness supports remote approvals. Launch records only the proven live
 seat process holder, harness, conversation, working directory, and configuration
-directory it knows exactly; `amq-remote attach --self` remains necessary for
-session mirroring or when launch cannot prove a live seat process holder
-(without a proven holder, launch writes no binding and reports `unavailable`).
+directory it knows exactly; session mirroring works after `mirror on` (the
+mirror finds the record through the proven holder or the Pi bridge), and
+`amq-remote attach --self` is needed when launch reports `unavailable` (without
+a proven holder, launch writes no binding) or when the mirror has no record for
+the session.
 
 `--native` drives the exact native session through `amq-remote`. Claude needs
 the Stop hook on that path.

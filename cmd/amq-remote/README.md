@@ -955,10 +955,11 @@ can attach the session again.
 
 A launch-written binding carries owner messages, replies, and supported
 approval dialogs. It records the proven live seat process holder for end
-detection and has no transcript or app-server evidence, so
-`amq-remote attach --self` is still needed for session mirroring, or when
-launch cannot prove a live seat process holder (in which case launch writes no
-binding and reports `unavailable` with the `amq-remote attach --self` remedy).
+detection; session mirroring works after `mirror on` because the mirror finds
+the record through the proven holder or the Pi bridge. Run
+`amq-remote attach --self` when launch reports `unavailable` (because it cannot
+prove a live seat process holder, in which case launch writes no binding) or
+when the mirror has no record for the session.
 
 The answer is posted once, as one signed event. When the relay does not
 confirm the post (outcome unknown), `amq-remote serve` sends the same event

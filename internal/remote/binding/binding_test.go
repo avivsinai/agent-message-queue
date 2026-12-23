@@ -226,3 +226,32 @@ func TestWriteSessionReusesNativeCodexAppServerName(t *testing.T) {
 		t.Fatalf("second WriteSession = %q, %t, %v; want %q, true", second, reused2, err, first)
 	}
 }
+
+func TestWriteLaunchSessionPrefersNewestEndedTombstone(t *testing.T) {
+	t.Setenv(EnvPath, filepath.Join(canonicalTempDir(t), "remote", "binding.json"))
+	root := "/p/.agent-mail/a"
+	mk := func(name, boundAt string) Binding {
+		return Binding{Carrier: CarrierMailbox, Root: root, Handle: "claude", Name: name, BoundAt: boundAt}
+	}
+	moved := mk("claude-a-moved", "2026-01-03T00:00:00Z")
+	if err := WriteNamed(moved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Retire(RemovedMoved, func(b Binding) bool { return b.Name == moved.Name }); err != nil {
+		t.Fatal(err)
+	}
+	olderEnded := mk("claude-b-older", "2026-01-01T00:00:00Z")
+	newerEnded := mk("claude-z-newer", "2026-01-02T00:00:00Z")
+	for _, b := range []Binding{olderEnded, newerEnded} {
+		if err := WriteNamed(b); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Retire(RemovedEnded, func(o Binding) bool { return o.Name == b.Name }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, reused, err := WriteLaunchSession(Binding{Carrier: CarrierMailbox, Root: root, Handle: "claude"}, "claude-p-a", Binding.Liveness, nil, false)
+	if err != nil || !reused || got != newerEnded.Name {
+		t.Fatalf("WriteLaunchSession = %q, %t, %v; want %q, true", got, reused, err, newerEnded.Name)
+	}
+}

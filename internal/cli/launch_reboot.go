@@ -445,7 +445,7 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, 
 	}
 	result, reconcileErr := reconcile(req)
 	out.state, out.targets = resumeReconcileOutcome(out.state, h.Root, delegated, dry, result)
-	if reconcileErr == nil && !dry && out.state.Status == "started" && phoneLaunchOutcome(result.Outcome) {
+	if reconcileErr == nil && !dry && phoneLaunchOutcome(result.Outcome) {
 		out.pendingPhone = &pendingResumePhoneLink{rootPath: h.Root, result: result, cfg: cfg}
 	}
 	if reconcileErr != nil {

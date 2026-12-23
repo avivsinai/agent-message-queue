@@ -541,10 +541,12 @@ func TestLaunchResumeAllLinksConfiguredPhone(t *testing.T) {
 		name     string
 		targeted bool
 		asJSON   bool
+		partial  bool
 	}{
 		{name: "all_json", asJSON: true},
 		{name: "session_json", targeted: true, asJSON: true},
 		{name: "session_text", targeted: true, asJSON: false},
+		{name: "partial_all_json", asJSON: true, partial: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			project, _ := launchCLIFixture(t, "collab")
@@ -566,6 +568,49 @@ func TestLaunchResumeAllLinksConfiguredPhone(t *testing.T) {
 			backend := &rebootFixtureBackend{}
 			launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
 			generation, _ := prepareRebootSession(t, project, "collab", "f1421125-ef57-4914-b4e9-4bf2d1d08950")
+			if tc.partial {
+				cfg, _, err := loadProjectLaunchConfig()
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.Agents = append(cfg.Agents, launch.ProjectAgentConfig{
+					Handle: "claude2", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: launch.ResumeEnabled,
+				})
+				raw, err := launch.MarshalProjectConfig(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(project, setupConfigPath), raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := fsq.EnsureAgentDirs(root, "claude2"); err != nil {
+					t.Fatal(err)
+				}
+				id, err := fsq.SnapshotDeliveryRoot(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				dr, err := fsq.OpenDeliveryRoot(root, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req, err := sessionLaunchRequest(project, "collab", dr, cfg)
+				if err != nil {
+					_ = dr.Close()
+					t.Fatal(err)
+				}
+				req.ResumeOnly = true
+				req.Launcher = launch.LauncherAuto
+				req.RebootGeneration = generation
+				preview, err := launch.PreviewReboot(req)
+				_ = dr.Close()
+				if err != nil || preview.SemanticDigest == "" {
+					t.Fatalf("preview partial resume = %+v, %v", preview, err)
+				}
+				if err := req.TrustStore.Replace(launch.TrustRecord{SemanticDigest: preview.SemanticDigest}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			// Seat publishes its holder only after the parent's launch lease is released.
 			backend.afterCreate = func(launch.CreateRequest) {
 				publishExecHolderAfterLeaseRelease(t, root, "claude", holder)
@@ -584,7 +629,11 @@ func TestLaunchResumeAllLinksConfiguredPhone(t *testing.T) {
 				args = append(args, "--json")
 			}
 			stdout, _, err := captureEnvOutput(t, func() error { return runLaunch(args) })
-			if err != nil {
+			if tc.partial {
+				if GetExitCode(err) != ExitActionRequired {
+					t.Fatalf("partial resume exit = %d (%v), want %d\n%s", GetExitCode(err), err, ExitActionRequired, stdout)
+				}
+			} else if err != nil {
 				t.Fatalf("resume = %s, %v", stdout, err)
 			}
 			if tc.asJSON {
@@ -592,17 +641,33 @@ func TestLaunchResumeAllLinksConfiguredPhone(t *testing.T) {
 				if err := json.Unmarshal([]byte(stdout), &report); err != nil || len(report.Sessions) != 1 {
 					t.Fatalf("resume json = %s, %v", stdout, err)
 				}
-				var link *phoneLinkResult
-				if tc.targeted {
-					link = report.Sessions[0].PhoneLinks["claude"]
-				} else {
-					if len(report.Sessions[0].Seats) != 1 {
-						t.Fatalf("resume seats = %+v", report.Sessions[0].Seats)
+				if tc.partial {
+					if report.Sessions[0].Status != "action_required" {
+						t.Fatalf("partial resume status = %q, want action_required", report.Sessions[0].Status)
 					}
-					link = report.Sessions[0].Seats[0].PhoneLink
-				}
-				if link == nil || link.State != "linked" {
-					t.Fatalf("resume phone link = %+v", link)
+					links := map[string]*phoneLinkResult{}
+					for _, seat := range report.Sessions[0].Seats {
+						links[seat.Handle] = seat.PhoneLink
+					}
+					if links["claude"] == nil || links["claude"].State != "linked" {
+						t.Fatalf("partial resume claude phone link = %+v, want linked\n%s", links["claude"], stdout)
+					}
+					if links["claude2"] != nil {
+						t.Fatalf("partial resume unstarted seat got phone link = %+v, want nil", links["claude2"])
+					}
+				} else {
+					var link *phoneLinkResult
+					if tc.targeted {
+						link = report.Sessions[0].PhoneLinks["claude"]
+					} else {
+						if len(report.Sessions[0].Seats) != 1 {
+							t.Fatalf("resume seats = %+v", report.Sessions[0].Seats)
+						}
+						link = report.Sessions[0].Seats[0].PhoneLink
+					}
+					if link == nil || link.State != "linked" {
+						t.Fatalf("resume phone link = %+v", link)
+					}
 				}
 			} else if !strings.Contains(stdout, "  seat claude  phone  ") {
 				t.Fatalf("resume text lacks phone line:\n%s", stdout)

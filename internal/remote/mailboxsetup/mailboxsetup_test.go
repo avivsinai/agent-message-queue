@@ -425,7 +425,7 @@ func TestLinkSeatLifecycleRules(t *testing.T) {
 			t.Fatalf("retire detached = %v, %v", removed, err)
 		}
 		named := NewBinding(root, "agent")
-		named.Name = "agent-custom"
+		named.Name = "agent-phone"
 		named.Harness = harness.Claude
 		named.HarnessSession = "session-a"
 		named.Holder = staleHolderForTest(holder)

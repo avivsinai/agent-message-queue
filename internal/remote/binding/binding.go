@@ -950,6 +950,26 @@ func writeSession(b Binding, base string, inspect Inspector, launchMode bool, co
 				name = o.Name
 			}
 		}
+		if launchMode && name == "" {
+			var best Binding
+			var bestTime time.Time
+			hasBest := false
+			for _, t := range tombs {
+				if t.Removed != RemovedEnded || t.SessionIdentity() != id {
+					continue
+				}
+				if o, taken := held[t.Name]; taken && !reusable(o) {
+					continue
+				}
+				tt, _ := time.Parse(time.RFC3339Nano, t.BoundAt)
+				if !hasBest || tt.After(bestTime) {
+					best, bestTime, hasBest = t, tt, true
+				}
+			}
+			if hasBest {
+				name = best.Name
+			}
+		}
 		for _, t := range tombs {
 			if o, taken := held[t.Name]; name == "" && t.SessionIdentity() == id && (!taken || reusable(o)) {
 				name = t.Name

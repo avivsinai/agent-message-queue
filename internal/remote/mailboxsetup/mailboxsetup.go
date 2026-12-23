@@ -134,13 +134,13 @@ func Link(root *fsq.DeliveryRoot, seats []Seat) map[string]LinkResult {
 	if !configured {
 		return nil
 	}
+	probed := probeAppServerBindings(root.Base(), seats)
 	admission, err := zapgate.Admit(root.Base())
 	if err != nil {
 		return unavailableLinks(seats, err.Error())
 	}
 	defer admission.Release()
 
-	probed := probeAppServerBindings(root.Base(), seats)
 	inspect := func(o binding.Binding) (binding.State, string) {
 		if o.AppServer.Thread != "" {
 			if p, ok := probed[o.Name]; ok && p.binding == o && p.replaceable {

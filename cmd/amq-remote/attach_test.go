@@ -568,6 +568,38 @@ func TestAttachDetachSelfWithSymlinkedRoot(t *testing.T) {
 	}
 }
 
+func TestAttachSupersedesDetachedTombstoneUnderAnotherName(t *testing.T) {
+	dir := canonicalTempDir(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv(binding.EnvPath, filepath.Join(dir, "remote", "binding.json"))
+	root := filepath.Join(dir, "p", ".agent-mail", "session1")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	first := attachMailboxAs(t, root)
+	if code, err := detach([]string{"--self"}, io.Discard, io.Discard); code != 0 || err != nil {
+		t.Fatalf("detach: code=%d err=%v", code, err)
+	}
+	var out bytes.Buffer
+	if code, err := attach([]string{"--self", "--name", "phone", "--json"}, &out, io.Discard); code != 0 || err != nil {
+		t.Fatalf("reattach under another name: code=%d err=%v", code, err)
+	}
+	tombs, err := binding.Tombstones()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tomb := range tombs {
+		if tomb.Name == first {
+			if tomb.Removed != binding.RemovedMoved {
+				t.Fatalf("tombstone %q removed = %q, want %q", first, tomb.Removed, binding.RemovedMoved)
+			}
+			return
+		}
+	}
+	t.Fatalf("tombstone %q missing from %+v", first, tombs)
+}
+
 // pinMailboxSession sets the environment of the AMQ handle claude of the
 // session at root, pinned as a real session is.
 func pinMailboxSession(t *testing.T, root string) {
