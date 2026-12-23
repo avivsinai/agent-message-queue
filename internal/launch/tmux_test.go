@@ -219,6 +219,9 @@ func stopTmuxTestServer(t *testing.T, backend *TmuxBackend) {
 	defer cancel()
 	output, err := backend.run(ctx, backend.args("list-panes", "-a", "-F", "#{pane_pid}")...)
 	if err != nil {
+		if tmuxNoServer(output, backend.socketPath(), err) {
+			removeTmuxTestSocket(t, backend)
+		}
 		return
 	}
 	pids := make([]int, 0, 2)
@@ -235,6 +238,7 @@ func stopTmuxTestServer(t *testing.T, backend *TmuxBackend) {
 	if output, err := backend.run(ctx, backend.args("kill-server")...); err != nil {
 		t.Fatalf("kill tmux test server: %v\n%s", err, output)
 	}
+	removeTmuxTestSocket(t, backend)
 	deadline := time.Now().Add(backendCommandTimeout)
 	for {
 		live := pids[:0]
@@ -418,5 +422,17 @@ func TestTmuxRespawnsOneRetainedGeneration(t *testing.T) {
 	after, err := b.seatView(ctx, pane)
 	if err != nil || after != live {
 		t.Fatalf("replay changed live pane: %+v, %v", after, err)
+	}
+}
+
+// tmux leaves its socket file behind after the server exits. Only a private
+// server's exact socket path is removed, never the default one.
+func removeTmuxTestSocket(t *testing.T, backend *TmuxBackend) {
+	t.Helper()
+	if backend.socketName == "" || backend.socketName == "default" {
+		return
+	}
+	if err := os.Remove(backend.socketPath()); err != nil && !os.IsNotExist(err) {
+		t.Errorf("remove tmux test socket: %v", err)
 	}
 }
