@@ -684,6 +684,9 @@ func warnOwnerQuestionWithoutOptions(m outgoingMessage) {
 	if _, hasOptions := m.context[format.DecisionKey]; hasOptions {
 		return
 	}
+	if _, audit := m.context["owner_audit"]; audit && slices.Contains(m.labels, "owner-audit") {
+		return
+	}
 	_ = writeStderr("warning: owner question has no options; add --context @decision.json: {\"decision\":{\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}}; 2 to 6 options for board buttons\n")
 }
 
