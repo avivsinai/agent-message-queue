@@ -1034,7 +1034,7 @@ func collectHistoryFile(file historyPath, previousFile edge.HistoryFile, store e
 	if err != nil {
 		return mode, nil, err
 	}
-	if previous != nil && !protected && previousFile.Fingerprint == fingerprint && end.offset == old.Offset && end.drained {
+	if previous != nil && !protected && end.offset == old.Offset && end.drained {
 		// A partial append changes no rows. Keep the last complete-line
 		// boundary, but remember the touched size and mtime so the next
 		// pass can use the stat fast path. A budget stop is not drained.

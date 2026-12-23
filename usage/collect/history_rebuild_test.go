@@ -383,3 +383,56 @@ func TestHistorySpentBudgetLoadsOneProtectedRecord(t *testing.T) {
 		t.Fatalf("spent-budget pass loaded %d saved records, want 1", counted.loads)
 	}
 }
+
+func TestHistoryFingerprintChangeKeepsBoundaryOnPartialAppend(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := usagecache.New(filepath.Join(dir, "usage"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := base.History()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(dir, "claude")
+	paths := []string{filepath.Join(home, "projects", "demo", "a.jsonl"), filepath.Join(home, "projects", "demo", "b.jsonl")}
+	for _, path := range paths {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(claudeRebuildHeader()+historyCursorFixture(filepath.Base(path))), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Date(2026, 12, 8, 11, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	decoder := &historyFingerprintDecoder{HistoryDecoder: boardusage.NewHistoryDecoder(), fingerprint: "old"}
+	config := History{Homes: map[string][]string{"claude": {home}}, Bytes: 1 << 20}
+	if _, err := collectHistoryPass(context.Background(), config, history, decoder, clock, now.Add(5*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	before, _, err := history.LoadRecord(paths[1])
+	if err != nil || len(before.Rows) != 1 {
+		t.Fatalf("baseline rows=%d err=%v", len(before.Rows), err)
+	}
+	decoder.fingerprint = "new"
+	info, err := os.Stat(paths[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	touched := info.ModTime().Add(time.Second)
+	if err := os.Chtimes(paths[1], touched, touched); err != nil {
+		t.Fatal(err)
+	}
+	config.Bytes, config.Deadline = 1, 0
+	if _, err := collectHistoryPass(context.Background(), config, history, decoder, clock, now); err != nil {
+		t.Fatal(err)
+	}
+	after, _, err := history.LoadRecord(paths[1])
+	if err != nil || len(after.Rows) != len(before.Rows) || after.File.Cursor.LastLine == 0 || after.File.Cursor.Boundary == "" {
+		t.Fatalf("partial append replaced the saved record: before=%+v after=%+v err=%v", before.File, after.File, err)
+	}
+}
