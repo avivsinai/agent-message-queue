@@ -83,7 +83,7 @@ func ResumeProofSupported(ticket ExecutionTicket) bool {
 	// inspectSeat already matched the dead pane to attempt.Previous. Accept it
 	// so the retry resumes instead of refusing. Production never writes
 	// PriorTicket on these attempts (ExecutionTicket.Validate rejects it).
-	if ticket.ProviderProcess == nil && ticket.RecoveryAttempt != nil && !ticket.RecoveryAttempt.FreshReplace &&
+	if ticket.Provider == CodexProvider && ticket.ProviderProcess == nil && ticket.RecoveryAttempt != nil && !ticket.RecoveryAttempt.FreshReplace &&
 		ticket.Mode == AdapterModeCapture && ticket.Wrapper == nil && !ticket.PreSpawnAcquire {
 		return true
 	}

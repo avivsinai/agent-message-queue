@@ -765,6 +765,8 @@ func TestResumeProofSupportedCodexShapes(t *testing.T) {
 	unexecuted.RecoveryAttempt = &TmuxSeatAttempt{}
 	freshReplace := unexecuted
 	freshReplace.RecoveryAttempt = &TmuxSeatAttempt{FreshReplace: true}
+	nonCodexAttempt := unexecuted
+	nonCodexAttempt.Provider = AgyProvider
 	for _, tc := range []struct {
 		name   string
 		ticket ExecutionTicket
@@ -777,6 +779,7 @@ func TestResumeProofSupportedCodexShapes(t *testing.T) {
 		{"different provider process", wrongHolder, false},
 		{"unexecuted ordinary attempt resumes", unexecuted, true},
 		{"unexecuted fresh-replace attempt refuses", freshReplace, false},
+		{"unexecuted non-Codex attempt refuses", nonCodexAttempt, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := ResumeProofSupported(tc.ticket); got != tc.want {

@@ -50,23 +50,11 @@ func procLocksHeldBy(path string, pid int) (bool, error) {
 	defer func() { _ = f.Close() }()
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
-		fields := strings.Fields(sc.Text())
-		if len(fields) < 6 {
-			continue
-		}
-		// Codex takes flock LOCK_EX, which /proc/locks reports as WRITE.
-		// LOCK_SH is not an exclusive writer; do not treat it as a live seat.
-		if fields[1] != "FLOCK" || fields[2] != "ADVISORY" || fields[3] != "WRITE" {
-			continue
-		}
-		if fields[5] != want {
-			continue
-		}
-		holder, err := strconv.Atoi(fields[4])
+		held, err := procLockRowMatches(sc.Text(), want, pid)
 		if err != nil {
 			return false, err
 		}
-		if pid == 0 || holder == pid {
+		if held {
 			return true, nil
 		}
 	}
@@ -74,4 +62,26 @@ func procLocksHeldBy(path string, pid int) (bool, error) {
 		return false, err
 	}
 	return false, nil
+}
+
+func procLockRowMatches(line, want string, pid int) (bool, error) {
+	fields := strings.Fields(line)
+	if len(fields) < 6 {
+		return false, nil
+	}
+	// Codex takes flock LOCK_EX, which /proc/locks reports as WRITE.
+	// LOCK_SH is not an exclusive writer; do not treat it as a live seat.
+	if fields[1] != "FLOCK" || fields[2] != "ADVISORY" || fields[3] != "WRITE" || fields[5] != want {
+		return false, nil
+	}
+	if pid == 0 {
+		// A blocked lock has no holding PID. It still proves the conversation
+		// has a writer; only a specific-holder query may ignore that row.
+		return true, nil
+	}
+	holder, err := strconv.Atoi(fields[4])
+	if err != nil {
+		return false, err
+	}
+	return holder == pid, nil
 }
