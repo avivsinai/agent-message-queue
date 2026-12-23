@@ -499,7 +499,9 @@ func zapCollectFiles(ctx context.Context, worktree string, entry *ZapWorktreeEnt
 	}
 	for _, field := range strings.Split(others.String(), "\x00") {
 		if field != "" {
-			modes[field] = ""
+			if _, tracked := modes[field]; !tracked {
+				modes[field] = ""
+			}
 		}
 	}
 	// Find alternate AMQ root subtrees so their storage stays out of the
@@ -640,7 +642,7 @@ func zapParseTreeEntry(field string) (mode, path string, ok bool) {
 		return "", "", false
 	}
 	fields := strings.Fields(meta)
-	if len(fields) < 4 {
+	if len(fields) < 3 {
 		return "", "", false
 	}
 	return fields[0], path, true
@@ -695,12 +697,16 @@ func zapReportOmissions(ctx context.Context, repoRoot, common string, worktrees 
 		for _, root := range amqRoots {
 			add("%s: AMQ root %s does not move", entry.Path, root)
 		}
+		exported := make(map[string]bool, len(entry.Files))
+		for _, file := range entry.Files {
+			exported[file.Path] = true
+		}
 		untracked, err := runZapGit(ctx, wtPath, "ls-files", "--others", "-z", "--", ".amqrc", ".amq/launch.json")
 		if err != nil {
 			return nil, err
 		}
 		for name := range strings.SplitSeq(untracked.String(), "\x00") {
-			if zapHostLocalProjectConfig(name) {
+			if zapHostLocalProjectConfig(name) && !exported[name] {
 				add("%s: untracked host-local %s does not move", entry.Path, name)
 			}
 		}

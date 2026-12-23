@@ -90,8 +90,21 @@ func TestZapRoundTrip(t *testing.T) {
 	if !errors.Is(err, drop) || hello.Tx == "" {
 		t.Fatalf("did not reach pull hello: %v", err)
 	}
-	if code := run([]string{"pull", a.Env, "--from", "b"}); code != 0 {
+	stdoutReader, stdoutWriter, err := os.Pipe()
+	mustOK(t, err)
+	oldStdout := os.Stdout
+	os.Stdout = stdoutWriter
+	code := run([]string{"pull", a.Env, "--from", "b"})
+	os.Stdout = oldStdout
+	mustOK(t, stdoutWriter.Close())
+	pullOutput, err := io.ReadAll(stdoutReader)
+	mustOK(t, err)
+	mustOK(t, stdoutReader.Close())
+	if code != 0 {
 		t.Fatalf("pull retry exit %d", code)
+	}
+	if !bytes.Contains(pullOutput, []byte("displaced worktree copy: ")) || !bytes.Contains(pullOutput, []byte("amq-zap-displaced-"+hello.Tx)) {
+		t.Fatalf("pull output lacks the activated displaced worktree path: %s", pullOutput)
 	}
 	result, err := zaptx.Read(a.Root, hello.Tx)
 	mustOK(t, err)

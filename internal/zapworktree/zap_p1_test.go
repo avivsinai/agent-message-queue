@@ -221,6 +221,30 @@ func TestZapExportReportsOmissions(t *testing.T) {
 			t.Fatalf("omissions lack %q: %v", want, manifest.Omitted)
 		}
 	}
+
+	// A staged index deletion with working bytes still moves through HEAD
+	// membership; omissions must not call the same exported file untracked.
+	zapGit(t, repo, "-C", wt, "add", "--", ".amqrc")
+	zapGit(t, repo, "-C", wt, "commit", "-qm", "project config")
+	zapGit(t, repo, "-C", wt, "rm", "--cached", "-q", ".amqrc")
+	stagedArtifact := filepath.Join(t.TempDir(), "zap-staged-delete.tar")
+	stagedManifest, err := ZapWorktreeExport(ctx, repo, []string{wt}, stagedArtifact)
+	if err != nil {
+		t.Fatalf("export with staged deletion: %v", err)
+	}
+	foundConfig := false
+	for _, file := range stagedManifest.Worktrees[0].Files {
+		if file.Path == ".amqrc" {
+			foundConfig = true
+		}
+	}
+	if !foundConfig {
+		t.Fatalf("HEAD-tracked .amqrc with a staged index deletion is not exported: files=%v absent=%v head=%s", stagedManifest.Worktrees[0].Files, stagedManifest.Worktrees[0].Absent, zapGit(t, repo, "-C", wt, "ls-tree", "-r", "HEAD", "--", ".amqrc"))
+	}
+	stagedJoined := strings.Join(stagedManifest.Omitted, "\n")
+	if strings.Contains(stagedJoined, "untracked host-local .amqrc does not move") {
+		t.Fatalf("exported .amqrc is also reported as omitted: %v", stagedManifest.Omitted)
+	}
 }
 
 // TestZapImportRestoresBranchAndRefusesCheckoutElsewhere proves the
