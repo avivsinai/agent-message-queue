@@ -584,13 +584,18 @@ Use a stable `gate/<topic>` thread so a gate and its resolution stay together:
 # Approval / choice / manual test a human must perform
 amq send --to user --thread "gate/<topic>" --kind question \
   --subject "APPROVAL: <decision>" \
-  --body "<what you need a human to approve or run, and why>"
+  --body "<what you need a human to approve or run, and why>" \
+  --context @decision.json
 
 # Human closeout of a completed goal (sign-off that the goal is done)
 amq send --to user --thread "gate/<topic>" --kind decision \
   --subject "DONE: <goal>" \
   --body "<what was completed; what the human should confirm or close>"
 ```
+
+See [Decision for the owner](message-format.md#decision-for-the-owner) for the
+`decision.json` structure. A question with no fixed choices may omit it and
+prints the warning.
 
 In the owner's terminal or client, select the original session and the exact
 question from `amq drain --include-body`. Set `question_id` to that ID and
