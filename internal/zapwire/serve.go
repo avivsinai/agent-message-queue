@@ -218,7 +218,8 @@ func serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig, 
 			}
 		case framePrepared:
 			if offerFailure != nil {
-				return refusePreparation("OFFER_FAILED", "offered artifacts were not accepted", offerFailure)
+				code, line := preparationRefusal(offerFailure, "OFFER_FAILED", "offered artifacts were not accepted")
+				return refusePreparation(code, line, offerFailure)
 			}
 			if cfg.Prepared == nil {
 				if reversed {
@@ -239,8 +240,12 @@ func serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig, 
 				continue
 			}
 			answer, err := cfg.Prepared()
-			if err != nil || answer.Tx != tx {
-				return refusePreparation("PROTO_MISMATCH", "prepared transaction does not match hello", err)
+			if err != nil {
+				code, line := preparationRefusal(err, "PREPARE_FAILED", "the receiver could not prepare the transfer")
+				return refusePreparation(code, line, err)
+			}
+			if answer.Tx != tx {
+				return refusePreparation("PROTO_MISMATCH", "prepared transaction does not match hello", nil)
 			}
 			if err := conn.Reply(framePrepared, answer); err != nil {
 				return err

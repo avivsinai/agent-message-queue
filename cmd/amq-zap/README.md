@@ -738,6 +738,16 @@ sent, where `TX` is the push ID. A return checks the portable queue, [worktree s
 against that evidence. Restore the exact state at the time of the push,
 including any staged and unstaged changes.
 
+A seal made by release 0.294 or earlier does not name tracked `.amqrc` and
+`.amq/launch.json`. The check ignores the working content of only these two
+files, and only when the seal does not name them. The return keeps the
+parked files with the displaced copy.
+
+The sender prints the code and reason of a refused preparation, such as
+`PARKED_DIVERGED`, and shows `[path on the receiver]` instead of a path.
+An error without a code arrives as `PREPARE_FAILED`. The receiver's own
+output has the full text.
+
 If a pull reports `PARKED_DIVERGED`, stop and keep both copies intact.
 Set `tx` to the **failed pull's** ID. Inspect that transaction on both
 hosts, using each host's own root.
@@ -1077,7 +1087,7 @@ and a closed gate. Inspect the transaction before taking further action.
 | `WORKTREE_CHANGED` | a file changed while the artifact was written |
 | `DEST_EXISTS` | the destination already holds that worktree path, or the path is a registered worktree |
 | `BRANCH_CONFLICT` | the recorded branch exists at a different commit or is checked out in another destination worktree |
-| `DIGEST_MISMATCH` | manifest digest does not match the bundle or a sidecar byte |
+| `DIGEST_MISMATCH` | manifest digest does not match the bundle or a sidecar byte, or a staged copy differs from what the sender described; in a transfer between hosts, check that both computers run the same `amq-zap` release |
 | `SECRET_MATERIAL` | the bundled history contains a bridge identity or host id file at any depth |
 | `IMPORT_IN_PROGRESS` | another import holds the destination's lock |
 | `NAME_COLLISION` | two selected paths the destination filesystem cannot distinguish (case folding or Unicode) |
@@ -1157,6 +1167,7 @@ see [Return an environment](#return-an-environment).
   blocks a new transfer even if the source has yet to close its gate.
   Run `recover` to confirm peer cleanup and release any source fence.
   After peer confirmation, the source removes the aborted transfer archive.
+  The destination removes the worktrees it staged for that transaction.
   After a grant, abort exits 6. Use `status --tx` to inspect the next step.
 - `recover` continues the same source transaction. Before sealing, it checks
   the committed scope and uses the recorded handoff waivers. After sealing,

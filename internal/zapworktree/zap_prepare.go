@@ -85,6 +85,41 @@ func ZapPrepareWorktrees(ctx context.Context, repoRoot, artifact, staging string
 	return prepared, nil
 }
 
+// ZapRemoveStagedWorktrees removes the worktrees registered directly under
+// stageRoot, then stageRoot itself. The caller proves that the transaction
+// owning stageRoot is aborted. A repeated call finds nothing to do.
+func ZapRemoveStagedWorktrees(ctx context.Context, checkout, stageRoot string) error {
+	root, err := canonicalZapWorktreePath(stageRoot)
+	if err != nil {
+		return zapRefuse("REPAIR_REQUIRED", "cannot resolve the staging directory %s: %v", stageRoot, err)
+	}
+	info, err := os.Lstat(root)
+	if err != nil && !os.IsNotExist(err) {
+		return zapRefuse("REPAIR_REQUIRED", "cannot inspect the staging directory %s: %v", root, err)
+	}
+	if err == nil && !info.IsDir() {
+		return zapRefuse("REPAIR_REQUIRED", "staging path %s is not a real directory", root)
+	}
+	listed, err := runZapGit(ctx, checkout, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return zapRefuse("WORKTREE_LIST_FAILED", "cannot list worktrees: %v", err)
+	}
+	for _, field := range strings.Split(listed.String(), "\x00") {
+		path, ok := strings.CutPrefix(field, "worktree ")
+		if !ok || !zapSamePath(filepath.Dir(filepath.Clean(path)), root) {
+			continue
+		}
+		// An interrupted git worktree add leaves its registration locked.
+		if _, err := runZapGit(ctx, checkout, "worktree", "remove", "--force", "--force", path); err != nil {
+			return zapRefuse("REPAIR_REQUIRED", "cannot remove the staged worktree %s: %v", path, err)
+		}
+	}
+	if err := os.RemoveAll(root); err != nil {
+		return zapRefuse("REPAIR_REQUIRED", "cannot remove the staging directory %s: %v", root, err)
+	}
+	return nil
+}
+
 // ZapInspectWorktree returns selected content and the HEAD tree when the
 // actual index matches it. Preparation with retained evidence uses
 // ZapInspectWorktreeAgainst to compare the exact prior and final trees.
