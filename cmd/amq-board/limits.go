@@ -10,7 +10,6 @@ import (
 
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/usagecache"
-	"github.com/avivsinai/agent-message-queue/internal/usagetransport/command"
 	usagefacts "github.com/avivsinai/agent-message-queue/usage"
 	"github.com/avivsinai/agent-message-queue/usage/collect"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
@@ -38,7 +37,7 @@ func limitsEffects() (edge.Effects, error) {
 	if err != nil {
 		return edge.Effects{}, err
 	}
-	return edge.Effects{Clock: time.Now, Command: command.Run, Store: store, History: boardusage.NewHistoryDecoder()}, nil
+	return edge.Effects{Clock: time.Now, Command: edge.RunCommand, Store: store, History: boardusage.NewHistoryDecoder()}, nil
 }
 
 // limitsRequest reads the given harness homes through their installed CLIs;

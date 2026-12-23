@@ -3,22 +3,21 @@
 // CodexBar's Codex rate window normalizer and app-server snapshot builder;
 // see third_party/codexbar/NOTICE.md.
 
-// Package codex gives the Codex app-server replies their meaning: plan
+// Codex normalization gives the app-server replies their meaning: plan
 // windows named by duration, credits and spend caps as exact decimals, the
 // plan bucket, and the account identity the same run proved.
-package codex
+package collect
 
 import (
 	"path/filepath"
 	"strconv"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/usageformat/codexrpc"
 	"github.com/avivsinai/agent-message-queue/usage"
 )
 
-// Source names the app-server source in fact evidence.
-const Source = "codex-app-server"
+// codexSource names the app-server source in fact evidence.
+const codexSource = "codex-app-server"
 
 // Window durations that carry a name, in minutes.
 const (
@@ -26,7 +25,7 @@ const (
 	minutesWeekly = 7 * 24 * 60
 )
 
-// Normalize turns one run's replies against home into facts. codexHome is
+// normalizeCodexRPC turns one run's replies against home into facts. codexHome is
 // the canonical path the run was given as CODEX_HOME; Codex canonicalizes
 // that variable, so its initialize reply must name exactly this path. The
 // facts are keyed by home, the path as configured. The run is one source
@@ -34,7 +33,7 @@ const (
 // account/read reported a ChatGPT login and its rate limit reply named the
 // account. A slot reported null stays a null window; nothing is filled from
 // another observation.
-func Normalize(r codexrpc.Replies, home, codexHome string, ev usage.Evidence) usage.Result {
+func normalizeCodexRPC(r codexRPCReplies, home, codexHome string, ev usage.Evidence) usage.Result {
 	acct := usage.Account{Provider: usage.ProviderCodex, Home: home}
 	fail := func(code, detail string) usage.Result {
 		return usage.Result{Failures: []usage.Fact[usage.Failure]{{Account: acct, Value: usage.Failure{Code: code, Detail: detail}, Evidence: ev}}}
@@ -115,7 +114,7 @@ func Normalize(r codexrpc.Replies, home, codexHome string, ev usage.Evidence) us
 	return usage.Merge(out, accountFail)
 }
 
-func window(limitID, slot string, f usage.Field[codexrpc.Window]) usage.Window {
+func window(limitID, slot string, f usage.Field[codexRPCWindow]) usage.Window {
 	w := usage.Window{LimitID: limitID, Slot: slot, Reported: f.Presence}
 	v, ok := f.Get()
 	if !ok {

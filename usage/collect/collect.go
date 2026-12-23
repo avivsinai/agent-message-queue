@@ -14,10 +14,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/usageformat/codexrpc"
-	"github.com/avivsinai/agent-message-queue/internal/usagehold"
-	claudenorm "github.com/avivsinai/agent-message-queue/internal/usagenormalize/claude"
-	codexnorm "github.com/avivsinai/agent-message-queue/internal/usagenormalize/codex"
 	"github.com/avivsinai/agent-message-queue/usage"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
@@ -236,8 +232,8 @@ func noDue(req Request, attempts []usage.Attempt, now time.Time) bool {
 func nextHome(req Request, attempts []usage.Attempt, now time.Time) (provider, home string, ok bool) {
 	codexHomes := eligibleHomes(usage.ProviderCodex, req.Codex.Bin, req.Codex.Homes)
 	claudeHomes := eligibleHomes(usage.ProviderClaude, req.Claude.Bin, req.Claude.Homes)
-	codexHome, codexOK := usagehold.Next(usage.ProviderCodex, codexHomes, attempts, now, usagehold.DefaultRules)
-	claudeHome, claudeOK := usagehold.Next(usage.ProviderClaude, claudeHomes, attempts, now, usagehold.DefaultRules)
+	codexHome, codexOK := nextUnheldHome(usage.ProviderCodex, codexHomes, attempts, now, defaultHoldRules)
+	claudeHome, claudeOK := nextUnheldHome(usage.ProviderClaude, claudeHomes, attempts, now, defaultHoldRules)
 	switch {
 	case !codexOK && !claudeOK:
 		return "", "", false
@@ -272,15 +268,15 @@ func collectCodex(ctx context.Context, req Request, home string, facts usage.Res
 		DeadlineAt: notAfter,
 		Interval:   req.Interval,
 	}
-	ev := usage.Evidence{Source: codexnorm.Source, Contract: codexrpc.Contract, ObservedAt: now}
+	ev := usage.Evidence{Source: codexSource, Contract: codexRPCContract, ObservedAt: now}
 
 	// The version check makes no network call, so it runs before the
 	// reservation; output that names no version is held like any failure.
 	vctx, vcancel := context.WithTimeout(ctx, versionDeadline)
-	vr := fx.Command(vctx, edge.Command{Path: req.Codex.Bin, Args: codexrpc.VersionArgs, MaxOut: maxVersionOut})
+	vr := fx.Command(vctx, edge.Command{Path: req.Codex.Bin, Args: codexVersionArgs, MaxOut: maxVersionOut})
 	vcancel()
 	var got usage.Result
-	version, versionOK := codexrpc.Version(vr.Stdout)
+	version, versionOK := codexVersion(vr.Stdout)
 	switch {
 	case vr.Failure != "":
 		got = homeFailure(attempt.Key, ev, vr.Failure, "codex --version: "+errText(vr.Err))
@@ -301,7 +297,7 @@ func collectCodex(ctx context.Context, req Request, home string, facts usage.Res
 		return finish(facts, got, attempt, fx.Clock(), journal, fx)
 	}
 
-	journal.Attempts = usagehold.Prune(append(journal.Attempts, attempt), now)
+	journal.Attempts = pruneAttempts(append(journal.Attempts, attempt), now)
 	if err := fx.Store.SaveJournal(journal); err != nil {
 		return usage.Merge(facts, homeFailure(attempt.Key, ev, usage.FailReservation, errText(err)))
 	}
@@ -319,17 +315,17 @@ func collectCodex(ctx context.Context, req Request, home string, facts usage.Res
 	attempt.StartedAt = usage.Some(start)
 	reply := fx.Command(cctx, edge.Command{
 		Path:   req.Codex.Bin,
-		Args:   codexrpc.Args,
+		Args:   codexRPCArgs,
 		Env:    []string{"CODEX_HOME=" + codexHome},
-		Stdin:  codexrpc.Requests(req.ClientName, req.ClientVersion),
+		Stdin:  codexRPCRequests(req.ClientName, req.ClientVersion),
 		MaxOut: maxRPCOut,
-		Done:   codexrpc.Done,
+		Done:   codexRPCDone,
 	})
 	cancel()
 	done := fx.Clock()
 	attempt.ExitCode = reply.ExitCode
 	ev.ObservedAt = done
-	got = codexnorm.Normalize(codexrpc.Parse(reply.Stdout), home, codexHome, ev)
+	got = normalizeCodexRPC(parseCodexRPC(reply.Stdout), home, codexHome, ev)
 	if reply.Failure != "" {
 		got = usage.Merge(homeFailure(attempt.Key, ev, reply.Failure, "codex app-server: "+errText(reply.Err)), got)
 	}
@@ -349,8 +345,8 @@ func collectClaude(ctx context.Context, req Request, home string, facts usage.Re
 		Operation: claudeOp, Key: usage.Account{Provider: usage.ProviderClaude, Home: home},
 		ReservedAt: now, DeadlineAt: notAfter, Interval: req.Interval,
 	}
-	ev := usage.Evidence{Source: claudenorm.Source, Contract: claudenorm.Contract, ObservedAt: now}
-	journal.Attempts = usagehold.Prune(append(journal.Attempts, attempt), now)
+	ev := usage.Evidence{Source: claudeAuthSource, Contract: claudeAuthContract, ObservedAt: now}
+	journal.Attempts = pruneAttempts(append(journal.Attempts, attempt), now)
 	if err := fx.Store.SaveJournal(journal); err != nil {
 		return usage.Merge(facts, homeFailure(attempt.Key, ev, usage.FailReservation, errText(err)))
 	}
@@ -361,8 +357,8 @@ func collectClaude(ctx context.Context, req Request, home string, facts usage.Re
 	}
 	attempt.StartedAt = usage.Some(start)
 	cctx, cancel := context.WithTimeout(ctx, notAfter.Sub(start))
-	reply := fx.Command(cctx, edge.Command{Path: req.Claude.Bin, Args: claudenorm.Args,
-		Env: []string{"CLAUDE_CONFIG_DIR=" + home}, MaxOut: claudenorm.MaxOutput})
+	reply := fx.Command(cctx, edge.Command{Path: req.Claude.Bin, Args: claudeAuthArgs,
+		Env: []string{"CLAUDE_CONFIG_DIR=" + home}, MaxOut: maxClaudeAuthOutput})
 	cancel()
 	done := fx.Clock()
 	attempt.ExitCode, ev.ObservedAt = reply.ExitCode, done
@@ -375,7 +371,7 @@ func collectClaude(ctx context.Context, req Request, home string, facts usage.Re
 	case reply.ExitCode.Value != 0:
 		got = homeFailure(attempt.Key, ev, usage.FailNotLoggedIn, "claude auth status exited nonzero")
 	default:
-		got = claudenorm.Normalize(reply.Stdout, home, ev)
+		got = normalizeClaudeAuth(reply.Stdout, home, ev)
 	}
 	return finish(facts, got, attempt, done, journal, fx)
 }
@@ -442,7 +438,7 @@ func finish(facts, got usage.Result, attempt usage.Attempt, done time.Time, jour
 	if !replaced {
 		journal.Attempts = append(journal.Attempts, attempt)
 	}
-	journal.Attempts = usagehold.Prune(journal.Attempts, done)
+	journal.Attempts = pruneAttempts(journal.Attempts, done)
 	if err := fx.Store.SaveJournal(journal); err != nil {
 		problems = usage.Merge(problems, homeFailure(attempt.Key, usage.Evidence{ObservedAt: done}, usage.FailCacheWrite, "journal: "+errText(err)))
 	}

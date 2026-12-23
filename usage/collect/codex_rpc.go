@@ -2,13 +2,13 @@
 // The app-server call sequence and response fields follow CodexBar's Codex
 // app-server client; see third_party/codexbar/NOTICE.md.
 
-// Package codexrpc is the wire format of the Codex app-server JSON-RPC
-// interface over stdio, as far as plan limits need it: the request lines,
+// The Codex app-server JSON-RPC wire format over stdio, as far as plan
+// limits need it: the request lines,
 // when the replies are complete, and a presence-aware parse of the
 // initialize, account/read and account/rateLimits/read replies. It parses
 // syntax and field presence only; meaning and units belong to the
 // normalizer. The account email is never parsed.
-package codexrpc
+package collect
 
 import (
 	"bytes"
@@ -21,18 +21,18 @@ import (
 	"github.com/avivsinai/agent-message-queue/usage"
 )
 
-// Contract names this wire contract in fact evidence.
-const Contract = "codex-app-server-v2"
+// codexRPCContract names this wire contract in fact evidence.
+const codexRPCContract = "codex-app-server-v2"
 
-// Args starts the app-server over stdio with a read-only sandbox and no
+// codexRPCArgs starts the app-server over stdio with a read-only sandbox and no
 // approvals, so the child can run no model-generated command.
-var Args = []string{"-s", "read-only", "-a", "never", "app-server"}
+var codexRPCArgs = []string{"-s", "read-only", "-a", "never", "app-server"}
 
-// VersionArgs prints the CLI version.
-var VersionArgs = []string{"--version"}
+// codexVersionArgs prints the CLI version.
+var codexVersionArgs = []string{"--version"}
 
-// Version reads `codex --version` output ("codex-cli 0.163.0").
-func Version(out []byte) (string, bool) {
+// codexVersion reads `codex --version` output ("codex-cli 0.163.0").
+func codexVersion(out []byte) (string, bool) {
 	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
 	fields := strings.Fields(line)
 	if len(fields) != 2 || fields[0] != "codex-cli" {
@@ -72,12 +72,12 @@ const (
 	idRateLimits = 3
 )
 
-// Requests is the stdin of one run: initialize, the initialized
+// codexRPCRequests is the stdin of one run: initialize, the initialized
 // notification, account/read and account/rateLimits/read. account/read
 // sends no refreshToken, so the server refreshes nothing for it, and the
 // rate limit read sets only excludeResetCreditDetails, which skips a detail
 // lookup a background poll does not need.
-func Requests(clientName, clientVersion string) []byte {
+func codexRPCRequests(clientName, clientVersion string) []byte {
 	msgs := []any{
 		map[string]any{"jsonrpc": "2.0", "id": idInitialize, "method": "initialize",
 			"params": map[string]any{"clientInfo": map[string]any{"name": clientName, "version": clientVersion}}},
@@ -128,10 +128,10 @@ func replies(out []byte) map[int]envelope {
 	return got
 }
 
-// Done reports whether out holds every reply a run waits for: account/read
+// codexRPCDone reports whether out holds every reply a run waits for: account/read
 // and account/rateLimits/read, or an initialize error, after which nothing
 // else will answer.
-func Done(out []byte) bool {
+func codexRPCDone(out []byte) bool {
 	got := replies(out)
 	if e, ok := got[idInitialize]; ok && e.Error != nil {
 		return true
@@ -141,137 +141,137 @@ func Done(out []byte) bool {
 	return acct && limits
 }
 
-// RPCError is a JSON-RPC error reply. Only the code is kept: the message is
+// codexRPCError is a JSON-RPC error reply. Only the code is kept: the message is
 // free text from the server.
-type RPCError struct{ Code int }
+type codexRPCError struct{ Code int }
 
-// Reply is one parsed reply. Presence is Absent when no reply came, Null
+// codexRPCReply is one parsed reply. Presence is Absent when no reply came, Null
 // when the result was null, Invalid when it was not understood, and Present
 // with Value otherwise. Err is set for an error reply.
-type Reply[T any] struct {
+type codexRPCReply[T any] struct {
 	Presence usage.Presence
 	Value    T
-	Err      *RPCError
+	Err      *codexRPCError
 }
 
-// Initialize is the initialize result.
-type Initialize struct {
+// codexRPCInitialize is the initialize result.
+type codexRPCInitialize struct {
 	CodexHome usage.Field[string]
 }
 
-// Account is the account/read result. Account is Null when the server has
-// no login.
-type Account struct {
-	Account usage.Field[AccountInfo]
+// codexRPCAccount is the account/read result. Account is Null when the
+// server has no login.
+type codexRPCAccount struct {
+	Account usage.Field[codexRPCAccountInfo]
 }
 
-// AccountInfo is the logged-in account, without its email.
-type AccountInfo struct {
+// codexRPCAccountInfo is the logged-in account, without its email.
+type codexRPCAccountInfo struct {
 	Type usage.Field[string]
 	Plan usage.Field[string]
 }
 
-// RateLimits is the account/rateLimits/read result.
-type RateLimits struct {
+// codexRPCRateLimits is the account/rateLimits/read result.
+type codexRPCRateLimits struct {
 	AccountID usage.Field[string]
 	// Snapshots holds one entry per metered bucket: rateLimitsByLimitId by
 	// key when it has any, else the single rateLimits view.
-	Snapshots []Snapshot
+	Snapshots []codexRPCSnapshot
 }
 
-// Snapshot is one bucket's rate limit snapshot.
-type Snapshot struct {
+// codexRPCSnapshot is one bucket's rate limit snapshot.
+type codexRPCSnapshot struct {
 	LimitID    string
 	Plan       usage.Field[string]
 	Reached    usage.Field[string]
-	Primary    usage.Field[Window]
-	Secondary  usage.Field[Window]
-	Credits    usage.Field[Credits]
-	Individual usage.Field[SpendLimit]
+	Primary    usage.Field[codexRPCWindow]
+	Secondary  usage.Field[codexRPCWindow]
+	Credits    usage.Field[codexRPCCredits]
+	Individual usage.Field[codexRPCSpendLimit]
 }
 
-// Window is one rate limit window.
-type Window struct {
+// codexRPCWindow is one rate limit window.
+type codexRPCWindow struct {
 	UsedPercent        usage.Field[float64]
 	WindowDurationMins usage.Field[int64]
 	ResetsAt           usage.Field[int64] // Unix seconds
 }
 
-// Credits is the credits snapshot. Balance is a decimal string.
-type Credits struct {
+// codexRPCCredits is the credits snapshot. Balance is a decimal string.
+type codexRPCCredits struct {
 	HasCredits usage.Field[bool]
 	Unlimited  usage.Field[bool]
 	Balance    usage.Field[string]
 }
 
-// SpendLimit is the individual spend-control limit. Limit and Used are
+// codexRPCSpendLimit is the individual spend-control limit. Limit and Used are
 // decimal strings.
-type SpendLimit struct {
+type codexRPCSpendLimit struct {
 	Limit            usage.Field[string]
 	Used             usage.Field[string]
 	RemainingPercent usage.Field[float64]
 	ResetsAt         usage.Field[int64] // Unix seconds
 }
 
-// Replies is everything one run's stdout answered.
-type Replies struct {
-	Initialize Reply[Initialize]
-	Account    Reply[Account]
-	RateLimits Reply[RateLimits]
+// codexRPCReplies is everything one run's stdout answered.
+type codexRPCReplies struct {
+	Initialize codexRPCReply[codexRPCInitialize]
+	Account    codexRPCReply[codexRPCAccount]
+	RateLimits codexRPCReply[codexRPCRateLimits]
 }
 
-// Parse reads the replies in out, matched by id; notifications and
+// parseCodexRPC reads the replies in out, matched by id; notifications and
 // unrelated lines are skipped.
-func Parse(out []byte) Replies {
+func parseCodexRPC(out []byte) codexRPCReplies {
 	got := replies(out)
-	return Replies{
+	return codexRPCReplies{
 		Initialize: reply(got, idInitialize, parseInitialize),
 		Account:    reply(got, idAccount, parseAccount),
 		RateLimits: reply(got, idRateLimits, parseRateLimits),
 	}
 }
 
-func reply[T any](got map[int]envelope, id int, parse func(json.RawMessage) (T, bool)) Reply[T] {
+func reply[T any](got map[int]envelope, id int, parse func(json.RawMessage) (T, bool)) codexRPCReply[T] {
 	e, ok := got[id]
 	switch {
 	case !ok:
-		return Reply[T]{}
+		return codexRPCReply[T]{}
 	case e.Error != nil:
-		return Reply[T]{Presence: usage.Invalid, Err: &RPCError{Code: e.Error.Code}}
+		return codexRPCReply[T]{Presence: usage.Invalid, Err: &codexRPCError{Code: e.Error.Code}}
 	case len(e.Result) == 0:
-		return Reply[T]{Presence: usage.Invalid}
+		return codexRPCReply[T]{Presence: usage.Invalid}
 	case string(e.Result) == "null":
-		return Reply[T]{Presence: usage.Null}
+		return codexRPCReply[T]{Presence: usage.Null}
 	}
 	v, ok := parse(e.Result)
 	if !ok {
-		return Reply[T]{Presence: usage.Invalid}
+		return codexRPCReply[T]{Presence: usage.Invalid}
 	}
-	return Reply[T]{Presence: usage.Present, Value: v}
+	return codexRPCReply[T]{Presence: usage.Present, Value: v}
 }
 
-func parseInitialize(raw json.RawMessage) (Initialize, bool) {
+func parseInitialize(raw json.RawMessage) (codexRPCInitialize, bool) {
 	var w struct {
 		CodexHome json.RawMessage `json:"codexHome"`
 	}
 	if json.Unmarshal(raw, &w) != nil {
-		return Initialize{}, false
+		return codexRPCInitialize{}, false
 	}
-	return Initialize{CodexHome: scalar[string](w.CodexHome, nonEmpty)}, true
+	return codexRPCInitialize{CodexHome: scalar[string](w.CodexHome, nonEmpty)}, true
 }
 
-func parseAccount(raw json.RawMessage) (Account, bool) {
+func parseAccount(raw json.RawMessage) (codexRPCAccount, bool) {
 	var w struct {
 		Account json.RawMessage `json:"account"`
 	}
 	if json.Unmarshal(raw, &w) != nil {
-		return Account{}, false
+		return codexRPCAccount{}, false
 	}
-	return Account{Account: object(w.Account, func(w struct {
+	return codexRPCAccount{Account: object(w.Account, func(w struct {
 		Type     json.RawMessage `json:"type"`
 		PlanType json.RawMessage `json:"planType"`
-	}) AccountInfo {
-		return AccountInfo{Type: scalar[string](w.Type, nonEmpty), Plan: scalar[string](w.PlanType, nonEmpty)}
+	}) codexRPCAccountInfo {
+		return codexRPCAccountInfo{Type: scalar[string](w.Type, nonEmpty), Plan: scalar[string](w.PlanType, nonEmpty)}
 	})}, true
 }
 
@@ -285,20 +285,20 @@ type snapshotWire struct {
 	IndividualLimit      json.RawMessage `json:"individualLimit"`
 }
 
-func parseRateLimits(raw json.RawMessage) (RateLimits, bool) {
+func parseRateLimits(raw json.RawMessage) (codexRPCRateLimits, bool) {
 	var w struct {
 		AccountID  json.RawMessage `json:"accountId"`
 		RateLimits json.RawMessage `json:"rateLimits"`
 		ByLimitID  json.RawMessage `json:"rateLimitsByLimitId"`
 	}
 	if json.Unmarshal(raw, &w) != nil {
-		return RateLimits{}, false
+		return codexRPCRateLimits{}, false
 	}
-	out := RateLimits{AccountID: scalar[string](w.AccountID, nonEmpty)}
+	out := codexRPCRateLimits{AccountID: scalar[string](w.AccountID, nonEmpty)}
 	var by map[string]snapshotWire
 	if len(w.ByLimitID) > 0 && string(w.ByLimitID) != "null" {
 		if json.Unmarshal(w.ByLimitID, &by) != nil {
-			return RateLimits{}, false
+			return codexRPCRateLimits{}, false
 		}
 	}
 	if len(by) > 0 {
@@ -314,31 +314,31 @@ func parseRateLimits(raw json.RawMessage) (RateLimits, bool) {
 	}
 	var single snapshotWire
 	if len(w.RateLimits) == 0 || json.Unmarshal(w.RateLimits, &single) != nil {
-		return RateLimits{}, false
+		return codexRPCRateLimits{}, false
 	}
 	id, _ := scalar[string](single.LimitID, nonEmpty).Get()
-	out.Snapshots = []Snapshot{snapshot(id, single)}
+	out.Snapshots = []codexRPCSnapshot{snapshot(id, single)}
 	return out, true
 }
 
-func snapshot(id string, w snapshotWire) Snapshot {
-	return Snapshot{
+func snapshot(id string, w snapshotWire) codexRPCSnapshot {
+	return codexRPCSnapshot{
 		LimitID:    id,
 		Plan:       scalar[string](w.PlanType, nonEmpty),
 		Reached:    scalar[string](w.RateLimitReachedType, nonEmpty),
-		Primary:    object(w.Primary, window),
-		Secondary:  object(w.Secondary, window),
+		Primary:    object(w.Primary, parseCodexRPCWindow),
+		Secondary:  object(w.Secondary, parseCodexRPCWindow),
 		Credits:    object(w.Credits, credits),
 		Individual: object(w.IndividualLimit, spendLimit),
 	}
 }
 
-func window(w struct {
+func parseCodexRPCWindow(w struct {
 	UsedPercent        json.RawMessage `json:"usedPercent"`
 	WindowDurationMins json.RawMessage `json:"windowDurationMins"`
 	ResetsAt           json.RawMessage `json:"resetsAt"`
-}) Window {
-	return Window{
+}) codexRPCWindow {
+	return codexRPCWindow{
 		UsedPercent:        scalar(w.UsedPercent, func(v float64) bool { return v >= 0 }),
 		WindowDurationMins: scalar(w.WindowDurationMins, func(v int64) bool { return v > 0 }),
 		ResetsAt:           scalar(w.ResetsAt, func(v int64) bool { return v > 0 }),
@@ -349,8 +349,8 @@ func credits(w struct {
 	HasCredits json.RawMessage `json:"hasCredits"`
 	Unlimited  json.RawMessage `json:"unlimited"`
 	Balance    json.RawMessage `json:"balance"`
-}) Credits {
-	return Credits{
+}) codexRPCCredits {
+	return codexRPCCredits{
 		HasCredits: scalar[bool](w.HasCredits, nil),
 		Unlimited:  scalar[bool](w.Unlimited, nil),
 		Balance:    scalar(w.Balance, isDecimal),
@@ -362,8 +362,8 @@ func spendLimit(w struct {
 	Used             json.RawMessage `json:"used"`
 	RemainingPercent json.RawMessage `json:"remainingPercent"`
 	ResetsAt         json.RawMessage `json:"resetsAt"`
-}) SpendLimit {
-	return SpendLimit{
+}) codexRPCSpendLimit {
+	return codexRPCSpendLimit{
 		Limit:            scalar(w.Limit, isDecimal),
 		Used:             scalar(w.Used, isDecimal),
 		RemainingPercent: scalar[float64](w.RemainingPercent, nil),

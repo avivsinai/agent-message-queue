@@ -1,4 +1,4 @@
-package claude
+package collect
 
 import (
 	"encoding/json"
@@ -18,7 +18,7 @@ func TestNormalizeAuthMethodStoresOnlyAccountKind(t *testing.T) {
 		{"third_party", usage.KindUnknown},
 	} {
 		data, _ := json.Marshal(map[string]any{"email": "private@example.invalid", "orgName": "private", "orgId": "private-id", "subscriptionType": "pro", "authMethod": tc.method})
-		got := Normalize(data, "/claude-home", usage.Evidence{Source: Source, Contract: Contract})
+		got := normalizeClaudeAuth(data, "/claude-home", usage.Evidence{Source: claudeAuthSource, Contract: claudeAuthContract})
 		data, _ = json.Marshal(got)
 		for _, forbidden := range []string{"private@", "private-id", "orgName", "email", "orgId"} {
 			if strings.Contains(string(data), forbidden) {
@@ -33,7 +33,7 @@ func TestNormalizeAuthMethodStoresOnlyAccountKind(t *testing.T) {
 				t.Errorf("%s permitted identity = %+v", tc.method, got.Identities[0])
 			}
 			fallback, _ := json.Marshal(map[string]any{"email": "private@example.invalid", "orgName": "private", "storedLoginOrganizationUuid": "stored-id", "authMethod": tc.method})
-			elsewhere := Normalize(fallback, "/claude-home", usage.Evidence{Source: Source, Contract: Contract})
+			elsewhere := normalizeClaudeAuth(fallback, "/claude-home", usage.Evidence{Source: claudeAuthSource, Contract: claudeAuthContract})
 			if len(elsewhere.Identities) != 1 || elsewhere.Identities[0].Account.Org != usage.RemoteKey(usage.ProviderClaude, "stored-id") {
 				t.Errorf("%s stored organization fallback = %+v", tc.method, elsewhere.Identities)
 			}
