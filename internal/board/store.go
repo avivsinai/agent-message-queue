@@ -2899,7 +2899,7 @@ type Attachment struct {
 	Cancelled bool    `json:"owner_cancelled"`
 }
 
-// messageActions preserves exact routing while refusing unsafe terminal text.
+// messageActionsCached preserves exact routing while refusing unsafe terminal text.
 func messageActionsCached(message Message, identities projectIdentityCache) []Action {
 	if !validThread(message.Thread) || !validMessageID(message.ID) || hasControl(message.Root) || hasControl(message.Key) {
 		return nil
