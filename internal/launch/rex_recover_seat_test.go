@@ -13,6 +13,17 @@ import (
 	"time"
 )
 
+// stoppedExecutionProcessForTest models the wrapper exiting after its test-side
+// acknowledgement while retaining the rest of its recorded process identity.
+func stoppedExecutionProcessForTest(ticket *ExecutionTicket) *HolderIdentity {
+	if ticket.ExecutionProcess == nil {
+		return nil
+	}
+	stopped := *ticket.ExecutionProcess
+	stopped.ProcessStart = "test-wrapper-exited"
+	return &stopped
+}
+
 // rexRecoveryFixture is a launched Rex layout whose seats were acknowledged by
 // their wrappers. A replacement pane's wrapper acknowledges its ticket the
 // first time the launch reads that pane's process.

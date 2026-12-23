@@ -496,17 +496,6 @@ func journalPresent(root *fsq.DeliveryRoot) bool {
 	return err == nil && present
 }
 
-// stoppedExecutionProcessForTest models the wrapper exiting after its test-side
-// acknowledgement while retaining the rest of its recorded process identity.
-func stoppedExecutionProcessForTest(ticket *ExecutionTicket) *HolderIdentity {
-	if ticket.ExecutionProcess == nil {
-		return nil
-	}
-	stopped := *ticket.ExecutionProcess
-	stopped.ProcessStart = "test-wrapper-exited"
-	return &stopped
-}
-
 func writeExecutionTicketForTest(root *fsq.DeliveryRoot, ticket ExecutionTicket, preserveProgress bool) error {
 	lease, err := AcquireLease(root, ticket.LaunchNonce)
 	if err != nil {
