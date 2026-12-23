@@ -210,11 +210,13 @@ func Link(root *fsq.DeliveryRoot, seats []Seat) map[string]LinkResult {
 const linkLockTimeout = 5 * time.Second
 
 func detachedWithoutBinding(b binding.Binding) (string, bool) {
-	if existing, err := binding.List(); err == nil {
-		for _, o := range existing {
-			if o.Same(b) {
-				return "", false
-			}
+	existing, err := binding.List()
+	if err != nil {
+		return "", false
+	}
+	for _, o := range existing {
+		if o.Same(b) {
+			return "", false
 		}
 	}
 	tombs, err := binding.Tombstones()
