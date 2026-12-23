@@ -26,7 +26,16 @@ type ManagedExecObservation struct {
 // lookup while keeping their own policy decisions separate.
 func InspectManagedSeatExecHolder(ticket ExecutionTicket) (HolderIdentity, ManagedExecObservation) {
 	if holder := ticket.SeatExecHolder(); holder != nil {
-		return *holder, inspectManagedExecHolder(*holder)
+		observation := inspectManagedExecHolder(*holder)
+		if observation.State != ManagedExecNotRunning || ticket.Backend != LauncherTMux {
+			return *holder, observation
+		}
+		// A stale ticket holder does not prove that a hand-restarted coop seat exited.
+		ticket.ProviderProcess = nil
+		if currentHolder, currentObservation := defaultTmuxExecHolder(ticket); currentObservation.State != ManagedExecNotRunning {
+			return currentHolder, currentObservation
+		}
+		return *holder, observation
 	}
 	defaultTmux := ticket.Backend == LauncherTMux && !ticket.RecoverExitedSeat
 	if !defaultTmux {

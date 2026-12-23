@@ -87,7 +87,7 @@ func managedSeatProcessGone(ticket launch.ExecutionTicket, observation managedEx
 	if state == launch.LeaseStale {
 		return observation.State == managedExecNotRunning
 	}
-	if ticket.Reason != "spawn_failed" {
+	if ticket.State != launch.ExecutionSpawnAttempted || ticket.Reason != "spawn_failed" {
 		return false
 	}
 	if observation.State == managedExecNotRunning {
