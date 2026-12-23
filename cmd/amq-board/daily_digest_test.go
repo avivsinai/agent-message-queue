@@ -167,7 +167,7 @@ func TestDailyDigestRealSendDedupesAcrossRestart(t *testing.T) {
 	if strings.Contains(log.String(), "failed:") {
 		t.Fatalf("a completed day logged a later failure: %s", log.String())
 	}
-	already, err := dailyDigestAlreadySent(n.store.BaseRoot, n.observer, []string{"other"}, n.env.Now().Format("2006-01-02"), time.UTC)
+	already, err := dailyDigestAlreadySent(n.store.BaseRoot, n.observer, []string{"other"}, n.env.Now().Format("2006-01-02"), time.UTC, true)
 	if err != nil || already {
 		t.Fatalf("different recipient set deduped: %v, %v", already, err)
 	}
@@ -188,7 +188,7 @@ func TestDailyDigestInfersCoordinatorAcrossSessions(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("create coordinator session: %v: %s", err, out)
 	}
-	cmd = exec.Command(runner.amqExe, "init", "--root", hub, "--agents", "dispatch")
+	cmd = exec.Command(runner.amqExe, "init", "--root", hub, "--agents", "dispatch,dispatch-alt")
 	cmd.Env = runner.amqEnv
 	for i, entry := range cmd.Env {
 		if strings.HasPrefix(entry, "AM_ROOT=") {
@@ -218,7 +218,10 @@ func TestDailyDigestInfersCoordinatorAcrossSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	*now = time.Now().UTC()
+	// Publication uses the real clock; a fixed noon zone keeps the digest due on one local day.
+	wall := time.Now().UTC()
+	noon := time.FixedZone("test-noon", (12-wall.Hour())*3600)
+	*now = wall.In(noon)
 	published, err := n.store.CommitState(t.Context(), board.Acquisition{ProjectID: initial.ProjectID, Input: board.Input{Now: n.env.Now(), Results: []board.NamedResult{
 		{Name: "amq", Result: board.Result{Status: board.StatusOK, ObservedAt: n.env.Now(), AMQ: &board.AMQContext{Sessions: []board.SessionInfo{{Name: "source"}, {Name: "operations"}}}, Roster: []board.RosterEntry{{Session: "operations", Handle: "dispatch", Role: "coordinator", ValidHandle: true}}}},
 		{Name: "amq-history", Result: board.Result{Status: board.StatusOK, ObservedAt: n.env.Now()}},
@@ -230,14 +233,14 @@ func TestDailyDigestInfersCoordinatorAcrossSessions(t *testing.T) {
 	if err := n.store.WriteFreshness(published, publishedAt); err != nil {
 		t.Fatal(err)
 	}
-	*now = publishedAt.Add(time.Minute)
+	*now = publishedAt.Add(time.Minute).In(noon)
 	if observed := published.SourceObservedAt(n.store.Freshness()); !observed.Before(n.env.Now()) {
 		t.Fatalf("digest time %s does not follow source observation %s", n.env.Now(), observed)
 	}
 	runner.amqEnv = append(runner.amqEnv, "AM_ROOT="+digestOutboxRoot(n), "AM_ROOT_ID="+sourceID,
 		"AM_BASE_ROOT="+n.store.BaseRoot, "AM_BASE_ROOT_ID="+baseID, "AM_SESSION=source", "AM_ME=observer")
 	n.env.Run = runner
-	cfg := board.Config{DailyDigest: "06:30"}
+	cfg := board.Config{DailyDigest: "12:00"}
 	report := board.NotifyReport{Evaluated: true, State: published, Problems: []board.Problem{{Kind: board.ProblemPromiseOverdue, Text: "PROMISE OVERDUE demo-1 promise 1 due 06:00"}}}
 	n.after(t.Context(), cfg, report)
 	entries := digestOutbox(t, n)
@@ -269,6 +272,31 @@ func TestDailyDigestInfersCoordinatorAcrossSessions(t *testing.T) {
 	_, err = resolveDailyDigestRoute(published, cfg, n.env.Now(), n.store.Freshness(), nil, "dispatch", "operations")
 	if err == nil || !strings.Contains(err.Error(), `observer "dispatch" cannot also be the published coordinator in session operations`) {
 		t.Fatalf("observer/coordinator self-route error = %v", err)
+	}
+
+	replacement, err := n.store.CommitState(t.Context(), board.Acquisition{ProjectID: published.ProjectID, Input: board.Input{Now: n.env.Now(), Results: []board.NamedResult{
+		{Name: "amq", Result: board.Result{Status: board.StatusOK, ObservedAt: n.env.Now(), AMQ: &board.AMQContext{Sessions: []board.SessionInfo{{Name: "source"}, {Name: "operations"}}}, Roster: []board.RosterEntry{{Session: "operations", Handle: "dispatch-alt", Role: "coordinator", ValidHandle: true}}}},
+		{Name: "amq-history", Result: board.Result{Status: board.StatusOK, ObservedAt: n.env.Now()}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := n.store.WriteFreshness(replacement, replacement.PublishedAt); err != nil {
+		t.Fatal(err)
+	}
+	*now = replacement.PublishedAt.Add(time.Minute).In(noon)
+	report.State = replacement
+	restarted.sentDay = ""
+	restarted.after(t.Context(), cfg, report)
+	if got := len(digestOutbox(t, &restarted)); got != 1 {
+		t.Fatalf("changed coordinator after restart sent %d files, want 1; log = %s", got, log.String())
+	}
+}
+
+func TestDailyDigestRouteRefusesInferredRecipientFromBaseWatch(t *testing.T) {
+	_, err := resolveDailyDigestRoute(board.Snapshot{}, board.Config{}, time.Now(), board.Freshness{}, nil, "observer", "")
+	if err == nil || !strings.Contains(err.Error(), "run with --session <name> where the observer is registered, or pass --notify <handle> registered in the base session") {
+		t.Fatalf("base-watch route error = %v", err)
 	}
 }
 
@@ -366,7 +394,7 @@ func TestDailyDigestConfigAndLocalTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, _ := loadConfigFiles(dir, "")
-	if cfg.Board.DailyDigest != "06:30" || validateDailyDigestRecipients(cfg.Board, nil, "") == nil || validateDailyDigestRecipients(cfg.Board, []string{"lead"}, "observer") != nil || validateDailyDigestRecipients(cfg.Board, nil, "observer") != nil {
+	if cfg.Board.DailyDigest != "06:30" || validateDailyDigestRecipients(cfg.Board, nil, "", "source") == nil || validateDailyDigestRecipients(cfg.Board, []string{"lead"}, "observer", "") != nil || validateDailyDigestRecipients(cfg.Board, nil, "observer", "source") != nil || validateDailyDigestRecipients(cfg.Board, nil, "observer", "") == nil {
 		t.Fatalf("daily digest config/recipient validation = %+v", cfg.Board)
 	}
 	if err := os.WriteFile(path, []byte(`{"daily_digest":"25:00"}`), 0o600); err != nil {
