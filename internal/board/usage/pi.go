@@ -49,11 +49,11 @@ type piLine struct {
 		Provider string          `json:"provider"`
 		Content  json.RawMessage `json:"content"`
 		Usage    *struct {
-			In           int64 `json:"input"`
-			Out          int64 `json:"output"`
-			CacheRead    int64 `json:"cacheRead"`
-			CacheWrite   int64 `json:"cacheWrite"`
-			CacheWrite1h int64 `json:"cacheWrite1h"`
+			In           int64  `json:"input"`
+			Out          int64  `json:"output"`
+			CacheRead    int64  `json:"cacheRead"`
+			CacheWrite   int64  `json:"cacheWrite"`
+			CacheWrite1h *int64 `json:"cacheWrite1h"`
 			Cost         *struct {
 				Total             float64 `json:"total"`
 				TotalFromProvider bool    `json:"totalFromProvider"`
@@ -411,18 +411,20 @@ type piFileCount struct {
 	model    string
 	provider string
 	at       int64
-	counts   [5]int64
+	counts   [6]int64 // In, Out, CacheRead, CacheWrite, CacheWrite5m, CacheWrite1h
 	cost     float64
 	costKind uint8 // 0=none, 1=catalog estimate, 2=provider-billed
 }
 
 func (c piFileCount) toEvent() (event, sessionIdentity) {
 	counts := Counts{
-		In:           c.counts[0],
-		Out:          c.counts[1],
-		CacheRead:    c.counts[2],
-		CacheWrite:   c.counts[3],
-		CacheWrite1h: c.counts[4],
+		In:                   c.counts[0],
+		Out:                  c.counts[1],
+		CacheRead:            c.counts[2],
+		CacheWrite:           c.counts[3],
+		CacheWrite5m:         c.counts[4],
+		CacheWrite1h:         c.counts[5],
+		CacheWriteUnknownTTL: max(0, c.counts[3]-c.counts[4]-c.counts[5]),
 	}
 	if c.costKind != 0 {
 		cost := c.cost
@@ -457,7 +459,12 @@ func parsePiUsage(raw []byte, since time.Time, provider string) (string, piCount
 		provider = l.Message.Provider
 	}
 	u := l.Message.Usage
-	c := Counts{In: u.In, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, CacheWrite1h: min(u.CacheWrite1h, u.CacheWrite), Out: u.Out}
+	w5m, w1h, wUnk := splitCacheWrite(u.CacheWrite, nil, u.CacheWrite1h)
+	c := Counts{
+		In: u.In, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite,
+		CacheWrite5m: w5m, CacheWrite1h: w1h, CacheWriteUnknownTTL: wUnk,
+		Out: u.Out,
+	}
 	if u.Cost != nil && (u.Cost.Total != 0 || u.Cost.TotalFromProvider) {
 		total := u.Cost.Total
 		c.Cost, c.CostKind = &total, "catalog estimate"
@@ -569,7 +576,7 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 			model:    intern.intern(c.ev.model),
 			provider: intern.intern(c.identity.provider),
 			at:       c.ev.at.UnixNano(),
-			counts:   [5]int64{c.ev.In, c.ev.Out, c.ev.CacheRead, c.ev.CacheWrite, c.ev.CacheWrite1h},
+			counts:   [6]int64{c.ev.In, c.ev.Out, c.ev.CacheRead, c.ev.CacheWrite, c.ev.CacheWrite5m, c.ev.CacheWrite1h},
 		}
 		if c.ev.Cost != nil {
 			fc.cost = *c.ev.Cost

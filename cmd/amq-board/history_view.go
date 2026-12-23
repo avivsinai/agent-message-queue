@@ -26,20 +26,8 @@ type historyPublisher struct {
 	lastPriceHash string
 	lastSchema    int
 	lastStats     boardusage.HistoryMergeStats
-	lastPass      *edge.HistoryPass
 	lastCodes     []string
 	merger        *boardusage.HistoryMerger
-}
-
-func cloneHistoryPass(pass *edge.HistoryPass) *edge.HistoryPass {
-	if pass == nil {
-		return nil
-	}
-	cp := *pass
-	if pass.ErrorCodes != nil {
-		cp.ErrorCodes = append([]string(nil), pass.ErrorCodes...)
-	}
-	return &cp
 }
 
 func (p *historyPublisher) setLast(rawHash [32]byte, priceHash string, snap boardusage.HistoryViewSnapshot) {
@@ -48,7 +36,6 @@ func (p *historyPublisher) setLast(rawHash [32]byte, priceHash string, snap boar
 	p.lastPriceHash = priceHash
 	p.lastSchema = snap.Schema
 	p.lastStats = snap.Merge.Stats
-	p.lastPass = cloneHistoryPass(snap.Pass)
 	p.lastCodes = append([]string(nil), snap.ErrorCodes...)
 }
 
@@ -136,13 +123,13 @@ func historyPublicationCodes(pass *edge.HistoryPass, mergeErr, journalErr, viewE
 }
 
 func historyViewUnchanged(previous *boardusage.HistoryViewSnapshot, next boardusage.HistoryViewSnapshot) bool {
-	if previous == nil || previous.Schema != next.Schema {
+	if previous == nil || previous.Schema != next.Schema || previous.HasLegacyPass {
 		return false
 	}
 	a, b := previous.Merge.Stats, next.Merge.Stats
 	return a.Revision == b.Revision && a.Rows == b.Rows && a.Pending == b.Pending && a.More == b.More &&
 		a.Full == b.Full && a.UnindexedFiles == b.UnindexedFiles &&
-		reflect.DeepEqual(previous.Merge.Buckets, next.Merge.Buckets) && reflect.DeepEqual(previous.Pass, next.Pass) &&
+		reflect.DeepEqual(previous.Merge.Buckets, next.Merge.Buckets) &&
 		slices.Equal(previous.ErrorCodes, next.ErrorCodes)
 }
 
@@ -229,7 +216,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	if verifiedOnDisk && indexUnchanged && journalErr == nil {
 		pass := journal.History
 		codes := historyPublicationCodes(pass, nil, nil, nil)
-		if reflect.DeepEqual(p.lastPass, pass) && slices.Equal(p.lastCodes, codes) {
+		if slices.Equal(p.lastCodes, codes) {
 			p.commitMerger(p.lastStats.Revision)
 			return recordHistoryPublishAttempt(store, journal, nil, at, nil)
 		}
@@ -271,7 +258,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		}
 	}
 	if verifiedOnDisk && indexUnchanged {
-		// Only pass metadata or error codes changed; the verified view on disk
+		// Only error codes changed; the verified view on disk
 		// already carries the exact list-priced merge for this index and price
 		// table, so avoid rescanning history-v1 records.
 		decodePrevious(viewBytes)
@@ -281,16 +268,19 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 			merge, mergeErr = boardusage.NewHistoryMerger(store).MergeListPricesLocked(cfg.Prices)
 		}
 	} else {
-		// Only a hash-verified previous view can supply unchanged buckets. An
-		// armed merge keeps them; the publisher drops its copy before merging,
-		// so a pass that falls back to a full merge does not hold both.
+		// Only a hash-verified previous view can supply unchanged buckets, and
+		// only a store that can reopen and stream its view can splice. Other
+		// stores take the full-write path instead of an unsupported delta.
+		_, canStream := store.(interface {
+			SaveHistoryViewStream(func(io.Writer) error) ([32]byte, error)
+		})
+		_, canOpen := store.(interface {
+			OpenHistoryView() (io.ReadCloser, error)
+		})
+		spliceCapable := canStream && canOpen
 		var prepareErr error
-		if verifiedOnDisk && p.merger != nil {
-			decodePrevious(viewBytes)
-			if previous != nil && previousErr == nil && verifiedOnDisk {
-				_, prepareErr = p.merger.PrepareIncrementalListPrices(cfg.Prices, previous.Merge)
-			}
-			previous, previousErr = nil, nil
+		if verifiedOnDisk && spliceCapable && p.merger != nil {
+			_, prepareErr = p.merger.PrepareIncrementalListPrices(cfg.Prices, p.lastStats.Revision)
 		}
 		if p.merger == nil {
 			p.merger = boardusage.NewHistoryMerger(store)
@@ -311,10 +301,6 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	var pass *edge.HistoryPass
 	if journalErr == nil {
 		pass = journal.History
-	} else if previous != nil {
-		pass = previous.Pass
-	} else if verifiedOnDisk {
-		pass = cloneHistoryPass(p.lastPass)
 	}
 	if mergeErr != nil {
 		// A failed merge has no verified result to carry into a later pass.
@@ -325,6 +311,11 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 			merge = boardusage.HistoryMerge{Buckets: []boardusage.HistoryBucket{}, Stats: boardusage.HistoryMergeStats{Pending: true}}
 		}
 	}
+	// SpliceHistoryView verifies the reopened source itself, so the publisher
+	// only needs to supply the digest it last verified.
+	if merge.Delta != nil {
+		merge.Delta.PreviousRawHash = p.lastRawHash
+	}
 	if merge.Stats.Pending && !merge.Stats.CacheHit && previous != nil {
 		merge.Buckets = previous.Merge.Buckets
 		merge.Stats.CacheHit = previous.Merge.Buckets != nil
@@ -333,7 +324,6 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	next := boardusage.HistoryViewSnapshot{
 		Schema:     boardusage.HistoryViewSchema,
 		Merge:      merge,
-		Pass:       pass,
 		SourceTime: at,
 		ErrorCodes: historyPublicationCodes(pass, mergeErr, journalErr, previousErr),
 	}
@@ -353,9 +343,44 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	if streamer, ok := store.(interface {
 		SaveHistoryViewStream(func(io.Writer) error) ([32]byte, error)
 	}); ok {
-		writtenHash, writeErr = streamer.SaveHistoryViewStream(func(w io.Writer) error {
-			return boardusage.WriteHistoryView(w, next)
-		})
+		write := func(full bool) {
+			writtenHash, writeErr = streamer.SaveHistoryViewStream(func(w io.Writer) error {
+				if merge.Delta != nil && !full {
+					opener, ok := store.(interface {
+						OpenHistoryView() (io.ReadCloser, error)
+					})
+					if !ok {
+						return errors.New("history view: splice source unavailable")
+					}
+					old, err := opener.OpenHistoryView()
+					if err != nil {
+						return err
+					}
+					defer func() { _ = old.Close() }()
+					return boardusage.SpliceHistoryView(w, old, next, *merge.Delta)
+				}
+				return boardusage.WriteHistoryView(w, next)
+			})
+		}
+		write(false)
+		if writeErr != nil && merge.Delta != nil {
+			// A failed callback never renames its temporary output. Rebuild the
+			// complete bucket list under the same lock rather than publishing a
+			// splice whose input or expected count was inconsistent. A delta
+			// requires a hash-verified previous view at a different revision, so
+			// the full fallback never needs to re-decode the previous view.
+			p.merger.ReleaseBuckets()
+			merge, mergeErr = p.merger.MergeListPricesLocked(cfg.Prices)
+			merge.Delta = nil
+			if mergeErr == nil && merge.Delta != nil {
+				mergeErr = errors.New("history view: splice fallback stayed incremental")
+			}
+			if mergeErr == nil {
+				next.Merge = merge
+				next.ErrorCodes = historyPublicationCodes(pass, nil, journalErr, errors.New("history view splice fallback"))
+				write(true)
+			}
+		}
 		merge.Buckets = nil
 		next.Merge.Buckets = nil
 	} else {
@@ -389,11 +414,20 @@ func recordHistoryPublishAttempt(store edge.HistoryViewPersistence, journal edge
 	if journalErr != nil {
 		return journalErr
 	}
-	code := ""
+	attempt := &edge.HistoryPublishAttempt{At: at.UTC()}
 	if writeErr != nil {
-		code = "history_write"
+		attempt.ErrorCode = "history_write"
+		if prev := journal.HistoryPublish; prev != nil {
+			if prev.ErrorCode == "" && !prev.At.IsZero() {
+				verified := prev.At.UTC()
+				attempt.VerifiedAt = &verified
+			} else if prev.VerifiedAt != nil && !prev.VerifiedAt.IsZero() {
+				verified := prev.VerifiedAt.UTC()
+				attempt.VerifiedAt = &verified
+			}
+		}
 	}
-	journal.HistoryPublish = &edge.HistoryPublishAttempt{At: at.UTC(), ErrorCode: code}
+	journal.HistoryPublish = attempt
 	if err := store.SaveJournal(journal); err != nil {
 		return fmt.Errorf("history publication journal: %w", err)
 	}

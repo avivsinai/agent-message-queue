@@ -1,0 +1,56 @@
+{
+  "recover_exited_seats": true,
+  "schema": 1,
+  "default_session": "alpha",
+  "named": true,
+  "agents": [
+    {
+      "handle": "alpha-lead",
+      "command": [
+        "claude",
+        "--model",
+        "lead-model"
+      ],
+      "named": true,
+      "resume_policy": "fresh"
+    },
+    {
+      "handle": "alpha-1",
+      "command": [
+        "codex",
+        "--model",
+        "coder-model"
+      ],
+      "named": true,
+      "worktree": {
+        "path": ".worktrees/alpha-coder-1",
+        "base": "HEAD"
+      },
+      "resume_policy": "fresh"
+    },
+    {
+      "handle": "alpha-2",
+      "command": [
+        "agy",
+        "--model",
+        "coder-model"
+      ],
+      "named": true,
+      "worktree": {
+        "path": ".worktrees/alpha-coder-2",
+        "base": "HEAD"
+      },
+      "resume_policy": "fresh"
+    }
+  ],
+  "layout": {
+    "type": "main"
+  },
+  "consultants": [
+    {
+      "n": 1,
+      "program": "pi",
+      "model": "consultant-model"
+    }
+  ]
+}

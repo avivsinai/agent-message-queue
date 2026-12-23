@@ -43,6 +43,7 @@ func newGhosttySeatFixture(t *testing.T, handles []string, target string, paneAb
 		editGhosttyTicket(t, base.request.Root, h, func(ticket *ExecutionTicket) {
 			if ticket.GhosttySeat != nil && ticket.GhosttySeat.Holder != nil {
 				ticket.GhosttySeat.Holder.ProcessStart = "other-seat-start"
+				ticket.ExecutionProcess = ticket.GhosttySeat.Holder
 			}
 		})
 	}
@@ -88,12 +89,12 @@ func newGhosttySeatFixture(t *testing.T, handles []string, target string, paneAb
 	if err != nil {
 		t.Fatal(err)
 	}
-	allFreshPlan, _, freshDigest, _, _, err := buildSeatReplaceFreshPlan(req, req.Config, amqExec, testLaunchNonce)
+	_, _, freshDigest, _, _, err := buildSeatReplaceFreshPlan(req, req.Config, amqExec, testLaunchNonce)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if trusted, reason, tErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest); tErr != nil || !trusted {
-		t.Fatalf("pre-trust failed: trusted=%v reason=%s err=%v", trusted, reason, tErr)
+	if err := trust.Replace(TrustRecord{SemanticDigest: freshDigest}); err != nil {
+		t.Fatal(err)
 	}
 
 	priorConv, err := LoadConversation(base.request.Root, target)
@@ -580,6 +581,17 @@ func TestGhosttyReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 		if res := ReplaceSeat(f.replace); res.ExitCode != 6 || res.Reason != "seat_replace_partial" {
 			t.Fatalf("partial refusal = %+v", res)
 		}
+		j, err := LoadJournal(f.replace.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		failProviderExecForTest(t, f.replace.Root, "coder", j.SeatOp.SeatNonce)
+		editGhosttyTicket(t, f.replace.Root, "coder", func(ticket *ExecutionTicket) {
+			if ticket.GhosttySeat != nil && ticket.GhosttySeat.Holder != nil {
+				ticket.GhosttySeat.Holder.ProcessStart = "other-seat-start"
+				ticket.ExecutionProcess = ticket.GhosttySeat.Holder
+			}
+		})
 		abandon := f.replace
 		abandon.AbandonFailed = true
 		res := ReplaceSeat(abandon)
@@ -614,6 +626,7 @@ func TestGhosttyReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 		editGhosttyTicket(t, f.replace.Root, "coder", func(ticket *ExecutionTicket) {
 			if ticket.GhosttySeat != nil && ticket.GhosttySeat.Holder != nil {
 				ticket.GhosttySeat.Holder.ProcessStart = "other-seat-start"
+				ticket.ExecutionProcess = ticket.GhosttySeat.Holder
 			}
 		})
 		dry := f.replace
@@ -735,6 +748,7 @@ func TestGhosttyReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 			f.base.acknowledge(t, j.SeatOp.Handle)
 			editGhosttyTicket(t, f.replace.Root, j.SeatOp.Handle, func(ticket *ExecutionTicket) {
 				ticket.GhosttySeat.Holder.ProcessStart = "exited-after-ack"
+				ticket.ExecutionProcess = ticket.GhosttySeat.Holder
 			})
 		}
 		res := ReplaceSeat(f.replace)
@@ -963,6 +977,8 @@ func TestGhosttyRemoveSeatCrashRecovery(t *testing.T) {
 // Regression test from Slice 3b prepub review: enforce foreground idle check at
 // the last practical point before input dispatch on both new-split and retained
 // paths, preserving the mutated journal without sending keys to a busy pane.
+// A busy pane after the durable replacement writes must return
+// seat_replace_indeterminate on both Ghostty write paths.
 func TestGhosttyReplaceSeatRefusesDispatchWhenPaneBecomesBusy(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -983,7 +999,7 @@ func TestGhosttyReplaceSeatRefusesDispatchWhenPaneBecomesBusy(t *testing.T) {
 				return nil
 			}
 			res := ReplaceSeat(req)
-			if res.ExitCode != 6 || res.Reason != "seat_live_or_unverified" {
+			if res.ExitCode != 6 || res.Reason != "seat_replace_indeterminate" {
 				t.Fatalf("busy at %s = %+v", tc.stage, res)
 			}
 			for _, op := range f.base.fake.ops()[beforeOps:] {

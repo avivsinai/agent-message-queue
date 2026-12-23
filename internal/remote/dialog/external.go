@@ -11,8 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"fiatjaf.com/nostr"
-
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzevent"
 )
@@ -82,12 +80,12 @@ func ExternalDeny(req Request, answer Answer) (Option, bool) {
 	return selected, selected.N != 0 && answer.Option == selected.N
 }
 
-// ReplyRefs returns the NIP-10 root/reply event IDs of evt. Mention tags never
+// ReplyRefs returns the NIP-10 root/reply event IDs of tags. Mention tags never
 // select a dialog.
-func ReplyRefs(evt nostr.Event) (refs []string, tagged bool) {
-	var es []nostr.Tag
+func ReplyRefs[T ~[]string](tags []T) (refs []string, tagged bool) {
+	var es []T
 	marked := false
-	for _, tag := range evt.Tags {
+	for _, tag := range tags {
 		if len(tag) >= 2 && tag[0] == "e" {
 			es = append(es, tag)
 			marked = marked || len(tag) >= 4 && tag[3] != ""
@@ -107,16 +105,16 @@ func ReplyRefs(evt nostr.Event) (refs []string, tagged bool) {
 
 // VerifyExternalProof verifies the complete signed dialog answer independently
 // of the machine agent. Pairing-owner verification is a separate caller step.
-func VerifyExternalProof(dir string, req Request, answer Answer, resolved *Resolved, now time.Time) (nostr.Event, Option, error) {
-	var empty nostr.Event
+func VerifyExternalProof(dir string, req Request, answer Answer, resolved *Resolved, now time.Time) (buzzevent.Event, Option, error) {
+	var empty buzzevent.Event
 	if !External(req) || answer.ID != req.ID || answer.By != ByBuzz || len(answer.SignedEvent) == 0 || len(answer.SignedEvent) > 64<<10 {
 		return empty, Option{}, fmt.Errorf("external answer has no bounded signed Buzz event")
 	}
-	var evt nostr.Event
-	if err := json.Unmarshal(answer.SignedEvent, &evt); err != nil {
+	evt, err := buzzevent.Parse(answer.SignedEvent)
+	if err != nil {
 		return empty, Option{}, fmt.Errorf("external signed event is invalid")
 	}
-	if evt.ID.Hex() != answer.Event || !eventRe.MatchString(answer.PostEvent) {
+	if evt.ID != answer.Event || !eventRe.MatchString(answer.PostEvent) {
 		return empty, Option{}, fmt.Errorf("external answer event identity does not match")
 	}
 	if err := buzzevent.Verify(evt, answer.Channel); err != nil {
@@ -126,11 +124,11 @@ func VerifyExternalProof(dir string, req Request, answer Answer, resolved *Resol
 	if err != nil || answer.Option != option.N {
 		return empty, Option{}, fmt.Errorf("external answer does not select allow once")
 	}
-	refs, tagged := ReplyRefs(evt)
+	refs, tagged := ReplyRefs(evt.Tags)
 	if !tagged || !slices.Contains(refs, answer.PostEvent) {
 		return empty, Option{}, fmt.Errorf("external answer does not reply to the dialog post")
 	}
-	created, received := evt.CreatedAt.Time(), answer.ReceivedAt
+	created, received := evt.CreatedAtTime(), answer.ReceivedAt
 	if req.OpenedAt.IsZero() || req.ExpiresAt.IsZero() || !req.ExpiresAt.After(req.OpenedAt) ||
 		created.Before(req.OpenedAt.Add(-externalClockSkew)) || created.After(req.ExpiresAt) ||
 		received.IsZero() || received.Before(req.OpenedAt.Add(-externalClockSkew)) || received.After(req.ExpiresAt) ||
@@ -141,7 +139,7 @@ func VerifyExternalProof(dir string, req Request, answer Answer, resolved *Resol
 		resolved.Label != option.Label || !resolved.At.Equal(received)) {
 		return empty, Option{}, fmt.Errorf("external dialog resolution does not match its proof")
 	}
-	bound, err := BindEvent(dir, evt.ID.Hex(), req.ID)
+	bound, err := BindEvent(dir, evt.ID, req.ID)
 	if err != nil || bound != req.ID {
 		return empty, Option{}, fmt.Errorf("external event is bound to another dialog")
 	}

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
@@ -110,8 +111,8 @@ func TestReplyVerdictDerivesCommitAndEnforcesContract(t *testing.T) {
 	if reply.Header.Kind != format.KindReviewResponse {
 		t.Fatalf("reply kind = %q, want review_response", reply.Header.Kind)
 	}
-	got, ok, vErr := format.ParseReviewVerdict(reply.Header.Context)
-	if vErr != nil || !ok || got.Verdict != format.ReviewVerdictGo || got.Commit != commitSHA {
+	got, ok, vErr := boardcontract.ParseReviewVerdict(reply.Header.Context)
+	if vErr != nil || !ok || got.Verdict != boardcontract.ReviewVerdictGo || got.Commit != commitSHA {
 		t.Fatalf("persisted review_verdict = %+v, ok=%v err=%v", got, ok, vErr)
 	}
 	if !strings.Contains(reply.Body, "GO on frozen head") {
@@ -126,7 +127,7 @@ func TestReplyVerdictDerivesCommitAndEnforcesContract(t *testing.T) {
 	}
 	var transferRequest string
 	for _, m := range inboxMessages(t, root, "carol") {
-		commit, present, parseErr := format.ParseHandoffCommit(m.Header.Context)
+		commit, present, parseErr := boardcontract.ParseHandoffCommit(m.Header.Context)
 		if parseErr == nil && present && commit == commitSHA && m.Header.ID != openerID {
 			transferRequest = m.Header.ID
 		}
@@ -149,8 +150,8 @@ func TestReplyVerdictDerivesCommitAndEnforcesContract(t *testing.T) {
 			transferReply = m
 		}
 	}
-	transfer, present, err := format.ParseReviewVerdict(transferReply.Header.Context)
-	if err != nil || !present || transfer.Verdict != format.ReviewVerdictTransferred || transfer.TransferTo != "agy" || transfer.Commit != commitSHA {
+	transfer, present, err := boardcontract.ParseReviewVerdict(transferReply.Header.Context)
+	if err != nil || !present || transfer.Verdict != boardcontract.ReviewVerdictTransferred || transfer.TransferTo != "agy" || transfer.Commit != commitSHA {
 		t.Fatalf("persisted transfer = %+v, present=%v err=%v", transfer, present, err)
 	}
 

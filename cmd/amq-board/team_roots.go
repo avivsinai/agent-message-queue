@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -35,7 +36,10 @@ func (models *teamRootModels) String() string { return "" }
 func (models *teamRootModels) Set(value string) error {
 	alias, model, ok := strings.Cut(value, "=")
 	if !ok || alias == "" || model == "" {
-		return errors.New("expected ALIAS=MODEL")
+		return errors.New("expected ALIAS=MODEL or HARNESS:ALIAS=MODEL")
+	}
+	if harness, qualifiedAlias, qualified := strings.Cut(alias, ":"); qualified && (harness == "" || qualifiedAlias == "") {
+		return errors.New("expected HARNESS:ALIAS=MODEL")
 	}
 	if *models == nil {
 		*models = teamRootModels{}
@@ -61,7 +65,17 @@ func (values *teamRootStrings) Set(value string) error {
 	return nil
 }
 
-func runTeam(args []string, _ io.Reader, stdout io.Writer) int {
+func runTeam(args []string, stdin io.Reader, stdout io.Writer) int {
+	if len(args) >= 1 && args[0] == "new" {
+		return runTeamNew(args[1:], stdin, stdout)
+	}
+	if len(args) >= 1 && args[0] == "defaults" {
+		if err := runTeamDefaults(args[1:], stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "amq-board:", err)
+			return exitcode.GetExitCode(err)
+		}
+		return 0
+	}
 	if len(args) >= 2 && args[0] == "roots" && args[1] == "add" {
 		if err := runTeamRootsAdd(args[2:], stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board:", err)
@@ -69,7 +83,7 @@ func runTeam(args []string, _ io.Reader, stdout io.Writer) int {
 		}
 		return 0
 	}
-	fmt.Fprintln(os.Stderr, "Usage: amq-board team roots add <path> --name NAME --harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL [--default-coder ALIAS] [--base REF]")
+	fmt.Fprintln(os.Stderr, "Usage: amq-board team roots add <path> --name NAME --harness PROVIDER [--harness PROVIDER ...] --launcher LAUNCHER --model ALIAS=MODEL [--model HARNESS:ALIAS=MODEL ...] [--default-coder ALIAS] [--base REF]\n       amq-board team new [--repo NAME|PATH] [--lead [harness:]model] [--coders N] [--harness HARNESS] [--coder-model MODEL] [--consultant harness:model] [--launcher LAUNCHER] [--name NAME] [--mission TEXT] [--dry-run|--plan] [--yes --trust TRUST_TOKEN] [--action-id ID --choice ITEM=OPTION]\n       amq-board team defaults --lead [harness:]model --coders N:harness:model [--consultant harness:model] --launcher LAUNCHER\n       amq-board team defaults --reset\n       team roots add keeps a legacy primary provider and writes additional providers to harness_models")
 	return exitUsage
 }
 
@@ -79,16 +93,16 @@ func runTeamRootsAdd(args []string, stdout io.Writer) error {
 	}
 	flags := flag.NewFlagSet("amq-board team roots add", flag.ContinueOnError)
 	name := flags.String("name", "", "repository choice name (required)")
-	harness := flags.String("harness", "", "legacy harness: claude, codex, or pi (required)")
 	base := flags.String("base", "", "worktree base ref")
 	var models teamRootModels
-	var defaultCoders, launchers teamRootStrings
-	flags.Var(&models, "model", "model choice as ALIAS=MODEL; repeatable")
+	var harnesses, defaultCoders, launchers teamRootStrings
+	flags.Var(&harnesses, "harness", "provider: claude, codex, pi, or additional agy; repeatable")
+	flags.Var(&models, "model", "model choice as ALIAS=MODEL or HARNESS:ALIAS=MODEL; repeatable")
 	flags.Var(&defaultCoders, "default-coder", "default coder model alias; repeatable")
 	flags.Var(&launchers, "launcher", "managed launcher preference; repeatable")
 	flags.Usage = func() {
-		fmt.Fprintln(os.Stderr, "Usage: amq-board team roots add <path> --name NAME --harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL [--default-coder ALIAS] [--base REF]")
-		fmt.Fprintln(os.Stderr, "Adds one legacy team.roots entry to the user board.json. Top-level keys are sorted; existing values and roots are preserved.")
+		fmt.Fprintln(os.Stderr, "Usage: amq-board team roots add <path> --name NAME --harness PROVIDER [--harness PROVIDER ...] --launcher LAUNCHER --model ALIAS=MODEL [--model HARNESS:ALIAS=MODEL ...] [--default-coder ALIAS] [--base REF]")
+		fmt.Fprintln(os.Stderr, "Adds a team.roots entry to the user board.json. The first provider is the legacy primary; later providers use harness_models. Repeating the same name and path merges providers and launchers. Top-level keys are sorted; existing values and roots are preserved.")
 		flags.PrintDefaults()
 	}
 	positionals, err := parseTeamRootsArgs(flags, args)
@@ -107,12 +121,11 @@ func runTeamRootsAdd(args []string, stdout io.Writer) error {
 	if strings.TrimSpace(positionals[0]) != positionals[0] || strings.TrimSpace(positionals[0]) == "" {
 		return exitcode.UsageError("repository path is blank or padded with whitespace")
 	}
-	if *name == "" || *harness == "" {
-		return exitcode.UsageError("--name and --harness are required")
+	if *name == "" {
+		return exitcode.UsageError("--name is required")
 	}
-	// SHORTCUT: allow agy here one release after the reader that accepts agy roots ships.
-	if *harness == launch.AgyProvider {
-		return exitcode.UsageError("agy roots are not writable with roots add in this release")
+	if len(harnesses) == 0 {
+		return teamRootsMissingHarness(positionals[0], *name)
 	}
 	if len(launchers) == 0 {
 		return exitcode.UsageError("at least one managed --launcher is required")
@@ -143,9 +156,22 @@ func runTeamRootsAdd(args []string, stdout io.Writer) error {
 	if !slices.Contains(preferences, launch.LauncherCommands) {
 		preferences = append(preferences, launch.LauncherCommands)
 	}
-	repository, err := board.ValidateTeamRepository(board.TeamRepository{
-		Name: *name, ProjectRoot: projectRoot, Base: *base, Harness: *harness,
-		Models: map[string]string(models), DefaultCoders: append([]string(nil), defaultCoders...), LauncherPreference: preferences,
+	catalogs, err := teamRootCatalogs(models, harnesses)
+	if err != nil {
+		return exitcode.UsageError("%v", err)
+	}
+	primary := harnesses[0]
+	var harnessModels map[string]map[string]string
+	for _, harness := range harnesses[1:] {
+		if harnessModels == nil {
+			harnessModels = map[string]map[string]string{}
+		}
+		harnessModels[harness] = catalogs[harness]
+	}
+	repository, err := board.ValidateSchema2TeamRepository(board.TeamRepository{
+		Name: *name, ProjectRoot: projectRoot, Base: *base, Harness: primary,
+		Models: catalogs[primary], DefaultCoders: append([]string(nil), defaultCoders...),
+		HarnessModels: harnessModels, LauncherPreference: preferences,
 	})
 	if err != nil {
 		return exitcode.UsageError("invalid team repository: %v", err)
@@ -155,12 +181,18 @@ func runTeamRootsAdd(args []string, stdout io.Writer) error {
 		return err
 	}
 	path := filepath.Join(dir, board.ConfigFile)
+	updated := false
+	migratedPages := false
 	if err := lock.WithExclusiveFileLock(path+".lock", func() error {
 		original, mode, err := readTeamRootsConfig(path)
 		if err != nil {
 			return err
 		}
-		candidate, err := addTeamRootJSON(original, repository, cwd)
+		candidate, err := addTeamRootJSON(original, &repository, &updated, cwd)
+		if err != nil {
+			return err
+		}
+		candidate, migratedPages, err = board.MigrateRetiredPageConfigJSON(candidate)
 		if err != nil {
 			return err
 		}
@@ -181,8 +213,61 @@ func runTeamRootsAdd(args []string, stdout io.Writer) error {
 	}); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(stdout, "Added team repository %s at %s. Lead model: %s\n", repository.Name, repository.ProjectRoot, repository.LeadModel())
+	if migratedPages {
+		if _, err := fmt.Fprintf(stdout, "Updated retired page IDs in %s.\n", path); err != nil {
+			return err
+		}
+	}
+	action := "Added"
+	if updated {
+		action = "Updated"
+	}
+	_, err = fmt.Fprintf(stdout, "%s team repository %s at %s. Lead model: %s\n", action, repository.Name, repository.ProjectRoot, repository.LeadModel())
 	return err
+}
+
+func teamRootsMissingHarness(path, name string) error {
+	installed := []string{}
+	for _, provider := range []string{launch.ClaudeProvider, launch.CodexProvider, launch.AgyProvider, launch.PiProvider} {
+		if _, err := exec.LookPath(provider); err == nil {
+			installed = append(installed, provider)
+		}
+	}
+	providers := "Installed providers: none of claude, codex, agy, pi found on PATH."
+	if len(installed) != 0 {
+		providers = "Installed providers: " + strings.Join(installed, ", ") + "."
+	}
+	example := board.Quote([]string{"amq-board", "team", "roots", "add", path, "--name", name,
+		"--harness", "claude", "--model", "opus=claude-opus-5-5", "--default-coder", "opus",
+		"--harness", "codex", "--model", "codex:gpt=gpt-5.5", "--launcher", "tmux"})
+	return exitcode.UsageError("--harness is required. %s\nExample: %s", providers, example)
+}
+
+func teamRootCatalogs(models teamRootModels, harnesses []string) (map[string]map[string]string, error) {
+	catalogs := make(map[string]map[string]string, len(harnesses))
+	for _, harness := range harnesses {
+		catalogs[harness] = map[string]string{}
+	}
+	for qualifiedAlias, model := range models {
+		harness, alias := harnesses[0], qualifiedAlias
+		if provider, unqualified, qualified := strings.Cut(qualifiedAlias, ":"); qualified {
+			harness, alias = provider, unqualified
+		}
+		catalog, selected := catalogs[harness]
+		if !selected {
+			return nil, fmt.Errorf("model %q names provider %q without a matching --harness", qualifiedAlias, harness)
+		}
+		if _, exists := catalog[alias]; exists {
+			return nil, fmt.Errorf("model alias %q is repeated for provider %q", alias, harness)
+		}
+		catalog[alias] = model
+	}
+	for _, harness := range harnesses {
+		if len(catalogs[harness]) == 0 {
+			return nil, fmt.Errorf("provider %q needs at least one --model", harness)
+		}
+	}
+	return catalogs, nil
 }
 
 func parseTeamRootsArgs(flags *flag.FlagSet, args []string) ([]string, error) {
@@ -219,7 +304,7 @@ func readTeamRootsConfig(path string) ([]byte, os.FileMode, error) {
 	return data, info.Mode().Perm(), err
 }
 
-func addTeamRootJSON(original []byte, repository board.TeamRepository, cwd string) ([]byte, error) {
+func addTeamRootJSON(original []byte, repository *board.TeamRepository, changed *bool, cwd string) ([]byte, error) {
 	if original == nil {
 		original = []byte("{}")
 	}
@@ -243,26 +328,59 @@ func addTeamRootJSON(original []byte, repository board.TeamRepository, cwd strin
 			return nil, errors.New("board.json team.roots must be an array")
 		}
 	}
-	for _, raw := range roots {
+	mergedExisting := false
+	var conflict error
+	for index, raw := range roots {
 		var existing board.TeamRootFile
 		if json.Unmarshal(raw, &existing) != nil {
 			continue
 		}
-		if existing.Name == repository.Name {
-			return nil, exitcode.UsageError("team repository name %q already exists", existing.Name)
-		}
+		sameName := existing.Name == repository.Name
+		sameRoot := false
 		if existing.ProjectRoot != "" {
 			canonical, resolveErr := launch.ResolveProjectRoot(existing.ProjectRoot, cwd)
-			if filepath.Clean(existing.ProjectRoot) == repository.ProjectRoot || resolveErr == nil && canonical == repository.ProjectRoot {
-				return nil, exitcode.UsageError("team repository root %q already exists", repository.ProjectRoot)
+			sameRoot = filepath.Clean(existing.ProjectRoot) == repository.ProjectRoot || resolveErr == nil && canonical == repository.ProjectRoot
+		}
+		if sameName && sameRoot {
+			if existing.HarnessModelsUnreadable() {
+				return nil, fmt.Errorf("team roots entry %q field harness_models cannot be decoded; fix or remove harness_models for this entry in board.json, then retry", existing.Name)
 			}
+			if err := validateTeamRootUpdate(existing.TeamRepository, *repository); err != nil {
+				return nil, err
+			}
+			merged := existing.TeamRepository
+			board.MergeNewTeamRepository(&merged, *repository)
+			validated, validateErr := board.ValidateTeamRepository(merged)
+			if validateErr != nil {
+				return nil, exitcode.UsageError("invalid merged team repository: %v", validateErr)
+			}
+			updated, updateErr := mergeTeamRootJSON(raw, validated)
+			if updateErr != nil {
+				return nil, updateErr
+			}
+			roots[index], *repository, mergedExisting, *changed = updated, validated, true, true
+			break
+		}
+		if conflict == nil && sameName {
+			conflict = exitcode.UsageError("team repository name %q already exists", existing.Name)
+		}
+		if conflict == nil && sameRoot {
+			conflict = exitcode.UsageError("team repository root %q already exists", repository.ProjectRoot)
 		}
 	}
-	encoded, err := json.Marshal(repository)
-	if err != nil {
-		return nil, err
+	if !mergedExisting && conflict != nil {
+		return nil, conflict
 	}
-	roots = append(roots, json.RawMessage(encoded))
+	if !mergedExisting {
+		if repository.Harness == launch.AgyProvider {
+			return nil, exitcode.UsageError("agy roots are not writable as a legacy primary provider")
+		}
+		encoded, err := json.Marshal(repository)
+		if err != nil {
+			return nil, err
+		}
+		roots = append(roots, json.RawMessage(encoded))
+	}
 	team["roots"] = marshalTeamRootsArray(roots)
 	document["team"] = marshalTeamRootsObject(team)
 	candidate := append(marshalTeamRootsObject(document), '\n')
@@ -270,6 +388,55 @@ func addTeamRootJSON(original []byte, repository board.TeamRepository, cwd strin
 		return nil, fmt.Errorf("refusing board.json with case-variant team or roots keys: %w", err)
 	}
 	return candidate, nil
+}
+
+func validateTeamRootUpdate(existing, update board.TeamRepository) error {
+	if update.Base != "" && update.Base != existing.Base {
+		return exitcode.UsageError("cannot change --base from %q to %q", existing.Base, update.Base)
+	}
+	if len(update.DefaultCoders) != 0 && !slices.Equal(update.DefaultCoders, existing.DefaultCoders) {
+		return exitcode.UsageError("cannot change --default-coder from %v to %v", existing.DefaultCoders, update.DefaultCoders)
+	}
+	checkCatalog := func(harness string, catalog map[string]string) error {
+		existingCatalog := existing.HarnessModels[harness]
+		if harness == existing.Harness {
+			existingCatalog = existing.Models
+		}
+		for alias, model := range catalog {
+			if current, found := existingCatalog[alias]; found && current != model {
+				return exitcode.UsageError("team repository provider %q model alias %q already maps to %q, not %q", harness, alias, current, model)
+			}
+		}
+		return nil
+	}
+	if err := checkCatalog(update.Harness, update.Models); err != nil {
+		return err
+	}
+	for harness, catalog := range update.HarnessModels {
+		if err := checkCatalog(harness, catalog); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func mergeTeamRootJSON(original json.RawMessage, repository board.TeamRepository) (json.RawMessage, error) {
+	fields, err := teamRootsObject(original)
+	if err != nil {
+		return nil, errors.New("board.json team root must be an object")
+	}
+	encoded, err := json.Marshal(repository)
+	if err != nil {
+		return nil, err
+	}
+	updated := map[string]json.RawMessage{}
+	if err := json.Unmarshal(encoded, &updated); err != nil {
+		return nil, err
+	}
+	for key, value := range updated {
+		fields[key] = value
+	}
+	return marshalTeamRootsObject(fields), nil
 }
 
 func teamRootsObject(data []byte) (map[string]json.RawMessage, error) {

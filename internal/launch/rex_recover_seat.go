@@ -300,7 +300,7 @@ func settleRexIntent(r ReconcileRequest, j LaunchJournal, result ReconcileResult
 }
 
 func clearPublishedRexIntent(r ReconcileRequest, j LaunchJournal) (returned error) {
-	lease, err := acquireLeaseWithPreflight(r.Root, j.LaunchNonce, r.Preflight)
+	lease, err := acquireLeaseWithPreflight(r.Root, j.LaunchNonce, r.Preflight, r.admission())
 	if err != nil {
 		return err
 	}
@@ -679,7 +679,7 @@ func (b *RexBackend) recoverOneSeat(r ReconcileRequest, handle, generation strin
 	if err != nil {
 		return refuse("cannot allocate recovery generation", err)
 	}
-	lease, err := acquireLeaseWithPreflight(r.Root, nonce, r.Preflight)
+	lease, err := acquireLeaseWithPreflight(r.Root, nonce, r.Preflight, r.admission())
 	if err != nil {
 		return refuse("launch lease unavailable", err)
 	}
@@ -1055,10 +1055,11 @@ func (b *RexBackend) proveReplacement(ctx context.Context, r ReconcileRequest, s
 	if t.PiAlias() != "" {
 		sent.ProviderProcess, sent.PiDispatchedAt = t.ProviderProcess, t.PiDispatchedAt
 	}
-	if !reflect.DeepEqual(sent, t) {
+	holder := *t.RexSeat.Holder
+	sent, sameHolder := acceptExecAcknowledgement(sent, t, holder)
+	if !sameHolder || !reflect.DeepEqual(sent, t) {
 		return "", errors.New("replacement execution ticket changed")
 	}
-	holder := *t.RexSeat.Holder
 	if state, detail := InspectHolder(holder); state != LeaseValid {
 		return "", fmt.Errorf("replacement holder cannot be verified: %s", detail)
 	}

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -35,11 +36,7 @@ func isRequestKind(kind string) bool {
 
 // Participant is a scoped identity. An empty Project is this project; an
 // empty Session is the base root.
-type Participant struct {
-	Project string `json:"project,omitempty"`
-	Session string `json:"session"`
-	Handle  string `json:"handle"`
-}
+type Participant = boardcontract.Participant
 
 // RequestProgress is the latest nonclosing status reply from one scoped
 // recipient referencing the request opener directly. It is a progress handback
@@ -150,20 +147,24 @@ type RequestView struct {
 
 // requestIndex holds the lookups every request projection needs.
 type requestIndex struct {
-	s        Snapshot
-	project  string
-	coverage RequestCoverage
-	byID     map[string][]string // namespace#id -> keys
-	byThread map[string][]string // namespace#thread -> keys
-	lastRef  map[string][]string // namespace#id -> keys whose last ref is id
-	referrer map[string][]string // namespace#id -> keys that ref id
-	tasks    map[string][]RequestTask
+	s         Snapshot
+	project   string
+	coverage  RequestCoverage
+	byID      map[string][]string // namespace#id -> keys
+	byThread  map[string][]string // namespace#thread -> keys
+	lastRef   map[string][]string // namespace#id -> keys whose last ref is id
+	envelopes map[string]Message  // retained, immutable evidence for notice joins
+	referrer  map[string][]string // namespace#id -> keys that ref id
+	tasks     map[string][]RequestTask
 	// These maps belong to a single projection, including when the request index is shared.
 	threads map[string]*requestThread
 	encoded map[string][]byte
 	// Memos of per-message derivations; an index is used by one goroutine.
-	senders map[string]senderMemo
-	times   map[string]timeMemo
+	senders        map[string]senderMemo
+	times          map[string]timeMemo
+	memo           *RequestMemo
+	identities     projectIdentityCache
+	cacheEnvelopes bool
 }
 
 type senderMemo struct {
@@ -243,8 +244,9 @@ func newRequestIndex(s Snapshot) requestIndex {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
+	x.envelopes = make(map[string]Message, len(s.Messages))
 	for _, key := range keys {
-		m := s.Messages[key]
+		m := x.envelope(key)
 		x.byID[m.Namespace+"#"+m.ID] = append(x.byID[m.Namespace+"#"+m.ID], key)
 		if m.Thread != "" {
 			x.byThread[m.Namespace+"#"+m.Thread] = append(x.byThread[m.Namespace+"#"+m.Thread], key)
@@ -697,19 +699,12 @@ func settledParticipants(rows []*thread.Obligation) []Participant {
 // Settlement is the precise reply that closes only this resolved request.
 // The board selects it; the AMQ CLI executes the same reply reducer as the
 // printed command, rather than settling unrelated requests on its thread.
-type Settlement struct {
-	RequestID string `json:"request_id"`
-	Root      string `json:"root"`
-	Session   string `json:"session,omitempty"`
-	OwedBy    string `json:"owed_by"`
-	Requester string `json:"requester,omitempty"`
-	Reason    string `json:"reason"`
-}
-
-const settledRequestBody = "This request needs nothing more; this done marker closes only its own request."
+type Settlement = boardcontract.Settlement
 
 // SettledReplyBody is the body carried by the board's exact settlement reply.
-func SettledReplyBody() string { return settledRequestBody }
+func SettledReplyBody() string { return boardcontract.SettledReplyBody() }
+
+var settledRequestBody = boardcontract.SettledReplyBody()
 
 // settleCommand emits one exact passive reply, never thread settle: the
 // latter would close every unrelated still-active todo on the same thread.
@@ -748,32 +743,33 @@ func (s Snapshot) RequestView(now time.Time) RequestView {
 // obligation-age configuration.
 func (s Snapshot) RequestViewWithConfig(cfg Config, now time.Time) RequestView {
 	open, _, _, obligations := s.projectAsks(cfg.obligationCutoff(now))
-	return s.requestViewWithMemoConfig(cfg, now, open, nil, true, obligations)
+	return s.requestViewWithMemoConfig(cfg, now, open, nil, true, obligations, newProjectIdentityCache())
 }
 
 // RequestViewCached projects ages on a reader's shared evidence memo.
 func (s Snapshot) RequestViewCached(now time.Time, memo *RequestMemo) RequestView {
 	cfg := DefaultConfig()
 	open, _, _, obligations := s.projectAsks(cfg.obligationCutoff(now))
-	return s.requestViewWithMemoConfig(cfg, now, open, memo, true, obligations)
+	return s.requestViewWithMemoConfig(cfg, now, open, memo, true, obligations, newProjectIdentityCache())
 }
 
 func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo *RequestMemo, digests bool, obligations map[string][]*thread.Obligation) RequestView {
-	return s.requestViewWithMemoConfig(DefaultConfig(), now, open, memo, digests, obligations)
+	return s.requestViewWithMemoConfig(DefaultConfig(), now, open, memo, digests, obligations, projectIdentityCache{})
 }
 
-func (s Snapshot) requestViewWithMemoConfig(cfg Config, now time.Time, open map[string]bool, memo *RequestMemo, digests bool, obligations map[string][]*thread.Obligation) RequestView {
+func (s Snapshot) requestViewWithMemoConfig(cfg Config, now time.Time, open map[string]bool, memo *RequestMemo, digests bool, obligations map[string][]*thread.Obligation, identities projectIdentityCache) RequestView {
 	x := s.requestIndexFor(memo)
+	x.identities = identities
 	x.threads = map[string]*requestThread{}
 	x.encoded = map[string][]byte{}
 	mergedIdx := s.mergedReviewIndex(cfg, now)
 	v := RequestView{Recent: []Request{}, Older: []Request{}, Undated: []Request{}, Coverage: x.coverage}
 	for _, key := range x.candidates() {
 		r := memo.request(x, key, now)
-		r.read = progressReadAction(r.Message)
+		r.read = progressReadAction(r.Message, x.identities)
 		r.ReplacedBy = x.replacement(r, obligations[key])
 		if digests {
-			r.EvidenceDigest = memo.digest(s.Generation, key, func() string { return x.digest(r) })
+			r.EvidenceDigest = memo.digest(s, key, func() string { return x.digest(r) })
 		}
 		r.Open = open[key]
 		r.ObligationState = requestObligationState(r, obligations[key])
@@ -1039,6 +1035,16 @@ func requestFacts(r Request) []requestFact {
 	return out
 }
 
+func (x requestIndex) envelope(key string) Message {
+	if m, ok := x.envelopes[key]; ok {
+		return m
+	}
+	if x.cacheEnvelopes && x.memo != nil {
+		return x.memo.messageEnvelope(x.s, key)
+	}
+	return x.s.messageEnvelope(key)
+}
+
 func (x requestIndex) directReplies(opener Message, sender Participant) []string {
 	keys := []string{}
 	for _, key := range x.lastRef[opener.Namespace+"#"+opener.ID] {
@@ -1059,7 +1065,7 @@ func (x requestIndex) resolveRecipientProgress(opener Message, rec RequestRecipi
 	var best *RequestProgress
 	var bestDated bool
 	for _, replyKey := range rec.DirectReplies {
-		rm := x.s.messageEnvelope(replyKey)
+		rm := x.envelope(replyKey)
 		if rm.Kind != format.KindStatus {
 			continue
 		}
@@ -1071,7 +1077,7 @@ func (x requestIndex) resolveRecipientProgress(opener Message, rec RequestRecipi
 			MessageID: rm.ID,
 			Seat:      rec.participant(),
 			Deviation: slices.Contains(rm.Labels, "deviation"),
-			Read:      progressReadAction(rm),
+			Read:      progressReadAction(rm, x.identities),
 		}
 		if cand.Deviation {
 			cand.Summary = rm.Subject
@@ -1102,14 +1108,14 @@ func progressNewer(a RequestProgress, aDated bool, b RequestProgress, bDated boo
 	return a.MessageID > b.MessageID
 }
 
-func progressReadAction(rm Message) *Action {
+func progressReadAction(rm Message, identities projectIdentityCache) *Action {
 	if rm.Root == "" && len(rm.Copies) == 1 {
 		rm.Root = rm.Copies[0].Root
 	}
 	if rm.Root == "" || hasControl(rm.Root) {
 		return nil
 	}
-	if actions := messageActions(rm); len(actions) > 0 {
+	if actions := messageActionsCached(rm, identities); len(actions) > 0 {
 		act := actions[0]
 		return &act
 	}
@@ -1147,7 +1153,7 @@ func (x requestIndex) replacement(r Request, rows []*thread.Obligation) *Request
 		if result != nil && result.ID != id {
 			return nil
 		}
-		result = &RequestRef{ID: id, Subject: next.Subject, Read: progressReadAction(next)}
+		result = &RequestRef{ID: id, Subject: next.Subject, Read: progressReadAction(next, x.identities)}
 	}
 	return result
 }

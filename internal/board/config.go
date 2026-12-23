@@ -13,9 +13,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
@@ -52,6 +54,11 @@ type FileConfig struct {
 	// that serve keeps it with the last good configuration.
 	Usage usage.Settings
 
+	// RejectedKeys lists top-level keys whose values or required entries were
+	// rejected. Warnings remain human-readable; callers use this for authority.
+	RejectedKeys []string `json:"-"`
+	ReadFailed   bool     `json:"-"`
+
 	// Deprecations is non-fatal configuration noise a reader of this file
 	// wants logged once and does not want treated as a refused edit. The
 	// caller logs each one once with the configuration-load stream and
@@ -77,9 +84,7 @@ func DefaultFileConfig() FileConfig {
 type rawConfig struct {
 	Pages       *[]string `json:"pages"`
 	LandingView *string   `json:"landing_view"`
-	NavLayout   *string   `json:"nav_layout"`
 	Title       *string   `json:"title"`
-	Appearance  *string   `json:"appearance"`
 	// Suggestions is retired: only key presence is observed, never the
 	// value shape, so an unparseable retired section cannot refuse the rest.
 	HasSuggestions bool
@@ -99,6 +104,7 @@ type rawConfig struct {
 	DailyDigest           *string           `json:"daily_digest"`
 	OwnerQuestionReminder *string           `json:"owner_question_reminder"`
 	ObligationMaxAge      *string           `json:"obligation_max_age"`
+	RetroMail             *bool             `json:"retro_mail"`
 	DecidedWindow         *string           `json:"decided_window"`
 	OwnerAudit            *rawOwnerAudit    `json:"owner_audit"`
 	Notifications         *rawNotifications `json:"notifications"`
@@ -111,6 +117,9 @@ type rawConfig struct {
 	} `json:"forges"`
 	Providers []rawProvider `json:"providers"`
 	Team      *rawTeam      `json:"team"`
+
+	RejectedKeys []string
+	ReadFailed   bool
 }
 
 type rawOwnerAudit struct {
@@ -142,12 +151,9 @@ type rawProvider struct {
 	Enabled *bool    `json:"enabled"`
 }
 
-var (
-	providerNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
-	repoSlugRe     = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
-)
+var providerNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
-// LoadConfig reads the user file and then the project file. A missing file
+// LoadConfig reads the user file and then a distinct project file. A missing file
 // is not an error. The project file may set only display and scope keys and
 // enable or disable providers the user file registers; anything else in it
 // is refused with one warning line and dropped. An unreadable or invalid
@@ -159,9 +165,20 @@ func LoadConfig(userPath, projectPath string) (FileConfig, []string) {
 
 	if raw, ok := readRawConfig(userPath, warn); ok {
 		applyUser(&cfg, raw, userPath, warn)
+		cfg.RejectedKeys = append(cfg.RejectedKeys, raw.RejectedKeys...)
+	} else {
+		cfg.ReadFailed = raw.ReadFailed
+	}
+	userInfo, userStatErr := os.Stat(userPath)
+	projectInfo, projectStatErr := os.Stat(projectPath)
+	if userStatErr == nil && projectStatErr == nil && os.SameFile(userInfo, projectInfo) {
+		return cfg, warnings
 	}
 	if raw, ok := readRawConfig(projectPath, warn); ok {
 		applyProject(&cfg, raw, projectPath, warn)
+		cfg.RejectedKeys = append(cfg.RejectedKeys, raw.RejectedKeys...)
+	} else {
+		cfg.ReadFailed = cfg.ReadFailed || raw.ReadFailed
 	}
 	return cfg, warnings
 }
@@ -177,6 +194,7 @@ func readRawConfig(path string, warn func(string, ...any)) (rawConfig, bool) {
 	}
 	if err != nil {
 		warn("%s: %v; using defaults", path, err)
+		raw.ReadFailed = true
 		return raw, false
 	}
 	// Decode the file as one object per key, then re-decode each known key
@@ -187,8 +205,10 @@ func readRawConfig(path string, warn func(string, ...any)) (rawConfig, bool) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil {
 		warn("%s: %v; using defaults", path, err)
+		raw.ReadFailed = true
 		return raw, false
 	}
+	migrateRetiredPageFields(fields)
 	decode := func(key string, dst any) {
 		rawValue, present := fields[key]
 		if !present {
@@ -199,6 +219,7 @@ func readRawConfig(path string, warn func(string, ...any)) (rawConfig, bool) {
 		candidate := reflect.New(reflect.TypeOf(dst).Elem())
 		if err := json.Unmarshal(rawValue, candidate.Interface()); err != nil {
 			warn("%s: key %q: %v; this key ignored, the rest apply", path, key, err)
+			raw.RejectedKeys = append(raw.RejectedKeys, key)
 			return
 		}
 		reflect.ValueOf(dst).Elem().Set(candidate.Elem())
@@ -223,18 +244,10 @@ func readRawConfig(path string, warn func(string, ...any)) (rawConfig, bool) {
 func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ...any)) {
 	if raw.Title != nil {
 		title := strings.TrimSpace(*raw.Title)
-		if !validProjectText(title) || utf8.RuneCountInString(title) > displayTitleLimit || hasDisplayControl(title) {
+		if title == "" || !utf8.ValidString(title) || utf8.RuneCountInString(title) > displayTitleLimit || strings.ContainsFunc(title, unicode.IsControl) || hasDisplayControl(title) {
 			warn("%s: key %q: title must be 1-%d characters with no control or formatting characters; this key ignored", path, "title", displayTitleLimit)
 		} else {
 			cfg.Board.DisplayTitle = title
-		}
-	}
-	if raw.Appearance != nil {
-		switch *raw.Appearance {
-		case "light", "dark", "system":
-			cfg.Board.Appearance = *raw.Appearance
-		default:
-			warn("%s: key %q: %q is not \"light\", \"dark\", or \"system\"; this key ignored", path, "appearance", *raw.Appearance)
 		}
 	}
 	if raw.HasSuggestions {
@@ -283,6 +296,7 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 			root, err := ValidateSchema2TeamRepository(repository)
 			if err != nil {
 				warn("%s: team.roots entry %q: %v; ignored", path, rawRoot.Name, err)
+				cfg.RejectedKeys = append(cfg.RejectedKeys, "team")
 				continue
 			}
 			if rawRoot.catalogInvalid {
@@ -304,7 +318,7 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 		cfg.Board.ReviewRoutes = make(map[string]string)
 		for repo, route := range g.ReviewRoutes {
 			session, handle, ok := strings.Cut(route, "/")
-			if !repoSlugRe.MatchString(repo) || repo != strings.ToLower(repo) || !ok || fsq.ValidateHandle(session) != nil || fsq.ValidateHandle(handle) != nil || handle == "user" {
+			if !boardcontract.IsRepoSlug(repo) || repo != strings.ToLower(repo) || !ok || fsq.ValidateHandle(session) != nil || fsq.ValidateHandle(handle) != nil || handle == "user" {
 				warn("%s: invalid forges.github.review_routes entry %q: expected lowercase owner/repo and session/reviewer", path, repo)
 				continue
 			}
@@ -353,9 +367,6 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 func applyProject(cfg *FileConfig, raw rawConfig, path string, warn func(string, ...any)) {
 	if raw.Title != nil {
 		warn("%s: title may be set only in the user file; ignored", path)
-	}
-	if raw.Appearance != nil {
-		warn("%s: appearance may be set only in the user file; ignored", path)
 	}
 	if raw.OwnerAudit != nil {
 		warn("%s: owner_audit may be set only in the user file; ignored", path)
@@ -427,15 +438,6 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 			cfg.Board.LandingView = *raw.LandingView
 		}
 	}
-	if raw.NavLayout != nil {
-		cfg.Deprecations = append(cfg.Deprecations, path+": nav_layout is deprecated; the sidebar is always used")
-		switch *raw.NavLayout {
-		case "top", "sidebar":
-			// Accepted for compatibility; no stored setting remains.
-		default:
-			warn("%s: key %q: %q is not \"top\" or \"sidebar\"; this key ignored", path, "nav_layout", *raw.NavLayout)
-		}
-	}
 	setDuration := func(name string, v *string, dst *time.Duration) {
 		if v == nil {
 			return
@@ -477,10 +479,14 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 	}
 	if v := raw.ObligationMaxAge; v != nil {
 		if _, err := ParseDuration(*v); err != nil {
+			cfg.RejectedKeys = append(cfg.RejectedKeys, "obligation_max_age")
 			warn("%s: obligation_max_age %q is not a duration; ignored", path, *v)
 		} else {
 			cfg.Board.ObligationMaxAge = *v
 		}
+	}
+	if raw.RetroMail != nil {
+		cfg.Board.RetroMail = *raw.RetroMail
 	}
 	if v := raw.DecidedWindow; v != nil {
 		if d, err := ParseDuration(*v); err != nil || d < time.Minute {
@@ -501,7 +507,7 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 		if g.Repos != nil {
 			cfg.GitHubRepos = nil
 			for _, r := range g.Repos {
-				if !repoSlugRe.MatchString(r) {
+				if !boardcontract.IsRepoSlug(r) {
 					warn("%s: forges.github.repos entry %q is not owner/repo; ignored", path, r)
 					continue
 				}
@@ -512,6 +518,106 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 			cfg.ReadyToMergeWaitsH = *g.ReadyToMergeWaitsOnHuman
 		}
 	}
+}
+
+var retiredPageViewIDs = map[string]string{
+	"home": "inbox", "decisions": "inbox", "requests": "inbox",
+	"coders": "team", "floor": "team",
+	"projects": "flow", "roadmap": "flow", "history": "flow",
+	"instructions": "orders", "models": "cost", "sources": "status",
+}
+
+// MigrateRetiredPageConfigJSON replaces retired page IDs in a raw board
+// configuration. Unknown fields and values that the reader would refuse stay
+// unchanged. The caller owns validation and the atomic write.
+func MigrateRetiredPageConfigJSON(data []byte) ([]byte, bool, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil || fields == nil {
+		return nil, false, errors.New("board config must be a JSON object")
+	}
+	if !migrateRetiredPageFields(fields) {
+		return data, false, nil
+	}
+	return append(marshalRawConfigObject(fields), '\n'), true, nil
+}
+
+func marshalRawConfigObject(fields map[string]json.RawMessage) []byte {
+	keys := make([]string, 0, len(fields))
+	for key := range fields {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	out := []byte{'{'}
+	for i, key := range keys {
+		if i != 0 {
+			out = append(out, ',')
+		}
+		encoded, _ := json.Marshal(key)
+		out = append(out, encoded...)
+		out = append(out, ':')
+		out = append(out, fields[key]...)
+	}
+	return append(out, '}')
+}
+
+func migrateRetiredPageFields(fields map[string]json.RawMessage) bool {
+	changed := false
+	if value, ok := fields["pages"]; ok {
+		var pages []string
+		if err := json.Unmarshal(value, &pages); err == nil && pages != nil {
+			var migrated bool
+			pages, migrated = migrateRetiredPages(pages)
+			if migrated {
+				encoded, _ := json.Marshal(pages)
+				fields["pages"] = encoded
+				changed = true
+			}
+		}
+	}
+	if value, ok := fields["landing_view"]; ok {
+		var landing string
+		if err := json.Unmarshal(value, &landing); err == nil {
+			var migrated bool
+			landing, migrated = migrateRetiredPage(landing)
+			if migrated {
+				encoded, _ := json.Marshal(landing)
+				fields["landing_view"] = encoded
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+func migrateRetiredPage(id string) (string, bool) {
+	mapped, ok := retiredPageViewIDs[id]
+	if !ok {
+		return id, false
+	}
+	return mapped, true
+}
+
+func migrateRetiredPages(pages []string) ([]string, bool) {
+	mapped := append([]string(nil), pages...)
+	changed := false
+	for index, id := range mapped {
+		var retired bool
+		mapped[index], retired = migrateRetiredPage(id)
+		changed = changed || retired
+	}
+	if !changed {
+		return mapped, false
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(mapped))
+	for _, id := range mapped {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out, true
 }
 
 func validatePages(pages []string) error {
@@ -597,7 +703,7 @@ func NormalizeRepos(repos []string) []string {
 	var out []string
 	for _, r := range repos {
 		r = strings.ToLower(r)
-		if repoSlugRe.MatchString(r) && !seen[r] {
+		if boardcontract.IsRepoSlug(r) && !seen[r] {
 			seen[r] = true
 			out = append(out, r)
 		}

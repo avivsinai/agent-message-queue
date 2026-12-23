@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"io"
 
-	"github.com/avivsinai/agent-message-queue/internal/agyidentity"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 )
 
@@ -25,7 +25,7 @@ func ParsePromptInput(r io.Reader) (PromptInput, bool) {
 	if err != nil || len(raw) == 0 || len(raw) > maxPromptHookBytes || json.Unmarshal(raw, &in) != nil {
 		return PromptInput{}, false
 	}
-	if in.HookEventName != "UserPromptSubmit" || !agyidentity.ValidConversationID(in.ConversationID) || len(in.Words) > instruction.MaxPromptBytes {
+	if in.HookEventName != "UserPromptSubmit" || !harnessidentity.ValidAgyConversationID(in.ConversationID) || len(in.Words) > instruction.MaxPromptBytes {
 		return PromptInput{}, false
 	}
 	return in, true

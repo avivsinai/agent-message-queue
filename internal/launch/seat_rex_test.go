@@ -35,6 +35,9 @@ func newRexSeatFixture(t *testing.T, handles []string, target string, paneAbsent
 		base.editTicket(t, h, func(ticket *ExecutionTicket) {
 			if ticket.RexSeat != nil && ticket.RexSeat.Holder != nil {
 				ticket.RexSeat.Holder.ProcessStart = "other-seat-start"
+				ticket.ExecutionProcess = ticket.RexSeat.Holder
+			} else if ticket.ExecutionProcess != nil {
+				ticket.ExecutionProcess = stoppedExecutionProcessForTest(ticket)
 			}
 		})
 	}
@@ -76,12 +79,12 @@ func newRexSeatFixture(t *testing.T, handles []string, target string, paneAbsent
 	if err != nil {
 		t.Fatal(err)
 	}
-	allFreshPlan, _, freshDigest, _, _, err := buildSeatReplaceFreshPlan(req, req.Config, amqExec, testLaunchNonce)
+	_, _, freshDigest, _, _, err := buildSeatReplaceFreshPlan(req, req.Config, amqExec, testLaunchNonce)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if trusted, reason, tErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest); tErr != nil || !trusted {
-		t.Fatalf("pre-trust failed: trusted=%v reason=%s err=%v", trusted, reason, tErr)
+	if err := trust.Replace(TrustRecord{SemanticDigest: freshDigest}); err != nil {
+		t.Fatal(err)
 	}
 
 	priorConv, err := LoadConversation(base.request.Root, target)
@@ -120,6 +123,45 @@ func newRexSeatFixture(t *testing.T, handles []string, target string, paneAbsent
 		},
 	}
 	return f
+}
+
+func TestRexReplaceSeatEmbeddedCodexConfirmsSpawn(t *testing.T) {
+	f := newRexSeatFixture(t, []string{"lead", "coder"}, "coder", false)
+	_, executable := testExecutable(t, CodexProvider)
+	t.Setenv("PATH", filepath.Dir(executable)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	f.replace.Adapters = map[string]HarnessAdapter{CodexProvider: seatReplaceCodexAdapter{NewCodexAdapter(CodexProvider)}}
+	for i := range f.replace.Config.Agents {
+		f.replace.Config.Agents[i].Adapter = CodexProvider
+		f.replace.Config.Agents[i].Command = []string{CodexProvider}
+	}
+	oldExecutable := readProcessExecutable
+	readProcessExecutable = func(int) (string, error) { return executable, nil }
+	t.Cleanup(func() { readProcessExecutable = oldExecutable })
+	f.base.wrapper = func(handle, block string) {
+		t.Setenv("REX_BLOCK", block)
+		ticket, err := LoadExecutionTicket(f.replace.Root, handle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := []string{}
+		for k, v := range ticket.TargetEnv {
+			env = append(env, k+"="+v)
+		}
+		env = append(env, executionTestIdentity(ticket.SessionRoot, f.replace.ProjectRoot, handle)...)
+		envelope := ExecutionEnvelope{Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable,
+			ProviderExecutable: ticket.ProviderExecutable, TargetArgv: ticket.TargetArgv, Environment: env, Execution: ticket.Execution}
+		if _, err := PrepareExecution(f.replace.Root, handle, ticket.LaunchNonce, envelope); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res := ReplaceSeat(f.replace)
+	if res.ExitCode != 0 || res.Outcome != "replaced" {
+		t.Fatalf("Rex embedded Codex replacement = %+v, want replaced", res)
+	}
+	ticket, err := LoadExecutionTicket(f.replace.Root, "coder")
+	if err != nil || ticket.State != ExecutionSpawnAttempted || ticket.RexSeat == nil || ticket.ProviderProcess == nil || !sameProcessHolder(*ticket.ProviderProcess, *ticket.RexSeat.Holder) {
+		t.Fatalf("Rex embedded Codex ticket = %+v, err=%v", ticket, err)
+	}
 }
 
 func TestRexReplaceSeatHappyPathRetainedAndAbsentPanes(t *testing.T) {
@@ -356,6 +398,8 @@ func TestRexReplaceSeatCrashPartialAndAbandonFailed(t *testing.T) {
 		tab := f.base.fake.launched()
 		tab.Panes = slices.DeleteFunc(tab.Panes, func(p fakeRexPane) bool { return p.ID == newBlock })
 
+		failProviderExecForTest(t, f.replace.Root, "coder", j.SeatOp.SeatNonce)
+
 		ab := f.replace
 		ab.AbandonFailed = true
 		if res := ReplaceSeat(ab); res.ExitCode != 0 || res.Outcome != "abandoned_failed" || res.Binding != "updated" {
@@ -407,6 +451,7 @@ func TestRexReplaceSeatCrashPartialAndAbandonFailed(t *testing.T) {
 		f2.base.editTicket(t, "coder", func(ticket *ExecutionTicket) {
 			if ticket.RexSeat != nil && ticket.RexSeat.Holder != nil {
 				ticket.RexSeat.Holder.ProcessStart = "other-seat-start"
+				ticket.ExecutionProcess = ticket.RexSeat.Holder
 			}
 		})
 		dry2 := f2.replace

@@ -44,7 +44,7 @@ func TestServeReloadErrorUsesFixedPublicReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.Dir = private
-	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial}
+	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, retro: retroSchedulerForFixture(store)}
 	var logs, privateLogs bytes.Buffer
 	previousLog, previousFlags := log.Writer(), log.Flags()
 	log.SetOutput(&privateLogs)
@@ -98,14 +98,14 @@ func TestServeReadPicksUpNewGenerationWithinClockBucket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial}
+	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, retro: retroSchedulerForFixture(store)}
 	l := board.Live{Load: func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }, Now: time.Now, Ctx: ctx,
 		Logf:       func(string, ...any) {},
 		Build:      serveBuilder(cache, time.Now, t.Logf, func() { t.Error("unexpected stop") }),
 		ReadyBytes: cache.ready,
 	}
 	l.ReadRequests()
-	l.Refresh(ctx, false)
+	l.Refresh(ctx)
 	h := l.Handler("token", "host")
 	get := func() board.Model {
 		w := httptest.NewRecorder()
@@ -128,9 +128,33 @@ func TestServeReadPicksUpNewGenerationWithinClockBucket(t *testing.T) {
 	if after.Generation == initial.Generation {
 		t.Fatalf("new publication missed: still generation %d", after.Generation)
 	}
-	// The reader owns the request cache outside the publication too.
-	if cache.memo == nil {
-		t.Fatal("new generation lost its request index memo")
+	// A changed generation still produces a current projection after the
+	// full facts are released from the reader.
+}
+
+func TestServeReadFailureDoesNotCacheStaleResult(t *testing.T) {
+	store, initial := retroServeStore(t)
+	now := initial.PublishedAt
+	cache := &serveSnapshot{store: &store, now: func() time.Time { return now }, retro: retroSchedulerForFixture(store)}
+	cfg := board.DefaultFileConfig()
+	first := cache.load(t.Context(), cfg, t.Logf, func() { t.Fatal("unexpected stop") })
+	if first.Generation != initial.Generation || cache.generation != initial.Generation {
+		t.Fatalf("initial cache generation = %d/%d, want %d", first.Generation, cache.generation, initial.Generation)
+	}
+	pending := filepath.Join(store.Dir, "write-pending")
+	if err := os.WriteFile(pending, []byte("journal append pending\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	degraded := cache.load(t.Context(), cfg, t.Logf, func() {})
+	if !hasDegradedBoardSource(degraded) || cache.generation != 0 {
+		t.Fatalf("degraded read cached generation %d", cache.generation)
+	}
+	if err := os.Remove(pending); err != nil {
+		t.Fatal(err)
+	}
+	recovered := cache.load(t.Context(), cfg, t.Logf, func() { t.Fatal("unexpected stop") })
+	if hasDegradedBoardSource(recovered) || cache.generation == 0 {
+		t.Fatalf("recovered read remained degraded or uncached: generation %d", cache.generation)
 	}
 }
 
@@ -162,11 +186,11 @@ func TestServeReadRecoversWithinClockBucket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial}
+	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, retro: retroSchedulerForFixture(store)}
 	l := board.Live{Load: func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }, Now: time.Now, Ctx: ctx,
 		Logf: func(string, ...any) {}, Build: serveBuilder(cache, time.Now, t.Logf, func() { t.Error("unexpected stop") }), ReadyBytes: cache.ready}
 	l.ReadRequests()
-	l.Refresh(ctx, false)
+	l.Refresh(ctx)
 	h := l.Handler("token", "host")
 	get := func() board.Model {
 		w := httptest.NewRecorder()
@@ -258,7 +282,7 @@ func TestServeCachedOwnerInstructionsFollowQuietState(t *testing.T) {
 		}
 		return state
 	}
-	cache := &serveSnapshot{store: &store, now: clock}
+	cache := &serveSnapshot{store: &store, now: clock, retro: retroSchedulerForFixture(store)}
 	l := board.Live{Load: func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }, Now: clock, Ctx: t.Context(),
 		Logf: func(string, ...any) {}, Build: serveBuilder(cache, clock, t.Logf, func() { t.Error("unexpected stop") }), ReadyBytes: cache.ready}
 	l.ReadRequests()
@@ -292,7 +316,7 @@ func TestServeCachedOwnerInstructionsFollowQuietState(t *testing.T) {
 		lastOverlay = model.OverlayRevision
 	}
 	first := pass(true, initial)
-	l.Refresh(t.Context(), false)
+	l.Refresh(t.Context())
 	assertRows(true, 1)
 	page := httptest.NewRecorder()
 	h.ServeHTTP(page, httptest.NewRequest("GET", "http://host/token/", nil))
@@ -528,6 +552,52 @@ func hasDegradedBoardSource(m board.Model) bool {
 
 // Review, 2026-11-29: serve's cached model kept a stale unread age and missed
 // the stalled-seat threshold on a refresh with an unchanged generation.
+func TestServeRefreshDoesNotRetainPublishedFacts(t *testing.T) {
+	base := t.TempDir()
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(base, identity, "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	body := strings.Repeat("private message body ", 1000)
+	entry := thread.Entry{ID: "large", Thread: "thread", From: "worker", To: []string{"user"}, Kind: "note", Body: body, Created: now.Format(time.RFC3339Nano)}
+	raw, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	message := board.MessageFromEntry(base, base, "", entry, hex.EncodeToString(sum[:]))
+	state, err := store.PublishPass(t.Context(), board.Acquisition{ProjectID: initial.ProjectID, Input: board.Input{Now: now, Config: board.DefaultConfig()}, Messages: []board.Message{message}, Evidence: [][]byte{raw}}, initial, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.ProjectID = state.ProjectID
+	cache := &serveSnapshot{store: &store, now: func() time.Time { return now }}
+	cache.load(t.Context(), board.DefaultFileConfig(), t.Logf, func() { t.Fatal("unexpected stop") })
+	if cache.model.GeneratedAt.IsZero() {
+		t.Fatal("first load did not render a model")
+	}
+	// Runtime GC/finalizer and footprint measurements cover reclamation; this
+	// portable check ensures a full snapshot is not needed to serve a model.
+	if cache.store.ProjectID != state.ProjectID {
+		t.Fatalf("first read pinned project %q, want %q", cache.store.ProjectID, state.ProjectID)
+	}
+	if cache.model.GeneratedAt.After(now.Add(time.Minute)) {
+		t.Fatal("unchanged load projected a future fact time")
+	}
+}
+
 func TestServeRefreshProjectsCachedSnapshotAtTheCurrentTime(t *testing.T) {
 	t.Parallel()
 	base, err := filepath.EvalSymlinks(t.TempDir())
@@ -560,14 +630,14 @@ func TestServeRefreshProjectsCachedSnapshotAtTheCurrentTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := start
-	build := serveBuilder(&serveSnapshot{store: &store, generation: initial.Generation, state: initial}, func() time.Time { return now }, t.Logf, func() { t.Fatal("unexpected stop") })
+	build := serveBuilder(&serveSnapshot{store: &store, generation: initial.Generation, retro: retroSchedulerForFixture(store)}, func() time.Time { return now }, t.Logf, func() { t.Fatal("unexpected stop") })
 	cfg := board.DefaultFileConfig()
-	first := build(ctx, cfg, false)
+	first := build(ctx, cfg)
 	if len(first.Stations) != 1 {
 		t.Fatalf("stations = %d, want 1", len(first.Stations))
 	}
 	now = start.Add(6 * time.Minute)
-	later := build(ctx, cfg, false)
+	later := build(ctx, cfg)
 	if later.Stations[0].State != board.StationStalled {
 		t.Fatalf("state = %s, want stalled at the current projection time", later.Stations[0].State)
 	}

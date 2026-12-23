@@ -16,6 +16,12 @@ the valid, unique handles of an existing, unmanaged fleet. Declared seats
 must be distinct and cannot use the reserved human handle. Missing origin on
 an older record means `launched` in memory without rewriting that file.
 Origin cannot change. Records are `open` or `closed`, with canonical UTC RFC3339 timestamps.
+A launched follower may carry `role: "consultant"`. Its handle is
+`<team>-consultant-N`, and its `worktree` is the project root used as launch
+cwd, not an owned worktree. Mixed consultant/coder records validate each
+numeric handle and worktree from its own value rather than array position.
+Other per-seat roles are refused. Records without the optional role keep their
+original shape and validation.
 A closed record retains its seat declarations. The file does not contain
 message text or a separate confirmation count.
 
@@ -87,7 +93,7 @@ to `amq launch close --session <session>`.
 lock, child lease, binding and recovery checks, reservation, and declaration
 fact path as declaration. It changes only state and closure time under the
 records lock and preserves unknown schema-1 fields. Opening a launched record
-refers the owner to `amq session resume <session>`.
+refers the owner to `amq launch --session <session> --resume-only`.
 Every declared write also stores a launch-owned name reservation in the base
 root under `WithSessionCreationLock`. The reservation survives child removal,
 keeps open and closed names unavailable for launch, and is written before the

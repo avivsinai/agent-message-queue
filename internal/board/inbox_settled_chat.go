@@ -9,7 +9,7 @@ import (
 
 // settledInChatItems projects only closures verified by obligation reduction
 // and a newer owner message. The settlement is history, never an answer.
-func settledInChatItems(s Snapshot, obligations map[string][]*thread.Obligation, now time.Time) []AnsweredItem {
+func settledInChatItems(s Snapshot, obligations map[string][]*thread.Obligation, now time.Time, identities projectIdentityCache) []AnsweredItem {
 	cutoff := now.Add(-answeredWindow)
 	var out []AnsweredItem
 	for key, rows := range obligations {
@@ -44,7 +44,7 @@ func settledInChatItems(s Snapshot, obligations map[string][]*thread.Obligation,
 			if it.Title == "" {
 				it.Title = "Question settled in chat"
 			}
-			if actions := messageActions(chat); len(actions) > 0 {
+			if actions := messageActionsCached(chat, identities); len(actions) > 0 {
 				read := actions[0]
 				it.Read = &read
 			}

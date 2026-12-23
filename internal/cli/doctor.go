@@ -16,8 +16,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
+	"github.com/avivsinai/agent-message-queue/internal/semver"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
-	"github.com/avivsinai/agent-message-queue/internal/update"
 )
 
 type doctorCheck struct {
@@ -49,6 +49,9 @@ func wakeCheckTextValue(value string) string {
 }
 
 func runDoctor(args []string) error {
+	if hasRemovedDoctorMigrateHomeFlag(args) {
+		return UsageError("%s", removedDoctorMigrateHomeMessage)
+	}
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	jsonFlag := fs.Bool("json", false, "Output as JSON")
 	jsonSchemaFlag := addJSONSchemaFlag(fs)
@@ -60,9 +63,6 @@ func runDoctor(args []string) error {
 	rootFlag := fs.String("root", "", "Exact AMQ root to inspect or repair")
 	baseRootFlag := fs.String("base-root", "", "Config-authority root for an explicit session --root")
 	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, allow repair outside the pinned session context")
-	migrateHomeFlag := fs.Bool("migrate-home", false, "Move launch trust and the keepalive home from their legacy locations into ~/.amq")
-	dryRunFlag := fs.Bool("dry-run", false, "With --migrate-home, show the move without changing anything")
-	yesFlag := fs.Bool("yes", false, "With --migrate-home, skip the confirmation prompt")
 
 	usage := usageWithFlags(fs, "amq doctor [options]",
 		"Verify AMQ installation and configuration.",
@@ -84,24 +84,6 @@ func runDoctor(args []string) error {
 		"  - Presence freshness",
 		"  - Git worktree mailbox divergence",
 		"  - Wake lock health",
-		"",
-		"With --migrate-home, move <legacy>/launch to ~/.amq/state/launch in one",
-		"rename, so launches keep their trust. It refuses (exit 6) and changes",
-		"nothing when an amq on PATH is older than 0.97.0 or its version cannot be",
-		"read, when ~/.amq/state/launch already exists, or when the two directories",
-		"are on different filesystems. <legacy> is $XDG_STATE_HOME/amq, else the",
-		"user config directory (macOS, Windows), else ~/.local/state/amq.",
-		"",
-		"It also moves ~/.amq-keepalive to ~/.amq/keepalive, changes --registry in",
-		"the supervisor plist and the AMQ SessionStart hooks that run the moved",
-		"script, and bootstraps the supervisor job again. First stop the job",
-		"(launchctl bootout, keep the plist), the amq-remote login service, and",
-		"every amq-keepalive and amq-remote process. It refuses while one runs,",
-		"while a unit is loaded or a lock is held, or when an amq, amq-keepalive or",
-		"amq-remote older than 0.97.0 can run. Each part runs when its own checks",
-		"pass. A rerun finishes an interrupted move.",
-		"",
-		"--json requires --dry-run or --yes.",
 	)
 
 	if handled, err := parseFlags(fs, args, usage); err != nil {
@@ -128,20 +110,6 @@ func runDoctor(args []string) error {
 			return UsageError("--facts cannot be combined with --%s", conflict)
 		}
 		return writeDoctorFacts()
-	}
-	if (*dryRunFlag || *yesFlag) && !*migrateHomeFlag {
-		return UsageError("--dry-run and --yes require --migrate-home")
-	}
-	if *migrateHomeFlag {
-		for _, name := range []string{"ops", "fix-wake-locks", "fix-mailboxes", "root", "base-root", "ignore-session-pin", "json-schema"} {
-			if flagWasVisited(fs, name) {
-				return UsageError("--migrate-home moves per-user state and cannot be combined with --%s", name)
-			}
-		}
-		if *jsonFlag && !*dryRunFlag && !*yesFlag {
-			return UsageError("--migrate-home --json requires --dry-run or --yes")
-		}
-		return runDoctorMigrateHome(*jsonFlag, *dryRunFlag, *yesFlag)
 	}
 	rootExplicit := flagWasVisited(fs, "root")
 	baseRootExplicit := flagWasVisited(fs, "base-root")
@@ -239,8 +207,14 @@ func runDoctor(args []string) error {
 			mailbox := &result.Mailboxes[i]
 			if reason := heldHookUncertainty(root, mailbox.Handle); reason != "" {
 				result.Checks = append(result.Checks, doctorCheck{Name: "Held doorbell", Status: "warn", Message: reason})
-			} else if hold := inspectWakeHolds(root, mailbox.Handle, time.Now(), recipientHoldView).delivery; hold != nil && hold.HookDelivery != "" {
-				result.Checks = append(result.Checks, doctorCheck{Name: "Held doorbell", Status: "warn", Message: mailbox.Handle + ": " + hold.HookDelivery})
+			} else if hold := inspectWakeHolds(root, mailbox.Handle, time.Now(), recipientHoldView).delivery; hold != nil && hold.Event != "bridge_busy" {
+				message := hold.HookDelivery
+				if hold.Transport == "pi_bridge" {
+					message = hold.Cause + "; " + hold.Remedy
+				}
+				if message != "" {
+					result.Checks = append(result.Checks, doctorCheck{Name: "Held doorbell", Status: "warn", Message: mailbox.Handle + ": " + message})
+				}
 			}
 			if doctorDeliveryRoot != nil {
 				if doorbell := inspectManagedSeatDoorbell(doctorDeliveryRoot, mailbox.Handle); doorbell != nil && doorbell.State == doorbellNoWake {
@@ -1355,7 +1329,7 @@ func skillCandidatesResult(check doctorCheck, candidates []string, install strin
 		if fileExists(path) {
 			local := strings.HasPrefix(dir, ".")
 			v := skillVersion(path)
-			if cmp, ok := update.CompareVersions(v, cliVersion); ok && cmp < 0 {
+			if cmp, ok := semver.Compare(v, cliVersion); ok && cmp < 0 {
 				check.Status = "warn"
 				if local {
 					check.Message = fmt.Sprintf("installed (project-local), but its version %s is older than amq %s; update the project's copy, then restart the agent", v, cliVersion)

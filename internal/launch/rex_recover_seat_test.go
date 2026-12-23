@@ -13,6 +13,17 @@ import (
 	"time"
 )
 
+// stoppedExecutionProcessForTest models the wrapper exiting after its test-side
+// acknowledgement while retaining the rest of its recorded process identity.
+func stoppedExecutionProcessForTest(ticket *ExecutionTicket) *HolderIdentity {
+	if ticket.ExecutionProcess == nil {
+		return nil
+	}
+	stopped := *ticket.ExecutionProcess
+	stopped.ProcessStart = "test-wrapper-exited"
+	return &stopped
+}
+
 // rexRecoveryFixture is a launched Rex layout whose seats were acknowledged by
 // their wrappers. A replacement pane's wrapper acknowledges its ticket the
 // first time the launch reads that pane's process.
@@ -114,6 +125,7 @@ func (f *rexRecoveryFixture) acknowledge(t *testing.T, handle, block string) {
 	for k, v := range ticket.TargetEnv {
 		env = append(env, k+"="+v)
 	}
+	env = append(env, executionTestIdentity(ticket.SessionRoot, f.request.ProjectRoot, handle)...)
 	envelope := ExecutionEnvelope{Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable,
 		ProviderExecutable: ticket.ProviderExecutable, TargetArgv: ticket.TargetArgv, Environment: env, Execution: ticket.Execution}
 	if ticket.Provider == CodexProvider && ticket.PreSpawnAcquire {
@@ -158,6 +170,9 @@ func (f *rexRecoveryFixture) exit(t *testing.T, handle string) {
 		// A reused PID with another process start proves the holder exited.
 		if ticket.RexSeat != nil {
 			ticket.RexSeat.Holder.ProcessStart = "previous process start"
+			ticket.ExecutionProcess = ticket.RexSeat.Holder
+		} else if ticket.ExecutionProcess != nil {
+			ticket.ExecutionProcess = stoppedExecutionProcessForTest(ticket)
 		}
 	})
 }

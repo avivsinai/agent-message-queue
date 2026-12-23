@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
@@ -52,9 +53,9 @@ func testExecutable(t *testing.T, name string) (string, string) {
 	if err := os.Mkdir(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	target := "/usr/bin/true"
+	target := "/usr/bin/sleep"
 	if _, err := os.Stat(target); err != nil {
-		target = "/bin/true"
+		target = "/bin/sleep"
 	}
 	executable := filepath.Join(bin, name)
 	if err := os.Symlink(target, executable); err != nil {
@@ -281,7 +282,7 @@ func TestSeatStatusSwitchProviderCoverage(t *testing.T) {
 	}{
 		{provider: ClaudeProvider, accept: true},
 		{provider: PiProvider, accept: true},
-		{provider: CodexProvider},
+		{provider: CodexProvider, accept: true},
 		{provider: AgyProvider},
 		{provider: GrokProvider},
 		{provider: CursorProvider},
@@ -295,8 +296,11 @@ func TestSeatStatusSwitchProviderCoverage(t *testing.T) {
 					t.Errorf("%s rejected AMQ_SEAT_STATUS=%s: %v", test.provider, value, err)
 				}
 				rules := claudeEnvRules()
-				if test.provider == PiProvider {
+				switch test.provider {
+				case PiProvider:
 					rules = piEnvRules()
+				case CodexProvider:
+					rules = codexEnvRules()
 				}
 				if err := validateCommittedEnv(env, rules); err != nil {
 					t.Errorf("%s rejected its reporting switch: %v", test.provider, err)
@@ -709,7 +713,7 @@ func TestPiPlansMintAndResumeExactSessionID(t *testing.T) {
 	}
 	request := planRequest(project, PiProvider)
 	withoutModel, err := adapter.PlanFresh(request)
-	if err != nil || !reflect.DeepEqual(withoutModel.Argv, []string{executable, "--session-id", withoutModel.ConversationID}) {
+	if err != nil || !reflect.DeepEqual(withoutModel.Argv, []string{executable, "--extension", StartupSignalPlaceholder, "--session-id", withoutModel.ConversationID}) {
 		t.Fatalf("plan without model = %#v, %v", withoutModel, err)
 	}
 	request.CommittedArgs = []string{"--model", "provider/model:high"}
@@ -717,7 +721,7 @@ func TestPiPlansMintAndResumeExactSessionID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(fresh.Argv, []string{executable, "--model", "provider/model:high", "--session-id", fresh.ConversationID}) || fresh.ConversationID != "cbecbfce-48c3-8589-a6db-a9201a42f9f6" {
+	if !reflect.DeepEqual(fresh.Argv, []string{executable, "--model", "provider/model:high", "--extension", StartupSignalPlaceholder, "--session-id", fresh.ConversationID}) || fresh.ConversationID != "cbecbfce-48c3-8589-a6db-a9201a42f9f6" {
 		t.Fatalf("fresh plan = %#v", fresh)
 	}
 	if fresh.EnvOverlay[sessionguard.PiSessionEnv] != fresh.ConversationID ||
@@ -756,7 +760,7 @@ func TestPiPlansMintAndResumeExactSessionID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(resume.Argv, []string{executable, "--model", "provider/model:high", "--session-id", testConversationID}) || resume.DynamicArgv[0].Kind != DynamicArgConversationID {
+	if !reflect.DeepEqual(resume.Argv, []string{executable, "--model", "provider/model:high", "--extension", StartupSignalPlaceholder, "--session-id", testConversationID}) || resume.DynamicArgv[1].Kind != DynamicArgConversationID {
 		t.Fatalf("resume plan = %#v", resume)
 	}
 	if resume.EnvOverlay[sessionguard.PiSessionEnv] != testConversationID ||
@@ -863,7 +867,7 @@ func TestCodexPlansUseExactCaptureAndResumeShapes(t *testing.T) {
 	}
 	at := slices.Index(fresh.Argv, notify)
 	if fresh.AdapterMode != AdapterModeCapture || fresh.ConversationID != "" || fresh.PreSpawnAcquire ||
-		at < 1 || fresh.Argv[at-1] != "-c" || len(fresh.DynamicArgv) != len(IdentityEnvKeys) {
+		at < 1 || fresh.Argv[at-1] != "-c" || len(fresh.DynamicArgv) != len(harnessidentity.IdentityEnvKeys) {
 		t.Fatalf("fresh plan = %#v", fresh)
 	}
 	// Live run on amq 0.110.0, 2026-10-25: Codex's update prompt, whose

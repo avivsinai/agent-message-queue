@@ -13,6 +13,40 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
+func embeddedCodexExecutionProven(ticket ExecutionTicket) bool {
+	if ticket.Provider != CodexProvider || ticket.Mode != AdapterModeCapture || ticket.PreSpawnAcquire || ticket.Wrapper != nil ||
+		ticket.LaunchNonce == "" || ticket.ProviderProcess == nil || ticket.State != ExecutionSpawnAttempted && ticket.State != ExecutionAcknowledged {
+		return false
+	}
+	holder := ticket.SeatExecHolder()
+	if holder == nil {
+		return ticket.Backend == LauncherTMux && !ticket.RecoverExitedSeat && ticket.TmuxPane == nil
+	}
+	return sameProcessHolder(*holder, *ticket.ProviderProcess)
+}
+
+// Embedded Codex has no wrapper to acknowledge after its provider exec. Its
+// matching holders identify its provider process, which must have left AMQ.
+func executionProviderReady(ticket ExecutionTicket) bool {
+	return ticket.State == ExecutionAcknowledged || embeddedCodexExecutionProven(ticket) && captureProviderExecConfirmed(ticket)
+}
+
+// executionProviderExitedProven uses durable spawn evidence only after the
+// caller proves the provider terminal is dead or absent. Failed exec returns
+// the ticket to pending/spawn_failed without a provider process.
+func executionProviderExitedProven(ticket ExecutionTicket) bool {
+	return ticket.State == ExecutionAcknowledged || embeddedCodexExecutionProven(ticket)
+}
+
+// executionProviderReadyForState requires a provider image only while the
+// replacement terminal is live.
+func executionProviderReadyForState(ticket ExecutionTicket, exited bool) bool {
+	if exited {
+		return executionProviderExitedProven(ticket)
+	}
+	return executionProviderReady(ticket)
+}
+
 // SeatRuntimeState selects the independent evidence needed from the wake
 // and provider. A neighbor never needs to report a new conversation.
 type SeatRuntimeState int
@@ -453,7 +487,7 @@ func (b *TmuxBackend) recoverNextSeat(r ReconcileRequest, agents []plannedAgent,
 	if err != nil {
 		return seatRefusal(handle, "cannot allocate recovery generation", err)
 	}
-	lease, err := acquireLeaseWithPreflight(r.Root, nonce, r.Preflight)
+	lease, err := acquireLeaseWithPreflight(r.Root, nonce, r.Preflight, r.admission())
 	if err != nil {
 		return seatRefusal(handle, "launch lease unavailable", err)
 	}

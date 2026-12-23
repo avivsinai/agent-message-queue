@@ -9,6 +9,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // readNamedRecord reads only the selected team's record. Other record errors
@@ -93,7 +94,7 @@ func (l *declaredSessionLease) close() error {
 	return errors.Join(l.lease.Release(), l.root.Close())
 }
 
-func acquireDeclaredSessionLease(root *fsq.DeliveryRoot, session string) (*declaredSessionLease, error) {
+func acquireDeclaredSessionLease(root *fsq.DeliveryRoot, session string, outer ...*zapgate.Handle) (*declaredSessionLease, error) {
 	child, err := root.OpenDirectChild(session)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("declared team session %s: %w", session, err)
@@ -101,7 +102,7 @@ func acquireDeclaredSessionLease(root *fsq.DeliveryRoot, session string) (*decla
 	if err != nil {
 		return nil, fmt.Errorf("%w: cannot inspect session %s: %v", ErrLaunchBindingExists, session, err)
 	}
-	lease, err := launch.AcquireDeclarationLease(child, "")
+	lease, err := launch.AcquireDeclarationLease(child, "", outer...)
 	if err != nil {
 		_ = child.Close()
 		var held *launch.LeaseHeldError
@@ -115,8 +116,8 @@ func acquireDeclaredSessionLease(root *fsq.DeliveryRoot, session string) (*decla
 
 // lockDeclaredLaunch serializes declaration with every managed launch writer.
 // The lease remains held through recovery validation and record publication.
-func lockDeclaredLaunch(root *fsq.DeliveryRoot, session string) (*declaredSessionLease, error) {
-	locked, err := acquireDeclaredSessionLease(root, session)
+func lockDeclaredLaunch(root *fsq.DeliveryRoot, session string, outer ...*zapgate.Handle) (*declaredSessionLease, error) {
+	locked, err := acquireDeclaredSessionLease(root, session, outer...)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +173,7 @@ func OpenDeclaredRecord(rootPath, session string) (Record, error) {
 			return fmt.Errorf("%w: file name does not match record name", ErrRecordUnreadable)
 		}
 		if stored.Origin != OriginDeclared {
-			return fmt.Errorf("this team was launched; use amq session resume %s", session)
+			return fmt.Errorf("this team was launched; use amq launch --session %s --resume-only", session)
 		}
 		return nil
 	})

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -84,7 +83,10 @@ func configureWatch(u *loginservice.Unit, dir, exe, session, notify, as, logPath
 		u.Args = append(u.Args, "--session", session)
 	}
 	if notify != "" {
-		u.Args = append(u.Args, "--notify", notify, "--as", as)
+		u.Args = append(u.Args, "--notify", notify)
+	}
+	if as != "" {
+		u.Args = append(u.Args, "--as", as)
 	}
 }
 
@@ -209,8 +211,8 @@ func service(args []string) int {
 	var serve boardServeOption
 	if args[0] == "install" {
 		session = sessionFlag(flags, "AMQ session for the service and its notices")
-		flags.StringVar(&notify, "notify", "", "send new floor problems to these comma-separated handles")
-		flags.StringVar(&observer, "as", "", "dedicated observer handle for floor notices")
+		flags.StringVar(&notify, "notify", "", "send floor problems to these handles and override the digest recipient")
+		flags.StringVar(&observer, "as", "", "observer for floor notices and the daily digest")
 		flags.Var(&serve, "serve", "run the board page at each login; --serve=false removes its unit")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
@@ -240,7 +242,7 @@ func service(args []string) int {
 	}
 }
 
-const boardServiceUsage = `usage: amq-board service install [--session <name>] [--notify <handles> --as <observer>] [--serve[=<bool>]] [--json]
+const boardServiceUsage = `usage: amq-board service install [--session <name>] [--as <observer> [--notify <handles>]] [--serve[=<bool>]] [--json]
        amq-board service status [--json]
        amq-board service restart [--json]
        amq-board service uninstall [--json]
@@ -329,7 +331,8 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 	}
 	// Verify the full publication before changing the login service. Its
 	// evidence grows with the project history and can outlast a view read.
-	if _, err := store.ReadContext(ctx); err != nil {
+	published, err := store.ReadContext(ctx)
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitGeneral
 	}
@@ -338,7 +341,22 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitGeneral
 	}
-	if len(recipients) > 0 {
+	var digestRoute *dailyDigestRoute
+	if observer != "" {
+		cfg, warnings := loadConfig(dir)
+		for _, configWarning := range warnings {
+			fmt.Fprintln(os.Stderr, "amq-board: config:", configWarning)
+		}
+		if cfg.Board.DailyDigest != "" {
+			resolved, resolveErr := resolveDailyDigestRoute(published, cfg.Board, time.Now(), store.Freshness(), recipients, observer, route.Session)
+			if resolveErr != nil {
+				digestRoute = &dailyDigestRoute{Error: resolveErr.Error()}
+			} else {
+				digestRoute = &resolved
+			}
+		}
+	}
+	if observer != "" {
 		roster, err := notifyRoster(ctx, env)
 		if err == nil {
 			err = board.ValidateNotifyRoster(route.Session, observer, recipients, roster)
@@ -449,6 +467,9 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 		if serveManaged {
 			result["serve_started"], result["serve_path"], result["store_digest"] = serveStarted, board.ProjectLabel("", servePath), storeDigest(store.Dir)
 		}
+		if digestRoute != nil {
+			result["daily_digest"] = digestRoute
+		}
 		_ = json.NewEncoder(os.Stdout).Encode(result)
 		return 0
 	}
@@ -466,6 +487,13 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 		fmt.Printf("Wrote %s: amq-board sync --watch starts at the next login. There is no login session to start it in now.\n", board.ProjectLabel("", path))
 	}
 	project := board.ProjectLabel(route.Project, dir)
+	if digestRoute != nil {
+		if digestRoute.Error != "" {
+			fmt.Printf("Daily digest route is unresolved: %s.\n", digestRoute.Error)
+		} else {
+			fmt.Printf("Daily digest goes to %s (%s).\n", strings.Join(digestRoute.Recipients, ","), digestRoute.Source)
+		}
+	}
 	if len(recipients) > 0 {
 		fmt.Printf("Floor notices go to %s of %s.\n", board.SessionDescription(route.Session), project)
 	} else {
@@ -608,6 +636,8 @@ func runServiceStatus(asJSON bool) int {
 	}
 	if st.Notify != "" {
 		fmt.Printf("Floor notices: --as %s --notify %s.\n", st.As, st.Notify)
+	} else if st.As != "" {
+		fmt.Printf("Observer: --as %s.\n", st.As)
 	}
 	printBoardServeStatus(st.Serve)
 	return 0
@@ -902,7 +932,7 @@ func inspectBoardService(runner board.Runner) (serviceState, error) {
 	if err != nil {
 		return st, err
 	}
-	if bytes.Equal(inst.Raw, content) {
+	if loginservice.SameDefinition(inst.Raw, content) {
 		st.State = "current"
 	} else {
 		st.State, st.Fix = "stale", "amq-board service install"
@@ -1003,7 +1033,7 @@ func inspectBoardServeForStore(runner board.Runner, digest string) (serveService
 	if err != nil {
 		return st, err
 	}
-	if bytes.Equal(inst.Raw, content) {
+	if loginservice.SameDefinition(inst.Raw, content) {
 		st.State = "current"
 	} else {
 		st.State, st.Fix = "stale", "amq-board service install --serve=true"

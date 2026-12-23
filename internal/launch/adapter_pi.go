@@ -100,15 +100,20 @@ func (adapter *PiAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) {
 		request.EnvOverlay = pinPiAgentDir(request.EnvOverlay, approval.configDir)
 	}
 	argv = append(argv, request.BypassArgs...)
+	argv = append(argv, "--extension", StartupSignalPlaceholder)
+	extensionIndex := len(argv) - 1
 	argv = append(argv, "--session-id", sessionID)
 	plan := AgentPlan{
 		Handle: request.Handle, Argv: argv, EnvOverlay: piAgentEnvironment(request.EnvOverlay, sessionID), Cwd: request.Cwd,
 		AdapterMode: AdapterModeMint, ResumePolicy: request.ResumePolicy,
 		LaunchNonce: request.LaunchNonce, ConversationID: sessionID,
-		DynamicArgv:     []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}},
+		DynamicArgv: []DynamicArg{
+			{Index: extensionIndex, Kind: DynamicArgPiStartupExtension},
+			{Index: len(argv) - 1, Kind: DynamicArgConversationID},
+		},
 		ConversationEnv: []string{sessionguard.PiSessionEnv},
 	}
-	if err := appendInitialInput(&plan, request.InitialInput); err != nil {
+	if err := appendInitialInput(&plan, request.InitialInput, InputSourceInitial); err != nil {
 		return AgentPlan{}, err
 	}
 	if err := ValidateAdapterPlan(adapter, plan); err != nil {
@@ -143,15 +148,20 @@ func (adapter *PiAdapter) PlanResume(request ResumeRequest) (AgentPlan, error) {
 		request.EnvOverlay = pinPiAgentDir(request.EnvOverlay, approval.configDir)
 	}
 	argv = append(argv, request.BypassArgs...)
+	argv = append(argv, "--extension", StartupSignalPlaceholder)
+	extensionIndex := len(argv) - 1
 	argv = append(argv, "--session-id", request.Conversation.ID)
 	plan := AgentPlan{
 		Handle: request.Handle, Argv: argv, EnvOverlay: piAgentEnvironment(request.EnvOverlay, request.Conversation.ID), Cwd: request.Cwd,
 		AdapterMode: AdapterModeMint, ResumePolicy: request.ResumePolicy,
 		LaunchNonce: request.LaunchNonce, ConversationID: request.Conversation.ID,
-		DynamicArgv:     []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}},
+		DynamicArgv: []DynamicArg{
+			{Index: extensionIndex, Kind: DynamicArgPiStartupExtension},
+			{Index: len(argv) - 1, Kind: DynamicArgConversationID},
+		},
 		ConversationEnv: []string{sessionguard.PiSessionEnv},
 	}
-	if err := appendInitialInput(&plan, request.ResumeInput); err != nil {
+	if err := appendInitialInput(&plan, request.ResumeInput, InputSourceResume); err != nil {
 		return AgentPlan{}, err
 	}
 	if err := ValidateAdapterPlan(adapter, plan); err != nil {

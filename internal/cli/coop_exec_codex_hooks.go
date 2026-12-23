@@ -15,7 +15,6 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/codexlaunch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/codex"
-	"github.com/avivsinai/agent-message-queue/internal/usagetransport/command"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
@@ -47,9 +46,10 @@ type codexStartupProbe struct {
 	// (codexRequirementsAllowNoUpdateCheck).
 	requirementsClear bool
 	// configRead: config/read answered; resumeCwd is then its effective
-	// tui.resume_cwd, or "" when unset.
+	// tui.resume_cwd, or "" when unset. ephemeral is an explicit effective true.
 	configRead bool
 	resumeCwd  string
+	ephemeral  bool
 }
 
 // codexStartupPlan is what one startup probe needs.
@@ -154,6 +154,7 @@ func runCodexStartupProbe(ctx context.Context, plan codexStartupPlan) codexStart
 		requirementsClear: state.Requirements != nil && codexRequirementsAllowNoUpdateCheck(state.Requirements),
 		configRead:        configRead,
 		resumeCwd:         resumeCwd,
+		ephemeral:         state.Config != nil && codexlaunch.ConfigEphemeral(state.Config),
 	}
 }
 
@@ -172,7 +173,7 @@ func codexConfigResumeCwd(result []byte) (value string, ok bool) {
 // process group is killed and reaped, and its stderr is discarded; its
 // stdout stays here. A result is nil when its request got an error reply.
 func codexEmbeddedStartupState(ctx context.Context, binaryPath string, overrides []string, dir, codexHome string) (codex.StartupState, error) {
-	reply := command.Run(ctx, edge.Command{
+	reply := edge.RunCommand(ctx, edge.Command{
 		Path:   binaryPath,
 		Args:   append(slices.Clone(overrides), "-s", "read-only", "-a", "never", "app-server"),
 		Env:    []string{"CODEX_HOME=" + codexHome},

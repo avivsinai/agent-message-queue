@@ -94,7 +94,7 @@ func dailyDigestDue(configured string, now time.Time) (string, bool) {
 	return now.Format("2006-01-02"), !now.Before(scheduled)
 }
 
-func dailyDigestAlreadySent(root, observer string, recipients []string, day string, location *time.Location) (bool, error) {
+func dailyDigestAlreadySent(root, observer string, recipients []string, day string, location *time.Location, matchRecipients bool) (bool, error) {
 	entries, err := os.ReadDir(fsq.AgentOutboxSent(root, observer))
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
@@ -123,11 +123,41 @@ func dailyDigestAlreadySent(root, observer string, recipients []string, day stri
 		}
 		gotRecipients := slices.Clone(message.Header.To)
 		slices.Sort(gotRecipients)
-		if slices.Equal(gotRecipients, wantRecipients) && slices.Contains(message.Header.Labels, label) {
+		if slices.Contains(message.Header.Labels, label) && (!matchRecipients || slices.Equal(gotRecipients, wantRecipients)) {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+type dailyDigestRoute struct {
+	Recipients []string `json:"recipients,omitempty"`
+	Session    string   `json:"session,omitempty"`
+	Source     string   `json:"source,omitempty"`
+	Error      string   `json:"error,omitempty"`
+}
+
+func resolveDailyDigestRoute(state board.Snapshot, cfg board.Config, now time.Time, fresh board.Freshness, explicit []string, observer, observerSession string) (dailyDigestRoute, error) {
+	if len(explicit) > 0 {
+		return dailyDigestRoute{Recipients: slices.Clone(explicit), Source: "flag"}, nil
+	}
+	if observerSession == "" {
+		return dailyDigestRoute{}, errors.New("daily digest inferred routing needs a named observer session: run with --session <name> where the observer is registered, or pass --notify <handle> registered in the base session")
+	}
+	coordinator, count, err := board.PublishedCoordinator(state, cfg, now, version, fresh)
+	if err == nil {
+		err = state.EvidenceError()
+	}
+	if err == nil && count != 1 {
+		err = errors.New("no unique published coordinator")
+	}
+	if err != nil {
+		return dailyDigestRoute{}, fmt.Errorf("published coordinator route is unavailable: %w; keep the board fresh, or pass --notify <handle>", err)
+	}
+	if coordinator.Handle == observer && coordinator.Session == observerSession {
+		return dailyDigestRoute{}, fmt.Errorf("daily digest observer %q cannot also be the published coordinator in %s; choose a different observer or coordinator", observer, board.SessionDescription(coordinator.Session))
+	}
+	return dailyDigestRoute{Recipients: []string{coordinator.Handle}, Session: coordinator.Session, Source: "published_role"}, nil
 }
 
 type dailyDigestNotifier struct {
@@ -155,6 +185,15 @@ func (n *dailyDigestNotifier) decision(day, text string) {
 	}
 	n.logged[text] = true
 	_, _ = fmt.Fprintf(n.log, "amq-board: daily digest %s: %s\n", day, text)
+}
+
+func (n *dailyDigestNotifier) needsEvaluation(cfg board.Config) bool {
+	now := time.Now()
+	if n.env.Now != nil {
+		now = n.env.Now()
+	}
+	day, due := dailyDigestDue(cfg.DailyDigest, now)
+	return due && n.sentDay != day && n.doneDay != day
 }
 
 func (n *dailyDigestNotifier) after(ctx context.Context, cfg board.Config, report board.NotifyReport) {
@@ -190,12 +229,17 @@ func (n *dailyDigestNotifier) after(ctx context.Context, cfg board.Config, repor
 		n.decision(day, "skipped-healthy")
 		return
 	}
+	route, err := resolveDailyDigestRoute(report.State.ViewContext(ctx), cfg, now, n.store.Freshness(), n.recipients, n.observer, n.session)
+	if err != nil {
+		n.decision(day, "failed: "+err.Error())
+		return
+	}
 	root := n.store.BaseRoot
 	if n.session != "" {
 		root = filepath.Join(root, n.session)
 	}
-	err := lock.WithExclusiveFileLockUntil(filepath.Join(n.store.Dir, "notify.lock"), func() bool { return ctx.Err() != nil }, func() error {
-		already, err := dailyDigestAlreadySent(root, n.observer, n.recipients, day, now.Location())
+	err = lock.WithExclusiveFileLockUntil(filepath.Join(n.store.Dir, "notify.lock"), func() bool { return ctx.Err() != nil }, func() error {
+		already, err := dailyDigestAlreadySent(root, n.observer, route.Recipients, day, now.Location(), route.Source != "published_role")
 		if err != nil {
 			return err
 		}
@@ -209,17 +253,20 @@ func (n *dailyDigestNotifier) after(ctx context.Context, cfg board.Config, repor
 		if !ok {
 			return errors.New("daily digest runner does not support stdin")
 		}
-		argv := []string{"amq", "send", "--me", n.observer, "--to", strings.Join(n.recipients, ","),
+		argv := []string{"amq", "send", "--me", n.observer, "--to", strings.Join(route.Recipients, ","),
 			"--kind", "status", "--priority", "normal", "--notify", "wake",
 			"--subject", "Daily owner digest " + day, "--labels", "daily-digest:" + day, "--body", "-"}
-		if len(n.recipients) > 1 {
+		if route.Session != "" && route.Session != n.session {
+			argv = append(argv, "--session", route.Session)
+		}
+		if len(route.Recipients) > 1 {
 			argv = append(argv, "--thread", "daily-digest/"+day)
 		}
 		if _, err := in.WithInput(strings.NewReader(body)).Run(ctx, n.env.Dir, argv); err != nil {
 			return err
 		}
 		n.sentDay = day
-		n.decision(day, "sent")
+		n.decision(day, "sent to "+strings.Join(route.Recipients, ",")+" ("+route.Source+")")
 		return nil
 	})
 	if err != nil {
@@ -227,9 +274,15 @@ func (n *dailyDigestNotifier) after(ctx context.Context, cfg board.Config, repor
 	}
 }
 
-func validateDailyDigestRecipients(cfg board.Config, recipients []string) error {
-	if cfg.DailyDigest != "" && len(recipients) == 0 {
-		return errors.New("daily_digest requires --notify and --as")
+func validateDailyDigestRecipients(cfg board.Config, recipients []string, observer, observerSession string) error {
+	if cfg.DailyDigest == "" || len(recipients) > 0 {
+		return nil
+	}
+	if observer == "" {
+		return errors.New("daily_digest requires --as; without --notify it uses the unique published coordinator")
+	}
+	if observerSession == "" {
+		return errors.New("daily digest inferred routing needs a named observer session: run with --session <name> where the observer is registered, or pass --notify <handle> registered in the base session")
 	}
 	return nil
 }

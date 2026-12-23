@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
 
@@ -91,7 +92,7 @@ type Item struct {
 // Both dispatch's ActiveFor validation and the floor's idle check use this
 // rule so they cannot disagree about held work.
 func DispatchCardHeld(status, assignee, seat string) bool {
-	return status == "in_progress" && assignee == seat && seat != ""
+	return boardcontract.DispatchCardHeld(status, assignee, seat)
 }
 
 // TrackerItemHeld applies DispatchCardHeld to a source-shaped tracker item.
@@ -328,9 +329,9 @@ type RosterEntry struct {
 	NoteAt string `json:"note_at,omitempty"`
 }
 
-// DoorbellDelivery is positive, generation-bound pi-bridge doorbell delivery
-// evidence reported by amq doctor --ops. State is "queued", "claimed", or
-// "turn_running".
+// DoorbellDelivery reports generation-bound pi-bridge delivery evidence from
+// amq doctor --ops. State is "queued", "claimed", "turn_running", or "held".
+// A held bridge carries its cause and remedy in Summary; it is not active work.
 type DoorbellDelivery struct {
 	State      string `json:"state"`
 	AttemptID  string `json:"attempt_id,omitempty"`
@@ -338,6 +339,7 @@ type DoorbellDelivery struct {
 	ObservedAt string `json:"observed_at,omitempty"`
 	AgeSource  string `json:"age_source,omitempty"`
 	AgeSeconds *int64 `json:"age_seconds,omitempty"`
+	Summary    string `json:"summary,omitempty"`
 	Inspect    string `json:"inspect,omitempty"`
 }
 

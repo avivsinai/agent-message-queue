@@ -11,8 +11,8 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/internal/zapstate"
+	"github.com/avivsinai/agent-message-queue/internal/zapworktree"
 )
 
 type planScope struct {
@@ -97,7 +97,7 @@ func loadPlanScopeMode(ctx context.Context, dirPath, env, root string, requireEx
 			}
 		}
 	}
-	return scope, workspace.VerifyZapScope(ctx, dirPath, data)
+	return scope, zapworktree.VerifyZapScope(ctx, dirPath, data)
 }
 
 func uniqueNames(names []string, valid func(string) bool) bool {

@@ -36,6 +36,7 @@ amq-board retro [--since DUR] [--compare] [--reviews] [--json]  # request histor
 amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]  # model quality and audits
 amq-board retro --gate owner-audit --json
 amq-board retro --owner-audit-batch --json
+amq-board query <reviewer-capacity|stale-settled> --root DIR [options]  # read-only JSON queries (schema amq/board-query/v1) for amq
 ```
 
 ## Passkey setup
@@ -50,7 +51,9 @@ authenticator type.
 Registration is refused before consent when the recorded board of this
 project is IPv4-only: signed answers need a localhost board. Restart the board service on a host with
 IPv6 loopback, or answer in the terminal or on the phone. One-way cards show
-the same reason before signing and keep their terminal answer commands.
+the same reason before signing and keep their terminal answer commands. On an
+IPv4-only board, a gated permission dialog hides its signed Allow control,
+shows the same reason, and keeps a working Deny.
 
 After consent, one kernel file lock per owner profile serializes changes. A
 second mutation fails fast with `another passkey change is running`. The lock
@@ -92,6 +95,17 @@ concurrent challenges write nothing. One-way free text is signed as exact bytes.
 Ordinary two-way answers, Deny, terminal, and phone paths do not change. This
 protects against accidents and page mistakes, not against a hostile process
 that runs as you.
+
+A confirmed schema-2 team Start uses the same signed flow when its fresh
+Prepare facts require a passkey. The page requests the challenge at Start, not
+at Preview. The challenge binds the credential, action ID, confirmation
+digest, and nonce. Start recomputes the requirement and checks the assertion,
+verified-record expiry, and current key in the owner-answer lock before
+reservation. Challenges and verified records expire after 60 seconds. A saved
+launched result replays at any age, including after a board restart. An
+uncertain saved action returns for inspection without another Prepare or
+Apply. Preview expiry and the HMAC gate only a new reservation.
+Prepare runs at challenge, verification, answer, Start, and again before Apply.
 
 `amq-board passkey status [--session NAME] [--json]` is read-only and takes no
 lock. It shows the fingerprint and registration time, or one sanitized status.
@@ -152,13 +166,15 @@ recovery does not resend notices for ongoing incidents.
 | `--view next` | Ranked actions and the cards they name. |
 | `--task ID` | A full card from current work, history or the forge. Accepts a bead ID, a forge reference, a PR/issue number (`#1664` or `1664`), or a printed admission anchor. Exact card IDs beat aliases. Ambiguous exits 2 and lists matches; missing exits 3. A consolidated ID reports its destination and returns `redirected_from` in JSON. |
 
+Permission-learning items keep `kind: "question"`. Their optional `permission` object carries the learned-question metadata. Decided learned records and filter counts are in top-level `tool_permissions`. CLI views read the admitted permission-learning stores to attach these optional fields; unavailable data does not change an item's question kind.
+
 The Usage view keeps machine-history reading, pending, failed and stale states distinct from recorded totals. Missing or unusable totals are null, not zero; unavailable-price tokens keep their count. A full history index warns in the main flow that new sessions are not counted, while scan details stay under History status.
 
 The page-header links select one local-history window for machine-wide totals, teams/models and By project. They also select the matching 5 h or 7 d project/fleet presentation. For 30 d and All, plan limits remain visible and the page explains that the board has no matching project/fleet window. Model JSON keeps the full project source facts; window selection does not recollect them. The lower project/fleet card reports its separate account and status-line sources, with native or list-price estimates, so its seat figures can differ from local history. The combined page keeps one Plan limits card and one visible By model table. Local-history models take precedence; account-facts models remain when machine totals are unavailable. Standalone Cost keeps its existing account and limits presentation. The project/fleet money line, when shown, precedes the price date and limit bars.
 
 Native history session IDs and paths do not enter the public machine projection. An ordinary project uses its folder name. The exact home directory uses the label `Home`. A folder name containing a native transcript UUID uses its opaque project reference.
 
-History has a separate publication age from the project facts. JSON exposes `published_at`, `published_age_seconds`, `stale` and any normalized publication error code. The page shows `Usage N old, STALE` when an attempt is older than twice the ten-minute publication cadence or a document write/read failed. After a failed write or document read, that age is the retained document's age, not the failed attempt's age; the attempt time remains visible separately. An overdue publication is described as overdue, not failed. A failed write retains the last verified figures when available and exposes `history_write`; the cause stays under History status. A later healthy publication clears that state.
+History has a separate publication age from the project facts. JSON exposes `published_at`, `published_age_seconds`, `stale` and any normalized publication error code. The page shows `Usage N old, STALE` when an attempt is older than twice the ten-minute publication cadence or a document write/read or journal read fails (reporting `history_write` or `cache_read`). Failed publish attempts carry the last healthy publication time in `history_publish.verified_at` (omitted when no earlier healthy time is known) so the age and window end survive consecutive failed writes and server restarts. If `serve` has seen no healthy publication and the journal gives no healthy time (it is missing, unreadable, was set aside and rebuilt — including while that recovery pass still runs — or an older `watch` wrote a failed attempt without `verified_at`), serving anchors at the document's `source_time`, marked STALE (an unreadable document with no cached snapshot shows no figures). The failed attempt's time remains visible separately. An overdue publication is described as overdue, not failed. A failed write retains the last verified figures when available and exposes `history_write`; the cause stays under History status. A later healthy publication clears that state.
 
 Home JSON keeps bounded raw records, integer totals and allocated empty arrays.
 `decided[].reply_disposition` is `recorded` or `not_recorded` from the published
@@ -172,19 +188,49 @@ The default view fits each row to the terminal width and prints whole rows
 when piped. Use `--view inbox` or `--task ID` for the full card and copyable
 commands.
 
-The HTML uses one navigation tree as a desktop sidebar at 960 px and above.
-Narrow screens keep the compact bar and dismissible More menu. There is no
+The HTML uses one navigation tree as a desktop sidebar at 861 px and above.
+Narrow screens use the board menu. There is no
 Navigation control, and an old browser-local navigation choice has no effect.
-Every face keeps the Floor and Cost names. Teams sits in the main navigation;
-Floor sits under More. An index inside the Teams page lists each declared team,
+Machine faces keep their registered IDs. The HTML routes are New team, Inbox,
+Teams, Work, Rules, Health, and Usage; Floor and Cost remain machine-view IDs.
+An index inside the Teams page lists each admitted team,
 including closed teams with a managed resume. `/<token>/#team/<session>`
 selects one team on the protected page. Without JavaScript, every team article
 remains available through its index link. No tokenless path redirects to a
 token-bearing address. Print removes navigation and gives every view a
 full-width column.
 
+Work has Work, Done, and Retro panels. Done distinguishes Flow-shipped work
+from other completed, cancelled, and no-longer-tracked work, and preserves the
+existing evidence and commands in closed details. It shows the 25 most
+recently updated of N tasks when history exceeds that cap. Retro reads stored
+measured request and owner-wait facts from the previous seven days. Its
+schedule runs every Sunday at 06:30 in the owner's time zone, on the first
+production sync or board read after the slot. The first Sunday after a stored
+Monday slot is due. After an upgrade, the latest Sunday slot can be due at
+once, so a Retro and enabled mail can arrive immediately. Static HTML never
+runs the scheduler. Scheduled runs send owner mail only with
+`retro_mail: true`. The default is off. The authenticated **Run now** POST
+computes without sending mail and does not move the schedule anchor. A board
+without full owner-write authority, including a seat pin, agent environment,
+or failed owner guard, hides Run now and refuses its direct POST before the
+run starts. A held claim reports `a retro run is in progress`. In serve,
+corrupt schedule state and claims appear on Retro as sanitized errors. Sync
+logs them.
+
+Rules includes applied rule-written Tool permissions and their existing Forget
+commands. Pending permission questions remain in Inbox. Health orders its
+sections as Problems, Sources, and This Mac. Only the status projection's lead
+problems appear in Problems; partial source reads stay in Sources.
+
 The Team page also shows a read-only chart from the same team records and
-seat projection. One recorded coordinator sits above every open team.
+seat projection. A coop-exec session is admitted by an exact live current
+process record; all roster seats stay visible. A seat with no live record
+and no other seat evidence is `Not measured`; presence and hook activity
+still show as on other teams, but never admit a session. A Pi-only coop
+session has no admitting record. Unreadable exec evidence or unverified
+liveness keeps every readable team visible and adds a Teams warning that some
+coop teams may be missing. One recorded coordinator sits above every open team.
 Each team puts consultants beside its declared lead, with coders below in one
 column. A single lead card contains its team name. Every card reports confirmed,
 unconfirmed, or unreported permission-marker evidence; missing evidence says
@@ -195,13 +241,16 @@ The summary counts unique seats, waiting questions, running seats, and
 unreadable teams. Unreadable teams are excluded from the wait count and named;
 incomplete question reads use an at-least count with an explicit read note.
 The legend uses recorded state words, and orange connectors
-lead to waiting seats. Links use existing Floor seats and Inbox targets; an omitted Inbox row opens
+lead to waiting seats. Links use Inbox targets; an omitted Inbox row opens
 the Inbox view. Desktop Canvas places the same nested list in a fixed frame.
 Drag pans, and arrow keys pan when the frame itself has focus. Control or
 Command with the wheel and two-touch pinch zoom. Plus and minus zoom and zero
 fits on the focused frame. Buttons provide the same zoom and Fit actions plus
-Canvas and List. Focus reveals an off-screen card, and page replacement
-restores its frame position. Phone, print, and no-script views retain the list.
+Canvas and List. Desktop List is a flat server-rendered table of the
+coordinator, team agents, and non-team stations, with state, current owned
+work, last recorded activity, and filters. Team rows open the original article;
+non-team rows open their own server-rendered section in the side panel. Focus reveals an off-screen card, and page replacement restores its
+frame position. Phone, print, and no-script views retain the nested list.
 The chart adds no execution controls or another data read.
 Team panel behavior, interaction, accessibility, and fallbacks follow the
 [board product contract](../../internal/board/web/PRODUCT.md).
@@ -209,17 +258,94 @@ Team panel behavior, interaction, accessibility, and fallbacks follow the
 ## New team
 
 New team creates one AMQ session per team under the shared hub base:
-`<hub>/<team>`. It is available from the board page and from `--view newteam`
-when user-owned `~/.amq/board.json` configures `team.roots`. A project-file
-`team.roots` is refused because repository roots and launch authority do not
-belong to untrusted repository configuration. Add a legacy root from an
-unpinned owner terminal with `amq-board team roots add <path> --name NAME
---harness claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL
-[--default-coder ALIAS] [--base REF]`. The helper validates the canonical Git worktree
-root, appends `commands` to the launcher preference, and prints the lead model
-that New team uses. It preserves existing values and other roots, refuses
-invalid JSON and duplicate names or roots, and atomically updates only the
-user file. With no roots, New team prints this command form.
+`<hub>/<team>`. Its form sends schema-2 seats. The lead and every coder have
+independent harness and full-model choices. Lead and coder seats are available
+on claude, codex, agy, and pi when the repository configures their catalogs.
+Consultants remain available only through `amq team new`. The launcher choice
+comes from the repository's managed launcher preference. The form has no
+arbitrary executable, permission, or saved-default controls. Roots with the
+same canonical folder appear as one New team choice with their combined
+provider catalogs and managed launchers. Roots with different bases or one
+provider alias mapped to different models stay separate choices. A root joins
+the first compatible choice in file order. When a folder has several separate
+choices, `amq team new` requires `--repo <name>`; a saved action resumes its
+original repository. **Recent and detected** uses the
+authenticated `GET /<token>/folders` endpoint. A configured folder selects its
+merged repository by name, including through an older root alias. An unconfigured folder shows the
+existing `amq-board team roots add <path> ...` guidance and never adds a root.
+Browser paths are presentation-only and never enter the launch payload. Its
+JSON response has `path`, optional `parent`, `repositories`, `folders`, and
+`truncated`. Repository entries have `name`, `why`, optional `path`, `git`, and
+`used_at`. Folder entries have `name`, `path`, and `git`. Refused or unprobed
+roots omit `path` and `git` rather than exposing a path or claiming Git status.
+
+The endpoint requires the separate write token, lists folders only, and does
+not scan the disk for repositories. Typed paths stay under the owner home;
+hidden paths, `..`, outside paths, and escaping symlinks are refused. Internal
+symlinks must be relative. At 200 entries it reports `more folders not shown`
+without claiming an alphabetical prefix. Static HTML never calls the endpoint.
+
+It is available from the board page and from `--view newteam` when user-owned
+`~/.amq/board.json` configures `team.roots`. A project-file `team.roots` is
+refused because repository roots and launch authority do not belong to
+untrusted repository configuration. Add a root from an unpinned owner terminal
+with `amq-board team roots add <path> --name NAME --harness PROVIDER
+[--harness PROVIDER ...] --launcher LAUNCHER --model ALIAS=MODEL [--model
+HARNESS:ALIAS=MODEL ...] [--default-coder ALIAS] [--base REF]`. The first
+provider is the legacy primary. Later providers use `harness_models`; agy is
+valid only as an additional provider. Unqualified model aliases belong to the
+first provider. With no `--harness`, the command lists installed claude, codex,
+agy, and pi executables and prints a complete two-provider example.
+
+The helper validates the canonical Git worktree root, appends `commands` to the
+launcher preference, and prints the lead model that New team uses. Repeating
+it with the same name and path merges new providers and launchers in argument
+order without duplicates and prints `Updated team repository`. Equal existing
+values are no-ops. Conflicting model aliases, `--base`, or `--default-coder`
+are refused without changing the file. The helper preserves unknown fields and
+other roots, refuses invalid JSON and different duplicate names or roots, and
+atomically updates only the user file. With no roots, New team prints the
+single-provider command form. The `--view newteam --json` schema adds an
+`aliases` list to each repository so saved drafts can resolve older root names.
+Its `repositories` array combines compatible same-folder roots; roots with
+different bases or conflicting provider aliases stay separate choices.
+
+`amq team new` and `amq team defaults` are not supported on Windows because
+native Windows terminal supervision is not a contract; see
+[#891](https://github.com/avivsinai/agent-message-queue/issues/891).
+
+`amq team defaults` saves owner-only lead, coder, consultant, and launcher
+defaults in `~/.amq/team-defaults.json`. `amq team new` resolves the current
+configured Git worktree, prints one schema-2 launch preview, and asks for Enter
+once before creation. `--dry-run` stops without writes and `--plan` prints the
+preview as JSON. Scripted creation uses `--yes --trust sha256:<TrustToken>`.
+The token covers the versioned trust question, plan, executable, wrapper,
+reviewer, and terminal-only trust facts. The question binds the session,
+project, and required-action choices, not the internal subject digest whose
+session identity exists only after session create. `--mission -` requires that
+form because interactive confirmation owns stdin. After confirmation, Ctrl-C
+and SIGHUP stay active until launch commit. After commit, they are ignored
+until the stated deadline while Mission delivery finishes. `--action-id`
+resumes a saved action and `--choice ITEM=OPTION` answers a launch choice.
+Resume fills the default mission; a custom mission must be given again with
+`--mission` before any write. Both commands use the matching `amq-board`
+sibling and owner proof.
+
+A schema-2 `consultant` row declares an advice seat through the existing launch
+`consultants` field. `amq team new --consultant harness:full-model-id` adds
+one; repeat the flag for more. Explicit flags replace saved consultant rows in
+flag order. `--consultant none` clears them. Coder flags change only coder
+rows. Requests and launches use canonical order: lead, consultants, then
+coders. Other request orders are refused. Each consultant runs in the project
+root without a worktree. The preview states `Consultant: the lead is instructed
+to request advice only; the consultant can still edit files in <root>.` The
+lead sends design questions over AMQ and treats answers as advice, not
+approvals. Mission goes only to the lead. Team records keep consultant and
+coder seats in canonical order. Consultant seats have `role: "consultant"`; a
+consultant is never a coder. Schema-1 browser actions are unchanged. The New
+team form has no consultant control. Browser Preview and Start refuse
+consultant rows with `the New team form cannot add consultants; use amq team
+new --consultant`.
 
 Setup makes the selected project's `.amqrc` resolve `root=<hub>/<team>`,
 `base_root=<hub>`, and `session_name=<team>` through the project AMQ route.
@@ -228,14 +354,16 @@ Each root entry has `name`, absolute `project_root`, optional `base`,
 `default_coders`, optional `harness_models`, and `launcher_preference`.
 `harness_models` maps additional schema-2 harness names to their own alias and
 full-model maps. An invalid catalog prints one warning and is ignored without
-dropping the root. Agy roots are available only to schema-2 planning, whose
-writer is gated off this release; the legacy roots helper and schema-1 browser
-creation refuse agy, and schema-1 New team views omit those roots. Saved-action
-recovery reads its own plan, not the current
-roots. A schema-2 launcher choice must already be in the root's
-`launcher_preference`; the choice moves first and the remaining configured
-order stays as fallback. The Claude lead model is
-`claude-opus-5-5`. Each coder receives a board-derived, project-relative
+dropping the root. Agy roots are available to schema-2 planning and creation.
+The roots helper accepts agy only in `harness_models`, not as the legacy
+primary. Schema-1 browser creation refuses agy. The schema-2 New team form
+offers agy roots and per-seat agy catalogs. Saved-action recovery
+reads its own plan, not the current roots. A schema-2 launcher choice must
+already be in the root's `launcher_preference`; the choice moves first and the
+remaining configured order stays as fallback. The CLI's Claude lead default is
+`claude-opus-5-5`. The browser selects that default only when the root catalog
+contains it; otherwise it selects no model and requires an explicit choice.
+Each coder receives a board-derived, project-relative
 `.worktrees/<team>-coder-N` declaration. Creation is detached at the prepared
 commit. Reuse preserves registered work, branches, and uncommitted files. The
 lead remains at the selected project root; New team does not create its own
@@ -243,30 +371,40 @@ lead worktree.
 
 Configure at least one launcher per repository. Setup picks the first
 configured available managed launcher. `commands` alone is refused. Up to six
-coders are admitted. Name and Mission are required; Mission is limited to 4000
-characters. The browser sends only these owner choices and model aliases,
-never project paths, worktree paths, a roster, arbitrary harness arguments,
-or trust digests. It uses the existing authenticated `/actions` endpoint.
-Entry calls `internal/ownerproof.GuardWrite` on both the base and the new
-session root before any lookup, reservation, or write. A marked agent session
-or conflicting root pin gets HTTP 403 before mutation.
+coder and consultant seats are admitted. Name and Mission are required; Mission
+is limited to 4000 characters. The browser sends only these owner choices and
+full model IDs, never project paths, worktree paths, a roster, arbitrary
+harness arguments, or trust decisions. Preview and Start use the existing
+authenticated `/actions` endpoint. Entry calls `internal/ownerproof.GuardWrite`
+on both the base and the new session root before any lookup, reservation, or
+write. A marked agent session or conflicting root pin gets HTTP 403 before
+mutation.
 
-One Start confirms setup and the exact initial launch trust subject. Before
+Check and start prepares a read-only Preview. The form displays the returned
+project root, launcher, handles, models, executable identities, complete argv,
+worktrees, wrappers, reviewers, terminal-only facts, and computed authority
+without computing them. Start this team sends the exact confirmation envelope.
+A passkey is required when the prepared facts require one. A schema-2 team
+starts only with exact preview trust: the confirmed browser Start described
+above (signed when its facts require a passkey), or `amq team new`. Tabs opened
+from an earlier release can still send schema-1 requests to the unchanged
+server route. Any other schema-2 request refuses before reservation, and a
+saved schema-2 action refuses to continue; only `amq team new --action-id <id>`
+resumes it, and a custom mission is given again with `--mission`. Before
 reserving the action, a read-only setup preview validates the project `.amqrc`
 root and an available managed launcher. An open, closed, or unreadable Team
 record with the requested name also refuses Start. A refusal reserves no action
 and creates no child session. The server then creates the session, previews and
-applies its own fleet through
-`amq setup`, then uses the typed launch Prepare/Apply API. The declaration and
-prepared request both enable `recover_exited_seats`, so new board seats record
-holder and conversation evidence for later in-place recovery on tmux, Ghostty
-and Rex. Cmux seats use `amq launch seat replace`. A saved team
-action keeps its original recovery choice when it resumes. An existing
-declaration without the key keeps recovery off; adding the key opts in with one
-trust confirmation per session. An existing declaration for another team is
-preserved and refused. A different prepared
-subject also stops the existing choice before Apply. Only a real stale,
-rebind, capability, or other native launch decision adds a second
+applies its own fleet through `amq setup`, then uses the typed launch
+Prepare/Apply API. The declaration and prepared request both enable
+`recover_exited_seats`, so new board seats record holder and conversation
+evidence for later in-place recovery on tmux, Ghostty and Rex. Cmux seats use
+`amq launch seat replace`. A saved team action keeps its original recovery
+choice when it resumes. An existing declaration without the key keeps recovery
+off; adding the key opts in with one trust confirmation per session. An
+existing declaration for another team is preserved and refused. A different
+prepared subject also stops the existing choice before Apply. Only a real
+stale, rebind, capability, or other native launch decision adds a second
 confirmation, with the required action ID and its allowed choices.
 
 After committed launch, the owner handle `user` sends Mission once directly
@@ -326,12 +464,13 @@ without creating seats or resending Mission. Inspect the exact session, setup,
 launch journal, outbox, and owner-action record before recovering an
 indeterminate action.
 
-Continue a saved, non-inflight stage by sending the exact original payload with
-the same action ID. A new ID does not continue the attempt: once
-`<hub>/<team>` exists, it is refused as an existing team. Before Mission starts,
-the result names the failed step but has no lead-thread command because that
-thread does not exist yet. `check_thread` appears for launch compensation and
-for `mission-sending` and later stages.
+Continue a saved, non-inflight schema-1 stage by sending the exact original
+payload with the same action ID. Only `amq team new --action-id <id>` continues
+a saved schema-2 action; a resend of its payload refuses. A new ID does not
+continue the attempt: once `<hub>/<team>` exists, it is refused as an existing
+team. Before Mission starts, the result names the failed step but has no
+lead-thread command because that thread does not exist yet. `check_thread`
+appears for launch compensation and for `mission-sending` and later stages.
 
 For an abandoned attempt, first prove that launch Apply and Mission did not
 commit. Then remove the child `<hub>/<team>` (which includes
@@ -407,11 +546,22 @@ write-token, Host and Origin checks, then revalidates the open phase, exact
 action digest, which covers the request and binding, and exact option number
 before one exclusive answer create.
 Permission Deny takes two clicks. Permission Allow and every one-way answer
-are refused without a file until signed owner approval is available. "Answer
-in terminal" writes nothing. A corrupt request, answer or resolution is
-terminal-only and does not hide other dialogs. Board models omit tool input,
-private roots and raw request digests; permission cards show only fixed text and
-Deny. Mirrored posts show a fixed Board outcome without answer text.
+are refused without a file until signed owner approval is available. A
+terminal-channel gated permission can use `Allow once` with the passkey
+challenge and Undo hold. Its proof binds the exact request, tool call, dialog,
+request body and selected option before `RecordBoardApproval` writes owner
+evidence. The write-token page shows the tool name and full unredacted
+request text before the passkey prompt. Signed Allow requires complete,
+untruncated printable ASCII plus newlines. Redacted or otherwise ineligible
+text keeps Allow terminal-only. External approval
+keeps its owner-key signed Buzz reply, and
+permission-learning writes keep their separate passkey digest domain. "Answer
+in terminal" writes nothing. If answer publication fails after state
+recording, the state rolls back but any written dialog answer files remain;
+only the terminal can answer that dialog. A corrupt request, answer or
+resolution is terminal-only and does not hide other dialogs. Board models omit tool input,
+private roots and raw request digests. Mirrored posts show a fixed Board
+outcome without answer text.
 
 Dialog cards use the same verified native membership as tool approvals. An
 unreadable dialog directory adds an incomplete-reading notice instead of
@@ -512,11 +662,18 @@ Set `answer_hold` to `0s` to send at once. Values above `10m` are refused.
 
 Permission-learning cards keep the generic answer action refused. `Keep
 blocked` takes two clicks on the same live card, records board proof, and
-closes the question. Board and terminal write proof has a released reader,
-but the local writer gate keeps Remember-and-write controls hidden and
-refused. When that gate opens, board write uses passkey signoff with a
-separate action-specific digest and the same fixed 15-second server Undo
-hold; it does not use `answer_hold` or pagehide delivery.
+closes the question. `Remember and write user rule` uses passkey signoff with
+a separate action-specific digest and the same fixed 15-second server Undo
+hold; it does not use `answer_hold` or pagehide delivery. The digest binds the
+question, exact rule, settings path, link route, and file identity. An apply
+failure leaves the question open; fix settings and confirm again to retry.
+If a settings replacement blocks that retry, `Keep blocked` replaces the
+unapplied write and closes the question. An applied write cannot be replaced.
+If write intent exists or the rule may already be present, Block refuses and
+asks for passkey retry. Board passkey retry completes the same question and
+rule from any device, including a phone-recorded pending write. A mid-apply
+crash followed by an editor-style replace still needs a manual settings fix.
+Retry finishes only apply and close. The terminal keeps Block only.
 
 `Answered (last 12h)` follows the work list: each row repeats the
 question, the chosen words and time, and the drained-receipt evidence
@@ -588,8 +745,7 @@ count, oldest age and the `amq drain` command. Mail is not an item.
 
 ## Decisions
 
-Open **More → Decisions** for the read-only history, or run
-`amq-board --view decisions`.
+Run `amq-board --view decisions` for the read-only history.
 
 Decisions lists retained `kind: decision` records, including two-way
 and one-way records that are not eligible for the Inbox window. It excludes
@@ -693,9 +849,10 @@ generation-bound pi-bridge `doorbell_delivery` evidence, the Floor row shows
 `queued behind current turn`, `claimed, start unobserved`, or
 `doorbell turn running` with the measured age source (`enqueued`,
 `oldest unread`, `started`, or `last updated`) and a read-only `amq wake check` inspection
-action for named sessions; an otherwise quiet seat with a proven `queued` or
-`turn_running` doorbell is not offered for idle work, while dialog,
-model-error, and limit states retain their precedence.
+action for named sessions. A `held` delivery shows its cause and remedy with
+the oldest unread age; it is not active delivery work. An otherwise quiet seat
+with a proven `queued` or `turn_running` doorbell is not offered for idle work,
+while dialog, model-error, and limit states retain their precedence.
 
 ## Team
 
@@ -813,15 +970,17 @@ different observation shows `<declared> requested · running <observed>`. An
 observation without a declaration is plain, and neither keeps the existing
 empty presentation. Usage-off views show plain declarations because no
 observation will arrive. Each value and the observation detail are trimmed,
-cleaned, and capped at 80 runes with an ellipsis. JSON keeps the separate raw `model` and `observed_model`
-fields without a derived display duplicate. If a team record is unreadable,
+cleaned, and capped at 80 runes with an ellipsis. JSON keeps the separate raw
+`model` and `observed_model` fields. Team chart nodes also carry the optional
+`model_label`, the same display label the page shows; `model` there stays the
+declaration only. If a team record is unreadable,
 roster models stay plain and the face explains that declaration status is
 unavailable.
 
 With authenticated browser write authority, a coder's row in Team → Agents
 offers `Change model`. Unknown roles, coordinators, leads and teams without one
 declared lead have no controls. The narrow-card layout stacks the selector and
-its `Ask to set the model` button without dropping access on a phone.
+its `Change model` button without dropping access on a phone.
 
 A declared coder row also offers `Ask to remove <handle>`. This sends a fixed
 question to the current team lead. The lead must stop the seat and confirm in
@@ -846,36 +1005,56 @@ only aliases declared in the same team. Owner prose and arbitrary metadata
 are refused. If there is no alternate, the panel points to the team's launch
 declaration. Another model alias can be added to the declaration in the
 project's `.amq/launch.json`. The action rechecks the exact
-coder, session, current alias and one declared lead, then rechecks both coder
-and lead in the exact queue root's live roster and identity records before reserving
-an action. An open team record supplies the displayed current alias through
+coder, session, current alias, declared choices and launch generation, then
+rechecks the coder in the exact queue root's live roster before reserving an
+action. The legacy lead-question action also rechecks the live team lead. An
+open team record supplies the displayed current alias through
 `team.ModelAt`; launch identity aliases remain the fallback when no record
 applies. A missing, closed or changed declaration refuses with HTTP 409 before
 a journal reservation exists.
 
-The action updates only that seat's `Seat.Model` through `team.EnsureRecord`,
-which appends the change to `team.ModelAt` history. The old model remains in
-force before the change time. Clearing a model is not offered. A known local
-write failure saves a terminal refusal, not an indeterminate delivery. The
-action then sends one lead question with literal stdin and a fixed action-ID
-marker. It does not restart the seat or change the running provider.
+The action runs one `amq launch seat replace --root <session-root> --handle <handle> --model <alias> --keep-conversation --stop --wait 15s --if-generation <generation> --json`.
+It does not send the lead a model-change question. A model-only edit inherits
+an exact trust record for the current declaration; any other declaration
+change still needs trust confirmation in a terminal. After a confirmed
+replacement, or after the live execution ticket confirms that the model
+already runs, the action updates only that seat's `Seat.Model` through
+`team.EnsureRecord`, which appends the change to `team.ModelAt` history. The
+old model remains in force before the change time. Clearing a model is not
+offered. A definite refusal leaves the team record unchanged. If the seat is
+using the new model but the team record update failed, the action stays
+indeterminate and never retries blindly.
 
-A matching saved outbox report shows `Requested <alias> from <lead>`; a replay
-does not send another question. If the declaration is already in history but
-the journal is pending, an identical retry reads the exact local thread. The
-matching action marker completes the saved result without a new history entry
-or message. If its history ends at the target and no matching marker exists,
-retry sends only the missing notification. Other pending states remain unknown;
-there is no blind duplicate execution. A declaration change is not proof that
-the provider's reported model IDs changed.
+A live Pi seat uses the existing native conditional stop: exact generation,
+idle TUI, empty editor, no extension prompt, and a fresh recheck immediately
+before shutdown. A wake that starts a turn returns `seat_busy_in_turn` without
+stopping Pi. An external inject-via wake refuses before shutdown. The
+replacement also requires a dead old pane and stale old-holder leases before
+it resumes the saved conversation. Every failure after a proven stop keeps its
+specific reason and stays indeterminate. Only allowlisted refusals before the
+native stop are definite. A live, acknowledged ticket for the requested model
+updates the team record without another stop. Other live providers and live
+holders in terminal tabs keep their existing refusals; exited supported seats
+use the ordinary exact-ID resume path.
 
-The owner's durable journal preserves the request fingerprint and checked
-scope, never owner prose. Changed reuse of an action ID is refused.
-Pending or ambiguous delivery shows `Result unknown; inspect saved thread`.
-Its saved status shows `Answer arrives in thread <thread>` with only the AMQ
-thread ID, never a local command or base-root path. Corrupt journal state
-disables new requests and reports that model requests were not read. Static
-HTML has no model-change forms or execution authority.
+A committed result shows `Replaced with <alias>; conversation resumed`; an
+identical replay does not run the command again. A definite refusal also
+replays without another command when its exact action ID is retried. The
+browser clears that ID after showing the refusal, so the next click starts a
+new attempt. A pending or ambiguous replacement keeps its ID, stays
+indeterminate and never retries blindly. A declaration change is not proof
+that the provider's reported model IDs changed.
+
+The owner's durable journal preserves the request fingerprint, checked scope,
+and replacement payload, never owner prose. Changed reuse of an action ID is
+refused. Pending or ambiguous replacement shows `Result unknown. ` plus the
+reason, which names the seat and replacement journal. Legacy
+`model.change.request` journals remain readable and retain their original
+lead-question behavior. Released readers
+ignore replacement records because they use the existing generic payload with
+no legacy `model_change` field. Corrupt journal state disables new requests
+and reports that model requests were not read. Static HTML has no model-change
+forms or execution authority.
 
 ## Cost
 
@@ -940,7 +1119,25 @@ entry, a later entry with a match already listed, or a family without a
 name and fallback logs a warning and is ignored.
 
 Cost is shown per model and per seat over 7 d, with a 5 h and 7 d row
-each. On a seat with two account kinds, money, shares and medians stay
+each. Every usage row keeps total `cache_write` intact and exposes its
+recorded lifetime split through seven optional JSON fields:
+`cache_write_5m` (explicitly recorded 5-minute cache writes),
+`cache_write_1h` (explicitly recorded 1-hour cache writes),
+`cache_write_unknown_ttl` (cache writes whose lifetime was not recorded),
+`cache_write_5m_list_price_usd`, `cache_write_1h_list_price_usd`
+(independent table list-price costs for the explicit 5m and 1h subsets),
+`cache_write_5m_unpriced_tokens`, and `cache_write_1h_unpriced_tokens`.
+An absent token key means zero. An absent `_list_price_usd` key means that
+bucket has no table price, and its tokens are counted in the matching
+`_unpriced_tokens` field. Unknown-TTL writes include Codex transcripts,
+legacy snapshots, and the non-1h remainder of pi records that report only
+`cacheWrite1h`, so `cache_write_5m + cache_write_1h +
+cache_write_unknown_ttl` always equals `cache_write` on counted rows. The
+Usage text view prints a `cache writes by seat` line beside the seat cost
+block, the Cost web table renders a `Cache writes (5m / 1h)` column, and
+seat tooltips show the token split beside total cache writes without
+folding cache reads into `fresh` or altering recorded provider costs.
+On a seat with two account kinds, money, shares and medians stay
 within a kind or are withheld when attribution is not established. Each model has a trailing row per billing kind. Shared models keep
 subscription estimates, metered amounts, internal tokens and unknown-kind
 estimates separate. Inactive cap facts remain on account detail
@@ -1067,7 +1264,7 @@ path. The folded Inbox retains the same unresolved records for action.
 
 ## Standing orders
 
-Open **More → Standing orders** on the live board to add, withdraw or change
+Open **Rules** on the live board to add, withdraw or change
 an active order. An order can address all project seats, one role, or one
 session. Text, JSON and HTML show the audience; legacy orders remain
 project-wide. Scope controls delivery, not authorization. Read the same orders
@@ -1089,58 +1286,22 @@ and managed-launch role. This read uses the canonical base records, so a seat
 created after an order also receives it at startup. Notices and the SessionStart
 list are advisory context; agents decide how to act on the orders.
 
-## Projects
+## Work dispatch controls
 
-Open **More → Projects** for read-only project cards with areas, piece chips,
-lead lanes, tasks, and exact team joins. Piece chips link to a published PR URL
-when one exists. Team tags link only when the Team view exists.
-
-Use `amq-board --view projects` for source-shaped text, or add `--json`
-for the typed record set. The command does not mutate project records.
-
-The companion stores records beside the board's **base root** in
-`extensions/projects`. The board does not infer these projects from tasks,
-mail, routing, or session names. Records include title, status, lead lane,
-optional order, recorded state, areas, pieces, PRs, waits, tasks, and
-`updated_at` normalized to UTC. Projects sort by order, then key. Piece array
-order is retained. Separate team records join through `repo_key == repo`.
-
-The machine view supplies `schema_version`, `state`, `state_labels`,
-`projects`, `teams`, `teams_recorded`, and `error_codes` under its `projects`
-field. Healthy reads allocate their record arrays, including empty ones. An
-absent optional directory is `empty`; a complete directory with no records is
-`ready`. Record-local failures retain their key and a stable error code beside
-healthy records. Readiness errors never expose raw filesystem errors or paths,
-and do not remove facts from other views. See [Layer extension surfaces](../../docs/adr-layer-extensions.md#projects-companion-data)
-for the v1 storage and validation contract.
-
-## Roadmap
-
-Open **More → Roadmap** for a separate table of project areas and pieces by
-state. Each project area is one row. Its columns are `Done`, `PR open`,
-`Being built`, `Waiting on you`, `Not started`, then `Failed` and any other
-in-use piece state. Piece order is preserved within a cell, with waits or the
-newest PR ref below the title.
-
-Use `amq-board --view roadmap` for text or add `--json` for the same typed
-record set. The table scrolls horizontally when a small viewport needs it.
-It shows no live, staging or release batch.
-
-On a live served page (`amq-board serve`), both **Roadmap** and **Projects**
-also show ready and in-progress beads with owner dispatch controls: **Assign**
-(roster seat picker and optional brief), **Move** (seat and reason), and
-**Finish** (PR number or disposition and reason). A ready bead with a closed
-assignment offers **Reopen** in the session that holds its history. Move and
-Finish pass the opener ID shown by the board as `--expect`. A partial move
-resumes against its predecessor. Each control runs the allowlisted
-`amq dispatch assign|move|finish` command as `--me user` with no shell through
-the shared owner-action runner and displays any typed refusal verbatim. AMQ's
-`dispatch` authority rules remain the sole authority; static exports stay
-read-only.
+On a live served page (`amq-board serve`), **Work** shows ready and in-progress
+beads with owner dispatch controls: **Assign** (roster seat picker and optional
+brief), **Move** (seat and reason), and **Finish** (PR number or disposition
+and reason). A ready bead with a closed assignment offers **Reopen** in the
+session that holds its history. Move and Finish pass the opener ID shown by the
+board as `--expect`. A partial move resumes against its predecessor. Each
+control runs the allowlisted `amq dispatch assign|move|finish` command as
+`--me user` with no shell through the shared owner-action runner and displays
+any typed refusal verbatim. AMQ's `dispatch` authority rules remain the sole
+authority; static exports stay read-only.
 
 ## Models
 
-Open **More → Models** to compare delivered-task quality and cost by model,
+Open **Usage → Models** to compare delivered-task quality and cost by model,
 team and task size for the report's window. The table shows first-pass rate,
 mean rework rounds, takeover rate, escapes, false done, and cost per accepted
 task. `tasks.delivered` is the delivery cohort; `tasks.awaiting_review` counts
@@ -1454,10 +1615,18 @@ Each recipient sees the observer's original problem read, with the seat
 addressed directly about its ready card. The observer receives no notice copy.
 
 Set `daily_digest` to a host-local `HH:MM` time and start the existing watch
-with `--notify` and `--as`, for example `daily_digest: "06:30"` with
-`amq-board sync --watch --notify lead --as observer`. The unset default is off.
-One-shot sync ignores the key. A watch with a digest time but no recipient pair
-logs that the digest is off and keeps running. After a successful floor pass at
+with `--as`, for example `daily_digest: "06:30"` with
+`amq-board sync --watch --session review --as observer`. With no `--notify`,
+the unique published seat whose role is `coordinator` receives the digest in
+its named session. Inferred routing requires a named observer session; from
+the base session, use `--session <name>` or pass `--notify <handle>` registered
+there. The watch evaluates a due digest's floor without sending floor notices. An explicit
+`--notify lead --as observer` keeps floor notices and sends both those notices
+and the digest to `lead`. The unset default is off. One-shot sync ignores the
+key. A watch with a digest time but no observer logs that the digest is off and
+keeps running. A missing, ambiguous, stale, or degraded inferred route refuses
+the digest with `keep the board fresh, or pass --notify <handle>`; it never guesses a recipient.
+After a successful floor pass at
 or after that time, the watch sends one normal-priority wake `status` named
 `Daily owner digest YYYY-MM-DD`. A restarted watch catches up later that day.
 The first pass at or after the time decides: a healthy result marks that day
@@ -1465,12 +1634,20 @@ done in memory, so a later problem does not produce a late morning digest; a
 restart evaluates once again. A skipped local time can fire before its nominal
 wall time. A doubled local time sends once.
 The sent message is the dedupe record: before sending, the watch reads only
-same-day timestamped observer outbox files for the day label and exact
-recipient set. A restart therefore sends no duplicate. The observer outbox copy
+same-day timestamped observer outbox files for the day label. Inferred routes
+dedupe on that label even if the coordinator changes; explicit `--notify` routes
+also require the exact recipient set. A restart therefore sends no duplicate.
+The check reads the current observer session's outbox: moving a watch to
+another session on the same day can send a second digest. The observer outbox copy
 is written after delivery, so a crash after delivery and before that copy is
 written can send that day's digest once more. A healthy floor sends nothing. Sent, healthy, already-sent, and failed decisions
 are logged; a failed send retries on a later pass, with the same failure logged
-at most once per day. The digest's own decision line is logged once per day per
+at most once per day. `amq-board service install --json` reports a
+`daily_digest` object. A resolved route has `recipients`, an optional `session`,
+and `source` (`flag` or `published_role`). An unresolved route has an `error`
+with the reason; install still installs the service and text output reports the
+same unresolved reason. The digest's own decision line names the resolved
+recipient and source and is logged once per day per
 decision; the runner's own error line can still appear on each attempt.
 
 The digest uses the existing check output once. Its complete kind table is:
@@ -1775,7 +1952,7 @@ open audit or quality-loop question suppresses proposal. A completed,
 answered, or declined batch retains a seven-day cooldown; expiry drops the
 declined state and selects remaining findings normally.
 
-Run it every two weeks or after a bad day. The lead takes the worst
+Run it weekly with `--since 7d`, or after a bad day. The lead takes the worst
 number and assigns one fix to an owner. A rule nobody needed in the
 period is a candidate for removal.
 
@@ -1853,8 +2030,8 @@ its timestamp must be strictly before the review. Unknown or conflicting
 candidates contribute no commit. Conflicting verdicts increment
 `verdict_conflicts` and none of the three verdict buckets.
 
-Reviewer model attribution uses `Snapshot.ModelAt` at the latest review's UTC
-timestamp. Never substitute the worker's finding metadata. `unknown` counts
+Reviewer model attribution resolves the reviewer's model at the latest review's
+UTC timestamp. Never substitute the worker's finding metadata. `unknown` counts
 unknown reviewer attribution; `declared_unconfirmed` remains a separate
 counter. Model identity belongs to the latest review; counts are not
 partitioned by model or presented as a model-quality score.
@@ -2012,7 +2189,8 @@ Native acquisition does not use model inference.
 Configuration uses `~/.amq/board.json` and `.amq/board.json`. Settings
 include `sources`, `humans`, `forges`, `providers`, `liveness_window`,
 `stale_after`, `ready_grace` (default `15m`), `dialog_wait` (default
-`3m`), `shipped_window` (default `7d`), `owner_question_reminder` (default
+`3m`), `shipped_window` (default `7d`), `retro_mail` (default `false`),
+`owner_question_reminder` (default
 unset), `answer_hold` (default `15s`,
 `0s` sends at once), `obligation_max_age` (default 14 d),
 `decided_window` (default 24 h), and user-only
@@ -2020,19 +2198,23 @@ unset), `answer_hold` (default `15s`,
 the last good value. Source identity is restart-only. Usage
 collection can be disabled with `{"usage":{"enabled":false}}`.
 
-The user-only `title` and `appearance` keys control the visible page name and
-default theme. For example, `{"title":"Team board","appearance":"light"}`
-shows that title and uses light mode when the browser has no saved Appearance
-choice. `appearance` accepts `light`, `dark`, or `system`; a saved browser
-choice still wins. The title changes no project identity or route.
+The user-only `title` key controls the visible page name without changing
+project identity or routes. The board uses one light theme and has no saved
+theme choice.
 
 The optional `pages` and `landing_view` keys control the view registry. For example,
-`{"pages":["home","decisions","inbox"],"landing_view":"home"}`
+`{"pages":["inbox","flow","orders"],"landing_view":"inbox"}`
 renders only those three HTML pages, in that flat navigation order, and
-lands on Home. Every listed HTML page is primary, even when it normally sits
-under More. `landing_view` must name a listed HTML view. The old `nav_layout`
-key remains valid but is deprecated and has no effect: desktop always uses the
-sidebar, while narrow screens keep the compact layout.
+lands on Inbox. `landing_view` must name a listed HTML view. The `nav_layout`
+key is ignored as an unknown key, with no warning or stored behavior. Retired
+`pages` and `landing_view` IDs migrate silently while reading.
+`amq-board team roots add` writes the current IDs to the user file and prints
+one line when it changes them: `home`,
+`decisions`, and `requests` become `inbox`; `coders` and `floor` become `team`;
+`projects`, `roadmap`, and `history` become `flow`; `instructions` becomes
+`orders`; `models` becomes `cost`; `sources` becomes `status`. Duplicate mapped IDs are removed in their original
+order. Desktop always uses the sidebar, while narrow screens keep the compact
+layout.
 `pages` accepts only IDs with an HTML page. Unknown, duplicate, empty, or
 CLI-only IDs are refused with a key-specific warning. The page emits no
 links to unrendered sections. `pages` is a display and navigation filter,
@@ -2065,19 +2247,11 @@ raw list ID or Codex alias with a raw goal namespace reports `task not found`
 from `--task`. A retired unsalted public alias reports the exact `amq-board
 catalogue` command for finding its current keyed form. Use the
 `task-...` card ID or the new public alias printed by the board. Without these keys, the
-registry and Inbox landing stay unchanged. With `pages` set, Inbox, Requests,
-Decisions, and Standing orders show their waiting, open, total, and active
-counts in the navigation. Every configured page has an icon, and the
-Appearance control sits in a collapsed Settings item below the page list.
-Desktop sidebars use a sticky full-height tinted column. The page list
-scrolls without moving the static Owner footer. The display title or project
-name is the main sidebar title and wraps instead of truncating; AMQ
-is its small product label. Snapshot status sits inside the column, Settings stays above Owner, and
-rows have end-aligned counts. The stale banner stays full width above both
-columns, and the sidebar uses the remaining viewport height.
-Home omits text that names an unlisted Floor view. A view can provide one of
-the named `nav-new-team` or `nav-teams` template hooks; these templates
-render nothing until such a view is registered.
+registry and Inbox landing stay unchanged. Navigation groups are New team,
+Needs you (Inbox), Your teams (Teams, Work, Rules), and This Mac (Health,
+Usage). Inbox and Teams show their real waiting or needs-a-look counts. The
+sidebar uses a sticky full-height column on desktop and a native menu on narrow
+screens. The quiet header shows publication freshness and update failures.
 
 Codex plan limits use its installed app-server interface and the
 existing bounded collector cache; Claude Code, pi and agy publish no
@@ -2095,11 +2269,10 @@ tokenless `/loopback-proof` nonce challenge and a static help page at the bare
 except for the same-port localhost and 127.0.0.1 aliases. Existing
 `http://127.0.0.1:<port>` pages keep ordinary actions with their matching Host
 and Origin; signoff routes require localhost. The page opens on
-Inbox; primary views are Inbox, Home, Flow, Teams and Cost, with Decisions,
-Coders, Floor, Models, Requests, Standing orders, History and Sources under More. Home summarizes the first owner items,
-decisions made without the owner, Flow stages and Floor states, with links
-to those full views. Every figure comes from
-the published usage view. The page shows publication freshness and
+Inbox. Its seven HTML routes are New team, Inbox, Teams, Work, Rules, Health,
+and Usage. Work contains the board, dispatch actions, and Done. Rules contains
+standing rules and owner instructions. Usage contains
+cost and model outcomes. Every figure comes from the published model. The page shows publication freshness and
 each source not fully read. An unanswered copy action falls back to a
 selectable command field. The live page polls `pane.json` every
 15 seconds and applies a newer publication or confirmed read-clock
@@ -2107,19 +2280,17 @@ projection in place when the page is idle. It keeps the current view,
 drafts, delivery state, focus and scroll position. Replacement waits for
 armed or held answers, running actions, focused controls, open dialogs,
 dirty inputs, selections and recent pointer, wheel or keyboard activity.
-A deferred publication leaves an Update button and applies after the
-interaction ends. A hidden tab keeps only the newest publication and
+A deferred publication waits and applies after the interaction ends. A hidden tab keeps only the newest publication and
 applies it when visible. Visible changes use at most one polite
-announcement per minute. Refresh drops a source request in the watch's store; automatic
-updates add no source reads. A failed poll keeps the existing snapshot
-with a visible source error.
+announcement per minute. Try again performs the same normal bounded read as
+automatic polling and adds no source read. A failed poll keeps the existing
+snapshot with a visible source error.
 
-Every page is one `ViewSpec`: a model projection, a named
-`web/views/<id>.html` template, a text writer, and JSON fields. Home shares
-that list for HTML, text and `--view home [--json]`. Its projection reads the
-same published model as the other views; it acquires no source and has no
-separate poll. The server renders every partial into the page, so Update
-replaces Home with every other section.
+Every view is one `ViewSpec`: a model projection, a text writer, and JSON
+fields. HTML views also name a `web/views/<id>.html` template. CLI-only views
+keep their text and JSON faces without an HTML section. Projections read the
+same published model and acquire no source. The server renders every HTML
+partial into the page, so an update replaces every section together.
 
 In the served Inbox, choosing an option or opening "Answer in your
 own words" sends up to 64 KiB as `user` through a per-start token. When
@@ -2200,7 +2371,7 @@ multiple published leads disable the handoff; the board does not guess.
 Confirmed Close and Resume, or a publication outside the waiting state, clear
 the stored close-request wait before the next team generation.
 
-Resume uses `amq session resume NAME --json` for a closed session only after
+Resume uses `amq launch --session NAME --resume-only --json` for a closed session only after
 every configured non-human seat has a ready saved launch conversation, and
 requires every returned conversation disposition to be `resumed`. An eligible
 previous-boot launch instead uses `amq launch resume --session NAME
@@ -2215,7 +2386,7 @@ retried automatically; the page tells the owner to inspect the selected
 session's state.
 
 Each owner-action attempt (`send.handle` on Floor, and `dispatch.assign`, `dispatch.reopen`,
-`dispatch.move`, `dispatch.finish` on Roadmap and Projects) carries an
+`dispatch.move`, `dispatch.finish` on Work) carries an
 `A-<8 hex UTC creation minute>-<12 hex random
 digits>` action id and runs through one typed allowlisted runner as `--me user`
 with no shell. Before execution, the
@@ -2286,8 +2457,8 @@ quiet minutes. On watch passes, the directory check skips only the history
 listing. Both the fast path and the ten-minute reconciliation reuse immutable
 envelopes after admission. An in-place edit to an admitted mailbox file is
 therefore not reread. An inbox rename or newly delivered message changes the
-directory and triggers the normal listing. An open page never requests a pass: sources with no local
-event can appear up to ten minutes older until its Refresh control is used.
+directory and triggers the normal listing. An open page never requests a pass: sources with no local event can appear
+up to ten minutes older.
 With notifications enabled, minute-timer floor checks
 project held state only: they do not read sources or make the evidence newer.
 A failed pass prints once and the loop continues.
@@ -2313,22 +2484,22 @@ current-option checks as a board answer. The popup does not bypass one-way
 door sign-off or any mailbox guard. Popup failures are logged and do not stop
 source refreshes.
 
-Reads never fork a source pass. An explicit update or a command read whose
+Reads never fork a source pass. A command read whose
 confirmation is older than a minute writes `refresh-requests/refresh.json` in the existing board store. The watch's
 added directory watch reacts to it while the root is reachable. This request
 file is evidence-free and does not change the viability contract. A fatal
-read-only error on a command still exits nonzero; an HTTP refresh returns
-asynchronously. The page meanwhile probes the written generation and renders
+read-only error on a command still exits nonzero. The page meanwhile probes the written generation and renders
 the current view. The panel retains its existing `pane.json` polls and runs
 no acquisition, initialization or worker.
 
 ### Login service
 
 After initializing the board with `amq-board sync --init`, run the following
-from the project directory to react to directory events and send floor notices.
+from the project directory to react to directory events, send floor notices, or send the daily digest.
 
 ```sh
 amq-board service install --session review --notify lead,alt --as floor
+amq-board service install --session review --as observer  # digest only, to the published coordinator
 amq-board service install --session review --serve  # also start the page
 amq-board service status --json
 amq-board service restart  # restart the installed watch and page units
@@ -2346,6 +2517,7 @@ review requires a PR older than one hour. A new head after a prior review
 can qualify earlier. A running notifier alone does not establish eligibility
 or delivery for a particular PR.
 
+Use `--as` without `--notify` for a digest-only watch. It sends no floor notices.
 Omit both notice flags to publish without sending notices. Install starts
 `amq-board sync --watch` and configures it to start at login. If macOS has no
 GUI login session, the service starts at the next login. Each canonical board store has one service, named by the first eight hex digits
@@ -2393,7 +2565,9 @@ binary differs from disk` and needs no action. Otherwise it says `restart
 needed: running binary differs from disk` and names `amq-board service
 restart`. An unreadable PID or image says `running binary unknown` and always
 names `amq-board service restart`. Neither case is reported as current. A
-stale unit definition keeps `amq-board service install` as its remedy. Text
+stale unit definition keeps `amq-board service install` as its remedy. On
+macOS, reinstalling also associates the unit with the signed `AMQ.app` used
+for the Login Items label; upgrades do not rewrite installed units. Text
 status prints the token URL only after resolving the
 project store, matching its digest to the record and manager-owned PID, and
 verifying process-start identity. The stored address is exactly

@@ -647,7 +647,7 @@ func cleanupLaunchJournal(root string, jsonOutput, dryRun, yes bool) error {
 		return err
 	}
 	defer admission.Release()
-	lease, err := launch.AcquireLease(deliveryRoot, record.LaunchNonce)
+	lease, err := launch.AcquireLease(deliveryRoot, record.LaunchNonce, admission)
 	if err != nil {
 		return err
 	}

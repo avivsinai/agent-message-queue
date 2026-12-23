@@ -21,8 +21,8 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/chatwatch"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/update"
-	"github.com/avivsinai/agent-message-queue/internal/usagetransport/command"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
@@ -202,6 +202,14 @@ func TestChatWatchEndToEnd(t *testing.T) {
 		}
 	}
 	t.Setenv("AMQ_WAKE_OWNER", "")
+	// This CLI fixture is the owner terminal, even when the test process runs
+	// inside a managed seat. Do not leak the parent's harness identity into it.
+	for _, key := range sessionguard.AgentSessionMarkers() {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
 	t.Setenv("AMQ_NO_SELF_UPGRADE", "1")
 	setMode := func(mode string) {
 		t.Helper()
@@ -506,7 +514,7 @@ func TestChatWatchEndToEnd(t *testing.T) {
 				}
 				return false
 			}
-			return command.Run(ctx, cmd)
+			return edge.RunCommand(ctx, cmd)
 		}}
 		_, err := reader.Read(ctx, "C123456", "", "0.000000")
 		readerDone <- err

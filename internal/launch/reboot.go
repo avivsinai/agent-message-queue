@@ -10,9 +10,11 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 const (
+	rebootResumeRemedy                    = "Run amq launch resume --all to restore eligible sessions after a reboot."
 	RebootReasonPresentLayoutSeatRecovery = "present_layout_seat_recovery"
 	RebootReasonSeatRecoveryUnavailable   = "seat_recovery_unavailable"
 	RebootReasonMixedBootStaleSeats       = "mixed_boot_stale_seats"
@@ -29,7 +31,7 @@ type RebootState struct {
 
 func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Backend) RebootState {
 	refuse := func(reason string) RebootState {
-		return RebootState{Status: "action_required", Reason: reason, Remedy: "Inspect the session, then run amq session resume " + filepath.Base(root.Base()) + " from its project."}
+		return RebootState{Status: "action_required", Reason: reason, Remedy: "Inspect the session, then run amq launch --session " + filepath.Base(root.Base()) + " --resume-only from its project."}
 	}
 	if _, present, err := loadOptionalJournal(root); err != nil || present {
 		return refuse("launch_journal_unresolved")
@@ -97,14 +99,14 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 			state := refuse(reason)
 			switch reason {
 			case RebootReasonMixedBootStaleSeats:
-				state.Remedy = "Seat " + handle + " exited on a different boot than the binding. Running amq session resume " + filepath.Base(root.Base()) + " from its project will restart stale seats from both boots; use it only if that is intended."
+				state.Remedy = "Seat " + handle + " exited on a different boot than the binding. Running amq launch --session " + filepath.Base(root.Base()) + " --resume-only from its project will restart stale seats from both boots; use it only if that is intended."
 			case RebootReasonSeatRecoveryUnavailable:
 				state.Remedy = "Seat " + handle + " has no usable previous-boot recovery evidence. Retry first if the holder check was transient. Otherwise exit the seats, run amq launch close --session " + filepath.Base(root.Base()) + " from the project, then launch again with recover_exited_seats enabled. The refusal repeats until that relaunch."
 			}
 			return state
 		}
 		if offer {
-			return RebootState{Status: "eligible", Reason: RebootReasonPresentLayoutSeatRecovery, Generation: b.EffectiveGeneration()}
+			return RebootState{Status: "eligible", Reason: RebootReasonPresentLayoutSeatRecovery, Generation: b.EffectiveGeneration(), Remedy: rebootResumeRemedy}
 		}
 	}
 	if err == nil && !inspected.ActionRequired && inspected.Status == InspectPresent {
@@ -134,7 +136,7 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 			state := refuse(reason)
 			switch reason {
 			case "current_boot_seat_closed":
-				state.Remedy = "Seat " + handle + " was closed on the current boot. The closed layout will not be recreated. Use amq session resume " + filepath.Base(root.Base()) + " explicitly only if restarting it is intended."
+				state.Remedy = "Seat " + handle + " was closed on the current boot. The closed layout will not be recreated. Use amq launch --session " + filepath.Base(root.Base()) + " --resume-only explicitly only if restarting it is intended."
 			case "joined_seat_never_started":
 				state.Remedy = "Seat " + handle + " was joined but never started. Run amq launch --session " + filepath.Base(root.Base()) + " from its project directory to reopen it."
 			default:
@@ -143,7 +145,7 @@ func InspectReboot(root *fsq.DeliveryRoot, host string, backends map[string]Back
 			return state
 		}
 	}
-	return RebootState{Status: "eligible", Reason: "previous_boot_layout_absent", Generation: b.EffectiveGeneration()}
+	return RebootState{Status: "eligible", Reason: "previous_boot_layout_absent", Generation: b.EffectiveGeneration(), Remedy: rebootResumeRemedy}
 }
 
 func ghosttyAbsentLayoutRefusal(root *fsq.DeliveryRoot, binding BindingRecord, currentBoot string) (string, string) {
@@ -235,7 +237,7 @@ func NeedsRecoveredBootHeal(root *fsq.DeliveryRoot, host string) bool {
 // HealRecoveredBoot advances a recovered Ghostty binding after a crash or
 // cleanup lost the final seat's candidate. Every bound holder must be valid
 // or stale on the current boot; other or unverified evidence leaves it unchanged.
-func HealRecoveredBoot(root *fsq.DeliveryRoot, host, expectedGeneration string) (healed bool, returned error) {
+func HealRecoveredBoot(root *fsq.DeliveryRoot, host, expectedGeneration string, outer ...*zapgate.Handle) (healed bool, returned error) {
 	if !NeedsRecoveredBootHeal(root, host) {
 		return false, nil
 	}
@@ -243,7 +245,7 @@ func HealRecoveredBoot(root *fsq.DeliveryRoot, host, expectedGeneration string) 
 	if err != nil {
 		return false, err
 	}
-	lease, err := AcquireLease(root, nonce)
+	lease, err := AcquireLease(root, nonce, outer...)
 	if err != nil {
 		return false, err
 	}

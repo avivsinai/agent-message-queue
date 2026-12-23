@@ -316,7 +316,7 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 		}
 	}
 
-	trusted, trustReason, trustErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest)
+	trusted, trustReason, trustErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest, amqExecutable, seatNonce, &r)
 	if trustErr != nil {
 		r.refuse(trustReason, trustErr.Error())
 		return r
@@ -355,7 +355,7 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 	}
 
 	// Acquire session lease and sorted handle locks across all bound handles.
-	lease, err := acquireLeaseWithPreflight(req.Root, seatNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, seatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -471,6 +471,8 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 		Session:          req.Session,
 		AMQPath:          reloadedAMQ,
 		Root:             req.Root,
+		Admission:        req.admission(),
+		AdmissionSource:  req.AdmissionSource,
 		Config:           reloadedCfg,
 		Adapters:         req.Adapters,
 		ExecutionOptions: req.ExecutionOptions,
@@ -568,6 +570,9 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 			return r
 		}
 
+		if !writeSeatReplaceTrust(req, &r) {
+			return r
+		}
 		journal.SeatOp.Dispatched = true
 		if err := WriteJournal(req.Root, lease, journal); err != nil {
 			r.refuse("journal_write_failed", err.Error())
@@ -590,7 +595,7 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 		}
 		if err := ghosttyBackend.verifyPaneIdle(req.Context, req.Handle, newTermID); err != nil {
 			r.Target.Resource = journal.SeatOp.NewResource
-			r.refuse("seat_live_or_unverified", fmt.Sprintf("ghostty terminal %s became busy before dispatching command (%v); inspect terminal %s and rerun amq launch seat replace", newTermID, err, newTermID))
+			r.refuse("seat_replace_indeterminate", fmt.Sprintf("ghostty terminal %s became busy before dispatching command (%v); inspect terminal %s and rerun amq launch seat replace", newTermID, err, newTermID))
 			return r
 		}
 		if _, err := ghosttyBackend.run(req.Context, "send-control-c", newTermID); err != nil {
@@ -606,6 +611,9 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 			return r
 		}
 	} else {
+		if !writeSeatReplaceTrust(req, &r) {
+			return r
+		}
 		journal.SeatOp.Dispatched = true
 		if err := WriteJournal(req.Root, lease, journal); err != nil {
 			r.refuse("journal_write_failed", err.Error())
@@ -690,7 +698,7 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 		}
 		if err := ghosttyBackend.verifyPaneIdle(req.Context, req.Handle, newTermID); err != nil {
 			r.Target.Resource = journal.SeatOp.NewResource
-			r.refuse("seat_live_or_unverified", fmt.Sprintf("ghostty replacement terminal %s is not idle before submitting command (%v); inspect terminal %s and rerun amq launch seat replace", newTermID, err, newTermID))
+			r.refuse("seat_replace_indeterminate", fmt.Sprintf("ghostty replacement terminal %s is not idle before submitting command (%v); inspect terminal %s and rerun amq launch seat replace", newTermID, err, newTermID))
 			return r
 		}
 		if _, err := ghosttyBackend.run(req.Context, "input-text", newTermID, line); err != nil {
@@ -722,7 +730,7 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 
 func rollbackGhosttyPreDispatch(root *fsq.DeliveryRoot, lease *Lease, journal LaunchJournal) error {
 	op := journal.SeatOp
-	if err := restoreAttemptSnapshots(root, lease, op.Handle, op.SeatNonce, op.PriorTicket, op.PriorConversation); err != nil {
+	if err := restoreAttemptSnapshots(root, lease, op.Handle, op.SeatNonce, op.PriorTicket, op.PriorConversation, false); err != nil {
 		return err
 	}
 	return ClearJournal(root, lease, journal)
@@ -733,7 +741,18 @@ func proveGhosttySeatReplacement(ctx context.Context, req SeatReplaceRequest, gh
 	if tErr != nil || ticket.LaunchNonce != op.SeatNonce {
 		return false, false, "", nil
 	}
-	if ticket.State != ExecutionAcknowledged {
+	dead := false
+	if ticket.GhosttySeat != nil && ticket.GhosttySeat.Holder != nil {
+		if state, _ := InspectHolder(*ticket.GhosttySeat.Holder); state == LeaseStale {
+			dead = true
+		}
+	}
+	if !dead {
+		if cnt, cErr := ghosttyBackend.countLiveTerminals(ctx, []string{newTermID}); cErr == nil && cnt == 0 {
+			dead = true
+		}
+	}
+	if !executionProviderReadyForState(ticket, dead) {
 		if cnt, cErr := ghosttyBackend.countLiveTerminals(ctx, []string{newTermID}); cErr == nil && cnt == 0 {
 			return false, false, "seat_replace_exited_unconfirmed",
 				fmt.Errorf("replacement ghostty terminal %s vanished before acknowledgement (ticket=%s); rerun amq launch seat replace --session %s --handle %s to settle absent",
@@ -818,7 +837,7 @@ func finishGhosttySeatReplacement(req SeatReplaceRequest, ghosttyBackend *Ghostt
 			break
 		}
 		if ghosttyBackend.doSleep(ctx, poll) != nil || ctx.Err() != nil {
-			if ticket, tErr := LoadExecutionTicket(req.Root, op.Handle); tErr == nil && ticket.LaunchNonce == op.SeatNonce && ticket.State != ExecutionAcknowledged {
+			if ticket, tErr := LoadExecutionTicket(req.Root, op.Handle); tErr == nil && ticket.LaunchNonce == op.SeatNonce && !executionProviderReady(ticket) {
 				if idleErr := ghosttyBackend.verifyPaneIdle(req.Context, op.Handle, newTermID); idleErr == nil {
 					r.refuse("seat_replace_exited_unconfirmed",
 						fmt.Sprintf("replacement in ghostty terminal %s returned to an idle shell before acknowledgement (ticket=%s); inspect terminal %s and run amq launch seat replace --session %s --handle %s --abandon-failed if unprogressed",
@@ -870,7 +889,7 @@ func publishGhosttySeatReplacement(req SeatReplaceRequest, ghosttyBackend *Ghost
 		return r
 	}
 	ticket, tErr := LoadExecutionTicket(req.Root, op.Handle)
-	if tErr != nil || ticket.LaunchNonce != op.SeatNonce || ticket.State != ExecutionAcknowledged {
+	if tErr != nil || ticket.LaunchNonce != op.SeatNonce || !executionProviderReadyForState(ticket, exitedAfterAck) {
 		r.refuse("seat_replace_unconfirmed", "replacement execution ticket is not acknowledged")
 		return r
 	}
@@ -980,6 +999,9 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 	r.Target.PreviousResource = op.OldResource
 	r.Target.Resource = op.NewResource
 	r.SiblingsUntouched = siblingHandlesSorted(op.Baseline, op.Handle)
+	if refuseFailedSeatWithoutAbandon(req, op, &r) {
+		return r
+	}
 
 	curBinding, hasBinding, bErr := loadOptionalBinding(req.Root)
 	if bErr != nil {
@@ -1067,7 +1089,7 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 			return r
 		}
 		ticket, hasTicket, tErr := loadOptionalExecutionTicket(req.Root, op.Handle)
-		if tErr != nil || !hasTicket || ticket.LaunchNonce != op.SeatNonce || ticket.State != ExecutionAcknowledged ||
+		if tErr != nil || !hasTicket || ticket.LaunchNonce != op.SeatNonce ||
 			ticket.GhosttySeat == nil || ticket.GhosttySeat.Layout != op.Baseline.LaunchNonce ||
 			ticket.GhosttySeat.Terminal != newTermID || ticket.GhosttySeat.Holder == nil {
 			r.refuse("seat_replace_unfinished", "published seat replacement ticket is not acknowledged; inspect execution state")
@@ -1100,6 +1122,10 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 				r.refuse("layout_unverified", fmt.Sprintf("bound ghostty window %s does not match published candidate binding", windowID))
 				return r
 			}
+		}
+		if !executionProviderReadyForState(ticket, exitedAfterAck) {
+			r.refuse("seat_replace_unfinished", "published replacement ticket has no confirmed execution evidence; inspect execution state")
+			return r
 		}
 		if req.DryRun {
 			state, lErr := inspectLeaseLocked(req.Root)
@@ -1140,7 +1166,7 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 				r.refuse("layout_unverified", fmt.Sprintf("surviving siblings in ghostty window %s do not match baseline", windowID))
 				return r
 			}
-			if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op); err != nil {
+			if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed); err != nil {
 				r.refuse("seat_rollback_conflict", err.Error())
 				return r
 			}
@@ -1249,7 +1275,7 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 			r.refuse("layout_unverified", fmt.Sprintf("surviving siblings in ghostty window %s do not match baseline", windowID))
 			return r
 		}
-		if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op); err != nil {
+		if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed); err != nil {
 			if req.AbandonFailed {
 				r.refuse("seat_replace_progressed_evidence", fmt.Sprintf("cannot abandon progressed seat replace for %s: %v", op.Handle, err))
 			} else {
@@ -1303,7 +1329,7 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 			if !verifyGhosttyTargetPaneVacant(req.Context, ghosttyBackend, newTermID, op.Handle, op.PriorTicket, req.Stop, &r) {
 				return r
 			}
-			if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op); err != nil {
+			if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed); err != nil {
 				r.refuse("seat_replace_progressed_evidence", err.Error())
 				return r
 			}
@@ -1332,16 +1358,16 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 	}
 
 	// Ticket for SeatNonce IS on disk and newTermID is in the bound window.
-	if curTicket.State == ExecutionAcknowledged {
+	exitedAfterAck := false
+	if curTicket.GhosttySeat != nil && curTicket.GhosttySeat.Holder != nil {
+		if st, _ := InspectHolder(*curTicket.GhosttySeat.Holder); st == LeaseStale {
+			exitedAfterAck = true
+		}
+	}
+	if executionProviderReadyForState(curTicket, exitedAfterAck) {
 		if req.AbandonFailed {
 			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its new conversation; rerun without --abandon-failed to finalize")
 			return r
-		}
-		exitedAfterAck := false
-		if curTicket.GhosttySeat != nil && curTicket.GhosttySeat.Holder != nil {
-			if st, _ := InspectHolder(*curTicket.GhosttySeat.Holder); st == LeaseStale {
-				exitedAfterAck = true
-			}
 		}
 		if req.DryRun {
 			state, lErr := inspectLeaseLocked(req.Root)
@@ -1399,7 +1425,7 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 				newTermID, curTicket.State, newTermID, req.Session, op.Handle))
 		return r
 	}
-	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op); err != nil {
+	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed); err != nil {
 		r.refuse("seat_replace_progressed_evidence", fmt.Sprintf("cannot abandon progressed replacement for %s: %v", op.Handle, err))
 		return r
 	}
@@ -1427,7 +1453,7 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 
 func rollbackGhosttyIntentUnderLease(req SeatReplaceRequest, ghosttyBackend *GhosttyBackend, journal LaunchJournal, windowID string, boundTerms, siblingTerms []string, oldTermID string, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -1473,7 +1499,7 @@ func rollbackGhosttyIntentUnderLease(req SeatReplaceRequest, ghosttyBackend *Gho
 				shellQuote(req.Root.Base())))
 		return r
 	}
-	if err := restoreAttemptSnapshots(req.Root, lease, op.Handle, op.SeatNonce, op.PriorTicket, op.PriorConversation); err != nil {
+	if err := restoreAttemptSnapshots(req.Root, lease, op.Handle, op.SeatNonce, op.PriorTicket, op.PriorConversation, false); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}
@@ -1487,7 +1513,7 @@ func rollbackGhosttyIntentUnderLease(req SeatReplaceRequest, ghosttyBackend *Gho
 
 func enterGhosttySettlingAbsentFromMutated(req SeatReplaceRequest, ghosttyBackend *GhosttyBackend, journal LaunchJournal, disposition string, stopPlan StopSeatPlan, stopTargets []LayoutCloseTarget, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -1511,7 +1537,7 @@ func enterGhosttySettlingAbsentFromMutated(req SeatReplaceRequest, ghosttyBacken
 		r.refuse("binding_changed", "binding changed before settlement")
 		return r
 	}
-	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op); err != nil {
+	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}
@@ -1632,7 +1658,10 @@ func resumeGhosttySettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJou
 		r.refuse("invalid_bound_resource", err.Error())
 		return r
 	}
-	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op); err != nil {
+	if refuseFailedSeatWithoutAbandon(req, op, &r) {
+		return r
+	}
+	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed || op.abandonConsented()); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}
@@ -1685,7 +1714,7 @@ func resumeGhosttySettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJou
 			r.refuse("lease_unavailable", "inspect the current launch lease before retrying")
 			return r
 		}
-		if settlement.Disposition == SeatSettlementAbandon {
+		if req.AbandonFailed || settlement.Disposition == SeatSettlementAbandon {
 			r.Outcome, r.Reason, r.ExitCode, r.ActionRequired = "would_abandon_failed", "would_abandon_failed", 0, false
 		} else {
 			r.Outcome, r.Reason, r.ExitCode, r.ActionRequired = "would_settle_absent", "would_settle_absent", 0, false
@@ -1693,7 +1722,7 @@ func resumeGhosttySettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJou
 		return r
 	}
 
-	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -1720,7 +1749,12 @@ func resumeGhosttySettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJou
 	if !validateSettlingAbsentBinding(req.Generation, liveJournal.SeatOp, liveBinding, hasLiveBinding, &r) {
 		return r
 	}
-	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, liveJournal.SeatOp); err != nil {
+	liveJournal, err = recordSettlingAbsentAbandonConsent(req, lease, liveJournal)
+	if err != nil {
+		r.refuse("journal_write_failed", err.Error())
+		return r
+	}
+	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, liveJournal.SeatOp, liveJournal.SeatOp.abandonConsented()); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}
@@ -1855,8 +1889,8 @@ func applyGhosttySettlingAbsentSteps(req SeatReplaceRequest, ghosttyBackend *Gho
 		return r
 	}
 	if hasTicket {
-		if curTicket.LaunchNonce == op.SeatNonce && curTicket.State == ExecutionPending {
-			if err := unlinkUnprogressedSeatTicket(req.Root, lease, op.Handle, op.SeatNonce); err != nil {
+		if stagedSeatTicketPending(curTicket, op.SeatNonce) || op.abandonConsented() && FailedSeatTicketAbandonable(curTicket, op.SeatNonce) {
+			if err := unlinkAbandonableSeatTicket(req.Root, lease, op.Handle, op.SeatNonce, op.abandonConsented()); err != nil {
 				r.refuse("seat_rollback_conflict", err.Error())
 				return r
 			}
@@ -2067,7 +2101,7 @@ func removeGhosttySeat(req SeatRemoveRequest, binding BindingRecord, r SeatRepla
 		return r
 	}
 
-	lease, err := AcquireLease(req.Root, targetRev)
+	lease, err := AcquireLease(req.Root, targetRev, req.Admission)
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -2449,7 +2483,7 @@ func recoverRemoveGhosttySeatOp(req SeatRemoveRequest, journal LaunchJournal, cu
 
 func rollbackRemoveGhosttyIntentUnderLease(req SeatRemoveRequest, ghosttyBackend *GhosttyBackend, journal LaunchJournal, windowID string, boundTerms []string, oldTermID string, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := AcquireLease(req.Root, op.TargetRevision)
+	lease, err := AcquireLease(req.Root, op.TargetRevision, req.Admission)
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -2503,7 +2537,7 @@ func rollbackRemoveGhosttyIntentUnderLease(req SeatRemoveRequest, ghosttyBackend
 
 func finalizeRemoveGhosttySeatUnderLease(req SeatRemoveRequest, ghosttyBackend *GhosttyBackend, journal LaunchJournal, cand BindingRecord, windowID string, siblingTerms []string, oldTermID string, expectPublished bool, stopPlan StopSeatPlan, stopTargets []LayoutCloseTarget, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := AcquireLease(req.Root, op.TargetRevision)
+	lease, err := AcquireLease(req.Root, op.TargetRevision, req.Admission)
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r

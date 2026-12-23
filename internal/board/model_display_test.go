@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 )
 
 func TestDeclaredModelLabelRules(t *testing.T) {
@@ -34,6 +37,79 @@ func TestDeclaredModelLabelRules(t *testing.T) {
 			updateSeatModelLabels(&page, test.usageState)
 			if got := page.Agents[0].modelDisplay; got != test.want {
 				t.Fatalf("model label = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestTeamOrgModelLabelUsesObservationWithoutDeclaration(t *testing.T) {
+	page := TeamSessionPage{Session: "alpha", Agents: []teamAgentFace{{
+		Handle: "coder", Role: "coder", ObservedModel: &ObservedModel{Model: "claude-opus-5-5"},
+	}}}
+	updateSeatModelLabels(&page, "")
+	org := buildTeamOrg(Model{TeamPage: TeamViewPage{Sessions: []TeamSessionPage{page}}})
+	if org == nil || len(org.Teams) != 1 || len(org.Teams[0].Coders) != 1 {
+		t.Fatalf("chart coder is missing: %+v", org)
+	}
+	coder := org.Teams[0].Coders[0]
+	// Review finding: user report on the v0.288.0 board: a chart card said "model not recorded" while Details showed the seat's observed model.
+	if coder.Model != "" {
+		t.Fatalf("chart model = %q, want empty without a declaration", coder.Model)
+	}
+	if got, want := coder.ModelLabel, "claude-opus-5-5"; got != want {
+		t.Fatalf("chart model label = %q, want observed model %q", got, want)
+	}
+	// Review finding: PR #2837 review item 6: static Team and List views drop the observed model label.
+	rows, _ := buildTeamListRows(Model{}, org)
+	if len(rows) != 1 || rows[0].Model != "claude-opus-5-5" {
+		t.Errorf("List model label = %+v, want observed model", rows)
+	}
+	var html strings.Builder
+	m := Model{TeamPage: TeamViewPage{Sessions: []TeamSessionPage{page}, Org: org}}
+	if err := WriteHTML(&html, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(html.String(), `<span class="team-org-model">claude-opus-5-5</span>`) {
+		t.Error("static Team chart drops the observed model label")
+	}
+}
+
+// Review finding: PR #2837: the coordinator card said "model not recorded" for an observed coordinator, because Team sessions never list the coordinator.
+func TestTeamOrgCoordinatorUsesObservedModel(t *testing.T) {
+	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	root := t.TempDir()
+	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
+	hub := RosterEntry{Session: "alpha", Handle: "hub", Role: "coordinator", StartedAt: at.Add(-time.Hour)}
+	snapshot := Snapshot{BaseRoot: root, ModelObservations: []usage.ModelObservation{{
+		Session: "alpha", Handle: "hub", Harness: usage.Claude, ConversationID: "native-1", At: at.Add(-time.Minute), Model: "claude-opus-5-5",
+	}}, Input: Input{Results: []NamedResult{{Result: Result{
+		Status: StatusOK, ObservedAt: at, Roster: []RosterEntry{hub},
+		AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "alpha"}}, Conversations: []Conversation{{
+			Session: "alpha", Handle: "hub", Provider: usage.Claude, ID: "native-1", State: "ready",
+		}}},
+	}}}}}
+	for _, test := range []struct {
+		name    string
+		session string
+		want    string
+	}{
+		{name: "named session", session: "alpha", want: "Head of the fleet · hub · claude-opus-5-5 · alpha"},
+		{name: "base root", session: "", want: "Head of the fleet · hub · claude-opus-5-5 · base root"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			hub.Session = test.session
+			snapshot.ModelObservations[0].Session = test.session
+			snapshot.Input.Results[0].Result.AMQ.Conversations[0].Session = test.session
+			snapshot.Input.Results[0].Result.AMQ.Sessions[0].Name = test.session
+			snapshot.Input.Results[0].Result.Roster[0].Session = test.session
+			m := Model{BaseRoot: root, GeneratedAt: at, Config: DefaultConfig(), Roster: []RosterSession{{Session: test.session, Agents: []RosterAgent{{RosterEntry: hub}}}}}
+			snapshot.fillTeam(&m)
+			var html strings.Builder
+			if err := WriteHTML(&html, m, ""); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(html.String(), test.want) {
+				t.Errorf("static Coordinator details lack %q", test.want)
 			}
 		})
 	}

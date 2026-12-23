@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 )
 
 const (
@@ -37,7 +37,7 @@ const (
 //
 // Without a proven home (the daemon reported no rollout path of that shape)
 // the thread holds nothing. The identity record can only be read for a
-// known home, and a codexidentity.Binding names the seat by its root
+// known home, and a harnessidentity.CodexBinding names the seat by its root
 // identity token and handle, not by the root path where the marker lives;
 // holding without reading the marker would hold for the attachment's whole
 // lifetime. That is the limit of this check.
@@ -45,7 +45,7 @@ func seatStartupHeld(thread, codexHome string) (bool, string) {
 	if codexHome == "" {
 		return false, ""
 	}
-	rec, err := codexidentity.Lookup(thread, codexHome)
+	rec, err := harnessidentity.CodexLookup(thread, codexHome)
 	if err != nil {
 		return false, ""
 	}

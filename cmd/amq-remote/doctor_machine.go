@@ -8,14 +8,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/agyidentity"
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	remoteagy "github.com/avivsinai/agent-message-queue/internal/remote/agy"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
@@ -275,11 +276,13 @@ func doctorHooks(files []string, all []binding.Binding, native bool, machine age
 	return rows
 }
 
-func agyCaptureOptedIn() bool {
-	bindings, err := agyidentity.Bindings()
+func agyCaptureOptIn() (bool, string) {
+	bindings, err := harnessidentity.AgyBindings()
 	if err != nil {
-		return false
+		return false, ""
 	}
+	optedIn := false
+	mismatch := ""
 	seen := make(map[string]bool)
 	for _, candidate := range bindings {
 		if !candidate.Revoked.IsZero() || candidate.Uncertain || seen[candidate.Root+"\x00"+candidate.Me] {
@@ -297,24 +300,32 @@ func agyCaptureOptedIn() bool {
 		cfg, readErr := instruction.ReadCaptureConfig(root, candidate.Me)
 		_ = root.Close()
 		if readErr == nil && cfg.Enabled && cfg.Harness == "agy" {
-			return true
+			optedIn = true
+			if mismatch == "" && cfg.NativeSession != candidate.ConversationID {
+				mismatch = fmt.Sprintf("enabled capture conversation %q differs from current agy conversation %q", cfg.NativeSession, candidate.ConversationID)
+			}
 		}
 	}
-	return false
+	return optedIn, mismatch
 }
 
 func doctorAgyPromptHook(home string, fail, note reportFunc) map[string]any {
-	if agyCaptureGOOS != "darwin" {
+	if runtime.GOOS != "darwin" {
 		return nil
 	}
+	optedIn, conversationMismatch := agyCaptureOptIn()
 	plugin, err := remoteagy.InspectPromptPlugin(home)
 	if err != nil {
 		note("agy_prompt_hook", home, "cannot inspect the AMQ agy plugin: "+err.Error(), "run `amq-remote agy install-prompt-hook` after resolving the plugin path")
 		return map[string]any{"state": "unreadable"}
 	}
 	row := map[string]any{"state": plugin.State, "plugin": plugin.Dir}
+	if conversationMismatch != "" {
+		row["conversation"] = "mismatch"
+		note("agy_prompt_hook", home, conversationMismatch, "run `amq-remote instruction capture setup` against the current agy conversation")
+	}
 	if plugin.State == remoteagy.PluginMissing {
-		if !agyCaptureOptedIn() {
+		if !optedIn {
 			return nil
 		}
 		note("agy_prompt_hook", plugin.Dir, "agy owner-input capture has no installed plugin", "run `amq-remote agy install-prompt-hook` to enable the native receiver")
@@ -324,6 +335,8 @@ func doctorAgyPromptHook(home string, fail, note reportFunc) map[string]any {
 		fail("agy_prompt_hook", plugin.Dir, "the AMQ agy plugin is stale or incomplete", "run `amq-remote agy install-prompt-hook`")
 		return row
 	}
+	row["plugin_loading"] = "service-controlled"
+	note("agy_prompt_hook", plugin.Dir, "agy may not load Agent Plugins on every account because its service controls the loading flags", "verify one typed prompt creates an owner-evidence record; do not change service-controlled flags")
 	ctx, cancel := context.WithTimeout(context.Background(), promptHookBudget)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, plugin.Command)

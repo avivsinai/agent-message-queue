@@ -64,7 +64,7 @@ func cleanupLaunchExecution(rootPath, handle string, jsonOutput, dryRun, yes, ig
 		return err
 	}
 	defer admission.Release()
-	lease, err := launch.AcquireLease(root, target.Ticket.LaunchNonce)
+	lease, err := launch.AcquireLease(root, target.Ticket.LaunchNonce, admission)
 	if err != nil {
 		return ActionRequiredError("execution cleanup cannot acquire the session lease: %v", err)
 	}
@@ -74,6 +74,9 @@ func cleanupLaunchExecution(rootPath, handle string, jsonOutput, dryRun, yes, ig
 	}
 	if err := launch.ClearExecutionForCleanup(root, lease, target); err != nil {
 		return ActionRequiredError("preserve native execution: %v", err)
+	}
+	if err := launch.RemoveStartupSignalFiles(target.Ticket); err != nil {
+		return ActionRequiredError("native execution cleared; remove its startup signal residue: %v", err)
 	}
 	return output(true)
 }

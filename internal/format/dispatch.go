@@ -7,12 +7,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
-// Dispatch move successors carry their predecessor and original reason in message context.
+// Dispatch obligation context keys read by the bus obligation reducer.
 const (
 	DispatchPredecessor = "predecessor"
-	DispatchMoveReason  = "move_reason"
 	DispatchFinish      = "dispatch_finish"
-	DispatchPullRequest = "dispatch_pr"
 )
 
 // DispatchThreadID returns the reserved work thread for an item.

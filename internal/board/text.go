@@ -115,11 +115,11 @@ func deadlineDistance(due, now time.Time) string {
 // page: the header's snapshot-time format, so a page opened on another
 // machine reads the same zone word and cannot misread the due time.
 func clockWords(t time.Time) string {
-	return t.Local().Format("Jan 2, 15:04 MST")
+	return clockWordsIn(t, time.Local)
 }
 
-func requestDeadline(r Request) string {
-	return requestDeadlineAt(r, time.Time{})
+func clockWordsIn(t time.Time, zone *time.Location) string {
+	return t.In(zone).Format("Jan 2, 15:04 MST")
 }
 
 func requestDeadlineAt(r Request, now time.Time) string {
@@ -520,7 +520,11 @@ func writeOverviewText(w io.Writer, m Model, columns int, notice string) error {
 	writeInbox(&b, m.Inbox, m.GeneratedAt, false)
 	writeFloor(&b, m, m.GeneratedAt, true)
 	writeFlowOverview(&b, m)
-	fmt.Fprintln(&b, fleetCostHeadline(m.Usage, m.GeneratedAt))
+	headline := fleetCostHeadline(m.Usage, m.GeneratedAt)
+	if headline == "" {
+		headline = noTokenUsageNote
+	}
+	fmt.Fprintln(&b, headline)
 	var gaps []string
 	for _, s := range m.Sources {
 		status := string(s.Status)
@@ -1010,21 +1014,6 @@ func askSummary(asks []Token) string {
 		verb = " names"
 	}
 	return pluralize(len(asks), "request") + verb + " this task. Newest " + asks[0].Basis
-}
-
-// askTasks maps each request key to the current cards that it names.
-func askTasks(columns []ColumnView) map[string][]Card {
-	out := map[string][]Card{}
-	for _, column := range columns {
-		for _, card := range column.Cards {
-			for _, t := range card.Related {
-				if t.Ref.Kind == RefAMQMessage {
-					out[t.Ref.ID] = append(out[t.Ref.ID], card)
-				}
-			}
-		}
-	}
-	return out
 }
 
 func refLabel(it Item) string {

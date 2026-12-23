@@ -1,17 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/agyidentity"
-	"github.com/avivsinai/agent-message-queue/internal/execidentity"
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	remoteagy "github.com/avivsinai/agent-message-queue/internal/remote/agy"
@@ -27,23 +29,28 @@ type agyOwnerBinding struct {
 }
 
 type agyIdentityResolver struct {
-	lookupProcess  func(launch.HolderIdentity) (execidentity.Entry, bool, error)
-	currentBinding func(string, string, string, string) (agyidentity.BindingRecord, bool, error)
+	lookupProcess  func(launch.HolderIdentity) (harnessidentity.ExecEntry, bool, error)
+	currentBinding func(string, string, string, string) (harnessidentity.AgyBindingRecord, bool, error)
 	readOwner      func(string, string) (launch.HolderIdentity, bool)
 	inspectHolder  func(launch.HolderIdentity) (launch.LeaseState, string)
 	directChild    func(launch.HolderIdentity, launch.HolderIdentity) bool
 	relayMode      func() bool
 }
 
-var agyCaptureGOOS = runtime.GOOS
-
 var liveAgyIdentity = agyIdentityResolver{
-	lookupProcess:  execidentity.LookupProcess,
-	currentBinding: agyidentity.CurrentBinding,
+	lookupProcess:  harnessidentity.LookupProcess,
+	currentBinding: harnessidentity.CurrentBinding,
 	readOwner:      wakelock.ReadOwner,
 	inspectHolder:  launch.InspectHolder,
 	directChild:    launch.DirectChild,
 	relayMode:      func() bool { return os.Getenv("AGY_CLI_OSC7501") == "on" },
+}
+
+func canonicalAgyRoot(root string) string {
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(root)
 }
 
 func sameAgyProcess(a, b launch.HolderIdentity) bool {
@@ -67,13 +74,27 @@ func (r agyIdentityResolver) resolve(parent, child launch.HolderIdentity, conver
 		return agyOwnerBinding{}, errors.New("agy prompt parent is not the seat's live wake owner")
 	}
 	binding, current, err := r.currentBinding(record.Root, record.RootID, record.Me, conversation)
-	if err != nil || !current || binding.Root != record.Root || binding.BaseRoot != record.BaseRoot || binding.Me != record.Me {
+	if err != nil || !current || canonicalAgyRoot(binding.Root) != canonicalAgyRoot(record.Root) || canonicalAgyRoot(binding.BaseRoot) != canonicalAgyRoot(record.BaseRoot) || binding.Me != record.Me {
 		return agyOwnerBinding{}, errors.New("agy conversation has no current certain binding for this seat")
 	}
 	return agyOwnerBinding{
 		root: record.Root, seat: record.Me, target: "agy:" + record.Me,
 		instance: "wake-owner", conversation: conversation, holder: parent,
 	}, nil
+}
+
+func agyConfigNamesAnotherConversation(rootPath, seat, conversation string) bool {
+	identity, err := fsq.SnapshotDeliveryRoot(rootPath)
+	if err != nil {
+		return false
+	}
+	root, err := fsq.OpenDeliveryRoot(rootPath, identity)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = root.Close() }()
+	cfg, err := instruction.ReadCaptureConfig(root, seat)
+	return err == nil && cfg.Enabled && cfg.Harness == "agy" && cfg.NativeSession != conversation
 }
 
 func resolveLiveAgyOwner(conversation string) (agyOwnerBinding, error) {
@@ -91,10 +112,10 @@ func resolveLiveAgyOwner(conversation string) (agyOwnerBinding, error) {
 // agyPromptHook emits no opinion and exits 0 on every local path.
 // Only the metadata parser runs in a goroutine, bounded by promptHookBudget.
 func agyPromptHook(stdin io.Reader, stdout io.Writer, newMessageID func(time.Time) (string, error)) int {
-	return agyPromptHookWithResolver(stdin, stdout, newMessageID, resolveLiveAgyOwner)
+	return agyPromptHookWithResolver(stdin, stdout, os.Stderr, newMessageID, resolveLiveAgyOwner)
 }
 
-func agyPromptHookWithResolver(stdin io.Reader, stdout io.Writer, newMessageID func(time.Time) (string, error), resolve func(string) (agyOwnerBinding, error)) (code int) {
+func agyPromptHookWithResolver(stdin io.Reader, stdout, stderr io.Writer, newMessageID func(time.Time) (string, error), resolve func(string) (agyOwnerBinding, error)) (code int) {
 	defer func() {
 		if recover() != nil {
 			code = 0
@@ -119,36 +140,48 @@ func agyPromptHookWithResolver(stdin io.Reader, stdout io.Writer, newMessageID f
 		if !got.ok {
 			if os.Getenv(hookProbeEnv) == "1" {
 				_, _ = fmt.Fprintf(stdout, "amq-remote %s\n", version)
+			} else {
+				_, _ = fmt.Fprintln(stderr, "agy owner-input capture refused: payload cannot be read")
 			}
 			return 0
 		}
 		in = got.in
 	case <-timer.C:
+		_, _ = fmt.Fprintln(stderr, "agy owner-input capture outcome unknown")
 		return 0
 	}
-	if in.Words == "" || time.Until(deadline) <= 0 {
+	if in.Words == "" {
+		return 0
+	}
+	if time.Until(deadline) <= 0 {
+		_, _ = fmt.Fprintln(stderr, "agy owner-input capture outcome unknown")
 		return 0
 	}
 	done := make(chan struct{})
+	var captureOutput bytes.Buffer
 	go func() {
 		defer close(done)
 		defer func() { _ = recover() }()
 		owner, err := resolve(in.ConversationID)
 		if err != nil {
-			_, _ = fmt.Fprintf(os.Stderr, "agy owner-input capture refused: %v\n", err)
+			_, _ = fmt.Fprintf(&captureOutput, "agy owner-input capture refused: %v\n", err)
+			return
+		}
+		if agyConfigNamesAnotherConversation(owner.root, owner.seat, in.ConversationID) {
+			_, _ = fmt.Fprintln(&captureOutput, "agy owner-input capture refused: configured conversation differs from submitted conversation")
 			return
 		}
 		at := time.Now().UTC()
 		eventID, err := newMessageID(at)
 		if err != nil {
-			_, _ = fmt.Fprintf(os.Stderr, "agy owner-input capture refused: cannot allocate an event ID\n")
+			_, _ = fmt.Fprintf(&captureOutput, "agy owner-input capture refused: cannot allocate an event ID\n")
 			return
 		}
 		verify := func(core.PromptReport) bool {
 			current, err := resolve(in.ConversationID)
 			return err == nil && current == owner
 		}
-		capture := captureOwnerPromptForSeat(verify, owner.seat, owner.root, os.Stderr)
+		capture := captureOwnerPromptForSeat(verify, owner.seat, owner.root, &captureOutput)
 		left := time.Until(deadline)
 		if left < 0 {
 			left = 0
@@ -162,7 +195,9 @@ func agyPromptHookWithResolver(stdin io.Reader, stdout io.Writer, newMessageID f
 	}()
 	select {
 	case <-done:
+		_, _ = stderr.Write(captureOutput.Bytes())
 	case <-timer.C:
+		_, _ = fmt.Fprintln(stderr, "agy owner-input capture outcome unknown")
 	}
 	return 0
 }
@@ -191,12 +226,12 @@ func agySubcommand(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 	switch args[0] {
 	case "prompt-hook":
-		if agyCaptureGOOS != "darwin" {
+		if runtime.GOOS != "darwin" {
 			return 0
 		}
 		return agyPromptHook(stdin, stdout, format.NewMessageID)
 	case "install-prompt-hook":
-		if agyCaptureGOOS != "darwin" {
+		if runtime.GOOS != "darwin" {
 			say(os.Stderr, "install-prompt-hook: agy owner-input capture requires macOS\n")
 			return 1
 		}

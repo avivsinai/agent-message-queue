@@ -8,8 +8,10 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 func mustAcquireLease(t *testing.T, root *fsq.DeliveryRoot) *Lease {
@@ -39,6 +41,152 @@ func TestAcquireLeaseExclusiveAndRelease(t *testing.T) {
 	}
 	if err := second.Release(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func registeredLeaseRoot(t *testing.T) (*fsq.DeliveryRoot, string) {
+	t.Helper()
+	base := t.TempDir()
+	dir := filepath.Join(base, "collab")
+	if err := os.MkdirAll(filepath.Join(dir, "agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(base, "agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(base, "meta"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "meta", "config.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(dir, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	if err := zapgate.SlotAdd(base, t.TempDir(), "demo", "incarnation"); err != nil {
+		t.Fatal(err)
+	}
+	return root, base
+}
+
+// agent-message-queue-524y: registration blocked a managed seat's own lease.
+func TestSeatLeaseAdmitsRegisteredSlot(t *testing.T) {
+	root, base := registeredLeaseRoot(t)
+	for _, nonce := range []string{"seat-start", "seat-restart"} {
+		if err := AwaitParentLaunch(root, nonce); err != nil {
+			t.Fatalf("%s: %v", nonce, err)
+		}
+	}
+	if err := zapgate.Pause(base); err != nil {
+		t.Fatal(err)
+	}
+	var refusal *zapgate.Refusal
+	if err := AwaitParentLaunch(root, "seat-paused"); !errors.As(err, &refusal) || refusal.State != zapgate.StateClosed {
+		t.Fatalf("paused seat acquire = %v, want ZAP_GATE_CLOSED", err)
+	}
+}
+
+// PR #2907 R1: an outer-admitted caller must not read a closing gate again.
+func TestSeatLeaseBorrowsOuterAdmissionDuringClosing(t *testing.T) {
+	root, base := registeredLeaseRoot(t)
+	outer, err := zapgate.Admit(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paused := make(chan error, 1)
+	go func() { paused <- zapgate.Pause(base) }()
+	marker, present, err := zapgate.LoadMarker(base)
+	if err != nil || !present {
+		t.Fatalf("LoadMarker = present %v, err %v", present, err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		select {
+		case err := <-paused:
+			t.Fatalf("Pause finished before the lease acquisition: %v", err)
+		default:
+		}
+		state, err := zapgate.ReadGate(marker.Control)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state.State == zapgate.StateClosing {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Pause did not reach closing state")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	acquire := func(root *fsq.DeliveryRoot, nonce string, outer *zapgate.Handle) (*Lease, error) {
+		return AcquireLease(root, nonce, outer)
+	}
+	lease, err := acquire(root, "outer-admitted", outer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	outer.Release()
+	select {
+	case err := <-paused:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Pause remained blocked after the outer admission was released")
+	}
+}
+
+// PR #2907 R1: a failed durable release must not retain LOCK_SH.
+func TestSeatLeaseReleaseErrorDropsOwnedAdmission(t *testing.T) {
+	root, base := registeredLeaseRoot(t)
+	lease, err := AcquireLease(root, "release-error")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := removeLeaseRecord(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err == nil {
+		t.Fatal("Release succeeded after the lease record was removed")
+	}
+	paused := make(chan error, 1)
+	go func() { paused <- zapgate.Pause(base) }()
+	select {
+	case err := <-paused:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Pause remained blocked after Release failed")
+	}
+}
+
+// PR #2907 R2: a released borrowed handle must not borrow a sibling's admission.
+func TestSeatLeaseRejectsReleasedOuterAdmission(t *testing.T) {
+	root, base := registeredLeaseRoot(t)
+	outer, err := zapgate.Admit(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outer.Release()
+	sibling, err := zapgate.Admit(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sibling.Release()
+	lease, err := AcquireLease(root, "released-outer", outer)
+	if err == nil {
+		_ = lease.Release()
+		t.Fatal("AcquireLease accepted a released outer admission")
 	}
 }
 

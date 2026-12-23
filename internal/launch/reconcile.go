@@ -18,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 )
 
@@ -63,8 +64,12 @@ type ReconcileRequest struct {
 	// Interactive reports that this invocation owns a terminal for a person.
 	// Only the terminal CLI sets it; API and JSON callers leave it false so a
 	// backend does not inherit this process's stdio for an interactive attach.
-	Interactive                  bool
-	Root                         *fsq.DeliveryRoot
+	Interactive bool
+	Root        *fsq.DeliveryRoot
+	Admission   *zapgate.Handle
+	// AdmissionSource returns the replacement after a confirmation callback
+	// releases and reacquires admission while this request is held by value.
+	AdmissionSource              func() *zapgate.Handle
 	Config                       ProjectConfig
 	Launcher                     string
 	Preferences                  []string
@@ -106,6 +111,9 @@ type ReconcileRequest struct {
 	// Preflight runs after session lease acquisition and before handle locks,
 	// binding mutation, or backend creation. The caller owns its policy.
 	Preflight func() error
+	// AfterAdmission runs under the same lease after live admission and before
+	// journal or terminal mutation. It is for caller-owned declaration writes.
+	AfterAdmission func(*Lease) error
 	// AllowExternalCwd is set only by the public intent seam, whose cwd identity
 	// was already bound by lease-held Prepare.
 	AllowExternalCwd bool
@@ -181,10 +189,14 @@ type ReconcileResult struct {
 	Agents         []AgentReconcileResult `json:"agents"`
 	Commands       []EmittedCommand       `json:"commands"`
 	Plan           *Plan                  `json:"plan"`
+	Authority      []string               `json:"authority,omitempty"`
 	Placement      PlacementPreview       `json:"placement"`
 	SemanticDigest string                 `json:"semantic_digest"`
 	Recovery       *RecoveryReport        `json:"recovery"`
 	Close          *CloseResult           `json:"close,omitempty"`
+	// ExecutionReport is in-memory reporting context for the newly opened
+	// seats. It is deliberately not part of the JSON launch result.
+	ExecutionReport *ExecutionReport `json:"-"`
 	// Remedy carries an operator command on an action-required outcome.
 	// Reason stays the stable machine code.
 	Remedy string `json:"remedy,omitempty"`
@@ -216,6 +228,13 @@ type joinProgressCrashError struct{ err error }
 func (e *joinProgressCrashError) Error() string { return e.err.Error() }
 func (e *joinProgressCrashError) Unwrap() error { return e.err }
 
+func (r ReconcileRequest) admission() *zapgate.Handle {
+	if r.AdmissionSource != nil {
+		return r.AdmissionSource()
+	}
+	return r.Admission
+}
+
 func Reconcile(request ReconcileRequest) (ReconcileResult, error) {
 	return reconcile(request, false)
 }
@@ -240,7 +259,12 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			markUnattemptedPlannedAgents(&result, planned)
 		}
 	}()
-	result = ReconcileResult{Session: request.Session, External: request.Config.External, Agents: []AgentReconcileResult{}, Commands: []EmittedCommand{}}
+	result = ReconcileResult{Session: request.Session, External: request.Config.External, Agents: []AgentReconcileResult{}, Commands: []EmittedCommand{}, ExecutionReport: &ExecutionReport{}}
+	defer func() {
+		if result.Outcome != OutcomeCreated {
+			result.ExecutionReport = nil
+		}
+	}()
 	if request.Context == nil {
 		request.Context = context.Background()
 	}
@@ -287,7 +311,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			continue
 		}
 		adapter := request.Adapters[agent.Adapter]
-		if adapter != nil && adapter.Name() != ClaudeProvider && adapter.Name() != PiProvider {
+		if adapter != nil && adapter.Name() != ClaudeProvider && adapter.Name() != PiProvider && adapter.Name() != AgyProvider {
 			result.Agents = append(result.Agents, AgentReconcileResult{
 				Handle: agent.Handle, Code: 6, ConversationDisposition: DispositionActionRequired, Reason: NativeAdoptionUnsupported,
 			})
@@ -483,6 +507,11 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		return result, err
 	}
 	result.Plan, result.SemanticDigest = &plan, trust.current
+	authority, err := PlanAuthorityLines(plan)
+	if err != nil {
+		return result, err
+	}
+	result.Authority = authority
 	if request.DryRun {
 		request.ConfirmTrust = nil
 		request.ConfirmRebind = nil
@@ -537,7 +566,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 
 	lease := request.HeldLease
 	if lease == nil {
-		lease, err = AcquireLease(request.Root, nonce)
+		lease, err = AcquireLease(request.Root, nonce, request.admission())
 		if err != nil {
 			reason, message := "launch_lease_unavailable", err.Error()
 			if declaredMessage, declared := declaredReservationPublicMessage(err); declared {
@@ -843,7 +872,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			}
 		} else {
 			var proceed bool
-			backendName, backend, detect, proceed, err = chooseReconcileBackend(request, lease, planned, binding, hasBinding, foreignJournal, attachSafe, &result, &outcomeReported)
+			backendName, backend, detect, proceed, err = chooseReconcileBackend(&request, lease, planned, binding, hasBinding, foreignJournal, attachSafe, &result, &outcomeReported)
 			if err != nil || !proceed {
 				if err != nil {
 					code := reconcileErrorCode(err)
@@ -879,6 +908,11 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		}
 		request.Placement = placement
 	}
+	if request.AfterAdmission != nil {
+		if err := request.AfterAdmission(lease); err != nil {
+			return result, err
+		}
+	}
 	result.Backend = backendName
 	joinJournal := false
 	switch backend.(type) {
@@ -911,6 +945,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		return WriteJournal(request.Root, lease, journal)
 	}
 
+	var ticketAgents []plannedAgent
 	if !recoveredCreate {
 		if err := applyPlanWorktrees(request.Context, request.ProjectRoot, request.Config, &plan); err != nil {
 			return result, err
@@ -945,7 +980,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			}
 		}
 		createAgents := agentsForCreate(planned, joinBinding)
-		ticketAgents := createAgents
+		ticketAgents = createAgents
 		if backendName == LauncherGhostty && hasJournal {
 			ticketAgents = nil
 			for _, agent := range createAgents {
@@ -1139,6 +1174,17 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			return result, err
 		}
 	}
+	if create.Outcome == OutcomeCreated && candidate != nil && result.ExecutionReport != nil {
+		for _, agent := range ticketAgents {
+			resource, count := findBoundResource(*candidate, agent.plan.Handle)
+			if count > 1 {
+				return result, fmt.Errorf("created seat %s has %d bound pane resources", agent.plan.Handle, count)
+			}
+			result.ExecutionReport.Seats = append(result.ExecutionReport.Seats, ExecutionSeat{
+				Handle: agent.plan.Handle, Nonce: agent.plan.LaunchNonce, Layout: candidate.LaunchNonce, Resource: resource.OpaqueID,
+			})
+		}
+	}
 	for i := range planned {
 		if planned[i].write {
 			record, err := keepPromotedCapture(request.Root, planned[i].record)
@@ -1264,6 +1310,7 @@ func plannedFromJournal(request ReconcileRequest, journal LaunchJournal, result 
 		if !capabilities.Available {
 			return nil, fmt.Errorf("launch journal adapter for %q is unavailable", plan.Handle)
 		}
+		plan.Provider = adapter.Name()
 		if journal.ApprovePi && adapter.Name() == PiProvider {
 			_, bypassArgs, err := PartitionStaticProviderArgs(PiProvider, cfg.Command[1:])
 			if err != nil {
@@ -1791,7 +1838,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 				continue
 			}
 			nativeSelections[key] = cfg.Handle
-			if adapter.Name() != ClaudeProvider && adapter.Name() != PiProvider {
+			if adapter.Name() != ClaudeProvider && adapter.Name() != PiProvider && adapter.Name() != AgyProvider {
 				item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, NativeAdoptionUnsupported
 				result.Agents = append(result.Agents, item)
 				continue
@@ -1908,7 +1955,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 			if !capabilities.Resume {
 				err, capabilityRefusal = errors.New(resumeReason), resumeReason
 			} else {
-				agentPlan, err = planAdoptedNativeConversation(request.Context, request.Root, adapter, base, cfg.AdoptConversation, request.NativeConversationInspectors)
+				agentPlan, err = planAdoptedNativeConversation(request.Context, request.Root, adapter, base, cfg.AdoptConversation, capabilities.ProviderVersion, request.NativeConversationInspectors)
 				if err == nil {
 					disposition, adopted = DispositionResumed, true
 				}
@@ -2031,6 +2078,7 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 		if claude, ok := adapter.(*ClaudeAdapter); ok && seatStatusPinned {
 			agentPlan.SeatStatusWarning = claude.warnLiveSeatStatusVersion(base, agentPlan.SeatStatusWarning, capabilities.ProviderVersion)
 		}
+		agentPlan.Provider = adapter.Name()
 		execution := request.ExecutionOptions[cfg.Handle]
 		execution.Named = named && disposition != DispositionResumed
 		agentPlan.Execution = clonePrepareExecutionOptions(&execution)
@@ -2127,7 +2175,7 @@ func ensurePlanTrust(request ReconcileRequest, plan Plan, trust planTrust) (bool
 	return true, "trust_state_unreadable", request.TrustStore.Replace(TrustRecord{SemanticDigest: trust.current})
 }
 
-func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []plannedAgent, binding BindingRecord, hasBinding, foreignJournal, attachSafe bool, result *ReconcileResult, outcomeReported *bool) (string, Backend, DetectResult, bool, error) {
+func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []plannedAgent, binding BindingRecord, hasBinding, foreignJournal, attachSafe bool, result *ReconcileResult, outcomeReported *bool) (string, Backend, DetectResult, bool, error) {
 	requested := strings.TrimSpace(request.Launcher)
 	if requested == "" {
 		requested = LauncherAuto
@@ -2137,7 +2185,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 		selected = binding.Backend
 	}
 	if selected == LauncherAuto {
-		preferred, _, _, ok, err := selectPreferredBackend(request)
+		preferred, _, _, ok, err := selectPreferredBackend(*request)
 		if err != nil {
 			return "", nil, DetectResult{}, false, err
 		}
@@ -2189,7 +2237,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 	}
 	if boundDetect.InstanceIdentity != "" && binding.InstanceIdentity != boundDetect.InstanceIdentity {
 		if !foreign {
-			adopted, evidence, err := adoptRestartedLayout(request, lease, boundBackend, boundDetect, binding, selected)
+			adopted, evidence, err := adoptRestartedLayout(*request, lease, boundBackend, boundDetect, binding, selected)
 			if err != nil {
 				return selected, backend, detect, false, err
 			}
@@ -2264,7 +2312,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 			result.Remedy = fmt.Sprintf("inspect unbound terminal(s) %s in Ghostty window %s for a partial split before retrying amq launch", strings.Join(inspection.ghosttyUnbound, ", "), window)
 		}
 		if r, ok := backend.(BackendSeatRecoverer); ok && r.recoverBoundSeats(seatRecovery{
-			request: request, lease: lease, planned: planned, binding: binding,
+			request: *request, lease: lease, planned: planned, binding: binding,
 			detect: detect, selected: selected, attachSafe: attachSafe, inspection: inspection, result: result,
 		}) {
 			*outcomeReported = true
@@ -2272,7 +2320,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 		return selected, backend, detect, false, nil
 	case InspectPresent:
 		if r, ok := backend.(BackendSeatRecoverer); ok && r.recoverBoundSeats(seatRecovery{
-			request: request, lease: lease, planned: planned, binding: binding,
+			request: *request, lease: lease, planned: planned, binding: binding,
 			detect: detect, selected: selected, attachSafe: attachSafe, inspection: inspection, result: result,
 		}) {
 			*outcomeReported = true
@@ -2298,7 +2346,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 				if len(handles) > 0 {
 					result.Remedy = noSavedConversationRemedy(handles, request.ProjectRoot, request.Session, selected)
 				} else {
-					result.Remedy = liveJoinRemedy(request, binding)
+					result.Remedy = liveJoinRemedy(*request, binding)
 				}
 				return selected, backend, detect, false, nil
 			}
@@ -2327,6 +2375,16 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 			result.Outcome, result.Reason = OutcomeActionRequired, "present_binding_incompatible"
 			return selected, backend, detect, false, nil
 		}
+		// Resolve the launcher once, before close. In particular, do not probe a
+		// current_window launcher again after its old layout has closed.
+		placement, placementErr := admitCreatePlacement(*request, selected, backend)
+		if placementErr != nil {
+			markPlannedAgents(result, planned, 6, PlacementUnsupportedReason)
+			result.Outcome, result.AggregateCode, result.Reason = OutcomeActionRequired, 6, PlacementUnsupportedReason
+			result.Backend, result.Detail = selected, placementErr.Error()
+			return selected, backend, detect, false, nil
+		}
+		request.Placement = placement
 		disposition, confirmed, err := request.ConfirmRebind(binding, false)
 		if err != nil {
 			return selected, backend, detect, false, err
@@ -2336,6 +2394,14 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 			return selected, backend, detect, false, nil
 		}
 		if disposition == RebindClose {
+			if placement != nil {
+				if err := rebindCloseLauncherRefusal(*placement, binding, selected); err != nil {
+					markPlannedAgents(result, planned, 6, PlacementUnsupportedReason)
+					result.Outcome, result.AggregateCode, result.Reason = OutcomeActionRequired, 6, PlacementUnsupportedReason
+					result.Backend, result.Detail = selected, err.Error()
+					return selected, backend, detect, false, nil
+				}
+			}
 			*outcomeReported = true
 			closed, err := boundBackend.Close(CloseRequest{Binding: binding, Root: request.Root})
 			result.Close = &closed
@@ -2352,7 +2418,7 @@ func chooseReconcileBackend(request ReconcileRequest, lease *Lease, planned []pl
 		return selected, backend, detect, true, nil
 	case InspectAbsent:
 		if requested == LauncherAuto {
-			preferredName, preferredBackend, preferredDetect, ok, err := selectPreferredBackend(request)
+			preferredName, preferredBackend, preferredDetect, ok, err := selectPreferredBackend(*request)
 			if err != nil {
 				return selected, backend, detect, false, err
 			}

@@ -95,6 +95,10 @@ type outgoingMessage struct {
 	displaySession       string
 	sourceSessionDisplay string
 	jsonExtra            map[string]any
+	// importID and importCreated pin replayable owner-history notices. Ordinary
+	// send and reply leave both zero and keep generated IDs and the current time.
+	importID      string
+	importCreated time.Time
 	// outID, when non-nil, receives the message id sendOutgoing minted.
 	outID *string
 	// silent suppresses every printer from send/reply. The embedding command
@@ -321,8 +325,17 @@ func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) 
 	routedProject := outgoingFromProject(m)
 
 	now := time.Now()
-	id, err := format.NewMessageID(now)
-	if err != nil {
+	if !m.importCreated.IsZero() {
+		now = m.importCreated
+	}
+	id := m.importID
+	if id == "" {
+		var err error
+		id, err = format.NewMessageID(now)
+		if err != nil {
+			return o, err
+		}
+	} else if err := fsq.ValidateMessageFilename(id + ".md"); err != nil {
 		return o, err
 	}
 	o.ID = id
@@ -591,6 +604,7 @@ func requireStatusNotify(m outgoingMessage) error {
 // printOutgoing reports a message sendOutgoing delivered, as JSON or text,
 // and returns the --wait-for and clock errors of its outcome.
 func printOutgoing(m outgoingMessage, o outgoingOutcome) error {
+	warnOwnerQuestionWithoutOptions(m)
 	id := o.ID
 	var held []string
 	if m.targetProject == "" && m.targetHost == "" && m.sourceFS.Base() == m.deliveryFS.Base() {
@@ -659,6 +673,21 @@ func printOutgoing(m outgoingMessage, o outgoingOutcome) error {
 		return err
 	}
 	return joinOutcomeErr(o.WaitErr, o.ClockErr)
+}
+
+// warnOwnerQuestionWithoutOptions advises the sender after a successful
+// delivery. Its write error stays advisory so it cannot change the outcome.
+func warnOwnerQuestionWithoutOptions(m outgoingMessage) {
+	if m.me == thread.HumanHandle || m.kind != format.KindQuestion || !slices.Contains(m.recipients, thread.HumanHandle) {
+		return
+	}
+	if _, hasOptions := m.context[format.DecisionKey]; hasOptions {
+		return
+	}
+	if _, audit := m.context["owner_audit"]; audit && slices.Contains(m.labels, "owner-audit") {
+		return
+	}
+	_ = writeStderr("warning: owner question has no options; add --context @decision.json: {\"decision\":{\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}}; 2 to 6 options for board buttons\n")
 }
 
 // printClockLines prints the due time of each clock sendOutgoing armed.

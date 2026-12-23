@@ -9,7 +9,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
@@ -19,8 +21,10 @@ type fakeCloseStopBackend struct {
 	detect     launch.DetectResult
 	closed     int
 	previewed  int
+	previews   int // previews before the close; zero means one
 	rejectPlan bool
 	occupied   bool
+	absent     bool
 	onPreview  func()
 }
 
@@ -45,14 +49,20 @@ func (f *fakeCloseStopBackend) Close(req launch.CloseRequest) (launch.CloseResul
 		}
 		return result, nil
 	}
-	if f.previewed == 0 {
+	if f.previewed < max(f.previews, 1) {
 		f.previewed++
 		if f.onPreview != nil {
 			f.onPreview()
 		}
+		if f.absent {
+			return launch.CloseResult{Outcome: launch.OutcomeWouldClose, Absent: ids}, nil
+		}
 		return launch.CloseResult{Outcome: launch.OutcomeWouldClose, Planned: ids}, nil
 	}
 	f.closed++
+	if f.absent {
+		return launch.CloseResult{Outcome: launch.OutcomeClosed, Absent: ids}, nil
+	}
 	return launch.CloseResult{Outcome: launch.OutcomeClosed, Closed: ids}, nil
 }
 
@@ -101,7 +111,7 @@ func writeCloseStopTicket(t *testing.T, root string, pinned *fsq.DeliveryRoot, b
 	writeCloseStopTicketAt(t, root, pinned, binding, handle, provider, execHolder, project, project)
 }
 
-func writeCloseStopTicketAt(t *testing.T, root string, pinned *fsq.DeliveryRoot, binding launch.BindingRecord, handle, provider string, execHolder launch.HolderIdentity, project, cwd string) {
+func writeCloseStopTicketAt(t *testing.T, root string, pinned *fsq.DeliveryRoot, binding launch.BindingRecord, handle, provider string, execHolder launch.HolderIdentity, project, cwd string, edits ...func(*launch.ExecutionTicket)) {
 	t.Helper()
 	lease, err := launch.AcquireLease(pinned, binding.LaunchNonce)
 	if err != nil {
@@ -140,6 +150,9 @@ func writeCloseStopTicketAt(t *testing.T, root string, pinned *fsq.DeliveryRoot,
 		Server:      execHolder,
 		PaneProcess: execHolder,
 		Exec:        execHolder,
+	}
+	for _, edit := range edits {
+		edit(&ticket)
 	}
 	if err := launch.WriteExecutionTicket(pinned, lease, ticket); err != nil {
 		t.Fatal(err)
@@ -355,6 +368,319 @@ func TestRecoverOwnerWakeIfMatchEnforcesOwnerAndGenerationCAS(t *testing.T) {
 	}
 }
 
+// Review finding: an external inject-via wake can write while the Pi bridge
+// shuts down, so model-only replacement must refuse before native stop.
+func TestPlanModelReplacementRefusesExternalInjectViaWake(t *testing.T) {
+	backend := &fakeCloseStopBackend{}
+	root, pinned, binding := setupCloseStopSession(t, "collab", "coder", backend)
+	holder, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCloseStopTicket(t, root, pinned, binding, "coder", launch.PiProvider, holder)
+	injector := writeExecutableForTest(t, "injector")
+	installRetireWakeFixture(t, root, "coder", injector, []string{"send", "%1"}, 424242)
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		return matchingRetireWakeProcess(pid, root, "coder", injector)
+	})
+	request := launch.StopSeatsRequest{Root: pinned, Binding: binding, ModelOnlyReplacement: true,
+		Targets: []launch.LayoutCloseTarget{{Handle: "coder", Resource: "tmux:v1:pane:%1", StopState: "still_running"}}}
+	plan, _, reason, err := planStopCloseSeats(request)
+	if err == nil || reason != "wake_retire_unsupported" || plan != nil {
+		t.Fatalf("external wake model replacement: plan=%v reason=%q err=%v", plan, reason, err)
+	}
+	request.ModelOnlyReplacement = false
+	request.Targets = []launch.LayoutCloseTarget{{Handle: "coder", Resource: "tmux:v1:pane:%1", StopState: "still_running"}}
+	ordinary, _, reason, err := planStopCloseSeats(request)
+	if err != nil || reason != "" || ordinary == nil {
+		t.Fatalf("ordinary close changed: plan=%v reason=%q err=%v", ordinary, reason, err)
+	}
+}
+
+// Review finding on PR 2818: coop exec publishes no exec identity record for
+// Pi, so the planner reported a live Pi seat as already_exited.
+func TestPlanStopCloseSeatsPlansLivePiSeatFromItsTicket(t *testing.T) {
+	_, req := setupLivePiStopRequest(t)
+	plan, _, reason, err := planStopCloseSeats(req)
+	target := req.Targets[0]
+	if err != nil || reason != "" || plan == nil || target.StopState != "still_running" || target.StopSeam != "pi_bridge_shutdown" {
+		t.Fatalf("live pi seat: plan=%v reason=%q err=%v target=%+v", plan, reason, err, target)
+	}
+	// Seat replace and remove also plan here, after the handle's ticket names
+	// their new live seat; only a layout close may stop it.
+	req.StopLive, req.Targets[0].StopSeam, req.Targets[0].StopState = false, "", ""
+	if _, _, _, err := planStopCloseSeats(req); err != nil || req.Targets[0].StopSeam != "" || req.Targets[0].StopState != "" {
+		t.Fatalf("plan without a layout close: err=%v target=%+v", err, req.Targets[0])
+	}
+}
+
+// Review finding on PR 2818: amq launch starts a terminal wake whose lock names
+// the seat only as resume_owner, and the planner refused every such wake.
+func TestPlanStopCloseSeatsAcceptsPiWakeResumeOwnedBySeat(t *testing.T) {
+	root, req := setupLivePiStopRequest(t)
+	writeSeatTerminalWake(t, root, req.Root, func() bool { return true })
+	plan, _, reason, err := planStopCloseSeats(req)
+	if err != nil || reason != "" || plan == nil {
+		t.Fatalf("seat-owned wake: plan=%v reason=%q err=%v target=%+v", plan, reason, err, req.Targets[0])
+	}
+	// Without a recorded seat process, a layout close or model replacement names
+	// that and not the wake. Other callers keep the reason that names the wake.
+	ticket, err := launch.LoadExecutionTicket(req.Root, "coder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.TmuxPane = nil
+	for stopLive, want := range map[bool]string{true: "seat_ownership_unverified", false: "wake_retire_unsupported"} {
+		if _, reason, err := classifyCloseStopWake(root, "coder", &ticket, stopLive, false); err == nil || reason != want {
+			t.Fatalf("seat without a recorded process, stopLive=%v: reason=%q err=%v", stopLive, reason, err)
+		}
+	}
+}
+
+// Review finding on PR 2818: the launch layer refused every live seat before
+// its planner ran, so --stop never reached an idle Pi seat.
+func TestLaunchCloseStopStopsLivePiSeatOnce(t *testing.T) {
+	backend := &fakeCloseStopBackend{}
+	root, pinned, binding := setupCloseStopSession(t, "collab", "coder", backend)
+	holder, exit := startCloseStopSeat(t)
+	writeCloseStopTicket(t, root, pinned, binding, "coder", launch.PiProvider, holder)
+	writePiBridgeLiveness(t, root, "coder", holder.PID)
+	asked, running := 0, true
+	writeSeatTerminalWake(t, root, pinned, func() bool { return running })
+	stubStopPiSeat(t, func(string) string {
+		asked++
+		exit()
+		running = false
+		return ""
+	})
+
+	closeStop := func(extra ...string) (launch.LayoutCloseResult, error) {
+		t.Helper()
+		out, _, err := captureEnvOutput(t, func() error {
+			return runLaunch(append([]string{"close", "--session", "collab", "--stop", "--json"}, extra...))
+		})
+		var got launch.LayoutCloseResult
+		if json.Unmarshal([]byte(out), &got) != nil || len(got.Targets) != 1 {
+			t.Fatalf("close --stop %v: err=%v out=%q", extra, err, out)
+		}
+		return got, err
+	}
+	preview, err := closeStop("--dry-run")
+	if err != nil || preview.Outcome != "would_close" || preview.Targets[0].StopState != "would_stop" || preview.Targets[0].StopSeam != launch.StopSeamPiBridge || preview.Targets[0].WakeState != "would_exit_with_seat" || asked != 0 {
+		t.Fatalf("dry run: err=%v asked=%d result=%+v", err, asked, preview)
+	}
+	// A real stop previews twice: before the seat stops and until it is vacant.
+	backend.previewed, backend.previews = 0, 2
+	got, err := closeStop()
+	if err != nil || got.Outcome != "closed" || got.Binding != "removed" || got.Targets[0].StopState != "stopped" || got.Targets[0].WakeState != "none" || asked != 1 || backend.closed != 1 {
+		t.Fatalf("stop: err=%v asked=%d closed=%d result=%+v", err, asked, backend.closed, got)
+	}
+}
+
+// Review finding on PR 2859: a launch without recover_exited_seats records its
+// seat only as execution_process, so close released the binding of a Pi that
+// outlived its pane and called it exited.
+func TestLaunchCloseRefusesSeatThatOutlivedItsPane(t *testing.T) {
+	backend := &fakeCloseStopBackend{absent: true}
+	root, pinned, binding := setupCloseStopSession(t, "collab", "coder", backend)
+	holder, exit := startCloseStopSeat(t)
+	project := filepath.Dir(filepath.Dir(root))
+	writeCloseStopTicketAt(t, root, pinned, binding, "coder", launch.PiProvider, holder, project, project, func(ticket *launch.ExecutionTicket) {
+		ticket.RecoverExitedSeat, ticket.TmuxPane, ticket.ExecutionProcess = false, nil, &holder
+	})
+	closeSeat := func(args ...string) (launch.LayoutCloseResult, error) {
+		t.Helper()
+		out, _, err := captureEnvOutput(t, func() error {
+			return runLaunch(append([]string{"close", "--session", "collab", "--json"}, args...))
+		})
+		var got launch.LayoutCloseResult
+		if json.Unmarshal([]byte(out), &got) != nil || len(got.Targets) != 1 {
+			t.Fatalf("close %v: err=%v out=%q", args, err, out)
+		}
+		return got, err
+	}
+	if got, err := closeSeat("--stop"); err == nil || got.Reason != "seat_ownership_unverified" || got.Targets[0].StopState != "still_running" || got.Binding != "retained" {
+		t.Fatalf("close --stop of a live seat: err=%v result=%+v", err, got)
+	}
+	if got, err := closeSeat(); err == nil || got.Reason != "seat_live_or_unverified" || got.Binding != "retained" {
+		t.Fatalf("close of a live seat: err=%v result=%+v", err, got)
+	}
+	// The record of an exited process blocks nothing.
+	exit()
+	if got, err := closeSeat("--stop"); err != nil || got.Outcome != "closed" || got.Targets[0].StopState != "already_exited" || got.Binding != "removed" {
+		t.Fatalf("close --stop of an exited seat: err=%v result=%+v", err, got)
+	}
+}
+
+// agent-message-queue-mosy: a seat recorded in another pid namespace (a
+// container that shares the project folder) cannot be checked from here, so the
+// refusal must say so and point at the container instead of telling the user to
+// "exit the harness", which cannot help for a process in another namespace. The
+// close keeps the binding and exits 6; it never claims the seat is gone.
+func TestLaunchCloseOtherNamespaceNamesContainer(t *testing.T) {
+	backend := &fakeCloseStopBackend{}
+	root, pinned, binding := setupCloseStopSession(t, "collab", "coder", backend)
+	// A fixed holder in another pid namespace: InspectHolder returns at the
+	// namespace gate without inspecting the pid, so no live process is needed.
+	// The namespace value differs from any real one (a Linux inode number, or
+	// empty on macOS/other), so the holder always reads as from another namespace.
+	holder := launch.HolderIdentity{PID: 424242, ProcessStart: "start", BootID: "boot", PIDNamespace: "another-namespace"}
+	writeCloseStopTicket(t, root, pinned, binding, "coder", launch.ClaudeProvider, holder)
+
+	out, _, err := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"close", "--session", "collab", "--json"})
+	})
+	var got launch.LayoutCloseResult
+	if GetExitCode(err) != ExitActionRequired || json.Unmarshal([]byte(out), &got) != nil {
+		t.Fatalf("close of an other-namespace seat: err=%v out=%q", err, out)
+	}
+	if got.Reason != "seat_live_or_unverified" || got.Binding != "retained" || backend.closed != 0 {
+		t.Fatalf("other-namespace close must refuse and keep the binding: result=%+v closed=%d", got, backend.closed)
+	}
+	remedy := ""
+	if got.Remedy != nil {
+		remedy = *got.Remedy
+	}
+	if !strings.Contains(remedy, "container") {
+		t.Fatalf("refusal must name the container: remedy=%q", remedy)
+	}
+	if strings.Contains(remedy, "exit the harness") {
+		t.Fatalf("refusal must not say exit the harness for another namespace: remedy=%q", remedy)
+	}
+}
+
+// Review finding on PR 2818: when a later seat refuses, the result must name
+// what each seat does, not what the plan expected.
+func TestCloseStopPlanReportsEachSeatWhenLaterOneRefuses(t *testing.T) {
+	root := secureTempDirForTest(t)
+	targets := []launch.LayoutCloseTarget{{Handle: "first", StopState: "still_running"}, {Handle: "second", StopState: "still_running"}, {Handle: "third", StopState: "still_running"}}
+	plan := &closeStopPlan{root: root}
+	exits := map[string]func(){}
+	for i, target := range targets {
+		if err := fsq.EnsureAgentDirs(root, target.Handle); err != nil {
+			t.Fatal(err)
+		}
+		holder, exit := startCloseStopSeat(t)
+		writePiBridgeLiveness(t, root, target.Handle, holder.PID)
+		exits[target.Handle] = exit
+		plan.items = append(plan.items, closeStopWakeItem{index: i, handle: target.Handle, holder: holder})
+	}
+	stubStopPiSeat(t, func(handle string) string {
+		if handle == "second" {
+			exits["third"]() // ends by itself while the plan runs
+			return "seat_busy_in_turn"
+		}
+		exits[handle]()
+		return ""
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	handle, reason, err := plan.Apply(ctx, targets, nil)
+	if err == nil || handle != "second" || reason != "seat_busy_in_turn" || targets[0].StopState != "stopped" || targets[1].StopState != "still_running" || targets[2].StopState != "already_exited" {
+		t.Fatalf("handle=%q reason=%q err=%v targets=%+v", handle, reason, err, targets)
+	}
+}
+
+// A session whose seats never started has no ticket and a vacant terminal.
+// Review finding on PR 2818: missing evidence alone must not read as an exit,
+// and this layout must still close.
+func TestLaunchCloseStopClosesNeverStartedSession(t *testing.T) {
+	backend := &fakeCloseStopBackend{}
+	setupCloseStopSession(t, "collab", "coder", backend)
+	out, _, err := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"close", "--session", "collab", "--stop", "--json"})
+	})
+	var got launch.LayoutCloseResult
+	if err != nil || json.Unmarshal([]byte(out), &got) != nil || got.Outcome != "closed" || len(got.Targets) != 1 || got.Targets[0].StopState != "already_exited" || backend.closed != 1 {
+		t.Fatalf("never-started session: err=%v out=%q closed=%d", err, out, backend.closed)
+	}
+}
+
+// startCloseStopSeat runs a child that stands for a seat process; exit ends it.
+func startCloseStopSeat(t *testing.T) (launch.HolderIdentity, func()) {
+	t.Helper()
+	cmd := exec.Command("sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exit := sync.OnceFunc(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	t.Cleanup(exit)
+	holder, err := launch.HolderOf(cmd.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return holder, exit
+}
+
+func stubStopPiSeat(t *testing.T, stop func(handle string) string) {
+	t.Helper()
+	old := stopPiSeat
+	stopPiSeat = func(_ context.Context, _, handle string, _ int, _ time.Time) (string, error) {
+		return stop(handle), nil
+	}
+	t.Cleanup(func() { stopPiSeat = old })
+}
+
+func writePiBridgeLiveness(t *testing.T, root, handle string, pid int) {
+	t.Helper()
+	dir := filepath.Join(root, "agents", handle, "extensions", "pi-bridge")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record, err := json.Marshal(map[string]any{"protocol": "amq:pi-bridge:v1", "live": true, "pid": pid, "surface": "tui",
+		"session_generation": "4e357c5d-876b-453b-b521-cce00a49c6ad", "bridge_revision": 11})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "bridge.liveness")
+	if err := os.WriteFile(path, record, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The reader treats a future heartbeat as fresh, so a slow runner cannot
+	// make this one stale.
+	fresh := time.Now().Add(time.Hour)
+	if err := os.Chtimes(path, fresh, fresh); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeSeatTerminalWake writes the lock of the terminal wake that amq launch
+// starts for the coder seat; it names the seat only as resume_owner.
+func writeSeatTerminalWake(t *testing.T, root string, pinned *fsq.DeliveryRoot, running func() bool) {
+	t.Helper()
+	ticket, err := launch.LoadExecutionTicket(pinned, "coder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder := ticket.SeatExecHolder()
+	lock := validWakeResumeLockForTest()
+	lock.Root, lock.Agent, lock.WakeMode = canonicalWakeRoot(root), "coder", "paste"
+	lock.BootID = holder.BootID
+	lock.ResumeOwner = &wakeOwner{PID: holder.PID, ProcessStart: holder.ProcessStart, BootID: holder.BootID, SessionID: 99}
+	lock.ControlSocket = wakeControlSocketPath(lock.Root, lock.Agent, lock.Generation)
+	writeWakeLockForTest(t, root, "coder", lock)
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		if !running() {
+			return wakeProcessInfo{PID: pid}
+		}
+		return wakeProcessInfo{PID: pid, Running: true, StartToken: lock.ProcessStart, BootID: lock.BootID,
+			Executable: lock.RunningImageEvidence.ExecutionPath, Args: []string{"amq", "wake", "--root", root, "--me", "coder"}}
+	})
+}
+
+func setupLivePiStopRequest(t *testing.T) (string, launch.StopSeatsRequest) {
+	t.Helper()
+	root, pinned, binding := setupCloseStopSession(t, "collab", "coder", &fakeCloseStopBackend{})
+	holder, _ := startCloseStopSeat(t)
+	writeCloseStopTicket(t, root, pinned, binding, "coder", launch.PiProvider, holder)
+	writePiBridgeLiveness(t, root, "coder", holder.PID)
+	return root, launch.StopSeatsRequest{Root: pinned, Binding: binding, StopLive: true,
+		Targets: []launch.LayoutCloseTarget{{Handle: "coder", Resource: "tmux:v1:pane:%1", StopState: "unknown"}}}
+}
+
 func TestLaunchCloseStopRefusesLiveChildSeatProcess(t *testing.T) {
 	backend := &fakeCloseStopBackend{}
 	root, pinned, binding := setupCloseStopSession(t, "collab", "claude", backend)
@@ -383,14 +709,18 @@ func TestLaunchCloseStopRefusesLiveChildSeatProcess(t *testing.T) {
 
 func TestLaunchCloseStopReportsLiveSeatWhenBackendRefusesClose(t *testing.T) {
 	// Regression: #2665 acceptance reported a live Pi pane as already_exited
-	// when the tmux vacancy preview refused close before execidentity publication.
+	// when the tmux vacancy preview refused close before exec identity publication.
+	// Review finding on PR 2818: a pane with a process and no recorded holder
+	// refuses for the missing process proof; a pane that the backend cannot
+	// prove refuses for its ownership.
 	for _, tc := range []struct {
 		name     string
 		occupied bool
+		reason   string
 		want     string
 	}{
-		{name: "occupied", occupied: true, want: "still_running"},
-		{name: "vacancy check failed", want: "unknown"},
+		{name: "occupied", occupied: true, reason: "seat_ownership_unverified", want: "still_running"},
+		{name: "vacancy check failed", reason: "ownership_unverified", want: "unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			backend := &fakeCloseStopBackend{rejectPlan: true, occupied: tc.occupied}
@@ -426,7 +756,7 @@ func TestLaunchCloseStopReportsLiveSeatWhenBackendRefusesClose(t *testing.T) {
 				return runLaunch([]string{"close", "--session", "collab", "--stop", "--json"})
 			})
 			var got launch.LayoutCloseResult
-			if GetExitCode(err) != ExitActionRequired || json.Unmarshal([]byte(out), &got) != nil || got.Reason != "ownership_unverified" || got.Binding != "retained" || len(got.Targets) != 1 || got.Targets[0].StopState != tc.want || got.Targets[0].Outcome != "refused" || backend.closed != 0 {
+			if GetExitCode(err) != ExitActionRequired || json.Unmarshal([]byte(out), &got) != nil || got.Reason != tc.reason || got.Binding != "retained" || len(got.Targets) != 1 || got.Targets[0].StopState != tc.want || got.Targets[0].Outcome != "refused" || backend.closed != 0 {
 				t.Fatalf("Pi seat backend refusal: err=%v out=%q closed=%d", err, out, backend.closed)
 			}
 		})

@@ -35,6 +35,16 @@ const (
 	labelBlockNew    = "Deny"
 )
 
+// RememberOnly reports whether the decision records a choice without a settings write.
+func RememberOnly(kind Kind) bool {
+	switch kind {
+	case KindAllow, KindTool, KindTeach, kindRememberNew:
+		return true
+	default:
+		return false
+	}
+}
+
 // DecisionLabel is the exact owner-visible label for a learning choice.
 func DecisionLabel(kind Kind) (string, bool) {
 	switch kind {
@@ -129,9 +139,9 @@ func kindOffered(event Event, kind Kind) bool {
 	return false
 }
 
-// Offered retains the legacy validation contract. While readers are mixed,
-// questions keep the old allow and block wire values. Explicit write consent
-// remains unpublished until deployed readers accept its kind, proof, and text.
+// Offered retains legacy record-only validation values. kindOffered separately
+// permits write consent for classes with more than a block choice; publication
+// still requires an eligible exact rule before showing that write option.
 func Offered(class RiskClass) []Kind {
 	switch class {
 	case RiskOther, RiskStop, RiskRemoteGit, RiskWrite:

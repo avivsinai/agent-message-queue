@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -35,6 +36,8 @@ func TestBuildPlistContainsSupervisorContract(t *testing.T) {
 	for _, want := range []string{
 		"<key>Label</key>",
 		"<string>com.example.amq-keepalive</string>",
+		"<key>AssociatedBundleIdentifiers</key>",
+		"<string>io.github.avivsinai.amq.app</string>",
 		"<key>ProgramArguments</key>",
 		"<string>/usr/local/bin/amq-keepalive</string>",
 		"<string>supervise</string>",
@@ -412,8 +415,25 @@ func TestUnrelatedPlistWithMatchingSubstringsIsNotOwned(t *testing.T) {
 
 func TestServiceTargetUsesLaunchdLabelTarget(t *testing.T) {
 	want := "gui/" + strconv.Itoa(os.Getuid()) + "/com.example.amq-keepalive"
-	if got := ServiceTarget("com.example.amq-keepalive"); got != want {
-		t.Fatalf("ServiceTarget() = %q, want %q", got, want)
+	if got := serviceTarget("com.example.amq-keepalive"); got != want {
+		t.Fatalf("serviceTarget() = %q, want %q", got, want)
+	}
+}
+
+func TestLoadStepsRunsBootoutBootstrapKickstart(t *testing.T) {
+	const (
+		label     = "com.example.amq-keepalive"
+		plistPath = "/tmp/com.example.amq-keepalive.plist"
+	)
+	domain := "gui/" + strconv.Itoa(os.Getuid())
+	target := domain + "/" + label
+	want := []launchctlStep{
+		{Args: []string{"bootout", target}, MayFail: true},
+		{Args: []string{"bootstrap", domain, plistPath}},
+		{Args: []string{"kickstart", "-k", target}},
+	}
+	if got := loadSteps(label, plistPath); !reflect.DeepEqual(got, want) {
+		t.Fatalf("loadSteps() = %#v, want %#v", got, want)
 	}
 }
 

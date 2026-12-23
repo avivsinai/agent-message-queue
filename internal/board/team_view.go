@@ -9,6 +9,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -87,17 +88,15 @@ func teamSessionClosed(record teamRecordFacts, hasRecord bool, launchView sessio
 // fillTeam gives the Team face the same seat facts Coders use. Mission comes
 // from the verified conversation; optional record and body failures stay local.
 func (s Snapshot) fillTeam(m *Model) {
+	s.fillTeamWithAdmissionSources(m, harnessidentity.ExecListCurrentFor, launch.InspectHolder)
+}
+
+func (s Snapshot) fillTeamWithAdmissionSources(m *Model, read execRecordReader, inspect execHolderInspector) {
 	home, _ := os.UserHomeDir()
 	records, err := readTeamRecordsAt(s.BaseRoot, m.GeneratedAt)
 	seats := readTeamWithRecords(m.Roster, m.Stations, m.Usage, home, records)
-	candidates := teamRecordSessions(m.Roster, records)
-	launched, launchUnreadable := launchTicketSessions(s.BaseRoot, m.Roster)
-	for session := range launched {
-		candidates[session] = true
-	}
-	for session := range launchUnreadable {
-		candidates[session] = true
-	}
+	admission := readTeamAdmissionWithSources(s.BaseRoot, s.baseRootInput, m.Roster, records, read, inspect)
+	candidates := admission.sessions
 	rosterSeats := make(map[usage.RosterKey]bool)
 	for _, group := range m.Roster {
 		for _, agent := range append(append([]RosterAgent(nil), group.Agents...), group.Quiet...) {
@@ -116,8 +115,8 @@ func (s Snapshot) fillTeam(m *Model) {
 		projectedSeats[usage.RosterKey{Session: seat.Session, Handle: seat.Handle}] = true
 	}
 	// The shared projection drops unmeasured role-less seats. Recover only
-	// exact nonhuman roster seats backed by an open readable record or a
-	// session with at least one validated launch ticket.
+	// exact nonhuman roster seats backed by an open readable record, a
+	// validated launch ticket, or a live coop-exec process record.
 	for _, group := range m.Roster {
 		for _, agent := range append(append([]RosterAgent(nil), group.Agents...), group.Quiet...) {
 			key := usage.RosterKey{Session: agent.Session, Handle: agent.Handle}
@@ -125,7 +124,7 @@ func (s Snapshot) fillTeam(m *Model) {
 			if recorded && (record.closed || record.unreadable) {
 				continue
 			}
-			if agent.Human || agent.Role != "" || projectedSeats[key] || (!recorded && !launched[agent.Session]) {
+			if agent.Human || agent.Role != "" || projectedSeats[key] || (!recorded && !admission.launched[agent.Session] && !admission.coopExec[agent.Session]) {
 				continue
 			}
 			seat := TeamSeat{Session: agent.Session, Handle: agent.Handle, Cwd: teamCwd(agent.Cwd, home), Model: agent.Model, Harness: agent.Harness, State: StationOff, StateWhy: "no recent seat evidence"}
@@ -186,7 +185,7 @@ func (s Snapshot) fillTeam(m *Model) {
 			}
 		}
 	}
-	out := TeamViewPage{Sessions: make([]TeamSessionPage, 0, len(seats.Sessions)), recordsPresent: len(records) > 0}
+	out := TeamViewPage{Sessions: make([]TeamSessionPage, 0, len(seats.Sessions)), recordsPresent: len(records) > 0, coopExecSeats: admission.coopExecSeats, ExecStoreReadError: admission.execStoreUnreadable}
 	if err != nil {
 		out.RecordReadError = true
 		m.TeamPage = out
@@ -202,6 +201,14 @@ func (s Snapshot) fillTeam(m *Model) {
 		launches[launch.Name] = launch
 	}
 	for _, group := range seats.Sessions {
+		for i, seat := range group.Agents {
+			key := usage.RosterKey{Session: seat.Session, Handle: seat.Handle}
+			_, recorded := records[seat.Session]
+			if admission.coopOnly(seat.Session, recorded) && !admission.coopExecSeats[key] && seat.State == StationOff && seat.StateWhy == "no recent seat evidence" {
+				group.Agents[i].State = StationNotMeasured
+				group.Agents[i].StateWhy = "no live coop exec record"
+			}
+		}
 		// The shared seat projection owns member classification. A coordinator
 		// remains routing evidence, not an extra team member or coder card.
 		var teamSeats []TeamSeat
@@ -232,7 +239,7 @@ func (s Snapshot) fillTeam(m *Model) {
 			Session: group.Session, ID: teamSessionID(group.Session), Name: SessionLabel(group.Session),
 			Repo: repo, Created: record.created, RecordReadError: record.unreadable,
 			Agents: agents, Mission: conversation.Mission, Conversation: conversation,
-			Closed: closed, rosterOnly: !hasRecord && !launched[group.Session], launchUnreadable: launchUnreadable[group.Session] && !hasRecord, sessionLaunchView: launchView,
+			Closed: closed, rosterOnly: admission.rosterOnly(group.Session, hasRecord), launchUnreadable: admission.launchUnreadable[group.Session] && !hasRecord, sessionLaunchView: launchView,
 		}
 		if record.unreadable {
 			page.recordReadNote = teamRecordFallbackNote
@@ -255,8 +262,12 @@ func (s Snapshot) fillTeam(m *Model) {
 				}
 			}
 		}
+		generation := ""
+		if sessionLaunch, ok := launches[group.Session]; ok && sessionLaunch.Close != nil {
+			generation = sessionLaunch.Close.Generation
+		}
 		attachTeamModelChanges(&page, choices[group.Session], coderModels(nil, TeamView{Sessions: []TeamSession{group}}, modelUsage),
-			modelUsage, requests, requestErr != nil)
+			modelUsage, requests, requestErr != nil, generation)
 		out.Sessions = append(out.Sessions, page)
 	}
 	for i := range out.Sessions {
@@ -267,6 +278,22 @@ func (s Snapshot) fillTeam(m *Model) {
 			}
 		}
 		updateSeatModelLabels(&out.Sessions[i], m.UsageState)
+	}
+	// Sessions leaves coordinators out, so the chart root needs its own label.
+	out.coordinatorLabels = map[teamOrgSeatKey]string{}
+	for _, group := range m.Roster {
+		for _, agent := range append(append([]RosterAgent(nil), group.Agents...), group.Quiet...) {
+			if agent.Human || agent.Role != "coordinator" {
+				continue
+			}
+			face := teamAgentFace{Handle: agent.Handle, Model: agent.Model}
+			if observed, ok := s.ObservedModel(usage.RosterKey{Session: agent.Session, Handle: agent.Handle}, m.GeneratedAt); ok {
+				face.ObservedModel = &observed
+			}
+			page := TeamSessionPage{RecordReadError: records[agent.Session].unreadable, Agents: []teamAgentFace{face}}
+			updateSeatModelLabels(&page, m.UsageState)
+			out.coordinatorLabels[teamOrgSeatKey{session: agent.Session, handle: agent.Handle}] = page.Agents[0].modelDisplay
+		}
 	}
 	m.TeamPage = out
 	m.TeamPage.Org = buildTeamOrg(*m)
@@ -299,7 +326,7 @@ func (s Snapshot) readModelChanges() ([]CoderModelRequest, error) {
 // attachTeamModelChanges reuses the Coders action and model catalogue.
 // Neither the page nor a reported model id defines a new permitted alias.
 func attachTeamModelChanges(page *TeamSessionPage, choices []string, catalogue []CoderModel,
-	modelUsage map[usage.RosterKey][]ModelUsage, requests []CoderModelRequest, unavailable bool) {
+	modelUsage map[usage.RosterKey][]ModelUsage, requests []CoderModelRequest, unavailable bool, generation string) {
 	allowed := make(map[string]bool, len(choices))
 	for _, alias := range choices {
 		allowed[alias] = true
@@ -319,7 +346,7 @@ func attachTeamModelChanges(page *TeamSessionPage, choices []string, catalogue [
 		}
 		row := CoderRow{Session: page.Session, Handle: agent.Handle, Role: agent.Role,
 			ModelAlias: agent.Model, ModelIDs: agent.ModelIDs, TeamLead: page.OwnerSendHandle,
-			ModelChoices: append([]string{}, choices...), DeclaredModels: declared}
+			ModelChoices: append([]string{}, choices...), DeclaredModels: declared, Generation: generation}
 		rows := []CoderRow{row}
 		attachModelRequests(rows, requests)
 		agent.ModelRequest = rows[0].ModelRequest

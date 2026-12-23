@@ -35,6 +35,18 @@ func ConfigResumeCwd(result []byte) (value string, ok bool) {
 	return value, true
 }
 
+// ConfigEphemeral requires an explicit effective true value. An absent or
+// unreadable value does not prove that the launch is persistent.
+func ConfigEphemeral(result []byte) bool {
+	var read struct {
+		Config map[string]json.RawMessage `json:"config"`
+	}
+	if json.Unmarshal(result, &read) != nil {
+		return false
+	}
+	return string(bytes.TrimSpace(read.Config["ephemeral"])) == "true"
+}
+
 // ConfigUpdateCheckOff requires an explicit effective false value for the update check.
 func ConfigUpdateCheckOff(result []byte) bool {
 	var read struct {

@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/displayid"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
-	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
 type instructionDisplay struct {
@@ -24,7 +24,7 @@ func loadInstructionDisplay(rootPath string, common *commonFlags) instructionDis
 	basePath := baseRootOf(rootPath)
 	expectedBaseID := ""
 	if !common.rootExplicit() && strings.TrimSpace(os.Getenv(envBaseRoot)) != "" {
-		identity := launch.IdentityFromEnv(os.Environ())
+		identity := harnessidentity.IdentityFromEnv(os.Environ())
 		if filepath.IsAbs(identity.BaseRoot) && sameBaseTree(rootPath, identity.BaseRoot) {
 			basePath = identity.BaseRoot
 			expectedBaseID = identity.BaseRootID

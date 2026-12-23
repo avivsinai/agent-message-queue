@@ -37,7 +37,7 @@ func TestLiveHistoryWindowIsolatesConcurrentResponses(t *testing.T) {
 	builds := 0
 	live := &Live{
 		Load: func() (FileConfig, []string) { return DefaultFileConfig(), nil },
-		Build: func(context.Context, FileConfig, bool) Model {
+		Build: func(context.Context, FileConfig) Model {
 			builds++
 			model := Model{labelKey: testLabelKey, Generation: 3, Config: DefaultFileConfig().Board, GeneratedAt: now, PublishedAt: now, Dir: "/work/project", Project: "project"}
 			model.MachineHistoryData = &doc
@@ -252,7 +252,7 @@ func TestMachineHistoryWindowHeaderLinks(t *testing.T) {
 	choices := []struct{ value, label string }{{"5h", "5 h"}, {"7d", "7 d"}, {"30d", "30 d"}, {"all", "All"}}
 	previous := -1
 	for _, choice := range choices {
-		link := `<a href="?view=cost&amp;history_window=` + choice.value + `#view-cost" data-history-window="` + choice.value + `"`
+		link := `<a href="?view=cost&amp;history_window=` + choice.value + `#usage" data-history-window="` + choice.value + `"`
 		at := strings.Index(section, link)
 		if at < 0 || at < previous {
 			t.Errorf("missing or out-of-order %s navigation link", choice.value)

@@ -72,8 +72,8 @@ func warnShadowedHarness(command, selected string, ticket *launch.ExecutionTicke
 }
 
 func launchHarnessVersion(ctx context.Context, executable, name string) (string, [3]uint64, bool) {
-	output, ok := harness.ProbeVersion(ctx, executable)
-	if !ok {
+	output, err := harness.ProbeVersion(ctx, executable)
+	if err != nil {
 		return "", [3]uint64{}, false
 	}
 	if name == harness.Cursor {

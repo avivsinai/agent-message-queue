@@ -32,11 +32,13 @@ type TeamOrgNode struct {
 	Session      string `json:"session"`
 	Handle       string `json:"handle"`
 	Model        string `json:"model,omitempty"`
+	ModelLabel   string `json:"model_label,omitempty"`
 	State        string `json:"state"`
 	StateWord    string `json:"state_word"`
 	WaitingCount int    `json:"waiting_count"`
 	PromptNote   string `json:"prompt_note"`
 	Target       string `json:"target,omitempty"`
+	HTMLTarget   string `json:"html_target,omitempty"`
 	teamName     string
 	questions    []TeamOwnerQuestion
 }
@@ -51,9 +53,9 @@ type teamOrgSeatKey struct {
 
 type teamOrgIndex struct {
 	stations     map[teamOrgSeatKey]Station
+	modelLabels  map[teamOrgSeatKey]string
 	coordinators map[string][]RosterAgent
 	inboxLinks   map[string]string
-	floor        bool
 	inboxView    bool
 	now          time.Time
 	freshFor     time.Duration
@@ -77,9 +79,9 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 	}
 	index := teamOrgIndex{
 		stations:     make(map[teamOrgSeatKey]Station, len(m.Stations)),
+		modelLabels:  m.TeamPage.coordinatorLabels,
 		coordinators: map[string][]RosterAgent{},
 		inboxLinks:   make(map[string]string, len(m.Inbox.Items)),
-		floor:        teamOrgViewEnabled(m.Config, "floor"),
 		inboxView:    teamOrgViewEnabled(m.Config, "inbox"),
 		now:          m.GeneratedAt,
 		freshFor:     FreshnessWindow(m.Config),
@@ -213,6 +215,7 @@ func teamOrgRoot(index teamOrgIndex, conversation TeamConversation) *TeamOrgNode
 		return nil
 	}
 	face := faces[0]
+	face.modelDisplay = index.modelLabels[key]
 	face.Waiting = conversation.waitingFor(agent.Session, agent.Handle)
 	node := teamOrgNodeFromFace(index, agent.Session, face)
 	return &node
@@ -220,11 +223,11 @@ func teamOrgRoot(index teamOrgIndex, conversation TeamConversation) *TeamOrgNode
 
 func teamOrgNodeFromFace(index teamOrgIndex, session string, face teamAgentFace) TeamOrgNode {
 	node := TeamOrgNode{
-		Session: session, Handle: clean(face.Handle), Model: clean(face.Model),
+		Session: session, Handle: clean(face.Handle), Model: clean(face.Model), ModelLabel: clean(face.modelDisplay),
 		State: string(face.State), StateWord: teamAgentStateWord(face),
 		WaitingCount: len(face.Waiting), PromptNote: "prompt state not reported", questions: face.Waiting,
 	}
-	station, hasStation := index.stations[teamOrgSeatKey{session: session, handle: face.Handle}]
+	station := index.stations[teamOrgSeatKey{session: session, handle: face.Handle}]
 	if station.Dialog != nil {
 		switch station.Dialog.State {
 		case "open":
@@ -248,9 +251,7 @@ func teamOrgNodeFromFace(index teamOrgIndex, session string, face teamAgentFace)
 			}
 		}
 	}
-	if len(face.Waiting) == 0 && index.floor && hasStation {
-		node.Target = stationPlateID(session, face.Handle)
-	}
+	node.HTMLTarget = inboxHTMLTarget(node.Target)
 	return node
 }
 
@@ -310,10 +311,14 @@ func writeTeamOrgNode(b *strings.Builder, role string, node TeamOrgNode) {
 	b.WriteString(": ")
 	b.WriteString(clean(node.Handle))
 	b.WriteString(" · ")
-	if node.Model == "" {
+	model := node.Model
+	if model == "" {
+		model = node.ModelLabel
+	}
+	if model == "" {
 		b.WriteString("model not recorded")
 	} else {
-		b.WriteString(clean(node.Model))
+		b.WriteString(clean(model))
 	}
 	b.WriteString(" — ")
 	b.WriteString(node.StateWord)

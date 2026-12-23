@@ -87,15 +87,27 @@ func TestHistoryPublishMetadataRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
-	journal := edge.Journal{HistoryPublish: &edge.HistoryPublishAttempt{At: at, ErrorCode: "history_write"}}
+	verifiedAt := at.Add(-10 * time.Minute)
+	journal := edge.Journal{HistoryPublish: &edge.HistoryPublishAttempt{At: at, VerifiedAt: &verifiedAt, ErrorCode: "history_write"}}
 	if err := store.SaveJournal(journal); err != nil {
 		t.Fatal(err)
 	}
 	got, err := store.LoadJournal()
-	if err != nil || got.HistoryPublish == nil || !got.HistoryPublish.At.Equal(at) || got.HistoryPublish.ErrorCode != "history_write" {
+	if err != nil || got.HistoryPublish == nil || !got.HistoryPublish.At.Equal(at) || got.HistoryPublish.VerifiedAt == nil || !got.HistoryPublish.VerifiedAt.Equal(verifiedAt) || got.HistoryPublish.ErrorCode != "history_write" {
 		t.Fatalf("publication metadata = %+v, %v", got.HistoryPublish, err)
 	}
-	for _, attempt := range []edge.HistoryPublishAttempt{{}, {At: time.Now(), ErrorCode: "raw filesystem error"}} {
+	// Clock correction may place verified_at after at; Validate must allow it.
+	afterAt := at.Add(time.Hour)
+	if err := store.SaveJournal(edge.Journal{HistoryPublish: &edge.HistoryPublishAttempt{At: at, VerifiedAt: &afterAt, ErrorCode: "history_write"}}); err != nil {
+		t.Fatalf("verified_at after at was rejected: %v", err)
+	}
+	zero := time.Time{}
+	for _, attempt := range []edge.HistoryPublishAttempt{
+		{},
+		{At: time.Now(), ErrorCode: "raw filesystem error"},
+		{At: at, VerifiedAt: &zero, ErrorCode: "history_write"},
+		{At: at, VerifiedAt: &verifiedAt},
+	} {
 		if err := store.SaveJournal(edge.Journal{HistoryPublish: &attempt}); err == nil {
 			t.Fatalf("invalid publication metadata was accepted: %+v", attempt)
 		}
@@ -168,6 +180,33 @@ func TestHistoryIndexMetaAndStreamViewHashParity(t *testing.T) {
 	wantHash := sha256.Sum256(loaded)
 	if streamHash != wantHash || diskHash != wantHash || !reflect.DeepEqual(loaded, raw) {
 		t.Fatalf("hash/content mismatch: stream=%x disk=%x want=%x loaded=%s", streamHash, diskHash, wantHash, loaded)
+	}
+
+	// PR #2750 review: moving the byte counter into TrimmedJSONHashWriter
+	// let the last oversized chunk pass HashHistoryView without ErrCorrupt.
+	oversize := filepath.Join(t.TempDir(), historyViewFile)
+	f, err := os.OpenFile(oversize, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte{'{'}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(edge.HistoryIndexLimit + 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	oversizeStore, err := newHistoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(oversize, filepath.Join(oversizeStore.dir, historyViewFile)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := oversizeStore.HashHistoryView(); !errors.Is(err, edge.ErrCorrupt) {
+		t.Fatalf("oversized view hash = %v; want edge.ErrCorrupt", err)
 	}
 
 	// A #2739 review found that a read failure was mislabeled as corruption.

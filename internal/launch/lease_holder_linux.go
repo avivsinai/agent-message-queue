@@ -3,10 +3,14 @@
 package launch
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -24,17 +28,95 @@ func inspectProcessPlatform(pid int) processInfo {
 		info.InspectError = err
 		return info
 	}
+	return inspectProcessStatAt("/proc", pid, info, data)
+}
+
+func inspectProcessStatAt(proc string, pid int, info processInfo, data []byte) processInfo {
+	token, running, err := inspectProcessAt(proc, pid, data, os.ReadFile)
+	info.Running = running
+	info.StartToken = token
+	info.InspectError = err
+	return info
+}
+
+// InspectProcessStatAt inspects a process and, for a dead-looking leader, its
+// tasks. proc is the procfs root; data is the leader's initial stat contents.
+func InspectProcessStatAt(proc string, pid int, data []byte) (string, bool, error) {
+	return inspectProcessAt(proc, pid, data, os.ReadFile)
+}
+
+func inspectProcessAt(proc string, pid int, data []byte, readFile func(string) ([]byte, error)) (string, bool, error) {
 	token, state, err := linuxProcIdentity(string(data))
 	if err != nil {
-		info.InspectError = err
-		return info
+		return "", true, err
 	}
-	if state == "Z" {
-		info.Running = false
-		return info
+	if state != "Z" && state != "X" {
+		return token, true, nil
 	}
-	info.StartToken = token
-	return info
+	live, err := linuxAnyTaskLive(proc, pid, readFile)
+	if err != nil {
+		return "", true, err
+	}
+	leader, err := readFile(filepath.Join(proc, strconv.Itoa(pid), "stat"))
+	if procFileGone(err) {
+		return token, false, nil
+	}
+	if err != nil {
+		return "", true, err
+	}
+	newToken, newState, err := linuxProcIdentity(string(leader))
+	if err != nil {
+		return "", true, err
+	}
+	if live || (newState != "Z" && newState != "X") {
+		return newToken, true, nil
+	}
+	return newToken, false, nil
+}
+
+func linuxAnyTaskLive(proc string, pid int, readFile func(string) ([]byte, error)) (bool, error) {
+	dir, err := os.Open(filepath.Join(proc, strconv.Itoa(pid), "task"))
+	if procFileGone(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = dir.Close() }()
+	for {
+		entries, err := dir.ReadDir(128)
+		if errors.Is(err, io.EOF) {
+			return false, nil
+		}
+		if err != nil && procFileGone(err) {
+			// The whole leader vanished mid-scan; the caller re-reads the
+			// leader's stat, which decides.
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		for _, entry := range entries {
+			data, err := readFile(filepath.Join(proc, strconv.Itoa(pid), "task", entry.Name(), "stat"))
+			if err != nil {
+				if procFileGone(err) {
+					continue
+				}
+				return false, err
+			}
+			_, state, err := linuxProcIdentity(string(data))
+			if err != nil {
+				return false, err
+			}
+			if state != "Z" && state != "X" {
+				return true, nil
+			}
+		}
+	}
+}
+
+func procFileGone(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH)
 }
 
 func linuxProcIdentity(stat string) (startToken string, state string, err error) {

@@ -11,6 +11,7 @@ import (
 // caller's opened root and actiongate.NewStore, not by tool input.
 type ToolApprovalQueueRoot struct {
 	Path            string
+	Session         string
 	Scope           actiongate.RootScope
 	seats           map[string]bool
 	identities      map[[3]string]bool
@@ -96,7 +97,7 @@ func toolApprovalQueueRoots(amq *AMQContext, roster []RosterSession) ([]ToolAppr
 				}
 			}
 		}
-		out = append(out, ToolApprovalQueueRoot{Path: session.Path, Scope: scope, seats: seats, identities: bindings, readyIdentities: readyBindings})
+		out = append(out, ToolApprovalQueueRoot{Path: session.Path, Session: session.Name, Scope: scope, seats: seats, identities: bindings, readyIdentities: readyBindings})
 	}
 	return out, nil
 }

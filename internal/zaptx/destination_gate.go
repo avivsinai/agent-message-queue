@@ -2,6 +2,7 @@ package zaptx
 
 import (
 	"errors"
+	"fmt"
 	"os"
 
 	"path/filepath"
@@ -102,10 +103,10 @@ func RecoverDestination(root, tx string) error {
 		}
 		grant := GrantDigest(tx, s.begin, s.prepared)
 		if s.phase == "active" && g.State == zapgate.StateOpen && g.GrantHash == grant && idx.grant == grant {
-			return nil
+			return cleanupActivatedLocked(c, tx, s.begin, idx)
 		}
 		if s.phase == "aborted" && s.view(g).Next == "none" {
-			return nil
+			return removeAbortedOffers(c, tx)
 		}
 		if idx.pending != tx || !s.destinationGate(g) {
 			return ErrConflict
@@ -120,7 +121,7 @@ func RecoverDestination(root, tx string) error {
 		case "begin":
 			return beginDestination(root, c, g)
 		case "aborted":
-			if err := removePartialOffers(c, tx); err != nil {
+			if err := removeAbortedOffers(c, tx); err != nil {
 				return err
 			}
 			if s.prior.State == zapgate.StateClosed {
@@ -142,7 +143,54 @@ func activateDestinationLocked(c *fsq.DeliveryRoot, g zapgate.Gate, tx, grant st
 	if err := removePartialOffers(c, tx); err != nil {
 		return err
 	}
-	return zapgate.ActivateLocked(c, g, grant)
+	if err := zapgate.ActivateLocked(c, g, grant); err != nil {
+		return err
+	}
+	s, idx, err := scan(c, g, tx)
+	if err != nil {
+		return fmt.Errorf("environment active; cannot verify private-copy cleanup; rerun recovery: %w", err)
+	}
+	return cleanupActivatedLocked(c, tx, s.begin, idx)
+}
+
+// cleanupActivatedLocked selects only the acknowledged predecessor whose grant
+// the return consumed. Missing or replacement lineage retains every seal.
+func cleanupActivatedLocked(c *fsq.DeliveryRoot, tx string, b Begin, idx index) error {
+	if err := c.SyncRegularNoFollow(filepath.Join("tx", tx+".jsonl")); err != nil {
+		return fmt.Errorf("environment active; cannot sync journal before private-copy cleanup; rerun recovery: %w", err)
+	}
+	if err := c.SyncDirChain("tx"); err != nil {
+		return fmt.Errorf("environment active; cannot sync transaction directory before private-copy cleanup; rerun recovery: %w", err)
+	}
+	if idx.ackedGrant != b.Predecessor {
+		idx.ackedSeal = ""
+	}
+	return removeActivatedCopies(c, tx, idx.ackedSeal)
+}
+
+// Activation retires the incoming copy and, on a return, the consumed source seal.
+// The newest source seal stays as lineage for a later return.
+func removeActivatedCopies(c *fsq.DeliveryRoot, activeTx, predecessorTx string) error {
+	if err := c.RemoveAllDirectChild("receive-" + activeTx); err != nil {
+		return fmt.Errorf("environment active; cannot remove receive-%s; rerun recovery: %w", activeTx, err)
+	}
+	if predecessorTx != "" {
+		if err := c.RemoveAllDirectChild("seal-" + predecessorTx); err != nil {
+			return fmt.Errorf("environment active; cannot remove seal-%s; rerun recovery: %w", predecessorTx, err)
+		}
+	}
+	if err := c.SyncDir("."); err != nil {
+		return fmt.Errorf("environment active; cannot sync private-copy removal; rerun recovery: %w", err)
+	}
+	return nil
+}
+
+// Abort discards both complete and interrupted offers for this transaction.
+func removeAbortedOffers(c *fsq.DeliveryRoot, tx string) error {
+	if err := c.RemoveAllDirectChild("receive-" + tx); err != nil {
+		return err
+	}
+	return removePartialOffers(c, tx)
 }
 
 // A terminal journal record makes earlier, interrupted offers disposable.

@@ -159,27 +159,33 @@ func UninstallPromptPlugin(home string) error {
 	if err != nil || !exists {
 		return err
 	}
-	if err := readOwnedMarker(dir); err != nil {
-		return err
-	}
-	names := []string{pluginMarker}
-	for name := range promptPluginFiles("/unused") {
-		names = append(names, name)
-	}
-	allowed := make(map[string]bool, len(names))
-	for _, name := range names {
-		allowed[name] = true
-	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
 	}
+	if len(entries) == 0 {
+		return os.Remove(dir)
+	}
+	if err := readOwnedMarker(dir); err != nil {
+		return err
+	}
+	names := make([]string, 0, len(entries))
+	for name := range promptPluginFiles("/unused") {
+		names = append(names, name)
+	}
+	allowed := make(map[string]bool, len(names)+1)
+	for _, name := range names {
+		allowed[name] = true
+	}
+	allowed[pluginMarker] = true
 	for _, entry := range entries {
 		if !allowed[entry.Name()] {
 			return fmt.Errorf("AMQ agy plugin contains an extra file %q; remove it explicitly before uninstall", entry.Name())
 		}
 	}
 	sort.Strings(names)
+	// Remove ownership last so an interrupted uninstall stays recognizable.
+	names = append(names, pluginMarker)
 	for _, name := range names {
 		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err

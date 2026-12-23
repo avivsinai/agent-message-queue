@@ -10,24 +10,26 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/cmd/amq-board/internal/dirwatch"
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
-	"github.com/avivsinai/agent-message-queue/internal/dirwatch"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 const (
-	watchDebounce     = 5 * time.Second
-	watchEventGap     = time.Minute
-	watchSlowPass     = boardusage.HistoryPublishInterval
-	watchFloorGap     = time.Minute
-	watchRetryGap     = time.Minute
-	refreshRequestDir = "refresh-requests"
+	watchDebounce      = 5 * time.Second
+	watchEventGap      = time.Minute
+	watchSlowPass      = boardusage.HistoryPublishInterval
+	watchFloorGap      = time.Minute
+	watchRetryGap      = time.Minute
+	refreshRequestDir  = "refresh-requests"
+	watchMemoryRelease = 5 * time.Minute
 )
 
 type watchDirectories struct {
@@ -99,15 +101,6 @@ func WatchDirectories(state board.Snapshot, root boardContext, current string) (
 	}
 	if err := addRoot(state.BaseRoot, ""); err != nil {
 		return answer, err
-	}
-	// The optional Projects companion uses the same canonical base. An unsafe
-	// or absent companion directory refuses only Projects; its parent remains
-	// sufficient to discover an eventual real directory without stopping watch.
-	projectDir := filepath.Join(canonical, board.ProjectDirectory)
-	if err := addExisting(projectDir); err != nil {
-		if err := addExisting(filepath.Dir(projectDir)); err != nil {
-			return answer, err
-		}
 	}
 	// Session membership is a child of the base queue. Watching the parent
 	// discovers a newly named session before its first mail arrives.
@@ -639,6 +632,15 @@ func (s *eventScheduler) waitUntil(now time.Time) time.Time {
 	return wait
 }
 
+// Busy passes release at most once per interval; an idle floor pass always does.
+func releaseWatchMemory(now, last time.Time, busy bool, release func()) time.Time {
+	if !busy || last.IsZero() || now.Sub(last) >= watchMemoryRelease {
+		release()
+		return now
+	}
+	return last
+}
+
 func (s *eventScheduler) await(ctx context.Context) int {
 	defer s.close()
 	if s.now == nil {
@@ -677,6 +679,10 @@ func (s *eventScheduler) await(ctx context.Context) int {
 		// Wall time includes system sleep even on clocks whose monotonic time pauses.
 		return !lastFloor.IsZero() && now.UTC().Sub(lastFloor.UTC()) >= 3*interval
 	}
+	lastRelease := time.Time{}
+	releaseMemory := func(now time.Time, busy bool) {
+		lastRelease = releaseWatchMemory(now, lastRelease, busy, debug.FreeOSMemory)
+	}
 	var lastErr string
 	for {
 		now := s.now()
@@ -686,6 +692,8 @@ func (s *eventScheduler) await(ctx context.Context) int {
 			if s.floor != nil {
 				s.floor.passWithReadiness(ctx, s.run.held, nil, false, !s.timing.pending && !acquire)
 				lastFloor, interval = s.now(), watchFloorGap
+				// No history pass follows an idle floor pass, so nothing else promptly returns its dead heap to the system.
+				releaseMemory(s.now(), false)
 			}
 			s.nextFloor = now.Add(watchFloorGap)
 		}
@@ -733,6 +741,7 @@ func (s *eventScheduler) await(ctx context.Context) int {
 				// by its 15-second deadline. Facts are already published.
 				s.history(ctx)
 			}
+			releaseMemory(s.now(), true)
 			s.nextPass, s.nextFloor = s.now().Add(watchSlowPass), s.now().Add(watchFloorGap)
 			if afterGap {
 				// Retry sources before the next floor evaluation after a gap.

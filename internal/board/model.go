@@ -48,9 +48,7 @@ type Config struct {
 	// LandingView is the initial HTML view. Empty selects the first primary view.
 	LandingView string
 	// DisplayTitle changes only the visible page name, not project identity.
-	DisplayTitle string `json:"-"`
-	// Appearance is light, dark, or system. Empty selects system.
-	Appearance   string            `json:"-"`
+	DisplayTitle string            `json:"-"`
 	ReviewRoutes map[string]string `json:",omitempty"` // GitHub repository to session/handle.
 	// ObligationMaxAge is the validated thread-open duration. Empty selects the default.
 	ObligationMaxAge string
@@ -77,7 +75,9 @@ type Config struct {
 	AnswerHold time.Duration
 	// DailyDigest is the optional host-local wall time for one owner digest.
 	// Empty disables it. It is server-only configuration, not a page fact.
-	DailyDigest   string `json:"-"`
+	DailyDigest string `json:"-"`
+	// RetroMail opts in to the scheduled owner notice. Manual runs never mail.
+	RetroMail     bool `json:"-"`
 	OwnerAudit    OwnerAuditSettings
 	Notifications NotificationSettings
 }
@@ -118,6 +118,9 @@ type Model struct {
 	// BaseRoot identifies the authenticated queue. Public copy commands resolve
 	// it from the owner's project folder instead of exposing its absolute path.
 	BaseRoot string `json:"-"`
+
+	baseRootInput string
+
 	// Known contains resolved bead statuses so stopped-seat notices can
 	// draft moves only for work a bead source proves is still open.
 	Known      map[string]string    `json:"-"`
@@ -188,12 +191,16 @@ type Model struct {
 	// and attributed opinions, outside task and work counts.
 	Orders   []StandingOrder `json:"orders"`
 	Requests RequestView     `json:"requests"`
-	// Projects is optional companion data attached by a bound store after
-	// the pure snapshot projection. It is never inferred from queue messages.
-	Projects *ProjectSet `json:"projects,omitempty"`
+	// Retro is the stored schedule result. Static HTML only loads it; serve
+	// syncs the schedule first. It never changes machine-readable views.
+	Retro           *RetroScheduleData `json:"-"`
+	RetroRunEnabled bool               `json:"-"`
 	// ToolApprovals is optional companion data from an authorized gate
 	// reader. It is never inferred from message text.
 	ToolApprovals *ToolApprovals `json:"tool_approvals,omitempty"`
+	// ToolPermissions is decided permission-learning data from the queue roots
+	// already admitted by board membership. Pending records stay in the Inbox.
+	ToolPermissions *ToolPermissions `json:"tool_permissions,omitempty"`
 	// Passkey is the sanitized macOS Keychain credential state. Fingerprints
 	// and registration times are public, non-secret identifiers.
 	Passkey     *passkey.Status `json:"passkey,omitempty"`
@@ -606,7 +613,7 @@ func Build(in Input) Model {
 	m.Roster = buildRoster(amqCtx, roster, items, in.Config, in.Now)
 	m.Next = selectNext(m.Columns)
 	m.SeenTasks = map[string]bool{}
-	buildInbox(&m, Snapshot{}, nil, sessionPaths, peers, in.Config, in.Now, decidedWindow(in.Config))
+	buildInbox(&m, Snapshot{}, nil, sessionPaths, peers, in.Config, in.Now, decidedWindow(in.Config), projectIdentityCache{})
 	// Flow stages every current card, so a model built directly (tests, the
 	// acquire path) carries the same staged cards the publish path projects.
 	// The publish path strips forge items before Build and stages again in

@@ -138,6 +138,12 @@ func boardServeLog(stderr *os.File) io.Writer {
 var errBoardWatcherRunning = errors.New("another board watcher runs on this board")
 
 func runSync(args []string) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runSyncWithContext(ctx, args)
+}
+
+func runSyncWithContext(parent context.Context, args []string) int {
 	// launchd can restart a watch that fails before it resolves its project.
 	// Its inherited log continues to belong to the installed unit on a reroute.
 	log := boardSyncLog(os.Stderr)
@@ -147,8 +153,8 @@ func runSync(args []string) int {
 	init := flags.Bool("init", false, "initialize the project store for the first time")
 	watch := flags.Bool("watch", false, "react to queue/read requests; otherwise acquire every ten minutes")
 	session := sessionFlag(flags, "resolve the board and floor notices in this AMQ session")
-	notify := flags.String("notify", "", "send new floor problems to these comma-separated handles after each pass (with --watch)")
-	as := flags.String("as", "", "dedicated observer handle for floor notices (with --watch)")
+	notify := flags.String("notify", "", "send floor problems to these handles and override the digest recipient (with --watch)")
+	as := flags.String("as", "", "observer for floor notices and the daily digest (with --watch)")
 	// --suggestions was retired in this release; the flag is accepted for
 	// compatibility but prints a deprecation warning when set.
 	suggestions := flags.Bool("suggestions", false, "deprecated; fails with exit 2")
@@ -169,6 +175,10 @@ func runSync(args []string) int {
 		_, _ = fmt.Fprintln(log, "amq-board sync: --notify requires --watch")
 		return exitUsage
 	}
+	if *as != "" && !*watch {
+		_, _ = fmt.Fprintln(log, "amq-board sync: --as requires --watch")
+		return exitUsage
+	}
 	recipients, err := watchRecipients(*notify, *as)
 	if err != nil {
 		_, _ = fmt.Fprintln(log, "amq-board sync:", err)
@@ -184,8 +194,7 @@ func runSync(args []string) int {
 		_, _ = fmt.Fprintln(log, err)
 		return exitGeneral
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	ctx := parent
 	env := newEnv(dir, execRunner{})
 	bc, err := readBoardRoute(ctx, env, *session)
 	if err != nil {
@@ -226,13 +235,13 @@ func runSync(args []string) int {
 	store.ProjectID = initial.ProjectID
 	// Reuse the view's last-good configuration rule, without running a view.
 	loader := &board.Live{Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: func(f string, a ...any) { _, _ = fmt.Fprintf(log, f+"\n", a...) }}
-	if err := validateDailyDigestRecipients(loader.ReloadConfig().Board, recipients); *watch && err != nil {
+	if err := validateDailyDigestRecipients(loader.ReloadConfig().Board, recipients, *as, bc.Session); *watch && err != nil {
 		_, _ = fmt.Fprintln(log, "amq-board sync: daily digest is off:", err)
 	}
 	token := &ghToken{}
 	memos := map[string]*providerMemo{}
 	limits := &serveLimits{}
-	run := &syncRun{dir: dir, env: env, store: store, session: bc.Session, root: bc.Root, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, notifier: *as, held: initial}
+	run := &syncRun{dir: dir, env: env, store: store, session: bc.Session, root: bc.Root, loader: loader, token: token, memos: memos, limits: limits, watch: *watch, notifier: *as, held: initial, retroRunner: env.Run}
 	floor := floorStep(run, *as, recipients, log)
 	logf := func(format string, args ...any) { _, _ = fmt.Fprintf(log, format, args...) }
 	if *watch {
@@ -249,14 +258,17 @@ func runSync(args []string) int {
 
 // watchRecipients validates the arguments both ways of starting a watch accept.
 func watchRecipients(notify, observer string) ([]string, error) {
-	if (notify == "") != (observer == "") {
-		return nil, errors.New("--notify and --as are required together")
-	}
-	if notify == "" {
+	if observer == "" {
+		if notify != "" {
+			return nil, errors.New("--notify and --as are required together")
+		}
 		return nil, nil
 	}
 	if fsq.ValidateHandle(observer) != nil {
 		return nil, fmt.Errorf("invalid observer %q", observer)
+	}
+	if notify == "" {
+		return nil, nil
 	}
 	handles := strings.Split(notify, ",")
 	for i, h := range handles {
@@ -304,6 +316,9 @@ type syncRun struct {
 	unrecordedHas          bool
 	unrecordedEvidenceRead bool
 	unrecordedMemo         unrecordedMemo
+	retro                  *retroScheduler
+	retroRunner            retroScheduleRunner
+	retroWarning           string
 }
 
 // sourceOptions bounds a pass by who waits for it. A one-shot sync has a
@@ -503,7 +518,6 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 		nextUnrecordedMemo.checkedAt = now
 	}
 	acquisition.Input.Results = r.withWatcherHealth(acquisition.Input.Results)
-	acquisition.ProjectsDigest = store.ReadProjectsDigest(ctx)
 	if ctx.Err() != nil {
 		return board.Snapshot{}, ctx.Err()
 	}
@@ -527,6 +541,18 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	}
 	if err != nil {
 		return board.Snapshot{}, fmt.Errorf("amq-board sync: %w", err)
+	}
+	if r.retro == nil {
+		r.retro = newProductionRetroScheduler(store, r.dir, r.retroRunner)
+	}
+	if _, _, retroErr := r.retro.Sync(ctx, now, time.Local); retroErr != nil {
+		r.loader.Logf("%s", board.PublicCommandDetail("Retro schedule did not run", retroErr))
+	}
+	if warning := r.retro.configWarning(); warning != r.retroWarning {
+		if warning != "" {
+			r.loader.Logf("%s", warning)
+		}
+		r.retroWarning = warning
 	}
 	nextUnrecordedMemo.generation = state.Generation
 	r.unrecordedMemo = nextUnrecordedMemo

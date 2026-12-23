@@ -34,7 +34,7 @@ func TestPrepareApplyRealClaudeAdapterKeepsHookPlanStable(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			request, dependencies, _ := committedRunnableApplyFixture(t)
+			request, dependencies, _, _ := committedRunnableApplyFixture(t)
 			executable := request.Prepare.Participants[0].Executable
 			adapter := NewClaudeAdapter(executable)
 			liveVersion := test.liveVersion
@@ -65,6 +65,7 @@ func TestPrepareApplyRealClaudeAdapterKeepsHookPlanStable(t *testing.T) {
 			for _, action := range prepared.RequiredActions {
 				request.Decisions = append(request.Decisions, ApplyDecision{ActionID: action.ActionID, Choice: "trust_exact_subject"})
 			}
+			_ = attachApplyChildAcknowledgement(t, dependencies.Backends["test"].(*reconcileBackend), true)
 			result, err := Apply(context.Background(), request, dependencies)
 			if err != nil {
 				t.Fatal(err)
@@ -72,7 +73,7 @@ func TestPrepareApplyRealClaudeAdapterKeepsHookPlanStable(t *testing.T) {
 			if result.Outcome != ApplyOutcomeApplied {
 				t.Fatalf("real Claude Prepare/Apply = %#v", result)
 			}
-			if len(result.Observations) != 1 || strings.Contains(result.Observations[0].Warning, "does not support Notification") != test.wantVersionWarning {
+			if len(result.Observations) != 1 || strings.Contains(result.Observations[0].Warning, "reports no status") != test.wantVersionWarning {
 				t.Fatalf("Apply observations = %#v, want version warning %t", result.Observations, test.wantVersionWarning)
 			}
 		})

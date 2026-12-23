@@ -19,8 +19,8 @@ func TestDialogDenyRequiresConfirmationAndClearsFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := string(raw)
-	start := strings.Index(source, "  var inbox = document.getElementById(\"view-inbox\");")
-	end := strings.Index(source[start:], "\n  var states =")
+	start := strings.Index(source, "  var inbox = document.getElementById(\"inbox\");")
+	end := strings.Index(source[start:], "\n  var liveNode =")
 	if start < 0 || end < 0 {
 		t.Fatal("dialog script block not found")
 	}
@@ -42,7 +42,7 @@ const content = {addEventListener(name, fn){if(name === "click") clicks.push(fn)
 let failed = true;
 const context = {writeToken:"t", confirmedAt:Date.now(), freshnessWindow:60, navigator:{onLine:true}, say(){},
   validActionId(){return true;}, newActionId(){return "A-01234567-abcdef012345";},
-  document:{getElementById(s){return s === "view-inbox" ? inbox : s === "content" ? content : null;}},
+  document:{getElementById(s){return s === "inbox" ? inbox : s === "content" ? content : null;}},
   window:{setInterval(){}},
   async fetch(url, init){requests.push({url, init}); if(failed) return {status:500, ok:false, json:async()=>({})}; return {status:200, ok:true, json:async()=>({id:dialogID, ok:true})};}};
 context.globalThis = context;
@@ -77,6 +77,56 @@ vm.createContext(context);
 	}
 }
 
+// The signed dialog control uses the passkey flow without an ordinary client hold.
+func TestDialogSignedAllowUsesSignoffWithoutClientHold(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is unavailable")
+	}
+	page, err := os.ReadFile("web/page.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(page)
+	start := strings.Index(source, `content.addEventListener("click", async function (event) {
+      var button = event.target.closest("[data-dialog-option],`)
+	end := strings.Index(source[start:], "\n    content.addEventListener(\"click\", async function (event) {\n      var button = event.target.closest(\"[data-option],")
+	if start < 0 || end < 0 {
+		t.Fatal("dialog click block not found")
+	}
+	harness := `const assert = require("assert");
+var click, signoffCalls = 0, holds = 0, fetches = 0, answerText = "";
+var row = {dataset:{dialogItem:"agent-dialog/d-1",dialogDigest:"sha256:dialog"}, querySelectorAll(){return [{hidden:false}];}};
+var button = {dataset:{dialogOption:"1",dialogChoice:"Allow once",dialogSignoff:"true"}, disabled:false, textContent:"Allow once",
+  closest(selector){if (selector === "[data-dialog-item]") return row; return button;}, setAttribute(){}, removeAttribute(){}};
+var content = {addEventListener(name, fn){if (name === "click") click = fn;}};
+var confirmedAt = Date.now(), freshnessWindow = 60, writeToken = "token";
+Object.defineProperty(globalThis, "navigator", {value:{onLine:true}, configurable:true});
+var window = {amqInboxKeys:{holdThenSend(){holds++;}}};
+var document = {body:{dataset:{answerHoldMs:"15000"}}};
+function disable() {}
+function stale() { return false; }
+function result(target, text) { assert.strictEqual(target, row); answerText = text; }
+function fetch() { fetches++; throw new Error("ordinary dialog POST reached"); }
+async function signoff(target, payload) { signoffCalls++; assert.strictEqual(target, row); assert.strictEqual(payload.option, "1"); assert.strictEqual(payload.expect, "sha256:dialog"); return {response:{ok:true,status:200},reply:{id:"d-1",ok:true,replayed:true}}; }
+` + source[start:start+end] + `
+(async function () {
+  await click({target:button});
+  assert.strictEqual(signoffCalls, 1);
+  assert.strictEqual(holds, 0);
+  assert.strictEqual(fetches, 0);
+  assert.strictEqual(answerText, "Already approved; nothing new was sent.");
+  console.log("signed dialog uses passkey flow and reports exact replay");
+})().catch(function (err) { console.error(err); process.exit(1); });
+`
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(harness)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("signed dialog click: %v\n%s", err, output)
+	}
+}
+
 func TestDialogUndoHoldPostsClickTimeDigestAfterRefresh(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -91,8 +141,8 @@ func TestDialogUndoHoldPostsClickTimeDigestAfterRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := string(raw)
-	start := strings.Index(source, "  var inbox = document.getElementById(\"view-inbox\");")
-	end := strings.Index(source[start:], "\n  var states =")
+	start := strings.Index(source, "  var inbox = document.getElementById(\"inbox\");")
+	end := strings.Index(source[start:], "\n  var liveNode =")
 	if start < 0 || end < 0 {
 		t.Fatal("dialog script block not found")
 	}
@@ -119,7 +169,7 @@ const inbox = {dataset:{writeToken:"t"}, querySelectorAll(){return [];}, contain
 const content = {addEventListener(name, fn){if (listeners[name]) listeners[name].push(fn);}, querySelectorAll(){return [row];}};
 const context = {writeToken:"t", confirmedAt:Date.now(), freshnessWindow:60, navigator:{onLine:true}, say(){},
   validActionId(){return true;}, newActionId(){return "A-01234567-abcdef012345";}, Event:function(type){this.type = type;},
-  document:{body:{dataset:{answerHoldMs:"15000"}}, getElementById(s){return s === "view-inbox" ? inbox : s === "content" ? content : null;},
+  document:{body:{dataset:{answerHoldMs:"15000"}}, getElementById(s){return s === "inbox" ? inbox : s === "content" ? content : null;},
     createElement:element, createTextNode(text){return {textContent:text};}},
   window:{setInterval(){}, addEventListener(){}, dispatchEvent(){}, setTimeout(fn){const id = nextTimer++; timers.set(id, fn); return id;}, clearTimeout(id){timers.delete(id);}},
   async fetch(url, init){requests.push({url, init}); return {status:200, ok:true, json:async()=>({id:dialogID, ok:true})};}};

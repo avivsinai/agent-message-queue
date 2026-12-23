@@ -13,6 +13,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/route"
 )
 
 func runSession(args []string) error {
@@ -24,28 +25,9 @@ func runSession(args []string) error {
 		return runSessionCreate(args[1:])
 	case "list":
 		return runSessionList(args[1:])
-	case "resume":
-		if len(args) == 1 || (len(args) > 1 && isHelp(args[1])) {
-			return runLaunchEngine([]string{"--help"}, launchCLIOptions{resumeOnly: true})
-		}
-		name, remaining, err := peelSessionResumeName(args[1:])
-		if err != nil {
-			return err
-		}
-		return runSessionResume(name, remaining)
 	default:
 		return formatUnknownSubcommand("session", args[0])
 	}
-}
-
-func peelSessionResumeName(args []string) (string, []string, error) {
-	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return "", nil, UsageError("session name required (e.g., amq session resume feature-x)")
-	}
-	if err := validateSessionName(args[0]); err != nil {
-		return "", nil, UsageError("session name: %v", err)
-	}
-	return args[0], args[1:], nil
 }
 
 type sessionExistsError struct {
@@ -370,9 +352,7 @@ func classifySessionChild(base, name string) (sessionListEntry, sessionSkipEntry
 	if !info.IsDir() {
 		return skip("not_a_directory")
 	}
-	agentsDir := filepath.Join(path, "agents")
-	agentsInfo, err := os.Lstat(agentsDir)
-	if err != nil || !agentsInfo.IsDir() || agentsInfo.Mode()&os.ModeSymlink != 0 {
+	if err := route.ValidateSessionRoot(path); err != nil {
 		return skip("not_a_session")
 	}
 

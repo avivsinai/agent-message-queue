@@ -59,7 +59,7 @@ func TestServeReplaysAnUnconfirmedReplyOnceAndTheEngineOnlyLooksItUp(t *testing.
 			}
 		}
 	}
-	ms, log, root := f.serveAndBind(t, "alpha")
+	ms, log, root := f.serveAndBind(t, "alpha", true)
 	inbox := fsq.AgentInboxNew(root, "agent")
 	prompt := func(n int) format.Message {
 		t.Helper()

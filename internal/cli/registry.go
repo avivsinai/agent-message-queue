@@ -39,10 +39,19 @@ func init() {
 	commands = []CommandInfo{
 		{Name: "init", Summary: "Initialize the queue root and agent mailboxes", Handler: runInit},
 		{Name: "setup", Summary: "Configure project launch and session defaults", Handler: runSetup},
-		{Name: "launch", Summary: "Launch or resume a configured AMQ session", Handler: runLaunch},
+		{
+			Name: "launch", Summary: "Launch or resume a configured AMQ session", Handler: runLaunch,
+			Children: []CommandInfo{
+				{Name: "close", Summary: "Close a vacant managed layout and release its binding"},
+				{Name: "resume", Summary: "Restore sessions after a proven host reboot"},
+				{Name: "seat", Summary: "Add, replace, or remove one seat of a running managed launch"},
+			},
+		},
 		{
 			Name: "team", Summary: "Record existing and managed teams", Handler: runTeam,
 			Children: []CommandInfo{
+				{Name: "new", Summary: "Preview and create a team with per-seat harnesses"},
+				{Name: "defaults", Summary: "Save or reset owner team defaults"},
 				{Name: "declare", Summary: "Declare an existing fleet's seats and models"},
 				{Name: "list", Summary: "List valid and skipped team records"},
 				{Name: "close", Summary: "Close a declared team record without touching agents"},
@@ -62,6 +71,7 @@ func init() {
 				{Name: "show", Summary: "Show one immutable owner record and its lifecycle as JSON"},
 				{Name: "configure", Summary: "Configure capture on an exact owner terminal"},
 				{Name: "start-numbering", Summary: "Start display aliases on an empty base root"},
+				{Name: "backfill", Summary: "Number existing native owner records on a base root"},
 				{Name: "answer", Summary: "Verify an original owner answer delivered to this seat"},
 				{Name: "promote", Summary: "Classify captured owner evidence and record its assignee"},
 				{Name: "resolve", Summary: "Record an assignee or owner done/deviated/withdrawn resolution"},
@@ -78,6 +88,7 @@ func init() {
 			Children: []CommandInfo{
 				{Name: "open", Summary: "List open review requests, questions, and todos"},
 				{Name: "list", Summary: "List retained thread IDs and message IDs"},
+				{Name: "settle", Summary: "Settle open requests older than a duration or resolved on the board"},
 			},
 		},
 		{Name: "trace", Summary: "Join current evidence for a message", Handler: runTrace},
@@ -111,7 +122,6 @@ func init() {
 			},
 		},
 		{Name: "cleanup", Summary: "Remove selected tmp, wake quarantine, launch recovery, or empty mailbox artifacts", Handler: runCleanup},
-		{Name: "watch", Summary: "Wait for new messages (uses fsnotify)", Handler: runWatch},
 		{Name: "drain", Summary: "Drain new messages (read, move to cur, emit receipts)", Handler: runDrain},
 		{Name: "monitor", Summary: "Combined watch+drain for co-op mode", Handler: runMonitor},
 		{Name: "reply", Summary: "Reply to a message (auto thread/refs)", Handler: runReply},
@@ -157,10 +167,6 @@ func init() {
 			},
 		},
 		{Name: "upgrade", Summary: "Upgrade amq to the latest release", Handler: runUpgradeRegistry},
-		{
-			Name: "zap", Summary: "Move an environment to another host and back", Handler: runZap,
-			LongDescription: []string{"Run the amq-zap companion with the supplied arguments unchanged. Install the companion next to amq or on PATH."},
-		},
 		{Name: "env", Summary: "Output shell commands to set environment variables", Handler: runEnv},
 		{
 			Name:        "coop",
@@ -224,41 +230,20 @@ func init() {
 		},
 		{
 			Name:        "session",
-			Summary:     "Create, list, and resume named AMQ sessions",
+			Summary:     "Create and list named AMQ sessions",
 			Description: "Named session lifecycle",
 			LongDescription: []string{
 				"session create provisions a canonical named session and its roster mailboxes.",
 				"session list reports canonical sessions and safe legacy roots.",
-				"session resume uses the same fail-closed reconciliation engine as amq launch.",
 			},
 			Examples: []string{
 				"amq session create feature-x",
 				"amq session list --json",
-				"amq session resume feature-x --json",
 			},
 			Handler: runSession,
 			Children: []CommandInfo{
 				{Name: "create", Summary: "Create a named session and its roster mailboxes"},
 				{Name: "list", Summary: "List sessions under the base root"},
-				{Name: "resume", Summary: "Resume an existing session through launch reconciliation"},
-			},
-		},
-		{
-			Name:        "peer",
-			Summary:     "Pair a peer host through amq-bridge",
-			Description: "Operator-only pairing",
-			LongDescription: []string{
-				"amq peer pair pins a peer line, or pairs both ends through an operator dial record.",
-				"Line pairing writes nothing until --confirm-fingerprint matches. Dial pairing requires a TTY and confirmation of both fingerprints; the remote fingerprint is as reported over the dial, so verify it independently on the remote host before trusting it (trust on first use).",
-				"Rerunning against the same line is a no-op; a different pin is refused until it is removed with amq-bridge peer remove.",
-				"Agents do not run peer pair, peer add, or peer remove.",
-			},
-			Examples: []string{
-				"amq peer pair --confirm-fingerprint abcdefghijklmnopqrstuvwxyz --allow-in codex 'amq1:box:...'",
-			},
-			Handler: runPeer,
-			Children: []CommandInfo{
-				{Name: "pair", Summary: "Pin a peer line or pair both ends over dial"},
 			},
 		},
 		{Name: "who", Summary: "Show sessions and agents in current project", Handler: runWho},
@@ -298,7 +283,7 @@ var usageEnvironment = []string{
 	"  AM_SESSION          Pinned session identity (empty means exact-root context)",
 	"  AMQ_GLOBAL_ROOT     Global root fallback (for agents spawned by external orchestrators)",
 	"  AMQ_NO_UPDATE_CHECK  Disable update check (1/true/yes/on)",
-	"  AMQ_WAKE_NO_SELF_UPGRADE  Disable automatic wake self-upgrade (1/true/yes/on)",
+	"  AMQ_NO_SELF_UPGRADE  Disable automatic self-upgrade (1/true/yes/on; legacy wake alias: AMQ_WAKE_NO_SELF_UPGRADE)",
 }
 
 var usageExitCodes = []string{

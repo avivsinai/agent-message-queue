@@ -182,6 +182,10 @@ func TestActivateJournalCrashResume(t *testing.T) {
 	digest := digestPlanForTest(t, root, "agents/a/inbox/new")
 	plan := Plan{Version: PlanVersion, Tx: tx, Digest: strings.Repeat("d", 64), Nonce: strings.Repeat("3", 32), Epoch: 1, Entries: []PlanEntry{{Op: "keep", Target: "agents/a/inbox/new", Prior: digest, Final: digest}}, Worktrees: []PlanWorktree{}}
 	grantActivationRoot(t, root, control, "demo-journal", plan)
+	received := filepath.Join(control, "receive-"+tx)
+	if err := os.Mkdir(received, 0700); err != nil {
+		t.Fatal(err)
+	}
 	crash := errors.New("crash after active record")
 	options := ActivationOptions{AfterOp: func(kind string, _ int) error {
 		if kind == "journal" {
@@ -213,6 +217,19 @@ func TestActivateJournalCrashResume(t *testing.T) {
 	replayed, err := os.ReadFile(filepath.Join(control, "tx", tx+".jsonl"))
 	if err != nil || string(replayed) != string(before) {
 		t.Fatal("open-gate replay changed active journal")
+	}
+	if _, err := os.Stat(received); !os.IsNotExist(err) {
+		t.Fatalf("completed receive copy remains: %v", err)
+	}
+	// Recreate the offer to model a crash after gate opening but before removal.
+	if err := os.Mkdir(received, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := Activate(context.Background(), root, tx, ActivationOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(received); !os.IsNotExist(err) {
+		t.Fatalf("active replay left receive copy: %v", err)
 	}
 }
 

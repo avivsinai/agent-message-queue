@@ -86,6 +86,8 @@ type Store struct {
 	labelKeyPath   string
 	labelKeyInfo   os.FileInfo
 	evidenceBudget *evidenceBudget
+	// baseRootInput preserves the absolute spelling used for path-keyed records.
+	baseRootInput string
 }
 
 type Snapshot struct {
@@ -119,6 +121,7 @@ type Snapshot struct {
 	ModelObservations []usage.ModelObservation `json:"model_observations,omitzero"`
 	// modelCostHistory is private exact-row evidence supplied by the local
 	// history reader. Native IDs must never cross a publication or face seam.
+	baseRootInput           string
 	modelCostHistory        map[usage.SessionRef][]edge.HistoryLine
 	modelCostHistoryPartial bool
 	// UsageState is "off" when the board configuration turns the usage
@@ -151,10 +154,7 @@ type Snapshot struct {
 	RetiredEvidence map[string]uint64 `json:"retired_evidence,omitempty"`
 	// FactsDigest identifies the source facts and effective projection
 	// configuration; its algorithm version guards old-marker compatibility.
-	FactsDigest string `json:"facts_digest,omitempty"`
-	// ProjectsDigest identifies companion metadata for cache invalidation.
-	// No companion project record is part of the board snapshot.
-	ProjectsDigest  string `json:"projects_digest,omitempty"`
+	FactsDigest     string `json:"facts_digest,omitempty"`
 	droppedMessages map[string]bool
 	compactSpans    map[string]watchSpan
 	watch           *watchIndex
@@ -278,7 +278,6 @@ type Acquisition struct {
 	UsageState     string
 	Messages       []Message
 	Observed       *ObservedHistory `json:"-"`
-	ProjectsDigest string           `json:"-"`
 	AnswerReceipts map[string]AnswerReceipt
 	Evidence       [][]byte
 }
@@ -298,6 +297,10 @@ func NewStore(base, identity, hostID string) (Store, error) {
 	if base == "" || identity == "" || hostID == "" {
 		return Store{}, errors.New("AMQ canonical base_root and base_root_id are required")
 	}
+	absolute, err := filepath.Abs(base)
+	if err != nil {
+		return Store{}, err
+	}
 	real, err := canonicalRootPath(base)
 	if err != nil {
 		return Store{}, err
@@ -315,6 +318,7 @@ func NewStore(base, identity, hostID string) (Store, error) {
 		labelKeyPath:   keyPath,
 		labelKeyInfo:   keyInfo,
 		evidenceBudget: &evidenceBudget{},
+		baseRootInput:  absolute,
 	}, nil
 }
 
@@ -382,7 +386,7 @@ func (s Store) Init(ctx context.Context) error {
 			return err
 		}
 
-		state := Snapshot{Facts: map[string]AliasFact{}, Schema: SnapshotSchema, BaseRoot: s.BaseRoot, BaseRootID: s.BaseRootID, ProjectID: project, HostID: s.HostID, Tasks: map[string]Task{}, Anchors: map[string]string{}, Aliases: map[string]string{}, Messages: map[string]Message{}, Dismissed: map[string]bool{}, ActionCancelled: map[string]bool{}, Withdrawals: map[string]string{}}
+		state := Snapshot{Facts: map[string]AliasFact{}, Schema: SnapshotSchema, BaseRoot: s.BaseRoot, BaseRootID: s.BaseRootID, baseRootInput: s.baseRootInput, ProjectID: project, HostID: s.HostID, Tasks: map[string]Task{}, Anchors: map[string]string{}, Aliases: map[string]string{}, Messages: map[string]Message{}, Dismissed: map[string]bool{}, ActionCancelled: map[string]bool{}, Withdrawals: map[string]string{}}
 		return s.publish(&state, document{})
 	})
 }
@@ -560,6 +564,22 @@ func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) 
 	return s.readParsed(ctx, doc, nil, verify)
 }
 
+func validateJournalProject(record journalRecord, project string) error {
+	if project == "" {
+		return nil
+	}
+	for _, op := range record.Ops {
+		if len(op.Path) != 1 || !strings.EqualFold(op.Path[0], "project_id") {
+			continue
+		}
+		var value string
+		if op.Delete || json.Unmarshal(op.Value, &value) != nil || value != project {
+			return fmt.Errorf("%w: journal generation %d changes the pinned project", ErrProjectChanged, record.Generation)
+		}
+	}
+	return nil
+}
+
 // document is the published state as readers reconstruct it: the base
 // snapshot with the journal replayed over it.
 // watchLayout describes the canonical encoding last written by this process.
@@ -611,16 +631,8 @@ func (raw rawPublication) documentRecovery(content publicationContent, needData 
 			if err := json.Unmarshal(rest[:i], &r); err != nil {
 				return document{}, fmt.Errorf("board journal record unreadable: %w", err)
 			}
-			if project != "" {
-				for _, op := range r.Ops {
-					if len(op.Path) != 1 || !strings.EqualFold(op.Path[0], "project_id") {
-						continue
-					}
-					var value string
-					if op.Delete || json.Unmarshal(op.Value, &value) != nil || value != project {
-						return document{}, fmt.Errorf("%w: journal generation %d changes the pinned project", ErrProjectChanged, r.Generation)
-					}
-				}
+			if err := validateJournalProject(r, project); err != nil {
+				return document{}, err
 			}
 			records = append(records, r)
 			lastGeneration = r.Generation
@@ -829,6 +841,7 @@ func (s Store) validateSnapshot(state *Snapshot, generation uint64) error {
 	// A reboot can renumber the base root's device; the next publish records
 	// the current token.
 	state.BaseRootID = s.BaseRootID
+	state.baseRootInput = s.baseRootInput
 	if s.ProjectID != "" && state.ProjectID != s.ProjectID {
 		return ErrProjectChanged
 	}
@@ -1505,6 +1518,8 @@ func (s Store) saveEvidence(ctx context.Context, blobs [][]byte, pruned map[stri
 	budget.mu.Lock()
 	defer budget.mu.Unlock()
 	used := int64(-1)
+	var files []fsq.StateFile
+	queued := map[string]bool{}
 	for i, b := range blobs {
 		if ctx.Err() != nil {
 			return written, ctx.Err()
@@ -1514,9 +1529,10 @@ func (s Store) saveEvidence(ctx context.Context, blobs [][]byte, pruned map[stri
 		}
 		sum := sha256.Sum256(b)
 		hash := hex.EncodeToString(sum[:])
-		if pruned[hash] {
+		if pruned[hash] || queued[hash] {
 			continue
 		}
+		queued[hash] = true
 		name := hash + ".json"
 		// The name is the content hash and a read re-hashes the file whenever it changes, so
 		// an existing regular file of the same size holds this blob.
@@ -1541,6 +1557,10 @@ func (s Store) saveEvidence(ctx context.Context, blobs [][]byte, pruned map[stri
 			// disk, not pruned, not repeated.
 			excess := used - evidenceLimit
 			counted := map[string]bool{}
+			for hash := range queued {
+				counted[hash] = true
+			}
+			delete(counted, hash)
 			for _, rest := range blobs[i:] {
 				sum := sha256.Sum256(rest)
 				h := hex.EncodeToString(sum[:])
@@ -1555,14 +1575,35 @@ func (s Store) saveEvidence(ctx context.Context, blobs [][]byte, pruned map[stri
 			}
 			return written, evidenceBoundError{excess: excess}
 		}
-		if _, err := s.writeFile(filepath.Join("evidence", name), b, 0o600); err != nil {
-			return written, err
-		}
-		written[name] = true
+		files = append(files, fsq.StateFile{Name: filepath.Join(filepath.Base(s.Dir), "evidence", name), Data: b, Perm: 0o600})
 		used += int64(len(b))
 	}
-	if err := fsq.SyncDir(s.Dir); err != nil {
-		return written, err
+	for len(files) > 0 {
+		if err := ctx.Err(); err != nil {
+			return written, err
+		}
+		if err := s.safeDirectory(); err != nil {
+			return written, err
+		}
+		if err := s.validateIdentity(ctx); err != nil {
+			return written, err
+		}
+		chunk := files
+		if len(chunk) > 1024 {
+			chunk = chunk[:1024]
+		}
+		if err := fsq.WriteStateFiles(filepath.Dir(s.Dir), chunk); err != nil {
+			return written, err
+		}
+		for _, file := range chunk {
+			written[filepath.Base(file.Name)] = true
+		}
+		files = files[len(chunk):]
+	}
+	if len(written) == 0 {
+		if err := fsq.SyncDir(dir); err != nil {
+			return written, err
+		}
 	}
 	if used >= 0 && s.evidenceBudget != nil {
 		budget.remember(dir, directory, used)
@@ -1646,7 +1687,7 @@ func (s Store) commitStateFrom(ctx context.Context, a Acquisition, held Snapshot
 	holdExpired := held.Usage != nil && !held.Usage.HeldSince.IsZero() && a.Input.Now.Sub(held.Usage.HeldSince) > LimitsStaleAfter
 	unconfiguredBeads := held.hasUnconfiguredBeadsNamespaces(a.Input.Results)
 	lifecycleGained := HasInstructionLifecycleMessages(a.Messages) && !held.HasInstructionLifecycle(ctx)
-	if fresh != nil && !lifecycleGained && held.ProjectID == a.ProjectID && held.FactsDigest == digest && held.ProjectsDigest == a.ProjectsDigest && notifierSame && held.Input.Version == a.Input.Version && !holdExpired && !unconfiguredBeads {
+	if fresh != nil && !lifecycleGained && held.ProjectID == a.ProjectID && held.FactsDigest == digest && notifierSame && held.Input.Version == a.Input.Version && !holdExpired && !unconfiguredBeads {
 		// Instruction rows are outside the facts digest, so a quiet pass
 		// still refreshes the owner state of the held generation.
 		// A failed owner-state write leaves the rows unavailable; it must not
@@ -1971,7 +2012,6 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 			state.AnswerReceipts = a.AnswerReceipts
 		}
 		state.FactsDigest = digest
-		state.ProjectsDigest = a.ProjectsDigest
 		if state.watch == nil {
 			state.observeMessages(time.Now().UTC())
 		} else {
@@ -2333,12 +2373,24 @@ func (s Snapshot) ProjectCheck(cfg Config, now time.Time, fresh Freshness) Model
 // ProjectCheckWith runs ProjectCheck using a caller-owned ObligationState to
 // reuse per-thread reductions across watch passes.
 func (s Snapshot) ProjectCheckWith(cfg Config, now time.Time, fresh Freshness, obs *ObligationState) Model {
-	return projectSnapshot(s, cfg, now, "notice", fresh, nil, obs, checkProjection)
+	return s.ProjectCheckCached(cfg, now, fresh, obs, nil)
+}
+
+// ProjectCheckCached reuses the immutable request graph for a quiet floor
+// pass. The projection still evaluates every deadline against now.
+func (s Snapshot) ProjectCheckCached(cfg Config, now time.Time, fresh Freshness, obs *ObligationState, memo *RequestMemo) Model {
+	return projectSnapshot(s, cfg, now, "notice", fresh, memo, obs, checkProjection)
 }
 
 func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fresh Freshness, memo *RequestMemo, obs *ObligationState, mode projectionMode) Model {
-	s = s.publicPictureView()
+	// Root identity is local to this projection. Parallel projections do not
+	// share it, and the next read observes a replaced project root.
+	return projectSnapshotWithIdentities(s, cfg, now, version, fresh, memo, obs, mode, newProjectIdentityCache())
+}
+
+func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, version string, fresh Freshness, memo *RequestMemo, obs *ObligationState, mode projectionMode, identities projectIdentityCache) Model {
 	checkOnly := mode == checkProjection
+	s = s.publicPictureView()
 	s = s.projectionSnapshot()
 	input := s.Input
 	measurements := make(map[string]time.Time, len(input.Results))
@@ -2370,6 +2422,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	m := Build(input)
 	m.labelKey = s.labelKey
 	m.BaseRoot = s.BaseRoot
+	m.baseRootInput = s.baseRootInput
 	for i := range m.Sources {
 		m.Sources[i].baseRoot = s.BaseRoot
 		m.Sources[i].labelKey = s.labelKey
@@ -2537,7 +2590,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 			}
 			message.Derived = nil
 			card.Attachments = append(card.Attachments, Attachment{Message: message, Cancelled: s.ActionCancelled[key]})
-			card.Actions = append(card.Actions, messageActions(message)...)
+			card.Actions = append(card.Actions, messageActionsCached(message, identities)...)
 			card.Actions = append(card.Actions, newOwnerAction("Detach this evidence from this task", "amq-board", "detach", "--task", id, "--message", key))
 			operation := "cancel"
 			if s.ActionCancelled[key] {
@@ -2577,16 +2630,31 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	// One direct-reference reduction serves every recipient. The latest
 	// nonclosing status controls the hold; its labels leave the request open.
 	// ObligationState already computes openWork[i].blocked per component.
-	if !checkOnly || obs == nil {
+	if !checkOnly || obs == nil || memo != nil {
 		index := newNoticeRequestIndex(s)
+		if memo != nil {
+			memo.mu.Lock()
+			memo.reset(s.Generation)
+			if memo.envelopes == nil {
+				memo.envelopes = map[string]Message{}
+			}
+			memo.mu.Unlock()
+			index = s.requestIndexFor(memo)
+			index.memo = memo
+			index.cacheEnvelopes = true
+		}
+		index.identities = identities
 		for i := range openWork {
-			msg := s.messageEnvelope(openWork[i].Key)
+			msg, ok := index.envelopes[openWork[i].Key]
+			if !ok {
+				msg = index.envelope(openWork[i].Key)
+			}
 			recipient := RequestRecipient{Session: openWork[i].Owner.Session, Handle: openWork[i].Owner.Handle, Scoped: true}
 			recipient.DirectReplies = index.directReplies(msg, recipient.participant())
 			progress := index.resolveRecipientProgress(msg, recipient)
-			if progress != nil {
+			if progress != nil && obs == nil {
 				for _, key := range index.lastRef[msg.Namespace+"#"+msg.ID] {
-					rm := index.s.messageEnvelope(key)
+					rm := index.envelope(key)
 					if rm.ID == progress.MessageID && (slices.Contains(rm.Labels, "blocked") || slices.ContainsFunc(rm.Labels, func(label string) bool { return strings.HasPrefix(label, "blocked-") })) {
 						openWork[i].blocked = true
 						break
@@ -2597,6 +2665,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	}
 	if len(m.Instructions) > 0 {
 		progressIndex := newNoticeRequestIndex(s)
+		progressIndex.identities = identities
 		for i := range m.Instructions {
 			if m.Instructions[i].State != "open" {
 				continue
@@ -2610,7 +2679,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	}
 	if !checkOnly {
 		m.Orders = s.standingOrders()
-		m.Requests = s.requestViewWithMemoConfig(cfg, now, open, memo, mode == fullProjection, obligations)
+		m.Requests = s.requestViewWithMemoConfig(cfg, now, open, memo, mode == fullProjection, obligations, identities)
 
 		var unattached []Message
 		for _, list := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {
@@ -2620,7 +2689,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 				}
 			}
 		}
-		s.relateAsks(m.Columns, unattached, input.Known)
+		s.relateAsks(m.Columns, unattached, input.Known, identities)
 	}
 	for i := range m.Columns {
 		sortCards(m.Columns[i].ID, m.Columns[i].Cards)
@@ -2659,7 +2728,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	s.attachAMQPRReviews(&m)
 	s.attachStoppedSeatUpdates(&m, memo)
 	if !checkOnly {
-		buildInbox(&m, s, s.AnswerReceipts, sessionPaths, peers, cfg, now, decidedWindow(cfg))
+		buildInbox(&m, s, s.AnswerReceipts, sessionPaths, peers, cfg, now, decidedWindow(cfg), identities)
 		s.attachModelHistoryReport(&m, now)
 	}
 	publicContainerReferences(&m)
@@ -2763,7 +2832,7 @@ func publicContainerAliases(aliases []string, labelKey []byte) []string {
 // The longest candidate in the bead vocabulary wins, so a mention of a
 // longer known id never names its prefix. A related ask is context only:
 // placement, counts, attachments, actions, and lifecycle stay as projected.
-func (s Snapshot) relateAsks(columns []ColumnView, asks []Message, known map[string]string) {
+func (s Snapshot) relateAsks(columns []ColumnView, asks []Message, known map[string]string, identities projectIdentityCache) {
 	type position struct{ column, card int }
 	byBead := map[string][]position{}
 	for i := range columns {
@@ -2798,7 +2867,7 @@ func (s Snapshot) relateAsks(columns []ColumnView, asks []Message, known map[str
 					}
 					linked[p] = true
 					t := Token{Ref: ref, Relation: string(RelationRelated), Basis: strings.ReplaceAll(ask.Kind, "_", " ") + ": " + cleanTitle(ask.Subject), Inferred: true}
-					if actions := messageActions(ask); len(actions) > 0 {
+					if actions := messageActionsCached(ask, identities); len(actions) > 0 {
 						t.Action = &actions[0]
 					}
 					card := &columns[p.column].Cards[p.card]
@@ -2830,12 +2899,12 @@ type Attachment struct {
 	Cancelled bool    `json:"owner_cancelled"`
 }
 
-// messageActions preserves exact routing while refusing unsafe terminal text.
-func messageActions(message Message) []Action {
+// messageActionsCached preserves exact routing while refusing unsafe terminal text.
+func messageActionsCached(message Message, identities projectIdentityCache) []Action {
 	if !validThread(message.Thread) || !validMessageID(message.ID) || hasControl(message.Root) || hasControl(message.Key) {
 		return nil
 	}
-	return []Action{newProjectAction(message.Root, message.Session, "", "Read exact thread", "amq", "thread", "--id", message.Thread, "--include-body", "--json")}
+	return []Action{newProjectActionCached(identities, message.Root, message.Session, "", "Read exact thread", "amq", "thread", "--id", message.Thread, "--include-body", "--json")}
 }
 
 // CheckDecisionUsable reports why the owner cannot answer or overrule m:

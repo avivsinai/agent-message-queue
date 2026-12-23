@@ -15,6 +15,10 @@ func runTeam(args []string) error {
 		return printGroupUsage(findCommand("team"))
 	}
 	switch args[0] {
+	case "new":
+		return runTeamNew(args[1:])
+	case "defaults":
+		return runTeamDefaults(args[1:])
 	case "declare":
 		return runTeamDeclare(args[1:])
 	case "list":
@@ -125,7 +129,7 @@ func runTeamLifecycle(operation string, args []string) error {
 	launched := "A launched record must use amq launch close --session <session>."
 	if operation == "open" {
 		summary, action, message, write = "Open", "opened", "Opened ", team.OpenDeclaredRecord
-		launched = "A launched record must use amq session resume <session>."
+		launched = "A launched record must use amq launch --session <session> --resume-only."
 	}
 	fs := flag.NewFlagSet("team "+operation, flag.ContinueOnError)
 	common := addCommonFlags(fs)

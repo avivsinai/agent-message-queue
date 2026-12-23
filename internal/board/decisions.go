@@ -203,28 +203,6 @@ func (r DecisionRecord) DoorLabel() string {
 	return strings.ReplaceAll(r.Door, "_", "-")
 }
 
-type pageDecisions struct {
-	Total   int
-	Records []pageDecision
-}
-
-type pageDecision struct {
-	DecisionRecord
-	Title, TimeLabel, ResponseTime string
-}
-
-func buildDecisionsPage(m Model) pageDecisions {
-	rows := make([]pageDecision, 0, len(m.Decisions.Records))
-	for _, row := range m.Decisions.Records {
-		page := pageDecision{DecisionRecord: row, Title: cleanTitle(row.Title), TimeLabel: decisionClock(row.Since, m.GeneratedAt)}
-		if at, err := time.Parse(time.RFC3339Nano, row.AnsweredAt); err == nil {
-			page.ResponseTime = decisionClock(at, m.GeneratedAt)
-		}
-		rows = append(rows, page)
-	}
-	return pageDecisions{Total: m.Decisions.Total, Records: rows}
-}
-
 func decisionClock(at, now time.Time) string {
 	if at.IsZero() || now.IsZero() {
 		return ""

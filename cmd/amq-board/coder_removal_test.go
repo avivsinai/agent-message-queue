@@ -562,6 +562,7 @@ func TestOwnerCoderRemovalConcurrentRequests(t *testing.T) {
 		{name: "different ids", different: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newModelChangeFixture(t)
 			id := modelChangeTestID("012301230123")
 			secondID := id
@@ -585,7 +586,7 @@ func TestOwnerCoderRemovalRoutesEachSessionToItsOwnLead(t *testing.T) {
 	t.Parallel()
 	f := newModelChangeFixture(t)
 	betaRoot := filepath.Join(f.store.BaseRoot, "beta")
-	f.run("init", "--root", betaRoot, "--agents", "beta-lead,beta-1")
+	provisionAnswerQueue(t, betaRoot, []string{"beta-lead", "beta-1"})
 	declareOwnerTestRole(t, betaRoot, "beta-lead", "lead")
 	declareOwnerTestRole(t, betaRoot, "beta-1", "coder")
 	if err := team.EnsureRecord(f.store.BaseRoot, team.Record{

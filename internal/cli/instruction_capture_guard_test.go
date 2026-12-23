@@ -33,6 +33,9 @@ func ownerProofWriterCases(replyIDs map[string]string) []ownerProofWriterCase {
 		{path: "instruction start-numbering", name: "instruction start-numbering", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
 			return runInstruction([]string{"start-numbering", "--root", root, "--me", "user", "--json"})
 		}},
+		{path: "instruction backfill", name: "instruction backfill", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
+			return runInstruction([]string{"backfill", "--root", root, "--me", "user", "--dry-run", "--json"})
+		}},
 		{path: "instruction import", name: "owner-history import as owner", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
 			return runInstruction([]string{"import", "--root", root, "--me", "user", "--from", "missing.json", "--expect-sha256", strings.Repeat("0", 64), "--dry-run", "--json"})
 		}},
@@ -65,6 +68,12 @@ func ownerProofWriterCases(replyIDs map[string]string) []ownerProofWriterCase {
 		}},
 		{path: "team declare", name: "team declare as owner", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
 			return runTeamDeclare([]string{"--root", root, "--me", "user", "--lead", "lead=opus", "collab"})
+		}},
+		{path: "team new", name: "team new as owner", run: func(_ *testing.T, _ string, _ instructionCLIInput) error {
+			return runTeam([]string{"new", "--dry-run"})
+		}},
+		{path: "team defaults", name: "team defaults as owner", run: func(_ *testing.T, _ string, _ instructionCLIInput) error {
+			return runTeam([]string{"defaults", "--reset"})
 		}},
 		{path: "team close", name: "team close as owner", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
 			return runTeamClose([]string{"--root", root, "--me", "user", "collab"})
@@ -106,51 +115,53 @@ func TestOwnerProofWritersEnforceAMME(t *testing.T) {
 		{name: "root identity pin without handle", managedRootID: true},
 		{name: "base root identity pin without handle", managedBaseRootID: true},
 	} {
-		for _, writer := range writers {
-			t.Run(identity.name+"/"+writer.name, func(t *testing.T) {
-				clearInstructionAgentMarkers(t)
-				setOptionalEnv(t, envMe, "", identity.pin != nil)
-				if identity.pin != nil {
-					t.Setenv(envMe, *identity.pin)
-				}
-				if identity.marker != "" {
-					t.Setenv(identity.marker, "agent-session")
-				}
-				root := t.TempDir()
-				for _, name := range []string{envBaseRoot, envRootID, envBaseRootID, envSession} {
-					setOptionalEnv(t, name, "", false)
-				}
-				setOptionalEnv(t, envRoot, root, true)
-				if identity.managed {
-					t.Setenv(envBaseRoot, root)
-					t.Setenv(envSession, "")
-				}
-				if err := runInit([]string{"--root", root, "--agents", "lead,user,coder"}); err != nil {
-					t.Fatal(err)
-				}
-				enableInstructionCaptureForCLI(t, root)
-				evidence := writeInstructionCLICapture(t, root, "owner-proof-cleanup-pin", "preserve owner evidence\n", time.Now().UTC().Add(-8*24*time.Hour))
-				original := runSendJSONForTest(t, "--root", root, "--me", "lead", "--to", "user", "--kind", "question", "--body", "Choose", "--json")
-				replyIDs[root] = original["id"].(string)
-				if identity.managedRootID {
-					t.Setenv(envRootID, "root-id")
-				}
-				if identity.managedBaseRootID {
-					t.Setenv(envBaseRootID, "base-root-id")
-				}
-				var callErr error
-				_, _ = captureOutput(t, func() error {
-					callErr = writer.run(t, root, evidence)
-					return nil
+		t.Run(identity.name, func(t *testing.T) {
+			clearInstructionAgentMarkers(t)
+			setOptionalEnv(t, envMe, "", identity.pin != nil)
+			if identity.pin != nil {
+				t.Setenv(envMe, *identity.pin)
+			}
+			if identity.marker != "" {
+				t.Setenv(identity.marker, "agent-session")
+			}
+			root := t.TempDir()
+			for _, name := range []string{envBaseRoot, envRootID, envBaseRootID, envSession} {
+				setOptionalEnv(t, name, "", false)
+			}
+			setOptionalEnv(t, envRoot, root, true)
+			if identity.managed {
+				t.Setenv(envBaseRoot, root)
+				t.Setenv(envSession, "")
+			}
+			if err := runInit([]string{"--root", root, "--agents", "lead,user,coder"}); err != nil {
+				t.Fatal(err)
+			}
+			enableInstructionCaptureForCLI(t, root)
+			evidence := writeInstructionCLICapture(t, root, "owner-proof-cleanup-pin", "preserve owner evidence\n", time.Now().UTC().Add(-8*24*time.Hour))
+			original := runSendJSONForTest(t, "--root", root, "--me", "lead", "--to", "user", "--kind", "question", "--body", "Choose", "--json")
+			replyIDs[root] = original["id"].(string)
+			if identity.managedRootID {
+				t.Setenv(envRootID, "root-id")
+			}
+			if identity.managedBaseRootID {
+				t.Setenv(envBaseRootID, "base-root-id")
+			}
+			for _, writer := range writers {
+				t.Run(writer.name, func(t *testing.T) {
+					var callErr error
+					_, _ = captureOutput(t, func() error {
+						callErr = writer.run(t, root, evidence)
+						return nil
+					})
+					if callErr == nil || GetExitCode(callErr) != ExitContextMismatch {
+						t.Fatalf("owner-proof write error = %v, want context mismatch", callErr)
+					}
+					if _, err := os.Stat(filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), evidence.EventID+".md")); err != nil {
+						t.Fatalf("refused %s changed owner evidence: %v", writer.name, err)
+					}
 				})
-				if callErr == nil || GetExitCode(callErr) != ExitContextMismatch {
-					t.Fatalf("owner-proof write error = %v, want context mismatch", callErr)
-				}
-				if _, err := os.Stat(filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), evidence.EventID+".md")); err != nil {
-					t.Fatalf("refused %s changed owner evidence: %v", writer.name, err)
-				}
-			})
-		}
+			}
+		})
 	}
 }
 

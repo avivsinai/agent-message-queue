@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -44,7 +43,7 @@ func TestLandEmitsDeliveredAndReviewedEvents(t *testing.T) {
 		}
 		return "event-id", nil
 	}
-	pr := source.DispatchPR{Number: 7, Repo: "owner/repo", Origin: "git@github.com:Owner/Repo.git", State: "MERGED", Commit: commit, Head: head, Additions: 307, Deletions: 28}
+	pr := DispatchPR{Number: 7, Repo: "owner/repo", Origin: "git@github.com:Owner/Repo.git", State: "MERGED", Commit: commit, Head: head, Additions: 307, Deletions: 28}
 	reviews := []approval{{response: thread.Entry{ID: "go-1", From: "agy", RawTime: time.Now()}}}
 	o.emitLandingEvents(pr, reviews)
 
@@ -102,7 +101,7 @@ func TestLandEventsAreReplaySafe(t *testing.T) {
 				events = append(events, msg.Context["event"].(string))
 				return "id", nil
 			}
-			pr := source.DispatchPR{Number: 1, Repo: "owner/repo", State: "MERGED", Commit: commit, Head: "h"}
+			pr := DispatchPR{Number: 1, Repo: "owner/repo", State: "MERGED", Commit: commit, Head: "h"}
 			o.emitLandingEvents(pr, []approval{{response: thread.Entry{ID: "go", From: "agy"}}})
 			if len(events) != len(test.wantSent) {
 				t.Fatalf("replay emitted %v, want %v", events, test.wantSent)
@@ -130,7 +129,7 @@ func TestLandWithholdsReviewUntilDelivered(t *testing.T) {
 		}
 		return "id", nil
 	}
-	pr := source.DispatchPR{Number: 1, Repo: "owner/repo", State: "MERGED", Commit: commit, Head: "h"}
+	pr := DispatchPR{Number: 1, Repo: "owner/repo", State: "MERGED", Commit: commit, Head: "h"}
 	o.emitLandingEvents(pr, []approval{{response: thread.Entry{ID: "go", From: "agy"}}})
 	if len(events) != 1 || events[0] != "delivered" {
 		t.Fatalf("review sent before a failed delivery: %v", events)
@@ -146,7 +145,7 @@ func TestLandEventFailureDoesNotFailLand(t *testing.T) {
 		called = true
 		return "", errors.New("send refused")
 	}
-	o.emitLandingEvents(source.DispatchPR{Number: 1, Repo: "owner/repo", State: "MERGED", Commit: "1111111111111111111111111111111111111111", Head: "h"}, []approval{{response: thread.Entry{ID: "go", From: "agy"}}})
+	o.emitLandingEvents(DispatchPR{Number: 1, Repo: "owner/repo", State: "MERGED", Commit: "1111111111111111111111111111111111111111", Head: "h"}, []approval{{response: thread.Entry{ID: "go", From: "agy"}}})
 	if !called {
 		t.Fatal("valid merge never reached Send")
 	}

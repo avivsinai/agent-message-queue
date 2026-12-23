@@ -17,7 +17,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
-	"github.com/avivsinai/agent-message-queue/internal/update"
+	"github.com/avivsinai/agent-message-queue/internal/semver"
 )
 
 // The co-op waiter is the doorbell of a Claude Code session that no wake
@@ -427,7 +427,7 @@ func coopWaitHost() (launch.HolderIdentity, harness.ClaudeRewakeSupport, bool) {
 	if !ok || !known {
 		return host, support, false
 	}
-	cmp, ok := update.CompareVersions(support.MinVersion, record.Version)
+	cmp, ok := semver.Compare(support.MinVersion, record.Version)
 	return host, support, ok && cmp <= 0
 }
 

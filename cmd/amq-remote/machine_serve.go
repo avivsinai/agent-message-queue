@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -81,9 +82,9 @@ const (
 
 // Refusal codes in the machine agent's status file.
 const (
-	codeIdentityAmbiguous = "identity_ambiguous"
-	codeNoAuthority       = "no_authority"
-	codeAuthorityExpired  = "authority_expired"
+	codeIdentityAmbiguous = machinecred.LocalAmbiguous
+	codeNoAuthority       = machinecred.LocalNoAuth
+	codeAuthorityExpired  = machinecred.LocalExpired
 	codeRelaySelfUnknown  = "relay_self_unknown"
 	codeRelaySelfChanged  = "relay_self_changed"
 	codeAuthRefused       = "auth_refused"
@@ -129,9 +130,10 @@ type selfAnswer struct {
 // machineSet follows the enrolled machine credential while serve runs. One
 // goroutine, serve's tick, changes it; mu serializes that with close.
 type machineSet struct {
-	home   string // the AMQ home; "" when it cannot be resolved
-	ctx    context.Context
-	stderr io.Writer
+	home         string // the AMQ home; "" when it cannot be resolved
+	ctx          context.Context
+	stderr       io.Writer
+	inboundEvery time.Duration
 
 	mu     sync.Mutex
 	closed bool
@@ -160,7 +162,7 @@ func newMachineSet(ctx context.Context, stderr io.Writer) *machineSet {
 		say(stderr, "machine agent: no AMQ home: %v", err)
 		home = ""
 	}
-	return &machineSet{home: home, ctx: ctx, stderr: stderr, selfDone: make(chan selfAnswer, 1), said: map[string]string{}, creds: machinecred.NewMemo(home)}
+	return &machineSet{home: home, ctx: ctx, stderr: stderr, inboundEvery: machineInboundEvery, selfDone: make(chan selfAnswer, 1), said: map[string]string{}, creds: machinecred.NewMemo(home)}
 }
 
 // tick reconciles the machine agent with the enrolled credential and the
@@ -203,28 +205,22 @@ func (ms *machineSet) reconcile(now time.Time) (st machineStatus, agents []strin
 		}
 		ms.drop()
 	}
-	switch len(agents) {
-	case 0:
+	check := machinecred.CheckLocal(ms.home, now, agents, ms.creds.Load)
+	switch check.State {
+	case machinecred.LocalNone:
 		ms.drop()
 		return st, nil, true
-	case 1:
-	default:
+	case machinecred.LocalAmbiguous, machinecred.LocalNoAuth:
 		ms.drop()
-		return st.refused(codeIdentityAmbiguous, fmt.Sprintf("%d machine agent keys under %s; remove the directory of the one you do not use.",
-			len(agents), filepath.Join(ms.home, "remote", "machine"))), agents, true
-	}
-	agent := agents[0]
-	cred, err := ms.creds.Load(agent)
-	if err != nil {
+		return st.refused(check.State, check.Line), agents, true
+	case machinecred.LocalExpired:
 		ms.drop()
-		return st.refused(codeNoAuthority, noAuthorityLine(agent, err)), agents, true
+		st.RelayURL, st.GrantNotAfter = buzzop.NormalizeRelay(check.Credential.Relay), machinecred.GrantEnd(check.Credential)
+		return st.refused(check.State, check.Line), agents, true
 	}
+	agent, cred := check.Agent, check.Credential
 	url := buzzop.NormalizeRelay(cred.Relay)
-	st.RelayURL, st.GrantNotAfter = url, grantEnd(cred)
-	if line := grantEnded(agent, cred, now); line != "" {
-		ms.drop()
-		return st.refused(codeAuthorityExpired, line), agents, true
-	}
+	st.RelayURL, st.GrantNotAfter = url, machinecred.GrantEnd(cred)
 	ms.readSelf(url, now)
 	switch {
 	case ms.selfMoved:
@@ -249,6 +245,7 @@ func (ms *machineSet) reconcile(now time.Time) (st machineStatus, agents []strin
 			ms.sayOnce("start", "machine agent: "+line)
 			return st.waiting(line), agents, true
 		}
+		run.inboundEvery = ms.inboundEvery
 		ms.run = run
 	}
 	started, err := ms.run.start(cred)
@@ -422,14 +419,15 @@ func (ms *machineSet) sayOnce(key, msg string) {
 // tries to start it, and, once Start took the machine lock, its
 // outbox, port and relay client.
 type machineRun struct {
-	home   string
-	id     buzzop.Identity
-	state  string // the engine's state directory
-	ops    string // the outbox directory
-	srv    *machineagent.Agent
-	port   portHolder
-	conn   atomic.Pointer[relay.Conn]
-	stderr io.Writer
+	home         string
+	id           buzzop.Identity
+	state        string // the engine's state directory
+	ops          string // the outbox directory
+	srv          *machineagent.Agent
+	port         portHolder
+	conn         atomic.Pointer[relay.Conn]
+	stderr       io.Writer
+	inboundEvery time.Duration
 
 	started     bool
 	authRefused bool // the relay refused the key; set and read by keep
@@ -760,11 +758,12 @@ func (run *machineRun) inbound(ctx context.Context, conn *relay.Conn) {
 			say(run.stderr, "machine agent: more than %d owner messages came before the relay's end of stored events; they are asked for again", machineHeldMax)
 		}
 	}
-	tick := time.NewTicker(machineInboundEvery)
+	every := run.inboundEvery
+	tick := time.NewTicker(every)
 	defer tick.Stop()
 	for {
 		now := time.Now()
-		if now.Sub(checked) >= machineInboundEvery {
+		if now.Sub(checked) >= every {
 			want, checked = run.srv.Routes(), now
 			slices.Sort(want)
 			if sub != nil && (isClosed(sub.Done()) || now.Sub(asked) >= machineAskEvery) || !slices.Equal(want, routes) {
@@ -872,7 +871,7 @@ func (run *machineRun) take(evt nostr.Event, now time.Time) (at int64, delivered
 		channel = h[1]
 	}
 	why := ""
-	if err := buzzevent.Verify(evt, channel); err != nil {
+	if err := buzzevent.Verify(toBuzzEvent(evt), channel); err != nil {
 		why = err.Error()
 	} else if !slices.Contains(run.srv.Routes(), channel) {
 		why = "its channel is not a route of this agent"
@@ -898,6 +897,22 @@ func (run *machineRun) take(evt nostr.Event, now time.Time) (at int64, delivered
 	in.handed[id] = handedEvent{at: at, done: done}
 	run.handMu.Unlock()
 	return at, true
+}
+
+func toBuzzEvent(evt nostr.Event) buzzevent.Event {
+	tags := make([][]string, len(evt.Tags))
+	for i, tag := range evt.Tags {
+		tags[i] = []string(tag)
+	}
+	return buzzevent.Event{
+		ID:        evt.ID.Hex(),
+		PubKey:    evt.PubKey.Hex(),
+		CreatedAt: int64(evt.CreatedAt),
+		Kind:      int(evt.Kind),
+		Tags:      tags,
+		Content:   evt.Content,
+		Sig:       hex.EncodeToString(evt.Sig[:]),
+	}
 }
 
 // cursorRel is the cursor file below the engine's state directory.
@@ -957,7 +972,8 @@ func (run *machineRun) settle(now time.Time) {
 			delete(in.dropped, id)
 		}
 	}
-	if in.cursor == in.written || now.Sub(in.writtenAt) < machineInboundEvery {
+	every := run.inboundEvery
+	if in.cursor == in.written || now.Sub(in.writtenAt) < every {
 		return
 	}
 	run.held.RLock()
@@ -1121,29 +1137,15 @@ func anotherServeLine(agent string, now time.Time) string {
 	return short(agent) + " runs in another amq-remote serve; this serve takes over when that one stops."
 }
 
-func noAuthorityLine(agent string, err error) string {
-	if errors.Is(err, machinecred.ErrNoAuthority) {
-		return short(agent) + ": the owner has not signed its grant; run amq-owner-sign --machine <request>, then amq-remote machine enroll --grant <file>."
-	}
-	return fmt.Sprintf("%s: its enrolled grant does not load (%v); run amq-owner-sign --machine <request>, then amq-remote machine enroll --grant <file>.", short(agent), err)
-}
-
 // grantEnded is the refusal of a grant whose window does not hold at now,
 // or "".
 func grantEnded(agent string, cred machinecred.Credential, now time.Time) string {
-	if cred.Tag.Window(now.Unix()) == nil {
-		return ""
-	}
-	return fmt.Sprintf("%s: the owner's grant ended %s; run amq-remote machine request and have the owner sign again.", short(agent), grantEnd(cred))
+	return machinecred.GrantEndedLine(agent, cred, now)
 }
 
 // grantEnd is the grant's end in RFC 3339, or "".
 func grantEnd(cred machinecred.Credential) string {
-	end, err := cred.Tag.NotAfter()
-	if err != nil {
-		return ""
-	}
-	return time.Unix(end, 0).UTC().Format(time.RFC3339)
+	return machinecred.GrantEnd(cred)
 }
 
 // short is the first 8 characters of a public key.

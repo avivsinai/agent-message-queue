@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -12,7 +13,9 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
@@ -20,6 +23,13 @@ import (
 
 func submitOwnerModelChange(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
 	return runOwnerAction(ctx, store, env, state, q, ownerModelChangeSpec(), versionMatches)
+}
+
+func modelReplacementPlan(base, session, handle, recipient, target, generation string) ownerActionPlan {
+	root := filepath.Join(base, session)
+	argv := []string{"amq", "launch", "seat", "replace", "--root", root, "--handle", handle,
+		"--model", target, "--keep-conversation", "--stop", "--wait", "15s", "--if-generation", generation, "--json"}
+	return ownerActionPlan{root: root, session: session, recipient: recipient, argv: argv}
 }
 
 // modelMessagePlan uses only checked team facts and a fixed action marker.
@@ -40,7 +50,11 @@ func modelMessagePlan(base, session, handle, lead, current, target, actionID str
 // lead, and alternate aliases declared by that exact team. Browser fields can
 // request a choice; they cannot supply a route, a recipient or an argv value.
 func planOwnerModelChange(base string, model board.Model, q board.AnswerRequest) (ownerMessage, error) {
-	if !board.ValidateModelChange(q) || model.Coders == nil {
+	valid := board.ValidateModelChange(q)
+	if q.Action == board.ActionChangeModelExecute {
+		valid = board.ValidateModelChangeExecution(q)
+	}
+	if !valid || model.Coders == nil {
 		return ownerMessage{}, errors.New("invalid coder model request")
 	}
 	var row *board.CoderRow
@@ -56,6 +70,19 @@ func planOwnerModelChange(base string, model board.Model, q board.AnswerRequest)
 	}
 	if row == nil || !row.CanChangeModel() || row.ModelAlias != q.CurrentModel || q.Model == row.ModelAlias || !slices.Contains(row.ModelChoices, q.Model) {
 		return ownerMessage{}, errors.New("coder, team lead or model declaration changed")
+	}
+	if q.Action == board.ActionChangeModelExecute {
+		generation := ""
+		for _, sessionLaunch := range model.LaunchSessions {
+			if sessionLaunch.Name == q.Session && sessionLaunch.Close != nil {
+				generation = sessionLaunch.Close.Generation
+			}
+		}
+		if generation == "" || q.Generation != generation {
+			return ownerMessage{}, errors.New("launch generation changed or is unavailable")
+		}
+		command := modelReplacementPlan(base, row.Session, row.Handle, row.TeamLead, q.Model, generation)
+		return ownerMessage{root: command.root, session: command.session, recipient: command.recipient, argv: command.argv}, nil
 	}
 	command := modelMessagePlan(base, row.Session, row.Handle, row.TeamLead, q.CurrentModel, q.Model, q.ActionID)
 	return ownerMessage{root: command.root, session: command.session, thread: command.thread, recipient: command.recipient, body: command.stdin, argv: command.argv}, nil
@@ -123,11 +150,13 @@ func ownerModelChangeSpec() ownerActionSpec {
 			if err := declarations.Err(); err != nil || !declarations.AnyPresent() || !declarations.Declares(q.Handle) {
 				return "coder is not in the live roster"
 			}
-			if !declarations.Declares(plan.recipient) {
-				return "team lead is not in the live roster"
-			}
-			if !liveTeamLeadMatches(plan.root, declarations, plan.recipient) || !plan.teamUsable {
-				return "the team is closed or its lead changed"
+			if q.Action != board.ActionChangeModelExecute {
+				if !declarations.Declares(plan.recipient) {
+					return "team lead is not in the live roster"
+				}
+				if !liveTeamLeadMatches(plan.root, declarations, plan.recipient) || !plan.teamUsable {
+					return "the team is closed or its lead changed"
+				}
 			}
 			_, applied, err := inspectModelChange(store.BaseRoot, plan, q)
 			if err != nil {
@@ -167,6 +196,167 @@ func ownerModelChangeSpec() ownerActionSpec {
 			return ownerSendSpec().interpret(request, plan, raw, sendErr)
 		},
 	}
+}
+
+func ownerModelReplacementSpec() ownerActionSpec {
+	spec := ownerModelChangeSpec()
+	spec.validate = func(q board.AnswerRequest) string {
+		if !board.ValidateModelChangeExecution(q) {
+			return "invalid model replacement request"
+		}
+		return ""
+	}
+	spec.checkThread = nil
+	spec.recover = nil // A pending replacement never signals or replaces blindly.
+	spec.indeterminateText = "The model replacement is indeterminate. Inspect the seat and replacement journal before retrying."
+	spec.expiredText = "This action ID is older than the retention window. Inspect the seat and replacement journal before retrying."
+	spec.replay = func(q board.AnswerRequest, saved board.OwnerActionRecord) (board.AnswerResult, bool) {
+		if saved.State == board.OwnerActionRefused && saved.Terminal && saved.Result.Reason != "" {
+			result := saved.Result
+			result.Replayed = true
+			return result, true
+		}
+		if saved.State != board.OwnerActionDone || !saved.Terminal || saved.Result.ID == "" || saved.Result.Recipient != q.Handle {
+			return board.AnswerResult{}, false
+		}
+		result := saved.Result
+		result.Replayed = true
+		return result, true
+	}
+	spec.reserve = func(store board.Store, q board.AnswerRequest, plan ownerActionPlan) (board.OwnerActionRecord, bool, error) {
+		request := q
+		request.Payload = string(modelReplacementPayload(q))
+		return store.ReserveOwnerAction(request, board.OwnerActionPending)
+	}
+	spec.execute = func(ctx context.Context, pinned board.Env, q board.AnswerRequest, plan ownerActionPlan, execCmd ownerCommandFunc) ownerActionOutcome {
+		if execCmd == nil {
+			execCmd = execPinnedOwnerAMQ
+		}
+		runner := pinned.Run.(execRunner)
+		runner.amqEnv = slices.DeleteFunc(slices.Clone(runner.amqEnv), func(entry string) bool {
+			key, _, _ := strings.Cut(entry, "=")
+			switch key {
+			case sessionpin.EnvRoot, sessionpin.EnvRootID, sessionpin.EnvBaseRoot, sessionpin.EnvBaseRootID, sessionpin.EnvSession, sessionpin.EnvMe:
+				return true
+			default:
+				return false
+			}
+		})
+		pinned.Run = runner
+		raw, cmdErr := execCmd(ctx, pinned, pinned.Dir, plan.argv, nil)
+		outcome := modelReplacementOutcome(q, raw, cmdErr)
+		if outcome.state == board.OwnerActionDone && outcome.commit {
+			recordPlan := plan
+			recordPlan.resume = true // An identical target is already the desired team state.
+			if err := recordModelChange(storeBaseRoot(plan), recordPlan, q); err != nil {
+				return ownerActionOutcome{payload: modelReplacementPayload(q), result: board.AnswerResult{ActionID: q.ActionID,
+					Indeterminate: true, Reason: "The seat is using the new model, but the team model declaration could not be updated. Inspect the team declaration before retrying."}}
+			}
+		}
+		return outcome
+	}
+	spec.interpret = nil
+	return spec
+}
+
+func modelReplacementPayload(q board.AnswerRequest) json.RawMessage {
+	payload, _ := json.Marshal(board.OwnerModelReplacement{Operation: board.OwnerModelReplacementOperation,
+		Session: q.Session, Handle: q.Handle, Model: q.Model, CurrentModel: q.CurrentModel})
+	return payload
+}
+
+const modelReplacementUncertainText = "The model change outcome is uncertain. Inspect the seat and replacement journal before retrying."
+
+func modelReplacementRetryCommand(q board.AnswerRequest) string {
+	return board.Quote([]string{"amq", "launch", "seat", "replace", "--session", q.Session, "--handle", q.Handle,
+		"--model", q.Model, "--keep-conversation", "--stop", "--wait", "15s"})
+}
+
+// definiteModelReplacementRefusal admits only failures that happen before a
+// native stop. Every other launch result keeps the owner action indeterminate.
+func definiteModelReplacementRefusal(q board.AnswerRequest, reason string) (string, bool) {
+	switch reason {
+	case "seat_busy_in_turn":
+		return "This seat is busy. Wait for its current turn to finish, then retry.", true
+	case "seat_dirty_editor":
+		return "This seat has unsent editor text. Send or clear it, then retry.", true
+	case "seat_waits_on_dialog":
+		return "This seat has an open prompt. Answer it, then retry.", true
+	case "stale_epoch", "generation_mismatch":
+		return "The seat changed after this request. Update the board, then retry.", true
+	case "untrusted_config_digest":
+		return "This change needs trust confirmation in a terminal. From the project directory, run `" + modelReplacementRetryCommand(q) + "`", true
+	case "stop_preconditions_unproven":
+		return "This live seat cannot change model yet. Exit the seat, then retry.", true
+	case "wake_retire_unsupported":
+		return "This seat's wake is run by another program. Stop that wake, then retry.", true
+	case "seat_ownership_unverified":
+		return "AMQ cannot prove which program this seat runs. Exit the seat, then retry.", true
+	case "stop_unsupported_provider":
+		return "This seat's program cannot be stopped from the board. Exit the seat, then retry.", true
+	case "seat_live_or_unverified":
+		return "This seat is still running. Exit the seat, then retry.", true
+	default:
+		return "", false
+	}
+}
+
+func modelReplacementOutcome(q board.AnswerRequest, raw []byte, cmdErr error) ownerActionOutcome {
+	uncertain := func(reason string) ownerActionOutcome {
+		reason = fmt.Sprintf("%s Seat %s: from the project directory, run `%s`.", reason, q.Handle, modelReplacementRetryCommand(q))
+		return ownerActionOutcome{payload: modelReplacementPayload(q), result: board.AnswerResult{ActionID: q.ActionID, Indeterminate: true, Reason: reason}}
+	}
+	var replaced launch.SeatReplaceResult
+	if err := json.Unmarshal(raw, &replaced); err != nil {
+		return uncertain(modelReplacementUncertainText)
+	}
+	if replaced.Schema != launch.SeatSchema || replaced.Operation != launch.SeatOpReplace || replaced.Session != q.Session || replaced.Handle != q.Handle || replaced.Model != q.Model {
+		return uncertain("The board could not confirm this seat's model change. Inspect the seat and replacement journal before retrying.")
+	}
+	if replaced.Reason == "model_already_applied" && replaced.ExitCode == 6 && replaced.SeatGeneration != "" && replaced.Target.StopState == "still_running" {
+		return ownerActionOutcome{state: board.OwnerActionDone, terminal: true, commit: true, payload: modelReplacementPayload(q),
+			result: board.AnswerResult{ActionID: q.ActionID, ID: replaced.SeatGeneration, Recipient: replaced.Handle, Outcome: "already_applied"}}
+	}
+	if replaced.ExitCode == 0 && cmdErr == nil {
+		if replaced.Outcome != "replaced" || !replaced.DeclarationReplaced || replaced.SeatGeneration == "" || replaced.Target.ConversationDisposition != string(launch.DispositionResumed) {
+			return uncertain("The seat did not confirm the saved conversation and new model. Inspect the seat and replacement journal before retrying.")
+		}
+		return ownerActionOutcome{state: board.OwnerActionDone, terminal: true, commit: true, payload: modelReplacementPayload(q),
+			result: board.AnswerResult{ActionID: q.ActionID, ID: replaced.SeatGeneration, Recipient: replaced.Handle}}
+	}
+	if replaced.Outcome == "replaced" || replaced.ExitCode == 0 {
+		return uncertain(modelReplacementUncertainText)
+	}
+	switch replaced.Reason {
+	case "trust_state_unwritable":
+		return uncertain("Trust was not saved. Run amq launch from the project directory, confirm trust, then retry.")
+	case "stop_timed_out":
+		return uncertain("The seat stop timed out. Inspect the seat, then retry.")
+	case "declaration_rollback_required":
+		if replaced.Target.StopState == "stopped" {
+			return uncertain("The seat stopped, but the model declaration needs manual repair. Inspect the launch declaration and seat before retrying.")
+		}
+	}
+	if replaced.Target.StopState == "stopped" {
+		return uncertain(modelReplacementUncertainText)
+	}
+	// Initial trust refusals have no replacement generation. Recovery checks
+	// after dispatch do, and remain indeterminate because the old seat stopped.
+	// Two first-run checks also return seat_ownership_unverified with a
+	// generation: the bridge check in preflightPiSeat, while the old seat still
+	// runs, and the second pane check in verifyRexTargetPaneVacant, when Rex
+	// cannot inspect the pane again. The uncertain text, which asks the owner to
+	// inspect the seat, stays true there too.
+	if (replaced.Reason == "untrusted_config_digest" ||
+		replaced.Reason == "seat_ownership_unverified" ||
+		replaced.Reason == "seat_live_or_unverified") && replaced.SeatGeneration != "" {
+		return uncertain(modelReplacementUncertainText)
+	}
+	if reason, definite := definiteModelReplacementRefusal(q, replaced.Reason); definite {
+		return ownerActionOutcome{state: board.OwnerActionRefused, terminal: true, commit: true, payload: modelReplacementPayload(q),
+			result: board.AnswerResult{ActionID: q.ActionID, Reason: reason}}
+	}
+	return uncertain(modelReplacementUncertainText)
 }
 
 func storeBaseRoot(plan ownerActionPlan) string {
@@ -241,7 +431,7 @@ func recordModelChange(base string, plan ownerActionPlan, q board.AnswerRequest)
 				return err
 			}
 			defer admission.Release()
-			return team.EnsureRecord(base, record)
+			return team.EnsureRecord(base, record, admission)
 		}
 	}
 	return errors.New("the coder is no longer declared by the team")

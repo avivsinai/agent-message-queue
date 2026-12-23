@@ -11,8 +11,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 // DeliverToInbox writes a message using Maildir semantics (tmp -> new).
@@ -91,7 +89,7 @@ func DeliverToInboxes(root *DeliveryRoot, recipients []string, filename string, 
 	if err := root.VerifyBase(); err != nil {
 		return nil, err
 	}
-	release, guardErr := zapfence.Guard(root.queueBase())
+	release, guardErr := guardWrite(root.queueBase())
 	if guardErr != nil {
 		return nil, guardErr
 	}
@@ -189,7 +187,7 @@ func DeliverToExistingInbox(root *DeliveryRoot, agent, filename string, data []b
 	if err := root.VerifyBase(); err != nil {
 		return "", err
 	}
-	release, guardErr := zapfence.Guard(root.queueBase())
+	release, guardErr := guardWrite(root.queueBase())
 	if guardErr != nil {
 		return "", guardErr
 	}

@@ -94,7 +94,7 @@ func TestImportORReadsInertLosslessHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := PlanImport(fixture.root, parsed)
+	plan, err := PlanImportAt(fixture.root, parsed, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,13 +137,13 @@ func TestImportORReadsInertLosslessHistory(t *testing.T) {
 		t.Fatalf("open imports = %#v, %v", open, err)
 	}
 
-	replay, err := PlanImport(fixture.root, parsed)
+	replay, err := PlanImportAt(fixture.root, parsed, time.Now().UTC())
 	if err != nil || replay.Created != 0 || replay.Skipped != 2 {
 		t.Fatalf("replay = %#v, %v", replay, err)
 	}
 	newSnapshot := parsed
 	newSnapshot.Source.Snapshot = "source-2"
-	snapshotReplay, err := PlanImport(fixture.root, newSnapshot)
+	snapshotReplay, err := PlanImportAt(fixture.root, newSnapshot, time.Now().UTC())
 	if err != nil || snapshotReplay.Created != 0 || snapshotReplay.Skipped != 2 {
 		t.Fatalf("snapshot replay = %#v, %v", snapshotReplay, err)
 	}
@@ -172,7 +172,7 @@ func TestImportORMissingOutboxIsTyped(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
-	_, err = PlanImport(root, testImportBundle(t))
+	_, err = PlanImportAt(root, testImportBundle(t), time.Now().UTC())
 	if !errors.Is(err, errImportRoot) || !strings.Contains(err.Error(), "agents/user/outbox/sent") {
 		t.Fatalf("missing outbox error = %v", err)
 	}
@@ -299,7 +299,7 @@ func TestImportORAliasSpellingsShareOneIdentity(t *testing.T) {
 	short := padded
 	short.Records = append([]ImportRecord(nil), padded.Records...)
 	short.Records[0].LegacyID = testImportLegacyID(9001)
-	replay, err := PlanImport(fixture.root, short)
+	replay, err := PlanImportAt(fixture.root, short, time.Now().UTC())
 	if err != nil || replay.Created != 0 || replay.Skipped != 1 {
 		t.Fatalf("short-alias replay = %#v, %v", replay, err)
 	}
@@ -310,7 +310,7 @@ func TestImportORAliasSpellingsShareOneIdentity(t *testing.T) {
 	duplicate := padded
 	duplicate.Records = []ImportRecord{padded.Records[0], padded.Records[0]}
 	duplicate.Records[1].LegacyID = testImportLegacyID(9001)
-	if _, err := PlanImport(fixture.root, duplicate); err == nil || !strings.Contains(err.Error(), "duplicate owner-record number") {
+	if _, err := PlanImportAt(fixture.root, duplicate, time.Now().UTC()); err == nil || !strings.Contains(err.Error(), "duplicate owner-record number") {
 		t.Fatalf("alias-spelling duplicate error = %v", err)
 	}
 }
@@ -331,7 +331,7 @@ func TestImportORSuccessorUsesAliasNumber(t *testing.T) {
 	replay.Records[0].LegacyID = "OR-0" + strconv.Itoa(replay.Records[0].Number)
 	replay.Records[0].SuccessorLegacyID = testImportLegacyID(replay.Records[1].Number)
 	replay.Records[1].LegacyID = "OR-0" + strconv.Itoa(replay.Records[1].Number)
-	second, err := PlanImport(fixture.root, replay)
+	second, err := PlanImportAt(fixture.root, replay, time.Now().UTC())
 	if err != nil || second.Created != 0 || second.Skipped != 2 {
 		t.Fatalf("re-spelled successor replay = %#v, %v", second, err)
 	}

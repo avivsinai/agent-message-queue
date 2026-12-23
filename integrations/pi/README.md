@@ -163,7 +163,7 @@ serve`, so the bridge directory exists when the adapter attaches.
   "schema_version": 1,
   "layer": "remote",
   "adapters": [
-    {"kind": "pi", "target": "pi-main", "config": {"handle": "pi-main"}}
+    {"kind": "pi", "target": "pi:pi-main", "config": {"handle": "pi-main"}}
   ]
 }
 ```

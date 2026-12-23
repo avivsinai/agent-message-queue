@@ -113,7 +113,8 @@ type HistoryRecordVersion struct {
 	Versioned bool
 }
 
-// HistoryRecordVersioner is optional. Stores without it use content validation.
+// HistoryRecordVersioner is optional for stores. Incremental history merging
+// requires it; stores without it take the full content-validation path.
 type HistoryRecordVersioner interface {
 	VersionRecord(path string) (HistoryRecordVersion, error)
 }
@@ -149,11 +150,14 @@ type HistoryPersistence interface {
 
 // HistoryPublishAttempt is the latest watch attempt to publish the derived
 // history document. Its timestamp records progress even when the derived
-// buckets are unchanged. Only the write result is stored here; collection
-// failures remain in the pass and view error codes.
+// buckets are unchanged. On a failed attempt, VerifiedAt preserves the last
+// healthy publication time so serving keeps the verified window anchor across
+// restarts. Only the write result is stored here; collection failures remain
+// in the pass and view error codes.
 type HistoryPublishAttempt struct {
-	At        time.Time `json:"at"`
-	ErrorCode string    `json:"error_code,omitempty"`
+	At         time.Time  `json:"at"`
+	VerifiedAt *time.Time `json:"verified_at,omitempty"`
+	ErrorCode  string     `json:"error_code,omitempty"`
 }
 
 func (p HistoryPublishAttempt) Validate() error {
@@ -162,6 +166,14 @@ func (p HistoryPublishAttempt) Validate() error {
 	}
 	if p.ErrorCode != "" && p.ErrorCode != "history_write" {
 		return errors.New("history publish attempt: invalid error code")
+	}
+	if p.VerifiedAt != nil {
+		if p.VerifiedAt.IsZero() {
+			return errors.New("history publish attempt: zero verified_at")
+		}
+		if p.ErrorCode == "" {
+			return errors.New("history publish attempt: verified_at on healthy attempt")
+		}
 	}
 	return nil
 }

@@ -136,8 +136,8 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 	if org.Root.WaitingCount != waiting.WaitingCount || (org.Root.Target == "") != (waiting.Target == "") {
 		t.Fatalf("coordinator and seat wait rules differ: coordinator=%+v seat=%+v", org.Root, waiting)
 	}
-	if alpha.Leads[0].Target != stationPlateID("alpha", "alpha-lead") {
-		t.Fatalf("team lead target = %q", alpha.Leads[0].Target)
+	if alpha.Leads[0].Target != "" {
+		t.Fatalf("team lead acquired a removed Floor target = %q", alpha.Leads[0].Target)
 	}
 	before, err := json.Marshal(buildTeamOrg(m))
 	if err != nil {
@@ -185,6 +185,25 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 	}
 }
 
+// Review finding: user report on the v0.288.0 board: a chart card said "model not recorded" while Details showed the seat's observed model.
+func TestTeamOrgPreservesRawModelWithDisplayLabel(t *testing.T) {
+	face := teamAgentFace{Handle: "alpha-lead", Model: "declared/raw-model", modelDisplay: "declared display label",
+		ObservedModel: &ObservedModel{Model: "observed/raw-model"}}
+	node := teamOrgNodeFromFace(teamOrgIndex{}, "alpha", face)
+	// The published model field contains only the declaration; the label is additive.
+	if node.Model != "declared/raw-model" {
+		t.Fatalf("chart model = %q, want declared raw model", node.Model)
+	}
+	raw, err := json.Marshal(node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil || fields["model_label"] != "declared display label" {
+		t.Fatalf("chart JSON = %s, %v", raw, err)
+	}
+}
+
 func TestTeamOrgUsesOneRecordedRootForAllSessions(t *testing.T) {
 	m := Model{Roster: []RosterSession{{Quiet: []RosterAgent{{RosterEntry: RosterEntry{Handle: "hub", Role: "coordinator", Model: "opus"}}}}},
 		Stations: []Station{{Handle: "hub", State: StationWorking}},
@@ -200,7 +219,7 @@ func TestTeamOrgUsesOneRecordedRootForAllSessions(t *testing.T) {
 	if org == nil || len(org.Teams) != 2 {
 		t.Fatalf("chart = %+v", org)
 	}
-	if org.Root == nil || org.Root.Handle != "hub" || org.Root.Target != stationPlateID("", "hub") {
+	if org.Root == nil || org.Root.Handle != "hub" || org.Root.Target != "" {
 		t.Fatalf("shared root = %+v", org.Root)
 	}
 	m.TeamPage.Org = org
@@ -213,10 +232,8 @@ func TestTeamOrgUsesOneRecordedRootForAllSessions(t *testing.T) {
 	if !strings.Contains(html, `id="team-coordinator"`) || !strings.Contains(html, "Head of the fleet") {
 		t.Fatal("server-rendered coordinator section is missing")
 	}
-	// #2682 review: the server keeps the coordinator reachable without Canvas.
-	floorLink := `<a href="#` + org.Root.Target + `">Open Floor</a>`
-	inboxLink := `<a href="#` + org.Root.Target + `">Open Inbox</a>`
-	if strings.Contains(html, `data-team-coordinator hidden`) || !strings.Contains(html, floorLink) || strings.Contains(html, inboxLink) {
+	// The coordinator remains server-visible without Canvas; no Floor link remains.
+	if strings.Contains(html, `data-team-coordinator hidden`) || strings.Contains(html, "Open Floor") || strings.Contains(html, "Open Inbox") {
 		t.Fatal("coordinator server visibility or Floor target is wrong")
 	}
 	if !strings.Contains(html, "at least 0 waiting questions") {
@@ -229,11 +246,14 @@ func TestTeamOrgUsesOneRecordedRootForAllSessions(t *testing.T) {
 		t.Fatal("no-JavaScript markup contains a dead panel button")
 	}
 	org.Root.WaitingCount = 1
+	org.Root.Target = inboxAnchor("q1")
+	org.Root.HTMLTarget = org.Root.Target
+	inboxLink := `<a href="#` + org.Root.Target + `">Open Inbox</a>`
 	page.Reset()
 	if err := WriteHTML(&page, m, ""); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(page.String(), inboxLink) || strings.Contains(page.String(), floorLink) {
+	if !strings.Contains(page.String(), inboxLink) || strings.Contains(page.String(), "Open Floor") {
 		t.Fatal("coordinator waiting target is labelled Floor")
 	}
 }
@@ -486,8 +506,8 @@ func TestTeamOrgFillTeamKeepsRoleLessRecordSeats(t *testing.T) {
 			}
 			continue
 		}
-		if seat.Target != stationPlateID("omega", seat.Handle) {
-			t.Fatalf("role-less seat target = %+v", seat)
+		if seat.Target != "" {
+			t.Fatalf("role-less seat acquired a removed Floor target = %+v", seat)
 		}
 	}
 	var text strings.Builder
@@ -548,13 +568,14 @@ func TestTeamOrgWaitingWithoutInboxDoesNotOpenFloor(t *testing.T) {
 	}
 }
 
+// Review finding: an HTML route rename changed the machine TeamOrg fallback target.
 func TestTeamOrgUsesExactRequesterAndInboxLink(t *testing.T) {
 	root := t.TempDir()
 	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
 	writeTeamRecordAt(t, root, "beta", "", "2026-12-01T09:00:00Z")
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	m := Model{
-		BaseRoot: root, GeneratedAt: now, Config: DefaultConfig(),
+		BaseRoot: root, GeneratedAt: now, Config: DefaultConfig(), labelKey: testLabelKey,
 		Roster: []RosterSession{
 			{Session: "base", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "base", Handle: "coord-a", Role: "coordinator", Model: "opus"}}}},
 			{Session: "alpha", Agents: []RosterAgent{
@@ -588,6 +609,14 @@ func TestTeamOrgUsesExactRequesterAndInboxLink(t *testing.T) {
 	org := m.TeamPage.Org
 	if org == nil || org.Root == nil || org.Root.WaitingCount != 1 || org.Root.Target != "view-inbox" {
 		t.Fatalf("root question or bounded Inbox link = %+v", org)
+	}
+	var html strings.Builder
+	if err := WriteHTML(&html, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	// Review finding: PR #2767 review found that Teams Open Inbox used the machine view ID as an HTML fragment.
+	if !strings.Contains(html.String(), `href="#inbox">Open Inbox</a>`) || !strings.Contains(html.String(), `"html_target":"inbox"`) || strings.Contains(html.String(), `href="#view-inbox"`) {
+		t.Fatal("Teams Open Inbox lacks the rendered and JSON HTML targets")
 	}
 	for _, team := range m.TeamPage.Sessions {
 		if team.Session == "beta" && team.Conversation.WaitingForOwner {
@@ -759,8 +788,8 @@ func TestTeamOrgDOMKeepsOneKeyboardTreeAndCompactCSS(t *testing.T) {
 	}
 	waitPillRule := string(teamCSS)[selectorAt:]
 	waitPillRule = waitPillRule[:strings.Index(waitPillRule, "}")]
-	if !strings.Contains(waitPillRule, "color: #fff") || !strings.Contains(waitPillRule, "background: var(--wait)") {
-		t.Fatal("Team wait pill lost its readable white-on-wait rule")
+	if !strings.Contains(waitPillRule, "color: var(--amber-ink)") || !strings.Contains(waitPillRule, "background: var(--amber-wash)") {
+		t.Fatal("Team wait pill lost its readable amber-on-wash rule")
 	}
 	media := strings.Index(compact, "@media (max-width: 600px)")
 	if media < 0 || !strings.Contains(compact[media:], ".team-org-team > ul { flex-direction: column;") ||
@@ -829,9 +858,9 @@ const view = {querySelector(selector) {
   if (selector === "[data-team-org-legend]") return legend;
   return null;
 }};
-const model = {root:{session:"alpha",handle:"coord",model:"opus",state:"working",state_word:"running",waiting_count:0,target:"station-coord"}, teams:[{session:"alpha", name:"alpha",
+const model = {root:{session:"alpha",handle:"coord",model:"opus",state:"working",state_word:"running",waiting_count:0,target:"station-coord",html_target:"station-coord"}, teams:[{session:"alpha", name:"alpha",
   leads:[{session:"alpha",handle:"lead",model:"pi",state:"quiet",state_word:"idle",waiting_count:0}],
-  consultants:[{session:"alpha",handle:"consultant",model:"gpt",state:"waits",state_word:"waits for you",waiting_count:2,target:"inbox-q"}],
+  consultants:[{session:"alpha",handle:"consultant",model:"gpt",state:"waits",state_word:"waits for you",waiting_count:2,target:"view-inbox",html_target:"inbox"}],
   coders:Array.from({length:20}, (_,i) => ({session:"alpha",handle:"coder-"+i,model:"pi",state:"working",state_word:"running",waiting_count:0}))}]};
 const encoded = {textContent:JSON.stringify({team_org:model})};
 const context = {window:{}, document:{createElement:element, createTextNode(value) { return {nodeType:3,value:String(value)}; }, getElementById(id) { return id === "model" ? encoded : null; }}};
@@ -850,6 +879,7 @@ walk(tree, node => {
 });
 if (teams !== 1 || nodes.length !== 23 || links.length !== 2) throw new Error("wrong tree, nodes, or links: " + teams + "/" + nodes.length + "/" + links.length);
 if (links.map(node => node.attrs["data-handle"]).join(",") !== "coord,consultant") throw new Error("wrong keyboard link order");
+if (links[1].attrs.href !== "#inbox") throw new Error("rendered Team target did not use html_target: " + links[1].attrs.href);
 if (links.some(node => node.attrs.tabindex !== undefined)) throw new Error("native Tab order was replaced");
 if (nodes.filter(node => node.tag !== "a" && node.tag !== "span").length) throw new Error("non-native seat element");
 if (text(tree).indexOf("consultant · gpt — waits for you — 2 questions") < 0) throw new Error("seat line is incomplete");

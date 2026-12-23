@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 const (
@@ -37,12 +38,20 @@ type StopSeatsRequest struct {
 	Targets []LayoutCloseTarget
 	DryRun  bool
 	Wait    time.Duration
+	// ModelOnlyReplacement requires a bridge-owned wake so no external
+	// injector can write to the provider while native shutdown is in flight.
+	ModelOnlyReplacement bool
+	// StopLive lets the plan stop a verified live Pi seat. Layout close and
+	// native model replacement set it. Other replacement and removal paths
+	// prove the exit themselves; the current ticket may name their new seat.
+	StopLive bool
 }
 
 // LayoutCloseRequest targets a pinned session. Wake inspection lives with the
 // supervisor integration; native process vacancy is verified by the backend.
 type LayoutCloseRequest struct {
 	Root                *fsq.DeliveryRoot
+	Admission           *zapgate.Handle
 	Session, Generation string
 	DryRun              bool
 	Stop                bool
@@ -116,7 +125,25 @@ type vacantClose struct {
 	absent  []string // Leaves proven absent throughout the bound backend generation.
 	preview bool
 	recheck func() error
+	// stopping names the leaves of live seats that the stop plan ends before
+	// the close, keyed by lowercase terminal id. Only a preview reads it: the
+	// backend still proves each pane's ownership, and the close itself still
+	// needs every pane vacant.
+	stopping map[string]bool
 }
+
+// endsBeforeClose reports whether an occupied leaf is one the plan stops.
+func (v *vacantClose) endsBeforeClose(id string) bool {
+	return v.preview && v.stopping[strings.ToLower(id)]
+}
+
+// StopSeamPiBridge marks a target whose live pi seat the stop plan ends
+// through its bridge's conditional shutdown.
+const StopSeamPiBridge = "pi_bridge_shutdown"
+
+// stopVacancyPoll spaces the vacancy checks between a seat's exit and the
+// terminal's own report of it.
+const stopVacancyPoll = 50 * time.Millisecond
 
 // Pin both components so a binding unlink cannot follow a replaced parent.
 func closeStateDir(root *fsq.DeliveryRoot) (*fsq.DeliveryRoot, error) {
@@ -199,7 +226,7 @@ func CloseLayout(req LayoutCloseRequest) (r LayoutCloseResult) {
 		}
 	} else {
 		var err error
-		lease, err = AcquireLease(root, "")
+		lease, err = AcquireLease(root, "", req.Admission)
 		if err != nil {
 			r.refuse("lease_unavailable", err.Error())
 			return
@@ -359,7 +386,9 @@ func CloseLayout(req LayoutCloseRequest) (r LayoutCloseResult) {
 	return
 }
 
-func (req LayoutCloseRequest) checkSeat(b BindingRecord, t LayoutCloseTarget) (string, error) {
+// checkSeat proves one seat exited. With planStop, a verified live pi seat is
+// left to the stop planner; every check after the stop runs without it.
+func (req LayoutCloseRequest) checkSeat(b BindingRecord, t LayoutCloseTarget, planStop bool) (string, error) {
 	if req.CallerHandle == t.Handle {
 		return "caller_in_target_session", errors.New("run close from outside the targeted seat")
 	}
@@ -413,21 +442,25 @@ func (req LayoutCloseRequest) checkSeat(b BindingRecord, t LayoutCloseTarget) (s
 	if layout != b.LaunchNonce || !strings.EqualFold(resource, t.Resource) {
 		return "ticket_unverified", fmt.Errorf("execution generation differs for %s", t.Handle)
 	}
-	for _, holder := range []*HolderIdentity{ticket.SeatExecHolder(), ticket.ProviderProcess} {
-		if holder == nil {
-			continue
-		}
-		if RunsUnderProcess(*holder) {
+	for _, holder := range ticket.seatProcesses() {
+		if RunsUnderProcess(holder) {
 			return "caller_in_target_session", errors.New("run close outside the targeted seat")
 		}
-		if state, why := InspectHolder(*holder); state != LeaseStale {
+		if state, why := InspectHolder(holder); state != LeaseStale {
+			why = fmt.Sprintf("pid %d: %s", holder.PID, why)
+			if planStop && state == LeaseValid && ticket.Provider == PiProvider {
+				continue
+			}
 			if req.Stop {
 				if state == LeaseValid {
 					return StopLiveSeatReason(ticket.Provider), fmt.Errorf("live %s seat %s has no native conditional stop seam yet (%s); exit it gracefully, then retry", ticket.Provider, t.Handle, why)
 				}
+				if HolderFromOtherNamespace(holder) {
+					return "seat_ownership_unverified", SeatExitRefusal(t.Handle, holder, why)
+				}
 				return "seat_ownership_unverified", fmt.Errorf("seat process identity for %s is unverified (%s)", t.Handle, why)
 			}
-			return "seat_live_or_unverified", fmt.Errorf("exit the harness for %s: %s", t.Handle, why)
+			return "seat_live_or_unverified", SeatExitRefusal(t.Handle, holder, why)
 		}
 	}
 	return "", nil
@@ -453,7 +486,7 @@ func (req LayoutCloseRequest) runStopPhases(binding BindingRecord, backend Backe
 		r.Targets[i].WakeState = "unknown"
 	}
 	for i, t := range r.Targets {
-		reason, err := req.checkSeat(binding, t)
+		reason, err := req.checkSeat(binding, t, true)
 		if err != nil {
 			r.Targets[i].StopSeam = "none"
 			if reason == "stop_preconditions_unproven" || reason == "stop_unsupported_provider" {
@@ -466,23 +499,42 @@ func (req LayoutCloseRequest) runStopPhases(binding BindingRecord, backend Backe
 		r.Targets[i].StopSeam = "none"
 	}
 	plan, handle, reason, err := req.PlanStopSeats(StopSeatsRequest{
-		Root: req.Root, Binding: binding, Targets: r.Targets, DryRun: req.DryRun, Wait: wait,
+		Root: req.Root, Binding: binding, Targets: r.Targets, DryRun: req.DryRun, Wait: wait, StopLive: true,
 	})
 	if err != nil {
 		r.refuse(reason, err.Error())
 		markTargetRefused(r.Targets, handle)
 		return nil, nil, false
 	}
+	stopping := map[string]bool{}
+	for id, i := range indices {
+		if r.Targets[i].StopSeam == StopSeamPiBridge {
+			stopping[id] = true
+		}
+	}
+	// Verify backend generation and per-leaf ownership before stopping a seat
+	// or mutating any wake.
+	preview := func(stopping map[string]bool) (CloseResult, error) {
+		return backend.Close(CloseRequest{Root: req.Root, Binding: binding, vacant: &vacantClose{preview: true, recheck: checkState, stopping: stopping}})
+	}
+	previewResult, previewErr := preview(stopping)
+	if !recordStopPreview(r, previewResult, previewErr, indices) {
+		return nil, nil, false
+	}
+	for i, t := range r.Targets {
+		if t.StopSeam == StopSeamPiBridge && t.Outcome == "absent" {
+			r.Targets[i].StopState = "still_running"
+			r.Targets[i].Outcome = "refused"
+			r.refuse("seat_ownership_unverified", fmt.Sprintf("the live seat %s runs outside its bound terminal; exit it, then retry", t.Handle))
+			return nil, nil, false
+		}
+	}
+	// The preview accepted these terminals as vacant or absent, which proves
+	// the exit of a seat that left no process record.
 	for i := range r.Targets {
 		if r.Targets[i].StopState == "unknown" {
 			r.Targets[i].StopState = "already_exited"
 		}
-	}
-	// Verify backend generation and per-leaf ownership before mutating any wake.
-	previewPolicy := &vacantClose{preview: true, recheck: checkState}
-	previewResult, previewErr := backend.Close(CloseRequest{Root: req.Root, Binding: binding, vacant: previewPolicy})
-	if !recordStopPreview(r, previewResult, previewErr, indices) {
-		return nil, nil, false
 	}
 	if req.DryRun {
 		r.Outcome, r.Reason = string(OutcomeWouldClose), string(OutcomeWouldClose)
@@ -510,6 +562,23 @@ func (req LayoutCloseRequest) runStopPhases(binding BindingRecord, backend Backe
 		r.refuse("stop_timed_out", fmt.Sprintf("stop deadline (%s) expired before layout close", wait))
 		return nil, nil, false
 	}
+	// A terminal reports its pane vacant shortly after the seat's process
+	// ends. Wait for that report; the close repeats the full vacancy check.
+	if slices.ContainsFunc(r.Targets, func(t LayoutCloseTarget) bool { return t.StopState == "stopped" }) {
+		for {
+			result, err := preview(nil)
+			if err != nil || len(result.Occupied) == 0 {
+				break
+			}
+			select {
+			case <-stopCtx.Done():
+				cancel()
+				r.refuse("stop_timed_out", fmt.Sprintf("%s after its seat exited; no terminal was closed", result.Reason))
+				return nil, nil, false
+			case <-time.After(stopVacancyPoll):
+			}
+		}
+	}
 	return stopCtx, cancel, true
 }
 
@@ -518,15 +587,28 @@ func recordStopPreview(r *LayoutCloseResult, result CloseResult, err error, indi
 	r.DryRun = true
 	ok := r.recordBackendResult(result, err, indices)
 	r.DryRun = savedDry
-	// Only positive occupancy evidence proves that a refused target is live.
+	if !ok {
+		// Nothing will be stopped, so a planned stop is a seat that still runs.
+		for i := range r.Targets {
+			if r.Targets[i].StopState == "would_stop" {
+				r.Targets[i].StopState = "still_running"
+			}
+		}
+	}
+	// Without a verified holder, only positive occupancy evidence proves that
+	// a refused target is live.
 	for _, id := range result.Refused {
 		i, found := indices[strings.ToLower(id)]
-		if !found {
+		if !found || r.Targets[i].StopSeam == StopSeamPiBridge {
 			continue
 		}
+		unrecorded := r.Targets[i].StopState == "unknown"
 		r.Targets[i].StopState = "unknown"
 		if slices.Contains(result.Occupied, id) {
 			r.Targets[i].StopState = "still_running"
+			if unrecorded && err == nil {
+				r.refuse("seat_ownership_unverified", fmt.Sprintf("%s, and no launch record names the process of seat %s; exit it, then retry", result.Reason, r.Targets[i].Handle))
+			}
 		}
 	}
 	return ok
@@ -610,7 +692,7 @@ func (req LayoutCloseRequest) checkSeats(binding BindingRecord, r *LayoutCloseRe
 	handle, reason, err := req.CheckRuntime(req.Root, r.Targets)
 	if err == nil {
 		for _, t := range r.Targets {
-			reason, err = req.checkSeat(binding, t)
+			reason, err = req.checkSeat(binding, t, false)
 			if err != nil {
 				handle = t.Handle
 				break

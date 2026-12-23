@@ -16,7 +16,9 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 const (
@@ -37,14 +39,7 @@ const (
 
 // HolderIdentity is the wake-lock idiom: pid plus kernel start token and boot
 // id. A lease is stale only when that holder is proven dead; unverified fails closed.
-type HolderIdentity struct {
-	PID          int    `json:"pid"`
-	ProcessStart string `json:"process_start,omitempty"`
-	BootID       string `json:"boot_id,omitempty"`
-	// PIDNamespace is the pid namespace the pid was read in (Linux); a pid
-	// means another process in another namespace.
-	PIDNamespace string `json:"pid_namespace,omitempty"`
-}
+type HolderIdentity = harnessidentity.HolderIdentity
 
 type leaseRecord struct {
 	Version     int            `json:"version"`
@@ -62,6 +57,11 @@ type Lease struct {
 	handleIDs []string
 	handles   []*os.File
 	released  bool
+	// admission is held for the whole lease: a transfer cannot pause the
+	// queue family while a launch writes its state. A borrowed handle remains
+	// owned and released by the caller.
+	admission     *zapgate.Handle
+	ownsAdmission bool
 }
 
 func (l *Lease) LaunchNonce() string {
@@ -128,20 +128,56 @@ type LeaseInspection struct {
 	Nonce    string
 }
 
-func AcquireLease(root *fsq.DeliveryRoot, nonce string) (*Lease, error) {
-	return acquireSessionLease(root, nonce, true)
+// AcquireLease borrows an optional outer admission. Without one it owns
+// admission for the lease lifetime. At most one outer handle is accepted.
+func AcquireLease(root *fsq.DeliveryRoot, nonce string, outer ...*zapgate.Handle) (*Lease, error) {
+	return acquireSessionLease(root, nonce, true, outer...)
 }
 
 // AcquireDeclarationLease serializes declaration with launch writers. It does
 // not enforce the declaration fact because declaration owns that fact's write.
-func AcquireDeclarationLease(root *fsq.DeliveryRoot, nonce string) (*Lease, error) {
-	return acquireSessionLease(root, nonce, false)
+func AcquireDeclarationLease(root *fsq.DeliveryRoot, nonce string, outer ...*zapgate.Handle) (*Lease, error) {
+	return acquireSessionLease(root, nonce, false, outer...)
 }
 
-func acquireSessionLease(root *fsq.DeliveryRoot, nonce string, enforceDeclaredFact bool) (*Lease, error) {
+func acquireSessionLease(root *fsq.DeliveryRoot, nonce string, enforceDeclaredFact bool, outer ...*zapgate.Handle) (*Lease, error) {
 	if root == nil {
 		return nil, fmt.Errorf("missing pinned session root")
 	}
+	if len(outer) > 1 {
+		return nil, fmt.Errorf("launch lease accepts at most one outer admission")
+	}
+	var admission *zapgate.Handle
+	ownsAdmission := len(outer) == 0 || outer[0] == nil
+	if ownsAdmission {
+		var err error
+		admission, err = zapgate.Admit(root.Base())
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		admission = outer[0]
+		if admission.Released() {
+			return nil, fmt.Errorf("outer admission is released")
+		}
+		leaseFamily, err := zapgate.FamilyBase(root.Base())
+		if err != nil {
+			return nil, err
+		}
+		outerFamily, err := zapgate.FamilyBase(admission.Root())
+		if err != nil {
+			return nil, err
+		}
+		if leaseFamily != outerFamily {
+			return nil, fmt.Errorf("outer admission does not match the launch queue family")
+		}
+	}
+	acquired := false
+	defer func() {
+		if ownsAdmission && !acquired {
+			admission.Release()
+		}
+	}()
 	holder, err := currentHolder()
 	if err != nil {
 		return nil, err
@@ -190,7 +226,8 @@ func acquireSessionLease(root *fsq.DeliveryRoot, nonce string, enforceDeclaredFa
 	}); err != nil {
 		return nil, err
 	}
-	lease := &Lease{root: root, nonce: nonce, holder: holder, secret: secret}
+	acquired = true
+	lease := &Lease{root: root, nonce: nonce, holder: holder, secret: secret, admission: admission, ownsAdmission: ownsAdmission}
 	return lease, nil
 }
 
@@ -201,8 +238,8 @@ func (e *leasePreflightError) Unwrap() error { return e.err }
 
 // acquireLeaseWithPreflight runs caller validation while the session lease is
 // held. A refused preflight releases the lease before returning.
-func acquireLeaseWithPreflight(root *fsq.DeliveryRoot, nonce string, preflight func() error) (*Lease, error) {
-	lease, err := AcquireLease(root, nonce)
+func acquireLeaseWithPreflight(root *fsq.DeliveryRoot, nonce string, preflight func() error, outer ...*zapgate.Handle) (*Lease, error) {
+	lease, err := AcquireLease(root, nonce, outer...)
 	if err != nil {
 		return nil, err
 	}
@@ -267,11 +304,13 @@ func (l *Lease) Release() error {
 		}
 		return removeLeaseRecord(l.root)
 	})
-	if err == nil {
-		l.released = true
-		liveLeaseSecrets.Delete(l.secret)
-		l.secret = 0
-	}
+	// A failed durable release cannot retain either the process-local write
+	// capability or an owned shared gate lock. The durable record remains for
+	// ordinary stale-lease recovery.
+	l.released = true
+	liveLeaseSecrets.Delete(l.secret)
+	l.secret = 0
+	l.dropOwnedAdmission()
 	return err
 }
 
@@ -286,6 +325,15 @@ func (l *Lease) abandonCapability() {
 	l.released = true
 	liveLeaseSecrets.Delete(l.secret)
 	l.secret = 0
+	l.dropOwnedAdmission()
+}
+
+func (l *Lease) dropOwnedAdmission() {
+	if l.ownsAdmission {
+		l.admission.Release()
+	}
+	l.admission = nil
+	l.ownsAdmission = false
 }
 
 func (l *Lease) authorizeWrite(root *fsq.DeliveryRoot) error {
@@ -415,6 +463,8 @@ func currentHolder() (HolderIdentity, error) {
 	return HolderIdentity{PID: proc.PID, ProcessStart: proc.StartToken, BootID: proc.BootID}, nil
 }
 
+var executionProcessHolder = HolderOf
+
 // HolderOf is the identity of the running process pid, with the pid
 // namespace it was read in, for a caller that records another process (a
 // harness session) as a holder and checks it with InspectHolder.
@@ -539,10 +589,30 @@ func InspectHolder(h HolderIdentity) (LeaseState, string) {
 	if h.PID <= 0 {
 		return LeaseUnverified, "holder has no pid"
 	}
-	if h.PIDNamespace != pidNamespace() {
+	if HolderFromOtherNamespace(h) {
 		return LeaseUnverified, "holder pid was read in another pid namespace"
 	}
 	return classifyHolder(h, inspectProcess(h.PID))
+}
+
+// HolderFromOtherNamespace reports whether h was recorded with a pid in another
+// pid namespace than this process's (a container or sandbox), so this process
+// cannot inspect it. It is the condition SeatExitRefusal uses to name the
+// container; the close --stop branches switch on it to keep their other texts.
+func HolderFromOtherNamespace(h HolderIdentity) bool {
+	return h.PID > 0 && h.PIDNamespace != pidNamespace()
+}
+
+// SeatExitRefusal says what the user can do about a seat process not proven
+// gone. A holder recorded in another pid namespace (a container or sandbox that
+// shares the project folder) cannot be checked from here, so the refusal names
+// the container and keeps the layout rather than telling the user to exit a
+// harness they cannot reach. Any other cause keeps the plain refusal.
+func SeatExitRefusal(handle string, h HolderIdentity, why string) error {
+	if HolderFromOtherNamespace(h) {
+		return fmt.Errorf("seat %s was started in another container or PID namespace, so AMQ cannot check from here whether it still runs (%s); run this command in the container or host that started it. If that container no longer exists, AMQ cannot prove the exit and keeps this layout; use another session name for new work", handle, why)
+	}
+	return fmt.Errorf("exit the harness for %s: %s", handle, why)
 }
 
 // maxProcessAncestry bounds the parent walk; a provider wrapper chain is a

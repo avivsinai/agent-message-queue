@@ -13,7 +13,7 @@ import (
 func TestPublicCopyCommandsOmitAbsoluteRoot(t *testing.T) {
 	const root = "/private/authenticated/queue"
 	question := QuestionPlan{Obligation: ObligationFacts{OpenerID: "ask", OwnerSession: "s1"}, Root: root}
-	answer := question.copy("answer", "answer", "")
+	answer := question.copy(projectIdentityCache{}, "answer", "answer", "")
 	if answer.ProjectHint() != projectFolderHint || strings.Contains(answer.Command, projectFolderHint) {
 		t.Fatalf("project hint is not separate display text: %+v", answer)
 	}
@@ -30,7 +30,7 @@ func TestPublicCopyCommandsOmitAbsoluteRoot(t *testing.T) {
 	if !ok {
 		t.Fatal("session-list action was refused")
 	}
-	exact := messageActions(Message{ID: "ask", Thread: "p2p/lead__user", Root: root})
+	exact := messageActionsCached(Message{ID: "ask", Thread: "p2p/lead__user", Root: root}, projectIdentityCache{})
 	if len(exact) != 1 {
 		t.Fatalf("exact-message actions = %+v", exact)
 	}
@@ -38,7 +38,7 @@ func TestPublicCopyCommandsOmitAbsoluteRoot(t *testing.T) {
 	ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
 	ask.Root = root
 	answered := requestMessage("answered", "answer", ask.Thread, reservedHuman, []string{"lead"}, "s1", requestNow, ask.ID)
-	items := answeredItems(map[string]Message{ask.Key: ask, answered.Key: answered}, nil, requestNow)
+	items := answeredItems(map[string]Message{ask.Key: ask, answered.Key: answered}, nil, requestNow, projectIdentityCache{})
 	if len(items) != 1 || items[0].Read == nil {
 		t.Fatalf("answered items = %+v", items)
 	}

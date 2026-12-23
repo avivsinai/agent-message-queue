@@ -11,5 +11,5 @@ Translated rules and the AMQ files that carry them (each marked with
 
 | AMQ file | Upstream source | What was translated |
 | --- | --- | --- |
-| `internal/usageformat/codexrpc/codexrpc.go` | `Sources/CodexBarCore/UsageFetcher.swift` | The `codex -s read-only -a never app-server` invocation, the `initialize`, `initialized`, `account/read` and `account/rateLimits/read` sequence, and the reply fields read. |
-| `internal/usagenormalize/codex/codex.go` | `Sources/CodexBarCore/Providers/Codex/CodexRateWindowNormalizer.swift`, `Sources/CodexBarCore/UsageFetcher.swift` | Window meaning by duration (300 minutes is the 5 h window, 10080 minutes the weekly one), not by slot; null windows stay null. |
+| `usage/collect/codex_rpc.go` | `Sources/CodexBarCore/UsageFetcher.swift` | The `codex -s read-only -a never app-server` invocation, the `initialize`, `initialized`, `account/read` and `account/rateLimits/read` sequence, and the reply fields read. |
+| `usage/collect/codex_normalize.go` | `Sources/CodexBarCore/Providers/Codex/CodexRateWindowNormalizer.swift`, `Sources/CodexBarCore/UsageFetcher.swift` | Window meaning by duration (300 minutes is the 5 h window, 10080 minutes the weekly one), not by slot; null windows stay null. |

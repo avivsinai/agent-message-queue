@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/agyidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 )
 
 const AgyStreamInitV1 CaptureEvidenceSource = "agy_stream_init_v1"
@@ -25,7 +25,7 @@ type agyStreamInitPayload struct {
 	Init            []byte                `json:"init"`
 }
 
-func newAgyInitEvidence(event agyidentity.Event, launchNonce, handle, providerVersion string) (CaptureEvidence, error) {
+func newAgyInitEvidence(event harnessidentity.AgyEvent, launchNonce, handle, providerVersion string) (CaptureEvidence, error) {
 	if err := fsq.ValidateHandle(handle); err != nil {
 		return CaptureEvidence{}, fmt.Errorf("invalid capture handle: %w", err)
 	}

@@ -18,18 +18,61 @@ import (
 // Prepare validates and compiles caller intent, then inspects the exact target
 // without creating or changing filesystem, trust, lease, or backend state.
 func Prepare(ctx context.Context, request PrepareRequestV1) (PrepareResultV1, error) {
+	result, _, err := PrepareDetailed(ctx, request)
+	return result, err
+}
+
+type PrepareExecutableIdentity struct {
+	Requested string
+	Consulted string
+	Identity  json.RawMessage
+}
+
+type PrepareParticipantDetails struct {
+	Handle             string
+	Executable         *PrepareExecutableIdentity
+	Wrapper            *PrepareExecutableIdentity
+	ApprovalReviewer   string
+	TerminalOnlyReason string
+	BypassArgs         []string
+}
+
+type PrepareDetails struct {
+	Participants []PrepareParticipantDetails
+}
+
+func fromInternalPrepareDetails(result internallaunch.PrepareResult) PrepareDetails {
+	cloneExecutable := func(value *internallaunch.ConsultedExecutable) *PrepareExecutableIdentity {
+		if value == nil {
+			return nil
+		}
+		return &PrepareExecutableIdentity{Requested: value.Requested, Consulted: value.Consulted, Identity: append(json.RawMessage(nil), value.Identity...)}
+	}
+	details := PrepareDetails{Participants: make([]PrepareParticipantDetails, 0, len(result.Participants))}
+	for _, participant := range result.Participants {
+		details.Participants = append(details.Participants, PrepareParticipantDetails{Handle: participant.Handle,
+			Executable: cloneExecutable(participant.Executable), Wrapper: cloneExecutable(participant.Wrapper),
+			ApprovalReviewer: participant.ApprovalReviewer, TerminalOnlyReason: participant.TerminalOnlyReason,
+			BypassArgs: slices.Clone(participant.BypassArgs)})
+	}
+	return details
+}
+
+// PrepareDetailed returns the V1 result and launchapi-owned trust facts from
+// the same internal result. This does not add fields to the V1 wire contract.
+func PrepareDetailed(ctx context.Context, request PrepareRequestV1) (PrepareResultV1, PrepareDetails, error) {
 	if err := request.Validate(); err != nil {
-		return PrepareResultV1{}, err
+		return PrepareResultV1{}, PrepareDetails{}, err
 	}
 	internalRequest, dependencies, err := prepareInputs(request)
 	if err != nil {
-		return PrepareResultV1{}, err
+		return PrepareResultV1{}, PrepareDetails{}, err
 	}
 	internalResult, err := internallaunch.Prepare(ctx, internalRequest, dependencies)
 	if err != nil {
-		return PrepareResultV1{}, err
+		return PrepareResultV1{}, PrepareDetails{}, err
 	}
-	return fromInternalPrepareResult(internalResult), nil
+	return fromInternalPrepareResult(internalResult), fromInternalPrepareDetails(internalResult), nil
 }
 
 func prepareInputs(request PrepareRequestV1) (internallaunch.PrepareRequest, internallaunch.PrepareDependencies, error) {
@@ -173,12 +216,6 @@ func toInternalExecutionOptions(options ExecutionOptionsV1) internallaunch.Prepa
 		result.InjectorVia = options.Wake.Injector.Via
 		result.InjectorArgs = slices.Clone(options.Wake.Injector.Args)
 	}
-	if options.Integrations.Symphony != nil {
-		result.SymphonyWorkspaceKey = options.Integrations.Symphony.WorkspaceKey
-		for _, event := range options.Integrations.Symphony.Events {
-			result.SymphonyEvents = append(result.SymphonyEvents, string(event))
-		}
-	}
 	return result
 }
 
@@ -190,7 +227,7 @@ func fromInternalPrepareResult(result internallaunch.PrepareResult) PrepareResul
 		RequiredActions: make([]RequiredActionV1, 0, len(result.RequiredActions)),
 		Preview: PreviewV1{
 			Target:  TargetV1{ProjectRoot: result.Target.ProjectRoot, BaseRoot: result.Target.BaseRoot, SessionRoot: result.Target.SessionRoot, Session: result.Target.Session},
-			Backend: result.Backend, Profile: result.Profile,
+			Backend: result.Backend, Profile: result.Profile, Authority: slices.Clone(result.Authority),
 			Participants: make([]ParticipantPreviewV1, 0, len(result.Participants)),
 			Roster: RosterDriftV1{
 				Desired: slices.Clone(result.Roster.Desired), Present: slices.Clone(result.Roster.Present),
@@ -217,6 +254,7 @@ func fromInternalPrepareResult(result internallaunch.PrepareResult) PrepareResul
 			ActionID: action.ActionID, Kind: RequiredActionKindV1(action.Kind),
 			Handles: slices.Clone(action.Handles), Resources: slices.Clone(action.Resources),
 			AllowedDecisions: allowed, ReasonCode: action.ReasonCode, Detail: action.Detail,
+			Authority: slices.Clone(action.Authority),
 		})
 	}
 	for _, participant := range result.Participants {
@@ -290,13 +328,6 @@ func fromInternalExecutionOptions(options internallaunch.PrepareExecutionOptions
 		result.Wake.Injector = &InjectorOptionsV1{
 			Mode: InjectorMode(options.InjectorMode), Via: options.InjectorVia, Args: slices.Clone(options.InjectorArgs),
 		}
-	}
-	if len(options.SymphonyEvents) > 0 || options.SymphonyWorkspaceKey != "" {
-		symphony := &SymphonyOptionsV1{WorkspaceKey: options.SymphonyWorkspaceKey}
-		for _, event := range options.SymphonyEvents {
-			symphony.Events = append(symphony.Events, SymphonyEvent(event))
-		}
-		result.Integrations.Symphony = symphony
 	}
 	return result
 }

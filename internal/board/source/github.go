@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
@@ -326,15 +327,9 @@ func githubAccount(ctx context.Context, env board.Env) string {
 	return strings.ToLower(strings.TrimSpace(string(out)))
 }
 
-var githubRemoteRe = regexp.MustCompile(`^(?:git@github\.com:|ssh://git@github\.com/|https://github\.com/)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$`)
-
 // GitHubRemoteRepo extracts owner/repo from a github.com remote URL.
 func GitHubRemoteRepo(url string) (string, bool) {
-	m := githubRemoteRe.FindStringSubmatch(url)
-	if m == nil {
-		return "", false
-	}
-	return m[1] + "/" + m[2], true
+	return boardcontract.GitHubRemoteRepo(url)
 }
 
 // githubHeadChecks selects the head commit's check rollup. Open and merged
@@ -896,17 +891,7 @@ func sharedLoginReviewer(body string) string {
 
 type ghFailedCheck struct{ name, url string }
 
-type ghStatusContext struct {
-	IsRequired                   *bool
-	Name, DetailsURL, Conclusion string
-	Context, TargetURL, State    string
-	StartedAt, CreatedAt         time.Time
-	DatabaseID                   int64
-	CheckSuite                   struct {
-		App         struct{ Slug string }
-		WorkflowRun struct{ Workflow struct{ ID string } }
-	}
-}
+type ghStatusContext = boardcontract.GitHubStatusContext
 
 func githubCommitChecks(slug string, pr ghPR) board.CommitChecks {
 	result := board.CommitChecks{Repository: slug, Runs: []board.CheckRun{}}
@@ -937,26 +922,12 @@ func githubCommitChecks(slug string, pr ghPR) board.CommitChecks {
 	return result
 }
 
-// A workflow and an external publisher can use the same check name on the same commit.
-func (c ghStatusContext) supersedes(old ghStatusContext) bool {
-	if c.Context != "" {
-		return c.Context == old.Context && c.CreatedAt.After(old.CreatedAt)
-	}
-	if c.Name == "" || c.Name != old.Name || c.CheckSuite != old.CheckSuite {
-		return false
-	}
-	if !c.StartedAt.IsZero() && !old.StartedAt.IsZero() && !c.StartedAt.Equal(old.StartedAt) {
-		return c.StartedAt.After(old.StartedAt)
-	}
-	return c.DatabaseID > 0 && old.DatabaseID > 0 && c.DatabaseID > old.DatabaseID
-}
-
 func projectHeadChecks(state string, nodes []ghStatusContext, truncated bool) (string, ghFailedCheck) {
 	// GitHub's aggregate may count a cancelled or superseded run as a failure.
 	// Only a complete set of contexts can establish a replacement aggregate.
 	reassess, pending := false, false
 	for _, c := range nodes {
-		if slices.ContainsFunc(nodes, func(other ghStatusContext) bool { return other.supersedes(c) }) {
+		if slices.ContainsFunc(nodes, func(other ghStatusContext) bool { return other.Supersedes(c) }) {
 			reassess = true
 			continue
 		}
@@ -1238,26 +1209,7 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 // fenced code block is read like any other line. It returns the first two distinct bead ids named, in body
 // order; ids that are not bead id shapes are not named.
 func beadTrailer(body string) (string, string) {
-	first, second := "", ""
-	for _, line := range strings.Split(body, "\n") {
-		line = strings.TrimRight(line, " \t\r")
-		named, ok := strings.CutPrefix(line, "Bead: ")
-		if !ok {
-			continue
-		}
-		named = strings.TrimSpace(named)
-		if _, valid := board.Bead(named); !valid || named == first || named == second {
-			continue
-		}
-		if first == "" {
-			first = named
-		} else if second == "" {
-			second = named
-		} else {
-			return first, second
-		}
-	}
-	return first, second
+	return boardcontract.BeadTrailer(body)
 }
 
 func (m githubMapper) issue(slug string, is ghIssue) (board.Item, bool) {

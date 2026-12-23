@@ -229,14 +229,12 @@ type sessionGuardSiteMapping struct {
 	evaluatorOnly bool
 }
 
-// R1 has 20 decision-site mappings plus one evaluator-only diagnostic.
+// R1 has 18 decision-site mappings plus one evaluator-only diagnostic.
 // Revalidation callbacks and both send branches are textual consumers of
 // existing rows; doctor.go:runDoctor/diagnostic intentionally maps to no decision row.
 var sessionGuardSiteMappings = []sessionGuardSiteMapping{
 	{site: "internal/cli/read.go:runRead", kind: KindMailbox, rows: []string{RowR01UnboundAllow, RowR02MatchAllow, RowR03MailboxRouted, RowR04IgnorePin, RowR08MismatchExit5, RowR09InvalidExit5}, phase: "entry"},
 	{site: "internal/cli/drain.go:runDrain", kind: KindMailbox, rows: []string{RowR01UnboundAllow, RowR02MatchAllow, RowR03MailboxRouted, RowR04IgnorePin, RowR08MismatchExit5, RowR09InvalidExit5}, phase: "entry"},
-	{site: "internal/cli/watch.go:runWatch/entry", kind: KindMailbox, rows: []string{RowR01UnboundAllow, RowR02MatchAllow, RowR03MailboxRouted, RowR04IgnorePin, RowR08MismatchExit5, RowR09InvalidExit5}, phase: "entry"},
-	{site: "internal/cli/watch.go:runWatch/revalidation", kind: KindMailbox, rows: []string{RowR01UnboundAllow, RowR02MatchAllow, RowR03MailboxRouted, RowR04IgnorePin, RowR08MismatchExit5, RowR09InvalidExit5}, phase: "revalidation"},
 	{site: "internal/cli/monitor.go:runMonitor/entry", kind: KindMailbox, rows: []string{RowR01UnboundAllow, RowR02MatchAllow, RowR03MailboxRouted, RowR04IgnorePin, RowR08MismatchExit5, RowR09InvalidExit5}, phase: "entry"},
 	{site: "internal/cli/monitor.go:runMonitor/revalidation", kind: KindMailbox, rows: []string{RowR01UnboundAllow, RowR02MatchAllow, RowR03MailboxRouted, RowR04IgnorePin, RowR08MismatchExit5, RowR09InvalidExit5}, phase: "revalidation"},
 	{site: "internal/cli/list.go:runList/cwd warning", kind: KindList, rows: []string{RowR10ListMismatchWarn}, phase: "cwd warning"},
@@ -257,8 +255,8 @@ var sessionGuardSiteMappings = []sessionGuardSiteMapping{
 }
 
 func TestSessionGuardSiteMappingCoversEveryDecisionSitePlusDiagnostic(t *testing.T) {
-	if got, want := len(sessionGuardSiteMappings), 21; got != want {
-		t.Fatalf("site mapping count = %d, want %d (20 decision sites plus diagnostic)", got, want)
+	if got, want := len(sessionGuardSiteMappings), 19; got != want {
+		t.Fatalf("site mapping count = %d, want %d (18 decision sites plus diagnostic)", got, want)
 	}
 	rowSet := make(map[string]struct{}, len(canonicalRows))
 	for _, row := range canonicalRows {
@@ -283,8 +281,8 @@ func TestSessionGuardSiteMappingCoversEveryDecisionSitePlusDiagnostic(t *testing
 			}
 		}
 	}
-	if decisionSites != 20 {
-		t.Errorf("decision-site mapping count = %d, want 20", decisionSites)
+	if decisionSites != 18 {
+		t.Errorf("decision-site mapping count = %d, want 18", decisionSites)
 	}
 	if evaluatorOnlySites != 1 {
 		t.Errorf("evaluator-only site count = %d, want 1", evaluatorOnlySites)
@@ -308,27 +306,23 @@ func TestSessionGuardSiteCasesReplayTheirMappedRows(t *testing.T) {
 	}
 }
 
-func TestSessionGuardWatchMonitorMidWaitRepinRefuses(t *testing.T) {
-	for _, site := range []string{"internal/cli/watch.go:runWatch/revalidation", "internal/cli/monitor.go:runMonitor/revalidation"} {
-		t.Run(site, func(t *testing.T) {
-			entry := Decide(Input{
-				Kind: KindMailbox, Pin: PinIdentity,
-				Relation: TargetMatch,
-			})
-			if entry.Row != RowR02MatchAllow || entry.Verdict != Allow {
-				t.Fatalf("entry decision = %#v, want matching allow row", entry)
-			}
+func TestSessionGuardMonitorMidWaitRepinRefuses(t *testing.T) {
+	entry := Decide(Input{
+		Kind: KindMailbox, Pin: PinIdentity,
+		Relation: TargetMatch,
+	})
+	if entry.Row != RowR02MatchAllow || entry.Verdict != Allow {
+		t.Fatalf("entry decision = %#v, want matching allow row", entry)
+	}
 
-			// A repin to a different root during the live wait must abort the
-			// callback with the same refusal row as a mismatched entry guard.
-			repinned := Decide(Input{
-				Kind: KindMailbox, Pin: PinIdentity,
-				Relation: TargetMismatch,
-			})
-			if repinned.Row != RowR08MismatchExit5 || repinned.Verdict != RefuseExit5 {
-				t.Fatalf("mid-wait repin decision = %#v, want mismatch exit-5 row", repinned)
-			}
-		})
+	// A repin to a different root during the live wait must abort the
+	// callback with the same refusal row as a mismatched entry guard.
+	repinned := Decide(Input{
+		Kind: KindMailbox, Pin: PinIdentity,
+		Relation: TargetMismatch,
+	})
+	if repinned.Row != RowR08MismatchExit5 || repinned.Verdict != RefuseExit5 {
+		t.Fatalf("mid-wait repin decision = %#v, want mismatch exit-5 row", repinned)
 	}
 }
 

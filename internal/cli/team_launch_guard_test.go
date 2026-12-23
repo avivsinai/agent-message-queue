@@ -117,7 +117,7 @@ func TestDeclaredRecordStopsLegacyLaunchBeforePlanning(t *testing.T) {
 			before := declaredLaunchSnapshot(t, project, state)
 			root := filepath.Join(project, defaultCoopRoot, "collab")
 			stdout, _, err := captureEnvOutput(t, func() error {
-				return runLaunchEngine([]string{"--root", root, "--json"}, launchCLIOptions{})
+				return runLaunchEngine([]string{"--root", root, "--json"})
 			})
 			want := "session collab has a declared team record; close it with amq team close collab or launch into a new session"
 			if test.closed {
@@ -162,7 +162,7 @@ func TestBaseReservationStopsResumeDryRunAndPublicPrepare(t *testing.T) {
 	}{
 		{name: "resume dry run", run: func() error {
 			_, _, err := captureEnvOutput(t, func() error {
-				return runSessionResume("collab", []string{"--dry-run", "--json"})
+				return runLaunchEngine([]string{"--session", "collab", "--resume-only", "--dry-run", "--json"})
 			})
 			return err
 		}},
@@ -279,7 +279,7 @@ func TestUnreadableRecordStopsLaunchBeforePlanning(t *testing.T) {
 	}
 	before := declaredLaunchSnapshot(t, project, state)
 	_, _, err := captureEnvOutput(t, func() error {
-		return runLaunchEngine([]string{"--root", filepath.Join(base, "collab"), "--json"}, launchCLIOptions{})
+		return runLaunchEngine([]string{"--root", filepath.Join(base, "collab"), "--json"})
 	})
 	if GetExitCode(err) != ExitActionRequired || err == nil || !strings.Contains(err.Error(), "cannot verify the team record for session collab") {
 		t.Fatalf("unreadable launch error = %v, code=%d", err, GetExitCode(err))
@@ -314,7 +314,7 @@ func TestBaseReservationStopsAliasDryRun(t *testing.T) {
 		t.Skipf("symlink unavailable: %v", err)
 	}
 	_, _, err = captureEnvOutput(t, func() error {
-		return runLaunchEngine([]string{"--root", alias, "--dry-run", "--json"}, launchCLIOptions{})
+		return runLaunchEngine([]string{"--root", alias, "--dry-run", "--json"})
 	})
 	want := "session collab has a declared team name reservation; launch into a new session"
 	if GetExitCode(err) != ExitActionRequired || err == nil || err.Error() != want {

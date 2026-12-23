@@ -23,7 +23,6 @@ options not repeated here.
 - [amq permissions](#amq-permissions)
 - [amq presence](#amq-presence)
 - [amq cleanup](#amq-cleanup)
-- [amq watch](#amq-watch)
 - [amq drain](#amq-drain)
 - [amq monitor](#amq-monitor)
 - [amq reply](#amq-reply)
@@ -32,13 +31,11 @@ options not repeated here.
 - [amq dlq](#amq-dlq)
 - [amq wake](#amq-wake)
 - [amq upgrade](#amq-upgrade)
-- [amq zap](#amq-zap)
 - [amq env](#amq-env)
 - [amq coop](#amq-coop)
 - [amq swarm](#amq-swarm)
 - [amq receipts](#amq-receipts)
 - [amq session](#amq-session)
-- [amq peer](#amq-peer)
 - [amq who](#amq-who)
 - [amq route](#amq-route)
 - [amq doctor](#amq-doctor)
@@ -47,6 +44,8 @@ options not repeated here.
 - [amq launch close](#amq-launch-close)
 - [amq launch resume](#amq-launch-resume)
 - [amq launch seat](#amq-launch-seat)
+- [amq team new](#amq-team-new)
+- [amq team defaults](#amq-team-defaults)
 - [amq team declare](#amq-team-declare)
 - [amq team list](#amq-team-list)
 - [amq team close](#amq-team-close)
@@ -55,6 +54,7 @@ options not repeated here.
 - [amq instruction show](#amq-instruction-show)
 - [amq instruction configure](#amq-instruction-configure)
 - [amq instruction start-numbering](#amq-instruction-start-numbering)
+- [amq instruction backfill](#amq-instruction-backfill)
 - [amq instruction answer](#amq-instruction-answer)
 - [amq instruction promote](#amq-instruction-promote)
 - [amq instruction resolve](#amq-instruction-resolve)
@@ -114,10 +114,9 @@ options not repeated here.
 - [amq receipts wait](#amq-receipts-wait)
 - [amq session create](#amq-session-create)
 - [amq session list](#amq-session-list)
-- [amq session resume](#amq-session-resume)
-- [amq peer pair](#amq-peer-pair)
 - [amq route explain](#amq-route-explain)
 - [amq route peers](#amq-route-peers)
+- [amq launch seat add](#amq-launch-seat-add)
 - [amq launch seat replace](#amq-launch-seat-replace)
 - [amq launch seat remove](#amq-launch-seat-remove)
 
@@ -145,7 +144,6 @@ Commands:
   permissions  Inspect and decide permission-learning patterns
   presence     Set or list presence
   cleanup      Remove selected tmp, wake quarantine, launch recovery, or empty mailbox artifacts
-  watch        Wait for new messages (uses fsnotify)
   drain        Drain new messages (read, move to cur, emit receipts)
   monitor      Combined watch+drain for co-op mode
   reply        Reply to a message (auto thread/refs)
@@ -154,13 +152,11 @@ Commands:
   dlq          Dead letter queue management
   wake         Background waker (TIOCSTI injection)
   upgrade      Upgrade amq to the latest release
-  zap          Move an environment to another host and back
   env          Output shell commands to set environment variables
   coop         Co-op mode setup (init, exec, join, hooks)
   swarm        Claude Code Agent Teams integration (join, tasks, bridge)
   receipts     Message delivery receipts
-  session      Create, list, and resume named AMQ sessions
-  peer         Pair a peer host through amq-bridge
+  session      Create and list named AMQ sessions
   who          Show sessions and agents in current project
   route        Explain canonical routing
   doctor       Verify installation and configuration
@@ -179,7 +175,7 @@ Environment:
   AM_SESSION          Pinned session identity (empty means exact-root context)
   AMQ_GLOBAL_ROOT     Global root fallback (for agents spawned by external orchestrators)
   AMQ_NO_UPDATE_CHECK  Disable update check (1/true/yes/on)
-  AMQ_WAKE_NO_SELF_UPGRADE  Disable automatic wake self-upgrade (1/true/yes/on)
+  AMQ_NO_SELF_UPGRADE  Disable automatic self-upgrade (1/true/yes/on; legacy wake alias: AMQ_WAKE_NO_SELF_UPGRADE)
 
 Exit codes:
   0  Success
@@ -269,6 +265,7 @@ Usage:
 Reconcile one existing AMQ session from the committed launch declaration.
 Unknown sessions are never created. Non-interactive trust, stale identity, and Inspect uncertainty exit 6.
 An action-required result keeps `reason` as a stable machine code. An optional `remedy` carries actionable guidance for a person: the missing Ghostty seats' window and recovery command, or how to confirm an untrusted launch plan from a terminal or authorize it explicitly with `trust_exact_subject`.
+With an enrolled AMQ Remote machine-agent credential, each live seat gets its owner mailbox binding and an optional phone_link result (linked, off, or unavailable). Without it, phone files and output stay unchanged. Link failures do not change launch success. Explicit /amq-remote off wins.
 
 Options:
   -allow-fresh-fallback
@@ -301,6 +298,8 @@ Options:
         Public PrepareRequestV1 file, or - for stdin (requires --json)
   -require-agent
         Require at least one agent to launch or attach
+  -resume-only
+        Require a ready saved conversation for every seat; refuse instead of starting fresh
   -root string
         Root directory for the queue (default ".agent-mail")
   -session string
@@ -321,10 +320,12 @@ $ amq team --help
 amq team - Record existing and managed teams
 
 Subcommands:
-  declare  Declare an existing fleet's seats and models
-  list     List valid and skipped team records
-  close    Close a declared team record without touching agents
-  open     Open a declared team record without touching agents
+  new       Preview and create a team with per-seat harnesses
+  defaults  Save or reset owner team defaults
+  declare   Declare an existing fleet's seats and models
+  list      List valid and skipped team records
+  close     Close a declared team record without touching agents
+  open      Open a declared team record without touching agents
 
 Use "amq team <subcommand> --help" for details.
 ```
@@ -497,6 +498,7 @@ Subcommands:
   show             Show one immutable owner record and its lifecycle as JSON
   configure        Configure capture on an exact owner terminal
   start-numbering  Start display aliases on an empty base root
+  backfill         Number existing native owner records on a base root
   answer           Verify an original owner answer delivered to this seat
   promote          Classify captured owner evidence and record its assignee
   resolve          Record an assignee or owner done/deviated/withdrawn resolution
@@ -710,32 +712,6 @@ Options:
         Skip confirmation prompt
 ```
 
-## amq watch
-
-```text
-$ amq watch --help
-Usage:
-  amq watch --me <agent> [--session <name>] [options]
-
-Options:
-  -ignore-session-pin
-        With explicit --root, ignore a conflicting AM_SESSION pin
-  -json
-        Emit JSON output
-  -me string
-        Agent handle (or AM_ME)
-  -poll
-        Use polling fallback instead of fsnotify (for network filesystems)
-  -root string
-        Root directory for the queue (default ".agent-mail")
-  -session string
-        Target session under the resolved base root
-  -strict
-        Error on unknown handles (default: send and reply warn)
-  -timeout duration
-        Maximum time to wait for messages (0 = wait forever) (default 1m0s)
-```
-
 ## amq drain
 
 ```text
@@ -920,7 +896,8 @@ The request stays open: close it yourself when the reviewed candidate is ready.
 context.task_ref without requiring a root requester. A handoff linked to a
 work item refuses with exit 6 after the item moves to another seat.
 When dispatch.reviewers is configured, an omitted --to selects an eligible
-seat by open review count. An explicit target outside that pool is a usage error.
+seat by open review count using the amq-board companion (missing or incompatible
+amq-board refuses with exit 6). An explicit target outside that pool is a usage error.
 Every leg is routed
 and authorized before any writes; without a root todo there is no notice.
 If the reviewer has no live notifier, wait hook or recent activity, handoff warns
@@ -1081,9 +1058,9 @@ Safety: raw, paste, --inject-cmd, --inject-via, and opt-in interrupt Ctrl+C
 Self-upgrade: eligible co-op wakes observe their stable launch symlink and
   replace the running image only with a strictly newer installed AMQ while
   preserving PID, terminal ownership, and unread work. Disable at start with
-  --no-self-upgrade or AMQ_WAKE_NO_SELF_UPGRADE=1, or live with amq wake config
-  --self-upgrade=false (--machine for every wake). A live true does not enable
-  a wake started with --no-self-upgrade; restart it to enable.
+  --no-self-upgrade, AMQ_NO_SELF_UPGRADE=1 (or legacy AMQ_WAKE_NO_SELF_UPGRADE=1),
+  or live with amq wake config --self-upgrade=false (--machine for every wake).
+  A live true does not enable a wake started with --no-self-upgrade; restart it to enable.
 
 EXPERIMENTAL: Uses TIOCSTI ioctl (macOS/Linux). May not work on all systems.
 
@@ -1180,19 +1157,6 @@ Options:
   -all
         Also upgrade present companion binaries (amq-keepalive, amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board, amq-chatwatch, amq-zap)
   -y    Run the package-manager delegate without an AMQ confirmation; the manager may still prompt
-```
-
-## amq zap
-
-```text
-$ amq zap --help
-Usage:
-  amq zap ARGS...
-
-Run the amq-zap companion with ARGS unchanged. The companion is resolved next
-to the running amq executable first, then on PATH.
-
-Use "amq-zap --help" for companion commands and options.
 ```
 
 ## amq env
@@ -1317,39 +1281,16 @@ amq session - Named session lifecycle
 
 session create provisions a canonical named session and its roster mailboxes.
 session list reports canonical sessions and safe legacy roots.
-session resume uses the same fail-closed reconciliation engine as amq launch.
 
 Subcommands:
   create  Create a named session and its roster mailboxes
   list    List sessions under the base root
-  resume  Resume an existing session through launch reconciliation
 
 Examples:
   amq session create feature-x
   amq session list --json
-  amq session resume feature-x --json
 
 Use "amq session <subcommand> --help" for details.
-```
-
-## amq peer
-
-```text
-$ amq peer --help
-amq peer - Operator-only pairing
-
-amq peer pair pins a peer line, or pairs both ends through an operator dial record.
-Line pairing writes nothing until --confirm-fingerprint matches. Dial pairing requires a TTY and confirmation of both fingerprints; the remote fingerprint is as reported over the dial, so verify it independently on the remote host before trusting it (trust on first use).
-Rerunning against the same line is a no-op; a different pin is refused until it is removed with amq-bridge peer remove.
-Agents do not run peer pair, peer add, or peer remove.
-
-Subcommands:
-  pair  Pin a peer line or pair both ends over dial
-
-Examples:
-  amq peer pair --confirm-fingerprint abcdefghijklmnopqrstuvwxyz --allow-in codex 'amq1:box:...'
-
-Use "amq peer <subcommand> --help" for details.
 ```
 
 ## amq who
@@ -1361,6 +1302,7 @@ Usage:
 
 List sessions and agents in the current project.
 Shows active/stale status and whether activity comes from a verified notifier or recent commands.
+In a session project, duplicated base compatibility mailboxes are labeled mailbox only.
 
 Options:
   -json
@@ -1420,31 +1362,11 @@ With --ops, also checks runtime health:
   - Git worktree mailbox divergence
   - Wake lock health
 
-With --migrate-home, move <legacy>/launch to ~/.amq/state/launch in one
-rename, so launches keep their trust. It refuses (exit 6) and changes
-nothing when an amq on PATH is older than 0.97.0 or its version cannot be
-read, when ~/.amq/state/launch already exists, or when the two directories
-are on different filesystems. <legacy> is $XDG_STATE_HOME/amq, else the
-user config directory (macOS, Windows), else ~/.local/state/amq.
-
-It also moves ~/.amq-keepalive to ~/.amq/keepalive, changes --registry in
-the supervisor plist and the AMQ SessionStart hooks that run the moved
-script, and bootstraps the supervisor job again. First stop the job
-(launchctl bootout, keep the plist), the amq-remote login service, and
-every amq-keepalive and amq-remote process. It refuses while one runs,
-while a unit is loaded or a lock is held, or when an amq, amq-keepalive or
-amq-remote older than 0.97.0 can run. Each part runs when its own checks
-pass. A rerun finishes an interrupted move.
-
---json requires --dry-run or --yes.
-
 Options:
   -all-sessions
         Include canonical sessions and the base queue in the facts view
   -base-root string
         Config-authority root for an explicit session --root
-  -dry-run
-        With --migrate-home, show the move without changing anything
   -facts
         With --all-sessions --json, report mailbox, activity, wake and operator gate facts by queue path
   -fix-mailboxes
@@ -1457,14 +1379,10 @@ Options:
         Output as JSON
   -json-schema int
         JSON schema version: 1 or 2 (requires --json) (default 1)
-  -migrate-home
-        Move launch trust and the keepalive home from their legacy locations into ~/.amq
   -ops
         Include runtime operational checks
   -root string
         Exact AMQ root to inspect or repair
-  -yes
-        With --migrate-home, skip the confirmation prompt
 ```
 
 ## amq shell-setup
@@ -1476,11 +1394,13 @@ Usage:
 
 Outputs shell aliases for quick co-op session management.
 
-Defines four functions (names customizable via flags):
+Defines four opt-in functions (names customizable via flags):
   amc [session] [flags]  → amq coop exec [--session <s>] claude [flags]
   amx [session] [flags]  → amq coop exec [--session <s>] codex -- --dangerously-bypass-approvals-and-sandbox [flags]
   amg [session] [flags]  → amq coop exec [--session <s>] grok [flags]
   amy [session] [flags]  → amq coop exec [--session <s>] agy [flags]
+
+Note: amx is opt-in and runs Codex with its approvals and sandbox bypassed.
 
 Usage:
   eval "$(amq shell-setup)"           # Add to current shell (default names)
@@ -1531,7 +1451,7 @@ Usage:
 
 Close a vacant managed layout and release its binding. Run from the target project, outside the seats being closed.
 A live seat, active wake, pending journal, or uncertain terminal ownership requires operator action (exit 6).
-With --stop, leftover wakes of already-exited seats are retired or recovered under exact generation/owner CAS before closing; live seats stay refused until their provider exposes a native conditional stop seam.
+With --stop, AMQ first asks each live idle pi seat to exit through its bridge; a busy turn, unsent editor text, an open extension prompt, or a seat process or terminal that AMQ cannot verify refuses the stop, and live seats of other providers stay refused. Seats stop one after another, so an earlier seat can already be stopped when a later one refuses; the layout then stays open, and a second run continues with the seats that still run. Leftover wakes of exited seats are retired or recovered under exact generation/owner CAS before closing.
 With --remove-worktrees, seat worktrees are audited after a successful close. Only merged, clean, unlocked linked worktrees are removed without force; kept paths and reasons are reported without changing the close result.
 
 Options:
@@ -1548,9 +1468,9 @@ Options:
   -session string
         Existing session under the current project
   -stop
-        Retire or recover leftover wakes of exited seats before closing; live seats stay refused
+        Ask live idle pi seats to exit, and retire or recover leftover wakes of exited seats, before closing; other live seats stay refused
   -wait duration
-        Wait deadline for --stop wake retirement and recovery (1s..120s) (default 15s)
+        Wait deadline for --stop seat exit, wake retirement and recovery (1s..120s) (default 15s)
 ```
 
 ## amq launch resume
@@ -1562,6 +1482,7 @@ Usage:
 
 Restore sessions after a proven host reboot and report per-seat readiness with --all.
 Eligible present Ghostty layouts recover only seats with stale holders from the binding's previous boot. Tabs restored under new IDs are not detected; close them by hand. Unindexed pre-upgrade roots outside the current project are undiscoverable.
+With an enrolled AMQ Remote machine-agent credential, live seats get owner mailbox bindings and phone link results as amq launch does: --all emits phone_link on each seat, and --session emits phone_links on the session. Without it, phone files and output stay unchanged.
 
 Options:
   -all
@@ -1584,12 +1505,53 @@ Usage:
   amq launch seat <subcommand> [options]
 
 Manage one seat of a running managed launch without restarting surviving sibling seats.
-Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).
+Live seats are refused except for an idle Pi model-only replacement with --keep-conversation and --stop. Other live seats must exit first; --stop also retires a leftover wake on an already-exited seat.
 
 
 Subcommands:
+  add      Declare and join one managed seat to a running tmux, Rex, or Ghostty layout.
   replace  Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation.
   remove   Remove one exited, undeclared seat (tmux, rex, ghostty, or cmux) from the running layout.
+```
+
+## amq team new
+
+```text
+$ amq team new --help
+Usage:
+  amq team new [--repo NAME|PATH] [--lead [harness:]model] [--coders N]
+               [--harness HARNESS] [--coder-model MODEL]
+               [--consultant harness:model] [--launcher LAUNCHER]
+               [--name NAME] [--mission TEXT] [--dry-run|--plan]
+  amq team new --yes --trust sha256:TRUST_TOKEN [options]
+  amq team new --action-id A-... [--choice ITEM=OPTION] [--mission TEXT]
+
+Preview a schema-2 team from a configured Git worktree, then press Enter once
+to create it. Without --name, the repository name is lowercased, characters
+outside [a-z0-9-] become dashes, repeated dashes collapse, edge dashes are
+trimmed, and the result is limited to 40 bytes. The preview shows the derived
+Team name. An explicit --name is never rewritten.
+--harness and --coder-model require at least one coder seat: pass --coders
+greater than 0 when there are no saved coder defaults, saved defaults are
+lead-only, or --coders 0 would remove every coder.
+--dry-run and --plan stop after the preview and write nothing.
+--yes requires the exact preview Trust token, covering the plan and trust
+facts. Repeat --consultant to replace saved consultant rows in flag order;
+--consultant none clears them. --mission - requires --yes --trust.
+Windows is unsupported: https://github.com/avivsinai/agent-message-queue/issues/891.
+Resume fills the default mission; a custom mission must be given again.
+```
+
+## amq team defaults
+
+```text
+$ amq team defaults --help
+Usage:
+  amq team defaults --lead [harness:]model --coders N:harness:model [--consultant harness:model] --launcher LAUNCHER
+  amq team defaults --reset
+
+Save or remove owner defaults in ~/.amq/team-defaults.json. Repeat --consultant
+for multiple saved consultant rows.
 ```
 
 ## amq team declare
@@ -1677,7 +1639,7 @@ Usage:
 
 Open a declared team record without touching harnesses or launch state.
 Only an unpinned owner shell or the reserved user handle may change records. Model history stays unchanged.
-A launched record must use amq session resume <session>.
+A launched record must use amq launch --session <session> --resume-only.
 
 Options:
   -json
@@ -1778,6 +1740,7 @@ Captured prompts are evidence, never automatic instructions, approval or executi
 Only unpromoted evidence is subject to bounded age/count retention. Unknown records are not discarded.
 
 Example:
+  amq-remote instruction capture setup --root <root> --seat <seat>
   amq instruction configure --seat lead --harness claude --native-session sess-abc --target-id cc-lead --instance inst-abc --enable --json
   amq instruction configure --seat lead --disable --json
 
@@ -1826,6 +1789,33 @@ Start OR and S numbering on an empty base root. Existing owner records require i
 Options:
   -ignore-session-pin
         With explicit --root, ignore a conflicting AM_SESSION source pin
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+```
+
+## amq instruction backfill
+
+```text
+$ amq instruction backfill --help
+Usage:
+  amq instruction backfill (--dry-run | --confirm <plan-sha256>) --me user --json [options]
+
+Number existing native owner records on the base root.
+Existing and imported aliases never change. Missing native aliases append in creation-time and canonical-ID order.
+After confirmation, new native records number normally and start-numbering is a no-op.
+Changing history is retried outside the alias lock and then refused; run backfill --dry-run again after a refusal.
+
+Options:
+  -confirm string
+        SHA-256 of the exact dry-run plan
+  -dry-run
+        Preview stable aliases without writing
   -json
         Emit JSON output
   -me string
@@ -1992,11 +1982,13 @@ Options:
 $ amq instruction promise --help
 Usage:
   amq instruction promise list [--instruction <id>] [--all] --json
+  amq instruction promise evidence [--repo .] [--base main] [--days 14] [--max-commits 1000] --json
   amq instruction promise add <instruction-id> --expected <current-id> --text <text> --due <RFC3339> [--trigger <text>] --json
   amq instruction promise redate <instruction-id> <number> --expected <current-id> --due <RFC3339> --reason <text> [--escalation <question-id>] --json
-  amq instruction promise close <instruction-id> <number> --expected <current-id> [--reason <text>] --json
+  amq instruction promise close <instruction-id> <number> --expected <current-id> [--reason <text> | --delivers <full-sha> [--repo .] [--base main]] --json
 
 List shows open promises by default. Promise text stays at the owner instruction boundary.
+Evidence lists commit-backed close proposals and never closes a promise.
 Add, re-date and close require the assignee and the exact --expected action ID.
 From the third re-date, --escalation must name the doer's unanswered, unsettled owner question with context.task_ref equal to the instruction ID. Its options are exactly GO and NO GO; indeterminate question history is refused.
 ```
@@ -2008,9 +2000,9 @@ $ amq instruction import --help
 Usage:
   amq instruction import --from FILE --expect-sha256 <digest> [--dry-run] --json [options]
 
-Validate or import inert owner history into the base root.
-The owner terminal and exact bundle digest are required. Imported records remain unverified history.
-Without --dry-run, canonical records commit before their aliases. Rerun the same bundle after an interrupted import.
+Validate or import owner history and standing orders into the base root.
+The owner terminal and exact bundle digest are required. Imported owner records remain unverified history; active standing orders are advisory.
+Without --dry-run, canonical records commit before their aliases and targeted passive notices. Rerun the same bundle after an interrupted import.
 
 Options:
   -dry-run
@@ -2106,7 +2098,7 @@ $ amq thread settle --help
 Usage:
   amq thread settle [--older-than <dur>] [--superseded-by <message-id>] [--owed-by <handles>] [--thread <id>] [--dry-run] [--json] [--me user --requester <h> --reason <text>] [--me user --owed-by <h> --all-requesters --reason <text> [--yes]] [--root <path>] | --stale-resolved [--owed-by <handles>] [--dry-run] [--json]
 
-With --stale-resolved, reply to each board request already resolved by done or merged work, closing only that exact obligation. Other owners' commands are reported as not yours. The published board request projection is read only; write authorization and delivery remain reply's.
+With --stale-resolved, reply to each board request already resolved by done or merged work, closing only that exact obligation. Other owners' commands are reported as not yours. The published board request projection is read only through the amq-board companion (missing or incompatible amq-board refuses with exit 6); write authorization and delivery remain reply's.
 Without --stale-resolved, send one decision labelled settled-through from me to each owner of my open requests older than the bound, per (thread, owner). An explicit --requester requires --me user to withdraw that requester's asks in one --thread. Without --requester, preserve ordinary self-settlement. Selection is one scanned root. A follow-up timer on the anchor cancels with the marker; any other pending true timer still fires. The passive marker does not wake the owner.
 Ordinary requesters settle only their own asks; --requester for a different handle requires --me user and otherwise exits 2.
 Owner withdrawal: amq thread settle --me user --requester <handle> --thread <id> --older-than 0 --reason 'both seats retired' [--owed-by <owner>].
@@ -2380,7 +2372,7 @@ Finish requires a verified merged PR or a requester/owner disposition and reason
 
 Options:
   -head string
-        Full reviewed commit ID. When dispatch.require_different_review_model is enabled in base-root meta/config.json, a bound GO must confirm a different model.
+        Full reviewed commit ID
   -json
         Emit JSON output
   -me string
@@ -2773,7 +2765,7 @@ Options:
 ```text
 $ amq wake dialog --help
 Usage:
-  amq wake dialog [--me <agent>] [--root <path>] [--harness claude|codex|cursor] [--host-pid <pid>] open|close|submit
+  amq wake dialog [--me <agent>] [--root <path>] [--harness claude|codex|cursor] [--host-pid <pid>] open|close|submit|close-startup
 
 Claude Code hook receiver for the wake dialog guard; amq wake install-dialog-hook
 installs it. Reads the hook input JSON on stdin.
@@ -2785,17 +2777,26 @@ stdin removes it. With --harness codex or cursor only a turn or session event
 removes it; for codex without AM_* the seat is the one amq coop exec recorded for
 the hook's session_id.
 On macOS the Claude submit hook records the submitting host and closes the dialog.
-Always exits 0 once the arguments parse and prints nothing.
+close-startup takes --opened-at and --kind, reads no stdin, and removes only that exact Startup marker.
+A late provider-token close exits 0 quietly; an unmatched operator close returns not found.
 
 Options:
   -harness string
         Hook input of claude, codex or cursor (default "claude")
   -host-pid int
         Pid of the process that ran the hook ($PPID); a Claude Code open records it as the dialog's host
+  -kind string
+        Exact Startup marker kind for operator close
   -me string
         Agent handle (or AM_ME)
+  -opened-at string
+        Exact Startup marker opening timestamp for operator close
   -root string
         Root directory for the queue (default: AM_ROOT, else .amqrc discovery from the hook's cwd)
+  -session-id string
+        Provider session for a launch-local Startup signal
+  -startup-token string
+        Launch-local Startup signal token
 ```
 
 ## amq wake install-dialog-hook
@@ -2916,10 +2917,6 @@ Wake readiness:
 
 Options:
   -managed-no-wake-reason string
-
-  -managed-symphony-event value
-
-  -managed-symphony-workspace-key string
 
   -me string
         Agent handle (override auto-derivation from command name)
@@ -3050,6 +3047,10 @@ hook_activity. A new prompt clears a manual finished status. Other events do
 not change the manual status, note or last_seen heartbeat. After an upgrade,
 rerun install-hooks to refresh host proof; doctor warns about old entries.
 Host proof supports macOS and Linux; other platforms write no activity.
+Notification and StopFailure need Claude 2.1.78 or later. If Claude is on
+PATH but its version cannot be read, installation fails before any write;
+run it again. If Claude is absent, existing optional entries are kept.
+A known version below 2.1.78 removes those unsupported entries.
 Without --seat-status the installed entries are unchanged.
 
 With --harness codex, the wait hook runs on SessionStart and Stop as an async
@@ -3063,6 +3064,8 @@ installation adds this entry at the next install; approve it in Codex.
 The attended-stop hook runs synchronously at a turn end and shows unread
 mail as a warning, without a block or continuation; reinstall and approve
 it to add this entry to an earlier hook installation.
+With AMQ_SEAT_STATUS=1, these plain co-op hooks also record Codex running
+and idle in presence hook_activity.
 
 Running again keeps the same entries and replaces entries of another amq
 binary. Other settings and hooks are not changed. It also lists old project
@@ -3494,93 +3497,6 @@ Options:
         Error on unknown handles (default: send and reply warn)
 ```
 
-## amq session resume
-
-```text
-$ amq session resume --help
-Usage:
-  amq session resume <name> [options]
-
-Reconcile one existing AMQ session from the committed launch declaration.
-Unknown sessions are never created. Non-interactive trust, stale identity, and Inspect uncertainty exit 6.
-An action-required result keeps `reason` as a stable machine code. An optional `remedy` carries actionable guidance for a person: the missing Ghostty seats' window and recovery command, or how to confirm an untrusted launch plan from a terminal or authorize it explicitly with `trust_exact_subject`.
-
-Options:
-  -allow-fresh-fallback
-        Allow fresh conversations when saved identities are stale
-  -apply string
-        Public ApplyRequestV1 file, or - for stdin (requires --json)
-  -approve-pi
-        Pass pi --approve for this launch after checking the saved project trust decision
-  -dry-run
-        Validate and print the plan without leases, trust writes, journals, tickets, or backend creation
-  -fresh
-        Start fresh conversations for this launch. This session shares trust across fresh and resume commands. Other sessions confirm independently.
-  -json
-        Emit JSON output
-  -launcher string
-        Launcher backend (auto, cmux, ghostty, rex, tmux, commands) (default "auto")
-  -me string
-        Agent handle (or AM_ME)
-  -on-live string
-        Live seats of a running layout: refuse, or keep them and open the declared seats that it lacks (refuse, keep) (default "refuse")
-  -placement string
-        Public PlacementV1 JSON object (with --plan)
-  -plan string
-        Public LaunchIntentV1 file, or - for stdin
-  -prepare
-        Prepare the public launch intent without mutation (requires --plan or --request, and --json)
-  -rebind
-        Confirm a deliberate launcher binding change
-  -request string
-        Public PrepareRequestV1 file, or - for stdin (requires --json)
-  -require-agent
-        Require at least one agent to launch or attach
-  -root string
-        Root directory for the queue (default ".agent-mail")
-  -session string
-        Named session to launch or resume
-  -strict
-        Error on unknown handles (default: send and reply warn)
-```
-
-## amq peer pair
-
-```text
-$ amq peer pair --help
-Usage:
-  amq peer pair [line] [options]
-
-Exec amq-bridge peer add, then print the local pairing line.
-Writes nothing until --confirm-fingerprint matches the peer line.
-
-Options:
-  -allow-in string
-        comma-separated local handles that this peer may deliver to
-  -confirm-fingerprint string
-        26-character fingerprint that must match before the pin is written
-  -dial string
-        peer host in the operator dial record
-  -from-line string
-        pairing line from amq-bridge peer line
-  -json
-        Emit JSON output
-  -me string
-        Agent handle (or AM_ME)
-  -remote-allow-in string
-        remote handles this host may deliver to
-  -remote-bin string
-        absolute remote amq-bridge path for first-time pairing
-  -remote-root string
-        remote AMQ root for first-time pairing
-  -root string
-        Root directory for the queue (default ".agent-mail")
-  -strict
-        Error on unknown handles (default: send and reply warn)
-  -timeout duration
-        remote command timeout (default 1m0s)
-```
-
 ## amq route explain
 
 ```text
@@ -3643,6 +3559,36 @@ Options:
         Source AMQ root (default: resolved like other commands)
 ```
 
+## amq launch seat add
+
+```text
+$ amq launch seat add --help
+Usage: amq launch seat add (--session SESSION | --root ROOT) --handle NAME (--adapter ADAPTER | --role ROLE) [--model MODEL] [--fresh] [--if-generation TOKEN] [--dry-run] [--json]
+Append one managed seat to .amq/launch.json and join it to a running tmux, Rex, or Ghostty layout.
+Use --root ROOT in place of --session SESSION to address a session root directly.
+A changed declaration needs the same terminal trust prompt as amq launch. Scripted adds use the launch API trust_exact_subject decision.
+  -adapter string
+        Provider adapter
+  -dry-run
+        Preview the declaration and launch without writing state
+  -fresh
+        Start a fresh conversation
+  -handle string
+        Managed seat handle
+  -if-generation string
+        Required launch generation
+  -json
+        Emit JSON
+  -model string
+        Provider model for a direct adapter
+  -role string
+        Declared role name
+  -root string
+        Existing session queue root
+  -session string
+        Running session
+```
+
 ## amq launch seat replace
 
 ```text
@@ -3650,13 +3596,13 @@ $ amq launch seat replace --help
 Usage:
   amq launch seat replace (--session NAME | --root PATH) --handle HANDLE [--model ID] [--keep-conversation] [--stop] [--wait DURATION] [--abandon-failed] [--dry-run] [--if-generation TOKEN] [--json]
 
-Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation. With --model ID, replace the declared model. Add --keep-conversation to resume the saved conversation without touching surviving sibling seats. Run from outside the target session.
-Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).
+Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation. With --model ID, replace the declared model. Add --keep-conversation to resume the saved conversation without touching surviving sibling seats. For an idle Pi seat on a retained tmux pane, --model ID --keep-conversation --stop performs a model-only live stop and replacement. Run from outside the target session.
+Live seats are refused; exit the seat first. The only exception is the Pi model-only stop above. Other replacements, including one that creates a terminal tab, do not stop a live holder. --stop also retires a leftover wake on an already-exited seat.
 Trust confirmation is scoped to the selected session: unchanged declarations keep other sessions trusted; after editing .amq/launch.json, each session of the project confirms the edited declaration once when it next launches or replaces a seat.
 
 Options:
   -abandon-failed
-        Settle an unresolved unprogressed dead replacement pane for this handle only
+        Settle a failed dead replacement for this handle; after its crash, a plain rerun resumes that Abandon journal
   -dry-run
         Inspect without locking, retiring wakes, or mutating terminals
   -handle string
@@ -3674,9 +3620,9 @@ Options:
   -session string
         Existing session under the current project
   -stop
-        Retire or recover a leftover wake on an already-exited seat before replacing
+        Retire or recover a leftover wake, or stop an idle Pi seat for a --model --keep-conversation replacement
   -wait duration
-        Wait deadline for --stop wake retirement and recovery (1s..120s) (default 15s)
+        Wait deadline for --stop wake retirement, native Pi stop, and recovery (1s..120s) (default 15s)
 ```
 
 ## amq launch seat remove

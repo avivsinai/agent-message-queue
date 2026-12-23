@@ -2,6 +2,7 @@ package launch
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -55,7 +57,6 @@ func TestExecutionTicketRoundTripAndCAS(t *testing.T) {
 	execution := &PrepareExecutionOptions{
 		RequireWake: true, NoGitignore: true, WakeMode: "enabled",
 		InjectorMode: "raw", InjectorVia: fixture.injector, InjectorArgs: []string{"send"},
-		SymphonyEvents: []string{"after_create", "before_run", "after_run", "before_remove"}, SymphonyWorkspaceKey: "team-17",
 	}
 	initialInput := &PlannedInitialInput{Kind: InitialInputArgument, SHA256: initialInputDigest("bootstrap"), ArgvIndex: 3}
 	ticket, err := NewExecutionTicket(ExecutionTicketRequest{
@@ -134,9 +135,71 @@ func TestPrepareMintPromotesExactPendingAndExecFailureReverts(t *testing.T) {
 	if err := RevertExecution(fixture.root, "claude", nonce); err != nil {
 		t.Fatal(err)
 	}
+	reverted, err := LoadExecutionTicket(fixture.root, "claude")
+	if err != nil || reverted.ExecutionProcess == nil || reverted.LauncherExecutableIdentity == "" {
+		t.Fatalf("reverted execution proof = %+v, %v", reverted, err)
+	}
 	record, err = LoadConversation(fixture.root, "claude")
 	if err != nil || record.State != CapturePending || record.Reason != "spawn_failed" {
 		t.Fatalf("reverted conversation = %#v, %v", record, err)
+	}
+}
+
+func TestAcknowledgedRevertPreservesProofByAdapterMode(t *testing.T) {
+	for _, mode := range []AdapterMode{AdapterModeMint, AdapterModeCapture, AdapterModeUnsupported} {
+		t.Run(string(mode), func(t *testing.T) {
+			fixture := newExecutionFixture(t)
+			lease, err := AcquireLease(fixture.root, "56565656-5656-4565-8565-565656565656")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = lease.Release() }()
+			if err := lease.LockHandles("claude"); err != nil {
+				t.Fatal(err)
+			}
+			ticket := mustExecutionTicket(t, fixture, lease.LaunchNonce())
+			ticket.Mode = mode
+			if err := WriteExecutionTicket(fixture.root, lease, ticket); err != nil {
+				t.Fatal(err)
+			}
+			acknowledged, err := compareAndSwapExecutionTicket(fixture.root, lease, "claude", ExecutionPending, ExecutionSpawnAttempted, "spawn_attempted", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			acknowledged, err = compareAndSwapExecutionTicket(fixture.root, lease, "claude", ExecutionSpawnAttempted, ExecutionAcknowledged, "child_spawn_acknowledged", nil)
+			if err != nil || acknowledged.ExecutionProcess == nil {
+				t.Fatalf("acknowledged = %+v, %v", acknowledged, err)
+			}
+			next := ExecutionPending
+			if mode == AdapterModeMint {
+				next = ExecutionSpawnAttempted
+			}
+			if mode == AdapterModeMint {
+				if err := WriteConversation(fixture.root, lease, ConversationRecord{Version: ConversationVersion, Handle: "claude", State: CapturePending, LaunchNonce: lease.LaunchNonce()}); err != nil {
+					t.Fatal(err)
+				}
+				if err := lease.Release(); err != nil {
+					t.Fatal(err)
+				}
+				if err := RevertExecution(fixture.root, "claude", lease.LaunchNonce()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := compareAndSwapExecutionTicket(fixture.root, lease, "claude", ExecutionAcknowledged, next, "spawn_failed", nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reverted, err := LoadExecutionTicket(fixture.root, "claude")
+			if err != nil || reverted.State != next {
+				t.Fatalf("reverted ticket = %+v, %v; want state %q", reverted, err, next)
+			}
+			if mode == AdapterModeMint && (reverted.ExecutionProcess == nil || reverted.LauncherExecutableIdentity == "") {
+				t.Fatalf("mint exec failure lost its acknowledgement proof: %+v", reverted)
+			}
+			if mode != AdapterModeMint && (reverted.ExecutionProcess != nil || reverted.LauncherExecutableIdentity != "") {
+				t.Fatalf("reverted proof = %+v", reverted)
+			}
+		})
 	}
 }
 
@@ -456,18 +519,67 @@ func TestCodexDaemonDoesNotRepeatAnUncertainThreadStart(t *testing.T) {
 	}
 }
 
-func seedPendingCodexDaemonExecution(t *testing.T, fixture executionFixture, nonce string) (ExecutionTicket, ExecutionEnvelope) {
-	t.Helper()
-	return seedCodexDaemonTicket(t, fixture, nonce, CommandsProfile())
+func TestPrepareCodexPinnedDaemonResolvesTerminalArgv(t *testing.T) {
+	fixture := newExecutionFixture(t)
+	nonce := "93939393-9393-4939-8939-939393939394"
+	ticket, envelope := seedPendingCodexDaemonExecution(t, fixture, nonce, "--sandbox", "workspace-write")
+	envelope.RecordIdentity = func(ExecutionTicket) error { return nil }
+	prepared, err := prepareExecution(fixture.root, "codex", nonce, envelope, &countingProviderAcquirer{id: testConversationID}, nil, nil)
+	if err != nil || prepared.State != ExecutionAcknowledged {
+		t.Fatalf("pinned daemon prepare = %#v, %v", prepared, err)
+	}
+	argv, err := ResolveExecutionArgv(prepared, envelope.Environment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(argv, "--sandbox") || slices.Contains(argv, "workspace-write") || !slices.Contains(argv, testConversationID) {
+		t.Fatalf("terminal argv = %#v", argv)
+	}
+	stored, err := LoadExecutionTicket(fixture.root, ticket.Handle)
+	if err != nil || stored.State != ExecutionAcknowledged || stored.ConversationID != testConversationID {
+		t.Fatalf("stored ticket = %#v, %v", stored, err)
+	}
 }
 
-func seedCodexDaemonTicket(t *testing.T, fixture executionFixture, nonce string, profile Profile) (ExecutionTicket, ExecutionEnvelope) {
+func TestAcknowledgedExecutionWithoutIdentityRecordsSpawnFailure(t *testing.T) {
+	fixture := newExecutionFixture(t)
+	nonce := "98989898-9898-4989-8989-989898989899"
+	_, envelope := seedPendingCodexDaemonExecution(t, fixture, nonce)
+	envelope.RecordIdentity = func(ExecutionTicket) error { return nil }
+	prepared, err := prepareExecution(fixture.root, "codex", nonce, envelope, &countingProviderAcquirer{id: testConversationID}, nil, nil)
+	if err != nil || prepared.State != ExecutionAcknowledged {
+		t.Fatalf("prepare = %#v, %v", prepared, err)
+	}
+	prepared, err = LoadExecutionTicket(fixture.root, "codex")
+	if err != nil || prepared.State != ExecutionAcknowledged {
+		t.Fatalf("stored preparation = %#v, %v", prepared, err)
+	}
+	prepared.ConversationID = ""
+	_, resolveErr := ResolveExecutionArgv(prepared, envelope.Environment)
+	if resolveErr == nil {
+		t.Fatal("unresolved acknowledged identity was accepted")
+	}
+	if err := FailExecutionArgv(fixture.root, "codex", nonce, resolveErr); err != nil {
+		t.Fatalf("record argv failure: %v", err)
+	}
+	stored, err := LoadExecutionTicket(fixture.root, "codex")
+	if err != nil || stored.State != ExecutionIdentityAcquired || stored.Reason != "spawn_failed" || stored.ExecutionProcess != nil {
+		t.Fatalf("stored = %#v, %v", stored, err)
+	}
+}
+
+func seedPendingCodexDaemonExecution(t *testing.T, fixture executionFixture, nonce string, committedArgs ...string) (ExecutionTicket, ExecutionEnvelope) {
+	t.Helper()
+	return seedCodexDaemonTicket(t, fixture, nonce, CommandsProfile(), committedArgs...)
+}
+
+func seedCodexDaemonTicket(t *testing.T, fixture executionFixture, nonce string, profile Profile, committedArgs ...string) (ExecutionTicket, ExecutionEnvelope) {
 	t.Helper()
 	provider := filepath.Join(filepath.Dir(fixture.provider), "codex")
 	if err := os.Rename(fixture.provider, provider); err != nil {
 		t.Fatal(err)
 	}
-	plan, err := NewCodexAdapter(provider).PlanFreshDaemon(PlanRequest{Handle: "codex", LaunchNonce: nonce, ProjectRoot: fixture.project, SessionRoot: fixture.session, Cwd: fixture.cwd, AMQExecutable: fixture.amq, ResumePolicy: ResumeEnabled}, filepath.Join(fixture.cwd, "daemon.sock"))
+	plan, err := NewCodexAdapter(provider).PlanFreshDaemon(PlanRequest{Handle: "codex", LaunchNonce: nonce, ProjectRoot: fixture.project, SessionRoot: fixture.session, Cwd: fixture.cwd, AMQExecutable: fixture.amq, ResumePolicy: ResumeEnabled, CommittedArgs: committedArgs}, filepath.Join(fixture.cwd, "daemon.sock"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -497,7 +609,11 @@ func seedCodexDaemonTicket(t *testing.T, fixture executionFixture, nonce string,
 	if err := WriteConversation(fixture.root, lease, ConversationRecord{Version: ConversationVersion, Handle: "codex", State: CapturePending, ProviderVersion: CodexDaemonMinimumVersion, LaunchNonce: nonce}); err != nil {
 		t.Fatal(err)
 	}
-	return ticket, ExecutionEnvelope{Cwd: fixture.cwd, AMQExecutable: fixture.amq, ProviderExecutable: provider, TargetArgv: plan.Argv}
+	return ticket, ExecutionEnvelope{Cwd: fixture.cwd, AMQExecutable: fixture.amq, ProviderExecutable: provider, TargetArgv: plan.Argv, Environment: executionTestIdentity(fixture.session, fixture.project, plan.Handle)}
+}
+
+func executionTestIdentity(session, project, handle string) []string {
+	return []string{"AM_ROOT=" + session, "AM_BASE_ROOT=" + project, "AM_SESSION=", "AM_ME=" + handle, "AM_ROOT_ID=root", "AM_BASE_ROOT_ID=base"}
 }
 
 func TestPrepareCursorFailsClosedOnTamperedAcquisitionEvidence(t *testing.T) {
@@ -617,6 +733,50 @@ func TestRecordCodexNotifyFindsRolloutUnderGlobSyntaxHome(t *testing.T) {
 	}
 }
 
+func TestPrepareCodexCaptureArgvFailureRecordsSpawnFailure(t *testing.T) {
+	fixture := newExecutionFixture(t)
+	nonce := "98989898-9898-4989-8989-989898989899"
+	notify, err := codexNotifyOverride(PlanRequest{AMQExecutable: fixture.amq, SessionRoot: fixture.session, Handle: "codex", LaunchNonce: nonce})
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv, identity := codexIdentitySlots([]string{fixture.provider, "-c", notify})
+	ticket, err := NewExecutionTicket(ExecutionTicketRequest{
+		Handle: "codex", LaunchNonce: nonce, Mode: AdapterModeCapture, Provider: CodexProvider,
+		ProviderVersion: codexCaptureMinimumVersion, Backend: CommandsBackendName, Profile: CommandsProfile().Identity(),
+		ProjectRoot: fixture.project, SessionRoot: fixture.session,
+		Cwd: fixture.cwd, ProviderExecutable: fixture.provider, AMQExecutable: fixture.amq,
+		TargetArgv: argv, DynamicArgv: identity, State: ExecutionPending,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := AcquireLease(fixture.root, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("codex"); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteExecutionTicket(fixture.root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = PrepareExecution(fixture.root, "codex", nonce, ExecutionEnvelope{
+		Cwd: fixture.cwd, AMQExecutable: fixture.amq, ProviderExecutable: fixture.provider,
+		TargetArgv: ticket.TargetArgv,
+	})
+	if !IsArgvResolutionError(err) {
+		t.Fatalf("missing identity environment error = %v", err)
+	}
+	loaded, loadErr := LoadExecutionTicket(fixture.root, "codex")
+	if loadErr != nil || loaded.State != ExecutionPending || loaded.Reason != "spawn_failed" || loaded.ProviderProcess != nil {
+		t.Fatalf("capture argv failure ticket = %#v, %v", loaded, loadErr)
+	}
+}
+
 func seedPendingCodexNotifyExecution(t *testing.T, fixture executionFixture, nonce string) ExecutionTicket {
 	t.Helper()
 	notify, err := codexNotifyOverride(PlanRequest{
@@ -655,6 +815,7 @@ func seedPendingCodexNotifyExecution(t *testing.T, fixture executionFixture, non
 	}
 	ticket, err = PrepareExecution(fixture.root, "codex", nonce, ExecutionEnvelope{
 		Cwd: fixture.cwd, AMQExecutable: fixture.amq, ProviderExecutable: fixture.provider, TargetArgv: ticket.TargetArgv,
+		Environment: executionTestIdentity(fixture.session, fixture.project, "codex"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -700,6 +861,85 @@ func newExecutionFixture(t *testing.T) executionFixture {
 	}
 	t.Cleanup(func() { _ = root.Close() })
 	return executionFixture{project: project, session: session, cwd: cwd, provider: provider, amq: amq, injector: injector, root: root}
+}
+
+// Regression: a second argv/exec failure on an already
+// recorded mint generation is an idempotent no-op, not a state-CAS error.
+func TestMintFailExecutionArgvIsIdempotent(t *testing.T) {
+	fixture := newExecutionFixture(t)
+	nonce := "34343434-3434-4343-8343-343434343434"
+	lease, err := AcquireLease(fixture.root, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("claude"); err != nil {
+		t.Fatal(err)
+	}
+	ticket := mustExecutionTicket(t, fixture, nonce)
+	if err := WriteExecutionTicket(fixture.root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteConversation(fixture.root, lease, ConversationRecord{Version: ConversationVersion, Handle: "claude", State: CapturePending, LaunchNonce: nonce}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := compareAndSwapExecutionTicket(fixture.root, lease, "claude", ExecutionPending, ExecutionSpawnAttempted, "spawn_attempted", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := compareAndSwapExecutionTicket(fixture.root, lease, "claude", ExecutionSpawnAttempted, ExecutionAcknowledged, "child_spawn_acknowledged", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	resolveErr := errors.New("provider argv unresolved")
+	if err := FailExecutionArgv(fixture.root, "claude", nonce, resolveErr); err != nil {
+		t.Fatalf("first argv failure record: %v", err)
+	}
+	first, err := LoadExecutionTicket(fixture.root, "claude")
+	if err != nil || first.State != ExecutionSpawnAttempted || first.Reason != "spawn_failed" {
+		t.Fatalf("first record = %+v, %v", first, err)
+	}
+	// Second failure on the same generation must be a no-op.
+	if err := FailExecutionArgv(fixture.root, "claude", nonce, resolveErr); err != nil {
+		t.Fatalf("second argv failure record was not idempotent: %v", err)
+	}
+	second, err := LoadExecutionTicket(fixture.root, "claude")
+	if err != nil || !reflect.DeepEqual(first, second) {
+		t.Fatalf("idempotent record changed the ticket: first=%+v second=%+v, %v", first, second, err)
+	}
+}
+
+// Regression: a partial spawn-failure record must not surface as a clean
+// argv-typed error (which the CLI maps to exit 1). It is action-required.
+func TestRecordPrepareArgvFailureIsNotArgvTypedOnRecordFailure(t *testing.T) {
+	fixture := newExecutionFixture(t)
+	nonce := "45454545-4545-4545-8545-454545454545"
+	lease, err := AcquireLease(fixture.root, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("claude"); err != nil {
+		t.Fatal(err)
+	}
+	ticket := mustExecutionTicket(t, fixture, nonce)
+	if err := WriteExecutionTicket(fixture.root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	// spawn_attempted with a non-spawn_failed reason makes the revert refuse,
+	// so failExecutionArgv returns the argv error joined with the record error.
+	if _, err := compareAndSwapExecutionTicket(fixture.root, lease, "claude", ExecutionPending, ExecutionSpawnAttempted, "spawn_attempted", nil); err != nil {
+		t.Fatal(err)
+	}
+	err = recordPrepareArgvFailure(fixture.root, lease, ticket, errors.New("provider argv unresolved"))
+	if err == nil {
+		t.Fatal("record failure returned nil")
+	}
+	if IsArgvResolutionError(err) {
+		t.Fatalf("record failure is argv-typed, CLI would exit 1: %v", err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func mustExecutionTicket(t *testing.T, fixture executionFixture, nonce string) ExecutionTicket {
@@ -807,9 +1047,10 @@ func TestAgyResumeExecutionAcknowledgesReadyConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 	ticket, err := PrepareExecution(fixture.root, "agy", nonce, envelope)
-	if err != nil || ticket.State != ExecutionAcknowledged || ticket.ProviderProcess == nil {
+	if err != nil || ticket.State != ExecutionAcknowledged || ticket.ExecutionProcess == nil || ticket.LauncherExecutableIdentity == "" || ticket.ProviderProcess == nil {
 		t.Fatalf("agy resume ticket = %#v, %v", ticket, err)
 	}
+	acknowledged := ticket
 	afterAcknowledge, err := os.ReadFile(recordPath)
 	if err != nil || !bytes.Equal(afterAcknowledge, before) {
 		t.Fatalf("ordinary agy resume rewrote its older ready record: %v", err)
@@ -818,12 +1059,26 @@ func TestAgyResumeExecutionAcknowledgesReadyConversation(t *testing.T) {
 		t.Fatalf("revert agy resume exec failure: %v", err)
 	}
 	ticket, err = LoadExecutionTicket(fixture.root, "agy")
-	if err != nil || ticket.State != ExecutionPending || ticket.ProviderProcess != nil {
+	if err != nil || ticket.State != ExecutionSpawnAttempted || ticket.Reason != "spawn_failed" ||
+		ticket.ExecutionProcess == nil || *ticket.ExecutionProcess != *acknowledged.ExecutionProcess ||
+		ticket.LauncherExecutableIdentity != acknowledged.LauncherExecutableIdentity ||
+		ticket.ProviderProcess == nil || *ticket.ProviderProcess != *acknowledged.ProviderProcess {
 		t.Fatalf("reverted agy resume ticket = %#v, %v", ticket, err)
 	}
 	afterRevert, err := os.ReadFile(recordPath)
 	if err != nil || !bytes.Equal(afterRevert, before) {
 		t.Fatalf("agy exec-failure revert rewrote its older ready record: %v", err)
+	}
+	outcome := ReconcileResult{
+		Outcome:         OutcomeCreated,
+		Backend:         ticket.Backend,
+		Agents:          []AgentReconcileResult{{Handle: "agy", ConversationDisposition: DispositionFresh}},
+		ExecutionReport: &ExecutionReport{Seats: []ExecutionSeat{{Handle: "agy", Nonce: nonce}}},
+	}
+	ReportExecutionOutcomes(context.Background(), fixture.root, &outcome, 50*time.Millisecond)
+	if outcome.AggregateCode != 6 || outcome.Agents[0].Code != 6 || outcome.Agents[0].Reason != "execution_unconfirmed" ||
+		outcome.Agents[0].ConversationDisposition != DispositionDegraded {
+		t.Fatalf("reverted agy resume execution outcome = %+v aggregate=%d", outcome.Agents[0], outcome.AggregateCode)
 	}
 }
 

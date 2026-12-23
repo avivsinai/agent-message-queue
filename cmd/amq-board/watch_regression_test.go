@@ -126,6 +126,28 @@ func TestPendingAcquisitionSuppressesReadinessOnHeldPreMergeSnapshot(t *testing.
 	}
 }
 
+// Review of 2677: frequent acquisitions skip idle floors, so their retained
+// freed heap still needs a periodic return to the operating system.
+func TestBusyPassesReleaseMemoryAfterFiveMinutes(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	last := time.Time{}
+	var releases []time.Time
+	for _, elapsed := range []time.Duration{0, time.Minute, 4 * time.Minute, 5 * time.Minute, 9 * time.Minute} {
+		now := start.Add(elapsed)
+		last = releaseWatchMemory(now, last, true, func() { releases = append(releases, now) })
+	}
+	want := []time.Time{start, start.Add(5 * time.Minute)}
+	if !slices.Equal(releases, want) {
+		t.Fatalf("busy release times = %v, want %v", releases, want)
+	}
+	idle := start.Add(9 * time.Minute)
+	releaseWatchMemory(idle, last, false, func() { releases = append(releases, idle) })
+	if got := releases[len(releases)-1]; !got.Equal(idle) {
+		t.Fatalf("idle floor did not release memory: %v", releases)
+	}
+}
+
 func TestFloorReacquiresAfterGapAndRetriesNextMinute(t *testing.T) {
 	t.Parallel()
 	s, state := newWatchFixture(t, nil)

@@ -214,7 +214,7 @@ func ownerActionPath(dir, actionID string) string {
 
 func ownerActionFingerprint(q AnswerRequest) (string, error) {
 	switch q.Action {
-	case ActionChangeModel:
+	case ActionChangeModel, ActionChangeModelExecute:
 		return modelChangeFingerprint(q), nil
 	case ActionRemoveCoder:
 		return coderRemovalFingerprint(q), nil
@@ -230,6 +230,15 @@ func ownerActionFingerprint(q AnswerRequest) (string, error) {
 	default:
 		return "", fmt.Errorf("owner action %q has no fingerprint schema", q.Action)
 	}
+}
+
+// ReadOwnerAction reads one owner action by id for an owner-terminal resume.
+// Callers still authenticate the request fingerprint before any mutation.
+func (s Store) ReadOwnerAction(actionID string) (OwnerActionRecord, bool, error) {
+	if !validOwnerActionID(actionID) {
+		return OwnerActionRecord{}, false, errors.New("invalid owner action id")
+	}
+	return s.readOwnerAction(actionID)
 }
 
 // LookupOwnerAction examines the durable journal without reserving a new
@@ -274,6 +283,9 @@ func (s Store) ReserveOwnerAction(q AnswerRequest, state string) (OwnerActionRec
 	}
 	fingerprint, _ := ownerActionFingerprint(q)
 	record = OwnerActionRecord{Version: ownerActionRecordVersion, ActionID: q.ActionID, Fingerprint: fingerprint, State: state}
+	if q.Action == ActionChangeModelExecute {
+		record.Payload = json.RawMessage(q.Payload)
+	}
 	if err := s.writeOwnerAction(record); err != nil {
 		return OwnerActionRecord{}, false, fmt.Errorf("reserve owner action: %w", err)
 	}

@@ -38,7 +38,7 @@ func TestExplicitLaunchRecoversRetainedSeats(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRetainedFleet(t, tc.dead, tc.fault)
-			_, _, _, proceed, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
+			_, _, _, proceed, err := chooseReconcileBackend(&f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
 			if proceed || err != nil {
 				t.Fatalf("proceed %v, error %v", proceed, err)
 			}
@@ -82,7 +82,7 @@ func TestRecoveryAfterNeighborExits(t *testing.T) {
 			run := func() ReconcileResult {
 				t.Helper()
 				result := ReconcileResult{Agents: slices.Clone(f.result.Agents), SemanticDigest: f.result.SemanticDigest}
-				_, _, _, _, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, false, true, &result, new(bool))
+				_, _, _, _, err := chooseReconcileBackend(&f.req, f.lease, f.agents, f.binding, true, false, true, &result, new(bool))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -174,7 +174,7 @@ func TestHealthyUnknownLayoutIgnoresRecoveryOptIn(t *testing.T) {
 	for _, on := range []bool{false, true} {
 		f.req.Config.RecoverExitedSeats = on
 		r := ReconcileResult{Agents: slices.Clone(f.result.Agents)}
-		_, _, _, _, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, false, true, &r, new(bool))
+		_, _, _, _, err := chooseReconcileBackend(&f.req, f.lease, f.agents, f.binding, true, false, true, &r, new(bool))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -493,7 +493,7 @@ func TestRecoveryRefusesUnprovenProviderBeforeRespawn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, _, _, proceed, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
+			_, _, _, proceed, err := chooseReconcileBackend(&f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
 			if proceed || err != nil {
 				t.Fatalf("proceed %v, error %v", proceed, err)
 			}
@@ -519,7 +519,7 @@ func TestRecoveryDeadUnprovenNeighborDoesNotBlockPi(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, proceed, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
+	_, _, _, proceed, err := chooseReconcileBackend(&f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
 	if proceed || err != nil {
 		t.Fatalf("proceed %v, error %v", proceed, err)
 	}
@@ -544,7 +544,7 @@ func TestRecoveryNoTurnSeatNamesSeatReplace(t *testing.T) {
 	f.agents = f.agents[1:]
 	f.result.Agents[0].ConversationDisposition = DispositionFreshAfterStale
 	f.result.Agents[0].Reason = ReasonStaleConversation
-	_, _, _, proceed, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
+	_, _, _, proceed, err := chooseReconcileBackend(&f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
 	if proceed || err != nil {
 		t.Fatalf("proceed %v, error %v", proceed, err)
 	}
@@ -570,7 +570,7 @@ func TestUnprovenOutstandingAttemptDoesNotOfferSeatReplace(t *testing.T) {
 	if err := writeExecutionTicket(f.req.Root, f.lease, ticket, false); err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, proceed, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
+	_, _, _, proceed, err := chooseReconcileBackend(&f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
 	if proceed || err != nil {
 		t.Fatalf("proceed %v, error %v", proceed, err)
 	}
@@ -597,7 +597,7 @@ func TestUnprovenLiveOutstandingAttemptDoesNotOfferSeatReplace(t *testing.T) {
 	f.panes["%0"].dead = false
 	f.panes["%0"].deadTime = ""
 	f.panes["%0"].generation = ticket.LaunchNonce
-	_, _, _, proceed, err := chooseReconcileBackend(f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
+	_, _, _, proceed, err := chooseReconcileBackend(&f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
 	if proceed || err != nil {
 		t.Fatalf("proceed %v, error %v", proceed, err)
 	}

@@ -3,6 +3,7 @@ package cli
 import (
 	"flag"
 	"os"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
@@ -16,9 +17,9 @@ func runInstructionImport(args []string) error {
 	expectSHA256 := fs.String("expect-sha256", "", "SHA-256 of the exact bundle")
 	dryRun := fs.Bool("dry-run", false, "Validate and print the import plan without writing")
 	usage := usageWithFlags(fs, "amq instruction import --from FILE --expect-sha256 <digest> [--dry-run] --json [options]",
-		"Validate or import inert owner history into the base root.",
-		"The owner terminal and exact bundle digest are required. Imported records remain unverified history.",
-		"Without --dry-run, canonical records commit before their aliases. Rerun the same bundle after an interrupted import.")
+		"Validate or import owner history and standing orders into the base root.",
+		"The owner terminal and exact bundle digest are required. Imported owner records remain unverified history; active standing orders are advisory.",
+		"Without --dry-run, canonical records commit before their aliases and targeted passive notices. Rerun the same bundle after an interrupted import.")
 	if handled, err := parseFlagsAllowPositionals(fs, args, usage); err != nil || handled {
 		return err
 	}
@@ -55,10 +56,24 @@ func runInstructionImport(args []string) error {
 	if err := validateKnownHandlesDeliveryRoot(root, common.Strict, common.Me); err != nil {
 		return err
 	}
-	plan, err := instruction.PlanImport(root, bundle)
+	importStamp, err := displayid.ImportTime(root, *expectSHA256)
 	if err != nil {
 		return err
 	}
+	plan, err := instruction.PlanImportAt(root, bundle, importStamp)
+	if err != nil {
+		return err
+	}
+	notices, err := planStandingOrderNotices(rootPath, plan, bundle)
+	if err != nil {
+		return err
+	}
+	if *dryRun {
+		for _, notice := range notices {
+			plan.Records[notice.recordIndex].NoticeCount++
+		}
+	}
+	sentNotices := 0
 	if !*dryRun {
 		assignments, err := instruction.ImportAssignments(plan)
 		if err != nil {
@@ -68,20 +83,50 @@ func runInstructionImport(args []string) error {
 		if err != nil {
 			return err
 		}
-		defer admission.Release()
-		if err := displayid.Reserve(root, *expectSHA256, assignments); err != nil {
+		release := func() {
+			if admission != nil {
+				admission.Release()
+				admission = nil
+			}
+		}
+		defer release()
+		observed := instruction.ImportObservedMaxima(plan)
+		if err := displayid.Reserve(root, *expectSHA256, assignments, observed, importStamp); err != nil {
 			return ActionRequiredError("reserve owner-history import: %v", err)
 		}
 		if err := instruction.CommitImport(root, plan); err != nil {
 			return ActionRequiredError("commit owner-history records; rerun the same bundle to resume: %v", err)
 		}
-		if err := displayid.ImportBatch(root, *expectSHA256, assignments); err != nil {
+		for _, record := range plan.Records {
+			if record.RecordKind == instruction.TypeStandingOrder && record.Disposition != "source_only" {
+				if _, err := readStandingOrders(rootPath, common.Me, "", time.Now(), true); err != nil {
+					return ActionRequiredError("refresh standing-order history; rerun the same bundle to resume: %v", err)
+				}
+				break
+			}
+		}
+		if err := displayid.ImportBatch(root, *expectSHA256, assignments, observed); err != nil {
 			return ActionRequiredError("commit owner-history aliases; rerun the same bundle to resume: %v", err)
+		}
+		release()
+		sent, err := deliverStandingOrderNotices(rootPath, plan, bundle, "withdraw")
+		sentNotices += sent
+		if err != nil {
+			return ActionRequiredError("deliver standing-order withdrawals; rerun the same bundle to resume: %v", err)
+		}
+		sent, err = deliverStandingOrderNotices(rootPath, plan, bundle, "add")
+		sentNotices += sent
+		if err != nil {
+			return ActionRequiredError("deliver standing orders; rerun the same bundle to resume: %v", err)
 		}
 	}
 	resultSchema := "amq/owner-history-import-result/v1"
 	if *dryRun {
 		resultSchema = "amq/owner-history-import-plan/v1"
+	}
+	noticeCount := sentNotices
+	if *dryRun {
+		noticeCount = len(notices)
 	}
 	result := struct {
 		Schema  string                         `json:"schema"`
@@ -91,7 +136,7 @@ func runInstructionImport(args []string) error {
 		Records []instruction.ImportPlanRecord `json:"records"`
 	}{
 		Schema: resultSchema, DryRun: *dryRun, Source: bundle.Source,
-		Counts:  map[string]int{"records": len(bundle.Records), "created": plan.Created, "skipped": plan.Skipped},
+		Counts:  map[string]int{"records": len(bundle.Records), "created": plan.Created, "skipped": plan.Skipped, "source_only": plan.SourceOnly, "notices": noticeCount},
 		Records: plan.Records,
 	}
 	return writeJSON(os.Stdout, result)

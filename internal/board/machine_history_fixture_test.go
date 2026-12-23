@@ -14,7 +14,23 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
+
+func machineHistoryFixturePass(t *testing.T) *edge.HistoryPass {
+	t.Helper()
+	data, err := os.ReadFile("testdata/usage-history-journal.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var journal struct {
+		History *edge.HistoryPass `json:"history"`
+	}
+	if err := json.Unmarshal(data, &journal); err != nil {
+		t.Fatal(err)
+	}
+	return journal.History
+}
 
 func machineHistoryFixture(t *testing.T) usage.HistoryViewSnapshot {
 	t.Helper()
@@ -26,6 +42,7 @@ func machineHistoryFixture(t *testing.T) usage.HistoryViewSnapshot {
 	if err != nil {
 		t.Fatal(err)
 	}
+	view.Pass = machineHistoryFixturePass(t)
 	return view
 }
 
@@ -172,7 +189,7 @@ func TestLiveHistoryWindowSeparatesCachedPages(t *testing.T) {
 	calls := 0
 	live := &Live{Ctx: context.Background(), Now: func() time.Time { return at }, Logf: func(string, ...any) {},
 		Load:       func() (FileConfig, []string) { return FileConfig{}, nil },
-		Build:      func(context.Context, FileConfig, bool) Model { calls++; return model },
+		Build:      func(context.Context, FileConfig) Model { calls++; return model },
 		ReadyBytes: func(context.Context, Config, uint64, int64) bool { return true },
 	}
 	live.ReadRequests()

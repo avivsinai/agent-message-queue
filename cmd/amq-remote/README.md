@@ -191,7 +191,7 @@ Each adapter has a unique `target` (the id you pass to `inspect` and
 
 | Kind | Required `config` | What `inspect` advertises on this tree |
 | --- | --- | --- |
-| `claude` | `pid` (Claude Code process id). Optional `home` overrides the Claude home directory. Dialogs reach Buzz through the PermissionRequest hook (see [Approvals from the Buzz channel](#approvals-from-the-buzz-channel)). | `Inspect` and `Submit` over the session's cross-session socket. Submit evidence is `submitted`, so a relay share for Claude sets `min_evidence` `submitted`. `CancelRequest` and `Steer` are false. Unsupported on Windows. See [Claude Code](#claude-code). |
+| `claude` | `pid` (Claude Code process id). Optional `home` overrides the Claude home directory. Dialogs reach Buzz through the PermissionRequest hook (see [Claude Code approval hook](#claude-code-approval-hook)). | `Inspect` and `Submit` over the session's cross-session socket. Submit evidence is `submitted`, so a relay share for Claude sets `min_evidence` `submitted`. `CancelRequest` and `Steer` are false. Unsupported on Windows. See [Claude Code](#claude-code). |
 | `codex` | `socket` and `thread`. | `Inspect`, `Submit`, and `CancelRequest`. `Steer` is false. |
 | `pi` | `handle`; optional `upgrade_hint`, the remedy shown when the live bridge is too old and publishes none. The pi-bridge extension directory for that handle, `agents/<handle>/extensions/pi-bridge/` under the root, must already exist. | `Inspect` and `Submit`. `CancelRequest` only while the live bridge advertises `bridge_revision` 5 or higher. Submit evidence is `submitted`. |
 | `acp` | `handle`: the `AM_ME` of a running `amq-acp host`, whose directory `agents/<handle>/extensions/acp-host/` under the root must already exist. | `Inspect` and `Submit` over the host's bridge seam (protocol `amq:acp-host:v1`). `CancelRequest`: `amq-remote cancel` or `/cancel` stops the request's ACP turn, or keeps a request that has not run from running. Submit evidence is `submitted`, so a relay share sets `min_evidence` `submitted`. See [the acp-host wire](../../docs/pi-bridge-protocol.md#the-acp-host-wire). |
@@ -219,7 +219,7 @@ adapters that attached, writes `refusals.json`, and prints the refusal.
     },
     {
       "kind": "pi",
-      "target": "pi-1",
+      "target": "pi:pi-agent",
       "config": {"handle": "pi-agent"}
     },
     {
@@ -296,7 +296,7 @@ picks up a renewal without a restart. The first body
 is refused until `serve` restarts or the share is removed and added again.
 A lost connection reconnects with backoff. Local IPC and AMQ delivery keep
 working while the relay is down. The authentication, reconnect, and DM
-surface rules are in [the relay connection reference](../../docs/amq-remote-relay.md).
+surface rules are in [Relay connection rules](#relay-connection-rules).
 
 A running `serve` follows the relay block. When the manifest bytes change,
 it applies the shares as a restart would:
@@ -320,6 +320,61 @@ that.
 Treat a body key and its tags as one credential: to revoke it, remove the
 owner's relay membership or ban the body key on the relay. A socket that is
 already open stays open until it reconnects.
+
+### Relay connection rules
+
+`amq-remote serve` connects to a Buzz relay for each share in the manifest's
+`relay` block.
+
+#### Authentication
+
+`serve` keeps one connection per share. It answers the relay's NIP-42
+challenge with a kind 22242 event signed by the body key, carrying exactly
+one enrolled NIP-OA tag: the owner's kind 1059 grant. The connection counts
+as authenticated only after the relay's positive OK for that event. On each
+connect, and every minute while connected, `serve` re-reads the enrolled
+generation, so a renewal is picked up. The connection closes at the grant's
+signed expiry. An enrolled owner that differs from `owner_pubkey` stops
+authentication. A lost connection reconnects with backoff of 1 to 30
+seconds.
+
+At NIP-42 AUTH, a Buzz relay verifies the owner signature on the NIP-OA tag
+and refuses self-attestation. A relay may also refuse a grant whose
+`created_at` bounds have passed; a relay that does not check them accepts a
+signed grant until the owner or the body key is removed from the relay. No
+relay checks `kind=` conditions at connection admission, so `amq-remote`
+enforces the per-kind limit itself.
+
+#### Owner DM surface
+
+The DM surface opens only when the relay's own key signs the channel's
+NIP-29 membership (kind 39002) as exactly the owner and the body, and its
+metadata (kind 39000) as private and of type `dm`. `serve` reads the
+membership and the native session again every minute and closes the surface
+on the first read that no longer verifies. These are stored relay snapshots,
+not a read of current membership, so a change can show late; no bound on the
+delay is claimed.
+
+The body signs a kind 9 or 40003 event only when the enrolled generation has
+the owner's grant for that kind. It attaches that grant as the event's
+NIP-OA tag. The relay does not enforce these grants; `serve` does, and it
+checks them again before it sends owed output. Each owner event is claimed
+once and its outcome recorded, so a redelivered DM never runs again, even
+after a busy rejection. Output owed from an earlier channel or body is kept,
+never redirected.
+
+#### Owed output
+
+A relay refusal of a DM output describes one attempt, so the output stays
+owed and is retried with a backoff of 30 seconds, doubling to 10 minutes.
+Order is kept per request: while a request's earlier output is owed, its
+later outputs wait; other requests' outputs still go out. `doctor` reports
+each refused output under `publication_refused`.
+
+#### Activity frames
+
+Codex deltas for one item are merged into one kind 24200 frame per 100 ms,
+so a fast stream stays well under the 100 frames per second cap.
 
 ### Strict share in one owner step
 
@@ -468,8 +523,7 @@ The surface opens only while the relay shows the channel as a private DM
 whose members are exactly the owner and the body, and closes when that no
 longer holds; a membership change can show late. A redelivered DM never runs
 again, even after a busy rejection; the busy row says to send the message
-again. The exact checks are in [the relay
-connection reference](../../docs/amq-remote-relay.md#owner-dm-surface).
+again. The exact checks are in [Owner DM surface](#owner-dm-surface).
 
 Privacy: Buzz DM content is not end-to-end encrypted. The relay operator can
 read the prompts and the result rows. Do not share a session whose prompts or
@@ -685,8 +739,11 @@ exits 6 with the state and the command to start it.
 
 - macOS: the launchd user agent
   `~/Library/LaunchAgents/io.github.avivsinai.amq-remote.plist`, logging to
-  `ROOT/extensions/remote/up.log` (see [Endpoint log](#endpoint-log)). Over SSH, with no login session to start it
-  in, install writes it and it starts at the next login.
+  `ROOT/extensions/remote/up.log` (see [Endpoint log](#endpoint-log)). The
+  Homebrew install associates it with the signed `AMQ.app` for the Login Items
+  label. An older unit becomes stale after this change; run `amq-remote
+  service install` again to refresh the label. Over SSH, with no login session
+  to start it in, install writes it and it starts at the next login.
 - Linux: the systemd user unit
   `$XDG_CONFIG_HOME/systemd/user/amq-remote.service` (default `~/.config`),
   logging to the journal (`journalctl --user -u amq-remote`). A user unit
@@ -884,6 +941,26 @@ then arrives as an AMQ message from `buzz`, and the handle's `amq reply` is the
 answer; a `kind: status` reply is progress. No endpoint, hook, or wake is
 needed; noticing the message is the handle owner's business. A session that
 is not on AMQ is refused and pointed at `--native`.
+
+A committed-declaration `amq launch`, `amq launch --session <name> --resume-only`, reboot resume, or
+board New team Start creates a mailbox binding for each live successful seat
+that lacks one when the machine has an enrolled machine-agent credential. Launch
+never changes a binding whose session process is proven live. It replaces an
+ended one under the same name. When it cannot tell, it keeps the binding only
+for the same conversation. A seat with an `unsupported` conversation disposition
+is not linked. Without that
+credential, these paths write no binding or Buzz roster entry. An explicit
+`/amq-remote off` stays off across later launches; an explicit `attach --self`
+can attach the session again.
+
+A launch-written binding carries owner messages, replies, and supported
+approval dialogs. Reporting `linked` means the binding is written; messages flow
+while `amq-remote serve` runs. It records the proven live seat process holder
+for end detection; session mirroring works after `mirror on` because the mirror
+finds the record through the proven holder or the Pi bridge. Run
+`amq-remote attach --self` when launch reports `unavailable` (because it cannot
+prove a live seat process holder, in which case launch writes no binding) or
+when the mirror has no record for the session.
 
 The answer is posted once, as one signed event. When the relay does not
 confirm the post (outcome unknown), `amq-remote serve` sends the same event
@@ -1366,8 +1443,10 @@ amq-remote agy uninstall-prompt-hook   # removes only that AMQ plugin
 amq-remote agy prompt-hook             # the receiver the plugin runs
 ```
 
-Capture supports macOS only; installation refuses other platforms. The
-explicit command writes the Agent Plugins 1.1.0 manifest and `hooks.json`
+Capture supports macOS only; installation and `amq instruction configure
+--enable` refuse other platforms. The agy service controls plugin-loading
+flags, so some accounts do not load this plugin. Do not set those service flags
+yourself. The explicit command writes the Agent Plugins 1.1.0 manifest and `hooks.json`
 under `~/.gemini/config/plugins/amq-owner` in agy's configuration folder.
 The portable `UserPromptSubmit` handler runs `./amq-owner-hook` from the
 plugin root. The wrapper requires POSIX `/bin/sh` and executes the stable
@@ -1381,44 +1460,22 @@ owner and the payload's conversation is that seat's current, certain agy
 binding. OSC relay mode (`AGY_CLI_OSC7501=on`) is refused with a reason; use a
 direct launch without that setting. Capture remains subject to the explicit
 `amq instruction configure` consent and exact binding described in
-`docs/owner-instructions.md`. Installation never changes repository plugins,
-launch declarations, or setup digests. Doctor probes an installed receiver;
-a missing-plugin note appears only when an enabled agy capture binding opts
-in. Before downgrading to an `amq-remote` without the `agy` subcommand, run
+`docs/owner-instructions.md`. The receiver emits one reason line without the
+prompt on failure. In agy 1.6.3, background and subagent results did not fire
+the hook. Text injected by another terminal program is indistinguishable from
+owner typing; AMQ refuses only its own recognized wake and injection lines.
+A queued prompt is captured once when agy submits it, and a continuation after
+a Stop hook is not captured. Installation never changes repository plugins,
+launch declarations, or setup digests. Doctor probes an installed receiver,
+reports service-controlled plugin-loading uncertainty, and shows an enabled
+conversation that differs from the current binding. A missing-plugin note
+appears only when an enabled agy capture binding opts in. Before downgrading to an `amq-remote` without the `agy` subcommand, run
 the uninstall command while the newer binary is still installed.
 
-### Approvals from the Buzz channel
+### Claude Code approval hook
 
-Every dialog a connected session raises in its terminal also shows in the
-session's Buzz channel: a command, a file edit, a network or permission
-grant, an MCP call, a question. The message carries the dialog text and its
-options as the harness shows them, so the owner reads what the terminal
-shows. ✅ takes the narrowest typed approval: one action, else this turn,
-else this session. A typed always choice needs its numbered reply. A dialog
-whose options all lack a scope, including one an older seam opened, keeps ✅
-and `yes` at option 1. ❌ takes the deny option; a reply `1`, `2`, ... takes
-that option, `yes` and `no` work as ✅ and ❌, a typed approval with only
-always and deny accepts only a number as an approval, and a dialog that asks
-for text takes any reply. The first answer
-wins, in Buzz or in the terminal, and
-the message is edited with the outcome. A Claude Code question with one
-single-select question shows its choices; a reply with ASCII digits and an
-optional trailing dot picks that number. Other text is the answer only when
-the dialog accepts free text. An unreadable unrelated owner-question record
-does not intercept a dialog thread reply. Expired unreadable question records
-are pruned by file time. A question with more than one part, a multi-select
-question and a plan approval show their text and are answered in the terminal.
-
-Once the Claude hook is installed, every Claude Code session on the machine
-(terminal, desktop app Code tab, IDE) mirrors its dialogs to Buzz, with or
-without `/amq-remote`, each in its own channel. The first dialog of a session
-that is not connected binds it as `attach --self` does: the mailbox binding
-of an AMQ session (`AM_ROOT` and `AM_ME` set), whose channel then reaches its
-inbox, else the native binding of `--native`, whose channel takes messages
-once `/amq-remote --native` runs in the session. The machine agent makes the
-channel as for any session. `/amq-remote off` stops this for that session
-until `/amq-remote` connects it again.
-Install it once:
+Install or remove the Claude Code `PermissionRequest` hook once (see
+[Approvals from Buzz](#approvals-from-buzz) for answer and binding rules):
 
 ```text
 amq-remote claude install-approval-hook     # adds a PermissionRequest hook to ~/.claude/settings.json
@@ -1589,5 +1646,228 @@ that attaches again under the same name (a restart) is in the mode it was in.
 Codex needs no hook: Codex approvals reach Buzz only for a session on the
 Codex app-server (`codex app-server daemon start`, then `codex --remote
 unix://`), and a plain `codex` TUI session answers them in the terminal. Managed Codex seats use a running shared daemon without any Codex setting. A hook
-never blocks a dialog it cannot show: the terminal decides. [Approvals from Buzz](../../docs/amq-remote-approvals.md)
-describes the request, answer and resolution files.
+never blocks a dialog it cannot show: the terminal decides. [Approvals from Buzz](#approvals-from-buzz)
+below describes the request, answer and resolution files.
+
+## Approvals from Buzz
+
+Every dialog a Claude Code session raises in its terminal also appears in
+Buzz, and the owner answers it there or in the terminal. For Codex this holds
+for a session on the Codex app-server. pi shows its prompts in Buzz with
+"answer in the terminal"; a pi extension's own prompt can take the owner's
+answer. An `amq-acp host` agent shows each permission
+request with every option the agent offered.
+
+### One-time setup
+
+The owner uses the Buzz app to read and write. One machine agent per
+machine runs inside `amq-remote serve` with an owner-signed grant.
+
+1. `brew install avivsinai/tap/amq`.
+2. Run `amq-remote machine request > request.txt` to make the grant request.
+3. In the owner's own terminal, sign the request:
+   `amq-owner-sign --machine request.txt --out grant.json --relay <wss-url>`.
+   Only the owner runs `amq-owner-sign`.
+4. Enroll `amq-remote machine enroll --grant grant.json`; then run
+   `amq-remote service install` to keep the machine agent running.
+5. Run `amq-remote claude install-approval-hook` for Claude Code.
+
+That is all a Claude desktop-app user needs. Every Claude Code session on the
+machine (terminal, desktop app Code tab, IDE) then mirrors its dialogs to
+Buzz, with no `/amq-remote`. Each session posts in its own channel, as a
+connected session does. A session that was
+never connected gets its channel at its first dialog: the hook binds the
+session as `/amq-remote` does, and the machine agent makes its channel,
+named like the session, and archives it when the session ends. An AMQ
+session (`AM_ROOT` and `AM_ME` set) gets its own binding (the mailbox one
+`/amq-remote` writes), so a message in the channel reaches its AMQ inbox. Any other session (the desktop app, a
+plain terminal) gets the native binding of `attach --self --native`, named
+`claude · <project> @ <machine>`; a message there is not submitted until
+`/amq-remote --native` runs in the session. A later `/amq-remote` keeps the
+same binding and channel. `/amq-remote off` stops it for that session's
+process: the hook connects that process again only after `/amq-remote`; a
+new Claude session is connected as usual. A binding that the session's
+Claude process holds keeps serving it after `/clear`, as attach wrote it.
+`amq-remote claude uninstall-approval-hook` removes the hook.
+
+### The Buzz message
+
+The agent posts each dialog once:
+
+```text
+claude · myrepo wants to run Bash:
+$ go test ./...
+(Run tests)
+in ~/myrepo
+
+1. Allow once
+2. Allow this session: Bash(go test:*)
+3. Deny
+
+React ✅ = 1, ❌ = Deny, or reply a number / yes / no.
+```
+
+The first line names the session that asks and the tool. The body is the
+dialog text as the harness shows it: the command, diff, URL or MCP
+arguments, and — for a Bash dialog — the working directory the command runs
+in. A body over 3500 bytes is cut and ends with "… full text in the
+terminal"; the options are still offered. A dialog that asks for text adds
+"or reply with your answer". A dialog with no options ends with "Answer in
+the terminal."
+
+When the dialog closes, the message is edited with one more line:
+`→ <option label> (Buzz)`, `→ Answered in the terminal`, or `→ Expired`
+(`→ Expired: <reason>` when the hook closed a Claude subagent's dialog
+before the one-day timeout).
+
+### Answers
+
+Only the agent's owner answers. The agent reads the owner's reactions on an
+open dialog every 3 seconds. A typed reply answers the dialog whose message
+it replies to in a thread (a NIP-10 root or reply tag; a mention does not
+count), or, when it replies to no message, the one dialog open in the
+channel. A typed answer must be signed no earlier than its dialog opened
+(with 60 seconds of clock skew) and answers one dialog only.
+
+A typed answer counts only as its signed event. The agent fetches the
+reply's event from the relay as itself, and the answer is the event's signed
+content and thread tags, signed by the owner's key. When the event cannot be verified (the relay does not
+serve it, it is not a message in this channel, or the relay is unreachable),
+the dialog stays open and the channel gets one line saying why, at most once
+every 10 minutes for the same open dialogs.
+
+| Owner's answer | Picks |
+| --- | --- |
+| ✅ reaction | the first narrowest allow: once, else turn, else session; option 1 when every option lacks a scope. A typed persistent approval takes no ✅ answer |
+| ❌ reaction | the deny option; ❌ beats ✅ |
+| `1`, `2`, ... | that option |
+| `yes`, `y`, `approve`, `✅` | the same narrowest allow as ✅; legacy option 1 only when every option lacks a scope |
+| `no`, `n`, `reject`, `❌` | the deny option |
+| any other text | the answer, for a dialog that asks for text |
+
+Case and a trailing `.` or `!` are ignored. A reply that is no answer, or
+that matches no single open dialog, goes to the session as a normal message.
+The first answer wins, in Buzz or in the terminal; a later typed answer gets
+"Already answered." A typed approval with only always and deny accepts only a
+number as an approval. A Claude Code question with one single-select question
+shows its choices; a reply with ASCII digits and an optional trailing dot picks
+that number, and other text is the answer only when the dialog accepts free
+text. An unreadable unrelated owner-question record does not intercept a dialog
+thread reply, and expired unreadable question records are pruned by file time.
+A question with more than one part, a multi-select question, and a plan
+approval show their text and are answered in the terminal.
+
+### Per harness
+
+- **Claude Code:** the `PermissionRequest` hook shows every dialog of every
+  session: "Allow once", a session-wide option when Claude suggests one or
+  the tool edits files, and "Deny". The session-wide option applies Claude's
+  own suggestion for this session only, and its label says what it allows,
+  each path as Claude gives it with the home directory written `~`: "Allow
+  this session: Bash(rm -rf ~/other/node_modules)", "Allow edits in ~/proj
+  this session", "Stop allowing edits in ~/proj this session", or "Accept
+  edits this session". After `/clear` the hook finds the binding its Claude
+  process holds, so the session keeps its binding and channel. It waits until
+  Buzz or the terminal answers, at most the installed hook timeout of one
+  day. A terminal answer, or the end of its Claude process, closes the Buzz
+  message.
+
+  A subagent's dialog also reads the `agent-<id>.meta.json` that Claude Code
+  writes beside the subagent's transcript, because Claude Code ends no hook
+  when it stops a subagent. When an Agent-tool subagent's meta changes to
+  `finished` or `stoppedByUser` after the dialog opened, the Buzz message
+  shows `→ Expired: the asking agent ended`. An in-process teammate's meta
+  never records a stop, so a subagent whose meta says `requestShape`
+  `background` gets a deadline of one hour, not one day, and the message
+  shows `→ Expired: no answer in 1 h (background agent)`. After that hour
+  only the terminal dialog answers, even when the agent still runs. A
+  foreground subagent, a missing or unreadable meta, and Windows (where the
+  hook cannot open the meta safely) keep the one-day deadline.
+- **Codex:** only a session on the app-server (`codex app-server daemon
+  start`, then `codex --remote unix://`). Every approval shows Codex's own
+  `availableDecisions`; a user-input or elicitation request takes the
+  owner's typed answer. Codex runs `PermissionRequest` hooks before it draws
+  the TUI prompt, so AMQ installs no Codex hook, and a plain `codex` TUI
+  session answers its approvals in the terminal.
+- **pi:** pi has no extension API that answers pi's own prompts from
+  outside. In a session connected with `/amq-remote`, the bridge posts each
+  prompt with "Answer in the terminal", and the message closes when the
+  prompt ends. An extension that shows its own approval prompt can let the
+  owner answer it from Buzz with the bridge's `openDialog` (see
+  [the pi bridge README](../../integrations/pi/README.md#answer-an-extension-prompt-from-buzz)):
+  Buzz shows its options, and the first answer, Buzz's or the terminal's,
+  decides.
+- **`amq-acp host`:** every `session/request_permission` shows all the
+  options the agent offered, and the agent receives the chosen one.
+
+### Slash commands
+
+In Buzz, the owner's message that is one line starting with `/` is typed
+into a Claude Code session in mailbox mode like Remote Control. A referenced
+reply resolves its ask before any mirror switch. Thus `mirror off`
+in a live ask thread answers that ask. A reply to an unexpired prune tombstone,
+a resolved dialog awaiting pruning, or an unreadable or stale-signed ask record
+is an orphan and is never typed.
+Other thread replies, including `/compact` to a carrier answer, keep the normal
+command path. The session's wake types exactly that line
+and Enter, by the same injection as its
+doorbell, and Buzz gets "Typed /compact into the terminal." Any command is
+typed, `/clear` and `/exit` too; the Buzz link survives `/clear`, and
+`/exit` ends the session. The line counts only as the
+owner's signed event, at most 5 minutes old; a `/` line that is not verified
+as the owner's goes to the session as an ordinary message, and only in the
+channel made for that session. The queued request carries the signed
+message, and the wake verifies it again before it types: the session it was
+taken for, the owner key and channel that the machine agent recorded for the
+share, and the exact command line. While a dialog is open the command
+waits, oldest first, and Buzz gets "Queued"; it is typed when the dialog
+closes, and Buzz is told again. A command still waiting 10 minutes after
+the owner sent it is not typed: Buzz gets "Not typed: expired while a
+dialog was open." At most 16 commands (16 KiB) wait at once. The wake types
+each signed message once. If a dialog opens between the text and its
+Enter, the text waits in the composer, and the Enter follows when the
+dialog closes only if the command still verifies; otherwise Buzz gets "Not
+typed" with the reason. After each command the wake waits
+one full tick with no dialog; after `/model`, `/config`, `/permissions` or
+`/resume`, which open a picker, it waits for the owner's next message or 60
+seconds. Buzz
+says "typed", never "ran": the wake cannot see what the command did. A
+session with no live wake, a wake with inject mode `none` or native
+delivery, a native share, another harness, or a line with a control
+character or more than 512 bytes gets one line saying why it was not typed.
+
+### Limits
+
+- Buzz shows commands as they are. The relay can read every dialog, so a
+  command that holds a secret is visible to it.
+- In a channel the machine agent made, a typed answer may need an @mention
+  of the agent before Buzz delivers it to the agent. Reactions always work.
+- A Codex thread that no binding serves answers its dialogs in the terminal:
+  it runs in the app-server daemon and has no process of its own that would
+  keep a channel of its own alive.
+- One Claude process with two bindings (two roots) posts its dialogs in the
+  first of them by name.
+- A `/amq-remote off` at the same moment as the session's first dialog can
+  race: the dialog may connect the session again.
+
+### Mechanism
+
+Each seam writes a request file under
+`~/.amq/remote/dialogs/<binding>/requests/`. The Claude hook takes, in
+order: the binding of the session's AMQ handle or session id; a binding, not
+proven ended, whose holder is exactly the Claude process it runs under (the
+nearest ancestor whose Claude session registry entry names the session, else
+the nearest with any entry), used as it is; else a binding it writes with the code `amq-remote attach
+--self` uses, without registering a target or needing the Stop hook: the
+mailbox binding of `AM_ME` in `AM_ROOT` for an AMQ session, else the native
+binding in `AM_ROOT` when it is an absolute existing directory, else in the
+machine root `~/.amq/remote/root`. The native binding needs only a registry
+entry for the Claude process, no messaging socket. It writes nothing for a
+process whose binding the owner detached; with no binding, the terminal
+decides. The machine agent posts it and turns
+the owner's reaction or reply into `answers/<id>.json`; the waiting seam
+applies it. The first create-exclusive write of `resolved/<id>.json` decides
+how the dialog ended. See [the compatibility manifest](../../docs/remote-compat.md) for
+the harness seams and
+[Claude Code approval hook](#claude-code-approval-hook)
+for commands.

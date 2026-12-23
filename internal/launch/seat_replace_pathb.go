@@ -269,11 +269,8 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 
 	// Prove any previously recorded target seat processes are exited.
 	if hasPriorTicket {
-		for _, holder := range []*HolderIdentity{priorTicket.SeatExecHolder(), priorTicket.ProviderProcess} {
-			if holder == nil {
-				continue
-			}
-			state, why := InspectHolder(*holder)
+		for _, holder := range priorTicket.seatProcesses() {
+			state, why := InspectHolder(holder)
 			if state == LeaseStale {
 				continue
 			}
@@ -284,11 +281,11 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 				}
 				r.Target.StopSeam = "none"
 				r.Target.StopState = "still_running"
-				r.refuse(reason, fmt.Sprintf("seat %s process is still live (%s); exit it gracefully before replacing", req.Handle, why))
+				r.refuse(reason, fmt.Sprintf("seat %s pid %d process is still live (%s); exit it gracefully before replacing", req.Handle, holder.PID, why))
 				return r
 			}
 			r.Target.StopState = "unknown"
-			r.refuse("seat_ownership_unverified", fmt.Sprintf("seat %s process state could not be verified (%s)", req.Handle, why))
+			r.refuse("seat_ownership_unverified", fmt.Sprintf("seat %s pid %d process state could not be verified (%s)", req.Handle, holder.PID, why))
 			return r
 		}
 	}
@@ -333,7 +330,7 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 		}
 	}
 
-	trusted, trustReason, trustErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest)
+	trusted, trustReason, trustErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest, amqExecutable, seatNonce, &r)
 	if trustErr != nil {
 		r.refuse(trustReason, trustErr.Error())
 		return r
@@ -376,7 +373,7 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 	}
 
 	// Acquire session lease and sorted handle locks for all bound seats.
-	lease, err := acquireLeaseWithPreflight(req.Root, seatNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, seatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -499,6 +496,8 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 		Session:          req.Session,
 		AMQPath:          reloadedAMQ,
 		Root:             req.Root,
+		Admission:        req.admission(),
+		AdmissionSource:  req.AdmissionSource,
 		Config:           reloadedCfg,
 		Adapters:         req.Adapters,
 		ExecutionOptions: req.ExecutionOptions,
@@ -526,6 +525,9 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 		replacementTitle = boundedTitlePart(targetPlanned.plan.Handle)
 	}
 
+	if !writeSeatReplaceTrust(req, &r) {
+		return r
+	}
 	// Mark dispatch in the intent journal BEFORE invoking tmux new-window so a
 	// crash during or after creation cannot be mistaken for a pre-dispatch no-op
 	// even if an unmarked pane was moved outside the bound session.
@@ -581,14 +583,24 @@ func finishPathBSeatReplacement(req SeatReplaceRequest, tmuxBackend *TmuxBackend
 		return r
 	}
 
-	ctx, cancel := context.WithTimeout(req.Context, backendHealthTimeout)
+	timeout := tmuxBackend.healthTimeout
+	if timeout <= 0 {
+		timeout = backendHealthTimeout
+	}
+	ctx, cancel := context.WithTimeout(req.Context, timeout)
 	defer cancel()
 	exitedAfterAck := false
 	for {
 		ticket, tErr := LoadExecutionTicket(req.Root, op.Handle)
 		pv, pErr := tmuxBackend.paneInspection(ctx, newPaneID)
 		if tErr == nil && ticket.LaunchNonce == op.SeatNonce {
-			if ticket.State == ExecutionAcknowledged {
+			dead := pErr == nil && pv.dead
+			if pErr != nil {
+				if moved, absErr := tmuxBackend.verifyPaneAbsentGlobally(ctx, op.Baseline, newPaneID); absErr == nil && !moved {
+					dead = true
+				}
+			}
+			if executionProviderReadyForState(ticket, dead) {
 				if ticket.TmuxPane != nil && (ticket.TmuxPane.LayoutNonce != op.Baseline.LaunchNonce || ticket.TmuxPane.Pane != newPaneID) {
 					r.refuse("seat_replace_unconfirmed", "replacement execution ticket tmux anchor does not match replacement pane")
 					return r
@@ -639,7 +651,7 @@ func finishPathBSeatReplacement(req SeatReplaceRequest, tmuxBackend *TmuxBackend
 		if sleepContext(ctx, backendHealthPoll) != nil {
 			r.refuse("seat_replace_unconfirmed",
 				fmt.Sprintf("replacement in pane %s did not acknowledge within %s; rerun amq launch seat replace --session %s --handle %s",
-					newPaneID, backendHealthTimeout, req.Session, op.Handle))
+					newPaneID, timeout, req.Session, op.Handle))
 			return r
 		}
 	}
@@ -686,7 +698,7 @@ func publishPathBSeatReplacement(req SeatReplaceRequest, tmuxBackend *TmuxBacken
 		return r
 	}
 	ticket, tErr := LoadExecutionTicket(req.Root, op.Handle)
-	if tErr != nil || ticket.LaunchNonce != op.SeatNonce || ticket.State != ExecutionAcknowledged {
+	if tErr != nil || ticket.LaunchNonce != op.SeatNonce || !executionProviderReadyForState(ticket, exitedAfterAck) {
 		r.refuse("seat_replace_unconfirmed", "replacement execution ticket is not acknowledged")
 		return r
 	}
@@ -799,6 +811,9 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 	r.Target.PreviousResource = op.OldResource
 	r.Target.Resource = op.NewResource
 	r.SiblingsUntouched = siblingHandlesSorted(op.Baseline, op.Handle)
+	if refuseFailedSeatWithoutAbandon(req, op, &r) {
+		return r
+	}
 
 	curBinding, hasBinding, bErr := loadOptionalBinding(req.Root)
 	if bErr != nil {
@@ -880,8 +895,8 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 			return r
 		}
 		ticket, hasTicket, tErr := loadOptionalExecutionTicket(req.Root, op.Handle)
-		if tErr != nil || !hasTicket || ticket.LaunchNonce != op.SeatNonce || ticket.State != ExecutionAcknowledged {
-			r.refuse("seat_replace_unfinished", "published seat replacement ticket is not acknowledged; inspect execution state")
+		if tErr != nil || !hasTicket || ticket.LaunchNonce != op.SeatNonce {
+			r.refuse("seat_replace_unfinished", "published seat replacement ticket has no execution evidence; inspect execution state")
 			return r
 		}
 		exitedAfterAck := false
@@ -901,6 +916,10 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 				return r
 			}
 			exitedAfterAck = true
+		}
+		if !executionProviderReadyForState(ticket, exitedAfterAck) {
+			r.refuse("seat_replace_unfinished", "published replacement ticket has no confirmed execution evidence; inspect execution state")
+			return r
 		}
 		if req.DryRun {
 			state, lErr := inspectLeaseLocked(req.Root)
@@ -1069,7 +1088,7 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 		r.refuse("ticket_unverified", tErr.Error())
 		return r
 	}
-	if hasTicket && ticket.LaunchNonce == op.SeatNonce && ticket.State == ExecutionAcknowledged {
+	if hasTicket && ticket.LaunchNonce == op.SeatNonce && executionProviderExitedProven(ticket) {
 		if req.AbandonFailed {
 			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its conversation; rerun without --abandon-failed to finalize")
 			return r
@@ -1099,7 +1118,7 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 
 	if deadView != nil && !req.AbandonFailed {
 		remedy := fmt.Sprintf("replacement pane %s exited unconfirmed", newPaneID)
-		if hasTicket && ticket.LaunchNonce == op.SeatNonce && ticket.State == ExecutionPending {
+		if hasTicket && ticket.LaunchNonce == op.SeatNonce && FailedSeatTicketAbandonable(ticket, op.SeatNonce) {
 			remedy += fmt.Sprintf("; inspect pane %s and run amq launch seat replace --session %s --handle %s --abandon-failed to settle target only (siblings stay untouched)", newPaneID, req.Session, op.Handle)
 		} else {
 			remedy += "; inspect preserved evidence and conversation before reconciling"
@@ -1143,7 +1162,7 @@ func verifyPathBIntentRollbackAdmissible(root *fsq.DeliveryRoot, op *SeatOpInten
 
 func rollbackPathBIntent(req SeatReplaceRequest, tmuxBackend *TmuxBackend, journal LaunchJournal, sessionID, sessionName, oldPaneID string, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -1195,7 +1214,7 @@ func rollbackPathBIntent(req SeatReplaceRequest, tmuxBackend *TmuxBackend, journ
 		r.refuse("seat_replace_unfinished", fmt.Sprintf("old pane %s is not confirmed globally absent", oldPaneID))
 		return r
 	}
-	if err := restoreAttemptSnapshots(req.Root, lease, op.Handle, op.SeatNonce, op.PriorTicket, op.PriorConversation); err != nil {
+	if err := restoreAttemptSnapshots(req.Root, lease, op.Handle, op.SeatNonce, op.PriorTicket, op.PriorConversation, false); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}
@@ -1209,7 +1228,7 @@ func rollbackPathBIntent(req SeatReplaceRequest, tmuxBackend *TmuxBackend, journ
 
 func promoteDiscoveredPathBJournal(req SeatReplaceRequest, journal LaunchJournal, newPaneID string, r *SeatReplaceResult) (LaunchJournal, bool) {
 	op := journal.SeatOp
-	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return LaunchJournal{}, false
@@ -1242,7 +1261,7 @@ func promoteDiscoveredPathBJournal(req SeatReplaceRequest, journal LaunchJournal
 func settleFailedPathBSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, journal LaunchJournal, newPaneID string, deadView *tmuxSeatView, ticket ExecutionTicket, hasTicket bool, disposition string, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
 	// Joint unprogressed admissibility check: NEVER discard progressed provider evidence.
-	if !hasTicket || ticket.LaunchNonce != op.SeatNonce || ticket.State != ExecutionPending {
+	if !hasTicket || ticket.LaunchNonce != op.SeatNonce || !seatTicketAbandonable(ticket, op.SeatNonce) {
 		reason := "seat_replace_unfinished"
 		if req.AbandonFailed {
 			reason = "seat_replace_progressed_evidence"
@@ -1268,12 +1287,9 @@ func settleFailedPathBSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, jou
 		return r
 	}
 
-	for _, holder := range []*HolderIdentity{ticket.SeatExecHolder(), ticket.ProviderProcess} {
-		if holder == nil {
-			continue
-		}
-		if state, why := InspectHolder(*holder); state != LeaseStale {
-			r.refuse("seat_live_or_unverified", fmt.Sprintf("target process for %s is not proven exited (%s)", op.Handle, why))
+	for _, holder := range ticket.seatProcesses() {
+		if state, why := InspectHolder(holder); state != LeaseStale {
+			r.refuse("seat_live_or_unverified", fmt.Sprintf("target process for %s (pid %d) is not proven exited (%s)", op.Handle, holder.PID, why))
 			return r
 		}
 	}
@@ -1297,7 +1313,7 @@ func settleFailedPathBSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, jou
 		return r
 	}
 
-	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -1328,7 +1344,7 @@ func settleFailedPathBSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, jou
 		return r
 	}
 	liveTicket, hasLiveTicket, tErr := loadOptionalExecutionTicket(req.Root, op.Handle)
-	if tErr != nil || !hasLiveTicket || liveTicket.LaunchNonce != op.SeatNonce || liveTicket.State != ExecutionPending {
+	if tErr != nil || !hasLiveTicket || liveTicket.LaunchNonce != op.SeatNonce || !seatTicketAbandonable(liveTicket, op.SeatNonce) {
 		r.refuse("seat_replace_progressed_evidence", "replacement ticket changed before lock acquisition; preserving evidence untouched")
 		return r
 	}

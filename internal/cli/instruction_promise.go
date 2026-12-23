@@ -19,11 +19,13 @@ func runInstructionPromise(args []string) error {
 	if len(args) == 0 || isHelp(args[0]) {
 		_, err := fmt.Fprint(os.Stdout, `Usage:
   amq instruction promise list [--instruction <id>] [--all] --json
+  amq instruction promise evidence [--repo .] [--base main] [--days 14] [--max-commits 1000] --json
   amq instruction promise add <instruction-id> --expected <current-id> --text <text> --due <RFC3339> [--trigger <text>] --json
   amq instruction promise redate <instruction-id> <number> --expected <current-id> --due <RFC3339> --reason <text> [--escalation <question-id>] --json
-  amq instruction promise close <instruction-id> <number> --expected <current-id> [--reason <text>] --json
+  amq instruction promise close <instruction-id> <number> --expected <current-id> [--reason <text> | --delivers <full-sha> [--repo .] [--base main]] --json
 
 List shows open promises by default. Promise text stays at the owner instruction boundary.
+Evidence lists commit-backed close proposals and never closes a promise.
 Add, re-date and close require the assignee and the exact --expected action ID.
 From the third re-date, --escalation must name the doer's unanswered, unsettled owner question with context.task_ref equal to the instruction ID. Its options are exactly GO and NO GO; indeterminate question history is refused.
 `)
@@ -34,6 +36,8 @@ From the third re-date, --escalation must name the doer's unanswered, unsettled 
 		return runInstructionPromiseWrite(args[0], args[1:])
 	case "list":
 		return runInstructionPromiseList(args[1:])
+	case "evidence":
+		return runInstructionPromiseEvidence(args[1:])
 	default:
 		return formatUnknownSubcommand("instruction promise", args[0])
 	}
@@ -132,6 +136,12 @@ func runInstructionPromiseWrite(operation string, args []string) error {
 	text := fs.String("text", "", "Promise text")
 	trigger := fs.String("trigger", "", "Optional promise trigger")
 	escalation := fs.String("escalation", "", "Open owner question required from the third re-date")
+	var delivers, repo, base *string
+	if operation == "close" {
+		delivers = fs.String("delivers", "", "Full landed commit SHA proposing this close")
+		repo = fs.String("repo", ".", "Git repository containing the landed commit")
+		base = fs.String("base", "main", "Git ref on which delivery must be reachable")
+	}
 	session := fs.String("session", "", "Owner session under the resolved base root")
 	ignorePin := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
 	usage := usageWithFlags(fs, "amq instruction promise "+operation+" <instruction-id> [number] --expected <current-id> [options] --json",
@@ -166,16 +176,35 @@ func runInstructionPromiseWrite(operation string, args []string) error {
 	if operation != "add" {
 		body = *reason
 	}
+	var delivery *instructionPromiseDelivery
+	deliveryFlagSet, deliversSet := false, false
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "repo", "base":
+			deliveryFlagSet = true
+		case "delivers":
+			deliversSet = true
+		}
+	})
+	if operation == "close" && !deliversSet && deliveryFlagSet {
+		return UsageError("--repo and --base require --delivers")
+	}
+	if operation == "close" && deliversSet {
+		if body != "" {
+			return UsageError("--delivers and --reason are mutually exclusive")
+		}
+		delivery = &instructionPromiseDelivery{Repo: *repo, Base: *base, Commit: *delivers}
+	}
 	if operation == "add" || operation == "redate" || body != "" {
 		body, err = resolveBody(body)
 		if err != nil {
 			return err
 		}
 	}
-	return runInstructionPromiseAction(common, *session, *ignorePin, operation, positionals[0], *expected, number, *due, *trigger, *escalation, body)
+	return runInstructionPromiseAction(common, *session, *ignorePin, operation, positionals[0], *expected, number, *due, *trigger, *escalation, body, delivery)
 }
 
-func runInstructionPromiseAction(common *commonFlags, session string, ignorePin bool, operation, idValue, expected string, number int, due, trigger, escalation, body string) error {
+func runInstructionPromiseAction(common *commonFlags, session string, ignorePin bool, operation, idValue, expected string, number int, due, trigger, escalation, body string, delivery *instructionPromiseDelivery) error {
 	if err := actorInstructionFlags(common); err != nil {
 		return err
 	}
@@ -216,6 +245,12 @@ func runInstructionPromiseAction(common *commonFlags, session string, ignorePin 
 			return err
 		}
 		number = len(projected.Promises) + 1
+	}
+	if delivery != nil {
+		body, err = verifyDeliveryClose(root, namespace, id, number, *delivery)
+		if err != nil {
+			return err
+		}
 	}
 	now := time.Now()
 	actionID, err := format.NewMessageID(now)

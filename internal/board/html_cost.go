@@ -11,10 +11,13 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 )
 
+const noTokenUsageNote = "No token usage is recorded in this snapshot."
+
 // pageCost is the Cost view: the fleet's list-price sentence, the spend per
 // model and per seat over the longest window, and each account's limits.
 // Every figure is the text view's wording of the published usage view.
 type pageCost struct {
+	Outcomes      modelsPage
 	Headline      string
 	Quotas        []quotaItem
 	FleetTokens   string
@@ -25,6 +28,7 @@ type pageCost struct {
 	Limits        []pageCostLimit
 	ModelsEmpty   string
 	SeatsEmpty    string
+	NoUsage       string
 	HasUsage      bool
 	WindowNotice  string
 	ProjectSource string
@@ -77,6 +81,7 @@ type pageCostRow struct {
 	Name, Meta, Harness, Cost, Share string
 	Fresh, Cached, Output            string
 	Cost5h, Context, CacheShare      string
+	CacheWrites                      string
 	OrMore, OrMore5h                 bool
 	Other                            bool
 }
@@ -112,7 +117,7 @@ type pageLimitLine struct {
 }
 
 func buildCostPage(u *UsageView, now time.Time) pageCost {
-	p := pageCost{Window: windowName(usage.Window7d), Limits: accountLimitPages(u, now)}
+	p := pageCost{Window: windowName(usage.Window7d), Limits: accountLimitPages(u, now), NoUsage: noTokenUsageNote}
 	if u != nil && len(u.Fleet) > 0 {
 		p.Quotas = quotaItems(u.Accounts, now)
 	}
@@ -235,7 +240,7 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		if splitsUsageKinds(u) {
 			meta += " · " + kindPhrase(s.kind) + " · " + s.account
 		}
-		row := pageCostRow{Name: clean(s.key.Handle), Meta: meta, OrMore: w.Partial && w.CostUSD != nil && (!usesListPrice(s.kind) || !hasRecordedCost(w))}
+		row := pageCostRow{Name: clean(s.key.Handle), Meta: meta, CacheWrites: clean(cacheWriteSplitText(w, s.kind)), OrMore: w.Partial && w.CostUSD != nil && (!usesListPrice(s.kind) || !hasRecordedCost(w))}
 		if s.kind == usage.KindInternal && splitsUsageKinds(u) {
 			row.Cost = tokenFigure(s.usage)
 			row.OrMore = false
@@ -269,7 +274,7 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		w, _ := windowOf(a.Other, longest.Window)
 		// The harness word stays in the row: accounts of different harnesses
 		// are otherwise indistinguishable lines of "N sessions".
-		row := pageCostRow{Name: "Other sessions", Meta: harnessLabel(a.Harness) + " · " + strconv.Itoa(a.OtherSessions) + " session" + plural(a.OtherSessions), Cost: costRowForKind(a.Kind, w, true), OrMore: w.Partial && w.CostUSD != nil && (!usesListPrice(a.Kind) || !hasRecordedCost(w)), Other: true}
+		row := pageCostRow{Name: "Other sessions", Meta: harnessLabel(a.Harness) + " · " + strconv.Itoa(a.OtherSessions) + " session" + plural(a.OtherSessions), Cost: costRowForKind(a.Kind, w, true), CacheWrites: clean(cacheWriteSplitText(w, a.Kind)), OrMore: w.Partial && w.CostUSD != nil && (!usesListPrice(a.Kind) || !hasRecordedCost(w)), Other: true}
 		if a.Kind == usage.KindInternal {
 			row.Cost = "tokens only"
 			row.Cost5h = "tokens only"
@@ -482,6 +487,7 @@ func faceAccounts(accounts []AccountUsage) []AccountUsage {
 			for k := range u {
 				u[k].CostUSD, u[k].CostKind = nil, ""
 				u[k].ListPriceUSD, u[k].ListPriceKind = nil, ""
+				u[k].CacheWrite5mListPriceUSD, u[k].CacheWrite1hListPriceUSD = nil, nil
 			}
 			a.Workers[j].Usage = u
 		}
@@ -489,6 +495,7 @@ func faceAccounts(accounts []AccountUsage) []AccountUsage {
 		for k := range a.Other {
 			a.Other[k].CostUSD, a.Other[k].CostKind = nil, ""
 			a.Other[k].ListPriceUSD, a.Other[k].ListPriceKind = nil, ""
+			a.Other[k].CacheWrite5mListPriceUSD, a.Other[k].CacheWrite1hListPriceUSD = nil, nil
 		}
 	}
 	return out
@@ -558,7 +565,7 @@ func fleetCostHeadline(u *UsageView, now time.Time) string {
 
 func fleetCostHeadlineWithoutQuota(u *UsageView) string {
 	if u == nil || len(u.Fleet) == 0 {
-		return "No token usage is recorded in this snapshot."
+		return ""
 	}
 	if splitsUsageKinds(u) {
 		var parts []string

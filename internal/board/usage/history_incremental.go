@@ -19,12 +19,13 @@ const historyMaxRetainedBloomBits = 1 << 25
 // historyRetainedFile holds what a later pass needs to prove that one record is
 // unchanged, or changed only by appended rows.
 type historyRetainedFile struct {
-	size, mtimeNS int64
-	fingerprint   string
-	missing       bool
-	sessions      []SessionRef
-	rows          int
-	maxLine       int64
+	version         edge.HistoryRecordVersion
+	fingerprint     string
+	missing         bool
+	versionCaptured bool
+	sessions        []SessionRef
+	rows            int
+	maxLine         int64
 	// digest covers the sorted row hashes, so a rewritten or removed row is
 	// detected even when it keeps its line number.
 	digest [32]byte
@@ -50,7 +51,6 @@ type historyIncrementalResult struct {
 	revision      uint64
 	priceHash     string
 	selectedFiles map[string]edge.HistoryFile
-	previous      HistoryMerge
 	sessions      map[SessionRef]struct{}
 	retained      *historyRetained
 	selectedState map[string]historyRetainedFile
@@ -81,11 +81,16 @@ func historyHashDigest(hashes []uint64) [32]byte {
 }
 
 func historyFileFacts(file edge.HistoryFile) historyRetainedFile {
-	return historyRetainedFile{size: file.RecordSize, mtimeNS: file.RecordMtimeNS, fingerprint: file.Fingerprint, missing: file.Missing}
+	return historyRetainedFile{fingerprint: file.Fingerprint, missing: file.Missing}
 }
 
-// historyRecordFacts takes identity from the index entry, which is
-// authoritative: compact record bodies omit size and mtime.
+func historySameVersion(a, b edge.HistoryRecordVersion) bool {
+	a.Versioned, b.Versioned = false, false
+	return a == b
+}
+
+// historyRecordFacts takes row facts from the compact record; record
+// identity is captured separately before the second pass.
 func historyRecordFacts(file edge.HistoryFile, record edge.HistoryRecord) historyRetainedFile {
 	facts := historyFileFacts(file)
 	hashes := make([]uint64, 0, len(record.Rows))
@@ -103,40 +108,46 @@ func historyRecordFacts(file edge.HistoryFile, record edge.HistoryRecord) histor
 	return facts
 }
 
+func compareHistoryBuckets(a, b HistoryBucket) int {
+	if order := a.Time.Compare(b.Time); order != 0 {
+		return order
+	}
+	for _, pair := range [][2]string{{a.Model, b.Model}, {a.Cwd, b.Cwd}, {a.Session, b.Session}, {a.Harness, b.Harness}, {a.CostKind, b.CostKind}} {
+		if order := cmp.Compare(pair[0], pair[1]); order != 0 {
+			return order
+		}
+	}
+	if a.Subagent != b.Subagent {
+		if !a.Subagent {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
 func sortHistoryBuckets(buckets []HistoryBucket) {
 	sort.Slice(buckets, func(i, j int) bool {
-		a, b := buckets[i], buckets[j]
-		if order := a.Time.Compare(b.Time); order != 0 {
-			return order < 0
-		}
-		for _, pair := range [][2]string{{a.Model, b.Model}, {a.Cwd, b.Cwd}, {a.Session, b.Session}, {a.Harness, b.Harness}, {a.CostKind, b.CostKind}} {
-			if order := cmp.Compare(pair[0], pair[1]); order != 0 {
-				return order < 0
-			}
-		}
-		if a.Subagent != b.Subagent {
-			return !a.Subagent
-		}
-		return false
+		return compareHistoryBuckets(buckets[i], buckets[j]) < 0
 	})
 }
 
 // PrepareIncrementalListPrices arms the next list-price merge to reread only
 // the changed records, every other record of their sessions, and every record
-// that shares a repeated row with them. previous must be the hash-verified view
-// of the last Commit. It arms only when the selection provably yields the same
-// view as a full merge: no row of the selection is in a record left out, and
-// no row left the store. It reports whether it armed.
+// that shares a repeated row with them. previousRevision is the verified view
+// revision of the last Commit. It arms only when the selection provably yields
+// the same view as a full merge: no row of the selection is in a record left
+// out, and no row left the store. It reports whether it armed.
 //
 // A declined preparation hands the index it read to the next merge, which
 // reuses it while the revision is unchanged. ReleaseBuckets drops it.
-func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previous HistoryMerge) (armed bool, err error) {
+func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previousRevision uint64) (armed bool, err error) {
 	if m == nil {
 		return false, nil
 	}
 	m.pendingIncremental, m.preparedIndex = nil, nil
 	state := m.incremental
-	if !m.committed || state == nil || m.responseFilterHash != "" || previous.Stats.Pending || previous.Stats.Revision != state.revision {
+	if !m.committed || state == nil || m.responseFilterHash != "" || previousRevision != state.revision {
 		return false, nil
 	}
 	index, err := m.store.LoadIndex()
@@ -158,14 +169,22 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previous His
 	if index.Revision == state.revision || priceHash != state.priceHash || len(index.Files) < len(state.files) {
 		return false, nil
 	}
-	changed := map[string]struct{}{}
+	changedVersions := map[string]edge.HistoryRecordVersion{}
+	versioner, versioned := m.store.(edge.HistoryRecordVersioner)
+	if !versioned {
+		return false, nil
+	}
 	for path, file := range index.Files {
 		old, ok := state.files[path]
-		if ok && (old.missing != file.Missing || old.fingerprint != file.Fingerprint) {
+		if ok && (!old.versionCaptured || old.missing != file.Missing || old.fingerprint != file.Fingerprint) {
 			return false, nil
 		}
-		if !ok || old.size != file.RecordSize || old.mtimeNS != file.RecordMtimeNS {
-			changed[path] = struct{}{}
+		current, err := versioner.VersionRecord(path)
+		if err != nil {
+			return false, err
+		}
+		if !ok || !old.version.Versioned || !current.Versioned || !historySameVersion(old.version, current) {
+			changedVersions[path] = current
 		}
 	}
 	for path := range state.files {
@@ -173,19 +192,31 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previous His
 			return false, nil
 		}
 	}
-	if len(changed) == 0 {
+	if len(changedVersions) == 0 {
 		return false, nil
 	}
-	selected := make(map[string]struct{}, len(changed))
+	selected := make(map[string]struct{}, len(changedVersions))
 	sessions := map[SessionRef]struct{}{}
-	loaded := make(map[string]edge.HistoryRecord, len(changed))
+	// Facts are computed while each changed record is loaded and the record
+	// itself is dropped: the merge re-loads every selected record one at a
+	// time, so holding decoded records here would keep the whole changed set
+	// resident.
+	factsByPath := make(map[string]historyRetainedFile, len(changedVersions))
+	preparedNewHashes := make(map[string][]uint64, len(changedVersions))
 	selectPath := func(path string) {
 		selected[path] = struct{}{}
 		for _, ref := range state.files[path].sessions {
 			sessions[ref] = struct{}{}
 		}
 	}
-	for path := range changed {
+	// pendingRepeats holds genuinely new rows that repeat a row hash seen
+	// since the last full merge without a confirmed duplicate link. Because
+	// state.dupHashes holds every hash present in two or more retained
+	// records, any such hash has at most one retained holder. Finding that
+	// holder among the pre-existing rows of selected proves no unselected
+	// record holds it, without retaining per-row hashes between passes.
+	pendingRepeats := map[uint64]struct{}{}
+	for path := range changedVersions {
 		record, found, err := m.store.LoadRecord(path)
 		if err != nil {
 			return false, err
@@ -193,8 +224,9 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previous His
 		if !found {
 			return false, nil
 		}
-		loaded[path] = record
 		selectPath(path)
+		old, existed := state.files[path]
+		var kept []uint64
 		for _, row := range record.Rows {
 			sessions[historyRowSession(record, row)] = struct{}{}
 			// A changed record that now repeats a known duplicate brings
@@ -204,7 +236,25 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previous His
 					selectPath(holder)
 				}
 			}
+			if existed && row.Line <= old.maxLine {
+				kept = append(kept, row.Hash)
+				continue
+			}
+			// A new row may repeat a known hash only when its prior holder is
+			// selected; the closure check below proves it against the retained
+			// rows of selected records.
+			if _, linked := state.dupHashes[row.Hash]; !linked && state.seen.has(row.Hash) {
+				pendingRepeats[row.Hash] = struct{}{}
+			}
+			preparedNewHashes[path] = append(preparedNewHashes[path], row.Hash)
 		}
+		if existed && historyHashDigest(kept) != old.digest {
+			return false, nil
+		}
+		facts := historyRecordFacts(index.Files[path], record)
+		facts.version = changedVersions[path]
+		facts.versionCaptured = true
+		factsByPath[path] = facts
 	}
 	// Close the selection over sessions and duplicate links: an added record
 	// can carry rows of a further session or a further repeated row.
@@ -229,35 +279,54 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previous His
 			}
 		}
 	}
-	result := &historyIncrementalResult{revision: index.Revision, priceHash: priceHash, previous: previous, sessions: sessions,
+	if len(pendingRepeats) > 0 {
+		for path := range selected {
+			old, existed := state.files[path]
+			if !existed {
+				continue
+			}
+			record, found, err := m.store.LoadRecord(path)
+			if err != nil {
+				return false, err
+			}
+			if !found {
+				return false, nil
+			}
+			_, isChanged := changedVersions[path]
+			retained := make([]uint64, 0, len(record.Rows))
+			for _, row := range record.Rows {
+				if isChanged && row.Line > old.maxLine {
+					continue
+				}
+				retained = append(retained, row.Hash)
+			}
+			if historyHashDigest(retained) != old.digest {
+				return false, nil
+			}
+			for _, hash := range retained {
+				delete(pendingRepeats, hash)
+			}
+			if len(pendingRepeats) == 0 {
+				break
+			}
+		}
+		// Any remaining repeat either belongs to an unselected record or is a
+		// Bloom false positive; only a full merge can resolve it.
+		if len(pendingRepeats) > 0 {
+			return false, nil
+		}
+	}
+	result := &historyIncrementalResult{revision: index.Revision, priceHash: priceHash, sessions: sessions,
 		retained: state, selectedFiles: make(map[string]edge.HistoryFile, len(selected)),
 		selectedState: make(map[string]historyRetainedFile, len(selected))}
 	for path := range selected {
-		old, existed := state.files[path]
-		result.oldRows += old.rows
+		result.oldRows += state.files[path].rows
 		result.selectedFiles[path] = index.Files[path]
-		record, isChanged := loaded[path]
-		if !isChanged {
-			// An unchanged record keeps its retained facts.
-			continue
+		if facts, isChanged := factsByPath[path]; isChanged {
+			result.selectedState[path] = facts
+			result.newHashes = append(result.newHashes, preparedNewHashes[path]...)
 		}
-		var kept []uint64
-		for _, row := range record.Rows {
-			if existed && row.Line <= old.maxLine {
-				kept = append(kept, row.Hash)
-				continue
-			}
-			// A new row may repeat only a duplicate whose holders are all
-			// selected; any other possible repeat needs a full merge.
-			if _, linked := state.dupHashes[row.Hash]; !linked && state.seen.has(row.Hash) {
-				return false, nil
-			}
-			result.newHashes = append(result.newHashes, row.Hash)
-		}
-		if existed && historyHashDigest(kept) != old.digest {
-			return false, nil
-		}
-		result.selectedState[path] = historyRecordFacts(index.Files[path], record)
+		// An unchanged record keeps its verified identity.
 	}
 	// Rows repeated across selected records were counted once per record.
 	for _, holders := range state.dupHashes {
@@ -269,9 +338,10 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previous His
 	return true, nil
 }
 
-// finishIncremental folds a merged selection into the previous view and the
-// retained state. It fails only before it changes anything.
-func (m *HistoryMerger) finishIncremental(incremental *historyIncrementalResult, buckets []HistoryBucket, uniqueRows int, confirmed map[uint64][]string) ([]HistoryBucket, error) {
+// finishIncremental returns the changed sessions and updates the retained
+// state. It fails only before it changes anything; the verified view supplies
+// the unchanged buckets to the publisher's splice.
+func (m *HistoryMerger) finishIncremental(incremental *historyIncrementalResult, buckets []HistoryBucket, uniqueRows int, confirmed map[uint64][]string) (*HistoryMergeDelta, error) {
 	for _, bucket := range buckets {
 		if _, ok := incremental.sessions[SessionRef{Harness: bucket.Harness, ID: bucket.Session}]; !ok {
 			return nil, errHistoryIncrementalLimit
@@ -287,14 +357,7 @@ func (m *HistoryMerger) finishIncremental(incremental *historyIncrementalResult,
 	if len(state.dupHashes)+added > historyMaxDupCandidates {
 		return nil, errHistoryIncrementalLimit
 	}
-	out := make([]HistoryBucket, 0, len(incremental.previous.Buckets)+len(buckets))
-	for _, bucket := range incremental.previous.Buckets {
-		if _, ok := incremental.sessions[SessionRef{Harness: bucket.Harness, ID: bucket.Session}]; !ok {
-			out = append(out, bucket)
-		}
-	}
-	out = append(out, buckets...)
-	sortHistoryBuckets(out)
+	sortHistoryBuckets(buckets)
 	for path, facts := range incremental.selectedState {
 		state.files[path] = facts
 	}
@@ -308,5 +371,5 @@ func (m *HistoryMerger) finishIncremental(incremental *historyIncrementalResult,
 	}
 	state.rows += uniqueRows - incremental.oldRows
 	state.revision = incremental.revision
-	return out, nil
+	return &HistoryMergeDelta{Replaced: incremental.sessions, Buckets: buckets}, nil
 }

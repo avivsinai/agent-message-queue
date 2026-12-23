@@ -14,7 +14,6 @@ import (
 	"time"
 
 	neutral "github.com/avivsinai/agent-message-queue/internal/loginservice"
-	"github.com/avivsinai/agent-message-queue/internal/remote/loginservice"
 	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 )
@@ -73,7 +72,10 @@ func serviceSandbox(t *testing.T) *[]string {
 			}
 			return "", errors.New("not loaded")
 		}
-		if strings.HasPrefix(call, "launchctl bootstrap ") || call == "systemctl --user restart "+loginservice.Unit {
+		if strings.HasPrefix(call, "launchctl bootout ") {
+			started = false
+		}
+		if strings.HasPrefix(call, "launchctl bootstrap ") || call == "systemctl --user restart "+remoteLoginServiceUnit {
 			started = true
 		}
 		return "", nil
@@ -157,7 +159,7 @@ func TestServiceInstallWritesALoginUnitForTheRoot(t *testing.T) {
 	if code := run([]string{"service", "install", "--root", root}, nil, &out, io.Discard); code != 0 {
 		t.Fatalf("service install exit %d: %s", code, out.String())
 	}
-	path, err := loginservice.Path()
+	path, err := remoteLoginServicePath()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,9 +169,9 @@ func TestServiceInstallWritesALoginUnitForTheRoot(t *testing.T) {
 	}
 	unit, want, start := string(raw), "<string>up</string>\n\t\t<string>--root</string>\n\t\t<string>"+root+"</string>", "launchctl bootstrap"
 	if runtime.GOOS == "linux" {
-		want, start = ` up --root "`+root+`"`, "systemctl --user restart "+loginservice.Unit
+		want, start = ` up --root "`+root+`"`, "systemctl --user restart "+remoteLoginServiceUnit
 	}
-	if !strings.Contains(unit, loginservice.Marker) || !strings.Contains(unit, want) {
+	if !strings.Contains(unit, remoteLoginServiceMarker) || !strings.Contains(unit, want) {
 		t.Fatalf("unit %s:\n%s\nwant it to run up --root %s", path, unit, root)
 	}
 	if !strings.Contains(strings.Join(*calls, "\n"), start) {
@@ -215,6 +217,61 @@ func TestDoctorNotesAMissingServiceForALinkedRoot(t *testing.T) {
 	}
 }
 
+func TestServiceStatusDefinitionCompatibilityAndReinstall(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("launchd shape")
+	}
+	serviceSandbox(t)
+	root := canonicalTempDir(t)
+	if code := run([]string{"service", "install", "--root", root}, nil, io.Discard, io.Discard); code != 0 {
+		t.Fatalf("service install exit %d", code)
+	}
+	path, err := remoteLoginServicePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old = bytes.ReplaceAll(old, []byte("\t<key>AssociatedBundleIdentifiers</key>\n\t<string>io.github.avivsinai.amq.app</string>\n"), nil)
+	if err := os.WriteFile(path, old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if code := run([]string{"service", "status", "--root", root}, nil, &out, io.Discard); code != 0 {
+		t.Fatalf("pre-association status exit %d: %s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "runs amq-remote up") || strings.Contains(out.String(), "definition that differs") {
+		t.Fatalf("pre-association status = %q", out.String())
+	}
+	changed := bytes.Replace(old, []byte("\t<key>RunAtLoad</key>\n\t<true/>"), []byte("\t<key>RunAtLoad</key>\n\t<false/>"), 1)
+	if bytes.Equal(changed, old) {
+		t.Fatal("test did not change the installed definition")
+	}
+	if err := os.WriteFile(path, changed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if code := run([]string{"service", "status", "--root", root}, nil, &out, io.Discard); code != 0 {
+		t.Fatalf("changed status exit %d: %s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "definition that differs from this version") || strings.Contains(out.String(), "another amq-remote binary") {
+		t.Fatalf("changed status reason = %q", out.String())
+	}
+	out.Reset()
+	if code := run([]string{"service", "install", "--root", root}, nil, &out, io.Discard); code != 0 {
+		t.Fatalf("reinstall exit %d: %s", code, out.String())
+	}
+	out.Reset()
+	if code := run([]string{"service", "status", "--root", root}, nil, &out, io.Discard); code != 0 {
+		t.Fatalf("current status exit %d: %s", code, out.String())
+	}
+	if strings.Contains(out.String(), "definition that differs") || !strings.Contains(out.String(), "runs amq-remote up") {
+		t.Fatalf("status after reinstall = %q", out.String())
+	}
+}
+
 // Bead agent-message-queue-3qp: after a graceful stop, launchctl print
 // reported the loaded job as "state = not running" with no pid and still
 // exited 0, so service status said running: true for a stopped endpoint.
@@ -240,11 +297,11 @@ func TestServiceStatusReportsAStoppedLoadedJobAsNotRunning(t *testing.T) {
 				t.Fatalf("service install exit %d", code)
 			}
 			// bp1h: only reinstall refreshes PATH; status reads the installed value.
-			unitPath, err := loginservice.Path()
+			unitPath, err := remoteLoginServicePath()
 			if err != nil {
 				t.Fatal(err)
 			}
-			unit, err := loginservice.Read(unitPath)
+			unit, err := readRemoteLoginService(unitPath)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -289,9 +346,20 @@ func TestServiceStatusReportsAStoppedLoadedJobAsNotRunning(t *testing.T) {
 	}
 }
 
-// A changed Linux ExecStart made existing installs look stale during review.
-// These fixtures were rendered by amq-remote before the shared renderer moved.
-func TestServiceUnitPreservesInstalledBytes(t *testing.T) {
+func TestServiceUnitAssociatesLoginItem(t *testing.T) {
+	got, err := neutral.Render("darwin", serviceUnit("/opt/homebrew/bin/amq-remote", "/var/root"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "<key>AssociatedBundleIdentifiers</key>\n\t<string>io.github.avivsinai.amq.app</string>"
+	if !bytes.Contains(got, []byte(want)) {
+		t.Fatalf("Darwin login service does not name AMQ.app:\n%s", got)
+	}
+}
+
+// Linux fixtures preserve established bytes. Darwin fixtures add only the
+// bundle association while retaining the existing escaping and layout.
+func TestServiceUnitFixtures(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix service paths")
 	}

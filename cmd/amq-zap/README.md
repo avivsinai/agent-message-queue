@@ -78,12 +78,12 @@ entry on a fresh destination, even an empty roster. The incoming records
 supply the roster and mail. Keep the same seats and sessions in B's
 scope so B can send them back later.
 
-Both workspaces need a [committed scope matching the file on disk](../../internal/workspace/zap_plan.go).
+Both workspaces need a [committed scope matching the file on disk](../../internal/zapworktree/zap_plan.go).
 They can have different absolute paths. For each [repository ID and set
 of worktree paths](prepare_binding.go), B needs its own [local Git anchor](prepare_anchor.go).
 Here `.` means the main checkout. Leave `trees/app` absent on B, on the
 same filesystem as the anchor's Git directory. Keep the incoming branch
-free of [branch conflicts](../../internal/workspace/zap_prepare.go).
+free of [branch conflicts](../../internal/zapworktree/zap_prepare.go).
 
 ### Share open Beads work
 
@@ -116,7 +116,7 @@ Check that the expected open items appear. Repeat the tracker push and
 pull in the direction of each move. Zap does no tracker sync. Its
 [tracker checks](plan_tracker.go) require a local `.beads` directory in
 the registered workspace, inspect `bd --readonly --sandbox --json dolt remote list`
-and check the receiving host's [noninteractive Git access](../../internal/workspace/zap_plan.go).
+and check the receiving host's [noninteractive Git access](../../internal/zapworktree/zap_plan.go).
 Use `git+ssh://`, `ssh://` or `https://` with no password, query or
 fragment. A successful probe alone cannot prove both databases agree.
 
@@ -504,7 +504,44 @@ does not start wake. Have the seat read its handoff and drain mail with
 `amq drain --for-turn`. A [declared launch layout](../../internal/cli/launch.go)
 can use `amq launch --session SESSION` from the project when the declaration
 and session are available locally. Zap does not restore terminal windows,
-focus, or harness conversations.
+focus, or harness conversations; to carry a Pi conversation across, see
+[Carry a Pi conversation across the move](#carry-a-pi-conversation-across-the-move).
+
+### Carry a Pi conversation across the move
+
+Zap does not move a harness conversation. These steps resume a Pi session on
+the receiving host with stock Pi and no adapter.
+
+1. Before the move, find the exact session file. With the AMQ Pi extension
+   loaded, read `session_file` from
+   `<root>/agents/<handle>/extensions/pi-bridge/bridge.liveness` while Pi runs
+   ([format](../../docs/pi-bridge-protocol.md#bridgeliveness)). Without it, or
+   if `session_file` is omitted, open the file in Pi's session folder whose
+   header holds the session id Pi shows. Do not guess by newest file. Then stop
+   Pi.
+2. Move the environment as above and wait until it is active on the
+   destination host.
+3. Copy the session file over a private channel to a stable path outside Pi's
+   own session folder, mode `0600`, and compare the `sha256` on both hosts so
+   the copy is exact. Set `copied_session` to that path.
+4. A plain `pi --fork` starts without the seat's identity, so first bind the
+   terminal with the `amq env` lines above, then fork under a fresh id and
+   print it:
+
+   ```sh
+   id="$(uuidgen | tr 'A-Z' 'a-z')" && echo "$id"
+   pi --fork "$copied_session" --session-id "$id"
+   ```
+
+   Pi saves a new conversation with this id. If you run the second line
+   again, Pi refuses, because the id exists. To continue later, run
+   `pi --session-id "$id"`. The new session points to the copied file as its
+   parent, so keep that file.
+5. The way back is the same using the destination's new session file; the old
+   file on the first host stays as history.
+
+Warnings: the transcript can hold private text and old absolute paths, so
+screen it before sharing; finished tool calls do not run again on resume.
 
 ### Launch through a host-owned gateway profile
 
@@ -677,6 +714,11 @@ amq list --root "$root" --me builder --new
 ```
 
 After a successful [pull](pull.go), A is open and B is surrendered.
+A return that displaces a worktree prints the path to its copy under `.git/amq-zap-displaced-TX/`.
+Activation removes A's private `receive-TX` offer. A first move keeps B's
+`seal-TX` as the evidence needed for a return; activation of that return
+removes the seal that this return consumed; copies from moves made before
+this version stay.
 Only one pull can use a slot at a time. If the initial handshake drops,
 repeat the same pull command to continue that transaction.
 After acceptance, run `amq-zap recover --root "$root" "$tx"` on A for
@@ -692,7 +734,7 @@ original paths on the host that surrendered ownership. After the push,
 that is A's `$root` and `$workspace/trees/app`. The separate
 [retained seal](prepare_seal.go) in `$control/seal-TX` records what A
 sent, where `TX` is the push ID. A return checks the portable queue, [worktree set](prepare_return_set.go),
-[HEAD, branch, index and files](../../internal/workspace/zap_identity.go)
+[HEAD, branch, index and files](../../internal/zapworktree/zap_identity.go)
 against that evidence. Restore the exact state at the time of the push,
 including any staged and unstaged changes.
 
@@ -954,14 +996,14 @@ amq-zap worktree import --repo DIR [--worktree ID ...] --at ID=PATH [--at ID=PAT
 ```
 
 Both commands accept `--json` (manifest on stdout). Flags come before the
-artifact path. Without `--worktree`, [export](../../internal/workspace/zap_export.go)
+artifact path. Without `--worktree`, [export](../../internal/zapworktree/zap_export.go)
 includes the main checkout and every registered worktree. It carries each
 selected checkout's committed HEAD, staged index, and working files,
 including untracked files that are not ignored. Selecting `--worktree PATH`
 limits export to the named checkout; repeat the flag to select more than one.
 The source checkouts stay in place. Export prints each worktree's ID and path.
 
-Without `--worktree`, [import](../../internal/workspace/zap_import.go)
+Without `--worktree`, [import](../../internal/zapworktree/zap_import.go)
 processes every entry in the manifest. Select entries by ID or recorded path
 and specify `--at ID=PATH` for **each** selected worktree. The summary prints
 the actual repository-relative destination paths. These standalone commands
@@ -1085,6 +1127,8 @@ The uncompressed v1 tar starts with `manifest.json` and contains one regular `bl
 | DLQ new and cur | Copy settled envelopes without moving them. Resolve pending or indeterminate retries with the owning tool. |
 | Roster | Only a plain roster is portable. Use a separate plain-roster slot if local policy or extra fields exist. Keep policy intact. |
 | Pending pull, removal, launch or uncertain wake | Finish the operation or retire wake before pausing. |
+| Closed managed-seat records | Leave settled launch tickets, conversations and close records behind. Host-local evidence, indexes and creation locks are opaque regular files; deleted residue and unpublished dotfiles are allowed. Active launch state, unfinished recovery, declared-team reservations or unrecognized non-dot records refuse export. Finish the operation, resolve the team or start the seat again and run `amq launch close`; never delete evidence to permit export. |
+| Closed Pi bridge records | Prove that the bridge and every granted-guard process stopped, then leave published receipts, events, cancels, doorbells, steering, activity and gate state behind without decoding their formats. A request must have a terminal event, including `refused`, `uncertain` or a completed shutdown; no receipt is required. `live:false` with a fresh timestamp is a normal close. Crash evidence remains `live:true` and requires old heartbeat evidence. Unpublished dotfiles and deleted records stay behind only after stopped-process proof. A live process, unfinished request or unknown non-dot record refuses export. Start the seat again, wait until its Pi bridge settles the request, then run `amq launch close`. |
 | Teams, durable board records, chat watches or remote files | Keep the family on its host until the data can be represented. |
 | Bridge or companion work | Credentials and bindings stay local. Settle external work through its companion before stopping it. Unrecognized runtime files block export. |
 | Presence, identity, hook state, notification journal, locks, slot metadata and turn caches | Leave known local records behind. A handle with only local files creates no mailbox in the copy. |

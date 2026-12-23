@@ -81,6 +81,8 @@ func (a reconcileAdapter) Capabilities(context.Context) AdapterCapabilities {
 	providerVersion := "test"
 	if a.name == CodexProvider {
 		providerVersion = codexCaptureMinimumVersion
+	} else if a.name == AgyProvider {
+		providerVersion = AgyAdoptionVerifiedVersion
 	} else if a.preSpawnAcquire {
 		providerVersion = cursorCaptureVersion
 	}
@@ -188,21 +190,21 @@ func (a reconcileAdapter) PlanFresh(req PlanRequest) (AgentPlan, error) {
 			return AgentPlan{}, err
 		}
 		plan := AgentPlan{
-			Handle: req.Handle, Argv: []string{"/usr/bin/true", "-c", notify}, Cwd: req.Cwd,
+			Handle: req.Handle, Provider: a.name, Argv: []string{"/usr/bin/true", "-c", notify}, Cwd: req.Cwd,
 			AdapterMode: a.mode, ResumePolicy: req.ResumePolicy, LaunchNonce: req.LaunchNonce,
 		}
 		return plan, plan.Validate()
 	}
 	if a.preSpawnAcquire {
 		plan := AgentPlan{
-			Handle: req.Handle, Argv: []string{"/usr/bin/true", "--resume", preSpawnConversationPlaceholder}, Cwd: req.Cwd,
+			Handle: req.Handle, Provider: a.name, Argv: []string{"/usr/bin/true", "--resume", preSpawnConversationPlaceholder}, Cwd: req.Cwd,
 			AdapterMode: a.mode, ResumePolicy: req.ResumePolicy, LaunchNonce: req.LaunchNonce, PreSpawnAcquire: true,
 			DynamicArgv: []DynamicArg{{Index: 2, Kind: DynamicArgConversationID}},
 		}
 		return plan, plan.Validate()
 	}
 	plan := AgentPlan{
-		Handle: req.Handle, Argv: []string{"/usr/bin/true", req.LaunchNonce}, Cwd: req.Cwd,
+		Handle: req.Handle, Provider: a.name, Argv: []string{"/usr/bin/true", req.LaunchNonce}, Cwd: req.Cwd,
 		AdapterMode: a.mode, ResumePolicy: req.ResumePolicy, LaunchNonce: req.LaunchNonce,
 		DynamicArgv: []DynamicArg{{Index: 1, Kind: DynamicArgLaunchNonce}},
 	}
@@ -218,14 +220,14 @@ func (a reconcileAdapter) PlanResume(req ResumeRequest) (AgentPlan, error) {
 			return AgentPlan{}, err
 		}
 		plan := AgentPlan{
-			Handle: req.Handle, Argv: []string{"/usr/bin/true", "resume", "-c", notify, req.Conversation.ID}, Cwd: req.Cwd,
+			Handle: req.Handle, Provider: a.name, Argv: []string{"/usr/bin/true", "resume", "-c", notify, req.Conversation.ID}, Cwd: req.Cwd,
 			AdapterMode: a.mode, ResumePolicy: ResumeEnabled, LaunchNonce: req.LaunchNonce, ConversationID: req.Conversation.ID,
 			DynamicArgv: []DynamicArg{{Index: 4, Kind: DynamicArgConversationID}},
 		}
 		return plan, plan.Validate()
 	}
 	plan := AgentPlan{
-		Handle: req.Handle, Argv: []string{"/usr/bin/true", req.Conversation.ID}, Cwd: req.Cwd,
+		Handle: req.Handle, Provider: a.name, Argv: []string{"/usr/bin/true", req.Conversation.ID}, Cwd: req.Cwd,
 		AdapterMode: a.mode, ResumePolicy: ResumeEnabled, LaunchNonce: req.LaunchNonce,
 		ConversationID: req.Conversation.ID,
 		DynamicArgv:    []DynamicArg{{Index: 1, Kind: DynamicArgConversationID}},
@@ -270,6 +272,7 @@ type reconcileBackend struct {
 	planHandles               []string
 	persistCandidate          bool
 	createCheck               func(CreateRequest) error
+	afterCreate               func(CreateRequest)
 }
 
 func (b *reconcileBackend) Detect() DetectResult {
@@ -340,6 +343,9 @@ func (b *reconcileBackend) Create(req CreateRequest) (CreateResult, error) {
 		if err := req.PersistCandidate(result.Binding); err != nil {
 			return CreateResult{}, err
 		}
+	}
+	if b.afterCreate != nil {
+		b.afterCreate(req)
 	}
 	return result, nil
 }
@@ -743,7 +749,7 @@ func TestReconcileOnLiveKeepJoinWritesTicketsUnderLeaseNonce(t *testing.T) {
 	// refused the joined seat because its ticket named only its own launch.
 	joined := ResourceIdentity{OpaqueID: tmuxPaneResource("%2"), Agent: "codex"}
 	target := LayoutCloseTarget{Handle: "codex", Resource: joined.OpaqueID}
-	if reason, err := (LayoutCloseRequest{Root: req.Root}).checkSeat(published, target); err != nil {
+	if reason, err := (LayoutCloseRequest{Root: req.Root}).checkSeat(published, target, false); err != nil {
 		t.Fatalf("close joined seat = %s, %v", reason, err)
 	}
 	if err := validateSeatTicketForBinding(req.Root, published, joined, ticket); err != nil {
@@ -788,7 +794,7 @@ func TestReconcileUncertainCloseAndFocusActionRequired(t *testing.T) {
 				if loadErr != nil {
 					t.Fatal(loadErr)
 				}
-				_, _, _, _, err = chooseReconcileBackend(req, nil, []plannedAgent{{plan: plan, write: true, index: 0}}, binding, true, false, true, &result, new(bool))
+				_, _, _, _, err = chooseReconcileBackend(&req, nil, []plannedAgent{{plan: plan, write: true, index: 0}}, binding, true, false, true, &result, new(bool))
 			}
 			if operation == "focus" && err != nil {
 				t.Fatalf("focus returned general error instead of structured action required: %v", err)

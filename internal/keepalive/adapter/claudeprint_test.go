@@ -185,6 +185,23 @@ func TestClaudePrintTargetRejectsUnsafeOrMalformedIdentity(t *testing.T) {
 	}
 }
 
+func TestClaudePrintArgvOmitsPermissionModeFlag(t *testing.T) {
+	// Regression (agent-message-queue-s1-1): claude-print resumed sessions with a fixed auto permission mode.
+	args := claudePrintArgv(testClaudeUUID)
+	var sawAllowedTools bool
+	for i, arg := range args {
+		if arg == "--permission-mode" || strings.HasPrefix(arg, "--permission-mode=") {
+			t.Fatalf("claudePrintArgv must not set --permission-mode: %#v", args)
+		}
+		if arg == "--allowedTools" && i+1 < len(args) && args[i+1] == claudePrintAllowedTools {
+			sawAllowedTools = true
+		}
+	}
+	if !sawAllowedTools {
+		t.Fatalf("claudePrintArgv missing --allowedTools %q: %#v", claudePrintAllowedTools, args)
+	}
+}
+
 func TestClaudePrintInjectUsesArgvOnlyAndKeepsPayloadOffArgv(t *testing.T) {
 	cwd := t.TempDir()
 	configDir, stateDir, bin := writeClaudePrintFixture(t, testClaudeUUID, cwd)

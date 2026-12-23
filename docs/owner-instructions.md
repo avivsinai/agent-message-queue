@@ -66,8 +66,9 @@ binding and enables capture.
 Capture is opt-in for one exact terminal. The owner names the queue root, seat,
 harness, native session, attachment target, and instance. AMQ never infers
 owner authority from a name, role, paragraph, or the reserved `user` handle.
-Run the configuration command outside an agent session, with `AM_ME` unset
-or set to `user`:
+The command below is the manual form; normally use setup above to derive these
+binding facts from the live tab. Run the configuration command outside an agent
+session, with `AM_ME` unset or set to `user`:
 
 ```sh
 amq instruction configure --root /path/to/queue --me user \
@@ -120,8 +121,10 @@ asserting the reserved `user` identity.
 
 Pi observed TUI input uses the same opt-in capture channel. Only the verified live TUI (`surface=tui` and `has_ui=true`) is a terminal; this identifies a surface, not physical typing or original editor bytes. The bridge starts one fixed, installed sidecar helper, never a `PATH` lookup, with only the root, native session, originating target, and bridge generation in argv. That helper sends a metadata-only probe on its exact-binding connection, then writes `ready` on stdout only after consent. The bridge keeps exact words in its process until it receives `ready` and rechecks the same live generation and native session; only then does it write them to the helper’s private stdin. The helper opens and consents that same connection before its first stdin read. Teardown, displacement, or session shutdown cancels the helper before any later write. The receiver revalidates the exact binding and waits within the existing capture bound for committed evidence readback. Capture errors and timeouts never change or delay the input delivered to Pi. A post-submit write, readback, transport failure, or timeout has an unknown outcome, not a claim that nothing saved. Extension input is not captured as observed TUI input.
 
-Agy capture supports macOS only; installation refuses other platforms. The
-explicit install command writes `~/.gemini/config/plugins/amq-owner` inside
+Agy capture supports macOS only; installation and `amq instruction configure
+--enable` refuse other platforms. The agy service controls plugin-loading
+flags, so the plugin may not load on every account. Do not set those service
+flags yourself. The explicit install command writes `~/.gemini/config/plugins/amq-owner` inside
 agy's configuration folder. It uses the Agent Plugins 1.1.0 manifest and
 `hooks.json` form, never a repository plugin. Its `UserPromptSubmit` handler
 runs `./amq-owner-hook` from the plugin root. The wrapper requires POSIX
@@ -141,9 +144,16 @@ certain agy binding. It checks both again before capture. A child `agy-stream`,
 a stale conversation, an unmanaged process, or another seat records nothing.
 OSC relay mode (`AGY_CLI_OSC7501=on`) is unsupported: the receiver refuses it
 with a reason. Use a direct launch without that setting for owner capture.
-The receiver has a four-second local capture budget. Local resolution failures
-write a reason on stderr. Every local path keeps stdout empty and exits 0.
-Portable hooks treat empty stdout as no opinion; `{}` is not a valid no-op
+The receiver has a four-second local capture budget. Local failures write one
+reason line without the prompt on stderr. Every local path keeps stdout empty
+and exits 0. In agy 1.6.3, background and subagent results did not fire this
+hook. Text injected by another terminal program is indistinguishable from
+owner typing to this hook; AMQ refuses only its own recognized wake and
+injection lines. A queued prompt is captured once when agy submits it; a
+continuation after a Stop hook is not captured. Doctor reports that agy's
+service controls plugin loading and shows an enabled conversation that differs
+from the current binding. Portable hooks treat empty stdout as no opinion;
+`{}` is not a valid no-op
 response. Remove only AMQ's plugin with
 `amq-remote agy uninstall-prompt-hook`. Run that uninstall step **before**
 downgrading to an older `amq-remote` without the `agy` subcommand.
@@ -284,9 +294,45 @@ amq instruction start-numbering --root /path/to/queue --me user --json
 
 The command is owner-only and idempotent. It refuses a base or session that
 already has owner records: import the existing numbers first. It also refuses
-a session root. Existing unaliased records wait for the import or backfill
-path. A root with only native owner records has no bundle to import, so it
-cannot start numbering until backfill ships.
+a session root. For a root that already has native records, preview and
+confirm backfill from the unpinned owner terminal:
+
+```sh
+amq instruction backfill --root /path/to/queue --me user --dry-run --json
+amq instruction backfill --root /path/to/queue --me user --confirm <plan-sha256> --json
+```
+
+The preview binds the exact assignments and shows counts and number ranges.
+Missing native records append in `(created, canonical ID, target root)` order.
+Imported and existing native aliases never move, so native source times do not
+interleave with legacy imported numbers. Import first, then backfill. A later
+import whose legacy numbers overlap backfilled numbers refuses with
+`duplicate_number` instead of moving aliases. Confirmation scans before the
+alias lock and rechecks only history filenames under it. A changed history is
+scanned again after releasing the lock. Three changing attempts refuse with
+`history_changed`. One atomic write commits the batch. After confirmation,
+new native records number exactly as after `start-numbering`; running
+`start-numbering` later returns `started: false` without rewriting the
+sidecar. A changed plan requires a new dry-run. Repeating the dry-run and
+confirmation after a commit is a no-op.
+
+A native record committed during a backfill can still exceed its 750 ms alias
+lock wait and defer its alias. Run backfill again to repair any deferred
+alias. Damaged record projections are listed in `skipped` with their reasons;
+valid records still receive aliases even when only their lifecycle projection
+is damaged. Sessions that cannot be opened or whose owner outbox cannot be
+stat'ed are also listed in `skipped`. Sessions without an owner outbox are
+ignored. An unreadable inbox under a readable owner outbox aborts the whole
+plan. Run `amq instruction list --root /path/to/queue --json` and
+`amq doctor --root /path/to/queue --json` to inspect damaged evidence. The
+sidecar has a 16 MiB whole-batch limit. An oversized root stays
+canonical-ID-only: move future work to a new base root and start numbering
+there. Numbering the old root requires a separate sidecar format or retention
+change, not a partial backfill.
+
+Backfill reads Claude, Pi, and agy capture records through the same record
+path. Claude, Pi, and agy owner input can be captured. Codex owner input is not
+captured: configure a Claude, Pi, or supported macOS agy binding first.
 
 Writer use requires a release that contains the display-alias reader. Hosts
 that run `amq-zap` on a numbered root need that reader release or newer.
@@ -300,16 +346,16 @@ separate commits, so a crash, lock timeout, or staged capture can leave an
 alias missing until a later backfill. This never rolls back the canonical
 record. During a pending import, a native record still commits without an
 alias. Rerun the pending import to clear the reservation. Import completion
-does not allocate an alias for that native record; it remains unaliased in
-this release. Later native records can receive aliases after the import
-completes.
+does not allocate an alias for that native record. Run backfill after the
+import completes to allocate it. Later native records can receive aliases
+after the import completes.
 
 Writer fields have these meanings:
 
 | Field | Meaning |
 | --- | --- |
 | `next` | The next unused positive number for each kind. It is greater than every allocated or imported number of that kind. |
-| `import_pending` | True while one reserved import is incomplete. Native records still commit without aliases and remain unaliased in this release. Rerun the pending import to clear the reservation and allow later native aliases. |
+| `import_pending` | True while one reserved import is incomplete. Native records still commit without aliases. Rerun the pending import to clear the reservation, then run backfill for those records and allow later native aliases. |
 | `import_batch` | Present only while pending. `sha256`, `max`, and `reserved_at` bind the exact bundle and its reserved maxima. |
 | `last_import_abort` | Reserved for a future import abort. This release preserves it but never writes it. The reserved range stays used, so numbers are not reused. |
 
@@ -409,33 +455,103 @@ The command requires the base root and the SHA-256 of the exact bundle. The
 bundle schema is `amq/owner-history-import/v2`. Its `source_record` is opaque
 JSON text with a separate SHA-256; AMQ does not interpret source-specific
 fields. The dry run lists source-open words and canonical IDs without writing
-queue files, caches, locks, aliases, or reservations.
+queue files, caches, locks, aliases, or reservations. Dry-run standing-order
+IDs are provisional and can differ from the IDs written by the real import.
 
-A real import reserves the exact digest and maxima, commits canonical records,
-then writes aliases and clears the reservation in one atomic sidecar write.
-This starts numbering on an existing root. The next native number is the
-highest imported number plus one. Rerun the same bundle after an interrupted
-import: committed messages and aliases are idempotent, and the numbers do not
-change.
+A real import reserves the exact digest and maxima, commits canonical
+records, then writes aliases and clears the reservation in one atomic sidecar
+write. A closed standing-order pair publishes its withdrawal before its
+canonical order, so an interrupted pair cannot expose an active order that is
+already withdrawn in the bundle. Targeted standing-order notices follow those
+commits. This starts numbering on an existing root. The next native number is
+the highest imported number plus one. Rerun the same bundle after an
+interrupted import: committed messages and aliases are idempotent, and the
+numbers do not change. If a withdrawal commits after the reservation, the
+matching pending bundle still finishes: it keeps the withdrawal, writes the
+remaining records, and sends no add notice for the withdrawn order.
 
-The reader accepts immutable imported records from the owner's
-`outbox/sent`. They use native kind `status`, low priority, passive notice, the
-`pinned` label, and `context.owner_import`. The typed import evidence supplies
-the historical record kind and state. The canonical ID ends in `_import_<hash>`.
-An identical replay is a skip. Changed words, timestamps, or source facts are
-conflicts. Normal cleanup retains the pinned history.
+For `kind: "owner_record"`, the reader accepts immutable imported records
+from the owner's `outbox/sent`. They use native kind `status`, low priority,
+passive notice, the `pinned` label, and `context.owner_import`. The typed
+import evidence supplies the historical record kind and state. The canonical
+ID ends in `_import_<hash>`. An identical replay is a skip. Changed words,
+timestamps, or source facts are conflicts. Normal cleanup retains the pinned
+history.
 
-A stored row with invalid import evidence shows `invalid_proof`; a foreign
-sender shows `not_owner`. These bad rows do not hide other valid rows, and
-`ProjectAll` reports the same codes as open mode. A row with a future import
-evidence schema is skipped by design. A missing owner outbox fails the plan
-with a typed error instead of creating one.
+A stored owner-record row with invalid import evidence shows `invalid_proof`;
+a foreign sender shows `not_owner`. These bad rows do not hide other valid
+rows, and `ProjectAll` reports the same codes as open mode. A row with a
+future import evidence schema is skipped by design. A missing owner outbox
+fails the plan with a typed error instead of creating one.
 
-Imported evidence is not a native owner capture or promotion. It has no
+Owner-record evidence is not a native owner capture or promotion. It has no
 assignee, execution permission, owner approval, lifecycle clock, unread mail,
 receipt, wake, phone post, promise alert, floor notice, digest entry, or
 Requests row. Board actions and native lifecycle writes refuse it. A later
 owner action must create separate native evidence.
+
+### Standing-order records
+
+A bundle record with `kind: "standing_order"` keeps its S number and uses
+`record_kind: "standing_order"`, state `active`, `withdrawn`, or `replaced`,
+and scope `all`, `role:<name>`, or `session:<name>`. A replaced record names
+its successor in the same bundle. Its exact words, timestamps, source record,
+and digest remain in the bundle and the dry-run or result JSON.
+
+Supported records use the native standing-order shape: an owner decision
+in `standing-orders`, the `standing-order` label, and the existing role or
+session audience context. `context.standing_order_import` records the source
+system as `source` and the SHA-256 of the first importing bundle as
+`bundle_digest`. Later replays keep that digest. This separate key lets
+released readers keep treating `owner_import` as owner-record evidence.
+Withdrawals use `standing-order-withdrawn` and `refs`. S aliases target the
+canonical order. Current native readers therefore read active orders,
+replacements, and withdrawals without a format migration. Canonical owner
+copies are outbox-only. Unlike an interactive self-send, the import creates
+no owner inbox copy or unread owner mail. An import reads the mailbox files,
+not the board snapshot, so a prune on the board does not change a later
+replay.
+
+The explicit digest-checked import from an owner terminal is the owner act,
+with the same authority as `amq send --me user`. The board can withdraw or
+change an imported order. A later snapshot that lists a withdrawn or changed
+order as active fails the whole import; this fail-closed check leaves the
+queue unchanged. If an import stopped before it cleared its reservation,
+rerun the same bundle first. After the reservation is cleared, a bundle that
+lists a withdrawn or changed order as active refuses; export a new snapshot
+and import that.
+Its import provenance remains on the canonical record.
+Delivery is advisory only. Each matching seat receives its own
+low-priority passive status notice and sees the exact order in its next
+SessionStart. A successor's notice references its predecessor. There is no
+wake, phone post, request, receipt, reminder, promotion, or execution
+permission. Fresh closed history sends no notice. A later snapshot withdraws
+an order activated by an earlier import. A session scope absent from the
+current roster writes the order with zero notices.
+
+Records with a nonempty `gate` or a `project:<key>` scope stay source-only:
+no message, alias, notice, or authority is created. Their S numbers still
+advance the counter so later native orders cannot collide with them. Source
+fields never prove owner authority.
+
+Deterministic identity suffixes make canonical writes and per-recipient
+notices resumable without duplicates. Fresh-history withdrawals carry
+`standing-order-fresh-history`; later imports read that stored marker instead
+of deriving the decision again. The reservation timestamp classifies a
+withdrawal only when it is first written. Each new file gets a current ID
+time, including a delayed resume; existing files keep their IDs through stable
+suffixes. Canonical historical `created` values are normalized to UTC
+RFC3339Nano. Notice `created` is the send time, with the historical order time
+in `order_created_at` or `order_closed_at` context. Incremental caches
+therefore see new files. Notices carry the standing-order retention labels,
+so cleanup does not make a later replay deliver them again. A later snapshot
+with identical facts is a no-op; changed stored facts are a conflict.
+
+The bundle additions are `kind: "standing_order"`, `scope`, and `gate`.
+Dry-run and result records add `scope`, `disposition` (`active`, `history`, or
+`source_only`), `withdrawal_id`, and `notice_count`. The result's `counts`
+adds `source_only` and `notices`. A dry run reports pending notices; a real
+run reports the notices it sent.
 
 ## Promises and due times
 
@@ -451,6 +567,28 @@ Use `amq instruction promise list --json` at the owner terminal to inspect open
 promises; `--all` includes closed promises and `--instruction` selects one
 instruction. Add, re-date, and close require the instruction's assignee and
 the exact `--expected` action ID.
+
+A non-merge commit whose subject does not start with `Revert "` can propose a
+close when it is reachable from the selected base and has an exact
+`Delivers: <instruction-message-id>` trailer. A later
+commit on that base whose message contains `This reverts commit <full-sha>`
+withdraws the proposal. A re-land carries its own trailer.
+
+At the owner terminal, `amq instruction promise evidence --json` lists proposals
+without writing. Its day window (1 to 3650) and commit cap bound the Git read.
+Reaching the cap or Git output bound is an error with a `narrow --days` remedy.
+An instruction with multiple open promises produces a review row, not an
+implicit choice. SHA-256 repositories are refused.
+
+The assignee confirms a proposal with `promise close --delivers
+<full-commit-sha>` and the exact `--expected` action ID. `--repo` and `--base`
+are valid only with `--delivers`. The writer revalidates the commit, trailer,
+reachability, later reverts, and single open promise before the normal
+lifecycle compare-and-swap. `close_reason` stores the full commit ID, base name,
+and subject as the assignee's delivery claim, not independent proof that the
+work landed. A subject stays whole unless the close reason would exceed the
+64 KiB promise text limit; a longer subject ends at a rune boundary with `…`.
+No automatic close path exists.
 
 Each re-date requires a reason and appends the previous due time to history.
 From the third re-date onward, the reader requires a non-empty escalation ID

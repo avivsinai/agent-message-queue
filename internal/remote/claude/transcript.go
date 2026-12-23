@@ -162,17 +162,25 @@ func TranscriptTail(path string) (TranscriptChunk, error) {
 }
 
 // SessionTranscript is the transcript that the registry entry of the Claude
-// process pid names, read under the config dir that holds transcript (its
-// third parent, <config dir>/projects/<slug>/<id>.jsonl), or, when
-// transcript is "", under this process's own config dir. It follows /clear
-// and /resume, which change the entry's sessionId. "" when pid has no entry
-// there or the transcript it names is not a regular file.
-func SessionTranscript(transcript string, pid int) string {
+// process pid names, read under configDir when absolute, else under the config
+// dir that holds transcript (its third parent,
+// <config dir>/projects/<slug>/<id>.jsonl), else under this process's own
+// config dir. It follows /clear and /resume, which change the entry's
+// sessionId. "" when pid has no entry there or the transcript it names is not
+// a regular file.
+func SessionTranscript(configDir, transcript string, pid int) string {
 	if pid <= 0 {
 		return ""
 	}
 	var dir string
 	switch {
+	case configDir != "":
+		if !filepath.IsAbs(configDir) {
+			return ""
+		}
+		dir = filepath.Clean(configDir)
+	case filepath.IsAbs(transcript):
+		dir = filepath.Dir(filepath.Dir(filepath.Dir(transcript)))
 	case transcript == "":
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -181,8 +189,6 @@ func SessionTranscript(transcript string, pid int) string {
 		if dir, err = sessionConfigDir(home); err != nil {
 			return ""
 		}
-	case filepath.IsAbs(transcript):
-		dir = filepath.Dir(filepath.Dir(filepath.Dir(transcript)))
 	default:
 		return ""
 	}

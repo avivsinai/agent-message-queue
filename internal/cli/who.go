@@ -14,7 +14,8 @@ func runWho(args []string) error {
 
 	usage := usageWithFlags(fs, "amq who [--session <name>] [options]",
 		"List sessions and agents in the current project.",
-		"Shows active/stale status and whether activity comes from a verified notifier or recent commands.")
+		"Shows active/stale status and whether activity comes from a verified notifier or recent commands.",
+		"In a session project, duplicated base compatibility mailboxes are labeled mailbox only.")
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
 	} else if handled {
@@ -64,6 +65,7 @@ func runWho(args []string) error {
 		agentRegistrationJSON
 		MailboxStatus string   `json:"mailbox_status"`
 		MailboxIssues []string `json:"mailbox_issues,omitempty"`
+		presenceSeen  bool     `json:"-"`
 	}
 	type sessionInfo struct {
 		// Name is the session name, or "" for the base queue's own agents
@@ -91,6 +93,7 @@ func runWho(args []string) error {
 				agentRegistrationJSON: row.Registration.JSON(),
 				MailboxStatus:         inventoryMailboxStatus(row),
 				MailboxIssues:         row.MailboxIssues,
+				presenceSeen:          row.Presence != nil || row.PresenceErr != nil,
 			}
 			if ai.Kind == "human" {
 				ai.PresenceApplicable = false
@@ -149,6 +152,24 @@ func runWho(args []string) error {
 		return writeStdoutLine("No sessions found.")
 	}
 
+	hasNamedSessions := false
+	baseHasNonHumanSeat := false
+	sessionHandles := make(map[string]bool)
+	for _, s := range sessions {
+		if s.Scope == inventoryScopeBase {
+			for _, a := range s.Agents {
+				if a.PresenceApplicable && (a.Active || a.presenceSeen) {
+					baseHasNonHumanSeat = true
+				}
+			}
+			continue
+		}
+		hasNamedSessions = true
+		for _, a := range s.Agents {
+			sessionHandles[a.Handle] = true
+		}
+	}
+
 	for _, s := range sessions {
 		marker := ""
 		if s.Root == currentRoot || (s.Scope != inventoryScopeBase && s.Name == currentSession) {
@@ -157,6 +178,9 @@ func runWho(args []string) error {
 		name := s.Name
 		if s.Scope == inventoryScopeBase {
 			name = "(base root)"
+			if hasNamedSessions && !baseHasNonHumanSeat {
+				name = "base root: compatibility mailboxes; seats are in sessions"
+			}
 		}
 		if err := writeStdout("  %s%s\n", name, marker); err != nil {
 			return err
@@ -175,6 +199,9 @@ func runWho(args []string) error {
 						" mode=" + a.NotifierMode +
 						" reason=" + a.NotifierReason
 				}
+			}
+			if s.Scope == inventoryScopeBase && status == "stale" && !a.presenceSeen && sessionHandles[a.Handle] {
+				status = "mailbox only"
 			}
 			if a.RegistrationStatus != registrationDeclared {
 				status += " [" + string(a.RegistrationStatus) + "]"

@@ -19,25 +19,27 @@ import (
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
 )
 
 const (
-	ActionSendHandle     = "send.handle"
-	ActionChangeModel    = "model.change.request"
-	ActionRemoveCoder    = "team.coder.remove.request"
-	ActionCloseSession   = "close.session"
-	ActionResumeSession  = "resume.session"
-	ActionDispatchAssign = "dispatch.assign"
-	ActionDispatchReopen = "dispatch.reopen"
-	ActionDispatchMove   = "dispatch.move"
-	ActionDispatchFinish = "dispatch.finish"
-	ActionGateDeny       = "gate.deny"
-	ActionDialogAnswer   = "dialog.answer"
-	ActionPermlearnBlock = "permlearn.block"
-	ActionPermlearnWrite = "permlearn.write"
-	ActionStartAway      = "away.start"
-	ActionReturnAway     = "away.return"
+	ActionSendHandle         = "send.handle"
+	ActionChangeModel        = "model.change.request"
+	ActionChangeModelExecute = "model.change.execute"
+	ActionRemoveCoder        = "team.coder.remove.request"
+	ActionCloseSession       = "close.session"
+	ActionResumeSession      = "resume.session"
+	ActionDispatchAssign     = "dispatch.assign"
+	ActionDispatchReopen     = "dispatch.reopen"
+	ActionDispatchMove       = "dispatch.move"
+	ActionDispatchFinish     = "dispatch.finish"
+	ActionGateDeny           = "gate.deny"
+	ActionDialogAnswer       = "dialog.answer"
+	ActionPermlearnBlock     = "permlearn.block"
+	ActionPermlearnWrite     = "permlearn.write"
+	ActionStartAway          = "away.start"
+	ActionReturnAway         = "away.return"
 
 	ActionInstructionAccept = "instruction.accept"
 	ActionInstructionDone   = "instruction.done"
@@ -77,6 +79,7 @@ type AnswerRequest struct {
 	signoffCredential string
 	signoffDeadline   time.Time
 	signoffGuard      func(context.Context) error
+	boardApproval     *passkey.BoardSignoff
 }
 
 // SetSignoffProof attaches the consumed challenge's action and credential.
@@ -115,6 +118,19 @@ func (q AnswerRequest) CheckSignoffGuard(ctx context.Context) error {
 	return q.signoffGuard(ctx)
 }
 
+// SetBoardApproval attaches verified approval proof after the Undo hold.
+func (q *AnswerRequest) SetBoardApproval(proof passkey.BoardSignoff) {
+	q.boardApproval = &proof
+}
+
+// BoardApproval returns server-only proof; browser fields cannot construct it.
+func (q AnswerRequest) BoardApproval() (passkey.BoardSignoff, bool) {
+	if q.boardApproval == nil {
+		return passkey.BoardSignoff{}, false
+	}
+	return *q.boardApproval, true
+}
+
 type AnswerResult struct {
 	Recipient            string             `json:"recipient,omitempty"`
 	Session              string             `json:"session,omitempty"`
@@ -134,6 +150,8 @@ type AnswerResult struct {
 	BusClosed            bool               `json:"bus_closed,omitempty"`
 	OK                   bool               `json:"ok,omitempty"`
 	Choices              []TeamCreateChoice `json:"choices,omitempty"`
+	Payload              json.RawMessage    `json:"payload,omitempty"`
+	PasskeyRequired      bool               `json:"passkey_required,omitempty"`
 	LogStep              string             `json:"-"`
 	LogCause             string             `json:"-"`
 	forbidden            bool
@@ -368,7 +386,7 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 			l.Logf("team-create action=%s team=%s step=%s cause=%s", request.ActionID, result.Session, result.LogStep, result.LogCause)
 		}
 	}
-	if request.Action == ActionChangeModel && result.Indeterminate && l.Logf != nil {
+	if (request.Action == ActionChangeModel || request.Action == ActionChangeModelExecute) && result.Indeterminate && l.Logf != nil {
 		// The question body and its command error never enter this diagnostic.
 		l.Logf("model-change action=%s coder=%s reason=indeterminate-delivery", request.ActionID, request.Handle)
 	}
@@ -507,7 +525,7 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		AudienceRole: fields["audience_role"], AudienceSession: fields["audience_session"], Context: rawContext}
 	// Empty text and current alias are meaningful only to a model request.
 	// Every legacy request keeps its original non-empty field validation.
-	if q.Action != ActionChangeModel && emptyOptional {
+	if q.Action != ActionChangeModel && q.Action != ActionChangeModelExecute && emptyOptional {
 		return AnswerRequest{}, false
 	}
 	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" && q.Model == "" && q.CurrentModel == "" && q.Payload == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
@@ -550,10 +568,21 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		if (q.Item == "") != (q.Option == "") || q.Text != "" || q.Session != "" || q.Handle != "" || q.Kind != "" || q.Model != "" || q.CurrentModel != "" || q.Reason != "" || q.Disposition != "" || q.PR != "" || q.Expect != "" || q.Generation != "" {
 			return AnswerRequest{}, false
 		}
+		if start, err := DecodeTeamCreateBrowserStartPayload(q.Payload); err == nil {
+			return q, q.ActionID == start.ActionID && q.Item == "" && q.Option == ""
+		}
 		_, err := teamCreateFingerprint(q)
 		return q, err == nil
+	case ActionTeamCreatePreview:
+		if q.Item != "" || q.Option != "" || q.Text != "" || q.ActionID != "" || q.Session != "" || q.Handle != "" || q.Kind != "" || q.Model != "" || q.CurrentModel != "" || q.Reason != "" || q.Disposition != "" || q.PR != "" || q.Expect != "" || q.Generation != "" {
+			return AnswerRequest{}, false
+		}
+		request, err := DecodeTeamCreatePayload(q.Payload)
+		return q, err == nil && request.SchemaVersion == teamCreateSchemaVersionTwo
 	case ActionChangeModel:
 		return q, validModelChangeShape(q)
+	case ActionChangeModelExecute:
+		return q, validModelChangeExecutionShape(q)
 	case ActionRemoveCoder:
 		return q, validCoderRemovalShape(q)
 	case ActionCloseSession, ActionResumeSession:

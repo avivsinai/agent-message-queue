@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -136,6 +137,156 @@ func TestDeclaredTargetTheLauncherCannotPlaceRefusesBeforeAnyWrite(t *testing.T)
 		if _, ticketErr := LoadExecutionTicket(req.Root, "claude"); journaled || ticketErr == nil || rexLaunchedTabs(fake) != 0 {
 			t.Fatalf("dry run %v wrote state: journal = %v, ticket = %v", dryRun, journaled, ticketErr)
 		}
+	}
+}
+
+// Review of PR #2741: a rebind that closes the running layout closed it
+// before the placement check, so a launcher that cannot place the declared
+// target left no team open. Review of PR #2752: the refusal named no launcher.
+func TestRebindKeepsTheRunningLayoutWhenTheNewLauncherCannotPlaceTheTarget(t *testing.T) {
+	b, fake := newFakeRexBackend(t)
+	req := rexReconcileRequest(t, b)
+	if result, err := Reconcile(req); err != nil || result.Outcome != OutcomeCreated {
+		t.Fatalf("launch = %+v, %v", result, err)
+	}
+	req.Launcher, req.Rebind, req.Placement = LauncherTMux, true, declaredCurrentWindow()
+	req.ConfirmRebind = func(BindingRecord, bool) (RebindDisposition, bool, error) { return RebindClose, true, nil }
+	result, err := Reconcile(req)
+	if err != nil || result.AggregateCode != 6 || result.Reason != PlacementUnsupportedReason || result.Backend != LauncherTMux || result.Close != nil || rexLaunchedTabs(fake) != 1 {
+		t.Fatalf("rebind = %+v, %v, tabs = %d", result, err, rexLaunchedTabs(fake))
+	}
+}
+
+// rebindProfileBackend represents a changed launcher generation. It keeps the
+// concrete backend's create, inspect, close and launcher-pane implementations.
+type rebindProfileBackend struct {
+	Backend
+	launcher string
+}
+
+func (b rebindProfileBackend) launcherPane() (string, error) {
+	if b.launcher != "" {
+		return b.launcher, nil
+	}
+	return b.Backend.(launcherPaneFinder).launcherPane()
+}
+
+func (b rebindProfileBackend) Detect() DetectResult {
+	detect := b.Backend.Detect()
+	detect.Profile.Version++
+	return detect
+}
+
+// Review of PR #2752: a rebind discarded the launcher pane admitted before
+// close, then failed to resolve it after closing the layout that contained it.
+func TestRexRebindRefusesBeforeClosingTheLaunchersLayout(t *testing.T) {
+	for _, uppercase := range []bool{false, true} {
+		name := "bound launcher pane"
+		if uppercase {
+			name = "uppercase launcher pane id"
+		}
+		t.Run(name, func(t *testing.T) {
+			b, fake := newFakeRexBackend(t)
+			tab := fake.sessions[0].Windows[0]
+			req := rexReconcileRequest(t, b)
+			req.Placement = declaredCurrentWindow()
+			if result, err := Reconcile(req); err != nil || result.Outcome != OutcomeCreated {
+				t.Fatalf("launch = %+v, %v", result, err)
+			}
+			before, err := LoadBinding(req.Root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			launcher := tab.Panes[len(tab.Panes)-1].ID
+			for i := range tab.Panes {
+				if tab.Panes[i].ID == launcher {
+					tab.Panes[0], tab.Panes[i] = tab.Panes[i], tab.Panes[0]
+					break
+				}
+			}
+			storedBefore := before
+			if uppercase {
+				launcher = "block:" + strings.ToUpper(strings.TrimPrefix(launcher, "block:"))
+				tab.Panes[0].ID = launcher
+			}
+			rebind := rebindProfileBackend{Backend: b}
+			if uppercase {
+				rebind.launcher = launcher
+			}
+			req.Backends[LauncherRex] = rebind
+			req.Rebind = true
+			req.ConfirmRebind = func(BindingRecord, bool) (RebindDisposition, bool, error) { return RebindClose, true, nil }
+			result, err := Reconcile(req)
+			if err != nil || result.AggregateCode != 6 || result.Reason != PlacementUnsupportedReason || result.Close != nil {
+				t.Fatalf("rebind = %+v, %v", result, err)
+			}
+			if !strings.Contains(result.Detail, "outside the team") || rexLaunchedTabs(fake) != 0 {
+				t.Fatalf("remedy = %q, tabs = %d", result.Detail, rexLaunchedTabs(fake))
+			}
+			after, err := LoadBinding(req.Root)
+			if err != nil || !reflect.DeepEqual(after, storedBefore) {
+				t.Fatalf("binding after refusal = %+v, want %+v, %v", after, storedBefore, err)
+			}
+		})
+	}
+}
+
+// Post-merge audit of #2773: a Rex close removes only Rex blocks, so a tmux
+// launcher is outside that layout even when REX_BLOCK names a closed block.
+func TestRexRebindToTmuxLauncherDoesNotCheckRexMembership(t *testing.T) {
+	for _, test := range []struct{ name, rexBlock string }{{"REX_BLOCK unset", ""}, {"stale REX_BLOCK", "inside"}} {
+		t.Run(test.name, func(t *testing.T) {
+			b, fake := newFakeRexBackend(t)
+			req := rexReconcileRequest(t, b)
+			tmux := &reconcileBackend{name: LauncherTMux, inspect: InspectAbsent, createErr: errors.New("test stop after tmux create")}
+			req.Backends[LauncherTMux] = tmux
+			if result, err := Reconcile(req); err != nil || result.Outcome != OutcomeCreated {
+				t.Fatalf("launch = %+v, %v", result, err)
+			}
+			req.Backends[LauncherTMux] = rebindProfileBackend{Backend: tmux, launcher: "%1"}
+			if test.rexBlock == "inside" {
+				t.Setenv("REX_BLOCK", fake.sessions[1].Windows[0].Panes[0].ID)
+			}
+			req.Launcher, req.Rebind, req.Placement = LauncherTMux, true, declaredCurrentWindow()
+			req.ConfirmRebind = func(BindingRecord, bool) (RebindDisposition, bool, error) { return RebindClose, true, nil }
+			result, err := Reconcile(req)
+			if err != nil || result.Outcome != OutcomeActionRequired || result.Reason != "test stop after tmux create" || tmux.creates != 1 {
+				t.Fatalf("tmux rebind = %+v, %v, creates = %d; want one create then the test error", result, err, tmux.creates)
+			}
+		})
+	}
+}
+
+// Post-merge audit of #2773: with the leave disposition nothing closes, so the
+// launcher-in-layout refusal must not fire before the owner is asked.
+func TestRexRebindLeaveIsNotRefusedForTheLauncherPane(t *testing.T) {
+	b, fake := newFakeRexBackend(t)
+	tab := fake.sessions[0].Windows[0]
+	req := rexReconcileRequest(t, b)
+	req.Placement = declaredCurrentWindow()
+	if result, err := Reconcile(req); err != nil || result.Outcome != OutcomeCreated {
+		t.Fatalf("launch = %+v, %v", result, err)
+	}
+	launcher := tab.Panes[len(tab.Panes)-1].ID
+	for i := range tab.Panes {
+		if tab.Panes[i].ID == launcher {
+			tab.Panes[0], tab.Panes[i] = tab.Panes[i], tab.Panes[0]
+			break
+		}
+	}
+	req.Backends[LauncherRex] = rebindProfileBackend{Backend: b}
+	req.Rebind = true
+	asked := false
+	req.ConfirmRebind = func(BindingRecord, bool) (RebindDisposition, bool, error) {
+		asked = true
+		return RebindLeave, true, nil
+	}
+	result, err := Reconcile(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !asked || result.Reason == PlacementUnsupportedReason || strings.Contains(result.Detail, "outside the team") {
+		t.Fatalf("leave rebind refused before the disposition prompt: %+v", result)
 	}
 }
 

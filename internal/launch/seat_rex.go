@@ -360,10 +360,7 @@ func verifyRexTargetPaneVacant(ctx context.Context, b *RexBackend, binding Bindi
 		return restored, false
 	}
 	if priorTicket != nil {
-		for _, holder := range []*HolderIdentity{priorTicket.SeatExecHolder(), priorTicket.ProviderProcess} {
-			if holder == nil {
-				continue
-			}
+		for _, holder := range priorTicket.seatProcesses() {
 			if slices.Contains(pane.pids, holder.PID) {
 				reason := "seat_live_or_unverified"
 				if stop {
@@ -531,7 +528,7 @@ func replaceRexSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplace
 		}
 	}
 
-	trusted, trustReason, trustErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest)
+	trusted, trustReason, trustErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest, amqExecutable, seatNonce, &r)
 	if trustErr != nil {
 		r.refuse(trustReason, trustErr.Error())
 		return r
@@ -568,7 +565,7 @@ func replaceRexSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplace
 	}
 
 	// Acquire session lease and sorted handle locks across all bound handles.
-	lease, err := acquireLeaseWithPreflight(req.Root, seatNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, seatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -690,6 +687,8 @@ func replaceRexSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplace
 		Session:          req.Session,
 		AMQPath:          reloadedAMQ,
 		Root:             req.Root,
+		Admission:        req.admission(),
+		AdmissionSource:  req.AdmissionSource,
 		Config:           reloadedCfg,
 		Adapters:         req.Adapters,
 		ExecutionOptions: req.ExecutionOptions,
@@ -728,6 +727,9 @@ func replaceRexSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplace
 		return r
 	}
 
+	if !writeSeatReplaceTrust(req, &r) {
+		return r
+	}
 	journal.SeatOp.Dispatched = true
 	if err := WriteJournal(req.Root, lease, journal); err != nil {
 		r.refuse("journal_write_failed", err.Error())
@@ -824,7 +826,13 @@ func finishRexSeatReplacement(req SeatReplaceRequest, rexBackend *RexBackend, jo
 		ticket, tErr := LoadExecutionTicket(req.Root, op.Handle)
 		panes, pErr := rexBackend.paneProcesses(ctx, instance, session, []string{newBlockID})
 		if tErr == nil && ticket.LaunchNonce == op.SeatNonce {
-			if ticket.State == ExecutionAcknowledged {
+			dead := pErr == nil && panes[newBlockID].exited
+			if pErr != nil {
+				if inv, invErr := rexBackend.inventory(ctx); invErr == nil && inv.Instance == instance && inv.live([]string{newBlockID}) == 0 {
+					dead = true
+				}
+			}
+			if executionProviderReadyForState(ticket, dead) {
 				if ticket.RexSeat == nil || ticket.RexSeat.Layout != op.Baseline.LaunchNonce ||
 					ticket.RexSeat.Window != windowID || ticket.RexSeat.Block != newBlockID || ticket.RexSeat.Instance != instance {
 					r.refuse("seat_replace_unconfirmed", "replacement execution ticket rex anchor does not match replacement pane")
@@ -923,7 +931,7 @@ func publishRexSeatReplacement(req SeatReplaceRequest, rexBackend *RexBackend, j
 		return r
 	}
 	ticket, tErr := LoadExecutionTicket(req.Root, op.Handle)
-	if tErr != nil || ticket.LaunchNonce != op.SeatNonce || ticket.State != ExecutionAcknowledged {
+	if tErr != nil || ticket.LaunchNonce != op.SeatNonce || !executionProviderReadyForState(ticket, exitedAfterAck) {
 		r.refuse("seat_replace_unconfirmed", "replacement execution ticket is not acknowledged")
 		return r
 	}
@@ -1026,6 +1034,9 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 	r.Target.PreviousResource = op.OldResource
 	r.Target.Resource = op.NewResource
 	r.SiblingsUntouched = siblingHandlesSorted(op.Baseline, op.Handle)
+	if refuseFailedSeatWithoutAbandon(req, op, &r) {
+		return r
+	}
 
 	curBinding, hasBinding, bErr := loadOptionalBinding(req.Root)
 	if bErr != nil {
@@ -1109,8 +1120,8 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 			return r
 		}
 		ticket, hasTicket, tErr := loadOptionalExecutionTicket(req.Root, op.Handle)
-		if tErr != nil || !hasTicket || ticket.LaunchNonce != op.SeatNonce || ticket.State != ExecutionAcknowledged {
-			r.refuse("seat_replace_unfinished", "published seat replacement ticket is not acknowledged; inspect execution state")
+		if tErr != nil || !hasTicket || ticket.LaunchNonce != op.SeatNonce {
+			r.refuse("seat_replace_unfinished", "published seat replacement ticket has no execution evidence; inspect execution state")
 			return r
 		}
 		candBlocks, err := rexBoundBlocks(*op.CandidateBinding)
@@ -1134,6 +1145,10 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 			exitedAfterAck = true
 		default:
 			r.refuse("layout_unverified", fmt.Sprintf("bound rex tab %s does not match published candidate binding", windowID))
+			return r
+		}
+		if !executionProviderReadyForState(ticket, exitedAfterAck) {
+			r.refuse("seat_replace_unfinished", "published replacement ticket has no confirmed execution evidence; inspect execution state")
 			return r
 		}
 		if req.DryRun {
@@ -1228,7 +1243,7 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 			r.refuse("layout_unverified", fmt.Sprintf("surviving siblings in rex tab %s do not match baseline", windowID))
 			return r
 		}
-		if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op); err != nil {
+		if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed); err != nil {
 			if req.AbandonFailed {
 				r.refuse("seat_replace_progressed_evidence", fmt.Sprintf("cannot abandon progressed seat replace for %s: %v", op.Handle, err))
 			} else {
@@ -1284,7 +1299,7 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 			return r
 		}
 		if req.AbandonFailed && panes[newBlockID].exited {
-			if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op); err != nil {
+			if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed); err != nil {
 				r.refuse("seat_replace_progressed_evidence", err.Error())
 				return r
 			}
@@ -1342,7 +1357,7 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 	}
 
 	// newBlockID exited inside bound tab.
-	if curTicket.State == ExecutionAcknowledged {
+	if executionProviderExitedProven(curTicket) {
 		if req.AbandonFailed {
 			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its new conversation; rerun without --abandon-failed to finalize")
 			return r
@@ -1366,7 +1381,7 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 				newBlockID, curTicket.State, newBlockID, req.Session, op.Handle))
 		return r
 	}
-	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op); err != nil {
+	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed); err != nil {
 		r.refuse("seat_replace_progressed_evidence", fmt.Sprintf("cannot abandon progressed replacement for %s: %v", op.Handle, err))
 		return r
 	}
@@ -1391,7 +1406,7 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 
 func rollbackRexIntentUnderLease(req SeatReplaceRequest, rexBackend *RexBackend, journal LaunchJournal, windowID string, boundBlocks, siblingBlocks []string, oldBlockID string, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -1424,7 +1439,7 @@ func rollbackRexIntentUnderLease(req SeatReplaceRequest, rexBackend *RexBackend,
 		r.refuse("seat_replace_unfinished", "rex tab state changed before clean rollback; rerun to inspect")
 		return r
 	}
-	if err := restoreAttemptSnapshots(req.Root, lease, op.Handle, op.SeatNonce, op.PriorTicket, op.PriorConversation); err != nil {
+	if err := restoreAttemptSnapshots(req.Root, lease, op.Handle, op.SeatNonce, op.PriorTicket, op.PriorConversation, false); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}
@@ -1438,7 +1453,7 @@ func rollbackRexIntentUnderLease(req SeatReplaceRequest, rexBackend *RexBackend,
 
 func enterRexSettlingAbsentFromMutated(req SeatReplaceRequest, rexBackend *RexBackend, journal LaunchJournal, disposition string, stopPlan StopSeatPlan, stopTargets []LayoutCloseTarget, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -1462,7 +1477,7 @@ func enterRexSettlingAbsentFromMutated(req SeatReplaceRequest, rexBackend *RexBa
 		r.refuse("binding_changed", "binding changed before settlement")
 		return r
 	}
-	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op); err != nil {
+	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}
@@ -1578,7 +1593,10 @@ func resumeRexSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal
 		r.refuse("invalid_bound_resource", err.Error())
 		return r
 	}
-	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op); err != nil {
+	if refuseFailedSeatWithoutAbandon(req, op, &r) {
+		return r
+	}
+	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, op, req.AbandonFailed || op.abandonConsented()); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}
@@ -1624,7 +1642,7 @@ func resumeRexSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal
 			r.refuse("lease_unavailable", "inspect the current launch lease before retrying")
 			return r
 		}
-		if settlement.Disposition == SeatSettlementAbandon {
+		if req.AbandonFailed || settlement.Disposition == SeatSettlementAbandon {
 			r.Outcome, r.Reason, r.ExitCode, r.ActionRequired = "would_abandon_failed", "would_abandon_failed", 0, false
 		} else {
 			r.Outcome, r.Reason, r.ExitCode, r.ActionRequired = "would_settle_absent", "would_settle_absent", 0, false
@@ -1632,7 +1650,7 @@ func resumeRexSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal
 		return r
 	}
 
-	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -1659,7 +1677,12 @@ func resumeRexSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal
 	if !validateSettlingAbsentBinding(req.Generation, liveJournal.SeatOp, liveBinding, hasLiveBinding, &r) {
 		return r
 	}
-	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, liveJournal.SeatOp); err != nil {
+	liveJournal, err = recordSettlingAbsentAbandonConsent(req, lease, liveJournal)
+	if err != nil {
+		r.refuse("journal_write_failed", err.Error())
+		return r
+	}
+	if err := verifySettlingAbsentArtifactsAdmissible(req.Root, liveJournal.SeatOp, liveJournal.SeatOp.abandonConsented()); err != nil {
 		r.refuse("seat_rollback_conflict", err.Error())
 		return r
 	}
@@ -1781,8 +1804,8 @@ func applyRexSettlingAbsentSteps(req SeatReplaceRequest, rexBackend *RexBackend,
 		return r
 	}
 	if hasTicket {
-		if curTicket.LaunchNonce == op.SeatNonce && curTicket.State == ExecutionPending {
-			if err := unlinkUnprogressedSeatTicket(req.Root, lease, op.Handle, op.SeatNonce); err != nil {
+		if stagedSeatTicketPending(curTicket, op.SeatNonce) || op.abandonConsented() && FailedSeatTicketAbandonable(curTicket, op.SeatNonce) {
+			if err := unlinkAbandonableSeatTicket(req.Root, lease, op.Handle, op.SeatNonce, op.abandonConsented()); err != nil {
 				r.refuse("seat_rollback_conflict", err.Error())
 				return r
 			}
@@ -1983,7 +2006,7 @@ func removeRexSeat(req SeatRemoveRequest, binding BindingRecord, r SeatReplaceRe
 		return r
 	}
 
-	lease, err := AcquireLease(req.Root, targetRev)
+	lease, err := AcquireLease(req.Root, targetRev, req.Admission)
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -2396,7 +2419,7 @@ func recoverRemoveRexSeatOp(req SeatRemoveRequest, journal LaunchJournal, curBin
 
 func rollbackRemoveRexIntentUnderLease(req SeatRemoveRequest, rexBackend *RexBackend, journal LaunchJournal, windowID string, boundBlocks []string, oldBlockID string, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := AcquireLease(req.Root, op.TargetRevision)
+	lease, err := AcquireLease(req.Root, op.TargetRevision, req.Admission)
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -2451,7 +2474,7 @@ func rollbackRemoveRexIntentUnderLease(req SeatRemoveRequest, rexBackend *RexBac
 
 func finalizeRemoveRexSeatUnderLease(req SeatRemoveRequest, rexBackend *RexBackend, journal LaunchJournal, cand BindingRecord, windowID string, siblingBlocks []string, oldBlockID string, expectPublished bool, stopPlan StopSeatPlan, stopTargets []LayoutCloseTarget, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := AcquireLease(req.Root, op.TargetRevision)
+	lease, err := AcquireLease(req.Root, op.TargetRevision, req.Admission)
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r

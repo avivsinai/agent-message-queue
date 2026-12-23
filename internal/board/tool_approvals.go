@@ -41,6 +41,8 @@ type ToolApproval struct {
 	source           string
 	toolCallID       string
 	requestedChannel string
+	dialogBinding    string
+	dialogID         string
 }
 
 // ToolApprovals reads companion state at ReadAt, independently of message
@@ -85,6 +87,8 @@ func toolApprovalsFromState(records []actiongate.Request) []ToolApproval {
 			EvidenceChannel:  record.EvidenceChannel,
 			toolCallID:       record.ToolCallID,
 			requestedChannel: record.RequestedChannel,
+			dialogBinding:    record.DialogBinding,
+			dialogID:         record.DialogID,
 		}
 		if record.DecidedAt != nil {
 			item.DecidedAt = record.DecidedAt.UTC()
@@ -210,6 +214,31 @@ func toolApprovalOrigin(r ToolApproval) string {
 		origin += ", session " + r.Session
 	}
 	return origin
+}
+
+func toolApprovalStatusLabel(record ToolApproval) string {
+	if record.Status == "expired" && !record.DecidedAt.IsZero() && record.SpentAt.IsZero() {
+		// SHORTCUT: expiry text cannot tell never-ran from ran-and-failed until Store.List exposes the attempt outcome.
+		return "Approved, expired before a successful run"
+	}
+	switch record.Status {
+	case "pending":
+		return "Pending"
+	case "approved":
+		return "Approved"
+	case "denied":
+		return "Denied"
+	case "expired":
+		return "Expired"
+	case "spent":
+		return "Spent"
+	default:
+		return "State unavailable"
+	}
+}
+
+func toolApprovalsUnavailableNotice() string {
+	return "Tool approval state could not be read. Pending requests may be missing. Use the tool's real owner channel; the gate still fails closed."
 }
 
 func toolApprovalStateWords(r ToolApproval) string {

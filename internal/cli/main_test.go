@@ -7,7 +7,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/testenv"
 	"github.com/avivsinai/agent-message-queue/internal/update"
@@ -17,7 +19,7 @@ const (
 	cliHelperEnv = "AMQ_TEST_CLI_HELPER"
 	// cliTestWalkCeilingEnv carries the isolated home's walk ceiling from the
 	// parent test process into helper subprocesses (os.Args[0] re-execs),
-	// which start with walkCeilingForTests empty.
+	// which start with the shared test ceiling empty.
 	cliTestWalkCeilingEnv        = "AMQ_TEST_WALK_CEILING"
 	wakeRestartPTYOwnerHelperEnv = "AMQ_TEST_WAKE_RESTART_PTY_OWNER"
 )
@@ -124,15 +126,16 @@ func (c *testMainCleanup) fatalf(format string, args ...any) {
 func runTestHelperProcess(m *testing.M) {
 	cliHelper := os.Getenv(cliHelperEnv) == "1"
 	testHelper := os.Getenv(injectViaHelperEnv) == "1" || os.Getenv(wakeRestartPTYOwnerHelperEnv) == "1" ||
-		os.Getenv("AMQ_TEST_WAKE_RESTART_BOUND_EXEC") != ""
+		os.Getenv("AMQ_TEST_CODEX_NONDUMPABLE") == "1" || os.Getenv("AMQ_TEST_WAKE_RESTART_BOUND_EXEC") != ""
 	if !cliHelper && !testHelper {
 		return
 	}
-	walkCeilingForTests = os.Getenv(cliTestWalkCeilingEnv)
-	if walkCeilingForTests == "" {
+	ceiling := os.Getenv(cliTestWalkCeilingEnv)
+	if ceiling == "" {
 		_, _ = fmt.Fprintln(os.Stderr, "cli test helper: "+cliTestWalkCeilingEnv+" is unset; refusing to run without the isolated walk ceiling")
 		os.Exit(1)
 	}
+	route.SetTestWalkCeiling(ceiling)
 	if cliHelper {
 		if err := Run(os.Args[1:], "test"); err != nil {
 			_, _ = fmt.Fprintln(os.Stderr, err)
@@ -173,7 +176,7 @@ func clearRoutingEnv() {
 //
 // The private home is also the walk ceiling. Fixtures that re-point HOME at a
 // sibling temp dir move the home stop off the walk's ancestor chain; the
-// ceiling still stops the walk. Production never sets walkCeilingForTests.
+// ceiling still stops the walk. Production never sets the test ceiling.
 func isolateHome(cleanup *testMainCleanup) string {
 	realHome, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(realHome) == "" {
@@ -181,6 +184,7 @@ func isolateHome(cleanup *testMainCleanup) string {
 	}
 	testRealHome = realHome
 	homeParent := injectorFixtureHomeParent(realHome, cliTestPackageDir)
+	removeStaleIsolatedHomes(homeParent)
 	fakeHome, err := os.MkdirTemp(homeParent, ".amq-cli-test-home-")
 	if err != nil {
 		cleanup.fatalf("create isolated test home: %v", err)
@@ -220,7 +224,7 @@ func isolateHome(cleanup *testMainCleanup) string {
 	if err != nil {
 		cleanup.fatalf("resolve test home directory symlinks: %v", err)
 	}
-	walkCeilingForTests = home
+	route.SetTestWalkCeiling(home)
 	setTestEnv(cleanup, map[string]string{cliTestWalkCeilingEnv: home})
 	return home
 }
@@ -294,5 +298,28 @@ func setTestEnv(cleanup *testMainCleanup, values map[string]string) {
 		if err := os.Setenv(key, value); err != nil {
 			cleanup.fatalf("set %s for tests: %v", key, err)
 		}
+	}
+}
+
+// removeStaleIsolatedHomes deletes sibling isolated homes that a killed or
+// timed-out package run left behind: cleanup only runs when the test binary
+// exits normally. Only the exact .amq-cli-test-home- prefix in the same parent
+// is removed, symlinks are never followed, and one unreadable entry never
+// fails the run.
+func removeStaleIsolatedHomes(homeParent string) {
+	entries, err := os.ReadDir(homeParent)
+	if err != nil {
+		return
+	}
+	stale := time.Now().Add(-24 * time.Hour)
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), ".amq-cli-test-home-") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.ModTime().Before(stale) {
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(homeParent, entry.Name()))
 	}
 }

@@ -345,6 +345,30 @@ func TestInstructionCaptureConfigureRoundTrip(t *testing.T) {
 	}
 }
 
+// Regression for bead agent-message-queue-lyyt and its review: both observed
+// incomplete configure invocations must direct the owner to live-tab setup.
+func TestInstructionConfigureEnableNamesCaptureSetup(t *testing.T) {
+	const setup = "normally run 'amq-remote instruction capture setup --root <root> --seat <seat>' to derive the binding from the live tab"
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "no flags", want: "choose exactly one of --enable or --disable; " + setup},
+		{name: "enable without seat", args: []string{"--enable"}, want: "--seat names the exact owner-facing lead and is required; " + setup},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := runInstructionConfigure(tc.args)
+			if GetExitCode(err) != ExitUsage {
+				t.Fatalf("configure %v error = %v, exit = %d", tc.args, err, GetExitCode(err))
+			}
+			if err.Error() != tc.want {
+				t.Fatalf("configure %v error = %q, want %q", tc.args, err, tc.want)
+			}
+		})
+	}
+}
+
 // Regression for bead agent-message-queue-9ze1: the configure --harness help
 // text named only claude even though the validator accepts pi. Assert the
 // exact help line so the test fails on pre-fix code without needing the new

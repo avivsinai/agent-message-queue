@@ -8,7 +8,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/avivsinai/agent-message-queue/internal/agyidentity"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 )
 
 // ProtocolAgyStream drives agy headless over its stream-json mode: one NDJSON
@@ -20,7 +20,7 @@ const AgyAutonomyNotice = "agy denies every tool call that needs a permission un
 
 // agyStreamArgs puts agy in headless stream-json mode. -p takes an empty
 // value: a bare -p swallows the next flag.
-var agyStreamArgs = agyidentity.StreamArgs()
+var agyStreamArgs = harnessidentity.AgyStreamArgs()
 
 // agyOwnedFlags are the flags the host sets itself; an operator argv that
 // names one is refused.
@@ -88,7 +88,7 @@ type agyProc struct {
 	p       AgentProcess
 	init    chan agyEvent
 	results chan agyResult
-	stream  agyidentity.Stream
+	stream  harnessidentity.AgyStream
 	exited  chan struct{}
 	// denied is how many denied tool calls this process has reported:
 	// result.denied_actions counts every turn of the process so far.
@@ -102,7 +102,7 @@ func startAgyProc(spawn Spawner, extra []string) (*agyProc, error) {
 	}
 	proc := &agyProc{p: p, init: make(chan agyEvent, 1), results: make(chan agyResult, 4), exited: make(chan struct{})}
 
-	proc.stream = agyidentity.Read(context.Background(), proc.p.Stdout(), true, func(ev agyidentity.Event) {
+	proc.stream = harnessidentity.ReadAgyStream(context.Background(), proc.p.Stdout(), true, func(ev harnessidentity.AgyEvent) {
 		if ev.Event != "result" || ev.Result == nil {
 			return
 		}

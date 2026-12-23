@@ -2,29 +2,96 @@ package board
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
 const (
-	newTeamMaxCoders         = 6
+	TeamCreateMaxFollowers   = 6
 	newTeamMissionCharacters = 4000
 	newTeamNameMaxBytes      = 40
 	newTeamClaudeModelID     = "claude-opus-5-5"
 )
 
 var (
-	newTeamAliasPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
-	newTeamModelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
+	newTeamAliasPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	newTeamModelPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
+	newTeamNamePattern    = fmt.Sprintf(`^[a-z0-9](?:[a-z0-9\-]{0,%d}[a-z0-9])?$`, newTeamNameMaxBytes-2)
+	newTeamNameExpression = regexp.MustCompile(newTeamNamePattern)
+	newTeamReservedNames  = makeNewTeamReservedNames()
 )
 
+func makeNewTeamReservedNames() map[string]string {
+	baseNames := fsq.BaseOwnsDirNames()
+	names := make(map[string]string, len(baseNames)+1)
+	for _, name := range append(baseNames, "collab") {
+		names[name] = newTeamReservedNameError(name)
+	}
+	return names
+}
+
+func newTeamReservedNameError(name string) string {
+	return fmt.Sprintf("team name %q is reserved", name)
+}
+
+// NormalizeTeamName derives the default name from a repository alias and
+// applies the same validation as an explicitly supplied team name.
+func NormalizeTeamName(repositoryName string) (string, error) {
+	var normalized strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(repositoryName) {
+		valid := teamNameRune(r) && r != '-'
+		if !valid {
+			if normalized.Len() == 0 || lastDash {
+				continue
+			}
+			normalized.WriteByte('-')
+			lastDash = true
+			continue
+		}
+		normalized.WriteRune(r)
+		lastDash = false
+	}
+	name := strings.Trim(normalized.String(), "-")
+	if len(name) > newTeamNameMaxBytes {
+		name = strings.Trim(name[:newTeamNameMaxBytes], "-")
+	}
+	if name == "" {
+		return "", fmt.Errorf("cannot derive a team name from repository %q", repositoryName)
+	}
+	if err := ValidateTeamName(name); err != nil {
+		return "", err
+	}
+	return name, nil
+}
+
+// ValidateTeamName checks a normalized team name and identifies reserved aliases.
+func ValidateTeamName(name string) error {
+	if !newTeamNameExpression.MatchString(name) {
+		return fmt.Errorf("invalid team name %q", name)
+	}
+	if message, reserved := newTeamReservedNames[name]; reserved {
+		return errors.New(message)
+	}
+	return nil
+}
+
+func teamNameRune(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-'
+}
+
 // TeamRepository is trusted user-file configuration. ProjectRoot is resolved
-// by the server and is deliberately absent from the three New team faces.
+// by the server. Folder-browser paths are presentation-only: creation selects
+// this trusted repository by name and never accepts a path from the browser.
 type TeamRepository struct {
 	Name               string                       `json:"name"`
 	ProjectRoot        string                       `json:"project_root"`
@@ -72,6 +139,12 @@ func (r *TeamRootFile) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// HarnessModelsUnreadable reports a provider map that could not be decoded.
+// Writers must refuse to replace the root rather than discard that map.
+func (r TeamRootFile) HarnessModelsUnreadable() bool {
+	return r.catalogInvalid
+}
+
 // LeadModel returns the same model to the page and to the server-built launch.
 // The sorted aliases preserve deterministic defaults for non-Claude providers.
 func (r TeamRepository) LeadModel() string {
@@ -104,7 +177,10 @@ type NewTeamView struct {
 	MaxCoders         int                 `json:"max_coders"`
 	MissionCharacters int                 `json:"mission_max_characters"`
 	NameBytes         int                 `json:"name_max_bytes"`
+	NamePattern       string              `json:"name_pattern"`
+	ReservedNames     map[string]string   `json:"reserved_names"`
 	Repositories      []newTeamRepository `json:"repositories"`
+	SeatTypes         []string            `json:"seat_types"`
 }
 
 // newTeamRepository is a public choice. Repository paths and launch
@@ -114,14 +190,22 @@ type newTeamRepository struct {
 	Harness          string                `json:"harness"`
 	Base             string                `json:"base,omitempty"`
 	LeadModel        string                `json:"lead_model"`
-	Models           []newTeamModel        `json:"models"`
 	DefaultCoders    []string              `json:"default_coders"`
 	DefaultCoderRows []newTeamDefaultCoder `json:"-"`
+	Aliases          []string              `json:"aliases"`
+	Reason           string                `json:"reason,omitempty"`
+	Launchers        []string              `json:"launchers"`
+	Harnesses        []newTeamHarness      `json:"harnesses"`
 }
 
 type newTeamDefaultCoder struct {
 	Alias  string
 	Number int
+}
+
+type newTeamHarness struct {
+	Harness string         `json:"harness"`
+	Models  []newTeamModel `json:"models"`
 }
 
 type newTeamModel struct {
@@ -175,8 +259,8 @@ func validateTeamRepository(raw TeamRepository, allowAgy, requireModels bool) (T
 		}
 		root.Models[alias] = model
 	}
-	if len(raw.DefaultCoders) > newTeamMaxCoders {
-		return root, fmt.Errorf("default_coders exceeds %d coders", newTeamMaxCoders)
+	if len(raw.DefaultCoders) > TeamCreateMaxFollowers {
+		return root, fmt.Errorf("default_coders exceeds %d coders", TeamCreateMaxFollowers)
 	}
 	root.DefaultCoders = slices.Clone(raw.DefaultCoders)
 	for _, alias := range raw.DefaultCoders {
@@ -244,16 +328,276 @@ func TeamCoordinatorFromRoster(roster []RosterSession) (TeamCoordinator, int) {
 	return coordinator, count
 }
 
+// PublishedCoordinator reads the same fresh roster as New Team. Zero
+// coordinators remains valid for New Team; callers inferring a route require
+// exactly one. No role or route is read from queue configuration.
+func PublishedCoordinator(state Snapshot, cfg Config, now time.Time, version string, fresh Freshness) (TeamCoordinator, int, error) {
+	healthy := map[string]bool{}
+	for _, source := range state.Input.Results {
+		healthy[source.Name] = source.Result.Status == StatusOK && !source.Result.ReadFailed
+	}
+	if !healthy["amq"] || !healthy["amq-history"] {
+		return TeamCoordinator{}, 0, errors.New("published AMQ sources are unavailable or degraded")
+	}
+	if err := CheckFreshnessAt(state, cfg, now, fresh); err != nil {
+		return TeamCoordinator{}, 0, errors.New("update first: the published view is stale")
+	}
+	coordinator, count := TeamCoordinatorFromRoster(state.ProjectFresh(cfg, now, version, fresh).Roster)
+	if count > 1 || (count == 1 && (coordinator.Session == "" || fsq.ValidateHandle(coordinator.Handle) != nil || fsq.ValidateHandle(coordinator.Session) != nil)) {
+		return TeamCoordinator{}, 0, errors.New("the published coordinator route is missing, ambiguous, or invalid")
+	}
+	return coordinator, count, nil
+}
+
+func newTeamFormLeadModel(repository TeamRepository) string {
+	model := repository.LeadModel()
+	for _, configured := range repository.Models {
+		if configured == model {
+			return model
+		}
+	}
+	return ""
+}
+
+// MergedNewTeamRepository resolves an older root name to its full merged choice.
+func MergedNewTeamRepository(configured []TeamRepository, name string) (TeamRepository, bool) {
+	merged, choices := mergeNewTeamRepositories(configured)
+	for i, repository := range configured {
+		if repository.Name == name {
+			return merged[choices[i]], true
+		}
+	}
+	return TeamRepository{}, false
+}
+
+// MergedNewTeamLeadModel preserves the original choice's lead precedence.
+func MergedNewTeamLeadModel(configured []TeamRepository, merged TeamRepository) string {
+	repositories, choices := mergeNewTeamRepositories(configured)
+	for i, choice := range repositories {
+		if choice.Name == merged.Name && newTeamProjectRootKey(choice.ProjectRoot) == newTeamProjectRootKey(merged.ProjectRoot) {
+			for j, candidate := range choices {
+				if candidate == i {
+					if model := newTeamFormLeadModel(configured[j]); model != "" {
+						return model
+					}
+					break
+				}
+			}
+			break
+		}
+	}
+	return newTeamFormLeadModel(merged)
+}
+
+// MergeNewTeamRepositories combines roots that name the same folder. The
+// first root keeps its public identity and primary defaults; later roots add
+// their provider catalogs and managed launchers without mutating config.
+func MergeNewTeamRepositories(repositories []TeamRepository) []TeamRepository {
+	merged, _ := mergeNewTeamRepositories(repositories)
+	return merged
+}
+
+// mergeNewTeamRepositories also maps every configured root to its public
+// choice. Conflicting roots stay separate, including repeated paths and names.
+func mergeNewTeamRepositories(repositories []TeamRepository) ([]TeamRepository, []int) {
+	byPath := make(map[string][]int, len(repositories))
+	merged := make([]TeamRepository, 0, len(repositories))
+	choices := make([]int, len(repositories))
+	for i, repository := range repositories {
+		key := newTeamProjectRootKey(repository.ProjectRoot)
+		choice := -1
+		for _, candidate := range byPath[key] {
+			if newTeamRepositoriesCanMerge(merged[candidate], repository) {
+				choice = candidate
+				break
+			}
+		}
+		if choice >= 0 {
+			MergeNewTeamRepository(&merged[choice], repository)
+		} else {
+			choice = len(merged)
+			byPath[key] = append(byPath[key], choice)
+			merged = append(merged, cloneNewTeamRepository(repository))
+		}
+		choices[i] = choice
+	}
+	return merged, choices
+}
+
+func newTeamRepositoriesCanMerge(first, second TeamRepository) bool {
+	if first.Base != second.Base {
+		return false
+	}
+	catalogs := func(repository TeamRepository) map[string]map[string]string {
+		result := make(map[string]map[string]string, len(repository.HarnessModels)+1)
+		for harness, catalog := range repository.HarnessModels {
+			result[harness] = catalog
+		}
+		primary := make(map[string]string, len(repository.Models))
+		for alias, model := range repository.Models {
+			primary[alias] = model
+		}
+		for alias, model := range result[repository.Harness] {
+			if _, found := primary[alias]; !found {
+				primary[alias] = model
+			}
+		}
+		result[repository.Harness] = primary
+		return result
+	}
+	firstCatalogs, secondCatalogs := catalogs(first), catalogs(second)
+	for harness, catalog := range secondCatalogs {
+		for alias, model := range catalog {
+			if existing, found := firstCatalogs[harness][alias]; found && existing != model {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func newTeamProjectRootKey(projectRoot string) string {
+	clean := filepath.Clean(projectRoot)
+	canonical, err := launch.ResolveProjectRoot(clean, "/")
+	if err != nil {
+		return clean
+	}
+	return filepath.Clean(canonical)
+}
+
+func cloneNewTeamRepository(repository TeamRepository) TeamRepository {
+	clone := repository
+	clone.Models = maps.Clone(repository.Models)
+	clone.DefaultCoders = slices.Clone(repository.DefaultCoders)
+	clone.LauncherPreference = slices.Clone(repository.LauncherPreference)
+	if repository.HarnessModels != nil {
+		clone.HarnessModels = make(map[string]map[string]string, len(repository.HarnessModels))
+		for harness, catalog := range repository.HarnessModels {
+			clone.HarnessModels[harness] = maps.Clone(catalog)
+		}
+	}
+	return clone
+}
+
+// MergeNewTeamRepository adds one root's providers and launchers to its pair.
+// Callers validate compatibility before combining two configured roots.
+func MergeNewTeamRepository(destination *TeamRepository, source TeamRepository) {
+	mergeNewTeamProviderCatalog(destination, source.Harness, source.Models)
+	for harness, catalog := range source.HarnessModels {
+		mergeNewTeamProviderCatalog(destination, harness, catalog)
+	}
+	for _, launcher := range source.LauncherPreference {
+		if slices.Contains(destination.LauncherPreference, launcher) {
+			continue
+		}
+		if index := slices.Index(destination.LauncherPreference, launch.LauncherCommands); index >= 0 && launcher != launch.LauncherCommands {
+			destination.LauncherPreference = slices.Insert(destination.LauncherPreference, index, launcher)
+		} else {
+			destination.LauncherPreference = append(destination.LauncherPreference, launcher)
+		}
+	}
+}
+
+func mergeNewTeamProviderCatalog(repository *TeamRepository, harness string, catalog map[string]string) {
+	if harness == repository.Harness {
+		repository.Models = mergeNewTeamModels(repository.Models, catalog)
+		return
+	}
+	if len(catalog) == 0 {
+		return
+	}
+	if repository.HarnessModels == nil {
+		repository.HarnessModels = map[string]map[string]string{}
+	}
+	repository.HarnessModels[harness] = mergeNewTeamModels(repository.HarnessModels[harness], catalog)
+}
+
+func mergeNewTeamModels(destination, source map[string]string) map[string]string {
+	if len(source) == 0 {
+		return destination
+	}
+	if destination == nil {
+		destination = make(map[string]string, len(source))
+	}
+	for alias, model := range source {
+		if _, exists := destination[alias]; !exists {
+			destination[alias] = model
+		}
+	}
+	return destination
+}
+
+func newTeamRepositories(repositories []TeamRepository) []newTeamRepository {
+	original := repositories
+	repositories, choices := mergeNewTeamRepositories(repositories)
+	leads := make([]TeamRepository, len(repositories))
+	leadSet := make([]bool, len(repositories))
+	aliases := make([][]string, len(repositories))
+	for i, choice := range choices {
+		aliases[choice] = append(aliases[choice], original[i].Name)
+		if !leadSet[choice] {
+			leads[choice] = original[i]
+			leadSet[choice] = true
+		}
+	}
+	rows := make([]newTeamRepository, 0, len(repositories))
+	for i, repository := range repositories {
+		leadRepository := repository
+		if leadSet[i] {
+			leadRepository = leads[i]
+		}
+		leadModel := newTeamFormLeadModel(leadRepository)
+		if leadModel == "" {
+			leadModel = newTeamFormLeadModel(repository)
+		}
+		row := newTeamRepository{Name: repository.Name, Harness: repository.Harness, Base: repository.Base,
+			LeadModel: leadModel, DefaultCoders: append([]string{}, repository.DefaultCoders...), Aliases: aliases[i],
+			Launchers: []string{}, Harnesses: []newTeamHarness{}}
+		for index, alias := range repository.DefaultCoders {
+			row.DefaultCoderRows = append(row.DefaultCoderRows, newTeamDefaultCoder{Alias: alias, Number: index + 1})
+		}
+		for _, launcher := range repository.LauncherPreference {
+			if launcher != launch.LauncherCommands {
+				row.Launchers = append(row.Launchers, launcher)
+			}
+		}
+		harnesses := []string{repository.Harness}
+		for harness := range repository.HarnessModels {
+			if harness != repository.Harness {
+				harnesses = append(harnesses, harness)
+			}
+		}
+		slices.Sort(harnesses)
+		if len(row.Launchers) == 0 {
+			row.Reason = "No managed launcher is configured for this repository."
+		}
+		for _, harness := range harnesses {
+			catalog := repository.HarnessModels[harness]
+			if harness == repository.Harness {
+				catalog = repository.Models
+			}
+			aliases := make([]string, 0, len(catalog))
+			for alias := range catalog {
+				aliases = append(aliases, alias)
+			}
+			slices.Sort(aliases)
+			models := make([]newTeamModel, 0, len(aliases))
+			for _, alias := range aliases {
+				models = append(models, newTeamModel{Alias: alias, ID: catalog[alias]})
+			}
+			row.Harnesses = append(row.Harnesses, newTeamHarness{Harness: harness, Models: models})
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
 func newTeam(repositories []TeamRepository, roster []RosterSession) NewTeamView {
-	// The schema-1 faces cannot create an agy team. Keep those roots in Config
-	// for schema-2 planning, but never offer a choice that always refuses.
-	repositories = slices.DeleteFunc(slices.Clone(repositories), func(repository TeamRepository) bool {
-		return repository.Harness == launch.AgyProvider
-	})
 	view := NewTeamView{
-		Available: len(repositories) > 0, MaxCoders: newTeamMaxCoders,
+		Available: len(repositories) > 0, MaxCoders: TeamCreateMaxFollowers,
 		MissionCharacters: newTeamMissionCharacters, NameBytes: newTeamNameMaxBytes,
-		Repositories: []newTeamRepository{},
+		NamePattern: newTeamNamePattern, ReservedNames: maps.Clone(newTeamReservedNames),
+		Repositories: newTeamRepositories(repositories), SeatTypes: []string{"lead", "coder"},
 	}
 	if coordinator, count := TeamCoordinatorFromRoster(roster); count == 1 && coordinator.Session != "" {
 		view.Coordinator, view.CoordinatorCount = &coordinator, 1
@@ -268,23 +612,6 @@ func newTeam(repositories []TeamRepository, roster []RosterSession) NewTeamView 
 	}
 	if len(repositories) == 0 {
 		view.Reason = "No repositories are configured. Add one: amq-board team roots add /absolute/path/to/repo --name my-repo --harness claude --launcher tmux --model opus=claude-opus-5-5 --default-coder opus"
-		return view
-	}
-	for _, repo := range repositories {
-		row := newTeamRepository{Name: repo.Name, Harness: repo.Harness, Base: repo.Base, DefaultCoders: append([]string{}, repo.DefaultCoders...)}
-		for index, alias := range repo.DefaultCoders {
-			row.DefaultCoderRows = append(row.DefaultCoderRows, newTeamDefaultCoder{Alias: alias, Number: index + 1})
-		}
-		aliases := make([]string, 0, len(repo.Models))
-		for alias := range repo.Models {
-			aliases = append(aliases, alias)
-		}
-		slices.Sort(aliases)
-		for _, alias := range aliases {
-			row.Models = append(row.Models, newTeamModel{Alias: alias, ID: repo.Models[alias]})
-		}
-		row.LeadModel = repo.LeadModel()
-		view.Repositories = append(view.Repositories, row)
 	}
 	return view
 }
@@ -314,13 +641,26 @@ func writeNewTeam(b *strings.Builder, m Model) {
 	fmt.Fprintf(b, "Team name: 1-%d lowercase letters, digits, or internal hyphens.\n", view.NameBytes)
 	fmt.Fprintf(b, "Mission: required, up to %d characters. Coders: at most %d.\n", view.MissionCharacters, view.MaxCoders)
 	for _, repo := range view.Repositories {
-		fmt.Fprintf(b, "Repository %s · harness %s · lead model %s", repo.Name, repo.Harness, repo.LeadModel)
+		fmt.Fprintf(b, "Repository %s · harness %s", repo.Name, repo.Harness)
+		if repo.LeadModel == "" {
+			b.WriteString(" · lead model: choose one")
+		} else {
+			fmt.Fprintf(b, " · lead model %s", repo.LeadModel)
+		}
 		if repo.Base != "" {
 			fmt.Fprintf(b, " · base %s", repo.Base)
 		}
 		b.WriteByte('\n')
-		for _, model := range repo.Models {
-			fmt.Fprintf(b, "  %s: %s\n", model.Alias, model.ID)
+		if len(repo.Launchers) == 0 {
+			fmt.Fprintf(b, "  Launchers: %s\n", repo.Reason)
+		} else {
+			fmt.Fprintf(b, "  Launchers: %s.\n", strings.Join(repo.Launchers, ", "))
+		}
+		for _, harness := range repo.Harnesses {
+			fmt.Fprintf(b, "  %s models:\n", harness.Harness)
+			for _, model := range harness.Models {
+				fmt.Fprintf(b, "    %s: %s\n", model.Alias, model.ID)
+			}
 		}
 		if len(repo.DefaultCoders) == 0 {
 			b.WriteString("  Default coders: not recorded.\n")
@@ -333,5 +673,5 @@ func writeNewTeam(b *strings.Builder, m Model) {
 	} else if view.CoordinatorCount == 0 {
 		b.WriteString("No coordinator is published; the lead brief has no upward relay command.\n")
 	}
-	b.WriteString("Start applies setup and launch after validating the selected choices. Worktrees are per coder.\n")
+	b.WriteString("Check and start validates the selected choices and prepares the team. Start this team applies the confirmed setup and launch. Worktrees are per coder.\n")
 }

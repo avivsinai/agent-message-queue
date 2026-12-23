@@ -21,8 +21,14 @@ builds on the bus.
   typed refusal that names the reason; there is no silent fallback.
 - **Harness-agnostic.** AMQ works the same across harnesses and terminals
   through the seams they already expose. It starts a harness only on the
-  user's explicit launch command, and never restarts or reconfigures a user's
-  harness. When a capability is missing, it falls back and prints a one-line
+  user's explicit launch command, never restarts a user's harness, and changes
+  harness settings only on the user's explicit command or recorded opt-in, and
+  then only adds, updates, or removes its own entries (marked hooks and
+  owner-consented `autoMode.allow` rules). It never sets or changes a harness
+  permission mode on its own, and never adds a mode or bypass flag the user did
+  not choose. The one mode change it relays is session-scoped, when the owner
+  picks that option in a permission dialog answered through remote control. When
+  a capability is missing, it falls back and prints a one-line
   reason.
 - **Portable.** AMQ runs the same on macOS, Linux, and Windows, on a laptop,
   an on-premises host, or a cloud machine, for any team. Code, docs, and tests
@@ -94,16 +100,31 @@ checks production imports across build targets.
 
 | Layer | Responsibility and packages |
 | --- | --- |
-| Bus | Queue and protocol primitives in `internal/{fsq,format,lock,ownedfile,receipt,followup,thread,presence,roster,config,amqhome,exitcode,route,agentidentity,reviewaudit}`. Imports stay within the bus. |
-| Seat runtime | One seat's launch, identity, terminal, wake, supervision, remote control, bridge, usage reporting, and owner-instruction evidence (`internal/instruction` and `internal/ownerproof`). Includes `internal/launch` and `launchapi`. May use the bus and workspace tool. |
-| Factory | Fleet projection in `internal/board/...`, orchestration in `internal/swarm`, and durable team records in `internal/team`. The factory may use the runtime and bus. |
-| Tool leaf | `internal/workspace` owns Git worktree operations and may depend on the bus. The board's runner may issue read-only Git queries. |
+| Bus | Queue and protocol primitives in `internal/{agentidentity,amqhome,config,exitcode,followup,format,fsq,jsonkeys,lock,machineid,ownedfile,presence,receipt,roster,route,sessionpin,thread}`. Imports stay within the bus. |
+| Seat runtime | One seat's launch, identity, terminal, wake (`internal/wakemutation`), supervision, remote control, bridge, usage reporting, display identifiers (`internal/displayid`), pictures (`internal/picture`), and owner-instruction evidence (`internal/instruction` and `internal/ownerproof`), and usage collection (`usage/collect`) with its process edge (`usage/edge`). Includes `internal/launch` and `launchapi`. May use the bus and workspace tool. |
+| Factory | Fleet projection in `internal/board/...`, shared non-UI board contracts in `internal/boardcontract`, review audit decisions in `internal/reviewaudit`, work dispatch in `internal/dispatch`, orchestration in `internal/swarm`, and durable team records in `internal/team`. The factory may use the runtime and bus. |
+| Tool leaf | `internal/workspace` owns Git worktree operations, serves `internal/zapworktree` through the workspace runner, and may depend on the bus. The board's runner may issue read-only Git queries. |
 | Entry points | `cmd/*` and the AMQ command dispatcher in `internal/cli` wire the layers. Only `cmd/amq` links `internal/cli`. The remote-control packages stay independent of the ACP companion. |
 
-Harness one-way-action policy and fact discovery are part of seat runtime:
-`internal/{gate,gateconfig,gatefacts,gatelog}`. The policy package stays free of
-filesystem, process, and remote-session imports. Fact discovery delegates Git
-reads to `internal/workspace`.
+The bus keeps the dispatch obligation-reducer primitives (`format/dispatch.go`
+and `thread/dispatch_finish.go`) because the obligation reducer is a bus rule
+and an optional hook a caller can omit is worse than two dispatch names in the
+bus. The bus also keeps the `dispatch` field on `route.Amqrc` because `.amqrc`
+is one file with one struct and one parser, and a second parser for one field
+adds a concept and setup risk without user benefit.
+
+Harness one-way-action policy, approval state, and permission learning are part
+of seat runtime: `internal/{gate,gateconfig,gatefacts,gatelog}` (stateless
+policy, its configuration, fact discovery, and the non-secret outcome log;
+`internal/gate` stays free of filesystem, process,
+and remote-session imports, and fact discovery delegates Git reads to
+`internal/workspace`), `internal/actiongate` (persisted per-request owner
+approval state under `extensions/actiongate/state.json`), `internal/permlearn`
+(sanitized permission-prompt learning, consent, and rule registry), and
+`internal/remote/claude` (adds an owner-consented `autoMode.allow` entry when
+the owner answers a learning question on the board or through remote control,
+and removes it on `permissions forget` or `permissions reset`, without setting
+or changing `defaultMode` or permission-mode flags).
 
 Mailbox layout:
 
@@ -195,8 +216,15 @@ Mailbox layout:
   (`.amqrc`, `.amq/launch.json`), and user (`~/.amq/` via `internal/amqhome`;
   no feature joins its own home path).
 - The one-way-action gate uses root `one_way_actions` or shared
-  `~/.amq/one-way-actions.json`; see [one-way actions](docs/one-way-actions.md).
-  Missing policy is disabled, and approval state is never cached by the gate.
+  `~/.amq/one-way-actions.json`; see [one-way actions](docs/one-way-actions.md)
+  and [permission learning](docs/permission-learning.md). Missing policy is
+  disabled. `internal/gate` stays stateless, `internal/actiongate` stores
+  bounded per-request owner approval state under
+  `extensions/actiongate/state.json`, `internal/permlearn` owns consent and
+  the rule registry, and `internal/remote/claude` adds an owner-consented
+  `autoMode.allow` entry when the owner answers a learning question on the
+  board or through remote control, and removes it on `permissions forget` or
+  `permissions reset`, without setting or changing any harness permission mode.
 - **Hot-reload rule**: every long-running process must hot-reload its
   configuration without restart, keep the last good value on a refused edit,
   and keep identity bound into locks, targets, or resume state (`--me`,
@@ -217,10 +245,11 @@ Use [docs/cli.md](docs/cli.md) or `amq <command> --help` for exact flags.
 
 | Area | Commands |
 | --- | --- |
-| Onboarding & sessions | `setup`, `launch`, `session create\|list\|resume`, `env`, `who`, `shell-setup`, `completion` |
-| Messaging & threads | `send`, `reply`, `handoff`, `list`, `read`, `drain`, `thread [open\|list\|settle]`, `trace`, `receipts list\|wait`, `watch`, `monitor`, `instruction [show\|configure\|answer\|promote\|resolve\|supersede]` |
-| Work items | `dispatch assign\|move\|finish\|land` |
-| Routing & presence | `route explain\|peers`, `peer pair`, `presence set\|list` |
+| Onboarding & sessions | `setup`, `launch`, `team new\|defaults\|declare\|list\|close\|open`, `session create\|list`, `env`, `who`, `shell-setup` (opt-in; `amx` runs Codex with approvals and sandbox bypassed), `completion` |
+| Messaging & threads | `send`, `reply`, `handoff`, `list`, `read`, `drain`, `thread [open\|list\|settle]`, `trace`, `receipts list\|wait`, `monitor`, `instruction [list\|show\|configure\|answer\|promote\|resolve\|accept\|supersede\|promise\|start-numbering\|backfill\|import]` |
+| Work items | `dispatch next\|assign\|move\|finish\|land` |
+| Policy & permissions | `gate check\|status`, `permissions status\|list\|show\|decide\|forget\|reset` |
+| Routing & presence | `route explain\|peers`, `presence set\|list` |
 | Health, wake & DLQ | `doctor`, `cleanup`, `upgrade`, `wake [check\|config\|repair\|restart\|recover-owner\|retire\|dialog\|install-dialog-hook\|uninstall-dialog-hook]`, `dlq list\|read\|retry\|purge` |
 | Provisioning & extras | `init`, `coop init\|exec\|join\|leave\|install-hooks\|uninstall-hooks\|hook\|parent-start`, `swarm ...` (bridge to Claude Code Agent Teams; a teammate still needs the team leader to relay AMQ messages) |
 
@@ -235,7 +264,7 @@ Use [docs/cli.md](docs/cli.md) or `amq <command> --help` for exact flags.
   or whitespace-only input is a usage error unless `--allow-empty` is passed.
 - During active work, run `amq drain --for-turn` between phases, reply to the
   initiator on the existing thread, use `send --wait-for drained` when delivery
-  proof matters, and never run `watch` while a wake is live. Full workflow:
+  proof matters, and never run `monitor` while a wake is live. Full workflow:
   [COOP.md](COOP.md), [amq-cli skill](skills/amq-cli/SKILL.md), and
   [amq-spec skill](skills/amq-spec/SKILL.md).
 
@@ -286,11 +315,14 @@ in place to reach the pre-fix state.
 
 ## Merge and Release Authority
 
-The reviewer of a fleet or contributor PR squash-merges it after GO on its
-unchanged head with required checks green, then reports the user-visible result
-to the builder. A changed head requires review again; disagreement or
-owner-visible risk returns to the lead. This applies to locally assigned seats
-and outside contributions alike. An AMQ verdict and a GitHub review retain
+When a fleet names a merge seat, only that seat squash-merges a fleet or
+contributor PR: the reviewer sends the merge seat its GO with the exact head,
+and the merge seat lands it after required checks are green. When no merge
+seat is named, the reviewer of the exact head squash-merges after GO on its
+unchanged head with required checks green. A builder never merges its own PR.
+The merger reports the user-visible result to the builder. A changed head
+requires review again; disagreement or owner-visible risk returns to the lead.
+This applies to locally assigned seats and outside contributions alike. An AMQ verdict and a GitHub review retain
 their own provenance. Release handling is separate: the release owner verifies
 a release PR's release-only file list, version metadata, and green CI before
 landing, publication, and Homebrew verification; extra files use ordinary

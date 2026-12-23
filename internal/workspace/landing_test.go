@@ -19,31 +19,22 @@ func TestSyncMergedReportsPostValidationBranchSwitch(t *testing.T) {
 		t.Skip("uses a POSIX shell executable to interpose one Git invocation")
 	}
 	root := t.TempDir()
-	seed := newWorktreeTestRepo(t, filepath.Join(root, "seed"))
 	origin := filepath.Join(root, "origin.git")
-	cmd := exec.Command("git", "clone", "--quiet", "--bare", seed.Dir, origin)
+	primary := newWorktreeTestRepo(t, filepath.Join(root, "primary"))
+	cmd := exec.Command("git", "clone", "--quiet", "--bare", primary.Dir, origin)
 	cmd.Env = StableGitEnvironment(os.Environ())
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("bare origin: %v %s", err, out)
 	}
-	primary := filepath.Join(root, "primary")
-	cmd = exec.Command("git", "clone", "--quiet", "--branch", "main", origin, primary)
-	cmd.Env = StableGitEnvironment(os.Environ())
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("clone: %v %s", err, out)
-	}
-	shared := seed.At(primary)
-	shared.Run(t, "config", "user.name", "Fixture")
-	shared.Run(t, "config", "user.email", "fixture@example.invalid")
-	shared.Run(t, "branch", "unrelated", "main")
-	author := seed.At(filepath.Join(root, "author"))
-	cmd = exec.Command("git", "clone", "--quiet", "--branch", "main", origin, author.Dir)
-	cmd.Env = StableGitEnvironment(os.Environ())
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("author clone: %v %s", err, out)
-	}
-	author.Run(t, "config", "user.name", "Fixture")
-	author.Run(t, "config", "user.email", "fixture@example.invalid")
+	primary.Run(t, "remote", "add", "origin", origin)
+	primary.Run(t, "push", "--quiet", "--set-upstream", "origin", "main")
+	primary.Run(t, "remote", "set-head", "origin", "main")
+	primary.Run(t, "branch", "unrelated", "main")
+	shared := primary
+	author := newWorktreeTestRepo(t, filepath.Join(root, "author"))
+	author.Run(t, "remote", "add", "origin", origin)
+	author.Run(t, "fetch", "--quiet", "origin", "main:refs/remotes/origin/main")
+
 	if err := os.WriteFile(filepath.Join(author.Dir, "merged.txt"), []byte("merged\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +63,7 @@ func TestSyncMergedReportsPostValidationBranchSwitch(t *testing.T) {
 		"    count=$((count + 1))\n" +
 		"    printf \"%s\\n\" \"$count\" >\"" + statuses + "\"\n" +
 		"    if [ \"$count\" -eq 2 ]; then\n" +
-		"      \"" + realGit + "\" -C \"" + primary + "\" switch --quiet unrelated\n" +
+		"      \"" + realGit + "\" -C \"" + primary.Dir + "\" switch --quiet unrelated\n" +
 		"    fi;;\n" +
 		"esac\n" +
 		"exec \"" + realGit + "\" \"$@\"\n"
@@ -81,7 +72,7 @@ func TestSyncMergedReportsPostValidationBranchSwitch(t *testing.T) {
 	}
 	t.Setenv("PATH", filepath.Dir(wrapper)+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	err = SyncMerged(context.Background(), primary, origin, "main", target)
+	err = SyncMerged(context.Background(), primary.Dir, origin, "main", target)
 	if err == nil || !strings.Contains(err.Error(), "after fast-forward") || !strings.Contains(err.Error(), "unrelated") {
 		t.Fatalf("branch switch was accepted or ambiguously reported: %v", err)
 	}
@@ -93,5 +84,34 @@ func TestSyncMergedReportsPostValidationBranchSwitch(t *testing.T) {
 	}
 	if shared.Run(t, "rev-parse", "unrelated") != target {
 		t.Fatal("the completed forward was not preserved for reporting")
+	}
+}
+
+// Regression for PR #2827 r1 finding 1: OriginURL must read origin with
+// gitWorkspaceConfig (ignoring global url.*.insteadOf) so it matches SyncMerged.
+func TestOriginURLIgnoresGlobalInsteadOf(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gitconfig := "[url \"git@github.com:\"]\n\tinsteadOf = https://github.com/\n"
+	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(gitconfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
+
+	repo := newWorktreeTestRepo(t, filepath.Join(root, "repo"))
+	const want = "https://github.com/example/project.git"
+	repo.Run(t, "remote", "add", "origin", want)
+
+	got, err := OriginURL(context.Background(), repo.Dir)
+	if err != nil {
+		t.Fatalf("OriginURL: %v", err)
+	}
+	if got != want {
+		t.Fatalf("OriginURL = %q, want %q", got, want)
 	}
 }

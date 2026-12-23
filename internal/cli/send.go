@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -40,7 +40,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 }
 
 func runAdmittedSendStep(args []string, afterBodyRead func(), outer *outgoingMessage, deliver func(outgoingMessage) error) error {
-	return planSendStep(args, afterBodyRead, deliver == nil, true, func(m outgoingMessage) error {
+	return planSendStep(args, afterBodyRead, deliver == nil, true, "", func(m outgoingMessage) error {
 		if outer != nil {
 			if outer.admission == nil || !os.SameFile(outer.deliveryFS.FileInfo(), m.deliveryFS.FileInfo()) || !os.SameFile(outer.sourceFS.FileInfo(), m.sourceFS.FileInfo()) {
 				return ContextMismatchError("dispatch queue changed")
@@ -54,7 +54,7 @@ func runAdmittedSendStep(args []string, afterBodyRead func(), outer *outgoingMes
 
 // planSendStep keeps both capabilities open so a multi-leg operation can
 // admit all its routes together before acquiring any domain locks.
-func planSendStep(args []string, afterBodyRead func(), readMessageBody, showContextWarnings bool, deliver func(outgoingMessage) error) error {
+func planSendStep(args []string, afterBodyRead func(), readMessageBody, showContextWarnings bool, sourceBaseRoot string, deliver func(outgoingMessage) error) error {
 	fs := flag.NewFlagSet("send", flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	toFlag := fs.String("to", "", "Receiver handle (comma-separated)")
@@ -309,7 +309,7 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 		}
 	}
 	sourceProject := ""
-	fromSessionBase := ""
+	fromSessionBase := sourceBaseRoot
 	if fromSession != "" {
 		if targetProject != "" {
 			return UsageError("--from-session is not supported with --project")
@@ -340,8 +340,9 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 	}
 	if targetProject != "" || targetSession != "" {
 		routePlan, err = routeWalker().PlanDelivery(sourceRoot, targetProject, targetSession, route.DeliveryOptions{
-			MirrorPeerSession: true,
-			SourceBaseRoot:    fromSessionBase,
+			MirrorPeerSession:   true,
+			SourceBaseRoot:      fromSessionBase,
+			AllowSourceBaseRoot: sourceBaseRoot != "",
 		})
 		if err != nil {
 			return routeRefusal(err)
@@ -552,7 +553,7 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 	if err := validateDecisionContext(context); err != nil {
 		return err
 	}
-	if format.HasContextKeyFold(context, format.ReviewVerdictKey) {
+	if format.HasContextKeyFold(context, boardcontract.ReviewVerdictKey) {
 		return UsageError("context.review_verdict can only be set with amq reply --verdict")
 	}
 	if err := validateOrdinaryMessageContext(context); err != nil {
@@ -721,7 +722,7 @@ func withOutgoingAdmission(m outgoingMessage, deliver func(outgoingMessage) erro
 		return deliverWithOwnerReferenceLock(m, deliver)
 	}
 	// Create the owner cache before the new message can make its scan unsettled.
-	if m.me == thread.HumanHandle && m.thread == board.OrdersThread && m.kind == format.KindDecision {
+	if m.me == thread.HumanHandle && m.thread == boardcontract.OrdersThread && m.kind == format.KindDecision {
 		_, _ = readStandingOrders(m.deliveryFS.Base(), m.me, "", time.Now(), true)
 	}
 	out, err := sendOutgoingAuthorized(m)

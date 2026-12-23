@@ -51,6 +51,8 @@ func TestServeDoesNotUseStaleDecisionDuringMinimumCheckGap(t *testing.T) {
 
 func TestPageWorkSharesAdmissionDeadline(t *testing.T) {
 	t.Parallel()
+	const delay = 50 * time.Millisecond
+	const bound = 30 * time.Second
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -58,13 +60,19 @@ func TestPageWorkSharesAdmissionDeadline(t *testing.T) {
 	defer func() { _ = ln.Close() }()
 	admitted := newServeAdmissions()
 	entered := make(chan struct{})
+	stopped := make(chan struct{})
 	server := &http.Server{Handler: admitted.wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		close(entered)
-		time.Sleep(40 * time.Millisecond)
+		<-stopped
+		time.Sleep(delay)
 		w.WriteHeader(http.StatusNoContent)
 	}))}
 	done := make(chan error, 1)
-	go func() { done <- server.Serve(ln) }()
+	go func() {
+		err := server.Serve(ln)
+		close(stopped)
+		done <- err
+	}()
 	clientDone := make(chan error, 1)
 	go func() {
 		response, err := http.Get("http://" + ln.Addr().String() + "/page")
@@ -74,16 +82,17 @@ func TestPageWorkSharesAdmissionDeadline(t *testing.T) {
 		clientDone <- err
 	}()
 	<-entered
-	const bound = 50 * time.Millisecond
 	ctrl := &recordingRefreshController{decision: selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate}}
+	waited := false
 	next, _, outcome := stepBoardServeRefresh(serveRefreshInput{
 		srv: &server, ln: ln, admitted: admitted,
 		dec:     selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate},
 		refresh: newServeRefreshDriver(ctrl, t.Logf), logf: t.Logf, drainTimeout: bound,
 		receiveStopped: func() { <-done },
 		waitPageWork: func(left time.Duration) bool {
-			if left <= 0 || left >= bound/2 {
-				t.Errorf("page work received a second budget %v instead of the remainder of %v", left, bound)
+			waited = true
+			if left <= 0 || left > bound-delay {
+				t.Errorf("page work received budget %v, want no more than the %v remainder", left, bound-delay)
 			}
 			return false
 		},
@@ -93,6 +102,9 @@ func TestPageWorkSharesAdmissionDeadline(t *testing.T) {
 	}
 	if outcome != serveResumedOld {
 		t.Fatalf("outcome = %v", outcome)
+	}
+	if !waited {
+		t.Fatal("refresh consumed its budget without waiting for page work")
 	}
 	if len(ctrl.arms) != 0 {
 		t.Fatal("page-work timeout reached Arm")

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 )
 
@@ -460,11 +461,7 @@ func (s Snapshot) retroRepositoryName(root string) (string, string) {
 }
 
 func canonicalRetroRepository(repository string) (string, bool) {
-	normalized := NormalizeRepos([]string{repository})
-	if len(normalized) != 1 || !strings.EqualFold(normalized[0], repository) {
-		return "", false
-	}
-	return normalized[0], true
+	return boardcontract.CanonicalRepoSlug(repository)
 }
 
 func (s *RetroDeliverySeat) add(row RetroDeliveryRow) {

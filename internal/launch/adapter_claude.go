@@ -84,7 +84,7 @@ func (adapter *ClaudeAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) 
 		LaunchNonce: request.LaunchNonce, ConversationID: id,
 		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}}, SeatStatusWarning: statusWarning,
 	}
-	if err := appendInitialInput(&plan, request.InitialInput); err != nil {
+	if err := appendInitialInput(&plan, request.InitialInput, InputSourceInitial); err != nil {
 		return AgentPlan{}, err
 	}
 	if err := ValidateAdapterPlan(adapter, plan); err != nil {
@@ -125,10 +125,12 @@ func (adapter *ClaudeAdapter) PlanResume(request ResumeRequest) (AgentPlan, erro
 		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}}, SeatStatusWarning: statusWarning,
 	}
 	input := request.ResumeInput
+	inputSource := InputSourceResume
 	if selector == "--session-id" {
 		input = request.InitialInput
+		inputSource = InputSourceInitial
 	}
-	if err := appendInitialInput(&plan, input); err != nil {
+	if err := appendInitialInput(&plan, input, inputSource); err != nil {
 		return AgentPlan{}, err
 	}
 	if err := ValidateAdapterPlan(adapter, plan); err != nil {
@@ -178,7 +180,11 @@ func (adapter *ClaudeAdapter) warnLiveSeatStatusVersion(request PlanRequest, cur
 		return currentWarning
 	}
 	floor := seatstatus.ClaudeOptionalEventFloor
-	warning := fmt.Sprintf("seat status degraded: Claude %s does not support Notification and StopFailure (requires %d.%d.%d)", liveVersion, floor[0], floor[1], floor[2])
+	// The admitted template already carries the optional events. Before
+	// 2.1.101 an unknown hook event made Claude ignore the whole settings
+	// file, so an older live release reports no status at all — not merely a
+	// missing idle signal (docs/remote-compat.md, Claude Code changelog).
+	warning := fmt.Sprintf("seat status disabled: Claude %s predates %d.%d.%d and can ignore the whole settings file on the template's Notification and StopFailure events, so the seat reports no status", liveVersion, floor[0], floor[1], floor[2])
 	if request.logDecisions && adapter.logf != nil {
 		adapter.logf("%s (seat %q)", warning, request.Handle)
 	}
@@ -189,7 +195,11 @@ func validateClaudeSettingsArg(raw string) error {
 	return seatstatus.ValidateClaudeSettingsJSON(raw)
 }
 
-func claudeEnvRules() map[string]valueRule { return seatStatusEnvRules() }
+func claudeEnvRules() map[string]valueRule {
+	return committedProviderGrammars[ClaudeProvider].envRules()
+}
+
+var claudePermissionModeValues = []string{"acceptEdits", "auto", "manual", "dontAsk", "plan"}
 
 func claudeArgRules() map[string]argumentRule {
 	return map[string]argumentRule{
@@ -199,7 +209,7 @@ func claudeArgRules() map[string]argumentRule {
 		"-n":                {value: true, validate: validSessionLabel},
 		"--name":            {value: true, validate: validSessionLabel},
 		"--no-chrome":       {},
-		"--permission-mode": {value: true, validate: oneOf("acceptEdits", "auto", "manual", "dontAsk", "plan")},
+		"--permission-mode": {value: true, validate: oneOf(claudePermissionModeValues...)},
 		"--safe-mode":       {},
 		"--verbose":         {},
 	}

@@ -82,11 +82,11 @@ func nativeFaceRenderers(model Model, snapshots ...Snapshot) map[string]func() (
 		Now:  func() time.Time { return model.GeneratedAt },
 		Logf: func(string, ...any) {},
 		Load: func() (FileConfig, []string) { return FileConfig{Board: DefaultConfig()}, nil },
-		Build: func(context.Context, FileConfig, bool) Model {
+		Build: func(context.Context, FileConfig) Model {
 			return model
 		},
 	}
-	if !live.Refresh(context.Background(), false) {
+	if !live.Refresh(context.Background()) {
 		panic("native-face fixture refresh did not run")
 	}
 	handler := live.Handler("fixture-read-token", "board.example")
@@ -268,6 +268,7 @@ func nativeDialogMarkerFaces(marked map[string]bool) map[string]func() ([]byte, 
 
 func nativeCoderRemovalMarkerFaces(marked map[string]bool) map[string]func() ([]byte, error) {
 	_ = markNativeStrings(reflect.ValueOf(OwnerModelChange{}), "CoderRemovalJournal", marked)
+	_ = markNativeStrings(reflect.ValueOf(OwnerModelReplacement{}), "ModelReplacementJournal", marked)
 	evidence := markNativeStrings(reflect.ValueOf(CoderRemovalEvidence{}), "CoderRemovalEvidence", marked).Interface().(CoderRemovalEvidence)
 	return map[string]func() ([]byte, error){
 		"coder-removal-context/json": func() ([]byte, error) {
@@ -558,7 +559,7 @@ func nativeStatusFaces(t *testing.T, snapshot Snapshot, valid Model, marked map[
 	if err := WriteHTML(&html, valid, "fixture"); err != nil {
 		t.Fatalf("render Status privacy HTML: %v", err)
 	}
-	if !strings.Contains(html.String(), `id="view-status"`) || !strings.Contains(html.String(), `>fixture-coop-1<`) {
+	if !strings.Contains(html.String(), `id="health"`) || !strings.Contains(html.String(), `>fixture-coop-1<`) {
 		t.Fatal("Status HTML privacy fixture is missing its seat")
 	}
 	pane, err := PaneJSON(valid)
@@ -651,12 +652,23 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	// redacted fields back into values. A raw session ID would become a marker.
 	teamModel := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
 	prepareNativeTeam(t, snapshot, &teamModel)
+	teamModel.TeamPage.ExecStoreReadError = "record"
 	model.TeamPage = markNativeStrings(reflect.ValueOf(&teamModel.TeamPage).Elem(), "Snapshot.TeamPage", marked, true).Interface().(TeamViewPage)
 	model.Coders = markNativeStrings(reflect.ValueOf(teamModel.Coders), "Snapshot.Coders", marked, true).Interface().(*CodersView)
 	approvals := fixtureToolApprovalSet()
 	markedApprovals := markNativeStrings(reflect.ValueOf(approvals).Elem(), "Snapshot.ToolApprovals", marked, true).Interface().(ToolApprovals)
 	attachToolApprovals(&model, &markedApprovals)
 	attachToolApprovals(&teamModel, &markedApprovals)
+	permissions := ToolPermissions{Items: []ToolPermission{{ID: "id", Pattern: "pattern", Project: "project", Risk: "risk",
+		Answer: ToolPermissionRuleWritten, Source: "source", LastSeen: snapshot.PublishedAt, Root: "/fixture/private/permission-root", Session: "session",
+		Forget: &Action{Purpose: ActionOwnerMutation, Label: "label", Argv: []string{"amq", "permissions", "forget", "key"}, Command: "command"}}},
+		Counts: map[ToolPermissionAnswer]int{ToolPermissionAll: 1, ToolPermissionRemembered: 0, ToolPermissionRuleWritten: 1, ToolPermissionBlocked: 0},
+		Errors: []ToolPermissionError{{Project: "project", Code: "code"}}}
+	markedPermissions := markNativeStrings(reflect.ValueOf(&permissions).Elem(), "Snapshot.ToolPermissions", marked, true).Interface().(ToolPermissions)
+	model.ToolPermissions = &markedPermissions
+	teamModel.ToolPermissions = &markedPermissions
+	ownerPermission := markNativeStrings(reflect.ValueOf(&PermissionQuestion{Pattern: "pattern", Project: "project", Risk: "risk", Rule: "rule"}).Elem(),
+		"OwnerItem.Permission", marked, true).Interface().(PermissionQuestion)
 	passkeyStatus := markNativeStrings(reflect.ValueOf(&passkey.Status{State: "ready", Fingerprint: "fingerprint", RegisteredAt: "registered", Detail: "detail"}).Elem(), "Snapshot.Passkey", marked, true).Interface().(passkey.Status)
 	model.Passkey = &passkeyStatus
 	const ownerNoticeID = "PageOwnerNotice.ID"
@@ -664,7 +676,7 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	const ownerOptionEffect = "OwnerItem.Options[0].Effect"
 	marked[ownerOptionEffect] = true
 	model.Inbox.Items = append(model.Inbox.Items, OwnerItem{ID: ownerNoticeID + nativeMarkerSuffix, Title: "private rendered title", Kind: "question", Blocking: true,
-		Options: []OwnerOption{{Label: "Remember", Effect: ownerOptionEffect + nativeMarkerSuffix}}})
+		Permission: &ownerPermission, Options: []OwnerOption{{Label: "Remember", Effect: ownerOptionEffect + nativeMarkerSuffix}}})
 	const worktreeLabel = "Snapshot.RemovableWorktrees[0].Label"
 	marked[worktreeLabel] = true
 	model.RemovableWorktrees = []RemovableWorktree{{Label: worktreeLabel + nativeMarkerSuffix}}

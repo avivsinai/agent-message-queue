@@ -6,8 +6,8 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/execidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/pi"
 	"github.com/avivsinai/agent-message-queue/internal/wakelock"
@@ -64,7 +64,7 @@ func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeSta
 		return "", nil
 	}
 	wake := ""
-	wakeDisabled := !exited && (defaultTmux || !verifyResumedConversation) && ticket.Execution != nil && ticket.Execution.WakeMode == "disabled"
+	wakeDisabled := !exited && ticket.Execution != nil && ticket.Execution.WakeMode == "disabled"
 	if wakeDisabled {
 		if observation.Exists || observation.Status != wakeLockMissing {
 			return "", fmt.Errorf("unexpected wake lock while wake is disabled; inspect amq wake check --me %s", handle)
@@ -115,7 +115,7 @@ func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeSta
 	case launch.ClaudeProvider:
 		start, err := launch.ProcessStartUnix(exec)
 		if err == nil {
-			id = (conversationSources{claudeDir: claudeConfigDir()}).claudeSessionID(execidentity.Record{Holder: exec, StartUnix: start})
+			id = (conversationSources{claudeDir: claudeConfigDir()}).claudeSessionID(harnessidentity.ExecRecord{Holder: exec, StartUnix: start})
 		}
 	}
 	if id == "" || id != ticket.ConversationID {
@@ -136,7 +136,7 @@ func checkDefaultTmuxExitedRuntime(ticket launch.ExecutionTicket) (string, error
 	if err != nil || rootID == "" {
 		return "", fmt.Errorf("session identity unavailable for %s", ticket.Handle)
 	}
-	entries, err := execidentity.List()
+	entries, err := harnessidentity.ExecList()
 	if err != nil {
 		return "", err
 	}
@@ -159,76 +159,18 @@ func checkDefaultTmuxExitedRuntime(ticket launch.ExecutionTicket) (string, error
 	return "", fmt.Errorf("previous wake is %s; inspect amq wake check --me %s", observation.Status, ticket.Handle)
 }
 
-type managedExecState int
-
 const (
-	managedExecUnknown managedExecState = iota
-	managedExecLive
-	managedExecNotRunning
+	managedExecUnknown    = launch.ManagedExecUnknown
+	managedExecLive       = launch.ManagedExecLive
+	managedExecNotRunning = launch.ManagedExecNotRunning
 )
 
-type managedExecObservation struct {
-	state  managedExecState
-	reason string
-}
+type managedExecObservation = launch.ManagedExecObservation
 
-// inspectManagedSeatExecHolder resolves the process that execs a managed seat.
-// Recovery and doorbell reporting share this lookup, but make their own
-// independent decisions about wake ownership and readiness.
 func inspectManagedSeatExecHolder(ticket launch.ExecutionTicket) (launch.HolderIdentity, managedExecObservation) {
-	if holder := ticket.SeatExecHolder(); holder != nil {
-		return *holder, inspectManagedExecHolder(*holder)
-	}
-	defaultTmux := ticket.Backend == launch.LauncherTMux && !ticket.RecoverExitedSeat
-	if !defaultTmux {
-		return launch.HolderIdentity{}, managedExecObservation{reason: "seat has no recorded exec holder"}
-	}
-	return defaultTmuxExecHolder(ticket)
+	return launch.InspectManagedSeatExecHolder(ticket)
 }
 
 func liveManagedSeatExecHolder(ticket launch.ExecutionTicket) (launch.HolderIdentity, error) {
-	holder, observation := inspectManagedSeatExecHolder(ticket)
-	if observation.state != managedExecLive {
-		return launch.HolderIdentity{}, errors.New(observation.reason)
-	}
-	return holder, nil
-}
-
-func inspectManagedExecHolder(holder launch.HolderIdentity) managedExecObservation {
-	state, reason := launch.InspectHolder(holder)
-	switch state {
-	case launch.LeaseValid:
-		return managedExecObservation{state: managedExecLive}
-	case launch.LeaseMissing, launch.LeaseStale:
-		return managedExecObservation{state: managedExecNotRunning, reason: reason}
-	default:
-		return managedExecObservation{reason: reason}
-	}
-}
-
-func defaultTmuxExecHolder(ticket launch.ExecutionTicket) (launch.HolderIdentity, managedExecObservation) {
-	if ticket.ProviderProcess != nil {
-		return *ticket.ProviderProcess, inspectManagedExecHolder(*ticket.ProviderProcess)
-	}
-	rootID, err := ticketRootIdentity(ticket)
-	if err != nil || rootID == "" {
-		return launch.HolderIdentity{}, managedExecObservation{reason: fmt.Sprintf("session identity unavailable for %s", ticket.Handle)}
-	}
-	entries, err := execidentity.List()
-	if err != nil {
-		return launch.HolderIdentity{}, managedExecObservation{reason: err.Error()}
-	}
-	for _, entry := range entries {
-		if !entry.Current {
-			continue
-		}
-		rec := entry.Record
-		if rec.Me != ticket.Handle || !fsq.SamePersistedTreeIdentity(rootID, rec.RootID) {
-			continue
-		}
-		if observation := inspectManagedExecHolder(rec.Holder); observation.state == managedExecLive {
-			return rec.Holder, observation
-		}
-	}
-	return launch.HolderIdentity{}, managedExecObservation{state: managedExecNotRunning, reason: fmt.Sprintf("seat %s has no verified live exec identity", ticket.Handle)}
+	return launch.LiveManagedSeatExecHolder(ticket)
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
@@ -22,17 +23,17 @@ import (
 type StationState string
 
 const (
-	StationModelError  StationState = "model_error"
-	StationLimit       StationState = "limit_reached"
-	StationStalled     StationState = "stalled"
+	StationModelError  StationState = boardcontract.StationModelError
+	StationLimit       StationState = boardcontract.StationLimit
+	StationStalled     StationState = boardcontract.StationStalled
 	StationWorking     StationState = "working"
 	StationQuiet       StationState = "quiet"
 	StationNotMeasured StationState = "not_measured"
-	StationOff         StationState = "off"
-	StationUnknown     StationState = "unknown"
+	StationOff         StationState = boardcontract.StationOff
+	StationUnknown     StationState = boardcontract.StationUnknown
 	// StationDialog is a seat whose terminal shows a prompt a person must
 	// answer: the owner acts, so it sorts with the alarms.
-	StationDialog StationState = "waits_on_dialog"
+	StationDialog StationState = boardcontract.StationDialog
 	// StationDialogMay is a seat whose terminal holds an older prompt
 	// marker that was never proven closed: a may, not a fact, so it reads
 	// in the neutral tone and never blocks.
@@ -1080,7 +1081,7 @@ func projectDoorbellDelivery(d *DoorbellDelivery, now time.Time) *DoorbellDelive
 		return nil
 	}
 	switch d.State {
-	case "queued", "claimed", "turn_running":
+	case "queued", "claimed", "turn_running", "held":
 	default:
 		return nil
 	}
@@ -1088,6 +1089,7 @@ func projectDoorbellDelivery(d *DoorbellDelivery, now time.Time) *DoorbellDelive
 		State:      d.State,
 		AttemptID:  clean(d.AttemptID),
 		Generation: clean(d.Generation),
+		Summary:    clean(d.Summary),
 		Inspect:    clean(d.Inspect),
 	}
 	switch d.AgeSource {
@@ -1115,7 +1117,12 @@ func doorbellDeliverySummary(d *DoorbellDelivery, now time.Time) string {
 		label = "claimed, start unobserved"
 	case "turn_running":
 		label = "doorbell turn running"
+	case "held":
+		label = clean(d.Summary)
 	default:
+		return ""
+	}
+	if label == "" {
 		return ""
 	}
 	if projected.ObservedAt != "" && projected.AgeSource != "" {

@@ -180,11 +180,21 @@ Operator bypass input also accepts the exact two-argument Claude form
 accepts at most one `--permission-mode` flag so provider values cannot be
 reordered.
 
+`amq launch` trust prompts, text dry-runs, and setup previews print an `Authority:`
+block before their existing plan or agent details. It names each seat's
+permission bypasses, automatic approval reviewers, sandbox and tool grants,
+wrappers, and committed initial or resume instructions in plain words. Input
+text stays hidden; its digest is shown instead. Only granted authority appears;
+restrictive modes print nothing. A plan agent missing from the launch
+declaration refuses with action required instead of hiding that seat. JSON
+output, setup preview digests, plan digests, and trust digests do not change.
+
 - Every `env_overlay` key matches the POSIX environment grammar
   `[A-Za-z_][A-Za-z0-9_]*`. A key with shell syntax, such as `a;b c`, is
   refused.
-- Claude Code and pi accept `AMQ_SEAT_STATUS` as `0` or `1`. Codex and agy
-  refuse either value with `seat_status_unsupported`. Claude managed launches
+- Claude Code, Codex, and pi accept `AMQ_SEAT_STATUS` as `0` or `1`. Every
+  provider without a turn-status reporter — agy, Grok, Cursor and ACP —
+  refuses either value with `seat_status_unsupported`. Claude managed launches
   add inline `--settings` hooks only when it is `1`. A missing key keeps the
   released no-settings plan and trust digest. Set `AMQ_SEAT_STATUS=1` in
   `env_overlay` to opt in. The JSON contains only AMQ's hooks and does not
@@ -194,6 +204,13 @@ reordered.
   its containment and identity checks. Apply warns when the live Claude is
   too old for the optional events in the authorized plan. Direct Reconcile
   adds optional events when the admitted Claude version supports them.
+  Codex uses the existing user-level co-op prompt and Stop hooks. Those hooks
+  must already be installed in `$CODEX_HOME/hooks.json` and approved in Codex
+  `/hooks`; without them Codex reports no seat status. Launch warns when the
+  entries are absent. The switch changes no hook bytes, hook trust, or
+  provider argv. Adding it changes `env_overlay` and the plan trust digest,
+  so the first unattended launch returns `untrusted_config_digest` until the
+  owner confirms the declaration.
 - `features` may request `seat_status_warning_v1`. With that feature,
   `observations[].warning` reports a turn-status activation failure. Without
   it, the field is absent so released strict readers keep the same result
@@ -271,9 +288,11 @@ AMQ executes this argv, without a shell:
 wrapper executable + wrapper args + resolved provider executable + provider args
 ```
 
-A wrapper must `exec` the provider when seat status is enabled. Hook ownership
-is bound to the process AMQ executes; a provider forked into a different PID
-cannot write hook activity.
+A wrapper must `exec` the provider when seat status is enabled. Claude hook
+ownership requires the exact provider process. Codex hook ownership requires
+the hook shell's parent to be the provider process. Under a Node without
+`process.execve`, `codex.js` starts Codex as a child, and seat status stays off
+for that seat.
 
 The wrapper path and arguments enter the plan, trust, subject, ticket, and
 command preview. An argument-carrier initial input stays the final
@@ -500,7 +519,7 @@ Each provider owns its conversation identity:
 
 ### Native conversation adoption core
 
-A Claude or pi seat may add an optional exact native UUID,
+A Claude, pi, or agy seat may add an optional exact native UUID,
 `adopt_conversation: "11111111-1111-4111-8111-111111111111"`, in committed
 `.amq/launch.json`. It is part of the participant's ordinary trust subject. A directly declared
 seat or a role-based seat can carry it. A shared role file
@@ -513,8 +532,11 @@ write to a source harness, and it must not emit transcript text. Live,
 ambiguous, unreadable, mismatched, or incomplete sources refuse with exit 6.
 An unverified provider, or a provider without a registered inspector, refuses
 before tickets, launch state, or backends are created. The CLI registers the
-Claude and pi inspectors. A launch API caller without a registered inspector
-fails closed. Provider-specific proof types use this interface.
+Claude, pi, and agy inspectors. A launch API caller without a registered
+inspector fails closed. Provider-specific proof types use this interface.
+Codex native adoption is a temporary missing-inspector limit and refuses
+`adoption_provider_unsupported` until the Codex resume-proof work adds an
+inspector.
 
 A successful proof uses the adapter's ordinary `PlanResume`, then the existing
 ticket, journal, lease, and acknowledgement lifecycle. The exact native UUID is
@@ -573,6 +595,37 @@ not supported because the native all-projects selector can change a process's
 active conversation without changing its argv or cwd. On Linux the inspector
 also requires the initial PID namespace, an unrestricted procfs, and the
 capabilities needed to establish that visibility; otherwise adoption refuses.
+
+### agy native source proof
+
+agy adoption requires installed agy 1.5.32 or newer so AMQ can require the
+verified metadata layout. This minimum installed-version floor does not prove
+which agy version wrote an existing conversation. The inspector reads the
+declared `ANTIGRAVITY_APP_DATA_DIR`,
+the launcher process environment's value when the seat does not declare one,
+or `~/.gemini/antigravity-cli`. It requires the per-conversation SQLite DB and
+transcript to predate the current OS boot. It also requires full host process
+visibility and zero agy processes, then repeats the file and process checks
+before the claim commits. SQLite opens only a private DB/WAL copy read-write,
+including a WAL-mode DB whose clean exit left no sidecars. The DB and WAL each
+have a 256 MiB copy limit. The inspector never opens the provider DB in place
+or creates provider sidecars. `sqlite3` must be available on `PATH`; a missing
+tool refuses with `adoption_source_unreadable`.
+
+The exact cwd comes from the `trajectory_metadata_blob` row `id=main`, not the
+summary display name. All workspace URIs must name the same declared
+directory and stable directory identity. Only protobuf fields 5 and 6 prove
+parent or root links; field 3 is opaque. The transcript must end with a
+completed `MODEL / PLANNER_RESPONSE / DONE` or `MODEL / GENERIC / DONE` turn.
+Missing or corrupt metadata,
+legacy transcripts without the per-conversation DB, multiple workspaces,
+subagent or parent-linked conversations, incomplete turns, rollback journals,
+and live or same-boot sources refuse with a typed adoption reason.
+
+Cwd proof binds a path and its current directory identity, not the directory's
+creation history. Removing and recreating a worktree at the same path is the
+same limit as pi. Conversations continued from another device or through agy
+remote control are outside this local proof.
 
 ### Claude native source proof
 
@@ -832,15 +885,25 @@ fleet file or from the declaration it rewrites.
   names the missing value. Rex is not an available launcher outside a Rex
   pane.
 - A backend that cannot place the target refuses with `placement_unsupported`
-  and exit `6` before it writes or creates anything, and `--dry-run` reports
-  the same refusal. It does not use another target in its place. With
+  and exit `6` before it writes a journal or a ticket, opens a terminal, or
+  closes a running layout for `--rebind`. A trust confirmation is recorded
+  first. The backend does not use another target in its place. With
   `layout.type` `main`, only cmux places `current_window`, in its ordinary
-  columns layout.
+  columns layout. A `--rebind` that closes a Rex layout also refuses before
+  close when the launching pane belongs to that layout; launch again from a
+  pane outside the team.
+- `--dry-run` reports the same refusal, except over a running layout that
+  another launcher or profile opened: a preview does not carry out a rebind,
+  so with or without `--rebind` it refuses `present_binding_incompatible`.
+- The `commands` launcher with consultants ignores the target, as it ignores
+  the layout.
 - A retry after an interrupted launch stays in the recorded window whichever
   pane runs it. A journal that moved from another host names no pane of this
   host, so that launch finds its own pane.
 - A Rex join with `--on-live keep` stays in the bound tab. A tmux or Ghostty
-  join refuses any declared target with `placement_unsupported`.
+  join refuses any declared target with `placement_unsupported`, and the
+  remedy names the field. It refuses a team with consultants the same way,
+  and that remedy is to close the layout and launch again.
 - `amq launch resume` does not choose a pane. For a `current_window` team on
   tmux or Rex it refuses with `placement_unsupported`; run `amq launch` in
   the pane to open the team beside.
@@ -902,7 +965,86 @@ Older releases refuse that seat (code 6) and can start the other seats.
 Approval lets project code run before a model turn. Use it only for a folder
 the owner chose, never for an unknown clone. It does not change tool
 permissions, sandbox settings, Claude Code or Codex folder trust, or agy.
-Claude Code and Codex retain their read-only startup checks and doorbell hold.
+Codex and Pi retain their read-only startup checks and evidence-bounded doorbell hold. Guarded Claude keeps its existing Startup behavior and trust-record release. Native Claude keeps its existing `SessionStart` and prompt-hook release; a trust record does not release it.
+
+## Managed startup hold
+
+A launch with unclear startup state starts the provider and publishes a
+Startup hold only when that launch shape has automatic provider-generated
+release evidence. This covers Codex trust,
+hook-review, update and resume-directory screens, and unclear or denied Pi
+trust. Cursor retains its existing hold when its dialog hook is installed.
+
+| Provider | Automatic Startup release |
+| --- | --- |
+| Guarded Claude | Existing trust-record, `SessionStart`, or prompt-hook release, unchanged |
+| Native Claude | Existing launch-local `SessionStart` or prompt-hook release; a trust record does not release it |
+| Guarded Codex | Existing dialog-hook release at the first prompt typed, unchanged |
+| Fresh Codex 0.178.0+ | Launch-owned `session_meta` at or after the marker's `OpenedAt`, or a later exact root `task_started` |
+| Managed Pi 1.8.0+ | Launch-local `session_start` with reason `startup`, `new` or `resume`, or `turn_start` |
+| Cursor | The installed session-start or prompt hook, as before |
+
+Provider source ordering makes the unguarded events safe release evidence.
+Codex 0.178.0 maps `--yolo` directly to full-access and never-ask policies,
+without a separate bypass-onboarding step
+(`tui/src/startup_orchestration.rs:89-99`). It awaits directory trust before
+`App::run` (`tui/src/lib.rs:2043-2055,2469`) and then starts rollout
+persistence (`core/src/session/session.rs:1241`). It also awaits
+`maybe_run_startup_hooks_review` before `App::run`
+(`tui/src/lib.rs:2412-2419,2469`). Pi 1.8.0 resolves project
+trust in `createAgentSessionServices` before `bindExtensions` emits
+`_sessionStartEvent` (`dist/main.js.map` `src/main.ts:827-857`;
+`dist/core/agent-session-runtime.js.map`
+`src/core/agent-session-runtime.ts:3476-3499`).
+
+New unguarded managed Claude launches, daemon Codex, agy, print and other
+non-interactive launches, disabled hooks or extensions, missing provider
+identity, and reused wakes without Startup semantics do not get a new
+unguarded managed hold; guarded markers keep their existing behavior.
+Unguarded Codex resume, fork, and ephemeral launches also get no hold because
+resume appends no new `session_meta` and ephemeral has no rollout; guarded
+Codex keeps its existing prompt-hook evidence. Pi `reload` and `fork` events
+do not release the original launch. agy's separate OSC 7501 permission
+relay is unchanged and is not a Startup hold.
+
+Managed launches, and hand-started launches outside agy's existing OSC relay,
+exec the provider in the launch process. Claude Code's native process registry
+and wake therefore keep the provider PID, and Codex keeps the PID it uses for
+conversation naming. There is no Startup provider relay. Held launches flush
+pending terminal input before exec so queued input cannot answer a startup
+screen. Plain launches preserve typed-ahead input. A flush failure prints a
+warning and still starts the provider.
+
+The initial wake pipe closes only after the Startup marker is durable and
+any launch-local signal file is synced. The marker itself then holds input.
+Marker replacement uses a private temp file, rename, and directory sync.
+Pi receives a private `--extension` with
+`session_start` and `turn_start` listeners. These files do not grant trust
+or change persistent settings. Signal setup failure prints an error, removes
+the Startup marker, and drops the optional provider arguments.
+
+Provider-exit cleanup takes precedence over other evidence. The owner wake
+matches the provider PID and process-start identity, removes the exact
+marker and signal files, and cannot confuse PID reuse with the original
+provider. Guarded holds never release by age. If exact evidence does not
+arrive for an unguarded managed Codex hold with rollout evidence or a managed
+Pi hold with a launch signal, the wake releases after 120 seconds, logs a
+warning, and performs the same cleanup. If a startup screen is still open
+then, the next doorbell can reach that screen as it can for an unheld launch. Doctor and sender views report stored hold state without process,
+descriptor, or descendant scans. `amq launch close` performs equivalent
+cleanup after proving the seats vacant. `amq cleanup --launch-execution`
+removes signal files declared by its cleaned ticket.
+
+A late provider hook is a quiet no-op. The operator can close an exact
+remaining hold with `amq wake dialog --me SEAT --root ROOT --opened-at
+OPENED_AT --kind=KIND close-startup`. The command reads no stdin. A missing
+or different marker returns not found; matching evidence that cannot close
+returns action required. A later clear launch also removes the marker.
+
+A reused wake that advertises `startup_hold_capability: marker-v1` reads
+the marker normally. An older or unknown capability gets no new hold.
+`coop exec` never requests a wake restart for Startup. The owner-bound
+retire guard is unchanged.
 
 ## Claude launch plan trust and preview placeholder
 
@@ -915,8 +1057,13 @@ Saved Pi plans require trust confirmation again after the managed-seat marker is
 ## Prepare and Apply
 
 Prepare is read-only. It returns the exact subject schema, subject, plan, and
-trust digests, a preview, current observations, and required actions. Apply
-accepts the original Prepare request, the returned subject schema and digest,
+trust digests, a preview, current observations, and required actions.
+`PreviewV1.authority` and each `RequiredActionV1.authority` contain the same
+plain-language lines shown before the interactive trust question. They are
+informational: they do not change the subject or trust digest and grant no
+approval by themselves. Apply still requires an explicit decision for every
+required action. Apply and board replay preserve these lines in their results.
+Apply accepts the original Prepare request, the returned subject schema and digest,
 and one explicit decision for each required action. It recomputes the subject
 under that schema and fails closed if state changed. A declared or invalid
 launch fact returns `action_required` with reason `launch_lease_unavailable`;
@@ -928,6 +1075,14 @@ by `AcquireLease` keeps `session_declared` and the same fixed FailureDetail;
 other lease failures retain `launch_lease_unavailable`. Direct Prepare returns
 `unsupported` with reason `session_declared` for the same reservation, with or
 without the child, before provider execution or filesystem mutation.
+
+`launchapi.PrepareDetailed` returns the V1 result and launchapi-owned trust
+facts derived from the same internal result. The board's owner terminal compares
+executable, wrapper, adapter-reported bypass-argument, approvals-reviewer, and
+terminal-only facts before trust and Apply. Bypass arguments or an approvals
+reviewer select trust-question version 2, which changes the CLI trust token for
+those seats. These detailed fields are excluded from subject JSON and do not
+change the launchapi contract or its version.
 
 For a capture-mode participant planned fresh, Prepare runs the provider
 identity probe after the executable-containment check, and otherwise writes
@@ -1107,6 +1262,92 @@ created, attached, or recovered has a `terminal` object with `backend`, `tab`
 The ids come from the binding that this launch published or attached to.
 Other backends and dry runs omit it.
 
+## Add one seat to a running launch
+
+`amq launch seat add` appends one managed seat to the committed
+`.amq/launch.json`, then uses the ordinary live-join reconciliation for tmux,
+Rex, or Ghostty:
+
+```bash
+amq launch seat add --session collab --handle reviewer --adapter claude --model MODEL --dry-run
+amq launch seat add --session collab --handle reviewer --adapter claude
+amq launch seat add --session collab --handle reviewer --role reviewer
+amq launch seat add --root "$AM_ROOT" --handle reviewer --adapter claude
+```
+
+Use exactly one of `--adapter` or `--role`. `--root` is the session-root
+alternative to `--session`. `--if-generation` requires the current binding
+generation. `--model` belongs to a direct adapter entry; role files own role
+models. ACP declarations do not accept `--model`. Role entries reject
+`--model`. A direct `--fresh` entry persists `resume_policy: fresh`. Role entries
+cannot carry that key under the released role grammar, so role `--fresh`
+applies to that invocation instead. ACP entries default to fresh. Seat add has
+no provider-specific approval flag: Pi seats follow ordinary `amq launch`
+without `--approve-pi`. Approval and provider bypass
+arguments are never written into the declaration.
+
+Dry-run prints the new session declaration digest and writes no declaration,
+mailbox, trust record, ticket, journal, or terminal. Applying a changed
+declaration requires the same terminal trust prompt as `amq launch`. Seat add
+needs a person to approve the changed declaration; scripted adds use the
+launch API `trust_exact_subject` decision. Non-interactive or JSON application
+of an untrusted digest refuses before writing and names that API. Dry-run
+never changes trust; a new seat's untrusted digest prevents join-admission
+preview. Application revalidates admission before writing. An already
+trusted digest can be applied with `--json`. Trust is scoped to the project
+and session, so copying the edited declaration to another project does not
+copy approval.
+
+The command uses the ordinary launch trust decision and holds the session
+launch lease across its original-bytes compare, atomic declaration write,
+roster registration, reload, and join. Live-join admission is revalidated
+under that lease before the declaration write. The byte-span append preserves
+unrelated declaration bytes and the file mode. Symlinks and other non-regular
+declaration files refuse before the trust prompt. A concurrent edit returns
+`declaration_changed`; a generation change returns `generation_mismatch`. Cmux, commands, and declared placements that the bound
+backend cannot join refuse before writing. No team record, worktree, numbered
+consultant, positional identity, or provider argument list is created.
+
+An exact add of an already declared and launched seat is an idempotent
+`no_action` continuation. A different definition for that handle refuses. If
+the join fails after the declaration write, the result and text say the file
+was written, request a git commit for it, and print the exact retry command.
+Retrying that command does not duplicate the entry or roll back launch
+evidence needed by the shared recovery journal. If a crash leaves the seat
+declared but not registered, the printed seat-add retry is the remedy: it
+registers the roster entry and resumes the join.
+
+The JSON result uses `amq/launch-seat/v1` with `operation: add` and these
+fields: `session`, `generation`, `handle`, `backend`, `outcome`, `reason`, `remedy`,
+`detail`, `evidence`, `dry_run`, `declaration_path`, `declaration_written`,
+`commit_required`, `retry_command`, `declaration_digest`, `minimum_reader`,
+`exit_code`, and `action_required`. Empty optional fields are omitted.
+`generation` is the current binding token accepted by `--if-generation`. A
+successful add returns the new token after the join advances the binding
+generation.
+`declaration_written` and `commit_required` distinguish a committed-to-disk
+edit from a dry-run or continuation; they do not mean the edit was committed
+to git. With `--json`, flag-validation errors also emit this object with
+`outcome: error` and a nonzero `exit_code`.
+
+Entries use only released declaration keys. These forms have an explicit
+minimum reader, printed in text and returned as `minimum_reader`:
+
+| Added form | Minimum released reader |
+| --- | --- |
+| `--role` | v0.209.0 |
+| `--adapter cursor-agent` | v0.63.0 |
+| `--adapter agent` | v0.66.0 |
+| `--adapter grok` | v0.66.0 |
+| Pi user alias | v0.175.0 |
+| `--adapter acp` | v0.105.0 |
+| `--adapter agy` | v0.188.0 |
+| `--adapter pi` | v0.108.0 |
+
+Other direct entries add no reader floor beyond their adapter's existing
+launch support. Adapter paths and case variants require v0.66.0, or the
+adapter's later floor when it is higher.
+
 ## Seat replacement conversation retention
 
 `amq launch seat replace --keep-conversation` resumes an exited seat's
@@ -1114,6 +1355,24 @@ validated saved conversation after an adapter-owned model-only declaration
 change. It never mints a fallback ID and never rewrites the saved conversation
 record. The replacement has fresh execution authority, nonces, ticket, and
 terminal holder; the saved conversation is evidence, not execution authority.
+
+A model-only replacement with `--stop` can stop a live Pi seat through the
+same revision-11 bridge used by `launch close --stop`. The exact session
+generation, the `--wait` deadline (the board uses 15s), an idle TUI, an empty
+editor, and no open extension prompt are required. The bridge checks these
+facts again immediately before shutdown, so a wake that starts a turn returns
+`seat_busy_in_turn` and does not signal Pi. Before shutdown,
+`wake_retire_unsupported` refuses an external inject-via wake or a terminal
+wake that does not end with the seat. After the native stop,
+replacement requires a dead bound pane and a stale lease for every previous
+holder; otherwise it returns `stop_indeterminate` without continuing to a new
+generation. Once the stop is proven, failures keep their specific reason and
+retain `stop_state: stopped`. If the live, acknowledged execution ticket
+already names the requested model, replacement first writes any differing
+model declaration and its trust, then returns `model_already_applied` without
+planning a stop. Other live providers, live tmux seats created without
+`recover_exited_seats: true`, and ordinary close or replacement without this
+exact model-resume request retain their existing refusals.
 
 The command and provider remain identical. Only the provider's normal model
 argument and agy reasoning effort may differ. Codex also permits its normal
@@ -1161,9 +1420,8 @@ stdout is the machine contract; stderr is for people and is not parseable.
 
 ### Dry-run for committed launches
 
-`amq launch --session <session> --dry-run` and
-`amq session resume <session> --dry-run` use the committed project
-declaration. They perform planning and read-only admission checks, then print
+`amq launch --session <session> --dry-run` (with optional `--resume-only`) uses
+the committed project declaration. It performs planning and read-only admission checks, then prints
 the plan, including each seat's argv and conversation identity. Add `--json`
 for a single machine-readable result that includes the same plan. A valid
 preview reports `would_create`, `would_attach`, or `would_recover`, according

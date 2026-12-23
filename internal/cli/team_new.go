@@ -1,0 +1,114 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/semver"
+)
+
+const teamNewHelp = `Usage:
+  amq team new [--repo NAME|PATH] [--lead [harness:]model] [--coders N]
+               [--harness HARNESS] [--coder-model MODEL]
+               [--consultant harness:model] [--launcher LAUNCHER]
+               [--name NAME] [--mission TEXT] [--dry-run|--plan]
+  amq team new --yes --trust sha256:TRUST_TOKEN [options]
+  amq team new --action-id A-... [--choice ITEM=OPTION] [--mission TEXT]
+
+Preview a schema-2 team from a configured Git worktree, then press Enter once
+to create it. Without --name, the repository name is lowercased, characters
+outside [a-z0-9-] become dashes, repeated dashes collapse, edge dashes are
+trimmed, and the result is limited to 40 bytes. The preview shows the derived
+Team name. An explicit --name is never rewritten.
+--harness and --coder-model require at least one coder seat: pass --coders
+greater than 0 when there are no saved coder defaults, saved defaults are
+lead-only, or --coders 0 would remove every coder.
+--dry-run and --plan stop after the preview and write nothing.
+--yes requires the exact preview Trust token, covering the plan and trust
+facts. Repeat --consultant to replace saved consultant rows in flag order;
+--consultant none clears them. --mission - requires --yes --trust.
+Windows is unsupported: https://github.com/avivsinai/agent-message-queue/issues/891.
+Resume fills the default mission; a custom mission must be given again.`
+
+const teamDefaultsHelp = `Usage:
+  amq team defaults --lead [harness:]model --coders N:harness:model [--consultant harness:model] --launcher LAUNCHER
+  amq team defaults --reset
+
+Save or remove owner defaults in ~/.amq/team-defaults.json. Repeat --consultant
+for multiple saved consultant rows.`
+
+func runTeamNew(args []string) error {
+	if len(args) == 1 && isHelp(args[0]) {
+		return writeStdoutLine(teamNewHelp)
+	}
+	return runTeamBoardCompanion("new", args)
+}
+
+func runTeamDefaults(args []string) error {
+	if len(args) == 1 && isHelp(args[0]) {
+		return writeStdoutLine(teamDefaultsHelp)
+	}
+	return runTeamBoardCompanion("defaults", args)
+}
+
+func runTeamBoardCompanion(command string, args []string) error {
+	if runtime.GOOS == "windows" {
+		return ActionRequiredError("amq team new and team defaults are not supported on Windows")
+	}
+	if err := guardOwnerProofWrite(os.Getenv(envRoot), reservedHumanHandle); err != nil {
+		return ContextMismatchError("team %s: %v", command, err)
+	}
+	path, err := findTeamBoardCompanion()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := validateTeamBoardCompanionVersion(ctx, path); err != nil {
+		return err
+	}
+	return execTeamBoardCompanion(path, append([]string{"team", command}, args...))
+}
+
+func findTeamBoardCompanion() (string, error) {
+	executable, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return teamBoardCompanionAt(executable)
+}
+
+func teamBoardCompanionAt(executable string) (string, error) {
+	name := "amq-board"
+	if strings.EqualFold(filepath.Ext(executable), ".exe") {
+		name += ".exe"
+	}
+	path := filepath.Join(filepath.Dir(executable), name)
+	info, err := os.Stat(path)
+	if err == nil && info.Mode().IsRegular() {
+		return path, nil
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("inspect amq-board next to amq: %w", err)
+	}
+	return "", ActionRequiredError("amq-board must be installed next to amq for team new; PATH fallback is not accepted")
+}
+
+func validateTeamBoardCompanionVersion(ctx context.Context, path string) error {
+	output, err := exec.CommandContext(ctx, path, "--version").Output()
+	if err != nil {
+		return fmt.Errorf("read amq-board version: %w", err)
+	}
+	if semver.Normalize(strings.TrimSpace(string(output))) != semver.Normalize(cliVersion) {
+		return ActionRequiredError("amq and amq-board versions differ; reinstall the matching release")
+	}
+	return nil
+}

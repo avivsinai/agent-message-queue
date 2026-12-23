@@ -8,11 +8,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // Round seven Codex finding: post-mutation plan identity must not accompany
@@ -32,6 +38,57 @@ func TestApplyReconciledResultKeepsAuthorizedIdentity(t *testing.T) {
 	actual := applyReconciledResult(authorized, observed, request, ReconcileResult{Backend: "executed", SemanticDigest: digest("f")})
 	if actual.TrustDigest != digest("f") || actual.Backend != "executed" || actual.PlanDigest != authorized.PlanDigest {
 		t.Fatalf("actual reconciliation identity lost: %#v", actual)
+	}
+}
+
+// PR #2907 R2: existing-session Apply must use its caller's admission.
+func TestExistingApplyBorrowsOuterAdmissionDuringClosing(t *testing.T) {
+	_, base := registeredLeaseRoot(t)
+	project := t.TempDir()
+	amqrc, _ := json.Marshal(map[string]string{"root": base})
+	if err := os.WriteFile(filepath.Join(project, ".amqrc"), amqrc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prepReq := PrepareRequest{
+		Target:       PrepareTarget{ProjectRoot: project, BaseRoot: base, SessionRoot: filepath.Join(base, "collab"), Session: "collab"},
+		IntentDigest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		Participants: []PrepareParticipant{{Handle: "alice"}},
+	}
+	prep, err := Prepare(context.Background(), prepReq, PrepareDependencies{})
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	outer, err := zapgate.Admit(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paused := make(chan error, 1)
+	go func() { paused <- zapgate.Pause(base) }()
+	marker, _, _ := zapgate.LoadMarker(base)
+	closing := false
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if state, readErr := zapgate.ReadGate(marker.Control); readErr == nil && state.State == zapgate.StateClosing {
+			closing = true
+			break
+		}
+	}
+	if !closing {
+		outer.Release()
+		<-paused
+		t.Fatal("Pause did not publish the closing gate")
+	}
+	res, err := Apply(context.Background(), ApplyRequest{
+		Prepare:       prepReq,
+		SubjectDigest: prep.SubjectDigest,
+		Admission:     outer,
+	}, ApplyDependencies{})
+	outer.Release()
+	<-paused
+	if err != nil {
+		t.Fatalf("Apply err: %v", err)
+	}
+	if res.ReasonCode == "launch_lease_unavailable" {
+		t.Fatalf("Apply on existing session returned Outcome=%q ReasonCode=%q despite valid ApplyRequest.Admission", res.Outcome, res.ReasonCode)
 	}
 }
 
@@ -81,9 +138,36 @@ func TestApplyPostPrepareAuthorityDriftKeepsAuthorizedIdentity(t *testing.T) {
 	}
 }
 
+func installGoneProviderProcessObservation(t *testing.T) *atomic.Bool {
+	t.Helper()
+	oldInspect, oldHolder := inspectProcess, executionProcessHolder
+	t.Cleanup(func() { inspectProcess, executionProcessHolder = oldInspect, oldHolder })
+	var acknowledged atomic.Bool
+	live := oldInspect(os.Getpid())
+	bootID := live.BootID
+	executionPID := os.Getpid() + 1
+	if executionPID == 1 {
+		executionPID++
+	}
+	inspectProcess = func(pid int) processInfo {
+		if pid == executionPID {
+			if acknowledged.Load() {
+				return processInfo{PID: pid, Running: false}
+			}
+			return processInfo{PID: pid, Running: true, StartToken: "acknowledging-child", BootID: bootID}
+		}
+		return oldInspect(pid)
+	}
+	executionProcessHolder = func(int) (HolderIdentity, error) {
+		return HolderOf(executionPID)
+	}
+	return &acknowledged
+}
+
 // Board-style Prepare/Apply must produce real holder evidence.
 func TestApplyRecoveryRecordsSpawnHolder(t *testing.T) {
 	root := t.TempDir()
+	acknowledged := installGoneProviderProcessObservation(t)
 	project := filepath.Join(root, "project")
 	for _, path := range []string{project, filepath.Join(root, "mail")} {
 		if err := os.MkdirAll(path, 0o700); err != nil {
@@ -92,6 +176,7 @@ func TestApplyRecoveryRecordsSpawnHolder(t *testing.T) {
 	}
 	_, executable := testExecutable(t, ClaudeProvider)
 	backend := &reconcileBackend{name: LauncherGhostty, inspect: InspectAbsent}
+	_ = attachApplyChildAcknowledgement(t, backend, false, acknowledged)
 	store, err := OpenTrustStore(filepath.Join(root, "state"), project)
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +202,7 @@ func TestApplyRecoveryRecordsSpawnHolder(t *testing.T) {
 		request.Decisions = append(request.Decisions, ApplyDecision{ActionID: action.ActionID, Choice: "trust_exact_subject"})
 	}
 	result, err := Apply(context.Background(), request, dependencies)
-	if err != nil || result.Outcome != ApplyOutcomeApplied {
+	if err != nil || result.Outcome != ApplyOutcomeActionRequired || result.ReasonCode != "execution_unconfirmed" {
 		t.Fatalf("Apply = %#v, %v", result, err)
 	}
 	identity, err := fsq.SnapshotDeliveryRoot(prepare.Target.SessionRoot)
@@ -133,13 +218,6 @@ func TestApplyRecoveryRecordsSpawnHolder(t *testing.T) {
 	if err != nil || ticket.GhosttySeat == nil {
 		t.Fatalf("recovery Apply ticket = %+v, %v; want Ghostty seat evidence", ticket, err)
 	}
-	if _, err := PrepareExecution(deliveryRoot, "claude", ticket.LaunchNonce, ExecutionEnvelope{
-		Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable,
-		ProviderExecutable: ticket.ProviderExecutable, TargetArgv: ticket.TargetArgv, Execution: ticket.Execution,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	ticket, err = LoadExecutionTicket(deliveryRoot, "claude")
 	if err != nil || ticket.GhosttySeat.Holder == nil || ticket.GhosttySeat.Holder.PID != os.Getpid() || ticket.GhosttySeat.Holder.BootID == "" {
 		t.Fatalf("spawn holder = %+v, %v", ticket.GhosttySeat.Holder, err)
 	}
@@ -216,6 +294,65 @@ func TestApplyRestartsAfterBaseCreationBeforeSessionPublication(t *testing.T) {
 	}
 	if info, err := os.Stat(sessionRoot); err != nil || !info.IsDir() {
 		t.Fatalf("restart did not publish session: info=%v err=%v", info, err)
+	}
+}
+
+// o5vq: missing-base initialization releases its creation lock before outcome reporting.
+func TestApplyMissingBaseExecutionOutcomeReportingReleasesCreationLock(t *testing.T) {
+	request, dependencies, backend, _ := committedRunnableApplyFixture(t)
+	acknowledged := installGoneProviderProcessObservation(t)
+	_ = attachApplyChildAcknowledgement(t, backend, false, acknowledged)
+	configuredRoot := filepath.Join(filepath.Dir(request.Prepare.Target.SessionRoot), "configured")
+	if err := os.Mkdir(configuredRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configBytes, err := json.Marshal(map[string]string{"root": configuredRoot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(request.Prepare.Target.ProjectRoot, ".amqrc"), append(configBytes, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	basePath := filepath.Join(configuredRoot, "profile-a")
+	request.Prepare.Target.BaseRoot = basePath
+	request.Prepare.Target.SessionRoot = filepath.Join(basePath, "collab")
+	oldCollect := collectApplyEvidenceRefs
+	t.Cleanup(func() { collectApplyEvidenceRefs = oldCollect })
+	collectApplyEvidenceRefs = func(root *fsq.DeliveryRoot, handles []string) ([]EvidenceRef, error) {
+		identity, err := fsq.SnapshotDeliveryRoot(basePath)
+		if err != nil {
+			return nil, err
+		}
+		base, err := fsq.OpenDeliveryRoot(basePath, identity)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = base.Close() }()
+		file, err := openAdvisoryLock(base, applyCreationLockPath(request.Prepare.Target.Session))
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = file.Close() }()
+		locked, err := lock.TryLock(file)
+		if err != nil || !locked {
+			return nil, fmt.Errorf("missing-base creation lock remained held during outcome reporting: locked=%v err=%v", locked, err)
+		}
+		if err := lock.Unlock(file); err != nil {
+			return nil, err
+		}
+		return oldCollect(root, handles)
+	}
+	prepared, err := Prepare(context.Background(), request.Prepare, dependencies.PrepareDependencies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.SubjectDigest, request.Decisions = prepared.SubjectDigest, nil
+	for _, action := range prepared.RequiredActions {
+		request.Decisions = append(request.Decisions, ApplyDecision{ActionID: action.ActionID, Choice: "trust_exact_subject"})
+	}
+	result, err := Apply(context.Background(), request, dependencies)
+	if err != nil || result.Outcome != ApplyOutcomeActionRequired || result.ReasonCode != "execution_unconfirmed" {
+		t.Fatalf("missing-base Apply = %#v, %v", result, err)
 	}
 }
 
@@ -398,8 +535,10 @@ func TestApplyMapsUnsupportedCreateToActionRequiredAndSupportedCreateToApplied(t
 		t.Fatal("unsupported Create was promoted to Applied")
 	}
 
-	supported := &reconcileBackend{name: "test", inspect: InspectAbsent}
+	supported := &applyExecReuseBackend{reconcileBackend: reconcileBackend{name: "test", inspect: InspectAbsent}}
+	children := attachApplyChildAcknowledgement(t, &supported.reconcileBackend, true)
 	supportedResult := applyF31Result(t, supported)
+	children.Wait()
 	if supportedResult.Outcome != ApplyOutcomeApplied {
 		t.Fatalf("supported Apply result = %#v, want applied", supportedResult)
 	}
@@ -460,7 +599,7 @@ func TestApplyNeverReplacesUncooperativeRacingSession(t *testing.T) {
 }
 
 func TestApplyReconcileCrashAfterJournalWrittenWithoutBindingIsUncertain(t *testing.T) {
-	request, dependencies, _ := committedRunnableApplyFixture(t)
+	request, dependencies, _, _ := committedRunnableApplyFixture(t)
 	crash := errors.New("crash after journal write")
 	dependencies.CrashHook = func(stage string) error {
 		if stage == "journal_written" {
@@ -478,7 +617,7 @@ func TestApplyReconcileCrashAfterJournalWrittenWithoutBindingIsUncertain(t *test
 	}
 }
 
-func committedRunnableApplyFixture(t *testing.T) (ApplyRequest, ApplyDependencies, *reconcileBackend) {
+func committedRunnableApplyFixture(t *testing.T) (ApplyRequest, ApplyDependencies, *reconcileBackend, <-chan error) {
 	t.Helper()
 	root := t.TempDir()
 	project := filepath.Join(root, "project")
@@ -491,6 +630,26 @@ func committedRunnableApplyFixture(t *testing.T) (ApplyRequest, ApplyDependencie
 	}
 	_, executable := testExecutable(t, ClaudeProvider)
 	backend := &reconcileBackend{name: "test", inspect: InspectAbsent}
+	var providerPath atomic.Pointer[string]
+	path, _, err := canonicalFile(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	providerPath.Store(&path)
+	installApplyExecutableObservation(t, &providerPath, false)
+	done := make(chan error, 1)
+	backend.afterCreate = func(created CreateRequest) {
+		backend.mu.Lock()
+		backend.inspect = InspectPresent
+		backend.mu.Unlock()
+		bindingNonce := created.Plan.Agents[0].LaunchNonce
+		if created.JoinBinding != nil {
+			bindingNonce = created.JoinBinding.LaunchNonce
+		}
+		go func() {
+			done <- acknowledgeApplyChildren(created.Root.Base(), bindingNonce, created.Plan.Agents, &providerPath, false)
+		}()
+	}
 	store, err := OpenTrustStore(filepath.Join(root, "state"), project)
 	if err != nil {
 		t.Fatal(err)
@@ -515,7 +674,106 @@ func committedRunnableApplyFixture(t *testing.T) (ApplyRequest, ApplyDependencie
 	for _, action := range prepared.RequiredActions {
 		request.Decisions = append(request.Decisions, ApplyDecision{ActionID: action.ActionID, Choice: "trust_exact_subject"})
 	}
-	return request, dependencies, backend
+	return request, dependencies, backend, done
+}
+
+func attachApplyChildAcknowledgement(t *testing.T, backend *reconcileBackend, execProvider bool, observed ...*atomic.Bool) *sync.WaitGroup {
+	t.Helper()
+	var providerPath atomic.Pointer[string]
+	installApplyExecutableObservation(t, &providerPath, execProvider)
+	var children sync.WaitGroup
+	backend.afterCreate = func(created CreateRequest) {
+		if execProvider {
+			backend.mu.Lock()
+			backend.inspect = InspectPresent
+			backend.mu.Unlock()
+		}
+		bindingNonce := created.Plan.Agents[0].LaunchNonce
+		if created.JoinBinding != nil {
+			bindingNonce = created.JoinBinding.LaunchNonce
+		}
+		children.Add(1)
+		go func() {
+			defer children.Done()
+			if err := acknowledgeApplyChildren(created.Root.Base(), bindingNonce, created.Plan.Agents, &providerPath, execProvider); err != nil {
+				t.Errorf("fake child acknowledgement: %v", err)
+			}
+			for _, observation := range observed {
+				observation.Store(true)
+			}
+		}()
+	}
+	t.Cleanup(children.Wait)
+	return &children
+}
+
+type applyExecReuseBackend struct{ reconcileBackend }
+
+func (backend *applyExecReuseBackend) Create(request CreateRequest) (CreateResult, error) {
+	backend.mu.Lock()
+	present := backend.inspect == InspectPresent
+	backend.mu.Unlock()
+	if present {
+		backend.creates++
+		return CreateResult{Outcome: OutcomeNoAction}, nil
+	}
+	return backend.reconcileBackend.Create(request)
+}
+
+func installApplyExecutableObservation(t *testing.T, providerPath *atomic.Pointer[string], providerExec bool) {
+	t.Helper()
+	launcher, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	readProcessExecutable = func(int) (string, error) {
+		if path := providerPath.Load(); providerExec && path != nil {
+			return *path, nil
+		}
+		return launcher, nil
+	}
+}
+
+func acknowledgeApplyChildren(sessionRoot, bindingNonce string, agents []AgentPlan, providerPath *atomic.Pointer[string], providerExec bool) error {
+	identity, err := fsq.SnapshotDeliveryRoot(sessionRoot)
+	if err != nil {
+		return fmt.Errorf("fake child snapshot: %w", err)
+	}
+	root, err := fsq.OpenDeliveryRoot(sessionRoot, identity)
+	if err != nil {
+		return fmt.Errorf("fake child open root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	if len(agents) == 0 {
+		return nil
+	}
+	if err := AwaitParentLaunch(root, bindingNonce); err != nil {
+		return fmt.Errorf("fake child await parent: %w", err)
+	}
+	for _, agent := range agents {
+		ticket, err := LoadExecutionTicket(root, agent.Handle)
+		if providerExec && err == nil {
+			path, _, identityErr := canonicalFile(ticket.ProviderExecutable)
+			if identityErr != nil {
+				return fmt.Errorf("fake child provider identity: %w", identityErr)
+			}
+			providerPath.Store(&path)
+		}
+		if err == nil {
+			environment := make([]string, 0, len(ticket.TargetEnv))
+			for key, value := range ticket.TargetEnv {
+				environment = append(environment, key+"="+value)
+			}
+			ticket, err = PrepareExecution(root, agent.Handle, ticket.LaunchNonce, ExecutionEnvelope{
+				Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable,
+				ProviderExecutable: ticket.ProviderExecutable, TargetArgv: ticket.TargetArgv, Environment: environment, Execution: ticket.Execution,
+			})
+		}
+		if err != nil {
+			return fmt.Errorf("fake child acknowledge %s: %w", agent.Handle, err)
+		}
+	}
+	return nil
 }
 
 // #1157: no backend reports Codex identity at create, so Apply must leave the
@@ -537,6 +795,7 @@ func TestApplyCodexSeatIsCapturedByNotifyAndResumes(t *testing.T) {
 	}
 	_, executable := testExecutable(t, CodexProvider)
 	backend := &reconcileBackend{name: "test", inspect: InspectAbsent}
+	children := attachApplyChildAcknowledgement(t, backend, true)
 	store, err := OpenTrustStore(filepath.Join(root, "state"), project)
 	if err != nil {
 		t.Fatal(err)
@@ -564,6 +823,7 @@ func TestApplyCodexSeatIsCapturedByNotifyAndResumes(t *testing.T) {
 			request.Decisions = append(request.Decisions, ApplyDecision{ActionID: action.ActionID, Choice: "trust_exact_subject"})
 		}
 		result, err := Apply(context.Background(), request, dependencies)
+		children.Wait()
 		if err != nil || result.Outcome != ApplyOutcomeApplied {
 			t.Fatalf("Apply = %#v, %v", result, err)
 		}
@@ -579,13 +839,6 @@ func TestApplyCodexSeatIsCapturedByNotifyAndResumes(t *testing.T) {
 		t.Cleanup(func() { _ = deliveryRoot.Close() })
 		ticket, err := LoadExecutionTicket(deliveryRoot, "codex")
 		if err != nil {
-			t.Fatal(err)
-		}
-		// The pane's coop exec acknowledges the spawn before Codex runs.
-		if _, err := PrepareExecution(deliveryRoot, "codex", ticket.LaunchNonce, ExecutionEnvelope{
-			Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable,
-			ProviderExecutable: ticket.ProviderExecutable, TargetArgv: ticket.TargetArgv, Execution: ticket.Execution,
-		}); err != nil {
 			t.Fatal(err)
 		}
 		return result, deliveryRoot, ticket
@@ -610,6 +863,7 @@ func TestApplyCodexSeatIsCapturedByNotifyAndResumes(t *testing.T) {
 	}
 
 	backend.resourceUp = false
+	backend.inspect = InspectAbsent
 	_, deliveryRoot, ticket = apply()
 	if ticket.ConversationID != testConversationID {
 		t.Fatalf("relaunch ticket = %#v, want resume of %s", ticket, testConversationID)
@@ -704,8 +958,221 @@ func applyMixedLiveMissing(t *testing.T, onLive string) ApplyResult {
 	return result
 }
 
+func TestApplyAcknowledgedWithoutExecIsUnconfirmed(t *testing.T) {
+	request, dependencies, backend, done := committedRunnableApplyFixture(t)
+	acknowledged := installGoneProviderProcessObservation(t)
+	afterCreate := backend.afterCreate
+	var observation sync.WaitGroup
+	backend.afterCreate = func(created CreateRequest) {
+		afterCreate(created)
+		observation.Add(1)
+		go func() {
+			defer observation.Done()
+			if err := <-done; err != nil {
+				t.Errorf("fake child acknowledgement: %v", err)
+			}
+			acknowledged.Store(true)
+		}()
+	}
+	t.Cleanup(observation.Wait)
+	result, err := Apply(context.Background(), request, dependencies)
+	observation.Wait()
+	if err != nil || result.Outcome != ApplyOutcomeActionRequired || result.ReasonCode != "execution_unconfirmed" {
+		t.Fatalf("Apply with pre-exec acknowledgement = %#v, %v", result, err)
+	}
+	if len(result.Observations) != 1 || result.Observations[0].ReasonCode != "execution_unconfirmed" {
+		t.Fatalf("pre-exec observations = %#v", result.Observations)
+	}
+}
+
+// o5vq: outcome waiting must not retain the session creation lock.
+func TestApplyExecutionOutcomeReportingReleasesCreationLock(t *testing.T) {
+	request, dependencies, backend, done := committedRunnableApplyFixture(t)
+	acknowledged := installGoneProviderProcessObservation(t)
+	_ = attachApplyChildAcknowledgement(t, backend, false, acknowledged)
+	oldCollect := collectApplyEvidenceRefs
+	t.Cleanup(func() { collectApplyEvidenceRefs = oldCollect })
+	collectApplyEvidenceRefs = func(root *fsq.DeliveryRoot, handles []string) ([]EvidenceRef, error) {
+		basePath := filepath.Dir(root.Base())
+		identity, err := fsq.SnapshotDeliveryRoot(basePath)
+		if err != nil {
+			return nil, err
+		}
+		base, err := fsq.OpenDeliveryRoot(basePath, identity)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = base.Close() }()
+		file, err := openAdvisoryLock(base, applyCreationLockPath(request.Prepare.Target.Session))
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = file.Close() }()
+		locked, err := lock.TryLock(file)
+		if err != nil || !locked {
+			return nil, fmt.Errorf("creation lock remained held during outcome reporting: locked=%v err=%v", locked, err)
+		}
+		if err := lock.Unlock(file); err != nil {
+			return nil, err
+		}
+		return oldCollect(root, handles)
+	}
+	result, err := Apply(context.Background(), request, dependencies)
+	if err != nil || result.Outcome != ApplyOutcomeActionRequired || result.ReasonCode != "execution_unconfirmed" {
+		t.Fatalf("Apply = %#v, %v", result, err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	default:
+	}
+}
+
+// The post-release Apply reporting step stamps existing participant
+// observations from a real spawn_failed ticket and preserves commit state.
+func TestApplyReportsProviderSpawnFailure(t *testing.T) {
+	const nonce = "019c5a10-75d8-7eef-8db7-5ee77f70e8a1"
+	dir, root := openTestRoot(t)
+	lease, err := AcquireLease(root, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("claude"); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := NewExecutionTicket(ExecutionTicketRequest{
+		Handle: "claude", LaunchNonce: nonce, Mode: AdapterModeCapture, Provider: ClaudeProvider,
+		ProjectRoot: dir, SessionRoot: dir, Cwd: dir, ProviderExecutable: "/bin/sh", AMQExecutable: "/bin/sh",
+		TargetArgv: []string{"/bin/sh"}, State: ExecutionPending, Reason: "spawn_failed",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteExecutionTicket(root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	reconciled := ReconcileResult{
+		Outcome: OutcomeCreated, Backend: LauncherTMux,
+		Agents:          []AgentReconcileResult{{Handle: "claude", ConversationDisposition: DispositionFresh}},
+		ExecutionReport: &ExecutionReport{Seats: []ExecutionSeat{{Handle: "claude", Nonce: nonce, Layout: nonce, Resource: "tmux:v1:pane:%31"}}},
+	}
+	result := ApplyResult{
+		Outcome: ApplyOutcomeApplied, Disposition: MutationCommitted,
+		Observations: []PrepareObservation{{Handle: "claude", Runnable: true}},
+	}
+	var returnErr error
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	reportExecutionOutcomes(context.Background(), &executionOutcomeReport{root: root, result: &reconciled}, &result, &returnErr)
+	if returnErr != nil || result.Outcome != ApplyOutcomeActionRequired || result.ReasonCode != "spawn_failed" || result.Disposition != MutationCommitted {
+		t.Fatalf("spawn-failed Apply = %#v, %v", result, returnErr)
+	}
+	if len(result.Observations) != 1 || result.Observations[0].ReasonCode != "spawn_failed" || result.Observations[0].Resource != "tmux:v1:pane:%31" {
+		t.Fatalf("spawn-failed observations = %#v", result.Observations)
+	}
+}
+
+// o5vq: a failed post-commit evidence read keeps its result without an outcome wait.
+func TestApplyPostCommitEvidenceFailureSkipsOutcomeReporting(t *testing.T) {
+	request, dependencies, backend, done := committedRunnableApplyFixture(t)
+	acknowledged := installGoneProviderProcessObservation(t)
+	_ = attachApplyChildAcknowledgement(t, backend, false, acknowledged)
+	oldCollect := collectApplyEvidenceRefs
+	t.Cleanup(func() { collectApplyEvidenceRefs = oldCollect })
+	collectApplyEvidenceRefs = func(*fsq.DeliveryRoot, []string) ([]EvidenceRef, error) {
+		return nil, errors.New("forced evidence failure")
+	}
+	started := time.Now()
+	result, err := Apply(context.Background(), request, dependencies)
+	if elapsed := time.Since(started); elapsed >= 5*time.Second {
+		t.Fatalf("post-commit evidence failure waited for execution outcomes: %v", elapsed)
+	}
+	if err != nil || result.Outcome != ApplyOutcomeActionRequired || result.ReasonCode != "post_commit_evidence_failed" ||
+		result.FailureDetail != "forced evidence failure" || len(result.Observations) != 1 || result.Observations[0].ReasonCode != "execution_unconfirmed" {
+		t.Fatalf("post-commit evidence failure was rewritten: %+v, %v", result, err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	default:
+	}
+}
+
+// Regression (post-merge audit of #2782): post-commit evidence collection
+// still happens before a lease-release failure is reported.
+func TestApplyLeaseReleaseFailureKeepsCollectedEvidence(t *testing.T) {
+	_, root := openTestRoot(t)
+	nonce := "abababab-abab-4bab-8bab-abababababab"
+	lease, err := AcquireLease(root, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lease.Release() })
+	if err := lease.LockHandles("claude"); err != nil {
+		t.Fatal(err)
+	}
+	conversationID := "cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd"
+	if err := WriteConversation(root, lease, ConversationRecord{
+		Version: ConversationVersion, Handle: "claude", State: CaptureReady, LaunchNonce: nonce,
+		Identity:          ConversationIdentity{Provider: ClaudeProvider, ID: conversationID},
+		ExecutionEvidence: &ConversationExecutionEvidence{Backend: "test", Profile: "test/test/v1", Outcome: OutcomeCreated, LaunchNonce: nonce, ConversationID: conversationID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := WriteEvidence(root, lease, EvidenceWriteRequest{Kind: EvidenceProviderCapture, Handle: "claude", ObservedAt: time.Now().UTC(), Payload: []byte(`{"provider":"claude"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := LoadConversation(root, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.EvidenceRefs = []string{ref.ID}
+	if err := WriteConversation(root, lease, record); err != nil {
+		t.Fatal(err)
+	}
+	result := ApplyResult{
+		Outcome: ApplyOutcomeApplied, Disposition: MutationCommitted,
+		Observations: []PrepareObservation{{Handle: "claude", ReasonCode: "execution_unconfirmed"}},
+	}
+	var returnErr error
+	lease.nonce = "other-nonce"
+	releaseApplyLease(lease, root, &result, &returnErr)
+	if returnErr != nil || result.ReasonCode != "lease_release_failed" || result.Disposition != MutationCommitted {
+		t.Fatalf("release failure = %+v, %v", result, returnErr)
+	}
+	if !reflect.DeepEqual(result.Evidence, []EvidenceRef{ref}) {
+		t.Fatalf("collected evidence = %+v, want %+v", result.Evidence, []EvidenceRef{ref})
+	}
+}
+
+func TestApplyEvidenceFailureKeepsLeaseReleaseError(t *testing.T) {
+	_, root := openTestRoot(t)
+	lease, err := AcquireLease(root, "abababab-abab-4bab-8bab-abababababab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldCollect := collectApplyEvidenceRefs
+	t.Cleanup(func() { collectApplyEvidenceRefs = oldCollect })
+	collectApplyEvidenceRefs = func(*fsq.DeliveryRoot, []string) ([]EvidenceRef, error) {
+		return nil, errors.New("forced evidence failure")
+	}
+	result := ApplyResult{Outcome: ApplyOutcomeApplied, Disposition: MutationCommitted}
+	var returnErr error
+	lease.nonce = "other-nonce"
+	releaseApplyLease(lease, root, &result, &returnErr)
+	if returnErr != nil || result.ReasonCode != "lease_release_failed" || !strings.Contains(result.FailureDetail, "launch lease is no longer held") || !strings.Contains(result.FailureDetail, "forced evidence failure") {
+		t.Fatalf("release plus evidence failure = %+v, %v", result, returnErr)
+	}
+}
+
 func TestApplyFinalPrepareFailureReturnsCommittedBinding(t *testing.T) {
-	request, dependencies, backend := committedRunnableApplyFixture(t)
+	request, dependencies, backend, done := committedRunnableApplyFixture(t)
 	adapterFor := dependencies.AdapterFor
 	// After the backend commits, the only adapter lookup left is the final
 	// Prepare; a missing adapter fails it.
@@ -719,6 +1186,14 @@ func TestApplyFinalPrepareFailureReturnsCommittedBinding(t *testing.T) {
 	result, err := Apply(context.Background(), request, dependencies)
 	if err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("fake child acknowledgement did not complete")
 	}
 	if result.Outcome != ApplyOutcomeActionRequired || result.ReasonCode != "post_commit_prepare_failed" ||
 		result.Disposition != MutationCommitted || result.BindingGeneration == "" || result.Backend != "test" {
@@ -806,7 +1281,7 @@ func (a changingCodexPlanAdapter) PlanFresh(request PlanRequest) (AgentPlan, err
 func TestApplyExplainsChangedCodexDaemonPlan(t *testing.T) {
 	for _, phase := range []string{"before_apply", "before_reconcile", "before_reconcile_cached_trust"} {
 		t.Run(phase, func(t *testing.T) {
-			request, dependencies, backend := committedRunnableApplyFixture(t)
+			request, dependencies, backend, _ := committedRunnableApplyFixture(t)
 			_, executable := testExecutable(t, CodexProvider)
 			participant := &request.Prepare.Participants[0]
 			participant.Handle, participant.Provider, participant.Executable = "codex", CodexProvider, executable
@@ -900,7 +1375,7 @@ func TestReleaseApplyLeaseKeepsCommittedResult(t *testing.T) {
 			}
 			result := ApplyResult{Outcome: "applied", Disposition: tt.disposition, BindingGeneration: "gen-1"}
 			returnErr := tt.bodyErr
-			releaseApplyLease(lease, &result, &returnErr)
+			releaseApplyLease(lease, root, &result, &returnErr)
 			if (returnErr != nil) != tt.wantErr {
 				t.Fatalf("returnErr = %v, want error %v", returnErr, tt.wantErr)
 			}

@@ -182,6 +182,34 @@ func readModelDeclaration(path string) (data []byte, resolved string, mode fs.Fi
 	return data, resolved, info.Mode(), nil
 }
 
+// ProjectAgentWithModel returns a direct provider declaration with the model
+// embedded in its released command fields. Role declarations keep model
+// ownership in their role file.
+func ProjectAgentWithModel(agent ProjectAgentConfig, model string) (ProjectAgentConfig, error) {
+	if agent.Role == "" && agent.Adapter != ACPProvider && len(agent.Command) > 0 {
+		if _, err := ValidateStaticProviderInput(agent.Command[0], agent.Command[1:], agent.Env); err != nil {
+			return agent, err
+		}
+	}
+	if model == "" {
+		return agent, nil
+	}
+	if agent.Role != "" {
+		return agent, fmt.Errorf("--model applies to direct adapter declarations; edit the role file for role seats")
+	}
+	command, err := modelDeclarationCommand(agent.Command, model)
+	if err != nil {
+		return agent, err
+	}
+	agent.Command = command
+	if agent.Adapter != ACPProvider {
+		if _, err := ValidateStaticProviderInput(agent.Command[0], agent.Command[1:], agent.Env); err != nil {
+			return agent, err
+		}
+	}
+	return agent, nil
+}
+
 func modelDeclarationCommand(command []string, model string) ([]string, error) {
 	out := append([]string(nil), command...)
 	if len(out) < 1 {
@@ -226,6 +254,81 @@ func modelDeclarationCommand(command []string, model string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// AppendProjectAgentDeclaration inserts one entry without reformatting any
+// existing declaration bytes. afterHandle must be the last declared handle;
+// an empty value selects an empty agents array.
+func AppendProjectAgentDeclaration(data []byte, afterHandle string, entry json.RawMessage) ([]byte, error) {
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(entry, &object); err != nil {
+		return nil, err
+	}
+	if object["handle"] == nil {
+		return nil, errors.New("agent entry has no handle")
+	}
+	if afterHandle == "" {
+		start, end, err := declaredAgentsArrayBounds(data)
+		if err != nil {
+			return nil, err
+		}
+		updated := append([]byte(nil), data[:start]...)
+		updated = append(updated, data[start:end]...)
+		updated = append(updated, entry...)
+		updated = append(updated, data[end:]...)
+		return updated, nil
+	}
+	_, end, err := findDeclaredAgentSpan(data, afterHandle)
+	if err != nil {
+		return nil, err
+	}
+	updated := append([]byte(nil), data[:end]...)
+	updated = append(updated, ',')
+	updated = append(updated, entry...)
+	updated = append(updated, data[end:]...)
+	return updated, nil
+}
+
+func declaredAgentsArrayBounds(data []byte) (int, int, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	token, err := decoder.Token()
+	if err != nil {
+		return 0, 0, err
+	}
+	if delimiter, ok := token.(json.Delim); !ok || delimiter != '{' {
+		return 0, 0, errors.New("declaration is not a JSON object")
+	}
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return 0, 0, err
+		}
+		if key != "agents" {
+			if err := discardJSONValue(decoder); err != nil {
+				return 0, 0, err
+			}
+			continue
+		}
+		array, err := decoder.Token()
+		if err != nil {
+			return 0, 0, err
+		}
+		if delimiter, ok := array.(json.Delim); !ok || delimiter != '[' {
+			return 0, 0, errors.New("agents is not an array")
+		}
+		start := int(decoder.InputOffset())
+		for decoder.More() {
+			if err := discardJSONValue(decoder); err != nil {
+				return 0, 0, err
+			}
+		}
+		if _, err := decoder.Token(); err != nil {
+			return 0, 0, err
+		}
+		return start, int(decoder.InputOffset()) - 1, nil
+	}
+	return 0, 0, errors.New("declaration has no agents array")
 }
 
 func replaceModelDeclarationCommand(data []byte, handle string, role bool, command []string) ([]byte, bool, error) {

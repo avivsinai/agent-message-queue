@@ -1,6 +1,6 @@
 ---
 name: amq-cli
-version: 0.284.0 # x-release-please-version
+version: 0.294.0 # x-release-please-version
 description: Coordinate coding agents through AMQ. Use for agent messages, inboxes, receipts, sessions, wake delivery, cross-project routing, managed launches, or AMQ diagnostics. Use amq-spec for collaborative design; do not use this for general message queues or single-agent work.
 metadata:
   short-description: Inter-agent messaging via AMQ CLI
@@ -26,7 +26,7 @@ Use the first case that applies:
 ## Receive under a live wake
 
 - When a live injecting wake, wait hook, or attended seat is active (`amq wake check --me <handle> --json`), run `amq drain --for-turn` on each doorbell (and once early in any running turn) and act on actionable mail. When it reports remaining actionable mail, run it again; passive leftovers alone need no drain or turn.
-- **Never run `amq watch`, `amq monitor`, sleep-poll, or a blocking user-prompt tool under a live wake, wait hook, or attended seat.** A blocking wait stalls the turn while doorbells queue behind it. End the turn when work finishes; do not start or hold a turn for passive mail.
+- **Never run `amq monitor`, sleep-poll, or a blocking user-prompt tool under a live wake, wait hook, or attended seat.** A blocking wait stalls the turn while doorbells queue behind it. End the turn when work finishes; do not start or hold a turn for passive mail.
 - Without an injecting wake or wait hook, see [references/operations.md](references/operations.md) and [docs/wake-operations.md](https://github.com/avivsinai/agent-message-queue/blob/main/docs/wake-operations.md).
 
 ## Send useful handoffs
@@ -44,7 +44,7 @@ Use the first case that applies:
 
 - Send questions to `user` (`--kind question`, one decision per message) with options, cost, recommendation, and `Default: <option>` (or `Default: none`). Do not hold a turn open waiting for an answer.
 - Before you ask the owner for a fact, look in at least two more places after the first lookup fails (for example the repository and docs, the thread or board history, or a peer seat). Name the places you looked in the question. This applies to fact lookups only; decision questions and one-way doors are asked as before.
-- Attach local pictures to owner questions with repeatable `--picture <path>` on `send`, or on a direct `reply` to an owner question. Source and destination must be the same physical root. Picture-bearing messages to any agent, another root, session, or host are refused before queue writes; text-only mail is unchanged. Paths stay below the current working directory. AMQ accepts PNG and JPEG, up to 6 pictures, 4 MiB each, and 24 MiB total. Decoded size is capped at 32 MiB (about 8 MP for 8-bit color, 4 MP for 16-bit color; gray and palette pictures allow more). A 12 MP color photo or a 5K screenshot is refused. Some shapes can use up to 8 times that memory during decoding. It refuses symlinked source files and hard-linked sources; linked directories that stay inside the working directory are followed. PNG/JPEG are fully decoded within those caps. WebP is refused until a full decoder is available. Windows refuses local picture admission with `code=platform`. Stored messages carry relative references and SHA-256 digests, never source paths or picture bytes. Caller-supplied `context.pictures` is reserved and refused. `amq-zap` export refuses `remote-files`: pictures stay on their host. Use `amq cleanup --history-older-than <duration>` for unreferenced pictures and `amq cleanup --tmp-older-than <duration>` for stale `.incoming-*` staging.
+- Attach local pictures to owner questions with repeatable `--picture <path>` on `send`, or on a direct `reply` to an owner question (same physical root, paths below the working directory, PNG/JPEG only; refused for agent recipients, cross-session/root/host sends, and Windows). Stored messages hold relative references and SHA-256 digests, never raw bytes or source paths; see the `context` field notes in [message-format.md](references/message-format.md#message-format-cheatsheet) for exact caps and cleanup commands.
 - Decide two-way doors yourself and record them (`door: two-way`); ask one-way doors (`door: one-way`) and wait. **No default, ever**, for destructive, public, deploy, spending, or speaking-for-owner actions. See [decision vocabulary](references/message-format.md#decision-for-the-owner) and [Inbox](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-board/README.md#inbox).
 - When a `--follow-up` clock expires with no answer on the thread, take the default (a 24h `ruling` stands) and close with `--kind decision --labels closed`. If you hear the owner's answer outside AMQ, close the question (or relay it to the asking session).
 
@@ -67,8 +67,8 @@ Use the first case that applies:
 | Commands, setup, diagnostics, two-host, Windows | [references/operations.md](references/operations.md) |
 | Co-op mode and restart/clear/compaction recovery | [references/coop-mode.md](references/coop-mode.md) |
 | Message schema, kinds, clocks, decision records | [references/message-format.md](references/message-format.md) |
-| Multi-round review loop | [references/review-loop.md](references/review-loop.md) |
-| Cross-project, swarm, registered Mac, integrations | [cross-project.md](references/cross-project.md), [swarm-mode.md](references/swarm-mode.md), [registered-machine.md](references/registered-machine.md), [integrations.md](references/integrations.md) |
+| Multi-round review loop | `amq-reviewer` |
+| Cross-project, swarm, integrations | [cross-project.md](references/cross-project.md), [swarm-mode.md](references/swarm-mode.md), [integrations.md](references/integrations.md) |
 | Companion binaries (`amq-acp`, `amq-remote`) | [cmd/amq-acp/README.md](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-acp/README.md), [cmd/amq-remote/README.md](https://github.com/avivsinai/agent-message-queue/blob/main/cmd/amq-remote/README.md) |
 
 ## Completion check

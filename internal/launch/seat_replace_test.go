@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
@@ -25,6 +26,15 @@ func (seatReplaceClaudeAdapter) Capabilities(context.Context) AdapterCapabilitie
 	return AdapterCapabilities{
 		Provider: ClaudeProvider, Mode: AdapterModeMint,
 		Available: true, Fresh: true, Resume: true, ProviderVersion: "test",
+	}
+}
+
+type seatReplacePiAdapter struct{ *PiAdapter }
+
+func (seatReplacePiAdapter) Capabilities(context.Context) AdapterCapabilities {
+	return AdapterCapabilities{
+		Provider: PiProvider, Mode: AdapterModeMint,
+		Available: true, Fresh: true, Resume: true, ProviderVersion: "1.2.0",
 	}
 }
 
@@ -280,6 +290,128 @@ func (f *seatReplaceFixture) ackReplacement(handle, pane, nonce string, livePID 
 		markMintReady(&conv, ticket)
 		_ = WriteConversation(f.req.Root, lease, conv)
 	}
+}
+
+// Regression: an embedded Codex replacement persists spawn_attempted with its
+// provider holder; it has no wrapper that can advance the ticket to acknowledged.
+func TestReplaceSeatEmbeddedCodexConfirmsSpawn(t *testing.T) {
+	for _, exitAfterExec := range []bool{false, true} {
+		t.Run(fmt.Sprintf("exit_after_exec=%t", exitAfterExec), func(t *testing.T) {
+			f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+			_, executable := testExecutable(t, CodexProvider)
+			t.Setenv("PATH", filepath.Dir(executable)+string(os.PathListSeparator)+os.Getenv("PATH"))
+			f.req.Adapters = map[string]HarnessAdapter{CodexProvider: seatReplaceCodexAdapter{NewCodexAdapter(CodexProvider)}}
+			for i := range f.req.Config.Agents {
+				f.req.Config.Agents[i].Adapter = CodexProvider
+				f.req.Config.Agents[i].Command = []string{CodexProvider}
+			}
+			f.backend.healthTimeout = time.Millisecond
+			oldExecutable := readProcessExecutable
+			readProcessExecutable = func(pid int) (string, error) {
+				if pid == 2147483645 {
+					return executable, nil
+				}
+				return oldExecutable(pid)
+			}
+			t.Cleanup(func() { readProcessExecutable = oldExecutable })
+			testProcessHolder, err := HolderOf(os.Getpid())
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.onRespawn = func(pane, nonce string) string {
+				v := f.panes[pane]
+				v.generation, v.dead, v.deadTime, v.panePID = nonce, false, "", 2147483645
+				ticket, err := LoadExecutionTicket(f.req.Root, v.handle)
+				if err != nil || ticket.LaunchNonce != nonce {
+					t.Fatalf("load replacement ticket: %v", err)
+				}
+				holder := HolderIdentity{PID: 2147483645, ProcessStart: "sibling-start", BootID: f.holder.BootID, PIDNamespace: f.holder.PIDNamespace}
+				ticket.State, ticket.Reason, ticket.ProviderProcess = ExecutionSpawnAttempted, "spawn_attempted", &holder
+				ticket.TmuxPane = &TmuxSeatProcess{Session: "$1", Window: "@1", Pane: pane, LayoutNonce: f.binding.LaunchNonce, Server: f.holder, PaneProcess: holder, Exec: holder}
+				if err := writeExecutionTicket(f.req.Root, &Lease{root: f.req.Root, nonce: nonce, holder: testProcessHolder, secret: seatReplaceTestLeaseSecret(t), handleIDs: []string{v.handle}}, ticket, false); err != nil {
+					t.Fatal(err)
+				}
+				if exitAfterExec {
+					v.dead = true
+					v.deadTime = strconv.FormatInt(time.Now().Unix(), 10)
+				}
+				return "dispatched"
+			}
+			res := ReplaceSeat(f.req)
+			if exitAfterExec {
+				if res.Reason != "seat_replace_exited_after_ack" || res.Binding != "updated" {
+					t.Fatalf("exited embedded Codex replacement = %+v, want finalized dead seat", res)
+				}
+			} else if res.ExitCode != 0 || res.Outcome != "replaced" {
+				t.Fatalf("embedded Codex replacement = %+v, want replaced", res)
+			}
+			ticket, err := LoadExecutionTicket(f.req.Root, f.req.Handle)
+			if err != nil || ticket.State != ExecutionSpawnAttempted || ticket.TmuxPane == nil {
+				t.Fatalf("embedded Codex ticket = %+v, err=%v", ticket, err)
+			}
+		})
+	}
+}
+
+func TestEmbeddedCodexProofRequiresSeatHolderOutsidePathB(t *testing.T) {
+	ticket := ExecutionTicket{Provider: CodexProvider, Mode: AdapterModeCapture, Backend: LauncherRex, LaunchNonce: "018f1f29-7b58-7cc3-98f1-9a74b7d01733", State: ExecutionSpawnAttempted, ProviderProcess: &HolderIdentity{PID: 2147483645}}
+	if embeddedCodexExecutionProven(ticket) {
+		t.Fatal("embedded Codex proof accepted a missing Rex seat holder")
+	}
+	ticket.Backend = LauncherTMux
+	if !embeddedCodexExecutionProven(ticket) {
+		t.Fatal("Path B rejected its holderless seat proof")
+	}
+}
+
+func TestEmbeddedCodexReadinessRequiresProviderExec(t *testing.T) {
+	amqPath, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	amqPath, identity, err := canonicalFile(amqPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := 2147483645
+	holder := HolderIdentity{PID: pid, ProcessStart: "sibling-start", PIDNamespace: pidNamespace()}
+	oldInspect := inspectProcess
+	inspectProcess = func(candidate int) processInfo {
+		if candidate == pid {
+			return processInfo{PID: pid, Running: true, StartToken: holder.ProcessStart}
+		}
+		return oldInspect(candidate)
+	}
+	t.Cleanup(func() { inspectProcess = oldInspect })
+	oldExecutable := readProcessExecutable
+	readProcessExecutable = func(int) (string, error) { return amqPath, nil }
+	t.Cleanup(func() { readProcessExecutable = oldExecutable })
+	ticket := ExecutionTicket{Provider: CodexProvider, Mode: AdapterModeCapture, LaunchNonce: "018f1f29-7b58-7cc3-98f1-9a74b7d01733", State: ExecutionSpawnAttempted, ProviderProcess: &holder, TmuxPane: &TmuxSeatProcess{Exec: holder}, AMQExecutable: amqPath, AMQExecutableIdentity: identity}
+	if executionProviderReady(ticket) {
+		t.Fatal("provider readiness accepted the AMQ image before exec")
+	}
+	_, providerPath := testExecutable(t, CodexProvider)
+	readProcessExecutable = func(int) (string, error) { return providerPath, nil }
+	if !executionProviderReady(ticket) {
+		t.Fatal("provider readiness rejected the provider image after exec")
+	}
+}
+
+func seatReplaceTestLeaseSecret(t *testing.T) uint64 {
+	t.Helper()
+	secret, err := newSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveLeaseSecrets.Store(secret, struct{}{})
+	t.Cleanup(func() { liveLeaseSecrets.Delete(secret) })
+	return secret
+}
+
+type seatReplaceCodexAdapter struct{ *CodexAdapter }
+
+func (seatReplaceCodexAdapter) Capabilities(context.Context) AdapterCapabilities {
+	return AdapterCapabilities{Provider: CodexProvider, Mode: AdapterModeCapture, Available: true, Fresh: true, Resume: true, Capture: true, ProviderVersion: codexCaptureMinimumVersion}
 }
 
 func (f *seatReplaceFixture) runTmux(_ context.Context, args ...string) (string, error) {
@@ -598,6 +730,449 @@ func TestReplaceSeatKeepConversationResumesSavedID(t *testing.T) {
 	}
 }
 
+// Review finding: copying the stop plan's empty seam dropped stop_seam for an
+// exited seat, while the released result reported none.
+func TestReplaceSeatExitedStopKeepsNoneSeam(t *testing.T) {
+	fixture := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	fixture.req.Config.Agents[1].Command = []string{ClaudeProvider, "--model", "new-model"}
+	fixture.req.KeepConversation, fixture.req.Stop = true, true
+	fixture.req.PlanStopSeats = func(request StopSeatsRequest) (StopSeatPlan, string, string, error) {
+		request.Targets[0].StopState = "already_exited"
+		return removeStopSeatPlan{apply: func([]LayoutCloseTarget, func() error) (string, string, error) { return "", "", nil }}, "", "", nil
+	}
+	result := ReplaceSeat(fixture.req)
+	if result.ExitCode != 0 || result.Target.StopSeam != "none" {
+		t.Fatalf("exited stop seam = %+v", result)
+	}
+}
+
+// Review finding: ordinary exited replacement must keep seat_state_changed;
+// only a proven native stop may rewrite that outcome.
+func TestReplaceSeatOrdinaryStateChangeKeepsReason(t *testing.T) {
+	fixture := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	fixture.onRespawn = func(string, string) string { return "refused" }
+	result := ReplaceSeat(fixture.req)
+	if result.ExitCode != 6 || result.Reason != "seat_state_changed" {
+		t.Fatalf("ordinary pane state change = %+v", result)
+	}
+}
+
+// Review finding: PR #2818 review: model replacement omitted StopLive, so
+// the merged planner could not stop the live Pi seat.
+func TestReplaceSeatModelStopPlansNativePiShutdown(t *testing.T) {
+	testReplaceSeatModelStopNativePi(t, "")
+}
+
+// Review finding: tmux can report the old pane alive once after native stop
+// succeeds, so one read returned stop_indeterminate.
+func TestReplaceSeatModelStopWaitsForPaneExit(t *testing.T) {
+	testReplaceSeatModelStopNativePi(t, "delayed")
+}
+
+// Review finding: no row proved that a pane which stays alive reaches the
+// stop deadline with real sleeps.
+func TestReplaceSeatModelStopTimesOutWhenPaneStaysLive(t *testing.T) {
+	testReplaceSeatModelStopNativePi(t, "never_exit")
+}
+
+// Review finding: no row proved that changed pane identity refuses before the
+// first post-stop sleep.
+func TestReplaceSeatModelStopRefusesChangedPaneWithoutSleep(t *testing.T) {
+	testReplaceSeatModelStopNativePi(t, "wrong_layout")
+}
+
+// Review finding: no row proved that a transient pane read error is retried.
+func TestReplaceSeatModelStopRetriesPaneReadError(t *testing.T) {
+	testReplaceSeatModelStopNativePi(t, "read_error")
+}
+
+// Review finding: a wake-retirement failure after native shutdown left the old
+// seat stopped while the result looked like an ordinary pre-stop refusal.
+func TestReplaceSeatModelStopPreservesWakeFailureReason(t *testing.T) {
+	testReplaceSeatModelStopNativePi(t, "wake")
+}
+
+// Review finding: a confirmation failure after dispatch must retain its
+// specific unconfirmed outcome instead of claiming the new model did not start.
+func TestReplaceSeatModelStopPreservesPostDispatchUnconfirmed(t *testing.T) {
+	testReplaceSeatModelStopNativePi(t, "confirm")
+}
+
+func testReplaceSeatModelStopNativePi(t *testing.T, mode string) *seatReplaceFixture {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "lead")
+	f.req.Handle = "coder"
+	providerBin := filepath.Join(filepath.Dir(f.req.AMQPath), "pi")
+	if err := os.WriteFile(providerBin, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(providerBin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	f.req.Adapters[PiProvider] = seatReplacePiAdapter{NewPiAdapter(PiProvider)}
+	for i := range f.req.Config.Agents {
+		if f.req.Config.Agents[i].Handle == "coder" {
+			f.req.Config.Agents[i].Adapter = PiProvider
+			f.req.Config.Agents[i].Command = []string{PiProvider, "--model", "old"}
+		}
+	}
+	lease, err := AcquireLease(f.req.Root, testLaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("coder"); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := LoadExecutionTicket(f.req.Root, "coder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.Provider, ticket.ProviderVersion = PiProvider, "1.2.0"
+	ticket.ProviderExecutable, ticket.ProviderExecutableIdentity, err = canonicalFile(providerBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.TargetArgv = []string{ticket.ProviderExecutable, "--model", "old", "--session-id", ticket.ConversationID}
+	ticket.DynamicArgv = []DynamicArg{{Index: 4, Kind: DynamicArgConversationID}}
+	if err := WriteExecutionTicket(f.req.Root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	record, err := LoadConversation(f.req.Root, "coder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Identity.Provider = PiProvider
+	if err := WriteConversation(f.req.Root, lease, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	declarationPath := filepath.Join(t.TempDir(), "launch.json")
+	declaration := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["pi","--model","old"],"resume_policy":"resume"}]}`)
+	if err := os.WriteFile(declarationPath, declaration, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	originalCfg := f.req.Config
+	originalCfg.Agents = slices.Clone(originalCfg.Agents)
+	for i := range originalCfg.Agents {
+		originalCfg.Agents[i].Command = slices.Clone(originalCfg.Agents[i].Command)
+	}
+	edit, updated, err := PlanModelDeclaration(declarationPath, "coder", "provider/new-model", f.req.Config, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.req.Model, f.req.ModelEdit, f.req.Config, f.req.DeclarationPath = "provider/new-model", &edit, updated, declarationPath
+	f.req.ReloadConfig = func() (ProjectConfig, error) { return originalCfg, nil }
+	f.req.KeepConversation, f.req.Stop = true, true
+	planned, stopped, sleeps := false, false, 0
+	previousInspect := inspectProcess
+	t.Cleanup(func() { inspectProcess = previousInspect })
+	defaultRespawn := f.onRespawn
+	f.onRespawn = func(pane, nonce string) string {
+		inspectProcess = previousInspect
+		if mode == "confirm" {
+			v := f.panes[pane]
+			v.generation, v.dead, v.deadTime, v.panePID = nonce, false, "", 2147483645
+			f.panes[pane] = v
+			f.req.Backends[LauncherTMux].(*TmuxBackend).healthTimeout = 20 * time.Millisecond
+			f.req.Backends[LauncherTMux].(*TmuxBackend).healthPoll = time.Millisecond
+			return "dispatched"
+		}
+		return defaultRespawn(pane, nonce)
+	}
+	f.req.PlanStopSeats = func(request StopSeatsRequest) (StopSeatPlan, string, string, error) {
+		planned = true
+		if !request.StopLive || !request.ModelOnlyReplacement {
+			t.Fatalf("native stop request = %+v", request)
+		}
+		request.Targets[0].StopState = "still_running"
+		request.Targets[0].StopSeam = "pi_bridge_shutdown"
+		return removeStopSeatPlan{apply: func(targets []LayoutCloseTarget, _ func() error) (string, string, error) {
+			stopped = true
+			targets[0].StopState, targets[0].WakeState = "stopped", "retired"
+			markPaneDead := func() {
+				pane := f.panes["%11"]
+				pane.dead, pane.deadTime, pane.panePID = true, "12345", 0
+				inspectProcess = func(pid int) processInfo {
+					if pid == 2147483645 {
+						return processInfo{PID: pid, Running: false}
+					}
+					return previousInspect(pid)
+				}
+			}
+			if mode == "never_exit" || mode == "wrong_layout" {
+				previousSleep := f.backend.sleep
+				f.backend.sleep = func(ctx context.Context, delay time.Duration) error {
+					sleeps++
+					if previousSleep != nil {
+						return previousSleep(ctx, delay)
+					}
+					return sleepContext(ctx, delay)
+				}
+			}
+			switch mode {
+			case "delayed", "read_error":
+				previousRun := f.backend.run
+				reads := 0
+				f.backend.run = func(ctx context.Context, args ...string) (string, error) {
+					if len(args) > 0 && slices.Contains(args, "display-message") && argValue(args, "-t") == "%11" && strings.Contains(args[len(args)-1], "remain-on-exit") {
+						reads++
+						if reads == 1 && mode == "read_error" {
+							return "", errors.New("transient pane read")
+						}
+						if reads == 2 {
+							markPaneDead()
+						}
+					}
+					return previousRun(ctx, args...)
+				}
+			case "wrong_layout":
+				f.panes["%11"].layout = "other-layout"
+			case "never_exit":
+			default:
+				markPaneDead()
+			}
+			if mode == "wake" {
+				targets[0].WakeState = "unknown"
+				return "coder", "wake_unverified", errors.New("wake retirement failed after native shutdown")
+			}
+			return "", "", nil
+		}}, "", "", nil
+	}
+	if mode == "never_exit" || mode == "wrong_layout" {
+		f.req.Wait = 90 * time.Millisecond
+	}
+	result := ReplaceSeat(f.req)
+	if mode == "never_exit" || mode == "wrong_layout" {
+		if !planned || !stopped || result.ExitCode != 6 || result.Reason != "stop_indeterminate" ||
+			result.Target.StopState != "stopped" || result.Target.StopSeam != "pi_bridge_shutdown" {
+			t.Fatalf("post-stop refusal = %+v, planned=%t, stopped=%t", result, planned, stopped)
+		}
+		if mode == "never_exit" && sleeps == 0 {
+			t.Fatalf("live pane deadline: sleeps=%d result=%+v", sleeps, result)
+		}
+		if mode == "wrong_layout" && sleeps != 0 {
+			t.Fatalf("changed pane slept %d times before refusal: result=%+v", sleeps, result)
+		}
+		return f
+	}
+	if mode == "confirm" {
+		if !planned || !stopped || result.ExitCode != 6 || result.Reason != "seat_replace_unconfirmed" ||
+			result.Target.StopState != "stopped" || result.Target.StopSeam != "pi_bridge_shutdown" {
+			t.Fatalf("post-dispatch confirmation failure = %+v, planned=%t, stopped=%t", result, planned, stopped)
+		}
+		return f
+	}
+	if mode == "wake" {
+		if !planned || !stopped || result.ExitCode != 6 || result.Reason != "wake_unverified" ||
+			result.Target.StopState != "stopped" || result.Target.StopSeam != "pi_bridge_shutdown" {
+			t.Fatalf("stopped wake failure = %+v, planned=%t, stopped=%t", result, planned, stopped)
+		}
+		return f
+	}
+	if !planned || !stopped || result.ExitCode != 0 || result.Outcome != "replaced" || result.Target.StopState != "stopped" || result.Target.StopSeam != "pi_bridge_shutdown" ||
+		result.Model != "provider/new-model" || !result.DeclarationReplaced || result.Target.ConversationDisposition != string(DispositionResumed) {
+		why := result.Reason
+		if result.Remedy != nil {
+			why = *result.Remedy
+		}
+		t.Fatalf("native Pi model stop = %+v, planned=%t, stopped=%t, detail=%s", result, planned, stopped, why)
+	}
+	return f
+}
+
+// Review finding: PR #2818 review: after a Pi replacement exited, rerunning
+// with the model already declared must resume instead of requiring a new edit.
+func TestReplaceSeatPiExitedResumeAllowsDeclaredModel(t *testing.T) {
+	f := testReplaceSeatModelStopNativePi(t, "")
+	pane := f.panes["%11"]
+	pane.dead, pane.deadTime, pane.panePID = true, "23456", 0
+	previousInspect := inspectProcess
+	inspectProcess = func(pid int) processInfo {
+		if pid == 2147483645 {
+			return processInfo{PID: pid, Running: false}
+		}
+		return previousInspect(pid)
+	}
+	declaredCfg := f.req.Config
+	edit, updated, err := PlanModelDeclaration(f.req.DeclarationPath, "coder", "provider/new-model", declaredCfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry := f.req
+	retry.Model, retry.ModelEdit, retry.Config = "provider/new-model", &edit, updated
+	retry.ReloadConfig = func() (ProjectConfig, error) { return declaredCfg, nil }
+	result := ReplaceSeat(retry)
+	if result.ExitCode != 0 || result.Outcome != "replaced" || result.Target.ConversationDisposition != string(DispositionResumed) {
+		t.Fatalf("same-model exited resume = %+v remedy=%s", result, seatRemedy(result))
+	}
+}
+
+// Review finding: removing the model-change guard for every caller let a live
+// same-model request plan a stop without already-running or exited-seat proof.
+func TestReplaceSeatLiveDeclaredModelRequiresModelChangeBeforeStop(t *testing.T) {
+	f := testReplaceSeatModelStopNativePi(t, "")
+	previousInspect := inspectProcess
+	inspectProcess = func(pid int) processInfo {
+		if pid == 2147483645 {
+			return processInfo{PID: pid, Running: false}
+		}
+		return previousInspect(pid)
+	}
+	t.Cleanup(func() { inspectProcess = previousInspect })
+	declaredCfg := f.req.Config
+	edit, updated, err := PlanModelDeclaration(f.req.DeclarationPath, "coder", "provider/new-model", declaredCfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry := f.req
+	retry.Model, retry.ModelEdit, retry.Config = "provider/new-model", &edit, updated
+	retry.ReloadConfig = func() (ProjectConfig, error) { return declaredCfg, nil }
+	stopCalls := 0
+	retry.PlanStopSeats = func(StopSeatsRequest) (StopSeatPlan, string, string, error) {
+		stopCalls++
+		return nil, "", "", errors.New("same-model live request planned a stop")
+	}
+	result := ReplaceSeat(retry)
+	if result.ExitCode != 6 || result.Reason != "keep_conversation_requires_model_only" ||
+		!strings.Contains(seatRemedy(result), "requires a model or reasoning-effort change") {
+		t.Fatalf("same-model live refusal = %+v remedy=%s", result, seatRemedy(result))
+	}
+	if stopCalls != 0 {
+		t.Fatalf("same-model live request planned %d stops", stopCalls)
+	}
+}
+
+// Review finding: PR #2818 review: an already-running model with a stale
+// declaration must save the requested declaration and trust before completion.
+func TestReplaceSeatAlreadyAppliedUpdatesDeclarationAndTrust(t *testing.T) {
+	f, declarationPath := newAlreadyAppliedModelReplaceFixture(t)
+	stopCalls := 0
+	f.req.PlanStopSeats = func(StopSeatsRequest) (StopSeatPlan, string, string, error) {
+		stopCalls++
+		return nil, "", "", errors.New("already-applied request planned a stop")
+	}
+	result := ReplaceSeat(f.req)
+	if result.Reason != "model_already_applied" || result.SeatGeneration != testLaunchNonce || !result.DeclarationReplaced {
+		t.Fatalf("already-applied result = %+v remedy=%s", result, seatRemedy(result))
+	}
+	if stopCalls != 0 {
+		t.Fatalf("already-applied request planned %d stops", stopCalls)
+	}
+	written, err := os.ReadFile(declarationPath)
+	if err != nil || !strings.Contains(string(written), `"opus"`) || strings.Contains(string(written), `"sonnet"`) {
+		t.Fatalf("declaration after already-applied = %s, err=%v", written, err)
+	}
+	if _, trusted, err := f.req.TrustStore.LoadForDigest(result.TrustDigest); err != nil || !trusted {
+		t.Fatalf("new declaration trust = %t, err=%v", trusted, err)
+	}
+}
+
+// Review finding: fixture audit: the trust-write failure fixture used
+// inconsistent store roots that production constructors cannot create.
+func TestReplaceSeatAlreadyAppliedTrustFailureKeepsDeclarationResult(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores trust directory mode 0500")
+	}
+	f, declarationPath := newAlreadyAppliedModelReplaceFixture(t)
+	stopCalls := 0
+	f.req.PlanStopSeats = func(StopSeatsRequest) (StopSeatPlan, string, string, error) {
+		stopCalls++
+		return nil, "", "", errors.New("already-applied request planned a stop")
+	}
+	trustStateDir := f.req.TrustStore.stateDir
+	t.Cleanup(func() { _ = os.Chmod(trustStateDir, 0o700) })
+	f.req.Preflight = func() error {
+		// The initial trust read is complete. Later reads remain possible, but
+		// the final write fails at the filesystem.
+		return os.Chmod(trustStateDir, 0o500)
+	}
+	result := ReplaceSeat(f.req)
+	if result.ExitCode != 6 || result.Reason != "trust_state_unwritable" || result.SeatGeneration != testLaunchNonce || !result.DeclarationReplaced {
+		t.Fatalf("already-applied trust failure = %+v remedy=%s", result, seatRemedy(result))
+	}
+	if stopCalls != 0 {
+		t.Fatalf("already-applied trust failure planned %d stops", stopCalls)
+	}
+	written, err := os.ReadFile(declarationPath)
+	if err != nil || !strings.Contains(string(written), `"opus"`) || strings.Contains(string(written), `"sonnet"`) {
+		t.Fatalf("declaration after trust failure = %s, err=%v", written, err)
+	}
+	remedy := seatRemedy(result)
+	if !strings.Contains(remedy, "before the next launch") || strings.Contains(remedy, "dispatch") ||
+		!strings.Contains(remedy, "permission denied") {
+		t.Fatalf("trust failure remedy = %q", remedy)
+	}
+}
+
+func newAlreadyAppliedModelReplaceFixture(t *testing.T) (*seatReplaceFixture, string) {
+	t.Helper()
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "lead")
+	f.req.Handle = "coder"
+	f.req.Config.Agents[1].Command = []string{ClaudeProvider, "--model", "sonnet"}
+	lease, err := AcquireLease(f.req.Root, testLaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("coder"); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := LoadExecutionTicket(f.req.Root, "coder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.TargetArgv = []string{ticket.ProviderExecutable, "--model", "opus", "--session-id", ticket.ConversationID}
+	ticket.DynamicArgv = []DynamicArg{{Index: 4, Kind: DynamicArgConversationID}}
+	if err := WriteExecutionTicket(f.req.Root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	declarationPath := filepath.Join(t.TempDir(), "launch.json")
+	declaration := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["claude","--model","sonnet"],"resume_policy":"resume"}]}`)
+	if err := os.WriteFile(declarationPath, declaration, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	originalCfg := f.req.Config
+	originalCfg.Agents = slices.Clone(originalCfg.Agents)
+	for i := range originalCfg.Agents {
+		originalCfg.Agents[i].Command = slices.Clone(originalCfg.Agents[i].Command)
+	}
+	edit, updated, err := PlanModelDeclaration(declarationPath, "coder", "opus", f.req.Config, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.req.Model, f.req.ModelEdit, f.req.Config, f.req.DeclarationPath = "opus", &edit, updated, declarationPath
+	f.req.ReloadConfig = func() (ProjectConfig, error) { return originalCfg, nil }
+	f.req.KeepConversation = true
+	return f, declarationPath
+}
+
+// Review finding: PR #2818 review: deriving the previous trust digest must not
+// mutate the shared Agents declaration used by the pending replacement.
+func TestEnsureSeatReplaceTrustLeavesSharedAgentsUnchanged(t *testing.T) {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	f.req.Config.Agents[1].Command = []string{ClaudeProvider, "--model", "old"}
+	declarationPath := filepath.Join(t.TempDir(), "launch.json")
+	if err := os.WriteFile(declarationPath, []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["claude","--model","old"],"resume_policy":"resume"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	edit, updated, err := PlanModelDeclaration(declarationPath, "coder", "new", f.req.Config, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.req.Model, f.req.ModelEdit, f.req.Config = "new", &edit, updated
+	plan, _, digest, _, _, err := buildSeatReplaceFreshPlan(f.req, f.req.Config, f.req.AMQPath, testConversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ensureSeatReplaceTrust(f.req, plan, digest, f.req.AMQPath, testConversationID, new(SeatReplaceResult)); err != nil {
+		t.Fatal(err)
+	}
+	if got := declaredModelValue(f.req.Config.Agents[1].Command); got != "new" {
+		t.Fatalf("trust derivation mutated shared command model to %q", got)
+	}
+}
+
 func TestReplaceSeatRefusesLiveSeatAndSerializesCompetingWriters(t *testing.T) {
 	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
 
@@ -913,7 +1488,7 @@ func TestAbandonFailedRefusesProgressedEvidence(t *testing.T) {
 
 // Regression (codex-lead review of 1ea75e8f): after seat_binding_published, retrying
 // amq launch seat replace to finalize the published binding must not be blocked by
-// the replacement seat's own live wake or execidentity vacancy check, while a fresh
+// the replacement seat's own live wake or exec identity vacancy check, while a fresh
 // initial replace without --stop still refuses an active leftover wake.
 func TestReplaceSeatPublishedRetryAllowsActiveReplacementWake(t *testing.T) {
 	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")

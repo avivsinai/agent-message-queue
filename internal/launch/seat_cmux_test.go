@@ -405,6 +405,9 @@ func newCmuxSeatFixture(t *testing.T, handles []string, target string, closeTarg
 		editCmuxTicket(t, r.Root, h, func(ticket *ExecutionTicket) {
 			if ticket.CmuxSeat != nil && ticket.CmuxSeat.Holder != nil {
 				ticket.CmuxSeat.Holder.ProcessStart = "other-seat-start"
+				ticket.ExecutionProcess = ticket.CmuxSeat.Holder
+			} else if ticket.ExecutionProcess != nil {
+				ticket.ExecutionProcess = stoppedExecutionProcessForTest(ticket)
 			}
 		})
 	}
@@ -449,12 +452,12 @@ func newCmuxSeatFixture(t *testing.T, handles []string, target string, closeTarg
 	if err != nil {
 		t.Fatal(err)
 	}
-	allFreshPlan, _, freshDigest, _, _, err := buildSeatReplaceFreshPlan(req, req.Config, amqExec, testLaunchNonce)
+	_, _, freshDigest, _, _, err := buildSeatReplaceFreshPlan(req, req.Config, amqExec, testLaunchNonce)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if trusted, reason, tErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest); tErr != nil || !trusted {
-		t.Fatalf("pre-trust failed: trusted=%v reason=%s err=%v", trusted, reason, tErr)
+	if err := trust.Replace(TrustRecord{SemanticDigest: freshDigest}); err != nil {
+		t.Fatal(err)
 	}
 
 	priorConv, err := LoadConversation(r.Root, target)
@@ -884,9 +887,20 @@ func TestCmuxReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 		newID, _ := parseCmuxSurfaceResource(j.SeatOp.NewResource)
 		f.srv.closeSurface(newID)
 
-		res := ReplaceSeat(abandon)
+		failProviderExecForTest(t, f.root, "coder", j.SeatOp.SeatNonce)
+
+		abandon.CrashHook = func(stage string) error {
+			if stage == "seat_cmux_settling_written" {
+				return errors.New("crash after Abandon journal")
+			}
+			return nil
+		}
+		if res := ReplaceSeat(abandon); res.ExitCode != 6 || res.Reason != "crash_injected" {
+			t.Fatalf("Abandon journal crash = %+v", res)
+		}
+		res := ReplaceSeat(f.replace)
 		if res.ExitCode != 0 || res.Outcome != "abandoned_failed" || res.Binding != "updated" {
-			t.Fatalf("abandon closed split = %+v", res)
+			t.Fatalf("plain Abandon resume = %+v", res)
 		}
 		if b := loadCmuxBinding(t, f.root); !slices.Equal(boundHandlesSorted(b), []string{"lead"}) {
 			t.Fatalf("settled binding = %+v", b)
@@ -915,6 +929,7 @@ func TestCmuxReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 		editCmuxTicket(t, f.root, "coder", func(ticket *ExecutionTicket) {
 			if ticket.CmuxSeat != nil && ticket.CmuxSeat.Holder != nil {
 				ticket.CmuxSeat.Holder.ProcessStart = "other-seat-start"
+				ticket.ExecutionProcess = ticket.CmuxSeat.Holder
 			}
 		})
 		res := ReplaceSeat(f.replace)
@@ -977,6 +992,7 @@ func TestCmuxReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 			ackCmuxTicket(t, f.root, j.SeatOp.Handle)
 			editCmuxTicket(t, f.root, j.SeatOp.Handle, func(ticket *ExecutionTicket) {
 				ticket.CmuxSeat.Holder.ProcessStart = "exited-after-ack"
+				ticket.ExecutionProcess = ticket.CmuxSeat.Holder
 			})
 		}
 		res := ReplaceSeat(f.replace)
@@ -1204,6 +1220,7 @@ func TestCmuxReplaceAndRemoveSeatInNonCurrentWindow(t *testing.T) {
 		editCmuxTicket(t, f2.root, "coder", func(ticket *ExecutionTicket) {
 			if ticket.CmuxSeat != nil && ticket.CmuxSeat.Holder != nil {
 				ticket.CmuxSeat.Holder.ProcessStart = "other-seat-start"
+				ticket.ExecutionProcess = ticket.CmuxSeat.Holder
 			}
 		})
 		if res := ReplaceSeat(f2.replace); res.ExitCode != 6 || res.Reason != "seat_replace_exited_after_ack" || res.Binding != "updated" {

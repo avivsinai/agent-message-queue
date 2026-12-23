@@ -84,6 +84,12 @@ func SetAutoAllowAfterUnlockForTest(fn func()) (restore func()) {
 	return func() { autoAllowAfterUnlockForTest = previous }
 }
 
+// VerifyAutoAllowConsentTarget checks the consented final path and accepts
+// only AMQ-recorded atomic identity replacements, including sibling writes.
+func VerifyAutoAllowConsentTarget(path, via string, identity *permlearn.AutoAllowFileIdentity) error {
+	return verifyAutoModeSettingsIdentity(path, via, identity, false)
+}
+
 func verifyAutoModeSettingsIdentity(path, via string, identity *permlearn.AutoAllowFileIdentity, allowCreated bool) error {
 	if !permlearn.ValidAutoAllowQuestionSettings(path, via) {
 		return fmt.Errorf("invalid auto-mode settings identity")
@@ -157,13 +163,13 @@ func EnsureAutoAllowAt(path, via string, identity *permlearn.AutoAllowFileIdenti
 }
 
 func ensureAutoAllow(path, via string, identity *permlearn.AutoAllowFileIdentity, rule string, beforeWrite func(added bool) error) (added bool, err error) {
-	if !permlearn.ValidAutoAllowRule(rule) {
+	if !permlearn.ValidAutoAllowWriteRule(rule) {
 		return false, fmt.Errorf("invalid auto-mode allow rule")
 	}
 	if info, err := os.Stat(filepath.Dir(path)); err != nil || !info.IsDir() {
 		return false, fmt.Errorf("auto-mode settings directory is unavailable")
 	}
-	err = hookfile.WithLockWait(path, hookfile.LockWait, func() error {
+	err = hookfile.WithLock(path, func() error {
 		for attempt := 0; attempt < autoModeWriteAttempts; attempt++ {
 			snapshot, err := readConsentedAutoModeSnapshot(path, via, identity, false)
 			if err != nil {
@@ -221,7 +227,7 @@ func CommitAutoAllowForgetAt(path, via string, identity *permlearn.AutoAllowFile
 	if info, err := os.Stat(filepath.Dir(path)); err != nil || !info.IsDir() {
 		return false, fmt.Errorf("auto-mode settings directory is unavailable")
 	}
-	err = hookfile.WithLockWait(path, hookfile.LockWait, func() error {
+	err = hookfile.WithLock(path, func() error {
 		if _, err := readConsentedAutoModeSnapshot(path, via, identity, false); err != nil {
 			if !errors.Is(err, errAutoModeSettingsIdentityChanged) {
 				return err

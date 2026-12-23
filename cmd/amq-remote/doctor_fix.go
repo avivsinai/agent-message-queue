@@ -8,7 +8,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
-	"github.com/avivsinai/agent-message-queue/internal/remote/loginservice"
 )
 
 // doctor --fix repairs what the check pass flags and doctor can repair
@@ -85,7 +84,12 @@ func fixHooks(home, stateDir string, all []binding.Binding, changed func(link, s
 				continue
 			}
 			if wrote, err := dialogguard.InstallClaudeAt(path, amq); err != nil {
-				fail("hooks", path, "cannot install the wake dialog guard: "+err.Error(), "repair "+path)
+				remedy := "repair " + path
+				var probeErr *dialogguard.ClaudeProbeError
+				if errors.As(err, &probeErr) {
+					remedy = "check that `claude --version` works, then run `amq-remote doctor --fix` again"
+				}
+				fail("hooks", path, "cannot install the wake dialog guard: "+err.Error(), remedy)
 			} else if wrote {
 				changed("hooks", path, "installed the wake dialog guard")
 			}
@@ -106,11 +110,11 @@ func fixService(root, stateDir string, changed func(link, subject, what string),
 	if err != nil || !sameRoot(machine, root) {
 		return
 	}
-	path, err := loginservice.Path()
+	path, err := remoteLoginServicePath()
 	if err != nil {
 		return
 	}
-	if st, err := loginservice.Read(path); err != nil || st.Owned {
+	if st, err := readRemoteLoginService(path); err != nil || st.Owned {
 		return
 	}
 	if _, err := serviceInstall(machine, path, false, io.Discard); err != nil {

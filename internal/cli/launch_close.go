@@ -9,9 +9,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/avivsinai/agent-message-queue/internal/execidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 func runLaunchClose(args []string) error {
@@ -19,15 +20,15 @@ func runLaunchClose(args []string) error {
 	session := fs.String("session", "", "Existing session under the current project")
 	root := fs.String("root", "", "Existing named session root under the current project")
 	dry := fs.Bool("dry-run", false, "Inspect without locking or closing terminals")
-	stop := fs.Bool("stop", false, "Retire or recover leftover wakes of exited seats before closing; live seats stay refused")
+	stop := fs.Bool("stop", false, "Ask live idle pi seats to exit, and retire or recover leftover wakes of exited seats, before closing; other live seats stay refused")
 	removeWorktrees := fs.Bool("remove-worktrees", false, "Remove merged, clean seat worktrees after closing; never force removal")
-	wait := fs.Duration("wait", launch.DefaultCloseStopWait, "Wait deadline for --stop wake retirement and recovery (1s..120s)")
+	wait := fs.Duration("wait", launch.DefaultCloseStopWait, "Wait deadline for --stop seat exit, wake retirement and recovery (1s..120s)")
 	nonce := fs.String("if-generation", "", "Require this exact binding generation")
 	jsonOut := fs.Bool("json", false, "Emit amq/launch-close/v1")
 	usage := usageWithFlags(fs, "amq launch close (--session NAME | --root PATH) [--stop] [--wait DURATION] [--remove-worktrees] [--dry-run] [--if-generation NONCE] [--json]",
 		"Close a vacant managed layout and release its binding. Run from the target project, outside the seats being closed.",
 		"A live seat, active wake, pending journal, or uncertain terminal ownership requires operator action (exit 6).",
-		"With --stop, leftover wakes of already-exited seats are retired or recovered under exact generation/owner CAS before closing; live seats stay refused until their provider exposes a native conditional stop seam.",
+		"With --stop, AMQ first asks each live idle pi seat to exit through its bridge; a busy turn, unsent editor text, an open extension prompt, or a seat process or terminal that AMQ cannot verify refuses the stop, and live seats of other providers stay refused. Seats stop one after another, so an earlier seat can already be stopped when a later one refuses; the layout then stays open, and a second run continues with the seats that still run. Leftover wakes of exited seats are retired or recovered under exact generation/owner CAS before closing.",
 		"With --remove-worktrees, seat worktrees are audited after a successful close. Only merged, clean, unlocked linked worktrees are removed without force; kept paths and reasons are reported without changing the close result.")
 	// FlagSet also calls Usage on parse errors. Only an explicit help request
 	// prints usage to stdout; JSON errors must remain a single document.
@@ -54,6 +55,7 @@ func runLaunchClose(args []string) error {
 		}
 	}
 	result := launch.NewLayoutCloseResult(*session, *dry)
+	var admission *zapgate.Handle
 	result.RemoveWorktrees = *removeWorktrees
 	projectRoot := ""
 	if err == nil && *removeWorktrees {
@@ -65,7 +67,8 @@ func runLaunchClose(args []string) error {
 		if err == nil {
 			defer func() { _ = pinned.Close() }()
 			if !*dry {
-				admission, gateErr := admitZapGate(pinned.Base())
+				var gateErr error
+				admission, gateErr = admitZapGate(pinned.Base())
 				if gateErr != nil {
 					err = gateErr
 				} else {
@@ -79,10 +82,15 @@ func runLaunchClose(args []string) error {
 				caller = os.Getenv(envMe)
 			}
 			result = launch.CloseLayout(launch.LayoutCloseRequest{
-				Root: pinned, Session: *session, Generation: *nonce, DryRun: *dry,
+				Root: pinned, Admission: admission, Session: *session, Generation: *nonce, DryRun: *dry,
 				Stop: *stop, Wait: *wait, RemoveWorktrees: *removeWorktrees, ProjectRoot: projectRoot,
 				Backends: launchBackends(), CheckRuntime: checkCloseRuntime, PlanStopSeats: planStopCloseSeats, CallerHandle: caller,
 			})
+			if result.ExitCode == ExitSuccess && !*dry {
+				if cleanupErr := cleanupClosedStartupSignals(pinned.Base(), result.Targets); cleanupErr != nil {
+					_ = writeStderr("warning: launch closed; startup signal cleanup needs attention: %v\n", cleanupErr)
+				}
+			}
 		}
 	}
 	if err != nil {
@@ -248,7 +256,7 @@ func checkCloseRuntime(root *fsq.DeliveryRoot, targets []launch.LayoutCloseTarge
 	}
 	// A managed exec can outlive its terminal. Match records by the pinned
 	// queue identity so another session with the same handle cannot interfere.
-	entries, err := execidentity.List()
+	entries, err := harnessidentity.ExecList()
 	if err != nil {
 		return "", "runtime_unverified", err
 	}
@@ -265,7 +273,7 @@ func checkCloseRuntime(root *fsq.DeliveryRoot, targets []launch.LayoutCloseTarge
 			return record.Me, "caller_in_target_session", errors.New("run close from outside the targeted seat")
 		}
 		if state, why := launch.InspectHolder(record.Holder); state != launch.LeaseStale {
-			return record.Me, "seat_live_or_unverified", fmt.Errorf("exit the harness for %s: %s", record.Me, why)
+			return record.Me, "seat_live_or_unverified", launch.SeatExitRefusal(record.Me, record.Holder, why)
 		}
 	}
 	return "", "", nil

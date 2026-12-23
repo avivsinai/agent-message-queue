@@ -40,7 +40,6 @@ func dispatchViewFixture() Model {
 		PublishedAt: now,
 		ConfirmedAt: now,
 		Config:      DefaultConfig(),
-		Projects:    emptyProjectSet("empty"),
 		Roster: []RosterSession{
 			{
 				Session: "",
@@ -90,7 +89,7 @@ func TestDispatchFormsPreserveViewedAssignment(t *testing.T) {
 	}
 }
 
-func TestRoadmapAndProjectsDispatchControls(t *testing.T) {
+func TestWorkDispatchControls(t *testing.T) {
 	model := dispatchViewFixture()
 
 	var liveOut strings.Builder
@@ -98,7 +97,7 @@ func TestRoadmapAndProjectsDispatchControls(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := liveOut.String()
-	for _, viewID := range []string{"view-roadmap", "view-projects"} {
+	for _, viewID := range []string{"work"} {
 		start := strings.Index(html, `id="`+viewID+`"`)
 		if start < 0 {
 			t.Fatalf("missing section %s", viewID)
@@ -135,17 +134,17 @@ func TestRoadmapAndProjectsDispatchControls(t *testing.T) {
 		t.Fatal(err)
 	}
 	staticHTML := staticOut.String()
-	start := strings.Index(staticHTML, `id="view-roadmap"`)
-	end := strings.Index(staticHTML[start:], `id="view-history"`)
+	start := strings.Index(staticHTML, `id="work"`)
+	end := strings.Index(staticHTML[start:], `id="teams"`)
 	if start < 0 || end < 0 {
-		t.Fatal("missing roadmap bounds in static HTML")
+		t.Fatal("missing Work bounds in static HTML")
 	}
-	roadmapStatic := staticHTML[start : start+end]
-	if strings.Contains(roadmapStatic, "<form") {
-		t.Fatal("read-only Roadmap rendered dispatch forms without a write token")
+	workStatic := staticHTML[start : start+end]
+	if strings.Contains(workStatic, "<form") {
+		t.Fatal("read-only Work rendered dispatch forms without a write token")
 	}
-	if !strings.Contains(roadmapStatic, "proj-r1") || !strings.Contains(roadmapStatic, "proj-a1") {
-		t.Fatal("read-only Roadmap omitted work items")
+	if !strings.Contains(workStatic, "proj-r1") || !strings.Contains(workStatic, "proj-a1") {
+		t.Fatal("read-only Work omitted work items")
 	}
 }
 
@@ -298,7 +297,7 @@ func TestDispatchMoveScopesSeatsAndRefusesAmbiguousSession(t *testing.T) {
 	}
 	model := Model{
 		Schema: Schema, Version: "test", GeneratedAt: now, PublishedAt: now, ConfirmedAt: now,
-		Config: DefaultConfig(), Projects: emptyProjectSet("empty"),
+		Config: DefaultConfig(),
 		Roster: []RosterSession{
 			{Session: "", Agents: []RosterAgent{{RosterEntry: RosterEntry{Handle: "solo"}}}},
 			{Session: "sess-a", Agents: []RosterAgent{{RosterEntry: RosterEntry{Handle: "agy"}}, {RosterEntry: RosterEntry{Handle: "worker"}}}},
@@ -331,8 +330,8 @@ func TestDispatchMoveScopesSeatsAndRefusesAmbiguousSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := out.String()
-	start := strings.Index(html, `id="view-roadmap"`)
-	end := strings.Index(html[start:], `id="view-history"`)
+	start := strings.Index(html, `id="work"`)
+	end := strings.Index(html[start:], `id="teams"`)
 	section := html[start : start+end]
 
 	itemSlice := func(id string) string {
@@ -397,7 +396,7 @@ func TestDispatchPageLimitsControlsToReadyAndInProgressStages(t *testing.T) {
 	reviewCard := Card{ID: "bead:proj-review", Title: "Review", Authority: "beads", Stage: StageInReview, Owners: []Owner{{Kind: OwnerAgent, Handle: "agy"}}, Refs: []Ref{{Kind: RefBead, ID: "proj-review"}}}
 	model := Model{
 		Schema: Schema, Version: "test", GeneratedAt: now, PublishedAt: now, ConfirmedAt: now,
-		Config: DefaultConfig(), Projects: emptyProjectSet("empty"),
+		Config: DefaultConfig(),
 		Roster: []RosterSession{{Session: "", Agents: []RosterAgent{{RosterEntry: RosterEntry{Handle: "agy"}}}}},
 		Columns: []ColumnView{
 			{ID: ColumnUnclaimed, Cards: []Card{readyCard, backlogCard}},

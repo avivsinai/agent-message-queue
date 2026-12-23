@@ -2,14 +2,14 @@ package claude
 
 import (
 	"fmt"
+	"path/filepath"
 	"time"
-
-	"fiatjaf.com/nostr"
 
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
+	"github.com/avivsinai/agent-message-queue/internal/remote/buzzevent"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 	"github.com/avivsinai/agent-message-queue/internal/remote/machinecred"
 )
@@ -33,7 +33,7 @@ func externalMachineIdentity(home string) (owner, agent string, err error) {
 }
 
 func externalBindingVerifier(scope *gateScope, in permissionInput, verify actiongate.ExternalApprovalVerifier) actiongate.ExternalApprovalVerifier {
-	return func(request actiongate.Request, opened dialog.Request, signed nostr.Event, received, now time.Time) error {
+	return func(request actiongate.Request, opened dialog.Request, signed buzzevent.Event, received, now time.Time) error {
 		name, err := (permissionHook{}).dialogName(in)
 		if err != nil || name == "" || name != request.DialogBinding {
 			return fmt.Errorf("external approval binding does not match this session")
@@ -56,8 +56,8 @@ func externalActionText(in permissionInput, detail string) (string, bool) {
 
 func externalApprovalVerifier(home string, in permissionInput, detail string) actiongate.ExternalApprovalVerifier {
 	root := amqhome.Under(home)
-	return func(request actiongate.Request, dialogRequest dialog.Request, event nostr.Event, receivedAt, now time.Time) error {
-		if event.PubKey.Hex() != request.OwnerPubKey {
+	return func(request actiongate.Request, dialogRequest dialog.Request, event buzzevent.Event, receivedAt, now time.Time) error {
+		if event.PubKey != request.OwnerPubKey {
 			return fmt.Errorf("owner does not match the pinned request")
 		}
 		credential, err := machinecred.Load(root, request.AgentPubKey)
@@ -67,7 +67,7 @@ func externalApprovalVerifier(home string, in permissionInput, detail string) ac
 		if credential.Tag.OwnerPubKey != request.OwnerPubKey || credential.Key.PublicKeyHex() != request.AgentPubKey {
 			return fmt.Errorf("owner or agent does not match the pinned pairing")
 		}
-		for _, at := range []time.Time{event.CreatedAt.Time(), receivedAt, now} {
+		for _, at := range []time.Time{event.CreatedAtTime(), receivedAt, now} {
 			if err := credential.Tag.Window(at.Unix()); err != nil {
 				return fmt.Errorf("pairing expired: %w", err)
 			}
@@ -108,7 +108,25 @@ func requestExternalGate(scope *gateScope, in permissionInput, auth actiongate.A
 		return deny("external approval binding does not match this session")
 	}
 	bound, err := binding.ReadNamed(name)
-	if err != nil || !bound.SameSession(binding.Binding{Harness: harnessClaude, HarnessSession: in.SessionID}) {
+	if err != nil {
+		return deny("external approval binding does not match this session")
+	}
+	if scope.queue && bound.Mailbox() && bound.Harness == harnessClaude && in.SessionID != "" &&
+		!bound.SameSession(binding.Binding{Harness: harnessClaude, HarnessSession: in.SessionID}) {
+		if holder := claudeAncestor(hookAncestors(), in.SessionID); holder.PID > 0 && bound.Holder == holder {
+			updated := bound
+			updated.HarnessSession = in.SessionID
+			if filepath.IsAbs(in.TranscriptPath) {
+				updated.Transcript = filepath.Clean(in.TranscriptPath)
+			}
+			if _, _, err := binding.Replace(bound, updated); err == nil {
+				if refreshed, err := binding.ReadNamed(name); err == nil {
+					bound = refreshed
+				}
+			}
+		}
+	}
+	if !bound.SameSession(binding.Binding{Harness: harnessClaude, HarnessSession: in.SessionID}) {
 		return deny("external approval binding does not match this session")
 	}
 	if bound.NativeWithoutQueue() {

@@ -122,7 +122,7 @@ func TestSessionResumeDryRunDoesNotWriteOrCreate(t *testing.T) {
 		t.Fatal(err)
 	}
 	untrustedStdout, _, untrustedErr := captureEnvOutput(t, func() error {
-		return runSession([]string{"resume", "collab", "--dry-run", "--json"})
+		return runLaunch([]string{"--session", "collab", "--resume-only", "--dry-run", "--json"})
 	})
 	if GetExitCode(untrustedErr) != ExitActionRequired {
 		t.Fatalf("prepare session resume trust: %v", untrustedErr)
@@ -149,7 +149,7 @@ func TestSessionResumeDryRunDoesNotWriteOrCreate(t *testing.T) {
 	rootBefore := snapshotLaunchTree(t, root)
 	stateBefore := snapshotLaunchTree(t, state)
 	stdout, _, runErr := captureEnvOutput(t, func() error {
-		return runSession([]string{"resume", "collab", "--dry-run", "--json"})
+		return runLaunch([]string{"--session", "collab", "--resume-only", "--dry-run", "--json"})
 	})
 	var result launch.ReconcileResult
 	if runErr != nil || json.Unmarshal([]byte(stdout), &result) != nil ||

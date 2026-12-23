@@ -21,37 +21,35 @@ import (
 )
 
 // wakeDialogStartupEvent marks a .wake.dialog that coop exec writes before
-// it execs a harness that may show a startup prompt, only when the person
-// installed the harness's AMQ dialog hook (dialogGuardEnabled): the hook is
-// what releases it. Without the hook coop exec writes none, and the
-// doorbell rings plain from the start. A doorbell at the trust
-// dialog ends the session: Claude Code's Enter picks the default "No, exit",
-// and Codex quits. A doorbell at Codex's update prompt runs the upgrade. A
-// trust marker closes when the harness records that it trusts the
-// directory. Every Startup marker also closes when a harness dialog hook
-// removes it: Claude Code's at SessionStart, Codex's at the first turn,
-// since Codex runs SessionStart hooks only when a turn starts
-// (core/src/session/turn.rs run_pending_session_start_hooks).
+// it execs a harness that may show a startup prompt. A doorbell at the trust
+// dialog ends the session: Claude Code's Enter picks "No, exit", and Codex
+// quits. A doorbell at Codex's update prompt runs the upgrade. Startup holds
+// release on launch-specific provider evidence, exact provider exit, the
+// bounded evidence fallback, exact operator close, or a later clear
+// launch. A Codex marker never closes on a shared trust record or marker age
+// alone. Launches without an automatic evidence path keep plain-doorbell behavior.
 const wakeDialogStartupEvent = "Startup"
 
 // wakeStartupKindUpdate marks a Codex Startup marker written only because
 // the update prompt could not be ruled out (startupDialogMarkerFor). No
-// Codex record shows that prompt closed, so only the dialog hook releases
-// it.
+// Codex record shows that prompt closed. Release needs launch-specific
+// dialog or rollout evidence, or the exact operator close.
 const wakeStartupKindUpdate = "update_prompt"
 
 // wakeStartupKindReview marks a Codex Startup marker for a release that
 // reviews hooks after its trust screen (codexHookReviewSince): the
 // directory trust is not recorded, or Codex's own hooks/list did not show
 // that no hook needs review. A trust record does not show that the hook
-// review closed, so only the dialog hook releases it.
+// review closed. Release needs launch-specific dialog or rollout evidence,
+// or the exact operator close.
 const wakeStartupKindReview = "hook_review"
 
 // wakeStartupKindResumeDir marks a Codex Startup marker for a resume or
 // fork that does not resume in the launch directory: with tui.resume_cwd
 // "session" Codex resumes in the thread's own directory, whose trust and
 // hooks AMQ does not check, and a mode AMQ cannot read may ask which
-// directory to use. Only the dialog hook releases it.
+// directory to use. Release needs launch-specific dialog or rollout
+// evidence, or the exact operator close.
 const wakeStartupKindResumeDir = "resume_dir"
 
 // startupTrust is what the harness's own trust record says about a
@@ -68,7 +66,7 @@ const (
 	// trust dialog for the directory.
 	startupTrustPending
 	// startupTrustAccepted: the harness records that it trusts the
-	// directory, the only evidence that releases a Startup marker.
+	// directory, so a new launch need not hold for folder trust.
 	startupTrustAccepted
 )
 
@@ -102,6 +100,17 @@ func startupTrustDialog(binaryPath string, args []string, wd string) (harness, d
 			return "", "", startupTrustUnknown
 		}
 		harness, dir = launch.CodexProvider, codexLaunchDir(args, wd)
+	case launch.PiProvider:
+		if printMode(args) {
+			return "", "", startupTrustUnknown
+		}
+		for _, arg := range args {
+			if arg == "--approve" || arg == "-a" {
+				return launch.PiProvider, wd, startupTrustAccepted
+			}
+		}
+		// Unknown and explicitly denied Pi trust both start with a hold.
+		return launch.PiProvider, wd, startupTrustPending
 	case launch.CursorProvider:
 		if printMode(args) {
 			return "", "", startupTrustUnknown
@@ -113,6 +122,93 @@ func startupTrustDialog(binaryPath string, args []string, wd string) (harness, d
 		return "", "", startupTrustUnknown
 	}
 	return harness, dir, readStartupTrust(harness, dir)
+}
+
+// startupEvidenceAvailable admits only launch shapes with automatic Startup
+// release evidence. A managed Pi ticket supplies its identity in the
+// launch wrapper; a hand-started launch must already name it in provider argv.
+func startupEvidenceAvailable(binaryPath string, args []string, managed bool) bool {
+	provider := launch.ProviderForExecutable(binaryPath)
+	switch provider {
+	case launch.ClaudeProvider:
+		return false
+	case launch.PiProvider:
+		if printMode(args) || (!managed && startupProviderSessionID(args) == "") {
+			return false
+		}
+		for _, arg := range args {
+			if arg == "-ne" || arg == "--no-extensions" {
+				return false
+			}
+		}
+		return providerReleaseAtLeast(binaryPath, "1.8.0")
+	case launch.CursorProvider:
+		return !printMode(args) && dialogGuardEnabled(harness.Cursor)
+	case launch.CodexProvider:
+		wd, err := os.Getwd()
+		if err != nil {
+			return false
+		}
+		name, _, _ := startupTrustDialog(binaryPath, args, wd)
+		if name != launch.CodexProvider {
+			return false
+		}
+		at, known := codexResumeOrFork(args)
+		if !known {
+			return false
+		}
+		if at >= 0 {
+			_, selected, unresolved := codexResumeSelection(args)
+			if !selected || unresolved {
+				return false
+			}
+		}
+		_, available := codexStartupEvidence(binaryPath, args, wd, false)
+		return available
+	default:
+		return false
+	}
+}
+
+func providerReleaseAtLeast(binaryPath, floor string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), codexVersionProbeTimeout)
+	defer cancel()
+	output, err := harness.ProbeVersion(ctx, binaryPath)
+	if err != nil {
+		return false
+	}
+	got, ok := parseCodexVersion(output)
+	if !ok {
+		return false
+	}
+	minimum, ok := parseCodexVersion(floor)
+	return ok && !codexVersionNewer(minimum, got)
+}
+
+func codexStartupEvidence(binaryPath string, args []string, wd string, recorded bool) (sessionMeta, available bool) {
+	if dialogGuardEnabled(harness.Codex) {
+		return false, true
+	}
+	installed, known := codexInstalledVersion(binaryPath)
+	if !known || codexVersionNewer([3]uint64{0, 178, 0}, installed) {
+		return false, available
+	}
+	at, known := codexResumeOrFork(args)
+	if !known || at >= 0 {
+		return false, available
+	}
+	physical, ok := codexPhysicalLaunchDir(args, wd)
+	if !ok {
+		return false, available
+	}
+	probe := probeCodexStartup(binaryPath, args, wd, physical, recorded)
+	if probe.configRead && probe.ephemeral {
+		return false, false
+	}
+	if !probe.configRead {
+		return false, available
+	}
+	return true, true
 }
 
 // Claude and Cursor both use -p or --print for noninteractive output.
@@ -207,19 +303,74 @@ func claudeStartupTrust(dir string) startupTrust {
 	return startupTrustPending
 }
 
-// syncStartupDialogMarker writes the Startup marker when the harness about
-// to start as binaryPath with its final args has its dialog guard on and
-// may show a startup prompt, so the wake holds the doorbell until the
-// prompt is answered: a trust dialog still pending, or for Codex an update
-// prompt its state does not rule out. Otherwise it removes a Startup marker
-// an earlier launch left (one declined, or one that never started), which
-// would hold this session's doorbell. A plain agy launch, which runs no
-// relay, also removes the marker an earlier relay left: nothing else would
-// close it. recorded reports that coop exec recorded the identity of the
-// Codex thread args resume. The caller owns the agent's wake.
+// syncStartupDialogMarker assesses a manual launch's final harness args.
+// With a dialog guard it writes a Startup hold for a possible prompt;
+// without one it publishes no new marker and keeps the plain doorbell. A
+// clear launch removes an older Startup marker. A plain agy launch also
+// removes an older relay marker. recorded reports that coop exec recorded
+// the identity of the Codex thread args resume. The caller owns the wake.
 func syncStartupDialogMarker(root, handle, binaryPath string, args []string, recorded bool) error {
+	return syncStartupDialogMarkerMode(root, handle, binaryPath, args, recorded, false)
+}
+
+// syncManagedStartupDialogMarker assesses a managed launch. An unguarded
+// launch holds only when its provider has automatic release evidence.
+func syncManagedStartupDialogMarker(root, handle, binaryPath string, args []string, recorded bool) error {
+	return syncStartupDialogMarkerMode(root, handle, binaryPath, args, recorded, true)
+}
+
+func syncStartupDialogMarkerMode(root, handle, binaryPath string, args []string, recorded, managed bool) error {
+	return syncStartupDialogMarkerModeGated(root, handle, binaryPath, args, recorded, managed, nil)
+}
+
+func syncStartupDialogMarkerModeGated(root, handle, binaryPath string, args []string, recorded, managed bool, gate func() error) error {
 	guard := launchDialogGuard(binaryPath)
-	marker, hold, err := decideStartupDialogMarker(binaryPath, args, recorded, guard != "")
+	marker, hold, err := decideStartupDialogMarker(binaryPath, args, recorded, guard != "" || managed)
+	if err != nil {
+		return err
+	}
+	if managed && guard == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		if name, dir, trust := startupTrustDialog(binaryPath, args, wd); name != "" && trust != startupTrustAccepted && !hold {
+			marker = wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: name, Cwd: dir}
+			hold = true
+		}
+	}
+	if managed && guard == "" && startupBypassMayShowScreen(binaryPath, args) {
+		if marker.Harness == "" {
+			wd, err := os.Getwd()
+			if err != nil {
+				return err
+			}
+			facts, _ := harness.ForExecutable(binaryPath)
+			marker = wakeDialogMarker{Schema: 1, Event: wakeDialogStartupEvent, Harness: facts.Name, Cwd: wd}
+		}
+		marker.Kind = "bypass"
+		hold = true
+	}
+	provider := launch.ProviderForExecutable(binaryPath)
+	if hold && provider == launch.CodexProvider {
+		wd, wdErr := os.Getwd()
+		if wdErr != nil {
+			return wdErr
+		}
+		var available bool
+		marker.RolloutEvidence, available = codexStartupEvidence(binaryPath, args, wd, recorded)
+		if !available {
+			marker, hold = wakeDialogMarker{}, false
+		}
+	} else if hold && managed && guard == "" && (provider != launch.PiProvider || !startupEvidenceAvailable(binaryPath, args, managed)) {
+		marker, hold = wakeDialogMarker{}, false
+	}
+	if hold && gate != nil {
+		if err := gate(); err != nil {
+			return err
+		}
+	}
+	marker, err = bindStartupSignalMarker(marker, hold, binaryPath, args)
 	if err != nil {
 		return err
 	}
@@ -230,6 +381,19 @@ func syncStartupDialogMarker(root, handle, binaryPath string, args []string, rec
 		}
 	}
 	return publishStartupDialogMarker(root, handle, marker, hold, guard)
+}
+
+// startupBypassMayShowScreen reports a provider flag whose one-time acceptance
+// screen has no pinned AMQ no-screen record. The flag is allowed; only the
+// doorbell waits.
+func startupBypassMayShowScreen(binaryPath string, args []string) bool {
+	provider := launch.ProviderForExecutable(binaryPath)
+	if provider == launch.PiProvider {
+		// Pi has no bypass screen; startupTrustDialog covers trust.
+		return false
+	}
+	contains, err := launch.ProviderArgsContainBypass(provider, args)
+	return err != nil || contains
 }
 
 // removeHarnessDialogMarker removes the agent's marker when the harness
@@ -306,6 +470,13 @@ func decideCodexLaunch(binaryPath string, args, env []string, wd string, named c
 	if decision.marker, decision.hold, err = decideStartupDialogMarker(binaryPath, embeddedArgs, false, true); err != nil {
 		return codexLaunchDecision{}, err
 	}
+	if decision.hold {
+		var available bool
+		decision.marker.RolloutEvidence, available = codexStartupEvidence(binaryPath, embeddedArgs, wd, false)
+		if !available {
+			decision.marker, decision.hold = wakeDialogMarker{}, false
+		}
+	}
 	decision.decided, decision.embeddedOnly = true, daemonCandidate
 	return decision, nil
 }
@@ -332,14 +503,38 @@ func decideStartupDialogMarker(binaryPath string, args []string, recorded, guard
 	return marker, hold, nil
 }
 
+func startupCloseArgs(root, handle string, marker wakeDialogMarker) []string {
+	return []string{"--me", handle, "--root", root, "--opened-at", marker.OpenedAt, "--kind=" + marker.Kind, "close-startup"}
+}
+
+func startupCloseCommand(root, handle string, marker wakeDialogMarker) string {
+	var command strings.Builder
+	command.WriteString("amq wake dialog")
+	for _, arg := range startupCloseArgs(root, handle, marker) {
+		command.WriteByte(' ')
+		command.WriteString(shellQuote(arg))
+	}
+	return command.String()
+}
+
 // publishStartupDialogMarker publishes a decided Startup marker and says on
 // stderr which doorbell the launch gets: "dialog guard: plain" (text and
 // Enter, never held for a dialog), or "dialog guard: proper (<harness>)"
 // when guard names the harness whose dialog hook or relay holds it, then
 // the seat's delivery line.
 func publishStartupDialogMarker(root, handle string, marker wakeDialogMarker, hold bool, guard string) error {
+	if hold && marker.OpenedAt == "" {
+		marker.OpenedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
 	if err := syncStartupDialogMarkerState(root, handle, marker, hold); err != nil {
 		return err
+	}
+	if hold {
+		release := "provider evidence or provider exit"
+		if startupEvidenceFallbackEligible(marker) {
+			release = "provider evidence, provider exit, or the 120-second evidence fallback"
+		}
+		_ = writeStderr("startup: %s starts with its doorbell held; %s releases it; exact close: %s\n", handle, release, startupCloseCommand(root, handle, marker))
 	}
 	if guard == "" {
 		_ = writeStderr("dialog guard: plain\n")
@@ -382,12 +577,14 @@ func syncStartupDialogMarkerState(root, handle string, marker wakeDialogMarker, 
 				return json.Unmarshal(current, &marker) == nil && marker.Event == wakeDialogStartupEvent
 			})
 		}
-		marker.OpenedAt = time.Now().UTC().Format(time.RFC3339)
+		if marker.OpenedAt == "" {
+			marker.OpenedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		}
 		raw, err := json.Marshal(marker)
 		if err != nil {
 			return err
 		}
-		return replaceWakeDialogMarkerAt(dirfd, agentDir, append(raw, '\n'))
+		return replaceStartupDialogMarkerAt(dirfd, agentDir, append(raw, '\n'))
 	})
 }
 
@@ -407,9 +604,9 @@ func startupDialogMarkerFor(binaryPath string, args []string, wd string, recorde
 	}
 	installed, known := codexInstalledVersion(binaryPath)
 	cacheRuledOut := codexUpdatePromptRuledOut(installed, known)
-	// The verified releases before hook review keep the trust and version
-	// cache decision.
-	if known && codexUpdateVersionVerified(installed) && codexVersionNewer(codexHookReviewSince, installed) {
+	// Releases with the cache rule that predate hook review keep the trust
+	// and version cache decision.
+	if known && codexUpdateCacheRuleApplies(installed) && codexVersionNewer(codexHookReviewSince, installed) {
 		return startupDialogMarkerDecision(harness, dir, trust, cacheRuledOut)
 	}
 	// Any other release may review hooks after its trust screen. It starts
@@ -792,11 +989,15 @@ func codexStartupHoldHint(root, handle string) (opsHint, bool) {
 // Startup hold. coop exec writes the marker only while that hook is
 // installed and trusted.
 const codexStartupHookRelease = "the Codex dialog hook releases it at the first prompt typed in that Codex session"
+const codexStartupRolloutRelease = "the launch-owned rollout releases it at session_meta or a later root turn"
 
 // codexStartupHoldRelease says why a Codex Startup marker holds the
 // doorbell, what releases it, and the remedy.
 func codexStartupHoldRelease(marker wakeDialogMarker) string {
 	hook := codexStartupHookRelease
+	if marker.RolloutEvidence {
+		hook = codexStartupRolloutRelease
+	}
 	switch {
 	case marker.Kind == wakeStartupKindResumeDir:
 		return "Codex resumes the thread in its own directory or may ask which directory to use (tui.resume_cwd is session or cannot be read), where a trust, hook review or directory screen can show; " + hook
@@ -901,7 +1102,11 @@ func withWakeStartupHold(source func(time.Time) (wakeDialogState, error), releas
 
 // describeWakeStartupHold preserves the legacy startup_hold wire object.
 func describeWakeStartupHold(root, handle string, marker wakeDialogMarker, modTime, now time.Time) *wakeStartupHoldStatus {
-	const held = "input stays held, and the wake shows the held-doorbell notice at once"
+	fallback := startupEvidenceFallbackEligible(marker)
+	held := "input stays held, and the wake shows the held-doorbell notice at once"
+	if fallback {
+		held = "input stays held until provider evidence, provider exit, or the 120-second evidence fallback"
+	}
 	var release string
 	switch {
 	case marker.Harness == launch.CodexProvider:
@@ -923,7 +1128,11 @@ func describeWakeStartupHold(root, handle string, marker wakeDialogMarker, modTi
 		Harness: marker.Harness, Dir: marker.Cwd, OpenedAt: modTime.UTC().Format(time.RFC3339Nano),
 		AgeSeconds: int64(now.Sub(modTime).Seconds()), Release: release,
 	}
-	if now.Sub(modTime) >= wakeDialogQuietHold {
+	if fallback && now.Sub(modTime) >= startupEvidenceFallback {
+		hold.senderWarning = hold.summary(handle) + "; startup evidence is missing; its owner wake should have released it after 120 seconds. Its owner can see how to recover it: amq wake check --me " + handle
+		action := "If it is still present after provider exit or the fallback, close it with: " + startupCloseCommand(root, handle, marker) + "."
+		hold.Remedy = hold.summary(handle) + ". Startup evidence is missing. The owner wake should have released it after 120 seconds and removed the launch-local signal files. " + action + " To read its mail now: amq drain --me " + handle + " --for-turn."
+	} else if !fallback && now.Sub(modTime) >= wakeDialogQuietHold {
 		hold.senderWarning = hold.summary(handle) + "; no doorbell rings until it does. Its owner can see how to recover it: amq wake check --me " + handle
 		action := "Check its startup integration and restart the seat using its original launch and conversation resume arguments."
 		switch marker.Harness {

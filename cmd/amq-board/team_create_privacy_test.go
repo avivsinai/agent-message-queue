@@ -38,7 +38,7 @@ func TestTeamCreatePlanFieldsClassifiedPrivate(t *testing.T) {
 		"Version": "version", "Request": "request", "Repository": "repository", "Coordinator": "coordinator",
 		"SessionRoot": "session_root", "SessionRootID": "session_root_id", "HubConfigSHA256": "hub_config_sha256",
 		"Fleet": "-", "FleetData": "fleet_data", "FleetPath": "fleet_path", "Launcher": "launcher", "Created": "created",
-		"SetupDigest": "setup_digest", "DeclarationFiles": "declaration_files", "DeclarationDirCreated": "declaration_dir_created", "SubjectDigest": "subject_digest", "LaunchGeneration": "launch_generation", "Choices": "choices", "Mission": "mission",
+		"SetupDigest": "setup_digest", "DeclarationFiles": "declaration_files", "DeclarationDirCreated": "declaration_dir_created", "SubjectDigest": "subject_digest", "LaunchGeneration": "launch_generation", "Choices": "choices", "Decisions": "decisions", "Mission": "mission",
 	}
 	for i := 0; i < typeOfPlan.NumField(); i++ {
 		field := typeOfPlan.Field(i)
@@ -63,6 +63,44 @@ func TestTeamCreatePlanFieldsClassifiedPrivate(t *testing.T) {
 		root, _, _ := strings.Cut(path, ".")
 		if _, ok := typeOfPlan.FieldByName(root); !ok {
 			t.Errorf("stale teamCreatePlan privacy marker: %s", path)
+		}
+	}
+}
+
+func TestTeamNewCLIFieldsClassified(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "internal", "board", "testdata", "usage_privacy_markers.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reviewed struct {
+		Defaults map[string]bool `json:"team_defaults"`
+		CLI      map[string]bool `json:"team_new_cli"`
+	}
+	if err := json.Unmarshal(data, &reviewed); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"Seats", "Launcher"} {
+		if public, classified := reviewed.Defaults[field]; !classified || public {
+			t.Errorf("team defaults field %s: classified=%t public=%t", field, classified, public)
+		}
+	}
+	for _, test := range []struct {
+		typeOf reflect.Type
+		prefix string
+	}{
+		{typeOf: reflect.TypeOf(teamNewPreview{})},
+		{typeOf: reflect.TypeOf(teamNewSeatPreview{}), prefix: "Seat."},
+	} {
+		for i := 0; i < test.typeOf.NumField(); i++ {
+			field := test.typeOf.Field(i)
+			if field.PkgPath != "" {
+				continue
+			}
+			name := test.prefix + field.Name
+			public, classified := reviewed.CLI[name]
+			if !classified || public {
+				t.Errorf("team new CLI field %s: classified=%t public=%t", name, classified, public)
+			}
 		}
 	}
 }
@@ -142,8 +180,7 @@ var (
 // buildTeamBoardCLI returns the shared amq-board binary, built once per
 // package. Uses the same sync.Once pattern as buildAMQTestBinary so a slow
 // CI runner pays the go build cost only once.
-func buildTeamBoardCLI(ctx context.Context, t *testing.T) (string, []byte, error) {
-	t.Helper()
+func buildTeamBoardCLI(ctx context.Context) (string, []byte, error) {
 	boardTestMu.Lock()
 	defer boardTestMu.Unlock()
 	boardTestOnce.Do(func() {
@@ -183,7 +220,7 @@ func buildTeamBoardCLI(ctx context.Context, t *testing.T) (string, []byte, error
 
 func teamBoardCLIFaces(ctx context.Context, t *testing.T, f teamRealCLIFixture) (map[string][]byte, error) {
 	t.Helper()
-	boardExe, output, err := buildTeamBoardCLI(ctx, t)
+	boardExe, output, err := buildTeamBoardCLI(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s", err, output)
 	}
@@ -238,9 +275,6 @@ func teamServedFaces(t *testing.T, client *http.Client, serverURL, readToken str
 			t.Fatal(readErr)
 		}
 		want := http.StatusOK
-		if path == "refresh" {
-			want = http.StatusAccepted
-		}
 		if response.StatusCode != want {
 			t.Fatalf("served %s: HTTP %d: %s", path, response.StatusCode, data)
 		}
@@ -249,9 +283,9 @@ func teamServedFaces(t *testing.T, client *http.Client, serverURL, readToken str
 	for _, path := range []string{"", "model.json", "pane.json"} {
 		faces["served/"+path] = get(path)
 	}
-	faces["served/refresh"] = get("refresh")
+	live.Refresh(t.Context())
 	live.Wait()
-	faces["served/model-after-refresh.json"] = get("model.json")
+	faces["served/model-after-check.json"] = get("model.json")
 	return faces
 }
 

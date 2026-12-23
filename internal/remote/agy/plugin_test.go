@@ -74,6 +74,52 @@ func TestPromptPluginRefusesForeignDirectory(t *testing.T) {
 	}
 }
 
+// Review finding: removing the ownership marker first made a failed
+// uninstall unretryable, and a completely removed payload left an empty folder
+// that the retry refused.
+func TestPromptPluginUninstallKeepsMarkerUntilRetry(t *testing.T) {
+	home := t.TempDir()
+	if _, err := InstallPromptPlugin(home, "/stable/amq-remote"); err != nil {
+		t.Fatal(err)
+	}
+	plugin, err := InspectPromptPlugin(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(plugin.Dir, "plugin.json")
+	if err := os.Remove(manifest); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(manifest, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	blocked := filepath.Join(manifest, "child")
+	if err := os.WriteFile(blocked, []byte("block removal"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := UninstallPromptPlugin(home); err == nil {
+		t.Fatal("uninstall unexpectedly removed a non-empty manifest directory")
+	}
+	if _, err := os.Stat(filepath.Join(plugin.Dir, pluginMarker)); err != nil {
+		t.Fatalf("failed uninstall removed its ownership marker: %v", err)
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(manifest); err != nil {
+		t.Fatal(err)
+	}
+	if err := UninstallPromptPlugin(home); err != nil {
+		t.Fatalf("retry with the marker preserved: %v", err)
+	}
+	if err := os.MkdirAll(plugin.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := UninstallPromptPlugin(home); err != nil {
+		t.Fatalf("empty plugin folder was not accepted: %v", err)
+	}
+}
+
 func TestPromptPluginMissingBinaryFailsOpen(t *testing.T) {
 	for _, oldBinary := range []bool{false, true} {
 		home := t.TempDir()

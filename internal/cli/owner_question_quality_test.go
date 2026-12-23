@@ -166,6 +166,80 @@ func TestReplyOwnerQuestionGuidancePolicy(t *testing.T) {
 	}
 }
 
+// Review finding: owner questions without structured options gave no send-time guidance, leaving board cards without choice buttons.
+func TestOwnerQuestionWithoutOptionsWarns(t *testing.T) {
+	const warning = "warning: owner question has no options; add --context @decision.json: {\"decision\":{\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}}; 2 to 6 options for board buttons\n"
+	for _, tc := range []struct {
+		name        string
+		operation   string
+		recipient   string
+		context     string
+		wantWarning bool
+	}{
+		{name: "send without options", operation: "send", recipient: "user", wantWarning: true},
+		{name: "send with options", operation: "send", recipient: "user", context: ownerQuestionGuidance},
+		{name: "owner audit with its own buttons", operation: "send", recipient: "user", context: `{"owner_audit":{"task":"task","findings":[]}}`},
+		{name: "send to another agent", operation: "send", recipient: "other"},
+		{name: "reply without options", operation: "reply", recipient: "user", wantWarning: true},
+		{name: "reply with options", operation: "reply", recipient: "user", context: ownerQuestionGuidance},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := ownerQuestionQualityRoot(t)
+			args := []string{"--root", root, "--me", "lead", "--kind", "question", "--subject", "Choose", "--body", "Pick one.", "--json"}
+			if tc.name == "owner audit with its own buttons" {
+				args = append(args, "--labels", "owner-audit")
+			}
+			if tc.operation == "send" {
+				args = append(args, "--to", tc.recipient)
+			} else {
+				args = append(args, "--id", deliverOwnerGuidanceOriginal(t, root))
+			}
+			if tc.context != "" {
+				args = append(args, "--context", tc.context)
+			}
+			stdout, stderr, err := captureEnvOutput(t, func() error {
+				if tc.operation == "send" {
+					return runSend(args)
+				}
+				return runReply(args)
+			})
+			if err != nil {
+				t.Fatalf("%s failed: %v", tc.operation, err)
+			}
+			wantStderr := ""
+			if tc.wantWarning {
+				wantStderr = warning
+			}
+			if stderr != wantStderr {
+				t.Fatalf("stderr = %q, want %q", stderr, wantStderr)
+			}
+			var result map[string]any
+			if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+				t.Fatalf("stdout is not JSON: %v; stdout=%q", err, stdout)
+			}
+			if _, present := result["warning"]; present {
+				t.Fatalf("JSON result gained a warning field: %s", stdout)
+			}
+			entries, err := os.ReadDir(filepath.Join(root, "agents", tc.recipient, "inbox", "new"))
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("recipient inbox entries = %d, err=%v; want one", len(entries), err)
+			}
+			message, err := format.ReadMessageFile(filepath.Join(root, "agents", tc.recipient, "inbox", "new", entries[0].Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if message.Header.Kind != format.KindQuestion || message.Body != "Pick one.\n" {
+				t.Fatalf("delivered message changed: kind=%q body=%q", message.Header.Kind, message.Body)
+			}
+			_, hasOptions := message.Header.Context["decision"]
+			wantOptions := tc.context != "" && tc.name != "owner audit with its own buttons"
+			if hasOptions != wantOptions {
+				t.Fatalf("delivered context decision presence = %v, want %v", hasOptions, wantOptions)
+			}
+		})
+	}
+}
+
 func TestOwnerQuestionGuidanceUsesBaseConfigForSession(t *testing.T) {
 	for _, operation := range []string{"send", "reply"} {
 		t.Run(operation, func(t *testing.T) {

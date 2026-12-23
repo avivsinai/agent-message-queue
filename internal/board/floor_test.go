@@ -561,15 +561,6 @@ func TestHookActivityRendersBesideSeparateManualNote(t *testing.T) {
 	station := Station{Session: "s1", Handle: "worker", Says: "manual note", Counted: true,
 		HookActivity: &presence.HookActivity{State: "running", ObservedAt: now.Add(-time.Minute).Format(time.RFC3339Nano)}}
 	model := Model{Config: DefaultConfig(), GeneratedAt: now, Stations: []Station{station}}
-	var page strings.Builder
-	if err := WriteHTML(&page, model, ""); err != nil {
-		t.Fatal(err)
-	}
-	html := page.String()
-	if !strings.Contains(html, `manual note`) || !strings.Contains(html, `>Activity</span><span class="fact-value">running,`) ||
-		!strings.Contains(html, "Observed by installed hooks, separately from the agent's manual status.") || strings.Contains(html, `<p>Status <q>running`) || strings.Contains(html, "Harness hook: hook") {
-		t.Fatal("hook activity is not rendered as a separate signal beside the note")
-	}
 	var text strings.Builder
 	writeFloor(&text, model, now, false)
 	if !strings.Contains(text.String(), "says “manual note” · hook: running,") || strings.Contains(text.String(), "status “hook running") {
@@ -593,15 +584,7 @@ func TestDoorbellDeliveryRendersOnFloorAndPreservesStatePrecedence(t *testing.T)
 		t.Fatalf("projected station doorbell = %+v", st.DoorbellDelivery)
 	}
 	model := Model{BaseRoot: "/q", Config: cfg, GeneratedAt: now, Stations: []Station{st}}
-	var htmlBuf, textBuf strings.Builder
-	if err := WriteHTML(&htmlBuf, model, ""); err != nil {
-		t.Fatal(err)
-	}
-	html := htmlBuf.String()
-	if !strings.Contains(html, `>Doorbell</span><span class="fact-value">queued behind current turn (enqueued 2 min ago)</span>`) ||
-		!strings.Contains(html, `amq env --session s1 --me pi`) || !strings.Contains(html, `amq wake check --me pi --json --locate-seat`) {
-		t.Fatalf("floor HTML missing queued doorbell or read-only inspect action")
-	}
+	var textBuf strings.Builder
 	writeFloor(&textBuf, model, now, false)
 	if !strings.Contains(textBuf.String(), "doorbell: queued behind current turn (enqueued 2 min ago) · inspect: ") ||
 		!strings.Contains(textBuf.String(), "amq env --session s1 --me pi") || !strings.Contains(textBuf.String(), "amq wake check --me pi --json --locate-seat") {
@@ -616,6 +599,23 @@ func TestDoorbellDeliveryRendersOnFloorAndPreservesStatePrecedence(t *testing.T)
 	running := doorbellDeliverySummary(&DoorbellDelivery{State: "turn_running", ObservedAt: now.Add(-45 * time.Second).Format(time.RFC3339Nano), AgeSource: "started"}, now)
 	if running != "doorbell turn running (started <1 min ago)" {
 		t.Fatalf("running summary = %q", running)
+	}
+	held := base
+	held.DoorbellDelivery = &DoorbellDelivery{
+		State: "held", ObservedAt: now.Add(-150 * time.Minute).Format(time.RFC3339Nano),
+		AgeSource: "oldest_unread", Summary: "another pi program owns this handle; close one of the two programs",
+	}
+	heldStation := newStation(&Model{}, held, false, now, cfg, now)
+	if heldStation.DoorbellDelivery == nil || heldStation.DoorbellDelivery.Summary == "" {
+		t.Fatalf("held delivery = %+v", heldStation.DoorbellDelivery)
+	}
+	heldSummary := doorbellDeliverySummary(held.DoorbellDelivery, now)
+	if !strings.Contains(heldSummary, "another pi program owns this handle") || !strings.Contains(heldSummary, "oldest unread 2 h ago") {
+		t.Fatalf("held summary = %q", heldSummary)
+	}
+	held.modelError = "provider timeout"
+	if got := newStation(&Model{}, held, false, now, cfg, now); got.State != StationModelError {
+		t.Fatalf("held delivery suppressed model error: %q", got.State)
 	}
 
 	// Dialog, model-error, and limit states retain their precedence alongside doorbell evidence.

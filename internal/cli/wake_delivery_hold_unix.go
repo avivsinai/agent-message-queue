@@ -15,7 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
-	"github.com/avivsinai/agent-message-queue/internal/update"
+	"github.com/avivsinai/agent-message-queue/internal/semver"
 )
 
 // inspectWakeHolds reads the same versioned entries and closure evidence as
@@ -138,27 +138,22 @@ func inspectWakePiBridgeHold(root, handle string, now time.Time) *wakeDeliveryHo
 	if !held {
 		return nil
 	}
+	detail := ""
+	if facts.CohortAsk != nil {
+		detail = facts.CohortAsk.DecisionDetail
+	}
+	text := piBridgeHoldTextFor(handle, dec.branch, detail, facts, owner, wakeOwnerProcessAlive(owner))
 	h := wakeDeliveryHold{
-		Transport: "pi_bridge",
-		Harness:   harness.Pi,
-		Event:     "bridge_uncertain",
-		Kind:      "pi_bridge",
-		Source:    "bridge",
-		Certainty: "open",
-		Cause:     wakePiBridgeUncertainCause,
-		Release:   "The pi turn ending, the bridge heartbeat recovering, or the seat restarting releases this hold.",
-		Remedy:    "Run in that seat: amq drain --me " + handle + " --for-turn",
+		Transport: "pi_bridge", Harness: harness.Pi, Kind: "pi_bridge", Source: "bridge", Certainty: "open",
+		Event: "bridge_uncertain", Cause: text.cause, Release: text.release, Remedy: text.remedy,
 	}
-	if dec.branch == "bridge_not_ready" {
+	switch dec.branch {
+	case "bridge_not_ready":
 		h.Event = "bridge_not_ready"
-		h.Cause = piBridgeUncertainHoldNotice(handle, dec.branch)
-		h.Release = "Selecting a model in pi or restarting the seat releases this hold."
-		h.Remedy = "Select a model in pi. AMQ wake rechecks the bridge automatically."
-	}
-	if dec.branch == "bridge_busy" {
+	case "bridge_busy":
 		h.Event = "bridge_busy"
-		h.Cause = wakePiBridgeLegacyBusyReason
-		h.Release = "After Pi finishes its current turn, the wake retries the bridge."
+	case "owner_proof_failed":
+		h.Event = "bridge_owner_mismatch"
 	}
 	if !since.IsZero() && !since.After(now.Add(wakeDialogRecheck)) {
 		age := max(int64(now.Sub(since).Seconds()), 0)
@@ -169,8 +164,16 @@ func inspectWakePiBridgeHold(root, handle string, now time.Time) *wakeDeliveryHo
 }
 
 func inspectOpsPiBridgeDelivery(root, handle string, now time.Time) *wakeDoorbellDelivery {
-	if inspectWakePiBridgeHold(root, handle, now) != nil {
-		return nil
+	if hold := inspectWakePiBridgeHold(root, handle, now); hold != nil {
+		return &wakeDoorbellDelivery{
+			State:      "held",
+			Event:      hold.Event,
+			ObservedAt: hold.OpenedAt,
+			AgeSource:  "oldest_unread",
+			AgeSeconds: hold.AgeSeconds,
+			Summary:    hold.Cause + "; " + hold.Remedy,
+			Inspect:    "amq wake check --me " + handle,
+		}
 	}
 	return inspectWakePiBridgeDelivery(root, handle, now)
 }
@@ -373,7 +376,7 @@ func terminalSupportsHeldHook(entries []wakeDialogEntry) bool {
 			continue
 		}
 		support, ok := harness.ClaudeRewakeEntrypoints[record.Entrypoint]
-		cmp, valid := update.CompareVersions(support.MinVersion, record.Version)
+		cmp, valid := semver.Compare(support.MinVersion, record.Version)
 		if ok && support.OptIn && valid && cmp <= 0 {
 			return true
 		}
