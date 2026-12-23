@@ -359,6 +359,17 @@ func newTeamFormLeadModel(repository TeamRepository) string {
 	return ""
 }
 
+// MergedNewTeamRepository resolves an older root name to its full merged choice.
+func MergedNewTeamRepository(configured []TeamRepository, name string) (TeamRepository, bool) {
+	merged, choices := mergeNewTeamRepositories(configured)
+	for i, repository := range configured {
+		if repository.Name == name {
+			return merged[choices[i]], true
+		}
+	}
+	return TeamRepository{}, false
+}
+
 // MergedNewTeamLeadModel preserves the original choice's lead precedence.
 func MergedNewTeamLeadModel(configured []TeamRepository, merged TeamRepository) string {
 	repositories, choices := mergeNewTeamRepositories(configured)

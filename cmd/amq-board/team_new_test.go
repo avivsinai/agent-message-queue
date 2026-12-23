@@ -70,7 +70,7 @@ func TestTeamNewRepositoryMergesSameFolderProviders(t *testing.T) {
 		{Name: "products", ProjectRoot: "/srv/products", Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5"}},
 		{Name: "products-codex", ProjectRoot: "/srv/products", Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}},
 	})
-	if err != nil || selected.Name != "products-codex" {
+	if err != nil || selected.Name != "products" || selected.Harness != "claude" || selected.HarnessModels["codex"]["gpt"] != "gpt-5.5" {
 		t.Fatalf("older alias selection = %+v, err=%v", selected, err)
 	}
 }
@@ -670,5 +670,28 @@ func TestTeamNewDefaultsUseOriginalMergedLead(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "Lead [codex:gpt-5.5]") || !strings.Contains(output.String(), "Coders [1:codex:gpt-5.5]") {
 		t.Fatalf("merged defaults = %q", output.String())
+	}
+	configured = []board.TeamRepository{{Name: "single", ProjectRoot: "/srv/single", Harness: "claude", Models: map[string]string{"sonnet": "claude-sonnet-5"}, LauncherPreference: []string{"tmux"}}}
+	output.Reset()
+	if _, err := askTeamNewDefaults(newTeamNewInput(strings.NewReader("\n\n\ntmux\n")), &output, configured, configured[0]); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "Lead [claude:claude-opus-5-5]") {
+		t.Fatalf("single-root fallback = %q", output.String())
+	}
+
+}
+
+func TestTeamNewRepositoryRefusesAmbiguousFolder(t *testing.T) {
+	project := t.TempDir()
+	if _, err := exec.Command("git", "init", project).CombinedOutput(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := teamNewRepository(project, "", []board.TeamRepository{
+		{Name: "products", ProjectRoot: project, Base: "main", Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}},
+		{Name: "products-dev", ProjectRoot: project, Base: "dev", Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "products, products-dev") || !strings.Contains(err.Error(), "--repo <name>") {
+		t.Fatalf("ambiguous selection = %v", err)
 	}
 }

@@ -266,7 +266,8 @@ comes from the repository's managed launcher preference. The form has no
 arbitrary executable, permission, or saved-default controls. Roots with the
 same canonical folder appear as one New team choice with their combined
 provider catalogs and managed launchers. Roots with different bases or one
-provider alias mapped to different models stay separate choices. **Recent and detected** uses the
+provider alias mapped to different models stay separate choices. A root joins
+the first compatible choice in file order. **Recent and detected** uses the
 authenticated `GET /<token>/folders` endpoint. A configured folder selects its
 merged repository by name, including through an older root alias. An unconfigured folder shows the
 existing `amq-board team roots add <path> ...` guidance and never adds a root.

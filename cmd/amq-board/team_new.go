@@ -130,11 +130,9 @@ func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (boar
 				return root, nil
 			}
 		}
-		// Keep older CLI aliases usable even though New team shows one root.
-		for _, root := range roots {
-			if root.Name == selected {
-				return root, nil
-			}
+		// Keep older CLI aliases usable with the full merged provider choice.
+		if root, ok := board.MergedNewTeamRepository(roots, selected); ok {
+			return root, nil
 		}
 	}
 	path := selected
@@ -149,11 +147,22 @@ func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (boar
 	if err != nil {
 		return board.TeamRepository{}, errors.New("team new requires a configured Git worktree; add one with " + teamNewRootsAddHint(""))
 	}
+	matches := []board.TeamRepository{}
 	for _, root := range merged {
 		resolvedRoot, err := launch.ResolveProjectRoot(root.ProjectRoot, cwd)
 		if err == nil && resolvedRoot == filepath.Clean(top) {
-			return root, nil
+			matches = append(matches, root)
 		}
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	if len(matches) > 1 {
+		names := make([]string, len(matches))
+		for i, match := range matches {
+			names[i] = match.Name
+		}
+		return board.TeamRepository{}, exitcode.UsageError("multiple repositories match this folder (%s); select one with --repo <name>", strings.Join(names, ", "))
 	}
 	return board.TeamRepository{}, exitcode.UsageError("Git worktree %s is not configured for team new; add it with %s", top, teamNewRootsAddHint(top))
 }

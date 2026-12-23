@@ -413,6 +413,9 @@ func teamNewConfirmationPrompt(input *teamNewInput) string {
 
 func askTeamNewDefaults(input *teamNewInput, stdout io.Writer, configured []board.TeamRepository, repository board.TeamRepository) (teamDefaults, error) {
 	leadModel := board.MergedNewTeamLeadModel(configured, repository)
+	if leadModel == "" {
+		leadModel = repository.LeadModel()
+	}
 	lead := repository.Harness + ":" + leadModel
 	coderModel := leadModel
 	if len(repository.DefaultCoders) != 0 {
