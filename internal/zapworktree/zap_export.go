@@ -699,7 +699,7 @@ func zapReportOmissions(ctx context.Context, repoRoot, common string, worktrees 
 		if err != nil {
 			return nil, err
 		}
-		for name := range strings.SplitSeq(string(untracked.Bytes()), "\x00") {
+		for name := range strings.SplitSeq(untracked.String(), "\x00") {
 			if zapHostLocalProjectConfig(name) {
 				add("%s: untracked host-local %s does not move", entry.Path, name)
 			}
