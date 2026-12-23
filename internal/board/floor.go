@@ -546,7 +546,8 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 		st.eligibleArrived = eligibleArrived
 	}
 	freshMail := a.Counted && eligibleCount > 0 && oldestEligible < cfg.StaleAfter && !staleActivity
-	if !a.ValidHandle || !st.Wake.Live && !ownsWork && !recent && !freshMail && !dialogHoldsSeat(a.Dialog) && (a.Doorbell == nil || a.Doorbell.State != "no_wake") {
+	processGone := !st.Wake.Live && a.Doorbell != nil && a.Doorbell.ProcessGone
+	if !a.ValidHandle || !processGone && !st.Wake.Live && !ownsWork && !recent && !freshMail && !dialogHoldsSeat(a.Dialog) && (a.Doorbell == nil || a.Doorbell.State != "no_wake") {
 		st.State = stationDormant
 		return st
 	}
@@ -582,6 +583,10 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 	mayBeOff := !st.Wake.Live && !evidenceRecent && !startRecent(a, cfg, now)
 	unread := unreadLine(eligibleCount, oldestEligible, passiveCount)
 	switch {
+	case processGone && a.Counted && (eligibleCount == 0 || known):
+		// Positive launch and process evidence outranks recent usage, the
+		// fixed start, and mail. Unknown keeps its existing precedence.
+		st.State, st.StateWhy = StationOff, "The seat's process has ended."
 	case a.Counted && eligibleCount > 0 && oldestEligible > cfg.LivenessWindow && known && last.Before(eligibleArrived) && !mayBeOff:
 		// Old actionable mail can stall a seat only while some existing
 		// fact still places its process inside the liveness window.

@@ -18,7 +18,7 @@ func TestParseDoctorOpsReadsTheDialogObject(t *testing.T) {
 	data := []byte(`{"ops":{"agents":[
 		{"handle":"stuck","unread_count":0,"dialog":{"state":"open","opened_at":"2026-11-28T11:48:00Z","age_seconds":720,"harness":"claude","what":"Bash","prompt_id":"550e8400-e29b-41d4-a716-446655440000"}},
 		{"handle":"old","unread_count":0},
-		{"handle":"managed","unread_count":0,"doorbell":{"state":"no_wake","reason":"no wake lock"}}
+		{"handle":"managed","unread_count":0,"doorbell":{"state":"no_wake","reason":"no wake lock","process_gone":true}}
 	]}}`)
 	entries, _, err := parseDoctorOps("s1", data, observed)
 	if err != nil {
@@ -36,6 +36,9 @@ func TestParseDoctorOpsReadsTheDialogObject(t *testing.T) {
 	}
 	if entries[2].Doorbell == nil || entries[2].Doorbell.State != "no_wake" || entries[2].Doorbell.Reason != "no wake lock" {
 		t.Fatalf("doorbell = %+v", entries[2].Doorbell)
+	}
+	if !entries[2].Doorbell.ProcessGone {
+		t.Fatal("doorbell lost process-gone evidence")
 	}
 }
 

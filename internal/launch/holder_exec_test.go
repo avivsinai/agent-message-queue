@@ -6,9 +6,58 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 )
+
+// A live coop process with unverified identity is not proof of exit.
+func TestInspectManagedSeatExecHolderKeepsUnverifiedCoopProcessUnknown(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	base := t.TempDir()
+	root := filepath.Join(base, "collab")
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	rootID, err := fsq.StableTreeIdentity(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseID, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder.BootID = "incomparable-boot-id"
+	if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
+		Schema: 1, Harness: "codex", Holder: holder, StartUnix: time.Now().Unix(),
+		Root: root, BaseRoot: base, Session: "collab", Me: "coder", RootID: rootID, BaseRootID: baseID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	executable := filepath.Join(t.TempDir(), "tool")
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := NewExecutionTicket(ExecutionTicketRequest{
+		Handle: "coder", LaunchNonce: "11111111-1111-4111-8111-111111111111",
+		Mode: AdapterModeMint, Provider: CodexProvider, Backend: LauncherTMux, Profile: TmuxProfile().Identity(),
+		ProjectRoot: base, SessionRoot: root, Cwd: base,
+		ProviderExecutable: executable, AMQExecutable: executable, TargetArgv: []string{executable},
+		State: ExecutionAcknowledged, Reason: "acknowledged",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, observation := InspectManagedSeatExecHolder(ticket)
+	if observation.State != ManagedExecUnknown {
+		t.Fatalf("observation = %+v, want unknown for a live but unverified coop process", observation)
+	}
+}
 
 func TestLiveSeatHolderTicketProcesses(t *testing.T) {
 	live, err := HolderOf(os.Getpid())

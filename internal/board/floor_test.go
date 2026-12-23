@@ -177,6 +177,70 @@ func TestStationStates(t *testing.T) {
 	}
 }
 
+// A stopped managed seat must not look alive from its recent usage, start,
+// or mail. Process-gone evidence arrives through the released doctor JSON
+// boundary; older readers ignore it and keep the old state.
+func TestStationProcessGone(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	base := RosterAgent{RosterEntry: RosterEntry{
+		Session: "s1", Handle: "worker", ValidHandle: true, Counted: true,
+		StartedAt: now.Add(-2 * time.Minute),
+	}}
+	withGoneEvidence := func(a RosterAgent) RosterAgent {
+		t.Helper()
+		var doorbell SeatDoorbell
+		if err := json.Unmarshal([]byte(`{"state":"not_running","process_gone":true}`), &doorbell); err != nil {
+			t.Fatal(err)
+		}
+		a.Doorbell = &doorbell
+		return a
+	}
+	recentUsage := withGoneEvidence(base)
+	recentUsage.Usage = []Usage{{Window: usage.Window5h, AsOf: now.Add(-5 * time.Minute)}}
+	stalledMail := withGoneEvidence(base)
+	stalledMail.UnreadCount, stalledMail.EligibleCount = 1, 1
+	stalledMail.OldestUnreadAt = now.Add(-2 * time.Hour)
+	stalledMail.OldestEligibleUnreadAt = stalledMail.OldestUnreadAt
+	stalledMail.LastReadAt = now.Add(-3 * time.Hour)
+	freshMail := withGoneEvidence(base)
+	freshMail.UnreadCount, freshMail.EligibleCount = 1, 1
+	freshMail.OldestUnreadAt = now.Add(-5 * time.Minute)
+	freshMail.OldestEligibleUnreadAt = freshMail.OldestUnreadAt
+	freshMail.LastReadAt = now.Add(-10 * time.Minute)
+	live := recentUsage
+	live.PresenceSource = "notifier_live"
+	unverifiedCoop := base
+	unverifiedCoop.Doorbell = &SeatDoorbell{State: "unknown", Reason: "process start time unavailable"}
+	noRecentFacts := withGoneEvidence(base)
+	noRecentFacts.StartedAt = time.Time{}
+	for _, tc := range []struct {
+		name  string
+		seat  RosterAgent
+		owns  bool
+		state StationState
+	}{
+		{"exited seat with recent usage", recentUsage, true, StationOff},
+		{"seat that exited at once after launch", withGoneEvidence(base), true, StationOff},
+		{"exited seat with stalled mail", stalledMail, true, StationOff},
+		{"exited seat with fresh mail", freshMail, true, StationOff},
+		{"exited seat with no recent facts is not dormant", noRecentFacts, false, StationOff},
+		{"live wake keeps recent usage working", live, true, StationWorking},
+		{"live but unverified coop seat stays unmeasured", unverifiedCoop, true, StationNotMeasured},
+		{"no process evidence keeps recent start unmeasured", base, true, StationNotMeasured},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newStation(&Model{}, tc.seat, tc.owns, now, cfg, now)
+			if st.State != tc.state {
+				t.Fatalf("state = %q (%s), want %q", st.State, st.StateWhy, tc.state)
+			}
+			if tc.state == StationOff && st.StateWhy != "The seat's process has ended." {
+				t.Fatalf("reason = %q", st.StateWhy)
+			}
+		})
+	}
+}
+
 // Observed 2026-11-01: the account claude:~/.claude reported its 7-day limit
 // reached with worker session1/claude, and the published roster showed no
 // limit on that worker, because the projection restored the usage view but

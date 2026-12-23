@@ -23,8 +23,9 @@ func managedDoorbellRemedyFor(handle string) string {
 // managedDoorbell reports only whether a running managed seat has a doorbell.
 // It is deliberately separate from recovery's exact wake-owner validation.
 type managedDoorbell struct {
-	State  string `json:"state"`
-	Reason string `json:"reason,omitempty"`
+	State       string `json:"state"`
+	Reason      string `json:"reason,omitempty"`
+	ProcessGone bool   `json:"process_gone,omitempty"`
 }
 
 func inspectManagedSeatDoorbell(root *fsq.DeliveryRoot, handle string) *managedDoorbell {
@@ -43,18 +44,19 @@ func inspectManagedSeatDoorbell(root *fsq.DeliveryRoot, handle string) *managedD
 }
 
 func inspectManagedTicketDoorbell(ticket launch.ExecutionTicket) managedDoorbell {
+	_, observation := inspectManagedSeatExecHolder(ticket)
+	processGone := managedSeatProcessGone(ticket, observation)
 	executed := ticket.State == launch.ExecutionAcknowledged ||
 		ticket.State == launch.ExecutionSpawnAttempted && ticket.Mode == launch.AdapterModeCapture && !ticket.PreSpawnAcquire
 	if !executed {
-		return managedDoorbell{State: doorbellNotRunning, Reason: "the harness has not started"}
+		return managedDoorbell{State: doorbellNotRunning, Reason: "the harness has not started", ProcessGone: processGone}
 	}
-	_, observation := inspectManagedSeatExecHolder(ticket)
 	switch observation.State {
 	case managedExecLive:
 	case managedExecNotRunning:
-		return managedDoorbell{State: doorbellNotRunning, Reason: observation.Reason}
+		return managedDoorbell{State: doorbellNotRunning, Reason: observation.Reason, ProcessGone: processGone}
 	default:
-		return managedDoorbell{State: doorbellUnknown, Reason: observation.Reason}
+		return managedDoorbell{State: doorbellUnknown, Reason: observation.Reason, ProcessGone: processGone}
 	}
 	if launch.CanonicalExecutionOptions(ticket.Execution).WakeMode != "enabled" {
 		return managedDoorbell{State: doorbellNotApplicable, Reason: "wake is disabled"}
@@ -73,4 +75,26 @@ func inspectManagedTicketDoorbell(ticket launch.ExecutionTicket) managedDoorbell
 		wakeObservation.Reason = fmt.Sprintf("wake lock is %s", wakeObservation.Status)
 	}
 	return managedDoorbell{State: doorbellUnknown, Reason: wakeObservation.Reason}
+}
+
+// managedSeatProcessGone requires positive exit evidence. A live or
+// unverified process, including a current coop-exec fallback, fails closed.
+func managedSeatProcessGone(ticket launch.ExecutionTicket, observation managedExecObservation) bool {
+	state, _ := ticket.SeatProcessState()
+	if observation.State == managedExecLive || state == launch.LeaseValid || state == launch.LeaseUnverified {
+		return false
+	}
+	if state == launch.LeaseStale {
+		return observation.State == managedExecNotRunning
+	}
+	if ticket.Reason != "spawn_failed" {
+		return false
+	}
+	if observation.State == managedExecNotRunning {
+		return true
+	}
+	// With no recorded process, a terminal spawn failure proves gone only
+	// when this backend has no default-tmux coop-exec fallback left unread.
+	return state == launch.LeaseMissing && observation.State == managedExecUnknown &&
+		(ticket.Backend != launch.LauncherTMux || ticket.RecoverExitedSeat)
 }

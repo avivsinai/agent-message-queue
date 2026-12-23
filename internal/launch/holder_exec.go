@@ -101,9 +101,12 @@ func defaultTmuxExecHolder(ticket ExecutionTicket) (HolderIdentity, ManagedExecO
 		if rec.Me != ticket.Handle || !fsq.SamePersistedTreeIdentity(rootID, rec.RootID) {
 			continue
 		}
-		if observation := inspectManagedExecHolder(rec.Holder); observation.State == ManagedExecLive {
-			return rec.Holder, observation
+		observation := inspectManagedExecHolder(rec.Holder)
+		if observation.State == ManagedExecNotRunning {
+			continue
 		}
+		// A matching live but unverified process is unknown, not gone.
+		return rec.Holder, observation
 	}
 	return HolderIdentity{}, ManagedExecObservation{State: ManagedExecNotRunning, Reason: fmt.Sprintf("seat %s has no verified live exec identity", ticket.Handle)}
 }

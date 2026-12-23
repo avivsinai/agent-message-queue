@@ -245,6 +245,9 @@ func (c Coverage) Partial() bool {
 type SeatDoorbell struct {
 	State  string `json:"state"`
 	Reason string `json:"reason,omitempty"`
+	// ProcessGone is exact launch-ticket and process evidence that the seat
+	// ended. Missing or unverified evidence never sets it.
+	ProcessGone bool `json:"process_gone,omitempty"`
 }
 
 // RosterEntry is one AMQ mailbox, keyed by (session, handle).

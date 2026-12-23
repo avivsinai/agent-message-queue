@@ -108,6 +108,61 @@ func TestInspectManagedSeatDoorbell(t *testing.T) {
 	assertState(doorbellUnknown)
 }
 
+// Regression: a stopped seat needs its launch ticket and real process state
+// to publish process-gone evidence through doctor JSON.
+func TestManagedSeatProcessGone(t *testing.T) {
+	root := secureTempDirForTest(t)
+	self, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned := openDoorbellTestRoot(t, root)
+	for _, tc := range []struct {
+		name   string
+		mutate func(*launch.ExecutionTicket)
+		want   bool
+	}{
+		{name: "live process", want: false},
+		{name: "exited process", mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
+		}, want: true},
+		{name: "spawn failed without a process", mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.State = launch.ExecutionPending
+			ticket.Reason = "spawn_failed"
+			ticket.TmuxPane = nil
+			ticket.RecoverExitedSeat = true
+		}, want: true},
+		{name: "pending launch with a live process", mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.State = launch.ExecutionPending
+		}, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ticket := doorbellTicketForTest(t, root, self)
+			if tc.mutate != nil {
+				tc.mutate(&ticket)
+			}
+			writeDoorbellTicket(t, pinned, ticket)
+			got := inspectManagedSeatDoorbell(pinned, "coder")
+			if got == nil {
+				t.Fatal("doorbell is nil")
+			}
+			data, err := json.Marshal(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields struct {
+				ProcessGone bool `json:"process_gone"`
+			}
+			if err := json.Unmarshal(data, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if fields.ProcessGone != tc.want {
+				t.Fatalf("doorbell JSON = %s, process_gone = %t, want %t", data, fields.ProcessGone, tc.want)
+			}
+		})
+	}
+}
+
 func openDoorbellTestRoot(t *testing.T, root string) *fsq.DeliveryRoot {
 	t.Helper()
 	if err := fsq.EnsureRootDirs(root); err != nil {
