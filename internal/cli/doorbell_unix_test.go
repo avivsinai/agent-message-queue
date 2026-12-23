@@ -141,6 +141,8 @@ func TestManagedSeatProcessGone(t *testing.T) {
 		}, want: true},
 		// Review finding: capture argv failure stays pending for another attempt.
 		{name: "pending spawn failed without a process", mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.Mode = launch.AdapterModeCapture
+			ticket.Backend, ticket.Profile = "", ""
 			ticket.State = launch.ExecutionPending
 			ticket.Reason = "spawn_failed"
 			ticket.TmuxPane = nil
