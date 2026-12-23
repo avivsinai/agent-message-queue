@@ -12,9 +12,8 @@ import (
 )
 
 // InspectClosedResidue checks the host-local records left after the last
-// managed seat closed. It proves only that those records are settled; callers
-// must separately check for live queue writers. Active launch state never
-// qualifies, including state whose recorded process has since exited.
+// managed seat closed. It proves that launch ownership and execution are
+// settled; retained evidence and index records never travel with the queue.
 func InspectClosedResidue(root *fsq.DeliveryRoot) error {
 	if root == nil {
 		return errors.New("missing pinned session root")
@@ -48,7 +47,7 @@ func InspectClosedResidue(root *fsq.DeliveryRoot) error {
 			return err
 		}
 	}
-	for _, dir := range []string{conversationDir, executionDirectory, filepath.Join(bindingDirectory, handleLockDir), evidenceDirectory} {
+	for _, dir := range []string{conversationDir, executionDirectory, filepath.Join(bindingDirectory, handleLockDir)} {
 		entries, err := root.ReadDir(dir)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -57,25 +56,12 @@ func InspectClosedResidue(root *fsq.DeliveryRoot) error {
 			return err
 		}
 		for _, entry := range entries {
-			if entry.Type()&os.ModeSymlink != 0 {
-				return fmt.Errorf("launch residue must not be a symlink: %s/%s", dir, entry.Name())
+			if entry.Type()&os.ModeSymlink != 0 || entry.IsDir() {
+				return fmt.Errorf("unexpected launch residue %s/%s", dir, entry.Name())
 			}
-			if entry.IsDir() {
-				if dir == evidenceDirectory && entry.Name() == "by-handle" {
-					if err := inspectClosedEvidenceHandles(root); err != nil {
-						return err
-					}
-					continue
-				}
-				return fmt.Errorf("unexpected directory in %s: %s", dir, entry.Name())
-			}
-			if dir == evidenceDirectory {
-				id, ok := strings.CutSuffix(entry.Name(), ".json")
-				if !ok {
-					return fmt.Errorf("unexpected evidence record %s", entry.Name())
-				}
-				if _, _, err := ReadEvidence(root, "sha256:"+id); err != nil {
-					return fmt.Errorf("%s/%s: %w", dir, entry.Name(), err)
+			if strings.HasPrefix(entry.Name(), ".") {
+				if err := closedRegularFile(root, filepath.Join(dir, entry.Name())); err != nil {
+					return err
 				}
 				continue
 			}
@@ -88,15 +74,7 @@ func InspectClosedResidue(root *fsq.DeliveryRoot) error {
 				return fmt.Errorf("unexpected launch residue %s/%s", dir, entry.Name())
 			}
 			if lock {
-				file, info, err := root.OpenRegularNoFollow(filepath.Join(dir, entry.Name()))
-				if err != nil {
-					return err
-				}
-				if info.Size() != 0 {
-					_ = file.Close()
-					return fmt.Errorf("launch handle lock %s is not empty", handle)
-				}
-				if err := file.Close(); err != nil {
+				if err := emptyRetainedFile(root, filepath.Join(dir, entry.Name())); err != nil {
 					return err
 				}
 				continue
@@ -123,38 +101,33 @@ func InspectClosedResidue(root *fsq.DeliveryRoot) error {
 	return inspectClosedLaunchFiles(root)
 }
 
-func inspectClosedEvidenceHandles(root *fsq.DeliveryRoot) error {
-	dir := filepath.Join(evidenceDirectory, "by-handle")
+// inspectClosedEvidenceTree accepts retained evidence without understanding
+// its schema. The launch lease is already proven settled by the caller, so a
+// leading dot marks an unpublished temporary file at any depth.
+func inspectClosedEvidenceTree(root *fsq.DeliveryRoot, dir string) error {
 	entries, err := root.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || fsq.ValidateHandle(entry.Name()) != nil {
-			return fmt.Errorf("unexpected evidence index %s/%s", dir, entry.Name())
+		if entry.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("launch evidence must not be a symlink: %s/%s", dir, entry.Name())
 		}
-		names, err := root.ReadDir(filepath.Join(dir, entry.Name()))
-		if err != nil {
+		path := filepath.Join(dir, entry.Name())
+		if entry.IsDir() {
+			if strings.HasPrefix(entry.Name(), ".") {
+				return fmt.Errorf("unexpected evidence directory %s", path)
+			}
+			if err := inspectClosedEvidenceTree(root, path); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := closedRegularFile(root, path); err != nil {
 			return err
-		}
-		for _, name := range names {
-			if name.IsDir() || name.Type()&os.ModeSymlink != 0 {
-				return fmt.Errorf("unexpected evidence index %s/%s/%s", dir, entry.Name(), name.Name())
-			}
-			if name.Name() != ".complete" && !validDigest("sha256:"+name.Name()) {
-				return fmt.Errorf("unexpected evidence index %s/%s/%s", dir, entry.Name(), name.Name())
-			}
-			file, info, err := root.OpenRegularNoFollow(filepath.Join(dir, entry.Name(), name.Name()))
-			if err != nil {
-				return err
-			}
-			if info.Size() != 0 || info.Mode().Perm() != 0o600 || !fsq.SingleLink(info) {
-				_ = file.Close()
-				return fmt.Errorf("evidence index %s/%s is not an empty 0600 file", entry.Name(), name.Name())
-			}
-			if err := file.Close(); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
@@ -175,9 +148,19 @@ func inspectClosedLaunchFiles(root *fsq.DeliveryRoot) error {
 		}
 		if entry.IsDir() {
 			switch name {
-			case filepath.Base(conversationDir), filepath.Base(executionDirectory), handleLockDir, "evidence":
+			case filepath.Base(conversationDir), filepath.Base(executionDirectory), handleLockDir:
+			case "evidence":
+				if err := inspectClosedEvidenceTree(root, evidenceDirectory); err != nil {
+					return err
+				}
 			default:
 				return fmt.Errorf("unexpected launch directory %s/%s", bindingDirectory, name)
+			}
+			continue
+		}
+		if strings.HasPrefix(name, ".") {
+			if err := closedRegularFile(root, filepath.Join(bindingDirectory, name)); err != nil {
+				return err
 			}
 			continue
 		}
@@ -220,6 +203,17 @@ func inspectClosedLaunchFiles(root *fsq.DeliveryRoot) error {
 		if _, err := root.Lstat(filepath.Join(bindingDirectory, name)); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func closedRegularFile(root *fsq.DeliveryRoot, path string) error {
+	info, err := root.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || !fsq.SingleLink(info) {
+		return fmt.Errorf("launch residue %s is not a single-link regular file", path)
 	}
 	return nil
 }
