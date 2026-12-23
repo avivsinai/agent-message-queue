@@ -695,7 +695,7 @@ func zapReportOmissions(ctx context.Context, repoRoot, common string, worktrees 
 		for _, root := range amqRoots {
 			add("%s: AMQ root %s does not move", entry.Path, root)
 		}
-		untracked, err := runZapGit(ctx, wtPath, "ls-files", "--others", "-z")
+		untracked, err := runZapGit(ctx, wtPath, "ls-files", "--others", "-z", "--", ".amqrc", ".amq/launch.json")
 		if err != nil {
 			return nil, err
 		}
@@ -709,9 +709,9 @@ func zapReportOmissions(ctx context.Context, repoRoot, common string, worktrees 
 			return nil, err
 		}
 		for _, path := range ignored {
-			// Suppress the ignored entry when the same path is already
-			// reported as an AMQ root.
-			if zapUnderAMQRoot(path, amqRoots) {
+			// Suppress a second entry when the same path is already
+			// reported as an AMQ root or untracked host-local config.
+			if zapUnderAMQRoot(path, amqRoots) || zapHostLocalProjectConfig(path) {
 				continue
 			}
 			add("%s: ignored path %s does not move", entry.Path, path)
