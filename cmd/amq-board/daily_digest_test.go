@@ -176,7 +176,6 @@ func TestDailyDigestRealSendDedupesAcrossRestart(t *testing.T) {
 func TestDailyDigestInfersCoordinatorAcrossSessions(t *testing.T) {
 	n, now, log := newDailyDigestTestNotifier(t, "source")
 	n.recipients = nil
-	n.env.Now = func() time.Time { return *now }
 	runner := n.env.Run.(execRunner)
 	hub := filepath.Join(n.store.BaseRoot, "operations")
 	cmd := exec.Command(runner.amqExe, "session", "create", "operations", "--root", n.store.BaseRoot)
@@ -219,8 +218,10 @@ func TestDailyDigestInfersCoordinatorAcrossSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	current := time.Now().UTC()
-	*now = time.Date(current.Year(), current.Month(), current.Day(), 12, 0, 0, 0, time.UTC)
+	// Publication uses the real clock; a fixed noon zone keeps the digest due on one local day.
+	wall := time.Now().UTC()
+	noon := time.FixedZone("test-noon", (12-wall.Hour())*3600)
+	*now = wall.In(noon)
 	published, err := n.store.CommitState(t.Context(), board.Acquisition{ProjectID: initial.ProjectID, Input: board.Input{Now: n.env.Now(), Results: []board.NamedResult{
 		{Name: "amq", Result: board.Result{Status: board.StatusOK, ObservedAt: n.env.Now(), AMQ: &board.AMQContext{Sessions: []board.SessionInfo{{Name: "source"}, {Name: "operations"}}}, Roster: []board.RosterEntry{{Session: "operations", Handle: "dispatch", Role: "coordinator", ValidHandle: true}}}},
 		{Name: "amq-history", Result: board.Result{Status: board.StatusOK, ObservedAt: n.env.Now()}},
@@ -232,14 +233,14 @@ func TestDailyDigestInfersCoordinatorAcrossSessions(t *testing.T) {
 	if err := n.store.WriteFreshness(published, publishedAt); err != nil {
 		t.Fatal(err)
 	}
-	*now = publishedAt.Add(time.Minute)
+	*now = publishedAt.Add(time.Minute).In(noon)
 	if observed := published.SourceObservedAt(n.store.Freshness()); !observed.Before(n.env.Now()) {
 		t.Fatalf("digest time %s does not follow source observation %s", n.env.Now(), observed)
 	}
 	runner.amqEnv = append(runner.amqEnv, "AM_ROOT="+digestOutboxRoot(n), "AM_ROOT_ID="+sourceID,
 		"AM_BASE_ROOT="+n.store.BaseRoot, "AM_BASE_ROOT_ID="+baseID, "AM_SESSION=source", "AM_ME=observer")
 	n.env.Run = runner
-	cfg := board.Config{DailyDigest: "00:00"}
+	cfg := board.Config{DailyDigest: "12:00"}
 	report := board.NotifyReport{Evaluated: true, State: published, Problems: []board.Problem{{Kind: board.ProblemPromiseOverdue, Text: "PROMISE OVERDUE demo-1 promise 1 due 06:00"}}}
 	n.after(t.Context(), cfg, report)
 	entries := digestOutbox(t, n)
@@ -283,7 +284,7 @@ func TestDailyDigestInfersCoordinatorAcrossSessions(t *testing.T) {
 	if err := n.store.WriteFreshness(replacement, replacement.PublishedAt); err != nil {
 		t.Fatal(err)
 	}
-	*now = replacement.PublishedAt.Add(time.Minute)
+	*now = replacement.PublishedAt.Add(time.Minute).In(noon)
 	report.State = replacement
 	restarted.sentDay = ""
 	restarted.after(t.Context(), cfg, report)
