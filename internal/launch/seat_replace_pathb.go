@@ -269,11 +269,8 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 
 	// Prove any previously recorded target seat processes are exited.
 	if hasPriorTicket {
-		for _, holder := range []*HolderIdentity{priorTicket.SeatExecHolder(), priorTicket.ProviderProcess} {
-			if holder == nil {
-				continue
-			}
-			state, why := InspectHolder(*holder)
+		for _, holder := range priorTicket.seatProcesses() {
+			state, why := InspectHolder(holder)
 			if state == LeaseStale {
 				continue
 			}
@@ -291,10 +288,6 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 			r.refuse("seat_ownership_unverified", fmt.Sprintf("seat %s process state could not be verified (%s)", req.Handle, why))
 			return r
 		}
-	}
-
-	if hasPriorTicket && !verifySeatExecutionProcessStale(&priorTicket, req.Handle, req.Stop, &r) {
-		return r
 	}
 
 	// Build fresh plan + verify session-scoped declaration trust before acquiring mutation locks.
@@ -1292,11 +1285,8 @@ func settleFailedPathBSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, jou
 		return r
 	}
 
-	for _, holder := range []*HolderIdentity{ticket.SeatExecHolder(), ticket.ProviderProcess} {
-		if holder == nil {
-			continue
-		}
-		if state, why := InspectHolder(*holder); state != LeaseStale {
+	for _, holder := range ticket.seatProcesses() {
+		if state, why := InspectHolder(holder); state != LeaseStale {
 			r.refuse("seat_live_or_unverified", fmt.Sprintf("target process for %s is not proven exited (%s)", op.Handle, why))
 			return r
 		}

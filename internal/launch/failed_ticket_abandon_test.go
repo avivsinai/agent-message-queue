@@ -71,6 +71,10 @@ func TestFailedProviderExecCanBeAbandoned(t *testing.T) {
 	if err != nil || ticket.State != ExecutionSpawnAttempted || ticket.Reason != "spawn_failed" {
 		t.Fatalf("reverted ticket = %+v, %v", ticket, err)
 	}
+	ticket.ExecutionProcess = stoppedExecutionProcessForTest(&ticket)
+	if err := writeExecutionTicketForTest(f.req.Root, ticket); err != nil {
+		t.Fatal(err)
+	}
 
 	plain := ReplaceSeat(f.req)
 	if plain.ExitCode != 6 || plain.Remedy == nil || !strings.Contains(*plain.Remedy, "--abandon-failed") {
@@ -492,6 +496,33 @@ func journalPresent(root *fsq.DeliveryRoot) bool {
 	return err == nil && present
 }
 
+// stoppedExecutionProcessForTest models the wrapper exiting after its test-side
+// acknowledgement while retaining the rest of its recorded process identity.
+func stoppedExecutionProcessForTest(ticket *ExecutionTicket) *HolderIdentity {
+	if ticket.ExecutionProcess == nil {
+		return nil
+	}
+	stopped := *ticket.ExecutionProcess
+	stopped.ProcessStart = "test-wrapper-exited"
+	return &stopped
+}
+
+func writeExecutionTicketForTest(root *fsq.DeliveryRoot, ticket ExecutionTicket) error {
+	lease, err := AcquireLease(root, ticket.LaunchNonce)
+	if err != nil {
+		return err
+	}
+	if err := lease.LockHandles(ticket.Handle); err != nil {
+		_ = lease.Release()
+		return err
+	}
+	if err := WriteExecutionTicket(root, lease, ticket); err != nil {
+		_ = lease.Release()
+		return err
+	}
+	return lease.Release()
+}
+
 func failProviderExecForTest(t *testing.T, root *fsq.DeliveryRoot, handle string, seatNonce ...string) {
 	t.Helper()
 	ticket, err := LoadExecutionTicket(root, handle)
@@ -517,6 +548,14 @@ func failProviderExecForTest(t *testing.T, root *fsq.DeliveryRoot, handle string
 		t.Fatal(err)
 	}
 	if err := RevertExecution(root, handle, ticket.LaunchNonce); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err = LoadExecutionTicket(root, handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.ExecutionProcess = stoppedExecutionProcessForTest(&ticket)
+	if err := writeExecutionTicketForTest(root, ticket); err != nil {
 		t.Fatal(err)
 	}
 	if len(seatNonce) > 0 && ticket.LaunchNonce != seatNonce[0] {

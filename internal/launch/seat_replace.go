@@ -711,11 +711,8 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		return r
 	}
 	if hasPriorTicket {
-		for _, holder := range []*HolderIdentity{priorTicket.SeatExecHolder(), priorTicket.ProviderProcess} {
-			if holder == nil {
-				continue
-			}
-			state, why := InspectHolder(*holder)
+		for _, holder := range priorTicket.seatProcesses() {
+			state, why := InspectHolder(holder)
 			if state == LeaseStale {
 				continue
 			}
@@ -967,12 +964,10 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 					return r
 				}
 			}
-			for _, holder := range []*HolderIdentity{priorTicket.SeatExecHolder(), priorTicket.ProviderProcess} {
-				if holder != nil {
-					if state, why := InspectHolder(*holder); state != LeaseStale {
-						r.refuse("stop_indeterminate", fmt.Sprintf("native stop for %s did not prove process exit (%s)", req.Handle, why))
-						return r
-					}
+			for _, holder := range priorTicket.seatProcesses() {
+				if state, why := InspectHolder(holder); state != LeaseStale {
+					r.refuse("stop_indeterminate", fmt.Sprintf("native stop for %s did not prove process exit (%s)", req.Handle, why))
+					return r
 				}
 			}
 		}
@@ -1472,11 +1467,8 @@ func executeAbandonFailed(req SeatReplaceRequest, tmuxBackend *TmuxBackend, base
 			return r
 		}
 	}
-	for _, holder := range []*HolderIdentity{ticket.SeatExecHolder(), ticket.ProviderProcess} {
-		if holder == nil {
-			continue
-		}
-		if state, why := InspectHolder(*holder); state != LeaseStale {
+	for _, holder := range ticket.seatProcesses() {
+		if state, why := InspectHolder(holder); state != LeaseStale {
 			r.refuse("seat_live_or_unverified", fmt.Sprintf("target process for %s is not proven exited (%s)", req.Handle, why))
 			return r
 		}
@@ -1827,11 +1819,8 @@ func resumeSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal, r
 			r.refuse("ticket_unverified", tErr.Error())
 			return r
 		} else if hasTicket {
-			for _, holder := range []*HolderIdentity{curTicket.SeatExecHolder(), curTicket.ProviderProcess} {
-				if holder == nil {
-					continue
-				}
-				if state, why := InspectHolder(*holder); state != LeaseStale {
+			for _, holder := range curTicket.seatProcesses() {
+				if state, why := InspectHolder(holder); state != LeaseStale {
 					r.refuse("seat_live_or_unverified", fmt.Sprintf("target process for %s is not proven exited (%s)", op.Handle, why))
 					return r
 				}
@@ -2458,8 +2447,8 @@ func verifyCallerOutsideBoundSeats(root *fsq.DeliveryRoot, binding BindingRecord
 		if err != nil || !ok {
 			continue
 		}
-		for _, holder := range []*HolderIdentity{ticket.SeatExecHolder(), ticket.ProviderProcess} {
-			if holder != nil && RunsUnderProcess(*holder) {
+		for _, holder := range ticket.seatProcesses() {
+			if RunsUnderProcess(holder) {
 				return fmt.Errorf("run amq launch seat from outside the target session (caller is inside seat %s)", h)
 			}
 		}

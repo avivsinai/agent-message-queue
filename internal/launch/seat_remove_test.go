@@ -257,6 +257,23 @@ func TestRemoveSeatHappyPathRetainedDeadAndAbsentPanes(t *testing.T) {
 	}
 }
 
+// koow: the common remove guard must include execution_process for non-tmux seats.
+func TestRemoveTicketHoldersChecksGhosttyExecutionProcess(t *testing.T) {
+	f := newRemoveSeatFixture(t, []string{"lead", "coder"}, "coder", true)
+	stale := HolderIdentity{PID: 2147483647, ProcessStart: "dead-start", BootID: f.holder.BootID, PIDNamespace: f.holder.PIDNamespace}
+	live := HolderIdentity{PID: 2147483645, ProcessStart: "sibling-start", BootID: f.holder.BootID, PIDNamespace: f.holder.PIDNamespace}
+	ticket := ExecutionTicket{GhosttySeat: &ghosttyExecution{Holder: &stale}, ProviderProcess: &stale, ExecutionProcess: &live}
+	var result SeatReplaceResult
+	if verifyRemoveTicketHoldersStale(&ticket, "coder", false, &result) || result.ExitCode != 6 || result.Reason != "seat_live_or_unverified" || result.Target.StopState != "still_running" {
+		t.Fatalf("live Ghostty execution process = %+v", result)
+	}
+	ticket.ExecutionProcess = &stale
+	result = SeatReplaceResult{}
+	if !verifyRemoveTicketHoldersStale(&ticket, "coder", false, &result) {
+		t.Fatalf("stale Ghostty execution process refused removal = %+v", result)
+	}
+}
+
 // koow: a launch without recover_exited_seats records only execution_process;
 // removing its absent pane must not discard that live seat's ticket.
 func TestRemoveSeatChecksExecutionProcessAfterPaneExits(t *testing.T) {

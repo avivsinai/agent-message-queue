@@ -159,6 +159,9 @@ func (f *rexRecoveryFixture) exit(t *testing.T, handle string) {
 		// A reused PID with another process start proves the holder exited.
 		if ticket.RexSeat != nil {
 			ticket.RexSeat.Holder.ProcessStart = "previous process start"
+			ticket.ExecutionProcess = ticket.RexSeat.Holder
+		} else if ticket.ExecutionProcess != nil {
+			ticket.ExecutionProcess = stoppedExecutionProcessForTest(ticket)
 		}
 	})
 }

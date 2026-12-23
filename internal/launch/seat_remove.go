@@ -240,7 +240,7 @@ func RemoveSeat(req SeatRemoveRequest) SeatReplaceResult {
 			r.refuse("ticket_acquisition_in_progress", fmt.Sprintf("codex pre-spawn acquisition for %s is not acknowledged; resolve it before removing", req.Handle))
 			return r
 		}
-		if !verifyRemoveTmuxTicketHoldersStale(&priorTicket, req.Handle, req.Stop, &r) {
+		if !verifyRemoveTicketHoldersStale(&priorTicket, req.Handle, req.Stop, &r) {
 			return r
 		}
 		pt := priorTicket
@@ -671,7 +671,7 @@ func recoverRemoveSeatOp(req SeatRemoveRequest, journal LaunchJournal, r SeatRep
 			r.refuse("ticket_changed", err.Error())
 			return r
 		}
-		if !verifyRemoveTmuxTicketHoldersStale(op.PriorTicket, op.Handle, req.Stop, &r) {
+		if !verifyRemoveTicketHoldersStale(op.PriorTicket, op.Handle, req.Stop, &r) {
 			return r
 		}
 		r.Target.StopSeam = "none"
@@ -717,7 +717,7 @@ func recoverRemoveSeatOp(req SeatRemoveRequest, journal LaunchJournal, r SeatRep
 		r.refuse("ticket_changed", err.Error())
 		return r
 	}
-	if !verifyRemoveTmuxTicketHoldersStale(op.PriorTicket, op.Handle, req.Stop, &r) {
+	if !verifyRemoveTicketHoldersStale(op.PriorTicket, op.Handle, req.Stop, &r) {
 		return r
 	}
 	r.Target.StopSeam = "none"
@@ -873,7 +873,7 @@ func finalizeRemoveSeatUnderLease(req SeatRemoveRequest, tmuxBackend *TmuxBacken
 			r.refuse(reason, dErr.Error())
 			return r
 		}
-		if !verifyRemoveTmuxTicketHoldersStale(op.PriorTicket, op.Handle, req.Stop, &r) {
+		if !verifyRemoveTicketHoldersStale(op.PriorTicket, op.Handle, req.Stop, &r) {
 			return r
 		}
 		if req.Stop && stopPlan != nil {
@@ -923,19 +923,12 @@ func finalizeRemoveSeatUnderLease(req SeatRemoveRequest, tmuxBackend *TmuxBacken
 	return commitRemoveSeatUnderLease(req, lease, journal, cand, op.PriorTicket, r)
 }
 
-func verifyRemoveTmuxTicketHoldersStale(priorTicket *ExecutionTicket, handle string, stop bool, r *SeatReplaceResult) bool {
-	return verifySeatExecutionProcessStale(priorTicket, handle, stop, r) && verifyRemoveTicketHoldersStale(priorTicket, handle, stop, r)
-}
-
 func verifyRemoveTicketHoldersStale(priorTicket *ExecutionTicket, handle string, stop bool, r *SeatReplaceResult) bool {
 	if priorTicket == nil {
 		return true
 	}
-	for _, holder := range []*HolderIdentity{priorTicket.SeatExecHolder(), priorTicket.ProviderProcess} {
-		if holder == nil {
-			continue
-		}
-		state, why := InspectHolder(*holder)
+	for _, holder := range priorTicket.seatProcesses() {
+		state, why := InspectHolder(holder)
 		if state == LeaseStale {
 			continue
 		}

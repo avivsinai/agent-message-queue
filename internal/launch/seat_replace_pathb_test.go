@@ -881,6 +881,14 @@ func TestReplaceSeatPathBCrashRecoveryMatrix(t *testing.T) {
 					if err := RevertExecution(f.req.Root, "coder", ticket.LaunchNonce); err != nil {
 						t.Fatal(err)
 					}
+					ticket, err = LoadExecutionTicket(f.req.Root, "coder")
+					if err != nil {
+						t.Fatal(err)
+					}
+					ticket.ExecutionProcess = stoppedExecutionProcessForTest(&ticket)
+					if err := writeExecutionTicketForTest(f.req.Root, ticket); err != nil {
+						t.Fatal(err)
+					}
 				}
 
 				if abandoned {

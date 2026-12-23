@@ -43,6 +43,7 @@ func newGhosttySeatFixture(t *testing.T, handles []string, target string, paneAb
 		editGhosttyTicket(t, base.request.Root, h, func(ticket *ExecutionTicket) {
 			if ticket.GhosttySeat != nil && ticket.GhosttySeat.Holder != nil {
 				ticket.GhosttySeat.Holder.ProcessStart = "other-seat-start"
+				ticket.ExecutionProcess = ticket.GhosttySeat.Holder
 			}
 		})
 	}
@@ -588,6 +589,7 @@ func TestGhosttyReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 		editGhosttyTicket(t, f.replace.Root, "coder", func(ticket *ExecutionTicket) {
 			if ticket.GhosttySeat != nil && ticket.GhosttySeat.Holder != nil {
 				ticket.GhosttySeat.Holder.ProcessStart = "other-seat-start"
+				ticket.ExecutionProcess = ticket.GhosttySeat.Holder
 			}
 		})
 		abandon := f.replace
@@ -624,6 +626,7 @@ func TestGhosttyReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 		editGhosttyTicket(t, f.replace.Root, "coder", func(ticket *ExecutionTicket) {
 			if ticket.GhosttySeat != nil && ticket.GhosttySeat.Holder != nil {
 				ticket.GhosttySeat.Holder.ProcessStart = "other-seat-start"
+				ticket.ExecutionProcess = ticket.GhosttySeat.Holder
 			}
 		})
 		dry := f.replace
@@ -745,6 +748,7 @@ func TestGhosttyReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 			f.base.acknowledge(t, j.SeatOp.Handle)
 			editGhosttyTicket(t, f.replace.Root, j.SeatOp.Handle, func(ticket *ExecutionTicket) {
 				ticket.GhosttySeat.Holder.ProcessStart = "exited-after-ack"
+				ticket.ExecutionProcess = ticket.GhosttySeat.Holder
 			})
 		}
 		res := ReplaceSeat(f.replace)
