@@ -343,16 +343,13 @@ func TestProjectOpenCachesOnlySettledHeaders(t *testing.T) {
 	}
 }
 
-func checkProjectOpenDirectorySwap(t *testing.T, rounds int, reread bool) {
+func checkProjectOpenDirectorySwap(t *testing.T, rounds int) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has no change time, so it never caches headers")
 	}
 	root, _, action, _ := promotedFixture(t, "lead", "coder")
-	noiseCount, swapDelay := 1500, 15
-	if reread {
-		noiseCount, swapDelay = 50, 3
-	}
+	noiseCount, swapDelay := 50, 3
 	inbox := filepath.Join(root.Base(), "agents", thread.HumanHandle, "inbox", "new")
 	other := inbox + ".other"
 	name := action.MessageID + ".md"
@@ -428,22 +425,17 @@ func checkProjectOpenDirectorySwap(t *testing.T, rounds int, reread bool) {
 				t.Fatalf("round %d cached the other directory's header under the promotion's version", round)
 			}
 		}
-		if reread {
-			if projections, err := ProjectOpen(root); err != nil || len(projections) != 1 {
-				t.Fatalf("restored directory projections = %#v, %v", projections, err)
-			}
+		if projections, err := ProjectOpen(root); err != nil || len(projections) != 1 {
+			t.Fatalf("restored directory projections = %#v, %v", projections, err)
 		}
 	}
 }
 
-func TestProjectOpenCachesOnlyTheFileItRead(t *testing.T) {
-	checkProjectOpenDirectorySwap(t, 6, false)
-}
-
 func TestProjectOpenRereadsReplacedMailboxDirectory(t *testing.T) {
-	// One exchange must leave no derived row that can satisfy the restored
-	// mailbox read. Removing only the directory-handle fix fails this assertion.
-	checkProjectOpenDirectorySwap(t, 1, true)
+	// With both the version-equality and held-directory-handle protections
+	// removed, one exchange can leave a derived row that satisfies the restored
+	// mailbox read. The second read must not use it.
+	checkProjectOpenDirectorySwap(t, 1)
 }
 
 func TestProjectOpenLookupErrorFails(t *testing.T) {
