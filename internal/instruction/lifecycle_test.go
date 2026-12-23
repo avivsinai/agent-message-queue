@@ -343,13 +343,14 @@ func TestProjectOpenCachesOnlySettledHeaders(t *testing.T) {
 	}
 }
 
-func checkProjectOpenDirectorySwap(t *testing.T, rounds int) {
-	t.Helper()
+func TestProjectOpenRereadsReplacedMailboxDirectory(t *testing.T) {
+	// With both the version-equality and held-directory-handle protections
+	// removed, one exchange can leave a derived row that satisfies the restored
+	// mailbox read. The second read must not use it.
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has no change time, so it never caches headers")
 	}
 	root, _, action, _ := promotedFixture(t, "lead", "coder")
-	noiseCount, swapDelay := 50, 3
 	inbox := filepath.Join(root.Base(), "agents", thread.HumanHandle, "inbox", "new")
 	other := inbox + ".other"
 	name := action.MessageID + ".md"
@@ -366,8 +367,8 @@ func checkProjectOpenDirectorySwap(t *testing.T, rounds int) {
 	if err := os.WriteFile(filepath.Join(other, name), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Noise in both directories keeps each scan long enough to race.
-	for i := range noiseCount {
+	// Noise in both directories keeps the scan long enough to race.
+	for i := range 50 {
 		noise := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: fmt.Sprintf("noise-%04d", i), From: "lead",
 			To: []string{thread.HumanHandle}, Thread: "noise", Kind: format.KindStatus, Created: "2026-01-02T00:00:00Z"}, Body: "n\n"}
 		data, err := noise.Marshal()
@@ -387,55 +388,46 @@ func checkProjectOpenDirectorySwap(t *testing.T, rounds int) {
 		t.Fatal(err)
 	}
 	key := filepath.Join(string(fsq.MailboxInboxNew), name)
-	for round := range rounds {
-		// A new change time makes the promotion a cache miss; it settles before the scan.
-		if err := os.Chtimes(promotion, real.ModTime(), real.ModTime()); err != nil {
+	// A new change time makes the promotion a cache miss; it settles before the scan.
+	if err := os.Chtimes(promotion, real.ModTime(), real.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
+	// Unsettled noise is read on every scan; the promotion is settled.
+	now := time.Now()
+	for i := range 50 {
+		if err := os.Chtimes(filepath.Join(inbox, fmt.Sprintf("noise-%04d.md", i)), now, now); err != nil {
 			t.Fatal(err)
-		}
-		time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
-		// Unsettled noise is read on every scan; the promotion is settled.
-		now := time.Now()
-		for i := range noiseCount {
-			if err := os.Chtimes(filepath.Join(inbox, fmt.Sprintf("noise-%04d.md", i)), now, now); err != nil {
-				t.Fatal(err)
-			}
-		}
-		done := make(chan error, 1)
-		go func() {
-			time.Sleep(time.Duration((round+1)*swapDelay) * time.Millisecond)
-			done <- swapDirectories(inbox, other)
-		}()
-		_, _ = ProjectOpen(root)
-		if err := <-done; errors.Is(err, errors.ErrUnsupported) {
-			t.Skip("no atomic directory exchange on this platform")
-		} else if err != nil {
-			t.Fatal(err)
-		}
-		if current, err := os.Lstat(promotion); err != nil || !os.SameFile(current, real) {
-			if err := swapDirectories(inbox, other); err != nil {
-				t.Fatal(err)
-			}
-		}
-		version, stable, err := fsq.LstatVersion(promotion, time.Now())
-		if err != nil || !stable {
-			t.Fatalf("promotion version = %v, %v", stable, err)
-		}
-		if entry, cached := loadInstructionHeaderCache(root).Entries[key]; cached && !entry.Lifecycle {
-			if previous, complete := fsq.FileVersionFromFields(entry.File); complete && previous == version {
-				t.Fatalf("round %d cached the other directory's header under the promotion's version", round)
-			}
-		}
-		if projections, err := ProjectOpen(root); err != nil || len(projections) != 1 {
-			t.Fatalf("restored directory projections = %#v, %v", projections, err)
 		}
 	}
-}
-
-func TestProjectOpenRereadsReplacedMailboxDirectory(t *testing.T) {
-	// With both the version-equality and held-directory-handle protections
-	// removed, one exchange can leave a derived row that satisfies the restored
-	// mailbox read. The second read must not use it.
-	checkProjectOpenDirectorySwap(t, 1)
+	done := make(chan error, 1)
+	go func() {
+		time.Sleep(3 * time.Millisecond)
+		done <- swapDirectories(inbox, other)
+	}()
+	_, _ = ProjectOpen(root)
+	if err := <-done; errors.Is(err, errors.ErrUnsupported) {
+		t.Skip("no atomic directory exchange on this platform")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	if current, err := os.Lstat(promotion); err != nil || !os.SameFile(current, real) {
+		if err := swapDirectories(inbox, other); err != nil {
+			t.Fatal(err)
+		}
+	}
+	version, stable, err := fsq.LstatVersion(promotion, time.Now())
+	if err != nil || !stable {
+		t.Fatalf("promotion version = %v, %v", stable, err)
+	}
+	if entry, cached := loadInstructionHeaderCache(root).Entries[key]; cached && !entry.Lifecycle {
+		if previous, complete := fsq.FileVersionFromFields(entry.File); complete && previous == version {
+			t.Fatal("cached the other directory's header under the promotion's version")
+		}
+	}
+	if projections, err := ProjectOpen(root); err != nil || len(projections) != 1 {
+		t.Fatalf("restored directory projections = %#v, %v", projections, err)
+	}
 }
 
 func TestProjectOpenLookupErrorFails(t *testing.T) {
