@@ -278,7 +278,7 @@ type index struct {
 	seal                 SourceSeal
 	ackedSeal            string
 	ackedGrant           string
-	ackedEpoch           int
+	ackedEpoch           uint64
 	lastPeer, lastRemote string
 	acked                bool
 	fenced               bool

@@ -2,6 +2,7 @@ package zaptx
 
 import (
 	"errors"
+	"fmt"
 	"os"
 
 	"path/filepath"
