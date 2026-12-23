@@ -723,14 +723,14 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 				}
 				r.Target.StopSeam = "none"
 				r.Target.StopState = "still_running"
-				r.refuse(reason, fmt.Sprintf("seat %s process is still live (%s); exit it gracefully before replacing", req.Handle, why))
+				r.refuse(reason, fmt.Sprintf("seat %s pid %d process is still live (%s); exit it gracefully before replacing", req.Handle, holder.PID, why))
 				return r
 			}
 			if state == LeaseValid {
 				continue
 			}
 			r.Target.StopState = "unknown"
-			r.refuse("seat_ownership_unverified", fmt.Sprintf("seat %s process state could not be verified (%s)", req.Handle, why))
+			r.refuse("seat_ownership_unverified", fmt.Sprintf("seat %s pid %d process state could not be verified (%s)", req.Handle, holder.PID, why))
 			return r
 		}
 		// Retained pane anchor must match the recorded prior ticket when present.
@@ -1469,7 +1469,7 @@ func executeAbandonFailed(req SeatReplaceRequest, tmuxBackend *TmuxBackend, base
 	}
 	for _, holder := range ticket.seatProcesses() {
 		if state, why := InspectHolder(holder); state != LeaseStale {
-			r.refuse("seat_live_or_unverified", fmt.Sprintf("target process for %s is not proven exited (%s)", req.Handle, why))
+			r.refuse("seat_live_or_unverified", fmt.Sprintf("target process for %s (pid %d) is not proven exited (%s)", req.Handle, holder.PID, why))
 			return r
 		}
 	}
@@ -1821,7 +1821,7 @@ func resumeSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal, r
 		} else if hasTicket {
 			for _, holder := range curTicket.seatProcesses() {
 				if state, why := InspectHolder(holder); state != LeaseStale {
-					r.refuse("seat_live_or_unverified", fmt.Sprintf("target process for %s is not proven exited (%s)", op.Handle, why))
+					r.refuse("seat_live_or_unverified", fmt.Sprintf("target process for %s (pid %d) is not proven exited (%s)", op.Handle, holder.PID, why))
 					return r
 				}
 			}

@@ -96,17 +96,7 @@ func TestPathBReplaceChecksExecutionProcessAfterPaneExits(t *testing.T) {
 	}
 	live := HolderIdentity{PID: f.siblingPID, ProcessStart: "sibling-start", BootID: f.holder.BootID, PIDNamespace: f.holder.PIDNamespace}
 	ticket.ExecutionProcess, ticket.TmuxPane = &live, nil
-	lease, err := AcquireLease(f.req.Root, ticket.LaunchNonce)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := lease.LockHandles("coder"); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeExecutionTicket(f.req.Root, lease, ticket, false); err != nil {
-		t.Fatal(err)
-	}
-	if err := lease.Release(); err != nil {
+	if err := writeExecutionTicketForTest(f.req.Root, ticket, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := ReplaceSeat(f.req); got.ExitCode != 6 || got.Reason != "seat_live_or_unverified" || got.Target.StopState != "still_running" || len(f.created) != 0 {
@@ -115,17 +105,7 @@ func TestPathBReplaceChecksExecutionProcessAfterPaneExits(t *testing.T) {
 
 	dead := HolderIdentity{PID: 2147483647, ProcessStart: "dead-start", BootID: f.holder.BootID, PIDNamespace: f.holder.PIDNamespace}
 	ticket.ExecutionProcess = &dead
-	lease, err = AcquireLease(f.req.Root, ticket.LaunchNonce)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := lease.LockHandles("coder"); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeExecutionTicket(f.req.Root, lease, ticket, false); err != nil {
-		t.Fatal(err)
-	}
-	if err := lease.Release(); err != nil {
+	if err := writeExecutionTicketForTest(f.req.Root, ticket, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := ReplaceSeat(f.req); got.ExitCode != 0 || got.Outcome != "replaced" || len(f.created) != 1 {
@@ -886,7 +866,7 @@ func TestReplaceSeatPathBCrashRecoveryMatrix(t *testing.T) {
 						t.Fatal(err)
 					}
 					ticket.ExecutionProcess = stoppedExecutionProcessForTest(&ticket)
-					if err := writeExecutionTicketForTest(f.req.Root, ticket); err != nil {
+					if err := writeExecutionTicketForTest(f.req.Root, ticket, true); err != nil {
 						t.Fatal(err)
 					}
 				}

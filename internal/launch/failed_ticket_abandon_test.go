@@ -72,7 +72,7 @@ func TestFailedProviderExecCanBeAbandoned(t *testing.T) {
 		t.Fatalf("reverted ticket = %+v, %v", ticket, err)
 	}
 	ticket.ExecutionProcess = stoppedExecutionProcessForTest(&ticket)
-	if err := writeExecutionTicketForTest(f.req.Root, ticket); err != nil {
+	if err := writeExecutionTicketForTest(f.req.Root, ticket, true); err != nil {
 		t.Fatal(err)
 	}
 
@@ -507,7 +507,7 @@ func stoppedExecutionProcessForTest(ticket *ExecutionTicket) *HolderIdentity {
 	return &stopped
 }
 
-func writeExecutionTicketForTest(root *fsq.DeliveryRoot, ticket ExecutionTicket) error {
+func writeExecutionTicketForTest(root *fsq.DeliveryRoot, ticket ExecutionTicket, preserveProgress bool) error {
 	lease, err := AcquireLease(root, ticket.LaunchNonce)
 	if err != nil {
 		return err
@@ -516,7 +516,7 @@ func writeExecutionTicketForTest(root *fsq.DeliveryRoot, ticket ExecutionTicket)
 		_ = lease.Release()
 		return err
 	}
-	if err := WriteExecutionTicket(root, lease, ticket); err != nil {
+	if err := writeExecutionTicket(root, lease, ticket, preserveProgress); err != nil {
 		_ = lease.Release()
 		return err
 	}
@@ -555,7 +555,7 @@ func failProviderExecForTest(t *testing.T, root *fsq.DeliveryRoot, handle string
 		t.Fatal(err)
 	}
 	ticket.ExecutionProcess = stoppedExecutionProcessForTest(&ticket)
-	if err := writeExecutionTicketForTest(root, ticket); err != nil {
+	if err := writeExecutionTicketForTest(root, ticket, true); err != nil {
 		t.Fatal(err)
 	}
 	if len(seatNonce) > 0 && ticket.LaunchNonce != seatNonce[0] {

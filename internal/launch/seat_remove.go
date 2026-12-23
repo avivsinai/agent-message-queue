@@ -939,11 +939,11 @@ func verifyRemoveTicketHoldersStale(priorTicket *ExecutionTicket, handle string,
 			}
 			r.Target.StopSeam = "none"
 			r.Target.StopState = "still_running"
-			r.refuse(reason, fmt.Sprintf("seat %s process is still live (%s); exit it gracefully before running amq launch seat remove", handle, why))
+			r.refuse(reason, fmt.Sprintf("seat %s pid %d process is still live (%s); exit it gracefully before running amq launch seat remove", handle, holder.PID, why))
 			return false
 		}
 		r.Target.StopState = "unknown"
-		r.refuse("seat_ownership_unverified", fmt.Sprintf("seat %s process state could not be verified (%s)", handle, why))
+		r.refuse("seat_ownership_unverified", fmt.Sprintf("seat %s pid %d process state could not be verified (%s)", handle, holder.PID, why))
 		return false
 	}
 	return true
