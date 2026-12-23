@@ -184,7 +184,9 @@ func inspectClosedLaunchFiles(root *fsq.DeliveryRoot) error {
 		switch name {
 		case lastCloseFilename, leaseFilename, "lease.lock", "native-adoption.lock":
 		case declaredFactFilename:
-			return checkDeclaredFact(root)
+			if err := checkDeclaredFact(root); err != nil {
+				return err
+			}
 		default:
 			if session, ok := strings.CutSuffix(strings.TrimPrefix(name, "declared-"), ".json"); ok && len(session) == 24 && strings.Trim(session, "0123456789abcdef") == "" {
 				data, err := readRecordLimit(root, filepath.Join(bindingDirectory, name), maxDeclaredFactBytes)
@@ -198,7 +200,13 @@ func inspectClosedLaunchFiles(root *fsq.DeliveryRoot) error {
 				if fact.Version != declaredFactVersion || fsq.ValidateHandle(fact.Team) != nil {
 					return fmt.Errorf("declared team reservation %s is invalid", session)
 				}
-				return CheckDeclaredReservation(root, fact.Team)
+				if DeclaredReservationPath(fact.Team) != filepath.Join(bindingDirectory, name) {
+					return fmt.Errorf("declared team reservation %s does not match its team", name)
+				}
+				if err := CheckDeclaredReservation(root, fact.Team); err != nil {
+					return err
+				}
+				continue
 			}
 			hash, ok := strings.CutSuffix(strings.TrimPrefix(name, "create-"), ".lock")
 			if !ok || len(hash) != 24 || strings.Trim(hash, "0123456789abcdef") != "" {

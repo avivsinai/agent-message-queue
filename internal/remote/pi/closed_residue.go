@@ -197,6 +197,12 @@ func inspectRetainedNestedRecords(root *fsq.DeliveryRoot, dir string, generation
 func inspectRetainedNestedFiles(root *fsq.DeliveryRoot, dir, generation string, entries []os.DirEntry, stopped bool) error {
 	for _, entry := range entries {
 		name := entry.Name()
+		if stopped && (validRetainedTempName(name, true) || generation != "" && fsq.IsCreateNewTempName(name)) {
+			if err := checkRetainedRegular(root, filepath.Join(dir, name)); err != nil {
+				return err
+			}
+			continue
+		}
 		id, ok := strings.CutSuffix(name, ".json")
 		if !ok {
 			return fmt.Errorf("unexpected file %s/%s", dir, name)
@@ -328,10 +334,11 @@ func readRetainedFile(root *fsq.DeliveryRoot, path string, max int64) ([]byte, e
 	return data, nil
 }
 
-// retainedBridgeStopped uses the heartbeat's mtime, as bridgeDir.liveness
-// does. A live same-PID process with a different start token is not the
-// recorded bridge. The absent-PID path must inspect the recorded identity:
-// HolderOf itself refuses a process that has already exited.
+// A clean bridge exit records live:false with a fresh timestamp; it needs no
+// age limit. Crash evidence remains live:true and must be stale by both mtime
+// and recorded heartbeat time. A same-PID process with a different start token
+// is not the recorded bridge. The absent-PID path must inspect the recorded
+// identity: HolderOf itself refuses a process that has already exited.
 func retainedBridgeStopped(root *fsq.DeliveryRoot, dir string) (bool, error) {
 	path := filepath.Join(dir, "bridge.liveness")
 	info, err := root.Lstat(path)
@@ -341,19 +348,21 @@ func retainedBridgeStopped(root *fsq.DeliveryRoot, dir string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if age := time.Since(info.ModTime()); age < heartbeatMaxAge || age < 0 {
-		return false, errors.New("bridge liveness is not yet stale; start the seat again, then close it")
-	}
 	var record livenessRecord
 	if err := readRetainedJSON(root, path, &record); err != nil {
 		return false, err
 	}
 	reportedAt, err := time.Parse(time.RFC3339Nano, record.At)
-	if record.Protocol != ProtocolV1 || !record.Live || record.PID <= 0 || err != nil {
+	if record.Protocol != ProtocolV1 || record.PID <= 0 || err != nil {
 		return false, errors.New("invalid liveness record; start the seat again, then close it")
 	}
-	if time.Since(reportedAt) < heartbeatMaxAge || time.Now().Before(reportedAt) {
-		return false, errors.New("bridge heartbeat is not yet stale; start the seat again, then close it")
+	if record.Live {
+		if age := time.Since(info.ModTime()); age < heartbeatMaxAge || age < 0 {
+			return false, errors.New("bridge liveness is not yet stale; start the seat again, then close it")
+		}
+		if time.Since(reportedAt) < heartbeatMaxAge || time.Now().Before(reportedAt) {
+			return false, errors.New("bridge heartbeat is not yet stale; start the seat again, then close it")
+		}
 	}
 	holder, err := launch.HolderOf(record.PID)
 	if err == nil && record.ProcessStart != "" && holder.ProcessStart != "" && record.ProcessStart != holder.ProcessStart {
