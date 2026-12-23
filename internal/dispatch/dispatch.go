@@ -166,8 +166,24 @@ type operation struct {
 	moveFrom            string
 }
 
+// ValidateAssignmentTarget refuses a requester-assignee identity collision before any bus or tracker operation.
+func ValidateAssignmentTarget(r Request) error {
+	if (r.Action != "assign" && r.Action != "move") || r.PullLead != "" || r.To == "" || r.Actor != r.To {
+		return nil
+	}
+	refusal := "a seat cannot assign an item to itself, because an assignee cannot finish its own item; another seat must be the requester"
+	if r.Action == "move" {
+		refusal += fmt.Sprintf("; user runs the move, or the requester runs amq dispatch finish %s --disposition withdrawn --reason ... and another seat runs amq dispatch assign %s --to <seat> --reopen", r.Item, r.Item)
+	}
+	return exitcode.UsageError("%s", refusal)
+}
+
 func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 	result := Result{Item: r.Item, Thread: format.DispatchThreadID(r.Item), Tracker: "none"}
+	if err := ValidateAssignmentTarget(r); err != nil {
+		result.Error = err.Error()
+		return result, err
+	}
 	key := strings.TrimPrefix(result.Thread, "work/")
 	f, err := fs.OpenLockFile(filepath.Join("extensions", "dispatch"), key+".lock", 0600)
 	if err != nil {

@@ -156,6 +156,9 @@ func dispatchWithOrigin(args []string, run func([]string) ([]byte, error), readO
 			return UsageError("unknown disposition %q", r.Disposition)
 		}
 	}
+	if err := dispatch.ValidateAssignmentTarget(r); err != nil {
+		return err
+	}
 	svc := dispatch.Services{PullRequest: func(item, ref string, n int) (dispatch.DispatchPR, error) {
 		return dispatch.ReadDispatchPR(run, readOrigin, item, ref, n, action == "finish")
 	}}
