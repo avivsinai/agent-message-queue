@@ -1,6 +1,6 @@
-// Package claude normalizes Claude Code's bounded auth status output to one
+// Claude auth collection normalizes Claude Code's bounded auth status output to one
 // non-identifying account fact. Raw command output never survives the call.
-package claude
+package collect
 
 import (
 	"encoding/json"
@@ -9,18 +9,18 @@ import (
 )
 
 const (
-	Source    = "claude-auth-status"
-	Contract  = "claude-auth-status-v1"
-	MaxOutput = 64 << 10
+	claudeAuthSource    = "claude-auth-status"
+	claudeAuthContract  = "claude-auth-status-v1"
+	maxClaudeAuthOutput = 64 << 10
 )
 
-var Args = []string{"auth", "status", "--json"}
+var claudeAuthArgs = []string{"auth", "status", "--json"}
 
-// Normalize retains only authMethod's normalized kind, a non-personal plan
+// normalizeClaudeAuth retains only authMethod's normalized kind, a non-personal plan
 // label and the hashed organization join key. The transcript reader supplies
 // accountUuid and joins both IDs into the final account remote key; no raw
 // account or organization identifier is persisted.
-func Normalize(data []byte, home string, ev usage.Evidence) usage.Result {
+func normalizeClaudeAuth(data []byte, home string, ev usage.Evidence) usage.Result {
 	acct := usage.Account{Provider: usage.ProviderClaude, Home: home}
 	var raw struct {
 		AuthMethod       *json.RawMessage `json:"authMethod"`

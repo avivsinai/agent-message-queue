@@ -11,7 +11,6 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
-	"github.com/avivsinai/agent-message-queue/internal/usagetransport/command"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
@@ -50,7 +49,7 @@ func (c AMQClient) call(ctx context.Context, route Route, args []string, stdin [
 	defer cancel()
 	run := c.Run
 	if run == nil {
-		run = command.Run
+		run = edge.RunCommand
 	}
 	reply := run(ctx, edge.Command{
 		Path: c.Path, Args: args, Env: routeEnv(route), Stdin: stdin, MaxOut: maxAMQResponse,
@@ -115,7 +114,7 @@ func (c AMQClient) Discover(ctx context.Context) (Route, error) {
 	defer cancel()
 	runner := c.Run
 	if runner == nil {
-		runner = command.Run
+		runner = edge.RunCommand
 	}
 	reply := runner(ctx, edge.Command{Path: c.Path, Args: []string{"env", "--json"}, MaxOut: maxAMQResponse})
 	if reply.Err != nil {

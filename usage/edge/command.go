@@ -1,8 +1,8 @@
-// Package command runs one usage edge.Command as a child process: no shell,
-// its own process group, bounded stdout, stdin held open until the reply is
-// complete, and the whole group killed on cancellation. Run returns only
-// after the child is reaped.
-package command
+// Command execution runs one Command as a child process: no shell, its own
+// process group, bounded stdout, stdin held open until the reply is complete,
+// and the whole group killed on cancellation. RunCommand returns only after
+// the child is reaped.
+package edge
 
 import (
 	"bytes"
@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/usage"
-	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
 const (
@@ -28,19 +27,19 @@ const (
 	pipeCloseDelay = 200 * time.Millisecond
 )
 
-var _ edge.Runner = Run
+var _ Runner = RunCommand
 
-// Run runs c under parent. Stderr is discarded: it is free text that may
+// RunCommand runs c under parent. Stderr is discarded: it is free text that may
 // carry anything. After the child is reaped, whatever is left of its
 // process group is killed, however the child ended. Where the platform has
-// no such group Run fails closed and starts nothing.
-func Run(parent context.Context, c edge.Command) edge.CommandReply {
+// no such group RunCommand fails closed and starts nothing.
+func RunCommand(parent context.Context, c Command) CommandReply {
 	if !groups {
-		return edge.CommandReply{Failure: usage.FailUnsupportedPlatform, Err: errors.New("no process groups on this platform")}
+		return CommandReply{Failure: usage.FailUnsupportedPlatform, Err: errors.New("no process groups on this platform")}
 	}
 	path, err := exec.LookPath(c.Path)
 	if err != nil {
-		return edge.CommandReply{Failure: usage.FailNotInstalled, Err: err}
+		return CommandReply{Failure: usage.FailNotInstalled, Err: err}
 	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -48,7 +47,7 @@ func Run(parent context.Context, c edge.Command) edge.CommandReply {
 	cmd.Env = append(os.Environ(), c.Env...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return edge.CommandReply{Failure: usage.FailExit, Err: err}
+		return CommandReply{Failure: usage.FailExit, Err: err}
 	}
 	var once sync.Once
 	closeStdin := func() { once.Do(func() { _ = stdin.Close() }) }
@@ -62,9 +61,9 @@ func Run(parent context.Context, c edge.Command) edge.CommandReply {
 	cmd.WaitDelay = pipeCloseDelay
 	if err := cmd.Start(); err != nil {
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
-			return edge.CommandReply{Failure: usage.FailNotInstalled, Err: err}
+			return CommandReply{Failure: usage.FailNotInstalled, Err: err}
 		}
-		return edge.CommandReply{Failure: usage.FailExit, Err: err}
+		return CommandReply{Failure: usage.FailExit, Err: err}
 	}
 	go func() {
 		_, _ = stdin.Write(c.Stdin)
@@ -76,7 +75,7 @@ func Run(parent context.Context, c edge.Command) edge.CommandReply {
 	groupErr := killGroup(parent, cmd)
 	stdout, over, done := out.result()
 
-	reply := edge.CommandReply{Stdout: stdout}
+	reply := CommandReply{Stdout: stdout}
 	if st := cmd.ProcessState; st != nil && st.Exited() {
 		reply.ExitCode = usage.Some(st.ExitCode())
 	}

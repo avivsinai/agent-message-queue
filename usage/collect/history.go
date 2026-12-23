@@ -20,7 +20,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/usagehold"
 	"github.com/avivsinai/agent-message-queue/usage"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
@@ -133,7 +132,7 @@ func runHistory(ctx context.Context, req Request, now time.Time, store edge.Hist
 	if err != nil {
 		return infraFailure(usage.FailJournal, errors.New("history journal unavailable"))
 	}
-	journal.Attempts = usagehold.Prune(append(journal.Attempts, attempt), now)
+	journal.Attempts = pruneAttempts(append(journal.Attempts, attempt), now)
 	if err := store.SaveJournal(journal); err != nil {
 		return infraFailure(usage.FailReservation, errors.New("history attempt could not be reserved"))
 	}
@@ -225,7 +224,7 @@ func finishHistory(got usage.Result, attempt usage.Attempt, now time.Time, journ
 			journal.Attempts[i] = attempt
 		}
 	}
-	journal.Attempts = usagehold.Prune(journal.Attempts, now)
+	journal.Attempts = pruneAttempts(journal.Attempts, now)
 	if err := store.SaveJournal(journal); err != nil {
 		got = usage.Merge(got, infraFailure(usage.FailJournal, errors.New("history attempt could not be recorded")))
 	}
