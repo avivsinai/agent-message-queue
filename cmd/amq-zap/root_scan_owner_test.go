@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,6 +53,34 @@ func TestCaptureJSONPassesScanner(t *testing.T) {
 	file := t.TempDir() + "/snapshot.tar"
 	_, err := offline("export", base, file, "")
 	mustOK(t, err)
+}
+
+// Regression: agent-message-queue-usb0. The mail waiter leaves its owner file
+// (a JSON string), state file and lock behind, and an unpublished temp file when
+// it is killed. They must neither refuse the export nor travel in it.
+func TestMailWaiterFilesStayOnHost(t *testing.T) {
+	base, _ := slot(t, func(b string) {
+		mustOK(t, fsq.EnsureAgentDirs(b, "alice"))
+		seat := b + "/agents/alice/"
+		put(t, seat+".rewake-hook.lock", nil)
+		put(t, seat+".rewake-hook.owner", append(encoded(t, "65639-1798050114432789000"), '\n'))
+		put(t, seat+".rewake-hook.owner.tmp.2871340967", nil)
+		put(t, seat+".rewake-hook-state.json", append(encoded(t, map[string]any{
+			"schema": 1, "claude_session": "session-1", "rang_ids": []string{"x"},
+		}), '\n'))
+
+		msg, err := (format.Message{Header: format.Header{ID: "x", From: "alice", To: []string{"bob"}, Thread: "test"}, Body: "inert"}).Marshal()
+		mustOK(t, err)
+		put(t, b+"/agents/alice/outbox/sent/x.md", msg)
+	})
+	file := t.TempDir() + "/snapshot.tar"
+	_, err := offline("export", base, file, "")
+	mustOK(t, err)
+	archive, err := os.ReadFile(file)
+	mustOK(t, err)
+	if !bytes.Contains(archive, []byte("agents/alice/outbox/sent/x.md")) || bytes.Contains(archive, []byte(".rewake-hook")) {
+		t.Fatal("export must hold the message and no waiter file")
+	}
 }
 
 // instruction-headers.json is a derived cache: the scanner skips it.

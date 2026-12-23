@@ -377,9 +377,16 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 		if err != nil {
 			return true, err
 		}
-		var pid, stamp int64
-		if _, err := fmt.Sscanf(strings.TrimSpace(string(data)), "%d-%d", &pid, &stamp); err != nil || pid <= 0 || stamp <= 0 {
+		// The waiter stores its "<pid>-<unix nanoseconds>" name as a JSON string.
+		var owner string
+		if err := json.Unmarshal(data, &owner); err != nil {
 			return true, unsupported(rel)
+		}
+		pid, stamp, _ := strings.Cut(owner, "-")
+		for _, field := range []string{pid, stamp} {
+			if n, err := strconv.ParseUint(field, 10, 63); err != nil || n == 0 {
+				return true, unsupported(rel)
+			}
 		}
 		return true, nil
 	case ".rewake-hook-state.json":
@@ -468,6 +475,13 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 			}
 		}
 		return true, nil
+	}
+	// A waiter killed before its rename leaves an unpublished copy of its owner
+	// or state file. No reader opens it, so its bytes can be partial.
+	for _, prefix := range []string{".rewake-hook.owner.tmp.", ".rewake-hook-state.json.tmp."} {
+		if suffix, ok := strings.CutPrefix(leaf, prefix); ok && suffix != "" && strings.Trim(suffix, "0123456789") == "" {
+			return true, nil
+		}
 	}
 	if len(p) == 5 && p[2] == "dlq" && p[3] == "locks" && strings.HasSuffix(p[4], ".md.lock") && fsq.ValidateMessageFilename(strings.TrimSuffix(p[4], ".lock")) == nil {
 		return true, nil
