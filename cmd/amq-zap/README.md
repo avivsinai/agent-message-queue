@@ -714,6 +714,7 @@ amq list --root "$root" --me builder --new
 ```
 
 After a successful [pull](pull.go), A is open and B is surrendered.
+A return that displaces a worktree prints the path to its copy under `.git/amq-zap-displaced-TX/`.
 Activation removes A's private `receive-TX` offer. A first move keeps B's
 `seal-TX` as the evidence needed for a return; activation of that return
 removes the seal that this return consumed; copies from moves made before

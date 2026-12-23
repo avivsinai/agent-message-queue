@@ -111,6 +111,14 @@ func TestZapWorktreeRoundTripKeepsCommittedStagedAndUntrackedBytes(t *testing.T)
 	wt := zapAddWorktree(t, repo, "delta")
 	// Committed state in the worktree.
 	zapWrite(t, filepath.Join(wt, "tracked.txt"), "one\nchanged\n", 0o644)
+	// Regression (agent-message-queue-fl0k): a host-to-host move deleted
+	// committed project configuration instead of carrying its working bytes.
+	zapWrite(t, filepath.Join(wt, ".amqrc"), "{\"session\":\"committed\"}\n", 0o644)
+	if err := os.MkdirAll(filepath.Join(wt, ".amq"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	zapWrite(t, filepath.Join(wt, ".amq", "launch.json"), "{\"committed\":true}\n", 0o644)
+	zapGit(t, repo, "-C", wt, "add", "--", ".amqrc", ".amq/launch.json")
 	cmd := exec.Command("git", "-C", wt, "commit", "-aqm", "edit tracked")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("commit: %v: %s", err, out)
@@ -124,6 +132,7 @@ func TestZapWorktreeRoundTripKeepsCommittedStagedAndUntrackedBytes(t *testing.T)
 	// Untracked file and a modified tracked file.
 	zapWrite(t, filepath.Join(wt, "untracked.txt"), "untracked bytes\n", 0o644)
 	zapWrite(t, filepath.Join(wt, "tracked.txt"), "one\nchanged\nand dirty\n", 0o644)
+	zapWrite(t, filepath.Join(wt, ".amqrc"), "{\"session\":\"working\"}\n", 0o644)
 	// A symlink and an absent tracked file.
 	if err := os.Symlink("tracked.txt", filepath.Join(wt, "link.txt")); err != nil {
 		t.Fatal(err)
@@ -161,6 +170,12 @@ func TestZapWorktreeRoundTripKeepsCommittedStagedAndUntrackedBytes(t *testing.T)
 	}
 	if got := zapRead(t, filepath.Join(restored, "untracked.txt")); got != "untracked bytes\n" {
 		t.Fatalf("untracked file content: %q", got)
+	}
+	if got := zapRead(t, filepath.Join(restored, ".amqrc")); got != "{\"session\":\"working\"}\n" {
+		t.Fatalf("tracked .amqrc working content: %q", got)
+	}
+	if got := zapRead(t, filepath.Join(restored, ".amq", "launch.json")); got != "{\"committed\":true}\n" {
+		t.Fatalf("tracked launch.json content: %q", got)
 	}
 	if target, err := os.Readlink(filepath.Join(restored, "link.txt")); err != nil || target != "tracked.txt" {
 		t.Fatalf("symlink: %q %v", target, err)

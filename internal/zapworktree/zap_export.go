@@ -231,10 +231,14 @@ func zapRefuseAMQRootWorktree(worktree string) error {
 }
 
 // zapMembershipExcluded reports whether one slash path is excluded from
-// the export scope: the codec never carries the environment's AMQ root
-// storage, .amqrc, or .amq/launch.json, wherever they sit in a worktree.
-func zapMembershipExcluded(path string) bool {
-	if path == ".amqrc" || path == ".amq/launch.json" || strings.HasPrefix(path, "meta/zap-") {
+// the export scope. AMQ root storage and zap control state never move.
+// Project configuration moves only when Git tracks it; an untracked copy is
+// host-local and stays on its machine.
+func zapMembershipExcluded(path string, tracked bool) bool {
+	if zapHostLocalProjectConfig(path) {
+		return !tracked
+	}
+	if strings.HasPrefix(path, "meta/zap-") {
 		return true
 	}
 	// Exclude everything under .agent-mail/ at any depth.
@@ -244,6 +248,10 @@ func zapMembershipExcluded(path string) bool {
 		}
 	}
 	return false
+}
+
+func zapHostLocalProjectConfig(path string) bool {
+	return path == ".amqrc" || path == ".amq/launch.json"
 }
 
 // zapIsAMQRoot reports whether a directory holds AMQ root storage.
@@ -500,7 +508,7 @@ func zapCollectFiles(ctx context.Context, worktree string, entry *ZapWorktreeEnt
 	names := make([]string, 0, len(modes))
 	for name := range modes {
 		// Membership applies to every selected worktree, at any depth.
-		if zapMembershipExcluded(name) {
+		if zapMembershipExcluded(name, modes[name] != "") {
 			continue
 		}
 		// Exclude paths under any AMQ root subtree.
@@ -686,6 +694,15 @@ func zapReportOmissions(ctx context.Context, repoRoot, common string, worktrees 
 		amqRoots := zapFindAMQRoots(wtPath)
 		for _, root := range amqRoots {
 			add("%s: AMQ root %s does not move", entry.Path, root)
+		}
+		untracked, err := runZapGit(ctx, wtPath, "ls-files", "--others", "-z")
+		if err != nil {
+			return nil, err
+		}
+		for name := range strings.SplitSeq(string(untracked.Bytes()), "\x00") {
+			if zapHostLocalProjectConfig(name) {
+				add("%s: untracked host-local %s does not move", entry.Path, name)
+			}
 		}
 		ignored, err := zapIgnoredPaths(ctx, wtPath)
 		if err != nil {

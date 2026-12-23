@@ -186,9 +186,9 @@ func TestZapExportHonorsUserExcludesFile(t *testing.T) {
 	}
 }
 
-// TestZapExportReportsStashCount proves the omissions report carries the
-// real stash count (review P1: stash count/report).
-func TestZapExportReportsStashCount(t *testing.T) {
+// TestZapExportReportsOmissions proves the report names the real stash count
+// and untracked host-local project configuration.
+func TestZapExportReportsOmissions(t *testing.T) {
 	ctx := zapTestContext(t)
 	repo := zapInitRepo(t)
 	wt := zapAddWorktree(t, repo, "stashed")
@@ -199,6 +199,13 @@ func TestZapExportReportsStashCount(t *testing.T) {
 	zapGit(t, repo, "-C", wt, "stash", "push", "-q", "-m", "wip")
 	zapWrite(t, filepath.Join(wt, "a.txt"), "three", 0o644)
 	zapGit(t, repo, "-C", wt, "stash", "push", "-q", "-m", "wip2")
+	// Regression (agent-message-queue-fl0k): untracked host-local project
+	// configuration stays behind and is named in the omissions report.
+	zapWrite(t, filepath.Join(wt, ".amqrc"), "{\"local\":true}\n", 0o644)
+	if err := os.MkdirAll(filepath.Join(wt, ".amq"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	zapWrite(t, filepath.Join(wt, ".amq", "launch.json"), "{\"local\":true}\n", 0o644)
 	artifact := filepath.Join(t.TempDir(), "zap.tar")
 	manifest, err := ZapWorktreeExport(ctx, repo, []string{wt}, artifact)
 	if err != nil {
@@ -207,6 +214,12 @@ func TestZapExportReportsStashCount(t *testing.T) {
 	joined := strings.Join(manifest.Omitted, "\n")
 	if !strings.Contains(joined, "2 stash entries") {
 		t.Fatalf("omissions lack the stash count: %v", manifest.Omitted)
+	}
+	for _, name := range []string{".amqrc", ".amq/launch.json"} {
+		want := "untracked host-local " + name + " does not move"
+		if !strings.Contains(joined, want) {
+			t.Fatalf("omissions lack %q: %v", want, manifest.Omitted)
+		}
 	}
 }
 

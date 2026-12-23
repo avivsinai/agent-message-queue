@@ -102,9 +102,23 @@ func ZapPlanWorktrees(ctx context.Context, repo string, selected []string) ([]Za
 		if err != nil {
 			return nil, zapRefuse("INDEX_UNREADABLE", "cannot list selected files for %s", path)
 		}
+		indexed, err := runZapGit(ctx, path, "ls-files", "--cached", "-z")
+		if err != nil {
+			return nil, zapRefuse("INDEX_UNREADABLE", "cannot list tracked files for %s", path)
+		}
+		committed, err := runZapGit(ctx, path, "ls-tree", "-r", "-z", "--name-only", "HEAD")
+		if err != nil {
+			return nil, zapRefuse("INDEX_UNREADABLE", "cannot list committed files for %s", path)
+		}
+		tracked := map[string]bool{}
+		for _, names := range []string{indexed.String(), committed.String()} {
+			for name := range strings.SplitSeq(names, "\x00") {
+				tracked[name] = true
+			}
+		}
 		var selectedNames []string
 		for name := range strings.SplitSeq(names.String(), "\x00") {
-			if name == "" || zapMembershipExcluded(name) {
+			if name == "" || zapMembershipExcluded(name, tracked[name]) {
 				continue
 			}
 			if err := zapRefuseIdentityPath(name); err != nil {
