@@ -65,6 +65,10 @@ func TestActivateReturnRemovesConsumedCopies(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	gate, marker, err = zapgate.Status(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	newerPrepared := Prepared{Tx: newerTx, Digest: strings.Repeat("a", 64), Nonce: strings.Repeat("9", 32)}
 	for _, record := range []Record{
 		{Phase: "fenced"},
@@ -75,6 +79,11 @@ func TestActivateReturnRemovesConsumedCopies(t *testing.T) {
 	} {
 		if err := Append(root, newerTx, record); err != nil {
 			t.Fatal(err)
+		}
+		if record.Phase == "fenced" {
+			if err := FenceSource(marker, newerTx, gate); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	if err := FinishSource(root, newerTx); err != nil {
