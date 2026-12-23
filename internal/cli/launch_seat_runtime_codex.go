@@ -118,11 +118,15 @@ func codexShebangProgram(interpreter []string) string {
 			words = append(strings.Fields(words[0]), words[1:]...)
 		case strings.HasPrefix(word, "--split-string="):
 			words = append(strings.Fields(strings.TrimPrefix(word, "--split-string=")), words...)
-		case word == "-u" || word == "--unset" || word == "-C" || word == "--chdir":
+		case word == "-u" || word == "--unset" || word == "-C" || word == "--chdir" || word == "-P" || word == "--path":
 			if len(words) == 0 {
 				return ""
 			}
 			words = words[1:]
+		case strings.HasPrefix(word, "-S"):
+			words = append(strings.Fields(strings.TrimPrefix(word, "-S")), words...)
+		case strings.HasPrefix(word, "-P") || strings.HasPrefix(word, "-C"):
+			continue
 		case strings.HasPrefix(word, "-") || strings.Contains(word, "="):
 			continue
 		default:

@@ -292,7 +292,9 @@ func TestCodexRecoveryRefusesChangedProof(t *testing.T) {
 		home := newCodexRecoveryHome(t)
 		closed, _, _ := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "78787878-7878-4787-8787-787878787878", home: home})
 		t.Setenv("CODEX_HOME", newCodexRecoveryHome(t))
-		err := proveCodexExited(closed)
+		closed.Backend, closed.Profile = launch.LauncherTMux, launch.TmuxProfile().Identity()
+		closed.RecoverExitedSeat = false
+		_, err := checkManagedSeatRuntime(closed, launch.SeatExited)
 		var mismatch *harnessidentity.CodexHomeMismatchError
 		if !errors.As(err, &mismatch) || !strings.Contains(err.Error(), "run amq launch with CODEX_HOME="+home) {
 			t.Fatalf("changed CODEX_HOME error = %v, want typed mismatch and the recorded-home launch instruction", err)
@@ -354,6 +356,9 @@ func TestCodexRecoveryRefusesChangedProof(t *testing.T) {
 		"#!/usr/bin/env -S node --no-warnings",
 		"#!/usr/bin/env --split-string node --no-warnings",
 		"#!/usr/bin/env --split-string=node --no-warnings",
+		"#!/usr/bin/env -Snode --no-warnings",
+		"#!/usr/bin/env -P /custom/bin node",
+		"#!/usr/bin/env --unset=CODEX_NODE node",
 		"#!/usr/bin/env -u CODEX_NODE node",
 		"#!/usr/bin/env CODEX_NODE=1 node",
 	} {

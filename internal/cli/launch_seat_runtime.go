@@ -18,7 +18,7 @@ import (
 func checkManagedSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeState) (string, error) {
 	if state == launch.SeatExited && ticket.Provider == launch.CodexProvider && launch.ResumeProofSupported(ticket) {
 		if err := proveCodexExited(ticket); err != nil {
-			return "", fmt.Errorf("%w for codex: %v", launch.ErrResumeProofUnavailable, err)
+			return "", fmt.Errorf("%w for codex: %w", launch.ErrResumeProofUnavailable, err)
 		}
 	}
 	// Only the exited target needs a prior report. The bridge creates its
@@ -133,7 +133,7 @@ func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeSta
 	}
 	if id == "" || id != ticket.ConversationID {
 		if proofErr != nil {
-			return "", fmt.Errorf("running provider has not confirmed saved conversation %s: %v", ticket.ConversationID, proofErr)
+			return "", fmt.Errorf("running provider has not confirmed saved conversation %s: %w", ticket.ConversationID, proofErr)
 		}
 		return "", fmt.Errorf("running provider has not confirmed saved conversation %s", ticket.ConversationID)
 	}

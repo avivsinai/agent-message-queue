@@ -624,6 +624,12 @@ func TestCodexRecoverySucceedsWithPrepareExecutionState(t *testing.T) {
 	if err != nil || !realCodexSpawnExecution(ticket) {
 		t.Fatalf("real Codex replacement was not confirmed: state=%s ready=%t error=%v", ticket.State, realCodexSpawnExecution(ticket), err)
 	}
+	if ticket.ProviderProcess == nil || !reflect.DeepEqual(ticket.TargetArgv, f.agents[0].plan.Argv) ||
+		!reflect.DeepEqual(ticket.DynamicArgv, f.agents[0].plan.DynamicArgv) || len(ticket.TargetEnv) != 0 {
+		t.Fatalf("persisted replacement handoff = argv %v dynamic %+v env %#v attempt=%+v process=%+v, plan argv %v dynamic %+v env %#v",
+			ticket.TargetArgv, ticket.DynamicArgv, ticket.TargetEnv, ticket.RecoveryAttempt, ticket.ProviderProcess,
+			f.agents[0].plan.Argv, f.agents[0].plan.DynamicArgv, f.agents[0].plan.EnvOverlay)
+	}
 }
 
 // A launch that stopped after writing the
