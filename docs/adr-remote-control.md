@@ -195,6 +195,18 @@ AMQ handle. A Buzz direct message arrives as an AMQ message from `buzz`, and
 the agent's `amq reply` is the answer that the machine agent posts on that
 channel. No wake and no Stop hook are required.
 
+Committed-declaration launch, named and reboot resume, and board New team
+Start also bind live seats when the machine has an enrolled machine-agent
+credential. The owner detach stays authoritative. Their mailbox route carries
+owner messages and replies, and approval dialogs reach the phone when the
+seat's harness supports remote approvals. Launch records only the proven live
+seat process holder, harness, conversation, working directory, and configuration
+directory it knows exactly; session mirroring works after `mirror on` (the
+mirror finds the record through the proven holder or the Pi bridge), and
+`amq-remote attach --self` is needed when launch reports `unavailable` (without
+a proven holder, launch writes no binding) or when the mirror has no record for
+the session.
+
 `--native` drives the exact native session through `amq-remote`. Claude needs
 the Stop hook on that path.
 

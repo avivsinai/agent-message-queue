@@ -26,6 +26,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/picture"
+	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
@@ -361,7 +362,7 @@ func (s *Agent) closeAsks(t dialogTarget, byID map[string]*thread.Obligation, no
 		default:
 		}
 		ob := byID[id]
-		if rec.Root != t.binding.Root || rec.From != t.binding.Handle {
+		if !binding.SameRoot(rec.Root, t.binding.Root) || rec.From != t.binding.Handle {
 			continue
 		}
 		path := filepath.Join(dir, id+".json")

@@ -168,6 +168,18 @@ func TestDestinationPrepareHappyPath(t *testing.T) {
 		t.Fatalf("journaled plan %q != sha256 of plan file %q", view.Plan, wantPlan)
 	}
 
+	if err := d.Close(); err != nil {
+		t.Fatalf("close prepared destination: %v", err)
+	}
+	// An in-flight offer stays durable across disconnect and reconnect.
+	if _, err := os.Stat(filepath.Join(slot.Control, "receive-"+tx)); err != nil {
+		t.Fatalf("Close must preserve staged evidence: %v", err)
+	}
+	d = newDestination(context.Background(), slot)
+	d.withPreparer(preparer)
+	if err := d.AuthorizeHello(slot.PeerHostID, hello); err != nil {
+		t.Fatalf("reauthorize prepared destination: %v", err)
+	}
 	grant := zaptx.Grant{Tx: tx, Epoch: 1, GrantHash: zaptx.GrantDigest(tx, zaptx.Begin{
 		Env: hello.Env, SrcSlot: hello.SrcSlot, DstSlot: hello.DstSlot, Epoch: hello.Epoch, Predecessor: hello.Predecessor, Nonce: hello.Nonce,
 	}, prepared)}
@@ -185,9 +197,10 @@ func TestDestinationPrepareHappyPath(t *testing.T) {
 	if err := d.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	// Close preserves the staged evidence for recovery; it does not delete it.
-	if _, err := os.Stat(filepath.Join(slot.Control, "receive-"+tx)); err != nil {
-		t.Fatalf("Close must preserve staged evidence: %v", err)
+	// Close preserves an in-flight offer for recovery. Activation already
+	// removed the consumed offer after installation and gate activation.
+	if _, err := os.Stat(filepath.Join(slot.Control, "receive-"+tx)); !os.IsNotExist(err) {
+		t.Fatalf("activated receive copy remains: %v", err)
 	}
 }
 

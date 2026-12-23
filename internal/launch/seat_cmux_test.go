@@ -405,6 +405,9 @@ func newCmuxSeatFixture(t *testing.T, handles []string, target string, closeTarg
 		editCmuxTicket(t, r.Root, h, func(ticket *ExecutionTicket) {
 			if ticket.CmuxSeat != nil && ticket.CmuxSeat.Holder != nil {
 				ticket.CmuxSeat.Holder.ProcessStart = "other-seat-start"
+				ticket.ExecutionProcess = ticket.CmuxSeat.Holder
+			} else if ticket.ExecutionProcess != nil {
+				ticket.ExecutionProcess = stoppedExecutionProcessForTest(ticket)
 			}
 		})
 	}
@@ -926,6 +929,7 @@ func TestCmuxReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 		editCmuxTicket(t, f.root, "coder", func(ticket *ExecutionTicket) {
 			if ticket.CmuxSeat != nil && ticket.CmuxSeat.Holder != nil {
 				ticket.CmuxSeat.Holder.ProcessStart = "other-seat-start"
+				ticket.ExecutionProcess = ticket.CmuxSeat.Holder
 			}
 		})
 		res := ReplaceSeat(f.replace)
@@ -988,6 +992,7 @@ func TestCmuxReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 			ackCmuxTicket(t, f.root, j.SeatOp.Handle)
 			editCmuxTicket(t, f.root, j.SeatOp.Handle, func(ticket *ExecutionTicket) {
 				ticket.CmuxSeat.Holder.ProcessStart = "exited-after-ack"
+				ticket.ExecutionProcess = ticket.CmuxSeat.Holder
 			})
 		}
 		res := ReplaceSeat(f.replace)
@@ -1215,6 +1220,7 @@ func TestCmuxReplaceAndRemoveSeatInNonCurrentWindow(t *testing.T) {
 		editCmuxTicket(t, f2.root, "coder", func(ticket *ExecutionTicket) {
 			if ticket.CmuxSeat != nil && ticket.CmuxSeat.Holder != nil {
 				ticket.CmuxSeat.Holder.ProcessStart = "other-seat-start"
+				ticket.ExecutionProcess = ticket.CmuxSeat.Holder
 			}
 		})
 		if res := ReplaceSeat(f2.replace); res.ExitCode != 6 || res.Reason != "seat_replace_exited_after_ack" || res.Binding != "updated" {

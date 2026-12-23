@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -51,6 +52,8 @@ func publishFloorTestState(t *testing.T, run *syncRun) board.Snapshot {
 // Review finding: PR #2869 review: a watch without --notify never sent the digest because routing reused the canceled floor-read context.
 func TestFloorStepSendsDigestFromFreshViewContext(t *testing.T) {
 	run, _ := watchFixture(t)
+	run.session = "review"
+	run.root = filepath.Join(run.store.BaseRoot, "review")
 	cfg := board.DefaultFileConfig()
 	cfg.Board.DailyDigest = "00:00"
 	run.loader = &board.Live{Load: func() (board.FileConfig, []string) { return cfg, nil }, Logf: func(string, ...any) {}}

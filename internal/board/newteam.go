@@ -139,6 +139,12 @@ func (r *TeamRootFile) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// HarnessModelsUnreadable reports a provider map that could not be decoded.
+// Writers must refuse to replace the root rather than discard that map.
+func (r TeamRootFile) HarnessModelsUnreadable() bool {
+	return r.catalogInvalid
+}
+
 // LeadModel returns the same model to the page and to the server-built launch.
 // The sorted aliases preserve deterministic defaults for non-Claude providers.
 func (r TeamRepository) LeadModel() string {
@@ -186,6 +192,7 @@ type newTeamRepository struct {
 	LeadModel        string                `json:"lead_model"`
 	DefaultCoders    []string              `json:"default_coders"`
 	DefaultCoderRows []newTeamDefaultCoder `json:"-"`
+	Aliases          []string              `json:"aliases"`
 	Reason           string                `json:"reason,omitempty"`
 	Launchers        []string              `json:"launchers"`
 	Harnesses        []newTeamHarness      `json:"harnesses"`
@@ -352,22 +359,101 @@ func newTeamFormLeadModel(repository TeamRepository) string {
 	return ""
 }
 
+// MergedNewTeamRepository resolves an older root name to its full merged choice.
+func MergedNewTeamRepository(configured []TeamRepository, name string) (TeamRepository, bool) {
+	merged, choices := mergeNewTeamRepositories(configured)
+	for i, repository := range configured {
+		if repository.Name == name {
+			return merged[choices[i]], true
+		}
+	}
+	return TeamRepository{}, false
+}
+
+// MergedNewTeamLeadModel preserves the original choice's lead precedence.
+func MergedNewTeamLeadModel(configured []TeamRepository, merged TeamRepository) string {
+	repositories, choices := mergeNewTeamRepositories(configured)
+	for i, choice := range repositories {
+		if choice.Name == merged.Name && newTeamProjectRootKey(choice.ProjectRoot) == newTeamProjectRootKey(merged.ProjectRoot) {
+			for j, candidate := range choices {
+				if candidate == i {
+					if model := newTeamFormLeadModel(configured[j]); model != "" {
+						return model
+					}
+					break
+				}
+			}
+			break
+		}
+	}
+	return newTeamFormLeadModel(merged)
+}
+
 // MergeNewTeamRepositories combines roots that name the same folder. The
 // first root keeps its public identity and primary defaults; later roots add
 // their provider catalogs and managed launchers without mutating config.
 func MergeNewTeamRepositories(repositories []TeamRepository) []TeamRepository {
-	merged := make([]TeamRepository, 0, len(repositories))
-	byPath := make(map[string]int, len(repositories))
-	for _, repository := range repositories {
-		key := newTeamProjectRootKey(repository.ProjectRoot)
-		if index, found := byPath[key]; found {
-			mergeNewTeamRepository(&merged[index], repository)
-			continue
-		}
-		byPath[key] = len(merged)
-		merged = append(merged, cloneNewTeamRepository(repository))
-	}
+	merged, _ := mergeNewTeamRepositories(repositories)
 	return merged
+}
+
+// mergeNewTeamRepositories also maps every configured root to its public
+// choice. Conflicting roots stay separate, including repeated paths and names.
+func mergeNewTeamRepositories(repositories []TeamRepository) ([]TeamRepository, []int) {
+	byPath := make(map[string][]int, len(repositories))
+	merged := make([]TeamRepository, 0, len(repositories))
+	choices := make([]int, len(repositories))
+	for i, repository := range repositories {
+		key := newTeamProjectRootKey(repository.ProjectRoot)
+		choice := -1
+		for _, candidate := range byPath[key] {
+			if newTeamRepositoriesCanMerge(merged[candidate], repository) {
+				choice = candidate
+				break
+			}
+		}
+		if choice >= 0 {
+			MergeNewTeamRepository(&merged[choice], repository)
+		} else {
+			choice = len(merged)
+			byPath[key] = append(byPath[key], choice)
+			merged = append(merged, cloneNewTeamRepository(repository))
+		}
+		choices[i] = choice
+	}
+	return merged, choices
+}
+
+func newTeamRepositoriesCanMerge(first, second TeamRepository) bool {
+	if first.Base != second.Base {
+		return false
+	}
+	catalogs := func(repository TeamRepository) map[string]map[string]string {
+		result := make(map[string]map[string]string, len(repository.HarnessModels)+1)
+		for harness, catalog := range repository.HarnessModels {
+			result[harness] = catalog
+		}
+		primary := make(map[string]string, len(repository.Models))
+		for alias, model := range repository.Models {
+			primary[alias] = model
+		}
+		for alias, model := range result[repository.Harness] {
+			if _, found := primary[alias]; !found {
+				primary[alias] = model
+			}
+		}
+		result[repository.Harness] = primary
+		return result
+	}
+	firstCatalogs, secondCatalogs := catalogs(first), catalogs(second)
+	for harness, catalog := range secondCatalogs {
+		for alias, model := range catalog {
+			if existing, found := firstCatalogs[harness][alias]; found && existing != model {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func newTeamProjectRootKey(projectRoot string) string {
@@ -393,7 +479,9 @@ func cloneNewTeamRepository(repository TeamRepository) TeamRepository {
 	return clone
 }
 
-func mergeNewTeamRepository(destination *TeamRepository, source TeamRepository) {
+// MergeNewTeamRepository adds one root's providers and launchers to its pair.
+// Callers validate compatibility before combining two configured roots.
+func MergeNewTeamRepository(destination *TeamRepository, source TeamRepository) {
 	mergeNewTeamProviderCatalog(destination, source.Harness, source.Models)
 	for harness, catalog := range source.HarnessModels {
 		mergeNewTeamProviderCatalog(destination, harness, catalog)
@@ -440,11 +528,30 @@ func mergeNewTeamModels(destination, source map[string]string) map[string]string
 }
 
 func newTeamRepositories(repositories []TeamRepository) []newTeamRepository {
-	repositories = MergeNewTeamRepositories(repositories)
+	original := repositories
+	repositories, choices := mergeNewTeamRepositories(repositories)
+	leads := make([]TeamRepository, len(repositories))
+	leadSet := make([]bool, len(repositories))
+	aliases := make([][]string, len(repositories))
+	for i, choice := range choices {
+		aliases[choice] = append(aliases[choice], original[i].Name)
+		if !leadSet[choice] {
+			leads[choice] = original[i]
+			leadSet[choice] = true
+		}
+	}
 	rows := make([]newTeamRepository, 0, len(repositories))
-	for _, repository := range repositories {
+	for i, repository := range repositories {
+		leadRepository := repository
+		if leadSet[i] {
+			leadRepository = leads[i]
+		}
+		leadModel := newTeamFormLeadModel(leadRepository)
+		if leadModel == "" {
+			leadModel = newTeamFormLeadModel(repository)
+		}
 		row := newTeamRepository{Name: repository.Name, Harness: repository.Harness, Base: repository.Base,
-			LeadModel: newTeamFormLeadModel(repository), DefaultCoders: append([]string{}, repository.DefaultCoders...),
+			LeadModel: leadModel, DefaultCoders: append([]string{}, repository.DefaultCoders...), Aliases: aliases[i],
 			Launchers: []string{}, Harnesses: []newTeamHarness{}}
 		for index, alias := range repository.DefaultCoders {
 			row.DefaultCoderRows = append(row.DefaultCoderRows, newTeamDefaultCoder{Alias: alias, Number: index + 1})

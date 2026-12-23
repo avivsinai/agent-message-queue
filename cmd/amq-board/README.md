@@ -265,7 +265,11 @@ Consultants remain available only through `amq team new`. The launcher choice
 comes from the repository's managed launcher preference. The form has no
 arbitrary executable, permission, or saved-default controls. Roots with the
 same canonical folder appear as one New team choice with their combined
-provider catalogs and managed launchers. **Recent and detected** uses the
+provider catalogs and managed launchers. Roots with different bases or one
+provider alias mapped to different models stay separate choices. A root joins
+the first compatible choice in file order. When a folder has several separate
+choices, `amq team new` requires `--repo <name>`; a saved action resumes its
+original repository. **Recent and detected** uses the
 authenticated `GET /<token>/folders` endpoint. A configured folder selects its
 merged repository by name, including through an older root alias. An unconfigured folder shows the
 existing `amq-board team roots add <path> ...` guidance and never adds a root.
@@ -301,8 +305,10 @@ values are no-ops. Conflicting model aliases, `--base`, or `--default-coder`
 are refused without changing the file. The helper preserves unknown fields and
 other roots, refuses invalid JSON and different duplicate names or roots, and
 atomically updates only the user file. With no roots, New team prints the
-single-provider command form. The `--view newteam --json` schema is unchanged;
-its `repositories` array combines same-folder roots instead of repeating them.
+single-provider command form. The `--view newteam --json` schema adds an
+`aliases` list to each repository so saved drafts can resolve older root names.
+Its `repositories` array combines compatible same-folder roots; roots with
+different bases or conflicting provider aliases stay separate choices.
 
 `amq team new` and `amq team defaults` are not supported on Windows because
 native Windows terminal supervision is not a contract; see
@@ -1610,9 +1616,11 @@ addressed directly about its ready card. The observer receives no notice copy.
 
 Set `daily_digest` to a host-local `HH:MM` time and start the existing watch
 with `--as`, for example `daily_digest: "06:30"` with
-`amq-board sync --watch --as observer`. With no `--notify`, the unique published
-seat whose role is `coordinator` receives the digest in its named session. The
-watch evaluates a due digest's floor without sending floor notices. An explicit
+`amq-board sync --watch --session review --as observer`. With no `--notify`,
+the unique published seat whose role is `coordinator` receives the digest in
+its named session. Inferred routing requires a named observer session; from
+the base session, use `--session <name>` or pass `--notify <handle>` registered
+there. The watch evaluates a due digest's floor without sending floor notices. An explicit
 `--notify lead --as observer` keeps floor notices and sends both those notices
 and the digest to `lead`. The unset default is off. One-shot sync ignores the
 key. A watch with a digest time but no observer logs that the digest is off and
@@ -1626,8 +1634,11 @@ done in memory, so a later problem does not produce a late morning digest; a
 restart evaluates once again. A skipped local time can fire before its nominal
 wall time. A doubled local time sends once.
 The sent message is the dedupe record: before sending, the watch reads only
-same-day timestamped observer outbox files for the day label and exact
-recipient set. A restart therefore sends no duplicate. The observer outbox copy
+same-day timestamped observer outbox files for the day label. Inferred routes
+dedupe on that label even if the coordinator changes; explicit `--notify` routes
+also require the exact recipient set. A restart therefore sends no duplicate.
+The check reads the current observer session's outbox: moving a watch to
+another session on the same day can send a second digest. The observer outbox copy
 is written after delivery, so a crash after delivery and before that copy is
 written can send that day's digest once more. A healthy floor sends nothing. Sent, healthy, already-sent, and failed decisions
 are logged; a failed send retries on a later pass, with the same failure logged

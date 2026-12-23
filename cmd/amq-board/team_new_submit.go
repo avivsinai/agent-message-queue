@@ -45,7 +45,7 @@ func newTeamNewInput(reader io.Reader) *teamNewInput {
 
 type teamNewHooks struct {
 	confirm      func(*teamNewInput, io.Writer) (bool, error)
-	questions    func(*teamNewInput, io.Writer, board.TeamRepository) (teamDefaults, error)
+	questions    func(*teamNewInput, io.Writer, []board.TeamRepository, board.TeamRepository) (teamDefaults, error)
 	refresh      func(context.Context) int
 	submit       func(context.Context, board.Store, board.Env, teamNewPreview, board.AnswerRequest) board.AnswerResult
 	protect      func() func()
@@ -85,7 +85,7 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		return exitcode.UsageError("--mission - requires --yes --trust because Enter owns stdin")
 	}
 	if options.actionID != "" {
-		for _, name := range []string{"name", "lead", "coders", "harness", "coder-model", "consultant", "launcher"} {
+		for _, name := range []string{"name", "repo", "lead", "coders", "harness", "coder-model", "consultant", "launcher"} {
 			if options.explicit[name] {
 				return exitcode.UsageError("--action-id uses the saved request; do not change %s", name)
 			}
@@ -102,9 +102,12 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	if cfg.ReadFailed {
 		return exitcode.ActionRequiredError("board configuration could not be read: %s", strings.Join(warnings, "; "))
 	}
-	repository, err := teamNewRepository(cwd, options.repo, cfg.Board.TeamRoots)
-	if err != nil {
-		return err
+	var repository board.TeamRepository
+	if options.actionID == "" {
+		repository, err = teamNewRepository(cwd, options.repo, cfg.Board.TeamRoots)
+		if err != nil {
+			return err
+		}
 	}
 	input := newTeamNewInput(stdin)
 	if options.mission == "-" {
@@ -132,7 +135,7 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 			return exitcode.UsageError("--yes without saved defaults requires --lead or amq-board team defaults")
 		}
 		if !haveDefaults && options.lead == "" && !options.dryRun && !options.plan {
-			defaults, err = hooks.questions(input, stdout, repository)
+			defaults, err = hooks.questions(input, stdout, cfg.Board.TeamRoots, repository)
 			if err != nil {
 				return err
 			}
@@ -411,9 +414,13 @@ func teamNewConfirmationPrompt(input *teamNewInput) string {
 	return "Press Enter to create this team; any other input cancels: "
 }
 
-func askTeamNewDefaults(input *teamNewInput, stdout io.Writer, repository board.TeamRepository) (teamDefaults, error) {
-	lead := repository.Harness + ":" + repository.LeadModel()
-	coderModel := repository.LeadModel()
+func askTeamNewDefaults(input *teamNewInput, stdout io.Writer, configured []board.TeamRepository, repository board.TeamRepository) (teamDefaults, error) {
+	leadModel := board.MergedNewTeamLeadModel(configured, repository)
+	if leadModel == "" {
+		leadModel = repository.LeadModel()
+	}
+	lead := repository.Harness + ":" + leadModel
+	coderModel := leadModel
 	if len(repository.DefaultCoders) != 0 {
 		coderModel = repository.Models[repository.DefaultCoders[0]]
 	}

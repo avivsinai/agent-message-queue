@@ -43,6 +43,27 @@ func runNewTeamNode(t *testing.T, program string) string {
 	return string(output)
 }
 
+// Review finding: a draft named an older root after same-folder merging.
+func TestNewTeamDraftRecoversMergedRepositoryAlias(t *testing.T) {
+	program := `
+var config={max_coders:2,repositories:[
+ {name:"first",aliases:["first"],harnesses:[],launchers:[]},
+ {name:"products",aliases:["products","products-codex"],harnesses:[],launchers:[]}
+]};
+var nameField={value:""},missionField={value:""},repoField={value:"first"};
+function readStore(){return {working:{name:"team",mission:"mission",repository:"products-codex",seats:[],launcher:""}};}
+function repository(name){return config.repositories.find(function(repo){return repo.name===name;});}
+function renderRepository(repo){if(repo.name!=="products")throw new Error("draft moved to "+repo.name);}
+function checkFolder(){}
+function renderSavedSeats(){}
+function fillLaunchers(){}
+function update(){}
+function showResult(message){throw new Error(message);}
+` + pageScriptBlock(t, "    var saved = readStore(), selected = saved.working;", "    var foldersRead = false;") + `
+`
+	runNewTeamNode(t, program)
+}
+
 func TestNewTeamDraftPreservesMissionVerbatim(t *testing.T) {
 	config, err := json.Marshal(newTeam(newTeamTestRepositories(), nil))
 	if err != nil {

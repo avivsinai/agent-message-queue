@@ -49,12 +49,12 @@ func inspectManagedTicketDoorbell(ticket launch.ExecutionTicket) managedDoorbell
 		return managedDoorbell{State: doorbellNotRunning, Reason: "the harness has not started"}
 	}
 	_, observation := inspectManagedSeatExecHolder(ticket)
-	switch observation.state {
+	switch observation.State {
 	case managedExecLive:
 	case managedExecNotRunning:
-		return managedDoorbell{State: doorbellNotRunning, Reason: observation.reason}
+		return managedDoorbell{State: doorbellNotRunning, Reason: observation.Reason}
 	default:
-		return managedDoorbell{State: doorbellUnknown, Reason: observation.reason}
+		return managedDoorbell{State: doorbellUnknown, Reason: observation.Reason}
 	}
 	if launch.CanonicalExecutionOptions(ticket.Execution).WakeMode != "enabled" {
 		return managedDoorbell{State: doorbellNotApplicable, Reason: "wake is disabled"}

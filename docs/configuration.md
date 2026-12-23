@@ -213,11 +213,15 @@ existing `amq-board sync --watch --as OBSERVER` sends one owner digest per day
 to the unique published seat whose role is `coordinator`, after a successful
 floor pass at or after that time. This form sends no floor notices. Explicit
 `--notify HANDLES --as OBSERVER` keeps floor notices and uses those recipients
-for the digest instead. A watch without the observer logs that the digest is
-off and continues. A missing, ambiguous, stale, or degraded inferred route
+for the digest instead. Inferred routing requires a named observer session:
+from the base session, run with `--session <name>` where the observer is
+registered, or pass `--notify <handle>` registered in the base session. A
+watch without the observer logs that the digest is off and continues. A missing, ambiguous, stale, or degraded inferred route
 refuses the digest with `keep the board fresh, or pass --notify <handle>`.
 A restarted watch catches up later that day. A skipped local time can fire
-early; a doubled local time sends once. The watch reloads this setting on
+early; a doubled local time sends once. The duplicate check reads the current
+observer session's outbox: moving a watch to another session on the same day
+can send a second digest. The watch reloads this setting on
 each refresh; a refused edit keeps the last good value.
 
 ## Board Retro mail
