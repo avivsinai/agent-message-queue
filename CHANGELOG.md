@@ -8,6 +8,15 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.295.0](https://github.com/avivsinai/agent-message-queue/compare/v0.294.0...v0.295.0) (2026-12-23)
+
+
+### Bug Fixes
+
+* **launch:** admit registered seats to their launch lease ([#2907](https://github.com/avivsinai/agent-message-queue/issues/2907)) ([0d1030a](https://github.com/avivsinai/agent-message-queue/commit/0d1030a1b6425d7b86bf171eeabf761e50768f46))
+* **pi:** stop rereading retained requests ([#2908](https://github.com/avivsinai/agent-message-queue/issues/2908)) ([6149000](https://github.com/avivsinai/agent-message-queue/commit/6149000dd4beffb9fd9d517abf293fb2fb1fa62d))
+* **zap:** keep tracked project configuration ([#2911](https://github.com/avivsinai/agent-message-queue/issues/2911)) ([27ddfa8](https://github.com/avivsinai/agent-message-queue/commit/27ddfa87268650c9c6cc1993192470bce8c85dff))
+
 ## [0.294.0](https://github.com/avivsinai/agent-message-queue/compare/v0.293.0...v0.294.0) (2026-12-23)
 
 
