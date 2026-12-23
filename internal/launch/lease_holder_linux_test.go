@@ -57,3 +57,34 @@ func TestHolderSurvivesDeadLeaderWithLiveTask(t *testing.T) {
 		})
 	}
 }
+
+// agent-message-queue-exhw: exec can replace the leader between the task scan
+// and the second leader read; that successor owns the original leader's id.
+func TestLeaderReplacedByLiveTaskIsRunning(t *testing.T) {
+	proc := t.TempDir()
+	pid := 4242
+	initial := []byte("4242 (amq) Z 1 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 123456 0 0")
+	successor := []byte("4242 (amq) R 1 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 654321 0 0")
+	if err := os.MkdirAll(filepath.Join(proc, "4242", "task", "4243"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var taskReads int
+	readFile := func(path string) ([]byte, error) {
+		switch path {
+		case filepath.Join(proc, "4242", "task", "4243", "stat"):
+			taskReads++
+			if taskReads == 1 {
+				return []byte("4243 (amq) R 1 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 654321 0 0"), nil
+			}
+			return nil, os.ErrNotExist
+		case filepath.Join(proc, "4242", "stat"):
+			return successor, nil
+		default:
+			return nil, os.ErrNotExist
+		}
+	}
+	token, running, err := inspectProcessAt(proc, pid, initial, readFile)
+	if err != nil || !running || token != "654321" {
+		t.Fatalf("inspect = token %q, running %v, error %v; want live replacement", token, running, err)
+	}
+}
