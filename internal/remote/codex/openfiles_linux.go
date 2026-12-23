@@ -3,14 +3,22 @@
 package codex
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
+
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/writerlock"
 )
 
 // openFilesMaxFDs bounds the descriptors read from one process.
 const openFilesMaxFDs = 4096
+
+func holderLockHeld(path string, holder launch.HolderIdentity) (bool, error) {
+	return writerlock.HeldBy(context.Background(), path, holder.PID)
+}
 
 // openFilePaths is the path of each file process pid holds open.
 func openFilePaths(pid int) ([]string, error) {

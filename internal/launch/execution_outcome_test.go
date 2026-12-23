@@ -18,6 +18,16 @@ func TestAcceptExecAcknowledgementRejectsAnotherHolder(t *testing.T) {
 	if _, ok := acceptExecAcknowledgement(ExecutionTicket{}, acknowledged, other); ok {
 		t.Fatal("accepted an acknowledgement from another process incarnation")
 	}
+	// Review finding: embedded Codex proves its provider through the holder,
+	// not a wrapper's ExecutionProcess, so that provider holder must match too.
+	embedded := ExecutionTicket{Provider: CodexProvider, Mode: AdapterModeCapture, Backend: LauncherTMux,
+		LaunchNonce: "nonce", State: ExecutionSpawnAttempted, ProviderProcess: &holder}
+	if _, ok := acceptExecAcknowledgement(ExecutionTicket{}, embedded, other); ok {
+		t.Fatal("accepted embedded Codex from another provider holder")
+	}
+	if ticket, ok := acceptExecAcknowledgement(ExecutionTicket{}, embedded, holder); !ok {
+		t.Fatalf("rejected embedded Codex with its matching provider holder: %+v", ticket)
+	}
 	if ticket, ok := acceptExecAcknowledgement(ExecutionTicket{}, acknowledged, holder); !ok || ticket.ExecutionProcess == nil || ticket.LauncherExecutableIdentity != "launcher" {
 		t.Fatalf("rejected the acknowledging holder: %+v, %t", ticket, ok)
 	}

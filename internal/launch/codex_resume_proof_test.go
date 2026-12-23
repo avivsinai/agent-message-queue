@@ -6,6 +6,12 @@ import (
 	"time"
 )
 
+func realCodexSpawnExecution(ticket ExecutionTicket) bool {
+	holder := ticket.SeatExecHolder()
+	return ticket.Provider == CodexProvider && ticket.State == ExecutionSpawnAttempted && ticket.LaunchNonce != "" &&
+		ticket.ProviderProcess != nil && holder != nil && sameProcessHolder(*holder, *ticket.ProviderProcess)
+}
+
 // A fresh Codex ticket has no ConversationID, so its generation and Rex
 // holder must identify the ready conversation record.
 func TestTicketNamesConversationFirstGenerationCodexRex(t *testing.T) {
@@ -52,6 +58,24 @@ func newFirstGenerationCodexRexFixture(t *testing.T) *rexRecoveryFixture {
 	for _, handle := range handles {
 		fixture.acknowledge(t, handle, fixture.pane(t, handle))
 	}
+	initial := map[string]bool{}
+	for _, pane := range fake.launched().Panes {
+		initial[pane.ID] = true
+	}
+	fake.onProcess = func(block string) {
+		if initial[block] {
+			return
+		}
+		initial[block] = true
+		handle := ""
+		for _, pane := range fake.launched().Panes {
+			if pane.ID == block {
+				handle = pane.Label
+			}
+		}
+		fixture.replaced = append(fixture.replaced, handle)
+		fixture.acknowledge(t, handle, block)
+	}
 	ticket, err := LoadExecutionTicket(request.Root, "codex-worker")
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +97,9 @@ func syncFirstGenerationCodexRexHolder(t *testing.T, fixture *rexRecoveryFixture
 	})
 }
 
-// A closed first-generation Codex seat must name the fresh-seat remedy.
+// Review finding: only tmux records the previous generation the Codex
+// replacement proof needs, so Rex must refuse embedded Codex recovery with a
+// typed reason before replacing any pane.
 func TestRexFirstGenerationCodexRecoveryRefusal(t *testing.T) {
 	fixture := newFirstGenerationCodexRexFixture(t)
 	fixture.exit(t, "codex-worker")
@@ -89,7 +115,8 @@ func TestRexFirstGenerationCodexRecoveryRefusal(t *testing.T) {
 	}
 }
 
-// Rex restart adoption reports the same proof gap without a stale conversation clause.
+// Review finding: a restarted Rex layout cannot prove embedded Codex resume,
+// so adoption must refuse with a typed reason rather than admit the seat.
 func TestRexFirstGenerationCodexAdoptionRefusal(t *testing.T) {
 	fixture := newFirstGenerationCodexRexFixture(t)
 	fixture.restart(t, "", false)

@@ -762,7 +762,7 @@ func (b *RexBackend) recoverOneSeat(r ReconcileRequest, handle, generation strin
 			result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
 			return refuse(err.Error(), nil)
 		}
-		if t.State != ExecutionAcknowledged {
+		if !executionProviderReady(t) {
 			return refuse("previous exec did not acknowledge the saved session", nil)
 		}
 		if t.RexSeat.Holder == nil {
@@ -775,6 +775,9 @@ func (b *RexBackend) recoverOneSeat(r ReconcileRequest, handle, generation strin
 			return refuse("wake and runtime identity inspection unavailable", nil)
 		}
 		if _, err := r.CheckSeatRuntime(t, SeatExited); err != nil {
+			if errors.Is(err, ErrResumeProofUnavailable) {
+				result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
+			}
 			return refuse(err.Error(), nil)
 		}
 		return nil
@@ -1026,9 +1029,8 @@ func ticketConversationMatches(ticket ExecutionTicket, record ConversationRecord
 	return ticketNamesConversation(ticket, record) && record.Identity.Provider == ticket.Provider
 }
 
-// proveReplacement returns the replacement's wake once the replacement ticket
-// is acknowledged by a live holder that runs in the new pane, has left the
-// wrapper, and whose provider reports the saved conversation.
+// proveReplacement returns the replacement's wake once a live holder in the
+// new pane proves its execution and the provider reports the saved conversation.
 func (b *RexBackend) proveReplacement(ctx context.Context, r ReconcileRequest, sent ExecutionTicket, instance, session string) (string, error) {
 	block := sent.RexSeat.Block
 	panes, err := b.paneProcesses(ctx, instance, session, []string{block})
@@ -1043,17 +1045,20 @@ func (b *RexBackend) proveReplacement(ctx context.Context, r ReconcileRequest, s
 	if err != nil {
 		return "", err
 	}
-	if t.State != ExecutionAcknowledged || t.RexSeat == nil || t.RexSeat.Holder == nil {
+	if !executionProviderReady(t) || t.RexSeat == nil || t.RexSeat.Holder == nil {
 		return "", errors.New("replacement provider is not acknowledged")
 	}
-	// The wrapper advances the state, adds its holder, and timestamps Pi dispatch.
+	// The wrapper records its holder, may advance the state, and timestamps Pi dispatch.
 	// Everything else must still describe the command that went to this pane.
 	seat := *sent.RexSeat
 	seat.Holder = t.RexSeat.Holder
 	sent.RexSeat = &seat
 	sent.State, sent.Reason = t.State, t.Reason
+	if t.Mode == AdapterModeCapture || t.PiAlias() != "" {
+		sent.ProviderProcess = t.ProviderProcess
+	}
 	if t.PiAlias() != "" {
-		sent.ProviderProcess, sent.PiDispatchedAt = t.ProviderProcess, t.PiDispatchedAt
+		sent.PiDispatchedAt = t.PiDispatchedAt
 	}
 	holder := *t.RexSeat.Holder
 	sent, sameHolder := acceptExecAcknowledgement(sent, t, holder)
