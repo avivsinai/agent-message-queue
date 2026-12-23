@@ -113,10 +113,47 @@ func (s Spec) Seed() []byte {
 // a lock or a write; anything else marked (an older binary path, other
 // flags, another timeout or matcher) is replaced in one write.
 func Replace(path string, spec Spec, entry []byte) (bool, error) {
+	changed, _, err := ReplaceCreated(path, spec, entry)
+	return changed, err
+}
+
+// ReplaceCreated is Replace that also reports which containers the write
+// created in the file: the event array, the "hooks" object, or both, when
+// they were missing before. The caller prunes exactly those on uninstall;
+// a container the file already had is never reported, so it survives
+// uninstall even when empty. An already-installed entry writes nothing
+// and reports nothing created. A missing file starts as spec.Seed(),
+// which counts as creating both containers: the file itself was absent.
+func ReplaceCreated(path string, spec Spec, entry []byte) (bool, CreatedContainers, error) {
 	if same, err := InstalledAs(path, spec, entry); same || err != nil {
-		return false, err
+		return false, CreatedContainers{}, err
 	}
-	return Edit(path, spec.Seed(), ReplaceEdit(spec, entry))
+	// EditLocked re-applies the edit when the file changed under it, so
+	// the closure may run more than once; the last run's creation report
+	// is the one that matches the bytes written.
+	var created CreatedContainers
+	wrote, err := Edit(path, spec.Seed(), func(raw []byte) ([]byte, error) {
+		original := raw
+		created = CreatedContainers{}
+		if cut, err := rawRemoveEntries(raw, spec); err != nil {
+			return nil, err
+		} else if cut != nil {
+			raw = cut
+		}
+		out, createdNow, err := InsertEntryCreated(raw, spec, entry)
+		if err != nil {
+			return nil, err
+		}
+		if out == nil || bytes.Equal(out, original) {
+			return nil, nil
+		}
+		created = createdNow
+		return out, nil
+	})
+	if err != nil {
+		return false, CreatedContainers{}, err
+	}
+	return wrote, created, nil
 }
 
 // InstalledAs reports whether spec's one marked group in the settings file
@@ -299,6 +336,15 @@ func InstallCommandHooksAt(path string, hooks []CommandHook) (bool, error) {
 		changed = changed || wrote
 	}
 	return changed, nil
+}
+
+// InstallCommandHooksCreated is InstallCommandHooksAt for one hook, and
+// reports which containers the install created, for a caller that will
+// prune them again on uninstall. Only one hook is supported: several
+// hooks in one call would need a merge of per-hook creation reports, and
+// no caller needs that.
+func InstallCommandHooksCreated(path string, h CommandHook) (bool, CreatedContainers, error) {
+	return ReplaceCreated(path, Spec{Event: h.Event, Marker: h.Marker, Match: h.Owns}, CommandEntry(h))
 }
 
 // InstallCursorCommandHooksAt is InstallCommandHooksAt for a Cursor hooks

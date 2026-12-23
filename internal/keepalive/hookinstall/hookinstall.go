@@ -422,12 +422,19 @@ func Uninstall(opts UninstallOptions) (UninstallResult, error) {
 			}
 			fileResult.Changed = len(commands) > 0
 		} else {
-			changed, err := hookfile.Edit(target.path, nil, hookfile.RemoveEdit(uninstallSpec()))
+			created, err := readCreatedContainers(target.path)
+			if err != nil {
+				return result, err
+			}
+			changed, err := hookfile.Edit(target.path, nil, hookfile.RemoveCreatedContainersEdit(uninstallSpec(), created))
 			if err != nil {
 				if target.agent == AgentCodex && result.Configs[AgentClaude].Changed {
 					return result, fmt.Errorf("partial hookinstall uninstall: %s updated; %s failed: %w", AgentClaude, AgentCodex, err)
 				}
 				return result, err
+			}
+			if changed {
+				clearCreatedContainers(target.path)
 			}
 			fileResult.Changed = changed
 		}
@@ -534,7 +541,7 @@ func NormalizeOptions(opts Options) (Options, error) {
 // cannot read, or one for another script that exists, stays, except a
 // byte-identical second copy of an owned group, which is removed.
 func installHook(path, scriptPath, agent, command string, hookTimeoutSeconds int) (FileResult, error) {
-	changed, err := hookfile.InstallCommandHooksAt(path, []hookfile.CommandHook{{
+	hook := hookfile.CommandHook{
 		Event:   "SessionStart",
 		Matcher: sessionStartMatcher,
 		Marker:  amqOwnedCommandPrefix,
@@ -542,9 +549,16 @@ func installHook(path, scriptPath, agent, command string, hookTimeoutSeconds int
 		Timeout: hookTimeoutSeconds,
 		Async:   agent == AgentClaude,
 		Owns:    ownsForScript(scriptPath),
-	}})
+	}
+	changed, created, err := hookfile.InstallCommandHooksCreated(path, hook)
 	if err != nil {
 		return FileResult{}, err
+	}
+	if changed {
+		// The record is the only witness uninstall has for who created an
+		// empty container, so it is written only on a real install: a
+		// keep-as-is entry created nothing new.
+		recordCreatedContainers(path, created)
 	}
 	return FileResult{Path: path, Changed: changed}, nil
 }

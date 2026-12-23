@@ -182,6 +182,53 @@ func TestUninstallRemovesOnlyOwnedEntries(t *testing.T) {
 	}
 }
 
+// Regression for agent-message-queue-ic8t: uninstall left an empty
+// SessionStart array in settings that had none before the v0.292.0 install.
+func TestUninstallRestoresContainersCreatedByInstall(t *testing.T) {
+	tests := []struct {
+		name     string
+		original string
+	}{
+		{name: "no hooks object", original: `{"model":"opus"}`},
+		{name: "hooks without SessionStart", original: `{"hooks":{"PostToolUse":[]},"model":"opus"}`},
+		{name: "pre-existing empty hooks", original: `{"hooks":{}}`},
+		{name: "pre-existing empty SessionStart", original: `{"hooks":{"SessionStart":[]}}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			configPath := filepath.Join(dir, "settings.json")
+			mustWrite(t, configPath, []byte(tt.original))
+			opts := Options{
+				Agent:        AgentClaude,
+				ScriptPath:   filepath.Join(dir, "hook.sh"),
+				BinaryPath:   writeExecutable(t, filepath.Join(dir, "amq-keepalive")),
+				ClaudeConfig: configPath,
+				Timeout:      time.Second,
+			}
+			if _, err := Install(opts); err != nil {
+				t.Fatalf("Install() error = %v", err)
+			}
+			// An upgrade replaces the owned entry without creating containers.
+			// It must not erase the first install's creation record.
+			opts.Timeout = 2 * time.Second
+			if _, err := Install(opts); err != nil {
+				t.Fatalf("second Install() error = %v", err)
+			}
+			if _, err := Uninstall(UninstallOptions{Agent: AgentClaude, ClaudeConfig: configPath}); err != nil {
+				t.Fatalf("Uninstall() error = %v", err)
+			}
+			got, err := os.ReadFile(configPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tt.original {
+				t.Fatalf("settings after uninstall = %s, want original %s", got, tt.original)
+			}
+		})
+	}
+}
+
 func TestInstallIsIdempotent(t *testing.T) {
 	dir := t.TempDir()
 	binaryPath := writeExecutable(t, filepath.Join(dir, "amq-keepalive"))

@@ -21,17 +21,20 @@ import (
 // position of every operator group stays the same (Codex keys a hook's
 // trust by that position). A missing event array or hooks object is
 // inserted first in its parent object. Uninstall removes exactly our group
-// plus its comma. Uninstall never removes a
-// container: formatting cannot prove who created an empty event array or
-// "hooks" object, so an operator's containers are preserved and ours may be
-// left behind empty, which a harness treats as no hooks. A file that
-// already had the event array round-trips byte for byte.
+// plus its comma. Uninstall never removes a container on its own
+// judgment: formatting cannot prove who created an empty event array or
+// "hooks" object, so an operator's containers are preserved. A caller
+// that knows which containers ITS OWN install created can prune them
+// after the removal with RemoveCreatedContainersEdit (below); an empty
+// container the user had before the install stays byte for byte either
+// way. A file that already had the event array round-trips byte for byte.
 
 // jsonSpan is one container value in the raw bytes: open is the index of
-// its '{' or '[', close the index of the matching '}' or ']'.
+// its '{' or '[', close the index of the matching '}' or ']', and keyStart
+// the index of the member key's opening quote, or -1 when unknown.
 type jsonSpan struct {
-	open, close int
-	empty       bool
+	keyStart, open, close int
+	empty                 bool
 }
 
 // settingsLoc is where the root object, hooks object and the event's array
@@ -48,6 +51,8 @@ type locFrame struct {
 	path, key      string
 	open           int // index of this container's '{' or '['
 	members        int
+	ownKeyStart    int // opening quote of this container's key in its parent
+	keyStart       int // opening quote of the current key (objects)
 }
 
 // locateSettings walks the decoder token stream, tracking object keys vs
@@ -111,7 +116,7 @@ func locateSettings(raw []byte, event string) (settingsLoc, error) {
 		if d, ok := tok.(json.Delim); ok && (d == '}' || d == ']') {
 			f := top()
 			stack = stack[:len(stack)-1]
-			sp := jsonSpan{open: f.open, close: off - 1, empty: f.members == 0}
+			sp := jsonSpan{keyStart: f.ownKeyStart, open: f.open, close: off - 1, empty: f.members == 0}
 			switch f.path {
 			case "$":
 				loc.root = sp
@@ -125,7 +130,16 @@ func locateSettings(raw []byte, event string) (settingsLoc, error) {
 		}
 		if s, ok := tok.(string); ok {
 			if f := top(); f != nil && f.isObj && f.wantKey {
-				f.key, f.wantKey = s, false
+				f.key, f.wantKey, f.keyStart = s, false, -1
+				// The key token ends at off. Its opening quote is found by
+				// re-encoding the decoded key; a key spelled with escapes
+				// does not match and keeps keyStart -1, which only disables
+				// created-container pruning (the value itself is still
+				// located).
+				enc, _ := json.Marshal(s)
+				if st := off - len(enc); st >= 0 && bytes.Equal(raw[st:off], enc) {
+					f.keyStart = st
+				}
 				continue
 			}
 		}
@@ -144,7 +158,11 @@ func locateSettings(raw []byte, event string) (settingsLoc, error) {
 		if (path == hooksPath && loc.hooks != nil) || (path == stopPath && loc.stop != nil) {
 			return loc, fmt.Errorf("settings has a duplicate %s key; refusing to edit", strings.TrimPrefix(path, "$/"))
 		}
-		stack = append(stack, &locFrame{isObj: d == '{', wantKey: d == '{', path: path, open: off - 1})
+		ownKey := -1
+		if f := top(); f != nil && f.isObj {
+			ownKey = f.keyStart
+		}
+		stack = append(stack, &locFrame{isObj: d == '{', wantKey: d == '{', path: path, open: off - 1, ownKeyStart: ownKey})
 	}
 	if len(stack) != 0 || loc.root.close == 0 {
 		return loc, errors.New("settings is not a complete JSON object; refusing")
@@ -276,28 +294,38 @@ func cutItem(raw []byte, start, end int) []byte {
 // surgery, creating the event array (and "hooks") when absent. Returns
 // nil,nil when an owned group already exists.
 func InsertEntry(raw []byte, spec Spec, entry []byte) ([]byte, error) {
+	out, _, err := InsertEntryCreated(raw, spec, entry)
+	return out, err
+}
+
+// InsertEntryCreated is InsertEntry that also reports which containers it
+// created, for a caller that will later prune them on uninstall: the
+// event array is created when only the root existed, and the hooks object
+// when even that was missing. A pre-existing container is never reported
+// as created.
+func InsertEntryCreated(raw []byte, spec Spec, entry []byte) (out []byte, created CreatedContainers, err error) {
 	loc, err := locateSettings(raw, spec.Event)
 	if err != nil {
-		return nil, err
+		return nil, CreatedContainers{}, err
 	}
 	switch {
 	case loc.stop != nil:
 		els, err := arrayElements(raw, *loc.stop)
 		if err != nil {
-			return nil, err
+			return nil, CreatedContainers{}, err
 		}
 		for _, e := range els {
 			if spec.owns(raw[e[0]:e[1]]) {
-				return nil, nil // already installed
+				return nil, CreatedContainers{}, nil // already installed
 			}
 		}
-		return insertLast(raw, *loc.stop, entry), nil
+		return insertLast(raw, *loc.stop, entry), CreatedContainers{}, nil
 	case loc.hooks != nil:
 		member := append([]byte(`"`+spec.Event+`":[`), entry...)
-		return insertFirst(raw, *loc.hooks, append(member, ']')), nil
+		return insertFirst(raw, *loc.hooks, append(member, ']')), CreatedContainers{Event: true}, nil
 	default:
 		member := append([]byte(`"hooks":{"`+spec.Event+`":[`), entry...)
-		return insertFirst(raw, loc.root, append(member, "]}"...)), nil
+		return insertFirst(raw, loc.root, append(member, "]}"...)), CreatedContainers{Event: true, Hooks: true}, nil
 	}
 }
 
@@ -306,7 +334,7 @@ func InsertEntry(raw []byte, spec Spec, entry []byte) ([]byte, error) {
 // cut whole; in a group that also holds foreign hooks only our inner hook
 // is cut and the foreign hooks stay (a mixed group is never skipped, which
 // would report success with our hook still installed). Containers are never
-// removed (see the header). No marked hook -> nil,nil (no write).
+// removed here (see the header). No marked hook -> nil,nil (no write).
 func rawRemoveEntries(raw []byte, spec Spec) ([]byte, error) {
 	removed := false
 	for {
@@ -328,6 +356,71 @@ func rawRemoveEntries(raw []byte, spec Spec) ([]byte, error) {
 	}
 	if !removed {
 		return nil, nil
+	}
+	return raw, nil
+}
+
+// cutNamedMember cuts the member named by its key span from its parent
+// object: the key, the colon and the value, plus one separating comma.
+// keyStart < 0 (a key spelled with escapes) cuts nothing: pruning must not
+// guess at byte offsets it did not locate.
+func cutNamedMember(raw []byte, member jsonSpan) ([]byte, bool) {
+	if member.keyStart < 0 || member.keyStart > member.open {
+		return raw, false
+	}
+	return cutItem(raw, member.keyStart, member.close+1), true
+}
+
+// CreatedContainers records which containers one install created in one
+// hooks file, so the uninstall edit can prune them after its removal. The
+// bytes of the file cannot prove who created an empty container, and an
+// empty container the user had before the install must survive; the
+// install-time record is the only witness. The zero value prunes nothing,
+// so a caller with no record gets exactly the old never-prune behavior.
+type CreatedContainers struct {
+	// Hooks is true when install created the root "hooks" object.
+	Hooks bool
+	// Event is true when install created the root hooks.<event> array.
+	Event bool
+}
+
+// RemoveCreatedContainersEdit is the uninstall edit for a caller that
+// knows which containers its own install created: it removes spec's
+// marked entries and then prunes a container only when the removal left
+// it empty AND created says the install created it. A container the user
+// had before the install — including an empty one — is never touched.
+// With a zero created it behaves exactly like RemoveEdit.
+func RemoveCreatedContainersEdit(spec Spec, created CreatedContainers) func([]byte) ([]byte, error) {
+	return func(raw []byte) ([]byte, error) {
+		next, err := rawRemoveEntries(raw, spec)
+		if err != nil || next == nil || (!created.Event && !created.Hooks) {
+			return next, err
+		}
+		return removeCreatedContainers(next, spec, created)
+	}
+}
+
+// removeCreatedContainers prunes recorded-created containers the removal
+// emptied. The event array is pruned when it is now empty; the hooks
+// object is pruned when it is now empty. The root is never pruned.
+func removeCreatedContainers(raw []byte, spec Spec, created CreatedContainers) ([]byte, error) {
+	loc, err := locateSettings(raw, spec.Event)
+	if err != nil {
+		return nil, err
+	}
+	if created.Event && loc.stop != nil && loc.stop.empty {
+		if next, cut := cutNamedMember(raw, *loc.stop); cut {
+			raw = next
+		}
+	}
+	if created.Hooks {
+		if loc2, err := locateSettings(raw, spec.Event); err != nil {
+			return nil, err
+		} else if loc2.hooks != nil && loc2.hooks.empty {
+			if next, cut := cutNamedMember(raw, *loc2.hooks); cut {
+				raw = next
+			}
+		}
 	}
 	return raw, nil
 }
