@@ -148,7 +148,7 @@ func activateDestinationLocked(c *fsq.DeliveryRoot, g zapgate.Gate, tx, grant st
 	}
 	s, idx, err := scan(c, g, tx)
 	if err != nil {
-		return err
+		return fmt.Errorf("environment active; cannot verify private-copy cleanup; rerun recovery: %w", err)
 	}
 	return cleanupActivatedLocked(c, tx, s.begin, idx)
 }
@@ -157,10 +157,10 @@ func activateDestinationLocked(c *fsq.DeliveryRoot, g zapgate.Gate, tx, grant st
 // the return consumed. Missing or replacement lineage retains every seal.
 func cleanupActivatedLocked(c *fsq.DeliveryRoot, tx string, b Begin, idx index) error {
 	if err := c.SyncRegularNoFollow(filepath.Join("tx", tx+".jsonl")); err != nil {
-		return err
+		return fmt.Errorf("environment active; cannot sync journal before private-copy cleanup; rerun recovery: %w", err)
 	}
 	if err := c.SyncDirChain("tx"); err != nil {
-		return err
+		return fmt.Errorf("environment active; cannot sync transaction directory before private-copy cleanup; rerun recovery: %w", err)
 	}
 	if idx.ackedGrant != b.Predecessor {
 		idx.ackedSeal = ""
@@ -171,16 +171,10 @@ func cleanupActivatedLocked(c *fsq.DeliveryRoot, tx string, b Begin, idx index) 
 // Activation retires the incoming copy and, on a return, the consumed source seal.
 // The newest source seal stays as lineage for a later return.
 func removeActivatedCopies(c *fsq.DeliveryRoot, activeTx, predecessorTx string) error {
-	if !ValidTx(activeTx) {
-		return fmt.Errorf("environment active; received copy is invalid; rerun recovery: %w", ErrJournal)
-	}
 	if err := c.RemoveAllDirectChild("receive-" + activeTx); err != nil {
 		return fmt.Errorf("environment active; cannot remove receive-%s; rerun recovery: %w", activeTx, err)
 	}
 	if predecessorTx != "" {
-		if !ValidTx(predecessorTx) {
-			return fmt.Errorf("environment active; predecessor seal is invalid; rerun recovery: %w", ErrJournal)
-		}
 		if err := c.RemoveAllDirectChild("seal-" + predecessorTx); err != nil {
 			return fmt.Errorf("environment active; cannot remove seal-%s; rerun recovery: %w", predecessorTx, err)
 		}
