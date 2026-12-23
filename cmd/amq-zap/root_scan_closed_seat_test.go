@@ -358,7 +358,7 @@ func writeCloseRecoveryAttempt(ticket *launch.ExecutionTicket) {
 }
 
 func closeRecoveryProcess(nonce string) launch.TmuxSeatProcess {
-	holder := launch.HolderIdentity{PID: 2147483647, ProcessStart: "1797951886.187274000", BootID: "closed-boot"}
+	holder := launch.LocalHolder(2147483647, "1797951886.187274000", "closed-boot")
 	return launch.TmuxSeatProcess{Session: "$1", Window: "@1", Pane: "%1", LayoutNonce: nonce, Server: holder, PaneProcess: holder, Exec: holder}
 }
 
@@ -393,7 +393,10 @@ func writeClosedManagedSeat(t *testing.T, root, nonce string, pid int) {
 		TargetArgv: []string{executable}, State: launch.ExecutionAcknowledged, Reason: "child_spawn_acknowledged",
 	})
 	mustOK(t, err)
-	ticket.ExecutionProcess = &launch.HolderIdentity{PID: pid, ProcessStart: "1797951886.187274000"}
+	ticket.ExecutionProcess = func() *launch.HolderIdentity {
+		holder := launch.LocalHolder(pid, "1797951886.187274000", "")
+		return &holder
+	}()
 	put(t, filepath.Join(root, "meta/launch/executions/sleeper.json"), encoded(t, ticket))
 	put(t, filepath.Join(root, "meta/launch/handles/sleeper.lock"), nil)
 	put(t, filepath.Join(root, "meta/launch/lease.lock"), nil)
