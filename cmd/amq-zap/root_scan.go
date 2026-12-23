@@ -152,6 +152,21 @@ func familyManifest(b *fsq.DeliveryRoot, m zapgate.Marker, empty bool) (*zapstat
 				return err
 			}
 			if name == "meta/launch" {
+				if key != "base" {
+					session, err := b.OpenDirectChild(top)
+					if err != nil {
+						return err
+					}
+					defer func() { _ = session.Close() }()
+					return launch.InspectClosedResidue(session)
+				}
+				if err := launch.InspectClosedResidue(b); err != nil {
+					return unsettled(rel + " (run amq launch close; " + err.Error() + ")")
+				}
+				return nil
+			}
+			p := strings.Split(name, "/")
+			if len(p) == 4 && p[0] == "agents" && p[2] == "extensions" && p[3] == "pi-bridge" {
 				session := b
 				if key != "base" {
 					var err error
@@ -159,26 +174,9 @@ func familyManifest(b *fsq.DeliveryRoot, m zapgate.Marker, empty bool) (*zapstat
 					if err != nil {
 						return err
 					}
+					defer func() { _ = session.Close() }()
 				}
-				err := launch.InspectClosedResidue(session)
-				if session != b {
-					_ = session.Close()
-				}
-				if err != nil {
-					return unsettled(rel + " (run amq launch close --session " + top + "; " + err.Error() + ")")
-				}
-				return nil
-			}
-			p := strings.Split(name, "/")
-			if len(p) == 4 && p[0] == "agents" && p[2] == "extensions" && p[3] == "pi-bridge" {
-				root := b.Base()
-				if key != "base" {
-					root = filepath.Join(root, top)
-				}
-				if err := remotepi.InspectClosedResidue(root, p[1]); err != nil {
-					return unsettled(rel + " (close the seat with amq launch close --session " + top + ", then settle the open exchange with amq-remote deliver; " + err.Error() + ")")
-				}
-				return nil
+				return remotepi.InspectClosedResidue(session, p[1])
 			}
 			return nil
 		}
@@ -274,7 +272,7 @@ func queueDir(name string, mail map[string]bool) error {
 	if len(p) == 3 && strings.HasPrefix(name, "extensions/thread-turn-cache/") && fsq.ValidateHandle(p[2]) == nil {
 		return nil
 	}
-	if name == "meta/launch/conversations" || name == "meta/launch/executions" || name == "meta/launch/handles" {
+	if name == "meta/launch/conversations" || name == "meta/launch/executions" || name == "meta/launch/handles" || name == "meta/launch/evidence" || name == "meta/launch/evidence/by-handle" || len(p) == 5 && p[0] == "meta" && p[1] == "launch" && p[2] == "evidence" && p[3] == "by-handle" && fsq.ValidateHandle(p[4]) == nil {
 		return nil
 	}
 	if len(p) < 2 || p[0] != "agents" || fsq.ValidateHandle(p[1]) != nil {
@@ -322,7 +320,7 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 			return true, unsupported(rel)
 		}
 		return true, nil
-	case "meta/reply.lock", "meta/zap-register.lock", "meta/zap-writers.lock", "meta/config.lock", "meta/removing.lock", "meta/launch/lease.lock", "meta/launch/lease.json", "extensions/board/writer.lock", "extensions/board/commit.lock", "extensions/board/evidence.lock":
+	case "meta/reply.lock", "meta/zap-register.lock", "meta/zap-writers.lock", "meta/config.lock", "meta/removing.lock", "meta/launch/lease.lock", "meta/launch/lease.json", "meta/launch/native-adoption.lock", "extensions/board/writer.lock", "extensions/board/commit.lock", "extensions/board/evidence.lock":
 		return true, nil
 	case "extensions/remote/manifest.json":
 		data, err := readRecord(b, rel)

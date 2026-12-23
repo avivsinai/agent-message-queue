@@ -1,9 +1,11 @@
 package pi
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,18 +14,26 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
-	"github.com/avivsinai/agent-message-queue/internal/ownedfile"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 )
+
+const maxRetainedEventLogBytes = 64 << 20
 
 // InspectClosedResidue proves that a stopped Pi bridge has no open delivery.
 // Doorbell, urgent-steering and activity records are host-local evidence; the
 // mail they concern remains in the mailbox. The caller separately checks live
 // queue writers before moving the root.
-func InspectClosedResidue(root, handle string) error {
-	dir := bridgePath(root, handle, piWire)
-	entries, err := readRetainedDirectory(dir, true)
+func InspectClosedResidue(root *fsq.DeliveryRoot, handle string) error {
+	if root == nil {
+		return errors.New("missing pinned session root")
+	}
+	dir := bridgePath("", handle, piWire)
+	entries, err := readRetainedDirectory(root, dir, true)
 	if err != nil || entries == nil {
+		return err
+	}
+	stopped, err := retainedBridgeStopped(root, dir)
+	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
@@ -36,27 +46,20 @@ func InspectClosedResidue(root, handle string) error {
 			continue
 		}
 		name := entry.Name()
-		if name != "bridge.liveness" {
+		if name != "bridge.liveness" && name != "pending.md" {
 			if pid, ok := strings.CutPrefix(name, "granted-guard."); !ok || !strings.HasSuffix(pid, ".json") || strings.TrimSuffix(pid, ".json") == "" {
 				return fmt.Errorf("unexpected pi bridge file %s", name)
 			}
 		}
-		if err := checkRetainedRegular(filepath.Join(dir, name)); err != nil {
+		if name == "pending.md" && !stopped {
+			return errors.New("pending.md requires a stopped bridge")
+		}
+		if err := checkRetainedRegular(root, filepath.Join(dir, name)); err != nil {
 			return err
 		}
 	}
-	live, err := readRetainedLiveness(filepath.Join(dir, "bridge.liveness"))
-	if err != nil {
-		return err
-	}
-	if live != nil && live.Live {
-		state, why := launch.InspectHolder(launch.HolderIdentity{PID: live.PID, ProcessStart: live.ProcessStart})
-		if state != launch.LeaseStale {
-			return fmt.Errorf("pi bridge process is not proven stopped: %s", why)
-		}
-	}
 	for _, sub := range []string{"requests", "receipts", "events", "cancels", "doorbell", "activity"} {
-		names, err := readRetainedDirectory(filepath.Join(dir, sub), false)
+		names, err := readRetainedDirectory(root, filepath.Join(dir, sub), false)
 		if err != nil {
 			return err
 		}
@@ -68,12 +71,37 @@ func InspectClosedResidue(root, handle string) error {
 				if !ok {
 					return errors.New("unexpected request file " + name)
 				}
-				if err := inspectRetainedRequest(dir, ref); err != nil {
+				if err := inspectRetainedRequest(root, dir, ref); err != nil {
 					return fmt.Errorf("requests/%s: %w", name, err)
 				}
-			case "receipts", "events", "cancels":
+			case "receipts":
+				ref, ok := strings.CutSuffix(name, ".json")
+				if !ok {
+					return fmt.Errorf("unexpected receipts file %s", name)
+				}
+				if err := inspectRetainedReceipt(root, dir, ref); err != nil {
+					return fmt.Errorf("receipts/%s: %w", name, err)
+				}
+			case "events":
 				if !validExchangeFilename(sub, name) {
-					return fmt.Errorf("unexpected %s file %s", sub, name)
+					return fmt.Errorf("unexpected events file %s", name)
+				}
+				if _, err := readRetainedFile(root, filepath.Join(dir, sub, name), maxRetainedEventLogBytes); err != nil {
+					return fmt.Errorf("events/%s: %w", name, err)
+				}
+			case "cancels":
+				if !validExchangeFilename(sub, name) {
+					return fmt.Errorf("unexpected cancels file %s", name)
+				}
+				var cancel cancelRecord
+				if err := readRetainedJSON(root, filepath.Join(dir, sub, name), &cancel); err != nil {
+					return err
+				}
+				if cancel.Protocol != ProtocolV1 || cancel.Ref != strings.TrimSuffix(name, ".json") {
+					return errors.New("cancel identity does not match its file name")
+				}
+				if _, err := time.Parse(time.RFC3339Nano, cancel.At); err != nil {
+					return errors.New("cancel has an invalid timestamp")
 				}
 			case "doorbell":
 				if !validDoorbellFilename(name) {
@@ -85,21 +113,21 @@ func InspectClosedResidue(root, handle string) error {
 					return fmt.Errorf("invalid activity filename %s", name)
 				}
 			}
-			if err := checkRetainedRegular(filepath.Join(dir, sub, name)); err != nil {
+			if err := checkRetainedRegular(root, filepath.Join(dir, sub, name)); err != nil {
 				return err
 			}
 		}
 	}
 	for _, sub := range []string{"urgent-steer", "gate-dialogs"} {
-		if err := inspectRetainedNestedRecords(filepath.Join(dir, sub), sub == "urgent-steer"); err != nil {
+		if err := inspectRetainedNestedRecords(root, filepath.Join(dir, sub), sub == "urgent-steer", stopped); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func readRetainedDirectory(dir string, allowDirectories bool) ([]os.DirEntry, error) {
-	entries, err := os.ReadDir(dir)
+func readRetainedDirectory(root *fsq.DeliveryRoot, dir string, allowDirectories bool) ([]os.DirEntry, error) {
+	entries, err := root.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -114,8 +142,8 @@ func readRetainedDirectory(dir string, allowDirectories bool) ([]os.DirEntry, er
 	return entries, nil
 }
 
-func checkRetainedRegular(path string) error {
-	info, err := os.Lstat(path)
+func checkRetainedRegular(root *fsq.DeliveryRoot, path string) error {
+	info, err := root.Lstat(path)
 	if err != nil {
 		return err
 	}
@@ -125,30 +153,30 @@ func checkRetainedRegular(path string) error {
 	return nil
 }
 
-func inspectRetainedNestedRecords(dir string, generations bool) error {
-	entries, err := readRetainedDirectory(dir, generations)
+func inspectRetainedNestedRecords(root *fsq.DeliveryRoot, dir string, generations, stopped bool) error {
+	entries, err := readRetainedDirectory(root, dir, generations)
 	if err != nil || entries == nil {
 		return err
 	}
 	if !generations {
-		return inspectRetainedNestedFiles(dir, "", entries)
+		return inspectRetainedNestedFiles(root, dir, "", entries, stopped)
 	}
 	for _, generation := range entries {
 		if !generation.IsDir() || !validGeneration(generation.Name()) {
 			return fmt.Errorf("unexpected entry %s/%s", dir, generation.Name())
 		}
-		names, err := readRetainedDirectory(filepath.Join(dir, generation.Name()), false)
+		names, err := readRetainedDirectory(root, filepath.Join(dir, generation.Name()), false)
 		if err != nil {
 			return err
 		}
-		if err := inspectRetainedNestedFiles(filepath.Join(dir, generation.Name()), generation.Name(), names); err != nil {
+		if err := inspectRetainedNestedFiles(root, filepath.Join(dir, generation.Name()), generation.Name(), names, stopped); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func inspectRetainedNestedFiles(dir, generation string, entries []os.DirEntry) error {
+func inspectRetainedNestedFiles(root *fsq.DeliveryRoot, dir, generation string, entries []os.DirEntry, stopped bool) error {
 	for _, entry := range entries {
 		name := entry.Name()
 		id, ok := strings.CutSuffix(name, ".json")
@@ -160,16 +188,20 @@ func inspectRetainedNestedFiles(dir, generation string, entries []os.DirEntry) e
 				return fmt.Errorf("unexpected gate-dialog file %s/%s", dir, name)
 			}
 		} else {
+			terminal := false
 			if suffix, hasSuffix := strings.CutSuffix(id, ".result"); hasSuffix {
-				id = suffix
+				id, terminal = suffix, true
 			} else if suffix, hasSuffix := strings.CutSuffix(id, ".observed"); hasSuffix {
-				id = suffix
+				id, terminal = suffix, true
 			}
 			if len(id) != 16 || strings.Trim(id, "0123456789abcdef") != "" {
 				return fmt.Errorf("unexpected file %s/%s", dir, name)
 			}
+			if !stopped && !terminal {
+				return fmt.Errorf("urgent-steer request %s has no terminal result", name)
+			}
 		}
-		if err := checkRetainedRegular(filepath.Join(dir, name)); err != nil {
+		if err := checkRetainedRegular(root, filepath.Join(dir, name)); err != nil {
 			return err
 		}
 	}
@@ -210,73 +242,145 @@ func validDoorbellFilename(name string) bool {
 	return true
 }
 
-func readRetainedJSON(path string, target any) error {
-	data, exists, err := ownedfile.ReadSetting(filepath.Dir(path), filepath.Base(path), "closed pi bridge record", maxEventText, 0o600)
+func readRetainedJSON(root *fsq.DeliveryRoot, path string, target any) error {
+	data, err := readRetainedFile(root, path, maxEventText)
 	if err != nil {
 		return err
-	}
-	if !exists {
-		return os.ErrNotExist
 	}
 	return json.Unmarshal(data, target)
 }
 
-func readRetainedLiveness(path string) (*livenessRecord, error) {
-	var record livenessRecord
-	if err := readRetainedJSON(path, &record); errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	} else if err != nil {
+func readRetainedFile(root *fsq.DeliveryRoot, path string, max int64) ([]byte, error) {
+	file, info, err := root.OpenRegularNoFollow(path)
+	if err != nil {
 		return nil, err
 	}
-	if record.Protocol != ProtocolV1 || record.Live && record.PID <= 0 {
-		return nil, errors.New("invalid liveness record")
+	if info.Mode().Perm() != 0o600 || !fsq.SingleLink(info) {
+		_ = file.Close()
+		return nil, fmt.Errorf("%s is not a single-link 0600 record", path)
 	}
-	return &record, nil
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(io.LimitReader(file, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > max {
+		return nil, fmt.Errorf("%s exceeds %d bytes", path, max)
+	}
+	return data, nil
 }
 
-func inspectRetainedRequest(dir, ref string) error {
+// retainedBridgeStopped uses the heartbeat's mtime, as bridgeDir.liveness
+// does. A live same-PID process with a different start token is not the
+// recorded bridge. The absent-PID path must inspect the recorded identity:
+// HolderOf itself refuses a process that has already exited.
+func retainedBridgeStopped(root *fsq.DeliveryRoot, dir string) (bool, error) {
+	path := filepath.Join(dir, "bridge.liveness")
+	info, err := root.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if age := time.Since(info.ModTime()); age < heartbeatMaxAge || age < 0 {
+		return false, errors.New("bridge liveness is not yet stale")
+	}
+	var record livenessRecord
+	if err := readRetainedJSON(root, path, &record); err != nil {
+		return false, err
+	}
+	if record.Protocol != ProtocolV1 || !record.Live || record.PID <= 0 {
+		return false, errors.New("invalid liveness record")
+	}
+	holder, err := launch.HolderOf(record.PID)
+	if err == nil && record.ProcessStart != "" && holder.ProcessStart != "" && record.ProcessStart != holder.ProcessStart {
+		return true, nil
+	}
+	state, why := launch.InspectHolder(launch.HolderIdentity{PID: record.PID, ProcessStart: record.ProcessStart})
+	if state != launch.LeaseStale {
+		return false, fmt.Errorf("pi bridge process is not proven stopped: %s", why)
+	}
+	return true, nil
+}
+
+func inspectRetainedReceipt(root *fsq.DeliveryRoot, dir, ref string) error {
 	if _, _, _, err := protocol.DecodeRef(ref); err != nil {
 		return err
 	}
-	data, exists, err := ownedfile.ReadSetting(filepath.Join(dir, "requests"), ref+".json", "closed pi bridge request", maxEventText, 0o600)
+	var record receipt
+	if err := readRetainedJSON(root, filepath.Join(dir, "receipts", ref+".json"), &record); err != nil {
+		return err
+	}
+	if record.Protocol != ProtocolV1 || record.Ref != ref || !validGeneration(record.SessionGeneration) {
+		return errors.New("receipt identity does not match its file name")
+	}
+	return nil
+}
+
+func inspectRetainedRequest(root *fsq.DeliveryRoot, dir, ref string) error {
+	if _, _, _, err := protocol.DecodeRef(ref); err != nil {
+		return err
+	}
+	data, err := readRetainedFile(root, filepath.Join(dir, "requests", ref+".json"), 6*maxEventText+4<<10)
 	if err != nil {
 		return err
 	}
-	if !exists {
-		return os.ErrNotExist
+	var envelope struct {
+		Protocol       string `json:"protocol"`
+		Ref            string `json:"ref"`
+		Kind           string `json:"kind"`
+		BridgeRevision int    `json:"bridge_revision"`
+		CreatedAt      string `json:"created_at"`
+		NotAfter       string `json:"not_after"`
 	}
-	shutdown, generation, err := inspectRetainedShutdownRequest(data, ref)
-	if err != nil {
+	if err := json.Unmarshal(data, &envelope); err != nil {
 		return err
 	}
-	if !shutdown {
+	if envelope.Protocol != ProtocolV1 || envelope.Ref != ref || envelope.BridgeRevision <= 0 || !validRetainedRequestTimes(envelope.CreatedAt, envelope.NotAfter) {
+		return errors.New("request envelope is not supported")
+	}
+	shutdown := envelope.Kind == "shutdown"
+	generation := ""
+	if shutdown {
+		generation, err = inspectRetainedShutdownRequest(data, ref)
+	} else {
 		var req deliverRequest
-		if err := json.Unmarshal(data, &req); err != nil {
+		if err = json.Unmarshal(data, &req); err == nil && (req.Text == "" || req.DeliverAs == "") {
+			err = errors.New("request is not a supported delivery")
+		}
+	}
+	if err != nil {
+		return err
+	}
+	data, err = readRetainedFile(root, filepath.Join(dir, "events", ref+".jsonl"), maxRetainedEventLogBytes)
+	if err != nil {
+		return err
+	}
+	for _, line := range bytes.Split(data, []byte{'\n'}) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var event event
+		if err := json.Unmarshal(line, &event); err != nil {
 			return err
 		}
-		if req.Ref != ref || req.Text == "" || req.DeliverAs == "" || req.BridgeRevision <= 0 || !validRetainedRequestTimes(req.CreatedAt, req.NotAfter) {
-			return errors.New("request is not a supported delivery")
+		if event.Protocol != ProtocolV1 {
+			return errors.New("event protocol does not match the bridge")
 		}
-		rc, err := (bridgeDir{dir: dir, names: piWire}).readReceipt(ref)
-		if err != nil {
-			return fmt.Errorf("delivery receipt: %w", err)
-		}
-		if rc == nil || rc.Ref != ref || rc.Protocol != ProtocolV1 || rc.SessionGeneration == "" {
-			return errors.New("delivery receipt does not match its request")
-		}
-	}
-	events, err := (bridgeDir{dir: dir, names: piWire}).readEvents(ref)
-	if err != nil {
-		return err
-	}
-	for _, event := range events {
 		if event.Ref != ref {
-			continue
+			return errors.New("event ref does not match its file name")
 		}
 		switch event.Event {
 		case "completed", "failed", "cancelled", "refused", "uncertain":
-			if shutdown && (event.Kind != "shutdown" || event.SessionGeneration != generation) {
+			if shutdown && event.Event == "completed" && (event.Kind != "shutdown" || event.SessionGeneration != generation) {
 				return errors.New("shutdown terminal event does not match its request")
+			}
+			if event.Event == "refused" && !shutdown {
+				return nil
+			}
+			if err := inspectRetainedReceipt(root, dir, ref); err != nil {
+				return fmt.Errorf("delivery receipt: %w", err)
 			}
 			return nil
 		}
@@ -284,21 +388,15 @@ func inspectRetainedRequest(dir, ref string) error {
 	return errors.New("request has no terminal event")
 }
 
-func inspectRetainedShutdownRequest(data []byte, ref string) (bool, string, error) {
+func inspectRetainedShutdownRequest(data []byte, ref string) (string, error) {
 	var req shutdownRequest
 	if err := json.Unmarshal(data, &req); err != nil {
-		return false, "", err
+		return "", err
 	}
-	if req.Kind == "" && req.Protocol == "" {
-		return false, "", nil
+	if req.Kind != "shutdown" || req.Protocol != ProtocolV1 || req.Ref != ref || req.BridgeRevision < ShutdownBridgeRevision || !validGeneration(req.SessionGeneration) || !validRetainedRequestTimes(req.CreatedAt, req.NotAfter) {
+		return "", errors.New("request is not a supported shutdown")
 	}
-	if req.Kind != "shutdown" || req.Protocol != ProtocolV1 || req.Ref != ref || req.BridgeRevision < ShutdownBridgeRevision || !validGeneration(req.SessionGeneration) || req.CreatedAt == "" || req.NotAfter == "" {
-		return false, "", errors.New("request is not a supported shutdown")
-	}
-	if !validRetainedRequestTimes(req.CreatedAt, req.NotAfter) {
-		return false, "", errors.New("shutdown has invalid timestamps")
-	}
-	return true, req.SessionGeneration, nil
+	return req.SessionGeneration, nil
 }
 
 func validRetainedRequestTimes(created, deadline string) bool {

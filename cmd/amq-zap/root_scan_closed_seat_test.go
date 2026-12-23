@@ -3,12 +3,14 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -36,7 +38,7 @@ func TestClosedSeatResidueScannerMatrix(t *testing.T) {
 		{name: "closed used seat passes"},
 		{name: "active binding refuses", mutate: func(t *testing.T, root, _ string) {
 			put(t, filepath.Join(root, "meta/launch/binding.json"), []byte(`{}`))
-		}, want: "amq launch close --session demo"},
+		}, want: "amq launch close"},
 		{name: "launch journal refuses", mutate: func(t *testing.T, root, _ string) {
 			put(t, filepath.Join(root, "meta/launch/journal.json"), []byte(`{}`))
 		}, want: "journal.json"},
@@ -47,36 +49,112 @@ func TestClosedSeatResidueScannerMatrix(t *testing.T) {
 			put(t, filepath.Join(root, "meta/launch/last-close.json"), []byte(`{}`))
 		}, want: "last-close"},
 		{name: "spawn attempted alone is not pending", mutate: func(t *testing.T, root, _ string) {
-			path := filepath.Join(root, "meta/launch/executions/sleeper.json")
-			data, err := os.ReadFile(path)
-			mustOK(t, err)
-			var ticket map[string]any
-			mustOK(t, json.Unmarshal(data, &ticket))
-			ticket["state"] = "spawn_attempted"
-			delete(ticket, "execution_process")
-			put(t, path, encoded(t, ticket))
+			mutateExecutionTicket(t, root, func(ticket *launch.ExecutionTicket) {
+				ticket.State = launch.ExecutionSpawnAttempted
+				ticket.ExecutionProcess = nil
+			})
 		}},
 		{name: "unfinished recovery refuses", mutate: func(t *testing.T, root, _ string) {
-			path := filepath.Join(root, "meta/launch/executions/sleeper.json")
-			data, err := os.ReadFile(path)
-			mustOK(t, err)
-			var ticket launch.ExecutionTicket
-			mustOK(t, json.Unmarshal(data, &ticket))
-			ticket.RecoveryAttempt = &launch.TmuxSeatAttempt{PreviousGeneration: nonce}
-			put(t, path, encoded(t, ticket))
+			mutateExecutionTicket(t, root, writeCloseRecoveryAttempt)
 		}, want: "recovery"},
+		{name: "closed recovery issue alone passes", mutate: func(t *testing.T, root, _ string) {
+			mutateExecutionTicket(t, root, func(ticket *launch.ExecutionTicket) {
+				pane := closeRecoveryProcess(nonce)
+				ticket.TmuxPane = &pane
+				ticket.RecoverExitedSeat = true
+				ticket.RecoveryIssue = &launch.TmuxRecoveryIssue{PreviousGeneration: "4b08bd60-1c59-49da-b503-df6ebf48e7b6", Detail: "closed after the prior seat exited"}
+			})
+		}},
+		{name: "closed evidence records pass", mutate: func(t *testing.T, root, _ string) {
+			payload := []byte(`{"outcome":"closed","provider":"pi"}`)
+			payloadDigest := sha256.Sum256(payload)
+			record := launch.EvidenceRecord{EvidenceVersion: 1, Kind: launch.EvidenceManual, Handle: seat,
+				ObservedAt: time.Date(2026, 12, 22, 15, 0, 0, 0, time.UTC), Payload: payload,
+				PayloadSHA256: "sha256:" + hex.EncodeToString(payloadDigest[:])}
+			mustOK(t, record.Validate())
+			data := encoded(t, record)
+			digest := sha256.Sum256(data)
+			id := hex.EncodeToString(digest[:])
+			put(t, filepath.Join(root, "meta/launch/evidence", id+".json"), data)
+			put(t, filepath.Join(root, "meta/launch/evidence/by-handle", seat, id), nil)
+			put(t, filepath.Join(root, "meta/launch/evidence/by-handle", seat, ".complete"), nil)
+		}},
 		{name: "open Pi request refuses", mutate: func(t *testing.T, _, bridge string) {
-			mustOK(t, os.Remove(filepath.Join(bridge, "events", ref+".jsonl")))
+			removeFile(t, filepath.Join(bridge, "receipts", ref+".json"))
+			put(t, filepath.Join(bridge, "events", ref+".jsonl"), encoded(t, map[string]any{
+				"protocol": "amq:pi-bridge:v1", "ref": ref, "event": "delivered", "at": "2026-12-22T15:00:02Z",
+			}))
 		}, want: "has no terminal event"},
 		{name: "live Pi process refuses", mutate: func(t *testing.T, _, bridge string) {
-			put(t, filepath.Join(bridge, "bridge.liveness"), []byte(`{"protocol":"amq:pi-bridge:v1","bridge_revision":13,"live":true,"pid":`+strconv.Itoa(os.Getpid())+`,"session_generation":"closed-generation"}`))
+			holder, err := launch.HolderOf(os.Getpid())
+			mustOK(t, err)
+			put(t, filepath.Join(bridge, "bridge.liveness"), encoded(t, map[string]any{
+				"protocol": "amq:pi-bridge:v1", "bridge_revision": 13, "live": true, "pid": os.Getpid(),
+				"process_start": holder.ProcessStart, "session_generation": "closed-generation",
+			}))
+			mustOK(t, os.Chtimes(filepath.Join(bridge, "bridge.liveness"), time.Now().Add(-time.Minute), time.Now().Add(-time.Minute)))
 		}, want: "not proven stopped"},
+		{name: "different Pi process start proves pid reuse", mutate: func(t *testing.T, _, bridge string) {
+			holder, err := launch.HolderOf(os.Getpid())
+			mustOK(t, err)
+			put(t, filepath.Join(bridge, "bridge.liveness"), encoded(t, map[string]any{
+				"protocol": "amq:pi-bridge:v1", "bridge_revision": 13, "live": true, "pid": os.Getpid(),
+				"process_start": "1", "session_generation": "closed-generation",
+			}))
+			mustOK(t, os.Chtimes(filepath.Join(bridge, "bridge.liveness"), time.Now().Add(-time.Minute), time.Now().Add(-time.Minute)))
+			if holder.ProcessStart == "1" {
+				t.Skip("process start token is unexpectedly 1")
+			}
+		}},
+		{name: "missing Pi liveness passes", mutate: func(t *testing.T, _, bridge string) {
+			removeFile(t, filepath.Join(bridge, "bridge.liveness"))
+		}},
+		{name: "pending exchange without Pi liveness refuses", mutate: func(t *testing.T, _, bridge string) {
+			removeFile(t, filepath.Join(bridge, "bridge.liveness"))
+			put(t, filepath.Join(bridge, "pending.md"), []byte("unread"))
+		}, want: "requires a stopped bridge"},
+		{name: "urgent steer without Pi liveness refuses", mutate: func(t *testing.T, _, bridge string) {
+			removeFile(t, filepath.Join(bridge, "bridge.liveness"))
+			put(t, filepath.Join(bridge, "urgent-steer", "0123456789abcdef", "fedcba9876543210.json"), []byte(`{"protocol":"amq:pi-bridge:v1"}`))
+		}, want: "no terminal result"},
+		{name: "temporary Pi record refuses", mutate: func(t *testing.T, _, bridge string) {
+			put(t, filepath.Join(bridge, "requests", ".tmp-123"), []byte(`{}`))
+		}, want: "unexpected request file"},
+		{name: "temporary launch record refuses", mutate: func(t *testing.T, root, _ string) {
+			put(t, filepath.Join(root, "meta/launch/evidence/.tmp-123"), []byte(`{}`))
+		}, want: "unexpected evidence record"},
+		{name: "refused Pi request passes without receipt", mutate: func(t *testing.T, _, bridge string) {
+			removeFile(t, filepath.Join(bridge, "receipts", ref+".json"))
+			put(t, filepath.Join(bridge, "events", ref+".jsonl"), encoded(t, map[string]any{
+				"protocol": "amq:pi-bridge:v1", "ref": ref, "event": "refused", "reason": "expired", "at": "2026-12-22T15:00:02Z",
+			}))
+		}},
+		{name: "shutdown without completion kind passes", mutate: func(t *testing.T, _, bridge string) {
+			put(t, filepath.Join(bridge, "requests", ref+".json"), encoded(t, map[string]any{
+				"protocol": "amq:pi-bridge:v1", "ref": ref, "kind": "shutdown", "session_generation": "closed-generation",
+				"created_at": "2026-12-22T15:00:00Z", "not_after": "2026-12-22T15:05:00Z", "bridge_revision": 13,
+			}))
+			put(t, filepath.Join(bridge, "events", ref+".jsonl"), encoded(t, map[string]any{
+				"protocol": "amq:pi-bridge:v1", "ref": ref, "event": "failed", "at": "2026-12-22T15:00:02Z",
+			}))
+		}},
+		{name: "terminal event for a different ref refuses", mutate: func(t *testing.T, _, bridge string) {
+			put(t, filepath.Join(bridge, "events", ref+".jsonl"), encoded(t, map[string]any{
+				"protocol": "amq:pi-bridge:v1", "ref": "different", "event": "completed", "at": "2026-12-22T15:00:02Z",
+			}))
+		}, want: "event ref"},
+		{name: "receipt must match its ref", mutate: func(t *testing.T, _, bridge string) {
+			put(t, filepath.Join(bridge, "receipts", ref+".json"), []byte(`{"protocol":"amq:pi-bridge:v1","ref":"different","session_generation":"closed-generation"}`))
+		}, want: "receipt identity"},
+		{name: "oversized request refuses", mutate: func(t *testing.T, _, bridge string) {
+			put(t, filepath.Join(bridge, "requests", ref+".json"), []byte(strings.Repeat("x", 7*256*1024)))
+		}, want: "exceeds"},
 		{name: "unknown Pi record refuses", mutate: func(t *testing.T, _, bridge string) {
 			put(t, filepath.Join(bridge, "unexpected.json"), []byte(`{}`))
 		}, want: "unexpected pi bridge file"},
 		{name: "malformed Pi terminal evidence refuses", mutate: func(t *testing.T, _, bridge string) {
 			put(t, filepath.Join(bridge, "events", ref+".jsonl"), []byte("not-json\n"))
-		}, want: "has no terminal event"},
+		}, want: "invalid character"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			base, _ := slot(t, func(root string) {
@@ -110,11 +188,42 @@ func TestClosedSeatResidueScannerMatrix(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), seat) && !strings.Contains(err.Error(), "launch") {
-				t.Fatalf("refusal = %v, want %q and seat/launch context", err, test.want)
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("refusal = %v, want %q", err, test.want)
 			}
 		})
 	}
+}
+
+func mutateExecutionTicket(t *testing.T, root string, mutate func(*launch.ExecutionTicket)) {
+	t.Helper()
+	path := filepath.Join(root, "meta/launch/executions/sleeper.json")
+	data, err := os.ReadFile(path)
+	mustOK(t, err)
+	var ticket launch.ExecutionTicket
+	mustOK(t, json.Unmarshal(data, &ticket))
+	mutate(&ticket)
+	mustOK(t, ticket.Validate())
+	put(t, path, encoded(t, ticket))
+}
+
+func writeCloseRecoveryAttempt(ticket *launch.ExecutionTicket) {
+	previous := closeRecoveryProcess("4b08bd60-1c59-49da-b503-df6ebf48e7b6")
+	ticket.RecoveryAttempt = &launch.TmuxSeatAttempt{
+		PreviousGeneration: "4b08bd60-1c59-49da-b503-df6ebf48e7b6", Previous: previous,
+		ExitedAt: "123", Authority: "sha256:" + strings.Repeat("a", 64), Neighbors: map[string]string{},
+	}
+	ticket.RecoverExitedSeat = true
+}
+
+func closeRecoveryProcess(nonce string) launch.TmuxSeatProcess {
+	holder := launch.HolderIdentity{PID: 72975, ProcessStart: "1797951886.187274000", BootID: "closed-boot"}
+	return launch.TmuxSeatProcess{Session: "$1", Window: "@1", Pane: "%1", LayoutNonce: nonce, Server: holder, PaneProcess: holder, Exec: holder}
+}
+
+func removeFile(t *testing.T, path string) {
+	t.Helper()
+	mustOK(t, os.Remove(path))
 }
 
 func writeClosedManagedSeat(t *testing.T, root, nonce string, pid int) {
@@ -151,7 +260,7 @@ func writeClosedPiSeat(t *testing.T, bridge string) {
 	for _, kind := range []string{"requests", "receipts", "events"} {
 		mustOK(t, os.MkdirAll(filepath.Join(bridge, kind), 0o700))
 	}
-	request := map[string]any{"ref": ref, "text": "terminal fixture", "deliver_as": "followUp", "not_after": "2026-12-22T15:05:00Z", "created_at": "2026-12-22T15:00:00Z", "bridge_revision": 13, "epoch_hint": "closed-generation"}
+	request := map[string]any{"protocol": "amq:pi-bridge:v1", "ref": ref, "text": "terminal fixture", "deliver_as": "followUp", "not_after": "2026-12-22T15:05:00Z", "created_at": "2026-12-22T15:00:00Z", "bridge_revision": 13, "epoch_hint": "closed-generation"}
 	receipt := map[string]any{"protocol": "amq:pi-bridge:v1", "ref": ref, "session_generation": "closed-generation", "delivered_at": "2026-12-22T15:00:01Z", "pid": 72975}
 	started := map[string]any{"protocol": "amq:pi-bridge:v1", "ref": ref, "event": "started", "at": "2026-12-22T15:00:01Z"}
 	event := map[string]any{"protocol": "amq:pi-bridge:v1", "ref": ref, "event": "completed", "at": "2026-12-22T15:00:02Z"}
@@ -164,8 +273,9 @@ func writeClosedPiSeat(t *testing.T, bridge string) {
 	attempt := "doorbell-0123456789abcdef-1"
 	put(t, filepath.Join(bridge, "doorbell", attempt+".json"), []byte(`{"protocol":"amq:pi-bridge:v1","op":"doorbell"}`))
 	put(t, filepath.Join(bridge, "doorbell", attempt+".cohort.json"), []byte(`{"protocol":"amq:pi-bridge:v1","message_ids":["x"]}`))
-	put(t, filepath.Join(bridge, "urgent-steer", "0123456789abcdef", "0123456789abcdef.json"), []byte(`{"protocol":"amq:pi-bridge:v1"}`))
+	put(t, filepath.Join(bridge, "urgent-steer", "0123456789abcdef", "0123456789abcdef.result.json"), []byte(`{"protocol":"amq:pi-bridge:v1"}`))
 	put(t, filepath.Join(bridge, "gate-dialogs", "01234567-89ab-cdef-0123-456789abcdef.json"), []byte(`{"schema":1}`))
-	put(t, filepath.Join(bridge, "bridge.liveness"), []byte(`{"protocol":"amq:pi-bridge:v1","bridge_revision":13,"live":false,"pid":72975,"process_start":"1797951886.187274000","session_generation":"closed-generation"}`))
+	put(t, filepath.Join(bridge, "bridge.liveness"), []byte(`{"protocol":"amq:pi-bridge:v1","bridge_revision":13,"live":true,"pid":72975,"process_start":"1797951886.187274000","session_generation":"closed-generation"}`))
+	mustOK(t, os.Chtimes(filepath.Join(bridge, "bridge.liveness"), time.Now().Add(-time.Minute), time.Now().Add(-time.Minute)))
 	put(t, filepath.Join(bridge, "activity/session-one.jsonl"), []byte(`{"protocol":"amq:pi-bridge:v1","at":"2026-12-22T15:00:02Z","kind":"settled","session":"session-one"}`+"\n"))
 }

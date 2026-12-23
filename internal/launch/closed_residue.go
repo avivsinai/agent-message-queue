@@ -47,7 +47,7 @@ func InspectClosedResidue(root *fsq.DeliveryRoot) error {
 			return err
 		}
 	}
-	for _, dir := range []string{conversationDir, executionDirectory, filepath.Join(bindingDirectory, handleLockDir)} {
+	for _, dir := range []string{conversationDir, executionDirectory, filepath.Join(bindingDirectory, handleLockDir), evidenceDirectory} {
 		entries, err := root.ReadDir(dir)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -56,8 +56,27 @@ func InspectClosedResidue(root *fsq.DeliveryRoot) error {
 			return err
 		}
 		for _, entry := range entries {
+			if entry.Type()&os.ModeSymlink != 0 {
+				return fmt.Errorf("launch residue must not be a symlink: %s/%s", dir, entry.Name())
+			}
 			if entry.IsDir() {
+				if dir == evidenceDirectory && entry.Name() == "by-handle" {
+					if err := inspectClosedEvidenceHandles(root); err != nil {
+						return err
+					}
+					continue
+				}
 				return fmt.Errorf("unexpected directory in %s: %s", dir, entry.Name())
+			}
+			if dir == evidenceDirectory {
+				id, ok := strings.CutSuffix(entry.Name(), ".json")
+				if !ok {
+					return fmt.Errorf("unexpected evidence record %s", entry.Name())
+				}
+				if _, _, err := ReadEvidence(root, "sha256:"+id); err != nil {
+					return fmt.Errorf("%s/%s: %w", dir, entry.Name(), err)
+				}
+				continue
 			}
 			handle, ok := strings.CutSuffix(entry.Name(), ".json")
 			lock := false
@@ -91,12 +110,82 @@ func InspectClosedResidue(root *fsq.DeliveryRoot) error {
 			if err != nil {
 				return fmt.Errorf("%s/%s: %w", dir, entry.Name(), err)
 			}
-			if ticket.RecoveryAttempt != nil || ticket.RecoveryIssue != nil {
+			if ticket.RecoveryAttempt != nil {
 				return fmt.Errorf("execution ticket for %s retains unfinished recovery", handle)
 			}
 			state, why := ticket.SeatProcessState()
 			if state != LeaseMissing && state != LeaseStale {
 				return fmt.Errorf("execution ticket for %s is not settled: %s", handle, why)
+			}
+		}
+	}
+	return inspectClosedLaunchFiles(root)
+}
+
+func inspectClosedEvidenceHandles(root *fsq.DeliveryRoot) error {
+	dir := filepath.Join(evidenceDirectory, "by-handle")
+	entries, err := root.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || fsq.ValidateHandle(entry.Name()) != nil {
+			return fmt.Errorf("unexpected evidence index %s/%s", dir, entry.Name())
+		}
+		names, err := root.ReadDir(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
+			if name.IsDir() || name.Type()&os.ModeSymlink != 0 {
+				return fmt.Errorf("unexpected evidence index %s/%s/%s", dir, entry.Name(), name.Name())
+			}
+			if name.Name() != ".complete" && !validDigest("sha256:"+name.Name()) {
+				return fmt.Errorf("unexpected evidence index %s/%s/%s", dir, entry.Name(), name.Name())
+			}
+			file, info, err := root.OpenRegularNoFollow(filepath.Join(dir, entry.Name(), name.Name()))
+			if err != nil {
+				return err
+			}
+			if info.Size() != 0 || info.Mode().Perm() != 0o600 || !fsq.SingleLink(info) {
+				_ = file.Close()
+				return fmt.Errorf("evidence index %s/%s is not an empty 0600 file", entry.Name(), name.Name())
+			}
+			if err := file.Close(); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func inspectClosedLaunchFiles(root *fsq.DeliveryRoot) error {
+	entries, err := root.ReadDir(bindingDirectory)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		switch name {
+		case lastCloseFilename, leaseFilename, "lease.lock", "declared.json", "native-adoption.lock":
+		default:
+			if session, ok := strings.CutSuffix(strings.TrimPrefix(name, "declared-"), ".json"); !ok || len(session) != 24 || strings.Trim(session, "0123456789abcdef") != "" {
+				return fmt.Errorf("unexpected launch residue %s/%s", bindingDirectory, name)
+			}
+		}
+		if name == leaseFilename || name == "native-adoption.lock" {
+			file, _, err := root.OpenRegularNoFollow(filepath.Join(bindingDirectory, name))
+			if err != nil {
+				return err
+			}
+			if err := file.Close(); err != nil {
+				return err
 			}
 		}
 	}
