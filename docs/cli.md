@@ -1301,6 +1301,7 @@ Usage:
 
 List sessions and agents in the current project.
 Shows active/stale status and whether activity comes from a verified notifier or recent commands.
+In a session project, duplicated base compatibility mailboxes are labeled mailbox only.
 
 Options:
   -json
