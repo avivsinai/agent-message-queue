@@ -192,6 +192,8 @@ type Bridge = {
 	ready: boolean;
 	timers: ReturnType<typeof setInterval>[];
 	handled: Set<string>;
+	// shutdowns holds discovered shutdown refs until their terminal event.
+	shutdowns: Set<string>;
 	// pending holds each listed ref not handled yet, with its request's
 	// mtime; it is the work a poll examines.
 	pending: Map<string, number>;
@@ -833,8 +835,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			openMarker(WAKE_DIALOG_PROMPT, outerPrompt.kind, outerPrompt.promptId);
 			if (ownDialogs === 0) openRemoteDialog(who(), outerPrompt.kind, outerPrompt.title, bridge.sessionId);
 		}
-		scanSafely(pi, bridge);
-		if (bridge) scanShutdown(bridge);
+		scanSafely(pi, bridge, scanShutdown);
 	};
 	// serve starts the bridge for identity, or waits while another live
 	// bridge holds the mailbox.
@@ -905,18 +906,17 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		return seatStatusWrites;
 	};
 	const scanShutdown = (b: Bridge): boolean => {
-		let names: string[];
-		try { names = fs.readdirSync(path.join(b.dir, "requests")); } catch { return false; }
-		for (const name of names.sort()) {
-			const m = REQUEST_FILE.exec(name);
-			if (!m) continue;
-			const ref = m[1];
+		for (const ref of [...b.shutdowns].sort()) {
 			let req: Record<string, unknown>;
-			try { req = JSON.parse(fs.readFileSync(path.join(b.dir, "requests", name), "utf8")); } catch { continue; }
-			if (req?.kind !== "shutdown" || hasTerminal(b.dir, ref)) continue;
+			try { req = JSON.parse(fs.readFileSync(path.join(b.dir, "requests", `${ref}.json`), "utf8")); } catch { continue; }
+			if (req?.kind !== "shutdown") continue;
+			if (hasTerminal(b.dir, ref)) {
+				markHandled(b, ref);
+				continue;
+			}
 			const fields = shutdownRefusal(b, ref, req);
 			if (fields) {
-				appendEvent(b.dir, ref, fields);
+				if (appendEvent(b.dir, ref, fields)) markHandled(b, ref);
 				continue;
 			}
 			shutdownNow(pi, b, { ref, deadline: Date.parse(req.not_after as string) });
@@ -1020,7 +1020,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		if (!bridge || !owns(bridge)) return;
 		bridge.ready = Boolean(ctx.model);
 		writeLiveness(bridge, true);
-		scanSafely(pi, bridge);
+		scanSafely(pi, bridge, scanShutdown);
 	});
 
 	pi.on("session_start", (_event, ctx) => {
@@ -1264,7 +1264,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		} else {
 			settle(b, { event: "completed", text: f.lastText });
 		}
-		if (!b.inflight) scanSafely(pi, b);
+		if (!b.inflight) scanSafely(pi, b, scanShutdown);
 	});
 
 	// openDialog is a dialog seam for a prompt the extension owns, with the
@@ -1431,6 +1431,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		ready: Boolean(ctx.model),
 		timers: [],
 		handled: new Set(),
+		shutdowns: new Set(),
 		pending: new Map(),
 		listedMtime: -1,
 		listedAt: 0,
@@ -1470,9 +1471,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		if (b.doorbell.turn && !b.doorbell.agentEnded) writeDoorbellTurn(b, b.doorbell.turn, "running", false);
 	}, HEARTBEAT_MS);
 	const poll = setInterval(() => {
-		if (!owns(b)) return;
-		if (scanShutdown(b)) return;
-		scanSafely(pi, b);
+		scanSafely(pi, b, scanShutdown);
 	}, POLL_MS);
 	beat.unref();
 	poll.unref();
@@ -1511,6 +1510,7 @@ function shutdownNow(pi: ExtensionAPI, b: Bridge, pending: { ref: string; deadli
 	// The terminal append is the one-way point. No side effect or refusal
 	// follows a failed append; the next poll retries the whole decision.
 	if (shutdownRefusal(b, pending.ref, req) || !appendShutdown(b, pending)) return;
+	markHandled(b, pending.ref);
 	retire(b);
 	writeLiveness(b, false);
 	try { b.ctx.shutdown(); } catch { /* terminal evidence remains the stop proof */ }
@@ -1606,9 +1606,11 @@ function stop(b: Bridge | null, reason: string): void {
 
 // scanSafely is scan whose failure waits for the next poll: a transient
 // filesystem error is retried then.
-function scanSafely(pi: ExtensionAPI, b: Bridge): void {
+function scanSafely(pi: ExtensionAPI, b: Bridge, scanShutdown: (b: Bridge) => boolean): void {
 	try {
 		if (owns(b)) {
+			discover(b);
+			if (scanShutdown(b)) return;
 			scan(pi, b);
 			scanDoorbell(pi, b);
 			scanUrgentSteer(pi, b);
@@ -1957,12 +1959,18 @@ function discover(b: Bridge): void {
 		if (!m) continue;
 		const ref = m[1];
 		listed.add(ref);
-		if (b.handled.has(ref) || b.pending.has(ref)) continue;
+		if (b.handled.has(ref) || b.pending.has(ref) || b.shutdowns.has(ref)) continue;
+		let shutdown = false;
 		try {
 			const request = JSON.parse(fs.readFileSync(path.join(reqDir, name), "utf8"));
-			if (request?.kind === "shutdown") continue;
+			shutdown = request?.kind === "shutdown";
 		} catch {
 			// Ordinary examination reports an unreadable request invalid.
+		}
+		if (shutdown) {
+			if (hasTerminal(b.dir, ref)) markHandled(b, ref);
+			else b.shutdowns.add(ref);
+			continue;
 		}
 		const receipt = exists(path.join(b.dir, "receipts", `${ref}.json`));
 		if (receipt || hasTerminal(b.dir, ref)) {
@@ -2046,6 +2054,7 @@ function cancelApplied(b: Bridge, ref: string): boolean {
 // markHandled records that ref needs no more work.
 function markHandled(b: Bridge, ref: string): void {
 	b.pending.delete(ref);
+	b.shutdowns.delete(ref);
 	b.handled.add(ref);
 }
 
@@ -2057,7 +2066,6 @@ function markHandled(b: Bridge, ref: string): void {
 // a known refusal whose append failed stays pending even when its line is
 // visible, because the line may not be durable.
 function scan(pi: ExtensionAPI, b: Bridge): void {
-	discover(b);
 	applyCancels(b);
 	const pending = [...b.pending].sort(([ra, ma], [rb, mb]) => ma - mb || (ra < rb ? -1 : ra > rb ? 1 : 0));
 
