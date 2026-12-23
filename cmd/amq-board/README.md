@@ -263,9 +263,11 @@ independent harness and full-model choices. Lead and coder seats are available
 on claude, codex, agy, and pi when the repository configures their catalogs.
 Consultants remain available only through `amq team new`. The launcher choice
 comes from the repository's managed launcher preference. The form has no
-arbitrary executable, permission, or saved-default controls. **Recent and
-detected** uses the authenticated `GET /<token>/folders` endpoint. A configured
-folder selects its repository by name. An unconfigured folder shows the
+arbitrary executable, permission, or saved-default controls. Roots with the
+same canonical folder appear as one New team choice with their combined
+provider catalogs and managed launchers. **Recent and detected** uses the
+authenticated `GET /<token>/folders` endpoint. A configured folder selects its
+merged repository by name, including through an older root alias. An unconfigured folder shows the
 existing `amq-board team roots add <path> ...` guidance and never adds a root.
 Browser paths are presentation-only and never enter the launch payload. Its
 JSON response has `path`, optional `parent`, `repositories`, `folders`, and
@@ -282,14 +284,25 @@ without claiming an alphabetical prefix. Static HTML never calls the endpoint.
 It is available from the board page and from `--view newteam` when user-owned
 `~/.amq/board.json` configures `team.roots`. A project-file `team.roots` is
 refused because repository roots and launch authority do not belong to
-untrusted repository configuration. Add a legacy root from an unpinned owner
-terminal with `amq-board team roots add <path> --name NAME --harness
-claude|codex|pi --launcher LAUNCHER --model ALIAS=MODEL [--default-coder ALIAS]
-[--base REF]`. The helper validates the canonical Git worktree root, appends
-`commands` to the launcher preference, and prints the lead model that New team
-uses. It preserves existing values and other roots, refuses invalid JSON and
-duplicate names or roots, and atomically updates only the user file. With no
-roots, New team prints this command form.
+untrusted repository configuration. Add a root from an unpinned owner terminal
+with `amq-board team roots add <path> --name NAME --harness PROVIDER
+[--harness PROVIDER ...] --launcher LAUNCHER --model ALIAS=MODEL [--model
+HARNESS:ALIAS=MODEL ...] [--default-coder ALIAS] [--base REF]`. The first
+provider is the legacy primary. Later providers use `harness_models`; agy is
+valid only as an additional provider. Unqualified model aliases belong to the
+first provider. With no `--harness`, the command lists installed claude, codex,
+agy, and pi executables and prints a complete two-provider example.
+
+The helper validates the canonical Git worktree root, appends `commands` to the
+launcher preference, and prints the lead model that New team uses. Repeating
+it with the same name and path merges new providers and launchers in argument
+order without duplicates and prints `Updated team repository`. Equal existing
+values are no-ops. Conflicting model aliases, `--base`, or `--default-coder`
+are refused without changing the file. The helper preserves unknown fields and
+other roots, refuses invalid JSON and different duplicate names or roots, and
+atomically updates only the user file. With no roots, New team prints the
+single-provider command form. The `--view newteam --json` schema is unchanged;
+its `repositories` array combines same-folder roots instead of repeating them.
 
 `amq team new` and `amq team defaults` are not supported on Windows because
 native Windows terminal supervision is not a contract; see
@@ -336,8 +349,9 @@ Each root entry has `name`, absolute `project_root`, optional `base`,
 `harness_models` maps additional schema-2 harness names to their own alias and
 full-model maps. An invalid catalog prints one warning and is ignored without
 dropping the root. Agy roots are available to schema-2 planning and creation.
-The legacy roots helper and schema-1 browser creation refuse agy. The schema-2
-New team form offers agy roots and per-seat agy catalogs. Saved-action recovery
+The roots helper accepts agy only in `harness_models`, not as the legacy
+primary. Schema-1 browser creation refuses agy. The schema-2 New team form
+offers agy roots and per-seat agy catalogs. Saved-action recovery
 reads its own plan, not the current roots. A schema-2 launcher choice must
 already be in the root's `launcher_preference`; the choice moves first and the
 remaining configured order stays as fallback. The CLI's Claude lead default is

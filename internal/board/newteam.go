@@ -352,7 +352,95 @@ func newTeamFormLeadModel(repository TeamRepository) string {
 	return ""
 }
 
+// MergeNewTeamRepositories combines roots that name the same folder. The
+// first root keeps its public identity and primary defaults; later roots add
+// their provider catalogs and managed launchers without mutating config.
+func MergeNewTeamRepositories(repositories []TeamRepository) []TeamRepository {
+	merged := make([]TeamRepository, 0, len(repositories))
+	byPath := make(map[string]int, len(repositories))
+	for _, repository := range repositories {
+		key := newTeamProjectRootKey(repository.ProjectRoot)
+		if index, found := byPath[key]; found {
+			mergeNewTeamRepository(&merged[index], repository)
+			continue
+		}
+		byPath[key] = len(merged)
+		merged = append(merged, cloneNewTeamRepository(repository))
+	}
+	return merged
+}
+
+func newTeamProjectRootKey(projectRoot string) string {
+	clean := filepath.Clean(projectRoot)
+	canonical, err := launch.ResolveProjectRoot(clean, "/")
+	if err != nil {
+		return clean
+	}
+	return filepath.Clean(canonical)
+}
+
+func cloneNewTeamRepository(repository TeamRepository) TeamRepository {
+	clone := repository
+	clone.Models = maps.Clone(repository.Models)
+	clone.DefaultCoders = slices.Clone(repository.DefaultCoders)
+	clone.LauncherPreference = slices.Clone(repository.LauncherPreference)
+	if repository.HarnessModels != nil {
+		clone.HarnessModels = make(map[string]map[string]string, len(repository.HarnessModels))
+		for harness, catalog := range repository.HarnessModels {
+			clone.HarnessModels[harness] = maps.Clone(catalog)
+		}
+	}
+	return clone
+}
+
+func mergeNewTeamRepository(destination *TeamRepository, source TeamRepository) {
+	mergeNewTeamProviderCatalog(destination, source.Harness, source.Models)
+	for harness, catalog := range source.HarnessModels {
+		mergeNewTeamProviderCatalog(destination, harness, catalog)
+	}
+	for _, launcher := range source.LauncherPreference {
+		if slices.Contains(destination.LauncherPreference, launcher) {
+			continue
+		}
+		if index := slices.Index(destination.LauncherPreference, launch.LauncherCommands); index >= 0 && launcher != launch.LauncherCommands {
+			destination.LauncherPreference = slices.Insert(destination.LauncherPreference, index, launcher)
+		} else {
+			destination.LauncherPreference = append(destination.LauncherPreference, launcher)
+		}
+	}
+}
+
+func mergeNewTeamProviderCatalog(repository *TeamRepository, harness string, catalog map[string]string) {
+	if harness == repository.Harness {
+		repository.Models = mergeNewTeamModels(repository.Models, catalog)
+		return
+	}
+	if len(catalog) == 0 {
+		return
+	}
+	if repository.HarnessModels == nil {
+		repository.HarnessModels = map[string]map[string]string{}
+	}
+	repository.HarnessModels[harness] = mergeNewTeamModels(repository.HarnessModels[harness], catalog)
+}
+
+func mergeNewTeamModels(destination, source map[string]string) map[string]string {
+	if len(source) == 0 {
+		return destination
+	}
+	if destination == nil {
+		destination = make(map[string]string, len(source))
+	}
+	for alias, model := range source {
+		if _, exists := destination[alias]; !exists {
+			destination[alias] = model
+		}
+	}
+	return destination
+}
+
 func newTeamRepositories(repositories []TeamRepository) []newTeamRepository {
+	repositories = MergeNewTeamRepositories(repositories)
 	rows := make([]newTeamRepository, 0, len(repositories))
 	for _, repository := range repositories {
 		row := newTeamRepository{Name: repository.Name, Harness: repository.Harness, Base: repository.Base,

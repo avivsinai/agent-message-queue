@@ -276,10 +276,15 @@ func folderBrowserParent(rel string) string {
 }
 
 func folderRecentRepositories(ctx context.Context, root *os.Root, configured []TeamRepository, state string) ([]folderRepository, error) {
-	candidates := make([]folderRepository, 0, len(configured))
+	merged := MergeNewTeamRepositories(configured)
+	candidates := make([]folderRepository, 0, len(merged))
 	matched := map[string]TeamRepository{}
+	choices := make(map[string]TeamRepository, len(merged))
+	for _, choice := range merged {
+		choices[newTeamProjectRootKey(choice.ProjectRoot)] = choice
+	}
 	for _, repository := range configured {
-		matched[repository.Name+"\x00"+filepath.Clean(repository.ProjectRoot)] = repository
+		matched[repository.Name+"\x00"+filepath.Clean(repository.ProjectRoot)] = choices[newTeamProjectRootKey(repository.ProjectRoot)]
 	}
 	recents, err := readFolderRecentTeams(ctx, state)
 	if err != nil {
@@ -297,7 +302,7 @@ func folderRecentRepositories(ctx context.Context, root *os.Root, configured []T
 			candidates = append(candidates, repository)
 		}
 	}
-	for _, configured := range configured {
+	for _, configured := range merged {
 		if repository, ok := folderRepositoryAt(root, configured.ProjectRoot); ok {
 			repository.name = configured.Name
 			repository.why = "Configured"
