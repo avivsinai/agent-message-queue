@@ -108,6 +108,7 @@ func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeSta
 		return wake, nil
 	}
 	var id string
+	var proofErr error
 	switch ticket.Provider {
 	case launch.PiProvider:
 		now := time.Now()
@@ -126,9 +127,14 @@ func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeSta
 		confirmed, err := proveCodexReplacement(ticket)
 		if err == nil {
 			id = confirmed
+		} else {
+			proofErr = err
 		}
 	}
 	if id == "" || id != ticket.ConversationID {
+		if proofErr != nil {
+			return "", fmt.Errorf("running provider has not confirmed saved conversation %s: %v", ticket.ConversationID, proofErr)
+		}
 		return "", fmt.Errorf("running provider has not confirmed saved conversation %s", ticket.ConversationID)
 	}
 	return wake, nil

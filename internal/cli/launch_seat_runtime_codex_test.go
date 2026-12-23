@@ -42,7 +42,7 @@ func writeCodexRecoveryRollouts(t *testing.T, home, cwd string) string {
 
 type codexRecoverySeed struct {
 	nonce, conversationID string
-	home, declaredHome    string
+	home                  string
 	rolloutCwd            string
 	defaultHome           bool
 	providerSymlink       bool
@@ -67,12 +67,8 @@ func newCodexRecoveryHome(t *testing.T) string {
 
 func newCodexRecoveryTicket(t *testing.T, seed codexRecoverySeed) (launch.ExecutionTicket, launch.ConversationRecord, string) {
 	t.Helper()
-	declaredHome := seed.declaredHome
-	if declaredHome == "" {
-		declaredHome = seed.home
-	}
 	session, root, _ := seedCodexNotifyCLIWithOptions(t, "0.179.0", codexNotifySeedOptions{
-		nonce: seed.nonce, conversationID: seed.conversationID, home: declaredHome, defaultHome: seed.defaultHome, providerSymlink: seed.providerSymlink,
+		nonce: seed.nonce, conversationID: seed.conversationID, providerSymlink: seed.providerSymlink,
 	})
 	ticket, err := launch.LoadExecutionTicket(root, "codex")
 	if err != nil {
@@ -165,6 +161,15 @@ func TestCodexEmbeddedRecoveryProof(t *testing.T) {
 	if err := proveCodexExited(closed); err != nil {
 		t.Fatalf("fresh closed-seat proof: %v", err)
 	}
+	// While another writer holds the lock, the same good closed proof must
+	// refuse. Run this directly after the passing proof above, before any other
+	// subtest rewrites the home, so the refusal is caused by the held lock.
+	holdCodexRecoveryLock(t, home, func() error {
+		if err := proveCodexExited(closed); err == nil {
+			t.Fatal("closed-seat proof accepted another live writer")
+		}
+		return nil
+	})
 	// The default-home case reads $HOME/.codex with CODEX_HOME unset. Set the
 	// environment immediately before the proof call, since it is process-global.
 	defaultClosed, _, _ := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "78787878-7878-4787-8787-787878787878", home: home, defaultHome: true})
@@ -174,12 +179,6 @@ func TestCodexEmbeddedRecoveryProof(t *testing.T) {
 		t.Fatalf("default CODEX_HOME proof: %v", err)
 	}
 	t.Setenv("CODEX_HOME", home)
-	holdCodexRecoveryLock(t, home, func() error {
-		if err := proveCodexExited(closed); err == nil {
-			t.Fatal("closed-seat proof accepted another live writer")
-		}
-		return nil
-	})
 
 	replacementHome := newCodexRecoveryHome(t)
 	replacement, _, rolloutPath := newCodexRecoveryTicket(t, codexRecoverySeed{
@@ -227,9 +226,9 @@ func TestCodexEmbeddedRecoveryProof(t *testing.T) {
 	}
 }
 
-// Review finding (pre-gwoy 8): the CLI proof tests hand-build argv, so they
-// never join the adapter's real resume argv and empty TargetEnv to the real
-// proof. This test drives NewCodexAdapter.PlanResume for the argv, leaves
+// Hand-built argv never joins the adapter's real resume argv and empty
+// TargetEnv to the real proof. This test drives NewCodexAdapter.PlanResume for
+// the argv, leaves
 // TargetEnv empty as production does, unsets the process AM_* environment,
 // and runs the real replacement proof, so the committed-environment oracle
 // (not the launcher environment) is what the proof reads.
@@ -258,26 +257,21 @@ func TestCodexReplacementProofUsesPlannedArgvAndEmptyTargetEnv(t *testing.T) {
 	// from the plan, never from the launcher terminal's environment.
 	ticket.TargetArgv = plan.Argv
 	ticket.TargetEnv = nil
-	// Point the conversation dynamic-arg at the slot the real plan used: the
-	// production argv, not a hand-built index.
-	conversationIndex := -1
-	for i, arg := range plan.Argv {
-		if arg == codexRecoveryThread {
-			conversationIndex = i
-		}
-	}
-	if conversationIndex < 0 {
-		t.Fatalf("plan argv %v does not name the conversation", plan.Argv)
-	}
-	ticket.DynamicArgv = []launch.DynamicArg{{Index: conversationIndex, Kind: launch.DynamicArgConversationID}}
-	ticket = codexRecoveryAttempt(ticket, "78787878-7878-4787-8787-787878787878")
+	// Use the adapter's own dynamic-argument metadata, not a hand-derived index.
+	ticket.DynamicArgv = plan.DynamicArgv
+	replacement := codexRecoveryAttempt(ticket, "78787878-7878-4787-8787-787878787878")
 	holdCodexRecoveryLock(t, replacementHome, func() error {
-		confirmed, err := proveCodexReplacement(ticket)
+		confirmed, err := proveCodexReplacement(replacement)
 		if err != nil || confirmed != codexRecoveryThread {
 			return fmt.Errorf("replacement proof = %q, %v", confirmed, err)
 		}
 		return nil
 	})
+	// The same planned argv and empty environment must also satisfy the closed
+	// (exited-seat) proof when no other writer holds the lock.
+	if err := proveCodexExited(ticket); err != nil {
+		t.Fatalf("closed proof with planned argv and empty env: %v", err)
+	}
 }
 
 // Review finding: The managed Codex recovery design requires changed homes, working directories, generations, and execution shapes to fail closed.
@@ -337,11 +331,19 @@ func TestCodexRecoveryRefusesChangedProof(t *testing.T) {
 		}
 	})
 	t.Run("generation", func(t *testing.T) {
-		replacement, _, _ := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "79797979-7979-4797-9797-797979797979", conversationID: codexRecoveryThread, home: newCodexRecoveryHome(t)})
+		home := newCodexRecoveryHome(t)
+		replacement, _, rolloutPath := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "79797979-7979-4797-9797-797979797979", conversationID: codexRecoveryThread, home: home})
 		replacement = codexRecoveryAttempt(replacement, replacement.LaunchNonce)
-		if _, err := proveCodexReplacement(replacement); err == nil {
-			t.Fatal("matching old and new generations passed")
-		}
+		// Open the rollout and hold the writer lock so the rollout and lock
+		// evidence is satisfied; only the matching old/new generation may then
+		// cause the refusal, isolating the generation guard.
+		openCodexRecoveryRollout(t, rolloutPath)
+		holdCodexRecoveryLock(t, home, func() error {
+			if _, err := proveCodexReplacement(replacement); err == nil {
+				t.Fatal("matching old and new generations passed")
+			}
+			return nil
+		})
 	})
 	// Point 7: an npm launcher is a Node script, so Codex runs as a child of
 	// the recorded Node PID and the rollout/lock proof cannot bind. Refuse

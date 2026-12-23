@@ -83,7 +83,7 @@ func ResumeProofSupported(ticket ExecutionTicket) bool {
 	// so the retry resumes instead of refusing. Production never writes
 	// PriorTicket on these attempts (ExecutionTicket.Validate rejects it).
 	if ticket.ProviderProcess == nil && ticket.RecoveryAttempt != nil && !ticket.RecoveryAttempt.FreshReplace &&
-		ticket.Wrapper == nil && !ticket.PreSpawnAcquire {
+		ticket.Mode == AdapterModeCapture && ticket.Wrapper == nil && !ticket.PreSpawnAcquire {
 		return true
 	}
 	return embeddedCodexExecutionProven(ticket)
@@ -591,10 +591,13 @@ func (b *TmuxBackend) recoverBoundSeat(r ReconcileRequest, lease *Lease, agents 
 		if errors.As(err, &refusal) {
 			return err
 		}
+		if errors.Is(err, ErrResumeProofUnavailable) {
+			result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
+		}
 		return seatRefusal(handle, err.Error(), nil)
 	}
 	row := &result.Agents[target.agent.index]
-	row.RecoveredPane, row.ResumedID, row.ConversationDisposition, row.Reason = target.view.pane, target.ticket.ConversationID, DispositionResumed, "recovered"
+	row.RecoveredPane, row.ResumedID, row.ConversationDisposition, row.Reason = target.view.pane, target.agent.record.Identity.ID, DispositionResumed, "recovered"
 	return nil
 }
 

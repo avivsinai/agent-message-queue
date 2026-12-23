@@ -74,8 +74,9 @@ type ReconcileRequest struct {
 	TrustStore                   *TrustStore
 	TrustAuthorityDigest         string
 	CheckSeatRuntime             func(ticket ExecutionTicket, state SeatRuntimeState) (string, error)
-	// CheckReplacementExecutable runs in recoverSeat directly before the
-	// attempt tickets are written, for every backend. It decides, from the
+	// CheckReplacementExecutable runs in the tmux recoverSeat directly before
+	// the attempt tickets are written; embedded Codex recovery is tmux-only, so
+	// only tmux calls it. It decides, from the
 	// provider, handle and planned argv, whether the program about to be
 	// dispatched can be proven to be the resumed provider. A nil hook allows
 	// the dispatch. An error becomes ErrResumeProofUnavailable, so no ticket,

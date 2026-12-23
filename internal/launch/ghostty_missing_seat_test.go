@@ -413,10 +413,9 @@ func TestGhosttyReconcileResumesExitedSeatInIdlePane(t *testing.T) {
 	}
 }
 
-// Review finding: The managed Codex recovery design requires Ghostty proof before a split or terminal input.
-// Review finding: only tmux records the previous generation the Codex
-// replacement proof needs, so Ghostty must refuse embedded Codex recovery
-// before sending any terminal input.
+// Only tmux records the previous generation the Codex replacement proof
+// needs, so Ghostty must refuse embedded Codex recovery before any split or
+// terminal input.
 func TestGhosttyReconcileReportsExitedCodexSeat(t *testing.T) {
 	backend, fake := newFakeGhosttyBackend(t)
 	r := reconcileFixture(t, backend)

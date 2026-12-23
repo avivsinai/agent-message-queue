@@ -624,7 +624,7 @@ func TestCodexRecoverySucceedsWithPrepareExecutionState(t *testing.T) {
 	}
 }
 
-// Review finding (pre-gwoy 2): a launch that stopped after writing the
+// A launch that stopped after writing the
 // attempt ticket but before dispatch leaves the dead Codex seat with a
 // pending ordinary RecoveryAttempt and no provider process. Recovery must
 // dispatch the retry, not refuse forever on the missing live image.
@@ -652,10 +652,10 @@ func TestCodexRecoveryDispatchesUnexecutedAttempt(t *testing.T) {
 	}
 }
 
-// Review finding (pre-gwoy 3): the planned replacement executable is checked
-// before the attempt tickets are written. A Node-launched planned program must
-// refuse with ErrResumeProofUnavailable and dispatch nothing; a nil hook
-// allows the dispatch. The launch layer never checks the provider name.
+// The planned replacement executable is checked before the attempt tickets are
+// written. A Node-launched planned program must refuse with
+// ErrResumeProofUnavailable and dispatch nothing; a nil hook allows the
+// dispatch. The launch layer never checks the provider name.
 func TestRecoverSeatChecksPlannedExecutableBeforeDispatch(t *testing.T) {
 	f := newRetainedFleet(t, []string{"first"}, "", CodexProvider)
 	var gotProvider, gotHandle string
@@ -673,6 +673,18 @@ func TestRecoverSeatChecksPlannedExecutableBeforeDispatch(t *testing.T) {
 	}
 	if gotProvider != CodexProvider || gotHandle != "first" || len(gotArgv) == 0 {
 		t.Fatalf("hook received provider=%q handle=%q argv=%v, want the Codex plan", gotProvider, gotHandle, gotArgv)
+	}
+	// The Node refusal is a resume-proof failure, so the seat-replace remedy is
+	// attached and the dead seat's ticket is left unchanged (no dispatch).
+	if want := seatReplaceRecoveryRemedy(f.req.Session, "first"); f.result.Remedy != want {
+		t.Fatalf("remedy = %q, want %q", f.result.Remedy, want)
+	}
+	ticket, err := LoadExecutionTicket(f.req.Root, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ticket.RecoveryAttempt != nil {
+		t.Fatalf("refusal wrote a recovery attempt: %+v", ticket.RecoveryAttempt)
 	}
 }
 
@@ -734,7 +746,7 @@ func TestResumeProofSupportedCodexShapes(t *testing.T) {
 	other := *resumed.ProviderProcess
 	other.PID++
 	wrongHolder.ProviderProcess = &other
-	// Point 5: a launch that stopped after writing the attempt ticket but
+	// A launch that stopped after writing the attempt ticket but
 	// before respawn leaves a pending ticket with no provider process. An
 	// ordinary RecoveryAttempt is itself the evidence (written only after the
 	// previous execution passed the proof), so the retry resumes; a

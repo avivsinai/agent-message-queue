@@ -94,7 +94,7 @@ func refuseNodeLaunchedCodex(provider, handle string, plannedArgv []string) erro
 		program = filepath.Base(interpreter[1])
 	}
 	if program == "node" {
-		return fmt.Errorf("seat %s starts Codex through a Node launcher, so AMQ cannot prove before the start that the reopened process is Codex; install the native Codex binary and make sure it is first on PATH, then launch again, or %s", handle, "amq launch seat replace --session <session> --handle "+handle)
+		return fmt.Errorf("seat %s starts Codex through a Node launcher, so AMQ cannot prove before the start that the reopened process is Codex; install the native Codex binary and make sure it is first on PATH, then launch again", handle)
 	}
 	return nil
 }
@@ -147,14 +147,21 @@ func loadCodexRecoveryProof(ticket launch.ExecutionTicket, closed bool) (codexRe
 	}
 	identityRecord, err := harnessidentity.CodexLookup(conversationID, home)
 	if errors.Is(err, harnessidentity.ErrCodexNone) {
-		return proof, fmt.Errorf("seat %s has no Codex identity record for this conversation; the Codex startup and prompt hooks write it, so run amq coop install-hooks --harness codex and approve the hook, or start fresh with amq launch seat replace --session <session> --handle %s", ticket.Handle, ticket.Handle)
+		return proof, fmt.Errorf("seat %s has no Codex identity record for this conversation, so it cannot be reopened; the Codex startup and prompt hooks write the record at start or at a prompt, which a closed seat never reaches, so run amq coop install-hooks --harness codex and approve the hook to let later seats reopen, and start this seat fresh with seat replace", ticket.Handle)
 	}
-	if err != nil || identityRecord.Me != ticket.Handle || identityRecord.Thread != conversationID || !fsq.SamePersistedTreeIdentity(identityRecord.RootID, liveRootID) {
+	if err != nil {
+		// CodexLookup already names the useful cause: a record made for another
+		// CODEX_HOME, or a handle now held by a different Codex thread. For
+		// another home the remedy is to run amq launch with that CODEX_HOME,
+		// not seat replace, so this is not a resume-proof-unavailable refusal.
+		return proof, fmt.Errorf("codex identity record does not match this seat: %w", err)
+	}
+	if identityRecord.Me != ticket.Handle || identityRecord.Thread != conversationID || !fsq.SamePersistedTreeIdentity(identityRecord.RootID, liveRootID) {
 		return proof, errors.New("codex identity record does not match this seat")
 	}
 	recordedHome, err := canonicalCodexRecoveryPath(identityRecord.CodexHome)
 	if err != nil || recordedHome != home {
-		return proof, errors.New("codex identity record uses another CODEX_HOME")
+		return proof, fmt.Errorf("codex identity record uses another CODEX_HOME (%s, not %s); run amq launch with that CODEX_HOME", recordedHome, home)
 	}
 	cwd, err := canonicalCodexRecoveryPath(ticket.Cwd)
 	if err != nil {

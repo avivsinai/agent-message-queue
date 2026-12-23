@@ -133,8 +133,8 @@ func writeCodexRolloutCLI(t *testing.T, threadID, cwd string) {
 }
 
 type codexNotifySeedOptions struct {
-	nonce, conversationID, home  string
-	defaultHome, providerSymlink bool
+	nonce, conversationID string
+	providerSymlink       bool
 }
 
 func seedCodexNotifyCLI(t *testing.T, providerVersion string) (string, *fsq.DeliveryRoot, string) {
@@ -236,12 +236,6 @@ func seedCodexNotifyCLIWithOptions(t *testing.T, providerVersion string, options
 		t.Fatal(err)
 	}
 	environment := os.Environ()
-	if targetEnv != nil {
-		environment = nil
-		for key, value := range targetEnv {
-			environment = append(environment, key+"="+value)
-		}
-	}
 	// The test process stands in for __launch-exec: it records the spawn
 	// and so becomes the provider process the notify receiver runs under.
 	if _, err := launch.PrepareExecution(root, "codex", nonce, launch.ExecutionEnvelope{
