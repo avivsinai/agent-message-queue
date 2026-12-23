@@ -76,7 +76,7 @@ func inspectProcessAt(proc string, pid int, data []byte, readFile func(string) (
 
 func linuxAnyTaskLive(proc string, pid int, readFile func(string) ([]byte, error)) (bool, error) {
 	dir, err := os.Open(filepath.Join(proc, strconv.Itoa(pid), "task"))
-	if errors.Is(err, os.ErrNotExist) {
+	if procFileGone(err) {
 		return false, nil
 	}
 	if err != nil {
@@ -86,6 +86,11 @@ func linuxAnyTaskLive(proc string, pid int, readFile func(string) ([]byte, error
 	for {
 		entries, err := dir.ReadDir(128)
 		if errors.Is(err, io.EOF) {
+			return false, nil
+		}
+		if err != nil && procFileGone(err) {
+			// The whole leader vanished mid-scan; the caller re-reads the
+			// leader's stat, which decides.
 			return false, nil
 		}
 		if err != nil {

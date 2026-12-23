@@ -54,6 +54,11 @@ func TestWakeWithDeadLeaderAndLiveTaskIsRunning(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// inspectWakeProcRecordAt reads the exe link; a missing one would count
+	// as an inspect error even though the record is live.
+	if err := os.Symlink("/usr/bin/amq", filepath.Join(proc, "4242", "exe")); err != nil {
+		t.Fatal(err)
+	}
 	info := inspectWakeProcRecordAt(proc, pid)
 	if !info.Running || info.StartToken != "123456" || info.InspectError != nil {
 		t.Fatalf("wake = %+v, want running with start token", info)

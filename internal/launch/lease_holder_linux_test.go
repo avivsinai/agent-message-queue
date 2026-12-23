@@ -5,6 +5,7 @@ package launch
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -60,6 +61,8 @@ func TestHolderSurvivesDeadLeaderWithLiveTask(t *testing.T) {
 
 // agent-message-queue-exhw: exec can replace the leader between the task scan
 // and the second leader read; that successor owns the original leader's id.
+// The first read of the task stat is gone in every case, so the task scan
+// finds nothing and only the leader re-read can find the replacement.
 func TestLeaderReplacedByLiveTaskIsRunning(t *testing.T) {
 	proc := t.TempDir()
 	pid := 4242
@@ -68,23 +71,31 @@ func TestLeaderReplacedByLiveTaskIsRunning(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(proc, "4242", "task", "4243"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	var taskReads int
-	readFile := func(path string) ([]byte, error) {
-		switch path {
-		case filepath.Join(proc, "4242", "task", "4243", "stat"):
-			taskReads++
-			if taskReads == 1 {
-				return []byte("4243 (amq) R 1 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 654321 0 0"), nil
+	taskStatPath := filepath.Join(proc, "4242", "task", "4243", "stat")
+	for name, firstTaskErr := range map[string]error{
+		"gone":  os.ErrNotExist,
+		"esrch": syscall.ESRCH,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var taskReads int
+			readFile := func(path string) ([]byte, error) {
+				switch path {
+				case taskStatPath:
+					taskReads++
+					if taskReads == 1 {
+						return nil, firstTaskErr
+					}
+					return nil, os.ErrNotExist
+				case filepath.Join(proc, "4242", "stat"):
+					return successor, nil
+				default:
+					return nil, os.ErrNotExist
+				}
 			}
-			return nil, os.ErrNotExist
-		case filepath.Join(proc, "4242", "stat"):
-			return successor, nil
-		default:
-			return nil, os.ErrNotExist
-		}
-	}
-	token, running, err := inspectProcessAt(proc, pid, initial, readFile)
-	if err != nil || !running || token != "654321" {
-		t.Fatalf("inspect = token %q, running %v, error %v; want live replacement", token, running, err)
+			token, running, err := inspectProcessAt(proc, pid, initial, readFile)
+			if err != nil || !running || token != "654321" {
+				t.Fatalf("inspect = token %q, running %v, error %v; want live replacement", token, running, err)
+			}
+		})
 	}
 }
