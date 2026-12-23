@@ -129,6 +129,7 @@ func TestWorktreeDoesNotRunRepositoryGitExtensions(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			repo := newWorktreeTestRepo(t, filepath.Join(t.TempDir(), "repo"))
 			script := filepath.Join(t.TempDir(), test.filename)
 			marker := filepath.Join(t.TempDir(), "extension-ran")
