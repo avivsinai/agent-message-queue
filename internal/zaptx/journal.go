@@ -329,7 +329,6 @@ func (idx *index) recordAcknowledged(item state) {
 // records of a retired incarnation, and pending records not strictly newer than
 // every consumed record. Successor pending records use the normal current index.
 // It performs no writes or external effects and fails closed on unexplained history.
-
 func validateJournalSet(c *fsq.DeliveryRoot, g zapgate.Gate) (journalSet, error) {
 	set := journalSet{states: make(map[string]state), retired: make(map[string]state)}
 	info, err := c.Lstat("tx")

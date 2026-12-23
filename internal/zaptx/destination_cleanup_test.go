@@ -144,8 +144,7 @@ func TestActivateReturnRemovesConsumedCopies(t *testing.T) {
 	if _, err := os.Stat(unrelated); err != nil {
 		t.Fatalf("removed unrelated seal: %v", err)
 	}
-	// A newer acknowledged source move must not hide the return's predecessor,
-	// regardless of journal map iteration order.
+	// The newest acknowledged source move wins in either journal order.
 	older := state{tx: firstTx, begin: first, prepared: prepared, phase: "acked"}
 	newer := older
 	newer.tx = strings.Repeat("7", 32)
