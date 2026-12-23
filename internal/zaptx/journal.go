@@ -311,14 +311,7 @@ func scan(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, index, error) 
 	return s, set.idx, nil
 }
 
-// validateJournalSet reads every transaction journal through the common strict
-// file parser, then validates the complete set as one lineage. It establishes
-// retirement only from an explicit superseded record binding an old incarnation
-// to its successor; incarnation mismatch alone is never retirement evidence.
-// It rejects unrelated env/peer lineage, ambiguous commits, unsuperseded pending
-// records of a retired incarnation, and pending records not strictly newer than
-// every consumed record. Successor pending records use the normal current index.
-// It performs no writes or external effects and fails closed on unexplained history.
+// recordAcknowledged records the latest completed source move independently of the active index.
 func (idx *index) recordAcknowledged(item state) {
 	if item.phase != "acked" || item.begin.Epoch <= idx.ackedEpoch {
 		return
@@ -327,6 +320,15 @@ func (idx *index) recordAcknowledged(item state) {
 	idx.ackedSeal = item.tx
 	idx.ackedGrant = GrantDigest(item.tx, item.begin, item.prepared)
 }
+
+// validateJournalSet reads every transaction journal through the common strict
+// file parser, then validates the complete set as one lineage. It establishes
+// retirement only from an explicit superseded record binding an old incarnation
+// to its successor; incarnation mismatch alone is never retirement evidence.
+// It rejects unrelated env/peer lineage, ambiguous commits, unsuperseded pending
+// records of a retired incarnation, and pending records not strictly newer than
+// every consumed record. Successor pending records use the normal current index.
+// It performs no writes or external effects and fails closed on unexplained history.
 
 func validateJournalSet(c *fsq.DeliveryRoot, g zapgate.Gate) (journalSet, error) {
 	set := journalSet{states: make(map[string]state), retired: make(map[string]state)}
