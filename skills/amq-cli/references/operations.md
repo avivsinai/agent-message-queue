@@ -619,6 +619,10 @@ Prose like `operator-held`, `pending operator`, or `manual approval` **inside an
 - **It is an observability / handoff signal, not authorization or security.** AMQ sender identity is local convention, not authenticated approval. A `to:user` gate records that a human is the next actor; it does **not** grant permission or prove a human approved anything. Do not treat it as an access-control boundary.
 - **Cross-session / cross-project gates must be intentional.** Default examples target the human mailbox in the **current** session/project. Routing a gate to another session's or project's `user` is a deliberate act (`--session` / `--project`), never the default. Clearing a gate is a consumer or orchestrator convention; AMQ keeps no gate state.
 
+See [Decision for the owner](message-format.md#decision-for-the-owner) for the
+`decision.json` structure. A question with no fixed choices may omit it and
+prints the warning.
+
 ## Priority Handling
 
 | Priority | Action |

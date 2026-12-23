@@ -178,6 +178,7 @@ func TestOwnerQuestionWithoutOptionsWarns(t *testing.T) {
 	}{
 		{name: "send without options", operation: "send", recipient: "user", wantWarning: true},
 		{name: "send with options", operation: "send", recipient: "user", context: ownerQuestionGuidance},
+		{name: "owner audit with its own buttons", operation: "send", recipient: "user", context: `{"owner_audit":{"task":"task","findings":[]}}`},
 		{name: "send to another agent", operation: "send", recipient: "other"},
 		{name: "reply without options", operation: "reply", recipient: "user", wantWarning: true},
 		{name: "reply with options", operation: "reply", recipient: "user", context: ownerQuestionGuidance},
@@ -185,6 +186,9 @@ func TestOwnerQuestionWithoutOptionsWarns(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := ownerQuestionQualityRoot(t)
 			args := []string{"--root", root, "--me", "lead", "--kind", "question", "--subject", "Choose", "--body", "Pick one.", "--json"}
+			if tc.name == "owner audit with its own buttons" {
+				args = append(args, "--labels", "owner-audit")
+			}
 			if tc.operation == "send" {
 				args = append(args, "--to", tc.recipient)
 			} else {
@@ -228,8 +232,9 @@ func TestOwnerQuestionWithoutOptionsWarns(t *testing.T) {
 				t.Fatalf("delivered message changed: kind=%q body=%q", message.Header.Kind, message.Body)
 			}
 			_, hasOptions := message.Header.Context["decision"]
-			if hasOptions != (tc.context != "") {
-				t.Fatalf("delivered context decision presence = %v, want %v", hasOptions, tc.context != "")
+			wantOptions := tc.context != "" && tc.name != "owner audit with its own buttons"
+			if hasOptions != wantOptions {
+				t.Fatalf("delivered context decision presence = %v, want %v", hasOptions, wantOptions)
 			}
 		})
 	}

@@ -242,8 +242,9 @@ command per option:
 Send it with `amq send --to user --kind question --subject "..." --body @file
 --context @decision.json`. After a successful `send` or `reply`, an agent's
 question to `user` without `context.decision` prints a one-line warning on
-stderr. The warning names `--context @decision.json` and the 2-to-6-option
-limit. It does not change delivery, the stored message, JSON output, or the
+stderr. A question labeled `owner-audit` with `context.owner_audit` already has
+its own review buttons, so it does not print this warning. The warning names
+`--context @decision.json` and the 2-to-6-option limit. It does not change delivery, the stored message, JSON output, or the
 exit code. Readers accept an optional `effect: "allow"` or
 `effect: "deny"` from this release. Writers do not emit it yet; a later
 change turns the writer on after deployed readers accept it. The board uses
