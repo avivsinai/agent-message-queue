@@ -163,6 +163,7 @@ type requestIndex struct {
 	senders        map[string]senderMemo
 	times          map[string]timeMemo
 	memo           *RequestMemo
+	identities     projectIdentityCache
 	cacheEnvelopes bool
 }
 
@@ -742,29 +743,30 @@ func (s Snapshot) RequestView(now time.Time) RequestView {
 // obligation-age configuration.
 func (s Snapshot) RequestViewWithConfig(cfg Config, now time.Time) RequestView {
 	open, _, _, obligations := s.projectAsks(cfg.obligationCutoff(now))
-	return s.requestViewWithMemoConfig(cfg, now, open, nil, true, obligations)
+	return s.requestViewWithMemoConfig(cfg, now, open, nil, true, obligations, newProjectIdentityCache())
 }
 
 // RequestViewCached projects ages on a reader's shared evidence memo.
 func (s Snapshot) RequestViewCached(now time.Time, memo *RequestMemo) RequestView {
 	cfg := DefaultConfig()
 	open, _, _, obligations := s.projectAsks(cfg.obligationCutoff(now))
-	return s.requestViewWithMemoConfig(cfg, now, open, memo, true, obligations)
+	return s.requestViewWithMemoConfig(cfg, now, open, memo, true, obligations, newProjectIdentityCache())
 }
 
 func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo *RequestMemo, digests bool, obligations map[string][]*thread.Obligation) RequestView {
-	return s.requestViewWithMemoConfig(DefaultConfig(), now, open, memo, digests, obligations)
+	return s.requestViewWithMemoConfig(DefaultConfig(), now, open, memo, digests, obligations, projectIdentityCache{})
 }
 
-func (s Snapshot) requestViewWithMemoConfig(cfg Config, now time.Time, open map[string]bool, memo *RequestMemo, digests bool, obligations map[string][]*thread.Obligation) RequestView {
+func (s Snapshot) requestViewWithMemoConfig(cfg Config, now time.Time, open map[string]bool, memo *RequestMemo, digests bool, obligations map[string][]*thread.Obligation, identities projectIdentityCache) RequestView {
 	x := s.requestIndexFor(memo)
+	x.identities = identities
 	x.threads = map[string]*requestThread{}
 	x.encoded = map[string][]byte{}
 	mergedIdx := s.mergedReviewIndex(cfg, now)
 	v := RequestView{Recent: []Request{}, Older: []Request{}, Undated: []Request{}, Coverage: x.coverage}
 	for _, key := range x.candidates() {
 		r := memo.request(x, key, now)
-		r.read = progressReadAction(r.Message)
+		r.read = progressReadAction(r.Message, x.identities)
 		r.ReplacedBy = x.replacement(r, obligations[key])
 		if digests {
 			r.EvidenceDigest = memo.digest(s, key, func() string { return x.digest(r) })
@@ -1075,7 +1077,7 @@ func (x requestIndex) resolveRecipientProgress(opener Message, rec RequestRecipi
 			MessageID: rm.ID,
 			Seat:      rec.participant(),
 			Deviation: slices.Contains(rm.Labels, "deviation"),
-			Read:      progressReadAction(rm),
+			Read:      progressReadAction(rm, x.identities),
 		}
 		if cand.Deviation {
 			cand.Summary = rm.Subject
@@ -1106,14 +1108,14 @@ func progressNewer(a RequestProgress, aDated bool, b RequestProgress, bDated boo
 	return a.MessageID > b.MessageID
 }
 
-func progressReadAction(rm Message) *Action {
+func progressReadAction(rm Message, identities projectIdentityCache) *Action {
 	if rm.Root == "" && len(rm.Copies) == 1 {
 		rm.Root = rm.Copies[0].Root
 	}
 	if rm.Root == "" || hasControl(rm.Root) {
 		return nil
 	}
-	if actions := messageActions(rm); len(actions) > 0 {
+	if actions := messageActionsCached(rm, identities); len(actions) > 0 {
 		act := actions[0]
 		return &act
 	}
@@ -1151,7 +1153,7 @@ func (x requestIndex) replacement(r Request, rows []*thread.Obligation) *Request
 		if result != nil && result.ID != id {
 			return nil
 		}
-		result = &RequestRef{ID: id, Subject: next.Subject, Read: progressReadAction(next)}
+		result = &RequestRef{ID: id, Subject: next.Subject, Read: progressReadAction(next, x.identities)}
 	}
 	return result
 }

@@ -71,3 +71,25 @@ func TestProjectIdentityIsScopedToOneProjection(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestProjectRequestProgressUsesProjectionIdentity(t *testing.T) {
+	// Regression: request cards repeated one os.Stat per progressReadAction.
+	messages := map[string]Message{}
+	for i := range 3 {
+		id := strconv.Itoa(i)
+		messages[id] = Message{Root: "/fixture/project", Thread: "thread-" + id, ID: id, Key: id, Kind: "review_request", From: "worker", To: []string{"reviewer"}}
+	}
+	var calls atomic.Int64
+	identities := newProjectIdentityCache()
+	identities.identity = func(path string) (string, error) {
+		calls.Add(1)
+		return "v1:test:1:1", nil
+	}
+	model := projectSnapshotWithIdentities(Snapshot{Messages: messages, labelKey: testLabelKey}, DefaultConfig(), time.Now(), "test", Freshness{}, nil, nil, fullProjection, identities)
+	if got := len(model.Requests.Recent) + len(model.Requests.Older) + len(model.Requests.Undated); got != 3 {
+		t.Fatalf("projected %d requests, want 3", got)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("three request cards used %d identity lookups, want 1", got)
+	}
+}

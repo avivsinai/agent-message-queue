@@ -30,7 +30,7 @@ func TestPublicCopyCommandsOmitAbsoluteRoot(t *testing.T) {
 	if !ok {
 		t.Fatal("session-list action was refused")
 	}
-	exact := messageActions(Message{ID: "ask", Thread: "p2p/lead__user", Root: root})
+	exact := messageActionsCached(Message{ID: "ask", Thread: "p2p/lead__user", Root: root}, projectIdentityCache{})
 	if len(exact) != 1 {
 		t.Fatalf("exact-message actions = %+v", exact)
 	}
