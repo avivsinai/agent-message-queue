@@ -189,6 +189,9 @@ func dispatchWithOrigin(args []string, run func([]string) ([]byte, error), readO
 	authorization := append([]string{}, step...)
 	if r.To != "" {
 		authorization = append(authorization, "--to", r.To)
+		if r.To == r.Actor {
+			authorization = append(authorization, "--allow-self")
+		}
 	} else {
 		authorization = append(authorization, "--to", r.Actor, "--allow-self")
 	}
@@ -296,7 +299,7 @@ func syncSharedPR(pr dispatch.DispatchPR) error {
 func sendDispatchMessage(auth outgoingMessage, step []string, follow, news time.Duration, threadID string, msg dispatch.Message) (string, error) {
 	args := append([]string{}, step...)
 	args = append(args, "--to", msg.To, "--thread", threadID, "--subject", msg.Subject, "--kind", msg.Kind)
-	if msg.To == auth.me && (msg.Context[format.DispatchPullRequester] != nil || strings.HasPrefix(msg.Label, "task:")) {
+	if msg.To == auth.me {
 		args = append(args, "--allow-self")
 	}
 	if msg.Ref != "" {

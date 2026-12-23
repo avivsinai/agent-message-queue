@@ -110,7 +110,7 @@ func TestDispatchAssignRefusesStaleCardGeneration(t *testing.T) {
 }
 
 func TestDispatchMoveTransfersHeldCard(t *testing.T) {
-	for _, holder := range []string{"predecessor", "third seat", "unheld"} {
+	for _, holder := range []string{"predecessor", "third seat", "unheld", "self"} {
 		t.Run(holder, func(t *testing.T) {
 			root := initializedSendMailboxRoot(t, "lead", "first", "second", "third")
 			assignee, status := "", "open"
@@ -137,7 +137,7 @@ func TestDispatchMoveTransfersHeldCard(t *testing.T) {
 					return nil, fmt.Errorf("unexpected command %v", argv)
 				}
 			}
-			dispatchResult(t, root, run, "assign", "work-6enc", "--me", "lead", "--to", "first", "--body", "Ship.", "--tracker", "beads")
+			assigned := dispatchResult(t, root, run, "assign", "work-6enc", "--me", "lead", "--to", "first", "--body", "Ship.", "--tracker", "beads")
 			if holder == "unheld" {
 				assignee = ""
 			}
@@ -146,7 +146,11 @@ func TestDispatchMoveTransfersHeldCard(t *testing.T) {
 				// read-compare must refuse before committing bus transfer legs.
 				assignee = "third"
 			}
-			args := []string{"move", "work-6enc", "--me", "lead", "--to", "second", "--reason", "rebalance", "--tracker", "beads", "--root", root, "--json"}
+			target := "second"
+			if holder == "self" {
+				target = "lead"
+			}
+			args := []string{"move", "work-6enc", "--me", "lead", "--to", target, "--reason", "rebalance", "--tracker", "beads", "--root", root, "--json"}
 			out, _, err := captureEnvOutput(t, func() error { return dispatchWithTools(args, run, syncSharedPR) })
 			if holder == "third seat" {
 				var result dispatch.Result
@@ -156,16 +160,27 @@ func TestDispatchMoveTransfersHeldCard(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || len(updates) != 2 || slices.Contains(updates[1], "--force") || slices.Contains(updates[0], "--force") || assignee != "second" || !slices.Contains(updates[1], "--if-status") || !slices.Contains(updates[1], "--if-assignee") || updates[1][len(updates[1])-1] != map[string]string{"predecessor": "first", "unheld": ""}[holder] {
+			if err != nil || len(updates) != 2 || slices.Contains(updates[1], "--force") || slices.Contains(updates[0], "--force") || assignee != target || !slices.Contains(updates[1], "--if-status") || !slices.Contains(updates[1], "--if-assignee") || updates[1][len(updates[1])-1] != map[string]string{"predecessor": "first", "unheld": "", "self": "first"}[holder] {
 				t.Fatalf("%s holder: output=%q err=%v updates=%v assignee=%q", holder, out, err, updates, assignee)
 			}
-			entries, readErr := os.ReadDir(fsq.AgentInboxNew(root, "second"))
+			entries, readErr := os.ReadDir(fsq.AgentInboxNew(root, target))
 			if readErr != nil || len(entries) != 1 {
 				t.Fatalf("%s destination: entries=%v err=%v", holder, entries, readErr)
 			}
-			moved, readErr := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "second"), entries[0].Name()))
-			if readErr != nil || strings.Count(moved.Body, "Bead: work-6enc") != 1 {
-				t.Fatalf("%s moved body = %q, err = %v", holder, moved.Body, readErr)
+			moved, readErr := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, target), entries[0].Name()))
+			var movedResult dispatch.Result
+			if readErr != nil || strings.Count(moved.Body, "Bead: work-6enc") != 1 || json.Unmarshal([]byte(out), &movedResult) != nil || movedResult.Assignee != target || movedResult.Thread != assigned.Thread || moved.Header.Thread != assigned.Thread {
+				t.Fatalf("%s moved body = %q, result = %+v, thread = %q, err = %v", holder, moved.Body, movedResult, moved.Header.Thread, readErr)
+			}
+			if holder == "self" {
+				finishOut, _, finishErr := captureEnvOutput(t, func() error {
+					return dispatchWithTools([]string{"finish", "work-6enc", "--me", "lead", "--disposition", "done", "--reason", "complete", "--tracker", "beads", "--root", root, "--json"}, run, syncSharedPR)
+				})
+				var finishResult dispatch.Result
+				if finishErr == nil || json.Unmarshal([]byte(finishOut), &finishResult) != nil || finishResult.BusCommitted || finishResult.Error == "" {
+					t.Fatalf("self finish: output=%q err=%v", finishOut, finishErr)
+				}
+				return
 			}
 			dispatchResult(t, root, run, args...)
 			if len(updates) != 2 {
