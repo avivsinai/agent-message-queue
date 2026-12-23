@@ -12,9 +12,10 @@ import (
 const wakeReadyPoll = 100 * time.Millisecond
 
 type resumeSeatRow struct {
-	Handle string `json:"handle"`
-	Status string `json:"status"`
-	Reason string `json:"reason,omitempty"`
+	Handle    string           `json:"handle"`
+	Status    string           `json:"status"`
+	Reason    string           `json:"reason,omitempty"`
+	PhoneLink *phoneLinkResult `json:"phone_link,omitempty"`
 }
 
 type resumeSeatTarget struct {

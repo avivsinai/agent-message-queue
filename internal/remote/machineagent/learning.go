@@ -12,6 +12,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
+	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
 )
 
@@ -42,7 +43,7 @@ func (s *Agent) reconcileLearningAsks(target dialogTarget, now time.Time) bool {
 			continue
 		}
 		for id, record := range posts {
-			if !learningAsk(record) || record.Root != target.binding.Root || record.From != target.binding.Handle {
+			if !learningAsk(record) || !binding.SameRoot(record.Root, target.binding.Root) || record.From != target.binding.Handle {
 				continue
 			}
 			s.asks.mu.Lock()

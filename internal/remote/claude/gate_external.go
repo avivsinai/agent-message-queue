@@ -2,6 +2,7 @@ package claude
 
 import (
 	"fmt"
+	"path/filepath"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
@@ -107,7 +108,25 @@ func requestExternalGate(scope *gateScope, in permissionInput, auth actiongate.A
 		return deny("external approval binding does not match this session")
 	}
 	bound, err := binding.ReadNamed(name)
-	if err != nil || !bound.SameSession(binding.Binding{Harness: harnessClaude, HarnessSession: in.SessionID}) {
+	if err != nil {
+		return deny("external approval binding does not match this session")
+	}
+	if scope.queue && bound.Mailbox() && bound.Harness == harnessClaude && in.SessionID != "" &&
+		!bound.SameSession(binding.Binding{Harness: harnessClaude, HarnessSession: in.SessionID}) {
+		if holder := claudeAncestor(hookAncestors(), in.SessionID); holder.PID > 0 && bound.Holder == holder {
+			updated := bound
+			updated.HarnessSession = in.SessionID
+			if filepath.IsAbs(in.TranscriptPath) {
+				updated.Transcript = filepath.Clean(in.TranscriptPath)
+			}
+			if _, _, err := binding.Replace(bound, updated); err == nil {
+				if refreshed, err := binding.ReadNamed(name); err == nil {
+					bound = refreshed
+				}
+			}
+		}
+	}
+	if !bound.SameSession(binding.Binding{Harness: harnessClaude, HarnessSession: in.SessionID}) {
 		return deny("external approval binding does not match this session")
 	}
 	if bound.NativeWithoutQueue() {

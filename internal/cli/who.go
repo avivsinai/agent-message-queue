@@ -65,6 +65,7 @@ func runWho(args []string) error {
 		agentRegistrationJSON
 		MailboxStatus string   `json:"mailbox_status"`
 		MailboxIssues []string `json:"mailbox_issues,omitempty"`
+		presenceSeen  bool     `json:"-"`
 	}
 	type sessionInfo struct {
 		// Name is the session name, or "" for the base queue's own agents
@@ -92,6 +93,7 @@ func runWho(args []string) error {
 				agentRegistrationJSON: row.Registration.JSON(),
 				MailboxStatus:         inventoryMailboxStatus(row),
 				MailboxIssues:         row.MailboxIssues,
+				presenceSeen:          row.Presence != nil || row.PresenceErr != nil,
 			}
 			if ai.Kind == "human" {
 				ai.PresenceApplicable = false
@@ -151,9 +153,15 @@ func runWho(args []string) error {
 	}
 
 	hasNamedSessions := false
+	baseHasNonHumanSeat := false
 	sessionHandles := make(map[string]bool)
 	for _, s := range sessions {
 		if s.Scope == inventoryScopeBase {
+			for _, a := range s.Agents {
+				if a.PresenceApplicable && (a.Active || a.presenceSeen) {
+					baseHasNonHumanSeat = true
+				}
+			}
 			continue
 		}
 		hasNamedSessions = true
@@ -170,7 +178,7 @@ func runWho(args []string) error {
 		name := s.Name
 		if s.Scope == inventoryScopeBase {
 			name = "(base root)"
-			if hasNamedSessions {
+			if hasNamedSessions && !baseHasNonHumanSeat {
 				name = "base root: compatibility mailboxes; seats are in sessions"
 			}
 		}
@@ -192,7 +200,7 @@ func runWho(args []string) error {
 						" reason=" + a.NotifierReason
 				}
 			}
-			if s.Scope == inventoryScopeBase && status == "stale" && sessionHandles[a.Handle] {
+			if s.Scope == inventoryScopeBase && status == "stale" && !a.presenceSeen && sessionHandles[a.Handle] {
 				status = "mailbox only"
 			}
 			if a.RegistrationStatus != registrationDeclared {

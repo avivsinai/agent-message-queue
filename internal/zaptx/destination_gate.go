@@ -105,7 +105,7 @@ func RecoverDestination(root, tx string) error {
 			return nil
 		}
 		if s.phase == "aborted" && s.view(g).Next == "none" {
-			return nil
+			return removeAbortedOffers(c, tx)
 		}
 		if idx.pending != tx || !s.destinationGate(g) {
 			return ErrConflict
@@ -120,7 +120,7 @@ func RecoverDestination(root, tx string) error {
 		case "begin":
 			return beginDestination(root, c, g)
 		case "aborted":
-			if err := removePartialOffers(c, tx); err != nil {
+			if err := removeAbortedOffers(c, tx); err != nil {
 				return err
 			}
 			if s.prior.State == zapgate.StateClosed {
@@ -143,6 +143,14 @@ func activateDestinationLocked(c *fsq.DeliveryRoot, g zapgate.Gate, tx, grant st
 		return err
 	}
 	return zapgate.ActivateLocked(c, g, grant)
+}
+
+// Abort discards both complete and interrupted offers for this transaction.
+func removeAbortedOffers(c *fsq.DeliveryRoot, tx string) error {
+	if err := c.RemoveAllDirectChild("receive-" + tx); err != nil {
+		return err
+	}
+	return removePartialOffers(c, tx)
 }
 
 // A terminal journal record makes earlier, interrupted offers disposable.
