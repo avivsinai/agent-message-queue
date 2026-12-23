@@ -1278,7 +1278,8 @@
     if (selected) {
       nameField.value = typeof selected.name === "string" ? selected.name : "";
       missionField.value = typeof selected.mission === "string" ? selected.mission : "";
-      if (repository(selected.repository)) { repoField.value = selected.repository; }
+      var draftRepository = (config.repositories || []).find(function (repo) { return (repo.aliases || []).includes(selected.repository); });
+      if (draftRepository) { repoField.value = draftRepository.name; }
     }
     var repo = repository(repoField.value);
     renderRepository(repo); checkFolder();
@@ -1287,7 +1288,7 @@
       if (repo.launchers.includes(selected.launcher)) { fillLaunchers(repo, selected.launcher); }
     }
     update(false);
-    if (selected && !repository(selected.repository)) {
+    if (selected && !draftRepository) {
       showResult((selected.repository ? "Folder " + selected.repository : "The folder of this draft") + " is not configured. The draft now uses " + repo.name + ".", true);
     }
     var foldersRead = false;

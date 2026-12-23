@@ -218,6 +218,68 @@ func TestTeamRootsAddRefusesConflictingSameRootChanges(t *testing.T) {
 	}
 }
 
+// An update without --base keeps the providers of a root that has a base.
+func TestTeamRootsAddWithoutBaseRetainsMergedProviders(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "products")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	original := []byte(`{"team":{"roots":[{"name":"products","project_root":` + strconv.Quote(root) + `,"base":"refs/heads/main","harness":"claude","models":{"opus":"claude-opus-5-5"}}]}}`)
+	update := board.TeamRepository{Name: "products", ProjectRoot: root, Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}}
+	changed := false
+	updated, err := addTeamRootJSON(original, &update, &changed, t.TempDir())
+	if err != nil || !changed {
+		t.Fatalf("update changed=%v err=%v", changed, err)
+	}
+	var document struct {
+		Team struct {
+			Roots []board.TeamRootFile `json:"roots"`
+		} `json:"team"`
+	}
+	if err := json.Unmarshal(updated, &document); err != nil {
+		t.Fatal(err)
+	}
+	if len(document.Team.Roots) != 1 || document.Team.Roots[0].Models["opus"] != "claude-opus-5-5" || document.Team.Roots[0].HarnessModels["codex"]["gpt"] != "gpt-5.5" {
+		t.Fatalf("merged update = %s", updated)
+	}
+}
+
+// Review finding: an unreadable provider map was silently overwritten.
+func TestTeamRootsAddRefusesUnreadableProviderMapWithoutWrites(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "products")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	original := []byte(`{"team":{"roots":[{"name":"products","project_root":` + strconv.Quote(root) + `,"harness":"claude","models":{"opus":"claude-opus-5-5"},"harness_models":{"codex":[]}}]}}`)
+	update := board.TeamRepository{Name: "products", ProjectRoot: root, Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}}
+	changed := false
+	updated, err := addTeamRootJSON(original, &update, &changed, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "products") || !strings.Contains(err.Error(), "harness_models") {
+		t.Fatalf("refusal = %v", err)
+	}
+	if changed || updated != nil {
+		t.Fatalf("refused update returned a write candidate: changed=%v after=%s", changed, updated)
+	}
+	home, repo := teamRootsFixture(t)
+	original = bytes.Replace(original, []byte(strconv.Quote(root)), []byte(strconv.Quote(repo)), 1)
+	update.ProjectRoot = repo
+	path := filepath.Join(home, ".amq", board.ConfigFile)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := runTeamRootsCommand(t, "team", "roots", "add", repo, "--name", "products", "--harness", "codex", "--model", "gpt=gpt-5.5", "--launcher", "tmux")
+	if code == 0 || !strings.Contains(stderr, "products") || !strings.Contains(stderr, "harness_models") {
+		t.Fatalf("file refusal code=%d stderr=%q", code, stderr)
+	}
+	after, readErr := os.ReadFile(path)
+	if readErr != nil || !bytes.Equal(after, original) {
+		t.Fatalf("refused update changed file: before=%s after=%s err=%v", original, after, readErr)
+	}
+}
+
 // Review finding: an earlier partial duplicate blocked an exact name and root match.
 func TestTeamRootsAddFindsExactMatchAfterPartialDuplicates(t *testing.T) {
 	home, repo := teamRootsFixture(t)
