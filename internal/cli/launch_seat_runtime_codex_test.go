@@ -290,6 +290,32 @@ func TestCodexRecoveryRefusesChangedProof(t *testing.T) {
 			t.Fatal("matching old and new generations passed")
 		}
 	})
+	// Point 7: an npm launcher is a Node script, so Codex runs as a child of
+	// the recorded Node PID and the rollout/lock proof cannot bind. Refuse
+	// before dispatch; a shell wrapper that execs keeps the PID and is allowed.
+	t.Run("node launcher refused", func(t *testing.T) {
+		closed, _, _ := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "78787878-7878-4787-8787-787878787878", home: newCodexRecoveryHome(t)})
+		script := filepath.Join(t.TempDir(), "codex-npm")
+		if err := os.WriteFile(script, []byte("#!/usr/bin/env node\nrequire('codex')\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		closed.ProviderExecutable = script
+		err := proveCodexExited(closed)
+		if err == nil || !strings.Contains(err.Error(), "child of Node") {
+			t.Fatalf("node launcher error = %v, want a typed child-of-Node refusal", err)
+		}
+	})
+	t.Run("shell exec wrapper allowed", func(t *testing.T) {
+		closed, _, _ := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "78787878-7878-4787-8787-787878787878", home: newCodexRecoveryHome(t)})
+		script := filepath.Join(t.TempDir(), "codex-sh")
+		if err := os.WriteFile(script, []byte("#!/bin/sh\nexec codex-real \"$@\"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		closed.ProviderExecutable = script
+		if err := refuseNodeLaunchedCodex(closed); err != nil {
+			t.Fatalf("shell exec wrapper refused: %v", err)
+		}
+	})
 }
 
 // Review finding: The managed Codex recovery design makes two open user rollouts ambiguous, so they must not prove a replacement.

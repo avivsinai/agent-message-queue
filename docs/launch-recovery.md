@@ -653,7 +653,11 @@ handoff to another process between those checks is not attributable to a PID.
 A missing, duplicate, changed, or uncertain proof returns exit 6 and preserves
 the recovery attempt. Codex daemon tickets, wrapped execution, missing capture,
 and unsupported shapes refuse before terminal side effects with the existing
-single-seat replace remedy.
+single-seat replace remedy. An npm-installed Codex is a Node script, so the
+provider runs as a child of the recorded Node process and the rollout and
+writer lock live on that child; AMQ refuses this shape before dispatch and
+names the native Codex binary or the seat replace remedy. A shell wrapper that
+ends in `exec` keeps the recorded PID and is still supported.
 
 ## Stale conversations
 

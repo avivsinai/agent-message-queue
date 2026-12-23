@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -51,10 +54,54 @@ func codexRecoveryHome() (string, error) {
 	return canonicalCodexRecoveryPath(home)
 }
 
+// refuseNodeLaunchedCodex refuses the resume proof before dispatch when the
+// Codex launcher is a Node script. An npm-installed Codex runs as a child of
+// the recorded Node process, so the rollout and writer lock live on the child
+// and AMQ cannot prove the reopened conversation from the recorded PID. A
+// shell wrapper that ends in exec keeps the PID and still works; only a Node
+// interpreter is refused.
+func refuseNodeLaunchedCodex(ticket launch.ExecutionTicket) error {
+	path := ticket.ProviderExecutable
+	if path == "" {
+		return nil
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	first, err := bufio.NewReader(f).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil
+	}
+	if !strings.HasPrefix(first, "#!") {
+		return nil
+	}
+	interpreter := strings.Fields(strings.TrimSpace(strings.TrimPrefix(first, "#!")))
+	if len(interpreter) == 0 {
+		return nil
+	}
+	// Both `#!/usr/bin/node` and `#!/usr/bin/env node` launch through Node.
+	program := filepath.Base(interpreter[0])
+	if program == "env" && len(interpreter) > 1 {
+		program = filepath.Base(interpreter[1])
+	}
+	if program == "node" {
+		return fmt.Errorf("seat %s runs Codex as a child of Node (an npm launcher), so AMQ cannot prove the reopened conversation; use the native Codex binary, or %s", ticket.Handle, "amq launch seat replace --session <session> --handle "+ticket.Handle)
+	}
+	return nil
+}
+
 func loadCodexRecoveryProof(ticket launch.ExecutionTicket, closed bool) (codexRecoveryProof, error) {
 	var proof codexRecoveryProof
 	if ticket.Provider != launch.CodexProvider || ticket.Mode != launch.AdapterModeCapture || ticket.PreSpawnAcquire || ticket.Wrapper != nil {
 		return proof, errors.New("execution is not an embedded Codex capture")
+	}
+	if err := refuseNodeLaunchedCodex(ticket); err != nil {
+		return proof, err
 	}
 	identity, err := fsq.SnapshotDeliveryRoot(ticket.SessionRoot)
 	if err != nil {

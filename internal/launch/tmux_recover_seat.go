@@ -84,21 +84,6 @@ func ResumeProofSupported(ticket ExecutionTicket) bool {
 	return embeddedCodexExecutionProven(ticket)
 }
 
-// embeddedCodexExecutionProven accepts the state PrepareExecution persists
-// for embedded Codex. The provider process must equal the backend's exec holder.
-func embeddedCodexExecutionProven(ticket ExecutionTicket) bool {
-	if ticket.Provider != CodexProvider || ticket.Mode != AdapterModeCapture || ticket.PreSpawnAcquire || ticket.Wrapper != nil ||
-		ticket.LaunchNonce == "" || ticket.ProviderProcess == nil || ticket.State != ExecutionSpawnAttempted && ticket.State != ExecutionAcknowledged {
-		return false
-	}
-	holder := ticket.SeatExecHolder()
-	return holder != nil && sameProcessHolder(*holder, *ticket.ProviderProcess)
-}
-
-func executionProviderReady(ticket ExecutionTicket) bool {
-	return ticket.State == ExecutionAcknowledged || embeddedCodexExecutionProven(ticket)
-}
-
 func seatReplaceRecoveryRemedy(session, handle string) string {
 	return commandLine("", nil, []string{"amq", "launch", "seat", "replace", "--session", session, "--handle", handle})
 }
@@ -240,10 +225,13 @@ func (b *TmuxBackend) inspectSeat(r ReconcileRequest, binding BindingRecord, age
 	holderState, _ := InspectHolder(anchor.Exec)
 	if v.dead {
 		waitingCapture := t.Handle != replacement && t.ConversationID == "" && ticketNamesConversation(t, record)
-		if t.RecoveryAttempt == nil && !executionProviderReady(t) && !waitingCapture {
+		// The seat is dead, so durable spawn evidence suffices: an embedded
+		// Codex that stays spawn_attempted is proven by its recorded provider
+		// process, without requiring a live image that has left AMQ.
+		if t.RecoveryAttempt == nil && !executionProviderReadyForState(t, true) && !waitingCapture {
 			return seat, fmt.Errorf("previous exec did not acknowledge the saved session")
 		}
-		if t.RecoveryAttempt != nil && v.generation == t.LaunchNonce && !executionProviderReady(t) {
+		if t.RecoveryAttempt != nil && v.generation == t.LaunchNonce && !executionProviderReadyForState(t, true) {
 			return seat, fmt.Errorf("replacement exited without acknowledging its conversation")
 		}
 		if holderState != LeaseStale {
@@ -281,7 +269,9 @@ func ticketNamesConversation(t ExecutionTicket, r ConversationRecord) bool {
 	if t.ConversationID != "" {
 		return t.ConversationID == r.Identity.ID
 	}
-	captureState := t.State == ExecutionSpawnAttempted || t.Provider == CodexProvider && t.State == ExecutionAcknowledged
+	// Embedded Codex stays spawn_attempted; daemon Codex is PreSpawnAcquire,
+	// which the next line rejects, so only spawn_attempted reaches the check.
+	captureState := t.State == ExecutionSpawnAttempted
 	if t.Mode != AdapterModeCapture || t.PreSpawnAcquire || !captureState ||
 		t.LaunchNonce != r.LaunchNonce || t.ProviderProcess == nil {
 		return false
