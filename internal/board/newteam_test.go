@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newTeamTestRepositories() []TeamRepository {
@@ -118,6 +119,62 @@ func TestNewTeamProjectionOffersEveryConfiguredProvider(t *testing.T) {
 		if !strings.Contains(text.String(), want) {
 			t.Errorf("text face is missing %q:\n%s", want, text.String())
 		}
+	}
+}
+
+// Review finding: same-folder roots hid every provider except the first root.
+func TestNewTeamProjectionMergesSameFolderProviders(t *testing.T) {
+	view := newTeam([]TeamRepository{
+		{Name: "products", ProjectRoot: "/srv/products", Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5"},
+			DefaultCoders: []string{"opus"}, LauncherPreference: []string{"ghostty", "commands"}},
+		{Name: "products-codex", ProjectRoot: "/srv/products", Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"},
+			LauncherPreference: []string{"tmux", "commands"}},
+	}, nil)
+	if len(view.Repositories) != 1 {
+		t.Fatalf("same-folder repositories = %+v", view.Repositories)
+	}
+	got := view.Repositories[0]
+	if got.Name != "products" || got.Harness != "claude" || len(got.Harnesses) != 2 ||
+		got.Harnesses[0].Harness != "claude" || got.Harnesses[1].Harness != "codex" ||
+		got.Harnesses[1].Models[0].ID != "gpt-5.5" {
+		t.Fatalf("merged providers = %+v", got)
+	}
+	if strings.Join(got.Launchers, ",") != "ghostty,tmux" {
+		t.Fatalf("merged launcher order = %v", got.Launchers)
+	}
+	if len(got.DefaultCoders) != 1 || got.DefaultCoders[0] != "opus" {
+		t.Fatalf("primary default coders changed: %v", got.DefaultCoders)
+	}
+}
+
+// Review finding: the view and roots writer disagreed on symlinked path identity.
+func TestNewTeamProjectionMatchesRootsAddPathIdentity(t *testing.T) {
+	parent := t.TempDir()
+	projectRoot := filepath.Join(parent, "products")
+	if err := os.Mkdir(projectRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkedParent := filepath.Join(t.TempDir(), "linked-parent")
+	if err := os.Symlink(parent, linkedParent); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	roots := func(second string) []TeamRepository {
+		return []TeamRepository{
+			{Name: "products", ProjectRoot: projectRoot, Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5"}},
+			{Name: "products-codex", ProjectRoot: second, Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}},
+		}
+	}
+	view := newTeam(roots(filepath.Join(linkedParent, "products")), nil)
+	if len(view.Repositories) != 1 || len(view.Repositories[0].Harnesses) != 2 {
+		t.Fatalf("symlinked-parent repositories = %+v", view.Repositories)
+	}
+	linkedLeaf := filepath.Join(t.TempDir(), "linked-leaf")
+	if err := os.Symlink(projectRoot, linkedLeaf); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	view = newTeam(roots(linkedLeaf), nil)
+	if len(view.Repositories) != 2 {
+		t.Fatalf("symlinked-leaf repositories = %+v", view.Repositories)
 	}
 }
 
@@ -242,6 +299,84 @@ func TestNewTeamEmptyDefaultsAreArrays(t *testing.T) {
 	encoded, err := json.Marshal(newTeam([]TeamRepository{repository}, nil))
 	if err != nil || !strings.Contains(string(encoded), `"default_coders":[]`) {
 		t.Fatalf("empty default coders = %s, %v", encoded, err)
+	}
+}
+
+func TestPublishedCoordinator(t *testing.T) {
+	store := noticeStore(t)
+	initial, err := store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	coordinator := RosterEntry{Session: "hub", Handle: "coordinator", Role: "coordinator", ValidHandle: true}
+	published, err := store.CommitState(t.Context(), Acquisition{ProjectID: initial.ProjectID, Input: Input{Now: now, Results: []NamedResult{
+		{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "hub"}}}, Roster: []RosterEntry{coordinator}}},
+		{Name: "amq-history", Result: Result{Status: StatusOK, ObservedAt: now}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name     string
+		roster   []RosterEntry
+		degraded string
+		stale    bool
+		want     TeamCoordinator
+		wantErr  bool
+	}{
+		{name: "unique coordinator", roster: []RosterEntry{coordinator}, want: TeamCoordinator{Session: "hub", Handle: "coordinator"}},
+		{name: "zero coordinators"},
+		{name: "multiple coordinators", roster: []RosterEntry{coordinator, {Session: "other", Handle: "second", Role: "coordinator", ValidHandle: true}}, wantErr: true},
+		{name: "coordinator without named session", roster: []RosterEntry{{Handle: "coordinator", Role: "coordinator", ValidHandle: true}}, wantErr: true},
+		{name: "same handle in two sessions", roster: []RosterEntry{coordinator, {Session: "other", Handle: "coordinator", Role: "coordinator", ValidHandle: true}}, wantErr: true},
+		{name: "stale snapshot", roster: []RosterEntry{coordinator}, stale: true, wantErr: true},
+		{name: "degraded AMQ source", roster: []RosterEntry{coordinator}, degraded: "amq", wantErr: true},
+		{name: "degraded history source", roster: []RosterEntry{coordinator}, degraded: "amq-history", wantErr: true},
+		{name: "removed coordinator role", roster: []RosterEntry{{Session: "hub", Handle: "coordinator", Role: "coder", ValidHandle: true}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			sessions := map[string]bool{}
+			var sessionInfo []SessionInfo
+			for _, seat := range test.roster {
+				if !sessions[seat.Session] {
+					sessions[seat.Session] = true
+					sessionInfo = append(sessionInfo, SessionInfo{Name: seat.Session})
+				}
+			}
+			results := []NamedResult{
+				{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, AMQ: &AMQContext{Sessions: sessionInfo}, Roster: test.roster}},
+				{Name: "amq-history", Result: Result{Status: StatusOK, ObservedAt: now}},
+			}
+			for i := range results {
+				if results[i].Name == test.degraded {
+					results[i].Result.Status = StatusDegraded
+					results[i].Result.ReadFailed = true
+				}
+			}
+			state := published
+			state.Input.Results = results
+			cfg := DefaultConfig()
+			at := time.Now().UTC()
+			if test.stale {
+				cfg.LivenessWindow = time.Nanosecond
+				at = at.Add(time.Second)
+			}
+			route, count, err := PublishedCoordinator(state, cfg, at, "test", store.Freshness())
+			if test.wantErr {
+				if err == nil {
+					t.Fatalf("route = %+v, count = %d, want refusal", route, count)
+				}
+				return
+			}
+			wantCount := 0
+			if test.want != (TeamCoordinator{}) {
+				wantCount = 1
+			}
+			if err != nil || route != test.want || count != wantCount {
+				t.Fatalf("route = %+v, count = %d, err = %v; want %+v, %d", route, count, err, test.want, wantCount)
+			}
+		})
 	}
 }
 

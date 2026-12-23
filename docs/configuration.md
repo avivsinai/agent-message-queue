@@ -209,9 +209,13 @@ the refreshed value for new holds after a live update.
 
 `daily_digest` in `~/.amq/board.json` or `.amq/board.json` is an optional
 host-local `HH:MM` wall time. Empty is off. One-shot sync ignores it. The
-existing `amq-board sync --watch --notify HANDLES --as OBSERVER` sends one
-owner digest per day after a successful floor pass at or after that time. A
-watch without the recipient pair logs that the digest is off and continues.
+existing `amq-board sync --watch --as OBSERVER` sends one owner digest per day
+to the unique published seat whose role is `coordinator`, after a successful
+floor pass at or after that time. This form sends no floor notices. Explicit
+`--notify HANDLES --as OBSERVER` keeps floor notices and uses those recipients
+for the digest instead. A watch without the observer logs that the digest is
+off and continues. A missing, ambiguous, stale, or degraded inferred route
+refuses the digest with `keep the board fresh, or pass --notify <handle>`.
 A restarted watch catches up later that day. A skipped local time can fire
 early; a doubled local time sends once. The watch reloads this setting on
 each refresh; a refused edit keeps the last good value.

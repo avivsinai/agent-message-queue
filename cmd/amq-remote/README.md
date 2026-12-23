@@ -219,7 +219,7 @@ adapters that attached, writes `refusals.json`, and prints the refusal.
     },
     {
       "kind": "pi",
-      "target": "pi-1",
+      "target": "pi:pi-agent",
       "config": {"handle": "pi-agent"}
     },
     {

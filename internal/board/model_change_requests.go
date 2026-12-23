@@ -49,6 +49,16 @@ func (s Store) readModelChanges() (requests []CoderModelRequest, retErr error) {
 				return nil, errors.New("owner model request is unreadable")
 			}
 			if record.ModelChange == nil {
+				request, found, err := modelReplacementRequest(id, record)
+				if err != nil {
+					return nil, err
+				}
+				if found {
+					if len(requests) >= maxModelChangeRecords {
+						return nil, errors.New("too many owner model requests to inspect safely")
+					}
+					requests = append(requests, request)
+				}
 				continue
 			}
 			if len(requests) >= maxModelChangeRecords {
@@ -85,6 +95,41 @@ func (s Store) readModelChanges() (requests []CoderModelRequest, retErr error) {
 	}
 	sort.Slice(requests, func(i, j int) bool { return requests[i].ActionID > requests[j].ActionID })
 	return requests, nil
+}
+
+func modelReplacementRequest(id string, record OwnerActionRecord) (CoderModelRequest, bool, error) {
+	replacement, found := DecodeOwnerModelReplacement(record.Payload)
+	if !found {
+		return CoderModelRequest{}, false, nil
+	}
+	if record.ActionID != id || record.Version != ownerSendRecordVersion {
+		return CoderModelRequest{}, true, errors.New("invalid model replacement record")
+	}
+	created, ok := ownerActionTime(id)
+	if !ok {
+		return CoderModelRequest{}, true, errors.New("invalid model replacement time")
+	}
+	request := CoderModelRequest{ActionID: id, State: "unknown", Session: replacement.Session,
+		Handle: replacement.Handle, Model: replacement.Model, RequestedAt: created}
+	switch record.State {
+	case OwnerActionPending:
+		if record.Terminal {
+			return CoderModelRequest{}, true, errors.New("terminal pending model replacement")
+		}
+	case OwnerActionDone:
+		if !record.Terminal || record.Result.ID == "" || record.Result.Recipient != replacement.Handle || record.Result.ActionID != id {
+			return CoderModelRequest{}, true, errors.New("inconsistent model replacement result")
+		}
+		request.State = "replaced"
+	case OwnerActionRefused:
+		if !record.Terminal || record.Result.Reason == "" {
+			return CoderModelRequest{}, true, errors.New("invalid model replacement refusal")
+		}
+		request.State, request.Reason = "refused", record.Result.Reason
+	default:
+		return CoderModelRequest{}, true, errors.New("unknown model replacement state")
+	}
+	return request, true, nil
 }
 
 func ownerThreadCheck(base, session, threadID string) string {

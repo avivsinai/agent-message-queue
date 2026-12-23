@@ -240,7 +240,11 @@ command per option:
 ```
 
 Send it with `amq send --to user --kind question --subject "..." --body @file
---context @decision.json`. Readers accept an optional `effect: "allow"` or
+--context @decision.json`. After a successful `send` or `reply`, an agent's
+question to `user` without `context.decision` prints a one-line warning on
+stderr. The warning names `--context @decision.json` and the 2-to-6-option
+limit. It does not change delivery, the stored message, JSON output, or the
+exit code. Readers accept an optional `effect: "allow"` or
 `effect: "deny"` from this release. Writers do not emit it yet; a later
 change turns the writer on after deployed readers accept it. The board uses
 a received effect, not the visible label, to decide whether hiding the page

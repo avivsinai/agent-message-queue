@@ -1,6 +1,6 @@
 ---
 name: amq-board
-version: 0.291.0 # x-release-please-version
+version: 0.292.0 # x-release-please-version
 description: "Read the AMQ fleet board when asked for current work, check the floor for stalled seats, or measure request history in a retrospective."
 metadata:
   short-description: Fleet board
@@ -21,7 +21,7 @@ amq-board --html --out board.html  # static page
 ```
 
 Ask for one view with `--view inbox|home|team|decisions|flow|floor|coders|cost|status|requests|orders|history|sources|next`.
-Coders is read-only and keeps declared aliases and harness-reported model IDs distinct. In an authenticated browser, `Change model` on a non-lead coder row in Team → Agents updates the exact declared team seat and asks its lead; it does not restart the seat. A saved request is not proof that the provider model changed.
+Coders is read-only and keeps declared aliases and harness-reported model IDs distinct. In an authenticated browser, `Change model` on a non-lead coder row in Team → Agents updates the exact declared team seat, restarts an idle supported Pi seat, and resumes its saved conversation. Busy and unsupported seats refuse. A saved request is not proof that the provider model changed.
 The HTML destinations are New team, Inbox, Teams, Work, Rules, Health, and Usage. Inbox contains Waiting, Mail, Answered, and Between agents. Work contains Board, Done, and Retro. Team shows declared seat facts, the bounded direct conversation, and owner messages to the declared team lead. Teams is a main navigation entry; choose a particular session from its index. With live owner authority and one declared lead, an always-open message card below the conversation has its To: lead pill inside the card and no message-kind selector; the lead classifies messages. It uses the existing `send.handle` flow; static pages and seat-pinned boards do not show that form. Decisions is a read-only machine view through `amq-board --view decisions`.
 Add `--json` to read its fields. With `--task`, use an exact task ID or alias. Plain `amq-board` gives the first look at the Inbox, Floor, Flow and cost. Full `amq-board --json` is for tools that need every record, including request bodies.
 

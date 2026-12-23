@@ -1081,7 +1081,7 @@ func projectDoorbellDelivery(d *DoorbellDelivery, now time.Time) *DoorbellDelive
 		return nil
 	}
 	switch d.State {
-	case "queued", "claimed", "turn_running":
+	case "queued", "claimed", "turn_running", "held":
 	default:
 		return nil
 	}
@@ -1089,6 +1089,7 @@ func projectDoorbellDelivery(d *DoorbellDelivery, now time.Time) *DoorbellDelive
 		State:      d.State,
 		AttemptID:  clean(d.AttemptID),
 		Generation: clean(d.Generation),
+		Summary:    clean(d.Summary),
 		Inspect:    clean(d.Inspect),
 	}
 	switch d.AgeSource {
@@ -1116,7 +1117,12 @@ func doorbellDeliverySummary(d *DoorbellDelivery, now time.Time) string {
 		label = "claimed, start unobserved"
 	case "turn_running":
 		label = "doorbell turn running"
+	case "held":
+		label = clean(d.Summary)
 	default:
+		return ""
+	}
+	if label == "" {
 		return ""
 	}
 	if projected.ObservedAt != "" && projected.AgeSource != "" {

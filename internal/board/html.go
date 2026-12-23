@@ -40,6 +40,13 @@ func loadPageTemplate() *template.Template {
 	funcs := template.FuncMap{
 		"stripArgs": stripArgs, "coverageArgs": coverageArgs,
 		"dispatchWorkArgs": dispatchWorkArgs, "observedModelText": observedModelText,
+		"ageAt": func(value string, now time.Time) string {
+			created, err := time.Parse(time.RFC3339Nano, value)
+			if err != nil {
+				return "time unknown"
+			}
+			return age(now.Sub(created)) + " ago"
+		},
 	}
 	for name, fn := range teamPageFuncs {
 		funcs[name] = fn

@@ -8,6 +8,22 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.292.0](https://github.com/avivsinai/agent-message-queue/compare/v0.291.0...v0.292.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **dispatch:** remove require_different_review_model and review-models query ([#2876](https://github.com/avivsinai/agent-message-queue/issues/2876))
+
+### Features
+
+* **dispatch:** remove require_different_review_model and review-models query ([#2876](https://github.com/avivsinai/agent-message-queue/issues/2876)) ([f4ef44e](https://github.com/avivsinai/agent-message-queue/commit/f4ef44e65fc31400d264f764ffe328d22e7b5128))
+
+
+### Bug Fixes
+
+* **wake:** report busy and displaced pi bridges precisely ([#2879](https://github.com/avivsinai/agent-message-queue/issues/2879)) ([433717f](https://github.com/avivsinai/agent-message-queue/commit/433717ff07f1297cf14fdde364ba6dfebe87fa04))
+
 ## [0.291.0](https://github.com/avivsinai/agent-message-queue/compare/v0.290.0...v0.291.0) (2026-12-22)
 
 

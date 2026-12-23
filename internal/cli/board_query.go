@@ -157,7 +157,7 @@ func decodeStaleSettledJSON(raw []byte, overflow bool) (boardcontract.StaleSettl
 	return resp, nil
 }
 
-func runBoardCompanionJSON(timeout time.Duration, argv []string, stdin []byte, decode func([]byte, bool) error) error {
+func runBoardCompanionJSON(timeout time.Duration, argv []string, decode func([]byte, bool) error) error {
 	bin, err := findBoardCompanion()
 	if err != nil {
 		return err
@@ -172,9 +172,6 @@ func runBoardCompanionJSON(timeout time.Duration, argv []string, stdin []byte, d
 	cmd.WaitDelay = time.Second
 	stdout := &limitedBuffer{limit: maxBoardQueryStdout}
 	stderr := &limitedBuffer{limit: maxBoardQueryStderr}
-	if len(stdin) > 0 {
-		cmd.Stdin = bytes.NewReader(stdin)
-	}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
@@ -183,25 +180,10 @@ func runBoardCompanionJSON(timeout time.Duration, argv []string, stdin []byte, d
 	return decode(stdout.buf.Bytes(), stdout.overflow)
 }
 
-func execQueryReviewModels(baseRoot, identity string, events []boardcontract.ReviewModelEvent) (boardcontract.ReviewModelsResponse, error) {
-	payload, err := json.Marshal(events)
-	if err != nil {
-		return boardcontract.ReviewModelsResponse{}, err
-	}
-	var resp boardcontract.ReviewModelsResponse
-	argv := boardcontract.ReviewModelsArgv(baseRoot, identity)
-	if err := runBoardCompanionJSON(10*time.Second+boardQueryParentGrace, argv, payload, func(raw []byte, overflow bool) error {
-		return decodeBoardQueryJSON("review-models", raw, overflow, &resp)
-	}); err != nil {
-		return boardcontract.ReviewModelsResponse{}, err
-	}
-	return resp, nil
-}
-
 func execQueryReviewerCapacity(baseRoot, identity string) (boardcontract.ReviewerCapacityResponse, error) {
 	var resp boardcontract.ReviewerCapacityResponse
 	argv := boardcontract.ReviewerCapacityArgv(baseRoot, identity)
-	if err := runBoardCompanionJSON(10*time.Second+boardQueryParentGrace, argv, nil, func(raw []byte, overflow bool) error {
+	if err := runBoardCompanionJSON(10*time.Second+boardQueryParentGrace, argv, func(raw []byte, overflow bool) error {
 		return decodeBoardQueryJSON("reviewer-capacity", raw, overflow, &resp)
 	}); err != nil {
 		return boardcontract.ReviewerCapacityResponse{}, err
@@ -212,7 +194,7 @@ func execQueryReviewerCapacity(baseRoot, identity string) (boardcontract.Reviewe
 func execQueryStaleSettled(baseRoot, identity, me, session, callerRoot string, owedBy []string, dryRun bool) (boardcontract.StaleSettledResponse, error) {
 	var resp boardcontract.StaleSettledResponse
 	argv := boardcontract.StaleSettledArgv(baseRoot, identity, me, session, callerRoot, owedBy, dryRun)
-	if err := runBoardCompanionJSON(boardQueryTimeout(dryRun), argv, nil, func(raw []byte, overflow bool) error {
+	if err := runBoardCompanionJSON(boardQueryTimeout(dryRun), argv, func(raw []byte, overflow bool) error {
 		var err error
 		resp, err = decodeStaleSettledJSON(raw, overflow)
 		return err

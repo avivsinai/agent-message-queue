@@ -69,7 +69,7 @@ func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeSta
 		return "", nil
 	}
 	wake := ""
-	wakeDisabled := !exited && (defaultTmux || !verifyResumedConversation) && ticket.Execution != nil && ticket.Execution.WakeMode == "disabled"
+	wakeDisabled := !exited && ticket.Execution != nil && ticket.Execution.WakeMode == "disabled"
 	if wakeDisabled {
 		if observation.Exists || observation.Status != wakeLockMissing {
 			return "", fmt.Errorf("unexpected wake lock while wake is disabled; inspect amq wake check --me %s", handle)
