@@ -4,7 +4,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
 // Regression: #885, an off for session A must not remove a binding that a
@@ -203,5 +207,90 @@ func TestWriteSessionNeverTakesTheLegacyName(t *testing.T) {
 	}
 	if err := WriteNamed(Binding{Carrier: CarrierMailbox, Root: "/p/.agent-mail/b", Handle: "claude", Name: LegacyName}); err == nil {
 		t.Fatal("WriteNamed wrote a named binding called default")
+	}
+}
+
+func TestWriteSessionReusesNativeCodexAppServerName(t *testing.T) {
+	t.Setenv(EnvPath, filepath.Join(canonicalTempDir(t), "remote", "binding.json"))
+	live := func(Binding) (State, string) { return Live, "loaded in app-server" }
+	b := Binding{
+		Root:          "/machine-root",
+		Target:        "codex:t-1",
+		NativeSession: "t-1",
+		Harness:       "codex",
+		Identity:      NativeIdentity("codex", "/machine-root", "/workspace/app"),
+		AppServer:     AppServerThread{Socket: "/tmp/codex.sock", Thread: "t-1"},
+	}
+	first, reused1, err := WriteSession(b, "codex-app", live)
+	if err != nil || first != "codex-app" || reused1 {
+		t.Fatalf("first WriteSession = %q, %t, %v", first, reused1, err)
+	}
+	second, reused2, err := WriteSession(b, "codex-app", live)
+	if err != nil || second != first || !reused2 {
+		t.Fatalf("second WriteSession = %q, %t, %v; want %q, true", second, reused2, err, first)
+	}
+}
+
+func TestWriteLaunchSessionPrefersNewestEndedTombstone(t *testing.T) {
+	t.Setenv(EnvPath, filepath.Join(canonicalTempDir(t), "remote", "binding.json"))
+	root := "/p/.agent-mail/a"
+	mk := func(name, boundAt string) Binding {
+		return Binding{Carrier: CarrierMailbox, Root: root, Handle: "claude", Name: name, BoundAt: boundAt}
+	}
+	moved := mk("claude-a-moved", "2026-01-03T00:00:00Z")
+	if err := WriteNamed(moved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Retire(RemovedMoved, func(b Binding) bool { return b.Name == moved.Name }); err != nil {
+		t.Fatal(err)
+	}
+	olderEnded := mk("claude-b-older", "2026-01-01T00:00:00Z")
+	newerEnded := mk("claude-z-newer", "2026-01-02T00:00:00Z")
+	for _, b := range []Binding{olderEnded, newerEnded} {
+		if err := WriteNamed(b); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Retire(RemovedEnded, func(o Binding) bool { return o.Name == b.Name }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, reused, err := WriteLaunchSession(Binding{Carrier: CarrierMailbox, Root: root, Handle: "claude"}, "claude-p-a", Binding.Liveness, nil, false, time.Time{})
+	if err != nil || !reused || got != newerEnded.Name {
+		t.Fatalf("WriteLaunchSession = %q, %t, %v; want %q, true", got, reused, err, newerEnded.Name)
+	}
+}
+
+func TestWriteLaunchSessionTimesOutOnHeldLock(t *testing.T) {
+	if !lock.AdvisoryLockAvailable() {
+		t.Skip("advisory locks unavailable")
+	}
+	dir := canonicalTempDir(t)
+	bindingPath := filepath.Join(dir, "remote", "binding.json")
+	if err := os.MkdirAll(filepath.Dir(bindingPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvPath, bindingPath)
+
+	locked := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- lock.WithExclusiveFileLock(bindingPath+".lock", func() error {
+			close(locked)
+			<-release
+			return nil
+		})
+	}()
+	<-locked
+	t.Cleanup(func() {
+		close(release)
+		if err := <-done; err != nil {
+			t.Errorf("holder lock: %v", err)
+		}
+	})
+
+	_, _, err := WriteLaunchSession(Binding{Carrier: CarrierMailbox, Root: "/p/.agent-mail/a", Handle: "claude"}, "claude-p-a", Binding.Liveness, nil, false, time.Now().Add(50*time.Millisecond))
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("WriteLaunchSession err = %v; want lock timeout", err)
 	}
 }

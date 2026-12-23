@@ -3,7 +3,6 @@ package claude
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
@@ -144,11 +143,8 @@ func (s *gateScope) verifyBinding(name, session string) error {
 		return err
 	}
 	if s.queue {
-		if s.root == nil || filepath.Clean(bound.Root) != filepath.Clean(s.root.Base()) || bound.Handle != s.actor || bound.Carrier != binding.CarrierMailbox {
+		if s.root == nil || !binding.SameRoot(bound.Root, s.root.Base()) || bound.Handle != s.actor || bound.Carrier != binding.CarrierMailbox {
 			return fmt.Errorf("approval dialog binding belongs to another seat")
-		}
-		if bound.HarnessSession != "" && bound.HarnessSession != session {
-			return fmt.Errorf("approval dialog binding belongs to another session")
 		}
 		return nil
 	}

@@ -74,7 +74,8 @@ func runLaunchEngine(args []string) error {
 	baseUsage := usageWithFlags(fs, "amq launch [options]",
 		"Reconcile one existing AMQ session from the committed launch declaration.",
 		"Unknown sessions are never created. Non-interactive trust, stale identity, and Inspect uncertainty exit 6.",
-		"An action-required result keeps `reason` as a stable machine code. An optional `remedy` carries actionable guidance for a person: the missing Ghostty seats' window and recovery command, or how to confirm an untrusted launch plan from a terminal or authorize it explicitly with `trust_exact_subject`.")
+		"An action-required result keeps `reason` as a stable machine code. An optional `remedy` carries actionable guidance for a person: the missing Ghostty seats' window and recovery command, or how to confirm an untrusted launch plan from a terminal or authorize it explicitly with `trust_exact_subject`.",
+		"With an enrolled AMQ Remote machine-agent credential, each live seat gets its owner mailbox binding and an optional phone_link result (linked, off, or unavailable). Without it, phone files and output stay unchanged. Link failures do not change launch success. Explicit /amq-remote off wins.")
 	usage := func() {
 		baseUsage()
 		_ = writeStdout("\nSubcommands:\n  close  Close a vacant managed layout and release its binding.\n  resume  Reopen eligible layouts after a reboot.\n  seat  Replace or remove one exited tmux seat of a managed launch.\n")
@@ -254,6 +255,7 @@ func runLaunchEngine(args []string) error {
 		admission = nil
 	}
 	launch.ReportExecutionOutcomes(request.Context, deliveryRoot, &result, launch.ExecutionOutcomeDeadline)
+	phoneLinks := linkLaunchPhone(&result, deliveryRoot, cfg)
 	if *requireAgentFlag && result.Outcome == launch.OutcomeNoAction && result.AggregateCode == ExitSuccess {
 		result.AggregateCode = ExitActionRequired
 		result.Reason = launch.ReasonNoAgentLaunched
@@ -263,7 +265,7 @@ func runLaunchEngine(args []string) error {
 			return err
 		}
 	}
-	if err := outputLaunchResult(common.JSON, result); err != nil {
+	if err := outputLaunchResult(common.JSON, result, phoneLinks); err != nil {
 		return err
 	}
 	if result.AggregateCode == ExitSuccess {
@@ -407,14 +409,31 @@ func defaultLaunchAdapters(cfg launch.ProjectConfig) (map[string]launch.HarnessA
 	return adapters, nil
 }
 
-func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
+type launchAgentOutput struct {
+	launch.AgentReconcileResult
+	PhoneLink *phoneLinkResult `json:"phone_link,omitempty"`
+}
+
+type launchResultOutput struct {
+	launch.ReconcileResult
+	Agents []launchAgentOutput `json:"agents"`
+}
+
+func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult, phoneLinks map[string]*phoneLinkResult) error {
 	for i := range result.Agents {
 		if result.Agents[i].PiBridgeNotice != "" {
 			result.Agents[i].PiBridgeNotice += launch.PiBridgeRemedy(cliVersion)
 		}
 	}
 	if jsonOutput {
-		return writeJSON(os.Stdout, result)
+		out := launchResultOutput{ReconcileResult: result}
+		if result.Agents != nil {
+			out.Agents = make([]launchAgentOutput, len(result.Agents))
+			for i, agent := range result.Agents {
+				out.Agents[i] = launchAgentOutput{AgentReconcileResult: agent, PhoneLink: phoneLinks[agent.Handle]}
+			}
+		}
+		return writeJSON(os.Stdout, out)
 	}
 	if len(result.External) > 0 {
 		if err := writeStdout("Skipped external mailboxes: %s\n", strings.Join(result.External, ", ")); err != nil {
@@ -467,6 +486,17 @@ func outputLaunchResult(jsonOutput bool, result launch.ReconcileResult) error {
 		}
 		if agent.Warning != "" {
 			if err := writeStdout("  %s: %s\n", agent.Handle, sanitizeForTTY(agent.Warning)); err != nil {
+				return err
+			}
+		}
+		if phoneLink := phoneLinks[agent.Handle]; phoneLink != nil {
+			line := "phone: " + phoneLink.State
+			if phoneLink.State == phoneLinkLinked && phoneLink.Name != "" {
+				line = "phone: " + phoneLink.Name
+			} else if phoneLink.Reason != "" {
+				line += " (" + phoneLink.Reason + ")"
+			}
+			if err := writeStdout("  %s: %s\n", agent.Handle, line); err != nil {
 				return err
 			}
 		}

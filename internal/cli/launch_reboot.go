@@ -13,20 +13,31 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/remote/mailboxsetup"
 )
 
 type resumeRow struct {
 	Root    string `json:"root"`
 	Session string `json:"session"`
 	launch.RebootState
-	Seats []resumeSeatRow `json:"seats,omitempty"`
+	Seats      []resumeSeatRow             `json:"seats,omitempty"`
+	PhoneLinks map[string]*phoneLinkResult `json:"phone_links,omitempty"`
 
-	targets []resumeSeatTarget
+	targets      []resumeSeatTarget
+	pendingPhone *pendingResumePhoneLink
+	phoneLinks   map[string]*phoneLinkResult
+}
+
+type pendingResumePhoneLink struct {
+	rootPath string
+	result   launch.ReconcileResult
+	cfg      launch.ProjectConfig
 }
 
 type registeredResume struct {
-	state   launch.RebootState
-	targets []resumeSeatTarget
+	state        launch.RebootState
+	targets      []resumeSeatTarget
+	pendingPhone *pendingResumePhoneLink
 }
 
 func runLaunchResumeAll(args []string) error {
@@ -36,7 +47,7 @@ func runLaunchResumeAll(args []string) error {
 	generation := fs.String("if-generation", "", "Require this exact prior-boot binding generation with --session")
 	dry := fs.Bool("dry-run", false, "Report eligibility without launching sessions")
 	asJSON := fs.Bool("json", false, "Emit per-session results")
-	usage := usageWithFlags(fs, "amq launch resume (--all | --session NAME --if-generation NONCE) [--dry-run] [--json]", "Restore sessions after a proven host reboot and report per-seat readiness with --all.", "Eligible present Ghostty layouts recover only seats with stale holders from the binding's previous boot. Tabs restored under new IDs are not detected; close them by hand. Unindexed pre-upgrade roots outside the current project are undiscoverable.")
+	usage := usageWithFlags(fs, "amq launch resume (--all | --session NAME --if-generation NONCE) [--dry-run] [--json]", "Restore sessions after a proven host reboot and report per-seat readiness with --all.", "Eligible present Ghostty layouts recover only seats with stale holders from the binding's previous boot. Tabs restored under new IDs are not detected; close them by hand. Unindexed pre-upgrade roots outside the current project are undiscoverable.", "With an enrolled AMQ Remote machine-agent credential, live seats get owner mailbox bindings and phone link results as amq launch does: --all emits phone_link on each seat, and --session emits phone_links on the session. Without it, phone files and output stay unchanged.")
 	if handled, err := parseFlags(fs, args, usage); handled || err != nil {
 		return err
 	}
@@ -109,8 +120,12 @@ func runLaunchResumeAll(args []string) error {
 		}
 		row.RebootState = state
 		row.targets = resumed.targets
+		row.pendingPhone = resumed.pendingPhone
 		contextMismatch = contextMismatch || targeted && (state.Reason == "outside_session_pin" || state.Reason == "outside_selected_root")
 		rows = append(rows, row)
+	}
+	if !*dry {
+		linkResumedPhones(rows)
 	}
 	if *all {
 		var targets []resumeSeatTarget
@@ -123,10 +138,18 @@ func runLaunchResumeAll(args []string) error {
 		if len(targets) > 0 && !*dry {
 			seatRows := waitResumeWakeBatch(context.Background(), targets, time.Now().Add(20*time.Second), seatWakeReadyContext)
 			for i, target := range targets {
-				rows[target.Session].Seats = append(rows[target.Session].Seats, seatRows[i])
+				row := &rows[target.Session]
+				row.Seats = append(row.Seats, seatRows[i])
+				row.Seats[len(row.Seats)-1].PhoneLink = row.phoneLinks[target.Handle]
 			}
 		}
 		mergeResumeSeatRows(rows)
+	} else {
+		for i := range rows {
+			if len(rows[i].phoneLinks) > 0 {
+				rows[i].PhoneLinks = rows[i].phoneLinks
+			}
+		}
 	}
 	if *asJSON {
 		if err := writeJSON(os.Stdout, struct {
@@ -149,6 +172,21 @@ func runLaunchResumeAll(args []string) error {
 				}
 				if err := writeStdout("  seat %s  %s  %s\n", seat.Handle, status, seat.Reason); err != nil {
 					return err
+				}
+				if err := writeResumeSeatPhoneLine(seat.Handle, seat.PhoneLink); err != nil {
+					return err
+				}
+			}
+			if len(r.Seats) == 0 && len(r.PhoneLinks) > 0 {
+				handles := make([]string, 0, len(r.PhoneLinks))
+				for handle := range r.PhoneLinks {
+					handles = append(handles, handle)
+				}
+				slices.Sort(handles)
+				for _, handle := range handles {
+					if err := writeResumeSeatPhoneLine(handle, r.PhoneLinks[handle]); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -407,10 +445,112 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, 
 	}
 	result, reconcileErr := reconcile(req)
 	out.state, out.targets = resumeReconcileOutcome(out.state, h.Root, delegated, dry, result)
+	if reconcileErr == nil && !dry && phoneLaunchOutcome(result.Outcome) {
+		out.pendingPhone = &pendingResumePhoneLink{rootPath: h.Root, result: result, cfg: cfg}
+	}
 	if reconcileErr != nil {
 		return out, reconcileErr
 	}
 	return out, nil
+}
+
+var resumePhoneOutcomeTimeout = launch.ExecutionOutcomeDeadline
+
+func writeResumeSeatPhoneLine(handle string, link *phoneLinkResult) error {
+	if link == nil {
+		return nil
+	}
+	phone := link.State
+	if link.State == phoneLinkLinked && link.Name != "" {
+		phone = link.Name
+	} else if link.Reason != "" {
+		phone += " (" + link.Reason + ")"
+	}
+	return writeStdout("  seat %s  phone  %s\n", handle, phone)
+}
+
+func linkResumedPhones(rows []resumeRow) {
+	var pending []*resumeRow
+	for i := range rows {
+		if rows[i].pendingPhone != nil {
+			pending = append(pending, &rows[i])
+		}
+	}
+	if len(pending) == 0 {
+		return
+	}
+	configured, err := mailboxsetup.Configured()
+	if err != nil {
+		reason := sanitizeForTTY(err.Error())
+		for _, row := range pending {
+			row.phoneLinks = unavailablePhoneLinks(&row.pendingPhone.result, reason)
+		}
+		return
+	}
+	if !configured {
+		return
+	}
+	deadline := time.Now().Add(resumePhoneOutcomeTimeout)
+	for _, row := range pending {
+		p := row.pendingPhone
+		id, err := snapshotMailboxDeliveryRoot(p.rootPath, false, false)
+		if err != nil {
+			row.phoneLinks = unavailablePhoneLinks(&p.result, sanitizeForTTY(err.Error()))
+			continue
+		}
+		dr, err := fsq.OpenDeliveryRoot(p.rootPath, id)
+		if err != nil {
+			row.phoneLinks = unavailablePhoneLinks(&p.result, sanitizeForTTY(err.Error()))
+			continue
+		}
+		before := make(map[string]bool, len(p.result.Agents))
+		for _, agent := range p.result.Agents {
+			if phoneLiveAgent(agent) {
+				before[agent.Handle] = true
+			}
+		}
+		launch.ReportExecutionOutcomes(context.Background(), dr, &p.result, max(0, time.Until(deadline)))
+		links := linkLaunchPhone(&p.result, dr, p.cfg)
+		_ = dr.Close()
+		for _, agent := range p.result.Agents {
+			if !before[agent.Handle] || phoneLiveAgent(agent) {
+				continue
+			}
+			reason := agent.Reason
+			if reason == "" {
+				reason = "execution_unconfirmed"
+			}
+			if links == nil {
+				links = make(map[string]*phoneLinkResult)
+			}
+			links[agent.Handle] = &phoneLinkResult{
+				State:  mailboxsetup.StateUnavailable,
+				Reason: sanitizeForTTY(reason),
+			}
+		}
+		row.phoneLinks = links
+	}
+}
+
+func unavailablePhoneLinks(result *launch.ReconcileResult, reason string) map[string]*phoneLinkResult {
+	if result == nil || result.Plan == nil {
+		return nil
+	}
+	plans := make(map[string]bool, len(result.Plan.Agents))
+	for _, plan := range result.Plan.Agents {
+		plans[plan.Handle] = true
+	}
+	var out map[string]*phoneLinkResult
+	for _, agent := range result.Agents {
+		if !phoneLiveAgent(agent) || !plans[agent.Handle] {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]*phoneLinkResult)
+		}
+		out[agent.Handle] = &phoneLinkResult{State: mailboxsetup.StateUnavailable, Reason: reason}
+	}
+	return out
 }
 
 func resumeReconcileOutcome(state launch.RebootState, root string, delegated, dry bool, result launch.ReconcileResult) (launch.RebootState, []resumeSeatTarget) {

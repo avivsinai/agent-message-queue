@@ -3,6 +3,7 @@ package claude
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -35,5 +36,32 @@ func TestReadTranscriptKeepsTheLineAfterAnOverlongOne(t *testing.T) {
 	}
 	if len(got) != 2 || got[0] != len(next) {
 		t.Fatalf("line lengths = %v; want the %d-byte line and the last line", got, len(next))
+	}
+}
+
+func TestSessionTranscriptUsesRecordedConfigDir(t *testing.T) {
+	otherConfig := t.TempDir()
+	recordedConfig := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", otherConfig)
+
+	cwd := filepath.Join(t.TempDir(), "workspace")
+	const sessionID = "11111111-1111-4111-8111-111111111111"
+	const pid = 42424
+	want := transcriptPath(recordedConfig, cwd, sessionID)
+	if err := os.MkdirAll(filepath.Dir(want), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(want, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(registryDir(recordedConfig), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	reg := `{"pid":42424,"sessionId":"` + sessionID + `","cwd":` + strconv.Quote(cwd) + `}`
+	if err := os.WriteFile(filepath.Join(registryDir(recordedConfig), "42424.json"), []byte(reg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := SessionTranscript(recordedConfig, "", pid); got != want {
+		t.Fatalf("SessionTranscript = %q, want %q", got, want)
 	}
 }

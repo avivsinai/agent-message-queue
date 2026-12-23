@@ -158,13 +158,12 @@ func LiveAgain(b binding.Binding, now time.Time) (binding.Binding, bool) {
 }
 
 // claudeRunsSession reports whether the Claude process owner runs session id
-// with b's transcript: its registry entry, under the Claude config dir b
-// recorded, was not written before owner started and names both. A binding
-// without a recorded config dir or transcript proves nothing; the session id
-// may come from the harness session rather than the transcript, so an empty
-// transcript on both sides is never a match.
+// under the Claude config dir b recorded: its registry entry was not written
+// before owner started, names id, and matches b.Transcript when b recorded
+// one. A launch binding without a recorded transcript still requires a proven
+// registry entry under b.ConfigDir naming the recorded session id.
 func claudeRunsSession(b binding.Binding, owner launch.HolderIdentity, id string) bool {
-	if b.ConfigDir == "" || b.Transcript == "" {
+	if b.ConfigDir == "" || id == "" {
 		return false
 	}
 	started, err := launch.ProcessStartTime(owner)
@@ -172,5 +171,11 @@ func claudeRunsSession(b binding.Binding, owner launch.HolderIdentity, id string
 		return false
 	}
 	s, err := claude.SessionOfProcess(b.ConfigDir, owner.PID, started)
-	return err == nil && s.ID == id && s.Transcript == b.Transcript
+	if err != nil || s.ID != id {
+		return false
+	}
+	if b.Transcript == "" {
+		return true
+	}
+	return s.Transcript == b.Transcript
 }

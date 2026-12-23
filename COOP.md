@@ -256,6 +256,16 @@ amq session create api
 amq launch --session api
 ```
 
+With an enrolled AMQ Remote machine-agent credential, launch and resume also
+bind each live seat to its owner Buzz channel. Owner messages arrive through
+`buzz`, and the seat answers with `amq reply --id <id>`. Without the
+credential, launch makes no phone changes. `/amq-remote off` remains
+authoritative. A launch-written binding records the proven live seat process
+holder so end detection works, and session mirroring works after `mirror on`
+(the mirror finds the record through the proven holder or the Pi bridge); run
+`amq-remote attach --self` when launch reports `unavailable` or when the mirror
+has no record for the session.
+
 Each session has isolated inboxes and threads. Relative roots resolve separately
 in separate Git worktrees. To share a mailbox intentionally, use the same
 absolute `.amqrc` root or configure one absolute `AMQ_GLOBAL_ROOT`; remove or
