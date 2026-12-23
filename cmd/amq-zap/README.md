@@ -714,6 +714,10 @@ amq list --root "$root" --me builder --new
 ```
 
 After a successful [pull](pull.go), A is open and B is surrendered.
+Activation removes A's private `receive-TX` offer. A first move keeps B's
+`seal-TX` as the evidence needed for a return; activation of that return
+removes the seal that this return consumed; copies from moves made before
+this version stay.
 Only one pull can use a slot at a time. If the initial handshake drops,
 repeat the same pull command to continue that transaction.
 After acceptance, run `amq-zap recover --root "$root" "$tx"` on A for
