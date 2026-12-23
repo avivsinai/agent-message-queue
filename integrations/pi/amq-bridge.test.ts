@@ -1192,6 +1192,35 @@ test("a settle before the request starts does not complete it with local output"
 	}
 });
 
+// agent-message-queue-yyuq: an idle poll reread every retained request.
+test("an idle bridge does not reread retained finished requests", { timeout: 5000 }, async () => {
+	const h = harness();
+	fs.mkdirSync(path.join(h.dir, "requests"), { recursive: true });
+	fs.mkdirSync(path.join(h.dir, "events"), { recursive: true });
+	for (const ref of [REF, OTHER, ORPHAN]) {
+		h.write(ref, { ref });
+		fs.writeFileSync(path.join(h.dir, "events", `${ref}.jsonl`), '{"event":"completed"}\n');
+	}
+	const realRead = nodeFs.readFileSync;
+	let requestReads = 0;
+	const requestDir = `${path.join(h.dir, "requests")}${path.sep}`;
+	nodeFs.readFileSync = ((file: fs.PathOrFileDescriptor, ...args: unknown[]) => {
+		if (typeof file === "string" && file.startsWith(requestDir) && file.endsWith(".json")) requestReads++;
+		return (realRead as (...args: unknown[]) => unknown)(file, ...args);
+	}) as typeof nodeFs.readFileSync;
+	syncBuiltinESMExports();
+	try {
+		await h.start();
+		const afterFirstScan = requestReads;
+		await new Promise((resolve) => setTimeout(resolve, 450));
+		assert.equal(requestReads, afterFirstScan);
+	} finally {
+		nodeFs.readFileSync = realRead;
+		syncBuiltinESMExports();
+		await h.done();
+	}
+});
+
 // Pro review 2026-09-29 #2: a request with an empty epoch_hint was a
 // wildcard, so a request retained from generation A ran in generation B
 // after session_start.
