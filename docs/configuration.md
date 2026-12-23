@@ -215,8 +215,8 @@ floor pass at or after that time. This form sends no floor notices. Explicit
 `--notify HANDLES --as OBSERVER` keeps floor notices and uses those recipients
 for the digest instead. Inferred routing requires a named observer session:
 from the base session, run with `--session <name>` where the observer is
-registered, or pass `--notify <handle>` registered in the base session. A watch without the observer logs that the digest is
-off and continues. A missing, ambiguous, stale, or degraded inferred route
+registered, or pass `--notify <handle>` registered in the base session. A
+watch without the observer logs that the digest is off and continues. A missing, ambiguous, stale, or degraded inferred route
 refuses the digest with `keep the board fresh, or pass --notify <handle>`.
 A restarted watch catches up later that day. A skipped local time can fire
 early; a doubled local time sends once. The watch reloads this setting on

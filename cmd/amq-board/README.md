@@ -1610,9 +1610,11 @@ addressed directly about its ready card. The observer receives no notice copy.
 
 Set `daily_digest` to a host-local `HH:MM` time and start the existing watch
 with `--as`, for example `daily_digest: "06:30"` with
-`amq-board sync --watch --session review --as observer`. With no `--notify`, the unique published
-seat whose role is `coordinator` receives the digest in its named session. Inferred routing requires a named observer session; from the base session, use `--session <name>` or pass `--notify <handle>` registered there. The
-watch evaluates a due digest's floor without sending floor notices. An explicit
+`amq-board sync --watch --session review --as observer`. With no `--notify`,
+the unique published seat whose role is `coordinator` receives the digest in
+its named session. Inferred routing requires a named observer session; from
+the base session, use `--session <name>` or pass `--notify <handle>` registered
+there. The watch evaluates a due digest's floor without sending floor notices. An explicit
 `--notify lead --as observer` keeps floor notices and sends both those notices
 and the digest to `lead`. The unset default is off. One-shot sync ignores the
 key. A watch with a digest time but no observer logs that the digest is off and
