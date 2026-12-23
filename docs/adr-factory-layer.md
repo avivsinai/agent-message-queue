@@ -14,6 +14,10 @@ work across seats. The fleet board and swarm integration belong there.
 Dependencies point inward. The runtime can use the bus, and the factory
 can use both. The CLI and command binaries wire these parts together.
 
+A layer holds several concepts. The [bounded contexts](adr-bounded-contexts.md)
+name each one and say which of its packages other contexts may import. That
+document also says why the companion programs stay in this repository.
+
 The workspace package is a tool available to the outer layers. It owns Git
 worktree operations, including the read-only queries used for diagnostics.
 It can use bus primitives such as filesystem identity. The board may query
@@ -105,3 +109,6 @@ edges from the bus, a runtime dependency on factory policy, and a workspace
 dependency on the runtime or factory. A production source scan confines
 direct Git commands to the workspace package and the board's read-only
 queries. The command dispatcher stays reachable only from the AMQ binary.
+
+A second test keeps the borders between concepts inside and across the layers;
+see [bounded contexts](adr-bounded-contexts.md#enforcement).
