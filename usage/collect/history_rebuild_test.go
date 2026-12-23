@@ -326,10 +326,18 @@ func TestHistoryCompleteShorterReplacementConverges(t *testing.T) {
 		t.Fatalf("initial record: update=%+v err=%v", initial, err)
 	}
 	// The replacement ends at EOF but its final complete line ends before the
-	// old cursor. It is a complete new record, not a partial replacement.
+	// old cursor. The unterminated final usage row is not saved.
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	content = claudeRebuildHeader() + strings.TrimSuffix(historyCursorFixture("old"), "\n")
 	content += strings.Repeat(" ", len(claudeRebuildHeader()+historyCursorFixture("old")+historyCursorFixture("later"))-len(content))
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changed := info.ModTime().Add(time.Second)
+	if err := os.Chtimes(path, changed, changed); err != nil {
 		t.Fatal(err)
 	}
 	pass.bytes = 1 << 20
@@ -419,12 +427,14 @@ func TestHistoryFingerprintChangeKeepsBoundaryOnPartialAppend(t *testing.T) {
 		t.Fatalf("baseline rows=%d err=%v", len(before.Rows), err)
 	}
 	decoder.fingerprint = "new"
-	info, err := os.Stat(paths[1])
+	waiting, err := os.OpenFile(paths[1], os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
-	touched := info.ModTime().Add(time.Second)
-	if err := os.Chtimes(paths[1], touched, touched); err != nil {
+	if _, err := waiting.WriteString(`{"partial":`); err != nil {
+		t.Fatal(err)
+	}
+	if err := waiting.Close(); err != nil {
 		t.Fatal(err)
 	}
 	config.Bytes, config.Deadline = 1, 0
@@ -434,5 +444,64 @@ func TestHistoryFingerprintChangeKeepsBoundaryOnPartialAppend(t *testing.T) {
 	after, _, err := history.LoadRecord(paths[1])
 	if err != nil || len(after.Rows) != len(before.Rows) || after.File.Cursor.LastLine == 0 || after.File.Cursor.Boundary == "" {
 		t.Fatalf("partial append replaced the saved record: before=%+v after=%+v err=%v", before.File, after.File, err)
+	}
+}
+
+func TestHistoryReplacementDoesNotBlockDecoderRebuild(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := usagecache.New(filepath.Join(dir, "usage"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := base.History()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(dir, "claude")
+	paths := []string{filepath.Join(home, "projects", "demo", "a.jsonl"), filepath.Join(home, "projects", "demo", "b.jsonl")}
+	for _, path := range paths {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		content := claudeRebuildHeader() + strings.Repeat(historyCursorFixture(filepath.Base(path)), 50)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Date(2026, 12, 8, 11, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	decoder := &historyFingerprintDecoder{HistoryDecoder: boardusage.NewHistoryDecoder(), fingerprint: "old"}
+	config := History{Homes: map[string][]string{"claude": {home}}, Bytes: 1 << 20}
+	if _, err := collectHistoryPass(context.Background(), config, history, decoder, clock, now.Add(5*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// Consume this pass's protected-rebuild allowance before changing the
+	// decoder. The replacement file still needs a later round 0 scan.
+	decoder.fingerprint = "new"
+	config.Bytes, config.Deadline = 1, 0
+	if _, err := collectHistoryPass(context.Background(), config, history, decoder, clock, now); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(paths[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := claudeRebuildHeader() + strings.Repeat(historyCursorFixture("rewritten"), 50)
+	if err := os.WriteFile(paths[0], []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changed := info.ModTime().Add(time.Second)
+	if err := os.Chtimes(paths[0], changed, changed); err != nil {
+		t.Fatal(err)
+	}
+	counted := &historyRebuildLoadCounter{HistoryPersistence: history}
+	if _, err := collectHistoryPass(context.Background(), config, counted, decoder, clock, now); err != nil {
+		t.Fatal(err)
+	}
+	if counted.loads < 2 {
+		t.Fatalf("replacement blocked the guaranteed decoder rebuild: loaded %d records, want 2", counted.loads)
 	}
 }

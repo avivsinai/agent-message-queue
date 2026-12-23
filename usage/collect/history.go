@@ -617,6 +617,7 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 			break
 		}
 	}
+	roundOneRebuildStarted := false
 	for round := 0; round < 2; round++ {
 		for _, file := range files {
 			if _, indexed := index.Files[file.path]; index.Full && !indexed {
@@ -637,8 +638,11 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 			if round == 1 && !rebuild {
 				continue
 			}
-			if round == 1 && pass.rebuildStarted && pass.spent() {
+			if round == 1 && roundOneRebuildStarted && pass.spent() {
 				continue
+			}
+			if round == 1 {
+				roundOneRebuildStarted = true
 			}
 			if rebuild && round == 0 && historySourceSettled(file.path, current) {
 				continue
