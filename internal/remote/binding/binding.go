@@ -453,6 +453,10 @@ func writeBindingsFile(dir, file string, raw []byte) error {
 // transact runs fn under the binding's interprocess lock, after confining
 // its directory.
 func transact(fn func(path string) error) error {
+	return transactUntil(nil, fn)
+}
+
+func transactUntil(stopped func() bool, fn func(path string) error) error {
 	if !lock.AdvisoryLockAvailable() {
 		return errors.New("refusing to change the binding without an advisory file lock")
 	}
@@ -460,7 +464,10 @@ func transact(fn func(path string) error) error {
 	if err != nil {
 		return err
 	}
-	return lock.WithExclusiveFileLock(path+".lock", func() error { return fn(path) })
+	if stopped == nil {
+		return lock.WithExclusiveFileLock(path+".lock", func() error { return fn(path) })
+	}
+	return lock.WithExclusiveFileLockUntil(path+".lock", stopped, func() error { return fn(path) })
 }
 
 // confinedPath returns the binding path after checking that no directory
@@ -807,6 +814,8 @@ func WriteLaunchSession(b Binding, base string, inspect Inspector, conversationI
 	return writeSession(b, base, inspect, true, conversationID, replaceUnknown)
 }
 
+var launchLockTimeout = 5 * time.Second
+
 func writeSession(b Binding, base string, inspect Inspector, launchMode bool, conversationID func(Binding) string, replaceUnknown bool) (name string, reused bool, err error) {
 	if err := ValidName(base); err != nil {
 		return "", false, err
@@ -822,7 +831,12 @@ func writeSession(b Binding, base string, inspect Inspector, launchMode bool, co
 	if b.BoundAt == "" {
 		b.BoundAt = time.Now().UTC().Format(time.RFC3339)
 	}
-	err = transact(func(string) error {
+	var stopped func() bool
+	if launchMode {
+		deadline := time.Now().Add(launchLockTimeout)
+		stopped = func() bool { return !time.Now().Before(deadline) }
+	}
+	err = transactUntil(stopped, func(string) error {
 		dir, err := namedDir(true)
 		if err != nil {
 			return err
@@ -1018,6 +1032,9 @@ func writeSession(b Binding, base string, inspect Inspector, launchMode bool, co
 		}
 		return nil
 	})
+	if errors.Is(err, lock.ErrStopped) {
+		return "", false, errors.New("timed out waiting for the remote binding lock")
+	}
 	if err != nil {
 		return "", false, err
 	}

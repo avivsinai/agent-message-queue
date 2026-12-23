@@ -110,7 +110,7 @@ func (a agentInfo) notServingLine() string {
 	}
 	if home, err := amqhome.Dir(); err == nil && a.PubKey != "" {
 		if _, err := machinecred.Load(home, a.PubKey); err != nil {
-			return noAuthorityLine(a.PubKey, err)
+			return machinecred.NoAuthorityLine(a.PubKey, err)
 		}
 	}
 	return "run amq-remote up."

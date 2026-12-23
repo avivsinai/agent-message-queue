@@ -82,9 +82,9 @@ const (
 
 // Refusal codes in the machine agent's status file.
 const (
-	codeIdentityAmbiguous = "identity_ambiguous"
-	codeNoAuthority       = "no_authority"
-	codeAuthorityExpired  = "authority_expired"
+	codeIdentityAmbiguous = machinecred.LocalAmbiguous
+	codeNoAuthority       = machinecred.LocalNoAuth
+	codeAuthorityExpired  = machinecred.LocalExpired
 	codeRelaySelfUnknown  = "relay_self_unknown"
 	codeRelaySelfChanged  = "relay_self_changed"
 	codeAuthRefused       = "auth_refused"
@@ -205,28 +205,22 @@ func (ms *machineSet) reconcile(now time.Time) (st machineStatus, agents []strin
 		}
 		ms.drop()
 	}
-	switch len(agents) {
-	case 0:
+	check := machinecred.CheckLocal(ms.home, now, agents, ms.creds.Load)
+	switch check.State {
+	case machinecred.LocalNone:
 		ms.drop()
 		return st, nil, true
-	case 1:
-	default:
+	case machinecred.LocalAmbiguous, machinecred.LocalNoAuth:
 		ms.drop()
-		return st.refused(codeIdentityAmbiguous, fmt.Sprintf("%d machine agent keys under %s; remove the directory of the one you do not use.",
-			len(agents), filepath.Join(ms.home, "remote", "machine"))), agents, true
-	}
-	agent := agents[0]
-	cred, err := ms.creds.Load(agent)
-	if err != nil {
+		return st.refused(check.Code, check.Line), agents, true
+	case machinecred.LocalExpired:
 		ms.drop()
-		return st.refused(codeNoAuthority, noAuthorityLine(agent, err)), agents, true
+		st.RelayURL, st.GrantNotAfter = buzzop.NormalizeRelay(check.Credential.Relay), machinecred.GrantEnd(check.Credential)
+		return st.refused(check.Code, check.Line), agents, true
 	}
+	agent, cred := check.Agent, check.Credential
 	url := buzzop.NormalizeRelay(cred.Relay)
-	st.RelayURL, st.GrantNotAfter = url, grantEnd(cred)
-	if line := grantEnded(agent, cred, now); line != "" {
-		ms.drop()
-		return st.refused(codeAuthorityExpired, line), agents, true
-	}
+	st.RelayURL, st.GrantNotAfter = url, machinecred.GrantEnd(cred)
 	ms.readSelf(url, now)
 	switch {
 	case ms.selfMoved:
@@ -1143,29 +1137,15 @@ func anotherServeLine(agent string, now time.Time) string {
 	return short(agent) + " runs in another amq-remote serve; this serve takes over when that one stops."
 }
 
-func noAuthorityLine(agent string, err error) string {
-	if errors.Is(err, machinecred.ErrNoAuthority) {
-		return short(agent) + ": the owner has not signed its grant; run amq-owner-sign --machine <request>, then amq-remote machine enroll --grant <file>."
-	}
-	return fmt.Sprintf("%s: its enrolled grant does not load (%v); run amq-owner-sign --machine <request>, then amq-remote machine enroll --grant <file>.", short(agent), err)
-}
-
 // grantEnded is the refusal of a grant whose window does not hold at now,
 // or "".
 func grantEnded(agent string, cred machinecred.Credential, now time.Time) string {
-	if cred.Tag.Window(now.Unix()) == nil {
-		return ""
-	}
-	return fmt.Sprintf("%s: the owner's grant ended %s; run amq-remote machine request and have the owner sign again.", short(agent), grantEnd(cred))
+	return machinecred.GrantEndedLine(agent, cred, now)
 }
 
 // grantEnd is the grant's end in RFC 3339, or "".
 func grantEnd(cred machinecred.Credential) string {
-	end, err := cred.Tag.NotAfter()
-	if err != nil {
-		return ""
-	}
-	return time.Unix(end, 0).UTC().Format(time.RFC3339)
+	return machinecred.GrantEnd(cred)
 }
 
 // short is the first 8 characters of a public key.

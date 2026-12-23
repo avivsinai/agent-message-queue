@@ -26,7 +26,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
-func enrollTestMachineGrant(t *testing.T, home string) {
+func enrollTestMachineGrantAt(t *testing.T, home string, expiresAt time.Time) string {
 	t.Helper()
 	amqHome := amqhome.Under(home)
 	if err := os.MkdirAll(amqHome, 0o700); err != nil {
@@ -38,7 +38,7 @@ func enrollTestMachineGrant(t *testing.T, home string) {
 	}
 	var owner [32]byte
 	owner[31] = 7
-	tag, err := bodykey.SignAuthTag(owner, pub, bodykey.MachineConditions(time.Now().Add(time.Hour).Unix()))
+	tag, err := bodykey.SignAuthTag(owner, pub, bodykey.MachineConditions(expiresAt.Unix()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,6 +49,12 @@ func enrollTestMachineGrant(t *testing.T, home string) {
 	if _, err := machinecred.Enroll(amqHome, grant); err != nil {
 		t.Fatal(err)
 	}
+	return pub
+}
+
+func enrollTestMachineGrant(t *testing.T, home string) {
+	t.Helper()
+	enrollTestMachineGrantAt(t, home, time.Now().Add(time.Hour))
 }
 
 func staleHolderForTest(live launch.HolderIdentity) launch.HolderIdentity {
@@ -236,23 +242,149 @@ func TestLinkHonorsZapAdmission(t *testing.T) {
 	}
 }
 
+func TestConfiguredStates(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		setup       func(t *testing.T, home string)
+		wantOK      bool
+		wantErrText string
+		wantState   string
+	}{
+		{
+			name:   "no_key",
+			setup:  func(t *testing.T, home string) {},
+			wantOK: false,
+		},
+		{
+			name: "one_key_without_grant",
+			setup: func(t *testing.T, home string) {
+				amqHome := amqhome.Under(home)
+				if err := os.MkdirAll(amqHome, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := machinecred.Mint(amqHome); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantOK: false,
+		},
+		{
+			name: "one_valid_key_and_grant",
+			setup: func(t *testing.T, home string) {
+				enrollTestMachineGrant(t, home)
+			},
+			wantOK:    true,
+			wantState: StateLinked,
+		},
+		{
+			name: "more_than_one_key",
+			setup: func(t *testing.T, home string) {
+				enrollTestMachineGrant(t, home)
+				if _, err := machinecred.Mint(amqhome.Under(home)); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantErrText: "machine agent keys under",
+			wantState:   StateUnavailable,
+		},
+		{
+			name: "grant_outside_window",
+			setup: func(t *testing.T, home string) {
+				enrollTestMachineGrantAt(t, home, time.Now().Add(-time.Hour))
+			},
+			wantErrText: "the owner's grant ended",
+			wantState:   StateUnavailable,
+		},
+		{
+			name: "key_or_grant_does_not_load",
+			setup: func(t *testing.T, home string) {
+				pub := enrollTestMachineGrantAt(t, home, time.Now().Add(time.Hour))
+				grantPath := filepath.Join(amqhome.Under(home), "remote", "machine", pub, "grant.json")
+				if err := os.WriteFile(grantPath, []byte("{corrupt"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantErrText: "its enrolled grant does not load",
+			wantState:   StateUnavailable,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HOME", home)
+			t.Setenv(binding.EnvPath, filepath.Join(home, ".amq", "remote", "binding.json"))
+			tc.setup(t, home)
+
+			got, err := Configured()
+			if tc.wantErrText != "" {
+				if got || err == nil || !strings.Contains(err.Error(), tc.wantErrText) {
+					t.Fatalf("Configured() = %t, %v; want false and error containing %q", got, err, tc.wantErrText)
+				}
+			} else if err != nil || got != tc.wantOK {
+				t.Fatalf("Configured() = %t, %v; want %t, nil", got, err, tc.wantOK)
+			}
+
+			root := filepath.Join(home, "queue")
+			if err := fsq.EnsureRootDirs(root); err != nil {
+				t.Fatal(err)
+			}
+			if err := fsq.EnsureAgentDirs(root, "agent"); err != nil {
+				t.Fatal(err)
+			}
+			id, err := fsq.SnapshotDeliveryRoot(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dr, err := fsq.OpenDeliveryRoot(root, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = dr.Close() }()
+			holder, err := launch.HolderOf(os.Getpid())
+			if err != nil {
+				t.Skip("no process identity on this platform")
+			}
+
+			links := Link(dr, []Seat{{Handle: "agent", Holder: holder}})
+			if tc.wantState == "" {
+				if links != nil {
+					t.Fatalf("Link() = %+v, want nil", links)
+				}
+			} else {
+				if links["agent"].State != tc.wantState {
+					t.Fatalf("Link()[agent] = %+v, want %s", links["agent"], tc.wantState)
+				}
+				if tc.wantErrText != "" && !strings.Contains(links["agent"].Reason, tc.wantErrText) {
+					t.Fatalf("Link()[agent].Reason = %q, want substring %q", links["agent"].Reason, tc.wantErrText)
+				}
+			}
+			all, err := binding.List()
+			wantBindings := 0
+			if tc.wantState == StateLinked {
+				wantBindings = 1
+			}
+			if err != nil || len(all) != wantBindings {
+				t.Fatalf("bindings = %+v, %v; want %d", all, err, wantBindings)
+			}
+		})
+	}
+}
+
 func TestLinkSeatLifecycleRules(t *testing.T) {
-	t.Run("key_without_grant_is_not_configured", func(t *testing.T) {
-		home, err := filepath.EvalSymlinks(t.TempDir())
-		if err != nil {
+	t.Run("ensure_buzz_failure_writes_no_binding", func(t *testing.T) {
+		deliveryRoot, root, holder := setupMailboxSetupFixture(t)
+		if err := os.WriteFile(filepath.Join(root, "meta", "config.json"), []byte("{not-json"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("HOME", home)
-		amqHome := amqhome.Under(home)
-		if err := os.MkdirAll(amqHome, 0o700); err != nil {
-			t.Fatal(err)
+		links := Link(deliveryRoot, []Seat{{Handle: "agent", Holder: holder}})
+		if links["agent"].State != StateUnavailable {
+			t.Fatalf("Link()[agent] = %+v, want unavailable", links["agent"])
 		}
-		if _, err := machinecred.Mint(amqHome); err != nil {
-			t.Fatal(err)
-		}
-		configured, err := Configured()
-		if err != nil || configured {
-			t.Fatalf("Configured() = %t, %v; want false, nil", configured, err)
+		all, err := binding.List()
+		if err != nil || len(all) != 0 {
+			t.Fatalf("EnsureBuzz failure still wrote bindings: %+v, %v", all, err)
 		}
 	})
 

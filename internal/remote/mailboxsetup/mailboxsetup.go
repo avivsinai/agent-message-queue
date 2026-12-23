@@ -23,26 +23,33 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
-// Configured reports whether this machine has an enrolled machine-agent
-// credential with a verified owner grant. A minted key with no grant is skipped
-// (ErrNoAuthority); any other load error is returned.
+// Configured reports whether this machine has a single machine-agent
+// credential with a valid in-window owner grant under the same local rules
+// amq-remote serve enforces. No key or a single key without a grant returns
+// (false, nil); ambiguous keys, expired grants, or unreadable credentials
+// return an error carrying serve's refusal reason and remedy.
 func Configured() (bool, error) {
 	home, err := amqhome.Dir()
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("cannot read phone setup: %w", err)
 	}
-	agents, err := machinecred.Agents(home)
+	check, err := machinecred.InspectLocal(home, time.Now())
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("cannot read phone setup: %w", err)
 	}
-	for _, agent := range agents {
-		if _, err := machinecred.Load(home, agent); err == nil {
-			return true, nil
-		} else if !errors.Is(err, machinecred.ErrNoAuthority) {
-			return false, err
+	switch check.State {
+	case machinecred.LocalNone:
+		return false, nil
+	case machinecred.LocalReady:
+		return true, nil
+	case machinecred.LocalNoAuth:
+		if errors.Is(check.Err, machinecred.ErrNoAuthority) {
+			return false, nil
 		}
+		return false, errors.New(check.Line)
+	default:
+		return false, errors.New(check.Line)
 	}
-	return false, nil
 }
 
 // Name is the default binding name of a mailbox session:
@@ -129,7 +136,7 @@ func Link(root *fsq.DeliveryRoot, seats []Seat) map[string]LinkResult {
 	}
 	configured, err := Configured()
 	if err != nil {
-		return unavailableLinks(seats, "cannot read phone setup: "+err.Error())
+		return unavailableLinks(seats, err.Error())
 	}
 	if !configured {
 		return nil
@@ -140,6 +147,9 @@ func Link(root *fsq.DeliveryRoot, seats []Seat) map[string]LinkResult {
 		return unavailableLinks(seats, err.Error())
 	}
 	defer admission.Release()
+	if err := EnsureBuzz(root); err != nil {
+		return unavailableLinks(seats, err.Error())
+	}
 
 	inspect := func(o binding.Binding) (binding.State, string) {
 		if o.AppServer.Thread != "" {
@@ -152,7 +162,6 @@ func Link(root *fsq.DeliveryRoot, seats []Seat) map[string]LinkResult {
 	}
 
 	out := make(map[string]LinkResult, len(seats))
-	linkedAny := false
 	for _, seat := range seats {
 		holder, err := resolveSeatHolder(root, seat)
 		if err != nil {
@@ -182,16 +191,6 @@ func Link(root *fsq.DeliveryRoot, seats []Seat) map[string]LinkResult {
 			continue
 		}
 		out[seat.Handle] = LinkResult{State: StateLinked, Name: name}
-		linkedAny = true
-	}
-	if linkedAny {
-		if err := EnsureBuzz(root); err != nil {
-			for _, seat := range seats {
-				if out[seat.Handle].State == StateLinked {
-					out[seat.Handle] = LinkResult{State: StateUnavailable, Reason: err.Error()}
-				}
-			}
-		}
 	}
 	return out
 }

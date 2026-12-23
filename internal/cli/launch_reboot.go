@@ -47,7 +47,7 @@ func runLaunchResumeAll(args []string) error {
 	generation := fs.String("if-generation", "", "Require this exact prior-boot binding generation with --session")
 	dry := fs.Bool("dry-run", false, "Report eligibility without launching sessions")
 	asJSON := fs.Bool("json", false, "Emit per-session results")
-	usage := usageWithFlags(fs, "amq launch resume (--all | --session NAME --if-generation NONCE) [--dry-run] [--json]", "Restore sessions after a proven host reboot and report per-seat readiness with --all.", "Eligible present Ghostty layouts recover only seats with stale holders from the binding's previous boot. Tabs restored under new IDs are not detected; close them by hand. Unindexed pre-upgrade roots outside the current project are undiscoverable.", "With an enrolled AMQ Remote machine-agent credential, live seats get owner mailbox bindings and phone_link results as amq launch does. Without it, phone files and output stay unchanged.")
+	usage := usageWithFlags(fs, "amq launch resume (--all | --session NAME --if-generation NONCE) [--dry-run] [--json]", "Restore sessions after a proven host reboot and report per-seat readiness with --all.", "Eligible present Ghostty layouts recover only seats with stale holders from the binding's previous boot. Tabs restored under new IDs are not detected; close them by hand. Unindexed pre-upgrade roots outside the current project are undiscoverable.", "With an enrolled AMQ Remote machine-agent credential, live seats get owner mailbox bindings and phone link results as amq launch does: --all emits phone_link on each seat, and --session emits phone_links on the session. Without it, phone files and output stay unchanged.")
 	if handled, err := parseFlags(fs, args, usage); handled || err != nil {
 		return err
 	}
@@ -454,10 +454,7 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, 
 	return out, nil
 }
 
-const (
-	resumePhoneHolderWaitTimeout = 20 * time.Second
-	resumePhoneHolderPoll        = 50 * time.Millisecond
-)
+var resumePhoneOutcomeTimeout = launch.ExecutionOutcomeDeadline
 
 func writeResumeSeatPhoneLine(handle string, link *phoneLinkResult) error {
 	if link == nil {
@@ -484,7 +481,7 @@ func linkResumedPhones(rows []resumeRow) {
 	}
 	configured, err := mailboxsetup.Configured()
 	if err != nil {
-		reason := sanitizeForTTY("cannot read phone setup: " + err.Error())
+		reason := sanitizeForTTY(err.Error())
 		for _, row := range pending {
 			row.phoneLinks = unavailablePhoneLinks(&row.pendingPhone.result, reason)
 		}
@@ -493,7 +490,7 @@ func linkResumedPhones(rows []resumeRow) {
 	if !configured {
 		return
 	}
-	waitResumedPhoneHolders(pending, time.Now().Add(resumePhoneHolderWaitTimeout))
+	deadline := time.Now().Add(resumePhoneOutcomeTimeout)
 	for _, row := range pending {
 		p := row.pendingPhone
 		id, err := snapshotMailboxDeliveryRoot(p.rootPath, false, false)
@@ -506,68 +503,32 @@ func linkResumedPhones(rows []resumeRow) {
 			row.phoneLinks = unavailablePhoneLinks(&p.result, sanitizeForTTY(err.Error()))
 			continue
 		}
-		row.phoneLinks = linkLaunchPhone(&p.result, dr, p.cfg)
-		_ = dr.Close()
-	}
-}
-
-func waitResumedPhoneHolders(rows []*resumeRow, deadline time.Time) {
-	type seatWait struct {
-		rootPath string
-		handle   string
-	}
-	var seats []seatWait
-	for _, row := range rows {
-		p := row.pendingPhone
-		if p == nil || p.result.Outcome != launch.OutcomeCreated {
-			continue
-		}
+		before := make(map[string]bool, len(p.result.Agents))
 		for _, agent := range p.result.Agents {
 			if phoneLiveAgent(agent) {
-				seats = append(seats, seatWait{rootPath: p.rootPath, handle: agent.Handle})
+				before[agent.Handle] = true
 			}
 		}
-	}
-	if len(seats) == 0 {
-		return
-	}
-	proven := make([]bool, len(seats))
-	for {
-		remaining := 0
-		roots := map[string]*fsq.DeliveryRoot{}
-		for i, seat := range seats {
-			if proven[i] {
+		launch.ReportExecutionOutcomes(context.Background(), dr, &p.result, max(0, time.Until(deadline)))
+		links := linkLaunchPhone(&p.result, dr, p.cfg)
+		_ = dr.Close()
+		for _, agent := range p.result.Agents {
+			if !before[agent.Handle] || phoneLiveAgent(agent) {
 				continue
 			}
-			dr, opened := roots[seat.rootPath]
-			if !opened {
-				if id, err := snapshotMailboxDeliveryRoot(seat.rootPath, false, false); err == nil {
-					if openedRoot, err := fsq.OpenDeliveryRoot(seat.rootPath, id); err == nil {
-						dr = openedRoot
-					}
-				}
-				roots[seat.rootPath] = dr
+			reason := agent.Reason
+			if reason == "" {
+				reason = "execution_unconfirmed"
 			}
-			if dr != nil {
-				if _, err := launch.LiveSeatHolder(dr, seat.handle); err == nil {
-					proven[i] = true
-					continue
-				}
+			if links == nil {
+				links = make(map[string]*phoneLinkResult)
 			}
-			remaining++
-		}
-		for _, dr := range roots {
-			if dr != nil {
-				_ = dr.Close()
+			links[agent.Handle] = &phoneLinkResult{
+				State:  mailboxsetup.StateUnavailable,
+				Reason: sanitizeForTTY(reason),
 			}
 		}
-		if remaining == 0 || !time.Now().Before(deadline) {
-			return
-		}
-		sleep := min(resumePhoneHolderPoll, time.Until(deadline))
-		if sleep > 0 {
-			time.Sleep(sleep)
-		}
+		row.phoneLinks = links
 	}
 }
 

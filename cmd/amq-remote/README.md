@@ -954,9 +954,10 @@ credential, these paths write no binding or Buzz roster entry. An explicit
 can attach the session again.
 
 A launch-written binding carries owner messages, replies, and supported
-approval dialogs. It records the proven live seat process holder for end
-detection; session mirroring works after `mirror on` because the mirror finds
-the record through the proven holder or the Pi bridge. Run
+approval dialogs. Reporting `linked` means the binding is written; messages flow
+while `amq-remote serve` runs. It records the proven live seat process holder
+for end detection; session mirroring works after `mirror on` because the mirror
+finds the record through the proven holder or the Pi bridge. Run
 `amq-remote attach --self` when launch reports `unavailable` (because it cannot
 prove a live seat process holder, in which case launch writes no binding) or
 when the mirror has no record for the session.

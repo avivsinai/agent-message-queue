@@ -1481,7 +1481,7 @@ Usage:
 
 Restore sessions after a proven host reboot and report per-seat readiness with --all.
 Eligible present Ghostty layouts recover only seats with stale holders from the binding's previous boot. Tabs restored under new IDs are not detected; close them by hand. Unindexed pre-upgrade roots outside the current project are undiscoverable.
-With an enrolled AMQ Remote machine-agent credential, live seats get owner mailbox bindings and phone_link results as amq launch does. Without it, phone files and output stay unchanged.
+With an enrolled AMQ Remote machine-agent credential, live seats get owner mailbox bindings and phone link results as amq launch does: --all emits phone_link on each seat, and --session emits phone_links on the session. Without it, phone files and output stay unchanged.
 
 Options:
   -all

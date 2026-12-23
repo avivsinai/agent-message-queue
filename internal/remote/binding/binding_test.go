@@ -4,7 +4,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
 // Regression: #885, an off for session A must not remove a binding that a
@@ -253,5 +257,43 @@ func TestWriteLaunchSessionPrefersNewestEndedTombstone(t *testing.T) {
 	got, reused, err := WriteLaunchSession(Binding{Carrier: CarrierMailbox, Root: root, Handle: "claude"}, "claude-p-a", Binding.Liveness, nil, false)
 	if err != nil || !reused || got != newerEnded.Name {
 		t.Fatalf("WriteLaunchSession = %q, %t, %v; want %q, true", got, reused, err, newerEnded.Name)
+	}
+}
+
+func TestWriteLaunchSessionTimesOutOnHeldLock(t *testing.T) {
+	if !lock.AdvisoryLockAvailable() {
+		t.Skip("advisory locks unavailable")
+	}
+	dir := canonicalTempDir(t)
+	bindingPath := filepath.Join(dir, "remote", "binding.json")
+	if err := os.MkdirAll(filepath.Dir(bindingPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvPath, bindingPath)
+	oldTimeout := launchLockTimeout
+	launchLockTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { launchLockTimeout = oldTimeout })
+
+	locked := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- lock.WithExclusiveFileLock(bindingPath+".lock", func() error {
+			close(locked)
+			<-release
+			return nil
+		})
+	}()
+	<-locked
+	t.Cleanup(func() {
+		close(release)
+		if err := <-done; err != nil {
+			t.Errorf("holder lock: %v", err)
+		}
+	})
+
+	_, _, err := WriteLaunchSession(Binding{Carrier: CarrierMailbox, Root: "/p/.agent-mail/a", Handle: "claude"}, "claude-p-a", Binding.Liveness, nil, false)
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("WriteLaunchSession err = %v; want lock timeout", err)
 	}
 }

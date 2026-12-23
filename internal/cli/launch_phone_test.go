@@ -473,7 +473,7 @@ func TestLaunchPhoneDetachWins(t *testing.T) {
 	}
 }
 
-func publishExecHolderAfterLeaseRelease(t *testing.T, root, handle string, holder launch.HolderIdentity) {
+func publishExecHolderAfterLeaseRelease(t *testing.T, root, handle, nonce string, holder launch.HolderIdentity) {
 	t.Helper()
 	done := make(chan error, 1)
 	t.Cleanup(func() {
@@ -499,10 +499,10 @@ func publishExecHolderAfterLeaseRelease(t *testing.T, root, handle string, holde
 		}
 		defer func() { _ = dr.Close() }()
 		deadline := time.Now().Add(5 * time.Second)
+		var lease *launch.Lease
 		for {
-			lease, err := launch.AcquireLease(dr, "")
+			lease, err = launch.AcquireLease(dr, nonce)
 			if err == nil {
-				_ = lease.Release()
 				break
 			}
 			if !time.Now().Before(deadline) {
@@ -510,6 +510,35 @@ func publishExecHolderAfterLeaseRelease(t *testing.T, root, handle string, holde
 				return
 			}
 			time.Sleep(15 * time.Millisecond)
+		}
+		if err := lease.LockHandles(handle); err != nil {
+			_ = lease.Release()
+			done <- err
+			return
+		}
+		ticket, err := launch.LoadExecutionTicket(dr, handle)
+		if err != nil {
+			_ = lease.Release()
+			done <- err
+			return
+		}
+		ticket.State = launch.ExecutionAcknowledged
+		ticket.Reason = "child_spawn_acknowledged"
+		ticket.ExecutionProcess = &holder
+		if ticket.LauncherExecutableIdentity == "" {
+			ticket.LauncherExecutableIdentity = "launcher-identity"
+		}
+		if ticket.ProviderExecutableIdentity == "" {
+			ticket.ProviderExecutableIdentity = "provider-identity"
+		}
+		if err := launch.WriteExecutionTicket(dr, lease, ticket); err != nil {
+			_ = lease.Release()
+			done <- err
+			return
+		}
+		if err := lease.Release(); err != nil {
+			done <- err
+			return
 		}
 		rootID, err := fsq.StableTreeIdentity(root)
 		if err != nil {
@@ -538,15 +567,17 @@ func publishExecHolderAfterLeaseRelease(t *testing.T, root, handle string, holde
 
 func TestLaunchResumeAllLinksConfiguredPhone(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		targeted bool
-		asJSON   bool
-		partial  bool
+		name               string
+		targeted           bool
+		asJSON             bool
+		partial            bool
+		stillRunningAMQImg bool
 	}{
 		{name: "all_json", asJSON: true},
 		{name: "session_json", targeted: true, asJSON: true},
 		{name: "session_text", targeted: true, asJSON: false},
 		{name: "partial_all_json", asJSON: true, partial: true},
+		{name: "still_running_wrapper", asJSON: true, stillRunningAMQImg: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			project, _ := launchCLIFixture(t, "collab")
@@ -556,6 +587,17 @@ func TestLaunchResumeAllLinksConfiguredPhone(t *testing.T) {
 			bin := t.TempDir()
 			if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
 				t.Fatal(err)
+			}
+			if !tc.stillRunningAMQImg {
+				fakeAMQ := filepath.Join(bin, "amq")
+				if err := os.WriteFile(fakeAMQ, []byte("#!/bin/sh\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				launchAMQPath = func() string { return fakeAMQ }
+			} else {
+				oldTimeout := resumePhoneOutcomeTimeout
+				resumePhoneOutcomeTimeout = 200 * time.Millisecond
+				t.Cleanup(func() { resumePhoneOutcomeTimeout = oldTimeout })
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
@@ -612,8 +654,8 @@ func TestLaunchResumeAllLinksConfiguredPhone(t *testing.T) {
 				}
 			}
 			// Seat publishes its holder only after the parent's launch lease is released.
-			backend.afterCreate = func(launch.CreateRequest) {
-				publishExecHolderAfterLeaseRelease(t, root, "claude", holder)
+			backend.afterCreate = func(r launch.CreateRequest) {
+				publishExecHolderAfterLeaseRelease(t, root, "claude", r.Plan.Agents[0].LaunchNonce, holder)
 			}
 			stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
 				return wakeProcessInfo{PID: pid, Running: true, StartToken: "12345", BootID: "11111111-1111-1111-1111-111111111111", Executable: "amq"}
@@ -655,6 +697,14 @@ func TestLaunchResumeAllLinksConfiguredPhone(t *testing.T) {
 					if links["claude2"] != nil {
 						t.Fatalf("partial resume unstarted seat got phone link = %+v, want nil", links["claude2"])
 					}
+				} else if tc.stillRunningAMQImg {
+					if len(report.Sessions[0].Seats) != 1 {
+						t.Fatalf("resume seats = %+v", report.Sessions[0].Seats)
+					}
+					link := report.Sessions[0].Seats[0].PhoneLink
+					if link == nil || link.State != mailboxsetup.StateUnavailable || link.Reason != "execution_unconfirmed" {
+						t.Fatalf("still-running-wrapper phone link = %+v, want unavailable/execution_unconfirmed\n%s", link, stdout)
+					}
 				} else {
 					var link *phoneLinkResult
 					if tc.targeted {
@@ -677,6 +727,12 @@ func TestLaunchResumeAllLinksConfiguredPhone(t *testing.T) {
 				t.Fatal(err)
 			}
 			all, err := binding.List()
+			if tc.stillRunningAMQImg {
+				if err != nil || len(all) != 0 {
+					t.Fatalf("still-running-wrapper wrote bindings = %+v, %v; want none", all, err)
+				}
+				return
+			}
 			if err != nil || len(all) != 1 || all[0].Root != wantRoot || all[0].Handle != "claude" || all[0].Holder != holder {
 				t.Fatalf("bindings = %+v, %v", all, err)
 			}
