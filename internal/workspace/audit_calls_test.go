@@ -25,18 +25,7 @@ func TestAuditWorktreesBoundsGitCallsAndContainsWorktreeFilters(t *testing.T) {
 	if real, err := filepath.EvalSymlinks(tmp); err == nil {
 		tmp = real
 	}
-	runGit := func(dir string, args ...string) {
-		t.Helper()
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		cmd.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com",
-			"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
-		}
-	}
-
+	runGit := newAuditTestGit(t)
 	origin := filepath.Join(tmp, "origin.git")
 	repo := filepath.Join(tmp, "repo")
 	wtMerged := filepath.Join(tmp, "wt-merged")
@@ -58,67 +47,128 @@ func TestAuditWorktreesBoundsGitCallsAndContainsWorktreeFilters(t *testing.T) {
 	runGit(repo, "worktree", "add", "--detach", wtLocked, "origin/main")
 	runGit(repo, "worktree", "lock", wtLocked)
 
-	// Shim git so every invocation is appended to a log, then exec the real git.
 	realGit, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatalf("locate real git: %v", err)
 	}
-	logPath := filepath.Join(tmp, "git-calls.log")
-	shimDir := filepath.Join(tmp, "shim")
-	if err := os.MkdirAll(shimDir, 0o700); err != nil {
-		t.Fatal(err)
+	type auditFixture struct {
+		tmp        string
+		repo       string
+		wtMerged   string
+		wtUnmerged string
+		wtLocked   string
+		logPath    string
+		runGit     func(string, ...string)
 	}
-	shim := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + quoteWorktreeTestShell(logPath) + "\nexec " + quoteWorktreeTestShell(realGit) + " \"$@\"\n"
-	writeWorktreeExecutable(t, filepath.Join(shimDir, "git"), shim)
-	if err := os.Chmod(filepath.Join(shimDir, "git"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	// Case 1: extensions.worktreeConfig disabled — bounded filter-config reads,
-	// no per-worktree rev-parse HEAD, no status on unmerged/locked worktrees.
-	if err := os.WriteFile(logPath, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	audit, err := AuditWorktrees(context.Background(), repo)
-	if err != nil {
-		t.Fatalf("AuditWorktrees: %v", err)
-	}
-	calls := readGitCalls(t, logPath)
-	for _, call := range calls {
-		if strings.Contains(call, "rev-parse HEAD") {
-			t.Fatalf("audit ran per-worktree rev-parse HEAD: %q", call)
+	newFixture := func(t *testing.T) auditFixture {
+		t.Helper()
+		fixture := auditFixture{tmp: t.TempDir(), runGit: newAuditTestGit(t)}
+		for _, path := range []string{repo, wtMerged, wtUnmerged, wtLocked} {
+			copyAuditTestTree(t, path, filepath.Join(fixture.tmp, filepath.Base(path)))
 		}
-		if strings.Contains(call, "--porcelain") &&
-			(strings.Contains(call, wtUnmerged) || strings.Contains(call, wtLocked)) {
-			t.Fatalf("audit ran status on a non-removable worktree: %q", call)
+		fixture.repo = filepath.Join(fixture.tmp, "repo")
+		fixture.wtMerged = filepath.Join(fixture.tmp, "wt-merged")
+		fixture.wtUnmerged = filepath.Join(fixture.tmp, "wt-unmerged")
+		fixture.wtLocked = filepath.Join(fixture.tmp, "wt-locked")
+		fixture.logPath = filepath.Join(fixture.tmp, "git-calls.log")
+		shimDir := filepath.Join(fixture.tmp, "shim")
+		if err := os.MkdirAll(shimDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		shim := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + quoteWorktreeTestShell(fixture.logPath) + "\nexec " + quoteWorktreeTestShell(realGit) + " \"$@\"\n"
+		writeWorktreeExecutable(t, filepath.Join(shimDir, "git"), shim)
+		if err := os.Chmod(filepath.Join(shimDir, "git"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		return fixture
+	}
+
+	t.Run("bounded calls", func(t *testing.T) {
+		t.Parallel()
+		fixture := newFixture(t)
+		audit, err := AuditWorktrees(context.Background(), fixture.repo)
+		if err != nil {
+			t.Fatalf("AuditWorktrees: %v", err)
+		}
+		calls := readGitCalls(t, fixture.logPath)
+		for _, call := range calls {
+			if strings.Contains(call, "rev-parse HEAD") {
+				t.Fatalf("audit ran per-worktree rev-parse HEAD: %q", call)
+			}
+			if strings.Contains(call, "--porcelain") &&
+				(strings.Contains(call, fixture.wtUnmerged) || strings.Contains(call, fixture.wtLocked)) {
+				t.Fatalf("audit ran status on a non-removable worktree: %q", call)
+			}
+		}
+		if got := countCallsContaining(calls, "--get-regexp"); got > 2 {
+			t.Fatalf("filter config read %d times, want bounded (<=2)", got)
+		}
+		assertRemovable(t, audit, fixture.wtMerged, true)
+		assertRemovable(t, audit, fixture.wtUnmerged, false)
+		assertRemovable(t, audit, fixture.wtLocked, false)
+	})
+
+	t.Run("worktree filter containment", func(t *testing.T) {
+		t.Parallel()
+		fixture := newFixture(t)
+		fixture.runGit(fixture.repo, "config", "extensions.worktreeConfig", "true")
+		marker := filepath.Join(fixture.tmp, "worktree-filter-ran")
+		filterScript := filepath.Join(fixture.tmp, "filter.sh")
+		writeWorktreeExecutable(t, filterScript, "#!/bin/sh\nprintf ran > "+quoteWorktreeTestShell(marker)+"\ncat\n")
+		if err := os.Chmod(filterScript, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		worktreeGitDir := gitDirForWorktree(t, fixture.wtMerged)
+		writeWorktreeExecutable(t, filepath.Join(worktreeGitDir, "config.worktree"),
+			"[filter \"evil\"]\n\tclean = "+filterScript+" "+quoteWorktreeTestShell(marker)+"\n\tsmudge = "+filterScript+" "+quoteWorktreeTestShell(marker)+"\n\trequired = true\n")
+		writeWorktreeExecutable(t, filepath.Join(fixture.wtMerged, ".gitattributes"), "* filter=evil\n")
+		if _, err := AuditWorktrees(context.Background(), fixture.repo); err != nil {
+			t.Fatalf("AuditWorktrees(worktreeConfig): %v", err)
+		}
+		if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+			t.Fatal("audit executed a worktree-local filter driver during status")
+		}
+	})
+}
+
+func newAuditTestGit(t *testing.T) func(string, ...string) {
+	t.Helper()
+	env := append(os.Environ(),
+		"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com")
+	return func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = env
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
 		}
 	}
-	if got := countCallsContaining(calls, "--get-regexp"); got > 2 {
-		t.Fatalf("filter config read %d times, want bounded (<=2)", got)
-	}
-	assertRemovable(t, audit, wtMerged, true)
-	assertRemovable(t, audit, wtUnmerged, false)
-	assertRemovable(t, audit, wtLocked, false)
+}
 
-	// Case 2: extensions.worktreeConfig enabled — a worktree-local filter driver
-	// in config.worktree must not execute during status.
-	runGit(repo, "config", "extensions.worktreeConfig", "true")
-	marker := filepath.Join(tmp, "worktree-filter-ran")
-	filterScript := filepath.Join(tmp, "filter.sh")
-	writeWorktreeExecutable(t, filterScript, "#!/bin/sh\nprintf ran > "+quoteWorktreeTestShell(marker)+"\ncat\n")
-	if err := os.Chmod(filterScript, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	worktreeGitDir := gitDirForWorktree(t, wtMerged)
-	writeWorktreeExecutable(t, filepath.Join(worktreeGitDir, "config.worktree"),
-		"[filter \"evil\"]\n\tclean = "+filterScript+" "+quoteWorktreeTestShell(marker)+"\n\tsmudge = "+filterScript+" "+quoteWorktreeTestShell(marker)+"\n\trequired = true\n")
-	writeWorktreeExecutable(t, filepath.Join(wtMerged, ".gitattributes"), "* filter=evil\n")
-	if _, err := AuditWorktrees(context.Background(), repo); err != nil {
-		t.Fatalf("AuditWorktrees(worktreeConfig): %v", err)
-	}
-	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
-		t.Fatal("audit executed a worktree-local filter driver during status")
+func copyAuditTestTree(t *testing.T, source, destination string) {
+	t.Helper()
+	if err := filepath.Walk(source, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		relative, err := filepath.Rel(source, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(destination, relative)
+		if info.IsDir() {
+			return os.MkdirAll(target, info.Mode().Perm())
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, info.Mode().Perm())
+	}); err != nil {
+		t.Fatalf("copy audit fixture: %v", err)
 	}
 }
 

@@ -19,27 +19,17 @@ func TestSyncMergedReportsPostValidationBranchSwitch(t *testing.T) {
 		t.Skip("uses a POSIX shell executable to interpose one Git invocation")
 	}
 	root := t.TempDir()
-	seed := newWorktreeTestRepo(t, filepath.Join(root, "seed"))
 	origin := filepath.Join(root, "origin.git")
-	cmd := exec.Command("git", "clone", "--quiet", "--bare", seed.Dir, origin)
-	cmd.Env = StableGitEnvironment(os.Environ())
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("bare origin: %v %s", err, out)
-	}
-	primary := filepath.Join(root, "primary")
-	cmd = exec.Command("git", "clone", "--quiet", "--branch", "main", origin, primary)
-	cmd.Env = StableGitEnvironment(os.Environ())
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("clone: %v %s", err, out)
-	}
-	shared := seed.At(primary)
-	shared.Run(t, "branch", "unrelated", "main")
-	author := seed.At(filepath.Join(root, "author"))
-	cmd = exec.Command("git", "clone", "--quiet", "--branch", "main", origin, author.Dir)
-	cmd.Env = StableGitEnvironment(os.Environ())
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("author clone: %v %s", err, out)
-	}
+	primary := newWorktreeTestRepo(t, filepath.Join(root, "primary"))
+	primary.Run(t, "remote", "add", "origin", origin)
+	primary.Run(t, "push", "--quiet", "--set-upstream", "origin", "main")
+	primary.Run(t, "remote", "set-head", "origin", "main")
+	primary.Run(t, "branch", "unrelated", "main")
+	shared := primary
+	author := newWorktreeTestRepo(t, filepath.Join(root, "author"))
+	author.Run(t, "remote", "add", "origin", origin)
+	author.Run(t, "fetch", "--quiet", "origin", "main:main")
+
 	if err := os.WriteFile(filepath.Join(author.Dir, "merged.txt"), []byte("merged\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
