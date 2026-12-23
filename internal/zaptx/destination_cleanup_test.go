@@ -55,40 +55,6 @@ func TestActivateReturnRemovesConsumedCopies(t *testing.T) {
 	if err := FinishSource(root, firstTx); err != nil {
 		t.Fatal(err)
 	}
-	// A newer acknowledged source move must not hide the return's predecessor,
-	// regardless of map iteration order in the journal index.
-	newerTx := strings.Repeat("7", 32)
-	newer := Begin{Env: "demo", Role: Source, SrcSlot: "a", DstSlot: "b", Peer: "peer", Epoch: 2, Predecessor: GrantDigest(firstTx, first, prepared), Nonce: strings.Repeat("8", 32)}
-	newerHello := Hello{Proto: 1, Tx: newerTx, Env: newer.Env, Role: Destination, SrcSlot: newer.SrcSlot, DstSlot: newer.DstSlot, Epoch: newer.Epoch, Predecessor: newer.Predecessor, Nonce: newer.Nonce}
-	if err := Start(root, newer.Peer, newerHello, func(*fsq.DeliveryRoot) (Slot, History, error) {
-		return Slot{Env: newer.Env, Local: newer.local(), Remote: newer.remote(), Peer: newer.Peer, Role: Source}, History{Epoch: first.Epoch, GrantHash: newer.Predecessor}, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	gate, marker, err = zapgate.Status(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	newerPrepared := Prepared{Tx: newerTx, Digest: strings.Repeat("a", 64), Nonce: strings.Repeat("9", 32)}
-	for _, record := range []Record{
-		{Phase: "fenced"},
-		{Phase: "sealed", Digest: newerPrepared.Digest},
-		{Phase: "prepared", Digest: newerPrepared.Digest, Nonce: newerPrepared.Nonce},
-		{Phase: "granted", GrantHash: GrantDigest(newerTx, newer, newerPrepared)},
-		{Phase: "acked"},
-	} {
-		if err := Append(root, newerTx, record); err != nil {
-			t.Fatal(err)
-		}
-		if record.Phase == "fenced" {
-			if err := FenceSource(marker, newerTx, gate); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if err := FinishSource(root, newerTx); err != nil {
-		t.Fatal(err)
-	}
 	seal := filepath.Join(control, "seal-"+firstTx)
 	unrelated := filepath.Join(control, "seal-"+strings.Repeat("f", 32))
 	received := filepath.Join(control, "receive-"+strings.Repeat("4", 32))
@@ -177,5 +143,20 @@ func TestActivateReturnRemovesConsumedCopies(t *testing.T) {
 	}
 	if _, err := os.Stat(unrelated); err != nil {
 		t.Fatalf("removed unrelated seal: %v", err)
+	}
+	// A newer acknowledged source move must not hide the return's predecessor,
+	// regardless of journal map iteration order.
+	older := state{tx: firstTx, begin: first, prepared: prepared, phase: "acked"}
+	newer := older
+	newer.tx = strings.Repeat("7", 32)
+	newer.begin.Epoch = 2
+	for _, items := range [][]state{{older, newer}, {newer, older}} {
+		var idx index
+		for _, item := range items {
+			idx.recordAcknowledged(item)
+		}
+		if idx.ackedSeal != newer.tx || idx.ackedGrant != GrantDigest(newer.tx, newer.begin, newer.prepared) {
+			t.Fatalf("acknowledged index did not select newest epoch: %+v", idx)
+		}
 	}
 }

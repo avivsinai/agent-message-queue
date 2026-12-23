@@ -319,6 +319,15 @@ func scan(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, index, error) 
 // records of a retired incarnation, and pending records not strictly newer than
 // every consumed record. Successor pending records use the normal current index.
 // It performs no writes or external effects and fails closed on unexplained history.
+func (idx *index) recordAcknowledged(item state) {
+	if item.phase != "acked" || item.begin.Epoch <= idx.ackedEpoch {
+		return
+	}
+	idx.ackedEpoch = item.begin.Epoch
+	idx.ackedSeal = item.tx
+	idx.ackedGrant = GrantDigest(item.tx, item.begin, item.prepared)
+}
+
 func validateJournalSet(c *fsq.DeliveryRoot, g zapgate.Gate) (journalSet, error) {
 	set := journalSet{states: make(map[string]state), retired: make(map[string]state)}
 	info, err := c.Lstat("tx")
@@ -376,11 +385,7 @@ func validateJournalSet(c *fsq.DeliveryRoot, g zapgate.Gate) (journalSet, error)
 		if _, retired := set.retired[id]; retired {
 			continue
 		}
-		if item.phase == "acked" && item.begin.Epoch > set.idx.ackedEpoch {
-			set.idx.ackedEpoch = item.begin.Epoch
-			set.idx.ackedSeal = item.tx
-			set.idx.ackedGrant = GrantDigest(item.tx, item.begin, item.prepared)
-		}
+		set.idx.recordAcknowledged(item)
 		if item.begin.Env != g.Env || item.begin.local() != g.Incarnation || item.generation > g.Generation {
 			return journalSet{}, ErrConflict
 		}
