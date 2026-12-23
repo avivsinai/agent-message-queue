@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -57,16 +58,20 @@ func zapPullDisplacedPaths(env string, view zaptx.View) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(filepath.Join(slot.Control, "plans", view.Tx+".json"))
+	planFile, err := os.Open(filepath.Join(slot.Control, "plans", view.Tx+".json"))
 	if err != nil {
 		return nil, fmt.Errorf("read activated pull plan: %w", err)
 	}
-	plan, err := zaptx.DecodePlan(data)
-	if err != nil {
-		return nil, fmt.Errorf("decode activated pull plan: %w", err)
+	digest := sha256.New()
+	plan, readErr := zaptx.ReadPlan(io.TeeReader(planFile, digest), 16<<20)
+	closeErr := planFile.Close()
+	if readErr != nil {
+		return nil, fmt.Errorf("decode activated pull plan: %w", readErr)
 	}
-	sum := sha256.Sum256(data)
-	if plan.Tx != view.Tx || hex.EncodeToString(sum[:]) != view.Plan {
+	if closeErr != nil {
+		return nil, fmt.Errorf("close activated pull plan: %w", closeErr)
+	}
+	if plan.Tx != view.Tx || hex.EncodeToString(digest.Sum(nil)) != view.Plan {
 		return nil, zaptx.ErrConflict
 	}
 	var displaced []string
