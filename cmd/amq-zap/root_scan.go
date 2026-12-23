@@ -20,9 +20,13 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/notificationattempt"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	remote "github.com/avivsinai/agent-message-queue/internal/remote/manifest"
+	remotepi "github.com/avivsinai/agent-message-queue/internal/remote/pi"
+	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapstate"
@@ -140,7 +144,48 @@ func familyManifest(b *fsq.DeliveryRoot, m zapgate.Marker, empty bool) (*zapstat
 			return unsupported(rel)
 		}
 		if dir {
-			return queueDir(name, mail[key])
+			if strings.HasPrefix(name, "agents/") && strings.Contains(name, "/extensions/pi-bridge/") {
+				// The bridge directory's owner check accepted these local records.
+				return nil
+			}
+			if err := queueDir(name, mail[key]); err != nil {
+				return err
+			}
+			if name == "meta/launch" {
+				session := b
+				if key != "base" {
+					var err error
+					session, err = b.OpenDirectChild(top)
+					if err != nil {
+						return err
+					}
+				}
+				err := launch.InspectClosedResidue(session)
+				if session != b {
+					_ = session.Close()
+				}
+				if err != nil {
+					return unsettled(rel + " (run amq launch close --session " + top + "; " + err.Error() + ")")
+				}
+				return nil
+			}
+			p := strings.Split(name, "/")
+			if len(p) == 4 && p[0] == "agents" && p[2] == "extensions" && p[3] == "pi-bridge" {
+				root := b.Base()
+				if key != "base" {
+					root = filepath.Join(root, top)
+				}
+				if err := remotepi.InspectClosedResidue(root, p[1]); err != nil {
+					return unsettled(rel + " (close the seat with amq launch close --session " + top + ", then settle the open exchange with amq-remote deliver; " + err.Error() + ")")
+				}
+				return nil
+			}
+			return nil
+		}
+		if strings.HasPrefix(name, "meta/launch/") {
+			// The directory-level owner check validated these closed records;
+			// none of them travels with the queue.
+			return nil
 		}
 		if strings.HasPrefix(name, "bridge/") {
 			dir := b
@@ -229,6 +274,9 @@ func queueDir(name string, mail map[string]bool) error {
 	if len(p) == 3 && strings.HasPrefix(name, "extensions/thread-turn-cache/") && fsq.ValidateHandle(p[2]) == nil {
 		return nil
 	}
+	if name == "meta/launch/conversations" || name == "meta/launch/executions" || name == "meta/launch/handles" {
+		return nil
+	}
 	if len(p) < 2 || p[0] != "agents" || fsq.ValidateHandle(p[1]) != nil {
 		return unsupported(name)
 	}
@@ -274,7 +322,7 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 			return true, unsupported(rel)
 		}
 		return true, nil
-	case "meta/reply.lock", "meta/zap-register.lock", "meta/zap-writers.lock", "meta/config.lock", "meta/removing.lock", "meta/launch/lease.lock", "extensions/board/writer.lock", "extensions/board/commit.lock", "extensions/board/evidence.lock":
+	case "meta/reply.lock", "meta/zap-register.lock", "meta/zap-writers.lock", "meta/config.lock", "meta/removing.lock", "meta/launch/lease.lock", "meta/launch/lease.json", "extensions/board/writer.lock", "extensions/board/commit.lock", "extensions/board/evidence.lock":
 		return true, nil
 	case "extensions/remote/manifest.json":
 		data, err := readRecord(b, rel)
@@ -308,6 +356,58 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 	}
 	leaf := strings.Join(p[2:], "/")
 	switch leaf {
+	case ".handoff.lock":
+		return true, nil
+	case ".rewake-hook.lock":
+		file, _, err := b.OpenRegularNoFollow(rel)
+		if err != nil {
+			return true, err
+		}
+		free, lockErr := lock.TryLock(file)
+		if free {
+			_ = lock.Unlock(file)
+		}
+		_ = file.Close()
+		if lockErr != nil || !free {
+			return true, unsettled(rel + " (a writer still holds this lock; stop it before pausing)")
+		}
+		return true, nil
+	case ".rewake-hook.owner":
+		data, err := readRecord(b, rel)
+		if err != nil {
+			return true, err
+		}
+		var pid, stamp int64
+		if _, err := fmt.Sscanf(strings.TrimSpace(string(data)), "%d-%d", &pid, &stamp); err != nil || pid <= 0 || stamp <= 0 {
+			return true, unsupported(rel)
+		}
+		return true, nil
+	case ".rewake-hook-state.json":
+		data, err := readRecord(b, rel)
+		if err != nil {
+			return true, err
+		}
+		var record struct {
+			Schema        int      `json:"schema"`
+			ClaudeSession string   `json:"claude_session"`
+			RangIDs       []string `json:"rang_ids"`
+		}
+		if err := json.Unmarshal(data, &record); err != nil || record.Schema != 1 {
+			return true, unsupported(rel)
+		}
+		return true, nil
+	case ".wake.selfupgrade.attempt":
+		return true, inspectSelfUpgradeResidue(b, rel)
+	case ".wake.selfupgrade":
+		data, err := readRecord(b, rel)
+		if err != nil || !json.Valid(data) {
+			return true, unsupported(rel)
+		}
+		return true, nil
+	case ".wake.lock":
+		return true, unsettled(rel + " (wake state is present; run amq wake check --me " + p[1] + " --json, then retire it)")
+	case ".wake.prepared":
+		return true, unsettled(rel + " (wake preparation is present; run amq wake check --me " + p[1] + " --json, then retire it)")
 	case ".rules-change.lock", ".wake.lifecycle.lock", ".wake.dialog.lock", ".wake.log", ".wake.repair.log", ".presence.lock", "follow-ups/.lock", "receipts/" + fsq.NotificationJournal + ".lock":
 		return true, nil
 	case fsq.OwnerEvidenceCaptureLock, fsq.OwnerEvidenceCleanupLock, fsq.StandingOrderNoticeDeliveryLock:
@@ -394,10 +494,44 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 	if p[1] == "user" && strings.HasPrefix(leaf, "outbox/sent/.amq-capture-") && strings.HasSuffix(leaf, ".md") {
 		return true, unsettled(rel + " (staged capture; run amq send --me user before the move to ingest it)")
 	}
+	if strings.HasPrefix(leaf, "extensions/pi-bridge/") {
+		return true, nil
+	}
 	if strings.HasPrefix(leaf, ".wake.") || strings.HasPrefix(leaf, "receipts-pending/") || strings.HasPrefix(leaf, string(fsq.MailboxInboxTmp)+"/") || strings.HasPrefix(leaf, string(fsq.MailboxDLQTmp)+"/") || strings.HasPrefix(leaf, "extensions/") {
 		return true, unsettled(rel)
 	}
 	return false, nil
+}
+
+func inspectSelfUpgradeResidue(b *fsq.DeliveryRoot, name string) error {
+	data, err := readRecord(b, name)
+	if err != nil {
+		return err
+	}
+	var file struct {
+		Schema    int                           `json:"schema"`
+		Attempts  []selfupgrade.Attempt         `json:"attempts,omitempty"`
+		Status    string                        `json:"status,omitempty"`
+		Candidate *selfupgrade.RefusedCandidate `json:"candidate,omitempty"`
+		UnixTime  int64                         `json:"unix_time,omitempty"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		return unsupported(name)
+	}
+	if file.Schema == 1 && file.Candidate != nil && file.Status != "" && len(file.Attempts) == 0 {
+		file.Attempts = []selfupgrade.Attempt{{Status: file.Status, Candidate: *file.Candidate, UnixTime: file.UnixTime}}
+	} else if file.Schema != 2 || file.Status != "" || file.Candidate != nil || file.UnixTime != 0 {
+		return unsupported(name)
+	}
+	if selfupgrade.ValidateAttempts(file.Attempts) != nil {
+		return unsupported(name)
+	}
+	for _, attempt := range file.Attempts {
+		if attempt.Status != selfupgrade.AttemptStatusSettled {
+			return unsettled(name + " (finish or retire the wake self-upgrade attempt before pausing)")
+		}
+	}
+	return nil
 }
 
 func bridgeRecord(dir *fsq.DeliveryRoot, root *zapstate.Root, name string) error {

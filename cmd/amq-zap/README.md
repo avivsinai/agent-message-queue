@@ -1122,6 +1122,8 @@ The uncompressed v1 tar starts with `manifest.json` and contains one regular `bl
 | DLQ new and cur | Copy settled envelopes without moving them. Resolve pending or indeterminate retries with the owning tool. |
 | Roster | Only a plain roster is portable. Use a separate plain-roster slot if local policy or extra fields exist. Keep policy intact. |
 | Pending pull, removal, launch or uncertain wake | Finish the operation or retire wake before pausing. |
+| Closed managed-seat records | Leave validated launch tickets, conversations and close evidence behind. An active binding or launch journal refuses export. |
+| Closed Pi bridge records | Leave validated terminal delivery evidence, doorbells, steering records and activity behind. A live bridge, an open request or an unrecognized record refuses export. |
 | Teams, durable board records, chat watches or remote files | Keep the family on its host until the data can be represented. |
 | Bridge or companion work | Credentials and bindings stay local. Settle external work through its companion before stopping it. Unrecognized runtime files block export. |
 | Presence, identity, hook state, notification journal, locks, slot metadata and turn caches | Leave known local records behind. A handle with only local files creates no mailbox in the copy. |
