@@ -966,7 +966,7 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 			}
 			for _, holder := range priorTicket.seatProcesses() {
 				if state, why := InspectHolder(holder); state != LeaseStale {
-					r.refuse("stop_indeterminate", fmt.Sprintf("native stop for %s did not prove process exit (%s)", req.Handle, why))
+					r.refuse("stop_indeterminate", fmt.Sprintf("native stop for %s (pid %d) did not prove process exit (%s)", req.Handle, holder.PID, why))
 					return r
 				}
 			}
