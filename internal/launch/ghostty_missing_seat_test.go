@@ -288,13 +288,7 @@ func newGhosttyRecoveryFixture(t *testing.T, handles ...string) *ghosttyRecovery
 	r.Root = tmuxTestRoot(t, handles...)
 	r.HostIdentity = b.Detect().HostIdentity
 	r.Config.RecoverExitedSeats = true
-	provider := ClaudeProvider
-	if len(handles) == 1 && handles[0] == "codex" {
-		provider = CodexProvider
-		r.Adapters[CodexProvider] = reconcileAdapter{name: CodexProvider, mode: AdapterModeCapture, available: true}
-	} else {
-		r.Adapters[ClaudeProvider] = ghosttyTestClaude{reconcileAdapter{name: ClaudeProvider, mode: AdapterModeMint, available: true}}
-	}
+	r.Adapters[ClaudeProvider] = ghosttyTestClaude{reconcileAdapter{name: ClaudeProvider, mode: AdapterModeMint, available: true}}
 	r.Config.Agents = nil
 	r.AMQPath = writeGhosttySleepAMQ(t)
 	for _, h := range handles {
@@ -302,7 +296,7 @@ func newGhosttyRecoveryFixture(t *testing.T, handles ...string) *ghosttyRecovery
 			r.Config.Consultants = append(r.Config.Consultants, ProjectConsultantConfig{N: n, Program: ClaudeProvider, Model: "test-model"})
 			continue
 		}
-		r.Config.Agents = append(r.Config.Agents, ProjectAgentConfig{Handle: h, Adapter: provider, Command: []string{provider}, ResumePolicy: ResumeEnabled})
+		r.Config.Agents = append(r.Config.Agents, ProjectAgentConfig{Handle: h, Adapter: ClaudeProvider, Command: []string{ClaudeProvider}, ResumePolicy: ResumeEnabled})
 	}
 	if len(r.Config.Consultants) > 0 {
 		r.Config.Layout = LayoutIntent{Type: LayoutMain}
@@ -423,27 +417,52 @@ func TestGhosttyReconcileResumesExitedSeatInIdlePane(t *testing.T) {
 // Review finding: only tmux records the previous generation the Codex
 // replacement proof needs, so Ghostty must refuse embedded Codex recovery
 // before sending any terminal input.
-func TestGhosttyEmbeddedCodexRecoveryRefused(t *testing.T) {
-	f := newGhosttyRecoveryFixture(t, "codex")
-	r := f.request
+func TestGhosttyReconcileReportsExitedCodexSeat(t *testing.T) {
+	backend, fake := newFakeGhosttyBackend(t)
+	r := reconcileFixture(t, backend)
+	r.Root = tmuxTestRoot(t, "codex")
+	r.HostIdentity = backend.Detect().HostIdentity
+	r.Config.RecoverExitedSeats = true
+	r.Config.Agents = []ProjectAgentConfig{{Handle: "codex", Adapter: CodexProvider, Command: []string{"codex"}, ResumePolicy: ResumeEnabled}}
+	r.Adapters[CodexProvider] = reconcileAdapter{name: CodexProvider, mode: AdapterModeCapture, available: true}
+	r.AMQPath = writeGhosttySleepAMQ(t)
+	if result, err := Reconcile(r); err != nil || result.Outcome != OutcomeCreated {
+		t.Fatalf("create = %+v, %v", result, err)
+	}
+	f := ghosttyRecoveryFixture{request: r, fake: fake}
+	f.acknowledge(t, "codex")
 	home := t.TempDir()
 	writeCodexRollout(t, home, testConversationID, r.ProjectRoot)
 	if _, err := RecordCodexNotify(r.Root, "codex", r.AMQPath, home, codexNotifyTestPayload(testConversationID, r.ProjectRoot)); err != nil {
 		t.Fatal(err)
 	}
 	f.markSeatProcessExited(t, "codex")
-	f.useIdleShell(t, "399327 1 399327 9999 /usr/bin/login\n9999 399327 9999 9999 -/bin/zsh\n")
-	beforeOps := len(f.fake.ops())
+	_, terminal, err := ghosttySeatIndex(f.binding(t), "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeOps := len(fake.ops())
 	got, err := Reconcile(r)
-	if got.AggregateCode != 6 {
-		t.Fatalf("Codex recovery = %+v, %v, want action_required", got, err)
+	if err != nil || got.Outcome != OutcomeActionRequired || got.AggregateCode != 6 || got.Reason != "ghostty_seat_recovery_unsupported" {
+		t.Fatalf("exited Codex seat = %+v, %v", got, err)
 	}
-	if want := seatReplaceRecoveryRemedy(r.Session, "codex"); got.Remedy != want {
-		t.Fatalf("refusal remedy = %q, want %q", got.Remedy, want)
+	row := got.Agents[0]
+	if row.Handle != "codex" || row.Code != 6 || row.ConversationDisposition != DispositionActionRequired || row.Reason != got.Reason {
+		t.Fatalf("seat result = %+v", row)
 	}
-	for _, op := range f.fake.ops()[beforeOps:] {
-		if op[0] == "input-text" || op[0] == "send-key-enter" || op[0] == "new-terminal" {
-			t.Fatalf("refused Codex recovery sent terminal input: %v", op)
+	for _, part := range []string{"codex", terminal, strconv.Itoa(os.Getpid()), "exited"} {
+		if !strings.Contains(got.Evidence, part) {
+			t.Fatalf("evidence %q omits %q", got.Evidence, part)
+		}
+	}
+	wantRemedy := "amq launch seat replace --session collab --handle codex"
+	if got.Remedy != wantRemedy {
+		t.Fatalf("remedy = %q, want %q", got.Remedy, wantRemedy)
+	}
+	for _, op := range fake.ops()[beforeOps:] {
+		switch op[0] {
+		case "input-text", "send-key-enter", "send-control-c", "new-terminal":
+			t.Fatalf("exited Codex seat received input or a split: %v", op)
 		}
 	}
 }

@@ -74,9 +74,17 @@ type ReconcileRequest struct {
 	TrustStore                   *TrustStore
 	TrustAuthorityDigest         string
 	CheckSeatRuntime             func(ticket ExecutionTicket, state SeatRuntimeState) (string, error)
-	ConfirmTrust                 ConfirmTrustFunc
-	ConfirmRebind                ConfirmRebindFunc
-	Fresh                        bool
+	// CheckReplacementExecutable runs in recoverSeat directly before the
+	// attempt tickets are written, for every backend. It decides, from the
+	// provider, handle and planned argv, whether the program about to be
+	// dispatched can be proven to be the resumed provider. A nil hook allows
+	// the dispatch. An error becomes ErrResumeProofUnavailable, so no ticket,
+	// attempt or respawn happens. The launch layer never inspects the provider
+	// name; the hook owns any provider-specific rule.
+	CheckReplacementExecutable func(provider, handle string, plannedArgv []string) error
+	ConfirmTrust               ConfirmTrustFunc
+	ConfirmRebind              ConfirmRebindFunc
+	Fresh                      bool
 	// FreshReplaceHandle scopes declaration conflicts, not backend mutations,
 	// to this seat while building a fresh replacement plan for the whole project.
 	FreshReplaceHandle string

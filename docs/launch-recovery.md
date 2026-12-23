@@ -43,8 +43,9 @@ instead recover in place when execution evidence proves that a seat's holder
 died with the binding's previous boot. New setup declarations and board-created
 teams write `recover_exited_seats: true` explicitly. An existing declaration
 without the key keeps recovery off; add the key to opt in and confirm the new
-trust subject once per session. Claude Code, Pi, and eligible embedded Codex
-seats support this recovery. Codex daemon capture and agy exited-seat recovery
+trust subject once per session. Claude Code and Pi
+seats support this recovery on every backend; embedded Codex recovers on tmux
+only. Codex daemon capture and agy exited-seat recovery
 stay refused before respawn. Enabling recovery does not create missing evidence in an
 old layout. A legacy
 layout without holder evidence or a holder without a boot ID returns
@@ -579,7 +580,7 @@ as usual. Otherwise it recovers retained dead seats one at a time, in declaratio
 order. Each attempt rechecks the layout, saved ID, former process and wake.
 Other proven-dead seats wait in their original panes. Launch stops on the first
 refusal and reports completed recoveries and seats still awaiting an attempt.
-Pi, Claude Code, and eligible embedded Codex seats recover in place: Pi
+Pi, Claude Code, and (on tmux) embedded Codex seats recover in place: Pi
 supplies its running ID through the Pi bridge, Claude Code supplies it through
 its process session record, and Codex uses the rollout and writer-lock proof
 below. Any other exited adapter, including agy and Codex daemon capture, refuses recovery before respawn with
@@ -656,11 +657,14 @@ handoff to another process between those checks is not attributable to a PID.
 A missing, duplicate, changed, or uncertain proof returns exit 6 and preserves
 the recovery attempt. Codex daemon tickets, wrapped execution, missing capture,
 and unsupported shapes refuse before terminal side effects with the existing
-single-seat replace remedy. An npm-installed Codex is a Node script, so the
-provider runs as a child of the recorded Node process and the rollout and
-writer lock live on that child; AMQ refuses this shape before dispatch and
-names the native Codex binary or the seat replace remedy. A shell wrapper that
-ends in `exec` keeps the recorded PID and is still supported.
+single-seat replace remedy. When the planned replacement program is a Node
+script (an npm-installed Codex), AMQ cannot know before the start whether the
+reopened process keeps its PID and is Codex, so it refuses the dispatch for
+every Node launcher and names the native Codex binary (first on PATH) or the
+seat replace remedy. The closed seat's own launcher does not matter: only the
+program about to start is judged, so a Node-launched seat still reopens
+through a native planned replacement. A shell wrapper that ends in `exec`
+keeps the recorded PID and is still supported.
 
 ## Stale conversations
 
@@ -682,7 +686,7 @@ launch and is mutually exclusive with `--allow-fresh-fallback`.
 ## Recover an exited Ghostty seat
 
 With `"recover_exited_seats": true`, an explicit `amq launch` can resume a
-saved Pi, Claude Code, or eligible embedded Codex conversation whose recorded managed process has exited,
+saved Pi or Claude Code conversation whose recorded managed process has exited,
 either in a new split of its original Ghostty window (when its bound terminal
 disappeared) or in its existing pane (when its bound terminal is still present).
 A Claude seat that never saved a conversation starts again with `--session-id`
@@ -703,7 +707,7 @@ managed process is still running, launch names the seat and PID and asks you to
 retry after the process exits. If a bound terminal is still present and its
 recorded holder has exited:
 
-- For a Claude Code, Pi, or eligible embedded Codex seat whose sole foreground process is a top-level
+- For a Claude Code or Pi seat whose sole foreground process is a top-level
   login shell (`argv[0]` starting with `-`, either directly or under `login`)
   with no descendant jobs on the tty (detached non-foreground prompt helpers
   are tolerated), AMQ sends Ctrl-C and resumes that seat in its existing pane
@@ -773,8 +777,8 @@ missing`. Without the setting, a launch focuses the layout as before.
 A seat qualifies when its tab holds exactly the bound panes, its pane reports
 that its program exited, its ticket names that pane, tab and generation, its
 recorded process is proven gone, its saved conversation is the authorized
-resume, and its wake is absent or provably stale. Pi, Claude Code, and eligible
-embedded Codex seats recover. If the Pi bridge has no report for the saved conversation,
+resume, and its wake is absent or provably stale. Pi and Claude Code
+seats recover. If the Pi bridge has no report for the saved conversation,
 launch leaves the pane in place and prints the bridge installation instructions.
 A shutdown report counts for this check. The replacement must still confirm
 the conversation through its own live bridge.
@@ -836,8 +840,8 @@ launch API) adopts such a layout when all of these hold, in this order:
    the server whose host id the binding records, and each seat's ticket
    records its exec in its pane on the generation the binding names. A layout
    bound before AMQ recorded the host id is never adopted.
-2. Every declared seat is bound, every seat is Pi, Claude Code, or eligible
-   embedded Codex, and every seat has a saved conversation. This reads records only, before anything is
+2. Every declared seat is bound, every seat is Pi or Claude Code,
+   and every seat has a saved conversation. This reads records only, before anything is
    written.
 3. Every recorded exec is proven gone.
 

@@ -624,6 +624,58 @@ func TestCodexRecoverySucceedsWithPrepareExecutionState(t *testing.T) {
 	}
 }
 
+// Review finding (pre-gwoy 2): a launch that stopped after writing the
+// attempt ticket but before dispatch leaves the dead Codex seat with a
+// pending ordinary RecoveryAttempt and no provider process. Recovery must
+// dispatch the retry, not refuse forever on the missing live image.
+func TestCodexRecoveryDispatchesUnexecutedAttempt(t *testing.T) {
+	f := newRetainedFleet(t, []string{"first"}, "", CodexProvider)
+	first := f.agents[0].plan.Handle
+	pending, err := LoadExecutionTicket(f.req.Root, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The launch died before respawn: the ordinary attempt survives, no
+	// provider ran, and the pane is gone. Match the ticket nonce to the lease.
+	pending.RecoveryAttempt = &TmuxSeatAttempt{PreviousGeneration: testLaunchNonce, Previous: *pending.TmuxPane,
+		ExitedAt: "123", Authority: f.result.SemanticDigest, Neighbors: map[string]string{}}
+	pending.LaunchNonce = f.lease.LaunchNonce()
+	pending.TmuxPane = nil
+	pending.State = ExecutionPending
+	pending.ProviderProcess = nil
+	if err := writeExecutionTicket(f.req.Root, f.lease, pending, false); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, proceed, err := chooseReconcileBackend(&f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
+	if proceed || err != nil || f.result.Outcome != OutcomeRecovered || len(f.dispatches) == 0 {
+		t.Fatalf("unexecuted-attempt recovery = %+v proceed=%t dispatches=%v error=%v, want a dispatch", f.result, proceed, f.dispatches, err)
+	}
+}
+
+// Review finding (pre-gwoy 3): the planned replacement executable is checked
+// before the attempt tickets are written. A Node-launched planned program must
+// refuse with ErrResumeProofUnavailable and dispatch nothing; a nil hook
+// allows the dispatch. The launch layer never checks the provider name.
+func TestRecoverSeatChecksPlannedExecutableBeforeDispatch(t *testing.T) {
+	f := newRetainedFleet(t, []string{"first"}, "", CodexProvider)
+	var gotProvider, gotHandle string
+	var gotArgv []string
+	f.req.CheckReplacementExecutable = func(provider, handle string, plannedArgv []string) error {
+		gotProvider, gotHandle, gotArgv = provider, handle, plannedArgv
+		return errors.New("planned program is a Node launcher")
+	}
+	_, _, _, proceed, err := chooseReconcileBackend(&f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
+	if proceed || err != nil || len(f.dispatches) != 0 {
+		t.Fatalf("node planned program dispatched: result=%+v proceed=%t dispatches=%v error=%v", f.result, proceed, f.dispatches, err)
+	}
+	if !strings.Contains(f.result.Reason, "planned program is a Node launcher") {
+		t.Fatalf("refusal reason = %q, want the typed Node-launcher refusal", f.result.Reason)
+	}
+	if gotProvider != CodexProvider || gotHandle != "first" || len(gotArgv) == 0 {
+		t.Fatalf("hook received provider=%q handle=%q argv=%v, want the Codex plan", gotProvider, gotHandle, gotArgv)
+	}
+}
+
 // Review finding: The managed Codex recovery design requires post-dispatch proof failures to preserve the attempt evidence and inspection remedy.
 func TestCodexReplacementProofFailureRetainsAttempt(t *testing.T) {
 	f := newRetainedFleet(t, []string{"first"}, "", CodexProvider)

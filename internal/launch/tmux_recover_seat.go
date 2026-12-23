@@ -632,6 +632,11 @@ func (b *TmuxBackend) recoverSeat(r ReconcileRequest, lease *Lease, agents []pla
 		// prior command unexecuted. Recheck the fleet and replace the old attempt.
 		anchor := s.anchor()
 		attempt := &TmuxSeatAttempt{PreviousGeneration: v.generation, Previous: *anchor, ExitedAt: v.deadTime, Authority: authority, NeighborSeats: neighbors}
+		if r.CheckReplacementExecutable != nil {
+			if err := r.CheckReplacementExecutable(t.Provider, t.Handle, plan.Argv); err != nil {
+				return fmt.Errorf("%w: %s", ErrResumeProofUnavailable, err.Error())
+			}
+		}
 		if err := writeTicketsForAttempt(r, lease, []plannedAgent{s.agent}, r.AMQPath, LauncherTMux, binding.Profile, attempt); err != nil {
 			return err
 		}

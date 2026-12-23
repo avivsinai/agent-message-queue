@@ -54,14 +54,18 @@ func codexRecoveryHome() (string, error) {
 	return canonicalCodexRecoveryPath(home)
 }
 
-// refuseNodeLaunchedCodex refuses the resume proof before dispatch when the
-// Codex launcher is a Node script. An npm-installed Codex runs as a child of
-// the recorded Node process, so the rollout and writer lock live on the child
-// and AMQ cannot prove the reopened conversation from the recorded PID. A
-// shell wrapper that ends in exec keeps the PID and still works; only a Node
-// interpreter is refused.
-func refuseNodeLaunchedCodex(ticket launch.ExecutionTicket) error {
-	path := ticket.ProviderExecutable
+// refuseNodeLaunchedCodex refuses the dispatch of an embedded Codex recovery
+// when the PLANNED replacement program is a Node script. We cannot know before
+// the start whether a codex.js keeps its PID, so AMQ cannot prove before the
+// start that the reopened process is Codex; the refusal stays for every Node
+// launcher. A shell wrapper that ends in exec keeps the PID and still works.
+// The closed seat's own launcher is irrelevant: only the program about to
+// start is judged. Runs in recoverSeat via CheckReplacementExecutable.
+func refuseNodeLaunchedCodex(provider, handle string, plannedArgv []string) error {
+	if provider != launch.CodexProvider || len(plannedArgv) == 0 {
+		return nil
+	}
+	path := plannedArgv[0]
 	if path == "" {
 		return nil
 	}
@@ -90,7 +94,7 @@ func refuseNodeLaunchedCodex(ticket launch.ExecutionTicket) error {
 		program = filepath.Base(interpreter[1])
 	}
 	if program == "node" {
-		return fmt.Errorf("seat %s runs Codex as a child of Node (an npm launcher), so AMQ cannot prove the reopened conversation; use the native Codex binary, or %s", ticket.Handle, "amq launch seat replace --session <session> --handle "+ticket.Handle)
+		return fmt.Errorf("seat %s starts Codex through a Node launcher, so AMQ cannot prove before the start that the reopened process is Codex; install the native Codex binary and make sure it is first on PATH, then launch again, or %s", handle, "amq launch seat replace --session <session> --handle "+handle)
 	}
 	return nil
 }
@@ -99,9 +103,6 @@ func loadCodexRecoveryProof(ticket launch.ExecutionTicket, closed bool) (codexRe
 	var proof codexRecoveryProof
 	if ticket.Provider != launch.CodexProvider || ticket.Mode != launch.AdapterModeCapture || ticket.PreSpawnAcquire || ticket.Wrapper != nil {
 		return proof, errors.New("execution is not an embedded Codex capture")
-	}
-	if err := refuseNodeLaunchedCodex(ticket); err != nil {
-		return proof, err
 	}
 	identity, err := fsq.SnapshotDeliveryRoot(ticket.SessionRoot)
 	if err != nil {

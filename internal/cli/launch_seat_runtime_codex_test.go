@@ -227,6 +227,59 @@ func TestCodexEmbeddedRecoveryProof(t *testing.T) {
 	}
 }
 
+// Review finding (pre-gwoy 8): the CLI proof tests hand-build argv, so they
+// never join the adapter's real resume argv and empty TargetEnv to the real
+// proof. This test drives NewCodexAdapter.PlanResume for the argv, leaves
+// TargetEnv empty as production does, unsets the process AM_* environment,
+// and runs the real replacement proof, so the committed-environment oracle
+// (not the launcher environment) is what the proof reads.
+func TestCodexReplacementProofUsesPlannedArgvAndEmptyTargetEnv(t *testing.T) {
+	for _, key := range []string{"AM_ROOT", "AM_BASE_ROOT", "AM_SESSION", "AM_ME", "AM_HANDLE", "AM_SESSION_ROOT", "AM_PROJECT_ROOT", "CODEX_HOME"} {
+		t.Setenv(key, "")
+	}
+	replacementHome := newCodexRecoveryHome(t)
+	t.Setenv("CODEX_HOME", replacementHome)
+	ticket, _, rolloutPath := newCodexRecoveryTicket(t, codexRecoverySeed{
+		nonce: "79797979-7979-4797-9797-797979797979", conversationID: codexRecoveryThread, home: replacementHome,
+	})
+	openCodexRecoveryRollout(t, rolloutPath)
+	plan, err := launch.NewCodexAdapter(ticket.ProviderExecutable).PlanResume(launch.ResumeRequest{
+		PlanRequest: launch.PlanRequest{
+			Handle: ticket.Handle, AMQExecutable: ticket.AMQExecutable, SessionRoot: ticket.SessionRoot,
+			ProjectRoot: ticket.ProjectRoot, Cwd: ticket.ProjectRoot, LaunchNonce: ticket.LaunchNonce, ResumePolicy: launch.ResumeEnabled,
+		},
+		Conversation: launch.ConversationIdentity{Provider: launch.CodexProvider, ID: codexRecoveryThread},
+	})
+	if err != nil {
+		t.Fatalf("PlanResume: %v", err)
+	}
+	// Production's committed Codex environment is empty: the adapter admits
+	// only a fixed safe set, so TargetEnv stays nil and the resume argv comes
+	// from the plan, never from the launcher terminal's environment.
+	ticket.TargetArgv = plan.Argv
+	ticket.TargetEnv = nil
+	// Point the conversation dynamic-arg at the slot the real plan used: the
+	// production argv, not a hand-built index.
+	conversationIndex := -1
+	for i, arg := range plan.Argv {
+		if arg == codexRecoveryThread {
+			conversationIndex = i
+		}
+	}
+	if conversationIndex < 0 {
+		t.Fatalf("plan argv %v does not name the conversation", plan.Argv)
+	}
+	ticket.DynamicArgv = []launch.DynamicArg{{Index: conversationIndex, Kind: launch.DynamicArgConversationID}}
+	ticket = codexRecoveryAttempt(ticket, "78787878-7878-4787-8787-787878787878")
+	holdCodexRecoveryLock(t, replacementHome, func() error {
+		confirmed, err := proveCodexReplacement(ticket)
+		if err != nil || confirmed != codexRecoveryThread {
+			return fmt.Errorf("replacement proof = %q, %v", confirmed, err)
+		}
+		return nil
+	})
+}
+
 // Review finding: The managed Codex recovery design requires changed homes, working directories, generations, and execution shapes to fail closed.
 func TestCodexRecoveryRefusesChangedProof(t *testing.T) {
 	t.Run("old record is not replacement proof", func(t *testing.T) {
@@ -293,26 +346,30 @@ func TestCodexRecoveryRefusesChangedProof(t *testing.T) {
 	// Point 7: an npm launcher is a Node script, so Codex runs as a child of
 	// the recorded Node PID and the rollout/lock proof cannot bind. Refuse
 	// before dispatch; a shell wrapper that execs keeps the PID and is allowed.
-	t.Run("node launcher refused", func(t *testing.T) {
-		closed, _, _ := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "78787878-7878-4787-8787-787878787878", home: newCodexRecoveryHome(t)})
+	t.Run("node planned program refused", func(t *testing.T) {
 		script := filepath.Join(t.TempDir(), "codex-npm")
 		if err := os.WriteFile(script, []byte("#!/usr/bin/env node\nrequire('codex')\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		closed.ProviderExecutable = script
-		err := proveCodexExited(closed)
-		if err == nil || !strings.Contains(err.Error(), "child of Node") {
-			t.Fatalf("node launcher error = %v, want a typed child-of-Node refusal", err)
+		err := refuseNodeLaunchedCodex(launch.CodexProvider, "codex", []string{script, "resume", codexRecoveryThread})
+		if err == nil || !strings.Contains(err.Error(), "Node launcher") {
+			t.Fatalf("node planned program error = %v, want a typed Node-launcher refusal", err)
+		}
+	})
+	t.Run("native planned program allowed over node closed ticket", func(t *testing.T) {
+		// A closed seat that ran through Node still reopens when the planned
+		// replacement is native: only the program about to start is judged.
+		err := refuseNodeLaunchedCodex(launch.CodexProvider, "codex", []string{"/usr/local/bin/codex", "resume", codexRecoveryThread})
+		if err != nil {
+			t.Fatalf("native planned program refused: %v", err)
 		}
 	})
 	t.Run("shell exec wrapper allowed", func(t *testing.T) {
-		closed, _, _ := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "78787878-7878-4787-8787-787878787878", home: newCodexRecoveryHome(t)})
 		script := filepath.Join(t.TempDir(), "codex-sh")
 		if err := os.WriteFile(script, []byte("#!/bin/sh\nexec codex-real \"$@\"\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		closed.ProviderExecutable = script
-		if err := refuseNodeLaunchedCodex(closed); err != nil {
+		if err := refuseNodeLaunchedCodex(launch.CodexProvider, "codex", []string{script, "resume", codexRecoveryThread}); err != nil {
 			t.Fatalf("shell exec wrapper refused: %v", err)
 		}
 	})

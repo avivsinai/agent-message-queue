@@ -2,7 +2,6 @@ package launch
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 )
@@ -101,26 +100,24 @@ func syncFirstGenerationCodexRexHolder(t *testing.T, fixture *rexRecoveryFixture
 // Review finding: only tmux records the previous generation the Codex
 // replacement proof needs, so Rex must refuse embedded Codex recovery with a
 // typed reason before replacing any pane.
-func TestRexEmbeddedCodexRecoveryRefused(t *testing.T) {
+func TestRexFirstGenerationCodexRecoveryRefusal(t *testing.T) {
 	fixture := newFirstGenerationCodexRexFixture(t)
 	fixture.exit(t, "codex-worker")
 	syncFirstGenerationCodexRexHolder(t, fixture)
 	got, err := Reconcile(fixture.request)
-	if len(fixture.replaced) != 0 {
-		t.Fatalf("unproven Codex recovery replaced panes %v", fixture.replaced)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(got.Reason, "runtime conversation evidence unavailable for codex") {
-		t.Fatalf("refusal reason = %q, want typed Codex refusal", got.Reason)
+	wantReason := "seat codex-worker: runtime conversation evidence unavailable for codex; start fresh with amq launch seat replace --session collab --handle codex-worker"
+	wantRemedy := "amq launch seat replace --session collab --handle codex-worker"
+	if got.AggregateCode != 6 || got.Outcome != OutcomeActionRequired || got.Reason != wantReason || got.Remedy != wantRemedy || len(fixture.replaced) != 0 {
+		t.Fatalf("result=%+v replaced=%v, want exact refusal %q and remedy %q", got, fixture.replaced, wantReason, wantRemedy)
 	}
-	if want := seatReplaceRecoveryRemedy(fixture.request.Session, "codex-worker"); got.Remedy != want {
-		t.Fatalf("refusal remedy = %q, want %q", got.Remedy, want)
-	}
-	_ = err
 }
 
 // Review finding: a restarted Rex layout cannot prove embedded Codex resume,
 // so adoption must refuse with a typed reason rather than admit the seat.
-func TestRexEmbeddedCodexAdoptionRefused(t *testing.T) {
+func TestRexFirstGenerationCodexAdoptionRefusal(t *testing.T) {
 	fixture := newFirstGenerationCodexRexFixture(t)
 	fixture.restart(t, "", false)
 	fixture.fake.restart("019c5a10-75d8-7eef-8db7-ffffffffffff", "")
@@ -139,10 +136,8 @@ func TestRexEmbeddedCodexAdoptionRefused(t *testing.T) {
 	request := fixture.request
 	request.Context = context.Background()
 	adopted, evidence, err := adoptRestartedLayout(request, lease, fixture.backend, fixture.backend.Detect(), binding, LauncherRex)
-	if adopted != nil || err != nil {
-		t.Fatalf("adopted=%+v error=%v, want typed refusal", adopted, err)
-	}
-	if !strings.Contains(evidence, "runtime conversation evidence unavailable for codex") {
-		t.Fatalf("evidence = %q, want typed Codex refusal", evidence)
+	want := "a seat cannot come back after the restart: seat codex-worker: runtime conversation evidence unavailable for codex"
+	if adopted != nil || err != nil || evidence != want {
+		t.Fatalf("adopted=%+v evidence=%q error=%v, want exact evidence %q", adopted, evidence, err, want)
 	}
 }
