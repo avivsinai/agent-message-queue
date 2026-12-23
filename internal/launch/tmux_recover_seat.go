@@ -76,10 +76,15 @@ func ResumeProofSupported(ticket ExecutionTicket) bool {
 		return false
 	}
 	// A launch that stopped after writing the attempt ticket but before
-	// respawn-pane leaves a pending ticket with no provider process. Judge
-	// that unexecuted attempt from the previous execution it would resume.
-	if ticket.ProviderProcess == nil && ticket.RecoveryAttempt != nil && ticket.RecoveryAttempt.PriorTicket != nil {
-		return embeddedCodexExecutionProven(*ticket.RecoveryAttempt.PriorTicket)
+	// respawn-pane leaves a pending ticket with no provider process. An
+	// ordinary (not FreshReplace) RecoveryAttempt is itself the evidence: it
+	// is written only after the previous execution passed the proof, and
+	// inspectSeat already matched the dead pane to attempt.Previous. Accept it
+	// so the retry resumes instead of refusing. Production never writes
+	// PriorTicket on these attempts (ExecutionTicket.Validate rejects it).
+	if ticket.ProviderProcess == nil && ticket.RecoveryAttempt != nil && !ticket.RecoveryAttempt.FreshReplace &&
+		ticket.Wrapper == nil && !ticket.PreSpawnAcquire {
+		return true
 	}
 	return embeddedCodexExecutionProven(ticket)
 }
@@ -228,10 +233,10 @@ func (b *TmuxBackend) inspectSeat(r ReconcileRequest, binding BindingRecord, age
 		// The seat is dead, so durable spawn evidence suffices: an embedded
 		// Codex that stays spawn_attempted is proven by its recorded provider
 		// process, without requiring a live image that has left AMQ.
-		if t.RecoveryAttempt == nil && !executionProviderReadyForState(t, true) && !waitingCapture {
+		if t.RecoveryAttempt == nil && !executionProviderReadyForState(t, v.dead) && !waitingCapture {
 			return seat, fmt.Errorf("previous exec did not acknowledge the saved session")
 		}
-		if t.RecoveryAttempt != nil && v.generation == t.LaunchNonce && !executionProviderReadyForState(t, true) {
+		if t.RecoveryAttempt != nil && v.generation == t.LaunchNonce && !executionProviderReadyForState(t, v.dead) {
 			return seat, fmt.Errorf("replacement exited without acknowledging its conversation")
 		}
 		if holderState != LeaseStale {
@@ -650,7 +655,7 @@ func (b *TmuxBackend) recoverSeat(r ReconcileRequest, lease *Lease, agents []pla
 	waitRequest.Context = ctx
 	for {
 		live, err := b.inspectSeat(waitRequest, binding, s.agent, v.pane, t.Handle)
-		if err == nil && live.ticket.TmuxPane != nil && executionProviderReady(live.ticket) && live.view.generation == plan.LaunchNonce {
+		if err == nil && live.ticket.TmuxPane != nil && executionProviderReadyForState(live.ticket, live.view.dead) && live.view.generation == plan.LaunchNonce {
 			break
 		}
 		if sleepContext(ctx, backendHealthPoll) != nil {
@@ -685,7 +690,7 @@ func (b *TmuxBackend) finishSeat(r ReconcileRequest, lease *Lease, binding Bindi
 		return err
 	}
 	completed := self.ticket
-	if self.view.generation != lease.LaunchNonce() || !executionProviderReady(completed) {
+	if self.view.generation != lease.LaunchNonce() || !executionProviderReadyForState(completed, self.view.dead) {
 		return errors.New("replacement generation is unconfirmed")
 	}
 	attempt := completed.RecoveryAttempt

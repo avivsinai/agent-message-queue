@@ -146,7 +146,7 @@ func loadCodexRecoveryProof(ticket launch.ExecutionTicket, closed bool) (codexRe
 	}
 	identityRecord, err := harnessidentity.CodexLookup(conversationID, home)
 	if errors.Is(err, harnessidentity.ErrCodexNone) {
-		return proof, fmt.Errorf("seat %s has no Codex identity record for this conversation; the seat publishes it when Codex starts, so start fresh with the seat replace remedy", ticket.Handle)
+		return proof, fmt.Errorf("seat %s has no Codex identity record for this conversation; the Codex startup and prompt hooks write it, so run amq coop install-hooks --harness codex and approve the hook, or start fresh with amq launch seat replace --session <session> --handle %s", ticket.Handle, ticket.Handle)
 	}
 	if err != nil || identityRecord.Me != ticket.Handle || identityRecord.Thread != conversationID || !fsq.SamePersistedTreeIdentity(identityRecord.RootID, liveRootID) {
 		return proof, errors.New("codex identity record does not match this seat")

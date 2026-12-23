@@ -629,12 +629,15 @@ reopens an embedded Codex seat on tmux and refuses it on Rex and Ghostty
 before any pane change. Before an attempt ticket,
 split, respawn, or key input, AMQ binds the ready `codex_notify_v1` capture to
 the execution ticket, launch nonce, handle, canonical working directory, and
-`CODEX_HOME`. The home comes from the seat's declared environment, otherwise
-from canonical `$HOME/.codex`; the launcher terminal's environment does not
-select it. The Codex identity record must name the same thread, home, session
-root, and handle. The Codex launch adapter publishes that record when the seat
-starts; a seat with no record never published its identity, so AMQ names the
-seat replace remedy instead of treating it as a mismatch. A fresh ticket takes its conversation ID from this ready
+`CODEX_HOME`. AMQ reads the home from `CODEX_HOME` of the `amq launch`
+process, otherwise from canonical `$HOME/.codex`, and it must equal the home
+in the identity record, so run `amq launch` with the seat's `CODEX_HOME`.
+The Codex identity record must name the same thread, home, session
+root, and handle. For a fresh seat the Codex startup and prompt hooks write
+that record (a launch that resumes a known thread records it through coop
+exec), so a fresh seat with no record has no hook installed; AMQ names
+`amq coop install-hooks --harness codex` and the seat replace remedy instead
+of treating it as a mismatch. A fresh ticket takes its conversation ID from this ready
 capture; a resume ticket must name it exactly once in its resolved argv.
 Embedded Codex tickets remain `spawn_attempted`: AMQ accepts that state only
 when the launch nonce and `ProviderProcess` match the backend's exec holder.

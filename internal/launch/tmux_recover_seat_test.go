@@ -200,6 +200,7 @@ type retainedFleet struct {
 	dispatches      []string
 	fault, spawning string
 	focused         bool
+	codexExecutable string
 }
 
 func newRetainedFleet(t *testing.T, dead []string, fault string, firstProvider ...string) *retainedFleet {
@@ -290,6 +291,7 @@ func newRetainedFleet(t *testing.T, dead []string, fault string, firstProvider .
 		}
 		if i == 0 && provider == CodexProvider {
 			_, codexExecutable := testExecutable(t, CodexProvider)
+			f.codexExecutable = codexExecutable
 			plan, err := NewCodexAdapter(codexExecutable).PlanResume(ResumeRequest{PlanRequest: PlanRequest{Handle: h,
 				AMQExecutable: f.req.AMQPath, SessionRoot: req.Root.Base(), ProjectRoot: req.ProjectRoot, Cwd: req.ProjectRoot,
 				LaunchNonce: testLaunchNonce, ResumePolicy: ResumeEnabled}, Conversation: record.Identity})
@@ -354,6 +356,19 @@ func newRetainedFleet(t *testing.T, dead []string, fault string, firstProvider .
 			t.Error(err)
 		}
 	})
+	if f.codexExecutable != "" {
+		// The fixture's live provider is the AMQ test binary (os.Getpid), so a
+		// live replacement would never satisfy captureProviderExecConfirmed.
+		// Supply the real non-AMQ Codex image so the live confirmation passes.
+		oldExecutable := readProcessExecutable
+		readProcessExecutable = func(pid int) (string, error) {
+			if pid == f.holder.PID {
+				return f.codexExecutable, nil
+			}
+			return oldExecutable(pid)
+		}
+		t.Cleanup(func() { readProcessExecutable = oldExecutable })
+	}
 	f.req.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
 		if fault == "unavailable runtime" {
 			return "", errors.New("runtime report unavailable")
@@ -668,17 +683,16 @@ func TestResumeProofSupportedCodexShapes(t *testing.T) {
 	other.PID++
 	wrongHolder.ProviderProcess = &other
 	// Point 5: a launch that stopped after writing the attempt ticket but
-	// before respawn leaves a pending ticket with no provider process. It is
-	// judged from the previous execution it would resume, not refused forever.
-	prior := resumed
+	// before respawn leaves a pending ticket with no provider process. An
+	// ordinary RecoveryAttempt is itself the evidence (written only after the
+	// previous execution passed the proof), so the retry resumes; a
+	// FreshReplace attempt carries no such proof and still refuses.
 	unexecuted := resumed
 	unexecuted.State = ExecutionPending
 	unexecuted.ProviderProcess = nil
-	unexecuted.RecoveryAttempt = &TmuxSeatAttempt{PriorTicket: &prior}
-	unprovenPrior := resumed
-	unprovenPrior.ProviderProcess = nil
-	unexecutedUnproven := unexecuted
-	unexecutedUnproven.RecoveryAttempt = &TmuxSeatAttempt{PriorTicket: &unprovenPrior}
+	unexecuted.RecoveryAttempt = &TmuxSeatAttempt{}
+	freshReplace := unexecuted
+	freshReplace.RecoveryAttempt = &TmuxSeatAttempt{FreshReplace: true}
 	for _, tc := range []struct {
 		name   string
 		ticket ExecutionTicket
@@ -689,8 +703,8 @@ func TestResumeProofSupportedCodexShapes(t *testing.T) {
 		{"daemon", daemon, false},
 		{"wrapped", wrapped, false},
 		{"different provider process", wrongHolder, false},
-		{"unexecuted attempt uses prior ticket", unexecuted, true},
-		{"unexecuted attempt without proven prior", unexecutedUnproven, false},
+		{"unexecuted ordinary attempt resumes", unexecuted, true},
+		{"unexecuted fresh-replace attempt refuses", freshReplace, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := ResumeProofSupported(tc.ticket); got != tc.want {
