@@ -70,6 +70,8 @@ amq send --me <lead> --to user --kind question --labels quality-proposal --follo
   --context @"$scratch/decision.json" --body @"$scratch/proposal.md"
 ```
 
+See [Decision for the owner](https://github.com/avivsinai/agent-message-queue/blob/main/skills/amq-cli/references/message-format.md#decision-for-the-owner) for the `decision.json` structure. A question with no fixed choices may omit it and prints the warning.
+
 Then stop. Do not apply the edit, open a quality-change todo, or send another owner question in this run. The `quality-proposal` label makes an open proposal in flight. A `Leave unchanged` answer for the same model and miss is in flight for 14 days, so the tuner does not ask again nightly. No answer by the default time means `Leave unchanged`, not silent approval; the lead closes the question with that default.
 
 ## 4. Measure an approved change
