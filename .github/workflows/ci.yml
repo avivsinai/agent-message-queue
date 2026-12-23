@@ -61,7 +61,7 @@ jobs:
         run: |
           go test ./cmd/amq-board -run '^TestBoardCloseThenResumePreservesNativeConversationID$' -count=1 -v | tee native-proof.log && grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' native-proof.log
       - name: Test
-        run: go test -v ./...
+        run: go test ./...
       - name: Race tests (activity)
         # TestNativeEnqueueAndConsumerRunConcurrently is a data-race regression: it can
         # only fail under -race.
@@ -153,7 +153,7 @@ jobs:
         run: |
           go test ./cmd/amq-board -run '^TestBoardCloseThenResumePreservesNativeConversationID$' -count=1 -v | tee native-proof.log && grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' native-proof.log
       - name: Test
-        run: go test -v ./...
+        run: go test ./...
       - name: Login item app packaging
         run: bash scripts/test-login-item-app.sh
       - name: Load after macOS tests
