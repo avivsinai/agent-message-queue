@@ -1,0 +1,93 @@
+# ADR: One repository, bounded contexts
+
+## Status
+
+Accepted.
+
+## Decision
+
+The bus and all its companion programs live in one Go module and ship in one
+release. The board, the host move, remote control, the host bridge, chat
+watch, the ACP companion, and keepalive do not move to repositories of their
+own. The swarm bridge stays a part of `amq`.
+
+Safety and approval code decides this. Every program that writes a queue must
+obey the same pause gate. The board answers harness dialogs, checks owner
+proof, and records permission decisions with the code that remote control and
+the `amq` command use. The host move reads launch state and pins its peer with
+the code that wrote them. A separate repository would need a second copy of
+these rules, and two copies of a safety rule can disagree.
+
+The small companions stay for a simpler reason. A separate repository needs its
+own self-upgrade, signing, and package formula. Here they share the ones that
+the bus already has.
+
+The consequence is that no repository border separates the concepts. This
+document and an architecture test draw the borders instead.
+
+## Context map
+
+A bounded context is one concept with its own words, state, and packages. The
+[layers](adr-factory-layer.md) say in which direction imports point. The
+contexts say what belongs together inside and across those layers.
+
+In the state column, `<root>` is a queue root and `<seat>` is
+`<root>/agents/<handle>`. The column names the main paths that the context
+writes.
+
+| Context | Responsible for | Its words | State it owns | Program or command |
+| --- | --- | --- | --- | --- |
+| Messaging | Delivery, threads, routing, receipts, presence. This is the bus. | **Root**: one queue directory. **Handle**: the name of a mailbox in a root. **Thread**: messages that share a thread ID. **Receipt**: the consumer's record that it drained or dead-lettered a message. | `<seat>/` mailbox folders, `<root>/meta/config.json` | `amq send`, `amq drain`, `amq thread` |
+| Workspace | Git worktrees for seats. | **Plan**: the path, action, and pinned base of one worktree. **Prepare**: make the plan without a write. **Verify**: check the plan again and create the worktree when that is authorized. | Linked Git worktrees; no AMQ folder | None; other contexts call it |
+| Host services | What any long-running program needs from the host: self-upgrade, login services, process cleanup, desktop notices. | **Safe point**: the moment a program may replace itself. **Unit**: one login service definition for launchd or systemd. **Version store**: the copies that long-running programs run from on macOS. | `~/.amq/state/versions/` on macOS | `amq upgrade` |
+| Seat launch | Starts and identifies one harness seat, and recovers a launch. | **Seat**: one agent position with a handle and a harness. **Binding**: the committed record of a launched session. **Journal**: the record written before a terminal is created. **Trust**: the owner's confirmation of a launch declaration. | `<root>/meta/launch/`, `~/.amq/launch-roots/`, the identity stores such as `~/.amq/claude-sessions/` | `amq launch`, `amq coop exec` |
+| Wake and keepalive | Tells a seat that mail waits, and keeps that notifier attached. | **Wake**: the process that notifies one seat. **Doorbell**: the text or signal that starts a turn. **Cohort**: the unread messages that one doorbell covers. **Target**: the injector that a wake uses. | `<seat>/.wake.*`, `<seat>/receipts/notification-attempts.jsonl`, `~/.amq/keepalive/` | `amq wake`, `amq-keepalive` |
+| Remote control | Lets the owner reach a running session from another client. | **Attach**: serve a session that already runs. **Remote binding**: the consent record of one served session. **Request**: one remote work item with an identity and a result. **Dialog**: a harness question that is open for an answer. **Link**: the connection to a linked server. | `<root>/extensions/remote/`, `<seat>/extensions/remote/`, `~/.amq/remote/` | `amq-remote`, `amq-owner-sign` |
+| Host bridge | Carries messages between two hosts. | **Peer**: a trusted remote host. **Envelope**: the signed unit on the wire. **Alias**: a `<host>/<agent>` address that the receiver publishes. **Dial**: the operator's saved transport command. | `<root>/bridge/`, `~/.amq/bridge-dial/` | `amq-bridge` |
+| Host move | Moves a queue and its worktrees to another host. Also owns the pause gate for every writer. | **Slot**: one registered environment that can move. **Gate**: the open or closed state that admits writers. **Fence**: the check that stops an unadmitted write. **Transaction**: one side of one transfer. | `<root>/meta/zap/`, `<root>/meta/zap-binding`, `~/.amq/zap/slots/`, the control directory of the slot | `amq-zap` |
+| Action policy | Decides one-way actions and remembers approvals and permission answers. | **One-way action**: a tool call that the policy guards. **Decision**: allow, ask, or deny for one call. **Approval**: owner evidence bound to one exact call. **Pattern**: a redacted group of equal permission prompts. | `<root>/extensions/actiongate/`, `<root>/extensions/permlearn/`, `~/.amq/gate-decisions.jsonl` | `amq gate`, `amq permissions` |
+| Owner instructions | Keeps the owner's words with their evidence. | **Event**: a raw capture, which is not an instruction. **Capture**: the opt-in recording of one native terminal. **Promotion**: the explicit step from event to instruction. **Display alias**: a short stable name for a message ID. | Owner messages in the `user` mailbox, `<root>/extensions/instructions/`, `<seat>/extensions/instructions/`, `<root>/meta/display-aliases.json` | `amq instruction` |
+| Usage | Collects what harness accounts report about plans and spend. | **Fact**: one observed value of one account, with its evidence. **Window**: one plan window as the provider reports it. **Failure**: a collection error kept as a value. | `~/.amq/usage/` | `amq-board`, cost view |
+| Chat watch | Turns replies in an external chat into AMQ notices. | **Reader**: the operator's read-only command. **Watch**: one followed conversation. **Cursor**: the position up to which replies were handled. **Tick**: one poll. | `<root>/extensions/chat-watch/` | `amq-chatwatch` |
+| ACP companion | Speaks the Agent Client Protocol for AMQ. | **Cockpit thread**: the durable thread behind an ACP session. **Turn**: one prompt that is open until its reply. **Host mode**: an ACP agent that runs as a mailbox participant. | `<seat>/extensions/acp-host/` | `amq-acp` |
+| Board | Shows the fleet's work and takes the owner's answers. | **Card**: one unit of work with its evidence. **Source**: a read-only origin of facts. **Snapshot**: the published state that views read. **Station**: one seat as the board observes it. | `<root>/extensions/board/`, `<root>/extensions/teams/`, `~/.amq/board/` | `amq-board` |
+| Dispatch and team | Assigns work items and records declared teams. | **Item**: one unit of work with a local thread. **Opener**: the message that starts one assignment. **Land**: merge a reviewed head and finish the item. **Team record**: the declared seats of one session. | `<root>/extensions/dispatch/`, `<root>/extensions/amq-team/` | `amq dispatch`, `amq team` |
+| Swarm bridge | Connects a seat to a Claude Code Agent Team. | **Agent Team**: the harness's own team and task list. **Member**: a registered participant. **Bridge**: the process that turns task changes into messages. | `meta/swarm-bridge/` in the base root | `amq swarm` |
+
+## Rules
+
+1. Layers point inward, as the [layer ADR](adr-factory-layer.md) defines.
+2. A package belongs to exactly one context.
+3. A context has published and private packages. Any context may import a
+   published package. Only the same context and its own programs may import a
+   private one. A package is private unless another context needs it.
+4. One context owns each state path. Another context changes that path through a
+   published package of the owner or through the `amq` command.
+5. A new companion adds its row here and its entry in the test in the same pull
+   request.
+6. A safety or approval rule has one implementation. Another context calls it
+   and does not copy it.
+
+Some paths have more than one writer by design. The
+[pi bridge protocol](pi-bridge-protocol.md) assigns the subfolders of
+`<seat>/extensions/pi-bridge/`: the wake publishes doorbells, remote control
+writes requests and cancels, and the harness extension writes the answers and
+the evidence. Remote control also leaves requests for the ACP host in
+`<seat>/extensions/acp-host/`. Seat launch writes the handles of a session into
+`<root>/meta/config.json` with the encoder that the bus publishes. A transfer
+replaces entries of a paused root, whichever context owns them.
+
+## Enforcement
+
+`internal/archtest/contexts_test.go` holds the only list of packages by
+context. The test fails when:
+
+- a package below the entry layer has no context, or has two (test support
+  packages have none);
+- production code imports a private package of another context;
+- an exception in the list is not needed any more.
+
+An exception is an import that exists although it is wrong by design. Each one
+has a reason beside it in the test. The entry layer has no context of its own:
+a program may import the private packages of the contexts it is listed under.
+The test reads imports only. Review checks rules 4 and 6.
