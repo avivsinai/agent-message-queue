@@ -822,6 +822,34 @@ func TestNotifyAbsentStoreDoesNotBlockInitialization(t *testing.T) {
 	}
 }
 
+// Review finding: the no-recipient floor test bypassed Snapshot.ProjectCheck with a hand-written model.
+func TestNotifyWithoutRecipientsDoesNotDeliver(t *testing.T) {
+	plan, runner := noticeTestPlan(t, noticeStore(t))
+	plan.Recipients = nil
+	publishNotificationNews(t, t.Context(), plan.Store, "digest-only")
+	report := Notify(t.Context(), plan)
+	if !report.Evaluated || len(report.Problems) == 0 || len(runner.calls) != 0 {
+		t.Fatalf("evaluate-only report = %+v, calls = %+v", report, runner.calls)
+	}
+	plan.Recipients = []string{"alt"}
+	if report := Notify(t.Context(), plan); len(runner.calls) == 0 {
+		t.Fatalf("ordinary floor control sent nothing: %+v", report)
+	}
+}
+
+// Review finding: PR #2869 review: an evaluate-only floor pass dropped the snapshot read error.
+func TestNotifyWithoutRecipientsReportsReadError(t *testing.T) {
+	plan, runner := noticeTestPlan(t, noticeStore(t))
+	plan.Recipients = nil
+	if err := os.Remove(filepath.Join(plan.Store.Dir, "snapshot.json")); err != nil {
+		t.Fatal(err)
+	}
+	report := Notify(t.Context(), plan)
+	if report.Err == nil || report.Evaluated || len(runner.calls) != 0 {
+		t.Fatalf("evaluate-only read error = %v, evaluated = %t, calls = %+v", report.Err, report.Evaluated, runner.calls)
+	}
+}
+
 func TestNotifyRetriesOnlyFailedRecipientAndScopesSessions(t *testing.T) {
 	plan, r := noticeTestPlan(t, noticeStore(t))
 	publishNotificationNews(t, context.Background(), plan.Store, "request-retry")

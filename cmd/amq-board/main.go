@@ -45,12 +45,12 @@ const (
 
 var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board (--view NAME | --task ID) [--json]
-       amq-board sync [--init] [--watch] [--session NAME]
+       amq-board sync [--init] [--watch] [--session NAME] [--as OBSERVER [--notify HANDLES]]
        amq-board passkey register|status|remove
        amq-board serve
        amq-board check [--json]
        amq-board recover [--yes] [--json]
-       amq-board service install [--session NAME] [--notify HANDLES --as OBSERVER] [--serve[=<bool>]] [--json]
+       amq-board service install [--session NAME] [--as OBSERVER [--notify HANDLES]] [--serve[=<bool>]] [--json]
        amq-board service status [--json]
        amq-board service restart [--json]
        amq-board service uninstall [--json]
