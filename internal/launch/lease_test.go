@@ -170,6 +170,26 @@ func TestSeatLeaseReleaseErrorDropsOwnedAdmission(t *testing.T) {
 	}
 }
 
+// PR #2907 R2: a released borrowed handle must not borrow a sibling's admission.
+func TestSeatLeaseRejectsReleasedOuterAdmission(t *testing.T) {
+	root, base := registeredLeaseRoot(t)
+	outer, err := zapgate.Admit(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outer.Release()
+	sibling, err := zapgate.Admit(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sibling.Release()
+	lease, err := AcquireLease(root, "released-outer", outer)
+	if err == nil {
+		_ = lease.Release()
+		t.Fatal("AcquireLease accepted a released outer admission")
+	}
+}
+
 func TestStaleLeaseIsReplaceableAfterCrash(t *testing.T) {
 	dir, root := openTestRoot(t)
 	if err := os.MkdirAll(filepath.Dir(leasePath(dir)), 0o700); err != nil {

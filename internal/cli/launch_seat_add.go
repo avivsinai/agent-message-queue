@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // seatAddCrashHook is a named crash-point seam. It is nil in production.
@@ -289,6 +290,7 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 	}
 	defer func() { admission.Release() }()
 	request.Admission = admission
+	request.AdmissionSource = func() *zapgate.Handle { return admission }
 	interactive := !options.json && launchIsTerminal()
 	request.Interactive = interactive
 	if interactive {
@@ -304,7 +306,6 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 			admission.Release()
 			confirmed, confirmErr := setupConfirm(reader, "Trust this declaration and its fresh and resume commands for this session?")
 			admission, err = admitZapGate(pinned.Base())
-			request.Admission = admission
 			if confirmErr != nil {
 				return false, confirmErr
 			}

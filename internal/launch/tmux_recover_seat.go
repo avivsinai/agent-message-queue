@@ -487,7 +487,7 @@ func (b *TmuxBackend) recoverNextSeat(r ReconcileRequest, agents []plannedAgent,
 	if err != nil {
 		return seatRefusal(handle, "cannot allocate recovery generation", err)
 	}
-	lease, err := acquireLeaseWithPreflight(r.Root, nonce, r.Preflight, r.Admission)
+	lease, err := acquireLeaseWithPreflight(r.Root, nonce, r.Preflight, r.admission())
 	if err != nil {
 		return seatRefusal(handle, "launch lease unavailable", err)
 	}

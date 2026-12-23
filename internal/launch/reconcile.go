@@ -64,9 +64,12 @@ type ReconcileRequest struct {
 	// Interactive reports that this invocation owns a terminal for a person.
 	// Only the terminal CLI sets it; API and JSON callers leave it false so a
 	// backend does not inherit this process's stdio for an interactive attach.
-	Interactive                  bool
-	Root                         *fsq.DeliveryRoot
-	Admission                    *zapgate.Handle
+	Interactive bool
+	Root        *fsq.DeliveryRoot
+	Admission   *zapgate.Handle
+	// AdmissionSource returns the replacement after a confirmation callback
+	// releases and reacquires admission while this request is held by value.
+	AdmissionSource              func() *zapgate.Handle
 	Config                       ProjectConfig
 	Launcher                     string
 	Preferences                  []string
@@ -224,6 +227,13 @@ type joinProgressCrashError struct{ err error }
 
 func (e *joinProgressCrashError) Error() string { return e.err.Error() }
 func (e *joinProgressCrashError) Unwrap() error { return e.err }
+
+func (r ReconcileRequest) admission() *zapgate.Handle {
+	if r.AdmissionSource != nil {
+		return r.AdmissionSource()
+	}
+	return r.Admission
+}
 
 func Reconcile(request ReconcileRequest) (ReconcileResult, error) {
 	return reconcile(request, false)
@@ -556,7 +566,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 
 	lease := request.HeldLease
 	if lease == nil {
-		lease, err = AcquireLease(request.Root, nonce, request.Admission)
+		lease, err = AcquireLease(request.Root, nonce, request.admission())
 		if err != nil {
 			reason, message := "launch_lease_unavailable", err.Error()
 			if declaredMessage, declared := declaredReservationPublicMessage(err); declared {

@@ -562,7 +562,7 @@ func replaceCmuxSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplac
 	}
 
 	// Acquire session lease and sorted handle locks across all bound handles.
-	lease, err := acquireLeaseWithPreflight(req.Root, seatNonce, req.Preflight, req.Admission)
+	lease, err := acquireLeaseWithPreflight(req.Root, seatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -683,7 +683,8 @@ func replaceCmuxSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplac
 		Session:          req.Session,
 		AMQPath:          reloadedAMQ,
 		Root:             req.Root,
-		Admission:        req.Admission,
+		Admission:        req.admission(),
+		AdmissionSource:  req.AdmissionSource,
 		Config:           reloadedCfg,
 		Adapters:         req.Adapters,
 		ExecutionOptions: req.ExecutionOptions,
@@ -1435,7 +1436,7 @@ func resumeCmuxSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Seat
 
 func rollbackCmuxIntentUnderLease(req SeatReplaceRequest, pinned *cmuxPinnedSession, journal LaunchJournal, siblingSurfaces []string, oldSurfaceID string, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight, req.Admission)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -1494,7 +1495,7 @@ func rollbackCmuxIntentUnderLease(req SeatReplaceRequest, pinned *cmuxPinnedSess
 
 func enterCmuxSettlingAbsentFromMutated(req SeatReplaceRequest, pinned *cmuxPinnedSession, journal LaunchJournal, disposition string, stopPlan StopSeatPlan, stopTargets []LayoutCloseTarget, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight, req.Admission)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -1696,7 +1697,7 @@ func resumeCmuxSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJourna
 		return r
 	}
 
-	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight, req.Admission)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r

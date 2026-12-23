@@ -157,6 +157,9 @@ func acquireSessionLease(root *fsq.DeliveryRoot, nonce string, enforceDeclaredFa
 		}
 	} else {
 		admission = outer[0]
+		if admission.Released() {
+			return nil, fmt.Errorf("outer admission is released")
+		}
 		leaseFamily, err := zapgate.FamilyBase(root.Base())
 		if err != nil {
 			return nil, err

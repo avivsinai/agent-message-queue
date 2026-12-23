@@ -18,6 +18,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // Round seven Codex finding: post-mutation plan identity must not accompany
@@ -37,6 +38,57 @@ func TestApplyReconciledResultKeepsAuthorizedIdentity(t *testing.T) {
 	actual := applyReconciledResult(authorized, observed, request, ReconcileResult{Backend: "executed", SemanticDigest: digest("f")})
 	if actual.TrustDigest != digest("f") || actual.Backend != "executed" || actual.PlanDigest != authorized.PlanDigest {
 		t.Fatalf("actual reconciliation identity lost: %#v", actual)
+	}
+}
+
+// PR #2907 R2: existing-session Apply must use its caller's admission.
+func TestExistingApplyBorrowsOuterAdmissionDuringClosing(t *testing.T) {
+	_, base := registeredLeaseRoot(t)
+	project := t.TempDir()
+	amqrc, _ := json.Marshal(map[string]string{"root": base})
+	if err := os.WriteFile(filepath.Join(project, ".amqrc"), amqrc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prepReq := PrepareRequest{
+		Target:       PrepareTarget{ProjectRoot: project, BaseRoot: base, SessionRoot: filepath.Join(base, "collab"), Session: "collab"},
+		IntentDigest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		Participants: []PrepareParticipant{{Handle: "alice"}},
+	}
+	prep, err := Prepare(context.Background(), prepReq, PrepareDependencies{})
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	outer, err := zapgate.Admit(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paused := make(chan error, 1)
+	go func() { paused <- zapgate.Pause(base) }()
+	marker, _, _ := zapgate.LoadMarker(base)
+	closing := false
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if state, readErr := zapgate.ReadGate(marker.Control); readErr == nil && state.State == zapgate.StateClosing {
+			closing = true
+			break
+		}
+	}
+	if !closing {
+		outer.Release()
+		<-paused
+		t.Fatal("Pause did not publish the closing gate")
+	}
+	res, err := Apply(context.Background(), ApplyRequest{
+		Prepare:       prepReq,
+		SubjectDigest: prep.SubjectDigest,
+		Admission:     outer,
+	}, ApplyDependencies{})
+	outer.Release()
+	<-paused
+	if err != nil {
+		t.Fatalf("Apply err: %v", err)
+	}
+	if res.ReasonCode == "launch_lease_unavailable" {
+		t.Fatalf("Apply on existing session returned Outcome=%q ReasonCode=%q despite valid ApplyRequest.Admission", res.Outcome, res.ReasonCode)
 	}
 }
 

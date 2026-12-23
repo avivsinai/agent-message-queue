@@ -419,6 +419,7 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, 
 	if err != nil {
 		return out, err
 	}
+	req.Admission = admission
 	req.ResumeOnly = true
 	req.Launcher = launch.LauncherAuto
 	if delegated && dry {
