@@ -214,7 +214,7 @@ exec /bin/sleep 30`)
 	t.Setenv("AMQ_GATE_PS_RELEASE", release)
 	if writeErr := os.WriteFile(filepath.Join(dir, "ps"), []byte(`#!/bin/sh
 : > "$AMQ_GATE_PS_ENTERED"
-n=0; while [ "$n" -lt 30000 ] && [ ! -e "$AMQ_GATE_PS_RELEASE" ]; do /bin/sleep 0.001; n=$((n+1)); done
+n=0; while [ "$n" -lt 7000 ] && [ ! -e "$AMQ_GATE_PS_RELEASE" ]; do /bin/sleep 0.001; n=$((n+1)); done
 exec /bin/ps "$@"
 `), 0o700); writeErr != nil {
 		t.Fatal(writeErr)
