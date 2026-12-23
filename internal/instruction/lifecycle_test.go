@@ -202,15 +202,6 @@ func TestProjectOpenWithoutEvidenceDoesNotWriteDerivedState(t *testing.T) {
 	}
 }
 
-func settleLifecycleFile(t *testing.T, path string) {
-	t.Helper()
-	// Chtimes advances ctime now; backdating mtime settles the version immediately.
-	past := time.Now().Add(-fsq.FileVersionSettle - 100*time.Millisecond)
-	if err := os.Chtimes(path, past, past); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestProjectOpenReparsesReplacedMessageID(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -276,7 +267,7 @@ func TestProjectOpenReparsesReplacedMessageID(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.sameSize && tc.sameMTime {
-				settleLifecycleFile(t, filepath.Join(root.Base(), legacyPath))
+				time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
 			}
 			projections, err := ProjectOpen(root)
 			if err != nil || len(projections) != 0 {
@@ -308,7 +299,7 @@ func TestProjectOpenReparsesReplacedMessageID(t *testing.T) {
 				}
 			}
 			if tc.sameSize && tc.sameMTime {
-				settleLifecycleFile(t, filepath.Join(root.Base(), legacyPath))
+				time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
 			}
 			projections, err = ProjectOpen(root)
 			if err != nil || len(projections) != 1 || projections[0].Lifecycle.PromotionID != legacyID {
@@ -333,7 +324,7 @@ func TestProjectOpenCachesOnlySettledHeaders(t *testing.T) {
 	}
 	key := filepath.Join(string(fsq.MailboxInboxNew), "legacy-fresh.md")
 	// Settle the capture so that the cache has evidence to save.
-	settleLifecycleFile(t, filepath.Join(fixture.path, "agents", thread.HumanHandle, "outbox", "sent", testMessageID+".md"))
+	time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
 	if _, err := root.WriteFileAtomic(filepath.Join("agents", thread.HumanHandle, "inbox", "new"), "legacy-fresh.md", data, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +334,7 @@ func TestProjectOpenCachesOnlySettledHeaders(t *testing.T) {
 	if _, cached := loadInstructionHeaderCache(root).Entries[key]; cached {
 		t.Fatal("an unsettled header version was cached")
 	}
-	settleLifecycleFile(t, filepath.Join(root.Base(), "agents", thread.HumanHandle, "inbox", "new", "legacy-fresh.md"))
+	time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
 	if _, err := ProjectOpen(root); err != nil {
 		t.Fatal(err)
 	}
@@ -404,7 +395,7 @@ func checkProjectOpenDirectorySwap(t *testing.T, rounds int, reread bool) {
 		if err := os.Chtimes(promotion, real.ModTime(), real.ModTime()); err != nil {
 			t.Fatal(err)
 		}
-		settleLifecycleFile(t, promotion)
+		time.Sleep(fsq.FileVersionSettle + 100*time.Millisecond)
 		// Unsettled noise is read on every scan; the promotion is settled.
 		now := time.Now()
 		for i := range noiseCount {
