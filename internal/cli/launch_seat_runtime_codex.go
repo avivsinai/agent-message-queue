@@ -88,15 +88,48 @@ func refuseNodeLaunchedCodex(provider, handle string, plannedArgv []string) erro
 	if len(interpreter) == 0 {
 		return nil
 	}
-	// Both `#!/usr/bin/node` and `#!/usr/bin/env node` launch through Node.
-	program := filepath.Base(interpreter[0])
-	if program == "env" && len(interpreter) > 1 {
-		program = filepath.Base(interpreter[1])
-	}
+	program := codexShebangProgram(interpreter)
 	if program == "node" {
 		return fmt.Errorf("seat %s starts Codex through a Node launcher, so AMQ cannot prove before the start that the reopened process is Codex; install the native Codex binary and make sure it is first on PATH, then launch again", handle)
 	}
 	return nil
+}
+
+// codexShebangProgram resolves the interpreter named directly or through env.
+// env -S splits its next word as a command line; env -u consumes the following
+// variable name. Skip those operands and NAME=value assignments so they cannot
+// hide Node or be mistaken for it.
+func codexShebangProgram(interpreter []string) string {
+	if len(interpreter) == 0 {
+		return ""
+	}
+	if filepath.Base(interpreter[0]) != "env" {
+		return filepath.Base(interpreter[0])
+	}
+	words := interpreter[1:]
+	for len(words) > 0 {
+		word := words[0]
+		words = words[1:]
+		switch {
+		case word == "-S" || word == "--split-string":
+			if len(words) == 0 {
+				return ""
+			}
+			words = append(strings.Fields(words[0]), words[1:]...)
+		case strings.HasPrefix(word, "--split-string="):
+			words = append(strings.Fields(strings.TrimPrefix(word, "--split-string=")), words...)
+		case word == "-u" || word == "--unset" || word == "-C" || word == "--chdir":
+			if len(words) == 0 {
+				return ""
+			}
+			words = words[1:]
+		case strings.HasPrefix(word, "-") || strings.Contains(word, "="):
+			continue
+		default:
+			return filepath.Base(word)
+		}
+	}
+	return ""
 }
 
 func loadCodexRecoveryProof(ticket launch.ExecutionTicket, closed bool) (codexRecoveryProof, error) {
@@ -150,18 +183,12 @@ func loadCodexRecoveryProof(ticket launch.ExecutionTicket, closed bool) (codexRe
 		return proof, fmt.Errorf("seat %s has no Codex identity record for this conversation, so it cannot be reopened; the Codex startup and prompt hooks write the record at start or at a prompt, which a closed seat never reaches, so run amq coop install-hooks --harness codex and approve the hook to let later seats reopen, and start this seat fresh with seat replace", ticket.Handle)
 	}
 	if err != nil {
-		// CodexLookup already names the useful cause: a record made for another
-		// CODEX_HOME, or a handle now held by a different Codex thread. For
-		// another home the remedy is to run amq launch with that CODEX_HOME,
-		// not seat replace, so this is not a resume-proof-unavailable refusal.
+		// Preserve CodexHomeMismatchError for the launch result: its remedy is
+		// selecting the recorded home, never discarding the conversation.
 		return proof, fmt.Errorf("codex identity record does not match this seat: %w", err)
 	}
 	if identityRecord.Me != ticket.Handle || identityRecord.Thread != conversationID || !fsq.SamePersistedTreeIdentity(identityRecord.RootID, liveRootID) {
 		return proof, errors.New("codex identity record does not match this seat")
-	}
-	recordedHome, err := canonicalCodexRecoveryPath(identityRecord.CodexHome)
-	if err != nil || recordedHome != home {
-		return proof, fmt.Errorf("codex identity record uses another CODEX_HOME (%s, not %s); run amq launch with that CODEX_HOME", recordedHome, home)
 	}
 	cwd, err := canonicalCodexRecoveryPath(ticket.Cwd)
 	if err != nil {

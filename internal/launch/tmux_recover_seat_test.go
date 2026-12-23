@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 )
 
 // Recovery review 5g3f: a retained job could be focused after exit, while a
@@ -775,6 +777,75 @@ func TestResumeProofSupportedCodexShapes(t *testing.T) {
 				t.Fatalf("ResumeProofSupported = %t, want %t", got, tc.want)
 			}
 		})
+	}
+}
+
+// A fresh Codex ticket has no conversation ID even after its notify hook makes
+// the conversation ready. Recovery must report the record's ID, not the ticket.
+func TestRecoverSeatFreshCodexReportsRecordedConversation(t *testing.T) {
+	f := newRetainedFleet(t, []string{"first"}, "", CodexProvider)
+	_, executable := testExecutable(t, CodexProvider)
+	fresh, err := NewCodexAdapter(executable).PlanFresh(PlanRequest{Handle: "first",
+		AMQExecutable: f.req.AMQPath, SessionRoot: f.req.Root.Base(), ProjectRoot: f.req.ProjectRoot, Cwd: f.req.ProjectRoot,
+		LaunchNonce: testLaunchNonce, ResumePolicy: ResumeEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep the original ticket/record generation, but make its argv exactly the
+	// fresh Codex plan. A fresh ticket normally has no conversation ID.
+	ticket, err := LoadExecutionTicket(f.req.Root, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.ProviderExecutable = executable
+	ticket.TargetArgv = fresh.Argv
+	ticket.DynamicArgv = fresh.DynamicArgv
+	ticket.ConversationID = ""
+	if err := f.lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	oldLease := f.lock(testLaunchNonce, f.handles)
+	if err := writeExecutionTicket(f.req.Root, oldLease, ticket, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := oldLease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	f.lease = f.lock(testConversationID, f.handles)
+	f.agents[0].plan, err = NewCodexAdapter(executable).PlanResume(ResumeRequest{PlanRequest: PlanRequest{Handle: "first",
+		AMQExecutable: f.req.AMQPath, SessionRoot: f.req.Root.Base(), ProjectRoot: f.req.ProjectRoot, Cwd: f.req.ProjectRoot,
+		LaunchNonce: f.lease.LaunchNonce(), ResumePolicy: ResumeEnabled}, Conversation: f.agents[0].record.Identity})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.panes["%0"].dead, f.panes["%0"].deadTime = true, "123"
+	_, _, _, proceed, err := chooseReconcileBackend(&f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
+	if err != nil || proceed || f.result.Outcome != OutcomeRecovered {
+		t.Fatalf("fresh Codex recovery = proceed %t, error %v, result %+v", proceed, err, f.result)
+	}
+	if got, want := f.result.Agents[0].ResumedID, f.agents[0].record.Identity.ID; got != want {
+		t.Fatalf("fresh Codex resumed ID = %q, want recorded %q", got, want)
+	}
+}
+
+func TestRecoveryAnotherCodexHomeNamesHomeWithoutSeatReplace(t *testing.T) {
+	f := newRetainedFleet(t, []string{"first"}, "", CodexProvider)
+	f.agents[0].plan.ConversationID = f.agents[0].record.Identity.ID
+	f.result.Agents[0].ConversationDisposition = DispositionResumed
+	f.req.CheckSeatRuntime = func(ticket ExecutionTicket, _ SeatRuntimeState) (string, error) {
+		return "", fmt.Errorf("resume proof unavailable for %s: %w", ticket.Provider,
+			errors.Join(ErrResumeProofUnavailable, &harnessidentity.CodexHomeMismatchError{
+				Thread: testConversationID, RecordedHome: "/recorded/home", RequestedHome: "/requested/home",
+			}))
+	}
+	f.panes["%0"].dead, f.panes["%0"].deadTime = true, "123"
+	_, _, _, proceed, err := chooseReconcileBackend(&f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
+	if err != nil || proceed {
+		t.Fatalf("another-home recovery = proceed %t, error %v", proceed, err)
+	}
+	if !strings.Contains(f.result.Reason, "run amq launch with CODEX_HOME=/recorded/home") ||
+		strings.Contains(f.result.Reason, "seat replace") || strings.Contains(f.result.Remedy, "seat replace") {
+		t.Fatalf("another-home reason = %q, remedy = %q", f.result.Reason, f.result.Remedy)
 	}
 }
 

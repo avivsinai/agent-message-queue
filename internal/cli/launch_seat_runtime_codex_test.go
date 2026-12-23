@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -291,8 +292,10 @@ func TestCodexRecoveryRefusesChangedProof(t *testing.T) {
 		home := newCodexRecoveryHome(t)
 		closed, _, _ := newCodexRecoveryTicket(t, codexRecoverySeed{nonce: "78787878-7878-4787-8787-787878787878", home: home})
 		t.Setenv("CODEX_HOME", newCodexRecoveryHome(t))
-		if err := proveCodexExited(closed); err == nil {
-			t.Fatal("changed CODEX_HOME passed")
+		err := proveCodexExited(closed)
+		var mismatch *harnessidentity.CodexHomeMismatchError
+		if !errors.As(err, &mismatch) || !strings.Contains(err.Error(), "run amq launch with CODEX_HOME="+home) {
+			t.Fatalf("changed CODEX_HOME error = %v, want typed mismatch and the recorded-home launch instruction", err)
 		}
 	})
 	t.Run("wrong cwd", func(t *testing.T) {
@@ -345,19 +348,26 @@ func TestCodexRecoveryRefusesChangedProof(t *testing.T) {
 			return nil
 		})
 	})
-	// Point 7: an npm launcher is a Node script, so Codex runs as a child of
-	// the recorded Node PID and the rollout/lock proof cannot bind. Refuse
-	// before dispatch; a shell wrapper that execs keeps the PID and is allowed.
-	t.Run("node planned program refused", func(t *testing.T) {
-		script := filepath.Join(t.TempDir(), "codex-npm")
-		if err := os.WriteFile(script, []byte("#!/usr/bin/env node\nrequire('codex')\n"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		err := refuseNodeLaunchedCodex(launch.CodexProvider, "codex", []string{script, "resume", codexRecoveryThread})
-		if err == nil || !strings.Contains(err.Error(), "Node launcher") {
-			t.Fatalf("node planned program error = %v, want a typed Node-launcher refusal", err)
-		}
-	})
+	for _, shebang := range []string{
+		"#!/usr/bin/env node",
+		"#!/usr/bin/env -S node",
+		"#!/usr/bin/env -S node --no-warnings",
+		"#!/usr/bin/env --split-string node --no-warnings",
+		"#!/usr/bin/env --split-string=node --no-warnings",
+		"#!/usr/bin/env -u CODEX_NODE node",
+		"#!/usr/bin/env CODEX_NODE=1 node",
+	} {
+		t.Run("node planned program refused "+shebang, func(t *testing.T) {
+			script := filepath.Join(t.TempDir(), "codex-npm")
+			if err := os.WriteFile(script, []byte(shebang+"\nrequire('codex')\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			err := refuseNodeLaunchedCodex(launch.CodexProvider, "codex", []string{script, "resume", codexRecoveryThread})
+			if err == nil || !strings.Contains(err.Error(), "Node launcher") {
+				t.Fatalf("node planned program error = %v, want a typed Node-launcher refusal", err)
+			}
+		})
+	}
 	t.Run("native planned program allowed over node closed ticket", func(t *testing.T) {
 		// A closed seat that ran through Node still reopens when the planned
 		// replacement is native: only the program about to start is judged.

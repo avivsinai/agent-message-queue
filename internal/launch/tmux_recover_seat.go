@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 )
 
 func embeddedCodexExecutionProven(ticket ExecutionTicket) bool {
@@ -553,6 +554,11 @@ func (b *TmuxBackend) recoverNextSeat(r ReconcileRequest, agents []plannedAgent,
 	return b.recoverBoundSeat(r, lease, agents, panes, binding, handle, result)
 }
 
+func codexRecoveryUsesAnotherHome(err error) bool {
+	var mismatch *harnessidentity.CodexHomeMismatchError
+	return errors.As(err, &mismatch)
+}
+
 func (b *TmuxBackend) recoverBoundSeat(r ReconcileRequest, lease *Lease, agents []plannedAgent, panes map[string]string, binding BindingRecord, handle string, result *ReconcileResult) error {
 	var target retainedSeat
 	for _, a := range agents {
@@ -561,7 +567,8 @@ func (b *TmuxBackend) recoverBoundSeat(r ReconcileRequest, lease *Lease, agents 
 		}
 		seat, err := b.inspectSeat(r, binding, a, panes[handle], handle)
 		if err != nil {
-			if seat.ticket.Handle != "" && seat.ticket.RecoveryAttempt == nil && (errors.Is(err, ErrResumeProofUnavailable) || !ResumeProofSupported(seat.ticket)) {
+			if seat.ticket.Handle != "" && seat.ticket.RecoveryAttempt == nil &&
+				(errors.Is(err, ErrResumeProofUnavailable) && !codexRecoveryUsesAnotherHome(err) || !ResumeProofSupported(seat.ticket)) {
 				result.Remedy = seatReplaceRecoveryRemedy(r.Session, seat.ticket.Handle)
 			}
 			if seat.ticket.RecoveryAttempt != nil {
@@ -591,7 +598,7 @@ func (b *TmuxBackend) recoverBoundSeat(r ReconcileRequest, lease *Lease, agents 
 		if errors.As(err, &refusal) {
 			return err
 		}
-		if errors.Is(err, ErrResumeProofUnavailable) {
+		if errors.Is(err, ErrResumeProofUnavailable) && !codexRecoveryUsesAnotherHome(err) {
 			result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
 		}
 		return seatRefusal(handle, err.Error(), nil)
