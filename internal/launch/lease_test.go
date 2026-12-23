@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 func mustAcquireLease(t *testing.T, root *fsq.DeliveryRoot) *Lease {
@@ -39,6 +40,48 @@ func TestAcquireLeaseExclusiveAndRelease(t *testing.T) {
 	}
 	if err := second.Release(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// agent-message-queue-524y: registration blocked a managed seat's own lease.
+func TestSeatLeaseAdmitsRegisteredSlot(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "collab")
+	if err := os.MkdirAll(filepath.Join(dir, "agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(base, "agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(base, "meta"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "meta", "config.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(dir, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	if err := zapgate.SlotAdd(base, t.TempDir(), "demo", "incarnation"); err != nil {
+		t.Fatal(err)
+	}
+	for _, nonce := range []string{"seat-start", "seat-restart"} {
+		if err := AwaitParentLaunch(root, nonce); err != nil {
+			t.Fatalf("%s: %v", nonce, err)
+		}
+	}
+	if err := zapgate.Pause(base); err != nil {
+		t.Fatal(err)
+	}
+	var refusal *zapgate.Refusal
+	if err := AwaitParentLaunch(root, "seat-paused"); !errors.As(err, &refusal) || refusal.State != zapgate.StateClosed {
+		t.Fatalf("paused seat acquire = %v, want ZAP_GATE_CLOSED", err)
 	}
 }
 

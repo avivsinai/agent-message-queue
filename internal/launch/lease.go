@@ -18,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 const (
@@ -56,6 +57,9 @@ type Lease struct {
 	handleIDs []string
 	handles   []*os.File
 	released  bool
+	// admission is held for the whole lease: a transfer cannot pause the
+	// queue family while a launch writes its state.
+	admission *zapgate.Handle
 }
 
 func (l *Lease) LaunchNonce() string {
@@ -136,6 +140,16 @@ func acquireSessionLease(root *fsq.DeliveryRoot, nonce string, enforceDeclaredFa
 	if root == nil {
 		return nil, fmt.Errorf("missing pinned session root")
 	}
+	admission, err := zapgate.Admit(root.Base())
+	if err != nil {
+		return nil, err
+	}
+	admitted := false
+	defer func() {
+		if !admitted {
+			admission.Release()
+		}
+	}()
 	holder, err := currentHolder()
 	if err != nil {
 		return nil, err
@@ -184,7 +198,8 @@ func acquireSessionLease(root *fsq.DeliveryRoot, nonce string, enforceDeclaredFa
 	}); err != nil {
 		return nil, err
 	}
-	lease := &Lease{root: root, nonce: nonce, holder: holder, secret: secret}
+	admitted = true
+	lease := &Lease{root: root, nonce: nonce, holder: holder, secret: secret, admission: admission}
 	return lease, nil
 }
 
@@ -265,6 +280,7 @@ func (l *Lease) Release() error {
 		l.released = true
 		liveLeaseSecrets.Delete(l.secret)
 		l.secret = 0
+		l.admission.Release()
 	}
 	return err
 }
@@ -280,6 +296,7 @@ func (l *Lease) abandonCapability() {
 	l.released = true
 	liveLeaseSecrets.Delete(l.secret)
 	l.secret = 0
+	l.admission.Release()
 }
 
 func (l *Lease) authorizeWrite(root *fsq.DeliveryRoot) error {
