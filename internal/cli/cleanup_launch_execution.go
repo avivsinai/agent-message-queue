@@ -64,7 +64,7 @@ func cleanupLaunchExecution(rootPath, handle string, jsonOutput, dryRun, yes, ig
 		return err
 	}
 	defer admission.Release()
-	lease, err := launch.AcquireLease(root, target.Ticket.LaunchNonce)
+	lease, err := launch.AcquireLease(root, target.Ticket.LaunchNonce, admission)
 	if err != nil {
 		return ActionRequiredError("execution cleanup cannot acquire the session lease: %v", err)
 	}

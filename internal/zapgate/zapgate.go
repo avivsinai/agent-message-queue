@@ -166,6 +166,9 @@ type Handle struct {
 // Root returns the root this handle admitted.
 func (h *Handle) Root() string { return h.root }
 
+// Released reports whether this handle can no longer authorize nested work.
+func (h *Handle) Released() bool { return h == nil || h.released }
+
 // Env returns the env id from the marker, for cross-env ordering.
 func (h *Handle) Env() string { return h.env }
 

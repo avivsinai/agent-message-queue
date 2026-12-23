@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // SeatRemoveRequest removes one exited, undeclared tmux seat from a running
@@ -22,6 +23,7 @@ type SeatRemoveRequest struct {
 	Session           string
 	Handle            string
 	Root              *fsq.DeliveryRoot
+	Admission         *zapgate.Handle
 	LoadConfig        func() (ProjectConfig, error)
 	Backends          map[string]Backend
 	HostIdentity      string
@@ -309,7 +311,7 @@ func RemoveSeat(req SeatRemoveRequest) SeatReplaceResult {
 	}
 
 	// Acquire session lease and sorted handle locks for all bound handles.
-	lease, err := AcquireLease(req.Root, targetRev)
+	lease, err := AcquireLease(req.Root, targetRev, req.Admission)
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -752,7 +754,7 @@ func recoverRemoveSeatOp(req SeatRemoveRequest, journal LaunchJournal, r SeatRep
 
 func rollbackRemoveIntentUnderLease(req SeatRemoveRequest, tmuxBackend *TmuxBackend, journal LaunchJournal, oldPaneID string, expectedView tmuxSeatView, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := AcquireLease(req.Root, op.TargetRevision)
+	lease, err := AcquireLease(req.Root, op.TargetRevision, req.Admission)
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -812,7 +814,7 @@ func rollbackRemoveIntentUnderLease(req SeatRemoveRequest, tmuxBackend *TmuxBack
 
 func finalizeRemoveSeatUnderLease(req SeatRemoveRequest, tmuxBackend *TmuxBackend, journal LaunchJournal, cand BindingRecord, oldPaneID string, expectPublished bool, stopPlan StopSeatPlan, stopTargets []LayoutCloseTarget, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := AcquireLease(req.Root, op.TargetRevision)
+	lease, err := AcquireLease(req.Root, op.TargetRevision, req.Admission)
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -1169,6 +1171,7 @@ func preflightRemoveVacancyOrStop(req SeatRemoveRequest, baseline BindingRecord,
 		Session:           req.Session,
 		Handle:            req.Handle,
 		Root:              req.Root,
+		Admission:         req.Admission,
 		DryRun:            req.DryRun,
 		Stop:              req.Stop,
 		Wait:              req.Wait,

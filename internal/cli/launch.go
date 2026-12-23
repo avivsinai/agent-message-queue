@@ -211,6 +211,8 @@ func runLaunchEngine(args []string) error {
 		}
 		defer func() { admission.Release() }()
 	}
+	request.Admission = admission
+	request.AdmissionSource = func() *zapgate.Handle { return admission }
 	interactive := !common.JSON && launchIsTerminal()
 	request.Interactive = interactive
 	if interactive {

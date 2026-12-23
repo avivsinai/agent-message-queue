@@ -373,7 +373,7 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 	}
 
 	// Acquire session lease and sorted handle locks for all bound seats.
-	lease, err := acquireLeaseWithPreflight(req.Root, seatNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, seatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -496,6 +496,8 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 		Session:          req.Session,
 		AMQPath:          reloadedAMQ,
 		Root:             req.Root,
+		Admission:        req.admission(),
+		AdmissionSource:  req.AdmissionSource,
 		Config:           reloadedCfg,
 		Adapters:         req.Adapters,
 		ExecutionOptions: req.ExecutionOptions,
@@ -1160,7 +1162,7 @@ func verifyPathBIntentRollbackAdmissible(root *fsq.DeliveryRoot, op *SeatOpInten
 
 func rollbackPathBIntent(req SeatReplaceRequest, tmuxBackend *TmuxBackend, journal LaunchJournal, sessionID, sessionName, oldPaneID string, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -1226,7 +1228,7 @@ func rollbackPathBIntent(req SeatReplaceRequest, tmuxBackend *TmuxBackend, journ
 
 func promoteDiscoveredPathBJournal(req SeatReplaceRequest, journal LaunchJournal, newPaneID string, r *SeatReplaceResult) (LaunchJournal, bool) {
 	op := journal.SeatOp
-	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return LaunchJournal{}, false
@@ -1311,7 +1313,7 @@ func settleFailedPathBSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, jou
 		return r
 	}
 
-	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r

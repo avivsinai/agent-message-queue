@@ -565,7 +565,7 @@ func replaceRexSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplace
 	}
 
 	// Acquire session lease and sorted handle locks across all bound handles.
-	lease, err := acquireLeaseWithPreflight(req.Root, seatNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, seatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -687,6 +687,8 @@ func replaceRexSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplace
 		Session:          req.Session,
 		AMQPath:          reloadedAMQ,
 		Root:             req.Root,
+		Admission:        req.admission(),
+		AdmissionSource:  req.AdmissionSource,
 		Config:           reloadedCfg,
 		Adapters:         req.Adapters,
 		ExecutionOptions: req.ExecutionOptions,
@@ -1404,7 +1406,7 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 
 func rollbackRexIntentUnderLease(req SeatReplaceRequest, rexBackend *RexBackend, journal LaunchJournal, windowID string, boundBlocks, siblingBlocks []string, oldBlockID string, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -1451,7 +1453,7 @@ func rollbackRexIntentUnderLease(req SeatReplaceRequest, rexBackend *RexBackend,
 
 func enterRexSettlingAbsentFromMutated(req SeatReplaceRequest, rexBackend *RexBackend, journal LaunchJournal, disposition string, stopPlan StopSeatPlan, stopTargets []LayoutCloseTarget, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -1648,7 +1650,7 @@ func resumeRexSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal
 		return r
 	}
 
-	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -2004,7 +2006,7 @@ func removeRexSeat(req SeatRemoveRequest, binding BindingRecord, r SeatReplaceRe
 		return r
 	}
 
-	lease, err := AcquireLease(req.Root, targetRev)
+	lease, err := AcquireLease(req.Root, targetRev, req.Admission)
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -2417,7 +2419,7 @@ func recoverRemoveRexSeatOp(req SeatRemoveRequest, journal LaunchJournal, curBin
 
 func rollbackRemoveRexIntentUnderLease(req SeatRemoveRequest, rexBackend *RexBackend, journal LaunchJournal, windowID string, boundBlocks []string, oldBlockID string, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := AcquireLease(req.Root, op.TargetRevision)
+	lease, err := AcquireLease(req.Root, op.TargetRevision, req.Admission)
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -2472,7 +2474,7 @@ func rollbackRemoveRexIntentUnderLease(req SeatRemoveRequest, rexBackend *RexBac
 
 func finalizeRemoveRexSeatUnderLease(req SeatRemoveRequest, rexBackend *RexBackend, journal LaunchJournal, cand BindingRecord, windowID string, siblingBlocks []string, oldBlockID string, expectPublished bool, stopPlan StopSeatPlan, stopTargets []LayoutCloseTarget, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := AcquireLease(req.Root, op.TargetRevision)
+	lease, err := AcquireLease(req.Root, op.TargetRevision, req.Admission)
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
