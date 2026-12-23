@@ -160,15 +160,19 @@ func globalOptionTakesValue(arg string) bool {
 	return false
 }
 
-// These per-unit processes do not write portable queue state. Processes that
-// write it for their whole lifetime are deliberately not excluded: the writer
-// lease added after the first scan specification makes an older, unleased
-// copy an unresolved writer. Wake one-shot subcommands are not wake loops.
+// These per-unit processes either do not write portable queue state or admit
+// each portable write through the zap gate. Processes that write it for their
+// whole lifetime are deliberately not excluded: the writer lease added after
+// the first scan specification makes an older, unleased copy an unresolved
+// writer. Wake one-shot subcommands and other co-op subcommands are not loops.
 func longRunningWriter(executable, subcommand string, args []string) bool {
 	switch executable {
 	case "amq":
 		if subcommand == "monitor" {
 			return true
+		}
+		if subcommand == "coop" && len(args) == 2 && args[0] == "hook" {
+			return args[1] == "wait" || args[1] == "codex-wait"
 		}
 		return subcommand == "wake" && (len(args) == 0 || strings.HasPrefix(args[0], "-"))
 	case "amq-board":

@@ -79,9 +79,18 @@ type ReconcileRequest struct {
 	TrustStore                   *TrustStore
 	TrustAuthorityDigest         string
 	CheckSeatRuntime             func(ticket ExecutionTicket, state SeatRuntimeState) (string, error)
-	ConfirmTrust                 ConfirmTrustFunc
-	ConfirmRebind                ConfirmRebindFunc
-	Fresh                        bool
+	// CheckReplacementExecutable runs in the tmux recoverSeat directly before
+	// the attempt tickets are written; embedded Codex recovery is tmux-only, so
+	// only tmux calls it. It decides, from the
+	// provider, handle and planned argv, whether the program about to be
+	// dispatched can be proven to be the resumed provider. A nil hook allows
+	// the dispatch. An error becomes ErrResumeProofUnavailable, so no ticket,
+	// attempt or respawn happens. The launch layer never inspects the provider
+	// name; the hook owns any provider-specific rule.
+	CheckReplacementExecutable func(provider, handle string, plannedArgv []string) error
+	ConfirmTrust               ConfirmTrustFunc
+	ConfirmRebind              ConfirmRebindFunc
+	Fresh                      bool
 	// FreshReplaceHandle scopes declaration conflicts, not backend mutations,
 	// to this seat while building a fresh replacement plan for the whole project.
 	FreshReplaceHandle string
@@ -2494,7 +2503,7 @@ func adoptRestartedLayout(request ReconcileRequest, lease *Lease, bound Backend,
 		if reason, _ := rexStoredSeatRefusal(request, handle, binding.Profile, ticket); reason != "" {
 			problems = append(problems, fmt.Sprintf("seat %s: %s", handle, reason))
 		}
-		if !ResumeProven(ticket.Provider) {
+		if !ResumeProofSupported(ticket) {
 			problems = append(problems, fmt.Sprintf("seat %s: runtime conversation evidence unavailable for %s", handle, ticket.Provider))
 		}
 		if record, err := LoadConversation(request.Root, handle); err != nil || record.State != CaptureReady {

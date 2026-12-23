@@ -413,7 +413,9 @@ func TestGhosttyReconcileResumesExitedSeatInIdlePane(t *testing.T) {
 	}
 }
 
-// slm2: a bound Codex terminal remained after its process exited and launch reported it resumed.
+// Only tmux records the previous generation the Codex replacement proof
+// needs, so Ghostty must refuse embedded Codex recovery before any split or
+// terminal input.
 func TestGhosttyReconcileReportsExitedCodexSeat(t *testing.T) {
 	backend, fake := newFakeGhosttyBackend(t)
 	r := reconcileFixture(t, backend)
@@ -458,8 +460,8 @@ func TestGhosttyReconcileReportsExitedCodexSeat(t *testing.T) {
 	}
 	for _, op := range fake.ops()[beforeOps:] {
 		switch op[0] {
-		case "input-text", "send-key-enter", "send-control-c":
-			t.Fatalf("exited Codex seat received input: %v", op)
+		case "input-text", "send-key-enter", "send-control-c", "new-terminal":
+			t.Fatalf("exited Codex seat received input or a split: %v", op)
 		}
 	}
 }
@@ -778,6 +780,9 @@ func (f *ghosttyRecoveryFixture) markSeatProcessExited(t *testing.T, handle stri
 	}
 	// A reused PID with a different process start proves the previous holder exited.
 	ticket.GhosttySeat.Holder.ProcessStart = "previous process start"
+	if ticket.ProviderProcess != nil {
+		ticket.ProviderProcess.ProcessStart = "previous process start"
+	}
 	if err = WriteExecutionTicket(f.request.Root, l, ticket); err != nil {
 		t.Fatal(err)
 	}

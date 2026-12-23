@@ -34,8 +34,9 @@ type RolloutLine struct {
 	TurnID string
 	// RootTurnID is the root attribution of a task_started turn.
 	RootTurnID string
-	// SessionID is the thread ID on a session_meta line.
+	// SessionID is the thread ID on a session_meta line; Cwd its working directory.
 	SessionID string
+	Cwd       string
 	// Trigger is what started a task_started turn (turn_attribution).
 	Trigger string
 	// Error is set on a task_complete that carries an error.
@@ -89,6 +90,7 @@ func ParseRolloutLine(line string) (RolloutLine, bool) {
 			} `json:"turn_attribution"`
 			Error            json.RawMessage `json:"error"`
 			LastAgentMessage *string         `json:"last_agent_message"`
+			Cwd              string          `json:"cwd"`
 			HistoryMode      string          `json:"history_mode"`
 			Source           json.RawMessage `json:"source"`
 			ThreadSource     string          `json:"thread_source"`
@@ -109,7 +111,7 @@ func ParseRolloutLine(line string) (RolloutLine, bool) {
 		return RolloutLine{}, false
 	}
 	p := raw.Payload
-	l := RolloutLine{Type: raw.Type, TurnID: p.TurnID, SessionID: p.ID}
+	l := RolloutLine{Type: raw.Type, TurnID: p.TurnID, SessionID: p.ID, Cwd: p.Cwd}
 	if ts, err := time.Parse(time.RFC3339Nano, raw.Timestamp); err == nil {
 		l.TS = ts.UnixMilli()
 	}
@@ -235,6 +237,11 @@ func rolloutMeta(path string) (RolloutLine, bool) {
 	return l, ok && l.Type == "session_meta"
 }
 
+// RolloutMetadata reads one rollout's session metadata without following a symlink.
+func RolloutMetadata(path string) (RolloutLine, bool) {
+	return rolloutMeta(path)
+}
+
 // HolderRollout is the rollout file that the Codex process holder keeps
 // open for appending (the rollout recorder holds its thread's file open), of
 // the thread the user started in it: a regular file named as a rollout in a
@@ -255,6 +262,10 @@ func HolderRollout(holder launch.HolderIdentity) string {
 	if err != nil || !proven() {
 		return ""
 	}
+	return holderRolloutPath(paths)
+}
+
+func holderRolloutPath(paths []string) string {
 	found := ""
 	for _, path := range paths {
 		n, ok := parseRolloutName(filepath.Base(path))
@@ -271,6 +282,46 @@ func HolderRollout(holder launch.HolderIdentity) string {
 		found = path
 	}
 	return found
+}
+
+// HolderRolloutAndLock proves one live provider's open rollout and writer lock.
+// Linux also ties the lock's kernel owner to holder.PID. Darwin requires the
+// lock in the provider's open files because F_GETLK does not expose its owner.
+func HolderRolloutAndLock(holder launch.HolderIdentity, lockPath string) (string, error) {
+	proven := func() bool {
+		state, _ := launch.InspectHolder(holder)
+		return holder.ProcessStart != "" && state == launch.LeaseValid
+	}
+	if !proven() || lockPath == "" {
+		return "", errors.New("codex provider process is not live")
+	}
+	paths, err := openFilePaths(holder.PID)
+	if err != nil || !proven() {
+		return "", errors.New("codex provider open files are unavailable")
+	}
+	rollout := holderRolloutPath(paths)
+	if rollout == "" {
+		return "", errors.New("codex provider does not hold exactly one user rollout")
+	}
+	lockOpen := false
+	for _, path := range paths {
+		if filepath.Clean(path) == filepath.Clean(lockPath) {
+			lockOpen = true
+			break
+		}
+	}
+	if !lockOpen {
+		return "", errors.New("codex provider does not hold the thread writer-lock file open")
+	}
+	held, err := holderLockHeld(lockPath, holder)
+	if err != nil || !held || !proven() {
+		return "", errors.New("codex provider does not hold the thread writer lock")
+	}
+	held, err = holderLockHeld(lockPath, holder)
+	if err != nil || !held || !proven() {
+		return "", errors.New("codex provider writer lock changed during confirmation")
+	}
+	return rollout, nil
 }
 
 // rolloutName is a parsed rollout file name:

@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 )
 
 func embeddedCodexExecutionProven(ticket ExecutionTicket) bool {
@@ -53,9 +54,40 @@ type SeatRuntimeState int
 
 // ResumeProven reports whether a running provider confirms which saved
 // conversation it resumed. Seat recovery replaces a seat only with that proof.
-// Temporary limit: Codex and agy lack that proof today; a later change adds it.
+// Codex uses rollout and writer-lock proof through ResumeProofSupported.
+// agy has no exited-seat conversation proof.
 func ResumeProven(provider string) bool {
 	return provider == ClaudeProvider || provider == PiProvider
+}
+
+// ErrResumeProofUnavailable marks a failed provider-specific resume proof.
+var ErrResumeProofUnavailable = errors.New("resume proof unavailable")
+
+// ResumeProofSupported admits a ticket to backend-specific runtime proof.
+// Embedded Codex uses rollout and lock proof; daemon capture remains refused.
+// The Codex replacement proof needs the previous seat generation, which only
+// the tmux backend records in RecoveryAttempt, so Codex resume is supported on
+// tmux alone; Rex and Ghostty refuse it with a typed reason before any pane
+// changes.
+func ResumeProofSupported(ticket ExecutionTicket) bool {
+	if ResumeProven(ticket.Provider) {
+		return true
+	}
+	if ticket.Backend != LauncherTMux {
+		return false
+	}
+	// A launch that stopped after writing the attempt ticket but before
+	// respawn-pane leaves a pending ticket with no provider process. An
+	// ordinary (not FreshReplace) RecoveryAttempt is itself the evidence: it
+	// is written only after the previous execution passed the proof, and
+	// inspectSeat already matched the dead pane to attempt.Previous. Accept it
+	// so the retry resumes instead of refusing. Production never writes
+	// PriorTicket on these attempts (ExecutionTicket.Validate rejects it).
+	if ticket.Provider == CodexProvider && ticket.ProviderProcess == nil && ticket.RecoveryAttempt != nil && !ticket.RecoveryAttempt.FreshReplace &&
+		ticket.Mode == AdapterModeCapture && ticket.Wrapper == nil && !ticket.PreSpawnAcquire {
+		return true
+	}
+	return embeddedCodexExecutionProven(ticket)
 }
 
 func seatReplaceRecoveryRemedy(session, handle string) string {
@@ -71,7 +103,7 @@ func seatReplaceRecoveryRemedies(session string, handles []string) string {
 }
 
 func refuseUnprovenSeatRecovery(ticket ExecutionTicket, session string) error {
-	if ResumeProven(ticket.Provider) {
+	if ResumeProofSupported(ticket) {
 		return nil
 	}
 	detail := fmt.Sprintf("runtime conversation evidence unavailable for %s", ticket.Provider)
@@ -199,10 +231,13 @@ func (b *TmuxBackend) inspectSeat(r ReconcileRequest, binding BindingRecord, age
 	holderState, _ := InspectHolder(anchor.Exec)
 	if v.dead {
 		waitingCapture := t.Handle != replacement && t.ConversationID == "" && ticketNamesConversation(t, record)
-		if t.RecoveryAttempt == nil && t.State != ExecutionAcknowledged && !waitingCapture {
+		// The seat is dead, so durable spawn evidence suffices: an embedded
+		// Codex that stays spawn_attempted is proven by its recorded provider
+		// process, without requiring a live image that has left AMQ.
+		if t.RecoveryAttempt == nil && !executionProviderReadyForState(t, v.dead) && !waitingCapture {
 			return seat, fmt.Errorf("previous exec did not acknowledge the saved session")
 		}
-		if t.RecoveryAttempt != nil && v.generation == t.LaunchNonce && t.State != ExecutionAcknowledged {
+		if t.RecoveryAttempt != nil && v.generation == t.LaunchNonce && !executionProviderReadyForState(t, v.dead) {
 			return seat, fmt.Errorf("replacement exited without acknowledging its conversation")
 		}
 		if holderState != LeaseStale {
@@ -240,7 +275,10 @@ func ticketNamesConversation(t ExecutionTicket, r ConversationRecord) bool {
 	if t.ConversationID != "" {
 		return t.ConversationID == r.Identity.ID
 	}
-	if t.Mode != AdapterModeCapture || t.PreSpawnAcquire || t.State != ExecutionSpawnAttempted ||
+	// Embedded Codex stays spawn_attempted; daemon Codex is PreSpawnAcquire,
+	// which the next line rejects, so only spawn_attempted reaches the check.
+	captureState := t.State == ExecutionSpawnAttempted
+	if t.Mode != AdapterModeCapture || t.PreSpawnAcquire || !captureState ||
 		t.LaunchNonce != r.LaunchNonce || t.ProviderProcess == nil {
 		return false
 	}
@@ -254,6 +292,9 @@ func ticketNamesConversation(t ExecutionTicket, r ConversationRecord) bool {
 	}
 	if (t.Backend == "" || t.Backend == LauncherRex) && t.RexSeat != nil && t.RexSeat.Holder != nil {
 		return sameProcessHolder(*t.RexSeat.Holder, *t.ProviderProcess)
+	}
+	if (t.Backend == "" || t.Backend == LauncherGhostty) && t.GhosttySeat != nil && t.GhosttySeat.Holder != nil {
+		return sameProcessHolder(*t.GhosttySeat.Holder, *t.ProviderProcess)
 	}
 	return false
 }
@@ -513,6 +554,11 @@ func (b *TmuxBackend) recoverNextSeat(r ReconcileRequest, agents []plannedAgent,
 	return b.recoverBoundSeat(r, lease, agents, panes, binding, handle, result)
 }
 
+func codexRecoveryUsesAnotherHome(err error) bool {
+	var mismatch *harnessidentity.CodexHomeMismatchError
+	return errors.As(err, &mismatch)
+}
+
 func (b *TmuxBackend) recoverBoundSeat(r ReconcileRequest, lease *Lease, agents []plannedAgent, panes map[string]string, binding BindingRecord, handle string, result *ReconcileResult) error {
 	var target retainedSeat
 	for _, a := range agents {
@@ -521,7 +567,8 @@ func (b *TmuxBackend) recoverBoundSeat(r ReconcileRequest, lease *Lease, agents 
 		}
 		seat, err := b.inspectSeat(r, binding, a, panes[handle], handle)
 		if err != nil {
-			if seat.ticket.Handle != "" && seat.ticket.RecoveryAttempt == nil && !ResumeProven(seat.ticket.Provider) {
+			if seat.ticket.Handle != "" && seat.ticket.RecoveryAttempt == nil &&
+				(errors.Is(err, ErrResumeProofUnavailable) && !codexRecoveryUsesAnotherHome(err) || !ResumeProofSupported(seat.ticket)) {
 				result.Remedy = seatReplaceRecoveryRemedy(r.Session, seat.ticket.Handle)
 			}
 			if seat.ticket.RecoveryAttempt != nil {
@@ -551,10 +598,13 @@ func (b *TmuxBackend) recoverBoundSeat(r ReconcileRequest, lease *Lease, agents 
 		if errors.As(err, &refusal) {
 			return err
 		}
+		if errors.Is(err, ErrResumeProofUnavailable) && !codexRecoveryUsesAnotherHome(err) {
+			result.Remedy = seatReplaceRecoveryRemedy(r.Session, handle)
+		}
 		return seatRefusal(handle, err.Error(), nil)
 	}
 	row := &result.Agents[target.agent.index]
-	row.RecoveredPane, row.ResumedID, row.ConversationDisposition, row.Reason = target.view.pane, target.ticket.ConversationID, DispositionResumed, "recovered"
+	row.RecoveredPane, row.ResumedID, row.ConversationDisposition, row.Reason = target.view.pane, target.agent.record.Identity.ID, DispositionResumed, "recovered"
 	return nil
 }
 
@@ -592,6 +642,11 @@ func (b *TmuxBackend) recoverSeat(r ReconcileRequest, lease *Lease, agents []pla
 		// prior command unexecuted. Recheck the fleet and replace the old attempt.
 		anchor := s.anchor()
 		attempt := &TmuxSeatAttempt{PreviousGeneration: v.generation, Previous: *anchor, ExitedAt: v.deadTime, Authority: authority, NeighborSeats: neighbors}
+		if r.CheckReplacementExecutable != nil {
+			if err := r.CheckReplacementExecutable(t.Provider, t.Handle, plan.Argv); err != nil {
+				return fmt.Errorf("%w: %s", ErrResumeProofUnavailable, err.Error())
+			}
+		}
 		if err := writeTicketsForAttempt(r, lease, []plannedAgent{s.agent}, r.AMQPath, LauncherTMux, binding.Profile, attempt); err != nil {
 			return err
 		}
@@ -615,7 +670,7 @@ func (b *TmuxBackend) recoverSeat(r ReconcileRequest, lease *Lease, agents []pla
 	waitRequest.Context = ctx
 	for {
 		live, err := b.inspectSeat(waitRequest, binding, s.agent, v.pane, t.Handle)
-		if err == nil && live.ticket.TmuxPane != nil && live.ticket.State == ExecutionAcknowledged && live.view.generation == plan.LaunchNonce {
+		if err == nil && live.ticket.TmuxPane != nil && executionProviderReadyForState(live.ticket, live.view.dead) && live.view.generation == plan.LaunchNonce {
 			break
 		}
 		if sleepContext(ctx, backendHealthPoll) != nil {
@@ -650,7 +705,7 @@ func (b *TmuxBackend) finishSeat(r ReconcileRequest, lease *Lease, binding Bindi
 		return err
 	}
 	completed := self.ticket
-	if self.view.generation != lease.LaunchNonce() || completed.State != ExecutionAcknowledged {
+	if self.view.generation != lease.LaunchNonce() || !executionProviderReadyForState(completed, self.view.dead) {
 		return errors.New("replacement generation is unconfirmed")
 	}
 	attempt := completed.RecoveryAttempt
