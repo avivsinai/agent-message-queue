@@ -245,8 +245,8 @@ question to `user` without `context.decision` prints a one-line warning on
 stderr. A question labeled `owner-audit` with `context.owner_audit` already has
 its own review buttons, so it does not print this warning. The warning names
 `--context @decision.json` and the 2-to-6-option limit. It does not change
-delivery, the stored message, JSON output, or the exit code. Readers accept an optional `effect: "allow"` or
-`effect: "deny"` from this release. Writers do not emit it yet; a later
+delivery, the stored message, JSON output, or the exit code. Readers accept an
+optional `effect: "allow"` or `effect: "deny"` from this release. Writers do not emit it yet; a later
 change turns the writer on after deployed readers accept it. The board uses
 a received effect, not the visible label, to decide whether hiding the page
 may flush a held answer. An allow hold flushes once with `keepalive`; a
