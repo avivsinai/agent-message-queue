@@ -274,9 +274,15 @@ func (n *dailyDigestNotifier) after(ctx context.Context, cfg board.Config, repor
 	}
 }
 
-func validateDailyDigestRecipients(cfg board.Config, recipients []string, observer string) error {
-	if cfg.DailyDigest != "" && observer == "" && len(recipients) == 0 {
+func validateDailyDigestRecipients(cfg board.Config, recipients []string, observer, observerSession string) error {
+	if cfg.DailyDigest == "" || len(recipients) > 0 {
+		return nil
+	}
+	if observer == "" {
 		return errors.New("daily_digest requires --as; without --notify it uses the unique published coordinator")
+	}
+	if observerSession == "" {
+		return errors.New("daily digest inferred routing needs a named observer session: run with --session <name> where the observer is registered, or pass --notify <handle> registered in the base session")
 	}
 	return nil
 }

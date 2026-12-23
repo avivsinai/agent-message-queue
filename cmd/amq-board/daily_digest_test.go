@@ -176,6 +176,7 @@ func TestDailyDigestRealSendDedupesAcrossRestart(t *testing.T) {
 func TestDailyDigestInfersCoordinatorAcrossSessions(t *testing.T) {
 	n, now, log := newDailyDigestTestNotifier(t, "source")
 	n.recipients = nil
+	n.env.Now = func() time.Time { return *now }
 	runner := n.env.Run.(execRunner)
 	hub := filepath.Join(n.store.BaseRoot, "operations")
 	cmd := exec.Command(runner.amqExe, "session", "create", "operations", "--root", n.store.BaseRoot)
@@ -218,7 +219,8 @@ func TestDailyDigestInfersCoordinatorAcrossSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	*now = time.Now().UTC()
+	current := time.Now().UTC()
+	*now = time.Date(current.Year(), current.Month(), current.Day(), 12, 0, 0, 0, time.UTC)
 	published, err := n.store.CommitState(t.Context(), board.Acquisition{ProjectID: initial.ProjectID, Input: board.Input{Now: n.env.Now(), Results: []board.NamedResult{
 		{Name: "amq", Result: board.Result{Status: board.StatusOK, ObservedAt: n.env.Now(), AMQ: &board.AMQContext{Sessions: []board.SessionInfo{{Name: "source"}, {Name: "operations"}}}, Roster: []board.RosterEntry{{Session: "operations", Handle: "dispatch", Role: "coordinator", ValidHandle: true}}}},
 		{Name: "amq-history", Result: board.Result{Status: board.StatusOK, ObservedAt: n.env.Now()}},
@@ -237,7 +239,7 @@ func TestDailyDigestInfersCoordinatorAcrossSessions(t *testing.T) {
 	runner.amqEnv = append(runner.amqEnv, "AM_ROOT="+digestOutboxRoot(n), "AM_ROOT_ID="+sourceID,
 		"AM_BASE_ROOT="+n.store.BaseRoot, "AM_BASE_ROOT_ID="+baseID, "AM_SESSION=source", "AM_ME=observer")
 	n.env.Run = runner
-	cfg := board.Config{DailyDigest: "06:30"}
+	cfg := board.Config{DailyDigest: "00:00"}
 	report := board.NotifyReport{Evaluated: true, State: published, Problems: []board.Problem{{Kind: board.ProblemPromiseOverdue, Text: "PROMISE OVERDUE demo-1 promise 1 due 06:00"}}}
 	n.after(t.Context(), cfg, report)
 	entries := digestOutbox(t, n)
@@ -391,7 +393,7 @@ func TestDailyDigestConfigAndLocalTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, _ := loadConfigFiles(dir, "")
-	if cfg.Board.DailyDigest != "06:30" || validateDailyDigestRecipients(cfg.Board, nil, "") == nil || validateDailyDigestRecipients(cfg.Board, []string{"lead"}, "observer") != nil || validateDailyDigestRecipients(cfg.Board, nil, "observer") != nil {
+	if cfg.Board.DailyDigest != "06:30" || validateDailyDigestRecipients(cfg.Board, nil, "", "source") == nil || validateDailyDigestRecipients(cfg.Board, []string{"lead"}, "observer", "") != nil || validateDailyDigestRecipients(cfg.Board, nil, "observer", "source") != nil || validateDailyDigestRecipients(cfg.Board, nil, "observer", "") == nil {
 		t.Fatalf("daily digest config/recipient validation = %+v", cfg.Board)
 	}
 	if err := os.WriteFile(path, []byte(`{"daily_digest":"25:00"}`), 0o600); err != nil {
