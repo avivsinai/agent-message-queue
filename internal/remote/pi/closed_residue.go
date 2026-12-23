@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,7 +47,7 @@ func InspectClosedResidue(root *fsq.DeliveryRoot, handle string) error {
 			continue
 		}
 		name := entry.Name()
-		if name != "bridge.liveness" && name != "pending.md" {
+		if name != "bridge.liveness" && name != "pending.md" && !validRetainedTempName(name, stopped) {
 			if pid, ok := strings.CutPrefix(name, "granted-guard."); !ok || !strings.HasSuffix(pid, ".json") || strings.TrimSuffix(pid, ".json") == "" {
 				return fmt.Errorf("unexpected pi bridge file %s", name)
 			}
@@ -65,8 +66,12 @@ func InspectClosedResidue(root *fsq.DeliveryRoot, handle string) error {
 		}
 		for _, entry := range names {
 			name := entry.Name()
+			pathName := name
 			switch sub {
 			case "requests":
+				if stopped && fsq.IsCreateNewTempName(name) {
+					break
+				}
 				ref, ok := strings.CutSuffix(name, ".json")
 				if !ok {
 					return errors.New("unexpected request file " + name)
@@ -75,6 +80,9 @@ func InspectClosedResidue(root *fsq.DeliveryRoot, handle string) error {
 					return fmt.Errorf("requests/%s: %w", name, err)
 				}
 			case "receipts":
+				if stopped && fsq.IsCreateNewTempName(name) {
+					break
+				}
 				ref, ok := strings.CutSuffix(name, ".json")
 				if !ok {
 					return fmt.Errorf("unexpected receipts file %s", name)
@@ -82,7 +90,13 @@ func InspectClosedResidue(root *fsq.DeliveryRoot, handle string) error {
 				if err := inspectRetainedReceipt(root, dir, ref); err != nil {
 					return fmt.Errorf("receipts/%s: %w", name, err)
 				}
+				if err := inspectRetainedRequest(root, dir, ref); err != nil {
+					return fmt.Errorf("orphan receipt %s: %w", name, err)
+				}
 			case "events":
+				if stopped && fsq.IsCreateNewTempName(name) {
+					break
+				}
 				if !validExchangeFilename(sub, name) {
 					return fmt.Errorf("unexpected events file %s", name)
 				}
@@ -90,6 +104,9 @@ func InspectClosedResidue(root *fsq.DeliveryRoot, handle string) error {
 					return fmt.Errorf("events/%s: %w", name, err)
 				}
 			case "cancels":
+				if validRetainedTempName(name, stopped) || stopped && fsq.IsCreateNewTempName(name) {
+					break
+				}
 				if !validExchangeFilename(sub, name) {
 					return fmt.Errorf("unexpected cancels file %s", name)
 				}
@@ -104,16 +121,17 @@ func InspectClosedResidue(root *fsq.DeliveryRoot, handle string) error {
 					return errors.New("cancel has an invalid timestamp")
 				}
 			case "doorbell":
-				if !validDoorbellFilename(name) {
+				if !validDoorbellFilename(name) && !validRetainedDoorbellTemp(name, stopped) {
 					return fmt.Errorf("unexpected doorbell file %s", name)
 				}
 			case "activity":
+				name = strings.TrimSuffix(name, ".tmp")
 				session, ok := strings.CutSuffix(name, ".jsonl")
-				if !ok || !harness.ValidPiSessionID(session) {
+				if !ok || !harness.ValidPiSessionID(session) || strings.HasSuffix(entry.Name(), ".tmp") && !stopped {
 					return fmt.Errorf("invalid activity filename %s", name)
 				}
 			}
-			if err := checkRetainedRegular(root, filepath.Join(dir, sub, name)); err != nil {
+			if err := checkRetainedRegular(root, filepath.Join(dir, sub, pathName)); err != nil {
 				return err
 			}
 		}
@@ -208,6 +226,46 @@ func inspectRetainedNestedFiles(root *fsq.DeliveryRoot, dir, generation string, 
 	return nil
 }
 
+func validRetainedTempName(name string, stopped bool) bool {
+	if !stopped {
+		return false
+	}
+	rest, ok := strings.CutPrefix(name, ".tmp-")
+	if !ok {
+		return false
+	}
+	pid, uuid, ok := strings.Cut(rest, "-")
+	if !ok {
+		return false
+	}
+	n, err := strconv.Atoi(pid)
+	return err == nil && n > 0 && validUUID(uuid)
+}
+
+func validUUID(value string) bool {
+	if len(value) != 36 || strings.Count(value, "-") != 4 {
+		return false
+	}
+	for i, char := range value {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if char != '-' {
+				return false
+			}
+		} else if !strings.ContainsRune("0123456789abcdefABCDEF", char) {
+			return false
+		}
+	}
+	return true
+}
+
+func validRetainedDoorbellTemp(name string, stopped bool) bool {
+	if !stopped || !strings.HasSuffix(name, ".turn.json.tmp") {
+		return false
+	}
+	attempt := strings.TrimSuffix(strings.TrimPrefix(name, "."), ".turn.json.tmp")
+	return validDoorbellFilename(attempt + ".turn.json")
+}
+
 func validExchangeFilename(sub, name string) bool {
 	var ref string
 	var ok bool
@@ -284,20 +342,24 @@ func retainedBridgeStopped(root *fsq.DeliveryRoot, dir string) (bool, error) {
 		return false, err
 	}
 	if age := time.Since(info.ModTime()); age < heartbeatMaxAge || age < 0 {
-		return false, errors.New("bridge liveness is not yet stale")
+		return false, errors.New("bridge liveness is not yet stale; start the seat again, then close it")
 	}
 	var record livenessRecord
 	if err := readRetainedJSON(root, path, &record); err != nil {
 		return false, err
 	}
-	if record.Protocol != ProtocolV1 || !record.Live || record.PID <= 0 {
-		return false, errors.New("invalid liveness record")
+	reportedAt, err := time.Parse(time.RFC3339Nano, record.At)
+	if record.Protocol != ProtocolV1 || !record.Live || record.PID <= 0 || err != nil {
+		return false, errors.New("invalid liveness record; start the seat again, then close it")
+	}
+	if time.Since(reportedAt) < heartbeatMaxAge || time.Now().Before(reportedAt) {
+		return false, errors.New("bridge heartbeat is not yet stale; start the seat again, then close it")
 	}
 	holder, err := launch.HolderOf(record.PID)
 	if err == nil && record.ProcessStart != "" && holder.ProcessStart != "" && record.ProcessStart != holder.ProcessStart {
 		return true, nil
 	}
-	state, why := launch.InspectHolder(launch.HolderIdentity{PID: record.PID, ProcessStart: record.ProcessStart})
+	state, why := launch.InspectHolder(launch.LocalHolder(record.PID, record.ProcessStart, ""))
 	if state != launch.LeaseStale {
 		return false, fmt.Errorf("pi bridge process is not proven stopped: %s", why)
 	}
@@ -376,7 +438,7 @@ func inspectRetainedRequest(root *fsq.DeliveryRoot, dir, ref string) error {
 			if shutdown && event.Event == "completed" && (event.Kind != "shutdown" || event.SessionGeneration != generation) {
 				return errors.New("shutdown terminal event does not match its request")
 			}
-			if event.Event == "refused" && !shutdown {
+			if event.Event == "refused" {
 				return nil
 			}
 			if err := inspectRetainedReceipt(root, dir, ref); err != nil {

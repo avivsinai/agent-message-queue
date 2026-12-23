@@ -3,6 +3,7 @@ package launch
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -169,25 +170,72 @@ func inspectClosedLaunchFiles(root *fsq.DeliveryRoot) error {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+		if entry.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("unexpected launch residue %s/%s", bindingDirectory, name)
+		}
+		if entry.IsDir() {
+			switch name {
+			case filepath.Base(conversationDir), filepath.Base(executionDirectory), handleLockDir, "evidence":
+			default:
+				return fmt.Errorf("unexpected launch directory %s/%s", bindingDirectory, name)
+			}
 			continue
 		}
 		switch name {
-		case lastCloseFilename, leaseFilename, "lease.lock", "declared.json", "native-adoption.lock":
+		case lastCloseFilename, leaseFilename, "lease.lock", "native-adoption.lock":
+		case declaredFactFilename:
+			return checkDeclaredFact(root)
 		default:
-			if session, ok := strings.CutSuffix(strings.TrimPrefix(name, "declared-"), ".json"); !ok || len(session) != 24 || strings.Trim(session, "0123456789abcdef") != "" {
+			if session, ok := strings.CutSuffix(strings.TrimPrefix(name, "declared-"), ".json"); ok && len(session) == 24 && strings.Trim(session, "0123456789abcdef") == "" {
+				data, err := readRecordLimit(root, filepath.Join(bindingDirectory, name), maxDeclaredFactBytes)
+				if err != nil {
+					return err
+				}
+				var fact declaredFact
+				if err := decodeStrict(data, &fact); err != nil {
+					return err
+				}
+				if fact.Version != declaredFactVersion || fsq.ValidateHandle(fact.Team) != nil {
+					return fmt.Errorf("declared team reservation %s is invalid", session)
+				}
+				return CheckDeclaredReservation(root, fact.Team)
+			}
+			hash, ok := strings.CutSuffix(strings.TrimPrefix(name, "create-"), ".lock")
+			if !ok || len(hash) != 24 || strings.Trim(hash, "0123456789abcdef") != "" {
 				return fmt.Errorf("unexpected launch residue %s/%s", bindingDirectory, name)
 			}
-		}
-		if name == leaseFilename || name == "native-adoption.lock" {
-			file, _, err := root.OpenRegularNoFollow(filepath.Join(bindingDirectory, name))
-			if err != nil {
-				return err
+			if err := emptyRetainedFile(root, filepath.Join(bindingDirectory, name)); err != nil {
+				return fmt.Errorf("session creation lock %s: %w", name, err)
 			}
-			if err := file.Close(); err != nil {
-				return err
-			}
+			continue
 		}
+		if _, err := root.Lstat(filepath.Join(bindingDirectory, name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func readRecordLimit(root *fsq.DeliveryRoot, path string, limit int64) ([]byte, error) {
+	file, info, err := root.OpenRegularNoFollow(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	if info.Mode().Perm() != 0o600 || info.Size() > limit || !fsq.SingleLink(info) {
+		return nil, errors.New("invalid retained record size, links or permissions")
+	}
+	return io.ReadAll(io.LimitReader(file, limit+1))
+}
+
+func emptyRetainedFile(root *fsq.DeliveryRoot, path string) error {
+	file, info, err := root.OpenRegularNoFollow(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	if info.Size() != 0 || !fsq.SingleLink(info) {
+		return errors.New("retained lock is not an empty single-link regular file")
 	}
 	return nil
 }

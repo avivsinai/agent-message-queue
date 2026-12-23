@@ -158,7 +158,10 @@ func familyManifest(b *fsq.DeliveryRoot, m zapgate.Marker, empty bool) (*zapstat
 						return err
 					}
 					defer func() { _ = session.Close() }()
-					return launch.InspectClosedResidue(session)
+					if err := launch.InspectClosedResidue(session); err != nil {
+						return unsettled(rel + " (start the seat again, then run amq launch close --session " + top + "; " + err.Error() + ")")
+					}
+					return nil
 				}
 				if err := launch.InspectClosedResidue(b); err != nil {
 					return unsettled(rel + " (run amq launch close; " + err.Error() + ")")
@@ -176,7 +179,14 @@ func familyManifest(b *fsq.DeliveryRoot, m zapgate.Marker, empty bool) (*zapstat
 					}
 					defer func() { _ = session.Close() }()
 				}
-				return remotepi.InspectClosedResidue(session, p[1])
+				if err := remotepi.InspectClosedResidue(session, p[1]); err != nil {
+					remedy := "start the seat again, wait for its Pi bridge to settle, then run amq launch close"
+					if key != "base" {
+						remedy += " --session " + top
+					}
+					return unsettled(rel + " (" + remedy + "; " + err.Error() + ")")
+				}
+				return nil
 			}
 			return nil
 		}
@@ -292,16 +302,8 @@ func queueDir(name string, mail map[string]bool) error {
 }
 
 func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
-	// Session creation leaves an empty, host-local advisory lock.
-	if hash, ok := strings.CutPrefix(name, "meta/launch/create-"); ok {
-		if hash, ok = strings.CutSuffix(hash, ".lock"); ok && len(hash) == 24 && strings.Trim(hash, "0123456789abcdef") == "" {
-			data, err := readRecord(b, rel)
-			if err != nil || len(data) != 0 {
-				return true, unsettled(rel)
-			}
-			return true, nil
-		}
-	}
+	// The directory-level launch inspector owns the complete closed set,
+	// including empty session-creation locks. No generic launch file bypasses it.
 	switch name {
 	case displayid.SidecarPath:
 		if rel != name {
