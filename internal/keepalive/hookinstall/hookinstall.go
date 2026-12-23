@@ -373,7 +373,7 @@ func Install(opts Options) (Result, error) {
 // uninstallSpec matches every AMQ-owned SessionStart entry for both the
 // removal edit and the dry-run scan.
 func uninstallSpec() hookfile.Spec {
-	return hookfile.Spec{Event: "SessionStart", Marker: amqOwnedCommandPrefix, Match: isAMQOwnedCommand}
+	return hookfile.Spec{Event: "SessionStart", Marker: amqOwnedCommandPrefix, Match: isAMQOwnedCommand, RemoveEmptyContainers: true}
 }
 
 // Uninstall removes every AMQ-owned SessionStart entry from the selected

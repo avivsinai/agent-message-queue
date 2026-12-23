@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 )
 
@@ -21,11 +22,11 @@ import (
 // position of every operator group stays the same (Codex keys a hook's
 // trust by that position). A missing event array or hooks object is
 // inserted first in its parent object. Uninstall removes exactly our group
-// plus its comma. Uninstall never removes a
-// container: formatting cannot prove who created an empty event array or
-// "hooks" object, so an operator's containers are preserved and ours may be
-// left behind empty, which a harness treats as no hooks. A file that
-// already had the event array round-trips byte for byte.
+// plus its comma. By default it preserves containers: formatting cannot prove
+// who created an empty event array or "hooks" object, so an operator's
+// containers are preserved and ours may be left behind empty, which a harness
+// treats as no hooks. An owner can opt into pruning those empty containers.
+// A file that already had the event array round-trips byte for byte.
 
 // jsonSpan is one container value in the raw bytes: open is the index of
 // its '{' or '[', close the index of the matching '}' or ']'.
@@ -301,12 +302,68 @@ func InsertEntry(raw []byte, spec Spec, entry []byte) ([]byte, error) {
 	}
 }
 
+// objectMember returns the byte range [start,end) of one direct member,
+// from its opening key quote through its value, without a separating comma.
+func objectMember(raw []byte, object jsonSpan, key string) ([2]int, error) {
+	seg := raw[object.open : object.close+1]
+	dec := json.NewDecoder(bytes.NewReader(seg))
+	dec.UseNumber()
+	if _, err := dec.Token(); err != nil { // '{'
+		return [2]int{}, err
+	}
+	for dec.More() {
+		k, err := dec.Token()
+		if err != nil {
+			return [2]int{}, err
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return [2]int{}, err
+		}
+		if k == key {
+			start := bytes.LastIndex(seg[:int(dec.InputOffset())-len(value)], []byte(strconv.Quote(key)))
+			if start < 0 {
+				return [2]int{}, errors.New("settings container key not found")
+			}
+			return [2]int{object.open + start, object.open + int(dec.InputOffset())}, nil
+		}
+	}
+	return [2]int{}, errors.New("settings container key not found")
+}
+
+// removeEmptyContainers removes an empty event array, and then an empty hooks
+// object, as complete key/value members. Formatting cannot distinguish an empty
+// container the operator had before install from one install created.
+func removeEmptyContainers(raw []byte, loc settingsLoc, event string) ([]byte, error) {
+	if loc.stop == nil || !loc.stop.empty {
+		return raw, nil
+	}
+	member, err := objectMember(raw, *loc.hooks, event)
+	if err != nil {
+		return nil, err
+	}
+	raw = cutItem(raw, member[0], member[1])
+	root, err := locateSettings(raw, event)
+	if err != nil {
+		return nil, err
+	}
+	if root.hooks != nil && root.hooks.empty {
+		member, err := objectMember(raw, root.root, "hooks")
+		if err != nil {
+			return nil, err
+		}
+		raw = cutItem(raw, member[0], member[1])
+	}
+	return raw, nil
+}
+
 // rawRemoveEntries removes every marked hook from the event chain by byte
 // surgery, one cut per pass: a matcher group whose hooks are all ours is
 // cut whole; in a group that also holds foreign hooks only our inner hook
 // is cut and the foreign hooks stay (a mixed group is never skipped, which
-// would report success with our hook still installed). Containers are never
-// removed (see the header). No marked hook -> nil,nil (no write).
+// would report success with our hook still installed). Containers are removed
+// only at the spec owner's request, and only after an owned hook was removed.
+// No marked hook -> nil,nil (no write).
 func rawRemoveEntries(raw []byte, spec Spec) ([]byte, error) {
 	removed := false
 	for {
@@ -328,6 +385,13 @@ func rawRemoveEntries(raw []byte, spec Spec) ([]byte, error) {
 	}
 	if !removed {
 		return nil, nil
+	}
+	if spec.RemoveEmptyContainers {
+		loc, err := locateSettings(raw, spec.Event)
+		if err != nil {
+			return nil, err
+		}
+		return removeEmptyContainers(raw, loc, spec.Event)
 	}
 	return raw, nil
 }
