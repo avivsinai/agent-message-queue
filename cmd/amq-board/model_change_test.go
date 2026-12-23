@@ -54,6 +54,9 @@ func modelChangeReplacementResult(q board.AnswerRequest, reason string) launch.S
 
 func newModelChangeFixture(t *testing.T, options ...func(*answerFixture)) *answerFixture {
 	t.Helper()
+	options = append([]func(*answerFixture){func(f *answerFixture) {
+		f.staticRouteValidation = true
+	}}, options...)
 	options = append(options, func(f *answerFixture) {
 		f.sourceRoster = []board.RosterEntry{
 			{Session: "source", Handle: "source-lead", Role: "lead", Model: "fast", ValidHandle: true},
@@ -76,6 +79,11 @@ func newModelChangeFixture(t *testing.T, options ...func(*answerFixture)) *answe
 		t.Fatal(err)
 	}
 	f.env = pinned
+	if f.staticRouteValidation {
+		runner := pinned.Run.(execRunner)
+		runner.amqValidate = func(context.Context) error { return nil }
+		f.env.Run = runner
+	}
 	amq := (source.AMQ{}).Read(t.Context(), f.env)
 	if amq.Status != board.StatusOK {
 		t.Fatal(amq.Detail)

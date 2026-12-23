@@ -562,6 +562,7 @@ func TestOwnerCoderRemovalConcurrentRequests(t *testing.T) {
 		{name: "different ids", different: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newModelChangeFixture(t)
 			id := modelChangeTestID("012301230123")
 			secondID := id
