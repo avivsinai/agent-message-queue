@@ -293,6 +293,10 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 		}
 	}
 
+	if hasPriorTicket && !verifySeatExecutionProcessStale(&priorTicket, req.Handle, req.Stop, &r) {
+		return r
+	}
+
 	// Build fresh plan + verify session-scoped declaration trust before acquiring mutation locks.
 	seatNonce, err := generateNonce()
 	if err != nil {

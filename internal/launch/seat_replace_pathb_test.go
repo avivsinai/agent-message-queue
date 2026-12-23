@@ -87,6 +87,52 @@ func newPathBSeatFixture(t *testing.T, recoverExited bool) *pathBSeatFixture {
 	return f
 }
 
+// koow: an absent pane does not prove that the execution-only Pi seat exited.
+func TestPathBReplaceChecksExecutionProcessAfterPaneExits(t *testing.T) {
+	f := newPathBSeatFixture(t, false)
+	ticket, err := LoadExecutionTicket(f.req.Root, "coder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := HolderIdentity{PID: f.siblingPID, ProcessStart: "sibling-start", BootID: f.holder.BootID, PIDNamespace: f.holder.PIDNamespace}
+	ticket.ExecutionProcess, ticket.TmuxPane = &live, nil
+	lease, err := AcquireLease(f.req.Root, ticket.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("coder"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeExecutionTicket(f.req.Root, lease, ticket, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReplaceSeat(f.req); got.ExitCode != 6 || got.Reason != "seat_live_or_unverified" || got.Target.StopState != "still_running" || len(f.created) != 0 {
+		t.Fatalf("replace of live execution process = %+v created=%v", got, f.created)
+	}
+
+	dead := HolderIdentity{PID: 2147483647, ProcessStart: "dead-start", BootID: f.holder.BootID, PIDNamespace: f.holder.PIDNamespace}
+	ticket.ExecutionProcess = &dead
+	lease, err = AcquireLease(f.req.Root, ticket.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("coder"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeExecutionTicket(f.req.Root, lease, ticket, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReplaceSeat(f.req); got.ExitCode != 0 || got.Outcome != "replaced" || len(f.created) != 1 {
+		t.Fatalf("replace after execution process exited = %+v created=%v", got, f.created)
+	}
+}
+
 func TestPathBReplaceSeatEmbeddedCodexConfirmsSpawn(t *testing.T) {
 	f := newPathBSeatFixture(t, false)
 	f.backend.healthTimeout = time.Millisecond
