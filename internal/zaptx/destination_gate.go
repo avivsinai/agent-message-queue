@@ -145,8 +145,7 @@ func activateDestinationLocked(c *fsq.DeliveryRoot, g zapgate.Gate, tx, grant st
 	return zapgate.ActivateLocked(c, g, grant)
 }
 
-// A terminal journal record makes earlier, interrupted offers disposable.
-// Sync even on retry after a prior removal whose sync failed.
+// Abort discards both complete and interrupted offers for this transaction.
 func removeAbortedOffers(c *fsq.DeliveryRoot, tx string) error {
 	if err := c.RemoveAllDirectChild("receive-" + tx); err != nil {
 		return err
@@ -154,6 +153,8 @@ func removeAbortedOffers(c *fsq.DeliveryRoot, tx string) error {
 	return removePartialOffers(c, tx)
 }
 
+// A terminal journal record makes earlier, interrupted offers disposable.
+// Sync even on retry after a prior removal whose sync failed.
 func removePartialOffers(c *fsq.DeliveryRoot, tx string) error {
 	entries, err := c.ReadDir(".")
 	if err != nil {

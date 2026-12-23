@@ -32,9 +32,6 @@ func TestRecoverDestinationAbortRemovesReceivedCopy(t *testing.T) {
 	if err := Append(root, tx, Record{Phase: "aborted", Reason: "operator"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := RecoverDestination(root, tx); err != nil {
-		t.Fatal(err)
-	}
 	received := filepath.Join(control, "receive-"+tx)
 	if err := os.MkdirAll(filepath.Join(received, "agents", "a"), 0700); err != nil {
 		t.Fatal(err)
