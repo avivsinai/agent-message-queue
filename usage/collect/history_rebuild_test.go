@@ -497,11 +497,15 @@ func TestHistoryReplacementDoesNotBlockDecoderRebuild(t *testing.T) {
 	if err := os.Chtimes(paths[0], changed, changed); err != nil {
 		t.Fatal(err)
 	}
-	counted := &historyRebuildLoadCounter{HistoryPersistence: history}
-	if _, err := collectHistoryPass(context.Background(), config, counted, decoder, clock, now); err != nil {
+	before, _, err := history.LoadRecord(paths[1])
+	if err != nil {
 		t.Fatal(err)
 	}
-	if counted.loads < 2 {
-		t.Fatalf("replacement blocked the guaranteed decoder rebuild: loaded %d records, want 2", counted.loads)
+	if _, err := collectHistoryPass(context.Background(), config, history, decoder, clock, now); err != nil {
+		t.Fatal(err)
+	}
+	after, found, err := history.LoadRecord(paths[1])
+	if err != nil || !found || after.Fingerprint != "new" || len(after.Rows) != len(before.Rows) {
+		t.Fatalf("replacement blocked the guaranteed decoder rebuild: found=%v before=%d rows after=%d rows fingerprint=%q err=%v", found, len(before.Rows), len(after.Rows), after.Fingerprint, err)
 	}
 }

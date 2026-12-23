@@ -975,7 +975,7 @@ func collectHistoryFile(file historyPath, previousFile edge.HistoryFile, store e
 	if protected {
 		// Header and boundary changes are visible only after opening. Once a
 		// protected rebuild has spent the budget, a later one waits for a pass.
-		if pass.rebuildStarted && pass.spent() {
+		if !rebuild && pass.rebuildStarted && pass.spent() {
 			return mode, nil, nil
 		}
 		pass.rebuildStarted = true
