@@ -68,14 +68,14 @@ func TestActivateReturnRemovesConsumedCopies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	returnBegin := Begin{Env: "demo", Role: Destination, SrcSlot: "b", DstSlot: "a", Peer: "peer", Epoch: 3, Predecessor: history.GrantHash, Nonce: strings.Repeat("5", 32)}
+	returnBegin := Begin{Env: "demo", Role: Destination, SrcSlot: "b", DstSlot: "a", Peer: "peer", Epoch: 2, Predecessor: history.GrantHash, Nonce: strings.Repeat("5", 32)}
 	returnHello := Hello{Proto: 1, Tx: returnTx, Env: returnBegin.Env, Role: Source, SrcSlot: returnBegin.SrcSlot, DstSlot: returnBegin.DstSlot, Epoch: returnBegin.Epoch, Predecessor: returnBegin.Predecessor, Nonce: returnBegin.Nonce}
 	if err := Start(root, returnBegin.Peer, returnHello, func(*fsq.DeliveryRoot) (Slot, History, error) {
-		return Slot{Env: returnBegin.Env, Local: first.local(), Remote: returnBegin.SrcSlot, Peer: returnBegin.Peer, Role: Destination}, History{Epoch: newer.Epoch, GrantHash: returnBegin.Predecessor}, nil
+		return Slot{Env: returnBegin.Env, Local: first.local(), Remote: returnBegin.SrcSlot, Peer: returnBegin.Peer, Role: Destination}, History{Epoch: first.Epoch, GrantHash: returnBegin.Predecessor}, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	plan := Plan{Version: PlanVersion, Tx: returnTx, Digest: strings.Repeat("e", 64), Nonce: strings.Repeat("6", 32), Epoch: 3, Entries: []PlanEntry{}, Worktrees: []PlanWorktree{}}
+	plan := Plan{Version: PlanVersion, Tx: returnTx, Digest: strings.Repeat("e", 64), Nonce: strings.Repeat("6", 32), Epoch: 2, Entries: []PlanEntry{}, Worktrees: []PlanWorktree{}}
 	raw, err := MarshalPlan(plan)
 	if err != nil {
 		t.Fatal(err)
