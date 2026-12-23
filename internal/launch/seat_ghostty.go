@@ -739,7 +739,18 @@ func proveGhosttySeatReplacement(ctx context.Context, req SeatReplaceRequest, gh
 	if tErr != nil || ticket.LaunchNonce != op.SeatNonce {
 		return false, false, "", nil
 	}
-	if ticket.State != ExecutionAcknowledged {
+	dead := false
+	if ticket.GhosttySeat != nil && ticket.GhosttySeat.Holder != nil {
+		if state, _ := InspectHolder(*ticket.GhosttySeat.Holder); state == LeaseStale {
+			dead = true
+		}
+	}
+	if !dead {
+		if cnt, cErr := ghosttyBackend.countLiveTerminals(ctx, []string{newTermID}); cErr == nil && cnt == 0 {
+			dead = true
+		}
+	}
+	if !executionProviderReadyForState(ticket, dead) {
 		if cnt, cErr := ghosttyBackend.countLiveTerminals(ctx, []string{newTermID}); cErr == nil && cnt == 0 {
 			return false, false, "seat_replace_exited_unconfirmed",
 				fmt.Errorf("replacement ghostty terminal %s vanished before acknowledgement (ticket=%s); rerun amq launch seat replace --session %s --handle %s to settle absent",
@@ -824,7 +835,7 @@ func finishGhosttySeatReplacement(req SeatReplaceRequest, ghosttyBackend *Ghostt
 			break
 		}
 		if ghosttyBackend.doSleep(ctx, poll) != nil || ctx.Err() != nil {
-			if ticket, tErr := LoadExecutionTicket(req.Root, op.Handle); tErr == nil && ticket.LaunchNonce == op.SeatNonce && ticket.State != ExecutionAcknowledged {
+			if ticket, tErr := LoadExecutionTicket(req.Root, op.Handle); tErr == nil && ticket.LaunchNonce == op.SeatNonce && !executionProviderReady(ticket) {
 				if idleErr := ghosttyBackend.verifyPaneIdle(req.Context, op.Handle, newTermID); idleErr == nil {
 					r.refuse("seat_replace_exited_unconfirmed",
 						fmt.Sprintf("replacement in ghostty terminal %s returned to an idle shell before acknowledgement (ticket=%s); inspect terminal %s and run amq launch seat replace --session %s --handle %s --abandon-failed if unprogressed",
@@ -876,7 +887,7 @@ func publishGhosttySeatReplacement(req SeatReplaceRequest, ghosttyBackend *Ghost
 		return r
 	}
 	ticket, tErr := LoadExecutionTicket(req.Root, op.Handle)
-	if tErr != nil || ticket.LaunchNonce != op.SeatNonce || ticket.State != ExecutionAcknowledged {
+	if tErr != nil || ticket.LaunchNonce != op.SeatNonce || !executionProviderReadyForState(ticket, exitedAfterAck) {
 		r.refuse("seat_replace_unconfirmed", "replacement execution ticket is not acknowledged")
 		return r
 	}
@@ -1076,7 +1087,7 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 			return r
 		}
 		ticket, hasTicket, tErr := loadOptionalExecutionTicket(req.Root, op.Handle)
-		if tErr != nil || !hasTicket || ticket.LaunchNonce != op.SeatNonce || ticket.State != ExecutionAcknowledged ||
+		if tErr != nil || !hasTicket || ticket.LaunchNonce != op.SeatNonce ||
 			ticket.GhosttySeat == nil || ticket.GhosttySeat.Layout != op.Baseline.LaunchNonce ||
 			ticket.GhosttySeat.Terminal != newTermID || ticket.GhosttySeat.Holder == nil {
 			r.refuse("seat_replace_unfinished", "published seat replacement ticket is not acknowledged; inspect execution state")
@@ -1109,6 +1120,10 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 				r.refuse("layout_unverified", fmt.Sprintf("bound ghostty window %s does not match published candidate binding", windowID))
 				return r
 			}
+		}
+		if !executionProviderReadyForState(ticket, exitedAfterAck) {
+			r.refuse("seat_replace_unfinished", "published replacement ticket has no confirmed execution evidence; inspect execution state")
+			return r
 		}
 		if req.DryRun {
 			state, lErr := inspectLeaseLocked(req.Root)
@@ -1341,16 +1356,16 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 	}
 
 	// Ticket for SeatNonce IS on disk and newTermID is in the bound window.
-	if curTicket.State == ExecutionAcknowledged {
+	exitedAfterAck := false
+	if curTicket.GhosttySeat != nil && curTicket.GhosttySeat.Holder != nil {
+		if st, _ := InspectHolder(*curTicket.GhosttySeat.Holder); st == LeaseStale {
+			exitedAfterAck = true
+		}
+	}
+	if executionProviderReadyForState(curTicket, exitedAfterAck) {
 		if req.AbandonFailed {
 			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its new conversation; rerun without --abandon-failed to finalize")
 			return r
-		}
-		exitedAfterAck := false
-		if curTicket.GhosttySeat != nil && curTicket.GhosttySeat.Holder != nil {
-			if st, _ := InspectHolder(*curTicket.GhosttySeat.Holder); st == LeaseStale {
-				exitedAfterAck = true
-			}
 		}
 		if req.DryRun {
 			state, lErr := inspectLeaseLocked(req.Root)

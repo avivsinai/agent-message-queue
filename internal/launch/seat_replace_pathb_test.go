@@ -87,6 +87,49 @@ func newPathBSeatFixture(t *testing.T, recoverExited bool) *pathBSeatFixture {
 	return f
 }
 
+func TestPathBReplaceSeatEmbeddedCodexConfirmsSpawn(t *testing.T) {
+	f := newPathBSeatFixture(t, false)
+	f.backend.healthTimeout = time.Millisecond
+	_, executable := testExecutable(t, CodexProvider)
+	t.Setenv("PATH", filepath.Dir(executable)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	f.req.Adapters = map[string]HarnessAdapter{CodexProvider: seatReplaceCodexAdapter{NewCodexAdapter(CodexProvider)}}
+	for i := range f.req.Config.Agents {
+		f.req.Config.Agents[i].Adapter = CodexProvider
+		f.req.Config.Agents[i].Command = []string{CodexProvider}
+	}
+	oldExecutable := readProcessExecutable
+	readProcessExecutable = func(pid int) (string, error) {
+		if pid == f.siblingPID {
+			return executable, nil
+		}
+		return oldExecutable(pid)
+	}
+	t.Cleanup(func() { readProcessExecutable = oldExecutable })
+	testProcessHolder, err := HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.onNewWindow = func(pane, handle, nonce string) {
+		ticket, err := LoadExecutionTicket(f.req.Root, handle)
+		if err != nil || ticket.LaunchNonce != nonce {
+			t.Fatalf("load replacement ticket: %v", err)
+		}
+		holder := HolderIdentity{PID: f.siblingPID, ProcessStart: "sibling-start", BootID: f.holder.BootID, PIDNamespace: f.holder.PIDNamespace}
+		ticket.State, ticket.Reason, ticket.ProviderProcess = ExecutionSpawnAttempted, "spawn_attempted", &holder
+		if err := writeExecutionTicket(f.req.Root, &Lease{root: f.req.Root, nonce: nonce, holder: testProcessHolder, secret: seatReplaceTestLeaseSecret(t), handleIDs: []string{handle}}, ticket, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res := ReplaceSeat(f.req)
+	if res.ExitCode != 0 || res.Outcome != "replaced" {
+		t.Fatalf("Path B embedded Codex replacement = %+v, want replaced", res)
+	}
+	ticket, err := LoadExecutionTicket(f.req.Root, "coder")
+	if err != nil || ticket.State != ExecutionSpawnAttempted || ticket.TmuxPane != nil {
+		t.Fatalf("Path B embedded Codex ticket = %+v, err=%v", ticket, err)
+	}
+}
+
 func (f *pathBSeatFixture) ackPathBReplacement(handle, pane, nonce string) {
 	lease, err := acquireExecutionLease(f.req.Root, nonce)
 	if err != nil {
