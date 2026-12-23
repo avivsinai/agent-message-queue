@@ -45,6 +45,12 @@ func inspectManagedSeatDoorbell(root *fsq.DeliveryRoot, handle string) *managedD
 
 func inspectManagedTicketDoorbell(ticket launch.ExecutionTicket) managedDoorbell {
 	_, observation := inspectManagedSeatExecHolder(ticket)
+	if ticket.SeatExecHolder() != nil && observation.State == managedExecNotRunning && ticket.Backend == launch.LauncherTMux {
+		// A stale ticket holder does not prove that a hand-restarted coop seat exited.
+		if _, current := launch.InspectCurrentCoopExecHolder(ticket); current.State != managedExecNotRunning {
+			observation = current
+		}
+	}
 	processGone := managedSeatProcessGone(ticket, observation)
 	executed := ticket.State == launch.ExecutionAcknowledged ||
 		ticket.State == launch.ExecutionSpawnAttempted && ticket.Mode == launch.AdapterModeCapture && !ticket.PreSpawnAcquire
@@ -87,7 +93,9 @@ func managedSeatProcessGone(ticket launch.ExecutionTicket, observation managedEx
 	if state == launch.LeaseStale {
 		return observation.State == managedExecNotRunning
 	}
-	if ticket.State != launch.ExecutionSpawnAttempted || ticket.Reason != "spawn_failed" {
+	// FailedSeatTicketAbandonable also requires a replacement nonce, which a
+	// doorbell does not have; use its Pending-or-SpawnAttempted failure rule.
+	if (ticket.State != launch.ExecutionPending && ticket.State != launch.ExecutionSpawnAttempted) || ticket.Reason != "spawn_failed" {
 		return false
 	}
 	if observation.State == managedExecNotRunning {

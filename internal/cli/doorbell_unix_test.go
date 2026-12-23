@@ -112,39 +112,50 @@ func TestInspectManagedSeatDoorbell(t *testing.T) {
 // Regression: a stopped seat needs its launch ticket and real process state
 // to publish process-gone evidence through doctor JSON.
 func TestManagedSeatProcessGone(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	root := secureTempDirForTest(t)
 	self, err := launch.HolderOf(os.Getpid())
 	if err != nil {
 		t.Fatal(err)
 	}
-	pinned := openDoorbellTestRoot(t, root)
 	for _, tc := range []struct {
-		name            string
-		mutate          func(*launch.ExecutionTicket)
-		currentCoopExec bool
-		want            bool
+		name               string
+		mutate             func(*launch.ExecutionTicket)
+		currentCoopExec    bool
+		unverifiedCoopExec bool
+		otherCoopExecRoot  bool
+		want               bool
 	}{
 		{name: "live process", want: false},
 		{name: "exited process", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
 		}, want: true},
-		// Review finding: a hand-restarted live coop seat must veto the stale ticket holder.
+		// A hand-restarted live coop seat vetoes the stale ticket holder.
 		{name: "exited ticket process with live current coop exec", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
 		}, currentCoopExec: true, want: false},
+		{name: "exited ticket process with unverified current coop exec", mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
+		}, currentCoopExec: true, unverifiedCoopExec: true, want: false},
+		{name: "exited ticket process with live current coop exec under another root", mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
+		}, currentCoopExec: true, otherCoopExecRoot: true, want: true},
 		{name: "terminal spawn failed without a process", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.State = launch.ExecutionSpawnAttempted
 			ticket.Reason = "spawn_failed"
 			ticket.TmuxPane = nil
 			ticket.RecoverExitedSeat = true
 		}, want: true},
-		// Review finding: capture argv failure stays pending for another attempt.
+		// A settled capture argv failure has no live process.
 		{name: "pending spawn failed without a process", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.Mode = launch.AdapterModeCapture
 			ticket.Backend, ticket.Profile = "", ""
 			ticket.State = launch.ExecutionPending
 			ticket.Reason = "spawn_failed"
+			ticket.TmuxPane = nil
+			ticket.RecoverExitedSeat = true
+		}, want: true},
+		{name: "spawn attempted rerun without a process", mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.State = launch.ExecutionSpawnAttempted
+			ticket.Reason = "spawn_attempted"
 			ticket.TmuxPane = nil
 			ticket.RecoverExitedSeat = true
 		}, want: false},
@@ -153,6 +164,9 @@ func TestManagedSeatProcessGone(t *testing.T) {
 		}, want: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			root := secureTempDirForTest(t)
+			pinned := openDoorbellTestRoot(t, root)
 			ticket := doorbellTicketForTest(t, root, self)
 			if tc.mutate != nil {
 				tc.mutate(&ticket)
@@ -162,15 +176,31 @@ func TestManagedSeatProcessGone(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				baseRoot := filepath.Dir(ticket.SessionRoot)
+				markerHolder := self
+				if tc.unverifiedCoopExec {
+					markerHolder.BootID = "incomparable-boot-id"
+				}
+				markerRoot := ticket.SessionRoot
+				markerRootID := ticket.SessionIdentity
+				if tc.otherCoopExecRoot {
+					markerRoot = filepath.Join(t.TempDir(), "collab")
+					if err := fsq.EnsureRootDirs(markerRoot); err != nil {
+						t.Fatal(err)
+					}
+					markerRootID, err = fsq.StableTreeIdentity(markerRoot)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				baseRoot := filepath.Dir(markerRoot)
 				baseRootID, err := fsq.StableTreeIdentity(baseRoot)
 				if err != nil {
 					t.Fatal(err)
 				}
 				if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
-					Harness: ticket.Provider, Holder: self, StartUnix: startUnix,
-					Root: ticket.SessionRoot, BaseRoot: baseRoot, Session: "collab", Me: ticket.Handle,
-					RootID: ticket.SessionIdentity, BaseRootID: baseRootID,
+					Harness: ticket.Provider, Holder: markerHolder, StartUnix: startUnix,
+					Root: markerRoot, BaseRoot: baseRoot, Session: "collab", Me: ticket.Handle,
+					RootID: markerRootID, BaseRootID: baseRootID,
 				}); err != nil {
 					t.Fatal(err)
 				}

@@ -26,16 +26,7 @@ type ManagedExecObservation struct {
 // lookup while keeping their own policy decisions separate.
 func InspectManagedSeatExecHolder(ticket ExecutionTicket) (HolderIdentity, ManagedExecObservation) {
 	if holder := ticket.SeatExecHolder(); holder != nil {
-		observation := inspectManagedExecHolder(*holder)
-		if observation.State != ManagedExecNotRunning || ticket.Backend != LauncherTMux {
-			return *holder, observation
-		}
-		// A stale ticket holder does not prove that a hand-restarted coop seat exited.
-		ticket.ProviderProcess = nil
-		if currentHolder, currentObservation := defaultTmuxExecHolder(ticket); currentObservation.State != ManagedExecNotRunning {
-			return currentHolder, currentObservation
-		}
-		return *holder, observation
+		return *holder, inspectManagedExecHolder(*holder)
 	}
 	defaultTmux := ticket.Backend == LauncherTMux && !ticket.RecoverExitedSeat
 	if !defaultTmux {
@@ -90,6 +81,12 @@ func defaultTmuxExecHolder(ticket ExecutionTicket) (HolderIdentity, ManagedExecO
 	if ticket.ProviderProcess != nil {
 		return *ticket.ProviderProcess, inspectManagedExecHolder(*ticket.ProviderProcess)
 	}
+	return InspectCurrentCoopExecHolder(ticket)
+}
+
+// InspectCurrentCoopExecHolder inspects the current coop-exec marker for the
+// ticket's handle and session root. It does not consult ticket-held processes.
+func InspectCurrentCoopExecHolder(ticket ExecutionTicket) (HolderIdentity, ManagedExecObservation) {
 	rootID := ticket.SessionIdentity
 	if rootID == "" {
 		var err error

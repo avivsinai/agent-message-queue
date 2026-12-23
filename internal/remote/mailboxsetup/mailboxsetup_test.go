@@ -19,6 +19,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/bodykey"
@@ -193,6 +194,62 @@ func setupMailboxSetupFixture(t *testing.T) (*fsq.DeliveryRoot, string, launch.H
 		t.Skip("no process identity on this platform")
 	}
 	return deliveryRoot, root, holder
+}
+
+// Phone linking trusts the ticket holder, not a doorbell-only coop-exec fallback.
+func TestResolveSeatHolderRejectsStaleTicketHolderWithLiveCurrentCoopExec(t *testing.T) {
+	deliveryRoot, root, live := setupMailboxSetupFixture(t)
+	stale := staleHolderForTest(live)
+	executable := filepath.Join(t.TempDir(), "tool")
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const nonce = "11111111-1111-4111-8111-111111111111"
+	lease, err := launch.AcquireLease(deliveryRoot, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lease.Release() })
+	if err := lease.LockHandles("agent"); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := launch.NewExecutionTicket(launch.ExecutionTicketRequest{
+		Handle: "agent", LaunchNonce: nonce,
+		Mode: launch.AdapterModeMint, Provider: launch.ClaudeProvider, Backend: launch.LauncherTMux, Profile: "default",
+		ProjectRoot: root, SessionRoot: root, Cwd: root,
+		ProviderExecutable: executable, AMQExecutable: executable, TargetArgv: []string{executable},
+		State: launch.ExecutionAcknowledged, Reason: "acknowledged",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.RecoverExitedSeat = true
+	ticket.TmuxPane = &launch.TmuxSeatProcess{
+		Session: "$1", Window: "@1", Pane: "%1", LayoutNonce: nonce,
+		Server: stale, PaneProcess: stale, Exec: stale,
+	}
+	if err := launch.WriteExecutionTicket(deliveryRoot, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	startUnix, err := launch.ProcessStartUnix(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseRoot := filepath.Dir(ticket.SessionRoot)
+	baseRootID, err := fsq.StableTreeIdentity(baseRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
+		Harness: ticket.Provider, Holder: live, StartUnix: startUnix,
+		Root: ticket.SessionRoot, BaseRoot: baseRoot, Session: "collab", Me: ticket.Handle,
+		RootID: ticket.SessionIdentity, BaseRootID: baseRootID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if holder, err := resolveSeatHolder(deliveryRoot, Seat{Handle: "agent"}); err == nil {
+		t.Fatalf("resolveSeatHolder = %+v, want stale ticket holder error", holder)
+	}
 }
 
 // Launch must take zap admission before updating the Buzz roster or phone bindings.
