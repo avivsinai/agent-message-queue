@@ -211,6 +211,7 @@ func runLaunchEngine(args []string) error {
 		}
 		defer func() { admission.Release() }()
 	}
+	request.Admission = admission
 	interactive := !common.JSON && launchIsTerminal()
 	request.Interactive = interactive
 	if interactive {
@@ -221,6 +222,7 @@ func runLaunchEngine(args []string) error {
 			ok, err := setupConfirm(reader, question)
 			if err == nil && admission != nil {
 				admission, err = admitZapGate(root)
+				request.Admission = admission
 			}
 			return ok, err
 		}

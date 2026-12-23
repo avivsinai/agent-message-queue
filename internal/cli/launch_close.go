@@ -12,6 +12,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 func runLaunchClose(args []string) error {
@@ -54,6 +55,7 @@ func runLaunchClose(args []string) error {
 		}
 	}
 	result := launch.NewLayoutCloseResult(*session, *dry)
+	var admission *zapgate.Handle
 	result.RemoveWorktrees = *removeWorktrees
 	projectRoot := ""
 	if err == nil && *removeWorktrees {
@@ -65,7 +67,8 @@ func runLaunchClose(args []string) error {
 		if err == nil {
 			defer func() { _ = pinned.Close() }()
 			if !*dry {
-				admission, gateErr := admitZapGate(pinned.Base())
+				var gateErr error
+				admission, gateErr = admitZapGate(pinned.Base())
 				if gateErr != nil {
 					err = gateErr
 				} else {
@@ -79,7 +82,7 @@ func runLaunchClose(args []string) error {
 				caller = os.Getenv(envMe)
 			}
 			result = launch.CloseLayout(launch.LayoutCloseRequest{
-				Root: pinned, Session: *session, Generation: *nonce, DryRun: *dry,
+				Root: pinned, Admission: admission, Session: *session, Generation: *nonce, DryRun: *dry,
 				Stop: *stop, Wait: *wait, RemoveWorktrees: *removeWorktrees, ProjectRoot: projectRoot,
 				Backends: launchBackends(), CheckRuntime: checkCloseRuntime, PlanStopSeats: planStopCloseSeats, CallerHandle: caller,
 			})

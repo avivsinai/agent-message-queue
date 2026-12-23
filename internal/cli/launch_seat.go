@@ -263,6 +263,7 @@ func executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation stri
 		Handle:      handle,
 		AMQPath:     launchAMQPath(),
 		Root:        pinned,
+		Admission:   admission,
 		Config:      cfg,
 		ReloadConfig: func() (launch.ProjectConfig, error) {
 			if !present {
@@ -324,6 +325,7 @@ func executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation stri
 				return false, err
 			}
 			admission, err = admitZapGate(pinned.Base())
+			req.Admission = admission
 			return ok, err
 		}
 	}
@@ -495,6 +497,7 @@ func executeLaunchSeatRemove(session, explicitRoot, handle, generation string, d
 		Session:     session,
 		Handle:      handle,
 		Root:        pinned,
+		Admission:   admission,
 		LoadConfig: func() (launch.ProjectConfig, error) {
 			if !present {
 				return launch.ProjectConfig{}, errors.New("launch declaration .amq/launch.json not found")

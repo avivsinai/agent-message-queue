@@ -288,6 +288,7 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		return result, err
 	}
 	defer func() { admission.Release() }()
+	request.Admission = admission
 	interactive := !options.json && launchIsTerminal()
 	request.Interactive = interactive
 	if interactive {
@@ -303,6 +304,7 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 			admission.Release()
 			confirmed, confirmErr := setupConfirm(reader, "Trust this declaration and its fresh and resume commands for this session?")
 			admission, err = admitZapGate(pinned.Base())
+			request.Admission = admission
 			if confirmErr != nil {
 				return false, confirmErr
 			}

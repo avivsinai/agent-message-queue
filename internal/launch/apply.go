@@ -17,6 +17,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 const (
@@ -43,6 +44,7 @@ type ApplyRequest struct {
 	Prepare       PrepareRequest
 	SubjectDigest string
 	Decisions     []ApplyDecision
+	Admission     *zapgate.Handle
 }
 
 type ApplyDependencies struct {
@@ -289,7 +291,7 @@ func applyPreparedUnderAuthority(ctx context.Context, request ApplyRequest, depe
 			if err := initializeApplySession(staging, handles); err != nil {
 				return err
 			}
-			stagedLease, err = acquireLeaseWithPreflight(staging, "", dependencies.Preflight)
+			stagedLease, err = acquireLeaseWithPreflight(staging, "", dependencies.Preflight, request.Admission)
 			if err == nil && beforeApplySessionPublishForTest != nil {
 				beforeApplySessionPublishForTest()
 			}
@@ -724,11 +726,15 @@ func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, ru
 	if err := config.Validate(); err != nil {
 		return ReconcileRequest{}, err
 	}
+	var admission *zapgate.Handle
+	if lease != nil {
+		admission = lease.admission
+	}
 	request := ReconcileRequest{
 		Context: ctx, ProjectRoot: prepared.Target.ProjectRoot, Session: prepared.Target.Session,
 		AMQPath: amqPath, Root: root, Config: config, Launcher: prepared.Launcher,
 		Preferences: slices.Clone(dependencies.Preferences), Backends: dependencies.Backends,
-		Adapters: adapters, TrustStore: dependencies.TrustStore, HeldLease: lease,
+		Adapters: adapters, TrustStore: dependencies.TrustStore, HeldLease: lease, Admission: admission,
 		CrashHook:            dependencies.CrashHook,
 		ApprovePi:            prepared.ApprovePi,
 		GateWarningOutput:    dependencies.GateWarningOutput,

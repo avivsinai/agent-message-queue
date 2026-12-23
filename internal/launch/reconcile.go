@@ -18,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 )
 
@@ -65,6 +66,7 @@ type ReconcileRequest struct {
 	// backend does not inherit this process's stdio for an interactive attach.
 	Interactive                  bool
 	Root                         *fsq.DeliveryRoot
+	Admission                    *zapgate.Handle
 	Config                       ProjectConfig
 	Launcher                     string
 	Preferences                  []string
@@ -554,7 +556,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 
 	lease := request.HeldLease
 	if lease == nil {
-		lease, err = AcquireLease(request.Root, nonce)
+		lease, err = AcquireLease(request.Root, nonce, request.Admission)
 		if err != nil {
 			reason, message := "launch_lease_unavailable", err.Error()
 			if declaredMessage, declared := declaredReservationPublicMessage(err); declared {

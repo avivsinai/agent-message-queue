@@ -58,8 +58,10 @@ type Lease struct {
 	handles   []*os.File
 	released  bool
 	// admission is held for the whole lease: a transfer cannot pause the
-	// queue family while a launch writes its state.
-	admission *zapgate.Handle
+	// queue family while a launch writes its state. A borrowed handle remains
+	// owned and released by the caller.
+	admission     *zapgate.Handle
+	ownsAdmission bool
 }
 
 func (l *Lease) LaunchNonce() string {
@@ -126,27 +128,50 @@ type LeaseInspection struct {
 	Nonce    string
 }
 
-func AcquireLease(root *fsq.DeliveryRoot, nonce string) (*Lease, error) {
-	return acquireSessionLease(root, nonce, true)
+// AcquireLease borrows an optional outer admission. Without one it owns
+// admission for the lease lifetime. At most one outer handle is accepted.
+func AcquireLease(root *fsq.DeliveryRoot, nonce string, outer ...*zapgate.Handle) (*Lease, error) {
+	return acquireSessionLease(root, nonce, true, outer...)
 }
 
 // AcquireDeclarationLease serializes declaration with launch writers. It does
 // not enforce the declaration fact because declaration owns that fact's write.
-func AcquireDeclarationLease(root *fsq.DeliveryRoot, nonce string) (*Lease, error) {
-	return acquireSessionLease(root, nonce, false)
+func AcquireDeclarationLease(root *fsq.DeliveryRoot, nonce string, outer ...*zapgate.Handle) (*Lease, error) {
+	return acquireSessionLease(root, nonce, false, outer...)
 }
 
-func acquireSessionLease(root *fsq.DeliveryRoot, nonce string, enforceDeclaredFact bool) (*Lease, error) {
+func acquireSessionLease(root *fsq.DeliveryRoot, nonce string, enforceDeclaredFact bool, outer ...*zapgate.Handle) (*Lease, error) {
 	if root == nil {
 		return nil, fmt.Errorf("missing pinned session root")
 	}
-	admission, err := zapgate.Admit(root.Base())
-	if err != nil {
-		return nil, err
+	if len(outer) > 1 {
+		return nil, fmt.Errorf("launch lease accepts at most one outer admission")
 	}
-	admitted := false
+	var admission *zapgate.Handle
+	ownsAdmission := len(outer) == 0 || outer[0] == nil
+	if ownsAdmission {
+		var err error
+		admission, err = zapgate.Admit(root.Base())
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		admission = outer[0]
+		leaseFamily, err := zapgate.FamilyBase(root.Base())
+		if err != nil {
+			return nil, err
+		}
+		outerFamily, err := zapgate.FamilyBase(admission.Root())
+		if err != nil {
+			return nil, err
+		}
+		if leaseFamily != outerFamily {
+			return nil, fmt.Errorf("outer admission does not match the launch queue family")
+		}
+	}
+	acquired := false
 	defer func() {
-		if !admitted {
+		if ownsAdmission && !acquired {
 			admission.Release()
 		}
 	}()
@@ -198,8 +223,8 @@ func acquireSessionLease(root *fsq.DeliveryRoot, nonce string, enforceDeclaredFa
 	}); err != nil {
 		return nil, err
 	}
-	admitted = true
-	lease := &Lease{root: root, nonce: nonce, holder: holder, secret: secret, admission: admission}
+	acquired = true
+	lease := &Lease{root: root, nonce: nonce, holder: holder, secret: secret, admission: admission, ownsAdmission: ownsAdmission}
 	return lease, nil
 }
 
@@ -210,8 +235,8 @@ func (e *leasePreflightError) Unwrap() error { return e.err }
 
 // acquireLeaseWithPreflight runs caller validation while the session lease is
 // held. A refused preflight releases the lease before returning.
-func acquireLeaseWithPreflight(root *fsq.DeliveryRoot, nonce string, preflight func() error) (*Lease, error) {
-	lease, err := AcquireLease(root, nonce)
+func acquireLeaseWithPreflight(root *fsq.DeliveryRoot, nonce string, preflight func() error, outer ...*zapgate.Handle) (*Lease, error) {
+	lease, err := AcquireLease(root, nonce, outer...)
 	if err != nil {
 		return nil, err
 	}
@@ -276,12 +301,13 @@ func (l *Lease) Release() error {
 		}
 		return removeLeaseRecord(l.root)
 	})
-	if err == nil {
-		l.released = true
-		liveLeaseSecrets.Delete(l.secret)
-		l.secret = 0
-		l.admission.Release()
-	}
+	// A failed durable release cannot retain either the process-local write
+	// capability or an owned shared gate lock. The durable record remains for
+	// ordinary stale-lease recovery.
+	l.released = true
+	liveLeaseSecrets.Delete(l.secret)
+	l.secret = 0
+	l.dropOwnedAdmission()
 	return err
 }
 
@@ -296,7 +322,15 @@ func (l *Lease) abandonCapability() {
 	l.released = true
 	liveLeaseSecrets.Delete(l.secret)
 	l.secret = 0
-	l.admission.Release()
+	l.dropOwnedAdmission()
+}
+
+func (l *Lease) dropOwnedAdmission() {
+	if l.ownsAdmission {
+		l.admission.Release()
+	}
+	l.admission = nil
+	l.ownsAdmission = false
 }
 
 func (l *Lease) authorizeWrite(root *fsq.DeliveryRoot) error {

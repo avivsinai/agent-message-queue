@@ -3,6 +3,8 @@ package team
 import (
 	"errors"
 	"fmt"
+
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // Declaration is the open-record input to NewRecord. Model history belongs to
@@ -30,7 +32,7 @@ func NewRecord(declaration Declaration) (Record, error) {
 // EnsureRecord persists a committed open team without running Git or launching
 // a harness. Existing records admit only current-model changes, which append
 // history. Every other difference and unreadable record is preserved.
-func EnsureRecord(rootPath string, record Record) error {
+func EnsureRecord(rootPath string, record Record, outer ...*zapgate.Handle) error {
 	record.Origin = record.origin()
 	if record.State != "open" {
 		return errors.New("only committed open teams can be recorded")
@@ -50,5 +52,5 @@ func EnsureRecord(rootPath string, record Record) error {
 	if _, err := root.ReadRegularNoFollow("meta/config.json"); err != nil {
 		return fmt.Errorf("team root is not initialized: %w", err)
 	}
-	return writeRecord(root, record)
+	return writeRecord(root, record, outer...)
 }

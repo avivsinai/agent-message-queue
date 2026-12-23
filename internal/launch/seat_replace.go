@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 const SeatSchema = "amq/launch-seat/v1"
@@ -31,6 +32,7 @@ type SeatReplaceRequest struct {
 	Handle                   string
 	AMQPath                  string
 	Root                     *fsq.DeliveryRoot
+	Admission                *zapgate.Handle
 	Config                   ProjectConfig
 	ReloadConfig             func() (ProjectConfig, error)
 	Adapters                 map[string]HarnessAdapter
@@ -343,7 +345,7 @@ func applyAlreadyRunningModelDeclaration(req SeatReplaceRequest, tmuxBackend *Tm
 		r.refuse("untrusted_config_digest", "the launch plan requires local trust confirmation: run amq launch seat replace from a terminal and confirm it")
 		return r
 	}
-	lease, err := acquireLeaseWithPreflight(req.Root, priorTicket.LaunchNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, priorTicket.LaunchNonce, req.Preflight, req.Admission)
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -883,7 +885,7 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 	}
 
 	// Apply phase: acquire lease for seatNonce + lock all bound handles in sorted order.
-	lease, err := acquireLeaseWithPreflight(req.Root, seatNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, seatNonce, req.Preflight, req.Admission)
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -1013,6 +1015,7 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		Session:          req.Session,
 		AMQPath:          reloadedAMQ,
 		Root:             req.Root,
+		Admission:        req.Admission,
 		Config:           reloadedCfg,
 		Adapters:         req.Adapters,
 		ExecutionOptions: req.ExecutionOptions,
@@ -1314,7 +1317,7 @@ func convergeExistingFreshAttempt(req SeatReplaceRequest, tmuxBackend *TmuxBacke
 			r.Outcome, r.Reason, r.ExitCode, r.ActionRequired = "would_rollback_clean", "would_rollback_clean", 0, false
 			return r
 		}
-		lease, err := acquireLeaseWithPreflight(req.Root, ticket.LaunchNonce, req.Preflight)
+		lease, err := acquireLeaseWithPreflight(req.Root, ticket.LaunchNonce, req.Preflight, req.Admission)
 		if err != nil {
 			r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 			return r
@@ -1502,7 +1505,7 @@ func executeAbandonFailed(req SeatReplaceRequest, tmuxBackend *TmuxBackend, base
 		return r
 	}
 
-	lease, err := acquireLeaseWithPreflight(req.Root, ticket.LaunchNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, ticket.LaunchNonce, req.Preflight, req.Admission)
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -1852,7 +1855,7 @@ func resumeSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal, r
 		return r
 	}
 
-	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight, req.Admission)
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -2621,6 +2624,7 @@ func buildSeatReplaceFreshPlan(req SeatReplaceRequest, cfg ProjectConfig, amqPat
 		AMQPath:                     amqPath,
 		AuthorizedAMQ:               &PreparedExecutable{Path: amqCanon, Identity: amqID},
 		Root:                        req.Root,
+		Admission:                   req.Admission,
 		Config:                      cfg,
 		Adapters:                    req.Adapters,
 		Fresh:                       true,

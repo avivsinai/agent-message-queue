@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailboxsetup"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 type resumeRow struct {
@@ -366,15 +367,16 @@ func resumeRegistered(h launch.LaunchRoot, dry bool, expectedGeneration string, 
 	if !dry {
 		needsHeal = launch.NeedsRecoveredBootHeal(root, host)
 	}
+	var admission *zapgate.Handle
 	if !dry && (out.state.Status == "eligible" || needsHeal) {
-		admission, err := admitZapGate(root.Base())
+		admission, err = admitZapGate(root.Base())
 		if err != nil {
 			return out, err
 		}
 		defer admission.Release()
 	}
 	if !dry && needsHeal {
-		healed, err := launch.HealRecoveredBoot(root, host, expectedGeneration)
+		healed, err := launch.HealRecoveredBoot(root, host, expectedGeneration, admission)
 		if errors.Is(err, launch.ErrRecoveryBindingChanged) {
 			out.state = launch.RebootState{Status: "action_required", Reason: "binding_changed", Generation: out.state.Generation,
 				Remedy: "Run amq session list --json and retry with the current eligible generation."}

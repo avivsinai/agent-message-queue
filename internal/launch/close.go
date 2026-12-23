@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 const (
@@ -50,6 +51,7 @@ type StopSeatsRequest struct {
 // supervisor integration; native process vacancy is verified by the backend.
 type LayoutCloseRequest struct {
 	Root                *fsq.DeliveryRoot
+	Admission           *zapgate.Handle
 	Session, Generation string
 	DryRun              bool
 	Stop                bool
@@ -224,7 +226,7 @@ func CloseLayout(req LayoutCloseRequest) (r LayoutCloseResult) {
 		}
 	} else {
 		var err error
-		lease, err = AcquireLease(root, "")
+		lease, err = AcquireLease(root, "", req.Admission)
 		if err != nil {
 			r.refuse("lease_unavailable", err.Error())
 			return
