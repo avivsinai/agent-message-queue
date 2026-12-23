@@ -637,6 +637,9 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 			if round == 1 && !rebuild {
 				continue
 			}
+			if round == 1 && pass.rebuildStarted && pass.spent() {
+				continue
+			}
 			if rebuild && round == 0 && historySourceSettled(file.path, current) {
 				continue
 			}
@@ -947,7 +950,7 @@ func collectHistoryFile(file historyPath, previousFile edge.HistoryFile, store e
 	}
 	offset := int64(0)
 	mode := 2
-	if !rebuild && previous != nil && old.Offset > 0 && (info.Size() > old.Size || info.Size() == old.Size) && old.HeaderHash == header.hash {
+	if !rebuild && previous != nil && old.Offset > 0 && info.Size() >= old.Size && old.HeaderHash == header.hash {
 		if boundary, ok := historyLineHash(f, old.Offset, old.LastLine); ok && boundary == old.Boundary {
 			offset, mode = old.Offset, 1
 		}
@@ -984,7 +987,7 @@ func collectHistoryFile(file historyPath, previousFile edge.HistoryFile, store e
 	fileState.Cursor.HeaderHash = header.hash
 	fileState.Verified = header.verified
 	foldPrevious := previous
-	if rebuild || offset == 0 && protected {
+	if protected {
 		foldPrevious = nil
 	}
 	fold := newHistoryFold(file.path, fileState, foldPrevious)
@@ -1053,7 +1056,7 @@ func collectHistoryFile(file historyPath, previousFile edge.HistoryFile, store e
 	// marker. Without this a deadline-stopped pass would never settle AtEOF
 	// and backlogRemains would keep the file resumable forever.
 	fold.record.File.AtEOF = end.drained || end.offset+end.tail >= latest.Size()
-	if protected && end.offset < old.Offset {
+	if protected && end.offset < old.Offset && !fold.record.File.AtEOF {
 		// A partial re-read never replaces a complete saved record. Keep its
 		// record, index entry and pending state until coverage catches up.
 		return mode, nil, nil
@@ -1175,7 +1178,7 @@ func historyScan(pass *historyPass, f *os.File, offset int64, key []byte, fn fun
 			} else if bytes.Contains(line, key) {
 				fn(line, end.offset-n)
 			}
-			if pass.rebuilding && pass.replacementOffset > 0 && end.offset >= pass.replacementOffset {
+			if pass.rebuilding && pass.replacementOffset > 0 && end.offset >= pass.replacementOffset && (pass.expired() || pass.bytes <= 0) {
 				// The old record is covered. Do not extend a spent rebuild
 				// through later appends merely because this file is growing.
 				return end, nil

@@ -266,6 +266,120 @@ func TestHistoryLateRebuildRetainsSavedRowsUntilCovered(t *testing.T) {
 			if err != nil || len(after.Rows) != 1 {
 				t.Fatalf("late replacement saved an incomplete record: before=%+v after=%+v err=%v", before.Rows, after.Rows, err)
 			}
+			switch kind {
+			case "header":
+				if after.File.Session != "updated" {
+					t.Fatalf("header replacement retained session %q", after.File.Session)
+				}
+			case "same-size":
+				want := historyHash("claude", "new", "request-new")
+				if after.Rows[0].Hash != want {
+					t.Fatalf("same-size replacement retained hash %d, want %d", after.Rows[0].Hash, want)
+				}
+			default:
+				if after.Rows[0].Counts[1] != 3 {
+					t.Fatalf("boundary replacement output count = %d, want 3", after.Rows[0].Counts[1])
+				}
+			}
+			stats, err := collectHistoryPass(context.Background(), config, history, fx.History, fx.Clock, now.Add(5*time.Second))
+			if err != nil || stats.more || stats.bytesRead != 0 {
+				t.Fatalf("complete shorter replacement did not settle: stats=%+v err=%v", stats, err)
+			}
 		})
+	}
+}
+
+type historyRebuildLoadCounter struct {
+	edge.HistoryPersistence
+	loads int
+}
+
+func (s *historyRebuildLoadCounter) LoadRecord(path string) (edge.HistoryRecord, bool, error) {
+	s.loads++
+	return s.HistoryPersistence.LoadRecord(path)
+}
+
+func TestHistoryCompleteShorterReplacementConverges(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := usagecache.New(filepath.Join(dir, "usage"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := base.History()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "session.jsonl")
+	content := claudeRebuildHeader() + historyCursorFixture("old") + historyCursorFixture("later")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 8, 11, 0, 0, 0, time.UTC)
+	pass := &historyPass{ctx: context.Background(), deadline: now.Add(5 * time.Second), bytes: 1 << 20, clock: func() time.Time { return now }, beforeWrite: func() error { return nil }}
+	decoder := boardusage.NewHistoryDecoder()
+	file := historyPath{path: path, harness: "claude"}
+	_, initial, err := collectHistoryFile(file, edge.HistoryFile{}, history, pass, decoder, false)
+	if err != nil || initial == nil {
+		t.Fatalf("initial record: update=%+v err=%v", initial, err)
+	}
+	// The replacement ends at EOF but its final complete line ends before the
+	// old cursor. It is a complete new record, not a partial replacement.
+	content = claudeRebuildHeader() + strings.TrimSuffix(historyCursorFixture("old"), "\n")
+	content += strings.Repeat(" ", len(claudeRebuildHeader()+historyCursorFixture("old")+historyCursorFixture("later"))-len(content))
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pass.bytes = 1 << 20
+	_, updated, err := collectHistoryFile(file, *initial.record, history, pass, decoder, false)
+	if err != nil || updated == nil {
+		t.Fatalf("complete shorter replacement was not accepted: update=%+v err=%v", updated, err)
+	}
+	pass.bytes = 1 << 20
+	mode, next, err := collectHistoryFile(file, *updated.record, history, pass, decoder, false)
+	if err != nil || next != nil || mode != 0 || pass.bytes != 1<<20 {
+		t.Fatalf("settled replacement was read again: mode=%d update=%+v bytes=%d err=%v", mode, next, pass.bytes, err)
+	}
+}
+
+func TestHistorySpentBudgetLoadsOneProtectedRecord(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := usagecache.New(filepath.Join(dir, "usage"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := base.History()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(dir, "claude")
+	for _, name := range []string{"a", "b", "c"} {
+		path := filepath.Join(home, "projects", "demo", name+".jsonl")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(claudeRebuildHeader()+historyCursorFixture(name)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Date(2026, 12, 8, 11, 0, 0, 0, time.UTC)
+	config := History{Homes: map[string][]string{"claude": {home}}, Bytes: 1 << 20, Deadline: 5 * time.Second}
+	decoder := &historyFingerprintDecoder{HistoryDecoder: boardusage.NewHistoryDecoder(), fingerprint: "old"}
+	if _, err := collectHistoryPass(context.Background(), config, history, decoder, func() time.Time { return now }, now.Add(5*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	counted := &historyRebuildLoadCounter{HistoryPersistence: history}
+	decoder.fingerprint = "new"
+	config.Bytes, config.Deadline = 1, 0
+	if _, err := collectHistoryPass(context.Background(), config, counted, decoder, func() time.Time { return now }, now); err != nil {
+		t.Fatal(err)
+	}
+	if counted.loads != 1 {
+		t.Fatalf("spent-budget pass loaded %d saved records, want 1", counted.loads)
 	}
 }
