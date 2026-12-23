@@ -212,21 +212,48 @@ func (store *TrustStore) LoadForDigest(digest string) (TrustRecord, bool, error)
 }
 
 func (store *TrustStore) loadForDigests(digest, legacyDigest string) (TrustRecord, bool, error) {
-	record, err := store.readRecord(store.dir)
-	if errors.Is(err, os.ErrNotExist) && store.legacyDir != "" {
-		record, err = store.readRecord(store.legacyDir)
-		digest = legacyDigest
-	}
+	record, legacy, err := store.readWithLegacyFallback()
 	if errors.Is(err, os.ErrNotExist) {
 		return TrustRecord{}, false, nil
 	}
 	if err != nil {
 		return TrustRecord{}, false, err
 	}
+	if legacy {
+		digest = legacyDigest
+	}
 	if record.SemanticDigest != digest {
 		return TrustRecord{}, false, nil
 	}
 	return record, true, nil
+}
+
+func (store *TrustStore) readWithLegacyFallback() (record TrustRecord, legacy bool, err error) {
+	record, err = store.readRecord(store.dir)
+	if errors.Is(err, os.ErrNotExist) && store.legacyDir != "" {
+		record, err = store.readRecord(store.legacyDir)
+		legacy = true
+	}
+	return record, legacy, err
+}
+
+func (store *TrustStore) remove() error {
+	if store == nil {
+		return fmt.Errorf("missing trust store")
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(store.dir)
+	if err != nil {
+		return err
+	}
+	root, err := fsq.OpenDeliveryRoot(store.dir, identity)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if err := root.Remove("trust.json"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func (store *TrustStore) readRecord(dir string) (TrustRecord, error) {

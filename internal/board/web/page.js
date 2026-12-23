@@ -202,14 +202,15 @@
     permissionFilter = valid ? kind : "all";
     bar.hidden = false;
     buttons.forEach(function (button) { button.setAttribute("aria-pressed", String(button.dataset.permissionFilter === permissionFilter)); });
+    var rows = Array.prototype.slice.call(view.querySelectorAll("[data-permission-kind]"));
     var shown = 0;
-    Array.prototype.forEach.call(view.querySelectorAll("[data-permission-kind]"), function (row) {
+    rows.forEach(function (row) {
       var visible = permissionFilter === "all" || row.dataset.permissionKind === permissionFilter;
       row.hidden = !visible;
       if (visible) { shown++; }
     });
     var empty = view.querySelector("[data-permission-empty]");
-    if (empty) { empty.hidden = shown !== 0; }
+    if (empty) { empty.hidden = rows.length === 0 || shown !== 0; }
   }
   async function runRetro(button) {
     var view = button.closest(".view"), result = view.querySelector("[data-retro-result]");
@@ -671,7 +672,7 @@
         if (entry.git === true) { var git = document.createElement("span"); git.className = "git"; git.textContent = "Git"; label.appendChild(git); }
         if (entry.path || entry.why) {
           var path = document.createElement("span"); path.className = "folder-path"; path.textContent = entry.path || "";
-          if (entry.why) { var why = document.createElement("span"); why.className = "folder-why"; why.textContent = entry.why; path.appendChild(why); }
+          if (entry.why) { var why = document.createElement("span"); why.className = "folder-why"; why.textContent = (entry.path ? " · " : "") + entry.why; path.appendChild(why); }
           label.appendChild(path);
         }
         list.appendChild(label);
@@ -1449,7 +1450,7 @@
     });
     function modelKey(form) { return storageKey + ":model:" + form.dataset.session + "/" + form.dataset.handle; }
     function modelSignature(form) {
-      return JSON.stringify([form.dataset.session || "", form.dataset.handle || "", form.dataset.currentModel || "", form.querySelector("[data-model-target]").value]);
+      return JSON.stringify([form.dataset.session || "", form.dataset.handle || "", form.dataset.currentModel || "", form.dataset.generation || "", form.querySelector("[data-model-target]").value]);
     }
     function readModel(form) {
       try { return JSON.parse(window.sessionStorage.getItem(modelKey(form)) || "{}"); } catch (e) { return {}; }
@@ -1522,7 +1523,8 @@
       var target = form.querySelector("[data-model-target]");
       var cell = form.closest('[data-model-change-area]');
       var output = cell.querySelector("[data-model-change-result]");
-      function report(message, error) { output.hidden = !message; output.textContent = message; output.classList.toggle("is-error", error); say(message); }
+      var retry = cell.querySelector("[data-model-change-retry]");
+      function report(message, error, retryable) { output.hidden = !message; output.textContent = message; output.classList.toggle("is-error", error); retry.hidden = !retryable; say(message); }
       if (!target.value) { report("Choose a model alias declared by this team.", true); return; }
       if (form.dataset.draft !== undefined && modelSignature(form) !== form.dataset.draft) {
         delete form.dataset.actionId;
@@ -1538,7 +1540,7 @@
       button.setAttribute("aria-busy", "true");
       form.querySelectorAll("button, select, textarea").forEach(function (node) { node.disabled = true; });
       var requested = target.value;
-      var payload = {action: "model.change.request", action_id: form.dataset.actionId, handle: form.dataset.handle, kind: "question", model: target.value};
+      var payload = {action: "model.change.execute", action_id: form.dataset.actionId, handle: form.dataset.handle, kind: "execute", model: target.value, generation: form.dataset.generation || ""};
       if (form.dataset.session) { payload.session = form.dataset.session; }
       if (form.dataset.currentModel) { payload.current_model = form.dataset.currentModel; }
       report("Sending request…", false);
@@ -1547,20 +1549,37 @@
         var reply = await response.json().catch(function () { return null; });
         if (response.ok && reply && reply.id) {
           form.dataset.delivery = "sent";
-          report("Requested " + requested + " from " + reply.recipient + ": " + reply.id + (reply.replayed ? " (saved result)" : "") + ". Model changes require new declared and reported model facts.", false);
+          if (reply.outcome === "already_applied") {
+            report("Already using " + requested + " for " + reply.recipient + ". The team record is up to date.", false);
+          } else {
+            report("Replaced with " + requested + " for " + reply.recipient + ": " + reply.id + (reply.replayed ? " (saved result)" : "") + ". The saved conversation resumed; reported model IDs confirm the running model.", false);
+          }
           delete form.dataset.actionId;
           delete form.dataset.draft;
           clearModel(form);
           setModelToggle(modelToggleFor(form), false);
         } else if (reply && reply.indeterminate) {
-          report("Result unknown. Inspect the saved thread after updating the board.", true);
-        } else { report(reply && reply.reason || "No response. Retry the same request; the board prevents a duplicate send.", true); }
-      } catch (_) { report("No response. Retry the same request; the board prevents a duplicate send.", true); }
+          report("Result unknown. " + (reply.reason || "Inspect the seat and replacement journal before retrying."), true, true);
+        } else if (reply && reply.reason) {
+          report(reply.reason, true);
+          delete form.dataset.actionId;
+          clearModel(form);
+        } else { report("No response. Retry the same id or try again; the board prevents a duplicate action.", true, true); }
+      } catch (_) { report("No response. Retry the same id or try again; the board prevents a duplicate action.", true, true); }
       finally {
         delete form.dataset.busy;
         button.removeAttribute("aria-busy");
         form.querySelectorAll("button, select, textarea").forEach(function (node) { node.disabled = false; });
       }
+    });
+    document.addEventListener("click", function (event) {
+      var retry = event.target.closest("[data-model-change-retry]");
+      if (!retry) { return; }
+      event.preventDefault();
+      var form = retry.closest("[data-model-change-area]").querySelector("form[data-model-change]");
+      delete form.dataset.actionId;
+      persistModel(form, false);
+      retry.hidden = true;
     });
     function removeCoderKey(button) { return storageKey + ":remove-coder:" + (button.dataset.session || "") + "/" + button.dataset.handle; }
     document.querySelectorAll("[data-coder-remove]").forEach(function (button) {

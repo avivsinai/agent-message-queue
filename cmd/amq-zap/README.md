@@ -504,7 +504,44 @@ does not start wake. Have the seat read its handoff and drain mail with
 `amq drain --for-turn`. A [declared launch layout](../../internal/cli/launch.go)
 can use `amq launch --session SESSION` from the project when the declaration
 and session are available locally. Zap does not restore terminal windows,
-focus, or harness conversations.
+focus, or harness conversations; to carry a Pi conversation across, see
+[Carry a Pi conversation across the move](#carry-a-pi-conversation-across-the-move).
+
+### Carry a Pi conversation across the move
+
+Zap does not move a harness conversation. These steps resume a Pi session on
+the receiving host with stock Pi and no adapter.
+
+1. Before the move, find the exact session file. With the AMQ Pi extension
+   loaded, read `session_file` from
+   `<root>/agents/<handle>/extensions/pi-bridge/bridge.liveness` while Pi runs
+   ([format](../../docs/pi-bridge-protocol.md#bridgeliveness)). Without it, or
+   if `session_file` is omitted, open the file in Pi's session folder whose
+   header holds the session id Pi shows. Do not guess by newest file. Then stop
+   Pi.
+2. Move the environment as above and wait until it is active on the
+   destination host.
+3. Copy the session file over a private channel to a stable path outside Pi's
+   own session folder, mode `0600`, and compare the `sha256` on both hosts so
+   the copy is exact. Set `copied_session` to that path.
+4. A plain `pi --fork` starts without the seat's identity, so first bind the
+   terminal with the `amq env` lines above, then fork under a fresh id and
+   print it:
+
+   ```sh
+   id="$(uuidgen | tr 'A-Z' 'a-z')" && echo "$id"
+   pi --fork "$copied_session" --session-id "$id"
+   ```
+
+   Pi saves a new conversation with this id. If you run the second line
+   again, Pi refuses, because the id exists. To continue later, run
+   `pi --session-id "$id"`. The new session points to the copied file as its
+   parent, so keep that file.
+5. The way back is the same using the destination's new session file; the old
+   file on the first host stays as history.
+
+Warnings: the transcript can hold private text and old absolute paths, so
+screen it before sharing; finished tool calls do not run again on resume.
 
 ### Launch through a host-owned gateway profile
 

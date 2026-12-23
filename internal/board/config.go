@@ -208,6 +208,7 @@ func readRawConfig(path string, warn func(string, ...any)) (rawConfig, bool) {
 		raw.ReadFailed = true
 		return raw, false
 	}
+	migrateRetiredPageFields(fields)
 	decode := func(key string, dst any) {
 		rawValue, present := fields[key]
 		if !present {
@@ -415,20 +416,6 @@ func applyProject(cfg *FileConfig, raw rawConfig, path string, warn func(string,
 
 // applyShared applies the keys both files may set.
 func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, ...any)) {
-	pagesChanged, landingChanged := false, false
-	if raw.Pages != nil {
-		var mapped []string
-		mapped, pagesChanged = migrateRetiredPages(*raw.Pages)
-		raw.Pages = &mapped
-	}
-	if raw.LandingView != nil {
-		var mapped string
-		mapped, landingChanged = migrateRetiredPage(*raw.LandingView)
-		raw.LandingView = &mapped
-	}
-	if pagesChanged || landingChanged {
-		warn("%s: retired page IDs mapped to current HTML views", path)
-	}
 	landingFitsPages := false
 	if raw.Pages != nil && raw.LandingView != nil {
 		landingFitsPages = validateLandingView(*raw.Pages, *raw.LandingView) == nil
@@ -538,6 +525,68 @@ var retiredPageViewIDs = map[string]string{
 	"coders": "team", "floor": "team",
 	"projects": "flow", "roadmap": "flow", "history": "flow",
 	"instructions": "orders", "models": "cost", "sources": "status",
+}
+
+// MigrateRetiredPageConfigJSON replaces retired page IDs in a raw board
+// configuration. Unknown fields and values that the reader would refuse stay
+// unchanged. The caller owns validation and the atomic write.
+func MigrateRetiredPageConfigJSON(data []byte) ([]byte, bool, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil || fields == nil {
+		return nil, false, errors.New("board config must be a JSON object")
+	}
+	if !migrateRetiredPageFields(fields) {
+		return data, false, nil
+	}
+	return append(marshalRawConfigObject(fields), '\n'), true, nil
+}
+
+func marshalRawConfigObject(fields map[string]json.RawMessage) []byte {
+	keys := make([]string, 0, len(fields))
+	for key := range fields {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	out := []byte{'{'}
+	for i, key := range keys {
+		if i != 0 {
+			out = append(out, ',')
+		}
+		encoded, _ := json.Marshal(key)
+		out = append(out, encoded...)
+		out = append(out, ':')
+		out = append(out, fields[key]...)
+	}
+	return append(out, '}')
+}
+
+func migrateRetiredPageFields(fields map[string]json.RawMessage) bool {
+	changed := false
+	if value, ok := fields["pages"]; ok {
+		var pages []string
+		if err := json.Unmarshal(value, &pages); err == nil && pages != nil {
+			var migrated bool
+			pages, migrated = migrateRetiredPages(pages)
+			if migrated {
+				encoded, _ := json.Marshal(pages)
+				fields["pages"] = encoded
+				changed = true
+			}
+		}
+	}
+	if value, ok := fields["landing_view"]; ok {
+		var landing string
+		if err := json.Unmarshal(value, &landing); err == nil {
+			var migrated bool
+			landing, migrated = migrateRetiredPage(landing)
+			if migrated {
+				encoded, _ := json.Marshal(landing)
+				fields["landing_view"] = encoded
+				changed = true
+			}
+		}
+	}
+	return changed
 }
 
 func migrateRetiredPage(id string) (string, bool) {

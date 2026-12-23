@@ -51,6 +51,9 @@ type answerFixture struct {
 	sourceRoster []board.RosterEntry
 	environment  []string
 	useAMQRead   bool
+	// Most action tests retain real env/thread/send commands while dedicated
+	// context-pin and validator-failure tests exercise route drift itself.
+	staticRouteValidation bool
 	// reviewedEvent binds the fake audit question to a real CLI-sent review.
 	reviewedEvent string
 }
@@ -243,6 +246,11 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 		provisionAnswerSession(t, base, "source", strings.Split(agents, ","))
 	}
 	var sent struct{ ID string }
+	var directOpenerID string
+	sourceRoot := filepath.Join(base, "source")
+	if baseMode {
+		sourceRoot = base
+	}
 	var openerArgs []string
 	openerFromSession, openerToSession := "source", "owner"
 	if scenario == "single_launch_worker" {
@@ -282,6 +290,41 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 			openerArgs = []string{"send", "--from-session", openerFromSession, "--session", openerToSession, "--me", "asker", "--to", "user", "--kind", "question", "--body", "When?", "--thread", "publish", "--context", decisionContext, "--json"}
 		}
 	}
+	// The default fixture's message is input, not the command under test.
+	// Marshal it directly to avoid paying full durable-send setup before
+	// every board action. Special routing and audit fixtures retain their
+	// real CLI setup, and every action below still executes the real CLI.
+	if decision && (scenario == "" || scenario == "multi_recipient") {
+		recipients := []string{"user"}
+		if scenario == "multi_recipient" {
+			recipients = append(recipients, "asker")
+		}
+		root := filepath.Join(base, "owner")
+		if baseMode {
+			root = base
+		}
+		directOpenerID = writeAnswerFixtureMessage(t, root, sourceRoot, "asker", recipients, "publish", "decision", "Went with Later", map[string]any{
+			"decision": map[string]any{"options": []any{map[string]any{"label": "Today"}, map[string]any{"label": "Later"}}, "decided": "Later", "door": "two-way", "undo": "move the date back"},
+		})
+	} else if scenario == "" || scenario == "blocking" || scenario == "one_way" || scenario == "permlearn" {
+		root := filepath.Join(base, "owner")
+		if baseMode {
+			root = base
+		}
+		threadID, body := "publish", "When?"
+		var labels []string
+		if scenario == "permlearn" {
+			threadID, body, labels = "permlearn/publish", "Remember this command?", []string{"permlearn"}
+		}
+		decision := map[string]any{"options": []any{map[string]any{"label": "Today"}, map[string]any{"label": "Later"}}}
+		if scenario == "blocking" || scenario == "one_way" {
+			decision["blocking"] = true
+		}
+		if scenario == "one_way" {
+			decision["door"] = "one-way"
+		}
+		directOpenerID = writeAnswerFixtureMessageWithLabels(t, root, sourceRoot, "asker", []string{"user"}, threadID, "question", body, map[string]any{"decision": decision}, labels)
+	}
 	if scenario == "single_launch_worker" {
 		// Cross-session sends need an explicit base from an unpinned shell.
 		openerArgs = append(openerArgs, "--root", base)
@@ -290,7 +333,7 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 		openerArgs = append([]string{"send"}, openerArgs[5:]...)
 	}
 	var raw []byte
-	if scenario == "named_session" {
+	if directOpenerID == "" && scenario == "named_session" {
 		// The owner sends to their own handle in the same named session;
 		// such a decision has no cross-session or cross-project route hints.
 		owner := filepath.Join(base, "owner")
@@ -302,14 +345,18 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 		}
 		raw = out
 	}
-	if scenario == "peer_project" {
+	if directOpenerID == "" && scenario == "peer_project" {
 		raw = sendPeerDecisionForOwner(t, dir, base, runner)
 	}
-	if raw == nil {
-		raw = f.run(openerArgs...)
-	}
-	if err := json.Unmarshal(raw, &sent); err != nil {
-		t.Fatal(err)
+	if directOpenerID != "" {
+		sent.ID = directOpenerID
+	} else {
+		if raw == nil {
+			raw = f.run(openerArgs...)
+		}
+		if err := json.Unmarshal(raw, &sent); err != nil {
+			t.Fatal(err)
+		}
 	}
 	f.opener = sent.ID
 	f.projectDir = dir
@@ -325,20 +372,21 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 		env.Run = runner
 	}
 	if !baseMode {
-		readyArgs := []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "worker", "--kind", "question", "--thread", "internal", "--body", "Ready?"}
 		if scenario == "single_launch_worker" {
-			readyArgs = []string{"send", "--root", base, "--from-session", "owner", "--session", "owner", "--me", "asker", "--to", "worker", "--kind", "question", "--thread", "internal", "--body", "Ready?"}
+			f.run("send", "--root", base, "--from-session", "owner", "--session", "owner", "--me", "asker", "--to", "worker", "--kind", "question", "--thread", "internal", "--body", "Ready?")
+		} else {
+			// Like the opener, Ready? is fixture input. The routing scenarios
+			// that exercise a real CLI opener above still cover CLI delivery.
+			writeAnswerFixtureMessage(t, filepath.Join(base, "owner"), filepath.Join(base, "source"), "asker", []string{"worker"}, "internal", "question", "Ready?", nil)
 		}
-		f.run(readyArgs...)
 	}
 	store, pinned, err := resolveBoardContext(ctx, env)
 	if err != nil {
 		t.Fatal(err)
 	}
 	pinnedRunner := pinned.Run.(execRunner)
-	validate := pinnedRunner.amqValidate
-	pinnedRunner.amqValidate = func(ctx context.Context) error {
-		return validate(ctx)
+	if f.staticRouteValidation {
+		pinnedRunner.amqValidate = func(context.Context) error { return nil }
 	}
 	pinned.Run = pinnedRunner
 	f.env, f.store = pinned, store
@@ -405,7 +453,9 @@ func newDecisionRecordFixture(t *testing.T, exe string, opts ...func(*answerFixt
 
 func newDecisionRecordScenario(t *testing.T, exe, scenario string) *answerFixture {
 	t.Helper()
-	opts := []func(*answerFixture){}
+	opts := []func(*answerFixture){func(f *answerFixture) {
+		f.staticRouteValidation = true
+	}}
 	if scenario == "sibling_session" || scenario == "peer_project" {
 		opts = append(opts, withSiblingStatus)
 	}
@@ -419,7 +469,51 @@ func newDecisionRecordScenario(t *testing.T, exe, scenario string) *answerFixtur
 // after the opener is sent and before the board first reads them.
 func newAnswerFixture(t *testing.T, exe, replyStartedURL string, opts ...func(*answerFixture)) *answerFixture {
 	t.Helper()
+	opts = append([]func(*answerFixture){func(f *answerFixture) {
+		f.staticRouteValidation = true
+	}}, opts...)
 	return newAnswerFixtureMode(t, exe, replyStartedURL, false, false, "", opts...)
+}
+
+func writeAnswerFixtureMessage(t *testing.T, root, sourceRoot, from string, to []string, threadID, kind, body string, context map[string]any) string {
+	t.Helper()
+	return writeAnswerFixtureMessageWithLabels(t, root, sourceRoot, from, to, threadID, kind, body, context, nil)
+}
+
+func writeAnswerFixtureMessageWithLabels(t *testing.T, root, sourceRoot, from string, to []string, threadID, kind, body string, context map[string]any, labels []string) string {
+	t.Helper()
+	id, err := format.NewMessageID(time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	priority := format.DefaultPriority(kind)
+	notify := ""
+	if kind == format.KindDecision {
+		priority, notify = format.PriorityLow, format.NotifyPassive
+	}
+	replyTo := ""
+	if root != sourceRoot && filepath.Base(filepath.Dir(root)) == ".agent-mail" {
+		replyTo = from + "@source"
+	}
+	message := format.Message{Header: format.Header{
+		Schema: format.CurrentSchema, ID: id, From: from, To: to,
+		Thread: threadID, Created: time.Now().UTC().Format(time.RFC3339Nano),
+		Kind: kind, Notify: notify, Priority: priority,
+		Context: context, ReplyTo: replyTo, Labels: labels,
+	}, Body: body}
+	data, err := message.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, recipient := range to {
+		if err := os.WriteFile(filepath.Join(root, "agents", recipient, "inbox", "new", id+".md"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(sourceRoot, "agents", from, "outbox", "sent", id+".md"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 func (f *answerFixture) request(body string) *http.Request {
@@ -450,9 +544,8 @@ func (f *answerFixture) serve(r *http.Request) *httptest.ResponseRecorder {
 
 func (f *answerFixture) answers(t *testing.T) []thread.Entry {
 	t.Helper()
-	raw := f.run("thread", "--root", f.rootDir, "--id", "publish", "--agents", "asker", "--include-body", "--json")
-	var entries []thread.Entry
-	if err := json.Unmarshal(raw, &entries); err != nil {
+	entries, err := thread.Collect(f.rootDir, "publish", []string{"asker"}, true, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
 	return slices.DeleteFunc(entries, func(e thread.Entry) bool { return e.Kind != "answer" })
@@ -608,7 +701,7 @@ func testOwnerAnswerReportsValidatorFailure(t *testing.T, name, mode, want strin
 		if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		f := newAnswerFixture(t, wrapper, "")
+		f := newAnswerFixture(t, wrapper, "", func(f *answerFixture) { f.staticRouteValidation = false })
 		state, err := f.store.ReadContext(t.Context())
 		if err != nil {
 			t.Fatal(err)
@@ -727,9 +820,8 @@ func testOwnerAnswerDisconnect(t *testing.T) {
 		req := f.request(`{"action":"answer","item":"$ITEM","option":"Later"}`).WithContext(ctx)
 		w := f.serve(req)
 		answers := f.answers(t)
-		var sent []thread.Entry
-		raw := f.run("thread", "--root", filepath.Join(f.model.Dir, ".agent-mail", "owner"), "--id", "publish", "--agents", "user", "--json")
-		if err := json.Unmarshal(raw, &sent); err != nil {
+		sent, err := thread.Collect(filepath.Join(f.model.Dir, ".agent-mail", "owner"), "publish", []string{"user"}, false, nil)
+		if err != nil {
 			t.Fatal(err)
 		}
 		sent = slices.DeleteFunc(sent, func(e thread.Entry) bool { return e.Kind != "answer" })
@@ -1143,11 +1235,15 @@ func testOwnerAnswerRefusalsLeaveMailAlone(t *testing.T) {
 			{"too large", strings.Repeat(" ", (1<<20)+1), func(r *http.Request) { r.ContentLength = -1 }, 413},
 			{"blank", `{"action":"answer","item":"$ITEM","text":" "}`, nil, 400},
 			{"unknown item", strings.Replace(good, "$ITEM", "missing", 1), nil, 409},
-			{"foreign item", strings.Replace(good, "$ITEM", foreignQuestion(t, f), 1), nil, 409},
+			{"foreign item", "$FOREIGN", nil, 409},
 			{"invalid option", strings.Replace(good, "Later", "later", 1), nil, 409},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				r := f.request(strings.Replace(tc.body, "$FOREIGN", foreignQuestion(t, f), 1))
+				body := tc.body
+				if body == "$FOREIGN" {
+					body = strings.Replace(good, "$ITEM", foreignQuestion(t, f), 1)
+				}
+				r := f.request(body)
 				if tc.change != nil {
 					tc.change(r)
 				}
@@ -1268,7 +1364,9 @@ func TestOwnerAnswerOneWayRefusesUnsignedRequests(t *testing.T) {
 
 func TestOwnerAnswerOneWayRequiresCurrentSignoff(t *testing.T) {
 	t.Parallel()
-	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "one_way")
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "one_way", func(f *answerFixture) {
+		f.staticRouteValidation = true
+	})
 	if len(f.model.Inbox.Items) != 1 || f.model.Inbox.Items[0].Door != board.DoorOneWay {
 		t.Fatalf("one-way fixture did not project: %+v", f.model.Inbox.Items)
 	}
@@ -1453,9 +1551,8 @@ func auditTodos(t *testing.T, f *answerFixture, root string) []thread.Entry {
 
 func auditEntries(t *testing.T, f *answerFixture, root, agents string) []thread.Entry {
 	t.Helper()
-	var entries []thread.Entry
-	raw := f.run("thread", "--root", root, "--id", "publish", "--agents", agents, "--json")
-	if err := json.Unmarshal(raw, &entries); err != nil {
+	entries, err := thread.Collect(root, "publish", strings.Split(agents, ","), false, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
 	return entries

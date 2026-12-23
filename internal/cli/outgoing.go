@@ -604,6 +604,7 @@ func requireStatusNotify(m outgoingMessage) error {
 // printOutgoing reports a message sendOutgoing delivered, as JSON or text,
 // and returns the --wait-for and clock errors of its outcome.
 func printOutgoing(m outgoingMessage, o outgoingOutcome) error {
+	warnOwnerQuestionWithoutOptions(m)
 	id := o.ID
 	var held []string
 	if m.targetProject == "" && m.targetHost == "" && m.sourceFS.Base() == m.deliveryFS.Base() {
@@ -672,6 +673,18 @@ func printOutgoing(m outgoingMessage, o outgoingOutcome) error {
 		return err
 	}
 	return joinOutcomeErr(o.WaitErr, o.ClockErr)
+}
+
+// warnOwnerQuestionWithoutOptions advises the sender after a successful
+// delivery. Its write error stays advisory so it cannot change the outcome.
+func warnOwnerQuestionWithoutOptions(m outgoingMessage) {
+	if m.me == thread.HumanHandle || m.kind != format.KindQuestion || !slices.Contains(m.recipients, thread.HumanHandle) {
+		return
+	}
+	if _, hasOptions := m.context[format.DecisionKey]; hasOptions {
+		return
+	}
+	_ = writeStderr("warning: owner question has no options; add --context @decision.json: {\"decision\":{\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}}; 2 to 6 options for board buttons\n")
 }
 
 // printClockLines prints the due time of each clock sendOutgoing armed.

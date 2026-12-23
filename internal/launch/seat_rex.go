@@ -531,7 +531,7 @@ func replaceRexSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplace
 		}
 	}
 
-	trusted, trustReason, trustErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest)
+	trusted, trustReason, trustErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest, amqExecutable, seatNonce, &r)
 	if trustErr != nil {
 		r.refuse(trustReason, trustErr.Error())
 		return r
@@ -728,6 +728,9 @@ func replaceRexSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplace
 		return r
 	}
 
+	if !writeSeatReplaceTrust(req, &r) {
+		return r
+	}
 	journal.SeatOp.Dispatched = true
 	if err := WriteJournal(req.Root, lease, journal); err != nil {
 		r.refuse("journal_write_failed", err.Error())
@@ -824,7 +827,13 @@ func finishRexSeatReplacement(req SeatReplaceRequest, rexBackend *RexBackend, jo
 		ticket, tErr := LoadExecutionTicket(req.Root, op.Handle)
 		panes, pErr := rexBackend.paneProcesses(ctx, instance, session, []string{newBlockID})
 		if tErr == nil && ticket.LaunchNonce == op.SeatNonce {
-			if ticket.State == ExecutionAcknowledged {
+			dead := pErr == nil && panes[newBlockID].exited
+			if pErr != nil {
+				if inv, invErr := rexBackend.inventory(ctx); invErr == nil && inv.Instance == instance && inv.live([]string{newBlockID}) == 0 {
+					dead = true
+				}
+			}
+			if executionProviderReadyForState(ticket, dead) {
 				if ticket.RexSeat == nil || ticket.RexSeat.Layout != op.Baseline.LaunchNonce ||
 					ticket.RexSeat.Window != windowID || ticket.RexSeat.Block != newBlockID || ticket.RexSeat.Instance != instance {
 					r.refuse("seat_replace_unconfirmed", "replacement execution ticket rex anchor does not match replacement pane")
@@ -923,7 +932,7 @@ func publishRexSeatReplacement(req SeatReplaceRequest, rexBackend *RexBackend, j
 		return r
 	}
 	ticket, tErr := LoadExecutionTicket(req.Root, op.Handle)
-	if tErr != nil || ticket.LaunchNonce != op.SeatNonce || ticket.State != ExecutionAcknowledged {
+	if tErr != nil || ticket.LaunchNonce != op.SeatNonce || !executionProviderReadyForState(ticket, exitedAfterAck) {
 		r.refuse("seat_replace_unconfirmed", "replacement execution ticket is not acknowledged")
 		return r
 	}
@@ -1112,8 +1121,8 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 			return r
 		}
 		ticket, hasTicket, tErr := loadOptionalExecutionTicket(req.Root, op.Handle)
-		if tErr != nil || !hasTicket || ticket.LaunchNonce != op.SeatNonce || ticket.State != ExecutionAcknowledged {
-			r.refuse("seat_replace_unfinished", "published seat replacement ticket is not acknowledged; inspect execution state")
+		if tErr != nil || !hasTicket || ticket.LaunchNonce != op.SeatNonce {
+			r.refuse("seat_replace_unfinished", "published seat replacement ticket has no execution evidence; inspect execution state")
 			return r
 		}
 		candBlocks, err := rexBoundBlocks(*op.CandidateBinding)
@@ -1137,6 +1146,10 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 			exitedAfterAck = true
 		default:
 			r.refuse("layout_unverified", fmt.Sprintf("bound rex tab %s does not match published candidate binding", windowID))
+			return r
+		}
+		if !executionProviderReadyForState(ticket, exitedAfterAck) {
+			r.refuse("seat_replace_unfinished", "published replacement ticket has no confirmed execution evidence; inspect execution state")
 			return r
 		}
 		if req.DryRun {
@@ -1345,7 +1358,7 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 	}
 
 	// newBlockID exited inside bound tab.
-	if curTicket.State == ExecutionAcknowledged {
+	if executionProviderExitedProven(curTicket) {
 		if req.AbandonFailed {
 			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its new conversation; rerun without --abandon-failed to finalize")
 			return r

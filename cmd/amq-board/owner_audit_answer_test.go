@@ -315,6 +315,7 @@ func TestOwnerAuditRefusesCoderQuestion(t *testing.T) {
 	t.Parallel()
 	var coderKey string
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "owner_audit", func(f *answerFixture) {
+		f.staticRouteValidation = true
 		document := ownerAuditTestDocument()
 		document.Batch.ReviewedEvent = f.reviewedEvent
 		document.Batch.Session = "source"

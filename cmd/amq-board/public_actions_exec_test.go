@@ -117,7 +117,9 @@ func TestPublicMessageActionsWriteTheirAddressedQueue(t *testing.T) {
 		{name: "base foreign project", base: true, foreign: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, tc.base, "")
+			f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, tc.base, "", func(f *answerFixture) {
+				f.staticRouteValidation = true
+			})
 			action, ok := board.MessageAgent(filepath.Join(f.model.Dir, ".agent-mail"), tc.session, "worker")
 			if !ok {
 				t.Fatal("message action is unavailable")

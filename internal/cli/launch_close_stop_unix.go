@@ -118,6 +118,9 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 			}
 		default:
 			req.Targets[idx].StopState = "unknown"
+			if launch.HolderFromOtherNamespace(record.Holder) {
+				return nil, record.Me, "seat_ownership_unverified", launch.SeatExitRefusal(record.Me, record.Holder, why)
+			}
 			return nil, record.Me, "seat_ownership_unverified", fmt.Errorf("process state for %s could not be verified (%s)", record.Me, why)
 		}
 	}
@@ -173,6 +176,10 @@ func planStopCloseSeats(req launch.StopSeatsRequest) (launch.StopSeatPlan, strin
 				t.WakeState = "refused"
 			}
 			return nil, t.Handle, reason, err
+		}
+		if req.ModelOnlyReplacement && item.kind == closeStopWakeRetireInjectVia {
+			t.WakeState = "still_active"
+			return nil, t.Handle, "wake_retire_unsupported", fmt.Errorf("model replacement for %s requires a bridge-owned wake; retire the external inject-via wake, then retry", t.Handle)
 		}
 		item.index = i
 		item.holder = live[t.Handle]
@@ -443,8 +450,9 @@ func wakeRetireDriftError(err error) bool {
 		strings.Contains(msg, "disappeared before")
 }
 
-// classifyCloseStopWake plans how a seat's wake ends. stopLive is set only for
-// a layout close; liveSeat also means that the plan stops the seat itself.
+// classifyCloseStopWake plans how a seat's wake ends. stopLive is set for a
+// layout close and for a model replacement. liveSeat also means that the plan
+// stops the seat itself.
 func classifyCloseStopWake(root, handle string, ticket *launch.ExecutionTicket, stopLive, liveSeat bool) (closeStopWakeItem, string, error) {
 	wake := inspectWakeLock(root, handle)
 	if !wake.Exists && wake.Status == wakeLockMissing {

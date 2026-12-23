@@ -88,20 +88,30 @@ func TestTeamOrgCoordinatorUsesObservedModel(t *testing.T) {
 			Session: "alpha", Handle: "hub", Provider: usage.Claude, ID: "native-1", State: "ready",
 		}}},
 	}}}}}
-	m := Model{BaseRoot: root, GeneratedAt: at, Config: DefaultConfig(), Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{{RosterEntry: hub}}}}}
-	snapshot.fillTeam(&m)
-	if m.TeamPage.Org == nil || m.TeamPage.Org.Root == nil {
-		t.Fatalf("coordinator is missing: %+v", m.TeamPage.Org)
-	}
-	if root := m.TeamPage.Org.Root; root.Model != "" || root.ModelLabel != "claude-opus-5-5" {
-		t.Errorf("coordinator model = %q, label = %q, want only the observed label", root.Model, root.ModelLabel)
-	}
-	var html strings.Builder
-	if err := WriteHTML(&html, m, ""); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(html.String(), "Head of the fleet · hub · claude-opus-5-5 · alpha") {
-		t.Error("static Coordinator details drop the observed model label")
+	for _, test := range []struct {
+		name    string
+		session string
+		want    string
+	}{
+		{name: "named session", session: "alpha", want: "Head of the fleet · hub · claude-opus-5-5 · alpha"},
+		{name: "base root", session: "", want: "Head of the fleet · hub · claude-opus-5-5 · base root"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			hub.Session = test.session
+			snapshot.ModelObservations[0].Session = test.session
+			snapshot.Input.Results[0].Result.AMQ.Conversations[0].Session = test.session
+			snapshot.Input.Results[0].Result.AMQ.Sessions[0].Name = test.session
+			snapshot.Input.Results[0].Result.Roster[0].Session = test.session
+			m := Model{BaseRoot: root, GeneratedAt: at, Config: DefaultConfig(), Roster: []RosterSession{{Session: test.session, Agents: []RosterAgent{{RosterEntry: hub}}}}}
+			snapshot.fillTeam(&m)
+			var html strings.Builder
+			if err := WriteHTML(&html, m, ""); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(html.String(), test.want) {
+				t.Errorf("static Coordinator details lack %q", test.want)
+			}
+		})
 	}
 }
 

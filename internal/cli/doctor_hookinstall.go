@@ -105,6 +105,7 @@ func checkHookConfigs() doctorCheck {
 	if slices.Contains(agents, hookinstall.AgentCodex) {
 		message += " (" + hookinstall.CodexRetrustNote + ")"
 	}
+	message += "; to remove the hook instead: amq-keepalive uninstall-hook --agent " + remedyAgent
 	// Surface config warnings alongside the findings rather than hiding them
 	// when one agent's config is corrupt and another needs a rewrite.
 	if len(warnings) > 0 {

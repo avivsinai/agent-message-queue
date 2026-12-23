@@ -2,64 +2,41 @@ package cli
 
 import (
 	"errors"
-	"fmt"
 	"os"
 
-	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
-	"github.com/avivsinai/agent-message-queue/internal/dispatch"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
-func differentReviewModelRequired(root *fsq.DeliveryRoot) (bool, error) {
+func checkRemovedReviewModelOption(root *fsq.DeliveryRoot) error {
 	raw, err := root.ReadRegularNoFollow("meta/config.json")
 	if errors.Is(err, os.ErrNotExist) {
-		return false, root.VerifyBase()
+		if err := root.VerifyBase(); err != nil {
+			return exitcode.ActionRequiredError("read base-root meta/config.json: %v", err)
+		}
+		return nil
 	}
 	if err != nil {
-		return false, err
+		return exitcode.ActionRequiredError("read base-root meta/config.json: %v", err)
+	}
+	if err := root.VerifyBase(); err != nil {
+		return exitcode.ActionRequiredError("read base-root meta/config.json: %v", err)
 	}
 	config, err := format.ParseContextStrict(raw)
 	if err != nil {
-		return false, err
+		return exitcode.ActionRequiredError("parse base-root meta/config.json: %v", err)
 	}
-	value, present := config["dispatch"]
-	if !present {
-		return false, nil
-	}
-	settings, ok := value.(map[string]any)
+	settings, ok := config["dispatch"].(map[string]any)
 	if !ok {
-		return false, errors.New("dispatch must be an object")
+		return nil
 	}
-	value, present = settings["require_different_review_model"]
+	value, present := settings["require_different_review_model"]
 	if !present {
-		return false, nil
+		return nil
 	}
-	required, ok := value.(bool)
-	if !ok {
-		return false, errors.New("dispatch.require_different_review_model must be a boolean")
+	if enabled, ok := value.(bool); ok && !enabled {
+		return nil
 	}
-	return required, nil
-}
-
-func loadDispatchReviewModels(root *fsq.DeliveryRoot, events []boardcontract.ReviewModelEvent) (*boardcontract.ReviewModelsResponse, error) {
-	required, err := differentReviewModelRequired(root)
-	if err != nil {
-		return nil, &dispatch.ModelRefusal{Reason: "review_model_policy_invalid", Detail: fmt.Sprintf("read base-root dispatch policy: %v", err)}
-	}
-	if !required {
-		return nil, nil
-	}
-	identity, err := fsq.StableTreeIdentityInfo(root.FileInfo())
-	if err != nil {
-		return nil, &dispatch.ModelRefusal{Reason: "review_model_source_unavailable", Detail: err.Error()}
-	}
-	resp, err := execQueryReviewModels(root.Base(), identity, events)
-	if err != nil {
-		return nil, &dispatch.ModelRefusal{Reason: "review_model_source_unavailable", Detail: err.Error()}
-	}
-	if err := root.VerifyBase(); err != nil {
-		return nil, &dispatch.ModelRefusal{Reason: "review_model_source_unavailable", Detail: err.Error()}
-	}
-	return &resp, nil
+	return exitcode.ActionRequiredError("dispatch.require_different_review_model was removed; delete it from meta/config.json")
 }

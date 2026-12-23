@@ -22,7 +22,7 @@ func runLaunchSeat(args []string) error {
 		fs := flag.NewFlagSet("launch seat", flag.ContinueOnError)
 		usage := usageWithFlags(fs, "amq launch seat <subcommand> [options]",
 			"Manage one seat of a running managed launch without restarting surviving sibling seats.",
-			"Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).")
+			"Live seats are refused except for an idle Pi model-only replacement with --keep-conversation and --stop. Other live seats must exit first; --stop also retires a leftover wake on an already-exited seat.")
 		usage()
 		_ = writeStdout("\nSubcommands:\n  add      Declare and join one managed seat to a running tmux, Rex, or Ghostty layout.\n  replace  Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation.\n  remove   Remove one exited, undeclared seat (tmux, rex, ghostty, or cmux) from the running layout.\n")
 		if len(args) == 0 {
@@ -48,8 +48,8 @@ func runLaunchSeatReplace(args []string) error {
 	root := fs.String("root", "", "Existing named session root under the current project")
 	handle := fs.String("handle", "", "Bound agent handle to replace")
 	dry := fs.Bool("dry-run", false, "Inspect without locking, retiring wakes, or mutating terminals")
-	stop := fs.Bool("stop", false, "Retire or recover a leftover wake on an already-exited seat before replacing")
-	wait := fs.Duration("wait", launch.DefaultCloseStopWait, "Wait deadline for --stop wake retirement and recovery (1s..120s)")
+	stop := fs.Bool("stop", false, "Retire or recover a leftover wake, or stop an idle Pi seat for a --model --keep-conversation replacement")
+	wait := fs.Duration("wait", launch.DefaultCloseStopWait, "Wait deadline for --stop wake retirement, native Pi stop, and recovery (1s..120s)")
 	abandonFailed := fs.Bool("abandon-failed", false, "Settle a failed dead replacement for this handle; after its crash, a plain rerun resumes that Abandon journal")
 	model := fs.String("model", "", "Change this seat's declared --model value during replacement")
 	keepConversation := fs.Bool("keep-conversation", false, "Resume the saved conversation during replacement")
@@ -57,8 +57,8 @@ func runLaunchSeatReplace(args []string) error {
 	jsonOut := fs.Bool("json", false, "Emit amq/launch-seat/v1")
 	usage := usageWithFlags(fs,
 		"amq launch seat replace (--session NAME | --root PATH) --handle HANDLE [--model ID] [--keep-conversation] [--stop] [--wait DURATION] [--abandon-failed] [--dry-run] [--if-generation TOKEN] [--json]",
-		"Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation. With --model ID, replace the declared model. Add --keep-conversation to resume the saved conversation without touching surviving sibling seats. Run from outside the target session.",
-		"Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).",
+		"Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation. With --model ID, replace the declared model. Add --keep-conversation to resume the saved conversation without touching surviving sibling seats. For an idle Pi seat on a retained tmux pane, --model ID --keep-conversation --stop performs a model-only live stop and replacement. Run from outside the target session.",
+		"Live seats are refused; exit the seat first. The only exception is the Pi model-only stop above. Other replacements, including one that creates a terminal tab, do not stop a live holder. --stop also retires a leftover wake on an already-exited seat.",
 		"Trust confirmation is scoped to the selected session: unchanged declarations keep other sessions trusted; after editing .amq/launch.json, each session of the project confirms the edited declaration once when it next launches or replaces a seat.")
 
 	handled, err := parseFlags(fs, args, func() {})
@@ -293,7 +293,12 @@ func executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation stri
 		CheckCaller:       checkSeatReplaceCaller,
 		CheckTargetVacant: checkSeatReplaceTargetVacant,
 		PlanStopSeats:     planStopCloseSeats,
-		CheckSeatRuntime:  checkFreshSeatRuntime,
+		CheckSeatRuntime: func(ticket launch.ExecutionTicket, state launch.SeatRuntimeState) (string, error) {
+			if !keepConversation {
+				return checkFreshSeatRuntime(ticket, state)
+			}
+			return checkManagedSeatRuntime(ticket, state)
+		},
 		GateWarningOutput: os.Stderr,
 	}
 	if !dry && !jsonMode && launchIsTerminal() {
@@ -573,6 +578,9 @@ func checkSeatReplaceTargetVacant(root *fsq.DeliveryRoot, targetHandle string) (
 		state, why := launch.InspectHolder(record.Holder)
 		if state == launch.LeaseStale {
 			continue
+		}
+		if launch.HolderFromOtherNamespace(record.Holder) {
+			return "seat_live_or_unverified", launch.SeatExitRefusal(targetHandle, record.Holder, why)
 		}
 		if state == launch.LeaseValid {
 			return "seat_live_or_unverified", fmt.Errorf("exit the harness for %s before continuing: %s", targetHandle, why)

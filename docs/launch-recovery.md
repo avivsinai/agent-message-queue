@@ -317,6 +317,19 @@ retirement, stop dispatch, exit observation, and owner-bound wake recovery.
 AMQ closes the layout and releases the binding only after every seat has
 exited and every wake is absent, retired, or recovered.
 
+`amq launch seat replace --keep-conversation --model <alias> --stop` reuses
+that native Pi stop for a model-only replacement. The bridge rechecks idle,
+generation, editor, and prompt state before shutdown. Replacement then proves
+the old pane dead and every old holder's lease stale before resuming the saved
+conversation. A newly busy seat returns `seat_busy_in_turn`; uncertain stop
+evidence returns `stop_indeterminate`. An external inject-via wake refuses
+before shutdown. Every failure after a proven stop keeps its specific reason
+with `stop_state: stopped`. When the live ticket already has the requested
+model, replacement writes any differing declaration and its trust before
+returning `model_already_applied`; it does not plan a stop. This does not
+enable live stops for other providers, live tmux seats created without
+`recover_exited_seats: true`, or ordinary model-independent replacement.
+
 Add `--remove-worktrees` to audit the exact working directories in the closed
 seats' execution tickets after the close and lease release succeed. A linked
 worktree is considered only when the audit proves it merged into origin's
