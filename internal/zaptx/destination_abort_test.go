@@ -29,7 +29,7 @@ func TestRecoverDestinationAbortRemovesReceivedCopy(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := Append(root, tx, Record{Phase: "aborted", Reason: "operator"}); err != nil {
+	if err := RecoverDestination(root, tx); err != nil {
 		t.Fatal(err)
 	}
 	received := filepath.Join(control, "receive-"+tx)
@@ -43,6 +43,9 @@ func TestRecoverDestinationAbortRemovesReceivedCopy(t *testing.T) {
 	if err := os.Mkdir(partial, 0700); err != nil {
 		t.Fatal(err)
 	}
+	if err := Append(root, tx, Record{Phase: "aborted", Reason: "operator"}); err != nil {
+		t.Fatal(err)
+	}
 	for attempt := 1; attempt <= 2; attempt++ {
 		if err := RecoverDestination(root, tx); err != nil {
 			t.Fatalf("recovery attempt %d: %v", attempt, err)
@@ -52,5 +55,12 @@ func TestRecoverDestinationAbortRemovesReceivedCopy(t *testing.T) {
 				t.Fatalf("attempt %d left %s: %v", attempt, path, err)
 			}
 		}
+	}
+	gate, _, err := zapgate.Status(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gate.State != zapgate.StateOpen || gate.Reason != "" || gate.GrantHash != "" {
+		t.Fatalf("abort did not reopen destination: %+v", gate)
 	}
 }
