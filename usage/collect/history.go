@@ -241,6 +241,7 @@ type historyPass struct {
 	// replacementOffset records the saved cursor that must be covered during
 	// the current protected rebuild scan.
 	rebuilding        bool
+	rebuildStarted    bool
 	replacementOffset int64
 	beforeWrite       func() error
 	// afterScan is a named read-to-stat fault-injection seam.
@@ -616,7 +617,6 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 			break
 		}
 	}
-	rebuildStarted := false
 	for round := 0; round < 2; round++ {
 		for _, file := range files {
 			if _, indexed := index.Files[file.path]; index.Full && !indexed {
@@ -637,13 +637,10 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 			if round == 1 && !rebuild {
 				continue
 			}
-			if rebuild && round == 1 {
-				workRemains = true
-				if rebuildStarted && pass.spent() {
-					continue
-				}
-				rebuildStarted = true
-			} else if pass.spent() && historyFileSettled(file.path, current, fingerprint) {
+			if rebuild && round == 0 && historySourceSettled(file.path, current) {
+				continue
+			}
+			if pass.spent() && historyFileSettled(file.path, current, fingerprint) {
 				continue
 			}
 			workRemains = true
@@ -858,6 +855,14 @@ func historySourceCursorUnchanged(current edge.HistoryFile, size, mtimeNS int64)
 		(old.Offset == old.Size || current.AtEOF)
 }
 
+func historySourceSettled(path string, current edge.HistoryFile) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	return historySourceCursorUnchanged(current, info.Size(), info.ModTime().UnixNano())
+}
+
 // historyFileSettled reports whether a transcript is provably unchanged, so
 // a spent budget can skip it without rescanning. It applies the shared
 // historyCursorUnchanged predicate against a fresh source-file stat. Any
@@ -899,7 +904,7 @@ func collectHistoryFile(file historyPath, previousFile edge.HistoryFile, store e
 		size, mtime, statErr := store.StatRecord(file.path)
 		if statErr == nil {
 			recordSize, recordMtime = size, mtime
-			if previousFile.Fingerprint == fingerprint && previousFile.RecordSize > 0 && size == previousFile.RecordSize && mtime == previousFile.RecordMtimeNS {
+			if previousFile.RecordSize > 0 && size == previousFile.RecordSize && mtime == previousFile.RecordMtimeNS {
 				return 0, nil, nil
 			}
 		} else if !errors.Is(statErr, fs.ErrNotExist) && !errors.Is(statErr, edge.ErrCorrupt) {
@@ -942,11 +947,9 @@ func collectHistoryFile(file historyPath, previousFile edge.HistoryFile, store e
 	}
 	offset := int64(0)
 	mode := 2
-	if !rebuild && previous != nil && old.Offset > 0 && (info.Size() > old.Size || previousFile.Fingerprint == fingerprint && info.Size() >= old.Size) && old.HeaderHash == header.hash {
+	if !rebuild && previous != nil && old.Offset > 0 && (info.Size() > old.Size || info.Size() == old.Size) && old.HeaderHash == header.hash {
 		if boundary, ok := historyLineHash(f, old.Offset, old.LastLine); ok && boundary == old.Boundary {
 			offset, mode = old.Offset, 1
-		} else {
-			previous = nil
 		}
 	}
 	if !rebuild && offset == 0 && previous != nil && previousFile.Fingerprint != fingerprint {
@@ -965,9 +968,10 @@ func collectHistoryFile(file historyPath, previousFile edge.HistoryFile, store e
 	if protected {
 		// Header and boundary changes are visible only after opening. Once a
 		// protected rebuild has spent the budget, a later one waits for a pass.
-		if pass.rebuilding && pass.spent() {
+		if pass.rebuildStarted && pass.spent() {
 			return mode, nil, nil
 		}
+		pass.rebuildStarted = true
 		pass.rebuilding = true
 		pass.replacementOffset = old.Offset
 	}
@@ -979,7 +983,11 @@ func collectHistoryFile(file historyPath, previousFile edge.HistoryFile, store e
 	fileState.Harness, fileState.Session, fileState.Cwd, fileState.Parent, fileState.Fingerprint = file.harness, header.session, header.cwd, header.parent, publishedFingerprint
 	fileState.Cursor.HeaderHash = header.hash
 	fileState.Verified = header.verified
-	fold := newHistoryFold(file.path, fileState, previous)
+	foldPrevious := previous
+	if rebuild || offset == 0 && protected {
+		foldPrevious = nil
+	}
+	fold := newHistoryFold(file.path, fileState, foldPrevious)
 	end, err := historyScan(pass, f, offset, []byte(`"usage"`), func(raw []byte, lineOffset int64) {
 		if header.hash == "" {
 			return
@@ -1045,7 +1053,7 @@ func collectHistoryFile(file historyPath, previousFile edge.HistoryFile, store e
 	// marker. Without this a deadline-stopped pass would never settle AtEOF
 	// and backlogRemains would keep the file resumable forever.
 	fold.record.File.AtEOF = end.drained || end.offset+end.tail >= latest.Size()
-	if rebuild && end.offset < old.Offset && !fold.record.File.AtEOF {
+	if protected && end.offset < old.Offset {
 		// A partial re-read never replaces a complete saved record. Keep its
 		// record, index entry and pending state until coverage catches up.
 		return mode, nil, nil
@@ -1167,7 +1175,7 @@ func historyScan(pass *historyPass, f *os.File, offset int64, key []byte, fn fun
 			} else if bytes.Contains(line, key) {
 				fn(line, end.offset-n)
 			}
-			if pass.rebuilding && pass.replacementOffset > 0 && end.offset >= pass.replacementOffset && (pass.expired() || pass.bytes <= 0) {
+			if pass.rebuilding && pass.replacementOffset > 0 && end.offset >= pass.replacementOffset {
 				// The old record is covered. Do not extend a spent rebuild
 				// through later appends merely because this file is growing.
 				return end, nil

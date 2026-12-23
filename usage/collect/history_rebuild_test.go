@@ -83,6 +83,7 @@ func TestHistoryRebuildRetainsSavedTotalsAndReadsLiveAppend(t *testing.T) {
 		}
 		return sum
 	}
+	droppedHash := historyHash("claude", "old-0-0", "request-old-0-0")
 	baseline := total()
 	if baseline != 120 {
 		t.Fatalf("initial total = %d, want 120", baseline)
@@ -100,6 +101,7 @@ func TestHistoryRebuildRetainsSavedTotalsAndReadsLiveAppend(t *testing.T) {
 		}
 	}
 	decoder.fingerprint = "new"
+	decoder.dropID = "old-0-0"
 	decoder.oldRows = 0
 	now = now.Add(2 * time.Minute)
 	config.Bytes = 1
@@ -107,8 +109,8 @@ func TestHistoryRebuildRetainsSavedTotalsAndReadsLiveAppend(t *testing.T) {
 	if got := total(); got < baseline {
 		t.Fatalf("first rebuild pass lowered saved total from %d to %d", baseline, got)
 	}
-	if got := total(); got != baseline+3 {
-		t.Fatalf("live append total = %d, want %d", got, baseline+3)
+	if got := total(); got != baseline+2 {
+		t.Fatalf("live append total = %d, want %d after one dropped row", got, baseline+2)
 	}
 	if decoder.oldRows != 40 {
 		t.Fatalf("first rebuild pass decoded %d old rows, want 40", decoder.oldRows)
@@ -119,9 +121,13 @@ func TestHistoryRebuildRetainsSavedTotalsAndReadsLiveAppend(t *testing.T) {
 			t.Fatalf("pass %d lowered saved total from %d to %d", pass+1, baseline, got)
 		}
 		allNew := true
-		for _, path := range paths {
+		for i, path := range paths {
+			wantRows := 41
+			if i == 0 {
+				wantRows = 40
+			}
 			record, _, err := history.LoadRecord(path)
-			if err != nil || record.Fingerprint != "new" || len(record.Rows) != 41 {
+			if err != nil || record.Fingerprint != "new" || len(record.Rows) != wantRows {
 				allNew = false
 			}
 		}
@@ -130,8 +136,12 @@ func TestHistoryRebuildRetainsSavedTotalsAndReadsLiveAppend(t *testing.T) {
 		}
 	}
 	for i, path := range paths[:2] {
+		wantRows := 41
+		if i == 0 {
+			wantRows = 40
+		}
 		record, _, err := history.LoadRecord(path)
-		if err != nil || record.Fingerprint != "new" || len(record.Rows) != 41 {
+		if err != nil || record.Fingerprint != "new" || len(record.Rows) != wantRows {
 			t.Fatalf("rebuild %d did not converge: fingerprint=%q rows=%d err=%v", i, record.Fingerprint, len(record.Rows), err)
 		}
 	}
@@ -139,8 +149,17 @@ func TestHistoryRebuildRetainsSavedTotalsAndReadsLiveAppend(t *testing.T) {
 	if err != nil || len(record.Rows) != 41 || record.Fingerprint != "new" {
 		t.Fatalf("live append did not settle: fingerprint=%q rows=%d err=%v", record.Fingerprint, len(record.Rows), err)
 	}
-	if got := total(); got != baseline+3 {
-		t.Fatalf("final total = %d, want %d", got, baseline+3)
+	if got := total(); got != baseline+2 {
+		t.Fatalf("final total = %d, want %d after one dropped row", got, baseline+2)
+	}
+	record, _, err = history.LoadRecord(paths[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range record.Rows {
+		if row.Hash == droppedHash {
+			t.Fatal("row dropped by the new decoder survived the full rebuild")
+		}
 	}
 	if decoder.oldRows != 120 {
 		t.Fatalf("converged rebuild decoded %d old rows, want 120", decoder.oldRows)
@@ -154,6 +173,7 @@ func claudeRebuildHeader() string {
 type historyFingerprintDecoder struct {
 	edge.HistoryDecoder
 	fingerprint string
+	dropID      string
 	oldRows     int
 }
 
@@ -163,11 +183,14 @@ func (d *historyFingerprintDecoder) DecodeClaude(raw []byte) (edge.HistoryLine, 
 	if bytes.Contains(raw, []byte("request-old-")) {
 		d.oldRows++
 	}
+	if d.dropID != "" && bytes.Contains(raw, []byte(`"id":"`+d.dropID+`"`)) {
+		return edge.HistoryLine{}, false
+	}
 	return d.HistoryDecoder.DecodeClaude(raw)
 }
 
 func TestHistoryLateRebuildRetainsSavedRowsUntilCovered(t *testing.T) {
-	for _, kind := range []string{"header", "boundary"} {
+	for _, kind := range []string{"header", "boundary", "same-size"} {
 		t.Run(kind, func(t *testing.T) {
 			dir, err := filepath.EvalSymlinks(t.TempDir())
 			if err != nil {
@@ -217,8 +240,13 @@ func TestHistoryLateRebuildRetainsSavedRowsUntilCovered(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			replacement := `{"sessionId":"updated","timestamp":"2026-12-08T10:00:00Z","cwd":"/work/demo","type":"progress"}` + "\n" + historyCursorFixture("old")
-			if kind == "boundary" {
+			replacement := claudeRebuildHeader() + historyCursorFixture("old")
+			switch kind {
+			case "header":
+				replacement = strings.Replace(replacement, `"sessionId":"session"`, `"sessionId":"updated"`, 1)
+			case "same-size":
+				replacement = claudeRebuildHeader() + historyCursorFixture("new")
+			default:
 				replacement = strings.Replace(replacement, `"output_tokens":2`, `"output_tokens":3`, 1)
 			}
 			if len(replacement) != int(info.Size()) {
@@ -235,8 +263,8 @@ func TestHistoryLateRebuildRetainsSavedRowsUntilCovered(t *testing.T) {
 			config.Bytes, config.Deadline = 1, 0
 			run()
 			after, _, err := history.LoadRecord(path)
-			if err != nil || len(after.Rows) != 1 || after.Rows[0].Counts[0] != before.Rows[0].Counts[0] {
-				t.Fatalf("partial replacement changed saved rows: before=%+v after=%+v err=%v", before.Rows, after.Rows, err)
+			if err != nil || len(after.Rows) != 1 {
+				t.Fatalf("late replacement saved an incomplete record: before=%+v after=%+v err=%v", before.Rows, after.Rows, err)
 			}
 		})
 	}
