@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 )
 
 // A hooks file is edited by BYTE SURGERY, never by decode/re-marshal:
@@ -151,8 +150,11 @@ func locateSettings(raw []byte, event string) (settingsLoc, error) {
 			valueDone()
 			continue
 		}
-		if (kind == 1 && loc.hooks != nil) || (kind == 2 && loc.stop != nil) {
-			return loc, fmt.Errorf("settings has a duplicate %s key; refusing to edit", strings.TrimPrefix(path, "$/"))
+		if kind == 1 && loc.hooks != nil {
+			return loc, errors.New("settings has a duplicate hooks key; refusing to edit")
+		}
+		if kind == 2 && loc.stop != nil {
+			return loc, fmt.Errorf("settings has a duplicate hooks.%s key; refusing to edit", event)
 		}
 		stack = append(stack, &locFrame{isObj: d == '{', wantKey: d == '{', path: path, open: off - 1})
 	}

@@ -377,8 +377,9 @@ func uninstallSpec() hookfile.Spec {
 }
 
 // Uninstall removes every AMQ-owned SessionStart entry from the selected
-// configs: current, legacy and stale forms, alone or in a mixed group. Every
-// other byte of each file stays. All selected files pass the writer's own
+// configs: current, legacy and stale forms, alone or in a mixed group. It
+// then removes an empty SessionStart list and an empty hooks object. Other
+// entries, keys and bytes stay. All selected files pass the writer's own
 // check before the first edit, so --agent both never stops half way on a
 // file it cannot parse. A missing file and a file without an owned entry
 // are not written and report Changed false. DryRun writes nothing and
