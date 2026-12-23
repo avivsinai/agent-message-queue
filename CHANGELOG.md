@@ -8,6 +8,15 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.294.0](https://github.com/avivsinai/agent-message-queue/compare/v0.293.0...v0.294.0) (2026-12-23)
+
+
+### Bug Fixes
+
+* **board:** release memory during busy watch passes ([#2902](https://github.com/avivsinai/agent-message-queue/issues/2902)) ([273e063](https://github.com/avivsinai/agent-message-queue/commit/273e06328e8260165792e70a88708556c07315b8))
+* **launch:** read an exec replacement as a live holder ([#2901](https://github.com/avivsinai/agent-message-queue/issues/2901)) ([f972801](https://github.com/avivsinai/agent-message-queue/commit/f9728019336759d0575d3752385f97a4eedd961f))
+* **zap:** let a move pass after all seats close ([#2899](https://github.com/avivsinai/agent-message-queue/issues/2899)) ([5766f11](https://github.com/avivsinai/agent-message-queue/commit/5766f1160897cb0a8ff7166602c74d7ac5e9560b))
+
 ## [0.293.0](https://github.com/avivsinai/agent-message-queue/compare/v0.292.0...v0.293.0) (2026-12-23)
 
 
