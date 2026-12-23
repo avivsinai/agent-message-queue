@@ -55,19 +55,36 @@ func TestCaptureJSONPassesScanner(t *testing.T) {
 	mustOK(t, err)
 }
 
-// Regression: agent-message-queue-usb0. The mail waiter leaves its owner file
-// (a JSON string), state file and lock behind, and an unpublished temp file when
-// it is killed. They must neither refuse the export nor travel in it.
+// Regression: agent-message-queue-usb0. Closed seats leave these host-local
+// files behind: the mail waiter's lock, owner and state, the record of a held
+// doorbell, the compaction evidence, and unpublished temp files of killed
+// writers. They must neither refuse the export nor travel in it.
 func TestMailWaiterFilesStayOnHost(t *testing.T) {
+	files := map[string][]byte{
+		".rewake-hook.lock":                 nil,
+		".rewake-hook.owner":                append(encoded(t, "65639-1798050114432789000"), '\n'),
+		".rewake-hook.owner.tmp.2871340967": nil,
+		".rewake-hook-state.json": append(encoded(t, map[string]any{
+			"schema": 1, "claude_session": "session-1", "rang_ids": []string{"x"},
+		}), '\n'),
+		".held-hook.json": encoded(t, map[string]any{
+			"schema": 1, "generation": "g1", "primary_in_flight": true,
+			"possibly_submitted": map[string]any{"x.md": map[string]any{"device": 1, "inode": 2}},
+		}),
+		".wake.compact.json": append(encoded(t, map[string]any{
+			"schema": 1, "session_id": "session-1", "source": "pre-compact",
+		}), '\n'),
+		".held-hook.json.tmp.96982.928cd35dbf13309e978b51ef": nil,
+		".presence.json.tmp.96982.928cd35dbf13309e978b51ef":  []byte(`{"schema":`),
+		".presence.json.tmp-1798050114432789000":             nil,
+		".stop-hook-state.json.tmp.2871340967":               nil,
+		".wake.compact.json.tmp.2871340967":                  nil,
+	}
 	base, _ := slot(t, func(b string) {
 		mustOK(t, fsq.EnsureAgentDirs(b, "alice"))
-		seat := b + "/agents/alice/"
-		put(t, seat+".rewake-hook.lock", nil)
-		put(t, seat+".rewake-hook.owner", append(encoded(t, "65639-1798050114432789000"), '\n'))
-		put(t, seat+".rewake-hook.owner.tmp.2871340967", nil)
-		put(t, seat+".rewake-hook-state.json", append(encoded(t, map[string]any{
-			"schema": 1, "claude_session": "session-1", "rang_ids": []string{"x"},
-		}), '\n'))
+		for name, data := range files {
+			put(t, b+"/agents/alice/"+name, data)
+		}
 
 		msg, err := (format.Message{Header: format.Header{ID: "x", From: "alice", To: []string{"bob"}, Thread: "test"}, Body: "inert"}).Marshal()
 		mustOK(t, err)
@@ -78,8 +95,13 @@ func TestMailWaiterFilesStayOnHost(t *testing.T) {
 	mustOK(t, err)
 	archive, err := os.ReadFile(file)
 	mustOK(t, err)
-	if !bytes.Contains(archive, []byte("agents/alice/outbox/sent/x.md")) || bytes.Contains(archive, []byte(".rewake-hook")) {
-		t.Fatal("export must hold the message and no waiter file")
+	if !bytes.Contains(archive, []byte("agents/alice/outbox/sent/x.md")) {
+		t.Fatal("export must hold the message")
+	}
+	for name := range files {
+		if bytes.Contains(archive, []byte("agents/alice/"+name)) {
+			t.Errorf("export must not hold %s", name)
+		}
 	}
 }
 

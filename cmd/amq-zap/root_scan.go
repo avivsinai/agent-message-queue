@@ -403,6 +403,37 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 			return true, unsupported(rel)
 		}
 		return true, nil
+	case ".held-hook.json":
+		// Its entries name inbox files by inode, so they mean nothing on another
+		// host. The mail moves; an unsettled entry costs at most one more doorbell.
+		data, err := readRecord(b, rel)
+		if err != nil {
+			return true, err
+		}
+		var record struct {
+			Schema    int                        `json:"schema"`
+			Offer     map[string]json.RawMessage `json:"offer"`
+			Submitted map[string]json.RawMessage `json:"possibly_submitted"`
+		}
+		if json.Unmarshal(data, &record) != nil || record.Schema != 1 {
+			return true, unsupported(rel)
+		}
+		return true, nil
+	case ".wake.compact.json":
+		// Compaction evidence of one harness session on this host.
+		data, err := readRecord(b, rel)
+		if err != nil {
+			return true, err
+		}
+		var record struct {
+			Schema  int    `json:"schema"`
+			Session string `json:"session_id"`
+			Source  string `json:"source"`
+		}
+		if json.Unmarshal(data, &record) != nil || record.Schema != 1 || record.Source != "pre-compact" && record.Source != "compact" {
+			return true, unsupported(rel)
+		}
+		return true, nil
 	case ".wake.selfupgrade.attempt":
 		return true, inspectSelfUpgradeResidue(b, rel)
 	case ".wake.selfupgrade":
@@ -476,12 +507,8 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 		}
 		return true, nil
 	}
-	// A waiter killed before its rename leaves an unpublished copy of its owner
-	// or state file. No reader opens it, so its bytes can be partial.
-	for _, prefix := range []string{".rewake-hook.owner.tmp.", ".rewake-hook-state.json.tmp."} {
-		if suffix, ok := strings.CutPrefix(leaf, prefix); ok && suffix != "" && strings.Trim(suffix, "0123456789") == "" {
-			return true, nil
-		}
+	if hostStateTemp(leaf) {
+		return true, nil
 	}
 	if len(p) == 5 && p[2] == "dlq" && p[3] == "locks" && strings.HasSuffix(p[4], ".md.lock") && fsq.ValidateMessageFilename(strings.TrimSuffix(p[4], ".lock")) == nil {
 		return true, nil
@@ -515,6 +542,28 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 		return true, unsettled(rel)
 	}
 	return false, nil
+}
+
+// hostStateTemp reports an unpublished copy of a host-local seat file, which a
+// writer killed before its rename leaves behind. No reader opens it, so its
+// bytes can be partial. Only the exact name form of each file's writer counts.
+func hostStateTemp(leaf string) bool {
+	digits := func(s string) bool { return s != "" && strings.Trim(s, "0123456789") == "" }
+	// The co-op hooks let os.CreateTemp append digits.
+	for _, name := range []string{".rewake-hook.owner", ".rewake-hook-state.json", ".stop-hook-state.json", ".wake.compact.json"} {
+		if suffix, ok := strings.CutPrefix(leaf, name+".tmp."); ok {
+			return digits(suffix)
+		}
+	}
+	// The wake appends its process id and a 12-byte nonce.
+	for _, name := range []string{".held-hook.json", ".presence.json"} {
+		if suffix, ok := strings.CutPrefix(leaf, name+".tmp."); ok {
+			pid, nonce, _ := strings.Cut(suffix, ".")
+			return digits(pid) && len(nonce) == 24 && strings.Trim(nonce, "0123456789abcdef") == ""
+		}
+	}
+	// Every other presence update uses the shared atomic writer.
+	return fsq.IsAtomicWriteTempName(leaf, "presence.json")
 }
 
 func inspectSelfUpgradeResidue(b *fsq.DeliveryRoot, name string) error {
