@@ -22,9 +22,7 @@ const (
 type LocalCheck struct {
 	State      string
 	Agent      string
-	Agents     []string
 	Credential Credential
-	Code       string
 	Line       string
 	Err        error
 }
@@ -50,9 +48,7 @@ func CheckLocal(home string, now time.Time, agents []string, load func(string) (
 	case 1:
 	default:
 		return LocalCheck{
-			State:  LocalAmbiguous,
-			Agents: agents,
-			Code:   LocalAmbiguous,
+			State: LocalAmbiguous,
 			Line: fmt.Sprintf("%d machine agent keys under %s; remove the directory of the one you do not use.",
 				len(agents), filepath.Join(home, "remote", "machine")),
 		}
@@ -61,28 +57,23 @@ func CheckLocal(home string, now time.Time, agents []string, load func(string) (
 	cred, err := load(agent)
 	if err != nil {
 		return LocalCheck{
-			State:  LocalNoAuth,
-			Agent:  agent,
-			Agents: agents,
-			Code:   LocalNoAuth,
-			Line:   NoAuthorityLine(agent, err),
-			Err:    err,
+			State: LocalNoAuth,
+			Agent: agent,
+			Line:  NoAuthorityLine(agent, err),
+			Err:   err,
 		}
 	}
 	if line := GrantEndedLine(agent, cred, now); line != "" {
 		return LocalCheck{
 			State:      LocalExpired,
 			Agent:      agent,
-			Agents:     agents,
 			Credential: cred,
-			Code:       LocalExpired,
 			Line:       line,
 		}
 	}
 	return LocalCheck{
 		State:      LocalReady,
 		Agent:      agent,
-		Agents:     agents,
 		Credential: cred,
 	}
 }

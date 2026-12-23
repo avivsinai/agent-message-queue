@@ -254,7 +254,7 @@ func TestWriteLaunchSessionPrefersNewestEndedTombstone(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, reused, err := WriteLaunchSession(Binding{Carrier: CarrierMailbox, Root: root, Handle: "claude"}, "claude-p-a", Binding.Liveness, nil, false)
+	got, reused, err := WriteLaunchSession(Binding{Carrier: CarrierMailbox, Root: root, Handle: "claude"}, "claude-p-a", Binding.Liveness, nil, false, time.Time{})
 	if err != nil || !reused || got != newerEnded.Name {
 		t.Fatalf("WriteLaunchSession = %q, %t, %v; want %q, true", got, reused, err, newerEnded.Name)
 	}
@@ -270,9 +270,6 @@ func TestWriteLaunchSessionTimesOutOnHeldLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv(EnvPath, bindingPath)
-	oldTimeout := launchLockTimeout
-	launchLockTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { launchLockTimeout = oldTimeout })
 
 	locked := make(chan struct{})
 	release := make(chan struct{})
@@ -292,7 +289,7 @@ func TestWriteLaunchSessionTimesOutOnHeldLock(t *testing.T) {
 		}
 	})
 
-	_, _, err := WriteLaunchSession(Binding{Carrier: CarrierMailbox, Root: "/p/.agent-mail/a", Handle: "claude"}, "claude-p-a", Binding.Liveness, nil, false)
+	_, _, err := WriteLaunchSession(Binding{Carrier: CarrierMailbox, Root: "/p/.agent-mail/a", Handle: "claude"}, "claude-p-a", Binding.Liveness, nil, false, time.Now().Add(50*time.Millisecond))
 	if err == nil || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("WriteLaunchSession err = %v; want lock timeout", err)
 	}

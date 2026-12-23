@@ -471,6 +471,10 @@ func TestLaunchPhoneDetachWins(t *testing.T) {
 	if err != nil || len(all) != 0 {
 		t.Fatalf("off revived bindings = %+v, %v", all, err)
 	}
+	roster, err := config.LoadConfig(filepath.Join(root, "meta", "config.json"))
+	if err != nil || strings.Join(roster.Agents, ",") != "claude" {
+		t.Fatalf("off launch modified roster = %+v, %v", roster, err)
+	}
 }
 
 func publishExecHolderAfterLeaseRelease(t *testing.T, root, handle, nonce string, holder launch.HolderIdentity) {

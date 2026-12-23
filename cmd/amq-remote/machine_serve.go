@@ -212,11 +212,11 @@ func (ms *machineSet) reconcile(now time.Time) (st machineStatus, agents []strin
 		return st, nil, true
 	case machinecred.LocalAmbiguous, machinecred.LocalNoAuth:
 		ms.drop()
-		return st.refused(check.Code, check.Line), agents, true
+		return st.refused(check.State, check.Line), agents, true
 	case machinecred.LocalExpired:
 		ms.drop()
 		st.RelayURL, st.GrantNotAfter = buzzop.NormalizeRelay(check.Credential.Relay), machinecred.GrantEnd(check.Credential)
-		return st.refused(check.Code, check.Line), agents, true
+		return st.refused(check.State, check.Line), agents, true
 	}
 	agent, cred := check.Agent, check.Credential
 	url := buzzop.NormalizeRelay(cred.Relay)

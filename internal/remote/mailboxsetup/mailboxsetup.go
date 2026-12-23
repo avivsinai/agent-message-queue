@@ -147,9 +147,6 @@ func Link(root *fsq.DeliveryRoot, seats []Seat) map[string]LinkResult {
 		return unavailableLinks(seats, err.Error())
 	}
 	defer admission.Release()
-	if err := EnsureBuzz(root); err != nil {
-		return unavailableLinks(seats, err.Error())
-	}
 
 	inspect := func(o binding.Binding) (binding.State, string) {
 		if o.AppServer.Thread != "" {
@@ -161,6 +158,9 @@ func Link(root *fsq.DeliveryRoot, seats []Seat) map[string]LinkResult {
 		return o.Liveness()
 	}
 
+	lockDeadline := time.Now().Add(linkLockTimeout)
+	var buzzChecked bool
+	var buzzErr error
 	out := make(map[string]LinkResult, len(seats))
 	for _, seat := range seats {
 		holder, err := resolveSeatHolder(root, seat)
@@ -175,7 +175,19 @@ func Link(root *fsq.DeliveryRoot, seats []Seat) map[string]LinkResult {
 		b.Harness, b.HarnessSession = seat.Harness, seat.HarnessSession
 		b.Cwd, b.ConfigDir = seat.Cwd, seat.ConfigDir
 		b.Holder = holder
-		name, _, err := binding.WriteLaunchSession(b, b.Name, inspect, existingConversationID, seat.ReplaceExisting)
+		if detached, off := detachedWithoutBinding(b); off {
+			out[seat.Handle] = LinkResult{State: StateOff, Name: detached}
+			continue
+		}
+		if !buzzChecked {
+			buzzErr = EnsureBuzz(root)
+			buzzChecked = true
+		}
+		if buzzErr != nil {
+			out[seat.Handle] = LinkResult{State: StateUnavailable, Reason: buzzErr.Error()}
+			continue
+		}
+		name, _, err := binding.WriteLaunchSession(b, b.Name, inspect, existingConversationID, seat.ReplaceExisting, lockDeadline)
 		if errors.Is(err, binding.ErrDetached) {
 			name = b.Name
 			if current, readErr := binding.Tombstones(); readErr == nil {
@@ -193,6 +205,23 @@ func Link(root *fsq.DeliveryRoot, seats []Seat) map[string]LinkResult {
 		out[seat.Handle] = LinkResult{State: StateLinked, Name: name}
 	}
 	return out
+}
+
+const linkLockTimeout = 5 * time.Second
+
+func detachedWithoutBinding(b binding.Binding) (string, bool) {
+	if existing, err := binding.List(); err == nil {
+		for _, o := range existing {
+			if o.Same(b) {
+				return "", false
+			}
+		}
+	}
+	tombs, err := binding.Tombstones()
+	if err != nil {
+		return "", false
+	}
+	return binding.DetachedForAutomatic(b, tombs)
 }
 
 func resolveSeatHolder(root *fsq.DeliveryRoot, seat Seat) (launch.HolderIdentity, error) {

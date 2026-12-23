@@ -785,7 +785,7 @@ func WriteNamedIf(b Binding, allow func(old Binding) bool) error { return writeN
 // another session's Buzz agent, and the same session always gets back its own
 // name. The choice and the write share one transaction.
 func WriteSession(b Binding, base string, inspect Inspector) (name string, reused bool, err error) {
-	return writeSession(b, base, inspect, false, nil, false)
+	return writeSession(b, base, inspect, false, nil, false, time.Time{})
 }
 
 // ErrDetached reports that the owner turned off the session an automatic
@@ -810,13 +810,13 @@ var ErrDetached = errors.New("session detached by owner")
 //     are preserved before marshaling.
 //   - Only when no binding exists for the destination does a detached tombstone
 //     refuse with ErrDetached; an existing binding is the owner's last choice.
-func WriteLaunchSession(b Binding, base string, inspect Inspector, conversationID func(Binding) string, replaceUnknown bool) (name string, reused bool, err error) {
-	return writeSession(b, base, inspect, true, conversationID, replaceUnknown)
+func WriteLaunchSession(b Binding, base string, inspect Inspector, conversationID func(Binding) string, replaceUnknown bool, lockDeadline time.Time) (name string, reused bool, err error) {
+	return writeSession(b, base, inspect, true, conversationID, replaceUnknown, lockDeadline)
 }
 
 var launchLockTimeout = 5 * time.Second
 
-func writeSession(b Binding, base string, inspect Inspector, launchMode bool, conversationID func(Binding) string, replaceUnknown bool) (name string, reused bool, err error) {
+func writeSession(b Binding, base string, inspect Inspector, launchMode bool, conversationID func(Binding) string, replaceUnknown bool, lockDeadline time.Time) (name string, reused bool, err error) {
 	if err := ValidName(base); err != nil {
 		return "", false, err
 	}
@@ -833,7 +833,10 @@ func writeSession(b Binding, base string, inspect Inspector, launchMode bool, co
 	}
 	var stopped func() bool
 	if launchMode {
-		deadline := time.Now().Add(launchLockTimeout)
+		deadline := lockDeadline
+		if deadline.IsZero() {
+			deadline = time.Now().Add(launchLockTimeout)
+		}
 		stopped = func() bool { return !time.Now().Before(deadline) }
 	}
 	err = transactUntil(stopped, func(string) error {
