@@ -58,10 +58,6 @@ func InspectClosedResidue(root *fsq.DeliveryRoot, handle string) error {
 		}
 		switch {
 		case name == "bridge.liveness":
-		case name == "pending.md":
-			if !stopped {
-				return errors.New("pending.md requires a stopped bridge")
-			}
 		case strings.HasPrefix(name, "granted-guard.") && strings.HasSuffix(name, ".json"):
 			if !stopped {
 				return fmt.Errorf("granted guard %s requires a stopped bridge", name)
@@ -86,7 +82,7 @@ func InspectClosedResidue(root *fsq.DeliveryRoot, handle string) error {
 		return err
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
 			return fmt.Errorf("unexpected urgent-steer entry %s", entry.Name())
 		}
 		if err := inspectRetainedFiles(root, filepath.Join(dir, "urgent-steer", entry.Name()), stopped); err != nil {
@@ -242,9 +238,14 @@ func inspectGrantedGuard(root *fsq.DeliveryRoot, dir, name string) error {
 		return fmt.Errorf("granted guard %s does not match its process identity", name)
 	}
 	holder, err := launch.HolderOf(record.PID)
-	if err == nil && holder.ProcessStart != "" {
+	if err == nil {
 		started, startErr := launch.ProcessStartTime(holder)
-		if startErr == nil && math.Abs(record.Started-float64(started.UnixNano())/float64(time.Second)) > 1 {
+		if startErr != nil {
+			return fmt.Errorf("granted guard process %d start time is unavailable: %w", record.PID, startErr)
+		}
+		// Node's performance.timeOrigin may be later than the kernel fork
+		// time after exec. Only a strictly later kernel start proves reuse.
+		if started.Sub(time.Unix(0, int64(record.Started*float64(time.Second)))) > 2*time.Second {
 			return nil
 		}
 	}

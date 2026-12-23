@@ -45,6 +45,12 @@ func TestClosedSeatResidueScannerMatrix(t *testing.T) {
 		{name: "unknown Pi subdirectory refuses", mutate: func(t *testing.T, _, bridge string) {
 			mustOK(t, os.Mkdir(filepath.Join(bridge, "new-private-state"), 0o700))
 		}, want: "unexpected pi bridge directory"},
+		{name: "hidden Pi subdirectory refuses", mutate: func(t *testing.T, _, bridge string) {
+			mustOK(t, os.Mkdir(filepath.Join(bridge, ".private-state"), 0o700))
+		}, want: "unexpected pi bridge directory"},
+		{name: "hidden generation directory refuses", mutate: func(t *testing.T, _, bridge string) {
+			mustOK(t, os.MkdirAll(filepath.Join(bridge, "urgent-steer", ".private"), 0o700))
+		}, want: "urgent-steer"},
 		{name: "missing launch residue directories pass", mutate: func(t *testing.T, root, _ string) {
 			removeDir(t, filepath.Join(root, "meta/launch/evidence"))
 			removeDir(t, filepath.Join(root, "meta/launch/conversations"))
@@ -186,10 +192,9 @@ func TestClosedSeatResidueScannerMatrix(t *testing.T) {
 		{name: "missing Pi liveness passes", mutate: func(t *testing.T, _, bridge string) {
 			removeFile(t, filepath.Join(bridge, "bridge.liveness"))
 		}},
-		{name: "pending exchange without Pi liveness refuses", mutate: func(t *testing.T, _, bridge string) {
-			removeFile(t, filepath.Join(bridge, "bridge.liveness"))
+		{name: "stale pending message path refuses", mutate: func(t *testing.T, _, bridge string) {
 			put(t, filepath.Join(bridge, "pending.md"), []byte("unread"))
-		}, want: "requires a stopped bridge"},
+		}, want: "unexpected pi bridge file"},
 		{name: "crash temporary records pass after bridge stops", mutate: func(t *testing.T, _, bridge string) {
 			put(t, filepath.Join(bridge, "receipts", ".tmp-123-8ec81118-f987-4db9-8c76-4a30c49a3d33"), []byte(`{}`))
 			put(t, filepath.Join(bridge, "doorbell", ".tmp-123"), []byte(`{}`))
@@ -248,6 +253,20 @@ func TestClosedSeatResidueScannerMatrix(t *testing.T) {
 			mustOK(t, err)
 			put(t, filepath.Join(bridge, "granted-guard."+strconv.Itoa(os.Getpid())+".json"), encoded(t, map[string]any{"pid": os.Getpid(), "started": float64(started.UnixNano()) / 1e9}))
 		}, want: "granted guard process"},
+		{name: "live guard after exec with older kernel start refuses", mutate: func(t *testing.T, _, bridge string) {
+			holder, err := launch.HolderOf(os.Getpid())
+			mustOK(t, err)
+			started, err := launch.ProcessStartTime(holder)
+			mustOK(t, err)
+			put(t, filepath.Join(bridge, "granted-guard."+strconv.Itoa(os.Getpid())+".json"), encoded(t, map[string]any{"pid": os.Getpid(), "started": float64(started.Add(time.Minute).UnixNano()) / 1e9}))
+		}, want: "granted guard process"},
+		{name: "reused granted guard pid passes", mutate: func(t *testing.T, _, bridge string) {
+			holder, err := launch.HolderOf(os.Getpid())
+			mustOK(t, err)
+			started, err := launch.ProcessStartTime(holder)
+			mustOK(t, err)
+			put(t, filepath.Join(bridge, "granted-guard."+strconv.Itoa(os.Getpid())+".json"), encoded(t, map[string]any{"pid": os.Getpid(), "started": float64(started.Add(-time.Minute).UnixNano()) / 1e9}))
+		}},
 		{name: "stopped granted guard passes", mutate: func(t *testing.T, _, bridge string) {
 			put(t, filepath.Join(bridge, "granted-guard.2147483647.json"), encoded(t, map[string]any{"pid": pid, "started": 1}))
 		}},
