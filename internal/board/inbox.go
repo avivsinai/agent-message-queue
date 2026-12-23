@@ -374,7 +374,7 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 	// One order rule for every item kind: blocking first, then oldest.
 	sortOwnerItems(inbox.Items)
 	inbox.Answered = answeredItems(messages, answerReceipts, now, identities)
-	inbox.Answered = append(inbox.Answered, settledInChatItems(s, m.obligations, now)...)
+	inbox.Answered = append(inbox.Answered, settledInChatItems(s, m.obligations, now, identities)...)
 	slices.SortStableFunc(inbox.Answered, func(a, b AnsweredItem) int {
 		return cmp.Or(b.AnsweredAt.Compare(a.AnsweredAt), cmp.Compare(a.ID, b.ID))
 	})

@@ -112,7 +112,7 @@ func TestRunWhoLabelsBaseCompatibilityMailboxes(t *testing.T) {
 		t.Errorf("base group lacks its compatibility-mailbox label:\n%s", out)
 	}
 	if !strings.Contains(baseBlock, "captain  mailbox only") || strings.Contains(baseBlock, "captain  stale") {
-		t.Errorf("duplicated base handle must be mailbox only, not stale:\n%s", out)
+		t.Errorf("duplicated base handle without presence must be mailbox only, not stale:\n%s", out)
 	}
 	if !strings.Contains(baseBlock, "base-only  stale") {
 		t.Errorf("base-only handle must keep its stale status:\n%s", out)
@@ -120,6 +120,35 @@ func TestRunWhoLabelsBaseCompatibilityMailboxes(t *testing.T) {
 	if !strings.Contains(mainBlock, "captain  active (recent_activity)") {
 		t.Errorf("session handle must keep its real presence:\n%s", out)
 	}
+
+	t.Run("base presence distinguishes stale and active seats", func(t *testing.T) {
+		base := t.TempDir()
+		if err := provisionCoopBaseAndSession(base, "main", []string{"captain"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := presence.Write(base, presence.New("captain", "idle", "old", time.Now().Add(-time.Hour))); err != nil {
+			t.Fatal(err)
+		}
+		if err := fsq.EnsureAgentDirs(base, "recent"); err != nil {
+			t.Fatal(err)
+		}
+		if err := presence.Write(base, presence.New("recent", "idle", "now", time.Now())); err != nil {
+			t.Fatal(err)
+		}
+		out, err := captureEnvStdout(t, func() error { return runWho([]string{"--root", base}) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "  (base root)") || strings.Contains(out, "compatibility mailboxes") {
+			t.Errorf("base presence must keep the plain base-root heading:\n%s", out)
+		}
+		if !strings.Contains(out, "captain  stale") || strings.Contains(out, "captain  mailbox only") {
+			t.Errorf("old base presence must stay stale, not mailbox only:\n%s", out)
+		}
+		if !strings.Contains(out, "recent  active (recent_activity)") || strings.Contains(out, "recent  mailbox only") {
+			t.Errorf("recent base presence must be active:\n%s", out)
+		}
+	})
 
 	t.Run("sessionless base keeps stale status", func(t *testing.T) {
 		base := t.TempDir()

@@ -122,6 +122,62 @@ func TestNewTeamProjectionOffersEveryConfiguredProvider(t *testing.T) {
 	}
 }
 
+// Review finding: same-folder roots hid every provider except the first root.
+func TestNewTeamProjectionMergesSameFolderProviders(t *testing.T) {
+	view := newTeam([]TeamRepository{
+		{Name: "products", ProjectRoot: "/srv/products", Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5"},
+			DefaultCoders: []string{"opus"}, LauncherPreference: []string{"ghostty", "commands"}},
+		{Name: "products-codex", ProjectRoot: "/srv/products", Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"},
+			LauncherPreference: []string{"tmux", "commands"}},
+	}, nil)
+	if len(view.Repositories) != 1 {
+		t.Fatalf("same-folder repositories = %+v", view.Repositories)
+	}
+	got := view.Repositories[0]
+	if got.Name != "products" || got.Harness != "claude" || len(got.Harnesses) != 2 ||
+		got.Harnesses[0].Harness != "claude" || got.Harnesses[1].Harness != "codex" ||
+		got.Harnesses[1].Models[0].ID != "gpt-5.5" {
+		t.Fatalf("merged providers = %+v", got)
+	}
+	if strings.Join(got.Launchers, ",") != "ghostty,tmux" {
+		t.Fatalf("merged launcher order = %v", got.Launchers)
+	}
+	if len(got.DefaultCoders) != 1 || got.DefaultCoders[0] != "opus" {
+		t.Fatalf("primary default coders changed: %v", got.DefaultCoders)
+	}
+}
+
+// Review finding: the view and roots writer disagreed on symlinked path identity.
+func TestNewTeamProjectionMatchesRootsAddPathIdentity(t *testing.T) {
+	parent := t.TempDir()
+	projectRoot := filepath.Join(parent, "products")
+	if err := os.Mkdir(projectRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkedParent := filepath.Join(t.TempDir(), "linked-parent")
+	if err := os.Symlink(parent, linkedParent); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	roots := func(second string) []TeamRepository {
+		return []TeamRepository{
+			{Name: "products", ProjectRoot: projectRoot, Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5"}},
+			{Name: "products-codex", ProjectRoot: second, Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}},
+		}
+	}
+	view := newTeam(roots(filepath.Join(linkedParent, "products")), nil)
+	if len(view.Repositories) != 1 || len(view.Repositories[0].Harnesses) != 2 {
+		t.Fatalf("symlinked-parent repositories = %+v", view.Repositories)
+	}
+	linkedLeaf := filepath.Join(t.TempDir(), "linked-leaf")
+	if err := os.Symlink(projectRoot, linkedLeaf); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	view = newTeam(roots(linkedLeaf), nil)
+	if len(view.Repositories) != 2 {
+		t.Fatalf("symlinked-leaf repositories = %+v", view.Repositories)
+	}
+}
+
 // A root without a managed launcher keeps an empty launcher list and explains
 // why that root cannot start a team.
 func TestNewTeamProjectionRootWithoutLauncher(t *testing.T) {

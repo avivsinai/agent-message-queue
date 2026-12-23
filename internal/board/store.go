@@ -2643,6 +2643,7 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 			index.memo = memo
 			index.cacheEnvelopes = true
 		}
+		index.identities = identities
 		for i := range openWork {
 			msg, ok := index.envelopes[openWork[i].Key]
 			if !ok {
@@ -2664,6 +2665,7 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 	}
 	if len(m.Instructions) > 0 {
 		progressIndex := newNoticeRequestIndex(s)
+		progressIndex.identities = identities
 		for i := range m.Instructions {
 			if m.Instructions[i].State != "open" {
 				continue
@@ -2677,7 +2679,7 @@ func projectSnapshotWithIdentities(s Snapshot, cfg Config, now time.Time, versio
 	}
 	if !checkOnly {
 		m.Orders = s.standingOrders()
-		m.Requests = s.requestViewWithMemoConfig(cfg, now, open, memo, mode == fullProjection, obligations)
+		m.Requests = s.requestViewWithMemoConfig(cfg, now, open, memo, mode == fullProjection, obligations, identities)
 
 		var unattached []Message
 		for _, list := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {
@@ -2897,11 +2899,7 @@ type Attachment struct {
 	Cancelled bool    `json:"owner_cancelled"`
 }
 
-// messageActions preserves exact routing while refusing unsafe terminal text.
-func messageActions(message Message) []Action {
-	return messageActionsCached(message, projectIdentityCache{})
-}
-
+// messageActionsCached preserves exact routing while refusing unsafe terminal text.
 func messageActionsCached(message Message, identities projectIdentityCache) []Action {
 	if !validThread(message.Thread) || !validMessageID(message.ID) || hasControl(message.Root) || hasControl(message.Key) {
 		return nil

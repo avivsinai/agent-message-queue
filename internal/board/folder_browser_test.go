@@ -329,6 +329,39 @@ func TestFolderBrowserRecentAndDetectedRepositories(t *testing.T) {
 	}
 }
 
+// Review finding: a recent secondary alias bypassed the merged New team root.
+func TestFolderBrowserMergesSameFolderRecentAliases(t *testing.T) {
+	home := t.TempDir()
+	projectRoot := filepath.Join(home, "products")
+	if err := os.MkdirAll(filepath.Join(projectRoot, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	state := t.TempDir()
+	usedAt := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	writeFolderTeamActionForRepository(t, state, "A-00000000-000000000001", "products-codex", projectRoot, usedAt)
+	roots := []TeamRepository{
+		{Name: "products", ProjectRoot: projectRoot, Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5"}},
+		{Name: "products-codex", ProjectRoot: projectRoot, Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}},
+	}
+	for index, root := range roots {
+		validated, err := ValidateTeamRepository(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots[index] = validated
+	}
+	live := &Live{WriteToken: "write-token", StoreDir: state, model: Model{Config: Config{TeamRoots: roots}}}
+	status, payload, _ := folderBrowserRequest(t, live, home, "~", "", "write-token")
+	if status != http.StatusOK {
+		t.Fatalf("merged recents status = %d", status)
+	}
+	items := folderObjects(t, payload, "repositories")
+	if len(items) != 1 || items[0]["name"] != "products" || items[0]["why"] != "Recent team" ||
+		items[0]["used_at"] != usedAt.Format(time.RFC3339Nano) {
+		t.Fatalf("merged recent repository = %#v", items)
+	}
+}
+
 // Review finding: hidden configured roots disappeared from recent choices.
 func TestFolderBrowserHiddenConfiguredRootHasNameOnly(t *testing.T) {
 	home := t.TempDir()
@@ -498,12 +531,22 @@ func writeFolderTeamAction(t *testing.T, state, id, projectRoot string, created 
 	writeFolderTeamActionState(t, state, id, projectRoot, created, "complete")
 }
 
+func writeFolderTeamActionForRepository(t *testing.T, state, id, repository, projectRoot string, created time.Time) {
+	t.Helper()
+	writeFolderTeamActionStateForRepository(t, state, id, repository, projectRoot, created, "complete")
+}
+
 func writeFolderTeamActionState(t *testing.T, state, id, projectRoot string, created time.Time, actionState string) {
+	t.Helper()
+	writeFolderTeamActionStateForRepository(t, state, id, "recent", projectRoot, created, actionState)
+}
+
+func writeFolderTeamActionStateForRepository(t *testing.T, state, id, repository, projectRoot string, created time.Time, actionState string) {
 	t.Helper()
 	payload, err := json.Marshal(map[string]any{
 		"version":    2,
-		"request":    map[string]any{"name": "recent-team", "repository": "recent"},
-		"repository": map[string]any{"name": "recent", "project_root": projectRoot},
+		"request":    map[string]any{"name": "recent-team", "repository": repository},
+		"repository": map[string]any{"name": repository, "project_root": projectRoot},
 		"created":    created,
 	})
 	if err != nil {
