@@ -43,6 +43,27 @@ func runNewTeamNode(t *testing.T, program string) string {
 	return string(output)
 }
 
+// Review finding: a merged catalog could lose a saved seat's harness alias.
+func TestNewTeamDraftRecoversSavedLeadModelFromMergedProvider(t *testing.T) {
+	program := `
+var repo={name:"products",harness:"claude",lead_model:"claude-opus-5-5",harnesses:[
+ {harness:"claude",models:[{alias:"opus",id:"claude-opus-5-5"}]},
+ {harness:"pi",models:[{alias:"fast",id:"openai/gpt-fast"}]}
+]};
+var leadHarness={value:""},leadModel={value:""},config={max_coders:2};
+var rows={replaceChildren:function(){},appendChild:function(){}};
+function catalog(repo,harness){return (repo.harnesses||[]).find(function(entry){return entry.harness===harness;});}
+function fillModels(select,repo,harness,selected){select.value=selected;}
+function appendRow(){}
+function updateEmpty(){}
+var document={createElement:function(){return {};}};
+` + newTeamJSFunction(t, pageJS, "renderSavedSeats", "    function seats") + `
+if(!renderSavedSeats(repo,[{type:"lead",harness:"missing",model:"openai/gpt-fast"}])){throw new Error("saved lead was rejected");}
+if(leadHarness.value!=="pi"||leadModel.value!=="openai/gpt-fast"){throw new Error("saved lead changed: "+leadHarness.value+":"+leadModel.value);}
+`
+	runNewTeamNode(t, program)
+}
+
 func TestNewTeamDraftPreservesMissionVerbatim(t *testing.T) {
 	config, err := json.Marshal(newTeam(newTeamTestRepositories(), nil))
 	if err != nil {

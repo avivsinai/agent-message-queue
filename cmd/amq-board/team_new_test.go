@@ -45,7 +45,18 @@ func TestTeamNewRepositorySelectsCanonicalGitTopLevel(t *testing.T) {
 
 // Review finding: the browser could show a merged provider that preview rejected.
 func TestTeamNewRepositoryMergesSameFolderProviders(t *testing.T) {
-	selected, err := teamNewRepository(t.TempDir(), "products", []board.TeamRepository{
+	project := t.TempDir()
+	if output, err := exec.Command("git", "init", project).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, output)
+	}
+	selected, err := teamNewRepository(project, "", []board.TeamRepository{
+		{Name: "products", ProjectRoot: project, Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5"}},
+		{Name: "products-codex", ProjectRoot: project, Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}},
+	})
+	if err != nil || selected.HarnessModels["codex"]["gpt"] != "gpt-5.5" {
+		t.Fatalf("current-directory merged repository = %+v, err=%v", selected, err)
+	}
+	selected, err = teamNewRepository(t.TempDir(), "products", []board.TeamRepository{
 		{Name: "products", ProjectRoot: "/srv/products", Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5"}},
 		{Name: "products-codex", ProjectRoot: "/srv/products", Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}},
 	})

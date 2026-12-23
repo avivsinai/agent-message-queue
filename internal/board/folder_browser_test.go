@@ -362,6 +362,32 @@ func TestFolderBrowserMergesSameFolderRecentAliases(t *testing.T) {
 	}
 }
 
+// Review finding: a recent root selected the merged choice by path, not identity.
+func TestFolderBrowserRecentUsesMergedRepositoryIdentity(t *testing.T) {
+	home := t.TempDir()
+	projectRoot := filepath.Join(home, "products")
+	if err := os.MkdirAll(filepath.Join(projectRoot, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	state := t.TempDir()
+	writeFolderTeamActionForRepository(t, state, "A-00000000-000000000001", "products-codex", projectRoot, time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC))
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	repositories, err := folderRecentRepositories(t.Context(), root, []TeamRepository{
+		{Name: "products", ProjectRoot: projectRoot, Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5"}},
+		{Name: "products-codex", ProjectRoot: projectRoot, Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}},
+	}, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(repositories) != 1 || repositories[0].name != "products" {
+		t.Fatalf("merged recent repositories = %+v", repositories)
+	}
+}
+
 // Review finding: hidden configured roots disappeared from recent choices.
 func TestFolderBrowserHiddenConfiguredRootHasNameOnly(t *testing.T) {
 	home := t.TempDir()

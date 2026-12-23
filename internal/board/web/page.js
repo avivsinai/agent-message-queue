@@ -825,9 +825,17 @@
       updateEmpty();
     }
     function renderSavedSeats(repo, savedSeats) {
-      if (!Array.isArray(savedSeats) || !savedSeats.length || savedSeats[0].type !== "lead" || !catalog(repo, savedSeats[0].harness)) { return false; }
-      leadHarness.value = savedSeats[0].harness;
-      fillModels(leadModel, repo, leadHarness.value, savedSeats[0].model);
+      if (!Array.isArray(savedSeats) || !savedSeats.length || savedSeats[0].type !== "lead") { return false; }
+      var savedLead = savedSeats[0], lead = savedLead;
+      if (!catalog(repo, savedLead.harness) || !(catalog(repo, savedLead.harness).models || []).some(function (model) { return model.id === savedLead.model; })) {
+        var replacement = (repo.harnesses || []).find(function (entry) {
+          return (entry.models || []).some(function (model) { return model.id === savedLead.model; });
+        });
+        if (!replacement) { return false; }
+        lead = {type:"lead", harness:replacement.harness, model:savedLead.model};
+      }
+      leadHarness.value = lead.harness;
+      fillModels(leadModel, repo, leadHarness.value, lead.model);
       rows.replaceChildren();
       var empty = document.createElement("p");
       empty.className = "newteam-none"; empty.textContent = "No coders: the team lead works alone.";

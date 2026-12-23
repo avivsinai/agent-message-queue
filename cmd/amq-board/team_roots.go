@@ -342,10 +342,14 @@ func addTeamRootJSON(original []byte, repository *board.TeamRepository, changed 
 			sameRoot = filepath.Clean(existing.ProjectRoot) == repository.ProjectRoot || resolveErr == nil && canonical == repository.ProjectRoot
 		}
 		if sameName && sameRoot {
+			if existing.HarnessModelsUnreadable() {
+				return nil, fmt.Errorf("team roots entry %q field harness_models cannot be decoded", existing.Name)
+			}
 			if err := validateTeamRootUpdate(existing.TeamRepository, *repository); err != nil {
 				return nil, err
 			}
-			merged := board.MergeNewTeamRepositories([]board.TeamRepository{existing.TeamRepository, *repository})[0]
+			merged := existing.TeamRepository
+			board.MergeNewTeamRepository(&merged, *repository)
 			validated, validateErr := board.ValidateTeamRepository(merged)
 			if validateErr != nil {
 				return nil, exitcode.UsageError("invalid merged team repository: %v", validateErr)

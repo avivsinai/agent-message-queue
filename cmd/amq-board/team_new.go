@@ -123,8 +123,9 @@ func teamNewRootsAddHint(path string) string {
 }
 
 func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (board.TeamRepository, error) {
+	roots = board.MergeNewTeamRepositories(roots)
 	if selected != "" {
-		for _, root := range board.MergeNewTeamRepositories(roots) {
+		for _, root := range roots {
 			if root.Name == selected {
 				return root, nil
 			}
@@ -149,7 +150,8 @@ func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (boar
 		return board.TeamRepository{}, errors.New("team new requires a configured Git worktree; add one with " + teamNewRootsAddHint(""))
 	}
 	for _, root := range roots {
-		if root.ProjectRoot == filepath.Clean(top) {
+		resolvedRoot, err := launch.ResolveProjectRoot(root.ProjectRoot, cwd)
+		if err == nil && resolvedRoot == filepath.Clean(top) {
 			return root, nil
 		}
 	}
