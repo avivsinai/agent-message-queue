@@ -218,7 +218,7 @@ func TestTeamRootsAddRefusesConflictingSameRootChanges(t *testing.T) {
 	}
 }
 
-// Review finding: a no-base update retained only the incoming provider.
+// An update without --base keeps the providers of a root that has a base.
 func TestTeamRootsAddWithoutBaseRetainsMergedProviders(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "products")
 	if err := os.Mkdir(root, 0o700); err != nil {

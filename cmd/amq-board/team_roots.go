@@ -343,7 +343,7 @@ func addTeamRootJSON(original []byte, repository *board.TeamRepository, changed 
 		}
 		if sameName && sameRoot {
 			if existing.HarnessModelsUnreadable() {
-				return nil, fmt.Errorf("team roots entry %q field harness_models cannot be decoded; fix or remove harness_models for this entry, then retry", existing.Name)
+				return nil, fmt.Errorf("team roots entry %q field harness_models cannot be decoded; fix or remove harness_models for this entry in board.json, then retry", existing.Name)
 			}
 			if err := validateTeamRootUpdate(existing.TeamRepository, *repository); err != nil {
 				return nil, err

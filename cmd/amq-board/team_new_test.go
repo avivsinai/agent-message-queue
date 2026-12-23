@@ -679,7 +679,6 @@ func TestTeamNewDefaultsUseOriginalMergedLead(t *testing.T) {
 	if !strings.Contains(output.String(), "Lead [claude:claude-opus-5-5]") {
 		t.Fatalf("single-root fallback = %q", output.String())
 	}
-
 }
 
 func TestTeamNewRepositoryRefusesAmbiguousFolder(t *testing.T) {

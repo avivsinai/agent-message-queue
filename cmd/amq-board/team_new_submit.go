@@ -102,9 +102,12 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	if cfg.ReadFailed {
 		return exitcode.ActionRequiredError("board configuration could not be read: %s", strings.Join(warnings, "; "))
 	}
-	repository, err := teamNewRepository(cwd, options.repo, cfg.Board.TeamRoots)
-	if err != nil {
-		return err
+	var repository board.TeamRepository
+	if options.actionID == "" {
+		repository, err = teamNewRepository(cwd, options.repo, cfg.Board.TeamRoots)
+		if err != nil {
+			return err
+		}
 	}
 	input := newTeamNewInput(stdin)
 	if options.mission == "-" {
