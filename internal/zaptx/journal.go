@@ -278,6 +278,7 @@ type index struct {
 	seal                 SourceSeal
 	ackedSeal            string
 	ackedGrant           string
+	ackedEpoch           int
 	lastPeer, lastRemote string
 	acked                bool
 	fenced               bool
@@ -375,6 +376,11 @@ func validateJournalSet(c *fsq.DeliveryRoot, g zapgate.Gate) (journalSet, error)
 		if _, retired := set.retired[id]; retired {
 			continue
 		}
+		if item.phase == "acked" && item.begin.Epoch > set.idx.ackedEpoch {
+			set.idx.ackedEpoch = item.begin.Epoch
+			set.idx.ackedSeal = item.tx
+			set.idx.ackedGrant = GrantDigest(item.tx, item.begin, item.prepared)
+		}
 		if item.begin.Env != g.Env || item.begin.local() != g.Incarnation || item.generation > g.Generation {
 			return journalSet{}, ErrConflict
 		}
@@ -389,10 +395,6 @@ func validateJournalSet(c *fsq.DeliveryRoot, g zapgate.Gate) (journalSet, error)
 			if item.begin.Epoch > set.idx.epoch {
 				set.idx.acked = item.phase == "acked"
 				set.idx.seal = SourceSeal{Tx: item.tx, Digest: item.digest}
-				if item.phase == "acked" {
-					set.idx.ackedSeal = item.tx
-					set.idx.ackedGrant = set.idx.grant
-				}
 				set.idx.lastPeer, set.idx.lastRemote = item.begin.Peer, item.begin.remote()
 				set.idx.epoch = item.begin.Epoch
 				set.idx.grant = GrantDigest(item.tx, item.begin, item.prepared)

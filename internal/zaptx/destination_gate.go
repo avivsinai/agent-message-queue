@@ -102,13 +102,7 @@ func RecoverDestination(root, tx string) error {
 		}
 		grant := GrantDigest(tx, s.begin, s.prepared)
 		if s.phase == "active" && g.State == zapgate.StateOpen && g.GrantHash == grant && idx.grant == grant {
-			if err := c.SyncRegularNoFollow(filepath.Join("tx", tx+".jsonl")); err != nil {
-				return err
-			}
-			if err := c.SyncDirChain("tx"); err != nil {
-				return err
-			}
-			return cleanupActivatedLocked(c, tx, s.begin, idx, true)
+			return cleanupActivatedLocked(c, tx, s.begin, idx)
 		}
 		if s.phase == "aborted" && s.view(g).Next == "none" {
 			return removeAbortedOffers(c, tx)
@@ -155,19 +149,17 @@ func activateDestinationLocked(c *fsq.DeliveryRoot, g zapgate.Gate, tx, grant st
 	if err != nil {
 		return err
 	}
-	return cleanupActivatedLocked(c, tx, s.begin, idx, false)
+	return cleanupActivatedLocked(c, tx, s.begin, idx)
 }
 
 // cleanupActivatedLocked selects only the acknowledged predecessor whose grant
 // the return consumed. Missing or replacement lineage retains every seal.
-func cleanupActivatedLocked(c *fsq.DeliveryRoot, tx string, b Begin, idx index, sync bool) error {
-	if sync {
-		if err := c.SyncRegularNoFollow(filepath.Join("tx", tx+".jsonl")); err != nil {
-			return err
-		}
-		if err := c.SyncDirChain("tx"); err != nil {
-			return err
-		}
+func cleanupActivatedLocked(c *fsq.DeliveryRoot, tx string, b Begin, idx index) error {
+	if err := c.SyncRegularNoFollow(filepath.Join("tx", tx+".jsonl")); err != nil {
+		return err
+	}
+	if err := c.SyncDirChain("tx"); err != nil {
+		return err
 	}
 	if idx.ackedGrant != b.Predecessor {
 		idx.ackedSeal = ""
@@ -179,20 +171,23 @@ func cleanupActivatedLocked(c *fsq.DeliveryRoot, tx string, b Begin, idx index, 
 // The newest source seal stays as lineage for a later return.
 func removeActivatedCopies(c *fsq.DeliveryRoot, activeTx, predecessorTx string) error {
 	if !ValidTx(activeTx) {
-		return ErrJournal
+		return fmt.Errorf("environment active; received copy is invalid; rerun recovery: %w", ErrJournal)
 	}
 	if err := c.RemoveAllDirectChild("receive-" + activeTx); err != nil {
-		return err
+		return fmt.Errorf("environment active; cannot remove receive-%s; rerun recovery: %w", activeTx, err)
 	}
 	if predecessorTx != "" {
 		if !ValidTx(predecessorTx) {
-			return ErrJournal
+			return fmt.Errorf("environment active; predecessor seal is invalid; rerun recovery: %w", ErrJournal)
 		}
 		if err := c.RemoveAllDirectChild("seal-" + predecessorTx); err != nil {
-			return err
+			return fmt.Errorf("environment active; cannot remove seal-%s; rerun recovery: %w", predecessorTx, err)
 		}
 	}
-	return c.SyncDir(".")
+	if err := c.SyncDir("."); err != nil {
+		return fmt.Errorf("environment active; cannot sync private-copy removal; rerun recovery: %w", err)
+	}
+	return nil
 }
 
 // Abort discards both complete and interrupted offers for this transaction.
