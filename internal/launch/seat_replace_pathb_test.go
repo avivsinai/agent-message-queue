@@ -496,6 +496,58 @@ func TestReplaceSeatPathBRefusesNonSessionLayoutAndLiveDefaultSeat(t *testing.T)
 	}
 }
 
+// Review finding: PR #2818 review found that path B admitted a live holder
+// when the native Pi model-stop request was set.
+func TestReplaceSeatPathBRefusesLiveHolderWithNativeModelStop(t *testing.T) {
+	f := newPathBSeatFixture(t, false)
+	lease, err := AcquireLease(f.req.Root, testLaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("coder"); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := LoadExecutionTicket(f.req.Root, "coder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveHolder := HolderIdentity{PID: f.siblingPID, ProcessStart: "sibling-start", BootID: f.holder.BootID, PIDNamespace: f.holder.PIDNamespace}
+	ticket.Provider = PiProvider
+	ticket.ProviderProcess = &liveHolder
+	ticket.TmuxPane.Exec, ticket.TmuxPane.PaneProcess = liveHolder, liveHolder
+	if err := WriteExecutionTicket(f.req.Root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	req := f.req
+	req.Stop, req.KeepConversation = true, true
+	declarationPath := filepath.Join(t.TempDir(), "launch.json")
+	declaration := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["pi","--model","old"],"resume_policy":"resume"}]}`)
+	if err := os.WriteFile(declarationPath, declaration, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := ParseProjectConfig(declarationPath, declaration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit, updated, err := PlanModelDeclaration(declarationPath, "coder", "provider/new-model", cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Model, req.ModelEdit, req.Config, req.DeclarationPath = "provider/new-model", &edit, updated, declarationPath
+	planned := false
+	req.PlanStopSeats = func(StopSeatsRequest) (StopSeatPlan, string, string, error) {
+		planned = true
+		return nil, "", "", errors.New("live holder must be refused before stop planning")
+	}
+	result := ReplaceSeat(req)
+	if planned || result.ExitCode != 6 || result.Reason != "stop_preconditions_unproven" {
+		t.Fatalf("path B live native-stop replacement = %+v, stop planned = %t", result, planned)
+	}
+}
+
 func TestReplaceSeatPathBCrashRecoveryMatrix(t *testing.T) {
 	t.Run("intent_zero_effect_rollback_and_competing_writers", func(t *testing.T) {
 		f := newPathBSeatFixture(t, false)

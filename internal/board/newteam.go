@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
@@ -318,6 +319,27 @@ func TeamCoordinatorFromRoster(roster []RosterSession) (TeamCoordinator, int) {
 		}
 	}
 	return coordinator, count
+}
+
+// PublishedCoordinator reads the same fresh roster as New Team. Zero
+// coordinators remains valid for New Team; callers inferring a route require
+// exactly one. No role or route is read from queue configuration.
+func PublishedCoordinator(state Snapshot, cfg Config, now time.Time, version string, fresh Freshness) (TeamCoordinator, int, error) {
+	healthy := map[string]bool{}
+	for _, source := range state.Input.Results {
+		healthy[source.Name] = source.Result.Status == StatusOK && !source.Result.ReadFailed
+	}
+	if !healthy["amq"] || !healthy["amq-history"] {
+		return TeamCoordinator{}, 0, errors.New("published AMQ sources are unavailable or degraded")
+	}
+	if err := CheckFreshnessAt(state, cfg, now, fresh); err != nil {
+		return TeamCoordinator{}, 0, errors.New("update first: the published view is stale")
+	}
+	coordinator, count := TeamCoordinatorFromRoster(state.ProjectFresh(cfg, now, version, fresh).Roster)
+	if count > 1 || (count == 1 && (coordinator.Session == "" || fsq.ValidateHandle(coordinator.Handle) != nil || fsq.ValidateHandle(coordinator.Session) != nil)) {
+		return TeamCoordinator{}, 0, errors.New("the published coordinator route is missing, ambiguous, or invalid")
+	}
+	return coordinator, count, nil
 }
 
 func newTeamFormLeadModel(repository TeamRepository) string {

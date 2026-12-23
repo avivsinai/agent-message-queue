@@ -526,7 +526,7 @@ func replaceCmuxSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplac
 		}
 	}
 
-	trusted, trustReason, trustErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest)
+	trusted, trustReason, trustErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest, amqExecutable, seatNonce, &r)
 	if trustErr != nil {
 		r.refuse(trustReason, trustErr.Error())
 		return r
@@ -730,6 +730,9 @@ func replaceCmuxSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplac
 		return r
 	}
 
+	if !writeSeatReplaceTrust(req, &r) {
+		return r
+	}
 	journal.SeatOp.Dispatched = true
 	if err := WriteJournal(req.Root, lease, journal); err != nil {
 		r.refuse("journal_write_failed", err.Error())

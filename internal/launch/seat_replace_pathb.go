@@ -333,7 +333,7 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 		}
 	}
 
-	trusted, trustReason, trustErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest)
+	trusted, trustReason, trustErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest, amqExecutable, seatNonce, &r)
 	if trustErr != nil {
 		r.refuse(trustReason, trustErr.Error())
 		return r
@@ -526,6 +526,9 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 		replacementTitle = boundedTitlePart(targetPlanned.plan.Handle)
 	}
 
+	if !writeSeatReplaceTrust(req, &r) {
+		return r
+	}
 	// Mark dispatch in the intent journal BEFORE invoking tmux new-window so a
 	// crash during or after creation cannot be mistaken for a pre-dispatch no-op
 	// even if an unmarked pane was moved outside the bound session.

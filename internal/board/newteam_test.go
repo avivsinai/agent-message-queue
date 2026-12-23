@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newTeamTestRepositories() []TeamRepository {
@@ -298,6 +299,84 @@ func TestNewTeamEmptyDefaultsAreArrays(t *testing.T) {
 	encoded, err := json.Marshal(newTeam([]TeamRepository{repository}, nil))
 	if err != nil || !strings.Contains(string(encoded), `"default_coders":[]`) {
 		t.Fatalf("empty default coders = %s, %v", encoded, err)
+	}
+}
+
+func TestPublishedCoordinator(t *testing.T) {
+	store := noticeStore(t)
+	initial, err := store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	coordinator := RosterEntry{Session: "hub", Handle: "coordinator", Role: "coordinator", ValidHandle: true}
+	published, err := store.CommitState(t.Context(), Acquisition{ProjectID: initial.ProjectID, Input: Input{Now: now, Results: []NamedResult{
+		{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "hub"}}}, Roster: []RosterEntry{coordinator}}},
+		{Name: "amq-history", Result: Result{Status: StatusOK, ObservedAt: now}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name     string
+		roster   []RosterEntry
+		degraded string
+		stale    bool
+		want     TeamCoordinator
+		wantErr  bool
+	}{
+		{name: "unique coordinator", roster: []RosterEntry{coordinator}, want: TeamCoordinator{Session: "hub", Handle: "coordinator"}},
+		{name: "zero coordinators"},
+		{name: "multiple coordinators", roster: []RosterEntry{coordinator, {Session: "other", Handle: "second", Role: "coordinator", ValidHandle: true}}, wantErr: true},
+		{name: "coordinator without named session", roster: []RosterEntry{{Handle: "coordinator", Role: "coordinator", ValidHandle: true}}, wantErr: true},
+		{name: "same handle in two sessions", roster: []RosterEntry{coordinator, {Session: "other", Handle: "coordinator", Role: "coordinator", ValidHandle: true}}, wantErr: true},
+		{name: "stale snapshot", roster: []RosterEntry{coordinator}, stale: true, wantErr: true},
+		{name: "degraded AMQ source", roster: []RosterEntry{coordinator}, degraded: "amq", wantErr: true},
+		{name: "degraded history source", roster: []RosterEntry{coordinator}, degraded: "amq-history", wantErr: true},
+		{name: "removed coordinator role", roster: []RosterEntry{{Session: "hub", Handle: "coordinator", Role: "coder", ValidHandle: true}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			sessions := map[string]bool{}
+			var sessionInfo []SessionInfo
+			for _, seat := range test.roster {
+				if !sessions[seat.Session] {
+					sessions[seat.Session] = true
+					sessionInfo = append(sessionInfo, SessionInfo{Name: seat.Session})
+				}
+			}
+			results := []NamedResult{
+				{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, AMQ: &AMQContext{Sessions: sessionInfo}, Roster: test.roster}},
+				{Name: "amq-history", Result: Result{Status: StatusOK, ObservedAt: now}},
+			}
+			for i := range results {
+				if results[i].Name == test.degraded {
+					results[i].Result.Status = StatusDegraded
+					results[i].Result.ReadFailed = true
+				}
+			}
+			state := published
+			state.Input.Results = results
+			cfg := DefaultConfig()
+			at := time.Now().UTC()
+			if test.stale {
+				cfg.LivenessWindow = time.Nanosecond
+				at = at.Add(time.Second)
+			}
+			route, count, err := PublishedCoordinator(state, cfg, at, "test", store.Freshness())
+			if test.wantErr {
+				if err == nil {
+					t.Fatalf("route = %+v, count = %d, want refusal", route, count)
+				}
+				return
+			}
+			wantCount := 0
+			if test.want != (TeamCoordinator{}) {
+				wantCount = 1
+			}
+			if err != nil || route != test.want || count != wantCount {
+				t.Fatalf("route = %+v, count = %d, err = %v; want %+v, %d", route, count, err, test.want, wantCount)
+			}
+		})
 	}
 }
 

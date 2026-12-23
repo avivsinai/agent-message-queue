@@ -182,12 +182,17 @@ func runTeamRootsAdd(args []string, stdout io.Writer) error {
 	}
 	path := filepath.Join(dir, board.ConfigFile)
 	updated := false
+	migratedPages := false
 	if err := lock.WithExclusiveFileLock(path+".lock", func() error {
 		original, mode, err := readTeamRootsConfig(path)
 		if err != nil {
 			return err
 		}
 		candidate, err := addTeamRootJSON(original, &repository, &updated, cwd)
+		if err != nil {
+			return err
+		}
+		candidate, migratedPages, err = board.MigrateRetiredPageConfigJSON(candidate)
 		if err != nil {
 			return err
 		}
@@ -207,6 +212,11 @@ func runTeamRootsAdd(args []string, stdout io.Writer) error {
 		return writeTeamRootsConfig(path, original, candidate, mode, validate)
 	}); err != nil {
 		return err
+	}
+	if migratedPages {
+		if _, err := fmt.Fprintf(stdout, "Updated retired page IDs in %s.\n", path); err != nil {
+			return err
+		}
 	}
 	action := "Added"
 	if updated {

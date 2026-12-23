@@ -168,6 +168,51 @@ func TestFailedProviderExecCanBeAbandoned(t *testing.T) {
 	}
 }
 
+// Review finding: an abandoned failed model replacement must leave its
+// declaration and trust record on the same model.
+func TestFailedModelReplacementAbandonKeepsDeclarationAndTrust(t *testing.T) {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	path := filepath.Join(t.TempDir(), "launch.json")
+	data := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["claude","--model","old"]}]}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.req.Config = mustParseProjectConfig(t, path)
+	f.req.DeclarationPath, f.req.Model = path, "new-model"
+	f.req.ReloadConfig = func() (ProjectConfig, error) { return ParseProjectConfig(path, data) }
+	f.onRespawn = func(pane, nonce string) string {
+		v := f.panes[pane]
+		v.generation, v.dead, v.deadTime = nonce, true, "99999"
+		return "dispatched"
+	}
+	first := ReplaceSeat(f.req)
+	if first.ExitCode != 6 || first.Reason != "seat_replace_exited_unconfirmed" || !first.DeclarationReplaced {
+		t.Fatalf("failed model replacement = %+v", first)
+	}
+	failProviderExecForTest(t, f.req.Root, "coder")
+	abandon := f.req
+	abandon.AbandonFailed = true
+	result := ReplaceSeat(abandon)
+	if result.ExitCode != 0 || result.Outcome != "abandoned_failed" {
+		t.Fatalf("abandoned model replacement = %+v remedy=%s", result, seatRemedy(result))
+	}
+	declaration, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := ParseProjectConfig(path, declaration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, found := findDeclaredAgent(cfg, "coder")
+	if !found || declaredModelValue(agent.Command) != "new-model" {
+		t.Fatalf("abandonment changed the model declaration: %s", declaration)
+	}
+	if _, trusted, err := f.req.TrustStore.LoadForDigest(first.TrustDigest); err != nil || !trusted {
+		t.Fatalf("declaration and trust differ after abandonment: trusted=%t err=%v", trusted, err)
+	}
+}
+
 // Regression (dropping either tmux settling-resume admission call kept the
 // suite green): each of the two tmux settling-resume artifact-admission calls
 // is pinned independently. The dry-run row exercises only the pre-dry-run

@@ -121,9 +121,6 @@ func ValidateNotifyRoster(session, sender string, recipients []string, roster []
 		}
 		unknown[handle] = true
 	}
-	if len(unknown) < 2 {
-		return errors.New("--as and --notify are required together")
-	}
 	for _, entry := range roster {
 		if entry.Session == session && entry.ValidHandle {
 			delete(unknown, entry.Handle)
@@ -183,6 +180,12 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				report.Problems, report.Err = CheckDispatchWithDisk(report.Model, plan.Config, report.Model.GeneratedAt, plan.DispatchNext, plan.DiskFree(plan.Store.BaseRoot))
 			}
 			report.Evaluated = readErr == nil
+		}
+		if len(plan.Recipients) == 0 {
+			if readErr != nil {
+				report.Err = readErr
+			}
+			return nil
 		}
 		delivered, err := plan.Store.readDelivered()
 		if err != nil {

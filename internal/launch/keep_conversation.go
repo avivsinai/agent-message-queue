@@ -146,7 +146,7 @@ func terminalExecutionPrefix(argv []string, wrapper *Wrapper) int {
 	return len(wrapper.Args) + 1
 }
 
-func modelOnlyConversationDiff(previous, current []string, provider string) error {
+func modelOnlyConversationDiff(previous, current []string, provider string, allowDeclaredModel bool) error {
 	var err error
 	previous, err = withoutGeneratedClaudeSettings(provider, previous)
 	if err != nil {
@@ -168,7 +168,7 @@ func modelOnlyConversationDiff(previous, current []string, provider string) erro
 	if !beforeOK || !afterOK || !reflect.DeepEqual(beforeStatic, afterStatic) {
 		return fmt.Errorf("only --model, Codex -c model_reasoning_effort=..., or agy --effort may differ")
 	}
-	if reflect.DeepEqual(beforeModel, afterModel) {
+	if !allowDeclaredModel && reflect.DeepEqual(beforeModel, afterModel) {
 		return fmt.Errorf("--keep-conversation requires a model or reasoning-effort change")
 	}
 	return nil

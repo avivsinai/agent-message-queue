@@ -974,7 +974,7 @@ unavailable.
 With authenticated browser write authority, a coder's row in Team → Agents
 offers `Change model`. Unknown roles, coordinators, leads and teams without one
 declared lead have no controls. The narrow-card layout stacks the selector and
-its `Ask to set the model` button without dropping access on a phone.
+its `Change model` button without dropping access on a phone.
 
 A declared coder row also offers `Ask to remove <handle>`. This sends a fixed
 question to the current team lead. The lead must stop the seat and confirm in
@@ -999,36 +999,56 @@ only aliases declared in the same team. Owner prose and arbitrary metadata
 are refused. If there is no alternate, the panel points to the team's launch
 declaration. Another model alias can be added to the declaration in the
 project's `.amq/launch.json`. The action rechecks the exact
-coder, session, current alias and one declared lead, then rechecks both coder
-and lead in the exact queue root's live roster and identity records before reserving
-an action. An open team record supplies the displayed current alias through
+coder, session, current alias, declared choices and launch generation, then
+rechecks the coder in the exact queue root's live roster before reserving an
+action. The legacy lead-question action also rechecks the live team lead. An
+open team record supplies the displayed current alias through
 `team.ModelAt`; launch identity aliases remain the fallback when no record
 applies. A missing, closed or changed declaration refuses with HTTP 409 before
 a journal reservation exists.
 
-The action updates only that seat's `Seat.Model` through `team.EnsureRecord`,
-which appends the change to `team.ModelAt` history. The old model remains in
-force before the change time. Clearing a model is not offered. A known local
-write failure saves a terminal refusal, not an indeterminate delivery. The
-action then sends one lead question with literal stdin and a fixed action-ID
-marker. It does not restart the seat or change the running provider.
+The action runs one `amq launch seat replace --root <session-root> --handle <handle> --model <alias> --keep-conversation --stop --wait 15s --if-generation <generation> --json`.
+It does not send the lead a model-change question. A model-only edit inherits
+an exact trust record for the current declaration; any other declaration
+change still needs trust confirmation in a terminal. After a confirmed
+replacement, or after the live execution ticket confirms that the model
+already runs, the action updates only that seat's `Seat.Model` through
+`team.EnsureRecord`, which appends the change to `team.ModelAt` history. The
+old model remains in force before the change time. Clearing a model is not
+offered. A definite refusal leaves the team record unchanged. If the seat is
+using the new model but the team record update failed, the action stays
+indeterminate and never retries blindly.
 
-A matching saved outbox report shows `Requested <alias> from <lead>`; a replay
-does not send another question. If the declaration is already in history but
-the journal is pending, an identical retry reads the exact local thread. The
-matching action marker completes the saved result without a new history entry
-or message. If its history ends at the target and no matching marker exists,
-retry sends only the missing notification. Other pending states remain unknown;
-there is no blind duplicate execution. A declaration change is not proof that
-the provider's reported model IDs changed.
+A live Pi seat uses the existing native conditional stop: exact generation,
+idle TUI, empty editor, no extension prompt, and a fresh recheck immediately
+before shutdown. A wake that starts a turn returns `seat_busy_in_turn` without
+stopping Pi. An external inject-via wake refuses before shutdown. The
+replacement also requires a dead old pane and stale old-holder leases before
+it resumes the saved conversation. Every failure after a proven stop keeps its
+specific reason and stays indeterminate. Only allowlisted refusals before the
+native stop are definite. A live, acknowledged ticket for the requested model
+updates the team record without another stop. Other live providers and live
+holders in terminal tabs keep their existing refusals; exited supported seats
+use the ordinary exact-ID resume path.
 
-The owner's durable journal preserves the request fingerprint and checked
-scope, never owner prose. Changed reuse of an action ID is refused.
-Pending or ambiguous delivery shows `Result unknown; inspect saved thread`.
-Its saved status shows `Answer arrives in thread <thread>` with only the AMQ
-thread ID, never a local command or base-root path. Corrupt journal state
-disables new requests and reports that model requests were not read. Static
-HTML has no model-change forms or execution authority.
+A committed result shows `Replaced with <alias>; conversation resumed`; an
+identical replay does not run the command again. A definite refusal also
+replays without another command when its exact action ID is retried. The
+browser clears that ID after showing the refusal, so the next click starts a
+new attempt. A pending or ambiguous replacement keeps its ID, stays
+indeterminate and never retries blindly. A declaration change is not proof
+that the provider's reported model IDs changed.
+
+The owner's durable journal preserves the request fingerprint, checked scope,
+and replacement payload, never owner prose. Changed reuse of an action ID is
+refused. Pending or ambiguous replacement shows `Result unknown. ` plus the
+reason, which names the seat and replacement journal. Legacy
+`model.change.request` journals remain readable and retain their original
+lead-question behavior. Released readers
+ignore replacement records because they use the existing generic payload with
+no legacy `model_change` field. Corrupt journal state disables new requests
+and reports that model requests were not read. Static HTML has no model-change
+forms or execution authority.
 
 ## Cost
 
@@ -1589,10 +1609,16 @@ Each recipient sees the observer's original problem read, with the seat
 addressed directly about its ready card. The observer receives no notice copy.
 
 Set `daily_digest` to a host-local `HH:MM` time and start the existing watch
-with `--notify` and `--as`, for example `daily_digest: "06:30"` with
-`amq-board sync --watch --notify lead --as observer`. The unset default is off.
-One-shot sync ignores the key. A watch with a digest time but no recipient pair
-logs that the digest is off and keeps running. After a successful floor pass at
+with `--as`, for example `daily_digest: "06:30"` with
+`amq-board sync --watch --as observer`. With no `--notify`, the unique published
+seat whose role is `coordinator` receives the digest in its named session. The
+watch evaluates a due digest's floor without sending floor notices. An explicit
+`--notify lead --as observer` keeps floor notices and sends both those notices
+and the digest to `lead`. The unset default is off. One-shot sync ignores the
+key. A watch with a digest time but no observer logs that the digest is off and
+keeps running. A missing, ambiguous, stale, or degraded inferred route refuses
+the digest with `keep the board fresh, or pass --notify <handle>`; it never guesses a recipient.
+After a successful floor pass at
 or after that time, the watch sends one normal-priority wake `status` named
 `Daily owner digest YYYY-MM-DD`. A restarted watch catches up later that day.
 The first pass at or after the time decides: a healthy result marks that day
@@ -1605,7 +1631,12 @@ recipient set. A restart therefore sends no duplicate. The observer outbox copy
 is written after delivery, so a crash after delivery and before that copy is
 written can send that day's digest once more. A healthy floor sends nothing. Sent, healthy, already-sent, and failed decisions
 are logged; a failed send retries on a later pass, with the same failure logged
-at most once per day. The digest's own decision line is logged once per day per
+at most once per day. `amq-board service install --json` reports a
+`daily_digest` object. A resolved route has `recipients`, an optional `session`,
+and `source` (`flag` or `published_role`). An unresolved route has an `error`
+with the reason; install still installs the service and text output reports the
+same unresolved reason. The digest's own decision line names the resolved
+recipient and source and is logged once per day per
 decision; the runner's own error line can still appear on each attempt.
 
 The digest uses the existing check output once. Its complete kind table is:
@@ -2165,7 +2196,9 @@ The optional `pages` and `landing_view` keys control the view registry. For exam
 renders only those three HTML pages, in that flat navigation order, and
 lands on Inbox. `landing_view` must name a listed HTML view. The `nav_layout`
 key is ignored as an unknown key, with no warning or stored behavior. Retired
-`pages` and `landing_view` IDs migrate with one warning per file: `home`,
+`pages` and `landing_view` IDs migrate silently while reading.
+`amq-board team roots add` writes the current IDs to the user file and prints
+one line when it changes them: `home`,
 `decisions`, and `requests` become `inbox`; `coders` and `floor` become `team`;
 `projects`, `roadmap`, and `history` become `flow`; `instructions` becomes
 `orders`; `models` becomes `cost`; `sources` becomes `status`. Duplicate mapped IDs are removed in their original
@@ -2451,10 +2484,11 @@ no acquisition, initialization or worker.
 ### Login service
 
 After initializing the board with `amq-board sync --init`, run the following
-from the project directory to react to directory events and send floor notices.
+from the project directory to react to directory events, send floor notices, or send the daily digest.
 
 ```sh
 amq-board service install --session review --notify lead,alt --as floor
+amq-board service install --session review --as observer  # digest only, to the published coordinator
 amq-board service install --session review --serve  # also start the page
 amq-board service status --json
 amq-board service restart  # restart the installed watch and page units
@@ -2472,6 +2506,7 @@ review requires a PR older than one hour. A new head after a prior review
 can qualify earlier. A running notifier alone does not establish eligibility
 or delivery for a particular PR.
 
+Use `--as` without `--notify` for a digest-only watch. It sends no floor notices.
 Omit both notice flags to publish without sending notices. Install starts
 `amq-board sync --watch` and configures it to start at login. If macOS has no
 GUI login session, the service starts at the next login. Each canonical board store has one service, named by the first eight hex digits
