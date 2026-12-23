@@ -360,10 +360,7 @@ func verifyRexTargetPaneVacant(ctx context.Context, b *RexBackend, binding Bindi
 		return restored, false
 	}
 	if priorTicket != nil {
-		for _, holder := range []*HolderIdentity{priorTicket.SeatExecHolder(), priorTicket.ProviderProcess} {
-			if holder == nil {
-				continue
-			}
+		for _, holder := range priorTicket.seatProcesses() {
 			if slices.Contains(pane.pids, holder.PID) {
 				reason := "seat_live_or_unverified"
 				if stop {

@@ -257,6 +257,53 @@ func TestRemoveSeatHappyPathRetainedDeadAndAbsentPanes(t *testing.T) {
 	}
 }
 
+// koow: the common remove guard must include execution_process for non-tmux seats.
+func TestRemoveTicketHoldersChecksGhosttyExecutionProcess(t *testing.T) {
+	f := newRemoveSeatFixture(t, []string{"lead", "coder"}, "coder", true)
+	stale := HolderIdentity{PID: 2147483647, ProcessStart: "dead-start", BootID: f.holder.BootID, PIDNamespace: f.holder.PIDNamespace}
+	live := HolderIdentity{PID: 2147483645, ProcessStart: "sibling-start", BootID: f.holder.BootID, PIDNamespace: f.holder.PIDNamespace}
+	ticket := ExecutionTicket{GhosttySeat: &ghosttyExecution{Holder: &stale}, ProviderProcess: &stale, ExecutionProcess: &live}
+	var result SeatReplaceResult
+	if verifyRemoveTicketHoldersStale(&ticket, "coder", false, &result) || result.ExitCode != 6 || result.Reason != "seat_live_or_unverified" || result.Target.StopState != "still_running" {
+		t.Fatalf("live Ghostty execution process = %+v", result)
+	}
+	ticket.ExecutionProcess = &stale
+	result = SeatReplaceResult{}
+	if !verifyRemoveTicketHoldersStale(&ticket, "coder", false, &result) {
+		t.Fatalf("stale Ghostty execution process refused removal = %+v", result)
+	}
+}
+
+// koow: a launch without recover_exited_seats records only execution_process;
+// removing its absent pane must not discard that live seat's ticket.
+func TestRemoveSeatChecksExecutionProcessAfterPaneExits(t *testing.T) {
+	f := newRemoveSeatFixture(t, []string{"lead", "coder"}, "coder", true)
+	ticket, err := LoadExecutionTicket(f.req.Root, "coder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := HolderIdentity{PID: 2147483645, ProcessStart: "sibling-start", BootID: f.holder.BootID, PIDNamespace: f.holder.PIDNamespace}
+	ticket.ExecutionProcess, ticket.TmuxPane = &live, nil
+	if err := writeExecutionTicketForTest(f.req.Root, ticket, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := RemoveSeat(f.req); got.ExitCode != 6 || got.Reason != "seat_live_or_unverified" || got.Target.StopState != "still_running" {
+		t.Fatalf("remove of live execution process = %+v", got)
+	}
+	if _, err := LoadExecutionTicket(f.req.Root, "coder"); err != nil {
+		t.Fatalf("live seat ticket was removed: %v", err)
+	}
+
+	dead := HolderIdentity{PID: 2147483647, ProcessStart: "dead-start", BootID: f.holder.BootID, PIDNamespace: f.holder.PIDNamespace}
+	ticket.ExecutionProcess = &dead
+	if err := writeExecutionTicketForTest(f.req.Root, ticket, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := RemoveSeat(f.req); got.ExitCode != 0 || got.Outcome != "removed" {
+		t.Fatalf("remove after execution process exited = %+v", got)
+	}
+}
+
 func TestRemoveSeatPreflightRefusals(t *testing.T) {
 	t.Run("seat_still_declared", func(t *testing.T) {
 		f := newRemoveSeatFixture(t, []string{"lead", "coder"}, "coder", false)
