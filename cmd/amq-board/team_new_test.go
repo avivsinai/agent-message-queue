@@ -66,6 +66,13 @@ func TestTeamNewRepositoryMergesSameFolderProviders(t *testing.T) {
 	if selected.Name != "products" || selected.Harness != "claude" || selected.HarnessModels["codex"]["gpt"] != "gpt-5.5" {
 		t.Fatalf("selected merged repository = %+v", selected)
 	}
+	selected, err = teamNewRepository(t.TempDir(), "products-codex", []board.TeamRepository{
+		{Name: "products", ProjectRoot: "/srv/products", Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5"}},
+		{Name: "products-codex", ProjectRoot: "/srv/products", Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}},
+	})
+	if err != nil || selected.Name != "products-codex" {
+		t.Fatalf("older alias selection = %+v, err=%v", selected, err)
+	}
 }
 
 func TestTeamNewRequestUsesDefaultsAndCoderOverrides(t *testing.T) {
@@ -648,5 +655,20 @@ func TestTeamNewAbsentHarnessCatalogMeansNoCatalog(t *testing.T) {
 	repository := board.TeamRepository{Name: "demo", Harness: "claude", Models: map[string]string{"lead": "claude-opus-5-5"}, LauncherPreference: []string{"tmux", "commands"}}
 	if _, _, err := teamFleet(request, teamActionRepository(request, repository)); err == nil {
 		t.Fatal("codex seat resolved without a codex catalog")
+	}
+}
+
+func TestTeamNewDefaultsUseOriginalMergedLead(t *testing.T) {
+	configured := []board.TeamRepository{
+		{Name: "products", ProjectRoot: "/srv/products", Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}, LauncherPreference: []string{"tmux"}},
+		{Name: "products-fast", ProjectRoot: "/srv/products", Harness: "codex", Models: map[string]string{"fast": "gpt-fast"}},
+	}
+	repository := board.MergeNewTeamRepositories(configured)[0]
+	var output bytes.Buffer
+	if _, err := askTeamNewDefaults(newTeamNewInput(strings.NewReader("\n\n\ntmux\n")), &output, configured, repository); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "Lead [codex:gpt-5.5]") || !strings.Contains(output.String(), "Coders [1:codex:gpt-5.5]") {
+		t.Fatalf("merged defaults = %q", output.String())
 	}
 }

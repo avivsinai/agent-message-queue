@@ -14,7 +14,7 @@ func TestSameFolderRepositoriesPreserveIncompatibleProviders(t *testing.T) {
 		t.Fatalf("compatible roots = %+v", merged)
 	}
 	view := newTeam([]TeamRepository{first,
-		{Name: "products-pi", ProjectRoot: "/srv/products", Harness: "pi", Models: map[string]string{"fast": "openai/gpt-fast", "smart": "openai/gpt-smart"}},
+		{Name: "products-fast", ProjectRoot: "/srv/products", Harness: "codex", Models: map[string]string{"fast": "openai/gpt-fast"}},
 	}, nil)
 	if got := view.Repositories[0].LeadModel; got != "gpt-5.5" {
 		t.Fatalf("merged lead model = %q, want original root model", got)

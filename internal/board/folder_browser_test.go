@@ -370,21 +370,21 @@ func TestFolderBrowserRecentUsesMergedRepositoryIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := t.TempDir()
-	writeFolderTeamActionForRepository(t, state, "A-00000000-000000000001", "products-codex", projectRoot, time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC))
+	writeFolderTeamActionForRepository(t, state, "A-00000000-000000000001", "products-dev", projectRoot, time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC))
 	root, err := os.OpenRoot(home)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
 	repositories, err := folderRecentRepositories(t.Context(), root, []TeamRepository{
-		{Name: "products", ProjectRoot: projectRoot, Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5"}},
-		{Name: "products-codex", ProjectRoot: projectRoot, Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}},
+		{Name: "products", ProjectRoot: projectRoot, Harness: "codex", Base: "main", Models: map[string]string{"gpt": "gpt-5.5"}},
+		{Name: "products-dev", ProjectRoot: projectRoot, Harness: "codex", Base: "dev", Models: map[string]string{"gpt": "gpt-5.5"}},
 	}, state)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(repositories) != 1 || repositories[0].name != "products" {
-		t.Fatalf("merged recent repositories = %+v", repositories)
+	if len(repositories) != 2 || repositories[0].name != "products-dev" || repositories[0].why != "Recent team" || repositories[1].name != "products" {
+		t.Fatalf("conflicting recent repositories = %+v", repositories)
 	}
 }
 

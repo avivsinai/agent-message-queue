@@ -192,6 +192,7 @@ type newTeamRepository struct {
 	LeadModel        string                `json:"lead_model"`
 	DefaultCoders    []string              `json:"default_coders"`
 	DefaultCoderRows []newTeamDefaultCoder `json:"-"`
+	Aliases          []string              `json:"aliases"`
 	Reason           string                `json:"reason,omitempty"`
 	Launchers        []string              `json:"launchers"`
 	Harnesses        []newTeamHarness      `json:"harnesses"`
@@ -358,6 +359,25 @@ func newTeamFormLeadModel(repository TeamRepository) string {
 	return ""
 }
 
+// MergedNewTeamLeadModel preserves the original choice's lead precedence.
+func MergedNewTeamLeadModel(configured []TeamRepository, merged TeamRepository) string {
+	repositories, choices := mergeNewTeamRepositories(configured)
+	for i, choice := range repositories {
+		if choice.Name == merged.Name && newTeamProjectRootKey(choice.ProjectRoot) == newTeamProjectRootKey(merged.ProjectRoot) {
+			for j, candidate := range choices {
+				if candidate == i {
+					if model := newTeamFormLeadModel(configured[j]); model != "" {
+						return model
+					}
+					break
+				}
+			}
+			break
+		}
+	}
+	return newTeamFormLeadModel(merged)
+}
+
 // MergeNewTeamRepositories combines roots that name the same folder. The
 // first root keeps its public identity and primary defaults; later roots add
 // their provider catalogs and managed launchers without mutating config.
@@ -501,7 +521,9 @@ func newTeamRepositories(repositories []TeamRepository) []newTeamRepository {
 	repositories, choices := mergeNewTeamRepositories(repositories)
 	leads := make([]TeamRepository, len(repositories))
 	leadSet := make([]bool, len(repositories))
+	aliases := make([][]string, len(repositories))
 	for i, choice := range choices {
+		aliases[choice] = append(aliases[choice], original[i].Name)
 		if !leadSet[choice] {
 			leads[choice] = original[i]
 			leadSet[choice] = true
@@ -518,7 +540,7 @@ func newTeamRepositories(repositories []TeamRepository) []newTeamRepository {
 			leadModel = newTeamFormLeadModel(repository)
 		}
 		row := newTeamRepository{Name: repository.Name, Harness: repository.Harness, Base: repository.Base,
-			LeadModel: leadModel, DefaultCoders: append([]string{}, repository.DefaultCoders...),
+			LeadModel: leadModel, DefaultCoders: append([]string{}, repository.DefaultCoders...), Aliases: aliases[i],
 			Launchers: []string{}, Harnesses: []newTeamHarness{}}
 		for index, alias := range repository.DefaultCoders {
 			row.DefaultCoderRows = append(row.DefaultCoderRows, newTeamDefaultCoder{Alias: alias, Number: index + 1})

@@ -293,6 +293,7 @@ func folderRecentRepositories(ctx context.Context, root *os.Root, configured []T
 		}
 		if repository, ok := folderRepositoryAt(root, configured.ProjectRoot); ok {
 			repository.name = configured.Name
+			repository.key = configured.Name + "\x00" + repository.key
 			repository.why = "Recent team"
 			repository.usedAt = recent.created
 			candidates = append(candidates, repository)
@@ -301,6 +302,7 @@ func folderRecentRepositories(ctx context.Context, root *os.Root, configured []T
 	for _, configured := range merged {
 		if repository, ok := folderRepositoryAt(root, configured.ProjectRoot); ok {
 			repository.name = configured.Name
+			repository.key = configured.Name + "\x00" + repository.key
 			repository.why = "Configured"
 			candidates = append(candidates, repository)
 		}

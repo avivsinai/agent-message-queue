@@ -265,7 +265,8 @@ Consultants remain available only through `amq team new`. The launcher choice
 comes from the repository's managed launcher preference. The form has no
 arbitrary executable, permission, or saved-default controls. Roots with the
 same canonical folder appear as one New team choice with their combined
-provider catalogs and managed launchers. **Recent and detected** uses the
+provider catalogs and managed launchers. Roots with different bases or one
+provider alias mapped to different models stay separate choices. **Recent and detected** uses the
 authenticated `GET /<token>/folders` endpoint. A configured folder selects its
 merged repository by name, including through an older root alias. An unconfigured folder shows the
 existing `amq-board team roots add <path> ...` guidance and never adds a root.
@@ -301,8 +302,10 @@ values are no-ops. Conflicting model aliases, `--base`, or `--default-coder`
 are refused without changing the file. The helper preserves unknown fields and
 other roots, refuses invalid JSON and different duplicate names or roots, and
 atomically updates only the user file. With no roots, New team prints the
-single-provider command form. The `--view newteam --json` schema is unchanged;
-its `repositories` array combines same-folder roots instead of repeating them.
+single-provider command form. The `--view newteam --json` schema adds an
+`aliases` list to each repository so saved drafts can resolve older root names.
+Its `repositories` array combines compatible same-folder roots; roots with
+different bases or conflicting provider aliases stay separate choices.
 
 `amq team new` and `amq team defaults` are not supported on Windows because
 native Windows terminal supervision is not a contract; see

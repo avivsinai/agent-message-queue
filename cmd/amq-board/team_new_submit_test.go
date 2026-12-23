@@ -74,7 +74,7 @@ func newTeamNewCommandFixture(t *testing.T, lead, coder string) teamNewCommandFi
 func quietTeamNewHooks(t *testing.T) teamNewHooks {
 	t.Helper()
 	hooks := defaultTeamNewHooks()
-	hooks.questions = func(*teamNewInput, io.Writer, board.TeamRepository) (teamDefaults, error) {
+	hooks.questions = func(*teamNewInput, io.Writer, []board.TeamRepository, board.TeamRepository) (teamDefaults, error) {
 		return teamDefaults{}, errors.New("unexpected defaults questions")
 	}
 	hooks.refresh = func(context.Context) int { return 0 }
@@ -681,7 +681,7 @@ func TestTeamNewFirstRunSavesDefaultsOnlyAfterConfirmation(t *testing.T) {
 			}
 			hooks := quietTeamNewHooks(t)
 			questions, saves, submits := 0, 0, 0
-			hooks.questions = func(*teamNewInput, io.Writer, board.TeamRepository) (teamDefaults, error) {
+			hooks.questions = func(*teamNewInput, io.Writer, []board.TeamRepository, board.TeamRepository) (teamDefaults, error) {
 				questions++
 				return defaults, nil
 			}

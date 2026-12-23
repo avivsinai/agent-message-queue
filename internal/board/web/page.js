@@ -826,16 +826,10 @@
     }
     function renderSavedSeats(repo, savedSeats) {
       if (!Array.isArray(savedSeats) || !savedSeats.length || savedSeats[0].type !== "lead") { return false; }
-      var savedLead = savedSeats[0], lead = savedLead;
-      if (!catalog(repo, savedLead.harness) || !(catalog(repo, savedLead.harness).models || []).some(function (model) { return model.id === savedLead.model; })) {
-        var replacement = (repo.harnesses || []).find(function (entry) {
-          return (entry.models || []).some(function (model) { return model.id === savedLead.model; });
-        });
-        if (!replacement) { return false; }
-        lead = {type:"lead", harness:replacement.harness, model:savedLead.model};
-      }
-      leadHarness.value = lead.harness;
-      fillModels(leadModel, repo, leadHarness.value, lead.model);
+      var savedLead = savedSeats[0];
+      if (!catalog(repo, savedLead.harness)) { return false; }
+      leadHarness.value = savedLead.harness;
+      fillModels(leadModel, repo, leadHarness.value, savedLead.model);
       rows.replaceChildren();
       var empty = document.createElement("p");
       empty.className = "newteam-none"; empty.textContent = "No coders: the team lead works alone.";
@@ -1286,7 +1280,8 @@
     if (selected) {
       nameField.value = typeof selected.name === "string" ? selected.name : "";
       missionField.value = typeof selected.mission === "string" ? selected.mission : "";
-      if (repository(selected.repository)) { repoField.value = selected.repository; }
+      var draftRepository = (config.repositories || []).find(function (repo) { return (repo.aliases || []).includes(selected.repository); });
+      if (draftRepository) { repoField.value = draftRepository.name; }
     }
     var repo = repository(repoField.value);
     renderRepository(repo); checkFolder();
@@ -1295,7 +1290,7 @@
       if (repo.launchers.includes(selected.launcher)) { fillLaunchers(repo, selected.launcher); }
     }
     update(false);
-    if (selected && !repository(selected.repository)) {
+    if (selected && !draftRepository) {
       showResult((selected.repository ? "Folder " + selected.repository : "The folder of this draft") + " is not configured. The draft now uses " + repo.name + ".", true);
     }
     var foldersRead = false;

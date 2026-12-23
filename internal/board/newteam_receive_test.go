@@ -43,23 +43,23 @@ func runNewTeamNode(t *testing.T, program string) string {
 	return string(output)
 }
 
-// Review finding: a merged catalog could lose a saved seat's harness alias.
-func TestNewTeamDraftRecoversSavedLeadModelFromMergedProvider(t *testing.T) {
+// Review finding: a draft named an older root after same-folder merging.
+func TestNewTeamDraftRecoversMergedRepositoryAlias(t *testing.T) {
 	program := `
-var repo={name:"products",harness:"claude",lead_model:"claude-opus-5-5",harnesses:[
- {harness:"claude",models:[{alias:"opus",id:"claude-opus-5-5"}]},
- {harness:"pi",models:[{alias:"fast",id:"openai/gpt-fast"}]}
+var config={max_coders:2,repositories:[
+ {name:"first",aliases:["first"],harnesses:[],launchers:[]},
+ {name:"products",aliases:["products","products-codex"],harnesses:[],launchers:[]}
 ]};
-var leadHarness={value:""},leadModel={value:""},config={max_coders:2};
-var rows={replaceChildren:function(){},appendChild:function(){}};
-function catalog(repo,harness){return (repo.harnesses||[]).find(function(entry){return entry.harness===harness;});}
-function fillModels(select,repo,harness,selected){select.value=selected;}
-function appendRow(){}
-function updateEmpty(){}
-var document={createElement:function(){return {};}};
-` + newTeamJSFunction(t, pageJS, "renderSavedSeats", "    function seats") + `
-if(!renderSavedSeats(repo,[{type:"lead",harness:"missing",model:"openai/gpt-fast"}])){throw new Error("saved lead was rejected");}
-if(leadHarness.value!=="pi"||leadModel.value!=="openai/gpt-fast"){throw new Error("saved lead changed: "+leadHarness.value+":"+leadModel.value);}
+var nameField={value:""},missionField={value:""},repoField={value:"first"};
+function readStore(){return {working:{name:"team",mission:"mission",repository:"products-codex",seats:[],launcher:""}};}
+function repository(name){return config.repositories.find(function(repo){return repo.name===name;});}
+function renderRepository(repo){if(repo.name!=="products")throw new Error("draft moved to "+repo.name);}
+function checkFolder(){}
+function renderSavedSeats(){}
+function fillLaunchers(){}
+function update(){}
+function showResult(message){throw new Error(message);}
+` + pageScriptBlock(t, "    var saved = readStore(), selected = saved.working;", "    var foldersRead = false;") + `
 `
 	runNewTeamNode(t, program)
 }
