@@ -52,11 +52,11 @@ var boundedContexts = []boundedContext{
 		programs: `internal/cli cmd/amq-keepalive`,
 		published: `
 			internal/dialogguard internal/keepalive/registry internal/notificationattempt
-			internal/wakecmd internal/wakelock`,
+			internal/wakecmd internal/wakelock internal/writerlock`,
 		private: `
 			internal/keepalive/adapter internal/keepalive/amq internal/keepalive/app
 			internal/keepalive/hookinstall internal/keepalive/launchd internal/keepalive/supervisor
-			internal/wakemutation internal/writerlock`,
+			internal/wakemutation`,
 	},
 	{
 		name:     "Remote control",
