@@ -85,7 +85,7 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		return exitcode.UsageError("--mission - requires --yes --trust because Enter owns stdin")
 	}
 	if options.actionID != "" {
-		for _, name := range []string{"name", "lead", "coders", "harness", "coder-model", "consultant", "launcher"} {
+		for _, name := range []string{"name", "repo", "lead", "coders", "harness", "coder-model", "consultant", "launcher"} {
 			if options.explicit[name] {
 				return exitcode.UsageError("--action-id uses the saved request; do not change %s", name)
 			}

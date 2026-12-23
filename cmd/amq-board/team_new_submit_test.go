@@ -741,10 +741,12 @@ func TestTeamNewDeclineAndInputRefusals(t *testing.T) {
 		}
 	})
 	t.Run("saved action rejects changed flags", func(t *testing.T) {
-		err := runTeamNewWithHooks(teamNewOptions{actionID: "A-01234567-0123456789ab", name: "changed", coders: -1,
-			explicit: map[string]bool{"name": true}}, strings.NewReader(""), &bytes.Buffer{}, nil, quietTeamNewHooks(t))
-		if exitcode.GetExitCode(err) != 2 || !strings.Contains(err.Error(), "uses the saved request") {
-			t.Fatalf("changed flags error = %v", err)
+		for _, name := range []string{"name", "repo"} {
+			err := runTeamNewWithHooks(teamNewOptions{actionID: "A-01234567-0123456789ab", name: "changed", coders: -1,
+				explicit: map[string]bool{name: true}}, strings.NewReader(""), &bytes.Buffer{}, nil, quietTeamNewHooks(t))
+			if exitcode.GetExitCode(err) != 2 || !strings.Contains(err.Error(), "uses the saved request") {
+				t.Fatalf("changed %s error = %v", name, err)
+			}
 		}
 	})
 	t.Run("missing launch choice", func(t *testing.T) {
