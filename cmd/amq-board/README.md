@@ -1610,8 +1610,8 @@ addressed directly about its ready card. The observer receives no notice copy.
 
 Set `daily_digest` to a host-local `HH:MM` time and start the existing watch
 with `--as`, for example `daily_digest: "06:30"` with
-`amq-board sync --watch --as observer`. With no `--notify`, the unique published
-seat whose role is `coordinator` receives the digest in its named session. The
+`amq-board sync --watch --session review --as observer`. With no `--notify`, the unique published
+seat whose role is `coordinator` receives the digest in its named session. Inferred routing requires a named observer session; from the base session, use `--session <name>` or pass `--notify <handle>` registered there. The
 watch evaluates a due digest's floor without sending floor notices. An explicit
 `--notify lead --as observer` keeps floor notices and sends both those notices
 and the digest to `lead`. The unset default is off. One-shot sync ignores the
@@ -1626,8 +1626,9 @@ done in memory, so a later problem does not produce a late morning digest; a
 restart evaluates once again. A skipped local time can fire before its nominal
 wall time. A doubled local time sends once.
 The sent message is the dedupe record: before sending, the watch reads only
-same-day timestamped observer outbox files for the day label and exact
-recipient set. A restart therefore sends no duplicate. The observer outbox copy
+same-day timestamped observer outbox files for the day label. Inferred routes
+dedupe on that label even if the coordinator changes; explicit `--notify` routes
+also require the exact recipient set. A restart therefore sends no duplicate. The observer outbox copy
 is written after delivery, so a crash after delivery and before that copy is
 written can send that day's digest once more. A healthy floor sends nothing. Sent, healthy, already-sent, and failed decisions
 are logged; a failed send retries on a later pass, with the same failure logged

@@ -94,7 +94,7 @@ func dailyDigestDue(configured string, now time.Time) (string, bool) {
 	return now.Format("2006-01-02"), !now.Before(scheduled)
 }
 
-func dailyDigestAlreadySent(root, observer string, recipients []string, day string, location *time.Location) (bool, error) {
+func dailyDigestAlreadySent(root, observer string, recipients []string, day string, location *time.Location, matchRecipients bool) (bool, error) {
 	entries, err := os.ReadDir(fsq.AgentOutboxSent(root, observer))
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
@@ -123,7 +123,7 @@ func dailyDigestAlreadySent(root, observer string, recipients []string, day stri
 		}
 		gotRecipients := slices.Clone(message.Header.To)
 		slices.Sort(gotRecipients)
-		if slices.Equal(gotRecipients, wantRecipients) && slices.Contains(message.Header.Labels, label) {
+		if slices.Contains(message.Header.Labels, label) && (!matchRecipients || slices.Equal(gotRecipients, wantRecipients)) {
 			return true, nil
 		}
 	}
@@ -140,6 +140,9 @@ type dailyDigestRoute struct {
 func resolveDailyDigestRoute(state board.Snapshot, cfg board.Config, now time.Time, fresh board.Freshness, explicit []string, observer, observerSession string) (dailyDigestRoute, error) {
 	if len(explicit) > 0 {
 		return dailyDigestRoute{Recipients: slices.Clone(explicit), Source: "flag"}, nil
+	}
+	if observerSession == "" {
+		return dailyDigestRoute{}, errors.New("daily digest inferred routing needs a named observer session: run with --session <name> where the observer is registered, or pass --notify <handle> registered in the base session")
 	}
 	coordinator, count, err := board.PublishedCoordinator(state, cfg, now, version, fresh)
 	if err == nil {
@@ -236,7 +239,7 @@ func (n *dailyDigestNotifier) after(ctx context.Context, cfg board.Config, repor
 		root = filepath.Join(root, n.session)
 	}
 	err = lock.WithExclusiveFileLockUntil(filepath.Join(n.store.Dir, "notify.lock"), func() bool { return ctx.Err() != nil }, func() error {
-		already, err := dailyDigestAlreadySent(root, n.observer, route.Recipients, day, now.Location())
+		already, err := dailyDigestAlreadySent(root, n.observer, route.Recipients, day, now.Location(), route.Source != "published_role")
 		if err != nil {
 			return err
 		}
