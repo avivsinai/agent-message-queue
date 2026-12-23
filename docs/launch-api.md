@@ -1356,6 +1356,24 @@ change. It never mints a fallback ID and never rewrites the saved conversation
 record. The replacement has fresh execution authority, nonces, ticket, and
 terminal holder; the saved conversation is evidence, not execution authority.
 
+A model-only replacement with `--stop` can stop a live Pi seat through the
+same revision-11 bridge used by `launch close --stop`. The exact session
+generation, the `--wait` deadline (the board uses 15s), an idle TUI, an empty
+editor, and no open extension prompt are required. The bridge checks these
+facts again immediately before shutdown, so a wake that starts a turn returns
+`seat_busy_in_turn` and does not signal Pi. Before shutdown,
+`wake_retire_unsupported` refuses an external inject-via wake or a terminal
+wake that does not end with the seat. After the native stop,
+replacement requires a dead bound pane and a stale lease for every previous
+holder; otherwise it returns `stop_indeterminate` without continuing to a new
+generation. Once the stop is proven, failures keep their specific reason and
+retain `stop_state: stopped`. If the live, acknowledged execution ticket
+already names the requested model, replacement first writes any differing
+model declaration and its trust, then returns `model_already_applied` without
+planning a stop. Other live providers, live tmux seats created without
+`recover_exited_seats: true`, and ordinary close or replacement without this
+exact model-resume request retain their existing refusals.
+
 The command and provider remain identical. Only the provider's normal model
 argument and agy reasoning effort may differ. Codex also permits its normal
 `-c model_reasoning_effort=...` argument. Config, permission, wrapper,

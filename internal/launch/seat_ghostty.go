@@ -316,7 +316,7 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 		}
 	}
 
-	trusted, trustReason, trustErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest)
+	trusted, trustReason, trustErr := ensureSeatReplaceTrust(req, allFreshPlan, freshDigest, amqExecutable, seatNonce, &r)
 	if trustErr != nil {
 		r.refuse(trustReason, trustErr.Error())
 		return r
@@ -568,6 +568,9 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 			return r
 		}
 
+		if !writeSeatReplaceTrust(req, &r) {
+			return r
+		}
 		journal.SeatOp.Dispatched = true
 		if err := WriteJournal(req.Root, lease, journal); err != nil {
 			r.refuse("journal_write_failed", err.Error())
@@ -590,7 +593,7 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 		}
 		if err := ghosttyBackend.verifyPaneIdle(req.Context, req.Handle, newTermID); err != nil {
 			r.Target.Resource = journal.SeatOp.NewResource
-			r.refuse("seat_live_or_unverified", fmt.Sprintf("ghostty terminal %s became busy before dispatching command (%v); inspect terminal %s and rerun amq launch seat replace", newTermID, err, newTermID))
+			r.refuse("seat_replace_indeterminate", fmt.Sprintf("ghostty terminal %s became busy before dispatching command (%v); inspect terminal %s and rerun amq launch seat replace", newTermID, err, newTermID))
 			return r
 		}
 		if _, err := ghosttyBackend.run(req.Context, "send-control-c", newTermID); err != nil {
@@ -606,6 +609,9 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 			return r
 		}
 	} else {
+		if !writeSeatReplaceTrust(req, &r) {
+			return r
+		}
 		journal.SeatOp.Dispatched = true
 		if err := WriteJournal(req.Root, lease, journal); err != nil {
 			r.refuse("journal_write_failed", err.Error())
@@ -690,7 +696,7 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 		}
 		if err := ghosttyBackend.verifyPaneIdle(req.Context, req.Handle, newTermID); err != nil {
 			r.Target.Resource = journal.SeatOp.NewResource
-			r.refuse("seat_live_or_unverified", fmt.Sprintf("ghostty replacement terminal %s is not idle before submitting command (%v); inspect terminal %s and rerun amq launch seat replace", newTermID, err, newTermID))
+			r.refuse("seat_replace_indeterminate", fmt.Sprintf("ghostty replacement terminal %s is not idle before submitting command (%v); inspect terminal %s and rerun amq launch seat replace", newTermID, err, newTermID))
 			return r
 		}
 		if _, err := ghosttyBackend.run(req.Context, "input-text", newTermID, line); err != nil {

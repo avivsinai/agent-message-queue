@@ -90,7 +90,7 @@ func validateKeepConversationPreflight(req *SeatReplaceRequest, ticket Execution
 	if current.ResumePolicy != ResumeEnabled {
 		return fmt.Errorf("keep_conversation_requires_model_only: resume_policy must be enabled")
 	}
-	if err := modelOnlyConversationDiff(previousArgs, current.Command[1:], ticket.Provider); err != nil {
+	if err := modelOnlyConversationDiff(previousArgs, current.Command[1:], ticket.Provider, req.keepConversationAllowDeclaredModel); err != nil {
 		return fmt.Errorf("keep_conversation_requires_model_only: %w", err)
 	}
 	if target.plan.ConversationID != record.Identity.ID {

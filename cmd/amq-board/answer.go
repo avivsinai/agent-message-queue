@@ -118,6 +118,8 @@ func ownerActionReplaySpec(action string) (ownerActionSpec, bool) {
 		return ownerInstructionActionSpec(action), true
 	case board.ActionChangeModel:
 		return ownerModelChangeSpec(), true
+	case board.ActionChangeModelExecute:
+		return ownerModelReplacementSpec(), true
 	case board.ActionRemoveCoder:
 		return ownerCoderRemovalSpec(), true
 	case board.ActionInstructionAccept:
@@ -201,6 +203,10 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	}
 	if q.Action == board.ActionChangeModel {
 		return submitOwnerModelChange(ctx, store, env, state, q, versionMatches)
+	}
+	if q.Action == board.ActionChangeModelExecute {
+		spec := ownerModelReplacementSpec()
+		return runOwnerAction(ctx, store, env, state, q, spec, versionMatches)
 	}
 	if q.Action == board.ActionRemoveCoder {
 		return submitOwnerCoderRemoval(ctx, store, env, state, q, versionMatches)

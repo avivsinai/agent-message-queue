@@ -262,8 +262,12 @@ func (s Snapshot) fillTeamWithAdmissionSources(m *Model, read execRecordReader, 
 				}
 			}
 		}
+		generation := ""
+		if sessionLaunch, ok := launches[group.Session]; ok && sessionLaunch.Close != nil {
+			generation = sessionLaunch.Close.Generation
+		}
 		attachTeamModelChanges(&page, choices[group.Session], coderModels(nil, TeamView{Sessions: []TeamSession{group}}, modelUsage),
-			modelUsage, requests, requestErr != nil)
+			modelUsage, requests, requestErr != nil, generation)
 		out.Sessions = append(out.Sessions, page)
 	}
 	for i := range out.Sessions {
@@ -322,7 +326,7 @@ func (s Snapshot) readModelChanges() ([]CoderModelRequest, error) {
 // attachTeamModelChanges reuses the Coders action and model catalogue.
 // Neither the page nor a reported model id defines a new permitted alias.
 func attachTeamModelChanges(page *TeamSessionPage, choices []string, catalogue []CoderModel,
-	modelUsage map[usage.RosterKey][]ModelUsage, requests []CoderModelRequest, unavailable bool) {
+	modelUsage map[usage.RosterKey][]ModelUsage, requests []CoderModelRequest, unavailable bool, generation string) {
 	allowed := make(map[string]bool, len(choices))
 	for _, alias := range choices {
 		allowed[alias] = true
@@ -342,7 +346,7 @@ func attachTeamModelChanges(page *TeamSessionPage, choices []string, catalogue [
 		}
 		row := CoderRow{Session: page.Session, Handle: agent.Handle, Role: agent.Role,
 			ModelAlias: agent.Model, ModelIDs: agent.ModelIDs, TeamLead: page.OwnerSendHandle,
-			ModelChoices: append([]string{}, choices...), DeclaredModels: declared}
+			ModelChoices: append([]string{}, choices...), DeclaredModels: declared, Generation: generation}
 		rows := []CoderRow{row}
 		attachModelRequests(rows, requests)
 		agent.ModelRequest = rows[0].ModelRequest

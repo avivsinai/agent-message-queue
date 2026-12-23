@@ -1,11 +1,13 @@
 package board
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -34,16 +36,61 @@ type OwnerModelChange struct {
 	RecordCreatedUTC   string `json:"record_created_utc,omitempty"`
 }
 
+const OwnerModelReplacementOperation = "seat_replace"
+
+// OwnerModelReplacement identifies a direct model replacement in the generic
+// owner-action payload. Released readers skip records without ModelChange.
+type OwnerModelReplacement struct {
+	Operation    string `json:"operation"`
+	Session      string `json:"session"`
+	Handle       string `json:"handle"`
+	Model        string `json:"model"`
+	CurrentModel string `json:"current_model,omitempty"`
+}
+
+func DecodeOwnerModelReplacement(payload json.RawMessage) (OwnerModelReplacement, bool) {
+	var replacement OwnerModelReplacement
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&replacement); err != nil {
+		return OwnerModelReplacement{}, false
+	}
+	if decoder.More() || replacement.Operation != OwnerModelReplacementOperation || replacement.Handle == reservedHuman ||
+		!validHandle(replacement.Session) || !validHandle(replacement.Handle) || !validModelAlias(replacement.Model) ||
+		(replacement.CurrentModel != "" && !validModelAlias(replacement.CurrentModel)) {
+		return OwnerModelReplacement{}, false
+	}
+	return replacement, true
+}
+
 func validModelAlias(value string) bool {
 	return value != "" && len(value) <= 256 && value == strings.TrimSpace(value) && !hasControl(value)
 }
 
+var launchGenerationPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+func validLaunchGeneration(value string) bool {
+	return launchGenerationPattern.MatchString(value)
+}
+
 func validModelChangeShape(q AnswerRequest) bool {
-	return q.Action == ActionChangeModel && q.Item == "" && q.Option == "" && validOwnerActionID(q.ActionID) &&
-		q.Kind == "question" && validHandle(q.Handle) && q.Handle != reservedHuman &&
+	return validModelChangeAction(q, ActionChangeModel, "question")
+}
+
+func validModelChangeExecutionShape(q AnswerRequest) bool {
+	return validModelChangeAction(q, ActionChangeModelExecute, "execute")
+}
+
+func validModelChangeAction(q AnswerRequest, action, kind string) bool {
+	generationValid := q.Generation == ""
+	if action == ActionChangeModelExecute {
+		generationValid = validLaunchGeneration(q.Generation)
+	}
+	return q.Action == action && q.Item == "" && q.Option == "" && validOwnerActionID(q.ActionID) &&
+		q.Kind == kind && validHandle(q.Handle) && q.Handle != reservedHuman &&
 		(q.Session == "" || validHandle(q.Session)) && validModelAlias(q.Model) &&
 		(q.CurrentModel == "" || validModelAlias(q.CurrentModel)) &&
-		q.Text == "" && q.Generation == "" &&
+		q.Text == "" && generationValid && q.Payload == "" &&
 		q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
 }
 
@@ -68,7 +115,8 @@ func modelChangeFingerprint(q AnswerRequest) string {
 		Action, Session, Handle string
 		Kind, Text              string
 		Model, CurrentModel     string
-	}{ownerActionRecordVersion, q.Action, q.Session, q.Handle, q.Kind, q.Text, q.Model, q.CurrentModel})
+		Generation              string `json:",omitempty"`
+	}{ownerActionRecordVersion, q.Action, q.Session, q.Handle, q.Kind, q.Text, q.Model, q.CurrentModel, q.Generation})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
@@ -77,6 +125,12 @@ func modelChangeFingerprint(q AnswerRequest) string {
 // prose and an empty target are refused; model history keeps the old value.
 func ValidateModelChange(q AnswerRequest) bool {
 	return validModelChangeShape(q) && len(q.Text) <= answerTextMaxBytes
+}
+
+// ValidateModelChangeExecution accepts the same checked model scope for a
+// direct replacement instead of a lead question.
+func ValidateModelChangeExecution(q AnswerRequest) bool {
+	return validModelChangeExecutionShape(q) && len(q.Text) <= answerTextMaxBytes
 }
 
 func (s Store) lookupOwnerModelChange(q AnswerRequest) (OwnerActionRecord, bool, error) {

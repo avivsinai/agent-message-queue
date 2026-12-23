@@ -368,6 +368,35 @@ func TestRecoverOwnerWakeIfMatchEnforcesOwnerAndGenerationCAS(t *testing.T) {
 	}
 }
 
+// Review finding: an external inject-via wake can write while the Pi bridge
+// shuts down, so model-only replacement must refuse before native stop.
+func TestPlanModelReplacementRefusesExternalInjectViaWake(t *testing.T) {
+	backend := &fakeCloseStopBackend{}
+	root, pinned, binding := setupCloseStopSession(t, "collab", "coder", backend)
+	holder, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCloseStopTicket(t, root, pinned, binding, "coder", launch.PiProvider, holder)
+	injector := writeExecutableForTest(t, "injector")
+	installRetireWakeFixture(t, root, "coder", injector, []string{"send", "%1"}, 424242)
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		return matchingRetireWakeProcess(pid, root, "coder", injector)
+	})
+	request := launch.StopSeatsRequest{Root: pinned, Binding: binding, ModelOnlyReplacement: true,
+		Targets: []launch.LayoutCloseTarget{{Handle: "coder", Resource: "tmux:v1:pane:%1", StopState: "still_running"}}}
+	plan, _, reason, err := planStopCloseSeats(request)
+	if err == nil || reason != "wake_retire_unsupported" || plan != nil {
+		t.Fatalf("external wake model replacement: plan=%v reason=%q err=%v", plan, reason, err)
+	}
+	request.ModelOnlyReplacement = false
+	request.Targets = []launch.LayoutCloseTarget{{Handle: "coder", Resource: "tmux:v1:pane:%1", StopState: "still_running"}}
+	ordinary, _, reason, err := planStopCloseSeats(request)
+	if err != nil || reason != "" || ordinary == nil {
+		t.Fatalf("ordinary close changed: plan=%v reason=%q err=%v", ordinary, reason, err)
+	}
+}
+
 // Review finding on PR 2818: coop exec publishes no exec identity record for
 // Pi, so the planner reported a live Pi seat as already_exited.
 func TestPlanStopCloseSeatsPlansLivePiSeatFromItsTicket(t *testing.T) {
@@ -394,9 +423,8 @@ func TestPlanStopCloseSeatsAcceptsPiWakeResumeOwnedBySeat(t *testing.T) {
 	if err != nil || reason != "" || plan == nil {
 		t.Fatalf("seat-owned wake: plan=%v reason=%q err=%v target=%+v", plan, reason, err, req.Targets[0])
 	}
-	// Without a recorded seat process, a layout close names that and not the
-	// wake. Seat replace and remove get here with the terminal already gone, so
-	// they keep the reason that names the wake.
+	// Without a recorded seat process, a layout close or model replacement names
+	// that and not the wake. Other callers keep the reason that names the wake.
 	ticket, err := launch.LoadExecutionTicket(req.Root, "coder")
 	if err != nil {
 		t.Fatal(err)

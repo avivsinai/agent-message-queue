@@ -190,6 +190,212 @@ func TestReplaceSeatModelSwapDryRun(t *testing.T) {
 	}
 }
 
+// PR #2818 review: a trusted declaration must allow a model-only replacement
+// without an interactive prompt, and must trust the replacement declaration.
+func TestReplaceSeatModelOnlyTrustsCurrentDeclarationWithoutPrompt(t *testing.T) {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	path := filepath.Join(t.TempDir(), "launch.json")
+	data := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["claude","--model","old"],"resume_policy":"resume"}]}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.req.Config = mustParseProjectConfig(t, path)
+	f.req.DeclarationPath, f.req.Model = path, "new-model"
+	f.req.ReloadConfig = func() (ProjectConfig, error) { return ParseProjectConfig(path, data) }
+	_, _, currentDigest, _, _, err := buildSeatReplaceFreshPlan(f.req, f.req.Config, f.req.AMQPath, testConversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.req.TrustStore.Replace(TrustRecord{SemanticDigest: currentDigest}); err != nil {
+		t.Fatal(err)
+	}
+	f.req.ConfirmTrust = nil
+	f.req.KeepConversation, f.req.Stop = true, true
+	f.req.PlanStopSeats = func(request StopSeatsRequest) (StopSeatPlan, string, string, error) {
+		request.Targets[0].StopState = "already_exited"
+		return removeStopSeatPlan{apply: func([]LayoutCloseTarget, func() error) (string, string, error) { return "", "", nil }}, "", "", nil
+	}
+	result := ReplaceSeat(f.req)
+	if result.ExitCode != 0 || result.Outcome != "replaced" || !result.DeclarationReplaced {
+		t.Fatalf("trusted model-only replacement = %+v remedy=%s", result, seatRemedy(result))
+	}
+	if _, trusted, err := f.req.TrustStore.LoadForDigest(result.TrustDigest); err != nil || !trusted {
+		t.Fatalf("replacement trust record: trusted=%t err=%v", trusted, err)
+	}
+}
+
+// PR #2818 review: a change outside --model must keep the trust refusal and
+// must run before any stop.
+func TestReplaceSeatNonModelChangeKeepsTrustRefusalBeforeStop(t *testing.T) {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	path := filepath.Join(t.TempDir(), "launch.json")
+	data := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["claude","--model","old"]}]}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.req.Config = mustParseProjectConfig(t, path)
+	f.req.DeclarationPath, f.req.Model = path, "new-model"
+	_, _, currentDigest, _, _, err := buildSeatReplaceFreshPlan(f.req, f.req.Config, f.req.AMQPath, testConversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.req.TrustStore.Replace(TrustRecord{SemanticDigest: currentDigest}); err != nil {
+		t.Fatal(err)
+	}
+	changedData := bytes.Replace(data, []byte(`["claude","--model","old"]`), []byte(`["claude","--model","old","--verbose"]`), 1)
+	if err := os.WriteFile(path, changedData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.req.Config = mustParseProjectConfig(t, path)
+	f.req.ReloadConfig = func() (ProjectConfig, error) { return ParseProjectConfig(path, changedData) }
+	f.req.ConfirmTrust = nil
+	f.req.Stop = true
+	stopPlanned := false
+	f.req.PlanStopSeats = func(StopSeatsRequest) (StopSeatPlan, string, string, error) {
+		stopPlanned = true
+		return nil, "", "", errors.New("untrusted replacement must not plan a stop")
+	}
+	result := ReplaceSeat(f.req)
+	if result.ExitCode != 6 || result.Reason != "untrusted_config_digest" || stopPlanned || len(f.respawned) != 0 {
+		t.Fatalf("non-model trust refusal = %+v stopPlanned=%t respawned=%v", result, stopPlanned, f.respawned)
+	}
+	if got, _ := os.ReadFile(path); !bytes.Equal(got, changedData) {
+		t.Fatalf("trust refusal changed declaration: %s", got)
+	}
+}
+
+// A refusal after trust approval must preserve both the current declaration
+// and its trust record, whether approval was inherited or confirmed.
+func TestReplaceSeatRefusalAfterTrustApprovalKeepsCurrentTrust(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		confirmed bool
+	}{
+		{name: "model-only inheritance"},
+		{name: "terminal confirmation", confirmed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+			path := filepath.Join(t.TempDir(), "launch.json")
+			data := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["claude","--model","old"],"resume_policy":"resume"}]}`)
+			if err := os.WriteFile(path, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f.req.Config = mustParseProjectConfig(t, path)
+			f.req.DeclarationPath, f.req.Model = path, "new-model"
+			f.req.ReloadConfig = func() (ProjectConfig, error) { return ParseProjectConfig(path, data) }
+			_, _, currentDigest, _, _, err := buildSeatReplaceFreshPlan(f.req, f.req.Config, f.req.AMQPath, testConversationID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			trustedDigest := currentDigest
+			if tc.confirmed {
+				trustedDigest = testDigest('a')
+			}
+			if err := f.req.TrustStore.Replace(TrustRecord{SemanticDigest: trustedDigest}); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(f.req.TrustStore.Path())
+			if err != nil {
+				t.Fatal(err)
+			}
+			confirmations := 0
+			f.req.ConfirmTrust = nil
+			if tc.confirmed {
+				f.req.ConfirmTrust = func(Plan, string) (bool, error) {
+					confirmations++
+					return true, nil
+				}
+			}
+			f.req.CheckSeatRuntime = func(ExecutionTicket, SeatRuntimeState) (string, error) {
+				return "wake_active_or_unverified", errors.New("seat wake is active")
+			}
+			result := ReplaceSeat(f.req)
+			if result.ExitCode != 6 || result.Reason != "wake_active_or_unverified" || len(f.respawned) != 0 {
+				t.Fatalf("post-approval refusal = %+v respawned=%v", result, f.respawned)
+			}
+			if tc.confirmed && confirmations != 1 {
+				t.Fatalf("trust confirmations = %d, want 1", confirmations)
+			}
+			if _, trusted, err := f.req.TrustStore.LoadForDigest(trustedDigest); err != nil || !trusted {
+				t.Fatalf("current trust after refusal: trusted=%t err=%v", trusted, err)
+			}
+			after, err := os.ReadFile(f.req.TrustStore.Path())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(after, before) {
+				t.Fatalf("trust record changed after refusal\nbefore: %s\nafter:  %s", before, after)
+			}
+			if got, _ := os.ReadFile(path); !bytes.Equal(got, data) {
+				t.Fatalf("refusal changed declaration: %s", got)
+			}
+		})
+	}
+}
+
+// PR #2818 review: a declaration match does not prove that the running ticket
+// uses the requested model. Replace that seat, then refuse a further stop only
+// when its live, acknowledged ticket confirms the requested model.
+func TestReplaceSeatModelAlreadyAppliedDoesNotStop(t *testing.T) {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	path := filepath.Join(t.TempDir(), "launch.json")
+	data := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["claude","--model","new-model"],"resume_policy":"resume"}]}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.req.DeclarationPath, f.req.Model = path, "new-model"
+	f.req.Config = mustParseProjectConfig(t, path)
+	f.req.ReloadConfig = func() (ProjectConfig, error) { return ParseProjectConfig(path, data) }
+	f.req.KeepConversation, f.req.Stop = true, true
+	f.req.PlanStopSeats = func(request StopSeatsRequest) (StopSeatPlan, string, string, error) {
+		request.Targets[0].StopState = "already_exited"
+		return removeStopSeatPlan{apply: func([]LayoutCloseTarget, func() error) (string, string, error) { return "", "", nil }}, "", "", nil
+	}
+	result := ReplaceSeat(f.req)
+	if result.ExitCode != 0 || result.Outcome != "replaced" || len(f.respawned) != 1 {
+		t.Fatalf("replacement with an older running ticket = %+v, respawned = %v", result, f.respawned)
+	}
+	f.req.PlanStopSeats = func(StopSeatsRequest) (StopSeatPlan, string, string, error) {
+		return nil, "", "", errors.New("an applied model must not plan a stop")
+	}
+	result = ReplaceSeat(f.req)
+	if result.ExitCode != 6 || result.Reason != "model_already_applied" || result.SeatGeneration == "" || len(f.respawned) != 1 {
+		t.Fatalf("confirmed running model = %+v, respawned = %v", result, f.respawned)
+	}
+}
+
+// PR #2818 review: an unresolved replacement must resume before the requested
+// model is compared with the running seat.
+func TestReplaceSeatUnconfirmedModelRerunResumes(t *testing.T) {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	path := filepath.Join(t.TempDir(), "launch.json")
+	data := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["claude","--model","old"]}]}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.req.DeclarationPath, f.req.Model = path, "new-model"
+	f.req.Config = mustParseProjectConfig(t, path)
+	f.req.ReloadConfig = func() (ProjectConfig, error) { return ParseProjectConfig(path, data) }
+	f.backend.healthTimeout, f.backend.healthPoll = 20*time.Millisecond, time.Millisecond
+	f.onRespawn = func(pane, nonce string) string {
+		v := f.panes[pane]
+		v.generation, v.dead, v.deadTime, v.panePID = nonce, false, "", 2147483645
+		return "dispatched"
+	}
+	first := ReplaceSeat(f.req)
+	if first.ExitCode != 6 || first.Reason != "seat_replace_unconfirmed" || first.SeatGeneration == "" {
+		t.Fatalf("first replacement = %+v", first)
+	}
+	f.ackReplacement("coder", "%11", first.SeatGeneration, 2147483645)
+	f.req.Config = mustParseProjectConfig(t, path)
+	f.backend.healthTimeout = time.Second
+	second := ReplaceSeat(f.req)
+	if second.ExitCode != 0 || second.Outcome != "replaced" || second.SeatGeneration != first.SeatGeneration || len(f.respawned) != 1 {
+		t.Fatalf("resumed replacement = %+v remedy=%s respawned=%v", second, seatRemedy(second), f.respawned)
+	}
+}
+
 func TestReplaceSeatModelSwapRefusalRestoresDeclaration(t *testing.T) {
 	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
 	path := filepath.Join(t.TempDir(), "launch.json")

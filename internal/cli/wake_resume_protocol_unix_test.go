@@ -127,12 +127,14 @@ func validWakeImageEvidenceForTest() wakeImageEvidenceV1 {
 	}
 }
 
+// Review finding: fixture audit: the wake generation did not match the
+// production nonce shape.
 func validWakeResumeLockForTest() wakeLock {
 	owner := validWakeResumeOwnerForTest()
 	evidence := validWakeImageEvidenceForTest()
 	root := canonicalWakeRoot("/queue")
 	agent := "codex"
-	generation := "resume-generation"
+	generation := "0123456789abcdef0123456789abcdef"
 	return wakeLock{
 		PID:                  5151,
 		TTY:                  "/dev/ttys001",
@@ -142,6 +144,7 @@ func validWakeResumeLockForTest() wakeLock {
 		BootID:               owner.BootID,
 		WakeMode:             wakeInjectModeRaw,
 		Generation:           generation,
+		ControlSocket:        wakeControlSocketPath(root, agent, generation),
 		ResumeSignal:         wakeResumeSignalUSR1,
 		ImagePath:            evidence.ExecutionPath,
 		ImageVersion:         evidence.EmbeddedVersion,
