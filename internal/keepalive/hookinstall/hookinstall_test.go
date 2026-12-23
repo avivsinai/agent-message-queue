@@ -872,8 +872,10 @@ func TestSessionStartTimeoutKillsReattachProcessGroup(t *testing.T) {
 	}
 	writeExecutableBody(t, filepath.Join(binDir, "sleep"), `#!/bin/sh
 if [ "$1" = "2" ]; then
-  while [ ! -f "$AMQ_KEEPALIVE_GRANDCHILD_READY" ]; do
+  n=0
+  while [ "$n" -lt 2000 ] && [ ! -f "$AMQ_KEEPALIVE_GRANDCHILD_READY" ]; do
     /bin/sleep 0.01
+    n=$((n+1))
   done
 fi
 /bin/sleep "$1"

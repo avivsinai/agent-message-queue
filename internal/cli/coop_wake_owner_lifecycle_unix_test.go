@@ -179,7 +179,7 @@ func TestKernelOwnerObserverIgnoresDescendantInheritedFDs(t *testing.T) {
 			script := `
 sleep 30 &
 printf '%s\n' "$!" > "$1"
-while [ ! -e "$2" ]; do sleep 0.01; done
+n=0; while [ "$n" -lt 2000 ] && [ ! -e "$2" ]; do sleep 0.01; n=$((n+1)); done
 if [ "$3" = crash ]; then
 	kill -KILL $$
 fi

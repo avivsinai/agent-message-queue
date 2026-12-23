@@ -399,9 +399,11 @@ done
 printf '%s' "$ready" > "$AMQ_KEEPALIVE_READY_PATH_LOG"
 umask 077
 printf '%s\n' '{"schema":1,"generation":"test-generation","target_digest":"test-digest"}' > "$ready"
-while [ ! -f "$AMQ_KEEPALIVE_RELEASE" ]; do
+n=0
+while [ "$n" -lt 2000 ] && [ ! -f "$AMQ_KEEPALIVE_RELEASE" ]; do
   if [ -f "$AMQ_KEEPALIVE_CHECK" ]; then : > "$AMQ_KEEPALIVE_ALIVE"; fi
   sleep 0.01
+  n=$((n+1))
 done
 : > "$AMQ_KEEPALIVE_EXITED"
 `)
@@ -440,7 +442,7 @@ func TestStartWakeTimesOutWhenReadyFileNeverAppears(t *testing.T) {
 	t.Setenv("AMQ_KEEPALIVE_PID", pidFile)
 	fakeAMQ := writeStartWakeExecutable(t, filepath.Join(dir, "amq"), `#!/bin/sh
 printf '%s' "$$" > "$AMQ_KEEPALIVE_PID"
-while [ ! -f "$AMQ_KEEPALIVE_RELEASE" ]; do sleep 0.01; done
+n=0; while [ "$n" -lt 2000 ] && [ ! -f "$AMQ_KEEPALIVE_RELEASE" ]; do sleep 0.01; n=$((n+1)); done
 `)
 	registerDetachedWakeCleanup(t, pidFile, release)
 
@@ -478,7 +480,7 @@ done
 [ -n "$ready" ] || exit 11
 umask 077
 printf '%s\n' '{"schema":1,"generation":"test-generation","target_digest":"test-digest"}' > "$ready"
-while [ ! -f "$AMQ_KEEPALIVE_TRIGGER" ]; do sleep 0.01; done
+n=0; while [ "$n" -lt 2000 ] && [ ! -f "$AMQ_KEEPALIVE_TRIGGER" ]; do sleep 0.01; n=$((n+1)); done
 # Phase markers: a failed stderr write must FAIL this regression, not pass
 # it. dd's exit code is recorded and, if nonzero, the script exits with that
 # code BEFORE either success marker (phase-dd-ok / survived) is written.
@@ -491,7 +493,7 @@ if [ "$dd_exit" -ne 0 ]; then
 fi
 : > "$AMQ_KEEPALIVE_PHASE_DD_OK"
 : > "$AMQ_KEEPALIVE_SURVIVED"
-while [ ! -f "$AMQ_KEEPALIVE_RELEASE" ]; do sleep 0.01; done
+n=0; while [ "$n" -lt 2000 ] && [ ! -f "$AMQ_KEEPALIVE_RELEASE" ]; do sleep 0.01; n=$((n+1)); done
 `)
 	registerDetachedWakeCleanup(t, pidFile, release)
 
