@@ -21,6 +21,11 @@ func TestSyncMergedReportsPostValidationBranchSwitch(t *testing.T) {
 	root := t.TempDir()
 	origin := filepath.Join(root, "origin.git")
 	primary := newWorktreeTestRepo(t, filepath.Join(root, "primary"))
+	cmd := exec.Command("git", "clone", "--quiet", "--bare", primary.Dir, origin)
+	cmd.Env = StableGitEnvironment(os.Environ())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("bare origin: %v %s", err, out)
+	}
 	primary.Run(t, "remote", "add", "origin", origin)
 	primary.Run(t, "push", "--quiet", "--set-upstream", "origin", "main")
 	primary.Run(t, "remote", "set-head", "origin", "main")
@@ -28,7 +33,7 @@ func TestSyncMergedReportsPostValidationBranchSwitch(t *testing.T) {
 	shared := primary
 	author := newWorktreeTestRepo(t, filepath.Join(root, "author"))
 	author.Run(t, "remote", "add", "origin", origin)
-	author.Run(t, "fetch", "--quiet", "origin", "main:main")
+	author.Run(t, "fetch", "--quiet", "origin", "main:refs/remotes/origin/main")
 
 	if err := os.WriteFile(filepath.Join(author.Dir, "merged.txt"), []byte("merged\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -58,7 +63,7 @@ func TestSyncMergedReportsPostValidationBranchSwitch(t *testing.T) {
 		"    count=$((count + 1))\n" +
 		"    printf \"%s\\n\" \"$count\" >\"" + statuses + "\"\n" +
 		"    if [ \"$count\" -eq 2 ]; then\n" +
-		"      \"" + realGit + "\" -C \"" + primary + "\" switch --quiet unrelated\n" +
+		"      \"" + realGit + "\" -C \"" + primary.Dir + "\" switch --quiet unrelated\n" +
 		"    fi;;\n" +
 		"esac\n" +
 		"exec \"" + realGit + "\" \"$@\"\n"
@@ -67,7 +72,7 @@ func TestSyncMergedReportsPostValidationBranchSwitch(t *testing.T) {
 	}
 	t.Setenv("PATH", filepath.Dir(wrapper)+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	err = SyncMerged(context.Background(), primary, origin, "main", target)
+	err = SyncMerged(context.Background(), primary.Dir, origin, "main", target)
 	if err == nil || !strings.Contains(err.Error(), "after fast-forward") || !strings.Contains(err.Error(), "unrelated") {
 		t.Fatalf("branch switch was accepted or ambiguously reported: %v", err)
 	}
