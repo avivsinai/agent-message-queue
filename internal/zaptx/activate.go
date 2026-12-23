@@ -46,7 +46,7 @@ func Activate(ctx context.Context, root, tx string, options ActivationOptions) e
 			return ErrConflict
 		}
 		if s.phase == "active" && g.State == zapgate.StateOpen && g.Reason == "" && g.GrantHash == grantHash && idx.grant == grantHash {
-			return nil
+			return cleanupActivatedLocked(c, tx, s.begin, idx, true)
 		}
 		if idx.pending != tx || !s.destinationGate(g) {
 			return ErrConflict

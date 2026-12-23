@@ -276,6 +276,8 @@ type index struct {
 	journals             int
 	retiredOwners        []Begin
 	seal                 SourceSeal
+	ackedSeal            string
+	ackedGrant           string
 	lastPeer, lastRemote string
 	acked                bool
 	fenced               bool
@@ -387,6 +389,10 @@ func validateJournalSet(c *fsq.DeliveryRoot, g zapgate.Gate) (journalSet, error)
 			if item.begin.Epoch > set.idx.epoch {
 				set.idx.acked = item.phase == "acked"
 				set.idx.seal = SourceSeal{Tx: item.tx, Digest: item.digest}
+				if item.phase == "acked" {
+					set.idx.ackedSeal = item.tx
+					set.idx.ackedGrant = set.idx.grant
+				}
 				set.idx.lastPeer, set.idx.lastRemote = item.begin.Peer, item.begin.remote()
 				set.idx.epoch = item.begin.Epoch
 				set.idx.grant = GrantDigest(item.tx, item.begin, item.prepared)

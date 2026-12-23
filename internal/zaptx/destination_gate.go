@@ -102,7 +102,13 @@ func RecoverDestination(root, tx string) error {
 		}
 		grant := GrantDigest(tx, s.begin, s.prepared)
 		if s.phase == "active" && g.State == zapgate.StateOpen && g.GrantHash == grant && idx.grant == grant {
-			return nil
+			if err := c.SyncRegularNoFollow(filepath.Join("tx", tx+".jsonl")); err != nil {
+				return err
+			}
+			if err := c.SyncDirChain("tx"); err != nil {
+				return err
+			}
+			return cleanupActivatedLocked(c, tx, s.begin, idx, true)
 		}
 		if s.phase == "aborted" && s.view(g).Next == "none" {
 			return removeAbortedOffers(c, tx)
@@ -142,7 +148,51 @@ func activateDestinationLocked(c *fsq.DeliveryRoot, g zapgate.Gate, tx, grant st
 	if err := removePartialOffers(c, tx); err != nil {
 		return err
 	}
-	return zapgate.ActivateLocked(c, g, grant)
+	if err := zapgate.ActivateLocked(c, g, grant); err != nil {
+		return err
+	}
+	s, idx, err := scan(c, g, tx)
+	if err != nil {
+		return err
+	}
+	return cleanupActivatedLocked(c, tx, s.begin, idx, false)
+}
+
+// cleanupActivatedLocked selects only the acknowledged predecessor whose grant
+// the return consumed. Missing or replacement lineage retains every seal.
+func cleanupActivatedLocked(c *fsq.DeliveryRoot, tx string, b Begin, idx index, sync bool) error {
+	if sync {
+		if err := c.SyncRegularNoFollow(filepath.Join("tx", tx+".jsonl")); err != nil {
+			return err
+		}
+		if err := c.SyncDirChain("tx"); err != nil {
+			return err
+		}
+	}
+	if idx.ackedGrant != b.Predecessor {
+		idx.ackedSeal = ""
+	}
+	return removeActivatedCopies(c, tx, idx.ackedSeal)
+}
+
+// Activation retires the incoming copy and, on a return, the consumed source seal.
+// The newest source seal stays as lineage for a later return.
+func removeActivatedCopies(c *fsq.DeliveryRoot, activeTx, predecessorTx string) error {
+	if !ValidTx(activeTx) {
+		return ErrJournal
+	}
+	if err := c.RemoveAllDirectChild("receive-" + activeTx); err != nil {
+		return err
+	}
+	if predecessorTx != "" {
+		if !ValidTx(predecessorTx) {
+			return ErrJournal
+		}
+		if err := c.RemoveAllDirectChild("seal-" + predecessorTx); err != nil {
+			return err
+		}
+	}
+	return c.SyncDir(".")
 }
 
 // Abort discards both complete and interrupted offers for this transaction.
