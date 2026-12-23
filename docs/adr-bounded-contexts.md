@@ -37,16 +37,16 @@ writes.
 
 | Context | Responsible for | Its words | State it owns | Program or command |
 | --- | --- | --- | --- | --- |
-| Messaging | Delivery, threads, routing, receipts, presence. This is the bus. | **Root**: one queue directory. **Handle**: the name of a mailbox in a root. **Thread**: messages that share a thread ID. **Receipt**: the consumer's record that it drained or dead-lettered a message. | `<seat>/` mailbox folders, `<root>/meta/config.json` | `amq send`, `amq drain`, `amq thread` |
+| Messaging | Delivery, threads, routing, receipts, presence. This is the bus. | **Root**: one queue directory. **Handle**: the name of a mailbox in a root. **Thread**: messages that share a thread ID. **Receipt**: the consumer's record that it drained or dead-lettered a message. | `<seat>/` mailbox folders, `<root>/meta/config.json`, `<root>/extensions/thread-turn-cache/` | `amq send`, `amq drain`, `amq thread` |
 | Workspace | Git worktrees for seats. | **Plan**: the path, action, and pinned base of one worktree. **Prepare**: make the plan without a write. **Verify**: check the plan again and create the worktree when that is authorized. | Linked Git worktrees; no AMQ folder | None; other contexts call it |
 | Host services | What any long-running program needs from the host: self-upgrade, login services, process cleanup, desktop notices. | **Safe point**: the moment a program may replace itself. **Unit**: one login service definition for launchd or systemd. **Version store**: the copies that long-running programs run from on macOS. | `~/.amq/state/versions/` on macOS | `amq upgrade` |
-| Seat launch | Starts and identifies one harness seat, and recovers a launch. | **Seat**: one agent position with a handle and a harness. **Binding**: the committed record of a launched session. **Journal**: the record written before a terminal is created. **Trust**: the owner's confirmation of a launch declaration. | `<root>/meta/launch/`, `~/.amq/launch-roots/`, the identity stores such as `~/.amq/claude-sessions/` | `amq launch`, `amq coop exec` |
+| Seat launch | Starts and identifies one harness seat, and recovers a launch. | **Seat**: one agent position with a handle and a harness. **Binding**: the committed record of a launched session. **Journal**: the record written before a terminal is created. **Trust**: the owner's confirmation of a launch declaration. | `<root>/meta/launch/`, `~/.amq/launch-roots/`, `~/.amq/state/launch/` (launch trust; a host that still has the older `launch` folder in its platform state directory keeps it there), the identity stores such as `~/.amq/claude-sessions/` | `amq launch`, `amq coop exec` |
 | Wake and keepalive | Tells a seat that mail waits, and keeps that notifier attached. | **Wake**: the process that notifies one seat. **Doorbell**: the text or signal that starts a turn. **Cohort**: the unread messages that one doorbell covers. **Target**: the injector that a wake uses. | `<seat>/.wake.*`, `<seat>/receipts/notification-attempts.jsonl`, `~/.amq/keepalive/` | `amq wake`, `amq-keepalive` |
 | Remote control | Lets the owner reach a running session from another client. | **Attach**: serve a session that already runs. **Remote binding**: the consent record of one served session. **Request**: one remote work item with an identity and a result. **Dialog**: a harness question that is open for an answer. **Link**: the connection to a linked server. | `<root>/extensions/remote/`, `<seat>/extensions/remote/`, `~/.amq/remote/` | `amq-remote`, `amq-owner-sign` |
 | Host bridge | Carries messages between two hosts. | **Peer**: a trusted remote host. **Envelope**: the signed unit on the wire. **Alias**: a `<host>/<agent>` address that the receiver publishes. **Dial**: the operator's saved transport command. | `<root>/bridge/`, `~/.amq/bridge-dial/` | `amq-bridge` |
 | Host move | Moves a queue and its worktrees to another host. Also owns the pause gate for every writer. | **Slot**: one registered environment that can move. **Gate**: the open or closed state that admits writers. **Fence**: the check that stops an unadmitted write. **Transaction**: one side of one transfer. | `<root>/meta/zap/`, `<root>/meta/zap-binding`, `~/.amq/zap/slots/`, the control directory of the slot | `amq-zap` |
-| Action policy | Decides one-way actions and remembers approvals and permission answers. | **One-way action**: a tool call that the policy guards. **Decision**: allow, ask, or deny for one call. **Approval**: owner evidence bound to one exact call. **Pattern**: a redacted group of equal permission prompts. | `<root>/extensions/actiongate/`, `<root>/extensions/permlearn/`, `~/.amq/gate-decisions.jsonl` | `amq gate`, `amq permissions` |
-| Owner instructions | Keeps the owner's words with their evidence. | **Event**: a raw capture, which is not an instruction. **Capture**: the opt-in recording of one native terminal. **Promotion**: the explicit step from event to instruction. **Display alias**: a short stable name for a message ID. | Owner messages in the `user` mailbox, `<root>/extensions/instructions/`, `<seat>/extensions/instructions/`, `<root>/meta/display-aliases.json` | `amq instruction` |
+| Action policy | Decides one-way actions and remembers approvals and permission answers. | **One-way action**: a tool call that the policy guards. **Decision**: allow, ask, or deny for one call. **Approval**: owner evidence bound to one exact call. **Pattern**: a redacted group of equal permission prompts. | `extensions/actiongate/` and `extensions/permlearn/`, below `<root>` or, for a session without a queue root, below `~/.amq/`; `~/.amq/gate-decisions.jsonl` | `amq gate`, `amq permissions` |
+| Owner instructions | Keeps the owner's words with their evidence. | **Event**: a raw capture, which is not an instruction. **Capture**: the opt-in recording of one native terminal. **Promotion**: the explicit step from event to instruction. **Display alias**: a short stable name for a message ID. | Owner messages in the `user` mailbox, `<root>/agents/user/remote-files/` (pictures), `<root>/extensions/instructions/`, `<seat>/extensions/instructions/`, `<root>/meta/display-aliases.json` | `amq instruction` |
 | Usage | Collects what harness accounts report about plans and spend. | **Fact**: one observed value of one account, with its evidence. **Window**: one plan window as the provider reports it. **Failure**: a collection error kept as a value. | `~/.amq/usage/` | `amq-board`, cost view |
 | Chat watch | Turns replies in an external chat into AMQ notices. | **Reader**: the operator's read-only command. **Watch**: one followed conversation. **Cursor**: the position up to which replies were handled. **Tick**: one poll. | `<root>/extensions/chat-watch/` | `amq-chatwatch` |
 | ACP companion | Speaks the Agent Client Protocol for AMQ. | **Cockpit thread**: the durable thread behind an ACP session. **Turn**: one prompt that is open until its first outcome, such as a reply, a cancel, a disconnect, or the timeout. **Host mode**: an ACP agent that runs as a mailbox participant. | `<root>/meta/acp/`, `<seat>/outbox/acp-events/`, `<seat>/extensions/acp-host/` | `amq-acp` |
@@ -70,12 +70,18 @@ writes.
 
 Some paths have more than one writer by design. The
 [pi bridge protocol](pi-bridge-protocol.md) assigns the subfolders of
-`<seat>/extensions/pi-bridge/`: the wake publishes doorbells, remote control
-writes requests and cancels, and the harness extension writes the answers and
-the evidence. Remote control also leaves requests for the ACP host in
-`<seat>/extensions/acp-host/`. Seat launch writes the handles of a session into
-`<root>/meta/config.json` with the encoder that the bus publishes. A transfer
-replaces entries of a paused root, whichever context owns them.
+`<seat>/extensions/pi-bridge/`: the wake publishes doorbells and urgent-steer
+requests, remote control writes requests and cancels, and the pi extension
+writes the answers and the evidence. The wake's dialog marker,
+`<seat>/.wake.dialog`, is also written by `amq coop exec` at launch and, in a pi
+seat, written and removed by that extension. Some contexts keep state in the
+mailbox folders of messaging: the wake its notification journal in
+`<seat>/receipts/`, the ACP companion its events in `<seat>/outbox/`, and owner
+instructions the owner messages in the `user` mailbox. Remote control also
+leaves requests for the ACP host in `<seat>/extensions/acp-host/`. Seat launch
+writes the handles of a session into `<root>/meta/config.json` with the encoder
+that the bus publishes. A transfer replaces entries of a paused root, whichever
+context owns them.
 
 ## Enforcement
 
@@ -84,10 +90,15 @@ context. The test fails when:
 
 - a package below the entry layer has no context, or has two (test support
   packages have none);
+- a program in the list is not in the entry layer;
+- a package under `cmd/` or in the entry layer is a program of no context;
 - production code imports a private package of another context;
 - an exception in the list is not needed any more.
 
 An exception is an import that exists although it is wrong by design. Each one
-has a reason beside it in the test. The entry layer has no context of its own:
-a program may import the private packages of the contexts it is listed under.
-The test reads imports only. Review checks rules 4 and 6.
+has a reason beside it in the test. A program may import the private packages of
+every context it is listed under.
+
+The test reads imports only. It enforces rules 2 and 3, and the test entry that
+rule 5 asks for. The layer tests beside it enforce rule 1. Review checks rules 4
+and 6, and the row in the context map.

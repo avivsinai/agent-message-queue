@@ -10,7 +10,8 @@ const contextsDoc = "docs/adr-bounded-contexts.md"
 
 // boundedContext places packages below the entry layer. Any package may import
 // the published ones, within the layer rules. Only the same context and its
-// own programs may import the private ones.
+// own programs may import the private ones. Programs are entry-layer packages,
+// and each of those is a program of at least one context.
 type boundedContext struct {
 	name      string
 	programs  string
@@ -121,7 +122,7 @@ var boundedContexts = []boundedContext{
 	},
 	{
 		name:      "Board",
-		programs:  `cmd/amq-board`,
+		programs:  `cmd/amq-board cmd/amq-board/internal/dirwatch`,
 		published: `internal/boardcontract`,
 		private:   `internal/board internal/board/source internal/board/usage`,
 	},
@@ -149,8 +150,9 @@ var contextExceptions = map[importEdge]string{
 }
 
 // TestContextsImportOnlyPublishedPackages keeps each package below the entry
-// layer in one bounded context, and each context's private packages behind its
-// border. The layer tests check the direction of the same imports.
+// layer in one bounded context, each program in at least one, and each
+// context's private packages behind its border. The layer tests check the
+// direction of the same imports.
 func TestContextsImportOnlyPublishedPackages(t *testing.T) {
 	graph := loadImportGraph(t)
 	placed := map[string]bool{}
@@ -160,8 +162,10 @@ func TestContextsImportOnlyPublishedPackages(t *testing.T) {
 		}
 	}
 
+	entry := strings.Fields(layerMembers["entry"])
 	contextOf := map[string]*boundedContext{}
 	private := map[string]bool{}
+	program := map[string]bool{}
 	for i := range boundedContexts {
 		c := &boundedContexts[i]
 		for _, pkg := range strings.Fields(c.published + " " + c.private) {
@@ -176,6 +180,12 @@ func TestContextsImportOnlyPublishedPackages(t *testing.T) {
 		for _, pkg := range strings.Fields(c.private) {
 			private[pkg] = true
 		}
+		for _, pkg := range strings.Fields(c.programs) {
+			if !slices.Contains(entry, pkg) {
+				t.Errorf("context %q lists %s as a program, but it is not in the entry layer: list it as a published or private package of its context (%s)", c.name, pkg, contextsDoc)
+			}
+			program[pkg] = true
+		}
 	}
 
 	used := map[importEdge]bool{}
@@ -183,6 +193,9 @@ func TestContextsImportOnlyPublishedPackages(t *testing.T) {
 		from := strings.TrimPrefix(path, module+"/")
 		if placed[from] && contextOf[from] == nil {
 			t.Errorf("%s has no context: add it to one in boundedContexts, private unless another context needs it (%s)", from, contextsDoc)
+		}
+		if (slices.Contains(entry, from) || strings.HasPrefix(from, "cmd/")) && !program[from] {
+			t.Errorf("%s is a program of no context: add it to the programs of its context in boundedContexts, and a new companion also to the context map (%s)", from, contextsDoc)
 		}
 		if slices.Contains(strings.Fields(layerMembers["support"]), from) {
 			continue
