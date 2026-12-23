@@ -74,7 +74,7 @@ func newTeamNewCommandFixture(t *testing.T, lead, coder string) teamNewCommandFi
 func quietTeamNewHooks(t *testing.T) teamNewHooks {
 	t.Helper()
 	hooks := defaultTeamNewHooks()
-	hooks.questions = func(*teamNewInput, io.Writer, board.TeamRepository) (teamDefaults, error) {
+	hooks.questions = func(*teamNewInput, io.Writer, []board.TeamRepository, board.TeamRepository) (teamDefaults, error) {
 		return teamDefaults{}, errors.New("unexpected defaults questions")
 	}
 	hooks.refresh = func(context.Context) int { return 0 }
@@ -681,7 +681,7 @@ func TestTeamNewFirstRunSavesDefaultsOnlyAfterConfirmation(t *testing.T) {
 			}
 			hooks := quietTeamNewHooks(t)
 			questions, saves, submits := 0, 0, 0
-			hooks.questions = func(*teamNewInput, io.Writer, board.TeamRepository) (teamDefaults, error) {
+			hooks.questions = func(*teamNewInput, io.Writer, []board.TeamRepository, board.TeamRepository) (teamDefaults, error) {
 				questions++
 				return defaults, nil
 			}
@@ -741,10 +741,12 @@ func TestTeamNewDeclineAndInputRefusals(t *testing.T) {
 		}
 	})
 	t.Run("saved action rejects changed flags", func(t *testing.T) {
-		err := runTeamNewWithHooks(teamNewOptions{actionID: "A-01234567-0123456789ab", name: "changed", coders: -1,
-			explicit: map[string]bool{"name": true}}, strings.NewReader(""), &bytes.Buffer{}, nil, quietTeamNewHooks(t))
-		if exitcode.GetExitCode(err) != 2 || !strings.Contains(err.Error(), "uses the saved request") {
-			t.Fatalf("changed flags error = %v", err)
+		for _, name := range []string{"name", "repo"} {
+			err := runTeamNewWithHooks(teamNewOptions{actionID: "A-01234567-0123456789ab", name: "changed", coders: -1,
+				explicit: map[string]bool{name: true}}, strings.NewReader(""), &bytes.Buffer{}, nil, quietTeamNewHooks(t))
+			if exitcode.GetExitCode(err) != 2 || !strings.Contains(err.Error(), "uses the saved request") {
+				t.Fatalf("changed %s error = %v", name, err)
+			}
 		}
 	})
 	t.Run("missing launch choice", func(t *testing.T) {
@@ -766,5 +768,30 @@ func TestTeamChoicesMatchIgnoresAuthorityText(t *testing.T) {
 	c := []board.TeamCreateChoice{{ActionID: "sha256:def", Kind: "trust", ReasonCode: "untrusted", AllowedDecisions: []string{"trust", "deny"}}}
 	if teamChoicesMatch(a, c) {
 		t.Fatal("different action IDs should not match")
+	}
+}
+
+func TestTeamNewResumeDoesNotResolveAmbiguousFolder(t *testing.T) {
+	fixture := newTeamNewCommandFixture(t, "claude", "codex")
+	t.Chdir(fixture.project)
+	q := reserveTeamNewAction(t, fixture, teamNewDefaultMission)
+	configured := []board.TeamRepository{
+		{Name: "team-one", ProjectRoot: fixture.project, Base: "main", Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5"}},
+		{Name: "team-two", ProjectRoot: fixture.project, Base: "dev", Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5"}},
+	}
+	raw, err := json.Marshal(map[string]any{"team": map[string]any{"roots": configured}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".amq", "board.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hooks := quietTeamNewHooks(t)
+	hooks.confirm = func(*teamNewInput, io.Writer) (bool, error) { return true, nil }
+	hooks.submit = func(_ context.Context, _ board.Store, _ board.Env, preview teamNewPreview, _ board.AnswerRequest) board.AnswerResult {
+		return completeTeamNewResult(preview)
+	}
+	if err := runTeamNewWithHooks(teamNewOptions{actionID: q.ActionID, coders: -1, mission: teamNewDefaultMission}, strings.NewReader("\n"), &bytes.Buffer{}, fixture.resolve, hooks); err != nil {
+		t.Fatal(err)
 	}
 }

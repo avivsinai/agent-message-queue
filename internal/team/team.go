@@ -20,6 +20,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
@@ -479,11 +480,11 @@ func withRecordsLock(teams *fsq.DeliveryRoot, fn func() error) error {
 
 // writeRecord preserves every non-model difference and unreadable record.
 // The layer lock closes creation and model-history update races.
-func writeRecord(root *fsq.DeliveryRoot, record Record) error {
-	return writeRecordIntent(root, record, false)
+func writeRecord(root *fsq.DeliveryRoot, record Record, outer ...*zapgate.Handle) error {
+	return writeRecordIntent(root, record, false, outer...)
 }
 
-func writeRecordIntent(root *fsq.DeliveryRoot, record Record, reopen bool) error {
+func writeRecordIntent(root *fsq.DeliveryRoot, record Record, reopen bool, outer ...*zapgate.Handle) error {
 	if record.Origin == OriginDeclared && record.DeclarationFact == "" {
 		record.DeclarationFact = launch.DeclaredFactPath
 	}
@@ -611,9 +612,9 @@ func writeRecordIntent(root *fsq.DeliveryRoot, record Record, reopen bool) error
 			var locked *declaredSessionLease
 			var err error
 			if record.State == "open" {
-				locked, err = lockDeclaredLaunch(root, record.Session)
+				locked, err = lockDeclaredLaunch(root, record.Session, outer...)
 			} else {
-				locked, err = acquireDeclaredSessionLease(root, record.Session)
+				locked, err = acquireDeclaredSessionLease(root, record.Session, outer...)
 				if errors.Is(err, fs.ErrNotExist) {
 					locked, err = nil, nil
 				}

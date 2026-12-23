@@ -1,6 +1,6 @@
 //go:build unix
 
-package command
+package edge
 
 import (
 	"context"
@@ -10,15 +10,13 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
 // PR #1235 review: a child that exited normally left its descendants
 // running. The defect lives at the process boundary, so this runs a real
 // shell.
 func TestRunKillsDescendantsOfANormalExit(t *testing.T) {
-	reply := Run(context.Background(), edge.Command{
+	reply := RunCommand(context.Background(), Command{
 		Path:   "sh",
 		Args:   []string{"-c", "sleep 30 </dev/null >/dev/null 2>&1 & echo $!"},
 		MaxOut: 64,

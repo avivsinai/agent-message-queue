@@ -1,8 +1,8 @@
-// Package usagehold is the pure pacing of usage collection: which reserved
+// Collection pacing is pure: which reserved
 // attempts conflict, how long an attempt holds the next one back, which home
 // goes next, and which attempts the journal keeps. Times are values; nothing
 // here reads the clock.
-package usagehold
+package collect
 
 import (
 	"sort"
@@ -11,8 +11,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/usage"
 )
 
-// Rules are the failure holds, as data.
-type Rules struct {
+// holdRules are the failure holds, as data.
+type holdRules struct {
 	// Transient failures (timeout, exit, output limit, an RPC error) hold
 	// from Transient, doubling per consecutive failure, up to TransientMax.
 	Transient, TransientMax time.Duration
@@ -24,21 +24,21 @@ type Rules struct {
 	Unsupported time.Duration
 }
 
-// DefaultRules are the holds the board uses.
-var DefaultRules = Rules{
+// defaultHoldRules are the holds the board uses.
+var defaultHoldRules = holdRules{
 	Transient:    time.Minute,
 	TransientMax: 15 * time.Minute,
 	Unavailable:  5 * time.Minute,
 	Unsupported:  time.Hour,
 }
 
-// Conflicts reports whether dispatches keyed a and b share pacing: the same
+// holdsConflict reports whether dispatches keyed a and b share pacing: the same
 // provider home. Pacing is per home, never per account: a home's login can
 // change between admission and dispatch, or move between credential stores
 // with no visible trace, so no account a home proved earlier identifies the
 // one its next dispatch reaches. One account behind several homes is read
 // at most once per interval per home.
-func Conflicts(a, b usage.Account) bool {
+func holdsConflict(a, b usage.Account) bool {
 	return a.Provider == b.Provider && a.Home == b.Home
 }
 
@@ -49,10 +49,10 @@ func Conflicts(a, b usage.Account) bool {
 // hold if longer, counted over the home's consecutive failures. When a finished attempt's times disagree, its completion counts from
 // the later of its finish and its deadline. An attempt reserved in the
 // future holds nothing.
-func heldUntil(attempts []usage.Attempt, k usage.Account, now time.Time, rules Rules) time.Time {
+func heldUntil(attempts []usage.Attempt, k usage.Account, now time.Time, rules holdRules) time.Time {
 	var conflicting []usage.Attempt
 	for _, a := range attempts {
-		if Conflicts(a.Key, k) && !future(a, now) {
+		if holdsConflict(a.Key, k) && !future(a, now) {
 			conflicting = append(conflicting, a)
 		}
 	}
@@ -103,7 +103,7 @@ func ordered(a usage.Attempt) bool {
 	return true
 }
 
-func failureHold(code string, streak int, r Rules) time.Duration {
+func failureHold(code string, streak int, r holdRules) time.Duration {
 	switch code {
 	case usage.FailNotInstalled, usage.FailNotLoggedIn:
 		return r.Unavailable
@@ -117,10 +117,10 @@ func failureHold(code string, streak int, r Rules) time.Duration {
 	return min(d, r.TransientMax)
 }
 
-// Next picks the home of provider to collect at now: among the homes not
+// nextUnheldHome picks the home of provider to collect at now: among the homes not
 // held, the one whose newest attempt is oldest, a home never attempted
 // first, ties in the given order.
-func Next(provider string, homes []string, attempts []usage.Attempt, now time.Time, rules Rules) (string, bool) {
+func nextUnheldHome(provider string, homes []string, attempts []usage.Attempt, now time.Time, rules holdRules) (string, bool) {
 	best, found := "", false
 	var bestAt time.Time
 	for _, h := range homes {
@@ -148,11 +148,11 @@ const (
 	keepFor     = 24 * time.Hour
 )
 
-// Prune is the attempts the journal keeps at now: every unfinished one
+// pruneAttempts is the attempts the journal keeps at now: every unfinished one
 // whose hold has not been over for keepFor, and the newest finished ones per
 // home until keepFor after both their finish and their reservation bound.
 // An attempt reserved in the future is dropped.
-func Prune(attempts []usage.Attempt, now time.Time) []usage.Attempt {
+func pruneAttempts(attempts []usage.Attempt, now time.Time) []usage.Attempt {
 	sorted := append([]usage.Attempt{}, attempts...)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].ReservedAt.After(sorted[j].ReservedAt) })
 	count := map[usage.Account]int{}

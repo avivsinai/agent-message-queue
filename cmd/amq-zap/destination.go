@@ -388,9 +388,9 @@ func (d *destination) Abort(tx string) error {
 	return zaptx.RecoverDestination(d.slot.Root, tx)
 }
 
-// Close releases the staging handle. It never deletes staged evidence: after a
-// disconnect or an uncertain outcome the staged bytes and the plan are durable
-// evidence for recovery, so the receive directory is preserved.
+// Close releases the staging handle. For a transaction that is not yet
+// active, it preserves the offer and plan as durable recovery evidence.
+// Successful activation owns removal of the consumed offer.
 func (d *destination) Close() error {
 	if d.closed {
 		return nil

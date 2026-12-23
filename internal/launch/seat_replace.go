@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 const SeatSchema = "amq/launch-seat/v1"
@@ -31,28 +32,32 @@ type SeatReplaceRequest struct {
 	Handle                   string
 	AMQPath                  string
 	Root                     *fsq.DeliveryRoot
-	Config                   ProjectConfig
-	ReloadConfig             func() (ProjectConfig, error)
-	Adapters                 map[string]HarnessAdapter
-	Backends                 map[string]Backend
-	TrustStore               *TrustStore
-	TrustAuthorityDigest     string
-	Model                    string
-	DeclarationPath          string
-	ModelEdit                *ModelDeclarationEdit
-	ConfirmTrust             func(Plan, string) (bool, error)
-	ExecutionOptions         map[string]PrepareExecutionOptions
-	CallerContext            map[string]string
-	HostIdentity             string
-	Generation               string // --if-generation CAS token
-	DryRun                   bool
-	Stop                     bool
-	Wait                     time.Duration
-	AbandonFailed            bool
-	CheckCaller              func(root *fsq.DeliveryRoot, allHandles []string) (string, error)
-	CheckTargetVacant        func(root *fsq.DeliveryRoot, handle string) (string, error)
-	PlanStopSeats            func(StopSeatsRequest) (StopSeatPlan, string, string, error)
-	CheckSeatRuntime         func(ExecutionTicket, SeatRuntimeState) (string, error)
+	Admission                *zapgate.Handle
+	// AdmissionSource returns the replacement after ConfirmTrust reacquires
+	// admission while this request is held by value.
+	AdmissionSource      func() *zapgate.Handle
+	Config               ProjectConfig
+	ReloadConfig         func() (ProjectConfig, error)
+	Adapters             map[string]HarnessAdapter
+	Backends             map[string]Backend
+	TrustStore           *TrustStore
+	TrustAuthorityDigest string
+	Model                string
+	DeclarationPath      string
+	ModelEdit            *ModelDeclarationEdit
+	ConfirmTrust         func(Plan, string) (bool, error)
+	ExecutionOptions     map[string]PrepareExecutionOptions
+	CallerContext        map[string]string
+	HostIdentity         string
+	Generation           string // --if-generation CAS token
+	DryRun               bool
+	Stop                 bool
+	Wait                 time.Duration
+	AbandonFailed        bool
+	CheckCaller          func(root *fsq.DeliveryRoot, allHandles []string) (string, error)
+	CheckTargetVacant    func(root *fsq.DeliveryRoot, handle string) (string, error)
+	PlanStopSeats        func(StopSeatsRequest) (StopSeatPlan, string, string, error)
+	CheckSeatRuntime     func(ExecutionTicket, SeatRuntimeState) (string, error)
 	// keepConversationAllowDeclaredModel is set only for an already-running
 	// requested model or a proven-exited retained tmux resume.
 	keepConversationAllowDeclaredModel bool
@@ -343,7 +348,7 @@ func applyAlreadyRunningModelDeclaration(req SeatReplaceRequest, tmuxBackend *Tm
 		r.refuse("untrusted_config_digest", "the launch plan requires local trust confirmation: run amq launch seat replace from a terminal and confirm it")
 		return r
 	}
-	lease, err := acquireLeaseWithPreflight(req.Root, priorTicket.LaunchNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, priorTicket.LaunchNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -387,6 +392,13 @@ func applyAlreadyRunningModelDeclaration(req SeatReplaceRequest, tmuxBackend *Tm
 		return r
 	}
 	return alreadyApplied()
+}
+
+func (r SeatReplaceRequest) admission() *zapgate.Handle {
+	if r.AdmissionSource != nil {
+		return r.AdmissionSource()
+	}
+	return r.Admission
 }
 
 // ReplaceSeat replaces an exited retained seat. A model-only Pi replacement
@@ -711,11 +723,8 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		return r
 	}
 	if hasPriorTicket {
-		for _, holder := range []*HolderIdentity{priorTicket.SeatExecHolder(), priorTicket.ProviderProcess} {
-			if holder == nil {
-				continue
-			}
-			state, why := InspectHolder(*holder)
+		for _, holder := range priorTicket.seatProcesses() {
+			state, why := InspectHolder(holder)
 			if state == LeaseStale {
 				continue
 			}
@@ -726,14 +735,14 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 				}
 				r.Target.StopSeam = "none"
 				r.Target.StopState = "still_running"
-				r.refuse(reason, fmt.Sprintf("seat %s process is still live (%s); exit it gracefully before replacing", req.Handle, why))
+				r.refuse(reason, fmt.Sprintf("seat %s pid %d process is still live (%s); exit it gracefully before replacing", req.Handle, holder.PID, why))
 				return r
 			}
 			if state == LeaseValid {
 				continue
 			}
 			r.Target.StopState = "unknown"
-			r.refuse("seat_ownership_unverified", fmt.Sprintf("seat %s process state could not be verified (%s)", req.Handle, why))
+			r.refuse("seat_ownership_unverified", fmt.Sprintf("seat %s pid %d process state could not be verified (%s)", req.Handle, holder.PID, why))
 			return r
 		}
 		// Retained pane anchor must match the recorded prior ticket when present.
@@ -886,7 +895,7 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 	}
 
 	// Apply phase: acquire lease for seatNonce + lock all bound handles in sorted order.
-	lease, err := acquireLeaseWithPreflight(req.Root, seatNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, seatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -967,12 +976,10 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 					return r
 				}
 			}
-			for _, holder := range []*HolderIdentity{priorTicket.SeatExecHolder(), priorTicket.ProviderProcess} {
-				if holder != nil {
-					if state, why := InspectHolder(*holder); state != LeaseStale {
-						r.refuse("stop_indeterminate", fmt.Sprintf("native stop for %s did not prove process exit (%s)", req.Handle, why))
-						return r
-					}
+			for _, holder := range priorTicket.seatProcesses() {
+				if state, why := InspectHolder(holder); state != LeaseStale {
+					r.refuse("stop_indeterminate", fmt.Sprintf("native stop for %s (pid %d) did not prove process exit (%s)", req.Handle, holder.PID, why))
+					return r
 				}
 			}
 		}
@@ -1018,6 +1025,8 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		Session:          req.Session,
 		AMQPath:          reloadedAMQ,
 		Root:             req.Root,
+		Admission:        req.admission(),
+		AdmissionSource:  req.AdmissionSource,
 		Config:           reloadedCfg,
 		Adapters:         req.Adapters,
 		ExecutionOptions: req.ExecutionOptions,
@@ -1319,7 +1328,7 @@ func convergeExistingFreshAttempt(req SeatReplaceRequest, tmuxBackend *TmuxBacke
 			r.Outcome, r.Reason, r.ExitCode, r.ActionRequired = "would_rollback_clean", "would_rollback_clean", 0, false
 			return r
 		}
-		lease, err := acquireLeaseWithPreflight(req.Root, ticket.LaunchNonce, req.Preflight)
+		lease, err := acquireLeaseWithPreflight(req.Root, ticket.LaunchNonce, req.Preflight, req.admission())
 		if err != nil {
 			r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 			return r
@@ -1472,12 +1481,9 @@ func executeAbandonFailed(req SeatReplaceRequest, tmuxBackend *TmuxBackend, base
 			return r
 		}
 	}
-	for _, holder := range []*HolderIdentity{ticket.SeatExecHolder(), ticket.ProviderProcess} {
-		if holder == nil {
-			continue
-		}
-		if state, why := InspectHolder(*holder); state != LeaseStale {
-			r.refuse("seat_live_or_unverified", fmt.Sprintf("target process for %s is not proven exited (%s)", req.Handle, why))
+	for _, holder := range ticket.seatProcesses() {
+		if state, why := InspectHolder(holder); state != LeaseStale {
+			r.refuse("seat_live_or_unverified", fmt.Sprintf("target process for %s (pid %d) is not proven exited (%s)", req.Handle, holder.PID, why))
 			return r
 		}
 	}
@@ -1510,7 +1516,7 @@ func executeAbandonFailed(req SeatReplaceRequest, tmuxBackend *TmuxBackend, base
 		return r
 	}
 
-	lease, err := acquireLeaseWithPreflight(req.Root, ticket.LaunchNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, ticket.LaunchNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -1827,12 +1833,9 @@ func resumeSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal, r
 			r.refuse("ticket_unverified", tErr.Error())
 			return r
 		} else if hasTicket {
-			for _, holder := range []*HolderIdentity{curTicket.SeatExecHolder(), curTicket.ProviderProcess} {
-				if holder == nil {
-					continue
-				}
-				if state, why := InspectHolder(*holder); state != LeaseStale {
-					r.refuse("seat_live_or_unverified", fmt.Sprintf("target process for %s is not proven exited (%s)", op.Handle, why))
+			for _, holder := range curTicket.seatProcesses() {
+				if state, why := InspectHolder(holder); state != LeaseStale {
+					r.refuse("seat_live_or_unverified", fmt.Sprintf("target process for %s (pid %d) is not proven exited (%s)", op.Handle, holder.PID, why))
 					return r
 				}
 			}
@@ -1863,7 +1866,7 @@ func resumeSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal, r
 		return r
 	}
 
-	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight, req.admission())
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -2458,8 +2461,8 @@ func verifyCallerOutsideBoundSeats(root *fsq.DeliveryRoot, binding BindingRecord
 		if err != nil || !ok {
 			continue
 		}
-		for _, holder := range []*HolderIdentity{ticket.SeatExecHolder(), ticket.ProviderProcess} {
-			if holder != nil && RunsUnderProcess(*holder) {
+		for _, holder := range ticket.seatProcesses() {
+			if RunsUnderProcess(holder) {
 				return fmt.Errorf("run amq launch seat from outside the target session (caller is inside seat %s)", h)
 			}
 		}
@@ -2632,6 +2635,8 @@ func buildSeatReplaceFreshPlan(req SeatReplaceRequest, cfg ProjectConfig, amqPat
 		AMQPath:                     amqPath,
 		AuthorizedAMQ:               &PreparedExecutable{Path: amqCanon, Identity: amqID},
 		Root:                        req.Root,
+		Admission:                   req.admission(),
+		AdmissionSource:             req.AdmissionSource,
 		Config:                      cfg,
 		Adapters:                    req.Adapters,
 		Fresh:                       true,

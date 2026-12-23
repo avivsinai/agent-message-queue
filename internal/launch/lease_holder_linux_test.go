@@ -5,6 +5,7 @@ package launch
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -53,6 +54,47 @@ func TestHolderSurvivesDeadLeaderWithLiveTask(t *testing.T) {
 			state, detail := classifyHolder(HolderIdentity{PID: pid, ProcessStart: "123456", BootID: "boot-test"}, info)
 			if state != test.want {
 				t.Fatalf("holder = %s (%s), want %s: %+v", state, detail, test.want, info)
+			}
+		})
+	}
+}
+
+// agent-message-queue-exhw: exec can replace the leader between the task scan
+// and the second leader read; that successor owns the original leader's id.
+// The first read of the task stat is gone in every case, so the task scan
+// finds nothing and only the leader re-read can find the replacement.
+func TestLeaderReplacedByLiveTaskIsRunning(t *testing.T) {
+	proc := t.TempDir()
+	pid := 4242
+	initial := []byte("4242 (amq) Z 1 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 123456 0 0")
+	successor := []byte("4242 (amq) R 1 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 654321 0 0")
+	if err := os.MkdirAll(filepath.Join(proc, "4242", "task", "4243"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	taskStatPath := filepath.Join(proc, "4242", "task", "4243", "stat")
+	for name, firstTaskErr := range map[string]error{
+		"gone":  os.ErrNotExist,
+		"esrch": syscall.ESRCH,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var taskReads int
+			readFile := func(path string) ([]byte, error) {
+				switch path {
+				case taskStatPath:
+					taskReads++
+					if taskReads == 1 {
+						return nil, firstTaskErr
+					}
+					return nil, os.ErrNotExist
+				case filepath.Join(proc, "4242", "stat"):
+					return successor, nil
+				default:
+					return nil, os.ErrNotExist
+				}
+			}
+			token, running, err := inspectProcessAt(proc, pid, initial, readFile)
+			if err != nil || !running || token != "654321" {
+				t.Fatalf("inspect = token %q, running %v, error %v; want live replacement", token, running, err)
 			}
 		})
 	}

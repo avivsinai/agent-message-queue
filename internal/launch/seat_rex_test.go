@@ -35,6 +35,9 @@ func newRexSeatFixture(t *testing.T, handles []string, target string, paneAbsent
 		base.editTicket(t, h, func(ticket *ExecutionTicket) {
 			if ticket.RexSeat != nil && ticket.RexSeat.Holder != nil {
 				ticket.RexSeat.Holder.ProcessStart = "other-seat-start"
+				ticket.ExecutionProcess = ticket.RexSeat.Holder
+			} else if ticket.ExecutionProcess != nil {
+				ticket.ExecutionProcess = stoppedExecutionProcessForTest(ticket)
 			}
 		})
 	}
@@ -448,6 +451,7 @@ func TestRexReplaceSeatCrashPartialAndAbandonFailed(t *testing.T) {
 		f2.base.editTicket(t, "coder", func(ticket *ExecutionTicket) {
 			if ticket.RexSeat != nil && ticket.RexSeat.Holder != nil {
 				ticket.RexSeat.Holder.ProcessStart = "other-seat-start"
+				ticket.ExecutionProcess = ticket.RexSeat.Holder
 			}
 		})
 		dry2 := f2.replace

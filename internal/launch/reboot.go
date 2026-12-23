@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 const (
@@ -236,7 +237,7 @@ func NeedsRecoveredBootHeal(root *fsq.DeliveryRoot, host string) bool {
 // HealRecoveredBoot advances a recovered Ghostty binding after a crash or
 // cleanup lost the final seat's candidate. Every bound holder must be valid
 // or stale on the current boot; other or unverified evidence leaves it unchanged.
-func HealRecoveredBoot(root *fsq.DeliveryRoot, host, expectedGeneration string) (healed bool, returned error) {
+func HealRecoveredBoot(root *fsq.DeliveryRoot, host, expectedGeneration string, outer ...*zapgate.Handle) (healed bool, returned error) {
 	if !NeedsRecoveredBootHeal(root, host) {
 		return false, nil
 	}
@@ -244,7 +245,7 @@ func HealRecoveredBoot(root *fsq.DeliveryRoot, host, expectedGeneration string) 
 	if err != nil {
 		return false, err
 	}
-	lease, err := AcquireLease(root, nonce)
+	lease, err := AcquireLease(root, nonce, outer...)
 	if err != nil {
 		return false, err
 	}

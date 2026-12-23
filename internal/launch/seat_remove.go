@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // SeatRemoveRequest removes one exited, undeclared tmux seat from a running
@@ -22,6 +23,7 @@ type SeatRemoveRequest struct {
 	Session           string
 	Handle            string
 	Root              *fsq.DeliveryRoot
+	Admission         *zapgate.Handle
 	LoadConfig        func() (ProjectConfig, error)
 	Backends          map[string]Backend
 	HostIdentity      string
@@ -309,7 +311,7 @@ func RemoveSeat(req SeatRemoveRequest) SeatReplaceResult {
 	}
 
 	// Acquire session lease and sorted handle locks for all bound handles.
-	lease, err := AcquireLease(req.Root, targetRev)
+	lease, err := AcquireLease(req.Root, targetRev, req.Admission)
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -752,7 +754,7 @@ func recoverRemoveSeatOp(req SeatRemoveRequest, journal LaunchJournal, r SeatRep
 
 func rollbackRemoveIntentUnderLease(req SeatRemoveRequest, tmuxBackend *TmuxBackend, journal LaunchJournal, oldPaneID string, expectedView tmuxSeatView, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := AcquireLease(req.Root, op.TargetRevision)
+	lease, err := AcquireLease(req.Root, op.TargetRevision, req.Admission)
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -812,7 +814,7 @@ func rollbackRemoveIntentUnderLease(req SeatRemoveRequest, tmuxBackend *TmuxBack
 
 func finalizeRemoveSeatUnderLease(req SeatRemoveRequest, tmuxBackend *TmuxBackend, journal LaunchJournal, cand BindingRecord, oldPaneID string, expectPublished bool, stopPlan StopSeatPlan, stopTargets []LayoutCloseTarget, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := AcquireLease(req.Root, op.TargetRevision)
+	lease, err := AcquireLease(req.Root, op.TargetRevision, req.Admission)
 	if err != nil {
 		r.refuse(seatLeaseErrorReason(err), seatLeaseErrorRemedy(err))
 		return r
@@ -927,11 +929,8 @@ func verifyRemoveTicketHoldersStale(priorTicket *ExecutionTicket, handle string,
 	if priorTicket == nil {
 		return true
 	}
-	for _, holder := range []*HolderIdentity{priorTicket.SeatExecHolder(), priorTicket.ProviderProcess} {
-		if holder == nil {
-			continue
-		}
-		state, why := InspectHolder(*holder)
+	for _, holder := range priorTicket.seatProcesses() {
+		state, why := InspectHolder(holder)
 		if state == LeaseStale {
 			continue
 		}
@@ -942,11 +941,11 @@ func verifyRemoveTicketHoldersStale(priorTicket *ExecutionTicket, handle string,
 			}
 			r.Target.StopSeam = "none"
 			r.Target.StopState = "still_running"
-			r.refuse(reason, fmt.Sprintf("seat %s process is still live (%s); exit it gracefully before running amq launch seat remove", handle, why))
+			r.refuse(reason, fmt.Sprintf("seat %s pid %d process is still live (%s); exit it gracefully before running amq launch seat remove", handle, holder.PID, why))
 			return false
 		}
 		r.Target.StopState = "unknown"
-		r.refuse("seat_ownership_unverified", fmt.Sprintf("seat %s process state could not be verified (%s)", handle, why))
+		r.refuse("seat_ownership_unverified", fmt.Sprintf("seat %s pid %d process state could not be verified (%s)", handle, holder.PID, why))
 		return false
 	}
 	return true
@@ -1172,6 +1171,7 @@ func preflightRemoveVacancyOrStop(req SeatRemoveRequest, baseline BindingRecord,
 		Session:           req.Session,
 		Handle:            req.Handle,
 		Root:              req.Root,
+		Admission:         req.Admission,
 		DryRun:            req.DryRun,
 		Stop:              req.Stop,
 		Wait:              req.Wait,

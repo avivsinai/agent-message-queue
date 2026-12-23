@@ -843,8 +843,10 @@ It never interrupts a turn, kills the process, or bypasses a refusal.
 The extension polls `requests/` often enough that a receipt lands well inside
 the adapter's 2-second receipt wait. It lists the directory only when the
 directory changed, and at least every 5 minutes, so an idle poll does not grow
-with the retained requests. For each request with neither a receipt
-nor a terminal event, in publication order, it:
+with the retained requests. Discovery parses each newly listed request once
+and retains only unresolved shutdown refs for the shutdown check; it does not
+reread other retained requests on an idle poll. For each ordinary request with
+neither a receipt nor a terminal event, in publication order, it:
 
 1. validates the shape: `ref` matches the file name, `text` is non-empty,
    `deliver_as` is `followUp`, and `not_after` parses. A failure is a `refused`

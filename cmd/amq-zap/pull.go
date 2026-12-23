@@ -2,9 +2,15 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"os"
+	"path/filepath"
+	"sort"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/commanddial"
@@ -37,7 +43,45 @@ func zapRunPull(args []string, jsonOut bool) int {
 		return zapPrintJSON(view)
 	}
 	fmt.Printf("transfer %s from %s: %s, epoch %d\n", view.Tx, peer.String(), view.Phase, view.Epoch)
+	displaced, err := zapPullDisplacedPaths(args[0], view)
+	if err != nil {
+		return reportRootError(err, exitcode.ExitActionRequired, jsonOut)
+	}
+	for _, path := range displaced {
+		fmt.Printf("displaced worktree copy: %s\n", path)
+	}
 	return 0
+}
+
+func zapPullDisplacedPaths(env string, view zaptx.View) ([]string, error) {
+	slot, err := zapslot.Load(env)
+	if err != nil {
+		return nil, err
+	}
+	planFile, err := os.Open(filepath.Join(slot.Control, "plans", view.Tx+".json"))
+	if err != nil {
+		return nil, fmt.Errorf("read activated pull plan: %w", err)
+	}
+	digest := sha256.New()
+	plan, readErr := zaptx.ReadPlan(io.TeeReader(planFile, digest), 16<<20)
+	closeErr := planFile.Close()
+	if readErr != nil {
+		return nil, fmt.Errorf("decode activated pull plan: %w", readErr)
+	}
+	if closeErr != nil {
+		return nil, fmt.Errorf("close activated pull plan: %w", closeErr)
+	}
+	if plan.Tx != view.Tx || hex.EncodeToString(digest.Sum(nil)) != view.Plan {
+		return nil, zaptx.ErrConflict
+	}
+	var displaced []string
+	for _, worktree := range plan.Worktrees {
+		if worktree.Displaced != "" {
+			displaced = append(displaced, worktree.Displaced)
+		}
+	}
+	sort.Strings(displaced)
+	return displaced, nil
 }
 
 func pullTransfer(ctx context.Context, env string, peer xferv3.Host) (zaptx.View, error) {

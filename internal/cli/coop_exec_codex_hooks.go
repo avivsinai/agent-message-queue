@@ -15,7 +15,6 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/codexlaunch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/codex"
-	"github.com/avivsinai/agent-message-queue/internal/usagetransport/command"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
@@ -174,7 +173,7 @@ func codexConfigResumeCwd(result []byte) (value string, ok bool) {
 // process group is killed and reaped, and its stderr is discarded; its
 // stdout stays here. A result is nil when its request got an error reply.
 func codexEmbeddedStartupState(ctx context.Context, binaryPath string, overrides []string, dir, codexHome string) (codex.StartupState, error) {
-	reply := command.Run(ctx, edge.Command{
+	reply := edge.RunCommand(ctx, edge.Command{
 		Path:   binaryPath,
 		Args:   append(slices.Clone(overrides), "-s", "read-only", "-a", "never", "app-server"),
 		Env:    []string{"CODEX_HOME=" + codexHome},

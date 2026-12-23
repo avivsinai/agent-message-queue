@@ -8,6 +8,47 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.294.0](https://github.com/avivsinai/agent-message-queue/compare/v0.293.0...v0.294.0) (2026-12-23)
+
+
+### Bug Fixes
+
+* **board:** release memory during busy watch passes ([#2902](https://github.com/avivsinai/agent-message-queue/issues/2902)) ([273e063](https://github.com/avivsinai/agent-message-queue/commit/273e06328e8260165792e70a88708556c07315b8))
+* **launch:** read an exec replacement as a live holder ([#2901](https://github.com/avivsinai/agent-message-queue/issues/2901)) ([f972801](https://github.com/avivsinai/agent-message-queue/commit/f9728019336759d0575d3752385f97a4eedd961f))
+* **zap:** let a move pass after all seats close ([#2899](https://github.com/avivsinai/agent-message-queue/issues/2899)) ([5766f11](https://github.com/avivsinai/agent-message-queue/commit/5766f1160897cb0a8ff7166602c74d7ac5e9560b))
+
+## [0.293.0](https://github.com/avivsinai/agent-message-queue/compare/v0.292.0...v0.293.0) (2026-12-23)
+
+
+### Features
+
+* **board:** change a seat's model by replacing it once ([#2818](https://github.com/avivsinai/agent-message-queue/issues/2818)) ([e866ec7](https://github.com/avivsinai/agent-message-queue/commit/e866ec796509b59790142b99fcdf87e7723e9178))
+* **board:** let one New team folder offer several providers ([#2890](https://github.com/avivsinai/agent-message-queue/issues/2890)) ([8f950b0](https://github.com/avivsinai/agent-message-queue/commit/8f950b0ecd3b05c84afd887a04d5e793544bf64d))
+* **board:** send the daily digest to the published coordinator ([#2869](https://github.com/avivsinai/agent-message-queue/issues/2869)) ([41c0c95](https://github.com/avivsinai/agent-message-queue/commit/41c0c954b9c01d69c82de404174fd759492a74d6))
+* **launch:** link the owner phone when a seat starts or resumes ([#2884](https://github.com/avivsinai/agent-message-queue/issues/2884)) ([abb5906](https://github.com/avivsinai/agent-message-queue/commit/abb590695223f22bb7ce02e5be9c9666112ee305))
+
+
+### Bug Fixes
+
+* **board:** keep the daily digest single and routable ([#2894](https://github.com/avivsinai/agent-message-queue/issues/2894)) ([d27a080](https://github.com/avivsinai/agent-message-queue/commit/d27a08024892e85a26d65cd2915c31e6b26e63ba))
+* **board:** map retired page IDs without a warning and migrate them once ([#2889](https://github.com/avivsinai/agent-message-queue/issues/2889)) ([551a523](https://github.com/avivsinai/agent-message-queue/commit/551a5237f50af5e27fe8d5a342fc0187c5744fd3))
+* **board:** polish team controls and details ([#2880](https://github.com/avivsinai/agent-message-queue/issues/2880)) ([481c767](https://github.com/avivsinai/agent-message-queue/commit/481c7672233ac8d94f9a2a6356ab2c09179f1c53))
+* **board:** preserve same-folder provider choices ([#2898](https://github.com/avivsinai/agent-message-queue/issues/2898)) ([7006be4](https://github.com/avivsinai/agent-message-queue/commit/7006be4892d1f44f4e73e564b1a6519d768ec965))
+* **cli:** correct seat and owner-question hints ([#2893](https://github.com/avivsinai/agent-message-queue/issues/2893)) ([cd54d78](https://github.com/avivsinai/agent-message-queue/commit/cd54d780031e211ef27af5fd9d85d81f70fe4e80))
+* **cli:** show base compatibility mailboxes as mailbox only in who ([#2888](https://github.com/avivsinai/agent-message-queue/issues/2888)) ([31b414e](https://github.com/avivsinai/agent-message-queue/commit/31b414e8b3789ea55a77c52ef12f1672b0608aa4))
+* **cli:** warn when a question to user has no decision options ([#2887](https://github.com/avivsinai/agent-message-queue/issues/2887)) ([c4570bc](https://github.com/avivsinai/agent-message-queue/commit/c4570bc9b66c665c0983ec5bc53619346e658da5))
+* **launch:** check every seat process before remove or replace ([#2896](https://github.com/avivsinai/agent-message-queue/issues/2896)) ([d7b77a5](https://github.com/avivsinai/agent-message-queue/commit/d7b77a59066cf9b7b1cf72406b799fd7dbefe747))
+* **launch:** confirm embedded Codex seat replacement ([#2881](https://github.com/avivsinai/agent-message-queue/issues/2881)) ([af97d5a](https://github.com/avivsinai/agent-message-queue/commit/af97d5a0f62db387958f1ac579ed13c1d4398b71))
+* **usage:** keep history totals while transcripts are read again ([#2891](https://github.com/avivsinai/agent-message-queue/issues/2891)) ([a1435ec](https://github.com/avivsinai/agent-message-queue/commit/a1435ec3893384e628a6b1dd31f5a2256df7d853))
+* **usage:** retain history through boundary rewrites ([#2895](https://github.com/avivsinai/agent-message-queue/issues/2895)) ([759b0eb](https://github.com/avivsinai/agent-message-queue/commit/759b0eb8ce17fb9019b516ff3dee1f1d90adab03))
+* **zap:** remove private copies after completed moves ([#2897](https://github.com/avivsinai/agent-message-queue/issues/2897)) ([32daef7](https://github.com/avivsinai/agent-message-queue/commit/32daef74d08baca7572d6c58a6627db4baa9d8b8))
+* **zaptx:** remove received copy on abort ([#2892](https://github.com/avivsinai/agent-message-queue/issues/2892)) ([e5e345e](https://github.com/avivsinai/agent-message-queue/commit/e5e345ebdedbb00ad8b7538d5d1a7a794d83c789))
+
+
+### Performance Improvements
+
+* **board:** reuse request identity lookups ([#2878](https://github.com/avivsinai/agent-message-queue/issues/2878)) ([0d18b35](https://github.com/avivsinai/agent-message-queue/commit/0d18b35da7de7ddedb93ba0f07bcb5032347a0cf))
+
 ## [0.292.0](https://github.com/avivsinai/agent-message-queue/compare/v0.291.0...v0.292.0) (2026-12-22)
 
 

@@ -1,4 +1,4 @@
-package command
+package edge
 
 import "testing"
 

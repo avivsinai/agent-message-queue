@@ -276,6 +276,9 @@ type index struct {
 	journals             int
 	retiredOwners        []Begin
 	seal                 SourceSeal
+	ackedSeal            string
+	ackedGrant           string
+	ackedEpoch           uint64
 	lastPeer, lastRemote string
 	acked                bool
 	fenced               bool
@@ -306,6 +309,16 @@ func scan(c *fsq.DeliveryRoot, g zapgate.Gate, tx string) (state, index, error) 
 		return retired, set.idx, ErrSuperseded
 	}
 	return s, set.idx, nil
+}
+
+// recordAcknowledged records the latest completed source move independently of the active index.
+func (idx *index) recordAcknowledged(item state) {
+	if item.phase != "acked" || item.begin.Epoch <= idx.ackedEpoch {
+		return
+	}
+	idx.ackedEpoch = item.begin.Epoch
+	idx.ackedSeal = item.tx
+	idx.ackedGrant = GrantDigest(item.tx, item.begin, item.prepared)
 }
 
 // validateJournalSet reads every transaction journal through the common strict
@@ -373,6 +386,7 @@ func validateJournalSet(c *fsq.DeliveryRoot, g zapgate.Gate) (journalSet, error)
 		if _, retired := set.retired[id]; retired {
 			continue
 		}
+		set.idx.recordAcknowledged(item)
 		if item.begin.Env != g.Env || item.begin.local() != g.Incarnation || item.generation > g.Generation {
 			return journalSet{}, ErrConflict
 		}

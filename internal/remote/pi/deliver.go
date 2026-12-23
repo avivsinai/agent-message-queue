@@ -141,13 +141,15 @@ type receipt struct {
 
 // event is one JSON line of the event stream.
 type event struct {
-	Protocol string `json:"protocol"`
-	Ref      string `json:"ref"`
-	Event    string `json:"event"`
-	Text     string `json:"text,omitempty"`
-	Error    string `json:"error,omitempty"`
-	Reason   string `json:"reason,omitempty"`
-	At       string `json:"at,omitempty"`
+	Protocol          string `json:"protocol"`
+	Ref               string `json:"ref"`
+	Event             string `json:"event"`
+	Text              string `json:"text,omitempty"`
+	Error             string `json:"error,omitempty"`
+	Reason            string `json:"reason,omitempty"`
+	At                string `json:"at,omitempty"`
+	Kind              string `json:"kind,omitempty"`
+	SessionGeneration string `json:"session_generation,omitempty"`
 }
 
 // cancelRecord is the cancels/<ref>.json contract (protocol: bridge
@@ -182,12 +184,13 @@ const MaxSessionFileBytes = 4096
 // livenessRecord is the bridge.liveness JSON shape (the doorbell shape plus
 // the bridge protocol tag; protocol: protocol string).
 type livenessRecord struct {
-	Protocol string `json:"protocol"`
-	Live     bool   `json:"live"`
-	At       string `json:"at"`
-	PID      int    `json:"pid"`
-	Surface  string `json:"surface"`
-	HasUI    bool   `json:"has_ui"`
+	Protocol     string `json:"protocol"`
+	Live         bool   `json:"live"`
+	At           string `json:"at"`
+	PID          int    `json:"pid"`
+	ProcessStart string `json:"process_start,omitempty"`
+	Surface      string `json:"surface"`
+	HasUI        bool   `json:"has_ui"`
 	// OpenPrompts counts the extension prompts that wait for an answer.
 	OpenPrompts int `json:"open_prompts,omitempty"`
 	// SessionGeneration is advisory: /new, reload, and fork keep the pid but

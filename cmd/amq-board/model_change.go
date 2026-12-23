@@ -431,7 +431,7 @@ func recordModelChange(base string, plan ownerActionPlan, q board.AnswerRequest)
 				return err
 			}
 			defer admission.Release()
-			return team.EnsureRecord(base, record)
+			return team.EnsureRecord(base, record, admission)
 		}
 	}
 	return errors.New("the coder is no longer declared by the team")
