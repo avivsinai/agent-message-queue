@@ -21,6 +21,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mirror"
+	"github.com/avivsinai/agent-message-queue/internal/remote/sessionlog"
 )
 
 // A direct post that the relay rejects stays the same outbox
@@ -40,7 +41,7 @@ func TestMirrorTickPostsEachTurnOnce(t *testing.T) {
 	}
 	// Mirror the relay's replay boundary, without writing another event.
 	start := time.Date(2026, 11, 4, 9, 1, 0, 0, time.UTC).UnixMilli()
-	key := mirrorKey("alpha", "post", mirror.Turn{ID: "o1", StartTS: start, LastTS: start + 1000}, claim.Shown)
+	key := mirrorKey("alpha", "post", sessionlog.Turn{ID: "o1", StartTS: start, LastTS: start + 1000}, claim.Shown)
 	record, found, err := f.f.out.Get(string(key))
 	if err != nil || !found {
 		t.Fatalf("the once-only outbox record was not at its mirror key: found=%v err=%v", found, err)
@@ -400,7 +401,7 @@ func TestMirrorOffKeepsTheShownAnswer(t *testing.T) {
 			f.tick(sec + 2)
 		}
 		dir, _ := mirror.DirFor("alpha")
-		if st, _, _ := readMirrorFile(dir); !slices.ContainsFunc(st.Queue, func(ev mirror.Event) bool { return ev.Kind == mirror.Continued }) {
+		if st, _, _ := readMirrorFile(dir); !slices.ContainsFunc(st.Queue, func(ev sessionlog.Event) bool { return ev.Kind == sessionlog.Continued }) {
 			t.Fatalf("queue %+v; want a Continued waiting", st.Queue)
 		}
 		if err := mirror.SetMode("alpha", mirror.ModeOff); err != nil {
@@ -609,12 +610,12 @@ func TestMirrorClearsAnEndedBindingAgainAfterAFailure(t *testing.T) {
 func TestMirrorEditKeepsEarlierNote(t *testing.T) {
 	f := newMirrorFixture(t)
 	claim := filepath.Join(canonicalTempDir(t), "o1.json")
-	turn := mirror.Turn{ID: "o1", Cause: "ship", End: mirror.EndDone, Text: "Shipped.", Earlier: 3}
+	turn := sessionlog.Turn{ID: "o1", Cause: "ship", End: sessionlog.EndDone, Text: "Shipped.", Earlier: 3}
 	if _, err := f.s.mirrorPost(claim, f.target, f.b, turn, f.now); err != nil {
 		t.Fatal(err)
 	}
 	turn.Earlier, turn.Text = 0, "Shipped and tagged."
-	if _, err := f.s.mirrorEdit(claim, f.target, f.b, mirror.Event{Kind: mirror.Continued, Turn: turn}, f.now.Add(mirrorEditGap)); err != nil {
+	if _, err := f.s.mirrorEdit(claim, f.target, f.b, sessionlog.Event{Kind: sessionlog.Continued, Turn: turn}, f.now.Add(mirrorEditGap)); err != nil {
 		t.Fatal(err)
 	}
 	got := f.tick(int(mirrorEditGap/time.Second) + 1)

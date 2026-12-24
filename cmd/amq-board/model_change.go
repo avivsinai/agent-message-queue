@@ -25,10 +25,14 @@ func submitOwnerModelChange(ctx context.Context, store board.Store, env board.En
 	return runOwnerAction(ctx, store, env, state, q, ownerModelChangeSpec(), versionMatches)
 }
 
-func modelReplacementPlan(base, session, handle, recipient, target, generation string) ownerActionPlan {
+func modelReplacementPlan(base, session, handle, recipient, target, generation, trustDigest string) ownerActionPlan {
 	root := filepath.Join(base, session)
 	argv := []string{"amq", "launch", "seat", "replace", "--root", root, "--handle", handle,
-		"--model", target, "--keep-conversation", "--stop", "--wait", "15s", "--if-generation", generation, "--json"}
+		"--model", target, "--keep-conversation", "--stop", "--wait", "15s", "--if-generation", generation}
+	if trustDigest != "" {
+		argv = append(argv, "--trust-digest", trustDigest)
+	}
+	argv = append(argv, "--json")
 	return ownerActionPlan{root: root, session: session, recipient: recipient, argv: argv}
 }
 
@@ -81,7 +85,7 @@ func planOwnerModelChange(base string, model board.Model, q board.AnswerRequest)
 		if generation == "" || q.Generation != generation {
 			return ownerMessage{}, errors.New("launch generation changed or is unavailable")
 		}
-		command := modelReplacementPlan(base, row.Session, row.Handle, row.TeamLead, q.Model, generation)
+		command := modelReplacementPlan(base, row.Session, row.Handle, row.TeamLead, q.Model, generation, board.ConfirmedModelTrustDigest(q))
 		return ownerMessage{root: command.root, session: command.session, recipient: command.recipient, argv: command.argv}, nil
 	}
 	command := modelMessagePlan(base, row.Session, row.Handle, row.TeamLead, q.CurrentModel, q.Model, q.ActionID)
@@ -223,10 +227,15 @@ func ownerModelReplacementSpec() ownerActionSpec {
 		result.Replayed = true
 		return result, true
 	}
-	spec.reserve = func(store board.Store, q board.AnswerRequest, plan ownerActionPlan) (board.OwnerActionRecord, bool, error) {
-		request := q
-		request.Payload = string(modelReplacementPayload(q))
-		return store.ReserveOwnerAction(request, board.OwnerActionPending)
+	spec.reserve = nil
+	preReserve := spec.preReserve
+	spec.preReserve = func(ctx context.Context, store board.Store, model board.Model, pinned board.Env, plan ownerActionPlan, q board.AnswerRequest) string {
+		if q.Payload != "" {
+			if asked, err := store.AskedModelTrust(q); err != nil || !asked {
+				return "The board has no record of these launch settings. Reload the page, then press Change model to read them."
+			}
+		}
+		return preReserve(ctx, store, model, pinned, plan, q)
 	}
 	spec.execute = func(ctx context.Context, pinned board.Env, q board.AnswerRequest, plan ownerActionPlan, execCmd ownerCommandFunc) ownerActionOutcome {
 		if execCmd == nil {
@@ -249,7 +258,7 @@ func ownerModelReplacementSpec() ownerActionSpec {
 			recordPlan := plan
 			recordPlan.resume = true // An identical target is already the desired team state.
 			if err := recordModelChange(storeBaseRoot(plan), recordPlan, q); err != nil {
-				return ownerActionOutcome{payload: modelReplacementPayload(q), result: board.AnswerResult{ActionID: q.ActionID,
+				return ownerActionOutcome{payload: board.OwnerModelReplacementPayload(q, ""), result: board.AnswerResult{ActionID: q.ActionID,
 					Indeterminate: true, Reason: "The seat is using the new model, but the team model declaration could not be updated. Inspect the team declaration before retrying."}}
 			}
 		}
@@ -257,12 +266,6 @@ func ownerModelReplacementSpec() ownerActionSpec {
 	}
 	spec.interpret = nil
 	return spec
-}
-
-func modelReplacementPayload(q board.AnswerRequest) json.RawMessage {
-	payload, _ := json.Marshal(board.OwnerModelReplacement{Operation: board.OwnerModelReplacementOperation,
-		Session: q.Session, Handle: q.Handle, Model: q.Model, CurrentModel: q.CurrentModel})
-	return payload
 }
 
 const modelReplacementUncertainText = "The model change outcome is uncertain. Inspect the seat and replacement journal before retrying."
@@ -304,7 +307,7 @@ func definiteModelReplacementRefusal(q board.AnswerRequest, reason string) (stri
 func modelReplacementOutcome(q board.AnswerRequest, raw []byte, cmdErr error) ownerActionOutcome {
 	uncertain := func(reason string) ownerActionOutcome {
 		reason = fmt.Sprintf("%s Seat %s: from the project directory, run `%s`.", reason, q.Handle, modelReplacementRetryCommand(q))
-		return ownerActionOutcome{payload: modelReplacementPayload(q), result: board.AnswerResult{ActionID: q.ActionID, Indeterminate: true, Reason: reason}}
+		return ownerActionOutcome{payload: board.OwnerModelReplacementPayload(q, ""), result: board.AnswerResult{ActionID: q.ActionID, Indeterminate: true, Reason: reason}}
 	}
 	var replaced launch.SeatReplaceResult
 	if err := json.Unmarshal(raw, &replaced); err != nil {
@@ -314,14 +317,14 @@ func modelReplacementOutcome(q board.AnswerRequest, raw []byte, cmdErr error) ow
 		return uncertain("The board could not confirm this seat's model change. Inspect the seat and replacement journal before retrying.")
 	}
 	if replaced.Reason == "model_already_applied" && replaced.ExitCode == 6 && replaced.SeatGeneration != "" && replaced.Target.StopState == "still_running" {
-		return ownerActionOutcome{state: board.OwnerActionDone, terminal: true, commit: true, payload: modelReplacementPayload(q),
+		return ownerActionOutcome{state: board.OwnerActionDone, terminal: true, commit: true, payload: board.OwnerModelReplacementPayload(q, ""),
 			result: board.AnswerResult{ActionID: q.ActionID, ID: replaced.SeatGeneration, Recipient: replaced.Handle, Outcome: "already_applied"}}
 	}
 	if replaced.ExitCode == 0 && cmdErr == nil {
 		if replaced.Outcome != "replaced" || !replaced.DeclarationReplaced || replaced.SeatGeneration == "" || replaced.Target.ConversationDisposition != string(launch.DispositionResumed) {
 			return uncertain("The seat did not confirm the saved conversation and new model. Inspect the seat and replacement journal before retrying.")
 		}
-		return ownerActionOutcome{state: board.OwnerActionDone, terminal: true, commit: true, payload: modelReplacementPayload(q),
+		return ownerActionOutcome{state: board.OwnerActionDone, terminal: true, commit: true, payload: board.OwnerModelReplacementPayload(q, ""),
 			result: board.AnswerResult{ActionID: q.ActionID, ID: replaced.SeatGeneration, Recipient: replaced.Handle}}
 	}
 	if replaced.Outcome == "replaced" || replaced.ExitCode == 0 {
@@ -352,11 +355,36 @@ func modelReplacementOutcome(q board.AnswerRequest, raw []byte, cmdErr error) ow
 		replaced.Reason == "seat_live_or_unverified") && replaced.SeatGeneration != "" {
 		return uncertain(modelReplacementUncertainText)
 	}
+	if replaced.Reason == "untrusted_config_digest" && replaced.TrustPlan != "" && launch.ValidTrustDigest(replaced.TrustDigest) {
+		return modelTrustQuestion(q, replaced)
+	}
 	if reason, definite := definiteModelReplacementRefusal(q, replaced.Reason); definite {
-		return ownerActionOutcome{state: board.OwnerActionRefused, terminal: true, commit: true, payload: modelReplacementPayload(q),
+		return ownerActionOutcome{state: board.OwnerActionRefused, terminal: true, commit: true, payload: board.OwnerModelReplacementPayload(q, ""),
 			result: board.AnswerResult{ActionID: q.ActionID, Reason: reason}}
 	}
 	return uncertain(modelReplacementUncertainText)
+}
+
+// maxModelTrustText bounds the text that one answer carries to the browser. A
+// longer text is never cut: the owner must read all of what is trusted.
+const maxModelTrustText = 256 << 10
+
+// modelTrustQuestion refuses the replacement and shows the owner what the launch
+// command wants confirmed. The journal keeps the digest, not the text.
+func modelTrustQuestion(q board.AnswerRequest, replaced launch.SeatReplaceResult) ownerActionOutcome {
+	outcome := ownerActionOutcome{state: board.OwnerActionRefused, terminal: true, commit: true, payload: board.OwnerModelReplacementPayload(q, ""),
+		result: board.AnswerResult{ActionID: q.ActionID}}
+	if len(replaced.TrustPlan) > maxModelTrustText {
+		outcome.result.Reason = "The launch settings to confirm are too long to show here. From the project directory, run `" + modelReplacementRetryCommand(q) + "`"
+		return outcome
+	}
+	reply, _ := json.Marshal(struct {
+		TrustDigest string `json:"trust_digest"`
+		TrustPlan   string `json:"trust_plan"`
+	}{replaced.TrustDigest, replaced.TrustPlan})
+	outcome.result.Reason = "The launch settings need your confirmation. Press Change model to read them."
+	outcome.payload, outcome.reply = board.OwnerModelReplacementPayload(q, replaced.TrustDigest), reply
+	return outcome
 }
 
 func storeBaseRoot(plan ownerActionPlan) string {

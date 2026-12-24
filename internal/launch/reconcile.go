@@ -19,7 +19,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
-	"github.com/avivsinai/agent-message-queue/internal/zaptx"
+	"github.com/avivsinai/agent-message-queue/internal/zapmoved"
 )
 
 const LauncherAuto = "auto"
@@ -392,7 +392,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		}
 		foreignJournal = request.HostIdentity != "" && journal.HostIdentity != request.HostIdentity
 		if foreignJournal {
-			moved, moveErr := zaptx.DestinationOwns(request.Root.Base())
+			moved, moveErr := zapmoved.DestinationOwns(request.Root.Base())
 			if moveErr != nil {
 				result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "zap_destination_unreadable"
 				result.Detail = moveErr.Error()
@@ -1400,7 +1400,7 @@ func classifyJournalRecovery(request ReconcileRequest, journal LaunchJournal, bi
 		return journal.Backend, backend, detect, CreateResult{}, false, nil
 	}
 	if hasBinding && request.HostIdentity != "" && binding.HostIdentity != request.HostIdentity {
-		owned, err := zaptx.DestinationOwns(request.Root.Base())
+		owned, err := zapmoved.DestinationOwns(request.Root.Base())
 		if err != nil {
 			result.Outcome, result.Reason, result.Detail = OutcomeActionRequired, "zap_destination_unreadable", err.Error()
 			return journal.Backend, nil, DetectResult{}, CreateResult{}, false, nil

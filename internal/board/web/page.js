@@ -1383,18 +1383,14 @@
     function modelToggleFor(form) { return document.getElementById(form.dataset.panel + "--toggle"); }
     function setModelToggle(open, visible) {
       var panel = document.getElementById(open.getAttribute("aria-controls"));
-      var slot = open.closest("tr").nextElementSibling;
-      if (!panel || !slot) { return; }
+      if (!panel) { return; }
       var form = panel.querySelector("form[data-model-change]");
       panel.hidden = !visible;
       open.setAttribute("aria-expanded", String(visible));
-      if (form) { form.hidden = !visible; }
-      var ask = panel.querySelector("[type=submit]");
-      if (ask) { ask.hidden = !visible; }
-      var notice = slot.querySelector("[data-model-request-state]");
-      var response = slot.querySelector("[data-model-change-result]");
-      slot.hidden = !visible && !notice && !response.textContent;
-      if (visible && form) { form.querySelector("[data-model-target]").focus({preventScroll:true}); }
+      if (!form) { return; }
+      form.hidden = !visible;
+      showModelTrust(form);
+      if (visible) { form.querySelector("[data-model-target]").focus({preventScroll:true}); }
     }
     document.querySelectorAll("[data-model-change-open]").forEach(function (open) {
       if (open.id) { open.hidden = false; }
@@ -1462,7 +1458,7 @@
         previous.working_target = form.querySelector("[data-model-target]").value;
       } else {
         previous = {session: form.dataset.session || "", handle: form.dataset.handle || "", current_model: form.dataset.currentModel || "", target: form.querySelector("[data-model-target]").value,
-          id: form.dataset.actionId || "", draft: draft};
+          id: form.dataset.actionId || "", trust: form.dataset.trustDigest || "", draft: draft};
       }
       try { window.sessionStorage.setItem(modelKey(form), JSON.stringify(previous)); } catch (e) { /* the form still works for this page load */ }
     }
@@ -1490,9 +1486,39 @@
       }
       if (stored.draft === modelSignature(form) && validActionId(stored.id)) {
         form.dataset.actionId = stored.id;
+        form.dataset.trustDigest = stored.trust || "";
         form.dataset.savedTarget = stored.target;
       }
       persistModel(form, false);
+      showModelTrust(form);
+    }
+    // The text to confirm can hold prompts, so it stays in this page's memory
+    // and never enters browser storage. It belongs to one exact choice: another
+    // model, seat or launch hides it. A page update keeps it on the screen.
+    var modelTrust = new Map();
+    function showModelTrust(form) {
+      var area = form.closest("[data-model-change-area]");
+      var box = area.querySelector("[data-model-trust]");
+      var asked = modelTrust.get(modelKey(form));
+      var current = Boolean(asked && asked.draft === modelSignature(form));
+      if (asked && !current) { modelTrust.delete(modelKey(form)); }
+      box.hidden = !current;
+      box.querySelector("[data-model-trust-model]").textContent = current ? form.querySelector("[data-model-target]").value : "";
+      // Each line is its own numbered block, so the wrapped tail of a long
+      // line cannot look like a new line of the text.
+      var text = box.querySelector("[data-model-trust-text]");
+      text.textContent = "";
+      (current ? asked.text.replace(/\n$/, "").split("\n") : []).forEach(function (line) {
+        var row = document.createElement("span");
+        row.className = "coders-trust-line";
+        row.textContent = line + "\n";
+        text.appendChild(row);
+      });
+      form.querySelector("[type=submit]").hidden = current || form.hidden;
+      // The saved refusal asks for a step that the open question replaces.
+      var saved = area.querySelector("[data-model-saved-request]");
+      if (saved) { saved.hidden = current; }
+      return current;
     }
     document.querySelectorAll("form[data-model-change]").forEach(function (form) {
       if (!form.querySelector("[data-model-target]")) { return; }
@@ -1501,6 +1527,7 @@
       if (typeof stored.current_model === "string") { form.dataset.currentModel = stored.current_model; }
       if (validActionId(stored.id) && typeof stored.target === "string") {
         form.dataset.actionId = stored.id;
+        form.dataset.trustDigest = stored.trust || "";
         form.dataset.savedTarget = stored.target;
       }
       restoreModelTarget(form, typeof stored.working_target === "string" ? stored.working_target : stored.target);
@@ -1520,6 +1547,16 @@
       var form = event.target.closest("form[data-model-change]");
       if (!form) { return; }
       event.preventDefault();
+      await requestModelChange(form, "");
+    });
+    document.addEventListener("click", async function (event) {
+      var confirm = event.target.closest("[data-model-trust-confirm]");
+      if (!confirm) { return; }
+      var form = confirm.closest("[data-model-change-area]").querySelector("form[data-model-change]");
+      if (showModelTrust(form)) { await requestModelChange(form, modelTrust.get(modelKey(form)).digest); }
+    });
+    // A saved action id is always sent again with the digest it was made for.
+    async function requestModelChange(form, trustDigest) {
       if (form.dataset.busy) { return; }
       var target = form.querySelector("[data-model-target]");
       var cell = form.closest('[data-model-change-area]');
@@ -1533,17 +1570,21 @@
       }
       persistModel(form, false);
       if (!validActionId(form.dataset.actionId) && Date.now() - confirmedAt > freshnessWindow * 1000) { report("Update the published board first. Your choices are preserved.", true); return; }
-      form.dataset.actionId = form.dataset.actionId || newActionId();
+      if (!validActionId(form.dataset.actionId)) {
+        form.dataset.actionId = newActionId();
+        form.dataset.trustDigest = trustDigest;
+      }
       form.dataset.draft = modelSignature(form);
       persistModel(form, true);
       form.dataset.busy = "true";
-      var button = form.querySelector("[type=submit]");
+      var button = trustDigest ? cell.querySelector("[data-model-trust-confirm]") : form.querySelector("[type=submit]");
       button.setAttribute("aria-busy", "true");
-      form.querySelectorAll("button, select, textarea").forEach(function (node) { node.disabled = true; });
+      cell.querySelectorAll("button, select, textarea").forEach(function (node) { node.disabled = true; });
       var requested = target.value;
       var payload = {action: "model.change.execute", action_id: form.dataset.actionId, handle: form.dataset.handle, kind: "execute", model: target.value, generation: form.dataset.generation || ""};
       if (form.dataset.session) { payload.session = form.dataset.session; }
       if (form.dataset.currentModel) { payload.current_model = form.dataset.currentModel; }
+      if (form.dataset.trustDigest) { payload.payload = JSON.stringify({version: 1, trust_digest: form.dataset.trustDigest}); }
       report("Sending request…", false);
       try {
         var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload)});
@@ -1558,21 +1599,29 @@
           delete form.dataset.actionId;
           delete form.dataset.draft;
           clearModel(form);
+          modelTrust.delete(modelKey(form));
+          showModelTrust(form);
           setModelToggle(modelToggleFor(form), false);
         } else if (reply && reply.indeterminate) {
           report("Result unknown. " + (reply.reason || "Inspect the seat and replacement journal before retrying."), true, true);
         } else if (reply && reply.reason) {
-          report(reply.reason, true);
+          var asked = reply.payload;
           delete form.dataset.actionId;
           clearModel(form);
+          if (asked && asked.trust_plan && asked.trust_digest) {
+            modelTrust.set(modelKey(form), {draft: modelSignature(form), digest: asked.trust_digest, text: asked.trust_plan});
+            persistModel(form, false); // A page update keeps the chosen model.
+            report(trustDigest ? "The launch settings changed after you read them. Nothing was stopped. Read the new text." : "", Boolean(trustDigest));
+            if (showModelTrust(form)) { cell.querySelector("[data-model-trust-text]").focus(); }
+          } else { report(reply.reason, true); }
         } else { report("No response. Retry the same id or try again; the board prevents a duplicate action.", true, true); }
       } catch (_) { report("No response. Retry the same id or try again; the board prevents a duplicate action.", true, true); }
       finally {
         delete form.dataset.busy;
         button.removeAttribute("aria-busy");
-        form.querySelectorAll("button, select, textarea").forEach(function (node) { node.disabled = false; });
+        cell.querySelectorAll("button, select, textarea").forEach(function (node) { node.disabled = false; });
       }
-    });
+    }
     document.addEventListener("click", function (event) {
       var retry = event.target.closest("[data-model-change-retry]");
       if (!retry) { return; }
@@ -1881,7 +1930,7 @@
     document.querySelectorAll("form[data-model-change]").forEach(function (form) {
       var stored = readModel(form);
       if (typeof stored.current_model === "string") { form.dataset.currentModel = stored.current_model; }
-      if (validActionId(stored.id) && typeof stored.target === "string") { form.dataset.actionId = stored.id; form.dataset.savedTarget = stored.target; }
+      if (validActionId(stored.id) && typeof stored.target === "string") { form.dataset.actionId = stored.id; form.dataset.trustDigest = stored.trust || ""; form.dataset.savedTarget = stored.target; }
       restoreModelTarget(form, typeof stored.working_target === "string" ? stored.working_target : stored.target);
       if (typeof stored.draft === "string") { form.dataset.draft = stored.draft; }
       syncModelIdentity(form);
