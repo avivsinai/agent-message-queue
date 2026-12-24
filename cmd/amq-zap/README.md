@@ -747,14 +747,16 @@ parked files with the displaced copy.
 
 The sender prints the code and reason of a refused preparation, such as
 `PARKED_DIVERGED`, and shows `[path on the receiver]` instead of a path.
-An error without a code arrives as `PREPARE_FAILED`. The receiver's own
-output has the full text.
+Only the rest of a folder name after `: ` or `; ` can still show. The output
+of a failed command is left out, and an error without a code arrives as
+`PREPARE_FAILED`. In a pull, the command that you run on the receiver prints
+the full text. A push does not show it on either computer.
 
 If the source refuses a pull for a cause that you can settle on it, the text
 after the code starts with `on the source computer:`. Do what it says there,
 such as sending the handoff named after `HANDOFF_MISSING`, then pull again.
-`[path on the source]` replaces a path, and the output of a failed command
-is left out. Run `amq-zap plan` on the source to see the full text.
+`[path on the source]` replaces a path, with the same limit, and the output
+of a failed command is left out. Run `amq-zap plan` on the source to see the full text.
 
 If a pull reports `PARKED_DIVERGED`, stop and keep both copies intact.
 Set `tx` to the **failed pull's** ID. Inspect that transaction on both
@@ -1175,7 +1177,11 @@ see [Return an environment](#return-an-environment).
   blocks a new transfer even if the source has yet to close its gate.
   Run `recover` to confirm peer cleanup and release any source fence.
   After peer confirmation, the source removes the aborted transfer archive.
-  The destination removes the worktrees it staged for that transaction.
+  The destination removes the worktrees it staged for that transaction. If its
+  scope or a repository no longer resolves, the abort still succeeds and
+  those worktrees stay without a notice. `git worktree list` in that
+  repository shows them below `amq-zap-stage-TX`, where `TX` is the aborted
+  transaction. Remove each with `git worktree remove --force --force PATH`.
   After a grant, abort exits 6. Use `status --tx` to inspect the next step.
 - `recover` continues the same source transaction. Before sealing, it checks
   the committed scope and uses the recorded handoff waivers. After sealing,

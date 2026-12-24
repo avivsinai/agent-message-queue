@@ -16,10 +16,11 @@ const (
 var (
 	codedCause = regexp.MustCompile(`^([A-Z][A-Z0-9_]{1,63}): (.+)$`)
 	// An unquoted path can contain spaces, so nothing in the text says where it
-	// ends. The match runs to the end of the clause.
+	// ends. The match runs to the end of the piece between separators.
 	absolutePath = regexp.MustCompile(`(^|[^\pL\pN_./])(?:~?[/\\]|[A-Za-z]:[/\\]).*`)
-	// What a failed command printed follows its exit state.
-	commandOutput = regexp.MustCompile(`\b(exit status \d+|signal: [a-z ]+): .*`)
+	// What a failed command printed follows its exit state. Windows has
+	// hexadecimal states, and a signal can end with "(core dumped)".
+	commandOutput = regexp.MustCompile(`\b(exit status \S+|signal: [^:]+): .*`)
 )
 
 // preparationRefusal returns the code and the line the sender sees when this
@@ -30,7 +31,7 @@ func preparationRefusal(cause error, code, line string) (string, string) {
 
 // pullRefusal returns the code and the line the pulling peer sees when this
 // source cannot start the transfer. The peer learns nothing about a pull it is
-// not authorized for, and nothing a tracker or another command printed.
+// not authorized for, and nothing a tracker printed.
 func pullRefusal(cause error) (string, string) {
 	code, line := causeRefusal(cause, "source", "PREPARE_FAILED", "cannot start the transfer; run amq-zap plan there to see the cause")
 	switch code {
@@ -43,12 +44,13 @@ func pullRefusal(cause error) (string, string) {
 	case "TRACKER_SCHEMA_MISMATCH":
 		return code, "upgrade bd on the source host"
 	}
-	return code, "on the source computer: " + commandOutput.ReplaceAllString(line, "$1")
+	return code, "on the source computer: " + line
 }
 
 // causeRefusal returns what a peer sees of a cause on this side. A cause of the
 // form "CODE: text" crosses as that code and one bounded line without absolute
-// paths. Any other cause stays on this host and the given fallback crosses
+// paths or command output. A path ends at ": " or "; ", so a remedy after it
+// stays. Any other cause stays on this host and the given fallback crosses
 // instead.
 func causeRefusal(cause error, side, code, line string) (string, string) {
 	if cause == nil {
@@ -65,9 +67,13 @@ func causeRefusal(cause error, side, code, line string) (string, string) {
 		return code, line
 	}
 	code = match[1]
-	clauses := strings.Split(match[2], ": ")
+	clauses := strings.Split(commandOutput.ReplaceAllString(match[2], "$1"), ": ")
 	for i := range clauses {
-		clauses[i] = absolutePath.ReplaceAllString(clauses[i], "${1}[path on the "+side+"]")
+		pieces := strings.Split(clauses[i], "; ")
+		for j := range pieces {
+			pieces[j] = absolutePath.ReplaceAllString(pieces[j], "${1}[path on the "+side+"]")
+		}
+		clauses[i] = strings.Join(pieces, "; ")
 	}
 	line = strings.Join(clauses, ": ")
 	if len(line) > maxRefusalLine {
