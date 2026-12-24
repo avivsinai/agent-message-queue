@@ -294,11 +294,11 @@ func buildTeamHTMLViewPage(m Model) TeamViewPage {
 	cards := m.FlowCards()
 	floor := buildFloorPage(m, m.GeneratedAt, cards)
 	page.RemovableWorktrees = floor.RemovableWorktrees
-	wakeChecks := map[teamOrgSeatKey]*Action{}
+	stations := map[teamOrgSeatKey]pageStation{}
 	for _, session := range floor.Sessions {
 		for _, station := range session.Stations {
 			key := teamOrgSeatKey{session: station.OwnerSendSession, handle: station.Handle}
-			wakeChecks[key] = station.InspectAction
+			stations[key] = station
 			if station.OwnerSend && !compatibility[key] {
 				page.OwnerSeats = append(page.OwnerSeats, station)
 			}
@@ -307,7 +307,13 @@ func buildTeamHTMLViewPage(m Model) TeamViewPage {
 	page.ListRows, page.ListFilters = buildTeamListRows(m, page.Org, cards)
 	for i := range page.ListRows {
 		if row := &page.ListRows[i]; row.NoTeam {
-			row.WakeCheck = wakeChecks[teamOrgSeatKey{session: row.Session, handle: row.Handle}]
+			station := stations[teamOrgSeatKey{session: row.Session, handle: row.Handle}]
+			row.WakeCheck = station.InspectAction
+			// A base-root seat has its message form or command on its own
+			// Not on a team card, so its panel does not repeat it.
+			if !station.OwnerSend {
+				row.Message = station.Action
+			}
 		}
 	}
 	return page

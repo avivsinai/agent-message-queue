@@ -262,7 +262,8 @@
     if (!view) { return; }
     storageKey();
     var page = view.querySelector("[data-team-org-page]"), p = parts(view);
-    if (!p) { return; }
+    // Without a chart the page shows only the List of seats on no team.
+    if (!p) { applySelection(view); applyFilter(view, chart.filter); return; }
     var layer = p.stage.querySelector(".org-chart");
     layer.style.width = Number(layer.getAttribute("data-team-org-width")) + "px";
     var column = Number(layer.getAttribute("data-team-org-column")) + "px";

@@ -20,11 +20,16 @@ type TeamListRow struct {
 	Coordinator, Lead     bool
 	PanelID               string
 	// NoTeam marks a station outside every team. It has no team page; its
-	// side panel names the session and, when the seat has a doorbell state,
-	// the wake check to copy.
+	// side panel names the session, its unread mail and the message command
+	// and, when the seat has a doorbell state, the wake check to copy.
 	NoTeam      bool
 	SessionName string
 	WakeCheck   *Action
+	// Unread says the seat's unread mail in words; UnreadCount is 0 when
+	// there is none or the board did not count it.
+	Unread      string
+	UnreadCount int
+	Message     *Action
 }
 
 type TeamListFilter struct {
@@ -33,9 +38,11 @@ type TeamListFilter struct {
 }
 
 // buildTeamListRows reads cards, m.FlowCards() built once by the caller.
+// Without a chart the list still names every seat on no team.
 func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]TeamListRow, []TeamListFilter) {
-	if org == nil {
-		return nil, nil
+	noChart := org == nil
+	if noChart {
+		org = &TeamOrgPage{}
 	}
 	stations := make(map[teamOrgSeatKey]Station, len(m.Stations))
 	for _, station := range m.Stations {
@@ -136,6 +143,17 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 		row.NoTeam = true
 		row.PanelID = row.ID + "-panel"
 		row.SessionName = sessionLabel(station.Session)
+		switch {
+		case !station.Counted:
+			row.Unread = "not counted"
+		case station.Unread == 0:
+			row.Unread = "none"
+		default:
+			row.Unread, row.UnreadCount = pluralize(station.Unread, "unread message"), station.Unread
+		}
+	}
+	if noChart && len(rows) == 0 {
+		return nil, nil
 	}
 	counts := map[string]int{"all": len(rows)}
 	for _, row := range rows {
