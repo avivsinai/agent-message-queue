@@ -290,7 +290,7 @@ func NewExecutionTicket(request ExecutionTicketRequest) (ExecutionTicket, error)
 		return ExecutionTicket{}, err
 	}
 	if ticket.Provider == CodexProvider && ticket.PreSpawnAcquire {
-		if err := validateCodexDaemonExecutable(ticket); err != nil {
+		if err := ValidateProviderExecutable(ticket); err != nil {
 			return ExecutionTicket{}, err
 		}
 	}
@@ -1314,8 +1314,12 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 }
 
 // acceptExecAcknowledgement adds only the fields the wrapper writes at its
-// final acknowledgement. Replacement proof still compares every other field.
+// final acknowledgement. Embedded Codex instead proves its spawn through the
+// provider and backend holder. Replacement proof compares every other field.
 func acceptExecAcknowledgement(sent, acknowledged ExecutionTicket, holder HolderIdentity) (ExecutionTicket, bool) {
+	if embeddedCodexExecutionProven(acknowledged) && acknowledged.ExecutionProcess == nil && acknowledged.LauncherExecutableIdentity == "" {
+		return sent, sameProcessHolder(*acknowledged.ProviderProcess, holder)
+	}
 	if acknowledged.ExecutionProcess == nil || !sameProcessHolder(*acknowledged.ExecutionProcess, holder) {
 		return sent, false
 	}
@@ -2025,7 +2029,21 @@ func ValidateExecutionEnvelope(root *fsq.DeliveryRoot, ticket ExecutionTicket, e
 		if CodexDaemonSocket(ticket) == "" {
 			return fmt.Errorf("codex daemon execution was planned without an explicit daemon endpoint; launch again")
 		}
-		return validateCodexDaemonExecutable(ticket)
+		return ValidateProviderExecutable(ticket)
+	}
+	return nil
+}
+
+// ValidateProviderExecutable proves argv zero still names the ticket's exact
+// provider binary. Symlinks are valid only while both the canonical path and
+// physical identity match; a replaced or removed target fails before dispatch.
+func ValidateProviderExecutable(ticket ExecutionTicket) error {
+	if len(ticket.TargetArgv) == 0 {
+		return fmt.Errorf("provider executable is missing")
+	}
+	executable, identity, err := canonicalFile(ticket.TargetArgv[0])
+	if err != nil || executable != ticket.ProviderExecutable || identity != ticket.ProviderExecutableIdentity {
+		return fmt.Errorf("provider executable identity changed")
 	}
 	return nil
 }

@@ -385,14 +385,6 @@ func (adapter *CodexAdapter) DaemonSeatReason(ctx context.Context) (AdapterCapab
 	return capabilities, ""
 }
 
-func validateCodexDaemonExecutable(ticket ExecutionTicket) error {
-	executable, identity, err := canonicalFile(ticket.TargetArgv[0])
-	if err != nil || executable != ticket.ProviderExecutable || identity != ticket.ProviderExecutableIdentity {
-		return fmt.Errorf("codex daemon executable identity changed")
-	}
-	return nil
-}
-
 func capturePreSpawnIdentity(provider string, request CaptureRequest) CaptureResult {
 	if provider == CodexProvider {
 		return captureCodexIdentity(request)

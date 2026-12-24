@@ -12,6 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 )
 
 // Recovery review 5g3f: a retained job could be focused after exit, while a
@@ -190,6 +193,7 @@ type retainedFleet struct {
 	req             ReconcileRequest
 	binding         BindingRecord
 	agents          []plannedAgent
+	handles         []string
 	backend         *TmuxBackend
 	result          ReconcileResult
 	lease           *Lease
@@ -198,6 +202,7 @@ type retainedFleet struct {
 	dispatches      []string
 	fault, spawning string
 	focused         bool
+	codexExecutable string
 }
 
 func newRetainedFleet(t *testing.T, dead []string, fault string, firstProvider ...string) *retainedFleet {
@@ -238,6 +243,7 @@ func newRetainedFleet(t *testing.T, dead []string, fault string, firstProvider .
 		}},
 	}
 	handles := []string{"first", "second", "observer"}
+	f.handles = handles
 	initial := f.lock(testLaunchNonce, handles)
 	for i, h := range handles {
 		provider, mode := PiProvider, AdapterModeMint
@@ -287,6 +293,7 @@ func newRetainedFleet(t *testing.T, dead []string, fault string, firstProvider .
 		}
 		if i == 0 && provider == CodexProvider {
 			_, codexExecutable := testExecutable(t, CodexProvider)
+			f.codexExecutable = codexExecutable
 			plan, err := NewCodexAdapter(codexExecutable).PlanResume(ResumeRequest{PlanRequest: PlanRequest{Handle: h,
 				AMQExecutable: f.req.AMQPath, SessionRoot: req.Root.Base(), ProjectRoot: req.ProjectRoot, Cwd: req.ProjectRoot,
 				LaunchNonce: testLaunchNonce, ResumePolicy: ResumeEnabled}, Conversation: record.Identity})
@@ -327,7 +334,7 @@ func newRetainedFleet(t *testing.T, dead []string, fault string, firstProvider .
 			}
 			t.Cleanup(func() { inspectProcess = original })
 		}
-		f.acknowledge(initial, v, exec)
+		initial = f.acknowledge(initial, v, exec)
 		if i == 0 && fault == "wrong nonce" {
 			v.generation = testConversationID
 		}
@@ -351,6 +358,19 @@ func newRetainedFleet(t *testing.T, dead []string, fault string, firstProvider .
 			t.Error(err)
 		}
 	})
+	if f.codexExecutable != "" {
+		// The fixture's live provider is the AMQ test binary (os.Getpid), so a
+		// live replacement would never satisfy captureProviderExecConfirmed.
+		// Supply the real non-AMQ Codex image so the live confirmation passes.
+		oldExecutable := readProcessExecutable
+		readProcessExecutable = func(pid int) (string, error) {
+			if pid == f.holder.PID {
+				return f.codexExecutable, nil
+			}
+			return oldExecutable(pid)
+		}
+		t.Cleanup(func() { readProcessExecutable = oldExecutable })
+	}
 	f.req.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
 		if fault == "unavailable runtime" {
 			return "", errors.New("runtime report unavailable")
@@ -378,13 +398,45 @@ func (f *retainedFleet) lock(nonce string, handles []string) *Lease {
 	return l
 }
 
-func (f *retainedFleet) acknowledge(l *Lease, v *tmuxSeatView, holder HolderIdentity) {
+func (f *retainedFleet) acknowledge(l *Lease, v *tmuxSeatView, holder HolderIdentity) *Lease {
 	f.t.Helper()
 	ticket, err := LoadExecutionTicket(f.req.Root, v.handle)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	ticket.State, ticket.Reason = ExecutionAcknowledged, "child_spawn_acknowledged"
+	if ticket.Provider == CodexProvider {
+		recoverExited, attempt := ticket.RecoverExitedSeat, ticket.RecoveryAttempt
+		ticket.RecoverExitedSeat, ticket.RecoveryAttempt = false, nil
+		if err := writeExecutionTicket(f.req.Root, l, ticket, false); err != nil {
+			f.t.Fatal(err)
+		}
+		if err := l.Release(); err != nil {
+			f.t.Fatal(err)
+		}
+		env := make([]string, 0, len(ticket.TargetEnv))
+		for key, value := range ticket.TargetEnv {
+			env = append(env, key+"="+value)
+		}
+		// Production supplies the AMQ identity in the execution environment,
+		// not in the committed TargetEnv the Codex adapter admits (point 9).
+		env = append(env, executionTestIdentity(ticket.SessionRoot, f.req.ProjectRoot, ticket.Handle)...)
+		if _, err := PrepareExecution(f.req.Root, ticket.Handle, ticket.LaunchNonce, ExecutionEnvelope{
+			Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable, ProviderExecutable: ticket.ProviderExecutable,
+			TargetArgv: ticket.TargetArgv, Environment: env, Execution: ticket.Execution,
+		}); err != nil {
+			f.t.Fatal(err)
+		}
+		l = f.lock(ticket.LaunchNonce, f.handles)
+		ticket, err = LoadExecutionTicket(f.req.Root, ticket.Handle)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		ticket.RecoverExitedSeat, ticket.RecoveryAttempt = recoverExited, attempt
+		ticket.ProviderProcess = &holder
+	} else {
+		// Other providers use final acknowledgement; Codex keeps its real spawn state.
+		ticket.State, ticket.Reason = ExecutionAcknowledged, "child_spawn_acknowledged"
+	}
 	if ticket.PreSpawnAcquire {
 		ticket.EvidenceRefs = []string{"sha256:" + strings.Repeat("a", 64)}
 		for _, agent := range f.agents {
@@ -400,6 +452,7 @@ func (f *retainedFleet) acknowledge(l *Lease, v *tmuxSeatView, holder HolderIden
 	if err := writeExecutionTicket(f.req.Root, l, ticket, false); err != nil {
 		f.t.Fatal(err)
 	}
+	return l
 }
 
 // The fake server exposes the same two observations as tmux. After dispatch,
@@ -441,7 +494,7 @@ func (f *retainedFleet) run(_ context.Context, args ...string) (string, error) {
 			lease := f.lock(ticket.LaunchNonce, []string{v.handle})
 			v.generation, v.dead, v.deadTime = ticket.LaunchNonce, false, ""
 			v.panePID = f.holder.PID
-			f.acknowledge(lease, v, f.holder)
+			lease = f.acknowledge(lease, v, f.holder)
 			if err := lease.Release(); err != nil {
 				f.t.Fatal(err)
 			}
@@ -486,7 +539,7 @@ func (f *retainedFleet) run(_ context.Context, args ...string) (string, error) {
 }
 
 func TestRecoveryRefusesUnprovenProviderBeforeRespawn(t *testing.T) {
-	for _, provider := range []string{CodexProvider, GrokProvider, AgyProvider, CursorProvider} {
+	for _, provider := range []string{GrokProvider, AgyProvider, CursorProvider} {
 		t.Run(provider, func(t *testing.T) {
 			f := newRetainedFleet(t, []string{"first"}, "", provider)
 			before, err := LoadExecutionTicket(f.req.Root, "first")
@@ -509,6 +562,299 @@ func TestRecoveryRefusesUnprovenProviderBeforeRespawn(t *testing.T) {
 				t.Fatalf("refusal changed the execution ticket: before=%+v after=%+v, %v", before, ticket, err)
 			}
 		})
+	}
+}
+
+// Review finding: The managed Codex recovery design requires proof before an attempt ticket or tmux respawn can mutate the seat.
+func TestRecoveryCodexProofRunsBeforeRespawn(t *testing.T) {
+	f := newRetainedFleet(t, []string{"first"}, "", CodexProvider)
+	called := false
+	f.req.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
+		if state == SeatExited {
+			called = true
+			return "", errors.Join(ErrResumeProofUnavailable, errors.New("proof refused"))
+		}
+		return "wake/" + ticket.LaunchNonce, nil
+	}
+	before, err := LoadExecutionTicket(f.req.Root, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, proceed, err := chooseReconcileBackend(&f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
+	if proceed || err != nil || !called {
+		t.Fatalf("proceed=%v called=%t error=%v", proceed, called, err)
+	}
+	if len(f.dispatches) != 0 {
+		t.Fatalf("proof failure respawned panes %v", f.dispatches)
+	}
+	if want := seatReplaceRecoveryRemedy(f.req.Session, "first"); f.result.Remedy != want {
+		t.Fatalf("proof refusal remedy = %q, want %q", f.result.Remedy, want)
+	}
+	after, err := LoadExecutionTicket(f.req.Root, "first")
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("proof failure changed the ticket: %v", err)
+	}
+}
+
+// Review finding: The managed Codex recovery design keeps a plain operational refusal on its existing remedy instead of offering fresh replacement.
+func TestRecoveryCodexOperationalErrorKeepsRemedy(t *testing.T) {
+	f := newRetainedFleet(t, []string{"first"}, "", CodexProvider)
+	called := false
+	f.req.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
+		if state == SeatExited {
+			called = true
+			return "", errors.New("previous wake is alive")
+		}
+		return "wake/" + ticket.LaunchNonce, nil
+	}
+	_, _, _, proceed, err := chooseReconcileBackend(&f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
+	if proceed || err != nil || !called || f.result.Remedy != "" || len(f.dispatches) != 0 {
+		t.Fatalf("operational refusal = %+v proceed=%t dispatches=%v error=%v", f.result, proceed, f.dispatches, err)
+	}
+}
+
+// Review finding: Real embedded Codex execution stays spawn_attempted; tmux must close and confirm recovery without a synthetic acknowledgement.
+func TestCodexRecoverySucceedsWithPrepareExecutionState(t *testing.T) {
+	f := newRetainedFleet(t, []string{"first"}, "", CodexProvider)
+	_, _, _, proceed, err := chooseReconcileBackend(&f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
+	if proceed || err != nil || f.result.Outcome != OutcomeRecovered || len(f.dispatches) != 1 {
+		t.Fatalf("recovery = %+v proceed=%t dispatches=%v error=%v", f.result, proceed, f.dispatches, err)
+	}
+	ticket, err := LoadExecutionTicket(f.req.Root, "first")
+	if err != nil || !realCodexSpawnExecution(ticket) {
+		t.Fatalf("real Codex replacement was not confirmed: state=%s ready=%t error=%v", ticket.State, realCodexSpawnExecution(ticket), err)
+	}
+	if ticket.ProviderProcess == nil || !reflect.DeepEqual(ticket.TargetArgv, f.agents[0].plan.Argv) ||
+		!reflect.DeepEqual(ticket.DynamicArgv, f.agents[0].plan.DynamicArgv) || len(ticket.TargetEnv) != 0 {
+		t.Fatalf("persisted replacement handoff = argv %v dynamic %+v env %#v attempt=%+v process=%+v, plan argv %v dynamic %+v env %#v",
+			ticket.TargetArgv, ticket.DynamicArgv, ticket.TargetEnv, ticket.RecoveryAttempt, ticket.ProviderProcess,
+			f.agents[0].plan.Argv, f.agents[0].plan.DynamicArgv, f.agents[0].plan.EnvOverlay)
+	}
+}
+
+// A launch that stopped after writing the
+// attempt ticket but before dispatch leaves the dead Codex seat with a
+// pending ordinary RecoveryAttempt and no provider process. Recovery must
+// dispatch the retry, not refuse forever on the missing live image.
+func TestCodexRecoveryDispatchesUnexecutedAttempt(t *testing.T) {
+	f := newRetainedFleet(t, []string{"first"}, "", CodexProvider)
+	first := f.agents[0].plan.Handle
+	pending, err := LoadExecutionTicket(f.req.Root, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The launch died before respawn: the ordinary attempt survives, no
+	// provider ran, and the pane is gone. Match the ticket nonce to the lease.
+	pending.RecoveryAttempt = &TmuxSeatAttempt{PreviousGeneration: testLaunchNonce, Previous: *pending.TmuxPane,
+		ExitedAt: "123", Authority: f.result.SemanticDigest, Neighbors: map[string]string{}}
+	pending.LaunchNonce = f.lease.LaunchNonce()
+	pending.TmuxPane = nil
+	pending.State = ExecutionPending
+	pending.ProviderProcess = nil
+	if err := writeExecutionTicket(f.req.Root, f.lease, pending, false); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, proceed, err := chooseReconcileBackend(&f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
+	if proceed || err != nil || f.result.Outcome != OutcomeRecovered || len(f.dispatches) == 0 {
+		t.Fatalf("unexecuted-attempt recovery = %+v proceed=%t dispatches=%v error=%v, want a dispatch", f.result, proceed, f.dispatches, err)
+	}
+}
+
+// The planned replacement executable is checked before the attempt tickets are
+// written. A Node-launched planned program must refuse with
+// ErrResumeProofUnavailable and dispatch nothing; a nil hook allows the
+// dispatch. The launch layer never checks the provider name.
+func TestRecoverSeatChecksPlannedExecutableBeforeDispatch(t *testing.T) {
+	f := newRetainedFleet(t, []string{"first"}, "", CodexProvider)
+	var gotProvider, gotHandle string
+	var gotArgv []string
+	f.req.CheckReplacementExecutable = func(provider, handle string, plannedArgv []string) error {
+		gotProvider, gotHandle, gotArgv = provider, handle, plannedArgv
+		return errors.New("planned program is a Node launcher")
+	}
+	_, _, _, proceed, err := chooseReconcileBackend(&f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
+	if proceed || err != nil || len(f.dispatches) != 0 {
+		t.Fatalf("node planned program dispatched: result=%+v proceed=%t dispatches=%v error=%v", f.result, proceed, f.dispatches, err)
+	}
+	if !strings.Contains(f.result.Reason, "planned program is a Node launcher") {
+		t.Fatalf("refusal reason = %q, want the typed Node-launcher refusal", f.result.Reason)
+	}
+	if gotProvider != CodexProvider || gotHandle != "first" || len(gotArgv) == 0 {
+		t.Fatalf("hook received provider=%q handle=%q argv=%v, want the Codex plan", gotProvider, gotHandle, gotArgv)
+	}
+	// The Node refusal is a resume-proof failure, so the seat-replace remedy is
+	// attached and the dead seat's ticket is left unchanged (no dispatch).
+	if want := seatReplaceRecoveryRemedy(f.req.Session, "first"); f.result.Remedy != want {
+		t.Fatalf("remedy = %q, want %q", f.result.Remedy, want)
+	}
+	ticket, err := LoadExecutionTicket(f.req.Root, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ticket.RecoveryAttempt != nil {
+		t.Fatalf("refusal wrote a recovery attempt: %+v", ticket.RecoveryAttempt)
+	}
+}
+
+// Review finding: The managed Codex recovery design requires post-dispatch proof failures to preserve the attempt evidence and inspection remedy.
+func TestCodexReplacementProofFailureRetainsAttempt(t *testing.T) {
+	f := newRetainedFleet(t, []string{"first"}, "", CodexProvider)
+	var cancel context.CancelFunc
+	f.req.Context, cancel = context.WithTimeout(f.req.Context, 500*time.Millisecond)
+	defer cancel()
+	f.req.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
+		switch state {
+		case SeatExited:
+			return "", nil
+		case SeatReplacement:
+			if ticket.RecoveryAttempt == nil {
+				t.Fatal("replacement ticket lost its attempt binding")
+			}
+			return "", errors.New("writer lock released during confirmation")
+		default:
+			return "wake/" + ticket.LaunchNonce, nil
+		}
+	}
+	if err := f.lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Reconcile(f.req)
+	if err != nil || len(f.dispatches) != 1 {
+		t.Fatalf("dispatches=%v error=%v", f.dispatches, err)
+	}
+	wantRemedy := unconfirmedSeatRemedy(f.binding, f.req.Session)
+	if got.Outcome != OutcomeActionRequired || !strings.Contains(got.Reason, wantRemedy) {
+		t.Fatalf("replacement failure result = %+v, want remedy %q", got, wantRemedy)
+	}
+	ticket, err := LoadExecutionTicket(f.req.Root, "first")
+	if err != nil || ticket.RecoveryAttempt == nil || ticket.RecoveryAttempt.PreviousGeneration != f.binding.LaunchNonce || ticket.LaunchNonce == f.binding.LaunchNonce {
+		t.Fatalf("replacement attempt was not retained: %+v, %v", ticket.RecoveryAttempt, err)
+	}
+}
+
+// Review finding: The managed Codex recovery design admits embedded capture but keeps daemon and wrapped execution refused.
+func TestResumeProofSupportedCodexShapes(t *testing.T) {
+	freshFixture := newFirstGenerationCodexRexFixture(t)
+	fresh, err := LoadExecutionTicket(freshFixture.request.Root, "codex-worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumedFixture := newRetainedFleet(t, []string{"first"}, "", CodexProvider)
+	resumed, err := LoadExecutionTicket(resumedFixture.req.Root, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Shape checks run on tmux, the only backend that supports Codex resume
+	// proof. The Rex fixture verifies the backend refusal.
+	daemon := resumed
+	daemon.PreSpawnAcquire = true
+	wrapped := resumed
+	wrapped.Wrapper = &Wrapper{}
+	wrongHolder := resumed
+	other := *resumed.ProviderProcess
+	other.PID++
+	wrongHolder.ProviderProcess = &other
+	// A launch that stopped after writing the attempt ticket but
+	// before respawn leaves a pending ticket with no provider process. An
+	// ordinary RecoveryAttempt is itself the evidence (written only after the
+	// previous execution passed the proof), so the retry resumes; a
+	// FreshReplace attempt carries no such proof and still refuses.
+	unexecuted := resumed
+	unexecuted.State = ExecutionPending
+	unexecuted.ProviderProcess = nil
+	unexecuted.RecoveryAttempt = &TmuxSeatAttempt{}
+	freshReplace := unexecuted
+	freshReplace.RecoveryAttempt = &TmuxSeatAttempt{FreshReplace: true}
+	nonCodexAttempt := unexecuted
+	nonCodexAttempt.Provider = AgyProvider
+	for _, tc := range []struct {
+		name   string
+		ticket ExecutionTicket
+		want   bool
+	}{
+		{"embedded resumed", resumed, true},
+		{"rex backend", fresh, false},
+		{"daemon", daemon, false},
+		{"wrapped", wrapped, false},
+		{"different provider process", wrongHolder, false},
+		{"unexecuted ordinary attempt resumes", unexecuted, true},
+		{"unexecuted fresh-replace attempt refuses", freshReplace, false},
+		{"unexecuted non-Codex attempt refuses", nonCodexAttempt, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ResumeProofSupported(tc.ticket); got != tc.want {
+				t.Fatalf("ResumeProofSupported = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+// A fresh Codex ticket has no conversation ID even after its notify hook makes
+// the conversation ready. Recovery must report the record's ID, not the ticket.
+func TestRecoverSeatFreshCodexReportsRecordedConversation(t *testing.T) {
+	f := newRetainedFleet(t, []string{"first"}, "", CodexProvider)
+	_, executable := testExecutable(t, CodexProvider)
+	fresh, err := NewCodexAdapter(executable).PlanFresh(PlanRequest{Handle: "first",
+		AMQExecutable: f.req.AMQPath, SessionRoot: f.req.Root.Base(), ProjectRoot: f.req.ProjectRoot, Cwd: f.req.ProjectRoot,
+		LaunchNonce: testLaunchNonce, ResumePolicy: ResumeEnabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep the original ticket/record generation, but make its argv exactly the
+	// fresh Codex plan. A fresh ticket normally has no conversation ID.
+	ticket, err := LoadExecutionTicket(f.req.Root, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.ProviderExecutable = executable
+	ticket.TargetArgv = fresh.Argv
+	ticket.DynamicArgv = fresh.DynamicArgv
+	ticket.ConversationID = ""
+	if err := f.lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	oldLease := f.lock(testLaunchNonce, f.handles)
+	if err := writeExecutionTicket(f.req.Root, oldLease, ticket, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := oldLease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	f.lease = f.lock(testConversationID, f.handles)
+	f.agents[0].plan, err = NewCodexAdapter(executable).PlanResume(ResumeRequest{PlanRequest: PlanRequest{Handle: "first",
+		AMQExecutable: f.req.AMQPath, SessionRoot: f.req.Root.Base(), ProjectRoot: f.req.ProjectRoot, Cwd: f.req.ProjectRoot,
+		LaunchNonce: f.lease.LaunchNonce(), ResumePolicy: ResumeEnabled}, Conversation: f.agents[0].record.Identity})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.panes["%0"].dead, f.panes["%0"].deadTime = true, "123"
+	_, _, _, proceed, err := chooseReconcileBackend(&f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
+	if err != nil || proceed || f.result.Outcome != OutcomeRecovered {
+		t.Fatalf("fresh Codex recovery = proceed %t, error %v, result %+v", proceed, err, f.result)
+	}
+	if got, want := f.result.Agents[0].ResumedID, f.agents[0].record.Identity.ID; got != want {
+		t.Fatalf("fresh Codex resumed ID = %q, want recorded %q", got, want)
+	}
+}
+
+func TestRecoveryAnotherCodexHomeNamesHomeWithoutSeatReplace(t *testing.T) {
+	f := newRetainedFleet(t, []string{"first"}, "", CodexProvider)
+	f.agents[0].plan.ConversationID = f.agents[0].record.Identity.ID
+	f.result.Agents[0].ConversationDisposition = DispositionResumed
+	f.req.CheckSeatRuntime = func(ticket ExecutionTicket, _ SeatRuntimeState) (string, error) {
+		return "", fmt.Errorf("resume proof unavailable for %s: %w", ticket.Provider,
+			errors.Join(ErrResumeProofUnavailable, &harnessidentity.CodexHomeMismatchError{
+				Thread: testConversationID, RecordedHome: "/recorded/home", RequestedHome: "/requested/home",
+			}))
+	}
+	f.panes["%0"].dead, f.panes["%0"].deadTime = true, "123"
+	_, _, _, proceed, err := chooseReconcileBackend(&f.req, f.lease, f.agents, f.binding, true, false, true, &f.result, new(bool))
+	if err != nil || proceed {
+		t.Fatalf("another-home recovery = proceed %t, error %v", proceed, err)
+	}
+	if !strings.Contains(f.result.Reason, "run amq launch with CODEX_HOME=/recorded/home") ||
+		strings.Contains(f.result.Reason, "seat replace") || strings.Contains(f.result.Remedy, "seat replace") {
+		t.Fatalf("another-home reason = %q, remedy = %q", f.result.Reason, f.result.Remedy)
 	}
 }
 
