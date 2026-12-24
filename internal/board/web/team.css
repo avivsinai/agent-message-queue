@@ -56,6 +56,12 @@
 .team-agent { container-type: inline-size; padding: .5rem 0; border-top: 1px solid var(--row-line); }
 .team-agent .coders-change-panel { margin: .5rem 0 0; padding: 0; border: 0; }
 .team-agent .coders-change-row { margin: 0; }
+.coders-trust { margin-top: .75rem; font-size: .875rem; }
+.coders-trust > p { margin: 0 0 .5rem; overflow-wrap: anywhere; }
+.coders-trust-title { font-weight: 600; }
+.coders-trust-text { max-height: 24rem; margin: 0 0 .5rem; padding: .75rem; overflow: auto; border: 1px solid var(--row-line); background: var(--subtle); white-space: pre-wrap; overflow-wrap: anywhere; font: .8125rem/1.5 var(--font-mono); counter-reset: trust-line; }
+.coders-trust-line { display: block; position: relative; padding-left: 3.75rem; counter-increment: trust-line; }
+.coders-trust-line::before { content: counter(trust-line); position: absolute; left: 0; width: 3rem; color: var(--muted); text-align: right; user-select: none; }
 @container (max-width: 26rem) {
   .team-agent .coders-change-row { grid-template-columns: minmax(0, 1fr); }
   .team-agent .coders-change-submit { width: 100%; }

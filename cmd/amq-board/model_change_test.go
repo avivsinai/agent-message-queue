@@ -126,6 +126,8 @@ func TestModelReplacementOutcome(t *testing.T) {
 	success.Generation = testModelChangeTargetGeneration
 	success.Target.StopSeam, success.Target.StopState, success.Target.WakeState = "pi_bridge_shutdown", "stopped", "retired"
 	success.Target.ConversationDisposition = string(launch.DispositionResumed)
+	oversizedTrust := result("untrusted_config_digest")
+	oversizedTrust.TrustPlan = strings.Repeat("x", maxModelTrustText+1)
 	alreadyApplied := result("model_already_applied")
 	alreadyApplied.SeatGeneration = success.SeatGeneration
 	alreadyApplied.Target.StopSeam, alreadyApplied.Target.StopState = "none", "still_running"
@@ -177,6 +179,8 @@ func TestModelReplacementOutcome(t *testing.T) {
 			wantID: success.SeatGeneration},
 		{name: "trust confirmation before stop", result: result("untrusted_config_digest"), wantState: board.OwnerActionRefused, wantTerminal: true, wantCommit: true,
 			wantReason: "This change needs trust confirmation in a terminal. From the project directory, run `amq launch seat replace --session source --handle source-1 --model fast --keep-conversation --stop --wait 15s`"},
+		{name: "trust text over the limit", result: oversizedTrust, wantState: board.OwnerActionRefused, wantTerminal: true, wantCommit: true,
+			wantReason: "The launch settings to confirm are too long to show here. From the project directory, run `amq launch seat replace --session source --handle source-1 --model fast --keep-conversation --stop --wait 15s`"},
 		{name: "trust write after replacement", result: trustWriteFailed, wantIndeterminate: true,
 			wantReason: "Trust was not saved. Run amq launch from the project directory, confirm trust, then retry."},
 		{name: "trust write after already-applied declaration", result: alreadyAppliedTrustWriteFailed, wantIndeterminate: true,
@@ -244,6 +248,136 @@ func TestModelReplacementOutcome(t *testing.T) {
 	})
 }
 
+func writeReplacementResult(t *testing.T, result launch.SeatReplaceResult) string {
+	t.Helper()
+	raw, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "replacement.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// newModelReplacementFixture serves a board whose amq answers a seat
+// replacement with the shell text replace and runs every other command.
+func newModelReplacementFixture(t *testing.T, replace string) *answerFixture {
+	t.Helper()
+	f := newModelChangeFixture(t)
+	state, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range state.Input.Results {
+		if state.Input.Results[i].Name == "amq" {
+			result := state.Input.Results[i].Result
+			result.AMQ.Sessions = []board.SessionInfo{{Name: "source", Close: &board.LaunchCloseState{Generation: testModelChangeGeneration}}}
+			state.Input.Results[i].Result = result
+		}
+	}
+	if err := f.store.Commit(t.Context(), board.Acquisition{ProjectID: f.store.ProjectID, Input: state.Input}); err != nil {
+		t.Fatal(err)
+	}
+	f.model = state.Project(board.DefaultConfig(), time.Now(), "test")
+	runner := f.env.Run.(execRunner)
+	wrapper := filepath.Join(t.TempDir(), "amq")
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = launch ] && [ \"$2\" = seat ] && [ \"$3\" = replace ]; then " + replace + "; fi\n" +
+		"exec " + shellQuote(runner.amqExe) + " \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runner.amqExe = wrapper
+	f.env.Run = runner
+	live := board.Live{WriteToken: "fixture-write-authority", AnswerNotice: ownerAnswerNotice(f.env), Submit: ownerAnswer(t.Context(), f.store, f.env),
+		Gate: ownerGate(t.Context(), f.store, f.env, nil), Now: time.Now,
+		Load:  func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
+		Build: func(context.Context, board.FileConfig) board.Model { return f.model }}
+	f.handler = live.Handler("read", actionHost)
+	return f
+}
+
+// The owner reads the launch settings in the board and confirms them there. The
+// confirmation is a new action for the same seat and model, and the command
+// receives only the digest.
+func TestOwnerModelReplacementConfirmsTrustFromTheBoard(t *testing.T) {
+	t.Parallel()
+	q := board.AnswerRequest{Session: "source", Handle: "source-1", Model: "fast"}
+	refused := modelChangeReplacementResult(q, "untrusted_config_digest")
+	refused.TrustPlan = "Instructions:\n  source-1: initial_input (argument)\n    | private prompt <b>\n"
+	replaced := modelChangeReplacementResult(q, "")
+	replaced.Outcome, replaced.ExitCode, replaced.ActionRequired, replaced.Remedy = "replaced", 0, false, nil
+	replaced.SeatGeneration, replaced.DeclarationReplaced = testModelChangeGeneration, true
+	replaced.Target.StopState, replaced.Target.ConversationDisposition = "stopped", string(launch.DispositionResumed)
+	calls := filepath.Join(t.TempDir(), "calls")
+	f := newModelReplacementFixture(t, "echo \"$*\" >> "+shellQuote(calls)+"; case \"$*\" in *--trust-digest*) cat "+shellQuote(writeReplacementResult(t, replaced))+
+		"; exit 0;; esac; cat "+shellQuote(writeReplacementResult(t, refused))+"; exit 6")
+	send := func(id, handle, model, digest string) (int, board.AnswerResult) {
+		t.Helper()
+		request := map[string]string{"action": board.ActionChangeModelExecute, "action_id": id, "session": "source", "handle": handle,
+			"kind": "execute", "model": model, "current_model": "opus", "generation": testModelChangeGeneration}
+		if digest != "" {
+			request["payload"] = fmt.Sprintf(`{"version":1,"trust_digest":%q}`, digest)
+		}
+		body, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := f.serve(f.request(string(body)))
+		var result board.AnswerResult
+		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+			t.Fatalf("HTTP %d: %v: %s", response.Code, err, response.Body.String())
+		}
+		return response.Code, result
+	}
+	commands := func() []string {
+		raw, _ := os.ReadFile(calls)
+		return strings.Split(strings.TrimSpace(string(raw)), "\n")
+	}
+
+	first := modelChangeTestID("aaaaaaaaaaaa")
+	code, asked := send(first, "source-1", "fast", "")
+	var question struct {
+		TrustDigest string `json:"trust_digest"`
+		TrustPlan   string `json:"trust_plan"`
+	}
+	if err := json.Unmarshal(asked.Payload, &question); err != nil || code != http.StatusConflict || question.TrustDigest != refused.TrustDigest || question.TrustPlan != refused.TrustPlan {
+		t.Fatalf("question = HTTP %d %+v, %v", code, asked, err)
+	}
+	journal, err := os.ReadFile(filepath.Join(f.store.Dir, "owner-actions", first+".json"))
+	if err != nil || strings.Contains(string(journal), "private prompt") || !strings.Contains(string(journal), refused.TrustDigest) {
+		t.Fatalf("journal must hold the digest without the text: %v: %s", err, journal)
+	}
+	// A confirmation of another seat, session, model or digest stops before the
+	// board reserves the action or runs a command.
+	for _, other := range []struct{ session, handle, model, digest string }{
+		{"other", "source-1", "fast", question.TrustDigest},
+		{"source", "source-2", "fast", question.TrustDigest},
+		{"source", "source-1", "slow", question.TrustDigest},
+		{"source", "source-1", "fast", "sha256:" + strings.Repeat("c", 64)},
+	} {
+		request := board.AnswerRequest{Action: board.ActionChangeModelExecute, Session: other.session, Handle: other.handle, Model: other.model,
+			Payload: fmt.Sprintf(`{"version":1,"trust_digest":%q}`, other.digest)}
+		if reason := ownerModelReplacementSpec().preReserve(t.Context(), f.store, f.model, f.env, ownerActionPlan{}, request); !strings.Contains(reason, "no record of these launch settings") {
+			t.Fatalf("confirmation for %+v = %q, want a refusal", other, reason)
+		}
+	}
+	confirm := modelChangeTestID("cccccccccccc")
+	if code, done := send(confirm, "source-1", "fast", question.TrustDigest); code != http.StatusOK || done.ID != testModelChangeGeneration {
+		t.Fatalf("confirmed change = HTTP %d %+v", code, done)
+	}
+	if got := commands(); len(got) != 2 || strings.Contains(got[0], "--trust-digest") || !strings.HasSuffix(got[1], " --trust-digest "+refused.TrustDigest+" --json") {
+		t.Fatalf("commands = %q", got)
+	}
+	saved, found, err := f.store.ReadOwnerAction(confirm)
+	payload, ok := board.DecodeOwnerModelReplacement(saved.Payload)
+	if err != nil || !found || !ok || saved.State != board.OwnerActionDone || payload.TrustDigest != refused.TrustDigest {
+		t.Fatalf("saved confirmation = %+v, %v, %v", saved, found, err)
+	}
+}
+
 func TestOwnerModelReplacementHTTPCommitsResult(t *testing.T) {
 	t.Parallel()
 	seatGeneration := testModelChangeGeneration
@@ -268,45 +402,7 @@ func TestOwnerModelReplacementHTTPCommitsResult(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := newModelChangeFixture(t)
-			state, err := f.store.ReadContext(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			for i := range state.Input.Results {
-				if state.Input.Results[i].Name == "amq" {
-					result := state.Input.Results[i].Result
-					result.AMQ.Sessions = []board.SessionInfo{{Name: "source", Close: &board.LaunchCloseState{Generation: testModelChangeGeneration}}}
-					state.Input.Results[i].Result = result
-				}
-			}
-			if err := f.store.Commit(t.Context(), board.Acquisition{ProjectID: f.store.ProjectID, Input: state.Input}); err != nil {
-				t.Fatal(err)
-			}
-			f.model = state.Project(board.DefaultConfig(), time.Now(), "test")
-			raw, err := json.Marshal(tc.replacement)
-			if err != nil {
-				t.Fatal(err)
-			}
-			output := filepath.Join(t.TempDir(), "replacement.json")
-			if err := os.WriteFile(output, raw, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			runner := f.env.Run.(execRunner)
-			wrapper := filepath.Join(t.TempDir(), "amq")
-			script := "#!/bin/sh\n" +
-				"if [ \"$1\" = launch ] && [ \"$2\" = seat ] && [ \"$3\" = replace ]; then cat " + shellQuote(output) + "; exit " + fmt.Sprint(tc.commandExit) + "; fi\n" +
-				"exec " + shellQuote(runner.amqExe) + " \"$@\"\n"
-			if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			runner.amqExe = wrapper
-			f.env.Run = runner
-			live := board.Live{WriteToken: "fixture-write-authority", AnswerNotice: ownerAnswerNotice(f.env), Submit: ownerAnswer(t.Context(), f.store, f.env),
-				Gate: ownerGate(t.Context(), f.store, f.env, nil), Now: time.Now,
-				Load:  func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
-				Build: func(context.Context, board.FileConfig) board.Model { return f.model }}
-			f.handler = live.Handler("read", actionHost)
+			f := newModelReplacementFixture(t, "cat "+shellQuote(writeReplacementResult(t, tc.replacement))+"; exit "+fmt.Sprint(tc.commandExit))
 			id := modelChangeTestID("333333333333")
 			body := fmt.Sprintf(`{"action":"model.change.execute","action_id":%q,"session":"source","handle":"source-1","kind":"execute","model":"fast","current_model":"opus","generation":%q}`, id, testModelChangeGeneration)
 			response := f.serve(f.request(body))

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 )
@@ -46,6 +47,40 @@ type OwnerModelReplacement struct {
 	Handle       string `json:"handle"`
 	Model        string `json:"model"`
 	CurrentModel string `json:"current_model,omitempty"`
+	// TrustDigest is the declaration digest this action confirms.
+	TrustDigest string `json:"trust_digest,omitempty"`
+	// AskedTrustDigest is the digest a refusal asked the owner to confirm. The
+	// text that explains it can hold prompts, so the journal never keeps it.
+	AskedTrustDigest string `json:"asked_trust_digest,omitempty"`
+}
+
+// OwnerModelReplacementPayload is the journal payload of a replacement request.
+func OwnerModelReplacementPayload(q AnswerRequest, askedTrustDigest string) json.RawMessage {
+	payload, _ := json.Marshal(OwnerModelReplacement{Operation: OwnerModelReplacementOperation, Session: q.Session, Handle: q.Handle,
+		Model: q.Model, CurrentModel: q.CurrentModel, TrustDigest: ConfirmedModelTrustDigest(q), AskedTrustDigest: askedTrustDigest})
+	return payload
+}
+
+// ConfirmedModelTrustDigest returns the digest that a replacement request
+// confirms, or "" for a request without a valid confirmation. The browser value
+// is only a request: the launch command compares it with the declaration.
+func ConfirmedModelTrustDigest(q AnswerRequest) string {
+	var confirmation struct {
+		Version     int    `json:"version"`
+		TrustDigest string `json:"trust_digest"`
+	}
+	if q.Action != ActionChangeModelExecute || q.Payload == "" || len(q.Payload) > 256 || !uniqueJSONKeys([]byte(q.Payload)) {
+		return ""
+	}
+	decoder := json.NewDecoder(strings.NewReader(q.Payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&confirmation); err != nil {
+		return ""
+	}
+	if _, err := decoder.Token(); err != io.EOF || confirmation.Version != 1 || !validSHA256Digest(confirmation.TrustDigest) {
+		return ""
+	}
+	return confirmation.TrustDigest
 }
 
 func DecodeOwnerModelReplacement(payload json.RawMessage) (OwnerModelReplacement, bool) {
@@ -57,7 +92,9 @@ func DecodeOwnerModelReplacement(payload json.RawMessage) (OwnerModelReplacement
 	}
 	if decoder.More() || replacement.Operation != OwnerModelReplacementOperation || replacement.Handle == reservedHuman ||
 		!validHandle(replacement.Session) || !validHandle(replacement.Handle) || !validModelAlias(replacement.Model) ||
-		(replacement.CurrentModel != "" && !validModelAlias(replacement.CurrentModel)) {
+		(replacement.CurrentModel != "" && !validModelAlias(replacement.CurrentModel)) ||
+		(replacement.TrustDigest != "" && !validSHA256Digest(replacement.TrustDigest)) ||
+		(replacement.AskedTrustDigest != "" && !validSHA256Digest(replacement.AskedTrustDigest)) {
 		return OwnerModelReplacement{}, false
 	}
 	return replacement, true
@@ -90,7 +127,7 @@ func validModelChangeAction(q AnswerRequest, action, kind string) bool {
 		q.Kind == kind && validHandle(q.Handle) && q.Handle != reservedHuman &&
 		(q.Session == "" || validHandle(q.Session)) && validModelAlias(q.Model) &&
 		(q.CurrentModel == "" || validModelAlias(q.CurrentModel)) &&
-		q.Text == "" && generationValid && q.Payload == "" &&
+		q.Text == "" && generationValid && (q.Payload == "" || ConfirmedModelTrustDigest(q) != "") &&
 		q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
 }
 
@@ -116,7 +153,8 @@ func modelChangeFingerprint(q AnswerRequest) string {
 		Kind, Text              string
 		Model, CurrentModel     string
 		Generation              string `json:",omitempty"`
-	}{ownerActionRecordVersion, q.Action, q.Session, q.Handle, q.Kind, q.Text, q.Model, q.CurrentModel, q.Generation})
+		TrustDigest             string `json:",omitempty"`
+	}{ownerActionRecordVersion, q.Action, q.Session, q.Handle, q.Kind, q.Text, q.Model, q.CurrentModel, q.Generation, ConfirmedModelTrustDigest(q)})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }

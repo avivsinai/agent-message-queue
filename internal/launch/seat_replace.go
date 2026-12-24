@@ -102,6 +102,7 @@ type SeatReplaceResult struct {
 	Generation          string            `json:"generation,omitempty"`
 	SeatGeneration      string            `json:"seat_generation,omitempty"`
 	TrustDigest         string            `json:"trust_digest,omitempty"`
+	TrustPlan           string            `json:"trust_plan,omitempty"`
 	Model               string            `json:"model,omitempty"`
 	DeclarationPath     string            `json:"declaration_path,omitempty"`
 	DeclarationReplaced bool              `json:"declaration_replaced,omitempty"`
@@ -2682,6 +2683,12 @@ func buildSeatReplaceFreshPlan(req SeatReplaceRequest, cfg ProjectConfig, amqPat
 		// whole-project trust contract without creating fresh tickets.
 		for _, cfgAgent := range cfg.Agents {
 			if cfgAgent.Handle == req.Handle {
+				// The declared policy governs a normal launch. An explicit
+				// --keep-conversation resumes a fresh seat for this one plan;
+				// trust and the declaration below keep the declared policy.
+				if cfgAgent.ResumePolicy == ResumeFresh {
+					cfgAgent.ResumePolicy = ResumeEnabled
+				}
 				reconcileReq.Config.Agents = []ProjectAgentConfig{cfgAgent}
 				break
 			}
@@ -2833,14 +2840,18 @@ func ensureSeatReplaceTrust(req SeatReplaceRequest, plan Plan, digest, amqPath, 
 			}
 		}
 	}
-	if req.DryRun || req.ConfirmTrust == nil {
-		return false, "untrusted_config_digest", nil
-	}
-	confirmed, err := req.ConfirmTrust(plan, digest)
-	if err != nil {
-		return false, "trust_confirmation_failed", err
+	confirmed := false
+	if !req.DryRun && req.ConfirmTrust != nil {
+		if confirmed, err = req.ConfirmTrust(plan, digest); err != nil {
+			return false, "trust_confirmation_failed", err
+		}
 	}
 	if !confirmed {
+		textReq := req
+		textReq.AMQPath = amqPath
+		if r.TrustPlan, err = SeatReplaceTrustText(textReq, plan, digest); err != nil {
+			return false, "trust_confirmation_failed", err
+		}
 		return false, "untrusted_config_digest", nil
 	}
 	approval.needsWrite = true
