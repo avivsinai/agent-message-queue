@@ -979,18 +979,20 @@
   var liveMessage = "", liveError = false, liveWaiting = false;
   // A failed update says what kind of failure it was, in plain words. The
   // kind comes from what the page can tell apart; a raw error message never
-  // reaches the page.
+  // reaches the page. A failed publication gives the board's own public
+  // reason instead: the open page keeps its old snapshot, so its Health page
+  // does not hold that reason.
   var liveFailReasons = {
     network: "The board could not be reached. Check that it is still running.",
     refused: "The board refused this page. Reload the page.",
     gone: "The board no longer serves this page. Reload the page.",
     server: "The board service had an error.",
     unreadable: "The board sent data this page cannot read. Reload the page.",
-    publication: "The reason is on the Health page.",
+    publication: "The board could not publish new data.",
     moved: "New data arrived while loading.",
     changed: "The board's pages changed. Reload the page."
   };
-  var liveFailKind = "";
+  var liveFailKind = "", liveFailDetail = "";
   function liveFailure(kind) { var error = new Error(kind); error.liveKind = kind; return error; }
   function responseFailure(response) {
     var status = response.status;
@@ -1008,10 +1010,8 @@
     liveNode.hidden = liveError;
     liveFail.hidden = !liveError;
     liveFailAge.textContent = "Showing data from " + liveAge() + ".";
-    // The footer names the kind of failure; the reason a source failed is
-    // on the Health page.
     if (liveError) {
-      var reason = Object.prototype.hasOwnProperty.call(liveFailReasons, liveFailKind) ? liveFailReasons[liveFailKind] : "";
+      var reason = liveFailDetail || (Object.prototype.hasOwnProperty.call(liveFailReasons, liveFailKind) ? liveFailReasons[liveFailKind] : "");
       liveFailText.textContent = "Could not load new data." + (reason ? " " + reason : "");
       return;
     }
@@ -1023,7 +1023,7 @@
     liveText.textContent = liveMessage || (liveWaiting ? "Live, the next update waits while you work" : !current ? "Out of date, waiting for new data" : "Live, updated " + liveAge());
   }
   function stateText(value) { liveMessage = value; syncLiveStatus(); }
-  function stateError(value, kind) { liveError = value; liveFailKind = value && kind || ""; syncLiveStatus(); }
+  function stateError(value, kind, detail) { liveError = value; liveFailKind = value && kind || ""; liveFailDetail = value && detail || ""; syncLiveStatus(); }
   syncLiveStatus();
   window.setInterval(syncLiveStatus, 1000);
   function freshPage(expected) {
@@ -1275,15 +1275,15 @@
       var newer = overlayChanged || holdChanged || model.generation !== snapshot.generation || (model.published_at || model.generated_at) !== previousPublication || (model.confirmed_at || null) !== (snapshot.confirmed_at || null);
       if (newer && snapshotUpdateBlocked(automatic)) {
         deferSnapshot(model);
-        if (publicationError) { stateError(true, "publication"); }
+        if (publicationError) { stateError(true, "publication", publicationError.detail); }
         return;
       }
       if (publicationError) {
         if (!overlayChanged) { deferredSnapshot = null; setSnapshotUpdateWaiting(false); }
         if (overlayChanged) {
-          return updateSnapshot(model, automatic).then(function () { stateError(true, "publication"); });
+          return updateSnapshot(model, automatic).then(function () { stateError(true, "publication", publicationError.detail); });
         }
-        stateError(true, "publication"); return;
+        stateError(true, "publication", publicationError.detail); return;
       }
       if (newer) { return updateSnapshot(model, automatic); }
       stateError(false); stateText("");
