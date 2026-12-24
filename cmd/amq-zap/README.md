@@ -493,6 +493,22 @@ A request in the state `uncertain` can be released only while its Claude Code
 session is attached: `amq-remote requests release REF --yes`. For another
 harness, or when that session is gone, the project cannot move.
 
+An answer that AMQ Remote sent by mail to an agent has a `:` in its file name,
+and the move refuses that name. Clear it with `amq-remote` stopped:
+
+```sh
+amq drain --me HANDLE --root "$root"
+amq thread settle --me HANDLE --thread THREAD --older-than 0 --root "$root"
+amq cleanup --root "$root" --history-older-than DURATION --yes
+```
+
+HANDLE is the mailbox that the refusal names; `drain` prints the THREAD of each
+mail. Settle only when the request was a `todo` or a `question`: cleanup keeps
+the mail of an open request. DURATION must be shorter than the age of the
+answer; cleanup removes the older read history of all mailboxes in this queue.
+Do not start `amq-remote` again before the move, because it answers the settle
+mail with another such name.
+
 AMQ Remote uses the mailboxes `buzz`, `amq-remote` and `remote`. Name those that
 exist in the scope. No agent reads a handoff there, so use
 `--no-handoff buzz`, for example, on plan and push.
