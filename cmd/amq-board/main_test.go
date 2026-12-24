@@ -564,7 +564,7 @@ func TestRunStreamBoundsInheritedStdinAfterProcessExit(t *testing.T) {
 	input := strings.Repeat("x", 4<<20)
 	gate := filepath.Join(t.TempDir(), "release")
 	defer func() { _ = os.WriteFile(gate, []byte("release\n"), 0o600) }()
-	argv := []string{"sh", "-c", `exec 3<&0; (while [ ! -f "$1" ] && [ -d "${1%/*}" ]; do sleep 0.01; done) <&3 >/dev/null 2>&1 & printf ok; exit 0`, "sh", gate}
+	argv := []string{"sh", "-c", `exec 3<&0; (n=0; while [ "$n" -lt 30 ] && [ ! -f "$1" ] && [ -d "${1%/*}" ]; do sleep 1; n=$((n+1)); done) <&3 >/dev/null 2>&1 & printf ok; exit 0`, "sh", gate}
 	var out []byte
 	done := make(chan error, 1)
 	go func() {
@@ -590,7 +590,7 @@ func TestRunStreamPreservesIncompleteOutputWithStderr(t *testing.T) {
 		t.Skip("needs a POSIX sh")
 	}
 	gate := filepath.Join(t.TempDir(), "release")
-	argv := []string{"sh", "-c", `(while [ ! -f "$1" ] && [ -d "${1%/*}" ]; do sleep 0.01; done) >/dev/null &
+	argv := []string{"sh", "-c", `(n=0; while [ "$n" -lt 30 ] && [ ! -f "$1" ] && [ -d "${1%/*}" ]; do sleep 1; n=$((n+1)); done) >/dev/null &
 printf 'prefix'
 printf 'drain-warning' >&2
 exit 0`, "sh", gate}
@@ -725,7 +725,7 @@ func TestRunLimitedBoundsInheritedStdinAfterProcessExit(t *testing.T) {
 	input := strings.Repeat("x", 4<<20)
 	gate := filepath.Join(t.TempDir(), "release")
 	defer func() { _ = os.WriteFile(gate, []byte("release\n"), 0o600) }()
-	argv := []string{"sh", "-c", `exec 3<&0; (while [ ! -f "$1" ] && [ -d "${1%/*}" ]; do sleep 0.01; done) <&3 >/dev/null 2>&1 & printf ok; exit 0`, "sh", gate}
+	argv := []string{"sh", "-c", `exec 3<&0; (n=0; while [ "$n" -lt 30 ] && [ ! -f "$1" ] && [ -d "${1%/*}" ]; do sleep 1; n=$((n+1)); done) <&3 >/dev/null 2>&1 & printf ok; exit 0`, "sh", gate}
 	type result struct {
 		out []byte
 		err error
