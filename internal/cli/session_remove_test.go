@@ -312,14 +312,13 @@ func buildReleasedSessionRemoveAMQ(t *testing.T) string {
 		t.Fatal(err)
 	}
 	source := filepath.Join(t.TempDir(), "v0.290.0")
-	if output, err := exec.Command("git", "-C", repo, "worktree", "add", "--detach", source, "v0.290.0").CombinedOutput(); err != nil {
+	if err := os.Mkdir(source, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command("bash", "-o", "pipefail", "-c", `git -C "$1" archive v0.290.0 | tar -x -C "$2"`, "bash", repo, source)
+	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("check out released reader: %v (%s)", err, output)
 	}
-	t.Cleanup(func() {
-		if output, err := exec.Command("git", "-C", repo, "worktree", "remove", source).CombinedOutput(); err != nil {
-			t.Errorf("remove released reader worktree: %v (%s)", err, output)
-		}
-	})
 	binary := filepath.Join(t.TempDir(), "amq-v0.290.0")
 	buildTestAMQ(t, source, binary)
 	return binary
@@ -349,6 +348,41 @@ func TestSessionRemoveSeatEvidenceStates(t *testing.T) {
 			assertSessionRemoveRefusalUnchanged(t, fixture)
 		})
 	}
+	// A harness killed before its Stop hook can leave running activity forever.
+	t.Run("stale exec record overrides running presence", func(t *testing.T) {
+		fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+		fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+		if _, err := presence.SetHookActivity(fixture.root, "alpha", "running", "session", nil, true); err != nil {
+			t.Fatal(err)
+		}
+		out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
+		if err != nil {
+			t.Fatalf("exited seat with stale running presence: %v (%s)", err, out)
+		}
+		result := decodeSessionRemoveResult(t, out)
+		if result.Outcome != "removed" || len(result.Seats) != 1 || result.Seats[0].State != "already_exited" {
+			t.Fatalf("exited seat with stale running presence = %+v", result)
+		}
+	})
+	t.Run("old running presence without exec record has no record", func(t *testing.T) {
+		fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+		activity, err := presence.SetHookActivity(fixture.root, "alpha", "running", "session", nil, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		activity.HookActivity.ObservedAt = time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)
+		if err := presence.Write(fixture.root, activity); err != nil {
+			t.Fatal(err)
+		}
+		out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
+		if err != nil {
+			t.Fatalf("old running presence: %v (%s)", err, out)
+		}
+		result := decodeSessionRemoveResult(t, out)
+		if result.Outcome != "removed" || len(result.Seats) != 1 || result.Seats[0].State != "no_record" {
+			t.Fatalf("old running presence = %+v", result)
+		}
+	})
 	t.Run("unverified exec process refuses", func(t *testing.T) {
 		fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
 		holder, exit := startCloseStopSeat(t)

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
@@ -405,9 +406,6 @@ func planSessionRemoveSeats(root, base, name string) ([]launch.LayoutCloseTarget
 		if unread != 0 {
 			return nil, nil, sessionRemoveRefuse(ExitActionRequired, "seat_unread_mail", "Seat %s has %d unread messages. Drain them as that seat, then run amq session remove %s again.", handle, unread, name)
 		}
-		if sessionRemovePresenceLive(agent.Presence) {
-			return nil, nil, sessionRemoveRefuse(ExitActionRequired, "seat_live", "Seat %s has live presence (running or background activity). Exit it in its terminal, then run amq session remove %s again.", handle, name)
-		}
 		target := launch.LayoutCloseTarget{Handle: handle, StopState: "no_record", WakeState: "unknown", Outcome: "not_attempted"}
 		provider := ""
 		if agent.Registration.Identity != nil {
@@ -455,22 +453,29 @@ func planSessionRemoveSeats(root, base, name string) ([]launch.LayoutCloseTarget
 				return nil, nil, sessionRemoveRefuse(ExitActionRequired, "seat_ownership_unverified", "Seat %s process state is not verified (%s). Exit it in its terminal, then retry.", handle, why)
 			}
 			evidence[handle] = launch.SeatStopRuntime{Provider: provider, Holder: holder}
-		} else if wake.Exists && wake.Status == wakeLockValid && !wakeLockStaleFromProcessExamination(wake) {
-			return nil, nil, sessionRemoveRefuse(ExitActionRequired, "seat_ownership_unverified", "Seat %s has a live wake but no verified seat process. Stop it in its terminal, then retry.", handle)
+		} else {
+			if sessionRemovePresenceLive(agent.Presence, time.Now()) {
+				return nil, nil, sessionRemoveRefuse(ExitActionRequired, "seat_live", "Seat %s has live presence (running or background activity). Exit it in its terminal, then run amq session remove %s again.", handle, name)
+			}
+			if wake.Exists && wake.Status == wakeLockValid && !wakeLockStaleFromProcessExamination(wake) {
+				return nil, nil, sessionRemoveRefuse(ExitActionRequired, "seat_ownership_unverified", "Seat %s has a live wake but no verified seat process. Stop it in its terminal, then retry.", handle)
+			}
 		}
 		targets = append(targets, target)
 	}
 	return targets, evidence, nil
 }
 
-func sessionRemovePresenceLive(p *presence.Presence) bool {
-	if p == nil {
+func sessionRemovePresenceLive(p *presence.Presence, now time.Time) bool {
+	if p == nil || p.HookActivity == nil {
 		return false
 	}
-	if p.Status == "running" || p.Status == "background" {
-		return true
+	activity := p.HookActivity
+	if activity.State != "running" && !activity.BackgroundActive {
+		return false
 	}
-	return p.HookActivity != nil && (p.HookActivity.State == "running" || p.HookActivity.BackgroundActive)
+	observedAt, err := time.Parse(time.RFC3339Nano, activity.ObservedAt)
+	return err != nil || now.Sub(observedAt) < board.DefaultConfig().LivenessWindow
 }
 
 func scanSessionRemoveArchive(root, name string, userUnreadBaseline int) (int, int, error) {
