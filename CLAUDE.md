@@ -96,7 +96,10 @@ Formatting and lint require the Go toolchain pinned in `go.mod` and the
 
 Dependencies point inward. The [factory layer ADR](docs/adr-factory-layer.md)
 defines the boundaries. `internal/archtest` lists every module package and
-checks production imports across build targets.
+checks production imports across build targets. The
+[bounded contexts](docs/adr-bounded-contexts.md) say which concept owns each
+package and which packages other concepts may import: a new package gets a layer
+and a context.
 
 | Layer | Responsibility and packages |
 | --- | --- |

@@ -50,11 +50,10 @@ var layerMembers = map[string]string{
 		internal/board internal/board/source internal/board/usage internal/boardcontract internal/dispatch internal/reviewaudit internal/swarm internal/team`,
 	"entry": `
 		cmd/amq cmd/amq-acp cmd/amq-board cmd/amq-board/internal/dirwatch cmd/amq-bridge cmd/amq-chatwatch cmd/amq-keepalive cmd/amq-owner-sign
-		cmd/amq-remote cmd/amq-zap internal/cli
-		scripts/check-parallel-global`,
+		cmd/amq-remote cmd/amq-zap internal/cli`,
 	"support": `
 		integrations/pi internal/archtest internal/relay/relaytest internal/remote/fake
-		internal/testenv`,
+		internal/testenv scripts/check-parallel-global`,
 }
 
 func checkLayer(t *testing.T, from string, allowed ...string) {

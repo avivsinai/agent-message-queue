@@ -103,6 +103,63 @@ func TestInstallBothWritesScriptAndMergesConfigs(t *testing.T) {
 	}
 }
 
+// Regression: the v0.293.0 install-then-uninstall acceptance left an empty
+// SessionStart array, and sometimes an empty hooks object, behind.
+func TestUninstallRestoresSettingsWithoutOwnedContainers(t *testing.T) {
+	tests := []struct {
+		name    string
+		json    string
+		agent   string
+		path    string
+		want    string
+		wantErr string
+	}{
+		{name: "unrelated claude key", json: `{"theme":"dark"}`, agent: AgentClaude, path: "claude/settings.json"},
+		{name: "unrelated codex hook", json: `{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"keep-me"}]}]},"theme":"dark"}`, agent: AgentCodex, path: "codex/hooks.json"},
+		{name: "escaped event key", json: `{"hooks":{"\u0053essionStart":[]},"theme":"dark"}`, agent: AgentClaude, path: "claude/settings.json", want: `{"theme":"dark"}`},
+		{name: "root key containing slash", json: `{"hooks/SessionStart":[],"theme":"dark"}`, agent: AgentClaude, path: "claude/settings.json"},
+		{name: "duplicate event refusal text", json: `{"hooks":{"SessionStart":[],"SessionStart":[]}}`, agent: AgentClaude, path: "claude/settings.json", wantErr: "settings has a duplicate hooks.SessionStart key; refusing to edit"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			config := filepath.Join(dir, tt.path)
+			mustWrite(t, config, []byte(tt.json))
+			if tt.wantErr != "" {
+				_, err := Uninstall(UninstallOptions{Agent: tt.agent, ClaudeConfig: config, CodexConfig: config})
+				if err == nil || err.Error() != "settings "+config+": "+tt.wantErr {
+					t.Fatalf("Uninstall() error = %v, want settings path: %s", err, tt.wantErr)
+				}
+				return
+			}
+			if _, err := Install(Options{
+				Agent:        tt.agent,
+				ScriptPath:   filepath.Join(dir, "hook.sh"),
+				BinaryPath:   writeExecutable(t, filepath.Join(dir, "amq-keepalive")),
+				ClaudeConfig: config,
+				CodexConfig:  config,
+				Timeout:      time.Second,
+			}); err != nil {
+				t.Fatalf("Install() error = %v", err)
+			}
+			if _, err := Uninstall(UninstallOptions{Agent: tt.agent, ClaudeConfig: config, CodexConfig: config}); err != nil {
+				t.Fatalf("Uninstall() error = %v", err)
+			}
+			raw, err := os.ReadFile(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := tt.want
+			if want == "" {
+				want = tt.json
+			}
+			if string(raw) != want {
+				t.Errorf("file after uninstall = %s; want %s", raw, want)
+			}
+		})
+	}
+}
+
 func TestUninstallRemovesOnlyOwnedEntries(t *testing.T) {
 	dir := t.TempDir()
 	scriptPath := filepath.Join(dir, "hooks", "amq-keepalive-session-start.sh")
