@@ -3,12 +3,17 @@
 package main
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -133,14 +138,88 @@ func TestZapPrepareWorktreesStagesDetached(t *testing.T) {
 }
 
 func TestRealPreparerWorktreeReplacementRecordsParkedIdentity(t *testing.T) {
-	testRealPreparerWorktreeReplacement(t, false)
+	testRealPreparerWorktreeReplacement(t, parkedReturn{})
 }
 
 func TestRealPreparerRefusesParkedSymrefDivergence(t *testing.T) {
-	testRealPreparerWorktreeReplacement(t, true)
+	testRealPreparerWorktreeReplacement(t, parkedReturn{switchBranch: true})
 }
 
-func testRealPreparerWorktreeReplacement(t *testing.T, switchBranch bool) {
+// A seal made by release 0.294 names no tracked project configuration, so the
+// unchanged parked copy was refused and the project could not move again
+// (agent-message-queue-bfgy). An edit to another file stays refused.
+func TestRealPreparerAcceptsSealWithoutProjectConfiguration(t *testing.T) {
+	testRealPreparerWorktreeReplacement(t, parkedReturn{oldSeal: true})
+}
+
+// parkedReturn selects one variation of a return onto a parked worktree.
+type parkedReturn struct {
+	switchBranch bool // move the parked copy to another branch
+	oldSeal      bool // track project configuration that the retained seal omits
+}
+
+// dropProjectConfigFromSeal rewrites a worktree artifact the way release 0.294
+// wrote it, without any mention of tracked project configuration.
+func dropProjectConfigFromSeal(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := func(name string) bool { return name == ".amqrc" || name == ".amq/launch.json" }
+	var out bytes.Buffer
+	reader, writer := tar.NewReader(bytes.NewReader(data)), tar.NewWriter(&out)
+	dropped := 0
+	for {
+		header, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if header.Name == "manifest.json" {
+			var manifest zapworktree.ZapWorktreeManifest
+			if err := json.Unmarshal(raw, &manifest); err != nil {
+				t.Fatal(err)
+			}
+			for i := range manifest.Worktrees {
+				entry := &manifest.Worktrees[i]
+				before := len(entry.Files) + len(entry.Absent)
+				entry.Files = slices.DeleteFunc(entry.Files, func(f zapworktree.ZapWorktreeFile) bool { return config(f.Path) })
+				entry.Absent = slices.DeleteFunc(entry.Absent, config)
+				dropped += before - len(entry.Files) - len(entry.Absent)
+			}
+			if raw, err = json.Marshal(manifest); err != nil {
+				t.Fatal(err)
+			}
+			header.Size = int64(len(raw))
+		} else if parts := strings.SplitN(header.Name, "/", 3); len(parts) == 3 && config(parts[2]) {
+			continue
+		}
+		if err := writer.WriteHeader(header); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Write(raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if dropped != 2 {
+		t.Fatalf("dropped %d configuration entries from the seal, want 2", dropped)
+	}
+	if err := os.WriteFile(path, out.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testRealPreparerWorktreeReplacement(t *testing.T, tc parkedReturn) {
 	t.Setenv("HOME", t.TempDir())
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -149,10 +228,16 @@ func testRealPreparerWorktreeReplacement(t *testing.T, switchBranch bool) {
 	src := filepath.Join(base, "src")
 	parked := filepath.Join(base, "parked")
 	for _, repo := range []string{src, parked} {
+		if tc.oldSeal {
+			for _, name := range []string{".amqrc", ".amq/launch.json", "app.txt"} {
+				put(t, filepath.Join(repo, filepath.FromSlash(name)), []byte("{}\n"))
+			}
+		}
 		for _, args := range [][]string{
 			{"init", "-q", "-b", "main", repo},
 			{"-C", repo, "config", "user.email", "zap@example.invalid"},
 			{"-C", repo, "config", "user.name", "zap"},
+			{"-C", repo, "add", "-A"},
 			{"-C", repo, "commit", "-qm", "init", "--allow-empty"},
 		} {
 			if out, err := zapTestGit(args...); err != nil {
@@ -191,6 +276,12 @@ func testRealPreparerWorktreeReplacement(t *testing.T, switchBranch bool) {
 	if out, err := zapTestGit("-C", parked, "worktree", "move", filepath.Join(base, "parked-delta"), target); err != nil {
 		t.Fatalf("move parked worktree: %v\n%s", err, out)
 	}
+	if tc.oldSeal {
+		// The first install by an older release left tracked configuration out.
+		if err := os.Remove(filepath.Join(target, ".amq", "launch.json")); err != nil {
+			t.Fatal(err)
+		}
+	}
 	beforeContent, beforeIndex, err := zapworktree.ZapInspectWorktreeAgainst(context.Background(), target, incoming.IndexTree, incoming.IndexTree)
 	if err != nil || beforeIndex == "" || beforeIndex == "absent" {
 		t.Fatalf("parked identity %q/%q: %v", beforeContent, beforeIndex, err)
@@ -221,6 +312,9 @@ func testRealPreparerWorktreeReplacement(t *testing.T, switchBranch bool) {
 	retainedWorktree := filepath.Join(base, "retained-worktree.tar")
 	if code := run([]string{"worktree", "export", "--repo", parked, "--worktree", target, retainedWorktree}); code != 0 {
 		t.Fatal("retained worktree export failed")
+	}
+	if tc.oldSeal {
+		dropProjectConfigFromSeal(t, retainedWorktree)
 	}
 	retainedEntries, err := zapworktree.ZapReadWorktreeArtifact(retainedWorktree)
 	if err != nil || len(retainedEntries) != 1 {
@@ -291,13 +385,41 @@ func testRealPreparerWorktreeReplacement(t *testing.T, switchBranch bool) {
 	}
 	put(t, filepath.Join(staging, "artifact-repo-0"), data)
 	id := prepareIdentity{Tx: tx, Digest: hello.Predecessor, Nonce: strings.Repeat("3", 32), Epoch: hello.Epoch}
-	if switchBranch {
+	for _, kept := range []string{"amq-zap-stage-" + previousTx, "amq-zap-displaced-" + tx} {
+		if tc != (parkedReturn{}) {
+			break
+		}
+		if out, err := zapTestGit("-C", parked, "worktree", "add", "--detach", filepath.Join(beforeCommon, kept, "kept")); err != nil {
+			t.Fatalf("add kept worktree: %v\n%s", err, out)
+		}
+	}
+	registered, err := zapTestGit("-C", parked, "worktree", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tc.switchBranch {
 		if out, err := zapTestGit("-C", target, "switch", "-c", "diverged"); err != nil {
 			t.Fatalf("switch parked branch: %v\n%s", err, out)
 		}
 	}
-	_, prepareErr := newRealPreparer(slot).Prepare(context.Background(), id, staging, []zaptx.Artifact{{Name: "root"}, {Name: "repo-0", RepoID: "app", Worktrees: []zaptx.WorktreeBinding{{EntryID: incoming.ID, Path: "delta"}}}})
-	if switchBranch {
+	prepare := func() error {
+		_, err := newRealPreparer(slot).Prepare(context.Background(), id, staging, []zaptx.Artifact{{Name: "root"}, {Name: "repo-0", RepoID: "app", Worktrees: []zaptx.WorktreeBinding{{EntryID: incoming.ID, Path: "delta"}}}})
+		return err
+	}
+	if tc.oldSeal {
+		source := filepath.Join(target, "app.txt")
+		put(t, source, []byte("edited\n"))
+		if err := prepare(); err == nil || !strings.HasPrefix(err.Error(), "PARKED_DIVERGED: ") {
+			t.Fatalf("edited parked copy error = %v", err)
+		}
+		put(t, source, []byte("{}\n"))
+		// A real retry has its own transaction and no staged queue files.
+		if err := os.RemoveAll(filepath.Join(slot.Root, "meta", "zap", tx)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prepareErr := prepare()
+	if tc.switchBranch {
 		if prepareErr == nil || !strings.Contains(prepareErr.Error(), "PARKED_DIVERGED") || !strings.Contains(prepareErr.Error(), target) {
 			t.Fatalf("parked symref divergence error = %v, want absolute target", prepareErr)
 		}
@@ -335,6 +457,28 @@ func testRealPreparerWorktreeReplacement(t *testing.T, switchBranch bool) {
 			t.Fatalf("root displacement parent for %q absent: %v", entry.Target, err)
 		}
 	}
+	if tc.oldSeal {
+		return
+	}
+	// An aborted transfer left its staged worktrees registered in the
+	// receiver's repository (agent-message-queue-bfgy).
+	t.Run("abort removes only its staged worktrees", func(t *testing.T) {
+		stage := filepath.Join(beforeCommon, "amq-zap-stage-"+tx)
+		if _, err := os.Lstat(stage); err != nil {
+			t.Fatalf("preparation staged nothing: %v", err)
+		}
+		for range 2 {
+			if err := d.Abort(tx); err != nil {
+				t.Fatalf("abort: %v", err)
+			}
+			if after, err := zapTestGit("-C", parked, "worktree", "list"); err != nil || after != registered {
+				t.Fatalf("worktrees after the abort (%v):\n%s\nwant:\n%s", err, after, registered)
+			}
+			if _, err := os.Lstat(stage); !os.IsNotExist(err) {
+				t.Fatalf("staging directory after the abort: %v", err)
+			}
+		}
+	})
 }
 
 func TestRealPreparerRefusesUnboundWorktreeTargets(t *testing.T) {

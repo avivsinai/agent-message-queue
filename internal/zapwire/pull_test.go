@@ -4,10 +4,13 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"io"
 	"net"
+	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 )
 
@@ -262,5 +265,84 @@ func TestPullPreparedFailureAllowsAbort(t *testing.T) {
 	_ = left.Close()
 	if sourceErr := <-done; sourceErr != nil || (!errors.Is(err, failure) || errors.Is(err, zaptx.ErrConflict)) || aborted != h.Tx {
 		t.Fatalf("source=%v destination=%v aborted=%q", sourceErr, err, aborted)
+	}
+}
+
+// Every failed preparation reached the sender as "prepared transaction does
+// not match hello", so nobody there could see that the parked copy was refused.
+// A refused pull kept its cause on the source in the same way
+// (agent-message-queue-bfgy).
+func TestPreparationRefusalNamesItsCauseToTheSender(t *testing.T) {
+	const parked = "PARKED_DIVERGED: parked worktree /home/ann/My Work/app differs from the previous seal: PLAN_MISMATCH: worktree content differs at /home/ann/My Work/app"
+	for _, tc := range []struct {
+		name            string
+		offer, prepared error
+		pull            error
+		tx, want        string
+	}{
+		{name: "coded cause without its path", prepared: errors.New(parked), want: "PARKED_DIVERGED: parked worktree [path on the receiver]: PLAN_MISMATCH: worktree content differs at [path on the receiver]"},
+		{name: "several lines", prepared: errors.New("IMPORT_FAILED: cannot fetch\nfatal: '/srv/x'\r\n\x1b[31mred"), want: "IMPORT_FAILED: cannot fetch fatal: '[path on the receiver]"},
+		{name: "long text", prepared: errors.New("IMPORT_FAILED: " + strings.Repeat("\u00e9", 40000)), want: "IMPORT_FAILED: " + strings.Repeat("\u00e9", 256) + "..."},
+		{name: "refused offer", offer: errors.New(`DIGEST_MISMATCH: artifact "root": got a, want b`), want: `DIGEST_MISMATCH: artifact "root": got a, want b; check that both computers run the same amq-zap release`},
+		{name: "command output", prepared: errors.New("REPAIR_REQUIRED: cannot inspect /srv/x: exit status 1: fatal: printed; text"), want: "REPAIR_REQUIRED: cannot inspect [path on the receiver]: exit status 1"},
+		{name: "output of a killed command", prepared: errors.New("IMPORT_FAILED: cannot fetch: signal: killed: printed text"), want: "IMPORT_FAILED: cannot fetch: signal: killed"},
+		{name: "output of a crashed command", prepared: errors.New("IMPORT_FAILED: cannot fetch: signal: aborted (core dumped): printed text"), want: "IMPORT_FAILED: cannot fetch: signal: aborted (core dumped)"},
+		{name: "output of a crashed Windows command", prepared: errors.New("IMPORT_FAILED: cannot fetch: exit status 0xc0000005: printed text"), want: "IMPORT_FAILED: cannot fetch: exit status 0xc0000005"},
+		{name: "uncoded cause", prepared: errors.New("open /home/ann/plan: denied"), want: "PREPARE_FAILED: the receiver could not prepare the transfer"},
+		{name: "another transaction", tx: strings.Repeat("9", 32), want: "PROTO_MISMATCH: prepared transaction does not match hello"},
+		{name: "pull with an old writer", pull: errors.New("WRITERS_UNRESOLVED: pid 42 (amq-remote up) started before slot registration; let it finish or stop it, then try again"), want: "WRITERS_UNRESOLVED: on the source computer: pid 42 (amq-remote up) started before slot registration; let it finish or stop it, then try again"},
+		{name: "pull without a handoff", pull: errors.New("HANDOFF_MISSING: session/work:other: send a handoff with amq send --to other"), want: "HANDOFF_MISSING: on the source computer: session/work:other: send a handoff with amq send --to other"},
+		{name: "pull without its path", pull: errors.New("WRITERS_ACTIVE: /home/ann/My Work/root; stop amq-remote"), want: "WRITERS_ACTIVE: on the source computer: [path on the source]; stop amq-remote"},
+		{name: "pull with a path in the remedy", pull: &zapgate.BindingCopiedError{Root: "/home/ann/My Work/root"}, want: "BINDING_COPIED: on the source computer: [path on the source]; to use it unregistered, delete the binding file [path on the source]"},
+		{name: "pull without command output", pull: errors.New("WORKTREE_LIST_FAILED: cannot list worktrees: exit status 128: fatal: printed text"), want: "WORKTREE_LIST_FAILED: on the source computer: cannot list worktrees: exit status 128"},
+		{name: "pull with an uncoded cause", pull: errors.New("open /home/ann/plan: denied"), want: "PREPARE_FAILED: on the source computer: cannot start the transfer; run amq-zap plan there to see the cause"},
+		{name: "pull without authorization", pull: errors.New("NOT_AUTHORIZED: check local bridge identity and destination host"), want: "NOT_AUTHORIZED: pull does not match the local source binding"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := pullHello()
+			var refused error
+			cfg := pullConfig(h, nil)
+			cfg.SourceServe = func(ctx context.Context, c *Conn, h zaptx.Hello) error {
+				if tc.offer != nil {
+					offer := zaptx.Offer{Tx: h.Tx, ManifestDigest: strings.Repeat("d", 64), Artifacts: []zaptx.Artifact{{Name: "root", Size: 1, SHA256: strings.Repeat("e", 64)}}}
+					if err := c.Offer(ctx, offer, strings.NewReader("x")); err != nil {
+						return err
+					}
+				}
+				_, refused = c.Prepared(ctx)
+				return nil
+			}
+			if tc.pull != nil {
+				cfg.AuthorizePull = func(string, zaptx.Pull) (zaptx.Hello, error) { return zaptx.Hello{}, tc.pull }
+			}
+			conn, left, done := pullPair(t, cfg)
+			got, err := conn.Pull(t.Context(), zaptx.Pull{Proto: 1, Env: h.Env, DstSlot: h.DstSlot, Epoch: 1, Versions: h.Versions})
+			if tc.pull != nil {
+				if err == nil || err.Error() != tc.want {
+					t.Fatalf("puller saw %v\nwant %s", err, tc.want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			received := make(chan error, 1)
+			go func() {
+				received <- conn.ReceivePull(t.Context(), mustTestHost(t, "server"), ServerConfig{
+					Peer: "server", Versions: h.Versions,
+					AuthorizeHello: func(string, zaptx.Hello) error { return nil },
+					Offer:          func(zaptx.Offer, io.Reader) error { return tc.offer },
+					Prepared:       func() (zaptx.Prepared, error) { return zaptx.Prepared{Tx: tc.tx}, tc.prepared },
+				}, got)
+			}()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			_ = left.Close()
+			<-received
+			if refused == nil || refused.Error() != tc.want {
+				t.Fatalf("sender saw %v\nwant %s", refused, tc.want)
+			}
+		})
 	}
 }

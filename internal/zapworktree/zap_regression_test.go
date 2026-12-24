@@ -234,3 +234,27 @@ func TestZapExportOmitsAlternateAMQRoot(t *testing.T) {
 		}
 	}
 }
+
+// A removal that stopped after Git deleted the .git file could never be
+// finished: each repeated abort was refused (agent-message-queue-bfgy review).
+func TestZapRemoveStagedWorktreesFinishesAnInterruptedRemoval(t *testing.T) {
+	ctx := zapTestContext(t)
+	repo := zapInitRepo(t)
+	registered := zapGit(t, repo, "worktree", "list", "--porcelain")
+	root := filepath.Join(repo, ".git", "amq-zap-stage-"+strings.Repeat("1", 32))
+	stage := filepath.Join(root, "incoming")
+	zapGit(t, repo, "worktree", "add", "-q", "--detach", "--lock", stage)
+	zapWrite(t, filepath.Join(stage, "left.txt"), "left\n", 0o644)
+	if err := os.Remove(filepath.Join(stage, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ZapRemoveStagedWorktrees(ctx, repo, root); err != nil {
+		t.Fatalf("repeated removal: %v", err)
+	}
+	if after := zapGit(t, repo, "worktree", "list", "--porcelain"); after != registered {
+		t.Fatalf("worktrees after the removal:\n%s\nwant:\n%s", after, registered)
+	}
+	if _, err := os.Lstat(root); !os.IsNotExist(err) {
+		t.Fatalf("staging directory after the removal: %v", err)
+	}
+}
