@@ -235,11 +235,10 @@ type Bridge = {
 	gateDialogs: Set<string>;
 	// urgentSteer is the state of the wake's urgent-steer exchange in this
 	// generation. waiting is the cohort of the line that pi holds and has not
-	// started, "" for none. sent maps each cohort that must not be sent again
-	// (a line handed to pi, or a failed send) to its message ids; a record with
-	// a result on disk never redelivers either. announced holds the message
-	// ids of the lines that started.
-	urgentSteer: { waiting: string; sent: Map<string, string[]>; announced: Set<string> };
+	// started, "" for none. sent maps the cohort of each line handed to pi to
+	// the message ids that the line announces. done holds the message ids that
+	// need no line: a line for them started, or this seat drained them.
+	urgentSteer: { waiting: string; sent: Map<string, string[]>; done: Set<string> };
 
 	// doorbell is the state of the wake doorbell exchange: claimed holds each
 	// claimed attempt awaiting its matching message_start, queued names the
@@ -1202,7 +1201,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			const ids = typeof cohort === "string" && line.details?.generation === b.generation ? b.urgentSteer.sent.get(cohort) : undefined;
 			if (typeof cohort === "string" && ids) {
 				writeUrgentSteerObservation(path.join(b.dir, "urgent-steer"), b.generation, cohort);
-				for (const id of ids) b.urgentSteer.announced.add(id);
+				for (const id of ids) b.urgentSteer.done.add(id);
 				if (b.urgentSteer.waiting === cohort) b.urgentSteer.waiting = "";
 			}
 			closeBeforeWakeLine(b, "urgent");
@@ -1311,9 +1310,11 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			publishDoorbellResult(b.dir, dropped, { accepted: false, reason: "pi aborted before starting the queued doorbell" });
 			if (wasQueued && owns(b)) writeLiveness(b, true);
 		}
-		// The run that could bring the urgent line is over: pi dropped the line
-		// or holds it for a later run. The next urgent mail gets its own line.
-		if (b) b.urgentSteer.waiting = "";
+		// The run that could bring the urgent line is over. pi dropped the line,
+		// or starts it at the beginning of the next run, before the end of a
+		// step can send another one. Behind a person's queued message pi can
+		// start it later, so the bridge still waits for it.
+		if (b && !b.ctx.hasPendingMessages()) b.urgentSteer.waiting = "";
 		const f = active();
 		// A settle before the request started belongs to other work. It is
 		// never the request's outcome; the start watchdog in scan closes a
@@ -1506,7 +1507,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		revisionNoticeShown: false,
 		openPrompts: () => 0,
 		gateDialogs: new Set(),
-		urgentSteer: { waiting: "", sent: new Map(), announced: new Set() },
+		urgentSteer: { waiting: "", sent: new Map(), done: new Set() },
 
 		doorbell: { claimed: new Map(), queued: null, done: new Set(), turn: "", agentEnded: false },
 		sessionId: sessionIdOf(ctx),
@@ -1870,15 +1871,15 @@ function runActive(b: Bridge): boolean {
 }
 
 // scanUrgentSteer is the wake-only urgent delivery exchange. It never
-// touches ordinary request state. A durable result is created before pi is
-// called; crash, timeout, or a session change never permits a blind retry.
-// It runs at the end of a model step: without an active run pi would store the
-// line without a model call. pi holds one line at a time, because the drain
-// that answers it reads all unread mail; a person's steering message can keep
-// that line waiting for one more step.
+// touches ordinary request state. It runs at the end of a model step: without
+// an active run pi would store the line without a model call. Each request of
+// this generation says that its messages are urgent, whichever doorbell it
+// names. One line answers all of them, because the drain that follows it reads
+// all unread mail. A line that pi dropped announced nothing, so its mail gets
+// another one. pi holds one line at a time; a person's steering message can
+// keep that line waiting for one more step.
 function scanUrgentSteer(pi: ExtensionAPI, b: Bridge): void {
-	const attempt = b.doorbell.queued?.enqueued ? b.doorbell.queued.attempt : "";
-	if (!b.ready || !attempt || b.urgentSteer.waiting || !ownsWakeLines(b)) return;
+	if (!b.ready || !b.doorbell.queued?.enqueued || b.urgentSteer.waiting || !ownsWakeLines(b)) return;
 	const dir = path.join(b.dir, "urgent-steer", b.generation);
 	let names: string[];
 	try {
@@ -1886,31 +1887,34 @@ function scanUrgentSteer(pi: ExtensionAPI, b: Bridge): void {
 	} catch {
 		return;
 	}
-	let next: { cohort: string; ids: string[] } | null = null;
+	const { done } = b.urgentSteer;
+	const unread = new Set<string>();
+	// The line carries the cohort of the request that names the most of the mail.
+	let cohort = "";
+	let most = 0;
 	for (const name of names.sort()) {
 		if (!name.endsWith(".json") || name.endsWith(".result.json") || name.endsWith(".observed.json")) continue;
-		const cohort = name.slice(0, -5);
-		if (!URGENT_STEER_COHORT.test(cohort) || b.urgentSteer.sent.has(cohort) || urgentSteerSubmitted(dir, cohort)) continue;
+		const candidate = name.slice(0, -5);
+		if (!URGENT_STEER_COHORT.test(candidate)) continue;
 		let rec: Record<string, unknown>;
 		try {
 			rec = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
 		} catch {
 			continue;
 		}
-		if (rec.protocol !== PROTOCOL || rec.op !== "urgent_steer" || rec.generation !== b.generation || rec.doorbell_attempt !== attempt || rec.bridge_revision !== URGENT_STEER_REVISION) continue;
+		if (rec.protocol !== PROTOCOL || rec.op !== "urgent_steer" || rec.generation !== b.generation || typeof rec.doorbell_attempt !== "string" || !DOORBELL_ATTEMPT.test(rec.doorbell_attempt) || rec.bridge_revision !== URGENT_STEER_REVISION) continue;
 		if (!Array.isArray(rec.message_ids) || !rec.message_ids.every((id) => typeof id === "string" && id.length > 0 && id.length <= 255)) continue;
-		const ids: string[] = rec.message_ids;
-		// A line that started named all of this mail, or some of it is drained
-		// and the wake asks again for the rest.
-		if (ids.every((id) => b.urgentSteer.announced.has(id)) || ids.some((id) => drained(b, id))) continue;
-		// Unread mail only grows until a drain, so the largest group names the
-		// mail of every other one.
-		if (!next || ids.length > next.ids.length) next = { cohort, ids };
+		let count = 0;
+		for (const id of rec.message_ids as string[]) {
+			if (!done.has(id) && drained(b, id)) done.add(id);
+			if (done.has(id)) continue;
+			unread.add(id);
+			count++;
+		}
+		if (count > most) [cohort, most] = [candidate, count];
 	}
-	if (!next) return;
-	const { cohort, ids } = next;
-	b.urgentSteer.sent.set(cohort, ids);
-	if (!publishUrgentSteerSubmitted(dir, cohort, b.generation)) return;
+	if (!cohort || !publishUrgentSteerSubmitted(dir, cohort, b.generation)) return;
+	b.urgentSteer.sent.set(cohort, [...unread]);
 	try {
 		pi.sendMessage(
 			{ customType: URGENT_STEER_TYPE, content: URGENT_STEER_LINE, display: true, details: { cohort, generation: b.generation } },
@@ -1932,22 +1936,15 @@ function drained(b: Bridge, id: string): boolean {
 const URGENT_STEER_TYPE = "amq-urgent-steer";
 const URGENT_STEER_COHORT = /^[a-f0-9]{16}$/;
 
-function urgentSteerSubmitted(dir: string, cohort: string): boolean {
-	try {
-		const result = JSON.parse(fs.readFileSync(path.join(dir, `${cohort}.result.json`), "utf8"));
-		return result.protocol === PROTOCOL && result.op === "urgent_steer" && result.cohort === cohort && typeof result.submitted_at === "string";
-	} catch {
-		return false;
-	}
-}
-
+// publishUrgentSteerSubmitted records that a line for the cohort goes to pi. The
+// first record stays when pi dropped that line and the bridge sends another.
 function publishUrgentSteerSubmitted(dir: string, cohort: string, generation: string): boolean {
 	try {
 		linkNew(dir, path.join(dir, `${cohort}.result.json`), JSON.stringify({ protocol: PROTOCOL, op: "urgent_steer", generation, cohort, submitted_at: new Date().toISOString() }));
 		syncDir(dir);
 		return true;
-	} catch {
-		return false;
+	} catch (err) {
+		return (err as NodeJS.ErrnoException).code === "EEXIST";
 	}
 }
 

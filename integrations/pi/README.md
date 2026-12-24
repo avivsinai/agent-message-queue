@@ -150,10 +150,13 @@ with `busyDoorbell: true`, and receives no implicit fallback without it.
 
 The bridge sends the line when the current assistant message's tool batch ends,
 and pi shows it to the model at once; a running tool is not interrupted. Urgent
-mail that a tool of that batch drained gets no line. The bridge records `submitted_at`
-before the call and `observed_at` only after that custom message's own
-`message_start`. Call return alone is uncertain. Crash, timeout, a session
-change, or an unreadable result never triggers a blind retry. Manual drain
+mail that a tool of that batch drained gets no line; if it drained only a part,
+one line asks for the rest. Urgent mail that waits when Esc or `/compact` ends
+the run gets its line in the next run, after pi holds the doorbell again. The
+bridge records `submitted_at` before the call and `observed_at` only after that
+custom message's own `message_start`. Call return alone is uncertain. A line
+that never started is sent again only in a later run, and only for mail that is
+still unread; a crash or a session change never triggers a retry. Manual drain
 and the normal follow-up doorbell remain available.
 
 ## Declare the target

@@ -201,6 +201,7 @@ func TestWakePiBridgeUrgentSteerUsesTheDoorbellThatPiAlreadyHolds(t *testing.T) 
 		firstWasNoticed bool
 	}{
 		{name: "second urgent mail", first: []string{"u-1"}, second: []string{"u-2"}, urgent: []string{"u-2"}, firstWasNoticed: true},
+		{name: "two later urgent mails together", first: []string{"u-1"}, second: []string{"u-2", "u-3"}, urgent: []string{"u-2", "u-3"}, firstWasNoticed: true},
 		{name: "urgent mail after normal mail", first: []string{"n-1"}, second: []string{"n-1", "u-1"}, urgent: []string{"u-1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

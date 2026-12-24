@@ -787,7 +787,9 @@ urgent message IDs. The request has `protocol`, `op: "urgent_steer"`,
 and `bridge_revision: 10`. It contains no message body. `doorbell_attempt` is
 the queued attempt, which can belong to earlier mail: the bridge holds one
 doorbell and refuses the ask for later mail, so each later group of urgent mail
-in the same run is asked for against that attempt. A request and its
+in the same run is asked for against that attempt. It is evidence only: the wake
+writes one request for a set of messages in a generation, and the request stays
+valid after that doorbell started or was dropped. A request and its
 result belong to one generation. The advertisement decides, not the seat's
 harness name, because a host application runs under its own name. A revision
 below 10 keeps the existing busy-doorbell behavior and the wake logs
@@ -819,27 +821,35 @@ tool, preempts current work, or grants task authority. Normal mail stays on the
 ordinary doorbell and ordinary `amq-remote` requests keep their final `busy`
 refusal.
 
-At each such step the bridge serves at most one request, because the drain that
-answers a line reads all unread mail: the largest group whose mail is all
-undrained (no `drained` receipt of this seat) and not all named by a line that
-already started. A request that fails this test gets no line; the wake asks again
-for the urgent mail that is still unread. When a person's steering message is
-queued first, pi can start the line one step later. Until it starts or the run
-settles, the bridge sends no other line; when a tool drains the mail in that
-step, the line still starts.
+A request says that its messages are urgent. At each such step, while pi holds
+a queued doorbell, the bridge takes the message IDs of all valid requests of its
+generation. It removes the IDs that a line which started already announced, and
+the IDs that this seat drained (a `drained` receipt exists). If at least one ID
+is left, it sends one line, because the drain that answers a line reads all
+unread mail. The line carries the cohort of the request that names the most of
+these IDs, and its start announces all of them. While no doorbell is queued
+there is no line: a run that the doorbell started already has its instruction to
+drain, and after Esc or `/compact` the wake first asks for a new doorbell.
+
+When a person's steering message is queued first, pi can start the line one step
+later. Until it starts, the bridge sends no other line; when a tool drains the
+mail in that step, the line still starts.
 
 Before calling pi, the bridge creates `<cohort>.result.json` with
-`submitted_at`, using create-new semantics. A synchronous throw without a
-result never sends; otherwise `sendMessage` returning without a
-matching `message_start` is uncertain and is not retried. Only the
+`submitted_at`, using create-new semantics; without that record it sends
+nothing. `sendMessage` returning without a matching `message_start` is
+uncertain, and the bridge sends no other line in that run. Only the
 `message_start` of a custom message with this `customType` and the same
 `cohort` and `generation` permits `<cohort>.observed.json` with `observed_at`. Return from the call alone is
-not evidence of session admission. When the run settles without that
-`message_start`, the bridge no longer waits for it, so the next cohort gets its
-own line. pi drops its queued lines on Esc, but keeps them across a manual
-`/compact`; a line that starts in a later run is still observed. Crash, timeout, unobserved delivery, or a
-session change leaves the durable request pending and does not justify a
-retry. A new generation has its own namespace. The wake records the result
+not evidence of session admission. pi drops its queued lines on Esc, but keeps
+them across a manual `/compact` and starts them at the beginning of the next
+run, before the end of a step. When a run settles without the `message_start`
+and no message of a person is queued, the bridge therefore no longer waits for
+that line: mail of a line that never started gets a line in the next run if it
+is still unread. That line can carry the same cohort; its first result file
+stays. A line that starts in a later run is still observed. A crash or a session
+change leaves the durable request pending and never permits a retry. A new
+generation has its own namespace. The wake records the result
 once; an unreadable result remains pending and is never treated as success.
 The normal doorbell and the operator's manual drain remain available.
 
