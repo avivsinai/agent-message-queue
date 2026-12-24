@@ -13,13 +13,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/wakelock"
 	"golang.org/x/sys/unix"
 )
 
@@ -41,7 +41,7 @@ import (
 const (
 	// wakeDialogLegacyEntry is the entry that holds a single-file marker
 	// inside the directory; it keeps the single-file open and close rules.
-	wakeDialogLegacyEntry = "legacy.json"
+	wakeDialogLegacyEntry = wakelock.DialogSingleEntry
 	// maxWakeDialogEntries bounds a directory read; more reads as unknown.
 	maxWakeDialogEntries = 64
 )
@@ -53,13 +53,6 @@ type wakeDialogEntry struct {
 	raw     []byte
 	info    os.FileInfo
 	readErr error
-}
-
-var wakeDialogKeyedEntryRe = regexp.MustCompile(`^[0-9a-f]{32}\.json$`)
-
-// wakeDialogKeyedEntry reports an entry a Claude Code dialog open wrote.
-func wakeDialogKeyedEntry(name string) bool {
-	return wakeDialogKeyedEntryRe.MatchString(name)
 }
 
 // wakeDialogEntryName is the entry file of one dialog's key.

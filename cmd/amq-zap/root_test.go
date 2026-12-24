@@ -361,6 +361,15 @@ func TestOfflineDiscardAndReplay(t *testing.T) {
 }
 
 func TestOfflineRefusals(t *testing.T) {
+	const lockCopy = "agents/alice/.wake.lock.quarantined.20261202T155128.170318000Z"
+	// Regression: agent-message-queue-usb0. These refusals named no step, or
+	// one that does not work for the wake of a terminal.
+	remedies := map[string]string{
+		"agents/alice/.wake.prepared": "open the seat again and exit it",
+		lockCopy:                      "run amq cleanup --wake-quarantine-older-than 1s --root '",
+		"agents/alice/.wake.dialog":   "run amq wake dialog --me alice --root '",
+		"extensions/other-tool/x":     "move it out of the queue folder",
+	}
 	for _, tc := range []struct{ name, content string }{
 		{"meta/config.json", `{"agents":[],"one_way_actions":{}}`},
 		{"meta/launch/journal.json", "{}"},
@@ -378,6 +387,12 @@ func TestOfflineRefusals(t *testing.T) {
 		{"agents/alice/inbox/tmp/x", "x"},
 		{"agents/alice/dlq/new/bad.md", "x"},
 		{"agents/alice/unknown", "x"},
+		// Regression: agent-message-queue-usb0. The path must name the session.
+		{"s1/agents/alice/extensions/other-tool/x", "x"},
+		{"extensions/other-tool/x", "x"},
+		{"agents/alice/.wake.prepared", `{"schema":1,"generation":"g1"}`},
+		{lockCopy, `{"pid":`},
+		{"agents/alice/.wake.dialog", `{"opened_at":"2026-12-23T15:00:00Z"}`},
 		{"agents/alice/.git", "gitdir: elsewhere"},
 		{"open", ""},
 	} {
@@ -396,10 +411,10 @@ func TestOfflineRefusals(t *testing.T) {
 			want := tc.name
 			if tc.name == "open" {
 				want = "pause the family"
-			} else if strings.Contains(tc.name, "/decisions/") || strings.Contains(tc.name, "/requests/") {
+			} else if strings.Contains(tc.name, "/decisions/") || strings.Contains(tc.name, "/requests/") || strings.Contains(tc.name, "/other-tool/") {
 				want = filepath.Dir(tc.name)
 			}
-			if err == nil || !strings.Contains(err.Error(), want) || !reflect.DeepEqual(before, tree(t, b)) {
+			if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), remedies[tc.name]) || !reflect.DeepEqual(before, tree(t, b)) {
 				t.Fatalf("export refusal: %v", err)
 			}
 			if _, err := os.Stat(file); !os.IsNotExist(err) {

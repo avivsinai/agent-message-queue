@@ -18,7 +18,7 @@ import (
 
 const (
 	wakeTargetSchema    = 1
-	wakeTargetFileName  = ".wake.target"
+	wakeTargetFileName  = wakelock.TargetFileName
 	wakeTargetInjectVia = wakelock.InjectViaMode
 	envWakeOwner        = "AMQ_WAKE_OWNER"
 )
