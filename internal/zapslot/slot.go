@@ -219,7 +219,7 @@ func Add(s Slot) error {
 			Publish: func(zapgate.Marker) error { return publishIndex(s.Env, s.Control, false) },
 		})
 		if errors.Is(err, zapgate.ErrControlBound) {
-			return fmt.Errorf("%w: control folder %s belongs to another queue; choose a new folder for --control", err, hookfile.ShellQuote(s.Control))
+			return fmt.Errorf("%w: control folder %s already has a gate that this queue is not bound to; choose a new folder for --control", err, hookfile.ShellQuote(s.Control))
 		}
 		if !errors.Is(err, zapgate.ErrAlreadyBound) {
 			return err
@@ -260,7 +260,7 @@ func resumeRegistration(s Slot, bound error) error {
 		switch {
 		case errors.Is(err, os.ErrNotExist):
 			if g.State != zapgate.StateOpen {
-				return refuse("the queue is not open (%s, %s); run amq-zap resume --root %s, then run slot add again", g.State, g.Reason, hookfile.ShellQuote(s.Root))
+				return refuse("the queue is not open (%s, %s); %s", g.State, g.Reason, reopenStep(marker, g))
 			}
 			history, err := zaptx.Observe(marker, g)
 			if err != nil {
@@ -286,6 +286,22 @@ func resumeRegistration(s Slot, bound error) error {
 		}
 		return publishIndex(s.Env, s.Control, false)
 	})
+}
+
+// reopenStep names the commands that open a closed gate for slot add. Resume
+// opens only a manual pause without an offline stage. Each other closed gate
+// belongs to a transfer or a recovery, which needs the slot record.
+func reopenStep(m zapgate.Marker, g zapgate.Gate) string {
+	root := hookfile.ShellQuote(m.RootPath)
+	resume := "run amq-zap resume --root " + root + ", then run slot add again"
+	stage, err := zapgate.ReadStage(m, g)
+	switch {
+	case err == nil && stage != nil:
+		return fmt.Sprintf("it holds an imported offline copy; to delete that copy, run amq-zap root discard --root %s --digest %s; then %s", root, stage.Digest, resume)
+	case err == nil && g.Reason == zapgate.ReasonManualPause:
+		return resume
+	}
+	return fmt.Sprintf("the slot record %s is missing and slot add writes it only for an open queue; put the record back, or see amq-zap status --root %s", hookfile.ShellQuote(filepath.Join(m.Control, SlotFilename)), root)
 }
 
 // Remove removes only the registry records. The root and gate history stay.

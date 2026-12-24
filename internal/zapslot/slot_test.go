@@ -212,6 +212,19 @@ func reclaimed(t *testing.T, s Slot) Slot {
 	return recovered
 }
 
+func closeGate(t *testing.T, s Slot, reason string) zapgate.Gate {
+	t.Helper()
+	g, _, err := zapgate.Status(s.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.State, g.Reason, g.Generation = zapgate.StateClosed, reason, g.Generation+1
+	if err := zapgate.WriteGate(s.Control, g); err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+
 // Regression: agent-message-queue-xn04. After slot remove, slot add refused the
 // queue with each control folder, so a removed slot could not come back.
 func TestSlotRemoveThenAdd(t *testing.T) {
@@ -226,12 +239,25 @@ func TestSlotRemoveThenAdd(t *testing.T) {
 		{name: "other queue", change: func(t *testing.T, s *Slot) {
 			other := newSlot(t)
 			s.Root, s.RootIdentity = other.Root, other.RootIdentity
-		}, want: "belongs to another queue; choose a new folder for --control"},
+		}, want: "already has a gate that this queue is not bound to; choose a new folder for --control"},
 		{name: "paused", change: func(t *testing.T, s *Slot) {
 			if err := zapgate.Pause(s.Root); err != nil {
 				t.Fatal(err)
 			}
 		}, want: "run amq-zap resume --root '"},
+		// Resume refuses these two gates, so its command alone was no step.
+		{name: "offline copy", change: func(t *testing.T, s *Slot) {
+			g := closeGate(t, *s, zapgate.ReasonStaged)
+			stage := zapgate.Stage{Env: g.Env, Incarnation: g.Incarnation, Digest: strings.Repeat("a", 64), State: zapgate.Complete}
+			for name, data := range map[string][]byte{"offline.json": mustJSON(t, stage), zapgate.StageFile: nil} {
+				if err := os.WriteFile(filepath.Join(s.Control, name), data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, want: "--digest " + strings.Repeat("a", 64) + "; then run amq-zap resume --root '"},
+		{name: "closed by a transfer", change: func(t *testing.T, s *Slot) {
+			closeGate(t, *s, zapgate.ReasonTransferFence)
+		}, want: "put the record back, or see amq-zap status --root '"},
 		{name: "damaged record", change: func(t *testing.T, s *Slot) {
 			if err := os.WriteFile(filepath.Join(s.Control, SlotFilename), []byte("{"), 0600); err != nil {
 				t.Fatal(err)

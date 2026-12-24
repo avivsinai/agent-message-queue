@@ -1054,9 +1054,10 @@ Removal requires an open gate and no transaction in flight. It removes only
 the index and slot record. The queue root, gate binding, and completed
 transaction history remain. To register the queue again, run `slot add` with
 the same name, root, and control directory while the gate is open. The slot
-keeps its incarnation and its transfer epoch; the workspace can change. Each
-other combination is refused, and the refusal names the difference. Slot
-commands are supported on macOS and Linux.
+keeps its incarnation and its transfer epoch. The workspace can change. The
+peer can change unless the last completed transfer was with another host. A
+different name, root or control directory is refused, and the refusal names the
+difference. Slot commands are supported on macOS and Linux.
 
 ## Artifact
 

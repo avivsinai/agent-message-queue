@@ -518,7 +518,7 @@ func SlotAddWithPublication(root, control, env, incarnation string, publication 
 		return err
 	}
 	if base != root {
-		return fmt.Errorf("%w: %s is a session of %s; run amq-zap slot add --root %s", ErrNotFamilyBase, root, base, base)
+		return fmt.Errorf("%w: %s is a session of %s; run slot add with --root %[3]s", ErrNotFamilyBase, hookfile.ShellQuote(root), hookfile.ShellQuote(base))
 	}
 	if _, err := os.Lstat(BindingPath(base)); err == nil {
 		return ErrAlreadyBound
