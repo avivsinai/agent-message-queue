@@ -9,6 +9,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/machineagent"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mirror"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
+	"github.com/avivsinai/agent-message-queue/internal/remote/sessionlog"
 )
 
 const mirrorUsage = "usage: amq-remote mirror on|off|status --self|--name NAME"
@@ -16,7 +17,7 @@ const mirrorUsage = "usage: amq-remote mirror on|off|status --self|--name NAME"
 // mirrorCommand is `amq-remote mirror on|off|status`: the same switch as
 // typing `mirror on` or `mirror off` in the Buzz channel. The
 // machine agent mirrors only the Claude, Codex and pi sessions it serves a
-// channel for (mirror.SourceFor).
+// channel for (sessionlog.SourceFor).
 func mirrorCommand(args []string, stdout io.Writer, probe ...*jsonProbe) (int, error) {
 	fs := flag.NewFlagSet("mirror", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -65,7 +66,7 @@ func mirrorCommand(args []string, stdout io.Writer, probe ...*jsonProbe) (int, e
 	var results []result
 	shown := matched[:0:0]
 	for _, b := range matched {
-		if mirror.SourceFor(b.Harness) != nil {
+		if sessionlog.SourceFor(b.Harness) != nil {
 			shown = append(shown, b)
 		}
 	}

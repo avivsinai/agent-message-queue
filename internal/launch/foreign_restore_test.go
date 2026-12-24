@@ -11,6 +11,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
+	"github.com/avivsinai/agent-message-queue/internal/zapmoved"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 )
 
@@ -84,7 +85,7 @@ func activateDestination(t *testing.T, root *fsq.DeliveryRoot) {
 	if err := zaptx.RecoverDestination(root.Base(), tx); err != nil {
 		t.Fatal(err)
 	}
-	owned, err := zaptx.DestinationOwns(root.Base())
+	owned, err := zapmoved.DestinationOwns(root.Base())
 	if err != nil || !owned {
 		t.Fatalf("destination ownership proof: %v, %v", owned, err)
 	}
