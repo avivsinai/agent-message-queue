@@ -294,7 +294,7 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 	}
 	p.SeatsEmpty = "No spend is recorded for a seat in this snapshot."
 
-	buildTurnsTable(&p, u)
+	buildTurnsTable(&p, u, pageHarnessLabel)
 	return p
 }
 
@@ -875,7 +875,9 @@ func buildTurnRow(u *UsageView, st SeatTurns, totals map[string]float64) pageTur
 	return row
 }
 
-func buildTurnsTable(p *pageCost, u *UsageView) {
+// buildTurnsTable names harnesses in its note with harness: the page uses
+// its own words, and the status JSON and text keep the released names.
+func buildTurnsTable(p *pageCost, u *UsageView, harness func(string) string) {
 	if len(u.Fleet) == 0 || len(u.SeatTurns) == 0 && len(u.TurnCoverage) == 0 {
 		return
 	}
@@ -922,7 +924,7 @@ func buildTurnsTable(p *pageCost, u *UsageView) {
 	if len(u.TurnCoverage) > 0 {
 		var names []string
 		for _, h := range u.TurnCoverage {
-			names = append(names, pageHarnessLabel(h))
+			names = append(names, harness(h))
 		}
 		note = append(note, "Not measured: sessions of no listed seat whose records hold no prompt rows ("+strings.Join(names, ", ")+").")
 	}

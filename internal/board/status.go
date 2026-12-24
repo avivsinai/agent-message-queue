@@ -165,7 +165,7 @@ func statusFromModel(m Model, problems []Problem) StatusView {
 	v.LeadTurns = append(v.LeadTurns, m.Usage.SeatTurns...)
 	v.TurnCoverage = append(v.TurnCoverage, m.Usage.TurnCoverage...)
 	cost := pageCost{Window: longestWindow(m.Usage)}
-	buildTurnsTable(&cost, m.Usage)
+	buildTurnsTable(&cost, m.Usage, HarnessLabel)
 	v.TurnsNote = cost.TurnsNote
 	if !m.Usage.HeldSince.IsZero() {
 		v.TurnsNote = strings.TrimSpace("Figures from the last complete read; the newest read was partial. " + v.TurnsNote)

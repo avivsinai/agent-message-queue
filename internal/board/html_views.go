@@ -339,9 +339,17 @@ func buildFloorPage(m Model, now time.Time, cards map[string]Card) pageFloor {
 	return f
 }
 
-// projectFactsSourceNote says which figures count this project's agents
-// when the machine total is on the same page.
+// projectFactsSourceNote is the released source note of --view cost.
 func projectFactsSourceNote(localModels bool) string {
+	if localModels {
+		return "Lower seat costs use account facts and status lines; By model uses local history."
+	}
+	return "Without local-history totals, lower seat/model costs use account facts and status lines."
+}
+
+// pageProjectFactsNote says which figures count this project's agents when
+// the machine total is on the same page.
+func pageProjectFactsNote(localModels bool) string {
 	if localModels {
 		return "This project: By seat counts its agents; By model counts all usage on this machine."
 	}
@@ -375,7 +383,7 @@ func costViewPage(p *pageData, m Model) any {
 	cost.WindowNotice = notice
 	cost.Machine = buildMachineHistoryPage(m)
 	if window != "" && m.MachineHistory != nil && m.MachineHistory.Enabled && cost.HasUsage {
-		cost.ProjectSource = projectFactsSourceNote(cost.Machine.ShowTotals)
+		cost.ProjectSource = pageProjectFactsNote(cost.Machine.ShowTotals)
 	}
 	if notice != "" {
 		cost.Headline = ""

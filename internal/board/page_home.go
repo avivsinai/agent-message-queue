@@ -38,6 +38,10 @@ type homeStage struct {
 func readHomePage(m Model) homePage {
 	now := m.GeneratedAt
 	inbox := buildInboxPage(m.Inbox, now)
+	owned := make(map[string]OwnerItem, len(m.Inbox.Items))
+	for _, item := range m.Inbox.Items {
+		owned[inboxAnchor(item.ID)] = item
+	}
 	page := homePage{}
 	for i, item := range inbox.Items {
 		if i == homeNeedsLimit {
@@ -45,7 +49,7 @@ func readHomePage(m Model) homePage {
 		}
 		page.Needs = append(page.Needs, homeItem{
 			Target: item.ID, Title: item.Title, Summary: item.Summary,
-			Kind: item.Kind, From: item.From, Age: item.Age, Blocking: item.Blocking,
+			Kind: homeKindWord(owned[item.ID]), From: item.From, Age: item.Age, Blocking: item.Blocking,
 		})
 	}
 	if more := inbox.Count - len(page.Needs); more > 0 {
@@ -74,6 +78,18 @@ func readHomePage(m Model) homePage {
 		page.Floor = buildFloorPage(m, now, m.FlowCards()).Counts
 	}
 	return page
+}
+
+// homeKindWord is the released kind word of --view home. The Inbox card
+// says the same kind in sentence case.
+func homeKindWord(item OwnerItem) string {
+	switch {
+	case item.Bead != "":
+		return "bead " + clean(item.Bead)
+	case item.toolApprovalID != "":
+		return "tool approval"
+	}
+	return kindWord(clean(item.Kind), false)
 }
 
 func writeHome(b *strings.Builder, m Model) {
