@@ -407,11 +407,18 @@ scratch-shell-term:
                     # Package one writes its wrapper PID immediately before it
                     # blocks. Wait for that event (or an early wrapper exit),
                     # not for a wall-clock allowance on a busy test host.
-                    while not shell_pid.exists() and process.poll() is None:
+                    shell_pid_value = ""
+                    while process.poll() is None:
+                        try:
+                            shell_pid_value = shell_pid.read_text().strip()
+                        except FileNotFoundError:
+                            pass
+                        if shell_pid_value:
+                            break
                         time.sleep(0.01)
-                    assert shell_pid.exists(), (f"{wrapper}/{case}: wrapper shell did not start package one; "
-                                                f"log:\n{(root / f'{wrapper}-{case}.log').read_text()}")
-                    os.kill(int(shell_pid.read_text()), signal.SIGTERM)
+                    assert shell_pid_value, (f"{wrapper}/{case}: wrapper shell did not start package one; "
+                                             f"log:\n{(root / f'{wrapper}-{case}.log').read_text()}")
+                    os.kill(int(shell_pid_value), signal.SIGTERM)
                     release.touch()  # Let package one return so the shell runs its deferred trap.
                 status = process.wait()
             finally:
