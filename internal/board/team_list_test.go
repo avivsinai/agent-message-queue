@@ -162,6 +162,9 @@ func TestTeamListNoTeamSeatPanelNamesSessionAndWakeCheck(t *testing.T) {
 			if !strings.Contains(html, `data-org-open="solo/helper" aria-expanded="false" aria-controls="`+row.PanelID+`">helper</button>`) {
 				t.Fatal("the non-team row does not open its side panel")
 			}
+			if !test.chart && !strings.Contains(html, `To start a team yourself, run the command in the repository. <button type="button" class="btn small copy" data-command="amq team new"`) {
+				t.Fatal("Teams with no team does not give the command that starts one")
+			}
 			if !strings.Contains(html, `<span class="cell-sub">2 unread messages</span>`) {
 				t.Fatal("the non-team row does not say its unread mail")
 			}

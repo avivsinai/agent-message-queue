@@ -146,7 +146,7 @@ func TestTeamUsesSharedRecordsAndHidesClosedTeamsWithoutManagedResume(t *testing
 		t.Fatal(err)
 	}
 	teams := viewHTML(t, withoutEmbeddedAssets(page.String()), `<section class="view view-team"`)
-	if !strings.Contains(teams, `<p class="org-empty" data-team-org-empty>No open teams.</p>`) || strings.Contains(teams, "No teams yet") || !strings.Contains(teams, `<h2 class="list-heading">Closed teams</h2>`) {
+	if !strings.Contains(teams, `<p class="org-empty" data-team-org-empty>No open teams. To start a team yourself, run the command in the repository.`) || strings.Contains(teams, "No teams yet") || !strings.Contains(teams, `<h2 class="list-heading">Closed teams</h2>`) {
 		t.Fatalf("Teams with only a closed team = %s", teams)
 	}
 }
