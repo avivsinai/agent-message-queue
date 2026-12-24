@@ -3305,11 +3305,11 @@ test("a remote request in flight keeps the stable busy reason and names its caus
 	}
 });
 
-function publishUrgentSteer(h: ReturnType<typeof harness>, cohort: string, generation: string, attempt = "doorbell-1"): string {
+function publishUrgentSteer(h: ReturnType<typeof harness>, cohort: string, generation: string, attempt = "doorbell-1", ids = ["urgent-1"]): string {
 	const dir = path.join(h.dir, "urgent-steer", generation);
 	fs.mkdirSync(dir, { recursive: true });
 	const file = path.join(dir, `${cohort}.json`);
-	fs.writeFileSync(file, JSON.stringify({ protocol: "amq:pi-bridge:v1", op: "urgent_steer", generation, doorbell_attempt: attempt, message_ids: ["urgent-1"], bridge_revision: 10, held_reason: "manual amq drain remains available" }), { flag: "wx" });
+	fs.writeFileSync(file, JSON.stringify({ protocol: "amq:pi-bridge:v1", op: "urgent_steer", generation, doorbell_attempt: attempt, message_ids: ids, bridge_revision: 10, held_reason: "manual amq drain remains available" }), { flag: "wx" });
 	return dir;
 }
 
@@ -3525,6 +3525,81 @@ test("an urgent line that never started does not block the next one", async () =
 			await h.emit("message_start", urgentMessageStart(cohort, generation));
 			assert.equal(fs.existsSync(path.join(dir, `${cohort}.observed.json`)), true);
 		}
+	} finally {
+		await h.done();
+	}
+});
+
+// The wake asks for a line for each new group of urgent mail, and the groups of
+// one long tool overlap. The drain that answers a line reads them all, so a
+// second line then sent the agent to an empty inbox.
+for (const step of ["drains", "leaves the mail unread", "is aborted"] as const) {
+	test(`urgent mail behind an open line: the model step ${step}`, async () => {
+		const h = harness();
+		await h.start();
+		try {
+			const generation = h.generation();
+			const steers = () => h.customSent.map((m) => m.content as { customType: string; details: { cohort?: string } }).filter((m) => m.customType === "amq-urgent-steer").map((m) => m.details.cohort);
+			const drain = (...ids: string[]) => {
+				const dir = path.join(h.root, "agents", "pi-seat", "receipts");
+				fs.mkdirSync(dir, { recursive: true });
+				for (const id of ids) fs.writeFileSync(path.join(dir, `${id}__pi-seat__drained.json`), "{}");
+			};
+			const [one, both, two] = ["1111111111111111", "1212121212121212", "2222222222222222"];
+			await startRun(h);
+			doorbell(h, "doorbell-1", { bridge_revision: 9 });
+			publishUrgentSteer(h, one, generation, "doorbell-1", ["u-1"]);
+			await h.waitFor(() => steers().length === 1);
+			publishUrgentSteer(h, both, generation, "doorbell-1", ["u-1", "u-2"]);
+			await h.emit("turn_end", toolUseMessage("the tool that ran when the mail came"));
+			await h.emit("message_start", urgentMessageStart(one, generation));
+			await new Promise((resolve) => setTimeout(resolve, 300));
+			assert.deepEqual(steers(), [one], "the model has not answered the first line yet");
+
+			if (step === "drains") drain("u-1", "u-2");
+			if (step === "is aborted") h.ctx.signal = AbortSignal.abort();
+			await h.emit("turn_end", toolUseMessage("a tool"));
+			const want = step === "leaves the mail unread" ? [one, both] : [one];
+			assert.deepEqual(steers(), want);
+			if (step === "is aborted") return;
+
+			// A partial read leaves mail that a started line already named.
+			if (step === "leaves the mail unread") {
+				await h.emit("message_start", urgentMessageStart(both, generation));
+				drain("u-1");
+				publishUrgentSteer(h, two, generation, "doorbell-1", ["u-2"]);
+				await h.emit("turn_end", toolUseMessage("a tool"));
+				assert.deepEqual(steers(), want);
+			}
+			// Later urgent mail gets its own line in the same run.
+			publishUrgentSteer(h, "3333333333333333", generation, "doorbell-1", ["u-3"]);
+			await h.waitFor(() => steers().length > want.length);
+			assert.deepEqual(steers(), [...want, "3333333333333333"]);
+		} finally {
+			await h.done();
+		}
+	});
+}
+
+// Review of the busy host: pi is busy before it reports agent_start, so a host
+// whose deliver.busy returns false got a doorbell that the bridge took for the
+// start of a turn. The run ahead of it then never got an urgent line.
+test("a doorbell claimed while pi starts a run still opens the urgent line", async () => {
+	const h = hostHarness({ busy: () => false, send: () => {} }, { busyDoorbell: true });
+	await h.start();
+	try {
+		const generation = h.generation();
+		const queued = () => JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8")).queued_doorbell?.attempt;
+		h.state.idle = false;
+		doorbell(h, "doorbell-1", { bridge_revision: 9 });
+		await h.waitFor(() => h.customSent.length === 1);
+		await h.emit("agent_start");
+		assert.equal(queued(), undefined, "the doorbell itself can still start this run");
+		await h.emit("message_start", toolUseMessage("looking"));
+		assert.equal(queued(), "doorbell-1");
+		publishUrgentSteer(h, "a24a7f55f278dd49", generation);
+		await h.waitFor(() => h.customSent.length === 2);
+		assert.equal((h.customSent[1]?.content as { customType: string } | undefined)?.customType, "amq-urgent-steer");
 	} finally {
 		await h.done();
 	}

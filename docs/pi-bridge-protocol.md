@@ -642,8 +642,9 @@ fixed doorbell line once as the operator signal.
   doorbell starts a turn, so `deliver.busy` decides, and the plain extension
   refuses while `ctx.isIdle()` is false, as during a manual `/compact`. The
   wake asks again after a refusal.
-  After `sendMessage` succeeds without starting immediately, the bridge
-  publishes an optional generation-scoped `queued_doorbell` object
+  After `sendMessage` succeeds without starting immediately, or a model message
+  starts before the claimed doorbell, the bridge publishes an optional
+  generation-scoped `queued_doorbell` object
   (`{ "attempt": "<attempt>", "enqueued_at": "<RFC 3339>" }`) in
   `bridge.liveness` and refreshes liveness immediately when it clears.
 - **One queued doorbell per generation.** The extension tracks at most one
@@ -777,13 +778,16 @@ The adapter's epoch rules:
 ## Bridge revision 10: urgent wake steering
 
 The wake handles unread urgent headers separately from ordinary `amq-remote`
-requests. After its presented doorbell is claimed, the same attempt has
-positive `queued_doorbell` evidence, and the live record advertises
-`urgent_steer` at revision 10 or higher, it creates
+requests. While the live record names a claimed attempt of this seat in
+`queued_doorbell` and advertises `urgent_steer` at revision 10 or higher, it
+creates
 `urgent-steer/<generation>/<cohort>.json`. `cohort` hashes only the sorted
 urgent message IDs. The request has `protocol`, `op: "urgent_steer"`,
 `generation`, `doorbell_attempt`, `message_ids`, `created_at`, `held_reason`,
-and `bridge_revision: 10`. It contains no message body. A request and its
+and `bridge_revision: 10`. It contains no message body. `doorbell_attempt` is
+the queued attempt, which can belong to earlier mail: the bridge holds one
+doorbell and refuses the ask for later mail, so each later group of urgent mail
+in the same run is asked for against that attempt. A request and its
 result belong to one generation. The advertisement decides, not the seat's
 harness name, because a host application runs under its own name. A revision
 below 10 keeps the existing busy-doorbell behavior and the wake logs
@@ -793,8 +797,8 @@ The reference bridge advertises `urgent_steer: 10` in `bridge.liveness` when
 it may put its own lines into a running turn: always as the plain extension,
 and with a host's `deliver` only when the host sets `busyDoorbell` (see
 [Embedding](#embedding)). A host without that option does not advertise this
-capability and is not silently given a fallback. The bridge permits at most one
-active urgent call, and submits only the fixed text:
+capability and is not silently given a fallback. The bridge submits only the
+fixed text:
 
 ```text
 AMQ urgent mail arrived during this turn. Run `amq drain --for-turn` now and act on the urgent mail. Do not abandon or repeat the current task.
@@ -814,6 +818,14 @@ preempts current work, or grants task authority. Normal mail stays on the
 ordinary doorbell and ordinary `amq-remote` requests keep their final `busy`
 refusal.
 
+One line is open at a time, because the drain that answers it reads all unread
+mail. A line is open until the model step after its `message_start` ends
+(`turn_end`, except after a model error or an abort) or the run settles. Then
+the bridge serves the next request, still at that tool step: the largest group
+whose mail is all undrained (no `drained` receipt of this seat) and not all
+named by a line that already started. A request that fails this test gets no
+line; the wake asks again for the urgent mail that is still unread.
+
 Before calling pi, the bridge creates `<cohort>.result.json` with
 `submitted_at`, using create-new semantics. A synchronous throw without a
 result never sends; otherwise `sendMessage` returning without a
@@ -821,7 +833,7 @@ matching `message_start` is uncertain and is not retried. Only the
 `message_start` of a custom message with this `customType` and the same
 `cohort` and `generation` permits `<cohort>.observed.json` with `observed_at`. Return from the call alone is
 not evidence of session admission. When the run settles without that
-`message_start`, the call is no longer active, so the next cohort gets its own
+`message_start`, the line is no longer open, so the next cohort gets its own
 line. pi drops its queued lines on Esc, but keeps them across a manual
 `/compact`; a line that starts in a later run is still observed. Crash, timeout, unobserved delivery, or a
 session change leaves the durable request pending and does not justify a
@@ -1041,10 +1053,6 @@ custom messages (`role: "custom"`), never user messages, and the bridge writes
 no event for the host's request when one starts. The host must therefore end its
 own request when a custom `amq-doorbell` message starts: that turn can follow in
 the same pi run, also after a model error, and its answer belongs to the mail.
-
-One run gets one urgent line: while the first doorbell of the run is still
-queued, a second urgent mail waits until the run ends. This is the same in the
-plain extension.
 
 `registerAmqBridge` returns a handle whose `openDialog` lets the owner answer
 an extension's own prompt from Buzz; see

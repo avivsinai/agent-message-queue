@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -186,5 +187,60 @@ func TestWakePiBridgeUrgentSteerFromRealHeaders(t *testing.T) {
 	})
 	if strings.Count(logged, "urgent steer unavailable: bridge revision 9") != 1 {
 		t.Fatalf("old bridge diagnostic = %q", logged)
+	}
+}
+
+// Review of the busy host: pi holds one queued doorbell and refuses the ask
+// for later mail until the run ends. The urgent mail behind that refusal then
+// waited for the answer of the turn.
+func TestWakePiBridgeUrgentSteerUsesTheDoorbellThatPiAlreadyHolds(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		first, second   []string // unread mail at each doorbell ask
+		urgent          []string // urgent mail at the second ask
+		firstWasNoticed bool
+	}{
+		{name: "second urgent mail", first: []string{"u-1"}, second: []string{"u-2"}, urgent: []string{"u-2"}, firstWasNoticed: true},
+		{name: "urgent mail after normal mail", first: []string{"n-1"}, second: []string{"n-1", "u-1"}, urgent: []string{"u-1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newWakePiBridgeHarness(t)
+			h.capableBridge()
+			h.live.State = piBridgeLivenessLive
+			h.live.BridgeRevision = 13
+			h.live.UrgentSteer = 10
+			h.cfg.cohortIDs = tc.first
+			if tc.firstWasNoticed {
+				h.cfg.cohortUrgentIDs = tc.first
+			}
+			h.bridgeDecision = "claimed"
+			h.deliverPending()
+			h.presentViaBridge()
+			held := strings.TrimSuffix(h.publishedRequests()[0], ".json")
+			h.live.QueuedDoorbell = &wakePiBridgeQueuedDoorbell{Attempt: held, EnqueuedAt: h.now}
+
+			h.pending = wakeDoorbellTestFiles(t, "later.md")
+			h.cfg.cohortIDs, h.cfg.cohortUrgentIDs = tc.second, tc.urgent
+			h.bridgeDecision, h.bridgeReason = "refused", "doorbell already queued"
+			for range 2 {
+				h.advance(3 * time.Second)
+				h.deliver()
+				h.respond()
+			}
+			h.advance(3 * time.Second)
+			h.deliver()
+
+			data, err := os.ReadFile(filepath.Join(wakePiBridgeUrgentSteerDir(h.root, "codex", "gen-1"), wakePiBridgeUrgentCohort(tc.urgent)+".json"))
+			if err != nil {
+				t.Fatalf("no urgent line was asked for: %v", err)
+			}
+			var request wakePiBridgeUrgentSteerRequest
+			if err := json.Unmarshal(data, &request); err != nil || request.DoorbellAttempt != held || !slices.Equal(request.MessageIDs, tc.urgent) {
+				t.Fatalf("urgent steer request = %s (%v), want attempt %s for %v", data, err, held, tc.urgent)
+			}
+			if typed := h.typedChunks(); len(typed) != 0 {
+				t.Fatalf("the wake typed into pi: %q", typed)
+			}
+		})
 	}
 }
