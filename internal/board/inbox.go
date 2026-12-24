@@ -275,7 +275,8 @@ func PermissionLearningAnswerRefusal(message Message) string {
 func ownerItemForAsk(s Snapshot, threads map[[2]string][]string, a Ask, sessionPaths map[string]string, peers map[string]bool, baseRoot string, identities projectIdentityCache) OwnerItem {
 	message := s.messageEnvelope(a.Key)
 	it := OwnerItem{ruling: a.Ruling, ID: a.Key, Kind: a.Kind, Title: a.Subject, Summary: s.messageSummary(a.Key), From: participantLabel(a.From), pageFrom: ownerFromLabel(a.From), Since: a.Opened, teamSession: a.From.Session}
-	if a.Kind == format.KindQuestion {
+	// A review shows its whole request before Approve, as a question does.
+	if a.Kind == format.KindQuestion || a.Kind == format.KindReviewRequest {
 		root := sessionPaths[a.Owner.Session]
 		if root == "" && filepath.IsAbs(baseRoot) {
 			root = filepath.Join(baseRoot, a.Owner.Session)

@@ -84,24 +84,42 @@ func TestInboxQuestionShowsFullBodyAndBoundedThread(t *testing.T) {
 	}
 }
 
-// Question bodies have a hard display bound and never present the truncated
-// text as the complete message.
+// Question and review bodies have a hard display bound and never present the
+// truncated text as the complete message. A review card shows its whole
+// request and thread before Approve, as a question card does.
 func TestInboxQuestionCapsLongBodyWithTerminalFallback(t *testing.T) {
-	ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow)
-	ask.Body = strings.Repeat("q", 16<<10) + "cut-tail"
-	m := requestSnapshot(ask).Project(DefaultConfig(), requestNow, "test")
-	body := inboxQuestionBodyForTest(t, m.Inbox.Items[0])
-	if len(body.Body) != 16<<10 || !body.BodyCut || strings.Contains(body.Body, "cut-tail") {
-		t.Fatalf("body cap = %d bytes, cut = %t", len(body.Body), body.BodyCut)
-	}
-	var page strings.Builder
-	if err := WriteHTML(&page, m, ""); err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"<details class=\"question-body\"", "<summary>Read full question</summary>", `Message is longer than the board shows. <button type="button" class="linkish copy" data-command="`} {
-		if !strings.Contains(page.String(), want) {
-			t.Errorf("long-question page lacks %q", want)
-		}
+	for _, tc := range []struct{ kind, more string }{
+		{format.KindQuestion, "Read full question"},
+		{format.KindReviewRequest, "Read full request"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			ask := requestMessage("ask", tc.kind, "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
+			ask.Body = strings.Repeat("q", 16<<10) + "cut-tail"
+			s := requestSnapshot(ask)
+			note := requestMessage("note", "status", ask.Thread, "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Minute))
+			note.Body = "The diff is on the branch."
+			s.Messages[note.Key] = note
+			m := s.Project(DefaultConfig(), requestNow, "test")
+			if len(m.Inbox.Items) != 1 || m.Inbox.Items[0].Kind != tc.kind {
+				t.Fatalf("projected items = %+v", m.Inbox.Items)
+			}
+			body := inboxQuestionBodyForTest(t, m.Inbox.Items[0])
+			if len(body.Body) != 16<<10 || !body.BodyCut || strings.Contains(body.Body, "cut-tail") {
+				t.Fatalf("body cap = %d bytes, cut = %t", len(body.Body), body.BodyCut)
+			}
+			if len(body.Thread) != 2 || body.Thread[1].Body != note.Body {
+				t.Fatalf("thread = %+v, want the request and its note", body.Thread)
+			}
+			var page strings.Builder
+			if err := WriteHTML(&page, m, ""); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{"<details class=\"question-body\"", "<summary>" + tc.more + "</summary>", `Message is longer than the board shows. <button type="button" class="linkish copy" data-command="`, "The diff is on the branch."} {
+				if !strings.Contains(page.String(), want) {
+					t.Errorf("long %s page lacks %q", tc.kind, want)
+				}
+			}
+		})
 	}
 }
 
