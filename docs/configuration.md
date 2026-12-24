@@ -293,8 +293,8 @@ Lifecycle actions are retained by filename and message ID, and history
 cleanup's real prune accepts only its previewed evidence paths.
 
 At startup, `amq-board sync --watch` sets the Go garbage collector percentage
-to 50, which bounds unused heap at about half of the live heap. Set `GOGC` in
-the watch process environment to choose a different percentage. To add a soft
+to 35, which bounds unused heap at about a third of the live heap. Set `GOGC`
+in the watch process environment to choose a different percentage. To add a soft
 memory limit, set `GOMEMLIMIT` there. The runtime can exceed a soft limit to
 make progress on large inputs, and a limit near the live heap uses much more
 CPU.

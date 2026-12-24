@@ -141,7 +141,7 @@ var errBoardWatcherRunning = errors.New("another board watcher runs on this boar
 // watchGCPercent bounds the dead heap of a long-running watch in proportion to
 // its live heap. A fixed limit near the live heap makes the collector run all
 // the time.
-const watchGCPercent = 50
+const watchGCPercent = 35
 
 func runSync(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
