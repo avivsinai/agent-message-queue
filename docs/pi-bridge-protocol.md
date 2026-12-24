@@ -73,10 +73,9 @@ these heartbeats, at least a heartbeat apart, saw it older than
 `OWNER_STALE_MS` and unchanged, so an owner that resumes from sleep refreshes
 it first. A stalled owner keeps the mailbox until then. A record that an
 earlier image of the same process wrote has no owner left: it is taken at the
-next heartbeat, without a notice (see
-[Restart in place](#restart-in-place)). Only the owner writes
-liveness, including `live: false` on shutdown. Only the owner opens the wake
-dialog marker or a Buzz dialog for the mailbox. A pi always closes a marker
+next heartbeat, without a notice (see [Restart in place](#restart-in-place)).
+Only the owner writes liveness, including `live: false` on shutdown. Only the
+owner opens the wake dialog marker or a Buzz dialog for the mailbox. A pi always closes a marker
 or dialog it opened itself, at prompt end and at every session boundary,
 even after it stopped serving, so it never holds the owner's doorbell; only
 the owner closes a marker it did not open.
@@ -668,11 +667,12 @@ fixed doorbell line once as the operator signal.
   `amq doctor --ops` expose generation-bound `doorbell_delivery` evidence
   separately from uncertain holds: `queued` (`queued behind current turn`)
   only with direct queue evidence (`queued_doorbell` in `bridge.liveness`,
-  published only after a busy `sendMessage` enqueue succeeds and carrying
-  `enqueued_at`; a freshly reaffirmed `queued_doorbell` also keeps the queued
-  attempt alive across long turns past the 10-minute unconfirmed-claim ask
-  hold), `claimed` (`claimed, start unobserved`, dated by `oldest_unread`)
-  for weaker unconfirmed claims without matching `queued_doorbell` (including
+  published only after a busy `sendMessage` enqueue succeeds, or when a model
+  message starts before the claimed doorbell; `enqueued_at` is the time of that
+  enqueue, or in the second case the time of the claim; a freshly reaffirmed
+  `queued_doorbell` also keeps the queued attempt alive across long turns past
+  the 10-minute unconfirmed-claim ask hold), `claimed` (`claimed, start
+  unobserved`, dated by `oldest_unread`) for weaker unconfirmed claims without matching `queued_doorbell` (including
   idle submissions before `message_start` and older bridges), and
   `turn_running` (`doorbell turn running`) while a matching
   `doorbell/<attempt>.turn.json` attestation is running. Its age comes from the acceptance time (`started`)
@@ -829,11 +829,12 @@ A request says that its messages are urgent. At each such step, while pi holds
 a queued doorbell, the bridge takes the message IDs of all valid requests of its
 generation. It removes the IDs that a line which started already announced, and
 the IDs that this seat drained (a `drained` receipt exists). If at least one ID
-is left, it sends one line, because the drain that answers a line reads all
-unread mail. The line carries the cohort of the request that names the most of
-these IDs, and its start announces all of them. While no doorbell is queued
-there is no line: a run that the doorbell started already has its instruction to
-drain, and after Esc or `/compact` the wake first asks for a new doorbell.
+is left, it sends one line for all of them: the drain that answers a line takes
+urgent mail first, at most 20 messages, and reports what is left. The line
+carries the cohort of the request that names the most of these IDs, and its
+start announces all of them. While no doorbell is queued there is no line: a run
+that the doorbell started already has its instruction to drain, and after Esc or
+`/compact` the wake first asks for a new doorbell.
 
 When a person's steering message is queued first, pi can start the line one step
 later. Until it starts, the bridge sends no other line; when a tool drains the

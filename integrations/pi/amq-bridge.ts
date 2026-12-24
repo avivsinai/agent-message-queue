@@ -238,7 +238,9 @@ type Bridge = {
 	// started, "" for none. sent maps the cohort of each line handed to pi to
 	// the message ids that the line announces. done holds the message ids that
 	// need no line: a line for them started, or this seat drained them.
-	urgentSteer: { waiting: string; sent: Map<string, string[]>; done: Set<string> };
+	// finished holds the cohorts whose message ids are all done; their request
+	// files are not read again.
+	urgentSteer: { waiting: string; sent: Map<string, string[]>; done: Set<string>; finished: Set<string> };
 
 	// doorbell is the state of the wake doorbell exchange: claimed holds each
 	// claimed attempt awaiting its matching message_start, queued names the
@@ -1518,7 +1520,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		revisionNoticeShown: false,
 		openPrompts: () => 0,
 		gateDialogs: new Set(),
-		urgentSteer: { waiting: "", sent: new Map(), done: new Set() },
+		urgentSteer: { waiting: "", sent: new Map(), done: new Set(), finished: new Set() },
 
 		doorbell: { claimed: new Map(), queued: null, done: new Set(), turn: "", agentEnded: false },
 		sessionId: sessionIdOf(ctx),
@@ -1904,10 +1906,11 @@ function runActive(b: Bridge): boolean {
 // touches ordinary request state. It runs at the end of a model step: without
 // an active run pi would store the line without a model call. Each request of
 // this generation says that its messages are urgent, whichever doorbell it
-// names. One line answers all of them, because the drain that follows it reads
-// all unread mail. A line that pi dropped announced nothing, so its mail gets
-// another one. pi holds one line at a time; a person's steering message can
-// keep that line waiting for one more step.
+// names. One line answers all of them: the drain that follows it takes urgent
+// mail first, at most 20 messages, and reports what is left. A line that pi
+// dropped announced nothing, so its mail gets another one. pi holds one line at
+// a time; a person's steering message can keep that line waiting for one more
+// step.
 function scanUrgentSteer(pi: ExtensionAPI, b: Bridge): void {
 	if (!b.ready || !b.doorbell.queued?.enqueued || b.urgentSteer.waiting || !ownsWakeLines(b)) return;
 	const dir = path.join(b.dir, "urgent-steer", b.generation);
@@ -1917,7 +1920,7 @@ function scanUrgentSteer(pi: ExtensionAPI, b: Bridge): void {
 	} catch {
 		return;
 	}
-	const { done } = b.urgentSteer;
+	const { done, finished } = b.urgentSteer;
 	const unread = new Set<string>();
 	// The line carries the cohort of the request that names the most of the mail.
 	let cohort = "";
@@ -1925,14 +1928,14 @@ function scanUrgentSteer(pi: ExtensionAPI, b: Bridge): void {
 	for (const name of names.sort()) {
 		if (!name.endsWith(".json") || name.endsWith(".result.json") || name.endsWith(".observed.json")) continue;
 		const candidate = name.slice(0, -5);
-		if (!URGENT_STEER_COHORT.test(candidate)) continue;
-		let rec: Record<string, unknown>;
+		if (!URGENT_STEER_COHORT.test(candidate) || finished.has(candidate)) continue;
+		let rec: Record<string, unknown> | null;
 		try {
 			rec = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
 		} catch {
 			continue;
 		}
-		if (rec.protocol !== PROTOCOL || rec.op !== "urgent_steer" || rec.generation !== b.generation || typeof rec.doorbell_attempt !== "string" || !DOORBELL_ATTEMPT.test(rec.doorbell_attempt) || rec.bridge_revision !== URGENT_STEER_REVISION) continue;
+		if (rec?.protocol !== PROTOCOL || rec.op !== "urgent_steer" || rec.generation !== b.generation || typeof rec.doorbell_attempt !== "string" || !DOORBELL_ATTEMPT.test(rec.doorbell_attempt) || rec.bridge_revision !== URGENT_STEER_REVISION) continue;
 		if (!Array.isArray(rec.message_ids) || !rec.message_ids.every((id) => typeof id === "string" && id.length > 0 && id.length <= 255)) continue;
 		let count = 0;
 		for (const id of rec.message_ids as string[]) {
@@ -1941,6 +1944,7 @@ function scanUrgentSteer(pi: ExtensionAPI, b: Bridge): void {
 			unread.add(id);
 			count++;
 		}
+		if (count === 0) finished.add(candidate);
 		if (count > most) [cohort, most] = [candidate, count];
 	}
 	if (!cohort || !publishUrgentSteerSubmitted(dir, cohort, b.generation)) return;

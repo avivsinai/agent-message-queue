@@ -3630,6 +3630,10 @@ test("urgent mail gets its line where the step ends, and none when it is drained
 		doorbell(h, "doorbell-1", { bridge_revision: 9 });
 		await h.waitFor(() => h.customSent.length === 1);
 
+		// Review of the urgent request scan: a file with the body null threw and
+		// stopped every urgent line of the generation.
+		fs.mkdirSync(path.join(h.dir, "urgent-steer", generation), { recursive: true });
+		fs.writeFileSync(path.join(h.dir, "urgent-steer", generation, "0000000000000000.json"), "null");
 		ask("1111111111111111", "u-1");
 		await new Promise((resolve) => setTimeout(resolve, 300));
 		assert.deepEqual(steers(), [], "the tool still runs and can drain the mail");
@@ -3663,6 +3667,35 @@ test("urgent mail gets its line where the step ends, and none when it is drained
 		await endStep(h);
 		assert.deepEqual(steers(), [both, later]);
 	} finally {
+		await h.done();
+	}
+});
+
+// Review of the urgent request scan: every tool step read the finished requests
+// of a long session again.
+test("a finished urgent request is not read again at the next step", async () => {
+	const h = harness();
+	await h.start();
+	const realRead = nodeFs.readFileSync;
+	let reads = 0;
+	try {
+		await startRun(h);
+		doorbell(h, "doorbell-1", { bridge_revision: 9 });
+		await h.waitFor(() => h.customSent.length === 1);
+		const dir = publishUrgentSteer(h, "1111111111111111", h.generation(), "doorbell-1", ["u-1"]);
+		drainMail(h, "u-1");
+		nodeFs.readFileSync = ((file: fs.PathOrFileDescriptor, ...args: unknown[]) => {
+			if (file === path.join(dir, "1111111111111111.json")) reads++;
+			return (realRead as (...args: unknown[]) => unknown)(file, ...args);
+		}) as typeof nodeFs.readFileSync;
+		syncBuiltinESMExports();
+		await endStep(h);
+		await endStep(h);
+		assert.equal(reads, 1);
+		assert.deepEqual(urgentLines(h), []);
+	} finally {
+		nodeFs.readFileSync = realRead;
+		syncBuiltinESMExports();
 		await h.done();
 	}
 });
