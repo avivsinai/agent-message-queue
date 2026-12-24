@@ -22,6 +22,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/wakelock"
 	"golang.org/x/sys/unix"
 )
 
@@ -56,7 +57,7 @@ const wakeControlHealthTimeout = time.Second
 func wakeControlSocketPath(root, me, generation string) string {
 	root = canonicalWakeRoot(root)
 	sum := sha256.Sum256([]byte(root + "\x00" + me + "\x00" + generation))
-	return filepath.Join(fsq.AgentBase(root, me), ".w."+hex.EncodeToString(sum[:8]))
+	return filepath.Join(fsq.AgentBase(root, me), wakelock.ControlSocketPrefix+hex.EncodeToString(sum[:8]))
 }
 
 const wakeControlInjectViaACKMaxBytes = 256

@@ -13,10 +13,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/wakelock"
 	"golang.org/x/sys/unix"
 )
 
-const wakeQuarantineTimestampLayout = "20060102T150405.000000000Z"
+const wakeQuarantineTimestampLayout = wakelock.QuarantineTimestampLayout
 
 const wakeMalformedLockQuarantineAge = 2 * time.Second
 
@@ -48,16 +49,9 @@ var beforeWakeQuarantineCleanupRevalidation = func(wakeQuarantineCleanupCandidat
 
 func parseWakeQuarantineName(name string) (time.Time, bool) {
 	for _, source := range []string{wakeLockFileName, wakeTargetFileName, wakeRestartFileName} {
-		prefix := source + ".quarantined."
-		if !strings.HasPrefix(name, prefix) {
-			continue
+		if quarantined, ok := wakelock.ParseQuarantineName(source, name); ok {
+			return quarantined, true
 		}
-		rawTimestamp := strings.TrimPrefix(name, prefix)
-		quarantined, err := time.Parse(wakeQuarantineTimestampLayout, rawTimestamp)
-		if err != nil || quarantined.Format(wakeQuarantineTimestampLayout) != rawTimestamp {
-			return time.Time{}, false
-		}
-		return quarantined, true
 	}
 	return time.Time{}, false
 }
@@ -477,7 +471,7 @@ func wakeQuarantineName(source string, now time.Time) (string, error) {
 	if source != wakeLockFileName && source != wakeTargetFileName && source != wakeRestartFileName {
 		return "", fmt.Errorf("unsupported wake quarantine source %q", source)
 	}
-	return source + ".quarantined." + now.UTC().Format(wakeQuarantineTimestampLayout), nil
+	return wakelock.QuarantineName(source, now), nil
 }
 
 func readWakeQuarantineSnapshotAt(
