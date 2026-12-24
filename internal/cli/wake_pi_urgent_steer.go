@@ -1,11 +1,13 @@
 package cli
 
-// The wake publishes at most one fixed urgent steer for a generation after
-// pi accepts its followUp doorbell. The live bridge's urgent_steer decides
-// whether it may, not the seat's harness name: a host application that embeds
-// pi runs under its own name. The bridge owns delivery and evidence;
-// this path never inspects message bodies, aborts work, or retries an
-// uncertain delivery. Normal mail remains on the ordinary wake path.
+// The wake asks for at most one fixed urgent steer for each group of unread
+// urgent mail, while pi holds a claimed followUp doorbell of this seat. That
+// doorbell can belong to earlier mail: the bridge holds one, and refuses the
+// ask for later mail until it starts. The live bridge's urgent_steer decides
+// whether the wake may ask, not the seat's harness name: a host application
+// that embeds pi runs under its own name. The bridge owns delivery and
+// evidence; this path never inspects message bodies, aborts work, or retries
+// an uncertain delivery. Normal mail remains on the ordinary wake path.
 
 import (
 	"crypto/sha256"
@@ -13,7 +15,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -105,21 +106,20 @@ func (cfg *wakeConfig) maybePublishPiUrgentSteer(bridge wakePiBridgeDoorbellResu
 		cfg.piBridgeUrgentHoldOnce = true
 		_ = writeWakeDiagnostic(cfg, "amq wake: urgent steer unavailable: bridge revision %d\n", live.BridgeRevision)
 	}
-	if bridge.outcome != wakePiBridgePresented || bridge.attemptID == "" || !facts.OwnerBound || live.State != piBridgeLivenessLive || live.Generation == "" ||
+	if !facts.OwnerBound || live.State != piBridgeLivenessLive || live.Generation == "" ||
 		facts.ProcessStatus != piBridgeProcessAlive || facts.OwnerProofErr != nil {
 		return
 	}
-	if live.QueuedDoorbell == nil || live.QueuedDoorbell.Attempt != bridge.attemptID || live.UrgentSteer < wakePiBridgeUrgentSteerRevision {
+	if live.QueuedDoorbell == nil || live.UrgentSteer < wakePiBridgeUrgentSteerRevision {
 		return
 	}
 	// Reuse the pure claim decision without executing its one-shot cadence.
 	// Fresh process/owner proof and an unfinished current claim remain
 	// mandatory; an already presented claim must not become a BusyHold here.
-	doorbellDir := filepath.Join(fsq.AgentBase(cfg.root, cfg.me), "extensions", "pi-bridge", "doorbell")
-	claim := facts.CohortAsk
-	claimIDs, claimIDsErr := readWakePiBridgeCohort(doorbellDir, bridge.attemptID)
-	if claim == nil || claim.HasResult || claim.AttemptID != bridge.attemptID || claimIDsErr != nil || !slices.Equal(claimIDs, ids) ||
-		claim.Decision != "claimed" || claim.Req.Generation != live.Generation || claim.Req.PID != live.PID ||
+	attempt := live.QueuedDoorbell.Attempt
+	claim := readPiBridgeAskSnapshot(filepath.Join(fsq.AgentBase(cfg.root, cfg.me), "extensions", "pi-bridge", "doorbell"), attempt, now)
+	facts.CohortAsk = claim
+	if claim.HasResult || claim.Decision != "claimed" || claim.Req.Generation != live.Generation || claim.Req.PID != live.PID ||
 		decidePiBridge(facts).action != piBridgeActionPresentClaim {
 		return
 	}
@@ -128,7 +128,7 @@ func (cfg *wakeConfig) maybePublishPiUrgentSteer(bridge wakePiBridgeDoorbellResu
 	}
 	req := wakePiBridgeUrgentSteerRequest{
 		Protocol: wakePiBridgeProtocol, Op: "urgent_steer", Generation: live.Generation,
-		DoorbellAttempt: bridge.attemptID, MessageIDs: cfg.cohortUrgentIDs,
+		DoorbellAttempt: attempt, MessageIDs: cfg.cohortUrgentIDs,
 		CreatedAt: now.UTC().Format(time.RFC3339Nano), HeldReason: "pi urgent steer outcome pending; manual amq drain remains available",
 		BridgeRevision: wakePiBridgeUrgentSteerRevision,
 	}
