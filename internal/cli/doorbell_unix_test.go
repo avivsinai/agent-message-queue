@@ -246,6 +246,12 @@ func TestManagedSeatProcessGone(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			root := secureTempDirForTest(t)
 			pinned := openDoorbellTestRoot(t, root)
+			if err := fsq.EnsureAgentDirs(root, "coder"); err != nil {
+				t.Fatal(err)
+			}
+			if err := config.WriteConfig(filepath.Join(root, "meta", "config.json"), config.Config{Version: 1, Agents: []string{"coder"}}, true); err != nil {
+				t.Fatal(err)
+			}
 			ticket := doorbellTicketForTest(t, root, self)
 			if tc.newTicket != nil {
 				ticket = tc.newTicket(t, root, self)
@@ -291,7 +297,7 @@ func TestManagedSeatProcessGone(t *testing.T) {
 			if tc.afterWrite != nil {
 				tc.afterWrite(t, pinned, ticket)
 			}
-			got := inspectManagedSeatDoorbell(pinned, "coder")
+			got := doctorManagedDoorbellForTest(t, root)
 			if tc.wantNil {
 				if got != nil {
 					t.Fatalf("doorbell = %+v, want no current managed doorbell", got)
@@ -322,6 +328,24 @@ func TestManagedSeatProcessGone(t *testing.T) {
 			}
 		})
 	}
+}
+
+func doctorManagedDoorbellForTest(t *testing.T, root string) *managedDoorbell {
+	t.Helper()
+	stdout, _, err := captureEnvOutput(t, func() error {
+		return runDoctor([]string{"--root", root, "--ops", "--json"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded doctorResult
+	if err := json.Unmarshal([]byte(stdout), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Ops == nil || len(decoded.Ops.Agents) != 1 {
+		t.Fatalf("doctor ops agents = %+v, want only coder", decoded.Ops)
+	}
+	return decoded.Ops.Agents[0].Doorbell
 }
 
 func openDoorbellTestRoot(t *testing.T, root string) *fsq.DeliveryRoot {
