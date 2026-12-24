@@ -61,7 +61,7 @@ func TestRemoteWriterAtFirstFence(t *testing.T) {
 				childName = "exe"
 			}
 			// Linux reports the supervised /proc/self/exe child as "exe".
-			listing := fmt.Sprintf("%d Sun Dec 13 12:00:00 2026 amq-remote /bin/amq-remote up --root %s\n%d Sun Dec 13 12:00:01 2026 %s /bin/amq-remote serve --root %s --me remote\n", os.Getpid()+1, root, os.Getpid(), childName, root)
+			listing := fmt.Sprintf("%d S Sun Dec 13 12:00:00 2026 amq-remote /bin/amq-remote up --root %s\n%d S Sun Dec 13 12:00:01 2026 %s /bin/amq-remote serve --root %s --me remote\n", os.Getpid()+1, root, os.Getpid(), childName, root)
 			pair, err := parseProcessList([]byte(listing))
 			if err != nil || len(pair) != 2 {
 				t.Fatalf("pair: %v, %v", pair, err)
