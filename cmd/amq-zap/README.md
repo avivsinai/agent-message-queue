@@ -1059,8 +1059,8 @@ peer can change unless the last completed transfer was with another host. A
 different name, root or control directory is refused, and the refusal names the
 difference. If the control directory is lost, `slot add` creates nothing: put
 the directory back from a copy, then run it again. A removed queue keeps its
-name, so two queues with the same name cannot be registered on one host at the
-same time. Slot commands are supported on macOS and Linux.
+name. If another queue takes that name, remove the slot of that queue first.
+Slot commands are supported on macOS and Linux.
 
 ## Artifact
 

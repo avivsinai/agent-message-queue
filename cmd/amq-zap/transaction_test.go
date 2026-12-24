@@ -128,10 +128,13 @@ func TestZapSlotInterruptedPublicationRetriesThroughCLI(t *testing.T) {
 }
 
 func TestRecoverActivatesGrantedDestination(t *testing.T) {
-	dir := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	mustOK(t, err)
+	local := strings.Repeat("a", 32)
 	root, control := filepath.Join(dir, "queue"), filepath.Join(dir, "control")
 	mustOK(t, fsq.EnsureRootDirs(root))
-	mustOK(t, zapgate.SlotAdd(root, control, "demo-recover", "local"))
+	mustOK(t, zapgate.SlotAdd(root, control, "demo-recover", local))
 	tx := strings.Repeat("1", 32)
 	kept := filepath.Join(root, "agents", "a", "inbox", "new")
 	mustOK(t, os.MkdirAll(kept, 0700))
@@ -148,7 +151,7 @@ func TestRecoverActivatesGrantedDestination(t *testing.T) {
 	mustOK(t, err)
 	mustOK(t, os.MkdirAll(filepath.Join(control, "plans"), 0700))
 	mustOK(t, os.WriteFile(filepath.Join(control, "plans", tx+".json"), raw, 0600))
-	begin := zaptx.Begin{Env: "demo-recover", Role: zaptx.Destination, SrcSlot: "remote", DstSlot: "local", Peer: "peer", Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: strings.Repeat("2", 32)}
+	begin := zaptx.Begin{Env: "demo-recover", Role: zaptx.Destination, SrcSlot: "remote", DstSlot: local, Peer: "peer", Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: strings.Repeat("2", 32)}
 	hello := zaptx.Hello{Proto: 1, Tx: tx, Env: begin.Env, Role: zaptx.Source, SrcSlot: begin.SrcSlot, DstSlot: begin.DstSlot, Epoch: 1, Predecessor: begin.Predecessor, Nonce: begin.Nonce}
 	mustOK(t, zaptx.Start(root, begin.Peer, hello, func(*fsq.DeliveryRoot) (zaptx.Slot, zaptx.History, error) {
 		return zaptx.Slot{Env: begin.Env, Local: begin.DstSlot, Remote: begin.SrcSlot, Role: zaptx.Destination, Peer: begin.Peer}, zaptx.History{GrantHash: begin.Predecessor}, nil
@@ -175,6 +178,17 @@ func TestRecoverActivatesGrantedDestination(t *testing.T) {
 	mustOK(t, err)
 	if view.Phase != "active" || gate.State != zapgate.StateOpen {
 		t.Fatalf("recover: phase=%s gate=%s output=%s", view.Phase, gate.State, printed)
+	}
+	// Regression from the review of agent-message-queue-xn04: the refusal told
+	// the user to remove the slot and add it with a peer that slot add refuses.
+	token, err := fsq.StableTreeIdentity(root)
+	mustOK(t, err)
+	s := zapslot.Slot{Version: 1, Env: begin.Env, Root: root, RootIdentity: token, Workspace: dir, Control: control,
+		PeerHostID: begin.Peer, Incarnation: local, Created: time.Now().UTC()}
+	mustOK(t, zapslot.Add(s))
+	s.PeerHostID = "elsewhere"
+	if err := zapslot.Add(s); !errors.Is(err, zapslot.ErrExists) || !strings.Contains(err.Error(), "the peer stays peer") || strings.Contains(err.Error(), "elsewhere") {
+		t.Fatalf("add with another peer after a transfer: %v", err)
 	}
 }
 

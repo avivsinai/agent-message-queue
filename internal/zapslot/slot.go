@@ -309,9 +309,17 @@ func nameHolder(env string, entry indexEntry) (held Slot, owner, free string) {
 }
 
 // boundStep names the step for a queue that has a binding. The binding stays
-// after Remove, so only its name and its control folder register the queue.
+// after Remove, so only its name and its control folder register the queue. A
+// completed transfer fixes the peer in the same way.
 func boundStep(s Slot, m zapgate.Marker) string {
 	s.Root, s.Env, s.Control = m.RootPath, m.Env, m.Control
+	if g, current, err := zapgate.Status(m.RootPath); err == nil {
+		history, err := zaptx.Observe(current, g)
+		if err == nil && history.LastPeer != "" && history.LastPeer != s.PeerHostID {
+			s.PeerHostID = history.LastPeer
+			return fmt.Sprintf("the peer stays %s, because the queue moved with that host; %s", s.PeerHostID, boundStep(s, m))
+		}
+	}
 	control, add := hookfile.ShellQuote(m.Control), "run "+addCommand(s)
 	if _, err := os.Lstat(filepath.Join(m.Control, zapgate.GateName)); errors.Is(err, os.ErrNotExist) {
 		state := "is missing"
