@@ -349,3 +349,139 @@ func TestNotValidSentenceIsOneLineOnBothFaces(t *testing.T) {
 		t.Errorf("text still prefixes the sentence:\n%s", text.String())
 	}
 }
+
+// An overrule request may carry a well-formed action id, so the board can
+// tell a retry from a second overrule. A malformed id or a field that
+// belongs to another action is refused.
+func TestOverruleRequestTakesAnOptionalActionID(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{"action":"overrule","item":"s1#rec","option":"One retry"}`:                                                     true,
+		`{"action":"overrule","action_id":"A-01234567-abcdef012345","item":"s1#rec","option":"One retry"}`:               true,
+		`{"action":"overrule","action_id":"A-0123","item":"s1#rec","option":"One retry"}`:                                false,
+		`{"action":"overrule","action_id":"A-01234567-abcdef012345","item":"s1#rec","option":"One retry","kind":"todo"}`: false,
+		`{"action":"overrule","action_id":"A-01234567-abcdef012345","item":"s1#rec","text":"One retry"}`:                 false,
+	} {
+		if q, ok := decodeAnswer([]byte(body)); ok != want || ok && q.Action != "overrule" {
+			t.Errorf("decode %s = %t, want %t", body, ok, want)
+		}
+	}
+}
+
+// A manual Update that replaces the Inbox while an overrule is sending keeps
+// the new row busy: a second click sends nothing. When the send ends
+// unconfirmed, a retry posts the same action id, so the board can replay it
+// and never send a second overrule.
+func TestOverruleSendSurvivesALiveUpdateAndRetriesWithTheSameID(t *testing.T) {
+	record := recordEnvelope(requestMessage("rec", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-2*time.Hour)))
+	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Three retries"},{"label":"One retry"}],"recommended":"Three retries","blocking":false,"decided":"Three retries","door":"two-way"}}`), &record.Context); err != nil {
+		t.Fatal(err)
+	}
+	m := requestSnapshot(record).Project(DefaultConfig(), requestNow, "test")
+	if len(m.Inbox.Decided) != 1 || len(m.Inbox.Decided[0].Overrule) != 1 {
+		t.Fatalf("decided = %+v, want one record with an overrule", m.Inbox.Decided)
+	}
+	// The publisher stamps the times the page judges freshness from.
+	m.Generation, m.GeneratedAt, m.PublishedAt = 1, requestNow, requestNow
+	var first, second strings.Builder
+	if err := writeLiveHTML(&first, m, "live-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	m.Generation++
+	if err := writeLiveHTML(&second, m, "live-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	pane, err := PaneJSON(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := json.Marshal(second.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runServedPage(t, first.String(), `
+  const nextPage = `+string(next)+`, nextPane = `+string(pane)+`;
+  const actions = [];
+  let answer = null;
+  context.DOMParser = function () { this.parseFromString = source => parse(source); };
+  context.fetch = (url, options) => {
+    if (url === "pane.json") return Promise.resolve({ok: true, status: 200, json: async () => nextPane});
+    if (url === "") return Promise.resolve({ok: true, status: 200, text: async () => nextPage});
+    actions.push(JSON.parse(options.body));
+    return new Promise(resolve => { answer = (status, body) => resolve({ok: status < 300, status, json: async () => body}); });
+  };
+  const row = () => document.querySelector("[data-overrule]");
+  const option = () => row().querySelector("[data-overrule-option]");
+  const before = row();
+  fire("click", option());
+  await settle();
+  assert.strictEqual(actions.length, 1, "the overrule was not posted");
+  const id = actions[0].action_id;
+  assert.ok(/^A-[0-9a-f]{8}-[0-9a-f]{12}$/.test(id), "the overrule carries no action id: " + JSON.stringify(actions[0]));
+  assert.strictEqual(row().dataset.delivery, "sending");
+
+  // A manual Update replaces the row while the send runs.
+  fire("click", document.querySelector("[data-retry]"));
+  for (let i = 0; i < 10; i++) await settle();
+  assert.notStrictEqual(row(), before, "the Update did not replace the row");
+  assert.strictEqual(row().dataset.delivery, "sending", "the replaced row lost its sending state");
+  assert.ok(option().disabled, "the replaced row's overrule is clickable during the send");
+  fire("click", option());
+  await settle();
+  assert.strictEqual(actions.length, 1, "a second overrule was posted during the send");
+
+  // The send ends unconfirmed; the reply reaches the row on the page now.
+  answer(502, {indeterminate: true});
+  await settle(); await settle();
+  assert.strictEqual(row().dataset.delivery, "unconfirmed", "the unconfirmed reply did not reach the replaced row");
+  assert.ok(!row().querySelector(".check-thread").hidden, "the thread check is hidden");
+  assert.ok(!option().disabled, "an unconfirmed overrule cannot be tried again");
+  fire("click", option());
+  await settle();
+  assert.strictEqual(actions.length, 2, "the retry was not posted");
+  assert.strictEqual(actions[1].action_id, id, "the retry did not reuse the action id");
+  answer(200, {id: "todo-1", recipient: "lead", action_id: id, replayed: true});
+  await settle(); await settle();
+  assert.strictEqual(row().dataset.delivery, "sent");
+  assert.ok(row().querySelector(".overrule-details").hidden, "a sent overrule still offers its options");
+`)
+}
+
+// A refused overrule sent nothing, so a retry is a new overrule: it posts a
+// new action id and the page shows the refusal reason.
+func TestOverruleRetryAfterARefusalPostsANewID(t *testing.T) {
+	record := recordEnvelope(requestMessage("rec", "decision", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-2*time.Hour)))
+	if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Three retries"},{"label":"One retry"}],"recommended":"Three retries","blocking":false,"decided":"Three retries","door":"two-way"}}`), &record.Context); err != nil {
+		t.Fatal(err)
+	}
+	m := requestSnapshot(record).Project(DefaultConfig(), requestNow, "test")
+	if len(m.Inbox.Decided) != 1 || len(m.Inbox.Decided[0].Overrule) != 1 {
+		t.Fatalf("decided = %+v, want one record with an overrule", m.Inbox.Decided)
+	}
+	m.Generation, m.GeneratedAt, m.PublishedAt = 1, requestNow, requestNow
+	var page strings.Builder
+	if err := writeLiveHTML(&page, m, "live-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	runServedPage(t, page.String(), `
+  const actions = [];
+  let answer = null;
+  context.fetch = (url, options) => {
+    actions.push(JSON.parse(options.body));
+    return new Promise(resolve => { answer = (status, body) => resolve({ok: status < 300, status, json: async () => body}); });
+  };
+  const row = () => document.querySelector("[data-overrule]");
+  const option = () => row().querySelector("[data-overrule-option]");
+  fire("click", option());
+  await settle();
+  assert.strictEqual(actions.length, 1, "the overrule was not posted");
+  answer(409, {action_id: actions[0].action_id, reason: "the board could not save the overrule; try again"});
+  await settle(); await settle();
+  assert.ok(row().textContent.includes("Not sent: the board could not save the overrule; try again."), "the refusal is not shown: " + row().textContent);
+  assert.ok(!option().disabled, "a refused overrule cannot be tried again");
+  fire("click", option());
+  await settle();
+  assert.strictEqual(actions.length, 2, "the retry was not posted");
+  assert.ok(/^A-[0-9a-f]{8}-[0-9a-f]{12}$/.test(actions[1].action_id), "the retry carries no action id: " + JSON.stringify(actions[1]));
+  assert.notStrictEqual(actions[1].action_id, actions[0].action_id, "the retry after a refusal reused the refused action id");
+`)
+}

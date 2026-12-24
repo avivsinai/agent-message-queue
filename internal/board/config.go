@@ -197,6 +197,23 @@ func readRawConfig(path string, warn func(string, ...any)) (rawConfig, bool) {
 		raw.ReadFailed = true
 		return raw, false
 	}
+	return decodeRawConfig(path, data, warn)
+}
+
+// ConfigWarnings returns the warnings LoadConfig(path, "") gives when the
+// file at path holds data.
+func ConfigWarnings(path string, data []byte) []string {
+	var warnings []string
+	warn := func(format string, args ...any) { warnings = append(warnings, fmt.Sprintf(format, args...)) }
+	if raw, ok := decodeRawConfig(path, data, warn); ok {
+		cfg := DefaultFileConfig()
+		applyUser(&cfg, raw, path, warn)
+	}
+	return warnings
+}
+
+func decodeRawConfig(path string, data []byte, warn func(string, ...any)) (rawConfig, bool) {
+	var raw rawConfig
 	// Decode the file as one object per key, then re-decode each known key
 	// into its expected type so one malformed key does not discard every
 	// valid one. An unknown key is ignored exactly as the typed decoder
@@ -208,7 +225,9 @@ func readRawConfig(path string, warn func(string, ...any)) (rawConfig, bool) {
 		raw.ReadFailed = true
 		return raw, false
 	}
-	migrateRetiredPageFields(fields)
+	// The pages list stays as written: applyShared maps it, so a warning or
+	// an error names the user's own entries.
+	migrateRetiredLandingField(fields)
 	decode := func(key string, dst any) {
 		rawValue, present := fields[key]
 		if !present {
@@ -416,6 +435,12 @@ func applyProject(cfg *FileConfig, raw rawConfig, path string, warn func(string,
 
 // applyShared applies the keys both files may set.
 func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, ...any)) {
+	var droppedPages []string
+	if raw.Pages != nil && validatePages(*raw.Pages) == nil {
+		var pages []string
+		pages, droppedPages = pageSelection(*raw.Pages)
+		raw.Pages = &pages
+	}
 	landingFitsPages := false
 	if raw.Pages != nil && raw.LandingView != nil {
 		landingFitsPages = validateLandingView(*raw.Pages, *raw.LandingView) == nil
@@ -428,6 +453,9 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 		if err != nil {
 			warn("%s: key %q: %v; this key ignored", path, "pages", err)
 		} else {
+			if len(droppedPages) > 0 {
+				warn("%s: key %q: %s have no HTML page; dropped", path, "pages", strings.Join(droppedPages, ", "))
+			}
 			cfg.Board.Pages = append([]string(nil), (*raw.Pages)...)
 		}
 	}
@@ -560,11 +588,15 @@ func marshalRawConfigObject(fields map[string]json.RawMessage) []byte {
 	return append(out, '}')
 }
 
+// migrateRetiredPageFields maps retired IDs only: a pages entry with no HTML
+// page stays in the owner's file, and the reader drops it with a warning. A
+// pages list the reader refuses, such as one that repeats a view, stays as
+// written, so the migration never turns a refused list into an accepted one.
 func migrateRetiredPageFields(fields map[string]json.RawMessage) bool {
 	changed := false
 	if value, ok := fields["pages"]; ok {
 		var pages []string
-		if err := json.Unmarshal(value, &pages); err == nil && pages != nil {
+		if err := json.Unmarshal(value, &pages); err == nil && pages != nil && validatePages(pages) == nil {
 			var migrated bool
 			pages, migrated = migrateRetiredPages(pages)
 			if migrated {
@@ -574,19 +606,25 @@ func migrateRetiredPageFields(fields map[string]json.RawMessage) bool {
 			}
 		}
 	}
-	if value, ok := fields["landing_view"]; ok {
-		var landing string
-		if err := json.Unmarshal(value, &landing); err == nil {
-			var migrated bool
-			landing, migrated = migrateRetiredPage(landing)
-			if migrated {
-				encoded, _ := json.Marshal(landing)
-				fields["landing_view"] = encoded
-				changed = true
-			}
-		}
+	return migrateRetiredLandingField(fields) || changed
+}
+
+func migrateRetiredLandingField(fields map[string]json.RawMessage) bool {
+	value, ok := fields["landing_view"]
+	if !ok {
+		return false
 	}
-	return changed
+	var landing string
+	if err := json.Unmarshal(value, &landing); err != nil {
+		return false
+	}
+	landing, migrated := migrateRetiredPage(landing)
+	if !migrated {
+		return false
+	}
+	encoded, _ := json.Marshal(landing)
+	fields["landing_view"] = encoded
+	return true
 }
 
 func migrateRetiredPage(id string) (string, bool) {
@@ -620,23 +658,49 @@ func migrateRetiredPages(pages []string) ([]string, bool) {
 	return out, true
 }
 
+// pageSelection turns a valid pages list, as the user wrote it, into the HTML
+// page set. A retired ID becomes its current view, and a view that several
+// retired IDs name appears once. A view with no HTML page, such as flow since
+// the Work page left, is dropped and returned as the user wrote it.
+func pageSelection(written []string) (pages, dropped []string) {
+	seen := map[string]bool{}
+	for _, id := range written {
+		view, _ := migrateRetiredPage(id)
+		if v, _ := boardViews.lookup(view); v.nav == cliOnly {
+			dropped = append(dropped, id)
+			continue
+		}
+		if !seen[view] {
+			seen[view] = true
+			pages = append(pages, view)
+		}
+	}
+	return pages, dropped
+}
+
+// validatePages checks a pages list as the user wrote it, so an error names
+// the user's own entry. A retired ID counts as its current view. Views with no
+// HTML page are dropped later; a list of only such views is refused.
 func validatePages(pages []string) error {
 	if len(pages) == 0 {
 		return errors.New("must name at least one view")
 	}
 	seen := map[string]bool{}
+	hasPage := false
 	for i, id := range pages {
 		if seen[id] {
 			return fmt.Errorf("entry %d repeats view %q", i, id)
 		}
 		seen[id] = true
-		v, err := boardViews.lookup(id)
+		view, _ := migrateRetiredPage(id)
+		v, err := boardViews.lookup(view)
 		if err != nil {
 			return fmt.Errorf("entry %d: %w", i, err)
 		}
-		if v.nav == cliOnly {
-			return fmt.Errorf("entry %d: view %q has no HTML page", i, id)
-		}
+		hasPage = hasPage || v.nav != cliOnly
+	}
+	if !hasPage {
+		return fmt.Errorf("entry 0: view %q has no HTML page", pages[0])
 	}
 	return nil
 }

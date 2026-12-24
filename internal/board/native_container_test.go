@@ -143,14 +143,15 @@ func TestPublicContainerReferencesAreStableAndJoined(t *testing.T) {
 		}
 	}
 
-	var page bytes.Buffer
-	if err := WriteHTML(&page, model, "fixture"); err != nil {
-		t.Fatal(err)
-	}
+	// The web board has no Work card; the text fact sheet is the card face.
 	for alias, raw := range ids {
 		source := snapshot.Facts[alias].Fact.Source
-		if !strings.Contains(page.String(), "container:"+expectedContainerID(source, raw)) {
-			t.Fatal("the rendered related reference is not visible")
+		card, ok := model.FlowCards()[snapshot.Aliases[alias]]
+		if !ok {
+			t.Fatalf("no card for %s", alias)
+		}
+		if sheet := cardText(t, model, card); !strings.Contains(sheet, "related: container:"+expectedContainerID(source, raw)) {
+			t.Fatalf("the rendered related reference is not visible:\n%s", sheet)
 		}
 	}
 	second := snapshot.Project(DefaultConfig(), snapshot.PublishedAt.Add(time.Hour), "fixture")

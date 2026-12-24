@@ -3,6 +3,7 @@ package board
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 
 	usagefacts "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -44,7 +45,16 @@ func readTeamAdmissionWithSources(baseRoot, baseRootInput string, roster []Roste
 	for session := range coopExec {
 		admission.sessions[session] = true
 	}
+	if namedRosterSession(roster) {
+		delete(admission.sessions, "")
+	}
 	return admission
+}
+
+// namedRosterSession reports whether the project has named sessions. Then a
+// base-root mailbox is a compatibility mailbox, not a team.
+func namedRosterSession(roster []RosterSession) bool {
+	return slices.ContainsFunc(roster, func(group RosterSession) bool { return group.Session != "" })
 }
 
 func (a teamAdmission) rosterOnly(session string, recorded bool) bool {

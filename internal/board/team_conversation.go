@@ -1,6 +1,7 @@
 package board
 
 import (
+	"cmp"
 	"slices"
 	"sort"
 	"strings"
@@ -112,6 +113,9 @@ type TeamConversation struct {
 	events            []TeamTimelineEntry
 	missionMessages   []TeamChatMessage
 	missionOwnerCut   bool
+	// pageMission is the mission the page shows for a team without one
+	// lead. Mission, in the JSON and text, needs one recorded lead.
+	pageMission *TeamQuote
 }
 
 type teamMessageCandidate struct {
@@ -341,6 +345,9 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 			}
 		}
 	}
+	if lead == "" {
+		out.pageMission = s.missionWithoutLead(session, coordinator, out.members, memberFor)
+	}
 	if lead != "" && coordinator != "" {
 		for i := len(out.Messages) - 1; i >= 0; i-- {
 			message := out.Messages[i]
@@ -351,6 +358,40 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 		}
 	}
 	return out
+}
+
+// missionWithoutLead is the first direct message the coordinator or the
+// owner sent to one of the leads of a team with more than one lead. A message
+// to a coder or a consultant is not a mission, so a team with no lead has
+// none.
+func (s Snapshot) missionWithoutLead(session, coordinator string, members map[[2]string]teamMemberRef, memberFor func(session, handle string) teamMemberRef) *TeamQuote {
+	var first *teamMessageCandidate
+	for key, message := range s.Messages {
+		if !teamMessageInSession(message, session) || len(message.To) != 1 || message.From != reservedHuman && (coordinator == "" || message.From != coordinator) {
+			continue
+		}
+		seat, ok := members[[2]string{session, message.To[0]}]
+		if !ok || seat.Role != "lead" || message.Thread != teamDirectThread(message.From, seat.Handle) {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, message.Created)
+		message.Key = key
+		candidate := teamMessageCandidate{message: message, at: at, validAt: err == nil}
+		if first == nil || teamMessageBefore(candidate, *first) {
+			first = &candidate
+		}
+	}
+	if first == nil {
+		return nil
+	}
+	message, ok := s.verifiedMessageStatus(first.message.Key)
+	if !ok {
+		message = first.message
+		message.Body = ""
+	}
+	chat := teamChatMessage(message, memberFor(message.Session, message.From))
+	chat.BodyReadError = !ok
+	return &TeamQuote{Message: chat, Text: teamQuoteText(chat)}
 }
 
 func sortTeamChatMessages(messages []TeamChatMessage) {
@@ -514,9 +555,13 @@ func (message TeamChatMessage) Long() bool {
 
 // MissionLabel distinguishes the first instruction from the first in a
 // truncated read window.
-func (c TeamConversation) MissionLabel() string {
-	sender := "the lead"
-	if c.Mission != nil && c.Mission.Message.From == reservedHuman {
+func (c TeamConversation) MissionLabel() string { return c.missionLabel("the lead") }
+
+// PageMissionLabel is MissionLabel in the page's words.
+func (c TeamConversation) PageMissionLabel() string { return c.missionLabel("the coordinator") }
+
+func (c TeamConversation) missionLabel(sender string) string {
+	if mission := cmp.Or(c.Mission, c.pageMission); mission != nil && mission.Message.From == reservedHuman {
 		sender = "you"
 	}
 	if c.MissionCut {

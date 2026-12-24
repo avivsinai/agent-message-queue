@@ -1,7 +1,8 @@
 package board
 
 import (
-	"os"
+	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -9,10 +10,6 @@ import (
 // Gap map v11 #3: a newer live generation used to wait for another click.
 // The replacement must retain the reader's state without reloading the page.
 func TestPageScriptNewerSnapshotReplacesCardsInPlace(t *testing.T) {
-	data, err := os.ReadFile("web/page.js")
-	if err != nil {
-		t.Fatal(err)
-	}
 	harness := `const vm = require("vm");
 const assert = require("assert");
 let stored = "", activeElement, modelElement, currentTime;
@@ -27,7 +24,7 @@ function element(properties = {}) {
     matches(){return false;}, closest(){return null;}, querySelector(){return null;}, querySelectorAll(){return [];}}, properties);
 }
 function search(view) {
-  return element({id:"flow-search", view, matches(s){return s === ".view-search";},
+  return element({id:"inbox-search", view, matches(s){return s === ".view-search";},
     closest(s){return s === ".view" ? this.view : null;}});
 }
 function disclosure(view, id) {
@@ -35,8 +32,7 @@ function disclosure(view, id) {
   const node = element({id:id === undefined ? "record-details" : id, open:false, view, summary,
     matches(s){return s === "details" || s === ".item-details" || s === "details.item-details";},
     closest(s){return s === ".view" ? this.view : null;},
-    querySelector(s){if (s === "summary") return summary; if (s === "[data-dispatch-form]") return node.dispatch; return null;}});
-  node.dispatch = {dataset:{dispatchForm:"dispatch.assign",item:"item-1",session:"",expect:""},closest(s){return s === ".item-details" ? node : null;}};
+    querySelector(s){return s === "summary" ? summary : null;}});
   summary.parentElement = node;
   return node;
 }
@@ -50,15 +46,15 @@ function sendForm(view, handle) {
     querySelector(s){if (s === "[data-owner-send-text]") return text; if (s === "[data-owner-send-kind]") return kind; return null;}});
 }
 function inboxRow(id, labels) {
-  const controls = element(), optionsNode = element();
+  const controls = element(), optionsNode = element(), copies = element();
   const result = element(), note = element();
-  const buttons = (labels || ["Ship it", "Hold"]).map(label => ({dataset:{option:label}, disabled:false}));
-  const checkInput = {value:""}, checkButton = {dataset:{}, textContent:""};
-  const check = element({hidden:true, querySelector(s){return s === "input" ? checkInput : s === "button" ? checkButton : null;}});
-  return element({id:id || "question-1", dataset:{question:id || "question-1"}, staleCalls:0, optionsNode,
+  const buttons = (labels || ["Ship it", "Hold"]).map(label => ({dataset:{option:label}, disabled:false, classList:{toggle(){}}, setAttribute(){}}));
+  const checkButton = {dataset:{}, textContent:""};
+  const check = element({hidden:true, querySelector(s){return s === "button" ? checkButton : null;}});
+  return element({id:id || "question-1", dataset:{question:id || "question-1"}, staleCalls:0, optionsNode, copies,
     closest(s){return s === ".view" ? this.view : null;},
     querySelector(s){if (s === ".answer-controls") return controls; if (s === ".answer-result") {this.staleCalls++; return result;} if (s === ".answer-note") return note; if (s === ".check-thread") return check; return null;},
-    querySelectorAll(s){if (s.includes("[data-option]")) return buttons; if (s === ".options, .own-words, .audit-choices, .audit-batch-actions") return [optionsNode]; return [];}});
+    querySelectorAll(s){if (s.includes("[data-option]")) return buttons; if (s.split(", ").includes(".options")) return [optionsNode]; if (s === "[data-terminal-fallback]") return [copies]; return [];}});
 }
 function toolRow(id) {
   const row = inboxRow(id);
@@ -80,9 +76,11 @@ Object.defineProperty(ownerSection, "innerHTML", {get(){return this.textContent;
 let failPage = false, pageOverlayOverride = "", holdPage = null;
 function view(title) {
   let node;
-  node = element({id:"view-flow", dataset:{view:"flow", writeToken:title === "Old card" ? "old-token" : "new-token"}, title,
+  // The Teams view: its owner message boxes, their disclosures and the
+  // team launch rows. It has no search box; the Inbox has one.
+  node = element({id:"teams", dataset:{view:"teams", writeToken:title === "Old card" ? "old-token" : "new-token"}, title,
     matches(s){return s === ".view";},
-    querySelector(s){if (s === ".view-search") return node.search; if (s === ".view:not([hidden])") return node; return null;},
+    querySelector(s){if (s === ".view:not([hidden])") return node; return null;},
     querySelectorAll(s){
       if (s === ".item-details") return [node.details, node.openDetails];
       if (s === "[data-owner-send-form]") return [node.send, node.sameSend];
@@ -91,7 +89,6 @@ function view(title) {
       return [];
     },
     replaceWith(next){currentViews[currentViews.indexOf(node)] = next; window.scrollY = 0;}});
-  node.search = search(node);
   node.details = disclosure(node, node.title === "Old card" ? "record-details" : "");
   node.button = focusedButton(node);
   node.send = sendForm(node, "reviewer");
@@ -116,9 +113,11 @@ function inboxView(rows) {
   let node;
   node = element({id:"inbox", dataset:{view:"inbox", writeToken:"old-token"}, rows,
     matches(s){return s === ".view";},
+    querySelector(s){return s === ".view-search" ? node.search : null;},
     querySelectorAll(s){if (s === "[data-question]") return rows.filter(row => row.dataset.question); return s.includes("[data-question]") ? rows : [];},
     replaceWith(next){if (activeElement && activeElement.closest && activeElement.closest(".view") === node) activeElement = document.body; currentViews[currentViews.indexOf(node)] = next; window.scrollY = 0;}});
   rows.forEach(function(row){row.view = node;});
+  node.search = search(node);
   return node;
 }
 const inbox = inboxView([row]), nextInbox = inboxView([inboxRow("question-1"), inboxRow("question-2")]);
@@ -128,23 +127,24 @@ const fifthInbox = inboxView([toolRow("tool-new-2"), inboxRow("question-2")]);
 const deliveryInboxes = [8, 9, 10].map(generation => inboxView([toolRow("tool-delivery-" + generation), inboxRow("question-2")]));
 currentViews.push(inbox);
 newView.dataset.writeToken = "new-token";
-const currentContent = element({querySelector(s){if (s === ".view:not([hidden]) .view-search") return currentViews[0].search; return null;}, prepend(){}, querySelectorAll(s){if (s.includes("[data-question]")) return currentViews[1].rows; return [];}});
+function shownSearch() { const shown = currentViews.find(v => !v.hidden); return shown && shown.search || null; }
+const currentContent = element({querySelector(s){if (s === ".view:not([hidden]) .view-search") return shownSearch(); return null;}, prepend(){}, querySelectorAll(s){if (s.includes("[data-question]")) return currentViews[1].rows; return [];}});
 const nextContent = element({querySelector(){return null;}});
 const nextTime = element({dateTime:"2026-12-11T12:01:00Z", dataset:{confirmed:"2026-12-11T12:01:00Z"}, replaceWith(){}});
-const nextModel = {generation:2, overlay_revision:"overlay-1", answerHoldMs:20000, inbox:{get count(){return nextModel.generation === 2 ? 2 : 0;}}, published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", catalogue:[]};
+const nextModel = {generation:2, overlay_revision:"overlay-1", answerHoldMs:20000, inbox:{get count(){return nextModel.generation === 2 ? 2 : 0;}}, published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z"};
 const nextDocument = {
   get title(){return nextModel.generation === 2 ? "(2) demo · AMQ" : "demo · AMQ";},
-  body:{dataset:{defaultView:"flow", get answerHoldMs(){return String(nextModel.answerHoldMs);}}}, documentElement:{},
+  body:{dataset:{defaultView:"teams", get answerHoldMs(){return String(nextModel.answerHoldMs);}}}, documentElement:{},
   querySelector(s){return null;},
-  querySelectorAll(s){return s === "main#content > section.view" ? (nextModel.generation === 2 ? [newView, nextInbox] : nextModel.generation >= 8 ? [newView, deliveryInboxes[Math.min(nextModel.generation - 8, 2)]] : nextModel.generation >= 7 ? [newView, fifthInbox] : nextModel.generation >= 5 ? [newView, fourthInbox] : [thirdView, thirdInbox]) : [];},
+  querySelectorAll(s){return s === "main#content > .page > section.view" ? (nextModel.generation === 2 ? [newView, nextInbox] : nextModel.generation >= 8 ? [newView, deliveryInboxes[Math.min(nextModel.generation - 8, 2)]] : nextModel.generation >= 7 ? [newView, fifthInbox] : nextModel.generation >= 5 ? [newView, fourthInbox] : [thirdView, thirdInbox]) : [];},
   getElementById(id){if (id === "live-time") return nextTime; if (id === "model") return {textContent:JSON.stringify(Object.assign({}, nextModel, {overlay_revision:pageOverlayOverride || nextModel.overlay_revision}))}; if (id === "content") return nextContent; if (id === "inbox") return currentViews[1]; return element({replaceWith(){}});}
 };
 const document = {
   title:"demo · AMQ",
-  body:{dataset:{defaultView:"flow", answerHoldMs:"15000"}}, documentElement:{classList:{toggle(){},add(){}}, setAttribute(){}, removeAttribute(){}, style:{setProperty(){}}, hasAttribute(name){return name === "data-live";}},
+  body:{dataset:{defaultView:"teams", answerHoldMs:"15000"}}, documentElement:{classList:{toggle(){},add(){}}, setAttribute(){}, removeAttribute(){}, style:{setProperty(){}}, hasAttribute(name){return name === "data-live";}},
   get activeElement(){return activeElement;}, set activeElement(node){activeElement = node;},
   querySelector(s){
-    if (s === ".view:not([hidden]) .view-search") return currentViews[0].search;
+    if (s === ".view:not([hidden]) .view-search") return shownSearch();
     if (s === ".view:not([hidden])") return currentViews.find(v => !v.hidden) || currentViews[0];
     if (s === "[data-owner-instructions]") return ownerSection;
     if (s === "[data-write-token]") return currentViews[0];
@@ -153,16 +153,15 @@ const document = {
     return null;
   },
   querySelectorAll(s){
-    if (s === ".view" || s === "main#content > section.view") return currentViews;
+    if (s === ".view" || s === "main#content > .page > section.view") return currentViews;
     if (s === "#inbox [data-question]") return currentViews[1].rows.filter(row => row.dataset.question);
     if (s === "#inbox [data-question], #inbox [data-overrule]" || s === "#inbox [data-question], #inbox [data-overrule], #inbox [data-tool-approval]" || s === "#inbox [data-question], #inbox [data-overrule], #inbox [data-tool-approval], #inbox [data-dialog-item]") return currentViews[1].rows;
-    if (s === ".view-search") return [currentViews[0].search];
+    if (s === ".view-search") return currentViews.map(v => v.search).filter(Boolean);
     if (s === "#refresh, #sidebar-refresh") return [refresh];
     if (s === "#live-state, #sidebar-live-state") return [liveState];
     if (s === ".item-details[open]") return [currentViews[0].details, currentViews[0].openDetails].filter(n => n.open);
     if (s === ".view:not([hidden])") return currentViews.find(v => !v.hidden) || currentViews[0];
     if (s === "[data-owner-send-form]") return [currentViews[0].send, currentViews[0].sameSend];
-    if (s === "[data-dispatch-form]") return [currentViews[0].details.dispatch];
     if (s === ".session-launch") return [currentViews[0].launch];
     return [];
   },
@@ -173,38 +172,32 @@ const document = {
     if (id === "live-fail") return liveFail;
     if (id === "live-fail-text") return liveFailText;
     if (id === "live-fail-age") return liveFailAge;
-    if (id === "menu-btn") return menuButton;
     if (id === "content") return currentContent;
-    if (id === "view-flow") return currentViews[0];
+    if (id === "teams") return currentViews[0];
     if (id === "inbox") return currentViews[1];
-    if (id === "flow-search" || id === "search-flow") return currentViews[0].search;
+    if (id === "inbox-search") return currentViews[1].search;
     if (id === "card-action") return currentViews[0].button;
     if (id === "record-details") return currentViews[0].details;
     if (id === currentViews[0].openDetails.id) return currentViews[0].openDetails;
     if (id === "card-action") return currentViews[0].button;
-    if (["model", "freshness-window", "board-tasks"].includes(id)) return modelElement;
+    if (["model", "freshness-window"].includes(id)) return modelElement;
     return (currentViews[1] && currentViews[1].rows || []).find(r => r.id === id) || null;
   },
   addEventListener(name, fn){if (name === "click" && fn.toString().includes("[data-retry]")) retryClick = fn;}
 };
-const liveNode = element(), liveFail = element(), liveFailAge = element(), liveFailText = element(), menuButton = element();
+const liveNode = element(), liveFail = element(), liveFailAge = element(), liveFailText = element();
 const liveState = element();
 Object.defineProperty(liveState, "textContent", {get(){return statuses[statuses.length - 1] || "";}, set(value){statuses.push(value);}});
 currentTime = element({dateTime:"2026-12-11T12:00:00Z", dataset:{confirmed:"2026-12-11T12:00:00Z"}, replaceWith(next){currentTime = next;}});
 modelElement = element({replaceWith(next){modelElement = next;}});
 const window = {
-  location:{hash:"#work", reload(){reloads++;}},
+  location:{hash:"#teams", reload(){reloads++;}},
   sessionStorage:deniedStorage, localStorage:deniedStorage,
   scrollX:12, scrollY:240, pageXOffset:12, pageYOffset:240,
   scrollTo(x, y){scrolls.push([x, y]); this.scrollX = x; this.scrollY = y;},
   setTimeout(){return 0;}, setInterval(fn, ms){if (ms === 15000) poll = fn; return 0;},
   addEventListener(name, fn){if (name === "amq-hold-end") holdEnd = fn;},
-  matchMedia(){return {matches:false, addEventListener(){}};},
-  amqInboxKeys:{pending(){return holdPending;}, restoreOption(row, label){
-    const buttons = row.querySelectorAll("[data-option]"), index = buttons.findIndex(button => button.dataset.option === label);
-    if (index < 0) { row.dataset.reselectRequired = "true"; return false; }
-    delete row.dataset.reselectRequired; row.dataset.armedOption = String(index + 1); return true;
-  }, requireReselect(row){delete row.dataset.armedOption; row.dataset.reselectRequired = "true";}}
+  matchMedia(){return {matches:false, addEventListener(){}};}
 };
 const context = {
   document, window, console, Map, WeakMap, JSON, Date, Promise, Error, history:{},
@@ -227,8 +220,10 @@ const context = {
 };
 vm.createContext(context);
 vm.runInContext(SOURCE, context);
+// The test decides when an Inbox hold is pending.
+window.amqInbox.pending = function () { return holdPending; };
 (async function(){
-  oldView.search.value = "needle";
+  inbox.search.value = "needle";
   row.dataset.armedOption = "2";
   activeElement = oldView.button;
   assert.strictEqual(typeof poll, "function", "live poll was not registered");
@@ -237,24 +232,20 @@ vm.runInContext(SOURCE, context);
   assert.deepStrictEqual(fetches.slice(0, 2), ["pane.json", ""], "normal poll did not read pane.json and its page");
   assert.strictEqual(currentViews[0], newView, "newer generation did not replace the card: " + liveFailText.textContent);
   assert.strictEqual(document.title, "(2) demo · AMQ", "live title did not gain the Inbox count");
-  assert.strictEqual(newView.search.value, "needle", "search was not restored");
+  assert.strictEqual(nextInbox.search.value, "needle", "search was not restored");
   assert.strictEqual(newView.openDetails.open, true, "open disclosure was closed");
   assert.strictEqual(activeElement, newView.button, "ordinary focused button was not restored");
   assert.strictEqual(nextInbox.rows[0].dataset.armedOption, "2", "the armed option was lost on replacement");
   assert.strictEqual(nextInbox.rows[1].dataset.armedOption, undefined, "an option armed a different question");
   assert.strictEqual(document.body.dataset.answerHoldMs, "20000", "the open page kept the old answer hold");
-  newView.details.open = true;
   activeElement = newView.details.summary;
   nextModel.generation = 3;
   await retryClick({target:{closest(){return {};}}});
   await new Promise(function(resolve){setTimeout(resolve, 0);});
-  assert.strictEqual(newView.details.open, true, "dispatch disclosure closed before replacement");
   assert.strictEqual(currentViews[0], thirdView, "second generation did not replace the card");
   assert.strictEqual(document.title, "demo · AMQ", "live title retained a zero Inbox count");
-  assert.strictEqual(currentViews[0].details.open, true, "open dispatch disclosure was not restored");
   assert.strictEqual(activeElement, currentViews[0].details.summary, "focused summary was not restored");
   assert.strictEqual(thirdInbox.rows[1].dataset.reselectRequired, "true", "a changed option did not require reselection");
-  newView.details.dispatch.dataset.item = "different-item";
   activeElement = newView.details.summary;
   newView.openDetails.open = false;
   newView.details.open = false;
@@ -262,14 +253,16 @@ vm.runInContext(SOURCE, context);
   nextModel.generation = 4;
   await retryClick({target:{closest(){return {};}}});
   await new Promise(function(resolve){setTimeout(resolve, 0);});
-  assert.notStrictEqual(activeElement, thirdView.details.summary, "missing dispatch key focused an unrelated item");
+  assert.strictEqual(activeElement, thirdView.details.summary, "a summary without an id did not keep its focus by position");
   assert.strictEqual(window.scrollY, 240, "pre-swap scroll was overwritten by selectView");
   assert.deepStrictEqual(scrolls[scrolls.length - 1], [12, 240], "scroll was not restored");
   assert.strictEqual(reloads, 0, "the update reloaded the page");
   assert.strictEqual(newView.launch.launchBound, 1, "first replacement launch control was not bound");
   assert.strictEqual(thirdView.launch.launchBound, 2, "second replacement launch control was not rebound");
   delete thirdInbox.rows[1].dataset.reselectRequired;
-  assert.strictEqual(nextInbox.rows[0].staleCalls, 1, "first replacement inbox row was not restored");
+  // The restored option writes its status line once, then the stale check
+  // clears it once.
+  assert.strictEqual(nextInbox.rows[0].staleCalls, 2, "first replacement inbox row was not restored");
   assert.strictEqual(thirdInbox.rows[0].staleCalls, 2, "second replacement inbox row was not restored again");
   assert.strictEqual(thirdView.sameSend.text.value, "same target draft", "owner draft was lost without storage");
   assert.strictEqual(thirdView.sameSend.dataset.actionId, "A-01234567-abcdef012345", "exact owner retry ID was lost");
@@ -289,7 +282,10 @@ vm.runInContext(SOURCE, context);
   await retryClick({target:{closest(){return {};}}});
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(fetches.length, before + 2, "a degraded overlay did not replace the old rows");
-  assert.strictEqual(liveFailText.textContent, "owner state unavailable", "the degraded reason was not restored");
+  // The footer says the failure in plain words and points to Health for
+  // the source's reason.
+  assert.strictEqual(liveFail.hidden, false, "the degraded state was not restored");
+  assert.strictEqual(liveFailText.textContent, "Could not load new data. The reason is on the Health page.", "the footer did not say the failure in plain words");
   before = fetches.length;
   nextModel.overlay_revision = "overlay-1";
   nextModel.sources = [];
@@ -442,7 +438,6 @@ vm.runInContext(SOURCE, context);
     if (state === "unconfirmed") {
       const check = before.querySelector(".check-thread");
       check.hidden = false;
-      check.querySelector("input").value = "amq trace --id request-1";
       check.querySelector("button").dataset.command = "amq trace --id request-1";
       check.querySelector("button").textContent = "Copy thread command (Run from the project folder)";
     }
@@ -455,11 +450,16 @@ vm.runInContext(SOURCE, context);
     assert.strictEqual(restored.querySelector(".answer-result").textContent, state + " result", state + " result was lost");
     assert.strictEqual(restored.querySelector(".answer-note").textContent, state + " note", state + " note was lost");
     assert.ok(restored.querySelectorAll("[data-option]").every(button => button.disabled), state + " controls were re-enabled");
-    if (state === "sent") assert.strictEqual(restored.optionsNode.hidden, true, "sent options were shown again");
+    // The option boxes carry the question's choices: a sent answer keeps
+    // them visible and disabled, with the chosen box marked.
+    if (state === "sent") assert.strictEqual(restored.optionsNode.hidden, false, "sent option boxes were hidden");
+    // The server shows the copy buttons of an answerable card, so a page
+    // without script has a way to answer;
+    // the live page hides them on every card it can answer itself.
+    assert.strictEqual(restored.copies.hidden, true, state + " card kept its copy buttons beside working answer boxes");
     if (state === "unconfirmed") {
       const check = restored.querySelector(".check-thread");
       assert.strictEqual(check.hidden, false, "unconfirmed Check Thread receipt was lost");
-      assert.strictEqual(check.querySelector("input").value, "amq trace --id request-1", "Check Thread command was lost");
       assert.strictEqual(check.querySelector("button").dataset.command, "amq trace --id request-1", "Check Thread copy command was lost");
       assert.strictEqual(check.querySelector("button").textContent, "Copy thread command (Run from the project folder)", "Check Thread button text was lost");
     }
@@ -467,11 +467,11 @@ vm.runInContext(SOURCE, context);
   }
 })().catch(function(error){console.error(error.stack); process.exitCode = 1;});
 `
-	runPageScript(t, harness, string(data))
+	runPageScript(t, harness, assetText(t, "inbox.js")+"\n"+assetText(t, "page.js"))
 }
 
 func TestPageScriptFocusMoveRequiresNewSelection(t *testing.T) {
-	block := pageScriptBlock(t, "    restoreReplacedInbox = function", "    restoreReplacedInbox();") + "\nthis.restoreFocusMove = restoreReplacedInbox;"
+	block := pageScriptBlock(t, "    function restore(snapshot, savedFocus) {", "    restore();\n") + "\nthis.restoreFocusMove = restore;"
 	harness := `const vm = require("vm");
 const assert = require("assert");
 [
@@ -483,17 +483,17 @@ const assert = require("assert");
   const next = {id:"next", dataset:{question:"next", armedOption:item.nextArmed ? "2" : undefined}, focus(){}};
   const inbox = {querySelectorAll(){return [next];}};
   const context = {
-    saved:{focus:"leaving"}, rows(){return [];}, restoreAwayControls(){},
+    cards(){return [];}, restoreAwayControls(){},
     document:{getElementById(id){return id === "inbox" ? inbox : null;}},
-    window:{amqInboxKeys:{requireReselect(row){
+    requireReselect(row){
       reselected++; delete row.dataset.armedOption; row.dataset.reselectRequired = "true";
-    }}}
+    }
   };
   vm.createContext(context); vm.runInContext(SOURCE, context);
   const armed = new Map();
   if (item.leavingArmed) armed.set("leaving", "Allow");
   if (item.nextArmed) armed.set("next", "Deny");
-  context.restoreFocusMove(0, armed, item.leavingArmed);
+  context.restoreFocusMove({focusIndex:0, armed, deliveries:null}, "leaving");
   assert.strictEqual(reselected, 1, item.name + " did not require reselection");
   assert.strictEqual(next.dataset.reselectRequired, "true", item.name + " lost reselection");
   assert.strictEqual(next.dataset.armedOption, undefined, item.name + " kept an armed answer");
@@ -503,72 +503,81 @@ const assert = require("assert");
 }
 
 // A replacement must not turn an indeterminate dispatch into a new action ID.
-// Only a form for the same action, item, session, and expected assignment is kept.
+// Only a form for the same action, item, session, and expected assignment is
+// kept. Instruction forms sit on the Rules page.
 func TestPageScriptReplacementRetainsExactDispatchAttempt(t *testing.T) {
 	block := pageScriptBlock(t, "  function applyFreshPage(page) {", "  function captureSnapshotScrollAnchor()")
 	harness := `
 const vm = require("vm");
 const assert = require("assert");
-const brief = {value:"keep this brief"};
-const oldForm = {dataset:{dispatchForm:"dispatch.assign", item:"work-1", session:"", actionId:"A-01234567-abcdef012345", draft:"saved-signature"},
-  querySelector(selector){return selector === "[data-dispatch-brief]" ? brief : null;}};
-const nextForm = {dataset:{dispatchForm:"dispatch.assign", item:"work-1", session:""}, replaceWith(node){this.replacement = node;}};
-const oldView = {replaceWith(){}};
-const nextView = {dataset:{view:"flow"}, cloneNode(){return this;}, querySelectorAll(selector){return selector === "[data-dispatch-form]" ? [nextForm] : [];}};
+const oldForm = {dataset:{dispatchForm:"instruction.done", item:"rule-1", expect:"version-1", actionId:"A-01234567-abcdef012345", draft:"saved-signature"}};
+const nextForm = {dataset:{dispatchForm:"instruction.done", item:"rule-1", expect:"version-1"}, replaceWith(node){this.replacement = node;}};
+const oldView = {id:"rules", dataset:{view:"rules"}, replaceWith(){}};
+const nextView = {id:"rules", dataset:{view:"rules"}, cloneNode(){return this;}, querySelectorAll(selector){return selector === "[data-dispatch-form]" ? [nextForm] : [];}};
 const time = {dateTime:"2026-12-11T12:01:00Z", dataset:{confirmed:"2026-12-11T12:01:00Z"}, replaceWith(){}};
 const nextDocument = {
-  body:{dataset:{defaultView:"flow"}},
+  body:{dataset:{defaultView:"inbox"}},
   querySelector(){return null;},
   getElementById(id){if (id === "live-time") return time; return id === "content" ? {querySelector(){return null;}} : {replaceWith(){}};}
 };
 const currentContent = {querySelector(){return null;}};
-let detailPanel = {hidden:false, scrollTop:120, querySelector(s){return s === "[data-team-detail-body] > [id]" ? {id:"team-coordinator"} : null;}};
-let nextDetailPanel = null;
 const context = {
   document:{
     body:{dataset:{}},
-    querySelector(selector){
-      if (selector === "[data-team-detail]") return detailPanel;
-      return selector === "[data-write-token]" ? null : null;
-    },
+    querySelector(){return null;},
     querySelectorAll(selector){
-      if (selector === "main#content > section.view") return [oldView];
+      if (selector === "main#content > .page > section.view") return [oldView];
       if (selector === "[data-dispatch-form]") return [oldForm];
       return [];
     },
     getElementById(id){if (id === "live-time") return time; return id === "content" ? currentContent : {replaceWith(){}};}
   },
-  window:{sessionStorage:{getItem(){return JSON.stringify({view:"flow", focus:"card-action", focusView:"", scroll:{x:12,y:240}});}, setItem(){}}, localStorage:{getItem(){return null;}, setItem(){}}, setTimeout(fn){fn();}},
-  menuButton:null,
-  writeAuthority:null, writeToken:"", snapshot:{}, saved:{}, current:"flow", storageKey:"test", serverViews:{},
+  window:{sessionStorage:{getItem(){return JSON.stringify({view:"rules", focus:"", focusView:"", scroll:{x:12,y:240}});}, setItem(){}}, localStorage:{getItem(){return null;}, setItem(){}}, setTimeout(fn){fn();}},
+  pageViews:"main#content > .page > section.view",
+  writeAuthority:null, writeToken:"", snapshot:{}, saved:{}, current:"rules", storageKey:"test", serverViews:{},
   captureSnapshotScrollAnchor(){return {x:12,y:240,id:""};}, restoreSnapshotScrollAnchor(){},
-  save(){}, restoreOrderControls(){}, restoreReplacedControls(){}, restoreReplacedInbox(){}, captureAnswerDeliveries(){return new Map();},
-  restoreContentState(){if (nextDetailPanel) { detailPanel = nextDetailPanel; }},
+  save(){}, restoreReplacedControls(){}, restoreReplacedInbox(){}, captureInbox(){return null;},
+  restoreContentState(){},
   syncOwnerNoticeButton(){}, notifyOwnerItems(){}, tick(){}, stateError(){}, stateText(){},
-  dispatchKey(form){return [form.dataset.dispatchForm, form.dataset.item, form.dataset.session || "", form.dataset.expect || ""].join("\u0000");},
-  attachableTasks:new Map(), taskLabels:new Map(), addTask(){}, publishedAt:0, confirmedAt:0,
-  staleNode:null, freshnessNode:null, freshnessWindow:1800, timeNode:null, menuButton:null
+  dispatchKey(form){return [form.dataset.dispatchForm, form.dataset.item, form.dataset.expect || ""].join("\u0000");},
+  publishedAt:0, confirmedAt:0,
+  staleNode:null, freshnessNode:null, freshnessWindow:1800, timeNode:null
 };
 vm.createContext(context);
 vm.runInContext(SOURCE, context);
-nextDetailPanel = {hidden:false, scrollTop:0, querySelector(s){return s === "[data-team-detail-body] > [id]" ? {id:"team-coordinator"} : null;}};
-context.applyFreshPage({document:nextDocument, model:{generation:2, catalogue:[]}, views:[nextView]});
+context.applyFreshPage({document:nextDocument, model:{generation:2}, views:[nextView]});
 assert.strictEqual(nextForm.replacement, oldForm, "the exact live dispatch form was not retained");
 assert.strictEqual(oldForm.dataset.actionId, "A-01234567-abcdef012345");
 assert.strictEqual(oldForm.dataset.draft, "saved-signature");
-assert.strictEqual(brief.value, "keep this brief");
-assert.strictEqual(detailPanel.scrollTop, 120, "same panel content did not keep its detail panel scroll offset");
 nextForm.replacement = null;
-nextForm.dataset.expect = "changed-assignment";
-nextDetailPanel = {hidden:false, scrollTop:0, querySelector(s){return s === "[data-team-detail-body] > [id]" ? {id:"team-beta"} : null;}};
-context.applyFreshPage({document:nextDocument, model:{generation:3, catalogue:[]}, views:[nextView]});
-assert.strictEqual(nextForm.replacement, null, "a changed assignment retained an obsolete retry form");
-assert.strictEqual(detailPanel.scrollTop, 0, "different panel content inherited the old detail panel scroll offset");
+nextForm.dataset.expect = "version-2";
+context.applyFreshPage({document:nextDocument, model:{generation:3}, views:[nextView]});
+assert.strictEqual(nextForm.replacement, null, "a changed rule version retained an obsolete retry form");
 `
 	runPageScript(t, harness, block)
 }
 
 func TestPageScriptSnapshotUpdateInteractionGuard(t *testing.T) {
+	// A typed search or the Inbox route's section choice never reads as an
+	// unsent draft that stops live updates. The section choice is a row of
+	// chips, so the search boxes are the fields left. Every such field in the
+	// served page carries data-view-state, which the draft check skips.
+	var page strings.Builder
+	if err := WriteHTML(&page, Model{Config: DefaultConfig()}, ""); err != nil {
+		t.Fatal(err)
+	}
+	viewState := 0
+	for _, tag := range regexp.MustCompile(`<(?:input|select)\b[^>]*>`).FindAllString(page.String(), -1) {
+		if strings.Contains(tag, "view-search") {
+			viewState++
+			if !strings.Contains(tag, " data-view-state") {
+				t.Errorf("view state field reads as a draft: %s", tag)
+			}
+		}
+	}
+	if viewState < 1 {
+		t.Errorf("found %d view state fields, want at least the Inbox search", viewState)
+	}
 	block := pageScriptBlock(t, "  function snapshotOwnerActionPending() {", "  function scheduleSnapshotResume()")
 	harness := `
 const vm = require("vm");
@@ -576,25 +585,25 @@ const assert = require("assert");
 let rows = [], fields = [], opened = null, busy = null, held = false;
 let hidden = false, selection = {isCollapsed:true}, now = 10000;
 function row(dataset, audit) {return {dataset, querySelector(){return audit || null;}};}
-const control = {closest(selector){return selector === "main#content, nav.navigation" || selector.includes("input") ? this : null;}};
-const focusedButton = {id:"", closest(selector){return selector === "main#content, nav.navigation" ? this : null;}};
+const control = {closest(selector){return selector === "main#content, #sidebar" || selector.includes("input") ? this : null;}};
+const focusedButton = {id:"", closest(selector){return selector === "main#content, #sidebar" ? this : null;}};
 const retryControl = {closest(){return null;}};
 const document = {
   get hidden(){return hidden;}, activeElement:null,
   querySelector(selector){
-    if (selector === "dialog[open], .card-sheet[open]") return opened;
+    if (selector === "dialog[open]") return opened;
     if (selector.includes("aria-busy")) return busy;
     return null;
   },
   querySelectorAll(selector){
     if (selector.includes("[data-question]")) return rows;
-    if (selector === "input, textarea, select") return fields;
+    if (selector === "input, textarea, select") return fields.map(field => Object.assign({hasAttribute(){return false;}}, field));
     return [];
   }
 };
 const context = {
   document,
-  window:{amqInboxKeys:{pending(){return held;}}, getSelection(){return selection;}},
+  window:{amqInbox:{pending(){return held;}}, getSelection(){return selection;}},
   Date:{now(){return now;}},
   lastSnapshotInteraction:0, snapshotPointerActive:false
 };
@@ -645,10 +654,11 @@ fields = [{tagName:"SELECT", selectedIndex:0, options:[{selected:true, defaultSe
 assert.strictEqual(context.snapshotUpdateBlocked(), false, "an untouched select looked dirty");
 fields = [{tagName:"SELECT", selectedIndex:1, options:[{selected:false, defaultSelected:false}, {selected:true, defaultSelected:false}]}];
 assert.strictEqual(context.snapshotUpdateBlocked(), true, "a changed select did not defer");
-fields = [{classList:{contains(name){return name === "view-search";}}, value:"worker", defaultValue:""}];
+const viewState = name => name === "data-view-state";
+fields = [{hasAttribute:viewState, value:"worker", defaultValue:""}];
 assert.strictEqual(context.snapshotUpdateBlocked(), false, "a restored search filter looked like a draft");
-fields = [{id:"include-older", type:"checkbox", checked:true, defaultChecked:false}];
-assert.strictEqual(context.snapshotUpdateBlocked(), false, "a restored older-request filter looked like a draft");
+fields = [{hasAttribute:viewState, tagName:"SELECT", selectedIndex:1, options:[{selected:false, defaultSelected:true}, {selected:true, defaultSelected:false}]}];
+assert.strictEqual(context.snapshotUpdateBlocked(), false, "the Inbox route's own section choice looked like a draft");
 idle();
 rows = [row({}, {})];
 assert.strictEqual(context.snapshotUpdateBlocked(), true, "partly chosen audit answers did not defer");
@@ -673,7 +683,7 @@ const assert = require("assert");
 let generation = 1, hidden = false, rows = [], fields = [], onPage = null, holdPage = null;
 let now = 10000, publicationSources = [];
 function row(dataset) {return {dataset, querySelector(){return null;}};}
-const focusedControl = {closest(selector){return selector === "main#content, nav.navigation" || selector.includes("input") ? this : null;}};
+const focusedControl = {closest(selector){return selector === "main#content, #sidebar" || selector.includes("input") ? this : null;}};
 const applied = [], fetches = [], announcements = [];
 const ownerSection = {textContent:""};
 function model(n) {
@@ -685,16 +695,17 @@ const document = {
   querySelector(selector){return selector === "[data-owner-instructions]" ? ownerSection : null;},
   querySelectorAll(selector){
     if (selector.includes("[data-question]")) return rows;
-    if (selector === "input, textarea, select") return fields;
+    if (selector === "input, textarea, select") return fields.map(field => Object.assign({hasAttribute(){return false;}}, field));
     return [];
   },
   getElementById(){return null;}, addEventListener(){}
 };
 const context = {
   document,
-  window:{amqInboxKeys:{pending(){return false;}}, getSelection(){return {isCollapsed:true};}, setTimeout(){return 1;}},
+  window:{amqInbox:{pending(){return false;}}, getSelection(){return {isCollapsed:true};}, setTimeout(){return 1;}},
   Date:{now(){return now;}}, Promise, JSON, Number, Error,
   snapshot:model(0), liveWaiting:false, syncLiveStatus(){}, stateError(){}, stateText(){},
+  liveFailure(kind){return new Error(kind);}, responseFailure(){return new Error("status");}, networkFailure(){throw new Error("network");},
   snapshotVisibleContentChanged(){return true;}, say(text){announcements.push(text);},
   fetch(url){
     assert.strictEqual(url, "pane.json"); fetches.push(url);
@@ -848,4 +859,28 @@ assert.strictEqual(context.snapshotVisibleContentChanged({document:{title:"demo"
 assert.strictEqual(context.snapshotVisibleContentChanged({document:{title:"demo"}, views:[changedVisible]}), true, "a visible change would not announce");
 `
 	runPageScript(t, harness, block)
+}
+
+// A live update gives the page a new write token. The Inbox reads the
+// current token at each send, so the server accepts its answers.
+func TestInboxReadsTheCurrentWriteToken(t *testing.T) {
+	block := pageScriptBlock(t, "  // The Inbox answer controls start once inbox.js has loaded.", "\n  var liveNode =")
+	runPageScript(t, `
+const vm = require("vm"), assert = require("assert");
+let page = null;
+const context = {
+  writeToken: "old-token",
+  afterPageScripts(run) { run(); },
+  document: {getElementById(id) { return id === "inbox" ? {dataset: {writeToken: "old-token"}} : null; }},
+  window: {amqInbox: {start(given) { page = given; return {restore(){}, capture(){ return null; }}; }}},
+  say(){}, signoff(){}, newActionId(){}, validActionId(){}, fresh(){ return true; }, storageKey: "amq-board-ui:/work"
+};
+vm.createContext(context);
+vm.runInContext(SOURCE, context);
+assert.strictEqual(page.token(), "old-token");
+assert.strictEqual(page.storageKey, "amq-board-ui:/work", "the Inbox does not get the page storage key for its request ids");
+// applyFreshPage sets writeToken from the new snapshot.
+vm.runInContext('writeToken = "new-token";', context);
+assert.strictEqual(page.token(), "new-token", "the Inbox kept the old write token after a live update");
+`, block)
 }

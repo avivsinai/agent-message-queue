@@ -726,7 +726,7 @@ func TestOwnerSendRequestRefusals(t *testing.T) {
 		}
 		before := len(ownerSends(t, f))
 		result := postOwnerSend(f, ownerSendBody("A-fedcba987654", strings.Repeat("a", 64<<10+1)))
-		if !strings.Contains(result.Reason, "the message is 65537 bytes; the limit is 64 KiB") || len(ownerSends(t, f)) != before {
+		if result.Reason != "the message is over the length limit" || len(ownerSends(t, f)) != before {
 			t.Fatalf("overlong text did not get the specific refusal: %+v", result)
 		}
 	})

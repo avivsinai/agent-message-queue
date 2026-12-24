@@ -795,3 +795,29 @@ func TestTeamNewResumeDoesNotResolveAmbiguousFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A setup saved as a schema-1 plan, the way the board's web page saved it,
+// cannot continue in the terminal flow. Resuming it says so in one plain
+// sentence instead of a schema error.
+func TestTeamNewActionIDRefusesAnOlderBoardSetup(t *testing.T) {
+	fixture := newTeamCreateTestEnvWithMode(t, "")
+	if fixture.request.SchemaVersion != 1 || fixture.plan.Version != 1 {
+		t.Fatalf("fixture plan is not schema 1: request=%d plan=%d", fixture.request.SchemaVersion, fixture.plan.Version)
+	}
+	q := fixture.answer
+	if _, found, err := fixture.store.ReserveOwnerAction(q, board.OwnerActionPending); err != nil || found {
+		t.Fatalf("reserve found=%t err=%v", found, err)
+	}
+	if err := teamSaveProgress(fixture.store, q, board.OwnerActionPending, board.OwnerActionPending, board.AnswerResult{ActionID: q.ActionID}, fixture.plan); err != nil {
+		t.Fatal(err)
+	}
+	prepareCalls := 0
+	prepare := func(context.Context, launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+		prepareCalls++
+		return launchapi.PrepareResultV1{}, launchapi.PrepareDetails{}, errors.New("prepare must not run")
+	}
+	_, err := previewSavedTeamCreate(t.Context(), fixture.store, fixture.env, q.ActionID, fixture.request.Mission, prepare)
+	if err == nil || err.Error() != "This setup was started by an older board. Start it again with amq team new." || prepareCalls != 0 {
+		t.Fatalf("schema-1 resume error = %v, prepare calls = %d", err, prepareCalls)
+	}
+}

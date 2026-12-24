@@ -223,11 +223,6 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 		err = enc.Encode(model)
 	case *asHTML:
 		if err = state.FillModel(readCtx, &model, false); err == nil {
-			var retroErr error
-			model.Retro, retroErr = loadRetroSchedulePage(store)
-			if retroErr != nil {
-				fmt.Fprintln(os.Stderr, "amq-board:", board.PublicCommandDetail("Retro schedule state could not be read", retroErr))
-			}
 			err = writePage(model, *out)
 		}
 	default:

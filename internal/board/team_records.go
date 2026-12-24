@@ -12,6 +12,7 @@ import (
 )
 
 type teamRecordFacts struct {
+	name       string
 	repo       string
 	created    string
 	closed     bool
@@ -43,6 +44,7 @@ func readTeamRecordsAt(baseRoot string, at time.Time) (map[string]teamRecordFact
 	out := make(map[string]teamRecordFacts, len(listing.Teams)+len(listing.Skipped))
 	for _, record := range listing.Teams {
 		facts := teamRecordFacts{
+			name:    record.Name,
 			repo:    teamRepoLabel("", record.Repo),
 			created: record.CreatedUTC,
 			closed:  record.State == "closed",

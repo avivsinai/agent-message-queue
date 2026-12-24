@@ -3,6 +3,7 @@ package board
 import (
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -25,7 +26,7 @@ func TestOwnerSendAllowsIdenticalRetryAfterSnapshotGoesStale(t *testing.T) {
 	if start < 0 {
 		t.Fatal("shared owner-action script start not found")
 	}
-	end := strings.Index(source[start:], "\n  var inbox =")
+	end := strings.Index(source[start:], "\n  // The Inbox answer controls start once")
 	if end < 0 {
 		t.Fatal("owner-send script block not found")
 	}
@@ -35,6 +36,7 @@ func TestOwnerSendAllowsIdenticalRetryAfterSnapshotGoesStale(t *testing.T) {
 		t.Fatal("owner-send script block has no closing brace")
 	}
 	block = block[:close] + "\n  globalThis.ownerSignature = signature;" + block[close:]
+	block = freshScript(t) + block
 	harness := `
 const vm = require("vm");
 const requests = [], submissions = [], store = new Map();
@@ -82,11 +84,13 @@ form.dataset.draft = context.ownerSignature(form);
 }
 
 func TestOwnerSendPageOnlyBaseSeatForms(t *testing.T) {
-	model := Model{BaseRoot: "/authenticated/base", GeneratedAt: time.Now(), PublishedAt: time.Now(), Stations: []Station{{Handle: "worker"}, {Session: "source", Handle: "worker"}}}
-	floor := buildFloorPage(model, model.GeneratedAt)
+	mixed := Model{BaseRoot: "/authenticated/base", GeneratedAt: time.Now(), PublishedAt: time.Now(), Stations: []Station{{Handle: "worker"}, {Session: "source", Handle: "worker"}}}
+	floor := buildFloorPage(mixed, mixed.GeneratedAt, mixed.FlowCards())
 	if len(floor.Sessions) != 2 || !floor.Sessions[0].Stations[0].OwnerSend || floor.Sessions[1].Stations[0].OwnerSend {
 		t.Fatalf("computed owner-send eligibility: %+v", floor.Sessions)
 	}
+	// Only a project without named sessions has base seats on Teams.
+	model := Model{BaseRoot: "/authenticated/base", GeneratedAt: time.Now(), PublishedAt: time.Now(), Stations: []Station{{Handle: "worker"}}}
 	var live strings.Builder
 	if err := writeLiveHTML(&live, model, "fixture-authority", ""); err != nil {
 		t.Fatal(err)
@@ -95,13 +99,14 @@ func TestOwnerSendPageOnlyBaseSeatForms(t *testing.T) {
 	if strings.Count(page, "<form data-owner-send-form") != 1 {
 		t.Fatal("base seat did not get the only live form")
 	}
-	for _, want := range []string{`data-session=""`, `data-handle="worker"`, "amq_context=", "amq send --me user --to worker --body -"} {
+	for _, want := range []string{`data-session=""`, `data-handle="worker"`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("live page lacks %q", want)
 		}
 	}
-	if strings.Contains(page, "/authenticated/base") || strings.Contains(page, "# Run from the project folder") {
-		t.Fatal("live page exposed a root or mixed display text into the command")
+	// The board sends this message itself, so the page offers no command.
+	if strings.Contains(page, "amq send --me user --to worker --body -") || strings.Contains(page, "/authenticated/base") {
+		t.Fatal("live page offered a command or exposed a root next to its own send form")
 	}
 	var unauthenticated strings.Builder
 	if err := WriteLiveHTML(&unauthenticated, model); err != nil {
@@ -114,10 +119,108 @@ func TestOwnerSendPageOnlyBaseSeatForms(t *testing.T) {
 	if err := WriteHTML(&static, model, ""); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(static.String(), "<form data-owner-send-form") || !strings.Contains(static.String(), "amq send --me user --to worker --body -") {
-		t.Fatal("static page lost its copy fallback or gained live authority")
+	if strings.Contains(static.String(), "<form data-owner-send-form") || !strings.Contains(static.String(), "amq_context=") || !strings.Contains(static.String(), `amq send --me user --to worker --body -)" aria-label="Copy command: message worker">Copy command</button>`) {
+		t.Fatal("static page lost its copy-only fallback or gained live authority")
 	}
 	if strings.Contains(static.String(), "/authenticated/base") || strings.Contains(static.String(), "# Run from the project folder") {
 		t.Fatal("static page exposed a root or mixed display text into the command")
+	}
+	live.Reset()
+	if err := writeLiveHTML(&live, mixed, "fixture-authority", ""); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(live.String(), "<form data-owner-send-form") || strings.Contains(live.String(), `<article class="card team-other-seat"`) {
+		t.Fatal("a base compatibility mailbox is on Teams as a seat on no team")
+	}
+}
+
+// A base-root mailbox whose handle also exists in a named session is a
+// compatibility mailbox, not a seat (amq who calls it mailbox only): Teams
+// does not list it under Not on a team. A base-root handle that no named
+// session has is a real seat and keeps its message card.
+func TestTeamsLeavesOutBaseCompatibilityMailboxes(t *testing.T) {
+	now := time.Now()
+	for _, row := range []struct {
+		name  string
+		model Model
+		want  []string
+	}{
+		{"base root only", Model{Stations: []Station{{Handle: "lead"}}}, []string{"lead"}},
+		{"same handle in a named session", Model{Stations: []Station{{Handle: "lead"}, {Session: "alpha", Handle: "lead"}}}, nil},
+		{"same handle in the roster only", Model{Stations: []Station{{Handle: "lead"}}, Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "alpha", Handle: "lead"}}}}}}, nil},
+		{"other handle in a named session", Model{Stations: []Station{{Handle: "lead"}, {Session: "alpha", Handle: "alpha-lead"}}}, []string{"lead"}},
+		{"named session in the roster with no such handle", Model{Stations: []Station{{Handle: "lead"}}, Roster: []RosterSession{{Session: "alpha"}}}, []string{"lead"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			row.model.BaseRoot, row.model.GeneratedAt, row.model.PublishedAt = "/authenticated/base", now, now
+			var got []string
+			for _, seat := range buildTeamHTMLViewPage(row.model).OwnerSeats {
+				got = append(got, seat.Handle)
+			}
+			if strings.Join(got, ",") != strings.Join(row.want, ",") {
+				t.Fatalf("Not on a team = %v, want %v", got, row.want)
+			}
+		})
+	}
+}
+
+// A coordinator launched in the base root is a real seat even when the
+// project has named sessions: Teams keeps its message form and its List row.
+// So does a base-root lead with unread mail when no named session has a lead
+// handle. The base-root mailbox AMQ keeps for a session's coder is not a seat.
+func TestTeamsKeepsBaseRootCoordinatorAndHidesCompatibilityMailbox(t *testing.T) {
+	root := t.TempDir()
+	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	m := Model{BaseRoot: root, GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(), Roster: []RosterSession{
+		{Session: "", Agents: []RosterAgent{
+			{RosterEntry: RosterEntry{Session: "", Handle: "boss", Role: "coordinator", Model: "provider/model", ValidHandle: true, Counted: true, UnreadCount: 1, EligibleCount: 1, OldestEligibleUnreadAgeSeconds: 60}},
+			{RosterEntry: RosterEntry{Session: "", Handle: "lead", ValidHandle: true, Counted: true, UnreadCount: 1, EligibleCount: 1, OldestEligibleUnreadAgeSeconds: 60}},
+			{RosterEntry: RosterEntry{Session: "", Handle: "coder", ValidHandle: true, Counted: true, UnreadCount: 1, EligibleCount: 1, OldestEligibleUnreadAgeSeconds: 60}},
+		}},
+		{Session: "alpha", Agents: []RosterAgent{
+			{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-lead", Role: "lead", ValidHandle: true, Counted: true, UnreadCount: 1, EligibleCount: 1, OldestEligibleUnreadAgeSeconds: 60}},
+			{RosterEntry: RosterEntry{Session: "alpha", Handle: "coder", Role: "coder", ValidHandle: true, Counted: true}},
+		}},
+	}}
+	buildFloor(&m, now, m.Config, now, "")
+	(Snapshot{BaseRoot: root}).fillTeam(&m)
+	onFloor := map[string]bool{}
+	for _, station := range m.Stations {
+		onFloor[station.Session+"/"+station.Handle] = true
+	}
+	if !onFloor["/boss"] || !onFloor["/lead"] || !onFloor["/coder"] {
+		t.Fatalf("the three base-root mailboxes must be stations for this check: %v", onFloor)
+	}
+	page := buildTeamHTMLViewPage(m)
+	var seats []string
+	for _, seat := range page.OwnerSeats {
+		seats = append(seats, seat.Handle)
+	}
+	if strings.Join(seats, ",") != "boss,lead" {
+		t.Fatalf("Not on a team message cards = %v, want the base-root coordinator and lead", seats)
+	}
+	var listed []string
+	for _, row := range page.ListRows {
+		if row.Session == "" {
+			listed = append(listed, row.Handle)
+		}
+	}
+	if strings.Join(listed, ",") != "boss,lead" {
+		t.Fatalf("base-root List rows = %v, want the base-root coordinator and lead", listed)
+	}
+	var live strings.Builder
+	if err := writeLiveHTML(&live, m, "fixture-authority", ""); err != nil {
+		t.Fatal(err)
+	}
+	forms := regexp.MustCompile(`<form data-owner-send-form[^>]*>`).FindAllString(live.String(), -1)
+	var handles []string
+	for _, form := range forms {
+		if strings.Contains(form, `data-session=""`) {
+			handles = append(handles, regexp.MustCompile(`data-handle="([^"]*)"`).FindStringSubmatch(form)[1])
+		}
+	}
+	if strings.Join(handles, ",") != "boss,lead" {
+		t.Fatalf("base-root message forms = %v, want the coordinator and the lead with unread mail", handles)
 	}
 }

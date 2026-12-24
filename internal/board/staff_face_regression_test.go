@@ -28,7 +28,8 @@ func TestKindSeatsNeverShareMixedMoney(t *testing.T) {
 		v.SeatTurns = []SeatTurns{{Handle: "worker", Session: "demo", DoorbellTurns: 1, DoorbellCost: &f.money, DoorbellMedian: &f.money, OwnerCost: &f.money}}
 	}
 	p := buildCostPage(&v, now)
-	if len(p.Seats) != 2 || !strings.Contains(p.Seats[0].Meta+" "+p.Seats[1].Meta, "openai:sub") || !strings.Contains(p.Seats[0].Meta+" "+p.Seats[1].Meta, "openai:meter") {
+	// Each seat names its account by display name, never by its raw key.
+	if len(p.Seats) != 2 || !strings.Contains(p.Seats[0].Meta+" "+p.Seats[1].Meta, "OpenAI #sub") || !strings.Contains(p.Seats[0].Meta+" "+p.Seats[1].Meta, "OpenAI #meter") {
 		t.Fatalf("mixed seat kinds were not separately attributed: %+v", p.Seats)
 	}
 	for _, seat := range p.Seats {
@@ -62,7 +63,7 @@ func TestKindSeatsNeverShareMixedMoney(t *testing.T) {
 	if err := WriteHTML(&html, withTestLabelKeyModel(Model{Usage: &v, GeneratedAt: now}), "cost"); err != nil {
 		t.Fatal(err)
 	}
-	for _, seat := range []string{"$80.00", "$20.00", "openai:sub", "openai:meter"} {
+	for _, seat := range []string{"$80.00", "$20.00", "OpenAI #sub", "OpenAI #meter"} {
 		if !strings.Contains(html.String(), seat) {
 			t.Errorf("HTML lacks %q", seat)
 		}
@@ -151,8 +152,8 @@ func TestInternalTurnsRemainTokensAndRelayFallbackIsOnce(t *testing.T) {
 	page := buildCostPage(&UsageView{Fleet: us, Accounts: []AccountUsage{relay}}, now)
 	var text strings.Builder
 	writeUsage(&text, Model{Usage: &UsageView{Fleet: us, Accounts: []AccountUsage{relay}}, GeneratedAt: now})
-	for _, got := range []string{fmt.Sprint(page.Limits), text.String()} {
-		if n := strings.Count(got, "No pre-limit quota reading"); n != 1 {
+	for got, phrase := range map[string]string{fmt.Sprint(page.Limits): "does not send its plan use to the board", text.String(): "No pre-limit quota reading"} {
+		if n := strings.Count(got, phrase); n != 1 {
 			t.Errorf("relay disclosure = %d in %s", n, got)
 		}
 	}

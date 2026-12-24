@@ -974,8 +974,8 @@ func weekdayTime(t, now time.Time) string {
 	return t.Local().Format("Jan 2 15:04")
 }
 
-// harnessName is the harness as the owner knows it; empty for a harness
-// AMQ does not know, so no label stands for an unknown one.
+// harnessName is the harness as the terminal and JSON faces name it; empty
+// for a harness AMQ does not know, so no label stands for an unknown one.
 func harnessName(h string) string {
 	switch h {
 	case usage.Claude:
@@ -987,6 +987,13 @@ func harnessName(h string) string {
 		return ""
 	}
 	return h
+}
+
+// providerNames are the names a page shows for each known harness key: the
+// provider's plain name. The terminal faces keep harnessName.
+var providerNames = map[string]string{
+	harness.Claude: "Claude", harness.Codex: "Codex", harness.Cursor: "Cursor",
+	harness.Grok: "Grok", harness.Pi: "Pi", harness.Agy: "Gemini",
 }
 
 // floorCounts is the Floor's headline: each state with seats, in table

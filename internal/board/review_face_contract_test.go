@@ -47,8 +47,10 @@ func TestWeeklyQuotaAndPreLimitFallback(t *testing.T) {
 	us := []Usage{{Window: usage.Window7d, Out: 92, Unpriced: 92}}
 	view := &UsageView{Fleet: us, FleetByKind: []FleetKind{{Kind: usage.KindSubscription, Usage: us}}, Accounts: []AccountUsage{a}}
 	page := buildCostPage(view, now)
-	if len(page.Quotas) != 1 || !strings.HasPrefix(page.Quotas[0].sentence(), "openai #team · 168 h window quota · 5% left, resets ") {
-		t.Fatalf("page lacks current quota: %+v", page.Quotas)
+	// The account's limit in the total card carries the current quota and its meter.
+	if len(page.Limits) != 1 || page.Limits[0].Account != "OpenAI" || len(page.Limits[0].Lines) == 0 || page.Limits[0].Lines[0].Remaining == nil ||
+		page.Limits[0].Lines[0].Remaining.Label() != "5% left" || !strings.HasPrefix(page.Limits[0].Lines[0].Text, "168 h window 5% left, resets ") {
+		t.Fatalf("page lacks current quota: %+v", page.Limits)
 	}
 	var b strings.Builder
 	writeUsage(&b, Model{Usage: view, GeneratedAt: now})
@@ -73,7 +75,7 @@ func TestWeeklyQuotaAndPreLimitFallback(t *testing.T) {
 	a = AccountUsage{Key: "claude:team", Harness: usage.Claude, Kind: usage.KindSubscription, Active: true, Limits: []usage.Limit{{Kind: "reached", Name: "five_hour", AsOf: now}}}
 	view.Accounts = []AccountUsage{a}
 	page = buildCostPage(view, now)
-	fallback := "No pre-limit quota reading (terminal status line not wired)"
+	fallback := "Claude does not send its plan use to the board yet."
 	if len(page.Limits) != 1 || strings.Count(page.Limits[0].Lines[0].Text+page.Limits[0].Lines[1].Text, fallback) != 1 {
 		t.Fatalf("rejection joins the terminal-relay fallback: %+v", page.Limits)
 	}

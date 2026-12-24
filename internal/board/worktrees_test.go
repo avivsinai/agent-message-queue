@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -306,11 +307,16 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 		t.Fatalf("WriteHTML: %v", err)
 	}
 	html := htmlBuf.String()
-	if !strings.Contains(html, `<span class="worktree-path">`+wantLabel+`</span>`) || !strings.Contains(html, "added by agy") || !strings.Contains(html, wantCmd) {
+	// The page names the worktree by its own folder: no path (owner rule: no code on the page).
+	if !strings.Contains(html, `<span class="worktree-name">`+wantPath+`</span>`) || strings.Contains(html, `>`+wantLabel+`<`) || !strings.Contains(html, "added by agy") || !strings.Contains(html, wantCmd) {
 		t.Fatalf("floor HTML missing removable worktree details")
 	}
 	if strings.Contains(html, wtMergedDirty) || strings.Contains(html, wtUnmerged) {
 		t.Fatalf("floor HTML listed non-removable worktree")
+	}
+	// The remove command is copied, never shown on the page.
+	if strings.Contains(html, "worktree-cmd") || !strings.Contains(html, `aria-label="Copy remove command for `+wantPath+`">Copy command</button>`) {
+		t.Fatalf("floor HTML shows the remove command or lost its copy button")
 	}
 
 	// Review finding (PR #2070): a launch reuse entry (not creation) leaves seat unknown.
@@ -501,8 +507,13 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 	if err := WriteHTML(&sameHTML, sameModel, ""); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(sameHTML.String(), first.Label) || !strings.Contains(sameHTML.String(), second.Label) {
-		t.Fatalf("same-named labels missing from floor HTML:\n%s", sameHTML.String())
+	// The page names each by its folder and, as both share it, its parent folder in words.
+	base := filepath.Base(wtMergedClean)
+	for _, label := range []string{first.Label, second.Label} {
+		want := `<span class="worktree-name">` + base + " in " + path.Base(path.Dir(label)) + `</span>`
+		if !strings.Contains(sameHTML.String(), want) {
+			t.Fatalf("same-named worktree %q lacks %q in the floor HTML:\n%s", label, want, sameHTML.String())
+		}
 	}
 	remove := exec.Command("/bin/sh", "-c", second.RemoveCommand)
 	remove.Dir = repo
@@ -551,12 +562,18 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 		t.Fatal(err)
 	}
 	nativeLabel := "worktrees/" + opaqueContainerRef("cwd", nativeID).String()
-	for _, output := range []string{nativeHTML.String(), nativeText.String(), string(nativeJSON)} {
+	for _, output := range []string{nativeText.String(), string(nativeJSON)} {
 		if !strings.Contains(output, nativeLabel) || !strings.Contains(output, privateWorktreeIDReason) || strings.Contains(output, nativeID) || strings.Contains(output, ancestorID) {
 			t.Fatalf("native-ID worktree output lost its row or reason: %s", output)
 		}
 	}
-	if strings.Contains(nativeHTML.String(), `<code class="worktree-cmd"></code>`) || strings.Contains(nativeHTML.String(), `aria-label="Copy remove command for `+nativeLabel+`"`) {
+	// The page shows no private id, path or command text: it names the row in
+	// words and copies the command that lists worktrees without showing it.
+	if page := nativeHTML.String(); strings.Contains(page, nativeLabel) || strings.Contains(page, privateWorktreeIDReason) || strings.Contains(page, nativeID) || strings.Contains(page, ancestorID) ||
+		!strings.Contains(page, `<span class="worktree-name">Folder with a private name</span>`) || !strings.Contains(page, `data-command="git worktree list" aria-label="Copy the command that lists worktrees">Copy list command</button>`) {
+		t.Fatalf("native-ID worktree page row shows private or code text, or lost its words: %s", page)
+	}
+	if strings.Contains(nativeHTML.String(), `data-command=""`) || strings.Contains(nativeHTML.String(), `aria-label="Copy remove command for `+nativeLabel+`"`) {
 		t.Fatalf("native-ID worktree has empty command controls: %s", nativeHTML.String())
 	}
 

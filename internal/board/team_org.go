@@ -1,6 +1,7 @@
 package board
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -26,6 +27,18 @@ type TeamOrgTeam struct {
 	Consultants     []TeamOrgNode `json:"consultants,omitempty"`
 	Coders          []TeamOrgNode `json:"coders,omitempty"`
 	Others          []TeamOrgNode `json:"others,omitempty"`
+	// leadCount is the lead count behind an ambiguous LeadNote.
+	leadCount int
+}
+
+// PageLeadNote is an ambiguous LeadNote in the page's words; the page says
+// "no team lead recorded" for every other team without a lead. LeadNote
+// keeps the words the terminal and JSON faces have always printed.
+func (team TeamOrgTeam) PageLeadNote() string {
+	if team.leadCount > 1 {
+		return fmt.Sprintf("%d team leads: ambiguous", team.leadCount)
+	}
+	return ""
 }
 
 type TeamOrgNode struct {
@@ -41,6 +54,11 @@ type TeamOrgNode struct {
 	HTMLTarget   string `json:"html_target,omitempty"`
 	teamName     string
 	questions    []TeamOwnerQuestion
+	// mail, owes, limit and context are the details panel's seat facts in
+	// plain words. They are page-only and stay out of the JSON and text faces.
+	mail, owes, limit, context string
+	// pageModel is the model in the page's plain words.
+	pageModel string
 }
 
 func (node TeamOrgNode) TeamName() string               { return node.teamName }
@@ -53,7 +71,8 @@ type teamOrgSeatKey struct {
 
 type teamOrgIndex struct {
 	stations     map[teamOrgSeatKey]Station
-	modelLabels  map[teamOrgSeatKey]string
+	seats        map[teamOrgSeatKey]RosterAgent
+	modelLabels  map[teamOrgSeatKey]teamAgentFace
 	coordinators map[string][]RosterAgent
 	inboxLinks   map[string]string
 	inboxView    bool
@@ -79,6 +98,7 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 	}
 	index := teamOrgIndex{
 		stations:     make(map[teamOrgSeatKey]Station, len(m.Stations)),
+		seats:        map[teamOrgSeatKey]RosterAgent{},
 		modelLabels:  m.TeamPage.coordinatorLabels,
 		coordinators: map[string][]RosterAgent{},
 		inboxLinks:   make(map[string]string, len(m.Inbox.Items)),
@@ -92,15 +112,24 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 	for _, group := range m.Roster {
 		for _, agents := range [][]RosterAgent{group.Agents, group.Quiet} {
 			for _, agent := range agents {
+				index.seats[teamOrgSeatKey{session: agent.Session, handle: agent.Handle}] = agent
 				if !agent.Human && agent.Role == "coordinator" {
 					index.coordinators[agent.Handle] = append(index.coordinators[agent.Handle], agent)
 				}
 			}
 		}
 	}
-	inbox := buildInboxPage(m.Inbox, m.GeneratedAt)
+	// A seat links to its Inbox card when the card is among the rendered
+	// first viewLimit, else to the Inbox view.
+	shown := make(map[string]bool, viewLimit)
+	for _, item := range m.Inbox.Items[:min(len(m.Inbox.Items), viewLimit)] {
+		shown[item.ID] = true
+	}
 	for _, item := range m.Inbox.Items {
-		index.inboxLinks[item.ID] = inbox.link(item.ID)
+		index.inboxLinks[item.ID] = "view-inbox"
+		if shown[item.ID] {
+			index.inboxLinks[item.ID] = inboxAnchor(item.ID)
+		}
 	}
 	out := &TeamOrgPage{Teams: make([]TeamOrgTeam, 0, len(sessions))}
 	for _, session := range sessions {
@@ -137,8 +166,8 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 		}
 		switch {
 		case session.Conversation.LeadStatus == "ambiguous" || session.Conversation.LeadCount > 1 || len(team.Leads) > 1:
-			count := max(session.Conversation.LeadCount, len(team.Leads))
-			team.LeadNote = fmt.Sprintf("%d leads: ambiguous", count)
+			team.leadCount = max(session.Conversation.LeadCount, len(team.Leads))
+			team.LeadNote = fmt.Sprintf("%d leads: ambiguous", team.leadCount)
 		case len(team.Leads) == 0:
 			team.LeadNote = "no lead recorded"
 		}
@@ -181,9 +210,22 @@ func teamOrgCoordinator(index teamOrgIndex, sessions []TeamSessionPage) (*TeamOr
 		}
 	}
 	if root == nil {
-		return nil, "no coordinator recorded"
+		return nil, noCoordinatorNote
 	}
 	return root, ""
+}
+
+// noCoordinatorNote is the released CoordinatorNote of a chart whose teams
+// record no coordinator.
+const noCoordinatorNote = "no coordinator recorded"
+
+// PageCoordinatorNote says once, in plain words, why the chart shows no
+// coordinator. The JSON and the CLI text keep CoordinatorNote.
+func (org TeamOrgPage) PageCoordinatorNote() string {
+	if org.CoordinatorNote == noCoordinatorNote {
+		return "No coordinator yet."
+	}
+	return "Coordinator: " + org.CoordinatorNote + "."
 }
 
 func teamOrgRoot(index teamOrgIndex, conversation TeamConversation) *TeamOrgNode {
@@ -215,7 +257,7 @@ func teamOrgRoot(index teamOrgIndex, conversation TeamConversation) *TeamOrgNode
 		return nil
 	}
 	face := faces[0]
-	face.modelDisplay = index.modelLabels[key]
+	face.modelDisplay, face.pageModel = index.modelLabels[key].modelDisplay, index.modelLabels[key].pageModel
 	face.Waiting = conversation.waitingFor(agent.Session, agent.Handle)
 	node := teamOrgNodeFromFace(index, agent.Session, face)
 	return &node
@@ -223,7 +265,7 @@ func teamOrgRoot(index teamOrgIndex, conversation TeamConversation) *TeamOrgNode
 
 func teamOrgNodeFromFace(index teamOrgIndex, session string, face teamAgentFace) TeamOrgNode {
 	node := TeamOrgNode{
-		Session: session, Handle: clean(face.Handle), Model: clean(face.Model), ModelLabel: clean(face.modelDisplay),
+		Session: session, Handle: clean(face.Handle), Model: clean(face.Model), ModelLabel: clean(face.modelDisplay), pageModel: clean(face.pageModel),
 		State: string(face.State), StateWord: teamAgentStateWord(face),
 		WaitingCount: len(face.Waiting), PromptNote: "prompt state not reported", questions: face.Waiting,
 	}
@@ -235,6 +277,9 @@ func teamOrgNodeFromFace(index teamOrgIndex, session string, face teamAgentFace)
 		case "unconfirmed":
 			node.PromptNote = "prompt state not confirmed"
 		}
+	}
+	if seat, ok := index.seats[teamOrgSeatKey{session: session, handle: face.Handle}]; ok {
+		node.mail, node.owes, node.limit, node.context = teamOrgSeatMail(seat), teamOrgSeatOwes(seat), teamOrgSeatLimit(seat, index.now), teamOrgSeatContext(seat, index.now)
 	}
 	if len(face.Waiting) > 0 {
 		node.State = "waits"
@@ -323,6 +368,349 @@ func writeTeamOrgNode(b *strings.Builder, role string, node TeamOrgNode) {
 	b.WriteString(" — ")
 	b.WriteString(node.StateWord)
 	b.WriteString(" — ")
-	b.WriteString(teamCountLabel(node.WaitingCount, "question"))
+	b.WriteString(pluralize(node.WaitingCount, "question"))
 	b.WriteString("\n")
+}
+
+// Key names one chart seat for the page script: its session and handle.
+func (node TeamOrgNode) Key() string { return node.Session + "/" + node.Handle }
+
+// DOMID is the node's id part in the page. Joining session and handle with
+// "-" let a-b/c and a/b-c share an id, so it hashes the Key like the
+// station plates do.
+func (node TeamOrgNode) DOMID() string {
+	return strings.TrimPrefix(stationPlateID(node.Session, node.Handle), "station-")
+}
+
+// Label is the model a chart card shows, in plain words. The details panel
+// and the List show the same value. It is empty when no model is known.
+func (node TeamOrgNode) Label() string { return cmp.Or(node.pageModel, plainModelName(node.Model)) }
+
+// CardLabel is the short model name on the seat's chart card.
+func (node TeamOrgNode) CardLabel() string { return pageCardModel(node.Label()) }
+
+// Chip is the seat's state chip on the chart.
+func (node TeamOrgNode) Chip() string { return teamOrgChip(node.State) }
+
+// PageWord is the seat's state word on the page.
+func (node TeamOrgNode) PageWord() string { return pageSeatWord(node.State, node.StateWord) }
+
+// teamOrgChip maps a seat state to a state chip: the reference states, plus
+// "look" for the seats AMQ marks as stalled, at a limit or stopped on a
+// model error.
+func teamOrgChip(state string) string {
+	switch StationState(state) {
+	case StationWorking:
+		return "running"
+	case StationQuiet:
+		return "idle"
+	case StationOff:
+		return "off"
+	case "waits", StationDialog, StationDialogMay:
+		return "waits"
+	case StationStalled, StationLimit, StationModelError:
+		return "look"
+	}
+	return "unknown"
+}
+
+// Every chart column keeps one width so the bar's half columns line up:
+// 220 px a team, plus 160 px when any team has consultants.
+const (
+	teamOrgColumn         = 220
+	teamOrgConsultantSlot = 160
+)
+
+// teamOrgChart is the HTML layout of the Team chart: the coordinator on
+// top, one column a team, and the path from the coordinator to every seat
+// that waits for the owner.
+type teamOrgChart struct {
+	Summary     string
+	Waiting     []TeamOrgNode
+	RootHot     bool
+	Column      int
+	Width       int
+	Consultants bool
+	Unreadable  int
+	Columns     []teamOrgChartColumn
+	Details     []teamOrgDetail
+}
+
+type teamOrgChartColumn struct {
+	Team                      TeamOrgTeam
+	Head                      *TeamOrgNode
+	LeftBar, MidBar, RightBar string
+	EdgeHot                   bool
+	Rows                      []teamOrgChartRow
+}
+
+// teamOrgChartRow is one seat under the team lead. Up and Down are the two
+// halves of its wire to the column.
+type teamOrgChartRow struct {
+	Node     TeamOrgNode
+	Label    string
+	Up, Down string
+}
+
+type teamOrgDetail struct {
+	Node   TeamOrgNode
+	Kicker string
+	TeamID string
+	Facts  []teamOrgFact
+}
+
+type teamOrgFact struct{ Key, Value string }
+
+func buildTeamOrgChart(org *TeamOrgPage) teamOrgChart {
+	chart := teamOrgChart{Column: teamOrgColumn}
+	if org == nil {
+		chart.Summary = "No teams yet. No one waits for you."
+		return chart
+	}
+	seen := map[string]bool{}
+	chips := map[string]int{}
+	count := func(node TeamOrgNode) {
+		if seen[node.Key()] {
+			return
+		}
+		seen[node.Key()] = true
+		chips[node.Chip()]++
+		if node.Chip() == "waits" {
+			chart.Waiting = append(chart.Waiting, node)
+		}
+	}
+	if org.Root != nil {
+		count(*org.Root)
+	}
+	n := len(org.Teams)
+	var waitCols []int
+	leads := 0
+	for i, team := range org.Teams {
+		waits := false
+		for _, group := range [][]TeamOrgNode{team.Leads, team.Consultants, team.Coders, team.Others} {
+			for _, node := range group {
+				count(node)
+				waits = waits || node.Chip() == "waits"
+			}
+		}
+		if waits {
+			waitCols = append(waitCols, i)
+		}
+		if len(team.Consultants) > 0 {
+			chart.Consultants = true
+		}
+		if team.RecordReadError {
+			chart.Unreadable++
+		}
+		leads += len(team.Leads)
+	}
+	if chart.Consultants {
+		chart.Column += teamOrgConsultantSlot
+	}
+	chart.Width = max(n*chart.Column+8, 360)
+	chart.RootHot = len(waitCols) > 0
+	text := "No teams yet. "
+	if n > 0 {
+		text = pluralize(len(seen), "agent") + " in " + pluralize(n, "team") + ". "
+	}
+	switch len(chart.Waiting) {
+	case 0:
+		text += "No one waits for you"
+	case 1:
+		text += "1 waits for you"
+	default:
+		text += fmt.Sprintf("%d wait for you", len(chart.Waiting))
+	}
+	// Every chip but waits has its count, in the legend's order, so the
+	// counts add up to the agent total.
+	var more []string
+	for _, part := range []struct{ chip, one, many string }{
+		{"running", "running", "running"}, {"idle", "idle", "idle"}, {"look", "needs a look", "need a look"},
+		{"off", "off", "off"}, {"unknown", "no signal", "no signal"},
+	} {
+		switch n := chips[part.chip]; n {
+		case 0:
+		case 1:
+			more = append(more, "1 "+part.one)
+		default:
+			more = append(more, fmt.Sprintf("%d %s", n, part.many))
+		}
+	}
+	if len(more) > 0 {
+		text += ", " + strings.Join(more, ", ")
+	}
+	chart.Summary = text + "."
+	// The bar is measured in half columns: column i spans [2i, 2i+2], its
+	// centre is 2i+1, and the coordinator's stub lands on n, the middle.
+	onPath := func(from, to int) bool {
+		for _, w := range waitCols {
+			c := 2*w + 1
+			if min(n, c) <= from && to <= max(n, c) {
+				return true
+			}
+		}
+		return false
+	}
+	if org.Root != nil {
+		facts := []teamOrgFact{{"Talks to", "You, and " + pluralize(leads, "team lead")}}
+		chart.Details = append(chart.Details, teamOrgDetail{Node: *org.Root, Kicker: "Head of the fleet", Facts: append(facts, teamOrgSeatFacts(*org.Root)...)})
+	}
+	for i, team := range org.Teams {
+		hotCol := slices.Contains(waitCols, i)
+		leftHot := i > 0 && onPath(2*i, 2*i+1)
+		rightHot := i < n-1 && onPath(2*i+1, 2*i+2)
+		col := teamOrgChartColumn{Team: team, LeftBar: "bar-half", MidBar: "bar-mid", RightBar: "bar-half"}
+		switch {
+		case i == 0:
+			col.LeftBar += " none"
+		case leftHot:
+			col.LeftBar += " hot"
+		}
+		switch {
+		case i == n-1:
+			col.RightBar += " none"
+		case rightHot:
+			col.RightBar += " hot"
+		}
+		if hotCol || (leftHot && rightHot) || (2*i+1 == n && (leftHot || rightHot)) {
+			col.MidBar += " hot-top"
+		}
+		if hotCol {
+			col.MidBar += " hot"
+		}
+		teamID := teamSessionID(team.Session)
+		var rows []teamOrgChartRow
+		if len(team.Leads) == 1 && team.LeadNote == "" {
+			head := team.Leads[0]
+			col.Head = &head
+			facts := []teamOrgFact{}
+			if org.Root != nil {
+				facts = append(facts, teamOrgFact{"Reports to", org.Root.Handle})
+			}
+			facts = append(facts, teamOrgFact{"Coders", cmp.Or(teamOrgHandles(team.Coders), "none")}, teamOrgFact{"Consultants", teamOrgHandles(team.Consultants)})
+			chart.Details = append(chart.Details, teamOrgDetail{Node: head, Kicker: "Team lead of " + team.Name, TeamID: teamID, Facts: append(facts, teamOrgSeatFacts(head)...)})
+		} else {
+			for _, lead := range team.Leads {
+				rows = append(rows, teamOrgChartRow{Node: lead, Label: "team lead"})
+				chart.Details = append(chart.Details, teamOrgDetail{Node: lead, Kicker: "Team lead of " + team.Name, TeamID: teamID, Facts: teamOrgSeatFacts(lead)})
+			}
+		}
+		for _, consultant := range team.Consultants {
+			col.EdgeHot = col.EdgeHot || consultant.Chip() == "waits"
+			facts := []teamOrgFact{}
+			if col.Head != nil {
+				facts = append(facts, teamOrgFact{"Talks to", col.Head.Handle + " only"})
+			}
+			chart.Details = append(chart.Details, teamOrgDetail{Node: consultant, Kicker: "Consultant of " + team.Name, TeamID: teamID, Facts: append(facts, teamOrgSeatFacts(consultant)...)})
+		}
+		for _, coder := range team.Coders {
+			label := "coder"
+			if coder.CardLabel() != "" {
+				label = coder.CardLabel() + " coder"
+			}
+			rows = append(rows, teamOrgChartRow{Node: coder, Label: label})
+			facts := []teamOrgFact{}
+			if col.Head != nil {
+				facts = append(facts, teamOrgFact{"Reports to", col.Head.Handle})
+			}
+			chart.Details = append(chart.Details, teamOrgDetail{Node: coder, Kicker: "Coder in " + team.Name, TeamID: teamID, Facts: append(facts, teamOrgSeatFacts(coder)...)})
+		}
+		for _, other := range team.Others {
+			rows = append(rows, teamOrgChartRow{Node: other, Label: "role not declared"})
+			chart.Details = append(chart.Details, teamOrgDetail{Node: other, Kicker: "Role not declared in " + team.Name, TeamID: teamID, Facts: teamOrgSeatFacts(other)})
+		}
+		lastWait := -1
+		for j, row := range rows {
+			if row.Node.Chip() == "waits" {
+				lastWait = j
+			}
+		}
+		for j := range rows {
+			rows[j].Up, rows[j].Down = "wire-up", "wire-down"
+			if j <= lastWait {
+				rows[j].Up += " hot-up"
+			}
+			if rows[j].Node.Chip() == "waits" {
+				rows[j].Up += " hot-tick"
+			}
+			switch {
+			case j == len(rows)-1:
+				rows[j].Down += " none"
+			case j < lastWait:
+				rows[j].Down += " hot"
+			}
+		}
+		col.Rows = rows
+		chart.Columns = append(chart.Columns, col)
+	}
+	return chart
+}
+
+func teamOrgSeatFacts(node TeamOrgNode) []teamOrgFact {
+	return []teamOrgFact{
+		{"Model", cmp.Or(node.Label(), "not recorded")},
+		{"AMQ session", sessionLabel(node.Session)},
+		{"Prompt", node.PromptNote},
+		{"Unread mail", node.mail},
+		{"Owes", node.owes},
+		{"Usage limit", node.limit},
+		{"Context", node.context},
+	}
+}
+
+// teamOrgSeatMail is the seat's unread mail in plain words. Mail that does
+// not wake the seat is counted apart, without an age.
+func teamOrgSeatMail(seat RosterAgent) string {
+	if seat.CountError != "" || !seat.Counted {
+		return "not counted"
+	}
+	eligible, passive, oldest, _ := seat.splitUnread()
+	var parts []string
+	if eligible > 0 {
+		parts = append(parts, pluralize(eligible, "unread message")+", oldest "+age(seconds(oldest)))
+	}
+	switch {
+	case passive == 1:
+		parts = append(parts, "1 message that does not wake it")
+	case passive > 1:
+		parts = append(parts, pluralize(passive, "message")+" that do not wake it")
+	}
+	if len(parts) == 0 {
+		return "none"
+	}
+	return strings.Join(parts, "; ")
+}
+
+// teamOrgSeatOwes counts the open requests the seat must answer or complete.
+func teamOrgSeatOwes(seat RosterAgent) string {
+	if seat.Obligations == 0 {
+		return ""
+	}
+	return pluralize(seat.Obligations, "open request")
+}
+
+// teamOrgSeatLimit names a reached account limit while its reset is ahead.
+func teamOrgSeatLimit(seat RosterAgent, now time.Time) string {
+	l := seat.LimitReached
+	if l == nil || l.Past || l.ResetsAt != nil && !l.ResetsAt.After(now) {
+		return ""
+	}
+	return "reached: " + limitWhy(*l, now)
+}
+
+// teamOrgSeatContext is the size of the seat's latest prompt and its age.
+func teamOrgSeatContext(seat RosterAgent, now time.Time) string {
+	if len(seat.Usage) == 0 || seat.Usage[0].LastAt.IsZero() || seat.Usage[0].LastContextTokens == 0 {
+		return ""
+	}
+	last := seat.Usage[0]
+	return si(last.LastContextTokens) + " tokens in the latest prompt, " + age(now.Sub(last.LastAt)) + " ago"
+}
+
+func teamOrgHandles(nodes []TeamOrgNode) string {
+	handles := make([]string, 0, len(nodes))
+	for _, node := range nodes {
+		handles = append(handles, node.Handle)
+	}
+	return strings.Join(handles, ", ")
 }

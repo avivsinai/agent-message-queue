@@ -29,9 +29,39 @@ func TestPageAlwaysUsesSidebarWithoutSavedChoice(t *testing.T) {
 	if err := WriteHTML(&out, Model{Config: cfg.Board}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), `<aside class="sidebar" id="sidebar"`) || strings.Contains(out.String(), `id="navigation"`) {
+	if !strings.Contains(out.String(), `<aside class="sidebar"><nav id="sidebar"`) || strings.Contains(out.String(), `id="navigation"`) {
 		t.Fatal("page does not force the sidebar without a Navigation control")
 	}
+}
+
+// On a narrow screen the menu sits above the page. A menu tap scrolls to the page content when it starts
+// below the menu; a wide screen and the first load still open at the top.
+func TestPageScriptMenuTapOnNarrowScreenShowsThePage(t *testing.T) {
+	block := pageScriptBlock(t, "  function selectView(focus, preserveScroll) {", "\n  function restoreFocus() {")
+	harness := `
+const vm = require("vm");
+const heading = {tabIndex:0, setAttribute(){}, removeAttribute(){}, addEventListener(){}, focus(){}};
+const rules = {dataset:{view:"rules"}, hidden:false, querySelector(s){return s === "h1" ? heading : null;}};
+const inbox = {dataset:{view:"inbox"}, hidden:false, querySelector(s){return s === "h1" ? heading : null;}};
+const content = {offsetTop:0};
+const scrolls = [];
+const context = {
+  views:[inbox, rules], links:[], root:{setAttribute(){}}, current:undefined, keyboardNav:false,
+  document:{body:{dataset:{defaultView:"inbox"}}, activeElement:null, getElementById(id){return id === "content" ? content : null;}},
+  window:{location:{hash:"#rules"}, scrollTo(x, y){scrolls.push(y);}, setTimeout(fn){fn();}},
+  saved:{}, hashTarget(){return null;}, filter(){}, save(){}, say(){}
+};
+vm.createContext(context);
+vm.runInContext(SOURCE, context);
+for (const [name, top, focus, want] of [["narrow menu tap", 420, true, 420], ["wide menu tap", 0, true, 0], ["narrow first load", 420, false, 0]]) {
+  content.offsetTop = top; scrolls.length = 0; context.current = undefined;
+  context.selectView(focus);
+  if (context.current !== "rules" || scrolls.length !== 2 || scrolls.some(y => y !== want)) {
+    throw new Error(name + " scrolled to " + JSON.stringify(scrolls) + ", want " + want);
+  }
+}
+`
+	runPageScript(t, harness, block)
 }
 
 // Page-selection review: a view saved before it left the page set must fall
@@ -40,20 +70,30 @@ func TestPageScriptHiddenSavedViewUsesLanding(t *testing.T) {
 	block := pageScriptBlock(t, "  function selectView(focus, preserveScroll) {", "\n  function restoreFocus() {")
 	harness := `
 const vm = require("vm");
-const work = {dataset:{view:"work"}, hidden:false, querySelector(){return null;}};
+const teams = {dataset:{view:"teams"}, hidden:false, querySelector(){return null;}};
 const inbox = {dataset:{view:"inbox"}, hidden:false, querySelector(){return null;}};
 const root = {attributes:{}, setAttribute(name, value){this.attributes[name]=value;}};
 const context = {
-  views:[work, inbox], links:[], root, current:undefined, keyboardNav:false, olderToggle:null, olderGroup:null,
+  views:[teams, inbox], links:[], root, current:undefined, keyboardNav:false, olderToggle:null, olderGroup:null,
   document:{body:{dataset:{defaultView:"inbox"}}, getElementById(){return null;}},
   window:{location:{hash:""}, sessionStorage:{getItem(){return JSON.stringify({view:"decisions"});}, setItem(){}}, scrollTo(){}, setTimeout(fn){fn();}},
-  saved:{view:"decisions"}, hashTarget(){return null;}, syncInboxTabs(){}, filter(){}, save(){}, say(){}
+  saved:{view:"decisions"}, hashTarget(){return null;}, filter(){}, save(){}, say(){}
 };
 vm.createContext(context);
 vm.runInContext(SOURCE, context);
 context.selectView(false);
-if (context.current !== "inbox" || root.attributes["data-view"] !== "inbox" || inbox.hidden || !work.hidden) {
+if (context.current !== "inbox" || root.attributes["data-view"] !== "inbox" || inbox.hidden || !teams.hidden) {
   throw new Error("hidden saved view did not select configured landing: " + context.current);
+}
+// A route the page does not have, such as an old #work, #new-team or #home
+// link, lands on the default view even when the last view read exists; an
+// empty route returns to the last view read, and with none, to the default.
+const rules = {dataset:{view:"rules"}, hidden:false, querySelector(){return null;}};
+context.views = [rules, inbox];
+for (const [hash, saved, want] of [["#work", "rules", "inbox"], ["#new-team", "rules", "inbox"], ["#home", "rules", "inbox"], ["", "rules", "rules"], ["", "", "inbox"]]) {
+  context.window.location.hash = hash; context.current = undefined; context.saved = saved ? {view:saved} : {};
+  context.selectView(false);
+  if (context.current !== want) { throw new Error((hash || "an empty route") + " after " + (saved || "no view") + " selected " + context.current + ", want " + want); }
 }
 `
 	runPageScript(t, harness, block)
@@ -65,22 +105,22 @@ func TestPageScriptTeamRouteSelectsTheViewAndScrollsItsTitle(t *testing.T) {
 const vm = require("vm");
 function run(hash, hasArticle, panelFocused) {
   const team = {dataset:{view:"teams"}, hidden:false, matches(){return false;}, closest(){return null;}, querySelector(){return null;}, scrollCount:0, scrollIntoView(){this.scrollCount++;}, focus(){}};
-  const work = {dataset:{view:"work"}, hidden:false};
+  const inbox = {dataset:{view:"inbox"}, hidden:false};
   const article = {matches(s){return s === ".team-session";}, closest(s){if (s === ".view") return team; return null;}, querySelector(){return null;}};
   const root = {attributes:{}, setAttribute(name, value){this.attributes[name]=value;}};
   let restored = null, scrolls = 0;
   const target = hasArticle ? article : null;
   const context = {
-    views:[work, team], links:[], root, current:undefined, keyboardNav:false, olderToggle:null, olderGroup:null,
-    document:{body:{dataset:{defaultView:"work"}}, activeElement:panelFocused ? {closest(s){return s === "[data-team-detail]" ? {hidden:false} : null;}} : null, getElementById(){return null;}},
+    views:[inbox, team], links:[], root, current:undefined, keyboardNav:false, olderToggle:null, olderGroup:null,
+    document:{body:{dataset:{defaultView:"inbox"}}, activeElement:panelFocused ? {closest(s){return s === "[data-team-detail]" ? {hidden:false} : null;}} : null, getElementById(){return null;}},
     window:{location:{hash:hash}, amqRestoreTeamChat(view){restored=view;}, scrollTo(){scrolls++;}, setTimeout(fn){fn();}},
-    saved:{view:"work"}, target, hashTarget(){return target;}, filter(){}, save(){}, say(){}
+    saved:{view:"inbox"}, target, hashTarget(){return target;}, filter(){}, save(){}, say(){}
   };
   vm.createContext(context);
   vm.runInContext(SOURCE, context);
   context.selectView(false);
-  if (context.current !== "teams" || restored.dataset.view !== "teams" || team.hidden || !work.hidden) {
-    throw new Error(hash + " did not select the Teams view and restore its session: " + JSON.stringify({current:context.current, restored:restored && restored.dataset.view, teamHidden:team.hidden, workHidden:work.hidden}));
+  if (context.current !== "teams" || restored.dataset.view !== "teams" || team.hidden || !inbox.hidden) {
+    throw new Error(hash + " did not select the Teams view and restore its session: " + JSON.stringify({current:context.current, restored:restored && restored.dataset.view, teamHidden:team.hidden, inboxHidden:inbox.hidden}));
   }
   if (!panelFocused && hasArticle && (team.scrollCount !== 2 || article.tabIndex !== undefined)) {
     throw new Error(hash + " scrolled to the article instead of the shared team title");
@@ -104,20 +144,22 @@ func TestPageScriptKeepsTeamIndexMarkersWithTeamScript(t *testing.T) {
 	harness := `
 const vm = require("vm");
 function link(index) {
-  return {dataset:{viewLink:"teams"}, attrs:{},
-    closest(selector){return selector === ".team-index" && index ? {} : null;},
+  return {dataset:{viewLink:"teams"}, attrs:{}, classes:new Set(index ? [] : ["nav-item"]),
+    get classList(){const c=this.classes;return {contains(n){return c.has(n);}, toggle(n,on){if(on)c.add(n);else c.delete(n);}};},
+    getAttribute(name){return name === "href" ? (index ? "#team/a" : "#teams") : null;},
+    closest(selector){return selector === ".team-index" && index ? {} : selector === "#sidebar" && !index ? {} : null;},
     setAttribute(name,value){this.attrs[name]=value;},
     removeAttribute(name){delete this.attrs[name];}};
 }
 const sidebar=link(false),first=link(true),second=link(true),links=[sidebar,first,second];
 const team={dataset:{view:"teams"},hidden:false};
-const work={dataset:{view:"work"},hidden:false};
+const inbox={dataset:{view:"inbox"},hidden:false};
 const root={setAttribute(){}};
 const context={
-  views:[work,team],links,root,current:undefined,keyboardNav:false,olderToggle:null,olderGroup:null,
-  document:{body:{dataset:{defaultView:"work"}},activeElement:null,getElementById(){return null;}},
+  views:[inbox,team],links,root,current:undefined,keyboardNav:false,olderToggle:null,olderGroup:null,
+  document:{body:{dataset:{defaultView:"inbox"}},activeElement:null,getElementById(){return null;}},
   window:{location:{hash:"#teams"},amqRestoreTeamChat(){first.setAttribute("aria-current","page");second.removeAttribute("aria-current");},scrollTo(){},setTimeout(fn){fn();}},
-  saved:{view:"work"},hashTarget(){return null;},filter(){},save(){},say(){}
+  saved:{view:"inbox"},hashTarget(){return null;},filter(){},save(){},say(){}
 };
 vm.createContext(context);
 vm.runInContext(SOURCE,context);
@@ -126,77 +168,48 @@ const current=links.filter(link => link.attrs["aria-current"] === "page");
 if (current.length !== 2 || sidebar.attrs["aria-current"] !== "page" || first.attrs["aria-current"] !== "page" || second.attrs["aria-current"]) {
   throw new Error("view selection overwrote Team index markers: "+JSON.stringify(links.map(link => link.attrs)));
 }
+if (!sidebar.classes.has("current")) { throw new Error("the sidebar Teams item lost its current look"); }
 `
 	runPageScript(t, harness, block)
 }
 
-func TestTeamScriptSelectsLiteralAndEncodedSessionFragments(t *testing.T) {
-	data, err := os.ReadFile("web/team.js")
-	if err != nil {
-		t.Fatal(err)
-	}
+// On a team's own page the sidebar row of that team is the current item, not
+// the Teams item and not another team's row.
+func TestPageScriptMarksTheSidebarTeamRowOnItsTeamPage(t *testing.T) {
+	block := pageScriptBlock(t, "  function selectView(focus, preserveScroll) {", "\n  function restoreFocus() {")
 	harness := `
 const vm = require("vm");
-const viewPanes = [];
-const view = {dataset:{}, hasAttribute(){return false;}, querySelector(s){if (s === "[data-team-title]") return title; if (s === "[data-team-empty]") return empty; return null;}, querySelectorAll(s){if (s === ".team-session") return articles; if (s === "[data-team-chat]") return viewPanes; return [];}};
-const articles = [];
-const alpha = {id:"team/alpha", hidden:false, dataset:{teamName:"alpha", teamSession:"alpha"}, closest(s){return s === ".view" ? view : null;}};
-const beta = {id:"team/beta", hidden:true, dataset:{teamName:"beta", teamSession:"beta"}, closest:s => alpha.closest(s)};
-articles.push(alpha, beta);
-const title = {textContent:"alpha"};
-const empty = {hidden:true, textContent:""};
-const chartSelections = [];
-function node(href) {return {href, attrs:{}, getAttribute(){return this.href;}, setAttribute(k,v){this.attrs[k]=v;if(k === "href")this.href=v;}, removeAttribute(k){delete this.attrs[k];}};}
-const links = [node("#team%2falpha"), node("#team/beta"), node("#teams")];
-const byID = {"team/alpha":alpha, "team/beta":beta};
-const context = {
-  document:{readyState:"complete", addEventListener(){}, getElementById(id){return byID[id] || null;}, querySelector(s){if(s === '[data-primary-team]')return links[2];return s === 'section[data-view="teams"]' ? view : null;}, querySelectorAll(s){return s === '[data-view-link="teams"]' ? links : [];}},
-  window:{location:{hash:"#team/beta"}, amqRenderTeamOrg(view, selectedID){chartSelections.push(selectedID);}}
-};
-vm.createContext(context);
-vm.runInContext(SOURCE, context);
-const assert = require("assert");
-assert.strictEqual(title.textContent, "beta", "title");
-assert.strictEqual(alpha.hidden, true, "alpha hidden");
-assert.strictEqual(beta.hidden, false, "beta hidden");
-assert.strictEqual(links[1].attrs["aria-current"], "page", "beta aria-current");
-assert.strictEqual(links[0].attrs["aria-current"], undefined, "alpha aria-current");
-assert.strictEqual(links[2].href, "#team/beta", "top-level Teams link");
-assert.strictEqual(links[2].attrs["aria-current"], "page", "Teams aria-current");
-assert.strictEqual(chartSelections.at(-1), "beta", "valid team chart selection");
-context.window.location.hash = "#team/missing";
-context.window.amqRestoreTeamChat(view);
-assert.strictEqual(empty.hidden, false, "missing team notice shown");
-assert.strictEqual(chartSelections.at(-1), null, "missing team hides chart");
-context.window.location.hash = "#team%2falpha";
-context.window.amqRestoreTeamChat(view);
-if (title.textContent !== "alpha" || alpha.hidden || !beta.hidden || links[0].attrs["aria-current"] !== "page" || links[1].attrs["aria-current"]) {
-  throw new Error("the encoded session fragment did not select alpha");
+function item(href) {
+  const classes = new Set(["nav-item"]);
+  return {dataset:{viewLink:"teams"}, attrs:{}, classes, href,
+    classList:{contains(n){return classes.has(n);}, toggle(n,on){if(on)classes.add(n);else classes.delete(n);}},
+    getAttribute(name){return name === "href" ? this.href : null;},
+    closest(selector){return selector === "#sidebar" ? {} : null;},
+    setAttribute(name,value){this.attrs[name]=value;},
+    removeAttribute(name){delete this.attrs[name];}};
 }
-assert.strictEqual(links[2].href, "#team/alpha", "encoded top-level Teams link");
-assert.strictEqual(empty.hidden, true, "valid team hides notice");
-view.hidden = true;
-context.window.amqRestoreTeamChat(view);
-assert.ok(links.every(l => !l.attrs["aria-current"]), "hidden Teams view marks a link");
-view.hidden = false;
-assert.strictEqual(chartSelections.at(-1), "alpha", "valid team restores chart");
-articles.length = 0;
-context.window.location.hash = "";
-context.window.amqRestoreTeamChat(view);
-assert.strictEqual(empty.textContent, "No teams are available.", "an empty Team page claims the route is not a team name");
-// #2682 review: a browser move can reset scrollTop to zero.
-const pane = {scrollTop:37, scrollHeight:1000, clientHeight:100, dataset:{teamChat:"alpha"}, listeners:{}, closest(){return {hidden:false};}, addEventListener(type, fn){this.listeners[type] = fn;}};
-const moving = {querySelectorAll(s){return s === "[data-team-chat]" ? [pane] : [];}};
-const parent = {insertBefore(){pane.scrollTop = 0;}};
-viewPanes.push(pane); context.window.amqRestoreTeamChat(view); pane.scrollTop = 37; pane.listeners.scroll();
-context.window.amqMoveTeamChat(moving, parent, null);
-assert.strictEqual(pane.scrollTop, 37, "moving the original article reset the chat reading position");
-const unseen = {scrollTop:0, scrollHeight:1000, clientHeight:100, dataset:{teamChat:"unseen"}, closest(){return {hidden:false};}, addEventListener(){}};
-const unseenMoving = {querySelectorAll(s){return s === "[data-team-chat]" ? [unseen] : [];}};
-context.window.amqMoveTeamChat(unseenMoving, {insertBefore(){}}, null);
-assert.strictEqual(unseen.scrollTop, 1000, "a never-shown chat opened at its oldest message");
+// The template escapes the slash of a team route.
+const teams=item("#teams"), alpha=item("#team%2falpha"), beta=item("#team%2fbeta"), links=[teams,alpha,beta];
+const team={dataset:{view:"teams"},hidden:false};
+const inbox={dataset:{view:"inbox"},hidden:false};
+function run(hash) {
+  const context={
+    views:[inbox,team],links,root:{setAttribute(){}},current:undefined,keyboardNav:false,olderToggle:null,olderGroup:null,
+    document:{body:{dataset:{defaultView:"inbox"}},activeElement:null,getElementById(){return null;}},
+    window:{location:{hash},scrollTo(){},setTimeout(fn){fn();}},
+    saved:{view:"inbox"},hashTarget(){return null;},filter(){},save(){},say(){}
+  };
+  vm.createContext(context);
+  vm.runInContext(SOURCE,context);
+  context.selectView(false);
+  return links.filter(link => link.attrs["aria-current"] === "page" && link.classes.has("current"));
+}
+let current = run("#team%2Fbeta");
+if (current.length !== 1 || current[0] !== beta) { throw new Error("#team/beta marked " + JSON.stringify(current.map(l => l.href))); }
+current = run("#teams");
+if (current.length !== 1 || current[0] !== teams) { throw new Error("#teams marked " + JSON.stringify(current.map(l => l.href))); }
 `
-	runPageScript(t, harness, string(data))
+	runPageScript(t, harness, block)
 }
 
 func TestNarrowLayoutHasNoOwnerFooterRule(t *testing.T) {
@@ -205,13 +218,21 @@ func TestNarrowLayoutHasNoOwnerFooterRule(t *testing.T) {
 	}
 }
 
+// pageScriptBlock is the part of the page's script (every embedded script
+// file, in load order) from start up to end.
 func pageScriptBlock(t *testing.T, start, end string) string {
 	t.Helper()
-	data, err := os.ReadFile("web/page.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	source := string(data)
+	return sourceBlock(t, pageJS, start, end)
+}
+
+// scriptFileBlock is the part of one embedded script file from start up to end.
+func scriptFileBlock(t *testing.T, name, start, end string) string {
+	t.Helper()
+	return sourceBlock(t, assetText(t, name), start, end)
+}
+
+func sourceBlock(t *testing.T, source, start, end string) string {
+	t.Helper()
 	from := strings.Index(source, start)
 	if from < 0 {
 		t.Fatalf("script start %q not found", start)
@@ -223,7 +244,32 @@ func pageScriptBlock(t *testing.T, start, end string) string {
 	return source[from : from+to]
 }
 
-func runPageScript(t *testing.T, harness, block string) {
+// inboxScriptWith is inbox.js with inner helpers added to window.amqInbox,
+// for a test that drives them directly; the page itself calls only the
+// exported ones.
+func inboxScriptWith(t *testing.T, names ...string) string {
+	t.Helper()
+	const export = "window.amqInbox = {"
+	source := assetText(t, "inbox.js")
+	if strings.Count(source, export) != 1 {
+		t.Fatalf("inbox.js does not export window.amqInbox once")
+	}
+	extra := ""
+	for _, name := range names {
+		extra += name + ": " + name + ", "
+	}
+	return strings.Replace(source, export, export+extra, 1)
+}
+
+// freshScript is the page's own freshness check, for a harness that runs a
+// later part of the page script with its own confirmedAt and window.
+func freshScript(t *testing.T) string {
+	return pageScriptBlock(t, "  function fresh() {", "  function ageText(")
+}
+
+// runPageScript runs harness with SOURCE set to block and returns what the
+// script printed.
+func runPageScript(t *testing.T, harness, block string) string {
 	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -234,7 +280,9 @@ func runPageScript(t *testing.T, harness, block string) {
 	// script from stdin, so adding a regression does not move that limit.
 	cmd := exec.Command(node, "-")
 	cmd.Stdin = strings.NewReader(harness)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	out, err := cmd.CombinedOutput()
+	if err != nil {
 		t.Fatalf("page navigation script: %v\n%s", err, out)
 	}
+	return string(out)
 }

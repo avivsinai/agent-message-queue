@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -30,10 +29,6 @@ const (
 	ActionRemoveCoder        = "team.coder.remove.request"
 	ActionCloseSession       = "close.session"
 	ActionResumeSession      = "resume.session"
-	ActionDispatchAssign     = "dispatch.assign"
-	ActionDispatchReopen     = "dispatch.reopen"
-	ActionDispatchMove       = "dispatch.move"
-	ActionDispatchFinish     = "dispatch.finish"
 	ActionGateDeny           = "gate.deny"
 	ActionDialogAnswer       = "dialog.answer"
 	ActionPermlearnBlock     = "permlearn.block"
@@ -131,6 +126,10 @@ func (q AnswerRequest) BoardApproval() (passkey.BoardSignoff, bool) {
 	return *q.boardApproval, true
 }
 
+// AnswerResult is an action's answer to the page and its saved result in an
+// owner-action record. Assignee, Tracker and BusClosed are read only:
+// released boards wrote them into work dispatch records, which the strict
+// record reader must still decode. Nothing writes them now.
 type AnswerResult struct {
 	Recipient            string             `json:"recipient,omitempty"`
 	Session              string             `json:"session,omitempty"`
@@ -150,8 +149,6 @@ type AnswerResult struct {
 	BusClosed            bool               `json:"bus_closed,omitempty"`
 	OK                   bool               `json:"ok,omitempty"`
 	Choices              []TeamCreateChoice `json:"choices,omitempty"`
-	Payload              json.RawMessage    `json:"payload,omitempty"`
-	PasskeyRequired      bool               `json:"passkey_required,omitempty"`
 	LogStep              string             `json:"-"`
 	LogCause             string             `json:"-"`
 	forbidden            bool
@@ -211,6 +208,19 @@ func (q AnswerRequest) Select(inbox Inbox) (QuestionPlan, string, error) {
 	if match.Audit != nil {
 		return q.selectReviewAudit(*match)
 	}
+	if match.question.IsReview() {
+		body, err := q.reviewAnswerBody()
+		if err != nil {
+			return QuestionPlan{}, "", err
+		}
+		return *match.question, body, nil
+	}
+	if q.Disposition == "acknowledge" && (q.Option != "" || q.Text != ownerAcknowledgeText || len(q.Context) != 0) {
+		return QuestionPlan{}, "", errors.New("acknowledgement does not match the existing status reply")
+	}
+	if q.Option != "" && q.Text != "" {
+		return QuestionPlan{}, "", errors.New("answer does not match the current options")
+	}
 	if q.Text != "" {
 		return *match.question, q.Text, nil
 	}
@@ -220,6 +230,39 @@ func (q AnswerRequest) Select(inbox Inbox) (QuestionPlan, string, error) {
 		}
 	}
 	return QuestionPlan{}, "", errors.New("answer does not match the current options")
+}
+
+// The two review answers the page offers besides the owner's own words.
+const (
+	reviewApprove        = "Approve"
+	reviewRequestChanges = "Request changes"
+)
+
+// reviewAnswerBody is the body of a page answer to a review request. Approve
+// and Request changes open with the verdict words the review radar reads;
+// Request changes needs the owner's words. Own words go as written.
+func (q AnswerRequest) reviewAnswerBody() (string, error) {
+	if q.Disposition != "" || len(q.Context) != 0 {
+		return "", errors.New("a review takes Approve, Request changes or your own words")
+	}
+	switch q.Option {
+	case reviewApprove:
+		if q.Text != "" {
+			return "", errors.New("the Approve answer takes no other words")
+		}
+		return "Go\nApproved.", nil
+	case reviewRequestChanges:
+		if strings.TrimSpace(q.Text) == "" {
+			return "", errors.New("the Request changes answer needs your words")
+		}
+		return "Changes requested\n" + q.Text, nil
+	case "":
+		if strings.TrimSpace(q.Text) == "" {
+			return "", errors.New("enter an answer")
+		}
+		return q.Text, nil
+	}
+	return "", errors.New("answer does not match the current options")
 }
 
 // selectReviewAudit requires one complete a1 batch decision or an explicit
@@ -311,14 +354,15 @@ type SubmitDialogAnswer func(context.Context, AnswerRequest) AnswerResult
 
 // answerTextMaxBytes is the UTF-8 byte limit for one interactive answer.
 const answerTextMaxBytes = 64 << 10
+const ownerAcknowledgeText = "Acknowledged."
 
 // A JSON string can use six bytes for every text byte. The envelope leaves
 // ample bounded room for that escaping and the action and item fields.
 const answerRequestMaxBytes = 1 << 20
 
-func answerTextLimit() string {
-	return fmt.Sprintf("%d KiB (%d bytes)", answerTextMaxBytes/(1<<10), answerTextMaxBytes)
-}
+// answerTextLimit names answerTextMaxBytes on a page. Pages show no byte
+// counts, so it is plain words; the server still enforces the exact limit.
+const answerTextLimit = "the length limit"
 
 func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string) {
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
@@ -357,13 +401,10 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 		switch request.Action {
 		case ActionSendHandle:
 			what = "the message"
-		case ActionDispatchAssign, ActionDispatchReopen:
-			what = "the brief"
-		}
-		if request.Action == ActionChangeModel {
+		case ActionChangeModel:
 			what = "the note"
 		}
-		write(http.StatusBadRequest, AnswerResult{Reason: fmt.Sprintf("%s is %d bytes; the limit is %s", what, len(request.Text), answerTextLimit())})
+		write(http.StatusBadRequest, AnswerResult{Reason: what + " is over " + answerTextLimit})
 		return
 	}
 	result := AnswerResult{Reason: "owner action resolver is unavailable"}
@@ -382,9 +423,6 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 		l.gateMu.Unlock()
 	} else if l.Submit != nil {
 		result = l.Submit(r.Context(), request)
-		if request.Action == ActionTeamCreate && result.LogStep != "" && l.Logf != nil {
-			l.Logf("team-create action=%s team=%s step=%s cause=%s", request.ActionID, result.Session, result.LogStep, result.LogCause)
-		}
 	}
 	if (request.Action == ActionChangeModel || request.Action == ActionChangeModelExecute) && result.Indeterminate && l.Logf != nil {
 		// The question body and its command error never enter this diagnostic.
@@ -400,9 +438,6 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 	}
 	if result.Indeterminate && (request.Action == ActionCloseSession || request.Action == ActionResumeSession) && l.Logf != nil {
 		l.Logf("owner-launch action=%s session=%s reason=indeterminate-launch", request.ActionID, request.Session)
-	}
-	if IsDispatchAction(request.Action) && result.Indeterminate && l.Logf != nil {
-		l.Logf("owner-dispatch action=%s op=%s item=%s reason=indeterminate", request.ActionID, request.Action, request.Item)
 	}
 	if result.ownerIdentityRefusal && l.Logf != nil {
 		l.Logf("owner-proof action=%s op=%s cause=agent-identity", request.ActionID, request.Action)
@@ -528,7 +563,8 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 	if q.Action != ActionChangeModel && q.Action != ActionChangeModelExecute && emptyOptional {
 		return AnswerRequest{}, false
 	}
-	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" && q.Model == "" && q.CurrentModel == "" && q.Payload == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
+	fieldsBesideIDEmpty := q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" && q.Model == "" && q.CurrentModel == "" && q.Payload == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
+	standardFieldsEmpty := q.ActionID == "" && fieldsBesideIDEmpty
 	awayFieldsEmpty := q.Item == "" && q.Option == "" && q.Text == "" && q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" && q.Model == "" && q.CurrentModel == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
 	if q.Action != "answer" && len(q.Context) > 0 {
 		return AnswerRequest{}, false
@@ -553,32 +589,26 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		if q.Item == "" || !answerFieldsEmpty {
 			return AnswerRequest{}, false
 		}
+		if q.Disposition == "acknowledge" {
+			return q, q.Option == "" && q.Text == ownerAcknowledgeText && len(q.Context) == 0
+		}
 		if q.Disposition != "" {
 			return q, q.Disposition == "declined" && q.Option == "" && q.Text == ""
 		}
 		if len(q.Context) > 0 {
 			return q, q.Option == "" && q.Text == ""
 		}
+		// Request changes on a review carries the owner's words with it.
+		if q.Option == reviewRequestChanges && q.Text != "" {
+			return q, true
+		}
 		return q, (q.Option != "") != (q.Text != "")
 	case "overrule":
-		return q, q.Item != "" && standardFieldsEmpty && q.Disposition == "" && q.Option != "" && q.Text == ""
+		// An overrule may carry an action id: the journal then tells a retry
+		// of the same click from a second overrule.
+		return q, q.Item != "" && (q.ActionID == "" || validOwnerActionID(q.ActionID)) && fieldsBesideIDEmpty && q.Option != "" && q.Text == ""
 	case ActionSendHandle:
 		return q, validOwnerSendShape(q)
-	case ActionTeamCreate:
-		if (q.Item == "") != (q.Option == "") || q.Text != "" || q.Session != "" || q.Handle != "" || q.Kind != "" || q.Model != "" || q.CurrentModel != "" || q.Reason != "" || q.Disposition != "" || q.PR != "" || q.Expect != "" || q.Generation != "" {
-			return AnswerRequest{}, false
-		}
-		if start, err := DecodeTeamCreateBrowserStartPayload(q.Payload); err == nil {
-			return q, q.ActionID == start.ActionID && q.Item == "" && q.Option == ""
-		}
-		_, err := teamCreateFingerprint(q)
-		return q, err == nil
-	case ActionTeamCreatePreview:
-		if q.Item != "" || q.Option != "" || q.Text != "" || q.ActionID != "" || q.Session != "" || q.Handle != "" || q.Kind != "" || q.Model != "" || q.CurrentModel != "" || q.Reason != "" || q.Disposition != "" || q.PR != "" || q.Expect != "" || q.Generation != "" {
-			return AnswerRequest{}, false
-		}
-		request, err := DecodeTeamCreatePayload(q.Payload)
-		return q, err == nil && request.SchemaVersion == teamCreateSchemaVersionTwo
 	case ActionChangeModel:
 		return q, validModelChangeShape(q)
 	case ActionChangeModelExecute:
@@ -587,8 +617,6 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return q, validCoderRemovalShape(q)
 	case ActionCloseSession, ActionResumeSession:
 		return q, validOwnerLaunchShape(q)
-	case ActionDispatchAssign, ActionDispatchReopen, ActionDispatchMove, ActionDispatchFinish:
-		return q, q.Payload == "" && validDispatchShape(q)
 	case ActionPermlearnBlock, ActionPermlearnWrite:
 		return q, q.Item != "" && q.Option != "" && q.Text == "" && standardFieldsEmpty && len(q.Context) == 0
 	case ActionDialogAnswer:

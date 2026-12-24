@@ -46,12 +46,12 @@ const (
 	teamComplete        = "complete"
 	teamRefused         = "refused"
 
-	// Existing declarations are bounded before parsing; no browser field
+	// Existing declarations are bounded before parsing; no request field
 	// controls their path or size.
 	teamDeclarationMaxBytes = 1 << 20
 
-	// Browser schema-2 creation stays gated. The terminal supplies expected
-	// trust facts; browser schema-2 enablement needs its own trust preview.
+	// Schema-2 creation stays gated: only amq team new supplies the expected
+	// trust facts of its exact preview.
 	teamCreateSchema2Writer = false
 )
 

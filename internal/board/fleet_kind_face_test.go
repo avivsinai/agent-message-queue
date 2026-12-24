@@ -51,10 +51,12 @@ func TestFleetKindHeadlineSeparatesMoneyAndInternalTokens(t *testing.T) {
 		t.Fatal("Cost page missing or includes a combined or internal dollar amount")
 	}
 	at := 0
+	// The account limits sit in the total card below the kinds table, each
+	// window once with what is left and its severity, in one total card.
 	for _, want := range []string{
-		`class="quota-items"`, "1% left", "Critical", "<p>Claude 5 h · resets ", "25% left", "Low", "<p>Claude weekly · resets ",
-		`scope="col">5 h`, `scope="col">7 d`, `scope="row">Subscription`, `scope="row">Metered`,
-		`scope="row">Internal`, `scope="row">Unknown`, "<h3>anthropic</h3>",
+		`scope="col" class="usage-num">5 h`, `scope="col" class="usage-num">7 d`, `scope="row">Subscription`, `scope="row">Metered`,
+		`scope="row">Internal`, `scope="row">Unknown`, `<div class="usage-limit-who">Anthropic `,
+		`<div class="usage-limit-text">Claude weekly 75% used, resets `, "25% left", "Low", `<div class="usage-limit-text">Claude 5 h 99% used, resets `, "1% left", "Critical",
 	} {
 		next := strings.Index(cost[at:], want)
 		if next < 0 {

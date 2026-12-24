@@ -422,14 +422,23 @@ func TestBoardPlacesCapturedAMQAndBeadsPayloads(t *testing.T) {
 
 func TestBoardPageShowsBeadDescriptionAndNotes(t *testing.T) {
 	m := runBoard(t, fakeRunner{t: t, outputs: outputs("thread-open.json")}, true)
+	// The web board has no Work card, so the bead prose is on the JSON face
+	// only; the page shows neither the description nor the notes.
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"User outcome: the owner picks one cache format.", "waits on the owner's choice."} {
+		if !bytes.Contains(data, []byte(want)) {
+			t.Errorf("JSON lacks %q", want)
+		}
+	}
 	var page bytes.Buffer
 	if err := board.WriteHTML(&page, m, ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"User outcome: the owner picks one cache format.", "<summary>Notes</summary>", "waits on the owner&#39;s choice."} {
-		if !strings.Contains(page.String(), want) {
-			t.Errorf("page lacks %q", want)
-		}
+	if strings.Contains(page.String(), "User outcome: the owner picks one cache format.") || strings.Contains(page.String(), "<summary>Notes</summary>") {
+		t.Error("the page shows bead prose without a Work card")
 	}
 	found := false
 	for _, c := range cardsByRef(m) {

@@ -302,7 +302,12 @@ func TestPullRequestAuthorIsAContributorOnEveryFace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, face := range []struct{ name, body string }{{"text", text}, {"page", page.String()}, {"model", string(jsonBytes)}} {
+	// The web board has no Work card, so the page names no PR author; it
+	// still never says "not mapped".
+	if strings.Contains(page.String(), "not mapped") {
+		t.Error("the page face says 'not mapped' for a PR author")
+	}
+	for _, face := range []struct{ name, body string }{{"text", text}, {"model", string(jsonBytes)}} {
 		if strings.Contains(face.body, "not mapped") {
 			t.Errorf("the %s face says 'not mapped' for a PR author", face.name)
 		}

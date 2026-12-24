@@ -7,18 +7,45 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
+	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
+
+const (
+	ownerQuestionBodyLimit = 16 << 10
+	ownerQuestionThreadMax = 20
+)
+
+// OwnerThreadMessage is the public text of one message in an open question's
+// retained thread. Routing roots and command arguments stay out of this face.
+type OwnerThreadMessage struct {
+	key     string
+	ID      string `json:"id"`
+	From    string `json:"from"`
+	Kind    string `json:"kind"`
+	Created string `json:"created"`
+	Body    string `json:"body"`
+	BodyCut bool   `json:"body_cut,omitempty"`
+}
 
 // OwnerItem is one thing that waits on the owner.
 type OwnerItem struct {
 	ruling     bool
 	question   *QuestionPlan
 	messageKey string // exact private selection key; never serialized
+	// teamSession is the requester's team session. The base root is AMQ
+	// bookkeeping, not a team: an item from there has no team session.
+	teamSession string
+	teamName    string
+	bodyKey     string
+	// pageFrom is the page's sender label, without base-root words. From
+	// keeps the released label for the text and JSON faces.
+	pageFrom string
 	// ToolApproval is private server-side routing for the owner resolver.
 	// The browser receives only the request ID in the rendered control.
 	toolApprovalID string
@@ -28,18 +55,22 @@ type OwnerItem struct {
 	// the older terminal-only prompt card to its replacement.
 	dialog         *InboxDialog
 	dialogPromptID string
-	ID             string        `json:"id"`   // the card or request it links to
-	Kind           string        `json:"kind"` // question, permission, review_request, todo, bead, task
-	Bead           string        `json:"bead,omitempty"`
-	Title          string        `json:"title"`
-	Summary        string        `json:"summary,omitempty"`
-	LookFor        string        `json:"look_for,omitempty"`
-	Effort         string        `json:"effort,omitempty"`
-	Links          []format.Link `json:"links,omitempty"`
-	From           string        `json:"from,omitempty"`
-	Since          time.Time     `json:"since"`
-	ReplyBy        *time.Time    `json:"reply_by,omitempty"`
-	Blocking       bool          `json:"blocking"`
+	ID             string               `json:"id"`   // the card or request it links to
+	Kind           string               `json:"kind"` // question, permission, review_request, todo, bead, task
+	Bead           string               `json:"bead,omitempty"`
+	Title          string               `json:"title"`
+	Summary        string               `json:"summary,omitempty"`
+	Body           string               `json:"body,omitempty"`
+	BodyCut        bool                 `json:"body_cut,omitempty"`
+	Thread         []OwnerThreadMessage `json:"thread,omitempty"`
+	ThreadOlder    int                  `json:"thread_older,omitempty"`
+	LookFor        string               `json:"look_for,omitempty"`
+	Effort         string               `json:"effort,omitempty"`
+	Links          []format.Link        `json:"links,omitempty"`
+	From           string               `json:"from,omitempty"`
+	Since          time.Time            `json:"since"`
+	ReplyBy        *time.Time           `json:"reply_by,omitempty"`
+	Blocking       bool                 `json:"blocking"`
 	// Door is the mark of a valid one-way-door decision on this item: the
 	// go on a one-way door is an answer to the question, and the options
 	// stay the answer. Empty for every two-way or unmarked item.
@@ -136,6 +167,18 @@ type OwnerMail struct {
 	Unread           int     `json:"unread"`
 	OldestAgeSeconds float64 `json:"oldest_age_seconds"`
 	Read             *Action `json:"read,omitempty"`
+	// pageRead is the drain the page copies, the base root included.
+	pageRead *Action
+}
+
+// OwnerMessage is one plain message in the owner's unread mail: no question,
+// review or task (those are items) and no decision (Decided without you
+// lists those). It asks nothing, so it has no action.
+type OwnerMessage struct {
+	Key, Subject, From, Body string
+	BodyCut                  bool
+	Since                    time.Time
+	teamSession              string
 }
 
 // OwnerOldMail is the unread mail older than the obligation age, folded to
@@ -196,10 +239,13 @@ type Inbox struct {
 	DecidedWindow time.Duration `json:"-"`
 	AwayUntil     *time.Time    `json:"away_until,omitzero"`
 	awayID        string
-	Mail          []OwnerMail       `json:"mail,omitempty"`
-	OldMail       *OwnerOldMail     `json:"old_mail,omitempty"`
-	Older         *OlderObligations `json:"older_obligations,omitempty"`
-	MaxAge        string            `json:"mail_max_age,omitempty"`
+	// messages are the plain messages in the owner's unread mail, newest
+	// first. Only the page shows them; the machine faces keep Mail counts.
+	messages []OwnerMessage
+	Mail     []OwnerMail       `json:"mail,omitempty"`
+	OldMail  *OwnerOldMail     `json:"old_mail,omitempty"`
+	Older    *OlderObligations `json:"older_obligations,omitempty"`
+	MaxAge   string            `json:"mail_max_age,omitempty"`
 	// A companion read failure is not zero pending approvals and cannot be
 	// turned into a claim that every known request is shown.
 	ToolApprovalsUnavailable bool `json:"tool_approvals_unavailable,omitempty"`
@@ -226,9 +272,26 @@ func PermissionLearningAnswerRefusal(message Message) string {
 	return ""
 }
 
-func ownerItemForAsk(s Snapshot, a Ask, sessionPaths map[string]string, peers map[string]bool, baseRoot string, identities projectIdentityCache) OwnerItem {
+func ownerItemForAsk(s Snapshot, threads map[[2]string][]string, a Ask, sessionPaths map[string]string, peers map[string]bool, baseRoot string, identities projectIdentityCache) OwnerItem {
 	message := s.messageEnvelope(a.Key)
-	it := OwnerItem{ruling: a.Ruling, ID: a.Key, Kind: a.Kind, Title: a.Subject, Summary: s.messageSummary(a.Key), From: participantLabel(a.From), Since: a.Opened}
+	it := OwnerItem{ruling: a.Ruling, ID: a.Key, Kind: a.Kind, Title: a.Subject, Summary: s.messageSummary(a.Key), From: participantLabel(a.From), pageFrom: ownerFromLabel(a.From), Since: a.Opened, teamSession: a.From.Session}
+	if a.Kind == format.KindQuestion {
+		root := sessionPaths[a.Owner.Session]
+		if root == "" && filepath.IsAbs(baseRoot) {
+			root = filepath.Join(baseRoot, a.Owner.Session)
+		}
+		if root == "" {
+			for _, copy := range message.Copies {
+				if copy.Session == a.Owner.Session && slices.Contains(copy.Agents, reservedHuman) {
+					root = copy.Root
+					break
+				}
+			}
+		}
+		it.bodyKey = a.Key
+		it.Body, it.BodyCut = ownerQuestionBody(message.Body)
+		it.Thread, it.ThreadOlder = ownerQuestionThread(s, threads[[2]string{message.Namespace, message.Thread}], root, a.Owner.Session)
+	}
 	// Triage is independent of the decision: an invalid stored block hides
 	// only its facts, while the question and its answer remain available.
 	if message.ContextError == "" {
@@ -310,9 +373,68 @@ func ownerItemForAsk(s Snapshot, a Ask, sessionPaths map[string]string, peers ma
 			if a.Owner.Project != "" {
 				it.question = nil
 			}
+			// The page answers only a plain review. One with decision
+			// options or a one-way door keeps its copied answers, so it
+			// never reaches the signed answer path.
+			if it.question != nil && it.question.IsReview() && (len(it.Options) > 0 || it.Door == DoorOneWay) {
+				it.question = nil
+			}
 		}
 	}
 	return it
+}
+
+func ownerQuestionBody(body string) (string, bool) {
+	body = teamMaskText(picture.RedactBody(body))
+	if len(body) <= ownerQuestionBodyLimit {
+		return body, false
+	}
+	cut := ownerQuestionBodyLimit
+	for cut > 0 && !utf8.RuneStart(body[cut]) {
+		cut--
+	}
+	return body[:cut], true
+}
+
+// ownerQuestionThread reads the opener's thread from keys, the snapshot keys
+// of its (namespace, thread) group.
+func ownerQuestionThread(s Snapshot, keys []string, root, session string) ([]OwnerThreadMessage, int) {
+	if root == "" {
+		return nil, 0
+	}
+	type dated struct {
+		message Message
+		at      time.Time
+		ok      bool
+	}
+	var messages []dated
+	for _, key := range keys {
+		message := s.Messages[key]
+		visible := message.Root == root && message.Session == session && (message.From == reservedHuman || slices.Contains(message.To, reservedHuman))
+		for _, copy := range message.Copies {
+			visible = visible || copy.Root == root && copy.Session == session && slices.Contains(copy.Agents, reservedHuman)
+		}
+		if visible {
+			message.Key = key
+			at, ok := messageTime(message)
+			messages = append(messages, dated{message, at, ok})
+		}
+	}
+	slices.SortStableFunc(messages, func(a, b dated) int {
+		if a.ok && b.ok && !a.at.Equal(b.at) {
+			return a.at.Compare(b.at)
+		}
+		return cmp.Or(cmp.Compare(a.message.Created, b.message.Created), cmp.Compare(a.message.ID, b.message.ID), cmp.Compare(a.message.Key, b.message.Key))
+	})
+	older := max(0, len(messages)-ownerQuestionThreadMax)
+	messages = messages[older:]
+	thread := make([]OwnerThreadMessage, 0, len(messages))
+	for _, d := range messages {
+		message := d.message
+		body, cut := ownerQuestionBody(message.Body)
+		thread = append(thread, OwnerThreadMessage{key: message.Key, ID: message.ID, From: ownerFromLabel(Participant{Project: message.FromProject, Session: message.Session, Handle: message.From}), Kind: message.Kind, Created: message.Created, Body: body, BodyCut: cut})
+	}
+	return thread, older
 }
 
 func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, sessionPaths map[string]string, peers map[string]bool, cfg Config, now time.Time, decidedWindow time.Duration, identities projectIdentityCache) {
@@ -345,29 +467,51 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 			inbox.Items = append(inbox.Items, forgeItem(c))
 		}
 	}
+	// One pass groups the snapshot by (namespace, thread), so each question
+	// reads only its own thread.
+	threads := map[[2]string][]string{}
+	for key, message := range s.Messages {
+		group := [2]string{message.Namespace, message.Thread}
+		threads[group] = append(threads[group], key)
+	}
 	for _, a := range m.Asks {
 		if !a.Human {
 			continue
 		}
-		inbox.Items = append(inbox.Items, ownerItemForAsk(s, a, sessionPaths, peers, m.BaseRoot, identities))
+		inbox.Items = append(inbox.Items, ownerItemForAsk(s, threads, a, sessionPaths, peers, m.BaseRoot, identities))
 	}
 	// These rows come from obligations already retained by projectAsks.
 	// Their Expired flag is a window fact, not settlement: closed records
 	// stay closed and never acquire a new answer action.
-	inbox.Older = olderObligations(s, m, sessionPaths, peers, cfg, identities)
+	inbox.Older = olderObligations(s, threads, m, sessionPaths, peers, cfg, identities)
 	inbox.MaxAge = obligationMaxAgeString(cfg)
 	for _, g := range m.Gates {
 		mail := OwnerMail{Session: g.Session, Unread: g.OpenCount, OldestAgeSeconds: g.OldestAgeSeconds}
 		if read, ok := ReadOwnerMail(sessionRoot(g.Session), g.Session, g.OpenCount); ok {
-			mail.Read = &read
+			mail.pageRead = &read
+			// The released mail rows name no base-root command. Only the
+			// page's read line drains the base root.
+			if g.Session != "" {
+				mail.Read = &read
+			}
 		}
 		inbox.Mail = append(inbox.Mail, mail)
 	}
 	foldOldMail(&inbox, cfg)
+	inbox.messages = ownerMessages(s, m.Gates)
 	for _, rs := range m.Roster {
 		for _, a := range rs.Agents {
 			if d := dialogOwnerItem(sessionRoot(a.Session), a, now, cfg); d != nil {
 				inbox.Items = append(inbox.Items, *d)
+			}
+		}
+	}
+	// A valid team record owns the display name. Recordless sessions and an
+	// unreadable record keep the ordinary session-label fallback.
+	if records, err := readTeamRecordsAt(s.BaseRoot, now); err == nil {
+		for i := range inbox.Items {
+			if record, ok := records[inbox.Items[i].teamSession]; ok && !record.unreadable {
+				inbox.Items[i].teamName = record.name
 			}
 		}
 	}
@@ -437,6 +581,64 @@ func answeredItems(messages map[string]Message, receipts map[string]AnswerReceip
 	}
 	slices.SortStableFunc(out, func(a, b AnsweredItem) int {
 		return cmp.Or(b.AnsweredAt.Compare(a.AnsweredAt), cmp.Compare(a.ID, b.ID))
+	})
+	return out
+}
+
+// ownerMessages picks the plain messages out of the owner's unread mail in
+// each session, newest first.
+//
+// SHORTCUT: AMQ reports only each session's unread count for the owner, not
+// which messages are unread. The newest that many messages to the owner in
+// the session stand for the unread ones; drain reads oldest first, so this
+// holds unless the owner read single messages out of order. Upgrade: a list
+// of unread message ids from amq doctor.
+func ownerMessages(s Snapshot, gates []Gate) []OwnerMessage {
+	unread := map[string]int{}
+	for _, g := range gates {
+		unread[g.Session] += g.OpenCount
+	}
+	type dated struct {
+		message Message
+		at      time.Time
+	}
+	bySession := map[string][]dated{}
+	for _, m := range s.Messages {
+		if m.From == reservedHuman || !slices.Contains(m.To, reservedHuman) {
+			continue
+		}
+		session := m.Session
+		for _, c := range m.Copies {
+			if slices.Contains(c.Agents, reservedHuman) {
+				session = c.Session
+				break
+			}
+		}
+		if unread[session] == 0 {
+			continue
+		}
+		at, _ := messageTime(m)
+		bySession[session] = append(bySession[session], dated{m, at})
+	}
+	var out []OwnerMessage
+	for session, messages := range bySession {
+		slices.SortFunc(messages, func(a, b dated) int {
+			return cmp.Or(b.at.Compare(a.at), cmp.Compare(a.message.Key, b.message.Key))
+		})
+		for _, d := range messages[:min(len(messages), unread[session])] {
+			m := d.message
+			if slices.Contains(thread.OpenerKinds, m.Kind) || m.Kind == format.KindDecision {
+				continue
+			}
+			body, cut := ownerQuestionBody(m.Body)
+			out = append(out, OwnerMessage{
+				Key: m.Key, Subject: m.Subject, Body: body, BodyCut: cut, Since: d.at, teamSession: session,
+				From: ownerFromLabel(Participant{Project: m.FromProject, Session: m.Session, Handle: m.From}),
+			})
+		}
+	}
+	slices.SortFunc(out, func(a, b OwnerMessage) int {
+		return cmp.Or(b.Since.Compare(a.Since), cmp.Compare(a.Key, b.Key))
 	})
 	return out
 }
@@ -700,8 +902,10 @@ func dialogOwnerItem(sessionRoot string, a RosterAgent, now time.Time, cfg Confi
 		From:           a.Session,
 		Since:          since,
 		Blocking:       blocking,
+		teamSession:    a.Session,
 	}
-	if check, ok := WakeCheck(sessionRoot, a.Session, a.Handle); ok {
+	// The released prompt item names no base-root wake check.
+	if check, ok := WakeCheck(sessionRoot, a.Session, a.Handle); ok && a.Session != "" {
 		it.Read = &check
 	}
 	return &it
@@ -746,6 +950,9 @@ func pushedBy(c Card) string {
 
 func forgeItem(c Card) OwnerItem {
 	it := OwnerItem{ID: c.ID, Kind: "review_request", Title: c.Title, Summary: c.Summary, Since: c.OpenedAt}
+	if c.Requester != nil {
+		it.teamSession = c.Requester.Session
+	}
 	if it.Since.IsZero() {
 		it.Since = c.Reason.Since
 	}
@@ -791,6 +998,7 @@ func cardItem(c Card, peers map[string]bool, sessionPaths map[string]string, see
 	it := OwnerItem{ID: c.ID, Kind: "task", Title: c.Title, Summary: c.Summary, Since: c.Reason.Since, Door: cardDoor(c)}
 	if c.Requester != nil {
 		it.From = ownerLabel(*c.Requester, nil)
+		it.teamSession = c.Requester.Session
 	} else if pushed := pushedBy(c); pushed != "" {
 		// An unclaimed pull request names who pushed it (ruling B).
 		it.From = pushed
@@ -826,6 +1034,11 @@ func cardItem(c Card, peers map[string]bool, sessionPaths map[string]string, see
 	for _, i := range c.Items {
 		if i.Obligation == nil {
 			continue
+		}
+		// With no requester the item belongs to its destination's team. A
+		// requester in the base root has no team, and gets none from here.
+		if c.Requester == nil && it.teamSession == "" && i.Obligation.Destination != nil {
+			it.teamSession = i.Obligation.Destination.Session
 		}
 		for _, e := range i.Evidence {
 			if e.Field == "kind" && e.Value != "" {
@@ -969,4 +1182,14 @@ func decidedWindowFor(inbox Inbox) string {
 		w = DefaultConfig().DecidedWindow
 	}
 	return windowForPeople(w)
+}
+
+// ownerFromLabel names an Inbox sender the way ownerLabel names a card's
+// requester (no team words for the base root), plus the sender's project.
+func ownerFromLabel(p Participant) string {
+	s := ownerLabel(Owner{Kind: OwnerAgent, Handle: p.Handle, Session: p.Session}, nil)
+	if p.Project != "" {
+		s += " of " + p.Project
+	}
+	return s
 }

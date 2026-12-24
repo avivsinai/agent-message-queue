@@ -132,11 +132,10 @@ func workerTokens(st SeatTurns, accounts []AccountUsage) string {
 
 func activeAccount(a AccountUsage) bool { return a.Active || len(a.ActiveHomes) > 0 }
 
-// quotaItem is one current window or allowance in both Cost faces.
+// quotaItem is one current window or allowance in the text face's quota line.
 type quotaItem struct {
-	Account, Harness, Subject, Reset string
-	Credits                          bool
-	Remaining                        *quotaRemaining
+	Account, Subject, Reset string
+	Remaining               *quotaRemaining
 }
 
 type quotaRemaining float64
@@ -164,36 +163,6 @@ func (r quotaRemaining) State() string {
 	default:
 		return ""
 	}
-}
-
-func (q quotaItem) Figure() string {
-	if q.Remaining != nil {
-		return q.Remaining.Label()
-	}
-	if q.Credits {
-		return q.Subject
-	}
-	return "Remaining unknown"
-}
-
-func (q quotaItem) Caption() string {
-	name := q.Harness
-	if name == "Claude Code" {
-		name = "Claude"
-	}
-	if q.Credits && q.Remaining == nil {
-		return name
-	}
-	subject := strings.TrimSuffix(q.Subject, " quota")
-	// A bucket can already start with the harness name, as in "claude weekly".
-	first := subject
-	if end := strings.IndexAny(subject, " -_/"); end >= 0 {
-		first = subject[:end]
-	}
-	if strings.EqualFold(first, name) {
-		return name + subject[len(first):]
-	}
-	return strings.TrimSpace(name + " " + subject)
 }
 
 func (q quotaItem) sentence() string {
@@ -258,8 +227,7 @@ func quotaItems(accounts []AccountUsage, now time.Time) []quotaItem {
 				continue
 			}
 			item := quotaItem{
-				Account: accountDisplayName(a), Harness: harnessLabel(a.Harness),
-				Subject: strings.TrimSpace(l.Bucket + " " + subject), Credits: l.Kind == "credits",
+				Account: accountDisplayName(a), Subject: strings.TrimSpace(l.Bucket + " " + subject),
 				Remaining: remainingQuota(&l),
 			}
 			if l.ResetsAt != nil {
@@ -327,7 +295,7 @@ func writeTypedBreakdown(b *strings.Builder, u *UsageView) {
 			if !ok {
 				continue
 			}
-			fmt.Fprintf(b, "    %s (%s, %s): %s\n", clean(modelName(m.Model)), harnessLabel(m.Harness), kindPhrase(m.kind), m.figure(w))
+			fmt.Fprintf(b, "    %s (%s, %s): %s\n", clean(modelName(m.Model)), HarnessLabel(m.Harness), kindPhrase(m.kind), m.figure(w))
 		}
 		if splitsUsageKinds(u) {
 			b.WriteString("    Shares are omitted across unlike billing kinds.\n")

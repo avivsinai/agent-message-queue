@@ -1,136 +1,157 @@
-.team-org { border-block: 1px solid var(--line); padding: 18px 0 22px; margin-bottom: 18px; }
-.team-org h2 { font-size: 16px; margin-bottom: 6px; }
-.team-org-summary { margin-bottom: 16px; color: var(--body); }
-.team-org-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 14px; color: var(--body); font-size: 13px; }
-.team-org-legend-item { display: inline-flex; align-items: center; gap: 6px; }
-.team-org-legend-path::before { content: ""; width: 18px; border-top: 3px solid var(--wait); }
-.team-org-tree, .team-org-tree ul { list-style: none; margin: 0; padding: 0; }
-.team-org-tree { display: flex; flex-wrap: wrap; align-items: stretch; gap: 28px; }
-.team-org-tree > .team-org-root, .team-org-tree > .team-org-missing { flex-basis: 100%; }
-.team-org-tree > .team-org-missing { padding-left: 16px; }
-.team-org-root::before { content: ""; position: absolute; top: 100%; left: 0; right: 0; border-top: 2px solid var(--control); }
-.team-org-root::after, .team-org-team::before { content: ""; position: absolute; left: 4px; border-left: 2px solid var(--control); }
-.team-org-root::after { top: 100%; height: 28px; }
-.team-org-team::before { top: -28px; bottom: 0; }
-.team-org-team::after { content: ""; position: absolute; top: -28px; left: -14px; right: -14px; border-top: 2px solid var(--control); }
-.team-org-team { flex: 0 1 420px; min-width: 0; position: relative; }
-.team-org-name { display: block; padding-left: 16px; font-weight: 650; margin-bottom: 12px; }
-.team-org-team > .read-error { padding-left: 16px; }
-.team-org-team > ul { display: flex; flex-wrap: wrap; gap: 12px 18px; }
-.team-org-team > ul > .team-org-missing { flex-basis: 100%; }
-.team-org-leads, .team-org-consultants { flex: 1 1 0; }
-.team-org-coders, .team-org-others { flex: 0 1 100%; }
-.team-org-tree li { position: relative; min-width: 0; }
-.team-org-tree li li { padding-left: 18px; }
-.team-org-tree li li::before { content: ""; position: absolute; left: 4px; top: 0; bottom: 0; border-left: 2px solid var(--control); }
-.team-org-tree li li::after { content: ""; position: absolute; left: 4px; top: 16px; width: 10px; border-top: 2px solid var(--control); }
-.team-org-tree li li:last-child::before { bottom: calc(100% - 16px); }
-.team-org-role { display: block; color: var(--muted); font-size: 12px; margin-bottom: 5px; }
-.team-org-node { display: block; position: relative; min-width: 0; padding: 8px 10px; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 10px; background: var(--plate, var(--surface)); color: inherit; text-decoration: none; line-height: 1.45; }
-.team-org-node.station-waits { --plate: var(--warning-bg); border-color: var(--wait); }
-.team-org-card-text { display: block; }
-.team-org-card-open { position: absolute; z-index: 1; inset: 0; display: block; width: 100%; height: 100%; padding: 0; border: 0; border-radius: inherit; background: transparent; color: inherit; cursor: pointer; }
-.team-org-name-wrap { position: relative; display: block; }
-.team-org-name-toggle { position: absolute; inset: 0; width: 100%; padding: 0; border: 0; background: transparent; cursor: pointer; }
-.team-org-target { position: relative; z-index: 2; display: inline-flex; align-items: center; min-height: 2.75rem; margin-top: 2px; font-size: 12px; text-decoration: underline; }
-.team-org-workspace { min-width: 0; }
-.team-detail { min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
-.team-detail-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
-.team-detail-bar h2 { margin: 0; }
-/* A team address opens the page and the panel at their tops, for any number of team-link rows. */
-.team-detail .team-session { scroll-margin-top: 100vh; }
-.team-agent.is-selected { border-radius: 8px; background: var(--tint); }
-.team-coordinator-detail { margin-bottom: 18px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; }
-.team-org-node:hover .team-org-handle, .team-org-node:focus-within .team-org-handle { text-decoration: underline; }
-.team-org-handle { font-weight: 600; }
-.team-org-lead-team { display: block; margin-bottom: 2px; font-weight: 700; }
-.team-org-model, .team-org-waiting { color: var(--muted); }
-.team-org-state { display: inline-flex; align-self: flex-start; padding: 1px 7px; border: 1px solid var(--line); border-radius: 999px; background: var(--tint); color: var(--muted); font-size: 12px; font-weight: 600; }
-.team-org-missing { color: var(--muted); font-size: 13px; }
-.team-org-consultants > ul { display: flex; flex-wrap: wrap; gap: 10px 18px; }
-.team-org-consultants > ul > li { flex: 0 1 100%; }
-.team-org-coders > ul, .team-org-others > ul { display: flex; flex-direction: column; gap: 10px; }
-/* Wait wires stay in the gaps, never over a state-tinted card. */
-.team-org[data-team-org-waits="true"] .team-org-root::after,
-.team-org-team[data-team-org-waits="true"]::before,
-.team-org-team[data-team-org-waits="true"]::after,
-.team-org-team[data-team-org-path="true"]::after,
-.team-org-tree li li[data-team-org-waits="true"]::before,
-.team-org-tree li li[data-team-org-path="true"]::before { border-color: var(--wait); }
-.team-org-team[data-team-org-waits="true"]::after,
-.team-org-team[data-team-org-path="true"]::after { border-top-width: 3px; }
-@media (max-width: 600px) {
-  .team-org-tree { display: block; }
-  .team-org-root, .team-org-team { margin-bottom: 28px; }
-  .team-org-team::before { top: -28px; bottom: -28px; height: auto; }
-  .team-org-team:last-child::before { bottom: auto; height: 44px; }
-  .team-org-team::after { display: none; }
-  .team-org-team[data-team-org-waits="true"]::before,
-  .team-org-team[data-team-org-path="true"]::before { border-color: var(--wait); }
-  .team-org-team > ul { flex-direction: column; flex-wrap: nowrap; }
-  .team-org-leads, .team-org-consultants { flex: 0 0 auto; }
-  .team-org-consultants > ul { flex-direction: column; flex-wrap: nowrap; }
-  .team-org-tree li li { padding-left: 16px; }
+/* Teams: the reference Org view. The coordinator on top, a column per team, coders under their team lead,
+   consultants beside their team lead. The rules below are the reference ones; AMQ additions follow them. */
+.org-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px 24px; }
+.org-head h1 { font-size: 34px; font-weight: 400; line-height: 1.1; }
+.org-summary { margin: 6px 0 0; color: var(--body); }
+.waits-pill { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 16px 4px 12px; border: 0; border-radius: 999px; background: var(--wait); color: #FFFFFF; font-size: 14px; font-weight: 600; }
+.waits-pill:hover { background: var(--wait-ink); }
+.pill-dot { width: 8px; height: 8px; border-radius: 50%; background: #FFFFFF; }
+.calm-pill { padding: 4px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); color: var(--muted); font-size: 13px; }
+.org-warn { margin: 10px 0 0; color: var(--body); font-size: 13px; }
+.org-body { display: grid; align-items: start; gap: 16px; margin-top: 20px; }
+.org-body.with-detail { grid-template-columns: minmax(0, 1fr) 340px; }
+.org-main { min-width: 0; }
+/* The chart is a canvas: one transformed layer (.org-stage) inside a fixed frame; drag pans, Control-wheel or pinch zooms */
+.org-frame { position: relative; height: clamp(380px, calc(100vh - 260px), 880px); overflow: hidden; overflow: clip; border: 1px solid var(--line); border-radius: 16px; background: var(--card); cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+.org-frame.dragging { cursor: grabbing; }
+.org-stage { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
+.org-frame.dragging .org-stage { will-change: transform; }
+.org-chart { padding: 20px 4px 28px; }
+.org-tools { position: absolute; top: 10px; right: 10px; z-index: 1; display: flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); cursor: default; }
+.btn.tool-btn { min-width: 32px; min-height: 32px; display: grid; place-items: center; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; font-size: 13px; }
+.btn.tool-btn:hover { background: var(--active); }
+.zoom-level { min-width: 44px; color: var(--muted); font-size: 12px; text-align: center; font-variant-numeric: tabular-nums; }
+.org-top { display: flex; flex-direction: column; align-items: center; }
+.you { padding: 2px 12px; border-radius: 999px; background: var(--tint); color: var(--body); font-size: 13px; }
+.you-line { height: 18px; border-left: 2px dashed #B0AA9B; }
+.root-stub { width: 2px; height: 24px; background: var(--wire); }
+.root-stub.hot { background: var(--wait); }
+.lead-card { width: 320px; max-width: calc(100% - 16px); display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; border: 0; border-radius: 14px; background: var(--ink); color: var(--ground); text-align: left; }
+.lead-card.s-waits { box-shadow: 0 0 0 3px var(--wait); }
+.lead-mark { flex: none; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 10px; background: var(--accent); color: #FFFFFF; font: 18px var(--serif); }
+.lead-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.lead-title { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.lead-name { font: 21px/1.1 var(--serif); }
+.lead-note { color: #D9D5CA; font-size: 13px; }
+.lead-ask { color: #F2C6B3; font-size: 13px; overflow-wrap: anywhere; }
+.org-row { display: flex; justify-content: center; }
+.org-col { flex: 0 1 220px; min-width: 0; display: flex; flex-direction: column; }
+.bar { display: flex; height: 24px; }
+.bar-half { flex: 1; border-top: 2px solid var(--wire); }
+.bar-half.none { border-top-color: transparent; }
+.bar-half.hot, .bar-mid.hot-top { border-top-color: var(--wait); }
+.bar-mid { flex: none; width: 2px; border-top: 2px solid var(--wire); background: var(--wire); }
+.bar-mid.hot { background: var(--wait); }
+.col-body { display: flex; flex-direction: column; padding: 0 4px; }
+.org-node { width: 100%; display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--ink); text-align: left; }
+.org-node:hover { border-color: var(--ink); }
+.org-node.s-off { border: 1px dashed #B0AA9B; background: #F6F4EE; color: var(--muted); }
+.org-node.s-waits { border: 2px solid var(--wait); background: var(--amber-wash); }
+.org-node.picked, .lead-card.picked { box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--ink); }
+.team-name { font: 17px/1.3 var(--serif); overflow-wrap: anywhere; }
+.node-handle { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.node-role, .coder-model { color: #5E5C56; font-size: 12px; }
+.coder-model { min-width: 0; overflow-wrap: anywhere; }
+.org-ask { color: #7A3A1C; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.coders { display: flex; flex-direction: column; padding-left: 14px; }
+/* A team's consultants stack in one slot beside its team lead (the team lead card keeps its usual width); one dotted
+   edge goes to the team lead only */
+.lead-row { display: flex; }
+.lead-row > .org-node:first-child { flex: 1 1 0; min-width: 0; }
+.cs-edge { flex: none; align-self: center; width: 12px; border-top: 2px dotted var(--wire); }
+.cs-edge.hot { border-top-color: var(--wait); }
+.consultant-stack { flex: 0 0 144px; display: flex; flex-direction: column; gap: 6px; }
+.consultant-card { flex: 1 0 auto; gap: 3px; padding: 7px 8px; border-radius: 10px; background: var(--tint); }
+.legend-edge { width: 18px; border-top: 2px dotted var(--wire); }
+.coder-row { display: flex; }
+.coder-wire { flex: none; width: 10px; display: flex; flex-direction: column; }
+.wire-up { flex: 1; border-left: 2px solid var(--wire); border-bottom: 2px solid var(--wire); }
+.wire-down { flex: 1; border-left: 2px solid var(--wire); }
+.wire-down.none { border-left-color: transparent; }
+.wire-up.hot-up, .wire-down.hot { border-left-color: var(--wait); }
+.wire-up.hot-tick { border-bottom-color: var(--wait); }
+.coder-cell { flex: 1; min-width: 0; padding: 5px 0; }
+.coder-card { gap: 3px; padding: 7px 8px; border-radius: 10px; }
+.coder-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 6px; }
+/* The handle never shrinks or breaks; a long model text wraps onto its own line inside the card */
+.coder-head .node-handle { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.no-coders { margin: 0; padding: 8px 4px 0 14px; color: #5E5C56; font-size: 12px; }
+.org-empty { max-width: 46ch; margin: 28px auto 4px; color: var(--muted); text-align: center; }
+.org-chip { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; padding: 1px 8px 1px 6px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 1.5; }
+.org-dot, .legend-dot { width: 7px; height: 7px; border-radius: 50%; }
+.legend-dot { flex: none; width: 8px; height: 8px; }
+.org-chip.s-running { background: #E3F1E7; color: #1F5A37; }
+.org-chip.s-idle { background: var(--tint); color: var(--body); }
+.org-chip.s-off { background: #F0EEE6; color: #5E5C56; }
+.org-chip.s-unknown { background: #F3F1EA; color: var(--muted); }
+.org-chip.s-waits { background: var(--wait); color: #FFFFFF; }
+.s-running > .org-dot, .legend-dot.s-running { background: #2E7D4F; }
+.s-idle > .org-dot, .legend-dot.s-idle { background: #ADA89C; }
+.s-off > .org-dot, .legend-dot.s-off { box-shadow: inset 0 0 0 1.5px #8F8B80; }
+.s-unknown > .org-dot, .legend-dot.s-unknown { background: #D9D5CA; }
+.s-waits > .org-dot { background: #FFFFFF; }
+.legend-dot.s-waits { background: var(--wait); }
+.org-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin-top: 14px; color: var(--body); font-size: 13px; }
+.legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.legend-item.waits { color: var(--wait-ink); font-weight: 600; }
+.legend-path { width: 18px; border-top: 2px solid var(--wait); }
+.legend-note { flex: 1 1 260px; color: #5E5C56; text-align: right; }
+.org-hint { flex-basis: 100%; color: #5E5C56; }
+.org-detail { min-width: 0; display: flex; flex-direction: column; gap: 14px; padding: 18px 20px 20px; border: 1px solid #D8D3C4; border-radius: 16px; background: var(--card); }
+.detail-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.detail-kicker { color: #5E5C56; font-size: 12px; }
+.detail-name { margin: 2px 0 0; font: 400 26px/1.15 var(--serif); overflow-wrap: anywhere; }
+.close-btn { flex: none; width: 36px; height: 36px; display: grid; place-items: center; padding: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--body); }
+.org-detail > .org-chip { font-size: 13px; padding: 3px 10px 3px 8px; }
+.ask-box { padding: 12px 14px; border: 1px solid #E7B6A2; border-radius: 12px; background: var(--amber-wash); }
+.ask-head { color: var(--wait-ink); font-size: 12px; font-weight: 600; }
+.ask-list { display: grid; gap: 4px; margin: 4px 0 0; padding: 0; list-style: none; font-weight: 600; overflow-wrap: anywhere; }
+a.ask-link { display: inline-flex; align-items: center; min-height: 36px; margin-top: 10px; padding: 4px 14px; border-radius: 10px; background: var(--wait); color: #FFFFFF; font-size: 14px; font-weight: 600; text-decoration: none; }
+a.ask-link:hover { background: var(--wait-ink); color: #FFFFFF; }
+.detail-row { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-top: 1px solid var(--row-line); font-size: 14px; }
+.detail-key { color: #5E5C56; white-space: nowrap; }
+.detail-value { min-width: 0; text-align: right; overflow-wrap: anywhere; }
+/* Touch and narrow screens: chart tools, Close and the Inbox link are 44 px.
+   These follow the base rules above, so they win. */
+@media (pointer: coarse), (max-width: 860px) {
+  .btn.tool-btn, .close-btn { min-width: 44px; min-height: 44px; }
+  a.ask-link { min-height: 44px; }
 }
-
-.team-org-controls, .team-org-canvas-hint { display: none; }
-.team-org-controls { align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
-.team-org-controls .btn[aria-pressed="true"]:not(:disabled) { background: var(--teal-wash); border-color: var(--teal); color: var(--teal); font-weight: 700; }
-.team-org-percent { min-width: 48px; color: var(--muted); text-align: center; font-variant-numeric: tabular-nums; }
-.team-org-canvas-hint { margin-bottom: 8px; color: var(--muted); font-size: 13px; }
-.team-org-stage { transform-origin: 0 0; }
-.team-org-edges { display: none; }
-.team-list { min-width: 0; }
-.team-list .filters { margin-bottom: 12px; }
-.team-list [data-team-list-row] { cursor: pointer; }
-.team-list [data-team-list-row]:has(button[aria-expanded="true"]) { background: var(--teal-wash); }
-.team-list .cell-sub { display: block; margin-top: 3px; }
-@media screen and (min-width: 1200px) {
-  .team-detail-bar { position: sticky; top: -12px; z-index: 1; margin: -12px -12px 0; padding: 12px; background: var(--surface); }
-  .team-detail { scroll-padding-top: 60px; }
-  .team-detail-bar { margin-bottom: 5px; }
+@keyframes org-ping { 0% { box-shadow: 0 0 0 0 rgba(180, 83, 47, .55); } 80%, 100% { box-shadow: 0 0 0 7px rgba(180, 83, 47, 0); } }
+@media (max-width: 860px) {
+  .org-body.with-detail { grid-template-columns: minmax(0, 1fr); }
+  .legend-note { text-align: left; }
 }
-@media screen and (min-width: 601px) {
-  .team-org-workspace.is-panel-open { display: grid; grid-template-columns: minmax(0,1fr) minmax(280px,360px); align-items: start; gap: 16px; }
-  .team-org-workspace.is-panel-open .team-detail { max-height: clamp(420px,65vh,760px); overflow: auto; }
-  .team-org[data-team-org-enhanced="true"] .team-org-controls { display: flex; }
-  .team-org[data-team-org-enhanced="true"].is-canvas .team-org-canvas-hint { display: block; }
-  .team-org.is-list .team-org-canvas-frame { display: none; }
-  .team-org.is-canvas .team-org-canvas-frame { position: relative; height: clamp(420px,65vh,760px); overflow: hidden; overflow: clip; touch-action: none; background: var(--surface); cursor: grab; }
-  .team-org.is-canvas .team-org-canvas-frame.is-dragging { cursor: grabbing; user-select: none; }
-  .team-org.is-canvas .team-org-stage { position: absolute; left: 0; top: 0; }
-  .team-org.is-canvas .team-org-edges { display: block; position: absolute; left: 0; top: 0; pointer-events: none; }
-  .team-org-edge { position: absolute; left: 0; top: 0; transform: translate(var(--x),var(--y)); }
-  .team-org-edge-h { width: var(--w); height: 0; border-top: 2px solid var(--control); }
-  .team-org-edge-v { width: 0; height: var(--h); border-left: 2px solid var(--control); }
-  .team-org-edge-h[data-team-org-waits="true"] { border-top: 3px dashed var(--wait); }
-  .team-org-edge-v[data-team-org-waits="true"] { border-left: 3px dashed var(--wait); }
-  .team-org.is-canvas .team-org-tree { display: block; position: relative; z-index: 1; width: 100%; height: 100%; }
-  .team-org.is-canvas .team-org-root, .team-org.is-canvas .team-org-team { position: absolute; left: 0; top: 0; flex-basis: auto; transform: translate(var(--x),var(--y)); }
-  .team-org.is-canvas .team-org-root { width: 260px; }
-  .team-org.is-canvas .team-org-team { width: var(--team-width); }
-  .team-org.is-canvas .team-org-root::before, .team-org.is-canvas .team-org-root::after,
-  .team-org.is-canvas .team-org-team::before, .team-org.is-canvas .team-org-team::after,
-  .team-org.is-canvas .team-org-tree li li::before, .team-org.is-canvas .team-org-tree li li::after { display: none; }
-  .team-org.is-canvas .team-org-role { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
-  .team-org.is-canvas .team-org-name { display: inline-block; position: relative; z-index: 1; padding-left: 0; background: var(--surface); }
-  .team-org.is-canvas .team-org-team > ul { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
-  .team-org.is-canvas .team-org-team > ul > li { min-width: 0; }
-  .team-org.is-canvas .team-org-leads { grid-column: 1; }
-  .team-org.is-canvas .team-org-consultants { grid-column: 2; }
-  .team-org.is-canvas .team-org-coders, .team-org.is-canvas .team-org-others, .team-org.is-canvas .team-org-missing { grid-column: 1 / -1; }
-  .team-org.is-canvas .team-org-tree li li { padding-left: 0; }
-  .team-org.is-canvas .team-org-coders > ul, .team-org.is-canvas .team-org-others > ul { display: grid; grid-template-columns: 1fr; gap: 10px; }
-  .team-org.is-canvas .team-org-consultants > ul { display: flex; flex-direction: column; flex-wrap: nowrap; }
+@media (prefers-reduced-motion: no-preference) {
+  .org-node .org-chip.s-waits, .lead-card .org-chip.s-waits { animation: org-ping 1.8s ease-out infinite; }
+  .org-stage.glide { transition: transform 180ms ease-out; }
 }
-@media screen and (max-width: 600px) {
-  .team-list { display: none !important; }
-  .team-org-stage { transform: none !important; width: auto !important; height: auto !important; }
-}
+/* Print: the whole chart at its own size, with no frame, pan or zoom. Every
+   seat is a button, and the shared print rule hides buttons, so the seats are
+   shown again here. */
 @media print {
-  .team-org-controls, .team-org-canvas-hint, .team-org-edges, .team-list { display: none !important; }
-  .team-org-stage { transform: none !important; width: auto !important; height: auto !important; }
-  .team-org-workspace, .team-detail:not([hidden]) { display: block !important; }
-  .team-detail-bar { display: none; }
-  .team-session[hidden], .team-coordinator-detail[hidden] { display: block !important; }
+  .org-frame { height: auto; overflow: visible; border: 0; }
+  .org-stage { position: static; transform: none !important; }
+  .org-chart { width: auto !important; }
+  .org-tools, .org-hint { display: none !important; }
+  .org-stage .org-node, .org-stage .lead-card { display: flex !important; }
 }
+/* AMQ additions. "look" is the chip for seats AMQ marks as stalled, at a limit or stopped on a model error. */
+.org-chip.s-look { background: var(--tint-orange); color: var(--wait-ink); }
+.s-look > .org-dot, .legend-dot.s-look { background: var(--wait); }
+.org-detail > .btn { align-self: flex-start; }
+/* List mode: the same agents as a table, with the reference filter chips. */
+.org-list { min-width: 0; }
+.org-list .chips { margin-top: 0; }
+.org-list .cell-sub { margin-top: 3px; font-size: 12px; }
+.org-list tr:has(button[aria-expanded="true"]) { background: var(--active); }
+/* Below the chart: seats on no team, closed teams and removable worktrees. */
+.team-other-seat h3 { margin: 0 0 4px; font-size: 16px; }
+.team-other-seat > p { margin: 0; color: var(--body); }
+.team-closed-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
+.removable-worktrees > p { margin: 0; color: var(--body); }
+.worktree-list { margin: 8px 0 0; padding: 0; list-style: none; }
+.worktree-list > li { padding: 8px 0; border-top: 1px solid var(--row-line); font-size: 14px; overflow-wrap: anywhere; }
+.worktree-name { font-weight: 600; }
+.worktree-seat, .worktree-note { color: var(--muted); }
+.worktree-list .copy { margin-left: 8px; }

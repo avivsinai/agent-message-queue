@@ -1,159 +1,16 @@
 package board
 
 import (
+	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
-
-// coverageGaps lists the sources a view rests on that were not fully read.
-func coverageGaps(sources []SourceView, relevant func(SourceView) bool) pageGaps {
-	var gaps pageGaps
-	for _, source := range sources {
-		if source.Status == StatusDisabled || source.Status == StatusOK && !source.Partial || !relevant(source) {
-			continue
-		}
-		gaps = append(gaps, sourceGap(source))
-	}
-	return gaps
-}
-
-type pageFlow struct {
-	Legend   string
-	Coverage pageGaps
-	Stages   []pageStage
-	Dispatch projectDispatchPage
-	Done     []pageWorkDoneRow
-	DoneNote string
-	Retro    pageRetro
-	// Attention is the one line that says what waits on the owner and
-	// links to the Inbox; it replaces the Needs you tiles and the unread
-	// gates.
-	Attention pageAttention
-}
-
-// pageAttention is the Flow attention line: the same number as the Inbox
-// headline and the navigation count, plus the age of the oldest item.
-type pageAttention struct {
-	Count     int
-	Blocking  int
-	Oldest    string
-	InboxLink string
-	// View is the board view the link opens: every link to a view carries
-	// data-view-link so the navigation handler opens it at the top.
-	View string
-}
-
-type pageWorkDoneRow struct {
-	WorkDoneRow
-	Strip pageStrip
-}
-
-type pageStage struct {
-	ID, Title, Empty, More string
-	Count                  int
-	Cards                  []pageStrip
-}
-
-var stageEmpty = map[Stage]string{
-	StageBacklog:    "No open work without an owner.",
-	StageReady:      "Nothing is assigned and waiting to start.",
-	StageInProgress: "No work is marked started. Tracker state does not prove a running worker.",
-	StageInReview:   "No open pull request is ready for review.",
-	StageBlocked:    "Nothing blocked.",
-	StageShipped:    "Nothing finished recently. Older work is in History.",
-}
-
-// buildFlowPage renders Flow: one column per stage, with one attention line
-// that links to the Inbox, where what waits on the owner lives.
-func buildFlowPage(m Model, now time.Time, live map[[2]string]string, inboxLink func(string) string) pageFlow {
-	f := pageFlow{Legend: flowLegend, Dispatch: buildProjectDispatchPage(m), Retro: buildRetroPage(m, now, time.Local)}
-	limited := newestCards(m.Historical)
-	if omitted := len(m.Historical) - len(limited); omitted > 0 {
-		f.DoneNote = "Showing the " + strconv.Itoa(len(limited)) + " most recently updated of " + pluralize(len(m.Historical), "task") + "; " + jsonPointer + "."
-	}
-	historical := map[string]Card{}
-	for _, card := range limited {
-		historical[card.ID] = card
-	}
-	for _, row := range buildWorkDone(Model{Historical: limited}) {
-		f.Done = append(f.Done, pageWorkDoneRow{WorkDoneRow: row, Strip: buildStrip(historical[row.ID], now, live)})
-	}
-	cards := m.FlowCards()
-	for _, v := range m.Flow {
-		st := pageStage{ID: string(v.ID), Title: v.Title, Count: len(v.CardIDs) + v.Omitted, Empty: stageEmpty[v.ID]}
-		for _, id := range v.CardIDs {
-			c := cards[id]
-			s := flowStrip(c, now, live)
-			st.Cards = append(st.Cards, s)
-		}
-		if v.Omitted > 0 {
-			st.More = "+" + strconv.Itoa(v.Omitted) + " older shipped"
-		}
-		f.Stages = append(f.Stages, st)
-	}
-	f.Attention = pageAttention{Count: len(m.Inbox.Items), InboxLink: inboxLink(""), View: "inbox"}
-	for _, it := range m.Inbox.Items {
-		if it.Blocking {
-			f.Attention.Blocking++
-		}
-	}
-	if len(m.Inbox.Items) > 0 {
-		oldest := m.Inbox.Items[0].Since
-		for _, it := range m.Inbox.Items {
-			if it.Since.Before(oldest) {
-				oldest = it.Since
-			}
-		}
-		if !oldest.IsZero() {
-			f.Attention.Oldest = age(now.Sub(oldest))
-		}
-	}
-	f.Coverage = coverageGaps(m.Sources, func(SourceView) bool { return true })
-	return f
-}
-
-func flowStrip(c Card, now time.Time, live map[[2]string]string) pageStrip {
-	s := buildStrip(c, now, live)
-	sum := summarizeFlow(c, now)
-	s.Stage, s.StageID, s.StageAge = c.Stage.Title(), string(c.Stage), clean(sum.Age)
-	s.PR, s.CI, s.CIText = clean(sum.PR), string(c.CI), sum.CI
-	s.Facts = c.Facts
-	s.PartOf = partOfWords(c)
-	s.NamesBead = clean(sum.Names)
-	s.NeedsYou = sum.NeedsYou
-	s.Owner = clean(sum.Owner)
-	s.Door = sum.Door
-	if bc := cardBeadConvention(c); bc != nil {
-		s.MissingBeadFacts = bc.Missing
-		if s.Summary == "" && bc.PlainLine != "" {
-			s.Summary = clean(bc.PlainLine)
-		}
-	}
-	if !c.OpenedAt.IsZero() {
-		s.Opened = "open " + age(now.Sub(c.OpenedAt))
-	}
-	s.CardAge = s.StageAge
-	if sum.Age == "age unknown" && s.Opened != "" {
-		s.CardAge = s.Opened
-	}
-	switch {
-	case s.SinceAt != "":
-		s.Waited = s.Since + " ago"
-	case sum.Age != "age unknown":
-		s.Waited = s.StageAge + " in stage"
-	case s.Opened != "":
-		s.Waited = s.Opened
-	default:
-		s.Waited = "age unknown"
-	}
-	if c.Authority == "" {
-		s.TaskID = ""
-	}
-	return s
-}
 
 const (
 	// floorProblemLimit caps visible problem rows on the HTML Floor view;
@@ -177,19 +34,12 @@ type pageFloor struct {
 	// SetupNote states the usage.homes setup paragraph once above the plates
 	// when any Not measured seat lacks a session in the folders the board reads.
 	SetupNote string
-	Coverage  pageGaps
 	// Unreachable is one sentence per requester project the board cannot
 	// answer, above the state rules like the other coverage notes.
 	Unreachable        []string
 	DormantBy          []string
 	Sessions           []pageFloorSession
 	RemovableWorktrees []pageRemovableWorktree
-	// Agents folds the old Agents view in: the sessions with wake and
-	// presence observations, then the quiet ones under one disclosure.
-	Roster      []pageSession
-	QuietRoster []pageSession
-	QuietTitle  string
-	RosterNote  string
 }
 
 type pageCount struct {
@@ -200,10 +50,42 @@ type pageCount struct {
 
 type pageProblem struct {
 	Kind, KindLabel, Text, SeatID, Detail string
+	// Command is the lead's remedy. The page copies it and never shows it.
+	Command string
+	// Manual is the plain sentence for a remedy the board cannot copy
+	// whole, because it needs a detail such as a reason or a choice.
+	Manual string
+	// TeamsLink links the row to Teams: it names a seat and the page has Teams.
+	TeamsLink bool
 }
 
+// pageRemovableWorktree is one removable worktree as the page names it: its
+// own folder name, never a path, a private id or a hash. Command is copied,
+// never shown; without one the page copies the command that lists worktrees.
 type pageRemovableWorktree struct {
-	Label, Seat, Command, Reason string
+	Name, Seat, Command string
+}
+
+// worktreeFolderNames names each worktree by the last folder of its public
+// label, without the label's hash suffix. Two worktrees with one folder name
+// add their parent folder in words. A private folder name stays unnamed.
+func worktreeFolderNames(worktrees []RemovableWorktree) []string {
+	names, parents := make([]string, len(worktrees)), make([]string, len(worktrees))
+	seen := map[string]int{}
+	for i, wt := range worktrees {
+		label, _, _ := strings.Cut(wt.Label, " · ")
+		names[i], parents[i] = path.Base(label), path.Dir(label)
+		if strings.Contains(names[i], "container:") {
+			names[i] = "Folder with a private name"
+		}
+		seen[names[i]]++
+	}
+	for i := range names {
+		if seen[names[i]] > 1 && parents[i] != "." && !strings.Contains(parents[i], "container:") {
+			names[i] += " in " + path.Base(parents[i])
+		}
+	}
+	return names
 }
 
 type pageFloorSession struct {
@@ -243,12 +125,17 @@ type pageStation struct {
 	OwnerSend bool
 }
 
+// sourceDisplayName is the name a page shows for a source. A source key
+// such as "amq-history" never shows: a key the board does not know becomes
+// words, and an external provider shows its own name.
 func sourceDisplayName(name string) string {
 	switch name {
 	case "github":
 		return "GitHub"
 	case "amq":
 		return "AMQ"
+	case "amq-history":
+		return "Message history"
 	case "beads":
 		return "Beads"
 	case "claude-tasks":
@@ -257,48 +144,59 @@ func sourceDisplayName(name string) string {
 		return "Codex goals"
 	case "usage":
 		return "Usage"
-	default:
-		cleaned := clean(name)
-		if cleaned == "" {
-			return "Source"
-		}
-		return sentenceCase(cleaned)
+	case "board-state":
+		return "Board snapshot"
+	case "board-capacity":
+		return "Board size limit"
+	case "board-watcher":
+		return "File watcher"
 	}
+	words := strings.Join(strings.FieldsFunc(clean(strings.TrimPrefix(name, "ext:")), func(r rune) bool {
+		return r == '-' || r == '_' || r == ':' || unicode.IsSpace(r)
+	}), " ")
+	r, n := utf8.DecodeRuneInString(words)
+	if r == utf8.RuneError {
+		return "Source"
+	}
+	return string(unicode.ToUpper(r)) + words[n:]
 }
+
+// fixPlaceholder finds a <word> placeholder in a remedy command. Copying
+// such a command would run it with the placeholder as the value.
+var fixPlaceholder = regexp.MustCompile(`<[A-Za-z][A-Za-z0-9-]*>`)
 
 func buildFloorProblem(m Model, p Problem, now time.Time) pageProblem {
 	row := pageProblem{
 		Kind:      string(p.Kind),
 		KindLabel: problemLabel(p.Kind),
-		Text:      clean(p.Text),
+		Text:      clean(p.plainWords()),
+		Command:   p.fix,
+		Manual:    p.manual,
 		SeatID:    seatPlateID(m, p),
+	}
+	if fixPlaceholder.MatchString(p.fix) {
+		row.Command = ""
+		if row.Manual == "" {
+			row.Manual = "The coordinator fixes this with a command that needs details only they have."
+		}
 	}
 	if p.Kind != ProblemSourceFailed {
 		return row
 	}
 	var src SourceView
-	found := false
 	for _, s := range m.Sources {
 		if s.Name == p.Source {
 			src = s
-			found = true
 			break
 		}
 	}
+	// The reader's own failure words stay in the text face: the page names
+	// the source and when the board last checked it.
 	row.Text = sourceDisplayName(p.Source) + " could not be read"
-	if found && !src.ObservedAt.IsZero() {
+	if !src.ObservedAt.IsZero() {
 		row.Text += ", " + age(now.Sub(src.ObservedAt)) + " ago"
+		row.Detail = "Checked " + clockWords(src.ObservedAt) + "."
 	}
-	detail := clean(p.Text)
-	if found {
-		if gap := clean(sourceGap(src).Gap); gap != "" {
-			detail = gap
-		}
-		if !src.ObservedAt.IsZero() {
-			detail = "Checked " + src.ObservedAt.UTC().Format(time.RFC3339) + ": " + detail
-		}
-	}
-	row.Detail = detail
 	return row
 }
 
@@ -337,8 +235,9 @@ func notMeasuredSetupNote(keys []string) string {
 }
 
 // buildFloorPage renders the Floor: one plate per station under its
-// session, the state counts, and the dormant mailboxes.
-func buildFloorPage(m Model, now time.Time) pageFloor {
+// session, the state counts, and the dormant mailboxes. cards is
+// m.FlowCards(), built once by the caller.
+func buildFloorPage(m Model, now time.Time, cards map[string]Card) pageFloor {
 	states, dormant := floorCounts(m)
 	f := pageFloor{Summary: "No seat has recent evidence.", StaleSummary: "Last-known seats, by session.", Dormant: dormant}
 	if len(states) > 0 {
@@ -363,6 +262,7 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 		f.Unreachable = append(f.Unreachable, unreachableRequesterSentence(u))
 	}
 	allProblems := floorProblems(m, now, &f.ProblemsNote)
+	f.ProblemsNote = pageProblemsNote(f.ProblemsNote)
 	for i, p := range allProblems {
 		row := buildFloorProblem(m, p, now)
 		if i < floorProblemLimit {
@@ -372,7 +272,6 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 		}
 	}
 	var setupKeys []string
-	cards := m.FlowCards()
 	for _, st := range m.Stations {
 		if n := len(f.Sessions); n == 0 || f.Sessions[n-1].Name != clean(sessionLabel(st.Session)) {
 			f.Sessions = append(f.Sessions, pageFloorSession{Name: clean(sessionLabel(st.Session)), Session: st.Session, Anchor: floorSessionAnchor(st.Session)})
@@ -382,7 +281,7 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 		ps := pageStation{
 			ID: stationPlateID(st.Session, st.Handle), Key: clean(key),
 			State: string(st.State), Word: st.State.Title(), Glyph: st.State.Glyph(), Why: clean(st.StateWhy),
-			Handle: clean(st.Handle), Session: clean(sessionLabel(st.Session)), Harness: sum.Harness, OwnerSendSession: st.Session,
+			Handle: clean(st.Handle), Session: clean(sessionLabel(st.Session)), Harness: pageHarnessLabel(st.Harness), OwnerSendSession: st.Session,
 			Now: sum.Now, NowStage: sum.NowStage, NowMore: sum.NowMore, Shared: sum.Shared,
 			Says: sum.Says, Status: sum.Status, HookLine: sum.HookLine, DoorbellLine: sum.DoorbellLine, OlderNotes: sum.Older, Inbox: sum.Inbox,
 			Activity: sum.Activity, Wake: st.Wake.line(st.Wake.Reason), May: sum.May,
@@ -426,26 +325,27 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 		last.Stations = append(last.Stations, ps)
 	}
 	f.SetupNote = notMeasuredSetupNote(setupKeys)
-	for _, wt := range m.RemovableWorktrees {
+	names := worktreeFolderNames(m.RemovableWorktrees)
+	for i, wt := range m.RemovableWorktrees {
 		f.RemovableWorktrees = append(f.RemovableWorktrees, pageRemovableWorktree{
-			Label:   clean(wt.Label),
+			Name:    clean(names[i]),
 			Seat:    clean(wt.Seat),
 			Command: clean(wt.RemoveCommand),
-			Reason:  clean(wt.RemoveReason),
 		})
 	}
 	for i := range f.Sessions {
 		f.Sessions[i].Count = pluralize(len(f.Sessions[i].Stations), "seat")
 	}
-	f.Coverage = coverageGaps(m.Sources, func(source SourceView) bool { return source.Name == "amq" })
 	return f
 }
 
+// projectFactsSourceNote says which figures count this project's agents
+// when the machine total is on the same page.
 func projectFactsSourceNote(localModels bool) string {
 	if localModels {
-		return "Lower seat costs use account facts and status lines; By model uses local history."
+		return "This project: By seat counts its agents; By model counts all usage on this machine."
 	}
-	return "Without local-history totals, lower seat/model costs use account facts and status lines."
+	return "This project: By seat and By model count its agents."
 }
 
 // withoutProjectModelFacts is only for faces already showing local-history
@@ -472,12 +372,9 @@ func costViewPage(p *pageData, m Model) any {
 	usage, notice := costViewUsage(m.Usage, window)
 	cost := buildCostPage(usage, m.GeneratedAt)
 	cost.Outcomes = modelsViewPage(m)
-	if window != "" && usage != nil {
-		cost.Quotas = quotaItems(usage.Accounts, m.GeneratedAt)
-	}
 	cost.WindowNotice = notice
 	cost.Machine = buildMachineHistoryPage(m)
-	if window != "" && m.MachineHistory != nil && m.MachineHistory.Enabled {
+	if window != "" && m.MachineHistory != nil && m.MachineHistory.Enabled && cost.HasUsage {
 		cost.ProjectSource = projectFactsSourceNote(cost.Machine.ShowTotals)
 	}
 	if notice != "" {
@@ -492,7 +389,8 @@ func costViewPage(p *pageData, m Model) any {
 			if a.OtherSessions == 0 {
 				continue
 			}
-			text := accountName(a.Key) + ": other sessions (" + otherCount(a) + "): " + spendLine(a.Other, m.GeneratedAt, false)
+			// The page names the account without its key or home path.
+			text := accountPageName(a, m.Usage.Accounts) + ": other sessions (" + otherCount(a) + "): " + spendLine(a.Other, m.GeneratedAt, false)
 			if a.Detail != "" {
 				text += " · " + a.Detail
 			}

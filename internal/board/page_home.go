@@ -71,7 +71,7 @@ func readHomePage(m Model) homePage {
 		page.Flow = append(page.Flow, homeStage{Title: stage.Title, Count: len(stage.CardIDs) + stage.Omitted})
 	}
 	if !m.Stale {
-		page.Floor = buildFloorPage(m, now).Counts
+		page.Floor = buildFloorPage(m, now, m.FlowCards()).Counts
 	}
 	return page
 }

@@ -43,7 +43,7 @@ type Config struct {
 	// TeamRoots comes only from the user board file. Its paths and provider
 	// choices are server-side authority, not fields the browser can submit.
 	TeamRoots []TeamRepository `json:"-"`
-	// Pages is the ordered set of HTML views. Empty keeps every registered view.
+	// Pages is the ordered set of HTML views. Empty shows defaultPages.
 	Pages []string
 	// LandingView is the initial HTML view. Empty selects the first primary view.
 	LandingView string
@@ -76,7 +76,7 @@ type Config struct {
 	// DailyDigest is the optional host-local wall time for one owner digest.
 	// Empty disables it. It is server-only configuration, not a page fact.
 	DailyDigest string `json:"-"`
-	// RetroMail opts in to the scheduled owner notice. Manual runs never mail.
+	// RetroMail opts in to the scheduled owner notice.
 	RetroMail     bool `json:"-"`
 	OwnerAudit    OwnerAuditSettings
 	Notifications NotificationSettings
@@ -191,10 +191,6 @@ type Model struct {
 	// and attributed opinions, outside task and work counts.
 	Orders   []StandingOrder `json:"orders"`
 	Requests RequestView     `json:"requests"`
-	// Retro is the stored schedule result. Static HTML only loads it; serve
-	// syncs the schedule first. It never changes machine-readable views.
-	Retro           *RetroScheduleData `json:"-"`
-	RetroRunEnabled bool               `json:"-"`
 	// ToolApprovals is optional companion data from an authorized gate
 	// reader. It is never inferred from message text.
 	ToolApprovals *ToolApprovals `json:"tool_approvals,omitempty"`

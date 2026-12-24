@@ -250,10 +250,12 @@ func TestWatchPassShowsUnrecordedOwnerSummary(t *testing.T) {
 			if err := board.WriteHTML(&html, model, ""); err != nil {
 				t.Fatal(err)
 			}
-			for name, output := range map[string]string{"text": text.String(), "html": html.String()} {
-				if !strings.Contains(output, "1 owner message not recorded") || !strings.Contains(output, "base root") {
-					t.Fatalf("%s omitted the synced unrecorded summary: %s", name, output)
-				}
+			if !strings.Contains(text.String(), "1 owner message not recorded") || !strings.Contains(text.String(), "base root") {
+				t.Fatalf("text omitted the synced unrecorded summary: %s", text.String())
+			}
+			// Rules words the same count for the owner, without the root scope.
+			if !strings.Contains(html.String(), "1 message you typed to your agents is not tracked as an instruction yet.") {
+				t.Fatalf("html omitted the synced unrecorded summary: %s", html.String())
 			}
 			if !strings.Contains(string(fields), `"count":1`) || !strings.Contains(string(fields), `"scope":"base_root"`) {
 				t.Fatalf("JSON summary = %s", fields)

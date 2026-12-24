@@ -124,16 +124,16 @@ func TestLiveReloadsPageSelectionAndKeepsLastGood(t *testing.T) {
 		Load: func() (FileConfig, []string) { return LoadConfig(userPath, "") },
 		Logf: func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
 	}
-	write(`{"pages":["flow"],"landing_view":"flow","nav_layout":"top"}`)
-	if got := live.ReloadConfig().Board; got.LandingView != "flow" || strings.Join(got.Pages, ",") != "flow" {
+	write(`{"pages":["team"],"landing_view":"team","nav_layout":"top"}`)
+	if got := live.ReloadConfig().Board; got.LandingView != "team" || strings.Join(got.Pages, ",") != "team" {
 		t.Fatalf("initial page selection = %+v", got)
 	}
-	write(`{"pages":["inbox","flow"],"landing_view":"inbox","nav_layout":"sidebar"}`)
-	if got := live.ReloadConfig().Board; got.LandingView != "inbox" || strings.Join(got.Pages, ",") != "inbox,flow" {
+	write(`{"pages":["inbox","team"],"landing_view":"inbox","nav_layout":"sidebar"}`)
+	if got := live.ReloadConfig().Board; got.LandingView != "inbox" || strings.Join(got.Pages, ",") != "inbox,team" {
 		t.Fatalf("valid live page selection = %+v", got)
 	}
-	write(`{"pages":["flow"],"landing_view":"mystery","nav_layout":"top"}`)
-	if got := live.ReloadConfig().Board; got.LandingView != "inbox" || strings.Join(got.Pages, ",") != "inbox,flow" {
+	write(`{"pages":["team"],"landing_view":"mystery","nav_layout":"top"}`)
+	if got := live.ReloadConfig().Board; got.LandingView != "inbox" || strings.Join(got.Pages, ",") != "inbox,team" {
 		t.Fatalf("refused live page selection = %+v, want last good", got)
 	}
 }

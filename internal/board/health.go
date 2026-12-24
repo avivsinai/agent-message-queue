@@ -55,6 +55,18 @@ func HealthLine(m Model, now time.Time) string {
 	}
 }
 
+// floorStaleNote is the not-known line of the Floor text and the status JSON.
+// Pages say "the notice above", because their out-of-date line has no
+// "staleness" word; pageProblemsNote gives them that wording.
+const floorStaleNote = "Problems are not known. See the staleness notice above."
+
+func pageProblemsNote(note string) string {
+	if note == floorStaleNote {
+		return "Problems are not known. See the notice above."
+	}
+	return note
+}
+
 // floorProblems lists the problems for the Floor's rows through the one
 // function. When the problems are not known (a stale snapshot, a refused
 // check) it returns no rows and writes one muted note into note, so the
@@ -66,7 +78,7 @@ func floorProblems(m Model, now time.Time, note *string) []Problem {
 		if note != nil {
 			*note = "Problems are not known: " + shortCheckReason(err) + "."
 			if stale {
-				*note = "Problems are not known. See the staleness notice above."
+				*note = floorStaleNote
 			}
 		}
 		return nil
@@ -242,7 +254,9 @@ func ActiveProblems(m Model, problems []Problem, now time.Time) []Problem {
 		dormant[string(p.Kind)]++
 	}
 	if n := dormant[string(ProblemSeatSilentOnWork)]; n > 0 {
-		active = append(active, Problem{Kind: ProblemSeatSilentOnWork, Text: fmt.Sprintf("%d dormant silent-work alert(s) on seats inactive for more than 48h; run `amq-board check --json` for every obligation, session, and owner-only withdrawal remedy", n)})
+		words := fmt.Sprintf("%d dormant silent-work alert(s) on seats inactive for more than 48h", n)
+		active = append(active, Problem{Kind: ProblemSeatSilentOnWork, words: words, fix: "amq-board check --json",
+			Text: words + "; run `amq-board check --json` for every obligation, session, and owner-only withdrawal remedy"})
 	}
 	return active
 }

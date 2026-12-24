@@ -3,11 +3,29 @@ package board
 import (
 	"encoding/json"
 	stdhtml "html"
+	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
+
+// loadedPageConfig reads a page selection through LoadConfig, so a test
+// renders only page sets a user file can produce.
+func loadedPageConfig(t *testing.T, body string) Config {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "board.json")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, warnings := LoadConfig(path, "")
+	if len(warnings) != 0 {
+		t.Fatalf("page selection %s warned: %v", body, warnings)
+	}
+	return cfg.Board
+}
 
 func TestRegisteredViewAppearsOnEveryMachineFace(t *testing.T) {
 	m := Model{Project: "registry example"}
@@ -23,8 +41,55 @@ func TestRegisteredViewAppearsOnEveryMachineFace(t *testing.T) {
 	}
 }
 
+// The CLI prints the registry order in its help and in the unknown-view
+// error, so the registry keeps the release order. The menu has its own order.
+func TestViewNamesKeepTheReleaseOrder(t *testing.T) {
+	release := []string{"newteam", "inbox", "home", "decisions", "flow", "coders", "floor", "team",
+		"cost", "status", "models", "requests", "orders", "instructions", "history", "sources", "next"}
+	if got := ViewNames(); strings.Join(got, ", ") != strings.Join(release, ", ") {
+		t.Fatalf("view names = %v\nwant the release order %v", got, release)
+	}
+	var menu []string
+	for _, v := range boardViews {
+		if v.nav == primaryNav {
+			menu = append(menu, v.ID)
+		}
+	}
+	if got, want := slices.Sorted(slices.Values(menu)), slices.Sorted(slices.Values(defaultPages)); !slices.Equal(got, want) {
+		t.Fatalf("menu pages %s differ from the views with an HTML page %s", want, got)
+	}
+}
+
+// With no page list the sidebar follows the menu order: Inbox, Teams,
+// Rules, Usage, Health, then the team rows. Inbox is the landing page.
+func TestDefaultSidebarFollowsTheMenuOrder(t *testing.T) {
+	var out strings.Builder
+	if err := WriteHTML(&out, Model{Config: DefaultConfig()}, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := out.String()
+	if !strings.Contains(html, `data-default-view="inbox"`) {
+		t.Error("the landing page is not the Inbox")
+	}
+	sidebar := sourceBlock(t, html, `<nav id="sidebar"`, `</nav>`)
+	if strings.Contains(sidebar, `data-view-link="home"`) || strings.Contains(html, `data-view="home"`) {
+		t.Error("the board still has a Home page")
+	}
+	last := -1
+	for _, id := range []string{"inbox", "teams", "rules", "usage", "health"} {
+		at := strings.Index(sidebar, `data-view-link="`+id+`"`)
+		if at <= last {
+			t.Fatalf("sidebar has %s out of order", id)
+		}
+		last = at
+	}
+	if at := strings.Index(sidebar, `<div class="team-heading">Teams</div>`); at <= last {
+		t.Error("the Teams heading with the team rows is not under the pages")
+	}
+}
+
 func TestConfiguredPageSetControlsHTMLAndKeepsMachineFaces(t *testing.T) {
-	m := Model{Config: Config{Pages: []string{"flow", "inbox", "orders"}, LandingView: "flow"}}
+	m := Model{Config: Config{Pages: []string{"team", "inbox", "orders"}, LandingView: "team"}}
 	m.Inbox.Items = make([]OwnerItem, 2)
 	m.Orders = make([]StandingOrder, 2)
 	var out strings.Builder
@@ -34,15 +99,20 @@ func TestConfiguredPageSetControlsHTMLAndKeepsMachineFaces(t *testing.T) {
 	html := out.String()
 	markup := withoutEmbeddedAssets(html)
 	for _, want := range []string{
-		`data-default-view="work"`, `class="brand" href="#inbox"`,
-		`aria-label="Inbox, 2 waiting"`, `data-view="work"`, `data-view="inbox"`, `data-view="rules"`,
+		`data-default-view="teams"`, `<div class="brand"><span class="project-name">AMQ board</span>`,
+		`aria-label="Inbox, 2 waiting"`, `data-view="teams"`, `data-view="inbox"`, `data-view="rules"`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("configured page lacks %q", want)
 		}
 	}
-	for _, id := range []string{"new-team", "teams", "usage", "health"} {
-		if strings.Contains(markup, `data-view="`+id+`"`) {
+	// The sidebar keeps the configured page order.
+	teams, inbox, rules := strings.Index(markup, `data-view-link="teams"`), strings.Index(markup, `data-view-link="inbox"`), strings.Index(markup, `data-view-link="rules"`)
+	if teams < 0 || inbox < teams || rules < inbox {
+		t.Errorf("sidebar order is not the configured order: teams %d, inbox %d, rules %d", teams, inbox, rules)
+	}
+	for _, id := range []string{"home", "usage", "health"} {
+		if strings.Contains(markup, `data-view="`+id+`"`) || strings.Contains(markup, `data-view-link="`+id+`"`) {
 			t.Errorf("unlisted HTML route %s remains rendered", id)
 		}
 	}
@@ -61,28 +131,40 @@ func TestConfiguredPageSetControlsHTMLAndKeepsMachineFaces(t *testing.T) {
 	}
 }
 
+// Flow data with older shipped work links nowhere on the web board: History
+// has no web page.
 func TestPageSetOmitsFlowHistoryLinks(t *testing.T) {
-	m := Model{Config: Config{Pages: []string{"flow"}}}
+	m := Model{Config: DefaultConfig()}
 	m.Flow = []StageView{{ID: StageShipped, Title: "Shipped", Omitted: 2}}
 	var out strings.Builder
 	if err := WriteHTML(&out, m, ""); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(out.String(), `href="#view-history"`) {
-		t.Error("Work links to removed History, including its older-shipped link")
+		t.Error("the board links to the removed History page")
 	}
 	assertNoDanglingFragments(t, out.String())
 }
 
+// The Rules page points permission questions to the Inbox, so a page set
+// without the Inbox shows no orphaned Inbox link.
 func TestPageSetOmitsInboxAttentionArrow(t *testing.T) {
-	m := Model{Config: Config{Pages: []string{"flow"}}, Inbox: Inbox{Items: make([]OwnerItem, 1)}}
-	var out strings.Builder
-	if err := WriteHTML(&out, m, ""); err != nil {
-		t.Fatal(err)
+	render := func(pages ...string) string {
+		m := Model{Config: Config{Pages: pages}, Inbox: Inbox{Items: []OwnerItem{{Title: "Pick a cache format"}}}}
+		var out strings.Builder
+		if err := WriteHTML(&out, m, ""); err != nil {
+			t.Fatal(err)
+		}
+		return withoutEmbeddedAssets(out.String())
 	}
-	if !strings.Contains(out.String(), "1 item waits on you") || strings.Contains(out.String(), `class="attention-go"`) {
-		t.Error("Work attention text must stay readable without an orphaned arrow")
+	if html := render("orders", "inbox"); !strings.Contains(html, `are in your <a href="#inbox">Inbox</a>`) {
+		t.Error("Rules does not point permission questions to the Inbox")
 	}
+	html := render("orders", "team")
+	if strings.Contains(html, `href="#inbox"`) {
+		t.Error("a page keeps an orphaned Inbox link without the Inbox page")
+	}
+	assertNoDanglingFragments(t, html)
 }
 
 func TestHealthNavigationDotOnlyWithProblems(t *testing.T) {
@@ -111,7 +193,7 @@ func TestHealthNavigationDotOnlyWithProblems(t *testing.T) {
 }
 
 func TestPageSetHasNoDanglingFragmentLinks(t *testing.T) {
-	m := Model{Config: Config{Pages: []string{"flow", "inbox"}, LandingView: "flow"}}
+	m := Model{Config: loadedPageConfig(t, `{"pages":["orders","inbox"],"landing_view":"orders"}`)}
 	m.Inbox.Items = []OwnerItem{{ID: "q1", Title: "Question"}}
 	m.Inbox.Decided = []DecidedRecord{{ID: "d1", Title: "Decided"}}
 	var out strings.Builder
@@ -135,25 +217,27 @@ func TestPageShellLiveAndStaleStates(t *testing.T) {
 		checkAssets     bool
 	}{
 		{
-			name: "configured live header", model: Model{Config: Config{Pages: []string{"flow"}, LandingView: "flow"}}, live: true,
-			unique:  []string{"live", "live-text", "live-fail", "live-fail-text", "live-fail-age", "live-time", "menu-btn"},
-			removed: []string{"refresh", "sidebar-refresh", "live-state", "sidebar-live-state", "page-age", "sidebar-page-age", "appearance"},
+			name: "configured live header", model: Model{Config: loadedPageConfig(t, `{"pages":["team"],"landing_view":"team"}`)}, live: true,
+			unique:  []string{"live", "live-text", "live-fail", "live-fail-text", "live-fail-age", "live-time", "sidebar", "page"},
+			removed: []string{"refresh", "sidebar-refresh", "live-state", "sidebar-live-state", "page-age", "sidebar-page-age", "appearance", "menu-btn", "menu-count"},
 		},
 		{
-			name: "stale notice precedes app", model: Model{Stale: true},
-			before: []string{`<p class="snapshot-stale`, `<div class="app"`},
+			// The stale notice opens the page column; above the shell it pushed
+			// the sidebar down.
+			name: "stale notice opens the page column", model: Model{Stale: true},
+			before: []string{`<div class="shell" id="app">`, `<div class="page" id="page">`, `<p class="snapshot-stale`, `</main>`},
 		},
-		// x36b.24 / daily page audit: the timer selects the one server-drawn stale
-		// view through the root class instead of separately repairing the Floor.
+		// x36b.24 / daily page audit: the timer shows and hides the one
+		// server-drawn stale notice instead of separately repairing the Floor.
 		{
 			name: "fresh stale switch template", model: healthFixture(now),
-			want:        []string{`<html lang="en">`, `<p class="snapshot-stale is-stale" role="alert" hidden>`, `id="live-time"`, `<ul class="floor-problems status-problems"`},
+			want:        []string{`<html lang="en">`, `<p class="snapshot-stale is-stale" role="alert" hidden>`, `id="live-time"`, `<ul class="health-problems status-problems"`},
 			checkAssets: true,
 		},
 		{
 			name: "static stale switch template", model: stale,
-			want:   []string{`<html lang="en" class="is-stale-snapshot">`, `<p class="snapshot-stale is-stale" role="alert">STALE: published 2 h ago`, `Problems are not known. See the staleness notice above.`},
-			absent: []string{`<ul class="floor-problems status-problems"`},
+			want:   []string{`<html lang="en">`, `<p class="snapshot-stale is-stale" role="alert"><span data-stale-text>This board is out of date: it was last updated 2 h ago.`, `Problems are not known. See the notice above.`},
+			absent: []string{`<ul class="health-problems status-problems"`, `is-stale-snapshot`},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -188,26 +272,28 @@ func TestPageShellLiveAndStaleStates(t *testing.T) {
 					t.Errorf("old control %s remains", id)
 				}
 			}
-			if len(test.before) == 2 {
-				first, second := strings.Index(html, test.before[0]), strings.Index(html, test.before[1])
+			for i := 1; i < len(test.before); i++ {
+				first, second := strings.Index(html, test.before[i-1]), strings.Index(html, test.before[i])
 				if first < 0 || second < 0 || first > second {
-					t.Errorf("%q does not precede %q", test.before[0], test.before[1])
+					t.Errorf("%q does not precede %q", test.before[i-1], test.before[i])
 				}
 			}
 			if test.checkAssets {
 				if strings.Contains(pageHTML, `<body class="{{if .Stale}}`) {
 					t.Error("the root starts fresh; the publication clock owns later stale state")
 				}
-				if !strings.Contains(pageJS, `document.documentElement.classList.toggle("is-stale-snapshot", old)`) {
-					t.Error("the only stale toggle is not on documentElement")
+				if !strings.Contains(pageJS, `staleNode.hidden = !old;`) || strings.Contains(pageJS, `is-stale-snapshot`) {
+					t.Error("the timer does not show and hide the one stale notice, or sets a stale class that styles nothing")
 				}
 				for _, forbidden := range []string{`floor.querySelectorAll(`, `querySelectorAll(".station.is-stale")`, `.textContent = "as of "`, `health.hidden = old`, `snapshot.classList.toggle(`} {
 					if strings.Contains(pageJS, forbidden) {
 						t.Errorf("the timer patches a seat element or secondary root: %q", forbidden)
 					}
 				}
-				if !strings.Contains(pageCSS, `.is-stale-snapshot .station {`) || !strings.Contains(pageCSS, `.is-stale-snapshot .current-facts {`) {
-					t.Error("the root does not select last-known seat tone and current facts together")
+				// The timer shows and hides the notice with its hidden attribute;
+				// the notice's own flex display must not override it.
+				if got := cssRuleDeclarations(pageCSS, "[hidden]")["display"]; got != "none!important" {
+					t.Errorf("[hidden] sets display %q, want none !important, so a fresh page hides the stale notice", got)
 				}
 			}
 		})
@@ -224,7 +310,7 @@ func TestConfiguredDisplayTitleDoesNotChangeProjectIdentity(t *testing.T) {
 	if err := WriteHTML(&out, m, ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`<title>Team board · AMQ board</title>`, `<strong>AMQ board</strong><span>Team board</span>`} {
+	for _, want := range []string{`<title>Team board · AMQ board</title>`, `<span class="project-name">AMQ board</span><span class="kit-name">Team board</span>`} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("configured display page lacks %q", want)
 		}
