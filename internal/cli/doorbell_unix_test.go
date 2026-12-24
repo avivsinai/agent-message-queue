@@ -135,16 +135,12 @@ func TestManagedSeatProcessGone(t *testing.T) {
 			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
 		}, currentCoopExec: true, want: false},
 		{name: "default-tmux Codex capture with live current coop exec", newTicket: func(t *testing.T, root string, holder launch.HolderIdentity) launch.ExecutionTicket {
-			return codexCaptureDoorbellTicketForTest(t, root, launch.LauncherTMux, "default", launch.ExecutionAcknowledged)
-		}, mutate: func(ticket *launch.ExecutionTicket) {
-			dead := deadSeatHolderForTest(t)
-			ticket.ProviderProcess = &dead
-			ticket.ExecutionProcess = &dead
+			return codexCaptureDoorbellTicketForTest(t, root, launch.LauncherTMux, "default")
+		}, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
+			acknowledgeDoorbellTicketForTest(t, root, ticket, self)
 		}, currentCoopExec: true, want: false},
-		{name: "ghostty with live current coop exec", newTicket: ghosttyDoorbellTicketForTest, mutate: func(ticket *launch.ExecutionTicket) {
-			dead := deadSeatHolderForTest(t)
-			ticket.GhosttySeat.Holder = &dead
-			ticket.ExecutionProcess = &dead
+		{name: "ghostty with live current coop exec", newTicket: ghosttyDoorbellTicketForTest, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
+			acknowledgeDoorbellTicketForTest(t, root, ticket, self)
 		}, currentCoopExec: true, want: false},
 		{name: "exited ticket process with unverified current coop exec", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
@@ -160,7 +156,7 @@ func TestManagedSeatProcessGone(t *testing.T) {
 		}, want: true},
 		// A settled capture argv failure has no live process.
 		{name: "pending spawn failed without a process", newTicket: func(t *testing.T, root string, holder launch.HolderIdentity) launch.ExecutionTicket {
-			return codexCaptureDoorbellTicketForTest(t, root, launch.CommandsBackendName, launch.CommandsProfile().Identity(), launch.ExecutionPending)
+			return codexCaptureDoorbellTicketForTest(t, root, launch.CommandsBackendName, launch.CommandsProfile().Identity())
 		}, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
 			if err := launch.FailExecutionArgv(root, ticket.Handle, ticket.LaunchNonce, errors.New("argv resolution failed")); err != nil {
 				t.Fatal(err)
@@ -285,7 +281,7 @@ func doorbellTicketForTest(t *testing.T, root string, holder launch.HolderIdenti
 	return ticket
 }
 
-func codexCaptureDoorbellTicketForTest(t *testing.T, root, backend, profile string, state launch.ExecutionState) launch.ExecutionTicket {
+func codexCaptureDoorbellTicketForTest(t *testing.T, root, backend, profile string) launch.ExecutionTicket {
 	t.Helper()
 	provider := writeExecutableScriptForTest(t, "codex", "#!/bin/sh\nexit 0\n")
 	amq := writeExecutableScriptForTest(t, "amq", "#!/bin/sh\nexit 0\n")
@@ -293,15 +289,11 @@ func codexCaptureDoorbellTicketForTest(t *testing.T, root, backend, profile stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	reason := ""
-	if state == launch.ExecutionAcknowledged {
-		reason = "acknowledged"
-	}
 	ticket, err := launch.NewExecutionTicket(launch.ExecutionTicketRequest{
 		Handle: "coder", LaunchNonce: "019c5a10-75d8-7eef-8db7-5ee77f70eabb",
 		Mode: launch.AdapterModeCapture, Provider: launch.CodexProvider, ProviderVersion: launch.CodexDaemonMinimumVersion,
 		Backend: backend, Profile: profile, ProjectRoot: root, SessionRoot: root, Cwd: root,
-		ProviderExecutable: provider, AMQExecutable: amq, TargetArgv: []string{provider, "-c", "notify=" + string(notify)}, State: state, Reason: reason,
+		ProviderExecutable: provider, AMQExecutable: amq, TargetArgv: []string{provider, "-c", "notify=" + string(notify)}, State: launch.ExecutionPending,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -316,6 +308,8 @@ func ghosttyDoorbellTicketForTest(t *testing.T, root string, holder launch.Holde
 	ticket.Profile = (launch.Profile{Backend: launch.LauncherGhostty, Platform: "darwin", Version: 1}).Identity()
 	ticket.TmuxPane = nil
 	ticket.RecoverExitedSeat = false
+	ticket.State = launch.ExecutionPending
+	ticket.Reason = ""
 	data, err := json.Marshal(ticket)
 	if err != nil {
 		t.Fatal(err)
@@ -336,6 +330,54 @@ func ghosttyDoorbellTicketForTest(t *testing.T, root string, holder launch.Holde
 		t.Fatal(err)
 	}
 	return ticket
+}
+
+func acknowledgeDoorbellTicketForTest(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket, live launch.HolderIdentity) {
+	t.Helper()
+	lease, err := launch.AcquireLease(root, ticket.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := lease.Release(); err != nil {
+			t.Errorf("release launch lease: %v", err)
+		}
+	}()
+	if err := lease.LockHandles(ticket.Handle); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err = launch.CompareAndSwapExecutionTicket(root, lease, ticket.Handle, launch.ExecutionPending, launch.ExecutionSpawnAttempted, "spawn_attempted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ticket.Mode == launch.AdapterModeCapture {
+		ticket.ProviderProcess = &live
+		if err := launch.WriteExecutionTicket(root, lease, ticket); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ticket, err = launch.CompareAndSwapExecutionTicket(root, lease, ticket.Handle, launch.ExecutionSpawnAttempted, launch.ExecutionAcknowledged, "child_spawn_acknowledged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ticket.LauncherExecutableIdentity == "" {
+		t.Fatal("acknowledgement did not record launcher executable identity")
+	}
+	stale := live
+	stale.BootID = "00000000-0000-4000-8000-000000000000"
+	if live.BootID == stale.BootID {
+		stale.BootID = "11111111-1111-4111-8111-111111111111"
+	}
+	ticket.ExecutionProcess = &stale
+	if ticket.ProviderProcess != nil {
+		ticket.ProviderProcess = &stale
+	}
+	if ticket.GhosttySeat != nil {
+		ticket.GhosttySeat.Holder = &stale
+	}
+	if err := launch.WriteExecutionTicket(root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func writeDoorbellTicketAtPath(t *testing.T, root string, ticket launch.ExecutionTicket) {
