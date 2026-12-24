@@ -3,9 +3,11 @@ package board
 import (
 	"encoding/xml"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,13 +30,12 @@ func TestBoardPageLayout(t *testing.T) {
 		if app == nil || content == nil {
 			t.Fatal("rendered page lacks #app or main#content")
 		}
-		if got, want := len(app.children), 3; got != want {
+		if got, want := len(app.children), 2; got != want {
 			t.Errorf("#app has %d direct children, want %d", got, want)
 		}
 		for i, want := range []struct{ tag, attr, value string }{
-			{"aside", "id", "sidebar"},
-			{"button", "class", "scrim"},
-			{"div", "class", "main-col"},
+			{"aside", "class", "sidebar"},
+			{"main", "id", "content"},
 		} {
 			if i >= len(app.children) {
 				break
@@ -44,9 +45,98 @@ func TestBoardPageLayout(t *testing.T) {
 				t.Errorf("#app child %d = %s %v, want %s with %s=%q", i, child.tag, child.attrs, want.tag, want.attr, want.value)
 			}
 		}
+		if nav := boardHTMLElement(root, "id", "sidebar"); nav == nil || nav.tag != "nav" || len(app.children) == 0 || !boardHTMLWithin(nav, app.children[0]) {
+			t.Error("the sidebar navigation is not inside the sidebar column")
+		}
+		column := boardHTMLElement(root, "id", "page")
+		if column == nil || !boardHTMLAttrHas(column, "class", "page") || !boardHTMLWithin(column, content) {
+			t.Fatal("main#content lacks its .page column")
+		}
 		for _, node := range boardHTMLDescendants(root) {
-			if node.tag == "section" && (boardHTMLAttrHas(node, "class", "view") || node.attr("data-inbox-panel") != "") && !boardHTMLWithin(node, content) {
-				t.Errorf("%s is outside main#content", boardHTMLNodeName(node))
+			if node.tag == "section" && (boardHTMLAttrHas(node, "class", "view") || node.attr("data-inbox-panel") != "") && !boardHTMLWithin(node, column) {
+				t.Errorf("%s is outside main#content > .page", boardHTMLNodeName(node))
+			}
+		}
+	})
+
+	// The shared CSS keeps its source spacing; compare rules without whitespace.
+	flat := func(css string) string { return strings.Join(strings.Fields(css), "") }
+	sharedCSS := flat(pageCSS)
+
+	t.Run("reference theme cosmetics", func(t *testing.T) {
+		// The board uses the warm light reference theme, not a teal left-aligned one.
+		for _, want := range []string{
+			"--ground: #FAF9F5", "--sidebar: #F3F1EA", "--active: #E6E2D6",
+			"--card: #FFFFFF", "--line: #E5E1D6", "--row-line: #EAE6DB",
+			"--ink: #1F1E1D", "--body: #4A4843", "--muted: #66645E",
+			"--disabled: #9C998F", "--placeholder: #7A7870", "--accent: #C6613F",
+			"--accent-text: #9A4A2A", "--accent-hover: #6E3219",
+			"--ui: Inter, system-ui, sans-serif", "--serif: Newsreader, Georgia, serif",
+			"body { margin: 0; background: var(--ground); color: var(--ink); font: 15px/1.5 Inter, system-ui, sans-serif; }",
+			"h1 { margin: 0; font: 500 32px Newsreader, Georgia, serif;",
+			".shell { display: flex; flex-wrap: wrap; min-height: 100vh; }",
+			".sidebar { flex: 1 1 260px; max-width: 260px; display: flex; position: sticky; top: 0; height: 100vh;",
+			".nav-item.current { background: var(--active); font-weight: 600; }",
+			"main { flex: 999 1 560px; min-width: 0; padding: 40px clamp(16px, 4vw, 48px); }",
+			".page { max-width: 900px; margin: 0 auto; }",
+			".page.wide { max-width: 1180px; }",
+			".question-title { margin: 6px 0 8px; font: 500 24px/1.25 Newsreader, Georgia, serif; }",
+			".cmd textarea{field-sizing:content;max-height:16rem;overflow:auto;",
+			".btn.primary { border-color: var(--ink); background: var(--ink); color: var(--ground); }",
+			".chip.on, .chip[aria-pressed=\"true\"] { background: var(--ink); border-color: var(--ink); color: var(--ground); }",
+			"input::placeholder, textarea::placeholder { color: var(--placeholder); }",
+		} {
+			if !strings.Contains(sharedCSS, flat(want)) {
+				t.Errorf("shared CSS lacks reference theme rule %q", want)
+			}
+		}
+		if got := boardTestContrast(t, "#9A4A2A", "#FAF9F5"); got < 4.5 {
+			t.Errorf("accent text on ground contrast = %.2f:1, want at least 4.5:1", got)
+		}
+	})
+
+	t.Run("script focus keeps the heading plain", func(t *testing.T) {
+		// After a page load or a mouse click the script-focused view heading shows
+		// no 3px accent focus ring around the page title.
+		if !strings.Contains(sharedCSS, flat(".view h1[data-programmatic-focus]:focus-visible { outline: none; }")) || !strings.Contains(pageJS, `heading.setAttribute("data-programmatic-focus", "")`) {
+			t.Error("a script-focused view heading shows the keyboard focus ring")
+		}
+	})
+
+	t.Run("narrow widths keep the reference sidebar", func(t *testing.T) {
+		// At 860px and below the sidebar is a static block on top with a two-column
+		// nav grid (one column at 520px), as in the reference theme, not a slide-in
+		// drawer behind a Menu button and scrim.
+		narrow := cssMediaBlocks(sharedCSS, "(max-width:860px)")
+		for _, want := range []string{
+			".sidebar { flex: 1 1 100%; max-width: 100%; position: static; height: auto; overflow-y: visible; }",
+			".sidebar-nav { min-height: 0; border-right: 0; border-bottom: 1px solid var(--line); }",
+			".nav-items { grid-template-columns: repeat(2, minmax(0, 1fr)); }",
+		} {
+			if !strings.Contains(narrow, flat(want)) {
+				t.Errorf("860px media rules lack %q", want)
+			}
+		}
+		if phone := cssMediaBlocks(sharedCSS, "(max-width:520px)"); !strings.Contains(phone, flat(".nav-items, .pros-cons { grid-template-columns: 1fr; }")) {
+			t.Error("520px media rules do not put the nav in one column")
+		}
+		// The drawer must not come back at any width, in the CSS or the page.
+		rules := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(pageCSS, "")
+		if m := regexp.MustCompile(`\.(?:menu-btn|top-brand|topbar|scrim)\b`).FindString(rules); m != "" {
+			t.Errorf("shared CSS still styles drawer control %q", m)
+		}
+		for _, banned := range []string{".nav-open", "translateX(-100%)", "position:fixed;inset:0 auto 0 0"} {
+			if strings.Contains(sharedCSS, banned) {
+				t.Errorf("shared CSS still has drawer rule %q", banned)
+			}
+		}
+		var out strings.Builder
+		if err := WriteLiveHTML(&out, boardLayoutModel(t)); err != nil {
+			t.Fatal(err)
+		}
+		for _, banned := range []string{`id="menu-btn"`, `class="scrim"`, `class="topbar"`, `data-menu-toggle`, `data-menu-close`} {
+			if strings.Contains(out.String(), banned) {
+				t.Errorf("page still renders drawer control %q", banned)
 			}
 		}
 	})
@@ -56,8 +146,10 @@ func TestBoardPageLayout(t *testing.T) {
 	// buttons, and primary button placement.
 	t.Run("teams detail panel stacks and buttons use shared classes", func(t *testing.T) {
 		styledClasses := map[string]bool{
-			"btn": true, "chip": true, "linkish": true, "scrim": true,
-			"picker-more": true, "team-org-card-open": true, "team-org-name-toggle": true,
+			"btn": true, "chip": true, "linkish": true,
+			"option": true,
+			// The reference Team chart buttons carry their own full styles.
+			"waits-pill": true, "lead-card": true, "org-node": true, "close-btn": true,
 		}
 		templates, err := filepath.Glob(filepath.Join("web", "views", "*.html"))
 		if err != nil {
@@ -144,21 +236,26 @@ func TestBoardPageLayout(t *testing.T) {
 			t.Fatal("expected JS-constructed buttons in web/*.js")
 		}
 
-		// Source check for the reported single-column stacking rule in the narrow
-		// desktop Teams details panel (does not resolve the full CSS cascade).
-		if !strings.Contains(teamCSS, ".team-detail .team-body { grid-template-columns: minmax(0, 1fr);") {
-			t.Errorf("web/team.css does not stack .team-detail .team-body into one column")
+		// Source check for the single-column stacking rules at 860 px and below:
+		// the Teams details panel goes under the chart, and a team's card goes
+		// above its conversation (does not resolve the full CSS cascade).
+		for _, rule := range []struct{ css, name, want string }{
+			{assetText(t, "team_org.css"), "web/team_org.css", "@media (max-width: 860px) {\n  .org-body.with-detail { grid-template-columns: minmax(0, 1fr); }"},
+			{assetText(t, "team.css"), "web/team.css", "@media (max-width: 860px) {\n  .team-body { grid-template-columns: minmax(0, 1fr); grid-template-areas: \"card\" \"chat\";"},
+		} {
+			if !strings.Contains(rule.css, rule.want) {
+				t.Errorf("%s does not stack into one column at 860 px: missing %q", rule.name, rule.want)
+			}
 		}
 
-		// Primary action placement in templates: Check and start and Use this
-		// folder carry primary; Deny this tool call stays a plain .btn.
+		// Primary action placement in templates: Submit on an audit review
+		// carries primary; Deny this tool call stays a plain .btn.
 		for _, tc := range []struct {
 			file        string
 			buttonAttr  string
 			wantPrimary bool
 		}{
-			{filepath.Join("web", "views", "newteam.html"), "data-new-team-start", true},
-			{filepath.Join("web", "views", "newteam.html"), "data-folder-use", true},
+			{filepath.Join("web", "views", "inbox.html"), "data-audit-submit", true},
 			{filepath.Join("web", "views", "inbox.html"), `data-gate-action="gate.deny"`, false},
 		} {
 			raw, err := os.ReadFile(tc.file)
@@ -182,6 +279,58 @@ func TestBoardPageLayout(t *testing.T) {
 			}
 		}
 	})
+}
+
+// cssMediaBlocks returns the bodies of every @media block whose query is exactly query.
+func cssMediaBlocks(css, query string) string {
+	var out strings.Builder
+	head := "@media" + query + "{"
+	for rest := css; ; {
+		i := strings.Index(rest, head)
+		if i < 0 {
+			return out.String()
+		}
+		rest = rest[i+len(head):]
+		depth := 1
+		end := 0
+		for end < len(rest) && depth > 0 {
+			switch rest[end] {
+			case '{':
+				depth++
+			case '}':
+				depth--
+			}
+			end++
+		}
+		out.WriteString(rest[:end])
+		rest = rest[end:]
+	}
+}
+
+func boardTestContrast(t *testing.T, foreground, background string) float64 {
+	t.Helper()
+	luminance := func(color string) float64 {
+		t.Helper()
+		rgb, err := strconv.ParseUint(strings.TrimPrefix(color, "#"), 16, 32)
+		if err != nil || len(color) != 7 {
+			t.Fatalf("invalid six-digit color %q", color)
+		}
+		channels := []float64{float64(rgb >> 16), float64((rgb >> 8) & 0xff), float64(rgb & 0xff)}
+		for i, channel := range channels {
+			channel /= 255
+			if channel <= 0.04045 {
+				channels[i] = channel / 12.92
+			} else {
+				channels[i] = math.Pow((channel+0.055)/1.055, 2.4)
+			}
+		}
+		return 0.2126*channels[0] + 0.7152*channels[1] + 0.0722*channels[2]
+	}
+	lighter, darker := luminance(foreground), luminance(background)
+	if lighter < darker {
+		lighter, darker = darker, lighter
+	}
+	return (lighter + 0.05) / (darker + 0.05)
 }
 
 func boardLayoutModel(t *testing.T) Model {

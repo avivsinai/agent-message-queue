@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -236,6 +237,22 @@ func answerActionsCached(identities projectIdentityCache, o *ObligationFacts, pe
 	if len(out) == 0 {
 		return nil, nil, "the request's kind has no answer command"
 	}
+	if o.CompletionKind != format.KindReviewResponse {
+		return out, nil, ""
+	}
+	// A review request is also answered on the page: the page runs the same
+	// send as its copied answer command, with the owner's words on stdin.
+	for _, a := range out {
+		if a.Label != "complete: answer "+d.Handle {
+			continue
+		}
+		plan, reason := questionPlan(o, peers, sourceRoot)
+		if reason != "" {
+			break
+		}
+		plan.review = slices.Clone(a.Argv)
+		return out, &plan, ""
+	}
 	return out, nil, ""
 }
 
@@ -245,6 +262,24 @@ type QuestionPlan struct {
 	Obligation      ObligationFacts
 	Root            string
 	DecisionContext json.RawMessage
+	// review is the argv of a review request's copied answer command, or nil
+	// for a question.
+	review []string
+}
+
+// IsReview reports a plan that answers a review request.
+func (p QuestionPlan) IsReview() bool { return p.review != nil }
+
+// ReviewArgv is the review's copied answer command with --json: the send the
+// page runs, with the owner's words on stdin.
+func (p QuestionPlan) ReviewArgv() []string { return append(slices.Clone(p.review), "--json") }
+
+// OpenerKind is the kind of the message the plan answers.
+func (p QuestionPlan) OpenerKind() string {
+	if p.IsReview() {
+		return format.KindReviewRequest
+	}
+	return format.KindQuestion
 }
 
 func questionPlan(o *ObligationFacts, peers map[string]bool, root string) (QuestionPlan, string) {
@@ -273,9 +308,10 @@ func (p QuestionPlan) reply(kind string) []string {
 	return append(argv, "--body", "-")
 }
 
-func (p QuestionPlan) AnswerArgv() []string   { return p.argv(format.KindAnswer) }
-func (p QuestionPlan) OverruleArgv() []string { return p.argv(format.KindTodo) }
-func (p QuestionPlan) DecisionArgv() []string { return p.argv(format.KindDecision) }
+func (p QuestionPlan) AnswerArgv() []string      { return p.argv(format.KindAnswer) }
+func (p QuestionPlan) AcknowledgeArgv() []string { return p.argv(format.KindStatus) }
+func (p QuestionPlan) OverruleArgv() []string    { return p.argv(format.KindTodo) }
+func (p QuestionPlan) DecisionArgv() []string    { return p.argv(format.KindDecision) }
 func (p QuestionPlan) argv(kind string) []string {
 	return append(p.reply(kind), "--json")
 }
@@ -290,6 +326,10 @@ func (p QuestionPlan) copy(identities projectIdentityCache, label, kind, option 
 	a.project = true
 	return a
 }
+
+// baseRootRequesterReason is why a request from the base root has no answer
+// command: no --session value names the base root.
+const baseRootRequesterReason = "the requester is in the base root, which --session cannot name"
 
 // answerRoute is the --project/--session route of an answer to o, or why no
 // command can carry one.
@@ -318,7 +358,7 @@ func answerRoute(o *ObligationFacts, peers map[string]bool) ([]string, string) {
 			route = append(route, "--session", d.Session)
 		}
 	case d.Session == "":
-		return nil, "the requester is in the base root, which --session cannot name"
+		return nil, baseRootRequesterReason
 	default:
 		if !validHandle(d.Session) {
 			return nil, "the requester's session name cannot go in a command"
@@ -346,10 +386,10 @@ func MessageAgent(baseRoot, session, handle string) (Action, bool) {
 }
 
 // ReadOwnerMail builds the drain of the owner's unread mail in one session,
-// with a limit that covers the unread count. The base root has no session
-// name to route by, so it has no command.
+// with a limit that covers the unread count. With no session it drains the
+// base root, which the project's default root routes to.
 func ReadOwnerMail(sessionRoot, session string, unread int) (Action, bool) {
-	if !filepath.IsAbs(sessionRoot) || hasControl(sessionRoot) || !validHandle(session) || unread < 1 {
+	if !filepath.IsAbs(sessionRoot) || hasControl(sessionRoot) || session != "" && !validHandle(session) || unread < 1 {
 		return Action{}, false
 	}
 	return newProjectAction(sessionRoot, session, reservedHuman, "read mail", "amq", "drain", "--me", reservedHuman, "--limit", strconv.Itoa(unread), "--include-body"), true
@@ -364,9 +404,11 @@ func ShowThread(sessionRoot, session, thread string) (Action, bool) {
 }
 
 // WakeCheck builds the read-only wake inspection for one seat: its dialog
-// state, capability and repair facts, as the Details of a prompt wait.
+// state, capability and repair facts, as the Details of a prompt wait. With
+// no session it inspects a base-root seat, which the project's default root
+// routes to.
 func WakeCheck(sessionRoot, session, handle string) (Action, bool) {
-	if !filepath.IsAbs(sessionRoot) || hasControl(sessionRoot) || !validHandle(session) || !validHandle(handle) {
+	if !filepath.IsAbs(sessionRoot) || hasControl(sessionRoot) || session != "" && !validHandle(session) || !validHandle(handle) {
 		return Action{}, false
 	}
 	return newProjectAction(sessionRoot, session, handle, "wake check", "amq", "wake", "check", "--me", handle, "--json", "--locate-seat"), true

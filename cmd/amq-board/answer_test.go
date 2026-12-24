@@ -276,6 +276,8 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 		document = board.NewOwnerAuditQuestion(document.Batch)
 		context, _ := json.Marshal(document.Context)
 		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--subject", document.Subject, "--labels", board.OwnerAuditLabel, "--body", document.QuestionText, "--thread", "publish", "--context", string(context), "--json"}
+	} else if scenario == "review_request" {
+		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "review_request", "--body", "Please review the login fix.", "--thread", "publish", "--json"}
 	} else {
 		decisionContext := `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`
 		if scenario == "permlearn" {
@@ -549,6 +551,43 @@ func (f *answerFixture) answers(t *testing.T) []thread.Entry {
 		t.Fatal(err)
 	}
 	return slices.DeleteFunc(entries, func(e thread.Entry) bool { return e.Kind != "answer" })
+}
+
+// The page's Acknowledge button writes the same passive status reply as the
+// card's acknowledgement command and keeps the question open, without
+// turning it into an answer.
+func TestOwnerAcknowledgeUsesExistingPassiveStatusReply(t *testing.T) {
+	t.Parallel()
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	w := f.serve(f.request(`{"action":"answer","item":"$ITEM","disposition":"acknowledge","text":"Acknowledged."}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("acknowledge status = %d, want %d: %s", w.Code, http.StatusOK, w.Body.String())
+	}
+	if got := len(f.answers(t)); got != 0 {
+		t.Fatalf("acknowledge delivered %d answers, want none", got)
+	}
+	raw := f.run("thread", "--root", f.rootDir, "--id", "publish", "--agents", "asker", "--include-body", "--json")
+	var entries []thread.Entry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		t.Fatal(err)
+	}
+	var acknowledgements []thread.Entry
+	for _, entry := range entries {
+		if entry.Kind == format.KindStatus && entry.From == thread.HumanHandle && slices.Equal(entry.Refs, []string{f.opener}) {
+			acknowledgements = append(acknowledgements, entry)
+		}
+	}
+	if len(acknowledgements) != 1 {
+		t.Fatalf("acknowledgements = %d, want 1: %s", len(acknowledgements), raw)
+	}
+	ack := acknowledgements[0]
+	if strings.TrimSpace(ack.Body) != "Acknowledged." || ack.Notify != format.NotifyPassive || len(ack.Labels) != 0 {
+		t.Fatalf("acknowledgement differs from the existing command: %+v", ack)
+	}
+	open := f.run("thread", "open", "--root", filepath.Join(f.store.BaseRoot, "owner"), "--max-age", "0", "--json")
+	if !bytes.Contains(open, []byte(f.opener)) {
+		t.Fatalf("acknowledgement settled the open question: %s", open)
+	}
 }
 
 func TestOwnerMessageRefusesAmbiguousPublicKey(t *testing.T) {
@@ -1257,14 +1296,15 @@ func testOwnerAnswerRefusalsLeaveMailAlone(t *testing.T) {
 			text := strings.Repeat("é", (64<<10)/2+1)
 			w := f.serve(f.request(`{"action":"answer","item":"$ITEM","text":"` + text + `"}`))
 			var result board.AnswerResult
-			want := fmt.Sprintf("the answer is %d bytes; the limit is 64 KiB (65536 bytes)", len(text))
+			// The page shows the reason, so it is plain words with no byte count.
+			want := "the answer is over the length limit"
 			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 400 || result.Reason != want {
 				t.Fatalf("overlong answer: HTTP %d, reason %q, want %q", w.Code, result.Reason, want)
 			}
 			page := httptest.NewRecorder()
 			f.handler.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "http://"+actionHost+"/read/", nil))
-			if !strings.Contains(page.Body.String(), "Free text is limited to 64 KiB (65536 bytes).") {
-				t.Fatal("the answer form does not show the server's byte limit")
+			if strings.Contains(page.Body.String(), "65536") || strings.Contains(page.Body.String(), "KiB") {
+				t.Fatal("the answer form shows a byte count")
 			}
 		})
 		t.Run("stale publication", func(t *testing.T) {
@@ -1359,6 +1399,10 @@ func TestOwnerAnswerOneWayRefusesUnsignedRequests(t *testing.T) {
 	}
 	if response := f.serve(f.request(`{"action":"answer","item":"$ITEM","text":"Later"}`)); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "require a passkey") || len(f.answers(t)) != 0 {
 		t.Fatalf("free-text one-way answer: HTTP %d body=%q", response.Code, response.Body.String())
+	}
+	// Acknowledge does not bypass the free-text passkey gate.
+	if response := f.serve(f.request(`{"action":"answer","item":"$ITEM","disposition":"acknowledge","text":"Acknowledged."}`)); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "require a passkey") {
+		t.Fatalf("unsigned one-way acknowledgement: HTTP %d body=%q", response.Code, response.Body.String())
 	}
 }
 

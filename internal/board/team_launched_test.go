@@ -4,8 +4,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -222,5 +224,46 @@ func writeLaunchedTeamTicket(t *testing.T, root *fsq.DeliveryRoot, handle string
 	}
 	if err := lease.Release(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A launched team without a record names the project folder on the page,
+// not the folder of its mail. The CLI text and the JSON keep the released
+// value.
+func TestLaunchedTeamWithoutRecordNamesTheProjectFolderOnThePage(t *testing.T) {
+	project := filepath.Join(t.TempDir(), "proj")
+	base := filepath.Join(project, ".agent-mail")
+	session := filepath.Join(base, "plain")
+	if err := fsq.EnsureRootDirs(session); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(session, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	writeLaunchedTeamTicket(t, root, "plain-lead", &agentidentity.LaunchFacts{Role: "lead", Model: "model-a"})
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	model := Model{Dir: project, BaseRoot: base, GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(), labelKey: testLabelKey,
+		Roster: []RosterSession{{Session: "plain", Agents: []RosterAgent{
+			{RosterEntry: RosterEntry{Session: "plain", Handle: "plain-lead", Harness: "pi", Role: "lead", Model: "model-a"}},
+		}}}}
+	(Snapshot{BaseRoot: base}).fillTeam(&model)
+	var page strings.Builder
+	if err := WriteHTML(&page, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	facts := regexp.MustCompile(`<p class="team-facts">([^<]*)</p>`).FindStringSubmatch(page.String())
+	if len(facts) != 2 || !strings.HasPrefix(facts[1], "Repo proj · ") || strings.Contains(page.String(), "Repo .agent-mail") {
+		t.Fatalf("team facts line = %q, want the project folder", facts)
+	}
+	var text strings.Builder
+	writeTeam(&text, model.TeamPage)
+	if len(model.TeamPage.Sessions) != 1 || model.TeamPage.Sessions[0].Repo != ".agent-mail" || !strings.Contains(text.String(), "  Repo .agent-mail · ") {
+		t.Fatalf("CLI text or JSON lost the released repo value:\n%s", text.String())
 	}
 }

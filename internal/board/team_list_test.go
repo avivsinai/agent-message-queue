@@ -1,6 +1,8 @@
 package board
 
 import (
+	stdhtml "html"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -16,21 +18,32 @@ func TestTeamListUsesMeasuredStateAndIncludesNonTeamSeats(t *testing.T) {
 			{RosterEntry: RosterEntry{Session: "alpha", Handle: "lead", Role: "lead", ValidHandle: true}},
 			{RosterEntry: RosterEntry{Session: "alpha", Handle: "coder", Role: "coder", ValidHandle: true}},
 		}},
-		{Session: "", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "", Handle: "base-coder", Role: "coder", Model: "base-model", ValidHandle: true}}}},
+		{Session: "", Agents: []RosterAgent{
+			{RosterEntry: RosterEntry{Session: "", Handle: "base-coder", Role: "coder", Model: "base-model", ValidHandle: true}},
+			{RosterEntry: RosterEntry{Session: "", Handle: "lead", ValidHandle: true}},
+		}},
+		{Session: "solo", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "solo", Handle: "helper", Model: "solo-model", ValidHandle: true}}}},
 	}, Stations: []Station{
 		{Session: "base", Handle: "coordinator", State: StationQuiet},
 		{Session: "alpha", Handle: "lead", State: StationQuiet},
 		{Session: "alpha", Handle: "coder", State: StationStalled},
-		{Session: "", Handle: "base-coder", State: StationWorking},
+		{Session: "", Handle: "base-coder", Role: "coder", State: StationWorking},
+		{Session: "", Handle: "lead", State: StationOff},
+		{Session: "solo", Handle: "helper", State: StationWorking},
 	}}
 	m.Asks = []Ask{{Key: "q", Kind: "question", Human: true, From: Participant{Session: "alpha", Handle: "coder"}, Opened: now}}
 	m.Inbox.Items = []OwnerItem{{ID: "q", Kind: "question"}}
 	snapshot := Snapshot{BaseRoot: root, Messages: map[string]Message{"q": {Key: "q", ID: "q", Session: "alpha", From: "coder", Kind: "question"}}}
 	snapshot.fillTeam(&m)
+	for _, session := range m.TeamPage.Sessions {
+		if session.Session == "" {
+			t.Fatalf("base compatibility mailbox became a team: %+v", session)
+		}
+	}
 	if m.TeamPage.Org == nil || len(m.TeamPage.Org.Teams) != 1 || m.TeamPage.Org.Teams[0].Coders[0].State != "waits" {
 		t.Fatalf("real TeamOrg waiting projection = %+v", m.TeamPage.Org)
 	}
-	rows, filters := buildTeamListRows(m, m.TeamPage.Org)
+	rows, filters := buildTeamListRows(m, m.TeamPage.Org, m.FlowCards())
 	byHandle := map[string]TeamListRow{}
 	for _, row := range rows {
 		byHandle[row.Handle] = row
@@ -39,19 +52,30 @@ func TestTeamListUsesMeasuredStateAndIncludesNonTeamSeats(t *testing.T) {
 	if got := byHandle["coder"].Groups; got != "look you" {
 		t.Fatalf("stalled waiting coder groups = %q", got)
 	}
-	// Review finding: non-team stations appear in All and state filters with a real panel.
-	base := byHandle["base-coder"]
-	if base.Team != "Not on a team" || base.Groups != "working" || !base.StandalonePanel || base.PanelID == "" {
-		t.Fatalf("non-team List row = %+v", base)
+	// Non-team stations appear in All and state filters.
+	solo := byHandle["helper"]
+	if solo.Team != "Not on a team" || solo.Groups != "working" || !solo.NoTeam || solo.Model != "solo-model" {
+		t.Fatalf("non-team List row = %+v", solo)
 	}
-	if len(rows) != 4 {
-		t.Fatalf("List rows = %d, want coordinator, lead, coder, and base seat", len(rows))
+	// A base-root mailbox with no role, identity, wake or presence whose
+	// handle a named session also has is a compatibility mailbox, not a seat.
+	// A base-root seat with a role is a real seat on no team.
+	for _, row := range rows {
+		if row.Session == "" && row.Handle == "lead" {
+			t.Fatalf("base compatibility mailbox entered the Teams list: %+v", row)
+		}
+	}
+	if base := byHandle["base-coder"]; !base.NoTeam || base.Groups != "working" {
+		t.Fatalf("real base-root seat row = %+v", base)
+	}
+	if len(rows) != 5 {
+		t.Fatalf("List rows = %d, want coordinator, lead, coder, and the two non-team seats", len(rows))
 	}
 	counts := map[string]int{}
 	for _, filter := range filters {
 		counts[filter.Kind] = filter.Count
 	}
-	if counts["all"] != 4 || counts["look"] != 1 || counts["you"] != 1 || counts["working"] != 1 {
+	if counts["all"] != 5 || counts["look"] != 1 || counts["you"] != 1 || counts["working"] != 2 {
 		t.Fatalf("List filter counts = %v", counts)
 	}
 	var out strings.Builder
@@ -59,17 +83,165 @@ func TestTeamListUsesMeasuredStateAndIncludesNonTeamSeats(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := withoutEmbeddedAssets(out.String())
-	for _, want := range []string{`data-team-panel-id="` + base.PanelID + `"`, `id="` + base.PanelID + `" data-team-list-panel`, "Not on a team"} {
-		if !strings.Contains(html, want) {
-			t.Errorf("Teams List lacks %q", want)
-		}
+	if !strings.Contains(html, `data-org-open="solo/helper" aria-expanded="false" aria-controls="`+solo.PanelID+`">helper</button>`) || !strings.Contains(html, `<span class="muted">Not on a team</span>`) {
+		t.Error("Teams List lacks the non-team row that opens its side panel")
+	}
+	// A non-team seat has no chart card and no team page to open. Without a
+	// doorbell state its side panel offers no wake check.
+	helperPanel := sourceBlock(t, html, `<aside class="org-detail" id="`+solo.PanelID+`"`, "</aside>")
+	if strings.Contains(html, `id="org-node-`+(TeamOrgNode{Session: "solo", Handle: "helper"}).DOMID()+`"`) || strings.Contains(helperPanel, "Open team") || strings.Contains(helperPanel, "Copy wake check") {
+		t.Errorf("non-team seat gained a chart card, a team page or a wake check: %s", helperPanel)
+	}
+	if strings.Contains(html, `data-org-open="/lead"`) {
+		t.Error("Teams List contains the base compatibility mailbox")
 	}
 	// Review finding: PR #2767 review found that joined session/handle text could repeat a Team List DOM id.
 	collisionRows, _ := buildTeamListRows(Model{Stations: []Station{
 		{Session: "a-b", Handle: "c", State: StationWorking},
 		{Session: "a", Handle: "b-c", State: StationWorking},
-	}}, &TeamOrgPage{})
+	}}, &TeamOrgPage{}, nil)
 	if len(collisionRows) != 2 || collisionRows[0].ID == collisionRows[1].ID {
 		t.Fatalf("ambiguous session/handle pairs share a DOM id: %+v", collisionRows)
+	}
+}
+
+// A seat on no team opens a side panel from the List. The panel names its
+// session and, when its doorbell has a delivery state, says how to check the
+// wake in one plain sentence with a Copy button. The command is copied, never
+// shown.
+func TestTeamListNoTeamSeatPanelNamesSessionAndWakeCheck(t *testing.T) {
+	root := t.TempDir()
+	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	m := Model{BaseRoot: root, GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(), Roster: []RosterSession{
+		{Session: "alpha", Agents: []RosterAgent{
+			{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-lead", Role: "lead", ValidHandle: true}},
+		}},
+		{Session: "solo", Agents: []RosterAgent{
+			{RosterEntry: RosterEntry{Session: "solo", Handle: "helper", ValidHandle: true, Counted: true, UnreadCount: 1, EligibleCount: 1, OldestEligibleUnreadAgeSeconds: 60,
+				DoorbellDelivery: &DoorbellDelivery{State: "claimed"}}},
+		}},
+	}}
+	buildFloor(&m, now, m.Config, now, "")
+	(Snapshot{BaseRoot: root}).fillTeam(&m)
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := withoutEmbeddedAssets(out.String())
+	var row TeamListRow
+	for _, r := range buildTeamHTMLViewPage(m).ListRows {
+		if r.Handle == "helper" {
+			row = r
+		}
+	}
+	if !row.NoTeam || row.PanelID == "" || row.WakeCheck == nil {
+		t.Fatalf("non-team List row = %+v", row)
+	}
+	if !strings.Contains(html, `data-org-open="solo/helper" aria-expanded="false" aria-controls="`+row.PanelID+`">helper</button>`) {
+		t.Fatal("the non-team row does not open its side panel")
+	}
+	panel := sourceBlock(t, html, `<aside class="org-detail" id="`+row.PanelID+`"`, "</aside>")
+	if !strings.Contains(panel, `data-org-detail="solo/helper"`) || !strings.Contains(panel, `<span class="detail-key">AMQ session</span><span class="detail-value">solo</span>`) {
+		t.Fatalf("side panel lacks the seat's session: %s", panel)
+	}
+	if !strings.Contains(panel, `To see what its wake is doing, run the wake check in the project folder. <button type="button" class="btn small copy" data-command="`) || !strings.Contains(panel, `data-project-folder aria-label="Copy wake check for helper">Copy wake check</button>`) {
+		t.Fatalf("side panel lacks the wake check sentence and Copy button: %s", panel)
+	}
+	if !strings.Contains(panel, "amq wake check --me helper --json --locate-seat") {
+		t.Fatalf("Copy button does not copy the wake check: %s", panel)
+	}
+	visible := regexp.MustCompile(`<[^>]*>`).ReplaceAllString(panel, " ")
+	if strings.Contains(visible, "amq") || strings.Contains(visible, root) || strings.Contains(visible, "--") {
+		t.Fatalf("side panel shows a command or a path: %s", visible)
+	}
+}
+
+// A base-root seat on no team gets the same wake check: its Copy button
+// inspects the seat in the base root, with no session. The released text
+// and the prompt item keep no base-root wake check.
+func TestTeamListBaseRootSeatOnNoTeamGetsTheWakeCheck(t *testing.T) {
+	root := t.TempDir()
+	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	helper := RosterAgent{RosterEntry: RosterEntry{Session: "", Handle: "helper", ValidHandle: true, Counted: true, UnreadCount: 1, EligibleCount: 1, OldestEligibleUnreadAgeSeconds: 60,
+		DoorbellDelivery: &DoorbellDelivery{State: "claimed"}, Dialog: &RosterDialog{State: "open", OpenedAt: now.Add(-time.Hour).Format(time.RFC3339)}}}
+	m := Model{BaseRoot: root, GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(), Roster: []RosterSession{
+		{Session: "", Agents: []RosterAgent{helper}},
+		{Session: "alpha", Agents: []RosterAgent{
+			{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-lead", Role: "lead", ValidHandle: true}},
+		}},
+	}}
+	buildFloor(&m, now, m.Config, now, "")
+	(Snapshot{BaseRoot: root}).fillTeam(&m)
+	var row TeamListRow
+	for _, r := range buildTeamHTMLViewPage(m).ListRows {
+		if r.Session == "" && r.Handle == "helper" {
+			row = r
+		}
+	}
+	if !row.NoTeam || row.WakeCheck == nil {
+		t.Fatalf("base-root non-team List row = %+v", row)
+	}
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	panel := sourceBlock(t, withoutEmbeddedAssets(out.String()), `<aside class="org-detail" id="`+row.PanelID+`"`, "</aside>")
+	copied := regexp.MustCompile(`data-command="([^"]*)"[^>]*aria-label="Copy wake check for helper"`).FindStringSubmatch(panel)
+	if copied == nil {
+		t.Fatalf("side panel lacks the wake check Copy button: %s", panel)
+	}
+	command := stdhtml.UnescapeString(copied[1])
+	if !strings.Contains(command, "amq env --me helper --shell sh") || !strings.Contains(command, "amq wake check --me helper --json --locate-seat") || strings.Contains(command, "--session") {
+		t.Fatalf("wake check copies %q, want the base-root inspection", command)
+	}
+	var text strings.Builder
+	writeFloor(&text, m, now, false)
+	if !strings.Contains(text.String(), "doorbell: ") || strings.Contains(text.String(), "inspect: ") {
+		t.Fatalf("released floor text changed for a base-root seat: %s", text.String())
+	}
+	if item := dialogOwnerItem(root, helper, now, m.Config); item == nil || item.Read != nil {
+		t.Fatalf("released base-root prompt item = %+v, want no wake check", item)
+	}
+}
+
+// Doing now names the card titles a seat works on, never raw card ids such
+// as a GitHub pull request reference.
+func TestTeamListDoingNowNamesCardTitles(t *testing.T) {
+	root := t.TempDir()
+	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	coder := Owner{Kind: OwnerAgent, Session: "alpha", Handle: "coder"}
+	m := Model{BaseRoot: root, GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(), Roster: []RosterSession{
+		{Session: "alpha", Agents: []RosterAgent{
+			{RosterEntry: RosterEntry{Session: "alpha", Handle: "lead", Role: "lead", ValidHandle: true}},
+			{RosterEntry: RosterEntry{Session: "alpha", Handle: "coder", Role: "coder", ValidHandle: true, Counted: true}},
+		}},
+	}, Columns: []ColumnView{{ID: "doing", Cards: []Card{
+		{ID: "github.com/demo/project#12", Title: "Fix the login redirect", Stage: StageInProgress, StageSince: now.Add(-time.Hour), Owners: []Owner{coder}},
+		{ID: "beads:/work/.beads:demo-9", Stage: StageReady, StageSince: now.Add(-2 * time.Hour), Owners: []Owner{coder}},
+	}}}}
+	buildFloor(&m, now, m.Config, now, "")
+	(Snapshot{BaseRoot: root}).fillTeam(&m)
+	rows, _ := buildTeamListRows(m, m.TeamPage.Org, m.FlowCards())
+	var doing string
+	for _, row := range rows {
+		if row.Handle == "coder" {
+			doing = row.Doing
+		}
+	}
+	if doing != "Fix the login redirect; 1 task with no title" {
+		t.Fatalf("coder Doing now = %q, want the card title and the untitled count", doing)
+	}
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	teams := viewHTML(t, withoutEmbeddedAssets(out.String()), `<section class="view view-team"`)
+	for _, id := range []string{"github.com/demo/project#12", "demo-9"} {
+		if strings.Contains(teams, id) {
+			t.Errorf("Teams shows the card id %q", id)
+		}
 	}
 }

@@ -3,7 +3,6 @@ package board
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -11,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -152,20 +152,30 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := page.String()
-	if got := strings.Count(html, `aria-label="Team chart" data-team-org-tree`); got != 1 {
-		t.Fatalf("chart tree count = %d", got)
+	if got := strings.Count(html, `role="group" aria-label="Team chart"`); got != 1 {
+		t.Fatalf("chart frame count = %d", got)
 	}
-	if got := strings.Count(html, "data-team-org-node "); got != 6 {
-		t.Fatalf("chart node count = %d, want coordinator + lead + two consultants + two coders", got)
+	if got := strings.Count(html, `<button type="button" class="org-node `); got != 5 {
+		t.Fatalf("chart node count = %d, want lead + two consultants + two coders", got)
 	}
-	if got := strings.Count(html, `<li class="team-org-root">`); got != 1 {
-		t.Fatalf("coordinator root count = %d, want one above all teams", got)
+	if got := strings.Count(html, `<button type="button" class="lead-card s-waits"`); got != 1 {
+		t.Fatalf("coordinator card count = %d, want one waiting card above all teams", got)
+	}
+	if got := strings.Count(html, `<aside class="org-detail" id="org-detail-`); got != 6 {
+		t.Fatalf("details panel count = %d, want one for each of the six seats", got)
+	}
+	// The closed team's lead is on no open team: the List gives it its own
+	// side panel, not a chart panel.
+	if got := strings.Count(html, `data-org-detail="`); got != 7 || !strings.Contains(html, `data-org-detail="beta/beta-lead"`) {
+		t.Fatalf("side panel count = %d, want the six chart seats and the seat on no team", got)
 	}
 	for _, want := range []string{
 		`data-team-org-session="alpha"`, `data-team-org-session="broken"`, `data-team-session="alpha"`,
-		"alpha-coordinator", "alpha-consultant-1", "alpha-consultant-2", "1 question",
-		"record unreadable; hierarchy unavailable.", "data-team-org-error>", "data-team-org-summary", "data-team-org-legend", `href="#` + inboxAnchor("q1") + `"`,
-		".team-org-tree li li::before", ".team-org-root::before", ".team-org-team::after", ".team-org-leads, .team-org-consultants { flex: 1 1 0; }", "@media (max-width: 600px)",
+		"alpha-coordinator", "alpha-consultant-1", "alpha-consultant-2", "1 question waits for you",
+		"record unreadable; hierarchy unavailable.", "data-team-org-error>", "data-team-org-legend", `href="#` + inboxAnchor("q1") + `"`,
+		`<p class="org-summary" data-team-org-summary>6 agents in 2 teams. 2 wait for you`, `<span class="pill-dot" aria-hidden="true"></span>2 wait for you</button>`,
+		`<span class="root-stub hot" aria-hidden="true"></span>`, `class="bar-mid hot-top hot"`,
+		".org-frame { position: relative;", ".bar-half.hot, .bar-mid.hot-top { border-top-color: var(--wait); }", ".wire-up.hot-up, .wire-down.hot", "@media (max-width: 860px)",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("served page lacks %q", want)
@@ -229,32 +239,44 @@ func TestTeamOrgUsesOneRecordedRootForAllSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := page.String()
-	if !strings.Contains(html, `id="team-coordinator"`) || !strings.Contains(html, "Head of the fleet") {
-		t.Fatal("server-rendered coordinator section is missing")
+	hub := TeamOrgNode{Handle: "hub"}.DOMID()
+	card := `<button type="button" class="lead-card s-running" id="org-node-` + hub + `" data-org-open="/hub" aria-expanded="false" aria-controls="org-detail-` + hub + `">`
+	if !strings.Contains(html, card+`<span class="lead-mark" aria-hidden="true">C</span><span class="lead-body"><span class="lead-title"><span class="lead-name">hub</span>`) ||
+		!strings.Contains(html, `<span class="lead-note">Opus</span>`) {
+		t.Fatal("server-rendered coordinator card is missing its handle or model")
 	}
-	// The coordinator remains server-visible without Canvas; no Floor link remains.
-	if strings.Contains(html, `data-team-coordinator hidden`) || strings.Contains(html, "Open Floor") || strings.Contains(html, "Open Inbox") {
-		t.Fatal("coordinator server visibility or Floor target is wrong")
+	if !strings.Contains(html, `<aside class="org-detail" id="org-detail-`+hub+`" aria-label="Agent details" data-team-detail data-org-detail="/hub" hidden>`) ||
+		!strings.Contains(html, `<div class="detail-kicker">Head of the fleet</div><h2 class="detail-name">hub</h2>`) ||
+		!strings.Contains(html, `<span class="detail-key">Talks to</span><span class="detail-value">You, and 2 team leads</span>`) {
+		t.Fatal("server-rendered coordinator details are missing")
 	}
-	if !strings.Contains(html, "at least 0 waiting questions") {
+	// No Floor link remains, and a coordinator with no question has no ask box.
+	if strings.Contains(html, "Open Floor") || strings.Contains(html, "Answer in Inbox") {
+		t.Fatal("coordinator Floor target or empty ask box is shown")
+	}
+	if !strings.Contains(html, `<p class="org-warn">Questions could not be fully read. At least the questions shown wait for you.</p>`) {
 		t.Fatal("partial coordinator question coverage lost the at-least qualifier")
 	}
-	if at := strings.Index(html, "<script"); at >= 0 {
-		html = html[:at]
+	// Every chart button opens a details panel that the server rendered.
+	opens := regexp.MustCompile(`data-org-open="([^"]*)"`).FindAllStringSubmatch(html, -1)
+	if len(opens) < 3 {
+		t.Fatalf("chart buttons = %d, want the coordinator and two team leads", len(opens))
 	}
-	if strings.Contains(html, "data-team-org-open") {
-		t.Fatal("no-JavaScript markup contains a dead panel button")
+	for _, open := range opens {
+		if !strings.Contains(html, `data-org-detail="`+open[1]+`"`) {
+			t.Fatalf("chart button %q opens no details panel", open[1])
+		}
 	}
 	org.Root.WaitingCount = 1
 	org.Root.Target = inboxAnchor("q1")
 	org.Root.HTMLTarget = org.Root.Target
-	inboxLink := `<a href="#` + org.Root.Target + `">Open Inbox</a>`
+	inboxLink := `<a class="ask-link" href="#` + org.Root.Target + `">Answer in Inbox</a>`
 	page.Reset()
 	if err := WriteHTML(&page, m, ""); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(page.String(), inboxLink) || strings.Contains(page.String(), "Open Floor") {
-		t.Fatal("coordinator waiting target is labelled Floor")
+	if !strings.Contains(page.String(), inboxLink) || !strings.Contains(page.String(), `<div class="ask-head">1 question waits for you</div>`) || strings.Contains(page.String(), "Open Floor") {
+		t.Fatal("coordinator waiting target is missing or labelled Floor")
 	}
 }
 
@@ -347,19 +369,19 @@ func TestTeamOrgPromptStateRequiresMarkerSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := page.String()
-	start := strings.Index(html, `<section class="team-org"`)
+	start := strings.Index(html, `data-team-org-body>`)
 	if start < 0 {
 		t.Fatal("chart section is missing")
 	}
-	end := strings.Index(html[start:], `</section>`)
+	end := strings.Index(html[start:], `data-team-missing`)
 	if end < 0 {
 		t.Fatal("chart section is missing")
 	}
 	chart := html[start : start+end]
-	if !strings.Contains(chart, "prompt state not reported") || strings.Contains(chart, "no prompt") {
+	if !strings.Contains(chart, `<span class="detail-key">Prompt</span><span class="detail-value">prompt state not reported</span>`) || strings.Contains(chart, "no prompt") {
 		t.Fatalf("unmeasured prompt text is untruthful or missing")
 	}
-	if !strings.Contains(chart, `<span class="team-org-lead-team">alpha</span>`) || strings.Contains(chart, `<span class="team-org-name">alpha</span>`) {
+	if !strings.Contains(chart, `<span class="team-name">alpha</span><span class="node-handle">`) || strings.Count(chart, `<span class="team-name">alpha</span>`) != 1 {
 		t.Fatalf("lead card does not name its team, or a duplicate header remains")
 	}
 }
@@ -391,10 +413,20 @@ func TestTeamOrgNamesLeadAndSeatGaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	// #2682 cards review: an ambiguous lead count keeps the team name outside every lead card.
-	for _, name := range []string{"two-leads", "one-lead-ambiguous"} {
-		if !strings.Contains(page.String(), `<span class="team-org-name">`+name+`</span>`) || strings.Contains(page.String(), `<span class="team-org-lead-team">`+name+`</span>`) {
-			t.Errorf("ambiguous team %q lost its separate name header", name)
+	for _, want := range []string{
+		`<div class="org-node s-unknown"><span class="team-name">two-leads</span><span class="node-role">2 team leads: ambiguous</span></div>`,
+		`<div class="org-node s-unknown"><span class="team-name">one-lead-ambiguous</span><span class="node-role">2 team leads: ambiguous</span></div>`,
+		`<span class="node-handle" title="lead-a">lead-a</span><span class="coder-model">team lead</span>`,
+		`<span class="node-handle" title="lead-c">lead-c</span><span class="coder-model">team lead</span>`,
+		`<div class="org-node s-unknown"><span class="team-name">empty</span><span class="node-role">no team lead recorded</span></div>`,
+		`<p class="no-coders">No seats yet.</p>`,
+	} {
+		if !strings.Contains(page.String(), want) {
+			t.Errorf("chart lacks %q", want)
 		}
+	}
+	if strings.Contains(page.String(), `<span class="team-name">two-leads</span><span class="node-handle">`) {
+		t.Error("an ambiguous team names one lead card as its team lead")
 	}
 }
 
@@ -420,7 +452,7 @@ func TestTeamOrgFillTeamKeepsRecordOnlyOpenAndBrokenTeams(t *testing.T) {
 	if err := WriteHTML(&page, m, ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`data-team-org-session="broken"`, `data-team-org-session="empty"`, "data-team-org-error>", "no seats", "no lead recorded"} {
+	for _, want := range []string{`data-team-org-session="broken"`, `data-team-org-session="empty"`, "data-team-org-error>", "No seats yet.", "no team lead recorded"} {
 		if !strings.Contains(page.String(), want) {
 			t.Errorf("record-only page lacks %q", want)
 		}
@@ -615,8 +647,8 @@ func TestTeamOrgUsesExactRequesterAndInboxLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Review finding: PR #2767 review found that Teams Open Inbox used the machine view ID as an HTML fragment.
-	if !strings.Contains(html.String(), `href="#inbox">Open Inbox</a>`) || !strings.Contains(html.String(), `"html_target":"inbox"`) || strings.Contains(html.String(), `href="#view-inbox"`) {
-		t.Fatal("Teams Open Inbox lacks the rendered and JSON HTML targets")
+	if !strings.Contains(html.String(), `<a class="ask-link" href="#inbox">Answer in Inbox</a>`) || strings.Contains(html.String(), `href="#view-inbox"`) {
+		t.Fatal("Teams Answer in Inbox lacks its HTML target")
 	}
 	for _, team := range m.TeamPage.Sessions {
 		if team.Session == "beta" && team.Conversation.WaitingForOwner {
@@ -717,8 +749,23 @@ func TestTeamOrgAbsentWithoutRecordsAndSupportsLargeFleet(t *testing.T) {
 		t.Fatal("Team section is absent")
 	}
 	teamEnd := strings.Index(html[teamStart:], "</section>")
-	if teamEnd < 0 || strings.Contains(html[teamStart:teamStart+teamEnd], "data-team-org") {
+	team := html[teamStart : teamStart+max(teamEnd, 0)]
+	if teamEnd < 0 || strings.Contains(team, "data-team-org-frame") || strings.Contains(team, "data-org-open") || strings.Contains(team, "data-org-detail") {
 		t.Fatal("zero-record Team section gained chart markup")
+	}
+	// An open team with no chart is one plain line that links its team
+	// page: no "No teams yet", no button, no command, no summary, no pill,
+	// no seat dump from the roster.
+	if !strings.Contains(team, `<p class="org-empty" data-team-no-chart>No chart yet: <a href="#team%2falpha">alpha</a></p>`) || !strings.Contains(team, `id="team/alpha"`) {
+		t.Fatal("zero-record Team section does not list the open team without a chart")
+	}
+	if strings.Contains(team, "No teams yet") || strings.Contains(team, "No open teams") || strings.Contains(team, "waits for you") || strings.Contains(team, "data-team-org-summary") {
+		t.Fatalf("zero-record Team section says there is no team: %s", team)
+	}
+	for _, dump := range []string{"Seat usage", "Recent presence", "without recent presence", "Session details"} {
+		if strings.Contains(team, dump) {
+			t.Fatalf("zero-record Team section shows the seat dump %q", dump)
+		}
 	}
 	const modelOpen = `<script type="application/json" id="model">`
 	modelStart := strings.Index(html, modelOpen)
@@ -753,225 +800,114 @@ func TestTeamOrgAbsentWithoutRecordsAndSupportsLargeFleet(t *testing.T) {
 	}
 }
 
-func TestTeamOrgDOMKeepsOneKeyboardTreeAndCompactCSS(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Fatal("Node.js is required to exercise the chart DOM")
-	}
-	js, err := os.ReadFile("web/team_org.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	source := string(js)
-	template, err := os.ReadFile("web/views/team.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, mount := range []string{`<p class="team-org-summary" data-team-org-summary></p>`, `<div class="team-org-legend" data-team-org-legend></div>`} {
-		if !strings.Contains(string(template), mount) {
-			t.Fatalf("chart template lacks mount %q", mount)
+// Teams says "No teams yet" only when no open team exists. An open team
+// that has no chart, next to a team that has one, is named under the chart.
+func TestTeamsNamesOpenTeamsWithoutAChart(t *testing.T) {
+	teamsHTML := func(t *testing.T, root string, roster []RosterSession) string {
+		t.Helper()
+		m := Model{BaseRoot: root, Config: DefaultConfig(), Roster: roster}
+		(Snapshot{BaseRoot: root}).fillTeam(&m)
+		var page strings.Builder
+		if err := WriteHTML(&page, m, ""); err != nil {
+			t.Fatal(err)
 		}
+		return viewHTML(t, withoutEmbeddedAssets(page.String()), `<section class="view view-team"`)
 	}
-	css, err := os.ReadFile("web/team_org.css")
-	if err != nil {
-		t.Fatal(err)
-	}
-	compact := string(css)
-	teamCSS, err := os.ReadFile("web/team.css")
-	if err != nil {
-		t.Fatal(err)
-	}
-	waitSelector := ".team-org-node.station-waits .team-org-state"
-	selectorAt := strings.Index(string(teamCSS), waitSelector)
-	if selectorAt < 0 {
-		t.Fatal("Team wait pill selector is absent")
-	}
-	waitPillRule := string(teamCSS)[selectorAt:]
-	waitPillRule = waitPillRule[:strings.Index(waitPillRule, "}")]
-	if !strings.Contains(waitPillRule, "color: var(--amber-ink)") || !strings.Contains(waitPillRule, "background: var(--amber-wash)") {
-		t.Fatal("Team wait pill lost its readable amber-on-wash rule")
-	}
-	media := strings.Index(compact, "@media (max-width: 600px)")
-	if media < 0 || !strings.Contains(compact[media:], ".team-org-team > ul { flex-direction: column;") ||
-		!strings.Contains(compact[media:], ".team-org-leads, .team-org-consultants { flex: 0 0 auto;") ||
-		!strings.Contains(compact[media:], ".team-org-team::before { top: -28px; bottom: -28px; height: auto;") ||
-		!strings.Contains(compact[media:], ".team-org-team:last-child::before { bottom: auto; height: 44px;") ||
-		!strings.Contains(compact, ".team-org-name { display: block; padding-left: 16px;") ||
-		!strings.Contains(compact, ".team-org-team > .read-error { padding-left: 16px;") ||
-		!strings.Contains(compact, ".team-org-tree { display: flex; flex-wrap: wrap; align-items: stretch;") ||
-		!strings.Contains(compact, ".team-org-team::before { top: -28px; bottom: 0;") {
-		t.Fatal("390 px CSS does not keep one stacked lead and consultant tree with a joined trunk")
-	}
-	for _, forbidden := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "setAttribute(\"style\"", "setAttribute('style'", "style=", "createElementNS", "matchMedia", "innerWidth", "fetch(", "setInterval", "setTimeout"} {
-		if strings.Contains(source, forbidden) {
-			t.Fatalf("chart script contains forbidden %q", forbidden)
+	t.Run("no team", func(t *testing.T) {
+		teams := teamsHTML(t, t.TempDir(), nil)
+		if !strings.Contains(teams, `data-team-org-empty>No teams yet. Ask the coordinator to set one up.</p>`) || strings.Contains(teams, "No chart yet") {
+			t.Fatalf("Teams without any team = %s", teams)
 		}
-	}
-	if regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b`).MatchString(compact) {
-		t.Fatal("chart CSS introduces a fixed color")
-	}
-	containerRule := compact[:strings.Index(compact, "}")]
-	if strings.Contains(containerRule, "background") {
-		t.Fatal("chart wires need the page background, not a card background")
-	}
-	stateRule := compact[strings.Index(compact, ".team-org-state {"):]
-	stateRule = stateRule[:strings.Index(stateRule, "}")]
-	if !strings.Contains(stateRule, "background: var(--tint)") || !strings.Contains(stateRule, "color: var(--muted)") {
-		t.Fatal("chart state pill lost its neutral readable base")
-	}
-	waitRules := compact[strings.Index(compact, "/* Wait wires"):media]
-	if !strings.Contains(waitRules, "border-color: var(--wait)") {
-		t.Fatal("chart wait wires lost their wait tone")
-	}
-	for _, forbidden := range []string{
-		`.team-org[data-team-org-waits="true"] .team-org-root::before`,
-		`.team-org-tree li li[data-team-org-waits="true"]::after`,
-		`.team-org-tree li li[data-team-org-path="true"]::after`,
-	} {
-		if strings.Contains(compact, forbidden) {
-			t.Fatalf("chart wait wire overshoots its path with %q", forbidden)
+	})
+	t.Run("chart team and a team without a chart", func(t *testing.T) {
+		root := t.TempDir()
+		writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
+		teams := teamsHTML(t, root, []RosterSession{
+			{Session: "alpha", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-lead", Role: "lead", ValidHandle: true}}}},
+			{Session: "solo", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "solo", Handle: "solo-lead", Role: "lead", ValidHandle: true}}}},
+		})
+		if !strings.Contains(teams, "data-team-org-frame") || !strings.Contains(teams, `<p class="org-empty" data-team-no-chart>No chart yet: <a href="#team%2fsolo">solo</a></p>`) {
+			t.Fatalf("Teams does not name the open team without a chart under the chart: %s", teams)
 		}
-	}
-	harness := `
-const vm = require("vm");
-function element(tag) {
-  return {tag:tag, className:"", attrs:{}, children:[], _text:"",
-    set textContent(value) { this._text = String(value); this.children = []; },
-    get textContent() { return this._text + this.children.map(text).join(""); },
-    setAttribute(name, value) { this.attrs[name] = String(value); },
-    getAttribute(name) { return this.attrs[name]; },
-    removeAttribute(name) { delete this.attrs[name]; },
-    append(...nodes) { nodes.forEach(node => { if (node.tag) node.parent = this; }); this.children.push(...nodes); }
-  };
+		if strings.Contains(teams, "No teams yet") || strings.Contains(teams, "No open teams") || strings.Contains(teams, "No chart yet: <a href=\"#team%2falpha\"") {
+			t.Fatalf("Teams with a chart team says there is no team: %s", teams)
+		}
+	})
 }
-function text(node) { return node.nodeType === 3 ? node.value : node.textContent; }
-function walk(node, visit) { visit(node); (node.children || []).forEach(child => { if (child.tag) walk(child, visit); }); }
-function shape(node) { return {tag:node.tag, attrs:node.attrs, children:node.children.filter(child => child.tag).map(shape)}; }
-const tree = element("ul");
-const container = element("section");
-const summary = element("p");
-const legend = element("div");
-const view = {querySelector(selector) {
-  if (selector === "[data-team-org-tree]") return tree;
-  if (selector === ".team-org") return container;
-  if (selector === "[data-team-org-summary]") return summary;
-  if (selector === "[data-team-org-legend]") return legend;
-  return null;
-}};
-const model = {root:{session:"alpha",handle:"coord",model:"opus",state:"working",state_word:"running",waiting_count:0,target:"station-coord",html_target:"station-coord"}, teams:[{session:"alpha", name:"alpha",
-  leads:[{session:"alpha",handle:"lead",model:"pi",state:"quiet",state_word:"idle",waiting_count:0}],
-  consultants:[{session:"alpha",handle:"consultant",model:"gpt",state:"waits",state_word:"waits for you",waiting_count:2,target:"view-inbox",html_target:"inbox"}],
-  coders:Array.from({length:20}, (_,i) => ({session:"alpha",handle:"coder-"+i,model:"pi",state:"working",state_word:"running",waiting_count:0}))}]};
-const encoded = {textContent:JSON.stringify({team_org:model})};
-const context = {window:{}, document:{createElement:element, createTextNode(value) { return {nodeType:3,value:String(value)}; }, getElementById(id) { return id === "model" ? encoded : null; }}};
-vm.createContext(context);
-vm.runInContext(SCRIPT, context);
-context.window.amqRenderTeamOrg(view, "alpha");
-const first = JSON.stringify(shape(tree));
-context.window.amqRenderTeamOrg(view, "alpha");
-if (JSON.stringify(shape(tree)) !== first) throw new Error("refresh duplicated or changed the tree");
-let teams = 0, lists = 0, nodes = [], links = [];
-walk(tree, node => {
-  if (node.attrs["data-team-org-session"] !== undefined) teams++;
-  if (node.tag === "ul") lists++;
-  if (node.attrs["data-team-org-node"] !== undefined) nodes.push(node);
-  if (node.tag === "a") links.push(node);
-});
-if (teams !== 1 || nodes.length !== 23 || links.length !== 2) throw new Error("wrong tree, nodes, or links: " + teams + "/" + nodes.length + "/" + links.length);
-if (links.map(node => node.attrs["data-handle"]).join(",") !== "coord,consultant") throw new Error("wrong keyboard link order");
-if (links[1].attrs.href !== "#inbox") throw new Error("rendered Team target did not use html_target: " + links[1].attrs.href);
-if (links.some(node => node.attrs.tabindex !== undefined)) throw new Error("native Tab order was replaced");
-if (nodes.filter(node => node.tag !== "a" && node.tag !== "span").length) throw new Error("non-native seat element");
-if (text(tree).indexOf("consultant · gpt — waits for you — 2 questions") < 0) throw new Error("seat line is incomplete");
-if (tree.children.length !== 2 || lists < 4) throw new Error("chart is not one coordinator and team tree");
-if (summary.textContent !== "23 agents in 1 team. 2 questions wait for you, 21 running.") throw new Error("wrong summary: " + summary.textContent);
-if (text(legend) !== "runningidlewaits for youpath to who waits for you") throw new Error("legend is not the model vocabulary: " + text(legend));
-if (container.attrs["data-team-org-waits"] !== "true") throw new Error("waiting root path is not marked");
-let waitMarks = 0, pathMarks = 0;
-walk(tree, node => {
-  if (node.attrs["data-team-org-waits"] === "true") waitMarks++;
-  if (node.attrs["data-team-org-path"] === "true") pathMarks++;
-});
-if (waitMarks !== 3 || pathMarks !== 1) throw new Error("wrong wait path marks: " + waitMarks + "/" + pathMarks);
-model.teams.push({session:"beta", name:"beta", coders:[{session:"beta",handle:"beta-1",model:"pi",state:"working",state_word:"running",waiting_count:0}]});
-encoded.textContent = JSON.stringify({team_org:model});
-context.window.amqRenderTeamOrg(view, "alpha");
-let selectedTeams = [], teamNodes = [];
-walk(tree, node => { if (node.attrs["data-team-org-session"] !== undefined) { selectedTeams.push(node.attrs["data-team-org-session"]); teamNodes.push(node); } });
-if (selectedTeams.join(",") !== "alpha,beta") throw new Error("valid team did not render the full chart: " + selectedTeams);
-if (teamNodes[1].attrs["data-team-org-waits"] || teamNodes[1].attrs["data-team-org-path"]) throw new Error("team without a wait joined the wait path");
-if (summary.textContent !== "24 agents in 2 teams. 2 questions wait for you, 22 running.") throw new Error("summary did not follow the model: " + summary.textContent);
-model.teams.push({session:"gamma", name:"gamma", record_read_error:"read failed"});
-encoded.textContent = JSON.stringify({team_org:model});
-context.window.amqRenderTeamOrg(view, "alpha");
-if (summary.textContent !== "24 agents in 3 teams. 2 questions wait for you in readable teams, 22 running. 1 team unreadable; its questions are not counted.") throw new Error("unreadable team is missing from the summary: " + summary.textContent);
-model.teams[0].coders[10].state = "waits";
-model.teams[0].coders[10].state_word = "waits for you";
-model.teams[0].coders[10].waiting_count = 1;
-encoded.textContent = JSON.stringify({team_org:model});
-context.window.amqRenderTeamOrg(view, "alpha");
-let beforeWait, atWait, afterWait;
-walk(tree, node => {
-  if (node.attrs["data-handle"] === "coder-9") beforeWait = node.parent;
-  if (node.attrs["data-handle"] === "coder-10") atWait = node.parent;
-  if (node.attrs["data-handle"] === "coder-11") afterWait = node.parent;
-});
-if (beforeWait.attrs["data-team-org-path"] !== "true" || atWait.attrs["data-team-org-waits"] !== "true" || afterWait.attrs["data-team-org-path"]) throw new Error("middle coder wait path has the wrong bounds");
-if (summary.textContent !== "24 agents in 3 teams. 3 questions wait for you in readable teams, 21 running. 1 team unreadable; its questions are not counted.") throw new Error("middle wait summary is wrong: " + summary.textContent);
-model.teams[0].coders[10].state = "working";
-model.teams[0].coders[10].state_word = "running";
-model.teams[0].coders[10].waiting_count = 0;
-encoded.textContent = JSON.stringify({team_org:model});
-context.window.amqRenderTeamOrg(view, "alpha");
-const full = JSON.stringify(shape(tree));
-context.window.amqRenderTeamOrg(view, null);
-if (!container.hidden || tree.children.length !== 0 || text(tree) !== "") throw new Error("missing team retained chart content");
-context.window.amqRenderTeamOrg(view, "alpha");
-if (container.hidden || JSON.stringify(shape(tree)) !== full) throw new Error("valid team did not restore the full chart");
-context.window.amqRenderTeamOrg(view, "");
-if (container.hidden || JSON.stringify(shape(tree)) !== full) throw new Error("base-root team hid the chart");
-context.window.amqRenderTeamOrg(view, "base");
-if (container.hidden || JSON.stringify(shape(tree)) !== full) throw new Error("open team named base hid the chart");
-context.window.amqRenderTeamOrg(view, "delta");
-if (container.hidden || JSON.stringify(shape(tree)) !== full) throw new Error("closed resumable team produced an empty chart");
-model.teams[1].leads = [{session:"beta",handle:"lead",model:"pi",state:"quiet",state_word:"idle",waiting_count:0}];
-encoded.textContent = JSON.stringify({team_org:model});
-context.window.amqRenderTeamOrg(view, "alpha");
-if (summary.textContent !== "25 agents in 3 teams. 2 questions wait for you in readable teams, 22 running. 1 team unreadable; its questions are not counted.") throw new Error("same handle in another session was deduplicated: " + summary.textContent);
-model.teams[0].others = [model.root];
-encoded.textContent = JSON.stringify({team_org:model});
-context.window.amqRenderTeamOrg(view, "alpha");
-if (summary.textContent !== "25 agents in 3 teams. 2 questions wait for you in readable teams, 22 running. 1 team unreadable; its questions are not counted.") throw new Error("duplicate seat was counted twice: " + summary.textContent);
-model.teams[0].consultants[0].state = "quiet";
-model.teams[0].consultants[0].state_word = "idle";
-model.teams[0].consultants[0].waiting_count = 0;
-encoded.textContent = JSON.stringify({team_org:model});
-context.window.amqRenderTeamOrg(view, "alpha");
-waitMarks = 0;
-pathMarks = 0;
-walk(tree, node => {
-  if (node.attrs["data-team-org-waits"] === "true") waitMarks++;
-  if (node.attrs["data-team-org-path"] === "true") pathMarks++;
-});
-if (container.attrs["data-team-org-waits"] || waitMarks || pathMarks) throw new Error("answered wait left a marked path");
-if (text(legend).indexOf("path to who waits for you") >= 0) throw new Error("answered wait left its legend entry");
-if (summary.textContent !== "25 agents in 3 teams. 0 questions wait for you in readable teams, 22 running. 1 team unreadable; its questions are not counted.") throw new Error("answered wait summary is wrong: " + summary.textContent);
-model.teams[0].others = [];
-model.root.waiting_count = 1;
-encoded.textContent = JSON.stringify({team_org:model});
-context.window.amqRenderTeamOrg(view, "alpha");
-if (container.attrs["data-team-org-waits"]) throw new Error("coordinator-only wait marked a team path");
-model.root.waiting_count = 0;
-model.teams = model.teams.filter(face => face.session !== "gamma");
-model.question_note = "Questions could not be fully read.";
-encoded.textContent = JSON.stringify({team_org:model});
-context.window.amqRenderTeamOrg(view, "alpha");
-if (summary.textContent !== "25 agents in 2 teams. at least 0 questions wait for you, 22 running. Questions could not be fully read.") throw new Error("partial question coverage is not explicit: " + summary.textContent);
-`
-	harness = strings.Replace(harness, "SCRIPT", strconv.Quote(source), 1)
-	cmd := exec.Command(node, "-")
-	cmd.Stdin = strings.NewReader(harness)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("chart DOM: %v\n%s", err, out)
+
+// Chart node ids never collide: a-b/c and a/b-c get different ids, so
+// aria-controls names the right details panel.
+func TestTeamOrgNodeIDsDoNotCollide(t *testing.T) {
+	if (TeamOrgNode{Session: "a-b", Handle: "c"}).DOMID() == (TeamOrgNode{Session: "a", Handle: "b-c"}).DOMID() {
+		t.Fatal("ambiguous session/handle pairs share an org node id")
+	}
+}
+
+// The chart details panel names a seat's unread mail, the open requests it
+// owes, a reached usage limit and its latest prompt size, in plain words.
+// The JSON chart keeps its fields.
+func TestTeamOrgDetailsNameSeatMailOwesLimitAndContext(t *testing.T) {
+	root := t.TempDir()
+	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	request, _ := Obligation("alpha/coder/request")
+	amq := Result{
+		Status: StatusOK, ObservedAt: now,
+		AMQ: &AMQContext{BaseRoot: root, Sessions: []SessionInfo{{Name: "alpha", Path: filepath.Join(root, "alpha")}}},
+		Roster: []RosterEntry{
+			{Session: "alpha", Handle: "alpha-lead", Role: "lead", ValidHandle: true, Counted: true},
+			{Session: "alpha", Handle: "coder", Role: "coder", ValidHandle: true, Counted: true,
+				UnreadCount: 3, EligibleCount: 2, PassiveCount: 1, OldestEligibleUnreadAt: now.Add(-5 * time.Minute)},
+		},
+		Items: []Item{{
+			Ref: request, Title: "Fix the login redirect", State: StateActive, Structural: true,
+			Owner:      Owner{Kind: OwnerAgent, Session: "alpha", Handle: "coder"},
+			Reason:     Reason{Since: now.Add(-time.Hour)},
+			Obligation: &ObligationFacts{OpenerID: "request", OwnerSession: "alpha", CompletionKind: "answer"},
+		}},
+	}
+	m := Build(Input{Results: []NamedResult{{Name: "amq", Result: amq}}, Config: DefaultConfig(), Now: now})
+	resets := now.Add(2 * time.Hour)
+	m.Usage = &UsageView{Accounts: []AccountUsage{{
+		Key: "account", Harness: "claude",
+		Limits: []usage.Limit{{Kind: "reached", Name: "five_hour", ResetsAt: &resets, AsOf: now.Add(-5 * time.Minute)}},
+		Workers: []WorkerUsage{{Session: "alpha", Handle: "coder", Usage: []Usage{{
+			Window: usage.Window5h, In: 120000, Fresh: 120000, LastContextTokens: 120000,
+			LastAt: now.Add(-10 * time.Minute), AsOf: now.Add(-10 * time.Minute),
+		}}}},
+	}}}
+	attachUsage(&m)
+	(Snapshot{BaseRoot: root}).fillTeam(&m)
+	if m.TeamPage.Org == nil || len(m.TeamPage.Org.Teams) != 1 {
+		t.Fatalf("chart = %+v", m.TeamPage.Org)
+	}
+	var page strings.Builder
+	if err := WriteHTML(&page, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := withoutEmbeddedAssets(page.String())
+	coder := sourceBlock(t, html, `<aside class="org-detail" id="org-detail-`+(TeamOrgNode{Session: "alpha", Handle: "coder"}).DOMID()+`"`, "</aside>")
+	for _, want := range []string{
+		`<span class="detail-key">Unread mail</span><span class="detail-value">2 unread messages, oldest 5 min; 1 message that does not wake it</span>`,
+		`<span class="detail-key">Owes</span><span class="detail-value">1 open request</span>`,
+		`<span class="detail-key">Usage limit</span><span class="detail-value">reached: 5 h limit, resets ` + resets.Local().Format("15:04") + `</span>`,
+		`<span class="detail-key">Context</span><span class="detail-value">120.0K tokens in the latest prompt, 10 min ago</span>`,
+	} {
+		if !strings.Contains(coder, want) {
+			t.Errorf("coder details lack %s:\n%s", want, coder)
+		}
+	}
+	lead := sourceBlock(t, html, `<aside class="org-detail" id="org-detail-`+(TeamOrgNode{Session: "alpha", Handle: "alpha-lead"}).DOMID()+`"`, "</aside>")
+	if !strings.Contains(lead, `<span class="detail-key">Unread mail</span><span class="detail-value">none</span>`) || strings.Contains(lead, "Owes") || strings.Contains(lead, "Usage limit") || strings.Contains(lead, ">Context<") {
+		t.Errorf("lead details name facts it does not have:\n%s", lead)
+	}
+	data, err := json.Marshal(m.TeamPage.Org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, private := range []string{"unread", "open request", "tokens in the latest prompt", "reached:"} {
+		if strings.Contains(string(data), private) {
+			t.Errorf("chart JSON gained the page-only fact %q: %s", private, data)
+		}
 	}
 }

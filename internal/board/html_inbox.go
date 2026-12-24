@@ -1,50 +1,47 @@
 package board
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
 	"net/url"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
 )
 
-func actionButtonLabel(action Action, label string) string {
-	if hint := action.ProjectHint(); hint != "" {
-		return label + " (" + hint + ")"
-	}
-	return label
-}
-
 // pageInbox is the Inbox view. The default shows the first viewLimit owner
 // items; every item stays in the document so a type filter can show all its
 // matches. More counts the rows hidden only from that default.
 type pageInbox struct {
-	Headline, More string
-	GateWarning    string
-	DialogWarning  string
-	Count          int
-	Items          []inboxTemplateItem
-	Older          *pageOlderObligations
-	Answered       []pageAnswered
-	Decided        []pageDecided
-	DecidedWindow  string
-	DecidedMore    []pageDecided
-	AwayUntil      string
-	AwayID         string
-	AwayUntilAt    string
-	DecidedAway    []pageDecided
-	Mail           []pageMail
+	More          string
+	GateWarning   string
+	DialogWarning string
+	Count         int
+	Items         []inboxTemplateItem
+	Older         *pageOlderObligations
+	Answered      []pageAnswered
+	Decided       []pageDecided
+	DecidedWindow string
+	DecidedMore   []pageDecided
+	AwayUntil     string
+	AwayID        string
+	AwayUntilAt   string
+	DecidedAway   []pageDecided
+	// Messages are the plain messages to the owner, read-only cards after
+	// the items. MessagesRead is the one command, copied and never shown,
+	// that reads them in a terminal.
+	Messages       []pageOwnerMessage
+	MessagesRead   string
 	Filters        []pageInboxFilter
-	MailUnread     int
-	Oldest         string
-	TeamCount      int
-	Progress       int
-	NeedsLook      int
+	TeamFilters    []pageInboxTeamFilter
 	BetweenOpen    int
 	BetweenReplied int
 	BetweenUnknown int
@@ -54,13 +51,6 @@ type pageInbox struct {
 	ClosedBetween  []InboxBetweenRow
 	UnknownBetween []InboxBetweenRow
 	HasTeams       bool
-	HasWork        bool
-	// OldMail is the unread mail older than the mail split age, folded to
-	// one line; MaxAge names that age.
-	OldMail *pageOldMail
-	MaxAge  string
-	// shown holds the anchors of the rendered items.
-	shown map[string]bool
 }
 
 type pageInboxFilter struct {
@@ -68,10 +58,14 @@ type pageInboxFilter struct {
 	Count       int
 }
 
+type pageInboxTeamFilter struct {
+	Session, Label string
+	Count          int
+}
+
 type inboxTemplateItem struct {
 	pageInboxItem
 	WriteToken  string
-	AnswerLimit string
 	BeyondLimit bool
 }
 
@@ -85,10 +79,30 @@ type pageOlderObligations struct {
 	Agents       []OlderAgent
 }
 
-func newInboxTemplateItem(it OwnerItem, now time.Time, writeToken string, answerLimit string) inboxTemplateItem {
+func newInboxTemplateItem(it OwnerItem, now time.Time) inboxTemplateItem {
 	item := buildInboxItem(it, now)
 	item.FilterKind = ownerItemFilterKind(it)
-	return inboxTemplateItem{pageInboxItem: item, WriteToken: writeToken, AnswerLimit: answerLimit}
+	// The base root is AMQ bookkeeping, not a team: its cards carry no team.
+	item.FilterTeam = inboxTeamKey(it.teamSession)
+	return inboxTemplateItem{pageInboxItem: item}
+}
+
+// prepareInboxTemplateItems binds the page's write token to its cards and
+// decided rows: only a page that can write gets answer and overrule controls.
+func prepareInboxTemplateItems(p *pageInbox, writeToken string) {
+	for i := range p.Items {
+		p.Items[i].WriteToken = writeToken
+	}
+	if p.Older != nil {
+		for i := range p.Older.Owner {
+			p.Older.Owner[i].WriteToken = writeToken
+		}
+	}
+	for _, rows := range [][]pageDecided{p.Decided, p.DecidedMore, p.DecidedAway} {
+		for i := range rows {
+			rows[i].WriteToken = writeToken
+		}
+	}
 }
 
 // pageAnswered is one closed-history row: the chosen words, when, and the
@@ -118,35 +132,34 @@ type pageDecided struct {
 	// OverruleKey is the record key the live page posts. It carries no
 	// route: the served action resolves the record again.
 	OverruleKey string
+	WriteToken  string
 }
 
-// pageOldMail is the folded line for unread mail older than the split age;
-// Rows holds one row per old session with its read command.
-type pageOldMail struct {
-	Sessions, Unread int
-	Oldest           string
-	Rows             []pageOldMailRow
-}
-
-// pageOldMailRow is one old session's folded mail line.
-type pageOldMailRow struct {
-	Session string
-	Unread  int
-	Oldest  string
-	Read    *Action
+// pageOwnerMessage is one plain message card. FilterTeam is the team chip
+// key; BeyondLimit hides it until a filter or search narrows the list.
+type pageOwnerMessage struct {
+	ID, Title, From, Body, Age, AgeAt, FilterTeam string
+	BodyCut, BeyondLimit                          bool
 }
 
 type pageInboxItem struct {
-	QuestionKey, GateKey, CheckThread          string
-	DialogKey, DialogDigest                    string
-	DialogTool, DialogText                     string
-	DialogPermission, DialogFreeText           bool
-	GateExternal, PermissionLearning           bool
-	ID, Prefix, Title, Summary                 string
+	QuestionKey, GateKey, CheckThread string
+	DialogKey, DialogDigest           string
+	DialogTool, DialogText            string
+	DialogPermission, DialogFreeText  bool
+	GateExternal, PermissionLearning  bool
+	ID, Prefix, Title, Summary        string
+	Body                              string
+	BodyCut, BodyLong                 bool
+	// ReadButton copies the command that reads the whole message; the
+	// page offers it only for a body the board cut.
+	ReadButton                                 *pageButton
+	Thread                                     []pageOwnerThreadMessage
+	ThreadOlder                                int
 	LookFor, Effort                            string
 	Links                                      []format.Link
 	Kind, From                                 string
-	FilterKind                                 string
+	FilterKind, FilterTeam                     string
 	Age, AgeAt                                 string
 	ReplyBy, ReplyByAt, ReplyIn, DeadlineLabel string
 	Overdue, Blocking                          bool
@@ -160,35 +173,57 @@ type pageInboxItem struct {
 	// the row shows "Open pull request" instead of copy buttons.
 	Link    string
 	Options []pageOption
-	Audit   *pageOwnerAudit
-	IfLater string
+	// ReviewOptions are the page's answers to a review request: Approve and
+	// Request changes.
+	ReviewOptions []pageOption
+	Audit         *pageOwnerAudit
+	IfLater       string
 	// Buttons are the visible copy actions: one per option, the recommended
 	// first, then the free answer; a request without answers shows its read
 	// command instead.
-	Buttons  []pageButton
-	NoAnswer string
+	Buttons        []pageButton
+	CanAcknowledge bool
+	// AcceptRecommended offers one button that answers with the Default box.
+	AcceptRecommended bool
+	NoAnswer          string
 	// Notes are facts the Details show as text, never links.
 	Notes []Action
-	// Commands are every command of the item as selectable fields, so a
-	// failed copy has a field to select.
-	Commands []Action
 }
 
 type pageOption struct {
-	DialogOption   int
-	DialogSignoff  bool
+	DialogOption  int
+	DialogSignoff bool
+	// Letter is the option's place in the question, the same A, B, C the
+	// text view prints.
+	Letter         string
 	Label, Summary string
 	Recommended    bool
+	// Default marks the box Enter and Accept recommendation take when the
+	// owner picked none: the recommended box, never on a one-way door.
+	Default bool
 	// Effect decides pagehide delivery. Empty and unknown values cancel.
 	Effect string
 	// Deny makes keyboard Enter require a digit for denial or an unknown effect.
 	Deny            bool
 	PermissionWrite bool
-	Why             string
-	Pros, Cons      []string
+	// NeedsWords sends the owner's own words with the option.
+	NeedsWords bool
+	Why        string
+	Pros, Cons []string
 }
 
-type pageButton struct{ Label, Command string }
+// pageButton is a copy button. ProjectFolder says its command runs from the
+// project folder; the page says so only when a copy or a send fails.
+type pageButton struct {
+	Label, Command string
+	ProjectFolder  bool
+}
+
+type pageOwnerThreadMessage struct {
+	From, Kind, Created, CreatedAt string
+	Body                           string
+	BodyCut                        bool
+}
 
 type pageOwnerAudit struct {
 	Task, ReviewedEvent string
@@ -201,9 +236,31 @@ type pageOwnerAuditFinding struct {
 	Summary       string
 }
 
-type pageMail struct {
-	ID, Session, Counts string
-	Read                *Action
+// ownerMessagesRead is the read command under the plain message cards: the
+// drain of the owner's unread mail in every session that has a card, the
+// base root included, in session order. Each session's command is its own
+// subshell joined with ";", so one failed read does not stop the next.
+func ownerMessagesRead(inbox Inbox) string {
+	reads := map[string]*Action{}
+	rows := slices.Clone(inbox.Mail)
+	if inbox.OldMail != nil {
+		rows = append(rows, inbox.OldMail.Rows...)
+	}
+	for _, mail := range rows {
+		reads[mail.Session] = mail.pageRead
+	}
+	var sessions []string
+	for _, message := range inbox.messages {
+		if reads[message.teamSession] != nil && !slices.Contains(sessions, message.teamSession) {
+			sessions = append(sessions, message.teamSession)
+		}
+	}
+	slices.Sort(sessions)
+	commands := make([]string, len(sessions))
+	for i, session := range sessions {
+		commands[i] = reads[session].Command
+	}
+	return strings.Join(commands, "; ")
 }
 
 // inboxAnchor is the element id of an owner item on the page, which the Flow
@@ -235,7 +292,7 @@ func buildDecidedPage(rec DecidedRecord, now time.Time) pageDecided {
 		pd.OverruleKey = rec.ID
 	}
 	for _, a := range rec.Overrule {
-		pd.Buttons = append(pd.Buttons, pageButton{Label: actionButtonLabel(a, a.Label), Command: a.Command})
+		pd.Buttons = append(pd.Buttons, pageButton{Label: a.Label, Command: a.Command, ProjectFolder: a.ProjectHint() != ""})
 		pd.Commands = append(pd.Commands, a)
 	}
 	if rec.Read != nil {
@@ -264,19 +321,26 @@ func ownerItemFilterKind(it OwnerItem) string {
 	}
 }
 
+// inboxTeamKey is the team filter key a card and its chip share. It goes into
+// HTML attributes and the ?team= URL, so it is cleaned like display text: a
+// session name cannot carry a control character or line separator into the
+// page. Card and chip clean the same way, so they still match.
+func inboxTeamKey(session string) string { return clean(session) }
+
 func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) pageInbox {
 	now := m.GeneratedAt
-	p := buildInboxPage(m.Inbox, now)
-	for i := range p.Items {
-		p.Items[i].WriteToken = writeToken
+	inbox := m.Inbox
+	inbox.Items = pageOwnerItems(&m, inbox.Items)
+	if inbox.Older != nil {
+		older := *inbox.Older
+		older.Owner = pageOwnerItems(&m, older.Owner)
+		inbox.Older = &older
 	}
-	if p.Older != nil {
-		for i := range p.Older.Owner {
-			p.Older.Owner[i].WriteToken = writeToken
-		}
-	}
-	p.HasTeams, p.HasWork = available["teams"], available["work"]
-	p.Filters = append(p.Filters, pageInboxFilter{Kind: "all", Label: "All", Count: p.Count})
+	p := buildInboxPage(inbox, now)
+	prepareInboxTemplateItems(&p, writeToken)
+	p.HasTeams = available["teams"]
+	// All counts every card it shows: the items and the plain messages.
+	p.Filters = append(p.Filters, pageInboxFilter{Kind: "all", Label: "All", Count: p.Count + len(p.Messages)})
 	for _, kind := range []struct{ id, label string }{{"decision", "Decisions"}, {"question", "Questions"}, {"approval", "Approvals"}, {"permission", "Permissions"}, {"review", "Reviews"}, {"task", "Tasks"}} {
 		filter := pageInboxFilter{Kind: kind.id, Label: kind.label}
 		for _, item := range m.Inbox.Items {
@@ -286,39 +350,46 @@ func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) p
 		}
 		p.Filters = append(p.Filters, filter)
 	}
-	var oldest time.Time
-	for _, item := range m.Inbox.Items {
-		if item.Since.IsZero() {
-			continue
+	p.Filters = append(p.Filters, pageInboxFilter{Kind: "message", Label: "Messages", Count: len(p.Messages)})
+	// Every open team gets a chip, so a team link (?team=) finds one even
+	// with nothing waiting. Cards and chips share one key; the base root is
+	// not a team and gets none.
+	chips := map[string]int{}
+	chip := func(key, label string) int {
+		i, ok := chips[key]
+		if !ok {
+			i = len(p.TeamFilters)
+			chips[key] = i
+			p.TeamFilters = append(p.TeamFilters, pageInboxTeamFilter{Session: key, Label: label})
 		}
-		if oldest.IsZero() || item.Since.Before(oldest) {
-			oldest = item.Since
-		}
+		return i
 	}
-	if !oldest.IsZero() {
-		p.Oldest = age(now.Sub(oldest))
-	}
-	for _, mail := range m.Inbox.Mail {
-		p.MailUnread += mail.Unread
-	}
-	if m.Inbox.OldMail != nil {
-		p.MailUnread += m.Inbox.OldMail.Unread
-	}
-	if m.TeamPage.Org != nil {
-		p.TeamCount = len(m.TeamPage.Org.Teams)
-	} else {
-		for _, team := range m.TeamPage.Sessions {
-			if !team.Closed {
-				p.TeamCount++
+	for _, open := range openTeamSessions(m.TeamPage.Sessions) {
+		if key := inboxTeamKey(open.Session); key != "" {
+			label := clean(open.Name)
+			if label == "" {
+				label = key
 			}
+			chip(key, label)
 		}
 	}
-	for _, stage := range m.Flow {
-		if stage.ID == StageInProgress {
-			p.Progress = len(stage.CardIDs) + stage.Omitted
+	for _, item := range m.Inbox.Items {
+		if key := inboxTeamKey(item.teamSession); key != "" {
+			p.TeamFilters[chip(key, ownerItemTeamLabel(item))].Count++
 		}
 	}
-	p.NeedsLook = teamNeedsLookCount(m)
+	for _, message := range m.Inbox.messages {
+		if key := inboxTeamKey(message.teamSession); key != "" {
+			p.TeamFilters[chip(key, clean(sessionLabel(message.teamSession)))].Count++
+		}
+	}
+	// The sort comes last: it moves chips away from the indexes in chips.
+	sort.Slice(p.TeamFilters, func(i, j int) bool {
+		if p.TeamFilters[i].Label != p.TeamFilters[j].Label {
+			return p.TeamFilters[i].Label < p.TeamFilters[j].Label
+		}
+		return p.TeamFilters[i].Session < p.TeamFilters[j].Session
+	})
 	betweenRequests := make([]Request, 0, len(m.Requests.Recent)+len(m.Requests.Undated))
 	betweenRequests = append(betweenRequests, m.Requests.Recent...)
 	betweenRequests = append(betweenRequests, m.Requests.Undated...)
@@ -336,27 +407,21 @@ func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) p
 }
 
 func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
-	p := pageInbox{Count: len(inbox.Items), Headline: "Nothing waits on you.", shown: map[string]bool{}}
+	p := pageInbox{Count: len(inbox.Items)}
 	if inbox.ToolApprovalsUnavailable {
 		p.GateWarning = toolApprovalsUnavailableNotice()
 	}
 	if inbox.DialogsUnavailable {
 		p.DialogWarning = "Some agent dialogs could not be read. Healthy cards are shown; any missing prompt must be answered in its terminal."
 	}
-	blocking := 0
 	for i, it := range inbox.Items {
-		if it.Blocking {
-			blocking++
-		}
-		item := newInboxTemplateItem(it, now, "", answerTextLimit())
+		item := newInboxTemplateItem(it, now)
 		item.BeyondLimit = i >= viewLimit
-		if i < viewLimit {
-			p.shown[item.ID] = true
-		}
 		p.Items = append(p.Items, item)
 	}
 	if n := max(0, len(inbox.Items)-viewLimit); n > 0 {
-		p.More = omittedLine(n, "item")
+		// The page names no command: a kind or team chip shows the rest.
+		p.More = pluralize(n, "more item") + " not shown here. Choose a kind or a team above to see them."
 	}
 	for _, it := range inbox.Answered {
 		pa := pageAnswered{ID: inboxAnchor("answered/" + it.ID), Title: cleanTitle(it.Title), Answer: clean(it.Answer), From: clean(it.From), AnsweredAt: it.AnsweredAt.Format(time.RFC3339), AnsweredAge: age(now.Sub(it.AnsweredAt)) + " ago", Read: it.Read, SettledInChat: it.settledInChat}
@@ -391,37 +456,24 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	for _, rec := range regularDecided[len(p.Decided):] {
 		p.DecidedMore = append(p.DecidedMore, buildDecidedPage(rec, now))
 	}
-	if n := len(inbox.Items); n > 0 {
-		p.Headline = pluralize(n, "item") + map[bool]string{true: " waits", false: " wait"}[n == 1] + " on you"
-		if blocking > 0 {
-			p.Headline += ", " + strconv.Itoa(blocking) + map[bool]string{true: " blocks", false: " block"}[blocking == 1] + " work"
+	for i, message := range inbox.messages {
+		pm := pageOwnerMessage{ID: inboxAnchor("message/" + message.Key), Title: cleanTitle(message.Subject), From: clean(message.From), Body: message.Body, BodyCut: message.BodyCut, FilterTeam: inboxTeamKey(message.teamSession), BeyondLimit: i >= viewLimit}
+		if pm.Title == "" {
+			pm.Title = "Message from " + pm.From
 		}
-		p.Headline += "."
+		if !message.Since.IsZero() {
+			pm.Age, pm.AgeAt = age(now.Sub(message.Since))+" ago", message.Since.Format(time.RFC3339)
+		}
+		p.Messages = append(p.Messages, pm)
 	}
-	for _, mail := range inbox.Mail {
-		pm := pageMail{ID: inboxAnchor("mail/" + mail.Session), Session: clean(sessionLabel(mail.Session)), Counts: pluralize(mail.Unread, "unread message") + ", oldest " + age(seconds(mail.OldestAgeSeconds)), Read: mail.Read}
-		p.Mail = append(p.Mail, pm)
-	}
+	p.MessagesRead = ownerMessagesRead(inbox)
 	if inbox.Older != nil {
 		older := &pageOlderObligations{Window: formatConfiguredDuration(inbox.Older.Window), Total: inbox.Older.Total, Live: inbox.Older.Live, OffOrDormant: inbox.Older.OffOrDormant, Unknown: inbox.Older.Unknown, Agents: inbox.Older.Agents}
 		for _, it := range inbox.Older.Owner {
-			older.Owner = append(older.Owner, newInboxTemplateItem(it, now, "", answerTextLimit()))
+			older.Owner = append(older.Owner, newInboxTemplateItem(it, now))
 		}
 		p.Older = older
 	}
-	if inbox.OldMail != nil {
-		om := &pageOldMail{
-			Sessions: inbox.OldMail.Sessions,
-			Unread:   inbox.OldMail.Unread,
-			Oldest:   age(seconds(inbox.OldMail.OldestAgeSeconds)),
-		}
-		for _, mail := range inbox.OldMail.Rows {
-			row := pageOldMailRow{Session: clean(sessionLabel(mail.Session)), Unread: mail.Unread, Oldest: age(seconds(mail.OldestAgeSeconds)), Read: mail.Read}
-			om.Rows = append(om.Rows, row)
-		}
-		p.OldMail = om
-	}
-	p.MaxAge = formatConfiguredDuration(inbox.MaxAge)
 	return p
 }
 
@@ -450,15 +502,6 @@ func formatConfiguredDuration(raw string) string {
 	return strings.Join(words, " ")
 }
 
-// link supplies TeamOrg machine targets and htmlLink targets for Flow and
-// notices: the item's row when shown, else the registered Inbox view ID.
-func (p pageInbox) link(id string) string {
-	if anchor := inboxAnchor(id); p.shown[anchor] {
-		return anchor
-	}
-	return "view-inbox"
-}
-
 func inboxHTMLTarget(target string) string {
 	if target == "view-inbox" {
 		return "inbox"
@@ -466,16 +509,30 @@ func inboxHTMLTarget(target string) string {
 	return target
 }
 
-// htmlLink maps the machine fallback to the HTML route for Flow and notices.
-func (p pageInbox) htmlLink(id string) string {
-	return inboxHTMLTarget(p.link(id))
-}
-
 func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
-	pi := pageInboxItem{ID: inboxAnchor(it.ID), Summary: clean(it.Summary), LookFor: clean(it.LookFor), Effort: triageEffortWords(it.Effort), Links: it.Links, From: clean(it.From), Blocking: it.Blocking, IfLater: clean(it.IfLater), NoAnswer: clean(it.NoAnswer), Door: clean(it.Door), PermissionLearning: it.permissionLearning}
+	pi := pageInboxItem{ID: inboxAnchor(it.ID), Summary: clean(it.Summary), Body: it.Body, BodyCut: it.BodyCut, ThreadOlder: it.ThreadOlder, LookFor: clean(it.LookFor), Effort: triageEffortWords(it.Effort), Links: it.Links, From: clean(it.From), Blocking: it.Blocking, IfLater: clean(it.IfLater), NoAnswer: clean(it.NoAnswer), PermissionLearning: it.permissionLearning}
+	// Only a one-way door is marked and signed; a two-way door is the
+	// ordinary case and reads like a card with no door label.
+	if it.Door == DoorOneWay {
+		pi.Door = DoorOneWay
+	}
+	pi.BodyLong = it.BodyCut || utf8.RuneCountInString(it.Body) > 700 || strings.Count(it.Body, "\n") >= 10
+	for _, message := range it.Thread {
+		pi.Thread = append(pi.Thread, pageOwnerThreadMessage{From: clean(message.From), Kind: kindWord(clean(message.Kind), false), Created: cmp.Or(clockText(message.Created), message.Created), CreatedAt: message.Created, Body: message.Body, BodyCut: message.BodyCut})
+	}
 	if it.question != nil && it.Read != nil && !it.signoffUnavailable {
 		pi.QuestionKey = it.ID
 		pi.CheckThread = it.Read.Command
+	}
+	if it.question != nil && it.question.IsReview() {
+		pi.ReviewOptions = []pageOption{
+			{Letter: "A", Label: reviewApprove, Summary: "Tells the requester the change can go."},
+			{Letter: "B", Label: reviewRequestChanges, Summary: "Write what to change in the box below first.", NeedsWords: true},
+		}
+	}
+	// A review whose requester sits in the base root has no command to copy.
+	if it.Kind == format.KindReviewRequest && it.NoAnswer == baseRootRequesterReason {
+		pi.NoAnswer = "Answer this review in the terminal."
 	}
 	if it.Audit != nil {
 		pi.Audit = &pageOwnerAudit{Task: it.Audit.Task, ReviewedEvent: it.Audit.ReviewedEvent}
@@ -503,10 +560,13 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 	if pi.Title == "" {
 		pi.Title = clean(it.ID)
 	}
-	pi.Kind = kindWord(clean(it.Kind), false)
+	// The card label is sentence case: "Question", "Review request".
+	if kind := kindWord(clean(it.Kind), false); kind != "" {
+		pi.Kind = sentenceCase(kind)
+	}
 	if it.toolApprovalID != "" {
 		pi.GateKey = it.toolApprovalID
-		pi.Kind = "tool approval"
+		pi.Kind = "Tool approval"
 		pi.GateExternal = it.ToolApproval != nil && it.ToolApproval.External
 	}
 	if it.dialog != nil {
@@ -515,7 +575,7 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		pi.DialogPermission, pi.DialogFreeText = it.dialog.Permission, it.dialog.FreeText
 	}
 	if it.Bead != "" {
-		pi.Kind = "bead " + clean(it.Bead)
+		pi.Kind = "Bead " + clean(it.Bead)
 	}
 	pi.Age = "age unknown"
 	if !it.Since.IsZero() {
@@ -540,7 +600,9 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 			acknowledge = append(acknowledge, a)
 		}
 	}
-	// The recommended option leads, then the others in the question's order.
+	// The option boxes keep the question's order, so a box's letter is the
+	// letter the text view prints. The copy buttons lead with the recommended
+	// option, then the others in the question's order.
 	var ordered []OwnerOption
 	for _, o := range it.Options {
 		if o.Label == it.Recommended {
@@ -549,7 +611,7 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 			ordered = append(ordered, o)
 		}
 	}
-	for i, o := range ordered {
+	for i, o := range it.Options {
 		dialogOption := 0
 		if it.dialog != nil && i < len(it.dialog.OptionNumbers) {
 			dialogOption = it.dialog.OptionNumbers[i]
@@ -560,9 +622,11 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 			effect = ""
 		}
 		signedDialog := it.dialog != nil && it.dialog.ApprovalText != "" && it.dialog.ApprovalTool != "" && dialogOption != 0 && strconv.Itoa(dialogOption) == it.dialog.ApprovalOption && o.Label == it.dialog.ApprovalLabel
-		po := pageOption{DialogOption: dialogOption, DialogSignoff: signedDialog, Label: label, Effect: effect, Summary: clean(o.Summary), Recommended: o.Label == it.Recommended, Deny: effect != format.DecisionEffectAllow, PermissionWrite: it.permissionLearning && o.Label == permlearn.WriteDecisionLabel()}
+		po := pageOption{DialogOption: dialogOption, DialogSignoff: signedDialog, Letter: optionLetter(i), Label: label, Effect: effect, Summary: clean(o.Summary), Recommended: o.Label == it.Recommended, Deny: effect != format.DecisionEffectAllow, PermissionWrite: it.permissionLearning && o.Label == permlearn.WriteDecisionLabel()}
 		if po.Recommended {
 			po.Why = clean(it.Why)
+			po.Default = pi.Door != DoorOneWay
+			pi.AcceptRecommended = po.Default
 		}
 		for _, s := range o.Pros {
 			po.Pros = append(po.Pros, clean(s))
@@ -574,8 +638,7 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 	}
 	for _, o := range ordered {
 		if a, ok := answers["answer "+o.Label]; ok {
-			pi.Buttons = append(pi.Buttons, pageButton{Label: "Copy answer: " + clean(o.Label), Command: a.Command})
-			pi.Commands = append(pi.Commands, a)
+			pi.Buttons = append(pi.Buttons, pageButton{Label: "Copy answer: " + clean(o.Label), Command: a.Command, ProjectFolder: a.ProjectHint() != ""})
 		}
 	}
 	for _, a := range free {
@@ -583,19 +646,21 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		if len(it.Options) > 0 {
 			label = "Copy free answer"
 		}
-		pi.Buttons = append(pi.Buttons, pageButton{Label: actionButtonLabel(a, label), Command: a.Command})
-		pi.Commands = append(pi.Commands, a)
+		pi.Buttons = append(pi.Buttons, pageButton{Label: label, Command: a.Command, ProjectFolder: a.ProjectHint() != ""})
 	}
-	pi.Commands = append(pi.Commands, acknowledge...)
+	// A one-way card is answered only with a signed choice, so it has no
+	// Acknowledge: a status reply there would take the sign-off path and fail.
+	pi.CanAcknowledge = len(acknowledge) > 0 && pi.Door != DoorOneWay && pi.ReviewOptions == nil
 	pi.Notes = it.Notes
 	if it.Link != "" {
 		pi.Link = it.Link
 	}
 	if it.Read != nil {
+		read := pageButton{Label: "Copy " + clean(it.Read.Label), Command: it.Read.Command}
 		if len(pi.Buttons) == 0 && pi.Link == "" {
-			pi.Buttons = append(pi.Buttons, pageButton{Label: "Copy " + clean(it.Read.Label), Command: it.Read.Command})
+			pi.Buttons = append(pi.Buttons, read)
 		}
-		pi.Commands = append(pi.Commands, *it.Read)
+		pi.ReadButton = &read
 	}
 	return pi
 }
@@ -611,4 +676,13 @@ func triageEffortWords(effort string) string {
 	default:
 		return ""
 	}
+}
+
+// ownerItemTeamLabel names the team an owner item belongs to: its team
+// record name, else its session label.
+func ownerItemTeamLabel(it OwnerItem) string {
+	if it.teamName != "" {
+		return clean(it.teamName)
+	}
+	return clean(sessionLabel(it.teamSession))
 }

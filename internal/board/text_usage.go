@@ -531,23 +531,6 @@ func cacheWriteBreakdown(u Usage) (w5m, w1h, wUnk int64) {
 	return w5m, w1h, wUnk
 }
 
-// cacheWriteTokenSplit formats the 5m / 1h / unknown-TTL token breakdown for
-// compact tooltip lines beside total cache writes.
-func cacheWriteTokenSplit(u Usage) string {
-	w5m, w1h, wUnk := cacheWriteBreakdown(u)
-	var parts []string
-	if w5m > 0 {
-		parts = append(parts, "5m "+si(w5m))
-	}
-	if w1h > 0 {
-		parts = append(parts, "1h "+si(w1h))
-	}
-	if wUnk > 0 {
-		parts = append(parts, "unknown TTL "+si(wUnk))
-	}
-	return strings.Join(parts, ", ")
-}
-
 // cacheWriteSplitText renders one window's 5m / 1h cache-write token and
 // independent list-price cost split, stating unknown TTL coverage explicitly.
 // Internal rows remain token-only, unpriced buckets never display $0.00, and
@@ -660,81 +643,11 @@ func limitsLine(ls []usage.Limit, now time.Time, harness string) string {
 		ls = append(ls, usage.Limit{Kind: "unknown", Reason: "status line relay off"})
 	}
 	for _, l := range ls {
-		bucket := ""
-		if l.Bucket != "" {
-			bucket = l.Bucket + " "
-		}
 		if l.Source == appServer {
 			read = later(read, l.AsOf)
 			stale = stale || l.Status == string(facts.StatusStale)
 		}
-		switch {
-		case l.Kind == "window" && harness == usage.Claude && l.Source == "claude-statusline":
-			p := bucket + statuslineWindowName(l) + " "
-			if l.UsedPercent == nil {
-				p += "left unknown"
-			} else {
-				p += percent(100-*l.UsedPercent) + " left"
-			}
-			if l.ResetsAt != nil {
-				p += ", resets " + resetTime(*l.ResetsAt, now)
-			}
-			if !l.AsOf.IsZero() {
-				p += ", read " + age(now.Sub(l.AsOf)) + " ago"
-			}
-			if l.ProjectedRunout != nil {
-				p += ", may run out " + resetTime(*l.ProjectedRunout, now)
-			}
-			parts = append(parts, p)
-		case l.Kind == "window":
-			p := bucket + windowLimitName(l) + " "
-			switch {
-			case l.UsedPercent == nil:
-				p += "used unknown"
-			case l.ProjectedRunout != nil && paceAhead(l, now) > 0:
-				p += percent(100-*l.UsedPercent) + " left"
-			case paceAhead(l, now) > 0:
-				p += percent(*l.UsedPercent) + " used at " + strconv.Itoa(paceAhead(l, now)) + "% of the window: on pace to reach the limit before it resets"
-			default:
-				p += percent(*l.UsedPercent) + " used"
-			}
-			if l.ResetsAt != nil {
-				p += ", resets " + resetTime(*l.ResetsAt, now)
-			}
-			if l.ProjectedRunout != nil {
-				p += ", may run out " + resetTime(*l.ProjectedRunout, now)
-			}
-			parts = append(parts, p)
-		case l.Kind == "cap":
-			p := bucket + "spend cap " + amount(l.Used) + " of " + amount(l.Cap) + " used"
-			if l.RemainingPercent != nil {
-				p += " (" + percent(*l.RemainingPercent) + " left)"
-			}
-			if l.ResetsAt != nil {
-				if l.ResetsAt.After(now) {
-					p += ", resets " + resetTime(*l.ResetsAt, now)
-				} else {
-					p += ", reported reset was " + resetTime(*l.ResetsAt, now)
-				}
-			}
-			parts = append(parts, p)
-		case l.Kind == "reached" && l.Past:
-			parts = append(parts, pastLimit(l, now))
-		case l.Kind == "reached" && l.Source == appServer:
-			parts = append(parts, bucket+strings.ReplaceAll(l.Name, "_", " "))
-		case l.Kind == "unknown" && harness == usage.Claude && strings.Contains(l.Reason, "status line relay off"):
-			parts = append(parts, "No pre-limit quota reading (terminal status line not wired)")
-		case l.Kind == "reached":
-			parts = append(parts, limitFactSentence(l, harness, now))
-		case l.Kind == "credits" && l.Source == appServer && l.Unlimited:
-			parts = append(parts, bucket+"unlimited credits")
-		case l.Kind == "credits" && l.Source == appServer:
-			parts = append(parts, bucket+credits(l.Balance)+" credits")
-		case l.Kind == "credits":
-			parts = append(parts, credits(l.Balance)+" credits as of "+age(now.Sub(l.AsOf))+" ago")
-		default:
-			parts = append(parts, bucket+limitFactSentence(l, harness, now))
-		}
+		parts = append(parts, limitSentence(l, l.Bucket, harness, now))
 	}
 	if len(parts) == 0 {
 		if harness == usage.Claude {
@@ -752,6 +665,81 @@ func limitsLine(ls []usage.Limit, now time.Time, harness string) string {
 	return strings.Join(parts, " · ")
 }
 
+// limitSentence is one limit's sentence, led by its bucket's name when it
+// has one: the text face passes the bucket key, a page its page name.
+func limitSentence(l usage.Limit, bucket, harness string, now time.Time) string {
+	if bucket != "" {
+		bucket += " "
+	}
+	switch {
+	case l.Kind == "window" && harness == usage.Claude && l.Source == "claude-statusline":
+		p := bucket + statuslineWindowName(l) + " "
+		if l.UsedPercent == nil {
+			p += "left unknown"
+		} else {
+			p += percent(100-*l.UsedPercent) + " left"
+		}
+		if l.ResetsAt != nil {
+			p += ", resets " + resetTime(*l.ResetsAt, now)
+		}
+		if !l.AsOf.IsZero() {
+			p += ", read " + age(now.Sub(l.AsOf)) + " ago"
+		}
+		if l.ProjectedRunout != nil {
+			p += ", may run out " + resetTime(*l.ProjectedRunout, now)
+		}
+		return p
+	case l.Kind == "window":
+		p := bucket + windowLimitName(l) + " "
+		switch {
+		case l.UsedPercent == nil:
+			p += "used unknown"
+		case l.ProjectedRunout != nil && paceAhead(l, now) > 0:
+			p += percent(100-*l.UsedPercent) + " left"
+		case paceAhead(l, now) > 0:
+			p += percent(*l.UsedPercent) + " used at " + strconv.Itoa(paceAhead(l, now)) + "% of the window: on pace to reach the limit before it resets"
+		default:
+			p += percent(*l.UsedPercent) + " used"
+		}
+		if l.ResetsAt != nil {
+			p += ", resets " + resetTime(*l.ResetsAt, now)
+		}
+		if l.ProjectedRunout != nil {
+			p += ", may run out " + resetTime(*l.ProjectedRunout, now)
+		}
+		return p
+	case l.Kind == "cap":
+		p := bucket + "spend cap " + amount(l.Used) + " of " + amount(l.Cap) + " used"
+		if l.RemainingPercent != nil {
+			p += " (" + percent(*l.RemainingPercent) + " left)"
+		}
+		if l.ResetsAt != nil {
+			if l.ResetsAt.After(now) {
+				p += ", resets " + resetTime(*l.ResetsAt, now)
+			} else {
+				p += ", reported reset was " + resetTime(*l.ResetsAt, now)
+			}
+		}
+		return p
+	case l.Kind == "reached" && l.Past:
+		return pastLimit(l, now)
+	case l.Kind == "reached" && l.Source == appServer:
+		return bucket + strings.ReplaceAll(l.Name, "_", " ")
+	case l.Kind == "unknown" && harness == usage.Claude && strings.Contains(l.Reason, "status line relay off"):
+		return "No pre-limit quota reading (terminal status line not wired)"
+	case l.Kind == "reached":
+		return limitFactSentence(l, harness, now)
+	case l.Kind == "credits" && l.Source == appServer && l.Unlimited:
+		return bucket + "unlimited credits"
+	case l.Kind == "credits" && l.Source == appServer:
+		return bucket + credits(l.Balance) + " credits"
+	case l.Kind == "credits":
+		return credits(l.Balance) + " credits as of " + age(now.Sub(l.AsOf)) + " ago"
+	default:
+		return bucket + limitFactSentence(l, harness, now)
+	}
+}
+
 // limitFactSentence maps one collector limit fact to its sentence at the
 // print layer; the collector's stored words are never changed. The raw
 // sources' words (a rollout's "windows not reported by this plan", the
@@ -766,7 +754,7 @@ func limitFactSentence(l usage.Limit, harness string, now time.Time) string {
 		if name == "" {
 			name = "The harness"
 		} else {
-			name = harnessLabel(name)
+			name = HarnessLabel(name)
 		}
 		return name + " did not report its 5 h and weekly limits."
 	case l.Kind == "reached" && l.Past:
@@ -972,13 +960,21 @@ func accountState(a AccountUsage, now time.Time) string {
 		}
 		state = "active"
 	}
-	for _, l := range a.Limits {
-		if !l.AsOf.IsZero() {
-			state += " · read " + age(now.Sub(l.AsOf)) + " ago"
-			break
-		}
+	if read := limitsReadAgo(a, now); read != "" {
+		state += " · " + read
 	}
 	return source + " · " + state
+}
+
+// limitsReadAgo says when the account's limits were read: "read 2 min ago",
+// from its first dated limit.
+func limitsReadAgo(a AccountUsage, now time.Time) string {
+	for _, l := range a.Limits {
+		if !l.AsOf.IsZero() {
+			return "read " + age(now.Sub(l.AsOf)) + " ago"
+		}
+	}
+	return ""
 }
 
 // tokenFigure reports internal account tokens without owner prices or a

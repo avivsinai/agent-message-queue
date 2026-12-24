@@ -3,11 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
@@ -56,10 +54,13 @@ func (m retroScheduleCLIMailbox) SendRetro(ctx context.Context, label string) er
 		"amq", "send", "--root", m.root, "--me", sender, "--to", "user",
 		"--kind", "status", "--priority", "low", "--notify", "wake",
 		"--subject", "Your weekly retro is ready", "--labels", label,
-		"--body", "Your weekly retro is ready. Open Work > Retro on the board.", "--json",
+		"--body", retroMailBody, "--json",
 	}, 1<<20)
 	return err
 }
+
+// No board page shows the retro; the terminal command does.
+const retroMailBody = "Your weekly retro is ready. To see it, run amq-board retro in the project folder."
 
 const (
 	retroMailConfigWarning        = "Retro mail configuration was refused; keeping the last good retro_mail value."
@@ -69,7 +70,7 @@ const (
 )
 
 // retroScheduleConfigState calls are serialized by the owner: serve holds c.mu,
-// sync uses one goroutine, and manual Run owns a separate instance.
+// and sync uses one goroutine.
 type retroScheduleConfigState struct {
 	projectDir          string
 	home                string
@@ -138,10 +139,6 @@ func (s *retroScheduler) configWarning() string {
 	return s.config.warning
 }
 
-func (s *retroScheduler) applyConfigWarning(page *board.RetroScheduleData) {
-	page.Warning = s.configWarning()
-}
-
 func newProductionRetroScheduler(store board.Store, projectDir string, runner retroScheduleRunner) *retroScheduler {
 	home, _ := os.UserHomeDir()
 	config := &retroScheduleConfigState{projectDir: projectDir, home: home}
@@ -160,42 +157,4 @@ func newProductionRetroScheduler(store board.Store, projectDir string, runner re
 			return state.NotifierHandle, err
 		}},
 	}
-}
-
-func retroSchedulePage(state retroScheduleState) *board.RetroScheduleData {
-	page := &board.RetroScheduleData{LastSlot: state.LastSlot}
-	if state.Result == nil {
-		return page
-	}
-	page.RanAt = state.Result.RanAt
-	page.Manual = state.Result.Manual
-	if state.Result.Error != "" {
-		page.Error = board.PublicCommandDetail("Retro run failed", errors.New(state.Result.Error))
-	}
-	if state.Result.View != nil {
-		view := state.Result.View.RetroView
-		page.View = &view
-		page.AskRoutes = append(page.AskRoutes, state.Result.View.AskRoutes...)
-		facts := state.Result.View.AskRouteFacts
-		var notes []string
-		if facts.DialogUnavailable != "" {
-			notes = append(notes, "Some retained dialog history could not be read")
-		}
-		if facts.LowerBound || facts.AMQLowerBound || facts.HistoryRotated {
-			notes = append(notes, "question counts are lower bounds")
-		}
-		page.AskRouteNote = strings.Join(notes, "; ")
-		if page.AskRouteNote != "" {
-			page.AskRouteNote += "."
-		}
-	}
-	return page
-}
-
-func loadRetroSchedulePage(store board.Store) (*board.RetroScheduleData, error) {
-	state, err := newRetroScheduleStore(store.Dir).Load()
-	if err != nil {
-		return &board.RetroScheduleData{Error: board.PublicCommandDetail("Retro schedule state could not be read", err)}, err
-	}
-	return retroSchedulePage(state), nil
 }

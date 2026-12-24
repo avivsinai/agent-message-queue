@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,11 +15,12 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
-	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
 const amqChanged = "installed amq changed or is unavailable; restart the board"
@@ -34,10 +36,6 @@ func ownerAnswerNotice(env board.Env) string {
 }
 
 func ownerAnswer(ctx context.Context, store board.Store, env board.Env) board.SubmitAnswer {
-	return ownerAnswerWithTeamAuthority(ctx, store, env, &teamNewBrowserAuthority{})
-}
-
-func ownerAnswerWithTeamAuthority(ctx context.Context, store board.Store, env board.Env, browserTeams *teamNewBrowserAuthority) board.SubmitAnswer {
 	installedVersion := func(ctx context.Context) string {
 		out, err := env.Run.Run(ctx, env.Dir, []string{"amq", "--version"})
 		if err != nil {
@@ -48,14 +46,6 @@ func ownerAnswerWithTeamAuthority(ctx context.Context, store board.Store, env bo
 	startVersion := installedVersion(ctx)
 	versionMatches := func(ctx context.Context) bool { return startVersion != "" && installedVersion(ctx) == startVersion }
 	return func(ctx context.Context, q board.AnswerRequest) board.AnswerResult {
-		if q.Action == board.ActionTeamCreatePreview || (q.Action == board.ActionTeamCreate && board.IsTeamCreateBrowserStartPayload(q.Payload)) {
-			ctx, cancel := context.WithTimeout(ctx, answerTimeout)
-			defer cancel()
-			if q.Action == board.ActionTeamCreatePreview {
-				return browserTeams.previewWithSnapshot(ctx, store, env, q)
-			}
-			return browserTeams.startWithProof(ctx, store, env, q)
-		}
 		if result, done := ownerAnswerPreflight(store, env, q); done {
 			return result
 		}
@@ -125,17 +115,11 @@ func ownerActionReplaySpec(action string) (ownerActionSpec, bool) {
 	case board.ActionInstructionAccept:
 		return ownerInstructionAcceptSpec(), true
 	}
-	if board.IsDispatchAction(action) {
-		return ownerDispatchSpec(), true
-	}
 	return ownerActionSpec{}, false
 }
 
 func savedResultPrecedesOwnerProof(action string) bool {
-	if action == board.ActionTeamCreate || action == board.ActionTeamCreatePreview {
-		return true
-	}
-	if action == board.ActionCloseSession || action == board.ActionResumeSession {
+	if action == board.ActionTeamCreate || action == board.ActionCloseSession || action == board.ActionResumeSession {
 		return true
 	}
 	_, ok := ownerActionReplaySpec(action)
@@ -154,8 +138,6 @@ func savedOwnerResultBeforeProof(store board.Store, q board.AnswerRequest) (boar
 	if lookupErr != nil || !found {
 		return board.AnswerResult{}, false
 	}
-	// A browser Start (ActionTeamCreate with a browser envelope) fails the
-	// fingerprint match inside LookupOwnerAction before reaching here.
 	if q.Action == board.ActionCloseSession || q.Action == board.ActionResumeSession {
 		return board.OwnerLaunchReplay(q, saved)
 	}
@@ -198,9 +180,6 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	if q.Action == board.ActionSendHandle {
 		return submitOwnerSend(ctx, store, env, state, q, versionMatches)
 	}
-	if q.Action == board.ActionTeamCreate {
-		return submitTeamCreate(ctx, store, env, state, q, teamCreateOperations{prepare: launchapi.Prepare, apply: launchapi.Apply}, versionMatches)
-	}
 	if q.Action == board.ActionChangeModel {
 		return submitOwnerModelChange(ctx, store, env, state, q, versionMatches)
 	}
@@ -214,15 +193,21 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	if q.Action == board.ActionCloseSession || q.Action == board.ActionResumeSession {
 		return submitOwnerLaunch(ctx, store, env, state, q, versionMatches)
 	}
-	if board.IsDispatchAction(q.Action) {
-		return submitOwnerDispatch(ctx, store, env, state, q, versionMatches)
-	}
 	if q.Action == board.ActionInstructionAccept {
 		return submitOwnerInstructionAccept(ctx, store, env, state, q, versionMatches)
 	}
 	refuse := func(reason string) board.AnswerResult { return board.AnswerResult{Reason: reason} }
 	if notice := ownerAnswerNotice(env); notice != "" {
 		return refuse(notice)
+	}
+	// The journal keys on the request as the page sent it, before the public
+	// item key resolves, so a retry finds the same record.
+	journal := q
+	journalled := q.Action == "overrule" && q.ActionID != ""
+	if journalled {
+		if result, done := savedOverrule(store, env, journal); done {
+			return result
+		}
 	}
 	if err := env.Run.(execRunner).amqValidate(ctx); err != nil {
 		if !versionMatches(ctx) {
@@ -345,7 +330,82 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	if ctx.Err() != nil {
 		return refuse("request ended before dispatch")
 	}
-	return deliverOwnerMessages(ctx, env.Dir, deliveries, runners)
+	if !journalled {
+		return deliverOwnerMessages(ctx, env.Dir, deliveries, runners)
+	}
+	_, found, err := store.ReserveOwnerAction(journal, board.OwnerActionPending)
+	if err != nil {
+		// Nothing is sent before the reservation. When the journal still
+		// holds no record for this id, the reservation write failed and a
+		// retry is safe.
+		if _, held, lookupErr := store.LookupOwnerAction(journal); lookupErr == nil && !held {
+			log.Printf("amq-board: owner-overrule action=%s reason=journal-reserve-failed", q.ActionID)
+			return board.AnswerResult{ActionID: q.ActionID, Reason: "the board could not save the overrule; try again"}
+		}
+	}
+	if err != nil || found {
+		return overruleUnconfirmed(q.ActionID)
+	}
+	result := deliverOwnerMessages(ctx, env.Dir, deliveries, runners)
+	result.ActionID = q.ActionID
+	finishOverrule(store, journal, result)
+	return result
+}
+
+// finishOverrule closes the journal record once the overrule itself is
+// confirmed sent, even when a notice after it failed: a retry replays that
+// result. An unconfirmed send stays pending, so a retry of the same id never
+// sends a second todo.
+func finishOverrule(store board.Store, journal board.AnswerRequest, result board.AnswerResult) {
+	if result.ID == "" || result.CheckThread != "" {
+		return
+	}
+	if err := store.CommitOwnerAction(journal, board.OwnerActionPending, board.OwnerActionDone, result, nil, true); err != nil {
+		log.Printf("amq-board: owner-overrule action=%s reason=journal-commit-failed", journal.ActionID)
+	}
+}
+
+// savedOverrule answers an overrule whose action id the journal already
+// holds: a sent overrule replays its result, and one whose send started
+// without a known result is unconfirmed. Neither sends again.
+func savedOverrule(store board.Store, env board.Env, q board.AnswerRequest) (board.AnswerResult, bool) {
+	saved, found, err := store.LookupOwnerAction(q)
+	switch {
+	case errors.Is(err, board.ErrOwnerActionConflict):
+		return board.AnswerResult{ActionID: q.ActionID, Reason: "action id already names another request"}, true
+	case err == nil && found && saved.Terminal && saved.State == board.OwnerActionDone:
+		replay := saved.Result
+		replay.ActionID, replay.Replayed = q.ActionID, true
+		return replay, true
+	case err != nil || found:
+		return overruleUnconfirmed(q.ActionID), true
+	case board.OwnerActionInFuture(q.ActionID, env.Now()):
+		return board.AnswerResult{ActionID: q.ActionID, Reason: "action id is newer than the board clock; check the clock before retrying"}, true
+	case board.OwnerActionExpired(q.ActionID, env.Now()):
+		// A record this old may already be pruned.
+		return overruleUnconfirmed(q.ActionID), true
+	}
+	return board.AnswerResult{}, false
+}
+
+func overruleUnconfirmed(actionID string) board.AnswerResult {
+	return board.AnswerResult{ActionID: actionID, Indeterminate: true, Reason: "the overrule may already be sent; check the thread"}
+}
+
+// reviewRecordRefsOpener checks a review answer's lineage. `amq send --json`
+// reports no in_reply_to, so the board reads the refs of the outbox record
+// the send wrote. The send always passes --refs with the opener, so a record
+// without the opener in its refs, none at all included, did not carry the
+// lineage and the answer is not confirmed.
+func reviewRecordRefsOpener(root, id, opener string) bool {
+	if _, ok := format.IDTime(id); !ok || filepath.Base(id) != id {
+		return false
+	}
+	header, err := format.ReadHeaderFile(filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), id+".md"))
+	if err != nil {
+		return false
+	}
+	return slices.Contains(header.Refs, opener)
 }
 
 type ownerMessageRunner interface {
@@ -366,7 +426,12 @@ func deliverOwnerMessages(ctx context.Context, dir string, deliveries []ownerMes
 		InReplyTo  string `json:"in_reply_to"`
 		Outbox     struct{ Written bool }
 	}
-	if err != nil || json.Unmarshal(raw, &report) != nil || report.ID == "" || !report.Outbox.Written || report.InReplyTo != delivery.opener || report.Thread != delivery.thread || !slices.Equal(report.To, []string{delivery.recipient}) {
+	decoded := err == nil && json.Unmarshal(raw, &report) == nil
+	lineage := report.InReplyTo == delivery.opener
+	if delivery.question.IsReview() {
+		lineage = decoded && reviewRecordRefsOpener(delivery.root, report.ID, delivery.opener)
+	}
+	if !decoded || report.ID == "" || !report.Outbox.Written || !lineage || report.Thread != delivery.thread || !slices.Equal(report.To, []string{delivery.recipient}) {
 		read, _ := board.ShowThread(delivery.root, delivery.session, delivery.thread)
 		return board.AnswerResult{CheckThread: read.Command}
 	}
@@ -573,7 +638,14 @@ func planOwnerMessage(base string, state board.Snapshot, model board.Model, q bo
 	if q.Action == "overrule" {
 		m.argv = plan.OverruleArgv()
 	}
-	if q.Action == "answer" && q.Disposition == "declined" {
+	if q.Action == "answer" && plan.IsReview() {
+		// Select accepts no disposition or context for a review, so the
+		// review's own answer command is the only send.
+		m.argv = plan.ReviewArgv()
+	}
+	if q.Action == "answer" && q.Disposition == "acknowledge" {
+		m.argv = plan.AcknowledgeArgv()
+	} else if q.Action == "answer" && q.Disposition == "declined" {
 		m.argv = plan.DecisionArgv()
 		m.argv = append(m.argv, "--labels", board.OwnerAuditDeclinedLabel+",done")
 	} else if q.Action == "answer" && len(q.Context) > 0 {

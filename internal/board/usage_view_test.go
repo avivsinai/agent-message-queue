@@ -218,9 +218,9 @@ func TestSeatShowsContextSizeAndCacheReadShare(t *testing.T) {
 
 }
 
-// The HTML seat renders the context line as its own paragraph inside the
-// Usage details, after the spend line — not appended to it.
-func TestHTMLSeatContextIsItsOwnParagraph(t *testing.T) {
+// The seat usage section is not on the Teams page: no page prints a seat's
+// spend or context line. Per-seat use is on Usage.
+func TestHTMLPageShowsNoSeatUsageDump(t *testing.T) {
 	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	m := Build(Input{Results: []NamedResult{{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, Feeds: []Column{ColumnWaiting}}}}, Config: DefaultConfig(), Now: now})
 	m.Roster = []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "w", ValidHandle: true},
@@ -229,10 +229,11 @@ func TestHTMLSeatContextIsItsOwnParagraph(t *testing.T) {
 	if err := WriteHTML(&page, m, "amq-board --html"); err != nil {
 		t.Fatal(err)
 	}
-	html := page.String()
-	const spend = "5 h 1.4M fresh, 38.6M cached"
-	if !strings.Contains(html, "<p>"+spend+"</p><p>context 887.8K at 1 h ago · cache reads 96.5% of 5 h</p>") {
-		t.Errorf("the context line is not its own paragraph after the spend line:\n%s", html)
+	html := withoutEmbeddedAssets(page.String())
+	for _, dump := range []string{"5 h 1.4M fresh, 38.6M cached", "context 887.8K", "Seat usage", "Recent presence"} {
+		if strings.Contains(html, dump) {
+			t.Errorf("the page still prints the seat usage dump %q", dump)
+		}
 	}
 }
 
@@ -587,7 +588,7 @@ func TestCostPageShowsTheTurnsTable(t *testing.T) {
 	if row.Share != "25.0%" {
 		t.Fatalf("share = %q, want 25.0%% (0.2 of the seat's 0.8)", row.Share)
 	}
-	if !strings.Contains(p.TurnsNote, "pi") || !strings.Contains(p.TurnsNote, "no prompt rows") {
+	if !strings.Contains(p.TurnsNote, "(Pi)") || !strings.Contains(p.TurnsNote, "no prompt rows") {
 		t.Fatalf("note = %q, want pi named as not measured", p.TurnsNote)
 	}
 
@@ -606,7 +607,7 @@ func TestCostPageShowsTheTurnsTable(t *testing.T) {
 	}}
 	view.TurnCoverage = []string{usage.Claude}
 	p = buildCostPage(view, now)
-	if len(p.Turns) != 1 || !strings.Contains(p.TurnsNote, "Claude Code") {
+	if len(p.Turns) != 1 || !strings.Contains(p.TurnsNote, "(Claude)") {
 		t.Fatalf("a mixed seat lost its row or its note: %+v / %q", p.Turns, p.TurnsNote)
 	}
 }
@@ -901,14 +902,24 @@ func TestPerSeatCacheWriteTTLSplitAcrossFaces(t *testing.T) {
 	}
 	html := htmlBuf.String()
 	for _, want := range []string{
-		"Cache writes (5m / 1h)",
-		"5m 1.0M ($2.00 &#43; 600.0K not priced) · 1h 600.0K ($4.80)",
+		// The seat row names each figure next to its value.
+		"cache writes (5m / 1h) 5m 1.0M ($2.00 &#43; 600.0K not priced) · 1h 600.0K ($4.80)",
 		"unknown TTL 250.0K",
 		"5m 200.0K (not priced)",
 		"1h 600.0K ($4.80 list price) · unknown TTL 400.0K",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("HTML missing %q", want)
+		}
+	}
+}
+
+// Every page names a provider by its proper name, never by its key. The
+// terminal faces keep their released labels (TestTerminalFacesKeepReleasedWords).
+func TestProviderNamesAreProperNames(t *testing.T) {
+	for key, want := range map[string]string{"claude": "Claude", "codex": "Codex", "cursor": "Cursor", "grok": "Grok", "pi": "Pi", "agy": "Gemini"} {
+		if got := pageHarnessLabel(key); got != want {
+			t.Errorf("pageHarnessLabel(%q) = %q, want %q", key, got, want)
 		}
 	}
 }

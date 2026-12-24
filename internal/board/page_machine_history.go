@@ -639,15 +639,31 @@ func historyProjectBase(cwd string, labelKey []byte) string {
 	return label
 }
 
+// machineHistoryCauses names each history error code in plain words, in
+// code order, each sentence once. The codes stay in the text and JSON faces.
+var machineHistoryCauses = map[string]string{
+	"cache_read":          "the saved history could not be read",
+	"cache_write":         "the history could not be saved",
+	"history_write":       "the history could not be saved",
+	"unsupported_version": "a session file has an unknown format",
+	"malformed":           "a session file has broken lines",
+	"malformed_line":      "a session file has broken lines",
+	"history_full":        "the history is full",
+	"history_pending":     "the history is not ready yet",
+	"history_recovered":   "the history was rebuilt",
+	"merge_error":         "the history could not be combined",
+	"collection_error":    "a history read failed",
+}
+
+// machineHistoryErrorCodes keeps the known codes, sorted and once each; an
+// unknown code is a collection_error.
 func machineHistoryErrorCodes(input []string) []string {
 	seen := map[string]bool{}
 	for _, code := range input {
-		switch code {
-		case "cache_read", "cache_write", "history_write", "unsupported_version", "malformed", "malformed_line", "history_full", "history_pending", "history_recovered", "merge_error":
-			seen[code] = true
-		default:
-			seen["collection_error"] = true
+		if _, known := machineHistoryCauses[code]; !known {
+			code = "collection_error"
 		}
+		seen[code] = true
 	}
 	out := make([]string, 0, len(seen))
 	for code := range seen {

@@ -90,8 +90,7 @@ func teamNameRune(r rune) bool {
 }
 
 // TeamRepository is trusted user-file configuration. ProjectRoot is resolved
-// by the server. Folder-browser paths are presentation-only: creation selects
-// this trusted repository by name and never accepts a path from the browser.
+// by the server. Creation selects this trusted repository by name.
 type TeamRepository struct {
 	Name               string                       `json:"name"`
 	ProjectRoot        string                       `json:"project_root"`
@@ -186,21 +185,15 @@ type NewTeamView struct {
 // newTeamRepository is a public choice. Repository paths and launch
 // preferences are intentionally not embedded in HTML, text, or view JSON.
 type newTeamRepository struct {
-	Name             string                `json:"name"`
-	Harness          string                `json:"harness"`
-	Base             string                `json:"base,omitempty"`
-	LeadModel        string                `json:"lead_model"`
-	DefaultCoders    []string              `json:"default_coders"`
-	DefaultCoderRows []newTeamDefaultCoder `json:"-"`
-	Aliases          []string              `json:"aliases"`
-	Reason           string                `json:"reason,omitempty"`
-	Launchers        []string              `json:"launchers"`
-	Harnesses        []newTeamHarness      `json:"harnesses"`
-}
-
-type newTeamDefaultCoder struct {
-	Alias  string
-	Number int
+	Name          string           `json:"name"`
+	Harness       string           `json:"harness"`
+	Base          string           `json:"base,omitempty"`
+	LeadModel     string           `json:"lead_model"`
+	DefaultCoders []string         `json:"default_coders"`
+	Aliases       []string         `json:"aliases"`
+	Reason        string           `json:"reason,omitempty"`
+	Launchers     []string         `json:"launchers"`
+	Harnesses     []newTeamHarness `json:"harnesses"`
 }
 
 type newTeamHarness struct {
@@ -213,7 +206,7 @@ type newTeamModel struct {
 	ID    string `json:"id"`
 }
 
-// ValidateTeamRepository applies the legacy New team configuration contract.
+// ValidateTeamRepository applies the legacy team.roots configuration contract.
 func ValidateTeamRepository(raw TeamRepository) (TeamRepository, error) {
 	return validateTeamRepository(raw, false, true)
 }
@@ -553,9 +546,6 @@ func newTeamRepositories(repositories []TeamRepository) []newTeamRepository {
 		row := newTeamRepository{Name: repository.Name, Harness: repository.Harness, Base: repository.Base,
 			LeadModel: leadModel, DefaultCoders: append([]string{}, repository.DefaultCoders...), Aliases: aliases[i],
 			Launchers: []string{}, Harnesses: []newTeamHarness{}}
-		for index, alias := range repository.DefaultCoders {
-			row.DefaultCoderRows = append(row.DefaultCoderRows, newTeamDefaultCoder{Alias: alias, Number: index + 1})
-		}
 		for _, launcher := range repository.LauncherPreference {
 			if launcher != launch.LauncherCommands {
 				row.Launchers = append(row.Launchers, launcher)
@@ -616,17 +606,6 @@ func newTeam(repositories []TeamRepository, roster []RosterSession) NewTeamView 
 	return view
 }
 
-func newTeamRepositoryByName(repositories []TeamRepository, name string) (TeamRepository, bool) {
-	for _, repo := range repositories {
-		if repo.Name == name {
-			return repo, true
-		}
-	}
-	return TeamRepository{}, false
-}
-
-func newTeamViewPage(_ *pageData, m Model) any { return newTeam(m.Config.TeamRoots, m.Roster) }
-
 func newTeamFields(m Model) map[string]any {
 	return map[string]any{"newteam": newTeam(m.Config.TeamRoots, m.Roster)}
 }
@@ -673,5 +652,5 @@ func writeNewTeam(b *strings.Builder, m Model) {
 	} else if view.CoordinatorCount == 0 {
 		b.WriteString("No coordinator is published; the lead brief has no upward relay command.\n")
 	}
-	b.WriteString("Check and start validates the selected choices and prepares the team. Start this team applies the confirmed setup and launch. Worktrees are per coder.\n")
+	b.WriteString("amq team new in the repository previews the team, then starts it. Worktrees are per coder.\n")
 }

@@ -1,7 +1,6 @@
 package board
 
 import (
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -13,20 +12,7 @@ func TestAwayControlsSubmitOwnerActions(t *testing.T) {
 	if err != nil {
 		t.Fatal("Node.js is required to exercise the away control")
 	}
-	raw, err := os.ReadFile("web/page.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	source := string(raw)
-	start := strings.Index(source, "  var inbox =")
-	if start < 0 {
-		t.Fatal("away script start not found")
-	}
-	end := strings.Index(source[start:], "\n    var auditChoices")
-	if end < 0 {
-		t.Fatal("away script end not found")
-	}
-	block := source[start:start+end] + "\n    globalThis.restoreAway = restoreAwayControls;\n  }\n"
+	block := pageScriptBlock(t, "  function start(page) {", "\n    var auditChoices") + "\n    globalThis.restoreAway = restoreAwayControls;\n  }\n  start({token(){return \"token\";}, say(){}, fresh(){return true;}});\n"
 	harness := `
 const vm = require("vm");
 const requests = [];
@@ -38,7 +24,7 @@ const inbox = {dataset:{writeToken:"token"}, querySelector(selector){
   return {"[data-away-start]":startButton, "[data-away-return]":returnButton,
     "[data-away-start-at]":startField, "[data-away-until]":untilField}[selector] || null;
 }, querySelectorAll(){return [result];}};
-const context = {writeToken:"token", confirmedAt:Date.now(), freshnessWindow:60, say(){},
+const context = {
   document:{getElementById(id){return id === "inbox" ? inbox : null;}},
   window:{location:{reload(){context.reloads++;}}}, reloads:0,
   async fetch(url, init){requests.push({url, init});return {ok:true, json:async()=>({ok:true})};}};

@@ -55,6 +55,7 @@ func TestServeReloadErrorUsesFixedPublicReason(t *testing.T) {
 	if !strings.Contains(privateLogs.String(), private) {
 		t.Fatalf("private snapshot reload log lost the raw path: %q", privateLogs.String())
 	}
+	// The JSON faces keep the released reason; the page never shows it.
 	const want = "Published snapshot could not be reloaded"
 	modelJSON, err := json.Marshal(model)
 	if err != nil {
@@ -71,6 +72,14 @@ func TestServeReloadErrorUsesFixedPublicReason(t *testing.T) {
 	}
 	if !bytes.Contains(modelJSON, []byte(want)) || !bytes.Contains(paneJSON, []byte(want)) {
 		t.Fatalf("fixed reload reason missing from public faces: %s", modelJSON)
+	}
+	var page strings.Builder
+	if err := board.WriteHTML(&page, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	row := `<th scope="row" class="status-team">Board snapshot</th><td><span class="health-state bad">failed</span>`
+	if strings.Contains(page.String(), want) || !strings.Contains(page.String(), row) {
+		t.Errorf("the page shows the JSON reload reason, or Health does not show the board snapshot as failed")
 	}
 }
 
@@ -306,8 +315,8 @@ func TestServeCachedOwnerInstructionsFollowQuietState(t *testing.T) {
 		page := httptest.NewRecorder()
 		h.ServeHTTP(page, httptest.NewRequest("GET", "http://host/token/", nil))
 		body := page.Body.String()
-		if wantRead && !strings.Contains(body, "1 owner message not recorded") ||
-			!wantRead && !strings.Contains(body, "Owner messages not recorded: not read") {
+		if wantRead && !strings.Contains(body, "1 message you typed to your agents is not tracked as an instruction yet.") ||
+			!wantRead && !strings.Contains(body, `<p class="read-error">Your one-time instructions could not be read. The rest of the board still works.</p>`) {
 			t.Fatalf("cached unrecorded summary does not follow read=%v", wantRead)
 		}
 		if overlayMustChange && model.OverlayRevision == lastOverlay {

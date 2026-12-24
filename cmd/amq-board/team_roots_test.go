@@ -390,6 +390,158 @@ func TestTeamRootsAddMigratesRetiredPagesOnce(t *testing.T) {
 			t.Fatalf("warnings = %v, want only the landing_view refusal", warnings)
 		}
 	})
+
+	// Roots add maps retired IDs and nothing else: pages entries with no HTML
+	// page, such as flow and next, stay in the owner's file, and the reader
+	// keeps dropping them with its one warning.
+	t.Run("pages entries with no HTML page stay in the file", func(t *testing.T) {
+		home, repo := teamRootsFixture(t)
+		dir := filepath.Join(home, ".amq")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, board.ConfigFile)
+		if err := os.WriteFile(path, []byte(`{"pages":["flow","next","decisions","inbox"],"landing_view":"inbox"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, stdout, stderr := runTeamRootsCommand(t, validTeamRootsArgs(repo)...)
+		if code != 0 || stderr != "" || !strings.Contains(stdout, "Updated retired page IDs in "+path+".") {
+			t.Fatalf("roots add exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(data, &fields); err != nil {
+			t.Fatal(err)
+		}
+		want := `{"landing_view":"inbox","pages":["flow","next","inbox"],"team":` + string(fields["team"]) + "}\n"
+		if len(fields) != 3 || string(data) != want {
+			t.Fatalf("file after roots add:\n%s\nwant:\n%s", data, want)
+		}
+		if _, warnings := board.LoadConfig(path, ""); len(warnings) != 1 || !strings.Contains(warnings[0], "flow, next have no HTML page; dropped") {
+			t.Fatalf("warnings after roots add = %v", warnings)
+		}
+	})
+
+	// projects, roadmap and history map to flow, which has no HTML page. The
+	// reader dropped the entry before the migration and drops it after, so
+	// roots add still adds the root.
+	for _, retired := range []string{"projects", "roadmap", "history"} {
+		t.Run("already dropped "+retired+" is not a new warning", func(t *testing.T) {
+			home, repo := teamRootsFixture(t)
+			dir := filepath.Join(home, ".amq")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, board.ConfigFile)
+			if err := os.WriteFile(path, []byte(`{"pages":["inbox","`+retired+`"]}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			code, stdout, stderr := runTeamRootsCommand(t, validTeamRootsArgs(repo)...)
+			if code != 0 || stderr != "" || !strings.Contains(stdout, "Updated retired page IDs in "+path+".") {
+				t.Fatalf("roots add exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+			}
+			cfg, warnings := board.LoadConfig(path, "")
+			if len(cfg.Board.TeamRoots) != 1 || len(warnings) != 1 || !strings.Contains(warnings[0], `key "pages": flow have no HTML page; dropped`) {
+				t.Fatalf("after roots add: roots=%+v warnings=%v", cfg.Board.TeamRoots, warnings)
+			}
+		})
+	}
+
+	// projects and roadmap both map to flow. The file keeps one flow entry,
+	// and the reader's one warning about it is not new, so the root is added.
+	t.Run("two retired IDs that collapse into one", func(t *testing.T) {
+		home, repo := teamRootsFixture(t)
+		dir := filepath.Join(home, ".amq")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, board.ConfigFile)
+		if err := os.WriteFile(path, []byte(`{"pages":["projects","roadmap","inbox"]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, stdout, stderr := runTeamRootsCommand(t, validTeamRootsArgs(repo)...)
+		if code != 0 || stderr != "" || !strings.Contains(stdout, "Updated retired page IDs in "+path+".") {
+			t.Fatalf("roots add exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(data, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if string(fields["pages"]) != `["flow","inbox"]` {
+			t.Fatalf("pages after roots add = %s, want one flow entry", fields["pages"])
+		}
+		cfg, warnings := board.LoadConfig(path, "")
+		if len(cfg.Board.TeamRoots) != 1 || len(warnings) != 1 || !strings.Contains(warnings[0], `key "pages": flow have no HTML page; dropped`) {
+			t.Fatalf("after roots add: roots=%+v warnings=%v", cfg.Board.TeamRoots, warnings)
+		}
+	})
+
+	// The reader refuses a pages list that repeats a view. The migration
+	// leaves it as written, so it does not become an accepted list.
+	t.Run("a refused pages list stays as written", func(t *testing.T) {
+		home, repo := teamRootsFixture(t)
+		dir := filepath.Join(home, ".amq")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, board.ConfigFile)
+		if err := os.WriteFile(path, []byte(`{"pages":["inbox","inbox","home"]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, stdout, stderr := runTeamRootsCommand(t, validTeamRootsArgs(repo)...)
+		if code != 0 || stderr != "" || strings.Contains(stdout, "retired page IDs") {
+			t.Fatalf("roots add exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(data, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if string(fields["pages"]) != `["inbox","inbox","home"]` {
+			t.Fatalf("pages after roots add = %s, want the list as written", fields["pages"])
+		}
+		cfg, warnings := board.LoadConfig(path, "")
+		if len(cfg.Board.TeamRoots) != 1 || len(warnings) != 1 || !strings.Contains(warnings[0], `repeats view "inbox"`) {
+			t.Fatalf("after roots add: roots=%+v warnings=%v", cfg.Board.TeamRoots, warnings)
+		}
+	})
+}
+
+// Roots add refuses a warning that the reader gives only for the new file.
+// Every root it writes passes the reader's own root check first, and the page
+// ID migration adds no warning, so this row builds the new warning in the
+// file: a title the reader ignores. A warning the old file already had, even
+// in its migrated words, is not new.
+func TestTeamRootsAddCountsOnlyNewWarnings(t *testing.T) {
+	dir := t.TempDir()
+	path, temp := filepath.Join(dir, board.ConfigFile), filepath.Join(dir, ".board.json.tmp")
+	original := []byte(`{"pages":["projects","inbox"]}`)
+	migrated, changed, err := board.MigrateRetiredPageConfigJSON(original)
+	if err != nil || !changed {
+		t.Fatalf("migrate: %s %v %v", migrated, changed, err)
+	}
+	before := board.ConfigWarnings(path, migrated)
+	if len(before) != 1 {
+		t.Fatalf("old file warnings = %v, want the dropped flow entry", before)
+	}
+	candidate := []byte(`{"pages":["flow","inbox"],"title":""}`)
+	extra := newTeamRootsWarnings(before, board.ConfigWarnings(temp, candidate), temp, path)
+	if len(extra) != 1 || !strings.Contains(extra[0], path+`: key "title"`) {
+		t.Fatalf("new warnings = %v, want only the title warning, named by the config path", extra)
+	}
+	if extra := newTeamRootsWarnings(before, board.ConfigWarnings(temp, migrated), temp, path); len(extra) != 0 {
+		t.Fatalf("an old warning counted as new: %v", extra)
+	}
 }
 
 func TestTeamRootsAddKeepsOtherRootBytes(t *testing.T) {

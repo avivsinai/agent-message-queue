@@ -3,6 +3,7 @@ package board
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -203,11 +204,11 @@ func statusProblemSummary(v StatusView) (string, string) {
 func statusMissingDetail(code string) string {
 	switch code {
 	case statusMissingTeamRoles:
-		return "Declared team lead and coder roles are not in this publication."
+		return "This snapshot does not say which agents are team leads or coders."
 	case statusMissingLocalFacts:
-		return "Local runtime services are not published board records."
+		return "Programs that run on this Mac are not part of the board snapshot."
 	case statusMissingAskLink:
-		return "A human ask has no retained opener ID for a per-team link."
+		return "A question to you does not link to the team page of the agent that asked it."
 	default:
 		return code
 	}
@@ -215,10 +216,17 @@ func statusMissingDetail(code string) string {
 
 type statusSource struct {
 	Name, Detail, State string
-	Scope, Gap, Age     string
-	ReadDetail          string
-	Alert, Partial      bool
-	Muted               bool
+	Gap, Age            string
+	// Note is the source row's plain words. The reader's own words, such as
+	// an error, a tool name or a path, stay in the text and JSON faces: Gap
+	// only picks the state words.
+	Note           string
+	Alert, Partial bool
+	Muted          bool
+	// Steps are the owner steps the board detects for this source, such as
+	// binding a Claude task list. A command step is copied, never shown.
+	Steps       []ownerStep
+	NothingToDo bool
 }
 
 type statusTurn struct {
@@ -248,6 +256,61 @@ type statusPage struct {
 	SourcesTotal   int
 	ProblemCount   int
 	Limits         []pageCostLimit
+	// Mailboxes are the page's mailbox rows: messages AMQ set aside and
+	// mailbox names AMQ does not accept. The text and JSON faces keep
+	// their own words.
+	Mailboxes []statusMailbox
+}
+
+// statusMailbox is one mailbox row on Health. Action is a read-only
+// command the board cannot run itself: copied, never shown.
+type statusMailbox struct {
+	Name, Detail, State string
+	Action              *Action
+}
+
+// statusMailboxes lists each agent mailbox that holds set-aside messages or
+// has a name AMQ does not accept, in roster order.
+func statusMailboxes(m Model) []statusMailbox {
+	var out []statusMailbox
+	for _, group := range m.Roster {
+		for _, agent := range append(append([]RosterAgent{}, group.Agents...), group.Quiet...) {
+			if agent.Human {
+				continue
+			}
+			handle, session := clean(agent.Handle), clean(sessionLabel(agent.Session))
+			if !agent.ValidHandle {
+				out = append(out, statusMailbox{
+					Name:   "Unusable mailbox: " + handle,
+					Detail: "AMQ does not accept this mailbox name in " + session + ", so no message reaches it.",
+					State:  "unusable",
+				})
+				continue
+			}
+			if agent.DLQCount == 0 {
+				continue
+			}
+			row := statusMailbox{
+				Name:   "Messages set aside: " + handle,
+				Detail: pluralize(agent.DLQCount, "message") + " to " + handle + " in " + session + " could not be read, so AMQ set them aside.",
+				State:  "set aside",
+			}
+			if action, ok := dlqList(m.BaseRoot, agent.Session, agent.Handle); ok {
+				row.Detail += " To see them, run the command in the project folder."
+				row.Action = &action
+			}
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
+// dlqList builds the read-only list of one mailbox's set-aside messages.
+func dlqList(baseRoot, session, handle string) (Action, bool) {
+	if !filepath.IsAbs(baseRoot) || hasControl(baseRoot) || !validHandle(handle) || session != "" && !validHandle(session) {
+		return Action{}, false
+	}
+	return newProjectAction(filepath.Join(baseRoot, session), session, handle, "list set-aside messages", "amq", "dlq", "list", "--me", handle), true
 }
 
 func hasEnabledSources(sources []SourceView) bool {
@@ -276,15 +339,15 @@ func statusViewPage(page *pageData, m Model) any {
 		p.Missing = append(p.Missing, statusMissingFact{Code: code, Detail: statusMissingDetail(code)})
 	}
 	if v.Unavailable != "" {
-		p.Empty = v.Unavailable
+		p.Empty = pageProblemsNote(v.Unavailable)
 	} else if len(v.Problems) > 0 {
 		p.Empty = ""
 	} else if v.CoverageIncomplete && !hasEnabledSources(v.Coverage) {
-		p.Empty = "No sources enabled; coverage is incomplete."
+		p.Empty = "No problems found. No source is turned on, so the board checked nothing."
 	} else if v.CoverageIncomplete {
-		p.Empty = "No check rule fired; coverage is incomplete."
+		p.Empty = "No problems found. The board could not read every source, so it can miss a problem."
 	} else {
-		p.Empty = "No check rule fired for this publication."
+		p.Empty = "No problems found."
 	}
 	byRow := map[string]pageProblem{}
 	for _, problem := range v.Problems {
@@ -297,8 +360,9 @@ func statusViewPage(page *pageData, m Model) any {
 		to    *[]pageProblem
 	}{{visible, &p.Problems}, {hidden, &p.More}} {
 		for _, item := range rows.items {
-			key := item.Name + "\x00" + item.State + "\x00" + item.Detail
-			*rows.to = append(*rows.to, byRow[key])
+			row := byRow[item.Name+"\x00"+item.State+"\x00"+item.Detail]
+			row.TeamsLink = row.SeatID != "" && page != nil && page.HasView("teams")
+			*rows.to = append(*rows.to, row)
 		}
 	}
 	if !m.PublishedAt.IsZero() {
@@ -307,16 +371,17 @@ func statusViewPage(page *pageData, m Model) any {
 			p.Age = "board " + windowForPeople(age) + " old"
 		}
 	}
-	boardDetail := "published " + m.PublishedAt.UTC().Format(time.RFC3339)
-	if !m.ConfirmedAt.IsZero() {
-		boardDetail += "; confirmed " + m.ConfirmedAt.UTC().Format(time.RFC3339)
+	// Readable ages only. The version is in Snapshot details, not here.
+	boardDetail := "Publish time not known"
+	if !m.PublishedAt.IsZero() {
+		boardDetail = "Published " + age(m.GeneratedAt.Sub(m.PublishedAt)) + " ago"
+		if !m.ConfirmedAt.IsZero() {
+			boardDetail += ", last checked " + age(m.GeneratedAt.Sub(m.ConfirmedAt)) + " ago"
+		}
 	}
-	p.Board = statusSource{Name: "AMQ board", Detail: boardDetail, State: "fresh"}
-	if m.Version != "" {
-		p.Board.Name += " " + clean(m.Version)
-	}
+	p.Board = statusSource{Name: "AMQ board", Detail: boardDetail, State: "up to date"}
 	if m.Stale || v.Unavailable != "" {
-		p.Board.State, p.Board.Alert = "STALE", true
+		p.Board.State, p.Board.Alert = "out of date", true
 	}
 	live := 0
 	for _, st := range m.Stations {
@@ -324,9 +389,9 @@ func statusViewPage(page *pageData, m Model) any {
 			live++
 		}
 	}
-	p.Wake = statusSource{Name: "AMQ wake", Detail: "seats a new message wakes"}
+	p.Wake = statusSource{Name: "AMQ wake", Detail: "Agents that wake up when a message arrives"}
 	if len(m.Stations) == 0 {
-		p.Wake.State = "no recent seats"
+		p.Wake.State = "no recent agents"
 	} else {
 		p.Wake.State = fmt.Sprintf("%d of %d live", live, len(m.Stations))
 		p.Wake.Partial = live < len(m.Stations)
@@ -338,27 +403,12 @@ func statusViewPage(page *pageData, m Model) any {
 		if src.Status == StatusOK && !src.Partial && !src.ReadFailed {
 			p.SourcesFull++
 		}
-		state := clean(string(src.Status))
-		if src.ReadFailed {
-			state = "read failed"
-		}
-		if src.Partial {
-			state += ", partial"
-		}
 		absentTool := statusAbsentTool(src)
-		if absentTool {
-			state = "not present"
-		}
+		alert := !absentTool && (src.Status == StatusDegraded || src.Status == StatusUnavailable || src.ReadFailed)
+		sourceWords := sourceGap(src)
 		gap := ""
 		if sourceReadIncomplete(src, m.Config, m.GeneratedAt) {
-			gap = clean(sourceGap(src).Gap)
-		}
-		readDetail := ""
-		if src.Status == StatusDegraded || src.Status == StatusUnavailable || src.ReadFailed {
-			readDetail = clean(src.Detail)
-			if readDetail == "" && !src.Partial {
-				readDetail = clean(sourceGap(src).Gap)
-			}
+			gap = sourceWords
 		}
 		unbound := 0
 		for _, part := range strings.Split(src.Coverage.Detail, "; ") {
@@ -366,52 +416,67 @@ func statusViewPage(page *pageData, m Model) any {
 				unbound++
 			}
 		}
+		unboundNote := ""
 		if src.Partial && unbound > 0 {
-			readDetail = clean(src.Coverage.Detail)
-			word := "task lists"
+			// The count is the board's own words, so the row shows it.
+			gap, unboundNote = "", strconv.Itoa(unbound)+" Claude task lists are not linked to this project"
 			if unbound == 1 {
-				word = "task list"
+				unboundNote = "1 Claude task list is not linked to this project"
 			}
-			gap = strconv.Itoa(unbound) + " unbound native " + word
 		}
 		sourceAge := ""
 		if !src.ObservedAt.IsZero() {
 			sourceAge = age(m.GeneratedAt.Sub(src.ObservedAt))
 		}
-		detail := statusSourceDetail(src, m.Config, m.GeneratedAt)
-		if src.Partial || detail == readDetail {
-			detail = ""
+		row := statusSource{
+			Name: sourceDisplayName(src.Name),
+			Gap:  gap, Age: sourceAge,
+			Alert: alert, Partial: src.Partial, Muted: src.Status == StatusDisabled || absentTool,
 		}
-		p.Sources = append(p.Sources, statusSource{
-			Name: sourceDisplayName(src.Name), Detail: detail,
-			Scope: clean(src.Coverage.Scope), Gap: gap, Age: sourceAge, ReadDetail: readDetail,
-			State: state, Alert: !absentTool && (src.Status == StatusDegraded || src.Status == StatusUnavailable || src.ReadFailed), Partial: src.Partial, Muted: src.Status == StatusDisabled || absentTool,
-		})
+		row.State, row.Note = statusSourceWords(row, src.Status == StatusDisabled, absentTool, unboundNote)
+		var noStep bool
+		row.Steps, noStep = ownerSteps(src)
+		// A partly read source with no owner step says so in plain words.
+		row.NothingToDo = noStep && src.Partial
+		p.Sources = append(p.Sources, row)
 	}
 	p.Releases = v.Unreleased
-	p.BoardPublisher = v.BoardPublisher
+	if current, latest := statusBoardRelease(m); latest != "" {
+		p.BoardPublisher = fmt.Sprintf("This board runs version %s. AMQ %s is out.", current, strings.TrimPrefix(latest, "v"))
+	}
 	if m.Usage != nil {
 		p.Limits = accountLimitPages(m.Usage, m.GeneratedAt)
 	}
+	p.Mailboxes = statusMailboxes(m)
 	return p
 }
 
 func statusBoardPublisher(m Model) string {
-	current, ok := semver.Parse(m.Version)
-	if !ok || len(current.Prerelease) != 0 {
+	current, latest := statusBoardRelease(m)
+	if latest == "" {
 		return ""
+	}
+	return fmt.Sprintf("board publisher v%s; latest AMQ release %s", current, latest)
+}
+
+// statusBoardRelease returns the board's version without a "v" and a newer
+// AMQ release, or "" when the board is current or its version is unknown.
+func statusBoardRelease(m Model) (current, latest string) {
+	version, ok := semver.Parse(m.Version)
+	if !ok || len(version.Prerelease) != 0 {
+		return "", ""
 	}
 	for _, pr := range radarPRs(m) {
 		if pr.repo != "avivsinai/agent-message-queue" || pr.release == "" || pr.releaseAt.IsZero() {
 			continue
 		}
-		latest, ok := semver.Parse(pr.release)
-		if !ok || len(latest.Prerelease) != 0 || semver.CompareCore(current, latest) >= 0 {
+		release, ok := semver.Parse(pr.release)
+		if !ok || len(release.Prerelease) != 0 || semver.CompareCore(version, release) >= 0 {
 			continue
 		}
-		return fmt.Sprintf("board publisher v%s; latest AMQ release %s", strings.TrimPrefix(strings.TrimSpace(m.Version), "v"), pr.release)
+		return strings.TrimPrefix(strings.TrimSpace(m.Version), "v"), pr.release
 	}
-	return ""
+	return "", ""
 }
 
 func statusTurnRows(u *UsageView, now time.Time) []statusTurn {
@@ -476,23 +541,26 @@ func statusTurnRows(u *UsageView, now time.Time) []statusTurn {
 	return rows
 }
 
-func statusSourceDetail(src SourceView, cfg Config, now time.Time) string {
-	if src.Status == StatusDisabled {
-		return "disabled by configuration"
+// statusSourceWords says in plain words how much of a source the board read:
+// a short state and the row's note, from the same case so they agree. A
+// reader's own words, such as "bd not on PATH", stay in Read details.
+func statusSourceWords(row statusSource, disabled, absentTool bool, unbound string) (state, note string) {
+	switch {
+	case unbound != "":
+		return "partly read", "The board read part of this source: " + unbound + "."
+	case disabled:
+		return "off", "Turned off in the board settings."
+	case absentTool:
+		return "not set up", "Not set up on this Mac. Nothing failed."
+	case row.Alert:
+		return "failed", "The board could not read this source."
+	case row.Partial:
+		return "partly read", "The board read part of this source."
+	case row.Gap != "":
+		return "partly read", "The board did not read every record."
+	default:
+		return "OK", "Read in full."
 	}
-	if statusAbsentTool(src) {
-		return "the optional tool's home is not present; no read failure"
-	}
-	var parts []string
-	if sourceReadIncomplete(src, cfg, now) {
-		if detail := clean(sourceGap(src).Gap); detail != "" {
-			parts = append(parts, detail)
-		}
-	}
-	if len(parts) == 0 {
-		return "read in full"
-	}
-	return strings.Join(parts, "; ")
 }
 
 func statusSeatState(state StationState) string {
@@ -581,7 +649,7 @@ func writeStatus(b *strings.Builder, m Model) {
 			continue
 		}
 		if sourceReadIncomplete(src, m.Config, m.GeneratedAt) {
-			fmt.Fprintf(b, "Coverage %s: %s; %s\n", clean(src.Name), src.Status, clean(sourceGap(src).Gap))
+			fmt.Fprintf(b, "Coverage %s: %s; %s\n", clean(src.Name), src.Status, sourceGap(src))
 		}
 	}
 	if len(v.Coverage) == 0 {

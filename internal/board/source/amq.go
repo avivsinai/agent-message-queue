@@ -1131,9 +1131,14 @@ func toOwner(p participant) board.Owner {
 
 // CheckQuestionOpen uses the same reducer as a typed thread-open command.
 // Include the base and sibling sessions because a closing reply may live there.
+// The plan names the opener kind: a question, or a review request.
 func CheckQuestionOpen(ctx context.Context, env board.Env, base string, plan board.QuestionPlan) error {
-	unverified := errors.New("the question's current state could not be verified")
-	data, err := env.Run.Run(ctx, env.Dir, []string{"amq", "thread", "open", "--all-sessions", "--include-base", "--owed-by", reservedHuman, "--kind", "question", "--max-age", "0", "--json"})
+	kind, noun := plan.OpenerKind(), "question"
+	if plan.IsReview() {
+		noun = "review"
+	}
+	unverified := errors.New("the " + noun + "'s current state could not be verified")
+	data, err := env.Run.Run(ctx, env.Dir, []string{"amq", "thread", "open", "--all-sessions", "--include-base", "--owed-by", reservedHuman, "--kind", kind, "--max-age", "0", "--json"})
 	if err != nil {
 		return unverified
 	}
@@ -1170,7 +1175,7 @@ func CheckQuestionOpen(ctx context.Context, env board.Env, base string, plan boa
 		if o.Opener.ID != want.OpenerID {
 			continue
 		}
-		if o.Opener.Kind != "question" || o.OwedBy.Handle != reservedHuman || o.OwedBy.Session != want.OwnerSession ||
+		if o.Opener.Kind != kind || o.OwedBy.Handle != reservedHuman || o.OwedBy.Session != want.OwnerSession ||
 			o.OwedByKind != "human" || o.OwedBy.Project != "" || o.Thread != want.Thread || o.ReplyDestination == nil || board.Destination(*o.ReplyDestination) != *want.Destination {
 			return unverified
 		}
@@ -1186,7 +1191,7 @@ func CheckQuestionOpen(ctx context.Context, env board.Env, base string, plan boa
 	}
 	for _, outcome := range c.Outcomes {
 		if count == 0 && outcome.OpenerID == want.OpenerID && outcome.OwedBy.Handle == reservedHuman && outcome.OwedBy.Session == want.OwnerSession && outcome.State == "closed" {
-			return errors.New("this question was already answered")
+			return errors.New("this " + noun + " was already answered")
 		}
 	}
 	return unverified

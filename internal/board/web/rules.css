@@ -1,0 +1,42 @@
+/* Rules page: class names start with the page id, values use the shared variables */
+/* Standing rules, one-time instructions and tool permissions are cards, as
+   the reference standing orders, under one search box and one Active and
+   All chip row; the explainers are quiet notes. */
+.rules-explain { margin: 0 0 12px; }
+.rules-explain > summary { min-height: 0; padding: 2px 0; color: var(--muted); font-size: 14px; }
+.rules-explain > summary:hover { color: var(--ink); }
+.rules-explain > p { margin: 6px 0 0; color: var(--body); }
+.rules-example { font: 17px/1.4 var(--serif); color: var(--ink); overflow-wrap: anywhere; }
+.rules-add { display: grid; gap: 0; margin: 8px 0 0; }
+.rules-add > .field:first-child { margin-top: 0; }
+.rules-audience { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 0 12px; }
+.rules-overdue { color: var(--danger); font-weight: 600; }
+.rules-title { margin: 6px 0 0; color: var(--ink); font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.rules-line { margin: 4px 0 0; overflow-wrap: anywhere; }
+[data-owner-instructions] > .rules-line { margin: 0 0 12px; }
+.rules-status { margin: 8px 0 0; color: var(--body); font-size: 14px; overflow-wrap: anywhere; }
+.rules-status:empty { display: none; }
+.rules-actions { align-items: flex-start; }
+.rules-actions > form { display: contents; }
+/* A card's buttons share one row; their results follow under it, and an
+   empty result takes no room. */
+.rules-actions > form > :not(button) { flex-basis: 100%; order: 1; }
+[data-owner-instructions] .dispatch-result:empty { display: none; }
+/* New standing rule and Change are buttons that open their form. */
+:is(.rules-new, .rules-change) > summary.btn { display: inline-flex; align-items: center; width: auto; }
+:is(.rules-new, .rules-change) > summary.btn:hover { text-decoration: none; }
+:is(.rules-new, .rules-change)[open] > summary.btn { border-color: var(--ink); }
+.rules-new { margin: 4px 0 12px; }
+.rules-change[open] { flex-basis: 100%; }
+.rules-change-form { margin-top: 4px; }
+.rules-words { margin-top: 6px; }
+.rules-words > summary { min-height: 0; padding: 4px 0; color: var(--muted); font-size: 14px; }
+.rules-words pre { margin: 6px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--ground); font: inherit; font-size: 14px; }
+.rules-accept { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.rules-accept > :is(.dispatch-result, .check-thread) { flex-basis: 100%; }
+.rules-promise { margin: 8px 0 0; padding: 8px 0 0; border-top: 1px solid var(--row-line); }
+.rules-promise > p { margin: 0; }
+.rules-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; font-size: 13px; }
+.rules-state.is-rule { border-color: var(--good); color: var(--good); }
+.rules-state.is-blocked { border-color: var(--danger-line); color: var(--danger); }
+.rules-foot { margin-top: 20px; }

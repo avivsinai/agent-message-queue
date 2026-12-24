@@ -150,14 +150,15 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 	historyFields := view.JSONFields(m)
 	if historyFields["instructions_truncated"] != 2 || historyFields["instruction_history_unread"] != true ||
 		!strings.Contains(text.String(), "2 omitted") || !strings.Contains(text.String(), "Deviation history not read") ||
-		!strings.Contains(html.String(), "2 omitted") || !strings.Contains(html.String(), "Deviation history not read") {
+		!strings.Contains(html.String(), "2 older changes are not shown.") ||
+		!strings.Contains(html.String(), `<p class="read-error">The board could not check for messages you typed that are not tracked yet. Older changes to these instructions are too large to read, so some may be missing.</p>`) {
 		t.Fatalf("history signals fields=%#v text=%q html=%q", historyFields, text.String(), html.String())
 	}
 	if !strings.Contains(html.String(), "Evidence is attached.") {
 		t.Fatal("resolution reason is not shown in HTML")
 	}
 	if strings.Count(html.String(), `data-dispatch-form="instruction.accept"`) != 1 ||
-		!strings.Contains(html.String(), "Deviation accepted: accept-deviated-1") || !strings.Contains(text.String(), "deviation accepted: accept-deviated-1") ||
+		!strings.Contains(html.String(), "You accepted the other way.") || strings.Contains(html.String(), ">accept-deviated-1") || !strings.Contains(text.String(), "deviation accepted: accept-deviated-1") ||
 		!strings.Contains(html.String(), "amq instruction accept deviated-1 --expected resolve-deviated-1 --me user --json") ||
 		!strings.Contains(text.String(), "amq env --me user --shell sh") || !strings.Contains(text.String(), "Owner instructions (8 open or deviated)") {
 		t.Fatalf("deviation acceptance controls or accepted state are missing: text=%s", text.String())
@@ -173,7 +174,7 @@ func TestOwnerInstructionViewShowsLifecycleAndExactWords(t *testing.T) {
 	if strings.Contains(html.String(), "evil<script>") {
 		t.Fatal("HTML contains an unescaped hostile script element")
 	}
-	if strings.Count(html.String(), "Overdue clock") != 1 || strings.Count(text.String(), "overdue clock:") != 1 {
+	if strings.Count(html.String(), "It is overdue ") != 1 || strings.Count(text.String(), "overdue clock:") != 1 {
 		t.Fatal("standing order shows an overdue clock line")
 	}
 	if strings.Contains(html.String(), `<button type="submit"`) && strings.Contains(html.String(), "Accept this deviation") {
@@ -242,7 +243,8 @@ func TestOwnerInstructionViewShowsSourceSeatAndPromoter(t *testing.T) {
 	if strings.Contains(text.String(), "author=") || strings.Contains(string(fields), "author") {
 		t.Fatalf("source seat was mislabeled as author: %s %s", text.String(), fields)
 	}
-	if !strings.Contains(html.String(), "Typed in: lead") || !strings.Contains(html.String(), "Promoted by: user") {
+	// The page names the owner "you" in plain words, never "Promoted by: user".
+	if !strings.Contains(html.String(), "Typed into lead.") || !strings.Contains(html.String(), "Recorded by you.") || strings.Contains(html.String(), "Promoted by") {
 		t.Fatalf("HTML source seat/promoter = %s", html.String())
 	}
 }
@@ -269,14 +271,20 @@ func TestOwnerInstructionViewReportsAnOptionalReadFailure(t *testing.T) {
 	}
 	var text strings.Builder
 	view.text(&text, m)
-	var html strings.Builder
-	if err := writePage(&html, m, buildPage(m, ""), viewsForConfig(Config{}), pageTemplate()); err != nil {
-		t.Fatal(err)
+	if !strings.Contains(text.String(), "Owner instructions not read") ||
+		!strings.Contains(text.String(), "Owner messages not recorded: not read; base root only.") {
+		t.Errorf("text does not report both optional read failures: %s", text.String())
 	}
-	for name, output := range map[string]string{"text": text.String(), "html": html.String()} {
-		if !strings.Contains(output, "Owner instructions not read") ||
-			!strings.Contains(output, "Owner messages not recorded: not read; base root only.") {
-			t.Errorf("%s does not report both optional read failures", name)
+	// Rules says one failed read once, in one red line in plain words, never
+	// twice in grey lines like "not recorded: not read; base root only".
+	rules := rulesSection(t, m)
+	if strings.Count(rules, `class="read-error"`) != 1 ||
+		!strings.Contains(rules, `<p class="read-error">Your one-time instructions could not be read. The rest of the board still works.</p>`) {
+		t.Errorf("Rules does not report the failed read as one red line:\n%s", rules)
+	}
+	for _, jargon := range []string{"not recorded", "not read", "base root", "Owner instructions"} {
+		if strings.Contains(rules, jargon) {
+			t.Errorf("Rules shows %q", jargon)
 		}
 	}
 	m.InstructionsRead = true
@@ -286,6 +294,26 @@ func TestOwnerInstructionViewReportsAnOptionalReadFailure(t *testing.T) {
 	if strings.Contains(text.String(), "not read") || !strings.Contains(text.String(), "0 owner messages not recorded; base root only.") {
 		t.Fatalf("successful empty reads = %q", text.String())
 	}
+	// A successful read of nothing needs no line on the page.
+	if rules := rulesSection(t, m); strings.Contains(rules, "read-error") || strings.Contains(rules, "messages you typed") || strings.Contains(rules, "0 owner") {
+		t.Errorf("Rules reports a successful empty read:\n%s", rules)
+	}
+	// Each partial failure is one plain sentence in the same red line.
+	m.UnrecordedRead, m.InstructionHistoryUnread = false, true
+	if rules := rulesSection(t, m); strings.Count(rules, `class="read-error"`) != 1 ||
+		!strings.Contains(rules, `<p class="read-error">The board could not check for messages you typed that are not tracked yet. Older changes to these instructions are too large to read, so some may be missing.</p>`) {
+		t.Errorf("Rules partial read failures:\n%s", rules)
+	}
+}
+
+// rulesSection renders the page and cuts out the Rules view.
+func rulesSection(t *testing.T, m Model) string {
+	t.Helper()
+	var html strings.Builder
+	if err := writePage(&html, m, buildPage(m, ""), viewsForConfig(Config{}), pageTemplate()); err != nil {
+		t.Fatal(err)
+	}
+	return viewHTML(t, withoutEmbeddedAssets(html.String()), `<section class="view" id="rules"`)
 }
 
 func instructionOverdueForTest(t *testing.T, m Model, now time.Time) []Problem {
@@ -355,15 +383,12 @@ func TestOwnerInstructionViewSummarizesUnrecordedCaptures(t *testing.T) {
 	}
 	var text strings.Builder
 	view.text(&text, m)
-	var html strings.Builder
-	if err := writePage(&html, m, buildPage(m, ""), viewsForConfig(Config{}), pageTemplate()); err != nil {
-		t.Fatal(err)
+	if want := "2 owner messages not recorded; oldest 16m0s; base root only."; !strings.Contains(text.String(), want) {
+		t.Errorf("text omits %q: %s", want, text.String())
 	}
-	const want = "2 owner messages not recorded; oldest 16m0s; base root only."
-	for name, output := range map[string]string{"text": text.String(), "html": html.String()} {
-		if !strings.Contains(output, want) {
-			t.Errorf("%s omits %q: %s", name, want, output)
-		}
+	// Rules words the same count for the owner: no Go duration, no root.
+	if want := `<p class="note rules-line">2 messages you typed to your agents are not tracked as instructions yet. The oldest was typed 16 min ago.</p>`; !strings.Contains(rulesSection(t, m), want) {
+		t.Errorf("Rules omits %q", want)
 	}
 	for _, want := range []string{`"status":"read"`, `"count":2`, `"oldest_age_seconds":960`, `"scope":"base_root"`} {
 		if !strings.Contains(string(fields), want) {
@@ -378,6 +403,9 @@ func TestOwnerInstructionViewSummarizesUnrecordedCaptures(t *testing.T) {
 	view.text(&text, m)
 	if !strings.Contains(text.String(), "1 owner message not recorded; oldest 15m0s; base root only.") {
 		t.Fatalf("singular summary = %q", text.String())
+	}
+	if want := "1 message you typed to your agents is not tracked as an instruction yet. It was typed 15 min ago."; !strings.Contains(rulesSection(t, m), want) {
+		t.Errorf("Rules omits %q", want)
 	}
 }
 

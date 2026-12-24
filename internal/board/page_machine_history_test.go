@@ -247,16 +247,27 @@ func TestHistoryProjectDirUsesTheProjectBoundary(t *testing.T) {
 }
 
 func TestMachineHistoryUsesSharedDisclosureGlyph(t *testing.T) {
-	if strings.Contains(pageCSS, ".machine-summary::before") {
-		t.Fatal("machine summary overrides the shared disclosure glyph")
-	}
+	// Every Usage disclosure carries one class, and the one shared rule pair
+	// in page.css draws the marker of every disclosure toggle.
+	css := assetText(t, "page.css")
 	for _, selector := range []string{
-		"details:is(.machine-disclosure, .machine-projects, .machine-status-details) > summary::before",
-		"details:is(.machine-disclosure, .machine-projects, .machine-status-details)[open] > summary::before",
+		"details > summary:not(.btn)::before { content: \"\";",
+		"details[open] > summary:not(.btn)::before { transform: translateY(-3px) rotate(45deg); }",
 	} {
-		if !strings.Contains(pageCSS, selector) {
+		if !strings.Contains(css, selector) {
 			t.Errorf("usage disclosures do not share the marker state %q", selector)
 		}
+	}
+	model, _ := machineHistoryFixtureModel(t)
+	var page strings.Builder
+	if err := WriteHTML(&page, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := page.String()
+	if all, marked := strings.Count(html, "<details"), strings.Count(html, `<details class="usage-disclosure`); marked == 0 {
+		t.Fatal("the Usage page has no disclosure with the shared marker")
+	} else if usage := html[strings.Index(html, `id="usage"`):strings.Index(html, `id="usage-models"`)]; strings.Count(usage, "<details") != strings.Count(usage, `<details class="usage-disclosure`) {
+		t.Errorf("a Usage disclosure lacks the shared marker class: %d of %d on the page", marked, all)
 	}
 }
 

@@ -1,7 +1,6 @@
 package board
 
 import (
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -13,17 +12,7 @@ func TestGateDenyRequiresConfirmationAndReusesJournalID(t *testing.T) {
 	if err != nil {
 		t.Fatal("Node.js is required to exercise the tool-denial click handler")
 	}
-	raw, err := os.ReadFile("web/page.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	source := string(raw)
-	start := strings.Index(source, "  var inbox = document.getElementById(\"inbox\");")
-	end := strings.Index(source[start:], "\n  var liveNode =")
-	if start < 0 || end < 0 {
-		t.Fatal("tool-denial script block not found")
-	}
-	block := "var restoreReplacedInbox = function () {};\n" + source[start:start+end]
+	block := assetText(t, "inbox.js") + "\nwindow.amqInbox.start(page);\n"
 	harness := `
 const vm = require("vm");
 const requests = [], clicks = [];
@@ -39,10 +28,10 @@ const button = {dataset:{gateAction:"gate.deny"}, disabled:false, textContent:"D
 const inbox = {dataset:{writeToken:"t"}, querySelectorAll(){return [];}};
 const content = {addEventListener(name, fn){if(name === "click") clicks.push(fn);}, querySelectorAll(){return [row];}};
 let failed = true;
-const context = {writeToken:"t", confirmedAt:Date.now(), freshnessWindow:60, navigator:{onLine:true}, say(){},
-  validActionId(value){return value === id;}, newActionId(){return id;},
-  document:{getElementById(s){return s === "inbox" ? inbox : s === "content" ? content : null;}},
-  window:{setInterval(){}},
+const page = {token(){return "t";}, say(){}, fresh(){return true;}, validActionId(value){return value === id;}, newActionId(){return id;}};
+const context = {page, navigator:{onLine:true},
+  document:{addEventListener(){}, getElementById(s){return s === "inbox" ? inbox : s === "content" ? content : null;}},
+  window:{setInterval(){}, addEventListener(){}},
   async fetch(url, init){requests.push({url, init}); if(failed) return {status:500, ok:false, json:async()=>({})}; return {status:200, ok:true, json:async()=>({id:requestID})};}};
 context.globalThis = context;
 vm.createContext(context);

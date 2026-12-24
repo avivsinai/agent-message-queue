@@ -1,61 +1,65 @@
-{{define "machine-history-windows"}}{{if .Enabled}}<nav class="machine-window-choices" aria-label="History window">
-  {{range .Choices}}<a href="{{.Link}}" data-history-window="{{.Value}}"{{if .Selected}} aria-current="page"{{end}}>{{.Label}}</a>{{end}}
+{{define "machine-history-windows"}}{{if .Enabled}}<nav class="chips" aria-label="History window">
+  {{range .Choices}}<a class="chip{{if .Selected}} on{{end}}" href="{{.Link}}" data-history-window="{{.Value}}"{{if .Selected}} aria-current="page"{{end}}>{{.Label}}</a>{{end}}
 </nav>{{end}}{{end}}
-{{define "machine-money"}}<span class="machine-cost">{{with .Amount}}<span class="machine-cost-amount">{{.}}</span>{{end}}{{with .NoPrice}}<span class="machine-no-price-note">{{.}}</span>{{end}}{{with .Missing}}<span class="machine-cost-missing">{{.}}</span>{{end}}</span>{{end}}
-{{define "machine-history"}}{{if .Visible}}
-<section class="machine-history" aria-labelledby="machine-history-title">
-  <div class="machine-card">
-    <div class="machine-history-heading"><h2 id="machine-history-title">All usage on this machine</h2></div>
-    {{with .FullLabel}}<p class="machine-warning">{{.}}</p>{{end}}
-    <div class="machine-total-line">
-      <strong class="machine-total">{{.Total}}</strong>
-      {{with .Unpriced}}<span class="machine-no-price-note">{{.}}</span>{{end}}
-    </div>
-    {{if .ShowTotals}}<p class="machine-tokens">{{.Tokens}}</p>{{end}}
-    {{with .Prices}}<p class="machine-price-as-of">{{.}} {{$.CostBasis}} · not billed · {{$.WindowLabel}}.{{with $.Age}} {{.}}{{end}}</p>{{end}}
-    {{if .ShowTotals}}
-    <section class="machine-breakdown" aria-labelledby="machine-breakdown-title">
-      <h3 id="machine-breakdown-title">Teams and sessions</h3>
-      {{range .Teams}}<details class="machine-disclosure machine-team" id="history-team-{{.ID}}">
-        <summary class="machine-summary" aria-label="{{.Name}} {{.Meta}}. {{.SeatCount}}. Total {{.Cost.Amount}}{{with .Cost.NoPrice}} plus {{.}}{{end}}"><span class="machine-summary-name">{{.Name}}{{with .Meta}}<span class="machine-summary-meta">{{.}}</span>{{end}}</span>{{template "machine-money" .Cost}}</summary>
-        <div class="cost-table machine-seat-table-wrap"><table class="machine-seat-table">
+{{define "machine-money"}}<span class="usage-money">{{with .Amount}}<span class="usage-money-amount">{{.}}</span>{{end}}{{with .NoPrice}}<span class="usage-no-price">{{.}}</span>{{end}}{{with .Missing}}<span class="usage-money-missing">{{.}}</span>{{end}}</span>{{end}}
+{{define "usage-meter"}}<svg class="usage-meter{{if .State}} alert{{end}}" role="meter" aria-label="Remaining quota" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{.Value}}" aria-valuetext="{{.Label}}{{with .State}} · {{.}}{{end}}" viewBox="0 0 100 12" preserveAspectRatio="none"><rect width="{{.Value}}" height="12"></rect></svg>{{end}}
+{{define "usage-bar"}}{{if .}}<svg class="usage-track" aria-hidden="true" focusable="false"><rect class="usage-fill" width="{{if eq . "all"}}100%{{else}}{{.}}{{end}}" height="100%"></rect></svg>{{else}}<svg class="usage-track" aria-hidden="true" focusable="false"></svg>{{end}}{{end}}
+{{define "machine-history"}}{{if .Visible}}<div class="usage-machine" id="machine-history">
+  <h2 class="usage-h">All usage on this machine</h2>
+  {{with .FullLabel}}<p class="usage-limit-text alert">{{.}}</p>{{end}}
+  <div class="usage-total-line"><span class="usage-big">{{.Total}}</span>{{with .TotalText}}<span class="usage-total-text">{{.}}</span>{{end}}</div>
+  {{if or .ShowTotals .Age}}<p class="usage-tokens">{{if .ShowTotals}}{{.Tokens}} · {{.WindowLabel}}.{{end}}{{with .Prices}} {{.}}{{end}}{{with .Age}} {{.}}{{end}}</p>{{end}}
+</div>{{end}}{{end}}
+{{define "machine-history-note"}}{{with .Note}}<p class="note usage-history-note" data-state="{{$.Status}}">{{.}}</p>{{end}}{{end}}
+{{define "machine-history-groups"}}{{if .ShowTotals}}
+    <section aria-labelledby="machine-breakdown-title">
+      <h2 class="usage-h" id="machine-breakdown-title">Teams and sessions</h2>
+      {{range .Teams}}<details class="usage-disclosure" id="history-team-{{.ID}}">
+        <summary aria-label="{{.Name}} {{.Meta}}. {{.SeatCount}}. Total {{.Cost.Amount}}{{with .Cost.NoPrice}} plus {{.}}{{end}}"><span class="usage-row-label">{{.Name}}{{with .Meta}}<span class="usage-row-note">{{.}}</span>{{end}}</span>{{template "machine-money" .Cost}}</summary>
+        <div class="status-table-wrap"><table class="status-table usage-table">
           <caption class="sr-only">Seats in {{.Name}}. Subagent cost is included in the seat total.</caption>
-          <thead><tr><th scope="col">Seat</th><th scope="col">Role</th><th scope="col">Program</th><th scope="col" class="num">Cost</th><th scope="col" class="num">Subagent cost</th></tr></thead>
-          <tbody>{{range .Seats}}<tr data-team-seat-id="{{.ID}}"><th scope="row" data-label="Seat">{{.Handle}}</th><td data-label="Role">{{.Role}}</td><td data-label="Program">{{.Program}}</td><td class="num machine-price" data-label="Cost">{{template "machine-money" .Cost}}</td><td class="num machine-price" data-label="Subagent cost">{{template "machine-money" .Subagent}}</td></tr>{{end}}</tbody>
+          <thead><tr><th scope="col">Seat</th><th scope="col">Role</th><th scope="col">Program</th><th scope="col" class="usage-num">Cost</th><th scope="col" class="usage-num">Subagent cost</th></tr></thead>
+          <tbody>{{range .Seats}}<tr data-team-seat-id="{{.ID}}"><th scope="row">{{.Handle}}</th><td>{{.Role}}</td><td>{{.Program}}</td><td class="usage-num">{{template "machine-money" .Cost}}</td><td class="usage-num">{{template "machine-money" .Subagent}}</td></tr>{{end}}</tbody>
         </table></div>
       </details>{{end}}
-      {{if not .Teams}}<p class="machine-empty">No declared team seats.</p>{{end}}
-      <div class="machine-simple-row"><span>This project, not a team seat</span><strong>{{template "machine-money" .ProjectCost}}</strong></div>
-      <details class="machine-disclosure machine-other" id="history-other-machine">
-        <summary class="machine-summary"><span class="machine-summary-name">Other on this machine{{with .Other.Meta}}<span class="machine-summary-meta">{{.}}</span>{{end}}</span><strong class="machine-cost">{{.Other.Cost}}</strong></summary>
-        {{if .Other.Projects}}<div class="machine-folders">{{range .Other.Projects}}<div class="machine-folder" data-project-id="{{.ID}}"><div><strong class="machine-folder-name">{{.Name}}</strong><span class="machine-folder-tokens">{{.Tokens}}</span></div><strong class="machine-cost">{{.Cost}}</strong></div>{{end}}</div>
-        {{else}}<p class="machine-empty">No other projects.</p>{{end}}
+      {{if not .Teams}}<div class="usage-none">No declared team seats.</div>{{end}}
+      <div class="usage-line"><span>This project, not a team seat</span>{{template "machine-money" .ProjectCost}}</div>
+      <details class="usage-disclosure" id="history-other-machine">
+        <summary><span class="usage-row-label">Other on this machine{{with .Other.Meta}}<span class="usage-row-note">{{.}}</span>{{end}}</span><span class="usage-money">{{.Other.Cost}}</span></summary>
+        {{if .Other.Projects}}{{range .Other.Projects}}<div class="usage-line" data-project-id="{{.ID}}"><span class="usage-row-label">{{.Name}}<span class="usage-row-note">{{.Tokens}}</span></span><span class="usage-money">{{.Cost}}</span></div>{{end}}
+        {{else}}<div class="usage-none">No other projects.</div>{{end}}
       </details>
     </section>
-    <section class="machine-models-section" aria-labelledby="machine-models-title">
-      <h3 id="machine-models-title">By model</h3>
-      {{if .Models}}<div class="cost-table machine-model-table-wrap" tabindex="0" role="region" aria-label="Model usage"><table class="machine-model-table">
-        <thead><tr><th scope="col">Model</th><th scope="col" class="num">Tokens</th><th scope="col" class="num">Cost</th></tr></thead>
-        <tbody>{{range .Models}}<tr><th scope="row" data-label="Model">{{.Name}}{{if .NoPrice}} <span class="machine-price-kind">No price</span>{{end}}</th><td class="num machine-price" data-label="Tokens">{{.Tokens}}</td><td class="num machine-price" data-label="Cost">{{.Cost}}</td></tr>{{end}}</tbody>
-      </table></div>{{else}}<p class="machine-empty">No model usage in this window.</p>{{end}}
+    <section aria-labelledby="machine-models-title">
+      <h2 class="usage-h" id="machine-models-title">By model</h2>
+      {{if .Models}}<div class="status-table-wrap" tabindex="0" role="region" aria-label="Model usage"><table class="status-table usage-table">
+        <thead><tr><th scope="col">Model</th><th scope="col" class="usage-num">Tokens</th><th scope="col" class="usage-num">Cost</th></tr></thead>
+        <tbody>{{range .Models}}<tr><th scope="row">{{.Name}}{{if .NoPrice}} <span class="usage-price-kind">No price</span>{{end}}</th><td class="usage-num">{{.Tokens}}</td><td class="usage-num">{{.Cost}}</td></tr>{{end}}</tbody>
+      </table></div>{{else}}<div class="usage-none">No model usage in this window.</div>{{end}}
     </section>
-    {{end}}
-  </div>
-  {{with .Note}}<p class="machine-note" data-state="{{$.Status}}">{{.}}</p>{{end}}
-  {{if or .Source .PublicationAttempt}}<p class="machine-meta">{{.Source}}{{with .PublicationAttempt}} {{.}}{{end}}</p>{{end}}
-  {{if or .Components .Pass .Publication .FullLabel}}<details class="machine-status-details" id="history-status">
-    <summary>History status</summary>
-    {{with .Components}}<p class="machine-meta">{{.}}</p>{{end}}
-    {{with .Publication}}<p class="machine-meta machine-warning">{{.}}</p>{{end}}
-    {{with .Pass}}<p class="machine-meta">{{.}}</p>{{end}}
-  </details>{{end}}
-  {{if .Projects}}<details class="machine-projects" id="history-projects"><summary>By project</summary>
-    <div class="detail-content"><div class="cost-table machine-project-table-wrap"><table class="machine-project-table">
-      <caption>Projects in this history window</caption>
-      <thead><tr><th scope="col">Project</th><th scope="col">Tokens</th><th scope="col">Cost</th><th scope="col">Cost basis</th></tr></thead>
-      <tbody>{{range .Projects}}<tr data-project-id="{{.ID}}"><th scope="row" data-label="Project">{{.Name}}</th><td data-label="Tokens">{{.Tokens}}</td><td data-label="Cost">{{.Cost}}</td><td data-label="Cost basis">{{.CostBasis}}</td></tr>{{end}}</tbody>
-    </table></div></div>
-  </details>{{end}}
-  {{if .ShowTotals}}<p class="machine-foot">Unknown sessions receive opaque IDs. Native session identifiers and local paths stay out of this view. Subagent cost is already included in seat and team totals.</p>{{end}}
-</section>
 {{end}}{{end}}
+{{define "machine-history-details"}}{{if .Visible}}
+{{if or .Components .Pass .Publication .Source}}<details class="usage-disclosure usage-details" id="history-status">
+  <summary>History status</summary>
+  {{with .Components}}<p class="note">{{.}}</p>{{end}}
+  {{with .Publication}}<p class="note usage-warning">{{.}}</p>{{end}}
+  {{with .Source}}<p class="note">{{.}}</p>{{end}}
+  {{with .Pass}}<p class="note">{{.}}</p>{{end}}
+</details>{{end}}
+{{if .Projects}}<details class="usage-disclosure usage-details" id="history-projects"><summary>By project</summary>
+  <div class="status-table-wrap"><table class="status-table usage-table">
+    <caption class="sr-only">Projects in this history window</caption>
+    <thead><tr><th scope="col">Project</th><th scope="col" class="usage-num">Tokens</th><th scope="col" class="usage-num">Cost</th><th scope="col">Cost basis</th></tr></thead>
+    <tbody>{{range .Projects}}<tr data-project-id="{{.ID}}"><th scope="row">{{.Name}}</th><td class="usage-num">{{.Tokens}}</td><td class="usage-num">{{.Cost}}</td><td>{{.CostBasis}}</td></tr>{{end}}</tbody>
+  </table></div>
+</details>{{end}}
+{{end}}{{end}}
+{{define "usage-turns"}}
+{{if or .Turns .TurnsEmpty .TurnsNote}}<h2 class="list-heading">Turns a mail alert started, {{.Window}}</h2>
+<section class="card usage-turns">{{if .Turns}}<div class="status-table-wrap"><table class="status-table usage-table">
+    <caption class="sr-only">Turns a mail alert started, {{.Window}}</caption>
+    <thead><tr><th scope="col">Seat</th><th scope="col" class="usage-num">Alert turns</th><th scope="col" class="usage-num">Their cost</th><th scope="col" class="usage-num">Share of the seat's cost</th><th scope="col" class="usage-num">Median cost of one</th><th scope="col" class="usage-num">Turns you started</th></tr></thead>
+    <tbody>{{range .Turns}}<tr><th scope="row"><span class="usage-row-label">{{.Name}}</span><span class="usage-row-note">{{.Meta}}</span></th><td class="usage-num">{{.Turns}}</td><td class="usage-num">{{.Cost}}{{if .OrMore}} <span class="usage-row-note">or more</span>{{end}}</td><td class="usage-num">{{.Share}}</td><td class="usage-num">{{.Median}}</td><td class="usage-num">{{.Owner}}</td></tr>{{end}}{{if .TurnsTotal}}<tr class="usage-total-row"><th scope="row">All seats</th><td class="usage-num">{{.TurnsTotal.Turns}}</td><td class="usage-num">{{.TurnsTotal.Cost}}{{if .TurnsTotal.OrMore}} <span class="usage-row-note">or more</span>{{end}}</td><td class="usage-num"></td><td class="usage-num"></td><td class="usage-num">{{.TurnsTotal.Owner}}</td></tr>{{end}}</tbody>
+  </table></div>{{else}}<div class="usage-none">{{.TurnsEmpty}}</div>{{end}}{{with .TurnsNote}}<p class="note">{{.}}</p>{{end}}</section>
+{{end}}
+{{end}}

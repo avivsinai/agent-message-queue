@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -169,6 +170,15 @@ func TestCoopExecUnreadableRecordSetsExecStoreNotice(t *testing.T) {
 	const notice = "Some coop teams may be missing: the exec store could not be read (record)."
 	if got := model.TeamPage.ExecStoreNotice(); got != notice {
 		t.Fatalf("unreadable current record notice = %q, want %q", got, notice)
+	}
+	// The page says the same in plain words, without the store's name or the
+	// failure kind.
+	var page strings.Builder
+	if err := WriteHTML(&page, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	if html := withoutEmbeddedAssets(page.String()); !strings.Contains(html, `data-team-exec-store-error>Some teams may be missing: the board could not read which agents are running.</p>`) || strings.Contains(html, "exec store") {
+		t.Fatal("Teams does not say in plain words that some teams may be missing")
 	}
 }
 

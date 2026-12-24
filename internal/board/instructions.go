@@ -295,12 +295,17 @@ type instructionPageRow struct {
 	OwnerInstruction
 	Title       string
 	Age         string
+	Kind        string
+	StateWord   string
 	Clock       string
 	PromiseRows []instructionPromiseRow
 	CanAccept   bool
 	AcceptCopy  string
 	CanAct      bool
 	CanAgain    bool
+	// Closed marks a settled row, a deviation the owner accepted. Rules
+	// shows it only under its All chip.
+	Closed bool
 }
 
 func ownerInstructionAcceptCommand(row OwnerInstruction) string {
@@ -315,15 +320,48 @@ func OwnerInstructionShowCommand(root, session, id string) string {
 }
 
 type instructionViewPage struct {
-	Read           bool
-	Truncated      int
-	HistoryUnread  bool
-	Rows           []instructionPageRow
-	UnrecordedText string
+	Read      bool
+	Truncated int
+	Rows      []instructionPageRow
+	// ReadError is one plain sentence for what the board could not read.
+	ReadError string
+	// Untracked counts, in words, the messages the owner typed that no
+	// instruction tracks yet. It is empty when there are none.
+	Untracked string
+}
+
+// instructionReadNotes words the instruction reads for the Rules page. The
+// command line keeps ownerUnrecordedText; the page shows no read status
+// words, only a failure or a count that needs the owner.
+func instructionReadNotes(m Model) (readError, untracked string) {
+	summary := ownerUnrecordedSummary(m)
+	if summary.Count != nil && *summary.Count > 0 {
+		count := *summary.Count
+		untracked = fmt.Sprintf("%d messages you typed to your agents are not tracked as instructions yet.", count)
+		oldest := "The oldest was typed "
+		if count == 1 {
+			untracked, oldest = "1 message you typed to your agents is not tracked as an instruction yet.", "It was typed "
+		}
+		if summary.OldestAgeSeconds != nil {
+			untracked += " " + oldest + age(seconds(*summary.OldestAgeSeconds)) + " ago."
+		}
+	}
+	if !m.InstructionsRead {
+		return "Your one-time instructions could not be read. The rest of the board still works.", untracked
+	}
+	var failed []string
+	if !summary.Read {
+		failed = append(failed, "The board could not check for messages you typed that are not tracked yet.")
+	}
+	if m.InstructionHistoryUnread {
+		failed = append(failed, "Older changes to these instructions are too large to read, so some may be missing.")
+	}
+	return strings.Join(failed, " "), untracked
 }
 
 func buildInstructionPage(m Model) instructionViewPage {
-	page := instructionViewPage{Read: m.InstructionsRead, Truncated: m.InstructionsTruncated, HistoryUnread: m.InstructionHistoryUnread, Rows: []instructionPageRow{}, UnrecordedText: ownerUnrecordedText(ownerUnrecordedSummary(m))}
+	page := instructionViewPage{Read: m.InstructionsRead, Truncated: m.InstructionsTruncated, Rows: []instructionPageRow{}}
+	page.ReadError, page.Untracked = instructionReadNotes(m)
 	if !m.InstructionsRead {
 		return page
 	}
@@ -350,8 +388,11 @@ func buildInstructionPage(m Model) instructionViewPage {
 			row.AcceptCopy = ownerInstructionAcceptCommand(instruction)
 		}
 		row.CanAgain = row.CanAct && instruction.Assignee != "" && instruction.Assignee != thread.HumanHandle
+		row.Closed = instruction.State == "deviated" && instruction.AcceptedID != ""
+		// A record whose proof failed has no words; its message id is not
+		// AMQ words for the owner.
 		if row.Title == "" {
-			row.Title = display.ID
+			row.Title = "The words of this instruction could not be read"
 		}
 		if elapsed, ok := ownerInstructionAge(instruction, m.GeneratedAt); ok {
 			if elapsed < 0 {
@@ -361,13 +402,60 @@ func buildInstructionPage(m Model) instructionViewPage {
 		} else {
 			row.Age = "creation time unknown"
 		}
+		row.Kind, row.StateWord = instructionKindWords(instruction.Type), instructionStateWords(instruction)
 		if instruction.State == "open" && instruction.Type != "standing_order" && instruction.PromotionID != "" {
-			_, basis := ownerInstructionClock(instruction)
-			row.Clock = "Overdue clock: " + basis
+			row.Clock = instructionClockWords(instruction, m.GeneratedAt)
 		}
 		page.Rows = append(page.Rows, row)
 	}
 	return page
+}
+
+// instructionKindWords and instructionStateWords name a record's type and
+// state on a page. The text face keeps the stored keys.
+func instructionKindWords(kind string) string {
+	switch kind {
+	case "instruction":
+		return "One-time instruction"
+	case "standing_order":
+		return "Standing rule"
+	}
+	return strings.ReplaceAll(clean(kind), "_", " ")
+}
+
+func instructionStateWords(instruction OwnerInstruction) string {
+	switch instruction.State {
+	case "deviated":
+		if instruction.AcceptedID != "" {
+			return "done another way, accepted"
+		}
+		return "done another way"
+	case "error":
+		return "history not readable"
+	}
+	return strings.ReplaceAll(clean(instruction.State), "_", " ")
+}
+
+// instructionClockWords says when an open instruction becomes overdue: a day
+// after it was given, or after its assignee's last progress.
+func instructionClockWords(instruction OwnerInstruction, now time.Time) string {
+	clock, err := time.Parse(time.RFC3339Nano, instruction.PromotedAt)
+	if err != nil {
+		return "The board cannot tell when it was given, so it is never marked overdue."
+	}
+	limit := age(ownerInstructionOverdueAfter)
+	if progressAt, err := time.Parse(time.RFC3339Nano, instruction.ProgressAt); err == nil && progressAt.After(clock) {
+		return "Last progress " + age(now.Sub(progressAt)) + " ago. It is overdue after " + limit + " with no progress."
+	}
+	return "No progress yet. It is overdue " + limit + " after it was given."
+}
+
+// senderWords names a record's sender on a page: the owner is "you".
+func senderWords(handle string) string {
+	if handle == thread.HumanHandle {
+		return "you"
+	}
+	return handle
 }
 
 func writeInstructions(b *strings.Builder, m Model) {

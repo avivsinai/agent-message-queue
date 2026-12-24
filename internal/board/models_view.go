@@ -103,19 +103,21 @@ type ModelExample struct {
 }
 
 type modelsPage struct {
-	Available   bool
-	Empty       bool
-	Generated   string
-	GeneratedAt string
-	Since       string
-	SinceAt     string
-	Until       string
-	UntilAt     string
-	Coverage    string
-	Unmatched   string
-	Models      []modelQualityRow
-	Notes       []string
-	EmptyText   string
+	Available bool
+	Empty     bool
+	Since     string
+	Until     string
+	// Window is the page's "Dec 2 – Dec 9"; Since and Until stay in the
+	// text face.
+	Window   string
+	Coverage string
+	// CoverageNote is the page's plain sentence for an incomplete window;
+	// Coverage keeps the reason code for the text and JSON faces.
+	CoverageNote string
+	Unmatched    string
+	Models       []modelQualityRow
+	Notes        []string
+	EmptyText    string
 }
 
 type modelQualityRow struct {
@@ -192,25 +194,23 @@ func modelsViewPage(m Model) modelsPage {
 	}
 	report := m.Models
 	page := modelsPage{
-		Available:   true,
-		Empty:       len(report.Models) == 0,
-		Generated:   modelsTime(report.Generated),
-		GeneratedAt: report.Generated.Format(time.RFC3339),
-		Since:       modelsTime(report.Window.Since),
-		SinceAt:     report.Window.Since.Format(time.RFC3339),
-		Until:       modelsTime(report.Window.Until),
-		UntilAt:     report.Window.Until.Format(time.RFC3339),
-		Coverage:    "complete",
-		Unmatched:   modelsPercent(&report.UnmatchedRate),
-		Models:      make([]modelQualityRow, 0, len(report.Models)),
-		Notes:       append([]string(nil), report.Notes...),
-		EmptyText:   "No model activity in this window.",
+		Available: true,
+		Empty:     len(report.Models) == 0,
+		Since:     modelsTime(report.Window.Since),
+		Until:     modelsTime(report.Window.Until),
+		Window:    pageDay(report.Window.Since.Local(), m.GeneratedAt) + " – " + pageDay(report.Window.Until.Local(), m.GeneratedAt),
+		Coverage:  "complete",
+		Unmatched: modelsPercent(&report.UnmatchedRate),
+		Models:    make([]modelQualityRow, 0, len(report.Models)),
+		Notes:     append([]string(nil), report.Notes...),
+		EmptyText: "No model activity in this window.",
 	}
 	if page.Empty && report.Unattributed != nil && report.Unattributed.DeliveredTasks > 0 {
 		page.EmptyText = "No attributed model rows in this window."
 	}
 	if !report.Window.Covered {
 		page.Coverage = "incomplete"
+		page.CoverageNote = "Some model history is missing."
 		if report.Window.UnknownCode != "" {
 			page.Coverage += " (" + report.Window.UnknownCode + ")"
 		}

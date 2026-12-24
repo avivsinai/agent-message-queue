@@ -58,7 +58,8 @@ func TestCoderRemovalScriptUsesFixedPayloadAndSavedAttempt(t *testing.T) {
 	}
 	source := string(js)
 	helperStart := strings.Index(source, "function validActionId(")
-	helperEnd := strings.Index(source, "  var orders =")
+	// The helpers end where the owner-action listeners start.
+	helperEnd := helperStart + strings.Index(source[helperStart:], "\n  if (writeAuthority) {")
 	if helperStart < 0 || helperEnd < helperStart {
 		t.Fatal("shared owner-action helpers not found")
 	}
@@ -67,7 +68,7 @@ func TestCoderRemovalScriptUsesFixedPayloadAndSavedAttempt(t *testing.T) {
 	if start < 0 {
 		t.Fatal("owner-action script start not found")
 	}
-	end := strings.Index(source[start:], "\n  var inbox =")
+	end := strings.Index(source[start:], "\n  // The Inbox answer controls start once")
 	if end < 0 {
 		t.Fatal("owner-action script block not found")
 	}

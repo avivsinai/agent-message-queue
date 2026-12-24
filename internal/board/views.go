@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 )
@@ -18,8 +19,7 @@ const (
 )
 
 // ViewSpec binds a board selection to its three faces. Web views use the
-// partial named after their ID. The first primary work view is the landing page;
-// New team leads navigation without becoming the landing page.
+// partial named after their ID.
 type ViewSpec struct {
 	ID, Title       string
 	route           string
@@ -36,8 +36,8 @@ type viewRegistry []ViewSpec
 
 var boardViews = viewRegistry{
 	{
-		ID: "newteam", Title: "New team", route: "new-team", nav: primaryNav,
-		page: newTeamViewPage, text: writeNewTeam, fields: newTeamFields,
+		ID: "newteam", Title: "New team", nav: cliOnly,
+		text: writeNewTeam, fields: newTeamFields,
 	},
 	{
 		ID: "inbox", Title: "Inbox", nav: primaryNav,
@@ -61,8 +61,7 @@ var boardViews = viewRegistry{
 		fields:  decisionFields,
 	},
 	{
-		ID: "flow", Title: "Work", route: "work", nav: primaryNav,
-		page:   func(p *pageData, m Model) any { return buildFlowPage(m, m.GeneratedAt, p.live, p.Inbox.htmlLink) },
+		ID: "flow", Title: "Work", nav: cliOnly,
 		text:   func(b *strings.Builder, m Model) { writeFlow(b, m, m.GeneratedAt) },
 		fields: flowViewFields,
 	},
@@ -97,7 +96,7 @@ var boardViews = viewRegistry{
 	{
 		ID: "team", Title: "Teams", route: "teams", nav: primaryNav,
 		prepare: func(_ context.Context, s Snapshot, m *Model, _ bool) error { s.fillTeam(m); return nil },
-		page:    func(p *pageData, m Model) any { return buildTeamHTMLViewPage(p, m) },
+		page:    func(p *pageData, m Model) any { return buildTeamHTMLViewPage(m) },
 		text:    func(b *strings.Builder, m Model) { writeTeam(b, m.TeamPage) },
 		fields:  teamViewFields,
 	},
@@ -169,17 +168,22 @@ func ViewNames() []string {
 	return names
 }
 
+// defaultPages is the menu order when the config names no pages. Inbox is
+// first, so it is the landing page. The registry keeps the release order,
+// which the CLI prints as its view list.
+var defaultPages = []string{"inbox", "team", "orders", "cost", "status"}
+
 func viewsForConfig(cfg Config) viewRegistry {
-	if len(cfg.Pages) == 0 {
-		return boardViews
+	pages := cfg.Pages
+	if len(pages) == 0 {
+		pages = defaultPages
 	}
-	views := make(viewRegistry, 0, len(cfg.Pages))
-	for _, id := range cfg.Pages {
+	views := make(viewRegistry, 0, len(pages))
+	for _, id := range pages {
 		v, err := boardViews.lookup(id)
 		if err != nil || v.nav == cliOnly {
 			continue
 		}
-		v.nav = primaryNav
 		views = append(views, v)
 	}
 	return views
@@ -275,19 +279,32 @@ func (v ViewSpec) JSONFields(m Model) map[string]any {
 	return out
 }
 
-func buildTeamHTMLViewPage(p *pageData, m Model) TeamViewPage {
+func buildTeamHTMLViewPage(m Model) TeamViewPage {
 	page := m.TeamPage
-	page.ListRows, page.ListFilters = buildTeamListRows(m, page.Org)
-	if p != nil {
-		page.UsageRoster = append(append([]pageSession{}, p.Roster...), p.QuietRoster...)
+	for _, session := range openTeamSessions(page.Sessions) {
+		if session.rosterOnly {
+			page.NoChart = append(page.NoChart, session)
+		}
 	}
-	floor := buildFloorPage(m, m.GeneratedAt)
+	// A base-root compatibility mailbox is not a seat. Teams does not show it.
+	compatibility := baseCompatibilityMailboxes(m)
+	cards := m.FlowCards()
+	floor := buildFloorPage(m, m.GeneratedAt, cards)
 	page.RemovableWorktrees = floor.RemovableWorktrees
+	wakeChecks := map[teamOrgSeatKey]*Action{}
 	for _, session := range floor.Sessions {
 		for _, station := range session.Stations {
-			if station.OwnerSend {
+			key := teamOrgSeatKey{session: station.OwnerSendSession, handle: station.Handle}
+			wakeChecks[key] = station.InspectAction
+			if station.OwnerSend && !compatibility[key] {
 				page.OwnerSeats = append(page.OwnerSeats, station)
 			}
+		}
+	}
+	page.ListRows, page.ListFilters = buildTeamListRows(m, page.Org, cards)
+	for i := range page.ListRows {
+		if row := &page.ListRows[i]; row.NoTeam {
+			row.WakeCheck = wakeChecks[teamOrgSeatKey{session: row.Session, handle: row.Handle}]
 		}
 	}
 	return page
@@ -297,6 +314,36 @@ type rulesViewPage struct {
 	Orders       []StandingOrder
 	Instructions instructionViewPage
 	Permissions  *ToolPermissions
+}
+
+// clockText is a record's RFC 3339 time in words, or empty when the record
+// holds no readable time. A page never shows the stamp itself.
+func clockText(value string) string {
+	at, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		return ""
+	}
+	return clockWords(at)
+}
+
+// AllCount counts every card on Rules. ActiveCount leaves out the settled
+// one-time instructions, which only the All chip shows.
+func (p rulesViewPage) AllCount() int {
+	n := len(p.Orders) + len(p.Instructions.Rows)
+	if p.Permissions != nil {
+		n += len(p.Permissions.Items)
+	}
+	return n
+}
+
+func (p rulesViewPage) ActiveCount() int {
+	n := p.AllCount()
+	for _, row := range p.Instructions.Rows {
+		if row.Closed {
+			n--
+		}
+	}
+	return n
 }
 
 func (p rulesViewPage) PermissionCount(answer ToolPermissionAnswer) int {
@@ -330,7 +377,7 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 		}
 		p.views[v.ID] = true
 		p.views[v.routeID()] = true
-		if v.nav == primaryNav && v.ID != "newteam" && p.DefaultView == "" {
+		if v.nav == primaryNav && p.DefaultView == "" {
 			p.DefaultView = v.routeID()
 		}
 		link := viewLink{ID: v.routeID(), Title: v.Title, Waiting: v.ID == "inbox"}
@@ -351,19 +398,8 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 	if landing, err := views.lookup(m.Config.LandingView); err == nil && landing.nav != cliOnly {
 		p.DefaultView = landing.routeID()
 	}
-	p.BrandView = p.DefaultView
-	if p.views["inbox"] {
-		p.BrandView = "inbox"
-	}
+	p.Teams = openTeamSessions(m.TeamPage.Sessions)
 	sections := make([]viewSection, 0, len(views))
-	for i := range p.Inbox.Items {
-		p.Inbox.Items[i].WriteToken = p.WriteToken
-	}
-	if p.Inbox.Older != nil {
-		for i := range p.Inbox.Older.Owner {
-			p.Inbox.Older.Owner[i].WriteToken = p.WriteToken
-		}
-	}
 	for _, v := range views {
 		if v.nav == cliOnly {
 			continue

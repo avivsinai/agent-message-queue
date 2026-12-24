@@ -1,7 +1,6 @@
 package board
 
 import (
-	"cmp"
 	"strings"
 	"time"
 )
@@ -20,7 +19,12 @@ type TeamListRow struct {
 	WaitingCount          int
 	Coordinator, Lead     bool
 	PanelID               string
-	StandalonePanel       bool
+	// NoTeam marks a station outside every team. It has no team page; its
+	// side panel names the session and, when the seat has a doorbell state,
+	// the wake check to copy.
+	NoTeam      bool
+	SessionName string
+	WakeCheck   *Action
 }
 
 type TeamListFilter struct {
@@ -28,7 +32,8 @@ type TeamListFilter struct {
 	Count       int
 }
 
-func buildTeamListRows(m Model, org *TeamOrgPage) ([]TeamListRow, []TeamListFilter) {
+// buildTeamListRows reads cards, m.FlowCards() built once by the caller.
+func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]TeamListRow, []TeamListFilter) {
 	if org == nil {
 		return nil, nil
 	}
@@ -48,7 +53,7 @@ func buildTeamListRows(m Model, org *TeamOrgPage) ([]TeamListRow, []TeamListFilt
 		row := TeamListRow{
 			ID:      "team-list-" + strings.TrimPrefix(stationPlateID(node.Session, node.Handle), "station-"),
 			Session: node.Session, Handle: node.Handle, Team: teamName,
-			Model: cmp.Or(node.ModelLabel, node.Model), State: node.State, StateWord: node.StateWord,
+			Model: node.Label(), State: node.State, StateWord: node.PageWord(),
 			WaitingCount: node.WaitingCount, Coordinator: coordinator, Lead: lead,
 			PanelID: teamSessionID(node.Session),
 		}
@@ -61,10 +66,10 @@ func buildTeamListRows(m Model, org *TeamOrgPage) ([]TeamListRow, []TeamListFilt
 		row.Doing = "not recorded"
 		row.LastActivity = "not recorded"
 		if measured {
-			row.Harness = station.Harness
+			row.Harness = pageHarnessLabel(station.Harness)
 			row.Why = station.StateWhy
 			if len(station.Now) > 0 {
-				row.Doing = strings.Join(station.Now, "; ")
+				row.Doing = doingWords(station.Now, cards)
 			} else {
 				row.Doing = "No task"
 			}
@@ -108,7 +113,8 @@ func buildTeamListRows(m Model, org *TeamOrgPage) ([]TeamListRow, []TeamListFilt
 			}
 		}
 	}
-	skip := map[teamOrgSeatKey]bool{}
+	// A base-root compatibility mailbox is not a seat, so it is not listed.
+	skip := baseCompatibilityMailboxes(m)
 	models := map[teamOrgSeatKey]string{}
 	for _, group := range m.Roster {
 		for _, seat := range append(append([]RosterAgent{}, group.Agents...), group.Quiet...) {
@@ -127,8 +133,9 @@ func buildTeamListRows(m Model, org *TeamOrgPage) ([]TeamListRow, []TeamListFilt
 			State: string(station.State), StateWord: teamStationWord(station.State)}
 		add(node, "Not on a team", false, false)
 		row := &rows[len(rows)-1]
-		row.StandalonePanel = true
+		row.NoTeam = true
 		row.PanelID = row.ID + "-panel"
+		row.SessionName = sessionLabel(station.Session)
 	}
 	counts := map[string]int{"all": len(rows)}
 	for _, row := range rows {
@@ -141,4 +148,60 @@ func buildTeamListRows(m Model, org *TeamOrgPage) ([]TeamListRow, []TeamListFilt
 		filters = append(filters, TeamListFilter{Kind: filter.kind, Label: filter.label, Count: counts[filter.kind]})
 	}
 	return rows, filters
+}
+
+// baseCompatibilityMailboxes are the base-root mailboxes AMQ keeps for
+// older clients: a base-root handle that also exists in a named session
+// (amq who calls it "mailbox only"). Such a mailbox has no launch role, no
+// identity record, no presence and no hook activity. A base-root seat with
+// any of those, or whose handle is in no named session, such as a
+// coordinator or a lead with its own mail, is a real seat and stays on Teams.
+func baseCompatibilityMailboxes(m Model) map[teamOrgSeatKey]bool {
+	out := map[teamOrgSeatKey]bool{}
+	sessionHandles := map[string]bool{}
+	evidence := map[string]bool{}
+	for _, group := range m.Roster {
+		for _, agent := range append(append([]RosterAgent{}, group.Agents...), group.Quiet...) {
+			if group.Session != "" {
+				sessionHandles[agent.Handle] = true
+				continue
+			}
+			presence := agent.PresenceSource != "" || agent.PresenceStatus != "" && agent.PresenceStatus != "unknown"
+			if agent.Role != "" || agent.Model != "" || !agent.StartedAt.IsZero() || presence || agent.HookActivity != nil {
+				evidence[agent.Handle] = true
+			}
+		}
+	}
+	for _, station := range m.Stations {
+		if station.Session != "" {
+			sessionHandles[station.Handle] = true
+		}
+	}
+	for _, station := range m.Stations {
+		if station.Session != "" || evidence[station.Handle] || !sessionHandles[station.Handle] {
+			continue
+		}
+		if station.Role == "" && station.StartedAt.IsZero() && !station.Wake.Live && station.HookActivity == nil {
+			out[teamOrgSeatKey{handle: station.Handle}] = true
+		}
+	}
+	return out
+}
+
+// doingWords names the cards a seat works on by their titles. A card id is
+// a bead, GitHub or Linear reference, not AMQ words, so it never shows.
+func doingWords(ids []string, cards map[string]Card) string {
+	var titles []string
+	untitled := 0
+	for _, id := range ids {
+		if title := strings.TrimSpace(cards[id].Title); title != "" {
+			titles = append(titles, cleanTitle(clean(title)))
+		} else {
+			untitled++
+		}
+	}
+	if untitled > 0 {
+		titles = append(titles, pluralize(untitled, "task")+" with no title")
+	}
+	return strings.Join(titles, "; ")
 }

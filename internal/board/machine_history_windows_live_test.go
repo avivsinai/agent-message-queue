@@ -67,9 +67,9 @@ func TestLiveHistoryWindowIsolatesConcurrentResponses(t *testing.T) {
 		}
 		switch endpoint {
 		case "":
-			marker := `<p class="machine-tokens">1k tokens</p>`
+			marker := `<p class="usage-tokens">1k tokens · `
 			if window != "5h" {
-				marker = `<p class="machine-tokens">7k tokens</p>`
+				marker = `<p class="usage-tokens">7k tokens · `
 			}
 			if !strings.Contains(string(body), marker) {
 				return nil, fmt.Errorf("%s page: missing %q", window, marker)
@@ -160,21 +160,21 @@ func TestCostWindowMatchesHistorySelector(t *testing.T) {
 		return costViewPage(&pageData{}, model).(pageCost)
 	}
 	shortPage := pageFor("5h")
-	if shortPage.Window != "5 h" || len(shortPage.Seats) != 1 || len(shortPage.Turns) != 0 || len(shortPage.Quotas) != 1 {
+	if shortPage.Window != "5 h" || len(shortPage.Seats) != 1 || len(shortPage.Turns) != 0 || len(shortPage.Limits) != 1 {
 		t.Fatalf("5h board presentation = %+v", shortPage)
 	}
 	weekPage := pageFor("7d")
-	if weekPage.Window != "7 d" || len(weekPage.Seats) != 1 || len(weekPage.Turns) != 1 || len(weekPage.Quotas) != 1 {
+	if weekPage.Window != "7 d" || len(weekPage.Seats) != 1 || len(weekPage.Turns) != 1 || len(weekPage.Limits) != 1 {
 		t.Fatalf("7d board presentation = %+v", weekPage)
 	}
 	for _, window := range []string{"30d", "all"} {
 		page := pageFor(window)
-		if page.WindowNotice == "" || len(page.Seats) != 0 || len(page.Models) != 0 || len(page.Quotas) != 1 || page.Headline != "" {
+		if page.WindowNotice == "" || len(page.Seats) != 0 || len(page.Models) != 0 || len(page.Limits) != 1 || page.Headline != "" {
 			t.Fatalf("%s did not retain only applicable board facts: %+v", window, page)
 		}
 	}
 	legacyPage := costViewPage(&pageData{}, Model{Usage: usageView, GeneratedAt: now}).(pageCost)
-	if legacyPage.WindowNotice != "" || legacyPage.Window != "7 d" || len(legacyPage.Quotas) != 1 || len(legacyPage.Kinds) != 1 || len(legacyPage.Kinds[0].Windows) != 2 {
+	if legacyPage.WindowNotice != "" || legacyPage.Window != "7 d" || len(legacyPage.Limits) != 1 || len(legacyPage.Kinds) != 1 || len(legacyPage.Kinds[0].Windows) != 2 {
 		t.Fatalf("legacy board presentation changed: %+v", legacyPage)
 	}
 	historyEnabled := *usageView
@@ -239,12 +239,12 @@ func TestMachineHistoryWindowHeaderLinks(t *testing.T) {
 	if err := WriteHTML(&body, model, ""); err != nil {
 		t.Fatal(err)
 	}
-	start := strings.Index(body.String(), `class="machine-history"`)
+	start := strings.Index(body.String(), `id="machine-history"`)
 	if start < 0 {
 		t.Fatal("history section was not rendered")
 	}
-	header := strings.LastIndex(body.String()[:start], `class="view-heading"`)
-	end := strings.Index(body.String()[start:], `class="cost-summary`) + start
+	header := strings.LastIndex(body.String()[:start], `class="usage-head"`)
+	end := strings.Index(body.String()[start:], `class="usage-project"`) + start
 	if header < 0 || end <= start {
 		t.Fatal("history does not follow its header and precede project usage")
 	}
@@ -252,7 +252,7 @@ func TestMachineHistoryWindowHeaderLinks(t *testing.T) {
 	choices := []struct{ value, label string }{{"5h", "5 h"}, {"7d", "7 d"}, {"30d", "30 d"}, {"all", "All"}}
 	previous := -1
 	for _, choice := range choices {
-		link := `<a href="?view=cost&amp;history_window=` + choice.value + `#usage" data-history-window="` + choice.value + `"`
+		link := `href="?view=cost&amp;history_window=` + choice.value + `#usage" data-history-window="` + choice.value + `"`
 		at := strings.Index(section, link)
 		if at < 0 || at < previous {
 			t.Errorf("missing or out-of-order %s navigation link", choice.value)
@@ -264,6 +264,10 @@ func TestMachineHistoryWindowHeaderLinks(t *testing.T) {
 	}
 	if got := strings.Count(section, `aria-current="page"`); got != 1 {
 		t.Errorf("selected links = %d, want 1", got)
+	}
+	// The window choices are one chip row; the selected chip is the one marked on.
+	if got := strings.Count(section, `<a class="chip on" href=`); got != 1 || !strings.Contains(section, `<nav class="chips" aria-label="History window">`) {
+		t.Errorf("window choices are not one chip row with one selected chip: %d", got)
 	}
 	if strings.Contains(section, `<select`) || strings.Contains(section, `<noscript`) || strings.Contains(pageJS, "data-history-window") {
 		t.Error("window navigation should use ordinary links without a select or history-specific JavaScript")

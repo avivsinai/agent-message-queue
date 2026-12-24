@@ -1,6 +1,8 @@
 package board
 
 import (
+	"html"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -79,7 +81,7 @@ func TestStalePageClaimsNoHealth(t *testing.T) {
 	if strings.Contains(html, `<p class="floor-no-problems current-only">No problems.</p>`) || strings.Contains(html, `<div class="fleet-health"`) {
 		t.Error("stale page claims health in rendered markup")
 	}
-	for _, want := range []string{"Problems are not known. See the staleness notice above.", "STALE:"} {
+	for _, want := range []string{"Problems are not known. See the notice above.", "This board is out of date"} {
 		if !strings.Contains(html, want) {
 			t.Errorf("stale page misses the not-known line %q", want)
 		}
@@ -156,7 +158,7 @@ func TestHTMLPageCarriesHealthAndProblemRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := page.String()
-	for _, want := range []string{"2 problems are for a lead to fix", "Stalled seat", "Reply overdue", "reads the thread and follows up", "status-problems", `data-view-link="teams"`} {
+	for _, want := range []string{"2 problems are for the coordinator to fix", "Stalled seat", "Reply overdue", "reads the thread and follows up", "status-problems", `data-view-link="teams"`} {
 		if !strings.Contains(html, want) {
 			t.Errorf("Health misses %q", want)
 		}
@@ -166,7 +168,7 @@ func TestHTMLPageCarriesHealthAndProblemRows(t *testing.T) {
 	if err := WriteHTML(&page, quiet, "amq-board --html"); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"0 problems are for a lead to fix", "No sources enabled; coverage is incomplete."} {
+	for _, want := range []string{"0 problems are for the coordinator to fix", "No problems found. No source is turned on, so the board checked nothing."} {
 		if !strings.Contains(page.String(), want) {
 			t.Errorf("quiet Health misses %q", want)
 		}
@@ -223,5 +225,121 @@ func TestTextCarriesHealthAndProblemRows(t *testing.T) {
 	}
 	if !strings.Contains(text, "problems:\n    Stalled seat:") {
 		t.Errorf("floor section misses the problem rows: %q", text)
+	}
+}
+
+// healthVisibleText is the Health view's text with tags, attributes,
+// scripts and styles removed. Closed disclosures count: a reader can open them.
+func healthVisibleText(t *testing.T, page string) string {
+	t.Helper()
+	view := viewHTML(t, page, `<section class="view view-status"`)
+	view = regexp.MustCompile(`(?s)<(script|style)\b.*?</(script|style)>`).ReplaceAllString(view, " ")
+	return html.UnescapeString(regexp.MustCompile(`<[^>]*>`).ReplaceAllString(view, " "))
+}
+
+// Health names every source in plain words, shows
+// readable times only, keeps the version inside Snapshot details, and says
+// each state in the same words as its note. The model comes from Build, the
+// production builder, with the sources a real board reads and a reload
+// failure added the way serve adds it.
+// Regression: the page showed "amq-history", "board-state",
+// "2026-12-23T02:17:49Z", "AMQ board dev", "degraded, partial" next to
+// "could not read", "No check rule fired; coverage is incomplete." and
+// "seats a new message wakes".
+func TestHealthShowsPlainNamesAndReadableTimes(t *testing.T) {
+	now := time.Date(2026, 12, 23, 2, 17, 49, 0, time.UTC)
+	const version = "v0.0.0-health.7"
+	m := Build(Input{Config: DefaultConfig(), Now: now, Version: version, Results: []NamedResult{
+		{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now.Add(-20 * time.Second)}},
+		{Name: "amq-history", Result: Result{Status: StatusDegraded, ReadFailed: true, ObservedAt: now.Add(-3 * time.Minute), Detail: "history publication failed", Coverage: Coverage{Unresolved: 1, Detail: "history publication failed"}}},
+		{Name: "claude-tasks", Result: Result{Status: StatusOK, ObservedAt: now.Add(-time.Minute), Coverage: Coverage{Skipped: 2, Detail: "two lists skipped"}}},
+		{Name: "codex-goals", Result: Result{Status: StatusUnavailable, HomeAbsent: true, ObservedAt: now.Add(-time.Minute)}},
+		{Name: "board-watcher", Result: Result{Status: StatusDegraded, ObservedAt: now.Add(-time.Minute), Detail: "repeated full passes"}},
+		{Name: "ext:linear-issues", Result: Result{Status: StatusOK, ObservedAt: now.Add(-time.Minute)}},
+	}})
+	m.Sources = append(m.Sources, SourceView{Name: "board-state", Status: StatusDegraded, Partial: true, Detail: "Published snapshot could not be reloaded"})
+	m.PublishedAt, m.ConfirmedAt, m.Generation = now.Add(-2*time.Minute), now.Add(-time.Minute), 1
+	page := renderClarityPage(t, m)
+	text := healthVisibleText(t, page)
+	for _, key := range []string{"amq-history", "board-state", "board-watcher", "claude-tasks", "codex-goals", "ext:", "linear-issues"} {
+		if strings.Contains(text, key) {
+			t.Errorf("Health shows the source key %q:\n%s", key, text)
+		}
+	}
+	if stamp := regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}`).FindString(text); stamp != "" {
+		t.Errorf("Health shows the ISO time stamp %q:\n%s", stamp, text)
+	}
+	for _, want := range []string{"Message history could not be read, 3 min ago", "Checked " + clockWords(now.Add(-3*time.Minute)) + ".",
+		"Message history", "Board snapshot", "File watcher", "Linear issues", "Claude tasks", "Codex goals",
+		"Published 2 min ago, last checked 1 min ago", "Agents that wake up when a message arrives", clockWords(m.PublishedAt)} {
+		if !strings.Contains(text, want) {
+			t.Errorf("Health lacks %q:\n%s", want, text)
+		}
+	}
+	// The version is only inside Snapshot details.
+	details := regexp.MustCompile(`(?s)<details class="note health-note"><summary>Snapshot details</summary>.*?</details>`)
+	view := viewHTML(t, page, `<section class="view view-status"`)
+	if !strings.Contains(details.FindString(view), version) {
+		t.Errorf("Snapshot details lack the version %q", version)
+	}
+	if outside := healthVisibleText(t, details.ReplaceAllString(view, "")); strings.Contains(outside, version) || strings.Contains(outside, "AMQ board v") {
+		t.Errorf("Health shows the version outside Snapshot details:\n%s", outside)
+	}
+	for _, jargon := range []string{"No check rule fired", "coverage is incomplete", "seats a new message wakes", "no recent seats", ", partial", "degraded", "STALE", "not present"} {
+		if strings.Contains(text, jargon) {
+			t.Errorf("Health shows the jargon %q:\n%s", jargon, text)
+		}
+	}
+	// Each source row's state says what its note says.
+	rows := statusViewPage(nil, m).(statusPage).Sources
+	if len(rows) != len(m.Sources) {
+		t.Fatalf("Sources rows = %d, want %d", len(rows), len(m.Sources))
+	}
+	for _, row := range rows {
+		want := map[string]string{"The board could not read this source.": "failed", "Read in full.": "OK", "The board read part of this source.": "partly read", "Not set up on this Mac. Nothing failed.": "not set up"}[row.Note]
+		if want == "" || row.State != want {
+			t.Errorf("%s: state %q does not match note %q", row.Name, row.State, row.Note)
+		}
+	}
+}
+
+// Health names a mailbox whose messages AMQ set aside, with a Copy button
+// for the read-only list, and a mailbox name AMQ does not accept. Both are
+// plain words: no command, flag or path shows on the page.
+func TestHealthNamesSetAsideMessagesAndUnusableMailboxes(t *testing.T) {
+	root := t.TempDir()
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	amq := Result{
+		Status: StatusOK, ObservedAt: now,
+		AMQ: &AMQContext{BaseRoot: root, Sessions: []SessionInfo{{Name: "alpha", Path: root + "/alpha"}}},
+		Roster: []RosterEntry{
+			{Session: "alpha", Handle: "coder", ValidHandle: true, Counted: true, DLQCount: 2},
+			{Session: "alpha", Handle: "Bad Name", ValidHandle: false, Counted: true},
+			{Session: "alpha", Handle: "quiet", ValidHandle: true, Counted: true},
+		},
+	}
+	m := Build(Input{Results: []NamedResult{{Name: "amq", Result: amq}}, Config: DefaultConfig(), Now: now})
+	// The published snapshot adds its base root after Build.
+	m.BaseRoot = root
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	view := viewHTML(t, withoutEmbeddedAssets(out.String()), `<section class="view view-status"`)
+	for _, want := range []string{
+		`<span class="status-machine-what">Messages set aside: coder<span class="status-machine-detail">2 messages to coder in alpha could not be read, so AMQ set them aside. To see them, run the command in the project folder. <button type="button" class="btn small copy" data-command="`,
+		`data-project-folder aria-label="Copy command: list set-aside messages">Copy command</button></span></span><span class="status-machine-state bad">set aside</span>`,
+		`<span class="status-machine-what">Unusable mailbox: Bad Name<span class="status-machine-detail">AMQ does not accept this mailbox name in alpha, so no message reaches it.</span></span><span class="status-machine-state bad">unusable</span>`,
+	} {
+		if !strings.Contains(view, want) {
+			t.Errorf("Health lacks %s:\n%s", want, view)
+		}
+	}
+	if !strings.Contains(view, "amq dlq list --me coder") || strings.Contains(view, "Messages set aside: quiet") || strings.Contains(view, "Unusable mailbox: quiet") {
+		t.Fatalf("Health copies the wrong list or names a healthy mailbox:\n%s", view)
+	}
+	visible := html.UnescapeString(regexp.MustCompile(`<[^>]*>`).ReplaceAllString(view, " "))
+	if strings.Contains(visible, "amq dlq") || strings.Contains(visible, root) || strings.Contains(visible, "--me") {
+		t.Fatalf("Health shows a command or a path:\n%s", visible)
 	}
 }

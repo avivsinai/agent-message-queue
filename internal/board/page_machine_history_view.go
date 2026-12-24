@@ -3,6 +3,7 @@ package board
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -42,18 +43,22 @@ type pageMachineOther struct {
 	Projects   []pageMachineProject
 }
 
+// pageMachineHistory is the machine part of the Usage page. Total is the
+// big figure, a dollar total or a dash; TotalText is the sentence beside
+// it. Prices is the page's one prices sentence when the machine total
+// carries it.
 type pageMachineHistory struct {
-	Visible, Enabled, ShowTotals                    bool
-	Total, Unpriced, Tokens, CostBasis, Components  string
-	Source, Status, Note, Pass, WindowLabel, Prices string
-	Age, Publication, PublicationAttempt            string
-	ProjectCost                                     pageMachineMoney
-	Choices                                         []machineWindowChoice
-	Models                                          []pageMachineRow
-	Teams                                           []pageMachineTeam
-	Other                                           pageMachineOther
-	Projects                                        []pageMachineProject
-	FullLabel                                       string
+	Visible, Enabled, ShowTotals            bool
+	Total, TotalText, Tokens, Components    string
+	Source, Status, Note, Pass, WindowLabel string
+	Prices, Age, Publication                string
+	ProjectCost                             pageMachineMoney
+	Choices                                 []machineWindowChoice
+	Models                                  []pageMachineRow
+	Teams                                   []pageMachineTeam
+	Other                                   pageMachineOther
+	Projects                                []pageMachineProject
+	FullLabel                               string
 }
 
 func machineWindowLabel(window string) string {
@@ -226,33 +231,80 @@ func machineProjectPages(rows []MachineHistoryProject) []pageMachineProject {
 func machineHistoryFailureNote(history MachineHistory) string {
 	var note strings.Builder
 	if history.Stale && history.PublicationErrorCode == "" {
-		note.WriteString("History publication is overdue.")
+		note.WriteString("The usage history is late.")
 	} else {
-		note.WriteString("The newest history publication failed.")
+		note.WriteString("The newest usage history update failed.")
 	}
 	if history.MergeHasData() {
-		note.WriteString(" Showing the last valid history.")
+		note.WriteString(" The last good history is shown.")
 	} else {
-		note.WriteString(" No verified history is available.")
+		note.WriteString(" No good history is saved yet.")
 	}
 	codes := append([]string{}, history.ErrorCodes...)
 	if history.PublicationErrorCode != "" {
 		codes = append(codes, history.PublicationErrorCode)
 	}
-	if codes = machineHistoryErrorCodes(codes); len(codes) > 0 {
-		note.WriteString(" Errors: " + strings.Join(codes, ", ") + ".")
+	var causes []string
+	for _, code := range machineHistoryErrorCodes(codes) {
+		if cause := machineHistoryCauses[code]; cause != "" && !slices.Contains(causes, cause) {
+			causes = append(causes, cause)
+		}
+	}
+	if len(causes) > 0 {
+		note.WriteString(" Cause: " + strings.Join(causes, "; ") + ".")
 	}
 	return note.String()
+}
+
+// pageTime is a time as a page shows it: "Dec 23, 02:17", local time.
+func pageTime(t time.Time) string { return t.Local().Format("Jan 2, 15:04") }
+
+// pageDay is a day as a page shows it: "Dec 8", with the year only when
+// it is not the year of now.
+func pageDay(day, now time.Time) string {
+	if day.Year() != now.Year() {
+		return day.Format("Jan 2, 2006")
+	}
+	return day.Format("Jan 2")
+}
+
+// pricesSentence is the Usage page's one sentence on prices, from the price
+// list's "2006-01-02" date; none for a date it cannot read. The subline
+// already says the dollars are list-price estimates, not a bill.
+func pricesSentence(asOf string, now time.Time) string {
+	day, err := time.Parse(time.DateOnly, strings.TrimSpace(asOf))
+	if err != nil {
+		return ""
+	}
+	return "List prices as of " + pageDay(day, now) + "."
+}
+
+// machinePassProblems names the last read's skipped records that are not
+// zero, in plain words.
+func machinePassProblems(pass MachineHistoryPass) string {
+	var parts []string
+	for _, p := range []struct {
+		n    int
+		what string
+	}{
+		{pass.UnknownVersionResponses, "replies in an unknown format"},
+		{pass.MalformedRows, "broken rows"},
+		{pass.ReadErrors, "files that could not be read"},
+		{pass.OversizeRecords, "records too large to read"},
+	} {
+		if p.n > 0 {
+			parts = append(parts, machineTokens(int64(p.n))+" "+p.what)
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 func buildMachineHistoryPage(m Model) pageMachineHistory {
 	history := machineHistoryFields(m)
 	selectedWindow := historyWindowInput(history.Window)
-	costBasis := machineKindLabel(history.CostKind)
 	page := pageMachineHistory{
 		Visible: m.MachineHistory != nil || m.UsageState == UsageOff, Enabled: history.Enabled, WindowLabel: machineWindowLabel(selectedWindow),
-		Total: "No price", Status: history.State, CostBasis: strings.ToUpper(costBasis[:1]) + costBasis[1:],
-		Note: "Retained local history from configured harnesses.", ShowTotals: history.Enabled && history.MergeHasData(),
+		Total: "—", Status: history.State, ShowTotals: history.Enabled && history.MergeHasData(),
 	}
 	page.Models = machineModelRows(history.Models)
 	page.Teams = machineTeamPages(history.Teams, m.Roster, m.Stations)
@@ -265,46 +317,40 @@ func buildMachineHistoryPage(m Model) pageMachineHistory {
 		page.Choices = append(page.Choices, machineWindowChoice{Value: choice.value, Label: choice.label, Selected: choice.value == selectedWindow,
 			Link: "?view=cost&history_window=" + choice.value + "#usage"})
 	}
-	if history.MergeHasData() {
-		page.Total = machineMoney(history.CostUSD)
-		if *history.UnpricedTokens > 0 {
-			page.Unpriced = machineTokens(*history.UnpricedTokens) + " tokens with no price"
-		}
-		page.Tokens = fmt.Sprintf("%s tokens", machineTokens(history.TokenTotal.Total))
-		page.Components = fmt.Sprintf("%s input · %s output · %s cache reads · %s cache writes · %s fresh tokens.", machineTokens(history.TokenTotal.Input), machineTokens(history.TokenTotal.Output), machineTokens(history.TokenTotal.CacheRead), machineTokens(history.TokenTotal.CacheWrite), machineTokens(history.TokenTotal.Fresh))
-	} else {
-		page.ShowTotals = false
-		page.CostBasis = ""
-	}
-	if history.Enabled {
-		priceDate := clean(history.PricesAsOf)
-		if priceDate == "" {
-			priceDate = "unknown"
-		}
-		page.Prices = "Prices as of " + priceDate + "."
-	}
+	// The big figure is dollars or a dash, never a state word; the sentence
+	// beside it says what the dollars are, or why there are none.
 	switch {
 	case !history.Enabled:
-		page.Total, page.Prices = "History disabled", ""
-		page.CostBasis = ""
-		page.Note = "History is disabled in board usage settings."
-	case history.State == "reading":
-		page.Total = "Reading history"
-	case (history.State == "failed" || history.State == "stale") && !history.MergeHasData():
-		page.Total = "History unavailable"
-	case history.State == "last complete" && !history.MergeHasData():
-		page.Total = "No history"
+		page.TotalText = "Usage history is off in the board settings."
+	case history.MergeHasData():
+		page.TotalText = machineKindLabel(history.CostKind)
+		if history.CostUSD != nil {
+			page.Total = machineMoney(history.CostUSD)
+		}
+		if *history.UnpricedTokens > 0 {
+			unpriced := machineTokens(*history.UnpricedTokens) + " tokens with no price"
+			if history.CostUSD == nil {
+				page.TotalText = unpriced
+			} else {
+				page.TotalText += ", " + unpriced
+			}
+		}
+		page.Tokens = fmt.Sprintf("%s tokens", machineTokens(history.TokenTotal.Total))
+		// The machine total carries the page's one prices sentence.
+		page.Prices = pricesSentence(history.PricesAsOf, m.GeneratedAt)
+		page.Components = fmt.Sprintf("%s input · %s output · %s cache reads · %s cache writes · %s fresh tokens.", machineTokens(history.TokenTotal.Input), machineTokens(history.TokenTotal.Output), machineTokens(history.TokenTotal.CacheRead), machineTokens(history.TokenTotal.CacheWrite), machineTokens(history.TokenTotal.Fresh))
+	case history.State == "reading" || history.State == "pending":
+		page.TotalText = "The machine total shows when the first history read finishes."
+	case history.State == "failed" || history.State == "stale":
+		page.TotalText = "No usage history is saved yet."
+	default:
+		page.TotalText = "No usage in this window."
 	}
 	switch history.State {
-	case "reading":
-		page.Note = "History is being collected. Existing project usage remains available."
 	case "failed", "stale":
 		page.Note = machineHistoryFailureNote(history)
-	case "pending":
-		page.Total = "History pending"
-		page.Note = "The history index has no complete merged result yet."
 	case "partial":
-		page.Note += " Partial coverage: figures may be lower bounds."
+		page.Note = "Some session files are not read yet, so these figures may be low."
 	}
 	if history.PublishedAt != nil && history.PublishedAgeSeconds != nil {
 		page.Age = "Usage " + machineAge(*history.PublishedAgeSeconds) + " old"
@@ -313,47 +359,39 @@ func buildMachineHistoryPage(m Model) pageMachineHistory {
 		}
 		page.Age += "."
 	}
+	var source, pass []string
 	if history.SourceTime != nil {
-		page.Source = "History data from " + history.SourceTime.UTC().Format(time.RFC3339) + "."
+		source = append(source, "History from "+pageTime(*history.SourceTime)+".")
 	}
 	if history.PublishedAt != nil {
-		page.PublicationAttempt = "Last publication attempt: " + history.PublishedAt.UTC().Format(time.RFC3339) + "."
+		source = append(source, "Last update attempt: "+pageTime(*history.PublishedAt)+".")
+	}
+	page.Source = strings.Join(source, " ")
+	if history.Pass.StartedAt != nil {
+		pass = append(pass, "Started "+pageTime(*history.Pass.StartedAt)+".")
 	}
 	if history.Pass.FinishedAt != nil {
-		page.Pass += fmt.Sprintf(" Last pass: %s files discovered, %s read, %s reused, %s bytes read.",
-			machineTokens(int64(history.Pass.FilesDiscovered)), machineTokens(int64(history.Pass.FilesRead)), machineTokens(int64(history.Pass.FilesReused)), machineTokens(history.Pass.BytesRead))
-		page.Pass += fmt.Sprintf(" Last-pass unknown versions: %s responses; malformed rows: %s; read errors: %s; oversized records: %s.",
-			machineTokens(int64(history.Pass.UnknownVersionResponses)), machineTokens(int64(history.Pass.MalformedRows)), machineTokens(int64(history.Pass.ReadErrors)), machineTokens(int64(history.Pass.OversizeRecords)))
-	}
-	if history.Pass.StartedAt != nil {
-		page.Pass = "Started " + history.Pass.StartedAt.UTC().Format(time.RFC3339) + ". " + page.Pass
+		pass = append(pass, fmt.Sprintf("Last read: %s files found, %s read, %s reused.",
+			machineTokens(int64(history.Pass.FilesDiscovered)), machineTokens(int64(history.Pass.FilesRead)), machineTokens(int64(history.Pass.FilesReused))))
+		if problems := machinePassProblems(history.Pass); problems != "" {
+			pass = append(pass, "Skipped: "+problems+".")
+		}
 	}
 	if len(history.Hourly) > 0 && history.Hourly[len(history.Hourly)-1].Partial {
-		page.Pass += " The current hour is partial."
+		pass = append(pass, "The current hour is partial.")
 	}
 	if history.Full {
 		page.FullLabel = "History index full: new sessions are not counted."
-		page.Pass += fmt.Sprintf(" %s files are not indexed.", machineTokens(int64(history.UnindexedFiles)))
+		pass = append(pass, fmt.Sprintf("%s files are not indexed.", machineTokens(int64(history.UnindexedFiles))))
 	}
 	if history.Pass.FinishedAt != nil {
-		page.Pass += " Finished " + history.Pass.FinishedAt.UTC().Format(time.RFC3339) + "."
+		pass = append(pass, "Finished "+pageTime(*history.Pass.FinishedAt)+".")
 	}
-	if history.Stale || history.PublicationErrorCode != "" {
-		reason := "History publication is overdue. No attempt arrived within twice the publication cadence."
-		switch history.PublicationErrorCode {
-		case "history_write":
-			reason = "History document write failed (history_write). The last verified history is shown when available."
-		case "cache_read":
-			reason = "The latest history document or publication status could not be read (cache_read)."
-		default:
-			if history.PublicationErrorCode != "" {
-				reason = "The newest history publication failed (" + history.PublicationErrorCode + ")."
-			}
-		}
-		if history.PublishedAt != nil {
-			reason += " Last publication attempt: " + history.PublishedAt.UTC().Format(time.RFC3339) + "."
-		}
-		page.Publication = reason
+	page.Pass = strings.Join(pass, " ")
+	if code := history.PublicationErrorCode; code != "" {
+		page.Publication = "The newest usage history update failed: " + machineHistoryCauses[machineHistoryErrorCodes([]string{code})[0]] + "."
+	} else if history.Stale {
+		page.Publication = "The usage history is late: no update came within twice the usual time."
 	}
 	page.Projects = machineProjectPages(history.Projects)
 	return page
