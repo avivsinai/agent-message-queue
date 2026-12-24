@@ -1664,7 +1664,7 @@ test("a host application's identity and delivery run a request without AM_ROOT o
 
 // hostHarness embeds the bridge with a host identity at root and the given
 // delivery.
-const hostHarness = (deliver: AmqBridgeOptions["deliver"]) => harness((root) => ({ identity: () => ({ root, handle: "pi-seat" }), deliver }));
+const hostHarness = (deliver: AmqBridgeOptions["deliver"], options: AmqBridgeOptions = {}) => harness((root) => ({ identity: () => ({ root, handle: "pi-seat" }), deliver, ...options }));
 
 // Review of the pi and images code, finding 2: the request's ref tags its own
 // user message, matched by its text, not whichever user message ends after the
@@ -3240,7 +3240,8 @@ test("a busy host refuses a doorbell with bounded visible detail and sends nothi
 	const h = hostHarness({ busy: () => `paused by the operator\nnext line\u0007 ${"x".repeat(220)}`, send: () => assert.fail("a busy doorbell reached the host") });
 	await h.start();
 	try {
-		doorbell(h, "attempt-2");
+		h.state.idle = false;
+		doorbell(h, "attempt-2", { bridge_revision: 9 });
 		await h.waitFor(() => doorbellDecision(h, "attempt-2") !== null);
 		const decision = doorbellDecision(h, "attempt-2");
 		assert.equal(decision?.decision, "refused");
@@ -3312,6 +3313,12 @@ function publishUrgentSteer(h: ReturnType<typeof harness>, cohort: string, gener
 	return dir;
 }
 
+// urgentMessageStart is the message_start pi emits for the urgent line, in the
+// same flat custom shape as the doorbell's.
+const urgentMessageStart = (cohort: string, generation: string) => ({
+	message: { role: "custom", customType: "amq-urgent-steer", content: URGENT_STEER_LINE, display: true, details: { cohort, generation } },
+});
+
 async function publishUrgentSteerAfterDoorbell(h: ReturnType<typeof harness>, attempt = "doorbell-1"): Promise<string> {
 	const generation = h.generation();
 	doorbell(h, attempt, { bridge_revision: 9, generation });
@@ -3343,18 +3350,23 @@ test("jxiy: urgent steering is one-shot and matches its own message_start", asyn
 		const generation = h.generation();
 		doorbell(h, "doorbell-1", { bridge_revision: 9, generation });
 		const dir = publishUrgentSteer(h, "a24a7f55f278dd49", h.generation());
-		await h.waitFor(() => h.sent.length > 0);
-		assert.deepEqual(h.sent, [{ content: URGENT_STEER_LINE, options: { deliverAs: "steer" } }]);
-		assert.equal(h.customSent.length, 1);
+		await h.waitFor(() => h.customSent.length > 1);
+		assert.deepEqual(h.customSent[1], {
+			content: { customType: "amq-urgent-steer", content: URGENT_STEER_LINE, display: true, details: { cohort: "a24a7f55f278dd49", generation } },
+			options: { deliverAs: "steer" },
+		});
+		assert.deepEqual(h.sent, []);
 		assert.equal(h.state.aborts, 0);
 		assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "a24a7f55f278dd49.result.json"), "utf8")).submitted_at.length > 0, true);
-		await h.emit("message_start", userMessage("a person steering a different run"));
-		assert.equal(fs.existsSync(path.join(dir, "a24a7f55f278dd49.observed.json")), false);
 		await h.emit("message_start", userMessage(URGENT_STEER_LINE));
+		await h.emit("message_start", urgentMessageStart("0000000000000000", generation));
+		await h.emit("message_start", urgentMessageStart("a24a7f55f278dd49", "another-generation"));
+		assert.equal(fs.existsSync(path.join(dir, "a24a7f55f278dd49.observed.json")), false);
+		await h.emit("message_start", urgentMessageStart("a24a7f55f278dd49", generation));
 		assert.equal(fs.existsSync(path.join(dir, "a24a7f55f278dd49.observed.json")), true);
 		await h.emit("agent_start");
-		await h.waitFor(() => h.sent.length > 1);
-		assert.equal(h.sent.length, 1);
+		await new Promise((resolve) => setTimeout(resolve, 300));
+		assert.equal(h.customSent.length, 2);
 	} finally {
 		await h.done();
 	}
@@ -3366,12 +3378,13 @@ test("jxiy: a session change cannot redeliver an uncertain urgent steer", async 
 	try {
 		h.ctx.isIdle = () => false;
 		await publishUrgentSteerAfterDoorbell(h);
-		await h.waitFor(() => h.sent.length === 1);
-		assert.equal(h.sent.length, 1);
+		const steers = () => h.customSent.filter((m) => (m.content as { customType?: string }).customType === "amq-urgent-steer").length;
+		await h.waitFor(() => steers() === 1);
+		assert.equal(steers(), 1);
 		await h.emit("session_start", { reason: "new" });
 		await publishUrgentSteerAfterDoorbell(h, "doorbell-2");
-		await h.waitFor(() => h.sent.length === 2);
-		assert.equal(h.sent.length, 2);
+		await h.waitFor(() => steers() === 2);
+		assert.equal(steers(), 2);
 		assert.equal(h.state.aborts, 0);
 		h.publish(REF, "remote task", h.generation());
 		await h.waitFor(() => h.events(REF).length > 0);
@@ -3380,6 +3393,91 @@ test("jxiy: a session change cannot redeliver an uncertain urgent steer", async 
 		await h.done();
 	}
 });
+
+test("a host with busyDoorbell gets the queued doorbell and one urgent line while its request runs", async () => {
+	let report: ((outcome: AmqOutcome) => void) | undefined;
+	let paused = true;
+	const h = hostHarness({ busy: () => paused, send: (_ctx, _request, r) => { report = r; } }, { busyDoorbell: true });
+	await h.start();
+	try {
+		const generation = h.generation();
+		const live = () => JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
+		assert.equal(live().urgent_steer, 10);
+		// A doorbell in an idle pi starts a turn; the host still decides that.
+		doorbell(h, "attempt-paused", { bridge_revision: 9 });
+		await h.waitFor(() => doorbellDecision(h, "attempt-paused") !== null);
+		assert.equal(doorbellDecision(h, "attempt-paused")?.decision, "refused");
+		paused = false;
+
+		h.publish(REF, "remote task", generation);
+		await h.waitFor(() => report !== undefined);
+		report?.({ event: "started" });
+		h.state.idle = false;
+		await h.emit("message_start", userMessage("remote task"));
+		doorbell(h, "doorbell-1", { bridge_revision: 9 });
+		const dir = publishUrgentSteer(h, "a24a7f55f278dd49", generation);
+		await h.waitFor(() => h.customSent.length === 2);
+		assert.deepEqual(h.customSent.map((m) => (m.content as { customType: string }).customType), ["amq-doorbell", "amq-urgent-steer"]);
+		assert.equal(live().queued_doorbell?.attempt, "doorbell-1");
+
+		await h.emit("message_start", urgentMessageStart("a24a7f55f278dd49", generation));
+		assert.equal(fs.existsSync(path.join(dir, "a24a7f55f278dd49.observed.json")), true);
+		await h.emit("message_end", assistantMessage("pi's own text"));
+		await h.emit("message_start", doorbellMessageStart("doorbell-1", generation));
+		assert.equal(live().queued_doorbell, undefined);
+		await h.emit("agent_settled", { aborted: true });
+		assert.equal(h.customSent.length, 2);
+		assert.deepEqual(h.sent, []);
+		assert.deepEqual(h.events(REF).map((e) => e.event), ["started"]);
+		report?.({ event: "completed", text: "HOST RESULT" });
+		assert.deepEqual(h.events(REF).map((e) => [e.event, e.text]), [["started", undefined], ["completed", "HOST RESULT"]]);
+	} finally {
+		await h.done();
+	}
+});
+
+// Review of the urgent line's custom form: pi runs a queued doorbell in the
+// same run as the request before it, so the request took the mail turn's text
+// or its abort as its own outcome.
+for (const [name, line, failed, want] of [
+	["doorbell after the answer", "doorbell", false, ["completed", "the answer", undefined]],
+	["urgent line after the answer", "urgent", false, ["completed", "the answer", undefined]],
+	["doorbell after a failed run", "doorbell", true, ["failed", undefined, "model unavailable"]],
+] as const) {
+	test(`a remote request keeps its own outcome: ${name}`, async () => {
+		const h = harness();
+		await h.start();
+		try {
+			const generation = h.generation();
+			h.publish(REF, "remote task", generation);
+			await h.waitFor(() => h.sent.length === 1);
+			h.state.idle = false;
+			await h.emit("message_start", userMessage("remote task"));
+			await h.emit("message_end", toolUseMessage("looking"));
+			doorbell(h, "doorbell-1", { bridge_revision: 9 });
+			publishUrgentSteer(h, "a24a7f55f278dd49", generation);
+			await h.waitFor(() => h.customSent.length === 2);
+			const urgent = urgentMessageStart("a24a7f55f278dd49", generation);
+			if (line === "doorbell") {
+				// In the middle of the run the urgent line decides nothing.
+				await h.emit("message_start", urgent);
+				assert.deepEqual(h.events(REF).map((e) => e.event), ["started"]);
+			}
+			if (failed) {
+				await h.emit("message_end", { message: { role: "assistant", content: [], stopReason: "error", errorMessage: "model unavailable" } });
+				await h.emit("agent_before_settle", { outcome: "error" });
+			} else {
+				await h.emit("message_end", assistantMessage("the answer"));
+			}
+			await h.emit("message_start", line === "doorbell" ? doorbellMessageStart("doorbell-1", generation) : urgent);
+			await h.emit("message_end", assistantMessage("mail turn text"));
+			await h.emit("agent_settled", { aborted: true });
+			assert.deepEqual(h.events(REF).slice(1).map((e) => [e.event, e.text, e.error]), [want]);
+		} finally {
+			await h.done();
+		}
+	});
+}
 
 // hgwz (R1, revision 9): a busy pi claims a revision-9 doorbell and queues it
 // with pi's own followUp API without typing; at most one queued doorbell per

@@ -77,6 +77,9 @@ the default export:
 - `deliver` gives `busy(ctx)` and `send(ctx, request, report)` instead of
   `sendUserMessage`. The host reports `started` and then exactly one terminal
   outcome for each request it is handed.
+- `busyDoorbell: true`, together with `deliver`, lets AMQ queue its doorbell and
+  its urgent line into a turn that pi already runs, so urgent mail arrives at
+  pi's next tool step. Default: off, and mail waits until the turn ends.
 - `upgrade` is the remedy `amq-remote` shows when the bridge is too old.
 - `seatStatus: true` enables the same running and idle presence reports as
   `AMQ_SEAT_STATUS=1` for the plain extension, in a TUI session only.
@@ -136,17 +139,18 @@ model already present at session start.
 
 ## Urgent wake steering
 
-A bridge at revision 10 advertises `urgent_steer: 10` when it can use pi's
-native user-message delivery. When the pinned wake has unread urgent headers
+A bridge at revision 10 advertises `urgent_steer: 10` when it may put its own
+lines into a running turn. When the pinned wake has unread urgent headers
 and its own claimed doorbell is queued behind a busy pi, it requests one fixed
-steer through `sendUserMessage(text, { deliverAs: "steer" })`. The request has
+steer: a custom message of type `amq-urgent-steer`, sent with
+`{ deliverAs: "steer" }`. The request has
 no message bodies and never aborts work or changes ordinary remote-request
-`busy` refusals. Host-owned `deliver` embeddings do not advertise the
-capability or receive an implicit fallback.
+`busy` refusals. A host with its own `deliver` advertises the capability only
+with `busyDoorbell: true`, and receives no implicit fallback without it.
 
 Pi observes steering only after the current assistant message's tool batch
 finishes; a running tool is not interrupted. The bridge records `submitted_at`
-before the call and `observed_at` only after the exact fixed line's own
+before the call and `observed_at` only after that custom message's own
 `message_start`. Call return alone is uncertain. Crash, timeout, a session
 change, or an unreadable result never triggers a blind retry. Manual drain
 and the normal follow-up doorbell remain available.

@@ -636,6 +636,8 @@ fixed doorbell line once as the operator signal.
   A revision-9 bridge claims the doorbell for its generation even while pi is
   busy and queues it through pi's `sendMessage` API with
   `{ triggerTurn: true, deliverAs: "followUp" }`, keeping the editor empty.
+  Behind a host's `deliver` it does so only with `busyDoorbell` (see
+  [Embedding](#embedding)); without it a busy pi refuses.
   After `sendMessage` succeeds without starting immediately, the bridge
   publishes an optional generation-scoped `queued_doorbell` object
   (`{ "attempt": "<attempt>", "enqueued_at": "<RFC 3339>" }`) in
@@ -782,15 +784,22 @@ busy-doorbell behavior and the wake logs `urgent steer unavailable: bridge
 revision N` once.
 
 The reference bridge advertises `urgent_steer: 10` in `bridge.liveness` when
-it owns ordinary `sendUserMessage` delivery. A host `deliver` embedding does
-not advertise this capability and is not silently given a fallback. The
-bridge permits at most one active urgent call, and submits only the fixed text:
+it may put its own lines into a running turn: always as the plain extension,
+and with a host's `deliver` only when the host sets `busyDoorbell` (see
+[Embedding](#embedding)). A host without that option does not advertise this
+capability and is not silently given a fallback. The bridge permits at most one
+active urgent call, and submits only the fixed text:
 
 ```text
 AMQ urgent mail arrived during this turn. Run `amq drain --for-turn` now and act on the urgent mail. Do not abandon or repeat the current task.
 ```
 
-It calls `sendUserMessage(text, { deliverAs: "steer" })`. Pi schedules this
+It calls `sendMessage` with `customType: "amq-urgent-steer"`, the text as
+content, `display: true`, `details` with the exact `cohort` and `generation`,
+and `{ deliverAs: "steer" }`. The line is a custom message, like the doorbell,
+so neither a host nor a transcript reader takes it for a person's words. It is
+sent only while a turn runs, because an idle pi would store it without a model
+call. Pi schedules this
 message after the current assistant message's tool-call batch finishes and
 before the next model call. It does not interrupt a command that is already
 running. The agent must drain in its tool loop; the wake cannot guarantee
@@ -801,10 +810,10 @@ refusal.
 
 Before calling pi, the bridge creates `<cohort>.result.json` with
 `submitted_at`, using create-new semantics. A synchronous throw without a
-result never sends; otherwise `sendUserMessage` returning without a
-matching `message_start` is uncertain and is not retried. Only a user
-`message_start` whose content is the exact fixed line permits
-`<cohort>.observed.json` with `observed_at`. Return from the call alone is
+result never sends; otherwise `sendMessage` returning without a
+matching `message_start` is uncertain and is not retried. Only the
+`message_start` of a custom message with this `customType` and the same
+`cohort` and `generation` permits `<cohort>.observed.json` with `observed_at`. Return from the call alone is
 not evidence of session admission. Crash, timeout, unobserved delivery, or a
 session change leaves the durable request pending and does not justify a
 retry. A new generation has its own namespace. The wake records the result
@@ -893,7 +902,13 @@ its run like this:
   final answer: `stopReason` is `stop`, the message has no `toolCall`
   content, it carries text, and the run recorded no error. Otherwise it is
   `uncertain`; tool-use preamble text is never a final answer. Output after
-  that point never belongs to the request.
+  that point never belongs to the request;
+- the start of the wake's doorbell or urgent line when the request's own run is
+  already over: its last assistant message calls no tool, or
+  `agent_before_settle` reported `error`. The request then ends with the outcome
+  that `agent_settled` would give it, so the mail turn's text or abort is never
+  the request's. In the middle of the request's run neither line changes
+  anything.
 
 The request stays in flight until its terminal event is durable.
 
@@ -992,10 +1007,20 @@ is optional; without options the extension behaves as described above.
 | `identity(ctx)` | `AM_ROOT` and `AM_ME` | `{root, handle}` for the session, or `undefined` to stay inactive. `root` must be absolute; any other value is no identity. `ctx` is `undefined` before the session starts. The extension resolves the identity once per session, at its start, and keeps that result, `undefined` included, until the session ends. The same identity places the bridge directory, the wake marker, and the Buzz dialog. |
 | `deliver.busy(ctx)` | `ctx.isIdle()` is false or `ctx.hasPendingMessages()` is true | `true` when a request would wait behind the host's own work. The extension then refuses it `busy`. A throw counts as busy. |
 | `deliver.send(ctx, request, report)` | `sendUserMessage(text, { deliverAs: "followUp" })` with the correlation above | Hands `{ref, text, notAfter, origin}` to the host. `origin` is present only when the request carries a valid one. |
+| `busyDoorbell` | `false` | `true` lets AMQ queue its two fixed lines, the wake doorbell and the urgent line, into a turn that pi already runs. It matters only together with `deliver`. |
 | `upgrade` | none | The liveness `upgrade` remedy. |
 
 With `deliver` set, the work runs where the host sends it, so the extension
 publishes no `gate` and refuses a granted request.
+
+Without `busyDoorbell`, a busy host refuses the doorbell, and mail, urgent mail
+included, waits until the turn ends. With it, the bridge serves
+[the busy doorbell](#bridge-revision-9-busy-doorbell-queueing-and-never-type-rule)
+and [urgent steering](#bridge-revision-10-urgent-wake-steering) as the plain
+extension does. `deliver.busy` still decides for every remote request, and for a
+doorbell in an idle pi, because that doorbell starts a turn. Both lines are
+custom messages (`role: "custom"`), never user messages, and the bridge writes
+no event for the host's request when one starts.
 
 `registerAmqBridge` returns a handle whose `openDialog` lets the owner answer
 an extension's own prompt from Buzz; see
