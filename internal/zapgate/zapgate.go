@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
@@ -716,7 +717,8 @@ func (e *WritersActiveError) Error() string {
 	if e.Name != "" {
 		text := fmt.Sprintf("WRITERS_ACTIVE: %s; stop %s", e.Root, e.Name)
 		if e.Remote != "" {
-			text += fmt.Sprintf("; to stop amq-remote, end its process amq-remote up --root %s; if it is the login service, run amq-remote service uninstall --root %s", e.Remote, e.Remote)
+			root := hookfile.ShellQuote(e.Remote)
+			text += fmt.Sprintf("; to stop amq-remote, end its process amq-remote up --root %s; if it is the login service, run amq-remote service uninstall --root %s", root, root)
 		}
 		return text
 	}

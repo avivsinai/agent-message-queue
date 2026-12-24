@@ -83,7 +83,7 @@ func TestBusyWriterNamesRemoteAndHowToStopIt(t *testing.T) {
 	defer release()
 	var active *WritersActiveError
 	if err := Pause(base); !errors.As(err, &active) || active.Name != "amq-remote" ||
-		!strings.Contains(err.Error(), "amq-remote up --root "+active.Remote) || !strings.Contains(err.Error(), "amq-remote service uninstall --root "+active.Remote) {
+		!strings.Contains(err.Error(), "amq-remote up --root '"+active.Remote+"'") || !strings.Contains(err.Error(), "amq-remote service uninstall --root '"+active.Remote+"'") {
 		t.Fatalf("pause: %v", err)
 	}
 }
