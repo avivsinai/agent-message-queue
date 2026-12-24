@@ -202,8 +202,10 @@ amq-keepalive uninstall-hook --agent claude --dry-run
 ```
 
 The uninstaller removes only the AMQ-owned SessionStart entries — current,
-legacy, stale, or duplicated forms — and keeps every other byte of each
-config file. All selected files are checked before the first edit, so
+legacy, stale, or duplicated forms. It then removes an empty SessionStart list
+and an empty `hooks` object, even if either was already empty before install.
+Other entries, keys, and bytes of each config file stay unchanged. All selected
+files are checked before the first edit, so
 `--agent both` never stops half way on a file it cannot parse. A missing
 file, or one without an AMQ entry, is left untouched. With `--dry-run`,
 `changed` means would change, and nothing is written. The hook script under the keepalive home stays on

@@ -58,7 +58,8 @@ syntax comes from the [generated CLI reference](cli.md).
 
 ## Understand the design
 
-- **Architecture:** [factory layer boundaries](adr-factory-layer.md).
+- **Architecture:** [factory layer boundaries](adr-factory-layer.md) and
+  [bounded contexts](adr-bounded-contexts.md), which say what each companion owns.
 - **Routing:** [session routing and guard decisions](session-routing.md#session-guard).
 - **Reviews:** [reviewer verdict field specification](review-verdict.md).
 - **Launch:** [recovery and ownership](launch-recovery.md).

@@ -21,6 +21,10 @@ type Spec struct {
 	// Match, when set, decides which commands are this spec's own instead
 	// of the marker prefix.
 	Match func(command string) bool
+	// RemoveEmptyContainers removes the event array and then the hooks object
+	// when each is empty after an owned hook is removed. The default preserves
+	// containers for owners that do not want empty operator containers pruned.
+	RemoveEmptyContainers bool
 }
 
 // ownsCommand reports whether a hook command is this spec's own.

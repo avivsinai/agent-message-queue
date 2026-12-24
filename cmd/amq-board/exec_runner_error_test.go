@@ -38,7 +38,7 @@ func TestRunLimitedBoundsDescendantOutputAfterSuccess(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		out, err := (execRunner{}).RunLimited(context.Background(), t.TempDir(), []string{"sh", "-c", `(while [ ! -f "$1" ] && [ -d "${1%/*}" ]; do sleep 0.01; done) &
+		out, err := (execRunner{}).RunLimited(context.Background(), t.TempDir(), []string{"sh", "-c", `(n=0; while [ "$n" -lt 30 ] && [ ! -f "$1" ] && [ -d "${1%/*}" ]; do sleep 1; n=$((n+1)); done) &
 printf 'held output'
 printf 'drain-warning' >&2
 exit 0`, "sh", gate}, 1<<20)
@@ -76,7 +76,7 @@ func TestRunLimitedPostExitCancellationReturnsContextError(t *testing.T) {
 	}
 	results := make(chan result, 1)
 	go func() {
-		out, err := (execRunner{}).RunLimited(ctx, dir, []string{"sh", "-c", `(while [ ! -f "$1" ] && [ -d "${1%/*}" ]; do sleep 0.01; done) &
+		out, err := (execRunner{}).RunLimited(ctx, dir, []string{"sh", "-c", `(n=0; while [ "$n" -lt 30 ] && [ ! -f "$1" ] && [ -d "${1%/*}" ]; do sleep 1; n=$((n+1)); done) &
 printf 'prefix'
 printf '%s\n' "$$" > "$2"
 exit 0`, "sh", gate, pidFile}, 1<<20)

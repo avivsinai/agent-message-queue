@@ -565,10 +565,11 @@ func sessionLaunchRequest(projectRoot, session string, deliveryRoot *fsq.Deliver
 		ProjectRoot: projectRoot, Session: session, AMQPath: launchAMQPath(), Root: deliveryRoot,
 		Config: cfg, Preferences: local.LauncherPreference,
 		Placement: projectPlacement(cfg), Backends: launchBackends(), Adapters: adapters, CheckSeatRuntime: checkManagedSeatRuntime,
-		TrustStore:        trust,
-		TrustDeclaration:  true,
-		GateWarningOutput: os.Stderr,
-		HostIdentity:      launchHostIdentity(host),
+		CheckReplacementExecutable: refuseNodeLaunchedCodex,
+		TrustStore:                 trust,
+		TrustDeclaration:           true,
+		GateWarningOutput:          os.Stderr,
+		HostIdentity:               launchHostIdentity(host),
 		Preflight: func() error {
 			return guardDeclaredTeamLaunch(filepath.Dir(deliveryRoot.Base()), session)
 		},

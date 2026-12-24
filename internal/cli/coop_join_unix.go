@@ -259,11 +259,6 @@ func coopJoinStoreError(handle, root string, err error) error {
 	return err
 }
 
-// codexWriterLockPath is the lock Codex holds while thread is loaded.
-func codexWriterLockPath(codexHome, thread string) string {
-	return filepath.Join(codexHome, "thread-writer-locks", thread+".lock")
-}
-
 // codexThreadRuns reports whether Codex still has the thread of holder
 // loaded: its writer lock under the holder's CODEX_HOME is held. Anything
 // unproven counts as running: an inspection error, or a platform where the

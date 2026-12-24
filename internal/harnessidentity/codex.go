@@ -47,6 +47,16 @@ type CodexBinding struct {
 // one, or the thread released it.
 var ErrCodexNone = errors.New("no AMQ identity is recorded for this Codex thread")
 
+// CodexHomeMismatchError means a thread's identity belongs to another
+// CODEX_HOME. RecordedHome is the home the operator must select to use it.
+type CodexHomeMismatchError struct {
+	Thread, RecordedHome, RequestedHome string
+}
+
+func (e *CodexHomeMismatchError) Error() string {
+	return fmt.Sprintf("the Codex thread %s was recorded for CODEX_HOME %s, not %s; run amq launch with CODEX_HOME=%s", e.Thread, e.RecordedHome, e.RequestedHome, e.RecordedHome)
+}
+
 // CodexHeldError means another Codex thread that still runs holds the handle.
 type CodexHeldError struct{ Thread string }
 
@@ -467,7 +477,7 @@ func readCodexThreadOf(dir, thread, codexHome string) (CodexRecord, error) {
 		return CodexRecord{}, err
 	}
 	if resolvedPath(r.CodexHome) != resolvedPath(codexHome) {
-		return CodexRecord{}, fmt.Errorf("the Codex thread %s was recorded for CODEX_HOME %s, not %s", thread, r.CodexHome, codexHome)
+		return CodexRecord{}, &CodexHomeMismatchError{Thread: thread, RecordedHome: r.CodexHome, RequestedHome: codexHome}
 	}
 	return r, nil
 }
