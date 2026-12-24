@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -166,6 +167,120 @@ func TestSlotRemoveChecksPendingJournal(t *testing.T) {
 	}
 	if err := Remove(s.Env); err != nil {
 		t.Fatalf("completed journal prevented removal: %v", err)
+	}
+}
+
+// reclaimed gives the slot a transfer history: the queue moved to the peer at
+// epoch 1 and this host took it back.
+func reclaimed(t *testing.T, s Slot) Slot {
+	t.Helper()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, remote := strings.Repeat("1", 32), strings.Repeat("b", 32)
+	h := zaptx.Hello{Proto: 1, Tx: tx, Env: s.Env, SrcSlot: s.Incarnation, DstSlot: remote, Role: zaptx.Destination, Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: strings.Repeat("2", 32)}
+	begin := zaptx.Begin{Env: s.Env, Role: zaptx.Source, SrcSlot: s.Incarnation, DstSlot: remote, Peer: s.PeerHostID, Epoch: 1, Predecessor: h.Predecessor, Nonce: h.Nonce}
+	g, marker, err := zapgate.Status(s.Root)
+	must(err)
+	must(zaptx.Start(s.Root, s.PeerHostID, h, func(*fsq.DeliveryRoot) (zaptx.Slot, zaptx.History, error) {
+		return zaptx.Slot{Env: s.Env, Local: s.Incarnation, Remote: remote, Role: zaptx.Source, Peer: s.PeerHostID}, zaptx.History{GrantHash: h.Predecessor}, nil
+	}))
+	must(zaptx.Append(s.Root, tx, zaptx.Record{Phase: "fenced"}))
+	must(zaptx.FenceSource(marker, tx, g))
+	prepared := zaptx.Prepared{Tx: tx, Digest: strings.Repeat("d", 64), Nonce: strings.Repeat("3", 32)}
+	for _, r := range []zaptx.Record{
+		{Phase: "sealed", Digest: prepared.Digest},
+		{Phase: "prepared", Digest: prepared.Digest, Nonce: prepared.Nonce},
+		{Phase: "granted", GrantHash: zaptx.GrantDigest(tx, begin, prepared)},
+		{Phase: "acked"},
+	} {
+		must(zaptx.Append(s.Root, tx, r))
+	}
+	must(zaptx.FinishSource(s.Root, tx))
+	evidence, err := InspectRecovery(s.Root, s.Env, "")
+	must(err)
+	recovered, err := RecoverOwnership(s.Root, s.Env, "", evidence, strings.Repeat("e", 32), time.Now().UTC(), time.Now().UTC())
+	must(err)
+	// The gate that the discharge of the recovery writes.
+	g, _, err = zapgate.Status(s.Root)
+	must(err)
+	g.State, g.Reason, g.Generation = zapgate.StateOpen, "", g.Generation+1
+	must(zapgate.WriteGate(s.Control, g))
+	return recovered
+}
+
+// Regression: agent-message-queue-xn04. After slot remove, slot add refused the
+// queue with each control folder, so a removed slot could not come back.
+func TestSlotRemoveThenAdd(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*testing.T, *Slot)
+		want   string // Empty: the queue registers again.
+	}{
+		{name: "same queue", change: func(t *testing.T, s *Slot) { s.Workspace = t.TempDir() }},
+		{name: "other control", change: func(t *testing.T, s *Slot) { s.Control = t.TempDir() }, want: "run slot add with --control '"},
+		{name: "other name", change: func(_ *testing.T, s *Slot) { s.Env = "project-b" }, want: "run slot add with the name project-a"},
+		{name: "other queue", change: func(t *testing.T, s *Slot) {
+			other := newSlot(t)
+			s.Root, s.RootIdentity = other.Root, other.RootIdentity
+		}, want: "belongs to another queue; choose a new folder for --control"},
+		{name: "paused", change: func(t *testing.T, s *Slot) {
+			if err := zapgate.Pause(s.Root); err != nil {
+				t.Fatal(err)
+			}
+		}, want: "run amq-zap resume --root '"},
+		{name: "damaged record", change: func(t *testing.T, s *Slot) {
+			if err := os.WriteFile(filepath.Join(s.Control, SlotFilename), []byte("{"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}, want: "move it away, then run slot add again"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			s := newSlot(t)
+			if err := Add(s); err != nil {
+				t.Fatal(err)
+			}
+			s = reclaimed(t, s)
+			if err := Remove(s.Env); err != nil {
+				t.Fatal(err)
+			}
+			observe := func() zaptx.Observation {
+				g, m, err := zapgate.Status(s.Root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				o, err := zaptx.Observe(m, g)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return o
+			}
+			again := s
+			again.Incarnation, again.Created = strings.Repeat("f", 32), s.Created.Add(time.Hour)
+			tc.change(t, &again)
+			before := observe()
+			err := Add(again)
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("add = %v, want %q", err, tc.want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			again.Incarnation = s.Incarnation
+			if got, err := Load(s.Env); err != nil || got != again {
+				t.Fatalf("slot = %+v, %v; want %+v", got, err, again)
+			}
+			if after := observe(); before.Epoch != 1 || !reflect.DeepEqual(after, before) {
+				t.Fatalf("history = %+v, want %+v", after, before)
+			}
+		})
 	}
 }
 

@@ -1052,7 +1052,11 @@ canonicalized at registration. Adding an existing environment returns
 
 Removal requires an open gate and no transaction in flight. It removes only
 the index and slot record. The queue root, gate binding, and completed
-transaction history remain. Slot commands are supported on macOS and Linux.
+transaction history remain. To register the queue again, run `slot add` with
+the same name, root, and control directory while the gate is open. The slot
+keeps its incarnation and its transfer epoch; the workspace can change. Each
+other combination is refused, and the refusal names the difference. Slot
+commands are supported on macOS and Linux.
 
 ## Artifact
 
@@ -1152,7 +1156,7 @@ The uncompressed v1 tar starts with `manifest.json` and contains one regular `bl
 | Teams, durable board records, chat watches or remote files | Keep the family on its host until the data can be represented. |
 | Bridge or companion work | Credentials and bindings stay local. Settle external work through its companion before stopping it. Unrecognized runtime files block export. |
 | Presence, identity, hook state, held-doorbell, compaction and prompt-submit records, notification journal, locks, slot metadata and turn caches | Leave known local records and the unpublished temporary copies of presence and hook files behind. A handle with only local files creates no mailbox in the copy. |
-| Remains of a stopped wake | Leave a self-upgrade attempt, a dialog record, a restart request or a target that was set aside, and a control socket behind when the seat has no `.wake.lock`. With that lock, export refuses. After a crash, `amq doctor --fix-wake-locks` removes the lock of a dead wake; if `.wake.prepared` stays, open the seat again and exit it. A damaged lock that was set aside refuses export, because its wake can still run; the refusal names the command that removes it. |
+| Remains of a stopped wake | Leave a self-upgrade attempt, a dialog record, a restart request or a target that was set aside, and a control socket behind when the seat has no `.wake.lock`. With that lock, export refuses. After a crash, `amq doctor --fix-wake-locks` removes the lock of a dead wake and the `.wake.prepared` of that wake. A `.wake.prepared` without a lock, for example after an older `amq doctor`, proves nothing: open the seat again, exit it, then run the doctor command. A damaged lock that was set aside refuses export, because its wake can still run; the refusal names the command that removes it. |
 | Locks of dispatched work items | Leave the empty lock files in `extensions/dispatch/` behind. A held lock refuses export until the `amq dispatch` command ends. |
 | AMQ Remote state | No command clears `extensions/remote/`. A project with more than the manifest there cannot move yet. |
 | Files of other tools, configuration backups and files made by hand | The refusal names the path. Move the file out of the queue folder and run the command again. |

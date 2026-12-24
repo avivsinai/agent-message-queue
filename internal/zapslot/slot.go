@@ -16,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
@@ -190,9 +191,8 @@ func publishIndex(env, control string, retired bool) error {
 }
 
 // Add writes the slot before the binding commit and its index afterward,
-// under the environment and gate control locks. A retry recovers the durable
-// identity from an exact interrupted reservation, not fresh CLI-generated
-// incarnation or timestamp values.
+// under the environment and gate control locks. A queue that is already bound
+// keeps its durable identity, not the fresh CLI-generated incarnation.
 func Add(s Slot) error {
 	if err := validate(s); err != nil {
 		return err
@@ -207,7 +207,6 @@ func Add(s Slot) error {
 		if err != nil {
 			return err
 		}
-		writeIndex := func() error { return publishIndex(s.Env, s.Control, false) }
 		prepare := func(m zapgate.Marker) error {
 			if m.RootPath != s.Root || m.RootToken != s.RootIdentity || m.Control != s.Control {
 				return errors.New("SLOT_INVALID: canonical gate and slot records disagree")
@@ -217,28 +216,75 @@ func Add(s Slot) error {
 		}
 		err = zapgate.SlotAddWithPublication(s.Root, s.Control, s.Env, s.Incarnation, &zapgate.SlotPublication{
 			Prepare: prepare,
-			Publish: func(zapgate.Marker) error { return writeIndex() },
+			Publish: func(zapgate.Marker) error { return publishIndex(s.Env, s.Control, false) },
 		})
+		if errors.Is(err, zapgate.ErrControlBound) {
+			return fmt.Errorf("%w: control folder %s belongs to another queue; choose a new folder for --control", err, hookfile.ShellQuote(s.Control))
+		}
 		if !errors.Is(err, zapgate.ErrAlreadyBound) {
 			return err
 		}
-		// An interrupted publication already has its durable slot and binding.
-		// Reuse that identity and refuse a different operator reservation.
-		// Revalidate every fact under the control lock before publishing.
-		return lock.WithExclusiveFileLock(filepath.Join(s.Control, zapgate.ControlLockName), func() error {
-			g, marker, statusErr := zapgate.Status(s.Root)
-			if statusErr != nil || g.Env != s.Env || marker.Control != s.Control ||
-				marker.RootPath != s.Root || marker.RootToken != s.RootIdentity {
+		return resumeRegistration(s, err)
+	})
+}
+
+// resumeRegistration registers a queue that keeps its binding: after an
+// interrupted Add, which left its slot record, or after Remove, which deleted
+// that record. The binding, the gate and the transaction history stay as they
+// are, so the slot keeps its incarnation and its epoch. The caller holds the
+// environment lock; every fact is checked again under the control lock.
+func resumeRegistration(s Slot, bound error) error {
+	refuse := func(format string, args ...any) error {
+		return fmt.Errorf("%w: "+format, append([]any{bound}, args...)...)
+	}
+	_, marker, err := zapgate.Status(s.Root)
+	if err != nil {
+		return err
+	}
+	if marker.Control != s.Control {
+		return refuse("the queue belongs to the control folder %s; run slot add with --control %[2]s", hookfile.ShellQuote(marker.Control))
+	}
+	if marker.Env != s.Env {
+		return refuse("the queue has the name %s, not %s; run slot add with the name %[2]s", marker.Env, s.Env)
+	}
+	return lock.WithExclusiveFileLock(filepath.Join(s.Control, zapgate.ControlLockName), func() error {
+		g, current, err := zapgate.Status(s.Root)
+		if err != nil {
+			return err
+		}
+		if current != marker || !fsq.SamePersistedTreeIdentity(marker.RootToken, s.RootIdentity) {
+			return refuse("the binding changed during the registration; run the command again")
+		}
+		record := filepath.Join(s.Control, SlotFilename)
+		stored, err := loadControl(s.Control)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			if g.State != zapgate.StateOpen {
+				return refuse("the queue is not open (%s, %s); run amq-zap resume --root %s, then run slot add again", g.State, g.Reason, hookfile.ShellQuote(s.Root))
+			}
+			history, err := zaptx.Observe(marker, g)
+			if err != nil {
+				return fmt.Errorf("SLOT_INVALID: the slot record is missing and a transaction is in flight or its journal is unreadable: %w", err)
+			}
+			if history.LastPeer != "" && history.LastPeer != s.PeerHostID {
+				return refuse("the queue moved with the host %s, not %s; run slot add with --peer %[2]s", history.LastPeer, s.PeerHostID)
+			}
+			s.Incarnation = marker.Incarnation
+			raw, err := json.Marshal(s)
+			if err != nil {
 				return err
 			}
-			current, loadErr := loadControl(s.Control)
-			stable := current
-			stable.Incarnation, stable.Created = s.Incarnation, s.Created
-			if loadErr != nil || stable != s || g.Incarnation != current.Incarnation {
-				return errors.New("SLOT_INVALID: incomplete registration has a different or missing slot record")
+			if _, err := fsq.WriteStateFile(s.Control, SlotFilename, raw, 0600); err != nil {
+				return err
 			}
-			return writeIndex()
-		})
+		case err != nil || stored.Incarnation != marker.Incarnation || stored.Env != s.Env || stored.Root != s.Root || stored.Control != s.Control:
+			return refuse("the slot record %s does not match this queue; move it away, then run slot add again", hookfile.ShellQuote(record))
+		case stored.Workspace != s.Workspace:
+			return refuse("the interrupted registration has the workspace %s; run slot add with --workspace %[2]s", hookfile.ShellQuote(stored.Workspace))
+		case stored.PeerHostID != s.PeerHostID:
+			return refuse("the interrupted registration has the peer %s; run slot add with --peer %[2]s", stored.PeerHostID)
+		}
+		return publishIndex(s.Env, s.Control, false)
 	})
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
@@ -43,6 +44,7 @@ var (
 	ErrNotFamilyBase   = fmt.Errorf("NOT_FAMILY_BASE")
 	ErrClosed          = fmt.Errorf("zapgate: gate closed")
 	ErrAlreadyBound    = fmt.Errorf("zapgate: root already has a binding")
+	ErrControlBound    = fmt.Errorf("zapgate: control already has a gate")
 	ErrNotBound        = fmt.Errorf("zapgate: root has no binding")
 	ErrUnsupportedOS   = fmt.Errorf("zapgate: slot operations are not supported on %s", runtime.GOOS)
 )
@@ -92,9 +94,9 @@ func remedyFor(reason, base, env string) string {
 		return "run amq-zap reconcile " + env
 	}
 	if reason == ReasonManualPause {
-		return "run amq-zap resume --root " + base
+		return "run amq-zap resume --root " + hookfile.ShellQuote(base)
 	}
-	return "see amq-zap status --root " + base
+	return "see amq-zap status --root " + hookfile.ShellQuote(base)
 }
 
 // BindingPath returns the marker path inside a root.
@@ -524,7 +526,7 @@ func SlotAddWithPublication(root, control, env, incarnation string, publication 
 		return err
 	}
 	if _, err := os.Lstat(filepath.Join(control, GateName)); err == nil {
-		return fmt.Errorf("zapgate: control already has a gate")
+		return ErrControlBound
 	} else if !os.IsNotExist(err) {
 		return err
 	}
@@ -551,7 +553,7 @@ func SlotAddWithPublication(root, control, env, incarnation string, publication 
 			} else if !os.IsNotExist(markerErr) {
 				return markerErr
 			}
-			return fmt.Errorf("zapgate: control already has a gate")
+			return ErrControlBound
 		} else if !os.IsNotExist(err) {
 			return err
 		}
@@ -589,7 +591,7 @@ func SlotAddWithPublication(root, control, env, incarnation string, publication 
 func publishSlot(m Marker) error {
 	gatePath := filepath.Join(m.Control, GateName)
 	if _, err := os.Lstat(gatePath); err == nil {
-		return fmt.Errorf("zapgate: control already has a gate")
+		return ErrControlBound
 	} else if !os.IsNotExist(err) {
 		return err
 	}
@@ -634,7 +636,7 @@ func publishSlot(m Marker) error {
 		return err
 	}
 	if !made {
-		return fmt.Errorf("zapgate: control already has a gate")
+		return ErrControlBound
 	}
 	committed, err = fsq.CreateNewFile(BindingPath(m.RootPath), marker, 0600)
 	if err != nil {

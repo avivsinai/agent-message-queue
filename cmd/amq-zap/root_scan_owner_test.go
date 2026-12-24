@@ -106,6 +106,9 @@ func TestSeatLeftoversStayOnHost(t *testing.T) {
 		}), '\n'),
 		".wake.dialog.tmp.96982.928cd35dbf13309e978b51ef":             nil,
 		".wake.dialog.tmp.96982.0b9f6c1e-3d57-4a86-9c2f-6e1a7d40b385": nil,
+		// Regression: agent-message-queue-xn04. A killed writer left this directory.
+		".wake.dialog.dir.tmp.96982.928cd35dbf13309e978b51ef/legacy.json":                                           []byte(`{"schema":`),
+		".wake.dialog.dir.tmp.96982.928cd35dbf13309e978b51ef/.wake.dialog.entry.tmp.96982.0123456789abcdef01234567": nil,
 		"../bob/.wake.dialog": append(encoded(t, map[string]any{
 			"schema": 1, "event": "PermissionRequest", "opened_at": "2026-07-23T15:00:00Z",
 		}), '\n'),
