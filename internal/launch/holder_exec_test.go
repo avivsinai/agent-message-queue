@@ -20,6 +20,14 @@ func TestInspectManagedSeatExecHolderKeepsUnverifiedCoopProcessUnknown(t *testin
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
 	}
+	root, _, err := canonicalDirectory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, _, err = canonicalDirectory(base)
+	if err != nil {
+		t.Fatal(err)
+	}
 	rootID, err := fsq.StableTreeIdentity(root)
 	if err != nil {
 		t.Fatal(err)
