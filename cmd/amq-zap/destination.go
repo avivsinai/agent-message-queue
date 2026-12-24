@@ -44,7 +44,7 @@ type destinationPreparer interface {
 	// transaction from the private staging directory. The plan embeds id's
 	// nonce, digest and epoch. Prepare returns the sha256 of the canonical plan
 	// bytes written to <control>/plans/<tx>.json. A refusal means no prepared
-	// record is ever journaled and the staged evidence is preserved.
+	// record is ever journaled and the staged evidence stays until an abort.
 	Prepare(ctx context.Context, id prepareIdentity, staging string, artifacts []zaptx.Artifact) (planDigest string, err error)
 }
 
@@ -248,7 +248,7 @@ func (d *destination) Offer(offer zaptx.Offer, reader io.Reader) error {
 // prepared record. Building happens here, not during Offer. The plan digest is
 // the sha256 of the canonical plan bytes the preparer wrote to
 // <control>/plans/<tx>.json. The prepared record is fsync'd before it is
-// returned. A refusal leaves the staged evidence in place for inspection.
+// returned. A refusal leaves the staged evidence in place until an abort.
 func (d *destination) Prepared() (zaptx.Prepared, error) {
 	if d.tx == "" || d.prepared.Tx == "" {
 		return zaptx.Prepared{}, zaptx.ErrConflict
@@ -377,7 +377,9 @@ func (d *destination) Ack(tx string) error {
 
 // Abort before a grant is valid; after a grant (or when the grant outcome is
 // uncertain) the destination refuses and leaves resolution to recovery. The
-// gate effect is completed by RecoverDestination, not by reinstalling.
+// gate effect is completed by RecoverDestination, not by reinstalling. Staged
+// worktrees go last, so a Git failure cannot keep the slot reserved, and a
+// repeated abort finishes their removal.
 func (d *destination) Abort(tx string) error {
 	if tx == "" || tx != d.tx {
 		return zaptx.ErrConflict
@@ -385,7 +387,37 @@ func (d *destination) Abort(tx string) error {
 	if err := zaptx.Append(d.slot.Root, tx, zaptx.Record{Phase: "aborted", Reason: "offer refused"}); err != nil {
 		return err
 	}
-	return zaptx.RecoverDestination(d.slot.Root, tx)
+	if err := zaptx.RecoverDestination(d.slot.Root, tx); err != nil {
+		return err
+	}
+	return d.removeStagedWorktrees(tx)
+}
+
+// removeStagedWorktrees removes only what preparation staged for tx, which the
+// journal already records as aborted. Preparation resolves the scope and every
+// repository before it stages anything. If they do not resolve here, that can
+// be the reason for the refusal and must not block the abort.
+func (d *destination) removeStagedWorktrees(tx string) error {
+	if d.slot.Workspace == "" {
+		return nil
+	}
+	scope, err := loadPlanScopeMode(d.ctx, d.slot.Workspace, d.slot.Env, d.slot.Root, false)
+	if err != nil {
+		return d.ctx.Err()
+	}
+	for _, repo := range scope.Repositories {
+		checkout, commonDir, err := resolveRepositoryAnchor(d.ctx, d.slot.Workspace, repo)
+		if err != nil {
+			if d.ctx.Err() != nil {
+				return d.ctx.Err()
+			}
+			continue
+		}
+		if err := zapworktree.ZapRemoveStagedWorktrees(d.ctx, checkout, worktreeStageRoot(commonDir, tx)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Close releases the staging handle. For a transaction that is not yet

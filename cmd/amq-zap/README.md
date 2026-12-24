@@ -450,9 +450,11 @@ lease on the moving queue, coordinate a stop with its owner. If Zap then
 reports unsupported Remote files, keep the family on its host.
 If you see `WRITERS_UNRESOLVED`, check the reported PID and command. A process
 started in the registration second or a service whose identity or lease
-cannot be verified can trigger this check. Wait for it to finish or arrange
+cannot be verified can trigger this check. The check runs until the slot
+closes its gate for its first transfer. Wait for it to finish or arrange
 a safe stop with its owner before repeating the plan. Do not stop a shared
-service without coordinating with its users.
+service without coordinating with its users. A process that has ended and
+only waits for its parent to collect it does not trigger this check.
 
 ### Push a transfer
 
@@ -737,6 +739,24 @@ sent, where `TX` is the push ID. A return checks the portable queue, [worktree s
 [HEAD, branch, index and files](../../internal/zapworktree/zap_identity.go)
 against that evidence. Restore the exact state at the time of the push,
 including any staged and unstaged changes.
+
+A seal made by release 0.294 or earlier does not name tracked `.amqrc` and
+`.amq/launch.json`. The check ignores the working content of only these two
+files, and only when the seal does not name them. The return keeps the
+parked files with the displaced copy.
+
+The sender prints the code and reason of a refused preparation, such as
+`PARKED_DIVERGED`, and shows `[path on the receiver]` instead of a path.
+Only the rest of a folder name after `: ` or `; ` can still show. The output
+of a failed command is left out, and an error without a code arrives as
+`PREPARE_FAILED`. In a pull, the command that you run on the receiver prints
+the full text. A push does not show it on either computer.
+
+If the source refuses a pull for a cause that you can settle on it, the text
+after the code starts with `on the source computer:`. Do what it says there,
+such as sending the handoff named after `HANDOFF_MISSING`, then pull again.
+`[path on the source]` replaces a path, with the same limit, and the output
+of a failed command is left out. Run `amq-zap plan` on the source to see the full text.
 
 If a pull reports `PARKED_DIVERGED`, stop and keep both copies intact.
 Set `tx` to the **failed pull's** ID. Inspect that transaction on both
@@ -1077,7 +1097,7 @@ and a closed gate. Inspect the transaction before taking further action.
 | `WORKTREE_CHANGED` | a file changed while the artifact was written |
 | `DEST_EXISTS` | the destination already holds that worktree path, or the path is a registered worktree |
 | `BRANCH_CONFLICT` | the recorded branch exists at a different commit or is checked out in another destination worktree |
-| `DIGEST_MISMATCH` | manifest digest does not match the bundle or a sidecar byte |
+| `DIGEST_MISMATCH` | manifest digest does not match the bundle or a sidecar byte, or a staged copy differs from what the sender described; in a transfer between hosts, check that both computers run the same `amq-zap` release |
 | `SECRET_MATERIAL` | the bundled history contains a bridge identity or host id file at any depth |
 | `IMPORT_IN_PROGRESS` | another import holds the destination's lock |
 | `NAME_COLLISION` | two selected paths the destination filesystem cannot distinguish (case folding or Unicode) |
@@ -1157,6 +1177,11 @@ see [Return an environment](#return-an-environment).
   blocks a new transfer even if the source has yet to close its gate.
   Run `recover` to confirm peer cleanup and release any source fence.
   After peer confirmation, the source removes the aborted transfer archive.
+  The destination removes the worktrees it staged for that transaction. If its
+  scope or a repository no longer resolves, the abort still succeeds and
+  those worktrees stay without a notice. `git worktree list` in that
+  repository shows them below `amq-zap-stage-TX`, where `TX` is the aborted
+  transaction. Remove each with `git worktree remove --force --force PATH`.
   After a grant, abort exits 6. Use `status --tx` to inspect the next step.
 - `recover` continues the same source transaction. Before sealing, it checks
   the committed scope and uses the recorded handoff waivers. After sealing,

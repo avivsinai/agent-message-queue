@@ -4,8 +4,8 @@
 // Worktree commands:
 //
 //	amq-zap worktree export --repo DIR [--worktree PATH ...] FILE
-//	amq-zap worktree import --repo DIR [--at PATH ...] FILE
-//	amq-zap plan ENV --to HOST
+//	amq-zap worktree import --repo DIR [--worktree ID ...] --at ID=PATH [--at ID=PATH ...] FILE
+//	amq-zap plan ENV --to HOST [--no-handoff SEAT | --no-handoff session/NAME:SEAT]
 //	amq-zap seat preview ENV --seat [SESSION/]HANDLE --to HOST/AGENT --worktree REL [--repo ID] [--json]
 //
 // Slot and offline queue commands:
@@ -191,8 +191,8 @@ func runSlot(args []string) int {
 func zapUsageText() string {
 	return `usage:
   amq-zap worktree export --repo DIR [--worktree PATH ...] FILE
-  amq-zap worktree import --repo DIR [--at PATH ...] FILE
-  amq-zap plan ENV --to HOST
+  amq-zap worktree import --repo DIR [--worktree ID ...] --at ID=PATH [--at ID=PATH ...] FILE
+  amq-zap plan ENV --to HOST [--no-handoff SEAT | --no-handoff session/NAME:SEAT]
   amq-zap seat preview ENV --seat [SESSION/]HANDLE --to HOST/AGENT --worktree REL [--repo ID] [--json]
   amq-zap slot add ENV --root R --workspace DIR --control C --peer HOST
   amq-zap slot list [--json]
