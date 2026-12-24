@@ -179,10 +179,19 @@ func TestOpenRemoteStateStopsAMove(t *testing.T) {
 		{"unreadable request", func(t *testing.T, root string) {
 			put(t, root, "extensions/remote/v1/requests/local/mail__"+requestID+".json", "{", 0o600)
 		}, "extensions/remote/v1/requests/local/mail__" + requestID + ".json", []string{"cannot be read", "amq-remote doctor"}},
+		// Review: a state that no version writes was printed as an open request.
+		{"request in an unknown state", func(t *testing.T, root string) {
+			put(t, root, "extensions/remote/v1/requests/local/mail__"+requestID+".json", `{"schema":"`+protocol.SchemaRequest+
+				`","request_id":"`+requestID+`","creator_host":"local","target_id":"mail","revision":1,"state":"SENTINEL"}`, 0o600)
+		}, "extensions/remote/v1/requests/local/mail__" + requestID + ".json", []string{"cannot be read", "amq-remote doctor"}},
+		{"request of another name", func(t *testing.T, root string) {
+			put(t, root, "extensions/remote/v1/requests/local/mail__"+requestID+".json", `{"schema":"`+protocol.SchemaRequest+
+				`","request_id":"`+requestID+`","creator_host":"local","target_id":"SENTINEL","revision":1,"state":"running"}`, 0o600)
+		}, "extensions/remote/v1/requests", []string{"cannot be read", "amq-remote doctor"}},
 		{"pending envelope", func(t *testing.T, root string) { envelopeOf(t, root, false) },
 			"extensions/remote/sender/local__" + requestID + ".json", []string{"was not sent", up}},
 		{"output without an OK", func(t *testing.T, root string) { prepared(t, ledger(t, root)) },
-			"extensions/remote/shares/session-1/buzz/outbox/", []string{"did not accept", up}},
+			"extensions/remote/shares/session-1/buzz/outbox/", []string{"did not accept", up, "attach the same session again"}},
 		{"command without a settlement", func(t *testing.T, root string) { command(t, ledger(t, root)) },
 			"extensions/remote/shares/session-1/buzz/ingress/" + event + ".json", []string{"has no result", up}},
 		{"open mail journal", func(t *testing.T, root string) {
@@ -206,6 +215,9 @@ func TestOpenRemoteStateStopsAMove(t *testing.T) {
 			_, err := inspect(t, root)
 			if err == nil || !strings.Contains(err.Error(), tc.path) {
 				t.Fatalf("refusal = %v, want the path %s", err, tc.path)
+			}
+			if strings.Contains(err.Error(), "SENTINEL") {
+				t.Errorf("refusal prints text of a record: %v", err)
 			}
 			for _, want := range tc.want {
 				if !strings.Contains(err.Error(), want) {
@@ -249,5 +261,14 @@ func TestBindingStopsAMoveUntilDetach(t *testing.T) {
 	must(t, err)
 	if used, err := inspect(t, root); !used || err != nil {
 		t.Fatalf("after detach: used %v, %v", used, err)
+	}
+	// Review: a binding that does not parse passed as no binding.
+	for _, name := range []string{"bindings/broken.json", "binding.json"} {
+		file := filepath.Join(filepath.Dir(root), "home", filepath.FromSlash(name))
+		must(t, os.WriteFile(file, []byte(`{"root":"SENTINEL`), 0o600))
+		if _, err := inspect(t, root); err == nil || !strings.Contains(err.Error(), file) || strings.Contains(err.Error(), "SENTINEL") {
+			t.Fatalf("binding that cannot be read: %v", err)
+		}
+		must(t, os.Remove(file))
 	}
 }

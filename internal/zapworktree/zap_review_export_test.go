@@ -71,6 +71,51 @@ func TestZapExportRefusesStagedBridgeIdentityOutsideAgentMail(t *testing.T) {
 	}
 }
 
+// Review of agent-message-queue-i9ro: a transfer carried a key of AMQ Remote
+// that was committed, and a key or a bridge identity that was only staged
+// below .agent-mail. The plan refuses too, before the queue closes.
+func TestZapRefusesTrackedKeysBelowAgentMail(t *testing.T) {
+	ctx := zapTestContext(t)
+	repo := zapInitRepo(t)
+	wt := zapAddWorktree(t, repo, "keys")
+	plan := func() error {
+		_, err := ZapPlanWorktrees(ctx, repo, []string{wt})
+		return err
+	}
+	export := func() error {
+		_, err := ZapWorktreeExport(ctx, repo, []string{wt}, filepath.Join(t.TempDir(), "zap.tar"))
+		return err
+	}
+	refuses := func(step, path string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "SECRET_MATERIAL") || !strings.Contains(err.Error(), path) {
+			t.Errorf("%s of %s: %v", step, path, err)
+		}
+	}
+	const share = ".agent-mail/extensions/remote/keys/s/body.key"
+	staged := []string{".agent-mail/s1/extensions/remote/link/work/device.key", ".agent-mail/bridge/identity", share}
+	for _, path := range staged {
+		file := filepath.Join(wt, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		zapWrite(t, file, "k", 0o600)
+	}
+	if err := plan(); err != nil {
+		t.Fatalf("a key that Git does not track stays behind: %v", err)
+	}
+	for _, path := range staged {
+		zapGit(t, repo, "-C", wt, "add", "-f", path)
+		refuses("plan", path, plan())
+		if path != share {
+			zapGit(t, repo, "-C", wt, "reset", "-q", "--", path)
+		}
+	}
+	refuses("export of the index", share, export())
+	zapGit(t, repo, "-C", wt, "commit", "-qm", "key")
+	refuses("export of the history", share, export())
+}
+
 // TestZapExportRefusesWorkingBridgeIdentityOutsideAgentMail proves an
 // untracked bridge identity file on disk refuses through the working-tree
 // scan. Files below a .agent-mail component stay covered by the membership

@@ -718,7 +718,7 @@ func (e *WritersActiveError) Error() string {
 		text := fmt.Sprintf("WRITERS_ACTIVE: %s; stop %s", e.Root, e.Name)
 		if e.Remote != "" {
 			root := hookfile.ShellQuote(e.Remote)
-			text += fmt.Sprintf("; to stop amq-remote, end its process amq-remote up --root %s; if it is the login service, run amq-remote service uninstall --root %s", root, root)
+			text += fmt.Sprintf("; to stop amq-remote, first run amq-remote service status --root %s; if the login service runs this queue, amq-remote service uninstall stops it and removes the one login service of this user, for all sessions; if not, end the process amq-remote up --root %s", root, root)
 		}
 		return text
 	}

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -761,7 +762,7 @@ func zapIgnoredPaths(ctx context.Context, worktree string) ([]string, error) {
 
 // zapCreateBundle builds the artifact's Git bundle from transaction-private
 // refs, removes those refs from the source again, and refuses a bundled
-// history that carries a bridge identity file.
+// history that carries a bridge identity or an AMQ Remote key.
 func zapCreateBundle(ctx context.Context, repoRoot, common, tx string, entries []ZapWorktreeEntry) ([]byte, error) {
 	creates := make([][2]string, 0, len(entries)*2)
 	refs := make([]string, 0, len(entries)*2)
@@ -779,7 +780,7 @@ func zapCreateBundle(ctx context.Context, repoRoot, common, tx string, entries [
 		copy(deletes, refs)
 		_ = zapUpdateRefs(ctx, repoRoot, zapRefCommands(nil, deletes))
 	}()
-	if err := zapRefuseBridgeIdentity(ctx, repoRoot, refs, entries); err != nil {
+	if err := zapRefuseSecrets(ctx, repoRoot, refs, entries); err != nil {
 		return nil, err
 	}
 	bundlePath := filepath.Join(common, "amq-zap-"+tx+".bundle")
@@ -794,18 +795,17 @@ func zapCreateBundle(ctx context.Context, repoRoot, common, tx string, entries [
 	return bundle, nil
 }
 
-// zapRefuseBridgeIdentity refuses a bridge identity or host id file in the
-// bundle material: the committed history (no exclusion — a historical
-// secret must refuse wherever it sits), each worktree's index snapshot
-// tree, and each worktree's working files (staged and untracked), where a
-// path below a .agent-mail component is excluded by the membership rule.
-func zapRefuseBridgeIdentity(ctx context.Context, repoRoot string, refs []string, entries []ZapWorktreeEntry) error {
+// zapRefuseSecrets refuses a bridge identity, a host id or an AMQ Remote key
+// in the bundle material: the committed history, each worktree's index
+// snapshot tree, and each worktree's selected working files. The bundle holds
+// the complete history and index, so no path in them is excluded.
+func zapRefuseSecrets(ctx context.Context, repoRoot string, refs []string, entries []ZapWorktreeEntry) error {
 	paths, err := runZapGit(ctx, repoRoot, append([]string{"log", "--format=", "--name-only", "--no-renames", "--diff-merges=first-parent", "-z"}, refs...)...)
 	if err != nil {
 		return zapRefuse("BUNDLE_FAILED", "cannot walk the bundled history: %v", err)
 	}
 	for _, field := range strings.Split(paths.String(), "\x00") {
-		if err := zapRefuseIdentityPath(field); err != nil {
+		if err := zapRefuseSecretPath(field); err != nil {
 			return err
 		}
 	}
@@ -815,20 +815,17 @@ func zapRefuseBridgeIdentity(ctx context.Context, repoRoot string, refs []string
 			return zapRefuse("BUNDLE_FAILED", "cannot read the index tree of worktree %s: %v", entry.ID, err)
 		}
 		for _, field := range strings.Split(tree.String(), "\x00") {
-			if zapBelowAgentMail(field) {
-				continue
-			}
-			if err := zapRefuseIdentityPath(field); err != nil {
+			if err := zapRefuseSecretPath(field); err != nil {
 				return err
 			}
 		}
 		for _, file := range entry.Files {
-			if err := zapRefuseIdentityPath(file.Path); err != nil {
+			if err := zapRefuseSecretPath(file.Path); err != nil {
 				return err
 			}
 		}
 		for _, absent := range entry.Absent {
-			if err := zapRefuseIdentityPath(absent); err != nil {
+			if err := zapRefuseSecretPath(absent); err != nil {
 				return err
 			}
 		}
@@ -836,26 +833,22 @@ func zapRefuseBridgeIdentity(ctx context.Context, repoRoot string, refs []string
 	return nil
 }
 
-// zapBelowAgentMail reports whether one slash path sits below a
-// .agent-mail component at any depth.
-func zapBelowAgentMail(path string) bool {
-	for _, component := range strings.Split(path, "/") {
-		if component == ".agent-mail" {
-			return true
-		}
-	}
-	return false
-}
+// remoteKeyPath matches the key files of AMQ Remote in any queue root: the
+// key of a shared session and the key files of a link.
+var remoteKeyPath = regexp.MustCompile(`(^|/)extensions/remote/(keys/[^/]+/body\.key|link/[^/]+/(device\.key|local_key\.json|consent_keys\.json))$`)
 
-// zapRefuseIdentityPath refuses one path that is exactly a 'bridge'
-// component followed by a terminal identity or host-id file, at any AMQ
-// root depth. A path that merely ends in identity or host-id without the
-// bridge parent (a top-level unrelated identity or host-id) is not bridge
-// identity material.
-func zapRefuseIdentityPath(path string) error {
+// zapRefuseSecretPath refuses one path that is exactly a 'bridge'
+// component followed by a terminal identity or host-id file, or a key file
+// of AMQ Remote, at any AMQ root depth. A path that merely ends in identity
+// or host-id without the bridge parent (a top-level unrelated identity or
+// host-id) is not bridge identity material.
+func zapRefuseSecretPath(path string) error {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return nil
+	}
+	if remoteKeyPath.MatchString(path) {
+		return zapRefuse("SECRET_MATERIAL", "the transfer would carry an AMQ Remote key file (%s); remove it from the worktree, the Git index and the history first", path)
 	}
 	components := strings.Split(path, "/")
 	for i, component := range components {
@@ -864,7 +857,7 @@ func zapRefuseIdentityPath(path string) error {
 		}
 		switch components[i+1] {
 		case "identity", "host-id":
-			return zapRefuse("SECRET_MATERIAL", "the bundled history contains a bridge identity file (%s); remove it from history before export", path)
+			return zapRefuse("SECRET_MATERIAL", "the transfer would carry a bridge identity file (%s); remove it from the worktree, the Git index and the history first", path)
 		}
 	}
 	return nil

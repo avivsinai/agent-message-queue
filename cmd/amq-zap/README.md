@@ -447,9 +447,10 @@ moving queue and its sessions have no active writers.
 
 If you see `WRITERS_ACTIVE`, let routed writes finish. If a service holds a
 lease on the moving queue, coordinate a stop with its owner. For AMQ Remote
-the refusal names the queue and the two ways to stop it: end the
-`amq-remote up` process, or run `amq-remote service uninstall --root ROOT` when
-it is the login service.
+the refusal names the queue. Run `amq-remote service status --root ROOT` first.
+If the login service runs this queue, `amq-remote service uninstall` stops it.
+There is one login service for each user, so this ends it for all sessions. If
+the login service does not run this queue, end the `amq-remote up` process.
 If you see `WRITERS_UNRESOLVED`, check the reported PID and command. A process
 started in the registration second or a service whose identity or lease
 cannot be verified can trigger this check. The check runs until the slot
@@ -463,22 +464,30 @@ only waits for its parent to collect it does not trigger this check.
 The project moves; its phone connection does not. Everything that AMQ Remote
 wrote in the queue, keys included, stays on this computer and is not in the
 transfer. `amq-zap plan` then prints a line that says so. On the destination,
-connect the session again with `amq-remote attach --self`.
+connect the session again with `amq-remote attach --self`. Git moves what it
+tracks, so a key file in the index or in the history of a selected worktree
+refuses with `SECRET_MATERIAL`.
 
 Before the move, settle what AMQ Remote still owes:
 
 1. Answer the open messages from your phone.
 2. Disconnect each session of the project: `amq-remote bindings` lists them,
    and `amq-remote detach --name NAME` ends one. An ended session needs no
-   detach. After it, the move does not look for open phone messages.
+   detach. After it, the move does not look for open phone messages. An answer
+   that your phone does not show yet is not sent after the move; it stays in
+   the mailbox.
 3. If you run `amq-remote up` for this queue, let it deliver its results, then
    stop it.
 
 [Plan and push](../../internal/remote/closedroot/closedroot.go) refuse with
 `UNSETTLED_STATE` while a request is open or its result is not delivered, a
 command waits to be sent, or a session is still connected. The refusal names
-the file or the session and the command that settles it. Keys are checked by
-name and file mode only; they are never opened.
+the file or the session and the command that settles it. A binding file in
+`~/.amq/remote` that cannot be read also refuses, because it can belong to this
+project. Keys are checked by name and file mode only; they are never opened.
+
+A reply that the relay did not accept is sent only while its session is
+attached. If that session ended, attach the same session again.
 
 A request in the state `uncertain` can be released only while its Claude Code
 session is attached: `amq-remote requests release REF --yes`. For another
@@ -1130,7 +1139,7 @@ and a closed gate. Inspect the transaction before taking further action.
 | `DEST_EXISTS` | the destination already holds that worktree path, or the path is a registered worktree |
 | `BRANCH_CONFLICT` | the recorded branch exists at a different commit or is checked out in another destination worktree |
 | `DIGEST_MISMATCH` | manifest digest does not match the bundle or a sidecar byte, or a staged copy differs from what the sender described; in a transfer between hosts, check that both computers run the same `amq-zap` release |
-| `SECRET_MATERIAL` | the bundled history contains a bridge identity or host id file at any depth |
+| `SECRET_MATERIAL` | the history, the index or a selected file is a bridge identity, a host id or an AMQ Remote key file, at any depth |
 | `IMPORT_IN_PROGRESS` | another import holds the destination's lock |
 | `NAME_COLLISION` | two selected paths the destination filesystem cannot distinguish (case folding or Unicode) |
 | `ARTIFACT_CORRUPT` / `ARTIFACT_UNREADABLE` / `ARTIFACT_UNWRITABLE` | the artifact is damaged, unreadable, or its path unwritable |

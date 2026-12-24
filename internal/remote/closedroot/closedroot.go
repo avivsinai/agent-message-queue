@@ -220,7 +220,7 @@ func (s *scan) owed(k kind, rel string) (string, error) {
 		}
 		return "", fmt.Errorf("unknown state")
 	case output:
-		return s.done(rel, "accepted", "the relay did not accept this reply; "+s.run("when the relay has the reply"))
+		return s.done(rel, "accepted", "the relay did not accept this reply; "+s.run("if its session is not attached, attach the same session again; when the relay has the reply"))
 	case reply:
 		return s.done(rel, "sent", "this answer was not delivered; "+s.run("when the answer is delivered"))
 	case claim:
@@ -296,23 +296,33 @@ func (s *scan) requests() error {
 	if err != nil {
 		return err
 	}
+	unreadable := func(rel string) error {
+		return &Refusal{Path: rel, Reason: "this request cannot be read; run amq-remote doctor" + s.option}
+	}
 	if len(poison) > 0 {
-		return &Refusal{Path: path.Join(dir, poison[0].Key.CreatorHost, filepath.Base(poison[0].Path)), Reason: "this request cannot be read; run amq-remote doctor" + s.option}
+		return unreadable(path.Join(dir, poison[0].Key.CreatorHost, filepath.Base(poison[0].Path)))
 	}
 	for _, r := range records {
+		rel := path.Join(dir, r.CreatorHost, r.TargetID+"__"+r.RequestID+".json")
+		// Only names of real files are printed, never text from a record.
+		if _, err := s.root.Lstat(rel); err != nil {
+			return unreadable(dir)
+		}
 		ref := protocol.EncodeRef(r.CreatorHost, r.TargetID, r.RequestID)
 		var reason string
 		switch {
 		case r.State == protocol.StateUncertain:
 			reason = "it is not known if request " + ref + " ran; run amq-remote up" + s.option + "; run amq-remote requests release " + ref + " --yes with the same --root (only a Claude Code session that is attached can do this); then stop amq-remote"
-		case !r.State.Terminal():
+		case r.State == protocol.StateReceived || r.State == protocol.StateDispatching || r.State == protocol.StateRunning:
 			reason = "request " + ref + " is " + string(r.State) + "; run amq-remote up" + s.option + "; answer the request, or run amq-remote cancel " + ref + " with the same --root; then stop amq-remote"
+		case !r.State.Terminal():
+			return unreadable(rel)
 		case r.PublishedRevision < r.Revision || len(r.OwedOutcomes) > 0:
 			reason = "the result of request " + ref + " was not delivered; " + s.run("when the result is delivered")
 		default:
 			continue
 		}
-		return &Refusal{Path: path.Join(dir, r.CreatorHost, r.TargetID+"__"+r.RequestID+".json"), Reason: reason}
+		return &Refusal{Path: rel, Reason: reason}
 	}
 	return s.root.VerifyBase()
 }
@@ -321,9 +331,12 @@ func (s *scan) requests() error {
 // endpoint of another root can serve it, so no lock in this root shows it.
 // Detach is the owner's decision to end the channel.
 func (s *scan) bindings() (used bool, err error) {
-	list, err := binding.List()
+	list, unreadable, err := binding.ListWithUnreadable()
 	if err != nil {
 		return false, fmt.Errorf("cannot read the AMQ Remote bindings: %w", err)
+	}
+	if len(unreadable) > 0 {
+		return false, &Refusal{Reason: fmt.Sprintf("the AMQ Remote binding %q cannot be read, so it is not known if it still connects a session of this project; make the file readable, or move it out of its folder, and run the command again", unreadable[0])}
 	}
 	ours := func(b binding.Binding) bool {
 		return binding.SameRoot(b.Root, s.root.Base()) || binding.SameRoot(b.Seat.Root, s.root.Base())
