@@ -327,7 +327,9 @@ if [ "$1" = test ]; then
       : >"$HOME/blocked/file"
       chmod "${FAKE_GO_CASE#mode}" "$HOME/blocked"
       ;;
-    term|int) sleep 30 ;;
+    # exec: a signal sent after GO_STARTED must end this process. Debian's sh
+    # can lose an INT while it forks a child, and the row then waits 30 s.
+    term|int) exec sleep 30 ;;
   esac
 fi
 exit 0
