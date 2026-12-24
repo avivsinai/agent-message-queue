@@ -202,7 +202,7 @@ production sync or board read after the slot. The first Sunday after a stored
 Monday slot is due. After an upgrade, the latest Sunday slot can be due at
 once, so a Retro and enabled mail can arrive immediately. Static HTML never
 runs the scheduler. Scheduled runs send owner mail only with
-`retro_mail: true`. The default is off. The mail names `amq-board retro`.
+`retro_mail: true`. The default is off. The mail names `amq-board retro --since 7d`.
 No board page shows or runs Retro.
 Sync and serve log corrupt schedule state, claims and refused Retro settings.
 
