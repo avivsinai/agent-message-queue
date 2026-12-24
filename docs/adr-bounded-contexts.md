@@ -39,7 +39,7 @@ writes.
 | --- | --- | --- | --- | --- |
 | Messaging | Delivery, threads, routing, receipts, presence. This is the bus. | **Root**: one queue directory. **Handle**: the name of a mailbox in a root. **Thread**: messages that share a thread ID. **Receipt**: the consumer's record that it drained or dead-lettered a message. | `<seat>/` mailbox folders, `<root>/meta/config.json`, `<root>/extensions/thread-turn-cache/` | `amq send`, `amq drain`, `amq thread` |
 | Workspace | Git worktrees for seats. | **Plan**: the path, action, and pinned base of one worktree. **Prepare**: make the plan without a write. **Verify**: check the plan again and create the worktree when that is authorized. | Linked Git worktrees; no AMQ folder | None; other contexts call it |
-| Host services | What any long-running program needs from the host: self-upgrade, login services, process cleanup, desktop notices. | **Safe point**: the moment a program may replace itself. **Unit**: one login service definition for launchd or systemd. **Version store**: the copies that long-running programs run from on macOS. | `~/.amq/state/versions/` on macOS | `amq upgrade` |
+| Host services | What any long-running program needs from the host: self-upgrade, login services, process cleanup, desktop notices, the delay before a restart. | **Safe point**: the moment a program may replace itself. **Unit**: one login service definition for launchd or systemd. **Version store**: the copies that long-running programs run from on macOS. | `~/.amq/state/versions/` on macOS | `amq upgrade` |
 | Seat launch | Starts and identifies one harness seat, and recovers a launch. | **Seat**: one agent position with a handle and a harness. **Binding**: the committed record of a launched session. **Journal**: the record written before a terminal is created. **Trust**: the owner's confirmation of a launch declaration. | `<root>/meta/launch/`, `~/.amq/launch-roots/`, `~/.amq/state/launch/` (launch trust; a host that still has the older `launch` folder in its platform state directory keeps it there), the identity stores such as `~/.amq/claude-sessions/` | `amq launch`, `amq coop exec` |
 | Wake and keepalive | Tells a seat that mail waits, and keeps that notifier attached. | **Wake**: the process that notifies one seat. **Doorbell**: the text or signal that starts a turn. **Cohort**: the unread messages that one doorbell covers. **Target**: the injector that a wake uses. | `<seat>/.wake.*`, `<seat>/receipts/notification-attempts.jsonl`, `~/.amq/keepalive/` | `amq wake`, `amq-keepalive` |
 | Remote control | Lets the owner reach a running session from another client. | **Attach**: serve a session that already runs. **Remote binding**: the consent record of one served session. **Request**: one remote work item with an identity and a result. **Dialog**: a harness question that is open for an answer. **Link**: the connection to a linked server. | `<root>/extensions/remote/`, `<seat>/extensions/remote/`, `~/.amq/remote/` | `amq-remote`, `amq-owner-sign` |
@@ -79,9 +79,9 @@ mailbox folders of messaging: the wake its notification journal in
 `<seat>/receipts/`, the ACP companion its events in `<seat>/outbox/`, and owner
 instructions the owner messages in the `user` mailbox. Remote control also
 leaves requests for the ACP host in `<seat>/extensions/acp-host/`. Seat launch
-writes the handles of a session into `<root>/meta/config.json` with the encoder
-that the bus publishes. A transfer replaces entries of a paused root, whichever
-context owns them.
+and `amq setup` write the handles of a session into `<root>/meta/config.json`
+through `internal/config`, the bus package that holds its only writer. A
+transfer replaces entries of a paused root, whichever context owns them.
 
 ## Enforcement
 
