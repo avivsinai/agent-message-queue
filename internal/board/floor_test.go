@@ -329,25 +329,29 @@ func TestStationProcessGoneObservationRetention(t *testing.T) {
 				state = commit(thirdAt, "s1", true, "")
 				observed, wantAt = thirdAt, thirdAt
 			}
-			if tc.wantState != "" {
-				model := state.Project(DefaultConfig(), observed, "test")
-				if len(model.Stations) != 1 || model.Stations[0].State != tc.wantState {
-					t.Errorf("stations = %+v, want one %s station", model.Stations, tc.wantState)
-				}
+			model := state.Project(DefaultConfig(), observed, "test")
+			if tc.wantState != "" && (len(model.Stations) != 1 || model.Stations[0].State != tc.wantState) {
+				t.Errorf("stations = %+v, want one %s station", model.Stations, tc.wantState)
 			}
-			entry := state.Input.Results[0].Result.Roster[0]
-			data, err := json.Marshal(entry)
+			data, err := json.Marshal(model)
 			if err != nil {
 				t.Fatal(err)
 			}
-			var fields struct {
-				ProcessGoneAt string `json:"process_gone_at"`
+			var published struct {
+				Roster []struct {
+					Quiet []struct {
+						ProcessGoneAt string `json:"process_gone_at"`
+					} `json:"quiet"`
+				} `json:"roster"`
 			}
-			if err := json.Unmarshal(data, &fields); err != nil {
+			if err := json.Unmarshal(data, &published); err != nil {
 				t.Fatal(err)
 			}
-			if want := wantAt.Format(time.RFC3339Nano); fields.ProcessGoneAt != want {
-				t.Errorf("process_gone_at = %q, want %q; roster JSON = %s", fields.ProcessGoneAt, want, data)
+			if len(published.Roster) != 1 || len(published.Roster[0].Quiet) != 1 {
+				t.Fatalf("published roster = %s", data)
+			}
+			if want := wantAt.Format(time.RFC3339Nano); published.Roster[0].Quiet[0].ProcessGoneAt != want {
+				t.Errorf("roster[0].quiet[0].process_gone_at = %q, want %q", published.Roster[0].Quiet[0].ProcessGoneAt, want)
 			}
 		})
 	}
