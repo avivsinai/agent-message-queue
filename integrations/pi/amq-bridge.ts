@@ -28,9 +28,9 @@ export const PROTOCOL = "amq:pi-bridge:v1";
 // pi's followUp delivery (at most one queued doorbell per generation) when the
 // wake request asks with bridge_revision >= 9. Revision 10 adds the wake's
 // urgent-steer request (docs/pi-bridge-protocol.md, bridge revision 10): a
-// separate one-slot urgent-steer record under urgent-steer/ sends the fixed
-// steer line as a custom message through pi.sendMessage(..., {deliverAs:
-// "steer"}) while pi is busy, without touching the ordinary request path.
+// separate urgent-steer record under urgent-steer/ sends the fixed steer line
+// as a custom message through pi.sendMessage(..., {deliverAs: "steer"}) at the
+// end of a tool step, without touching the ordinary request path.
 // Revision 11 adds conditional shutdown: a generation- and deadline-bound
 // request stops an idle TUI with a clean editor and no extension prompt.
 // Revision 12 adds process- and generation-bound prompt provenance and the
@@ -234,13 +234,12 @@ type Bridge = {
 	// .wake.dialog, never a wake hold).
 	gateDialogs: Set<string>;
 	// urgentSteer is the state of the wake's urgent-steer exchange in this
-	// generation. active is the one line handed to pi that the model has not
-	// answered yet: pi has not started it, or the model step after its start
-	// still runs. sent maps each cohort that must not be sent again (a line
-	// handed to pi, or a failed send) to its message ids; a record with a
-	// result on disk never redelivers either. announced holds the message ids
-	// of the lines that started.
-	urgentSteer: { active: { cohort: string; started: boolean } | null; sent: Map<string, string[]>; announced: Set<string> };
+	// generation. waiting is the cohort of the line that pi holds and has not
+	// started, "" for none. sent maps each cohort that must not be sent again
+	// (a line handed to pi, or a failed send) to its message ids; a record with
+	// a result on disk never redelivers either. announced holds the message
+	// ids of the lines that started.
+	urgentSteer: { waiting: string; sent: Map<string, string[]>; announced: Set<string> };
 
 	// doorbell is the state of the wake doorbell exchange: claimed holds each
 	// claimed attempt awaiting its matching message_start, queued names the
@@ -1204,8 +1203,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			if (typeof cohort === "string" && ids) {
 				writeUrgentSteerObservation(path.join(b.dir, "urgent-steer"), b.generation, cohort);
 				for (const id of ids) b.urgentSteer.announced.add(id);
-				// The model has not seen the line yet; turn_end frees the slot.
-				if (!b.urgentSteer.active || b.urgentSteer.active.cohort === cohort) b.urgentSteer.active = { cohort, started: true };
+				if (b.urgentSteer.waiting === cohort) b.urgentSteer.waiting = "";
 			}
 			closeBeforeWakeLine(b, "urgent");
 			return;
@@ -1262,21 +1260,20 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 
 	activityHooks(pi, () => bridge);
 
-	// The model step after an urgent line is where the agent drains. pi awaits
-	// this handler before it takes the next steering messages, so urgent mail
-	// that the drain left, or that came later, still arrives at this tool
-	// step, and mail that it drained gets no line of its own. A step that
-	// failed or was aborted, also in a tool, did not answer the line.
+	// The urgent line goes to pi only here. pi cannot take a line back, and it
+	// awaits this handler, after the step's tools and before it takes the next
+	// steering messages: the line still arrives at this tool step, and mail
+	// that a tool of the step drained gets none. A step that failed or was
+	// aborted, also in a tool, sends none: pi would keep the line for a later
+	// run.
 	pi.on("turn_end", (event, ctx) => {
 		const b = bridge;
-		if (!b?.urgentSteer.active?.started) return;
 		const stop = (event.message as { stopReason?: string } | undefined)?.stopReason;
-		if (stop === "error" || stop === "aborted" || ctx.signal?.aborted) return;
-		b.urgentSteer.active = null;
+		if (!b || stop === "error" || stop === "aborted" || ctx.signal?.aborted) return;
 		try {
 			if (owns(b)) scanUrgentSteer(pi, b);
 		} catch {
-			// Retried on the next poll.
+			// Retried at the end of the next step.
 		}
 	});
 
@@ -1316,7 +1313,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		}
 		// The run that could bring the urgent line is over: pi dropped the line
 		// or holds it for a later run. The next urgent mail gets its own line.
-		if (b) b.urgentSteer.active = null;
+		if (b) b.urgentSteer.waiting = "";
 		const f = active();
 		// A settle before the request started belongs to other work. It is
 		// never the request's outcome; the start watchdog in scan closes a
@@ -1509,7 +1506,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		revisionNoticeShown: false,
 		openPrompts: () => 0,
 		gateDialogs: new Set(),
-		urgentSteer: { active: null, sent: new Map(), announced: new Set() },
+		urgentSteer: { waiting: "", sent: new Map(), announced: new Set() },
 
 		doorbell: { claimed: new Map(), queued: null, done: new Set(), turn: "", agentEnded: false },
 		sessionId: sessionIdOf(ctx),
@@ -1673,7 +1670,6 @@ function scanSafely(pi: ExtensionAPI, b: Bridge, scanShutdown: (b: Bridge) => bo
 			if (scanShutdown(b)) return;
 			scan(pi, b);
 			scanDoorbell(pi, b);
-			scanUrgentSteer(pi, b);
 		}
 	} catch {
 		// Retried on the next poll.
@@ -1876,12 +1872,13 @@ function runActive(b: Bridge): boolean {
 // scanUrgentSteer is the wake-only urgent delivery exchange. It never
 // touches ordinary request state. A durable result is created before pi is
 // called; crash, timeout, or a session change never permits a blind retry.
-// Without an active run pi would store the line without a model call, so the
-// record waits for one. One line is open at a time, because the drain that
-// answers it reads all unread mail.
+// It runs at the end of a model step: without an active run pi would store the
+// line without a model call. pi holds one line at a time, because the drain
+// that answers it reads all unread mail; a person's steering message can keep
+// that line waiting for one more step.
 function scanUrgentSteer(pi: ExtensionAPI, b: Bridge): void {
 	const attempt = b.doorbell.queued?.enqueued ? b.doorbell.queued.attempt : "";
-	if (!b.ready || !attempt || b.urgentSteer.active || !ownsWakeLines(b) || !runActive(b)) return;
+	if (!b.ready || !attempt || b.urgentSteer.waiting || !ownsWakeLines(b)) return;
 	const dir = path.join(b.dir, "urgent-steer", b.generation);
 	let names: string[];
 	try {
@@ -1922,7 +1919,7 @@ function scanUrgentSteer(pi: ExtensionAPI, b: Bridge): void {
 	} catch {
 		return; // a synchronous throw is not evidence of durable admission
 	}
-	b.urgentSteer.active = { cohort, started: false };
+	b.urgentSteer.waiting = cohort;
 }
 
 // drained reports whether this seat's drain already read the message: AMQ

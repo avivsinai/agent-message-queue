@@ -148,10 +148,9 @@ no message bodies and never aborts work or changes ordinary remote-request
 `busy` refusals. A host with its own `deliver` advertises the capability only
 with `busyDoorbell: true`, and receives no implicit fallback without it.
 
-Pi observes steering only after the current assistant message's tool batch
-finishes; a running tool is not interrupted. While the model answers one line,
-later urgent mail waits for that tool step to end, and gets its own line only if
-the drain did not read it. The bridge records `submitted_at`
+The bridge sends the line when the current assistant message's tool batch ends,
+and pi shows it to the model at once; a running tool is not interrupted. Urgent
+mail that a tool of that batch drained gets no line. The bridge records `submitted_at`
 before the call and `observed_at` only after that custom message's own
 `message_start`. Call return alone is uncertain. Crash, timeout, a session
 change, or an unreadable result never triggers a blind retry. Manual drain

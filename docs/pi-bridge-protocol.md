@@ -807,24 +807,26 @@ AMQ urgent mail arrived during this turn. Run `amq drain --for-turn` now and act
 It calls `sendMessage` with `customType: "amq-urgent-steer"`, the text as
 content, `display: true`, `details` with the exact `cohort` and `generation`,
 and `{ deliverAs: "steer" }`. The line is a custom message, like the doorbell,
-so neither a host nor a transcript reader takes it for a person's words. It is
-sent only while an agent run is active (`agent_start` to `agent_settled`),
-because pi would otherwise store it without a model call. Pi schedules this
-message after the current assistant message's tool-call batch finishes and
-before the next model call. It does not interrupt a command that is already
-running. The agent must drain in its tool loop; the wake cannot guarantee
-when that loop reaches a tool boundary. This exchange never aborts a tool,
-preempts current work, or grants task authority. Normal mail stays on the
+so neither a host nor a transcript reader takes it for a person's words. The
+bridge calls it only from its `turn_end` handler, after a model step and its
+tool-call batch, and not after a model error or an abort. Pi awaits that handler
+before it takes the next steering messages, so the line starts before the next
+model call. The line does not go to pi while a tool runs, because pi cannot take
+it back when that tool drains the mail. It does not interrupt a command that is
+already running. The agent must drain in its tool loop; the wake cannot
+guarantee when that loop reaches a tool boundary. This exchange never aborts a
+tool, preempts current work, or grants task authority. Normal mail stays on the
 ordinary doorbell and ordinary `amq-remote` requests keep their final `busy`
 refusal.
 
-One line is open at a time, because the drain that answers it reads all unread
-mail. A line is open until the model step after its `message_start` ends
-(`turn_end`, except after a model error or an abort) or the run settles. Then
-the bridge serves the next request, still at that tool step: the largest group
-whose mail is all undrained (no `drained` receipt of this seat) and not all
-named by a line that already started. A request that fails this test gets no
-line; the wake asks again for the urgent mail that is still unread.
+At each such step the bridge serves at most one request, because the drain that
+answers a line reads all unread mail: the largest group whose mail is all
+undrained (no `drained` receipt of this seat) and not all named by a line that
+already started. A request that fails this test gets no line; the wake asks again
+for the urgent mail that is still unread. When a person's steering message is
+queued first, pi can start the line one step later. Until it starts or the run
+settles, the bridge sends no other line; when a tool drains the mail in that
+step, the line still starts.
 
 Before calling pi, the bridge creates `<cohort>.result.json` with
 `submitted_at`, using create-new semantics. A synchronous throw without a
@@ -833,8 +835,8 @@ matching `message_start` is uncertain and is not retried. Only the
 `message_start` of a custom message with this `customType` and the same
 `cohort` and `generation` permits `<cohort>.observed.json` with `observed_at`. Return from the call alone is
 not evidence of session admission. When the run settles without that
-`message_start`, the line is no longer open, so the next cohort gets its own
-line. pi drops its queued lines on Esc, but keeps them across a manual
+`message_start`, the bridge no longer waits for it, so the next cohort gets its
+own line. pi drops its queued lines on Esc, but keeps them across a manual
 `/compact`; a line that starts in a later run is still observed. Crash, timeout, unobserved delivery, or a
 session change leaves the durable request pending and does not justify a
 retry. A new generation has its own namespace. The wake records the result
