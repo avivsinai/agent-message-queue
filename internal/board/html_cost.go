@@ -485,7 +485,7 @@ func accountLimitPages(u *UsageView, now time.Time) []pageCostLimit {
 			pl.Lines = append(pl.Lines, pageLimitLine{Text: l})
 		}
 		if !a.Unattributed && a.Kind == usage.KindUnknown {
-			pl.Lines = append(pl.Lines, pageLimitLine{Text: "Its billing kind is not set in the board settings."})
+			pl.Lines = append(pl.Lines, pageLimitLine{Text: "Its billing kind is not set. To set it, add usage.accounts[" + clean(a.Key) + "] to the board settings."})
 		}
 		limits = append(limits, pl)
 	}
