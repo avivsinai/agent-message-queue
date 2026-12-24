@@ -306,7 +306,7 @@ func buildMachineHistoryPage(m Model) pageMachineHistory {
 	case "partial":
 		page.Note += " Partial coverage: figures may be lower bounds."
 	}
-	if history.PublishedAt != nil && history.PublishedAgeSeconds != nil {
+	if !history.unsaved && history.PublishedAt != nil && history.PublishedAgeSeconds != nil {
 		page.Age = "Usage " + machineAge(*history.PublishedAgeSeconds) + " old"
 		if history.Stale {
 			page.Age += ", STALE"
