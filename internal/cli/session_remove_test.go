@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -197,7 +198,11 @@ func TestSessionRemoveWithdrawsRequestsOlderThanDefaultWindow(t *testing.T) {
 	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
 	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
 	created := time.Now().UTC().Add(-30 * 24 * time.Hour)
-	opener := testOpener{id: settleTestID(created, 0, "pid_old"), from: "alpha", to: "user", kind: format.KindQuestion, subject: "Old decision", created: created.Format(time.RFC3339Nano)}
+	id, err := format.NewMessageID(created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opener := testOpener{id: id, from: "alpha", to: "user", kind: format.KindQuestion, subject: "Old decision", created: created.Format(time.RFC3339Nano)}
 	writeSettleTestOpener(t, fixture.root, opener, "p2p/alpha__user")
 	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
 	if err != nil {
@@ -216,6 +221,99 @@ func TestSessionRemoveWithdrawsRequestsOlderThanDefaultWindow(t *testing.T) {
 			t.Errorf("old request remains open: %+v", obligation)
 		}
 	}
+}
+
+func TestSessionRemoveReleasedReaderClosesCurrentAndOldRequests(t *testing.T) {
+	releasedAMQ := buildReleasedSessionRemoveAMQ(t)
+	for _, tc := range []struct {
+		name string
+		old  bool
+	}{
+		{name: "current request"},
+		{name: "request older than default window", old: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agents := []string{"alpha"}
+			if !tc.old {
+				agents = append(agents, "beta")
+			}
+			fixture := newSessionRemoveTestFixture(t, "demo", agents...)
+			fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+			var openerIDs []string
+			if tc.old {
+				created := time.Now().UTC().Add(-30 * 24 * time.Hour)
+				id, err := format.NewMessageID(created)
+				if err != nil {
+					t.Fatal(err)
+				}
+				openerIDs = []string{id}
+				writeSettleTestOpener(t, fixture.root, testOpener{
+					id: id, from: "alpha", to: "user", kind: format.KindQuestion,
+					subject: "Old decision", created: created.Format(time.RFC3339Nano),
+				}, "p2p/alpha__user")
+			} else {
+				question := runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "user",
+					"--kind", "question", "--thread", "p2p/alpha__user", "--subject", "Owner decision", "--body", "Choose", "--json")
+				openerIDs = []string{question["id"].(string)}
+				fixture.publishExitedSeat(t, "beta", launch.CodexProvider)
+				todo := runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "beta",
+					"--kind", "todo", "--thread", "p2p/alpha__beta", "--subject", "Peer work", "--body", "Work", "--json")
+				openerIDs = append(openerIDs, todo["id"].(string))
+				if _, err := captureEnvStdout(t, func() error {
+					return runDrain([]string{"--root", fixture.root, "--me", "beta", "--json"})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
+			if err != nil {
+				t.Fatalf("session remove: %v (%s)", err, out)
+			}
+			archive := decodeSessionRemoveResult(t, out).ArchivePath
+			command := exec.Command(releasedAMQ, "thread", "open", "--root", archive, "--me", "user", "--max-age", "0", "--json")
+			command.Env = append(os.Environ(), "AMQ_NO_UPDATE_CHECK=1")
+			raw, err := command.CombinedOutput()
+			if err != nil {
+				t.Fatalf("released thread open: %v (%s)", err, raw)
+			}
+			var opened threadOpenResult
+			if err := json.Unmarshal(raw, &opened); err != nil {
+				t.Fatalf("released thread open JSON: %v (%s)", err, raw)
+			}
+			if len(opened.Obligations) != 0 || len(opened.Coverage.Skipped) != 0 || len(opened.Coverage.UnresolvedLineage) != 0 || len(opened.Coverage.Ambiguous) != 0 {
+				t.Fatalf("released reader did not cleanly close the archive: %+v", opened)
+			}
+			closed := map[string]bool{}
+			for _, outcome := range opened.Coverage.ActionOutcomes {
+				closed[outcome.OpenerID] = outcome.State == "closed"
+			}
+			for _, id := range openerIDs {
+				if !closed[id] {
+					t.Fatalf("released reader has no closed outcome for %s: %+v", id, opened.Coverage.ActionOutcomes)
+				}
+			}
+		})
+	}
+}
+
+func buildReleasedSessionRemoveAMQ(t *testing.T) string {
+	t.Helper()
+	repo, err := cliTestRepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "v0.290.0")
+	if output, err := exec.Command("git", "-C", repo, "worktree", "add", "--detach", source, "v0.290.0").CombinedOutput(); err != nil {
+		t.Fatalf("check out released reader: %v (%s)", err, output)
+	}
+	t.Cleanup(func() {
+		if output, err := exec.Command("git", "-C", repo, "worktree", "remove", source).CombinedOutput(); err != nil {
+			t.Errorf("remove released reader worktree: %v (%s)", err, output)
+		}
+	})
+	binary := filepath.Join(t.TempDir(), "amq-v0.290.0")
+	buildTestAMQ(t, source, binary)
+	return binary
 }
 
 func TestSessionRemoveDryRunDoesNotMutate(t *testing.T) {
