@@ -74,44 +74,48 @@ func TestPromptPluginInstallsIntoEmptyFolder(t *testing.T) {
 // Review finding: a stopped install or uninstall could leave hooks.json, which
 // makes agy run the plugin, without the plugin's other files.
 func TestPromptPluginStoppedChangeLeavesNoActiveHook(t *testing.T) {
-	for _, tc := range []struct {
-		name, blocked string
-		change        func(home, dir string) error
-	}{
-		{"install", "plugin.json", func(home, dir string) error {
-			if err := os.Remove(filepath.Join(dir, "hooks.json")); err != nil {
-				t.Fatal(err)
-			}
-			_, err := InstallPromptPlugin(home, "/stable/amq-remote")
-			return err
-		}},
-		{"uninstall", pluginCommand, func(home, _ string) error { return UninstallPromptPlugin(home) }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			// The defect wrote the files in a random order, so one attempt
-			// could miss it.
-			for range 5 {
-				home := t.TempDir()
-				if _, err := InstallPromptPlugin(home, "/stable/amq-remote"); err != nil {
-					t.Fatal(err)
-				}
-				dir := filepath.Join(home, ".gemini", "config", "plugins", pluginDirName)
-				blocked := filepath.Join(dir, tc.blocked)
-				if err := os.Remove(blocked); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.MkdirAll(filepath.Join(blocked, "child"), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := tc.change(home, dir); err == nil {
-					t.Fatal("change passed a non-empty directory in place of a plugin file")
-				}
-				if _, err := os.Lstat(filepath.Join(dir, "hooks.json")); !os.IsNotExist(err) {
-					t.Fatalf("stopped change left hooks.json: %v", err)
-				}
-			}
-		})
+	// blockedPlugin installs the plugin, then puts a non-empty directory in
+	// place of one file so that the next change stops there.
+	blockedPlugin := func(t *testing.T, name string) (home, hooks string) {
+		t.Helper()
+		home = t.TempDir()
+		if _, err := InstallPromptPlugin(home, "/stable/amq-remote"); err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Join(home, ".gemini", "config", "plugins", pluginDirName)
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, name, "child"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return home, filepath.Join(dir, "hooks.json")
 	}
+	t.Run("install", func(t *testing.T) {
+		home, hooks := blockedPlugin(t, "plugin.json")
+		if err := os.Remove(hooks); err != nil {
+			t.Fatal(err)
+		}
+		// The defect wrote the files in a random order, so one attempt could
+		// miss it. A stopped attempt writes nothing, so the attempts are cheap.
+		for range 200 {
+			if _, err := InstallPromptPlugin(home, "/stable/amq-remote"); err == nil {
+				t.Fatal("install replaced a directory")
+			}
+			if _, err := os.Lstat(hooks); !os.IsNotExist(err) {
+				t.Fatalf("stopped install left hooks.json: %v", err)
+			}
+		}
+	})
+	t.Run("uninstall", func(t *testing.T) {
+		home, hooks := blockedPlugin(t, pluginCommand)
+		if err := UninstallPromptPlugin(home); err == nil {
+			t.Fatal("uninstall removed a non-empty directory")
+		}
+		if _, err := os.Lstat(hooks); !os.IsNotExist(err) {
+			t.Fatalf("stopped uninstall left hooks.json: %v", err)
+		}
+	})
 }
 
 // Review finding: removing the ownership marker first made a failed

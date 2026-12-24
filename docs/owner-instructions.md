@@ -159,7 +159,8 @@ The receiver has a four-second local capture budget. In a session that is not
 an AMQ seat, or in a seat without enabled agy capture, it writes nothing. In a
 seat with enabled agy capture it writes one reason line, without the prompt, on
 stderr when the owner's words are not saved; AMQ's own wake and injection lines
-are skipped with no line. Every prompt keeps stdout empty and exits 0. In agy 1.6.3, background and subagent results did not fire this
+are skipped with no line. A seat whose capture settings cannot be read also
+gets a reason line. Every prompt keeps stdout empty and exits 0. In agy 1.6.3, background and subagent results did not fire this
 hook. Text injected by another terminal program is indistinguishable from
 owner typing to this hook; AMQ refuses only its own recognized wake and
 injection lines. A queued prompt is captured once when agy submits it; a
