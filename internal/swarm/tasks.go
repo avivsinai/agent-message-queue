@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
@@ -380,7 +381,11 @@ func atomicWriteJSON(path string, v any) error {
 	}
 	data = append(data, '\n')
 
-	tmpPath := fmt.Sprintf("%s.tmp.%d", path, time.Now().UnixNano())
+	tmpName, err := fsq.AtomicTempName(filepath.Base(path))
+	if err != nil {
+		return err
+	}
+	tmpPath := filepath.Join(filepath.Dir(path), tmpName)
 
 	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
