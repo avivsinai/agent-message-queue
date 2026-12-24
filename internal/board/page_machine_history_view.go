@@ -440,7 +440,7 @@ func writeMachineHistory(b *strings.Builder, history MachineHistory) {
 }
 
 func writeMachinePublication(b *strings.Builder, history MachineHistory) {
-	if history.PublishedAt != nil && history.PublishedAgeSeconds != nil {
+	if !history.unsaved && history.PublishedAt != nil && history.PublishedAgeSeconds != nil {
 		status := ""
 		if history.Stale {
 			status = ", STALE"

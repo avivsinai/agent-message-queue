@@ -3,7 +3,8 @@
 `amq-board` reads published tasks for one AMQ project. An explicit `sync`
 reads sources. Ordinary views read only the published snapshot. Model quality
 and the served Usage view also read the durable local history index, compact
-response records, and journal for exact cost. Exact response rows are limited
+response records, and journal for exact cost. `--view cost` and
+the full `--json` output also read the saved usage history. Exact response rows are limited
 to settled-task seats and exclusive work windows. Unknown boundaries retain the
 relevant conversation. Ordinary Usage hour buckets are unchanged. Response-only
 cost reads do not build buckets, and their cache is keyed by its seat/window filter. Read paths never scan transcripts or

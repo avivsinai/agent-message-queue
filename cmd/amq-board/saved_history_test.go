@@ -70,7 +70,7 @@ func TestOneShotCostReadsSavedMachineHistory(t *testing.T) {
 	if err := store.SaveJournal(edge.Journal{HistoryPublish: &edge.HistoryPublishAttempt{At: now.Add(-3 * boardusage.HistoryPublishInterval)}}); err != nil {
 		t.Fatal(err)
 	}
-	if text := read("--view", "cost"); !strings.Contains(text, "stale; no history is saved yet, amq-board sync --watch collects it") || !strings.Contains(text, "publication overdue") {
+	if text := read("--view", "cost"); !strings.Contains(text, "stale; no history is saved yet, amq-board sync --watch collects it") || !strings.Contains(text, "publication overdue") || strings.Contains(text, " old, STALE") {
 		t.Fatalf("cost view with an old attempt and no saved view:\n%s", text)
 	}
 	cost := 6.2
