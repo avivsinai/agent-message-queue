@@ -3531,29 +3531,41 @@ test("an urgent line that never started does not block the next one", async () =
 });
 
 // Review of the busy host, finding 2: during a manual /compact pi 1.11.0 is not
-// idle but has no agent run (agent_settled, then no agent_start), so a doorbell
-// started a turn inside the compaction.
+// idle but runs no agent (core agent-session.ts compact: no agent_start), so a
+// doorbell started a turn inside the compaction and pi stored an urgent line
+// without a model call.
 for (const kind of ["plain pi", "a host with busyDoorbell"]) {
-	test(`${kind} gets no wake line during a manual compaction`, async () => {
-		const h = kind === "plain pi" ? harness() : hostHarness({ busy: (ctx) => !ctx.isIdle(), send: () => {} }, { busyDoorbell: true });
+	const start = () => (kind === "plain pi" ? harness() : hostHarness({ busy: (ctx) => !ctx.isIdle(), send: () => {} }, { busyDoorbell: true }));
+	test(`${kind} starts no doorbell turn during a manual compaction`, async () => {
+		const h = start();
 		await h.start();
 		try {
-			// A person's queued message keeps the doorbell queued over the abort.
+			h.state.idle = false;
+			doorbell(h, "doorbell-1", { bridge_revision: 9 });
+			await h.waitFor(() => doorbellDecision(h, "doorbell-1") !== null);
+			assert.equal(doorbellDecision(h, "doorbell-1")?.decision, "refused");
+			assert.deepEqual(h.customSent, []);
+		} finally {
+			await h.done();
+		}
+	});
+
+	test(`${kind} gets no urgent line during a manual compaction`, async () => {
+		const h = start();
+		await h.start();
+		try {
 			await startRun(h);
 			doorbell(h, "doorbell-1", { bridge_revision: 9 });
 			await h.waitFor(() => h.customSent.length === 1);
+			// /compact aborts the run; a person's queued message keeps the
+			// doorbell queued.
 			h.state.pending = true;
 			await settleRun(h, true);
 			h.state.idle = false;
 			const dir = publishUrgentSteer(h, "a24a7f55f278dd49", h.generation());
 			await new Promise((resolve) => setTimeout(resolve, 300));
-			assert.equal(fs.existsSync(path.join(dir, "a24a7f55f278dd49.result.json")), false);
-
-			await h.emit("message_start", doorbellMessageStart("doorbell-1", h.generation()));
-			doorbell(h, "doorbell-2", { bridge_revision: 9 });
-			await h.waitFor(() => doorbellDecision(h, "doorbell-2") !== null);
-			assert.equal(doorbellDecision(h, "doorbell-2")?.decision, "refused");
 			assert.equal(h.customSent.length, 1);
+			assert.equal(fs.existsSync(path.join(dir, "a24a7f55f278dd49.result.json")), false);
 		} finally {
 			await h.done();
 		}
