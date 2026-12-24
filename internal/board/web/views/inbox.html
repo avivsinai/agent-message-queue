@@ -56,7 +56,7 @@
   </section>{{end}}
   {{if .Decided}}<section class="inbox-decided" aria-labelledby="inbox-decided">
     <h2 class="request-group-head" id="inbox-decided">Decided without you</h2>
-    <p class="request-note">Agents recorded these in the last {{.DecidedWindow}}. Keeping one needs no action; the row leaves the list when the window closes and stays in History.</p>
+    <p class="request-note">Agents recorded these in the last {{.DecidedWindow}}. Keeping one needs no action; the row leaves the list when the window closes.</p>
     <div class="work-list">{{range .Decided}}{{template "decided-row" .}}{{end}}</div>
     {{if .DecidedMore}}<details class="item-details decided-more"><summary>Show {{len .DecidedMore}} more</summary><div class="detail-content work-list">{{range .DecidedMore}}{{template "decided-row" .}}{{end}}</div></details>{{end}}
   </section>{{end}}
@@ -74,7 +74,7 @@
   </section>
 </section>
 {{end}}
-{{define "copy-action"}}<button type="button" class="btn copy" data-command="{{.Command}}"{{if .ProjectHint}} data-project-folder{{end}}>Copy {{.Label}}</button>{{end}}
+{{define "copy-action"}}<button type="button" class="btn copy" data-command="{{.Command}}"{{if .ProjectHint}} data-project-folder{{end}}>{{copyLabel .Label}}</button>{{end}}
 {{define "decided-row"}}<article class="strip decided-row"{{if and .WriteToken .OverruleKey}} data-overrule="{{.OverruleKey}}"{{end}} id="{{.ID}}" aria-labelledby="{{.ID}}-title">
       <div class="item-main">
         <div class="owner-head"><h3 class="title" id="{{.ID}}-title">{{.Title}}</h3>{{if .Age}}<span>{{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{end}}</div>

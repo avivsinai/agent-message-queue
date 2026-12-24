@@ -290,6 +290,16 @@ func ownerMessagesNote(cards bool, more int) string {
 	}
 }
 
+// copyLabel is the text of a Copy button for an action. Some action labels
+// already start with "Copy" (an overrule); the rest get it in front.
+func copyLabel(label string) string {
+	label = clean(label)
+	if strings.HasPrefix(label, "Copy ") {
+		return label
+	}
+	return "Copy " + strings.ToLower(label[:min(len(label), 1)]) + label[min(len(label), 1):]
+}
+
 // inboxAnchor is the element id of an owner item on the page, which the Flow
 // strip links to. Item ids carry slashes and source text, so they are hashed.
 func inboxAnchor(id string) string {
@@ -689,7 +699,7 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		pi.Link = it.Link
 	}
 	if it.Read != nil {
-		read := pageButton{Label: "Copy " + clean(it.Read.Label), Command: it.Read.Command}
+		read := pageButton{Label: copyLabel(it.Read.Label), Command: it.Read.Command}
 		if len(pi.Buttons) == 0 && pi.Link == "" {
 			pi.Buttons = append(pi.Buttons, read)
 		}

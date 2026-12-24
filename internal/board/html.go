@@ -58,6 +58,7 @@ func loadPageTemplate() *template.Template {
 		"clockText":   clockText,
 		"senderWords": senderWords,
 		"modelName":   plainModelName,
+		"copyLabel":   copyLabel,
 	}
 	for name, fn := range teamPageFuncs {
 		funcs[name] = fn

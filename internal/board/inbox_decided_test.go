@@ -128,9 +128,16 @@ func TestHTMLInboxShowsDecidedRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := out.String()
-	for _, want := range []string{"Decided without you", "chose", "Three retries", "Not chosen:", "To undo: change the setting back", "Overrule: choose One retry"} {
+	for _, want := range []string{"Decided without you", "chose", "Three retries", "Not chosen:", "To undo: change the setting back", "Overrule: choose One retry", ">Copy overrule: One retry</button>", ">Copy read exact thread</button>"} {
 		if !strings.Contains(html, want) {
 			t.Errorf("page lacks %q", want)
+		}
+	}
+	// No page names a view the board does not have, and no Copy button says
+	// it twice.
+	for _, gone := range []string{"History", "Copy Copy", "Copy Read"} {
+		if strings.Contains(withoutEmbeddedAssets(html), gone) {
+			t.Errorf("page shows %q", gone)
 		}
 	}
 }
