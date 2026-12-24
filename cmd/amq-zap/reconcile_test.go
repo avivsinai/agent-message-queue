@@ -196,19 +196,21 @@ func TestPushAfterReclaim(t *testing.T) {
 
 // Review reproduced a crash between publishing a journal and unlinking its temporary name.
 func TestRecoveryFinishesInterruptedPublication(t *testing.T) {
-	dir := t.TempDir()
-	id, err := fsq.SnapshotDeliveryRoot(dir)
-	mustOK(t, err)
-	c, err := fsq.OpenDeliveryRoot(dir, id)
-	mustOK(t, err)
-	defer func() { _ = c.Close() }()
-	data := []byte("record")
-	mustOK(t, os.WriteFile(filepath.Join(dir, "record"), data, 0400))
-	tmp := filepath.Join(dir, ".record.tmp-1")
-	mustOK(t, os.Link(filepath.Join(dir, "record"), tmp))
-	ok, err := recoveryFile(c, "record", data, false)
-	mustOK(t, err)
-	if _, err := os.Lstat(tmp); !ok || !os.IsNotExist(err) {
-		t.Fatalf("incomplete recovery: %v %v", ok, err)
+	for _, name := range []string{".record.tmp-1", ".record.tmp-1798117420615930000-96982-928cd35dbf13"} {
+		dir := t.TempDir()
+		id, err := fsq.SnapshotDeliveryRoot(dir)
+		mustOK(t, err)
+		c, err := fsq.OpenDeliveryRoot(dir, id)
+		mustOK(t, err)
+		defer func() { _ = c.Close() }()
+		data := []byte("record")
+		mustOK(t, os.WriteFile(filepath.Join(dir, "record"), data, 0400))
+		tmp := filepath.Join(dir, name)
+		mustOK(t, os.Link(filepath.Join(dir, "record"), tmp))
+		ok, err := recoveryFile(c, "record", data, false)
+		mustOK(t, err)
+		if _, err := os.Lstat(tmp); !ok || !os.IsNotExist(err) {
+			t.Fatalf("incomplete recovery of %s: %v %v", name, ok, err)
+		}
 	}
 }

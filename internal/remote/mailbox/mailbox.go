@@ -748,9 +748,8 @@ func refOf(key requests.Key) string {
 }
 
 // journalStem names a request's journal files: its ref, or a digest of a ref
-// too long for a file name. The longest name is the atomic writer's
-// temporary ".<stem>.json.tmp-<unix ns>". A ref that fits keeps its own
-// name, so a journal written under it is still found.
+// too long for a file name. A ref that fits keeps its own name, so a journal
+// written under it is still found.
 func journalStem(ref string) string {
 	if len(ref) <= maxJournalStem {
 		return ref
@@ -760,4 +759,6 @@ func journalStem(ref string) string {
 }
 
 // maxJournalStem keeps every journal file name within NAME_MAX (255 bytes).
-const maxJournalStem = 255 - len(".") - len(".json") - len(".tmp-") - 20
+// The value is part of the on-disk layout: with another one, a request whose
+// ref lies between the two loses its journal.
+const maxJournalStem = 224

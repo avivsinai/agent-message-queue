@@ -58,7 +58,7 @@ func runInstructionStartNumbering(args []string) error {
 	if err != nil {
 		return ActionRequiredError("instruction start-numbering: %v", err)
 	}
-	data, err := root.ReadRegularNoFollow(displayid.SidecarPath)
+	data, err := displayid.Read(root)
 	if err != nil {
 		return ActionRequiredError("read initialized display aliases: %v", err)
 	}
