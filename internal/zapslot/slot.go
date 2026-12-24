@@ -218,6 +218,14 @@ func Add(s Slot) error {
 			Prepare: prepare,
 			Publish: func(zapgate.Marker) error { return publishIndex(s.Env, s.Control, false) },
 		})
+		if errors.Is(err, zapgate.ErrNotFamilyBase) {
+			base, baseErr := zapgate.FamilyBase(s.Root)
+			if baseErr != nil {
+				return err
+			}
+			s.Root = base
+			return fmt.Errorf("%w; run %s", err, addCommand(s))
+		}
 		if errors.Is(err, zapgate.ErrControlBound) {
 			return fmt.Errorf("%w: control folder %s already has a gate that this queue is not bound to; choose a new folder for --control", err, hookfile.ShellQuote(s.Control))
 		}
@@ -241,11 +249,13 @@ func resumeRegistration(s Slot, bound error) error {
 	if err != nil {
 		return err
 	}
+	registered := s
+	registered.Env, registered.Control = marker.Env, marker.Control
 	if marker.Control != s.Control {
-		return refuse("the queue belongs to the control folder %s; run slot add with --control %[2]s", hookfile.ShellQuote(marker.Control))
+		return refuse("the queue belongs to the control folder %s; run %s", hookfile.ShellQuote(marker.Control), addCommand(registered))
 	}
 	if marker.Env != s.Env {
-		return refuse("the queue has the name %s, not %s; run slot add with the name %[2]s", marker.Env, s.Env)
+		return refuse("the queue has the name %s, not %s; run %s", marker.Env, s.Env, addCommand(registered))
 	}
 	return lock.WithExclusiveFileLock(filepath.Join(s.Control, zapgate.ControlLockName), func() error {
 		g, current, err := zapgate.Status(s.Root)
@@ -267,7 +277,8 @@ func resumeRegistration(s Slot, bound error) error {
 				return fmt.Errorf("SLOT_INVALID: the slot record is missing and a transaction is in flight or its journal is unreadable: %w", err)
 			}
 			if history.LastPeer != "" && history.LastPeer != s.PeerHostID {
-				return refuse("the queue moved with the host %s, not %s; run slot add with --peer %[2]s", history.LastPeer, s.PeerHostID)
+				registered.PeerHostID = history.LastPeer
+				return refuse("the queue moved with the host %s, not %s; run %s", history.LastPeer, s.PeerHostID, addCommand(registered))
 			}
 			s.Incarnation = marker.Incarnation
 			raw, err := json.Marshal(s)
@@ -280,17 +291,24 @@ func resumeRegistration(s Slot, bound error) error {
 		case err != nil || stored.Incarnation != marker.Incarnation || stored.Env != s.Env || stored.Root != s.Root || stored.Control != s.Control:
 			return refuse("the slot record %s does not match this queue; move it away, then run slot add again", hookfile.ShellQuote(record))
 		case stored.Workspace != s.Workspace:
-			return refuse("the interrupted registration has the workspace %s; run slot add with --workspace %[2]s", hookfile.ShellQuote(stored.Workspace))
+			return refuse("the interrupted registration has the workspace %s; run %s", hookfile.ShellQuote(stored.Workspace), addCommand(stored))
 		case stored.PeerHostID != s.PeerHostID:
-			return refuse("the interrupted registration has the peer %s; run slot add with --peer %[2]s", stored.PeerHostID)
+			return refuse("the interrupted registration has the peer %s; run %s", stored.PeerHostID, addCommand(stored))
 		}
 		return publishIndex(s.Env, s.Control, false)
 	})
 }
 
-// reopenStep names the commands that open a closed gate for slot add. Resume
+// addCommand is the complete slot add command for s, as a shell reads it.
+func addCommand(s Slot) string {
+	return fmt.Sprintf("amq-zap slot add %s --root %s --workspace %s --control %s --peer %s", s.Env,
+		hookfile.ShellQuote(s.Root), hookfile.ShellQuote(s.Workspace), hookfile.ShellQuote(s.Control), s.PeerHostID)
+}
+
+// reopenStep names the step that lets slot add register a closed queue. Resume
 // opens only a manual pause without an offline stage. Each other closed gate
-// belongs to a transfer or a recovery, which needs the slot record.
+// belongs to a transfer or a recovery. The commands that finish those need the
+// slot record, and slot add accepts a kept record while the gate is closed.
 func reopenStep(m zapgate.Marker, g zapgate.Gate) string {
 	root := hookfile.ShellQuote(m.RootPath)
 	resume := "run amq-zap resume --root " + root + ", then run slot add again"
@@ -301,7 +319,7 @@ func reopenStep(m zapgate.Marker, g zapgate.Gate) string {
 	case err == nil && g.Reason == zapgate.ReasonManualPause:
 		return resume
 	}
-	return fmt.Sprintf("the slot record %s is missing and slot add writes it only for an open queue; put the record back, or see amq-zap status --root %s", hookfile.ShellQuote(filepath.Join(m.Control, SlotFilename)), root)
+	return fmt.Sprintf("the slot record %s is missing, and slot add writes a new one only for an open queue; put the record back from a copy, then run slot add again; to see the state, run amq-zap status --root %s", hookfile.ShellQuote(filepath.Join(m.Control, SlotFilename)), root)
 }
 
 // Remove removes only the registry records. The root and gate history stay.

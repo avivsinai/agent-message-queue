@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
@@ -234,8 +235,8 @@ func TestSlotRemoveThenAdd(t *testing.T) {
 		want   string // Empty: the queue registers again.
 	}{
 		{name: "same queue", change: func(t *testing.T, s *Slot) { s.Workspace = t.TempDir() }},
-		{name: "other control", change: func(t *testing.T, s *Slot) { s.Control = t.TempDir() }, want: "run slot add with --control '"},
-		{name: "other name", change: func(_ *testing.T, s *Slot) { s.Env = "project-b" }, want: "run slot add with the name project-a"},
+		{name: "other control", change: func(t *testing.T, s *Slot) { s.Control = t.TempDir() }, want: "run amq-zap slot add project-a --root '"},
+		{name: "other name", change: func(_ *testing.T, s *Slot) { s.Env = "project-b" }, want: "run amq-zap slot add project-a --root '"},
 		{name: "other queue", change: func(t *testing.T, s *Slot) {
 			other := newSlot(t)
 			s.Root, s.RootIdentity = other.Root, other.RootIdentity
@@ -245,7 +246,7 @@ func TestSlotRemoveThenAdd(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, want: "run amq-zap resume --root '"},
-		// Resume refuses these two gates, so its command alone was no step.
+		// Resume refuses each of these gates, so its command alone was no step.
 		{name: "offline copy", change: func(t *testing.T, s *Slot) {
 			g := closeGate(t, *s, zapgate.ReasonStaged)
 			stage := zapgate.Stage{Env: g.Env, Incarnation: g.Incarnation, Digest: strings.Repeat("a", 64), State: zapgate.Complete}
@@ -255,9 +256,15 @@ func TestSlotRemoveThenAdd(t *testing.T) {
 				}
 			}
 		}, want: "--digest " + strings.Repeat("a", 64) + "; then run amq-zap resume --root '"},
-		{name: "closed by a transfer", change: func(t *testing.T, s *Slot) {
+		{name: "transfer fence", change: func(t *testing.T, s *Slot) {
 			closeGate(t, *s, zapgate.ReasonTransferFence)
-		}, want: "put the record back, or see amq-zap status --root '"},
+		}, want: "put the record back from a copy, then run slot add again"},
+		{name: "surrendered", change: func(t *testing.T, s *Slot) {
+			closeGate(t, *s, zapgate.ReasonSurrendered)
+		}, want: "put the record back from a copy, then run slot add again"},
+		{name: "recovery", change: func(t *testing.T, s *Slot) {
+			closeGate(t, *s, zapgate.ReasonRecovery)
+		}, want: "put the record back from a copy, then run slot add again"},
 		{name: "damaged record", change: func(t *testing.T, s *Slot) {
 			if err := os.WriteFile(filepath.Join(s.Control, SlotFilename), []byte("{"), 0600); err != nil {
 				t.Fatal(err)
@@ -307,6 +314,30 @@ func TestSlotRemoveThenAdd(t *testing.T) {
 				t.Fatalf("history = %+v, want %+v", after, before)
 			}
 		})
+	}
+}
+
+// Regression from the review of agent-message-queue-xn04: the refusal of a
+// session folder printed the queue path without quotes and without the name.
+func TestSlotAddOnSessionPrintsUsableCommand(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	s := newSlot(t)
+	root := filepath.Join(filepath.Dir(s.Root), "bob's queue")
+	session := filepath.Join(root, "collab")
+	for _, dir := range []string{filepath.Join(root, "meta"), filepath.Join(root, "agents"), filepath.Join(session, "agents")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "meta", "config.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s.Root = session
+	err := Add(s)
+	want := "; run amq-zap slot add project-a --root " + hookfile.ShellQuote(root) + " --workspace " + hookfile.ShellQuote(s.Workspace) +
+		" --control " + hookfile.ShellQuote(s.Control) + " --peer hosta"
+	if !errors.Is(err, zapgate.ErrNotFamilyBase) || !strings.HasSuffix(err.Error(), want) {
+		t.Fatalf("add on a session = %v, want %q", err, want)
 	}
 }
 

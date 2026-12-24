@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 )
 
 // TestSlotLifecycle: SlotAdd stamps the base and its direct children;
@@ -231,30 +229,6 @@ func TestSlotAddPartialRollback(t *testing.T) {
 	// Gate must NOT exist.
 	if _, err := os.Stat(filepath.Join(control, GateName)); !os.IsNotExist(err) {
 		t.Fatal("gate must not exist after refused SlotAdd")
-	}
-}
-
-// Regression from the review of agent-message-queue-xn04: the refusal printed
-// the queue path without quotes, so a shell refused the printed text.
-func TestSlotAddOnSessionQuotesQueuePath(t *testing.T) {
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	base := filepath.Join(dir, "bob's queue")
-	session := filepath.Join(base, "collab")
-	for _, dir := range []string{filepath.Join(base, "meta"), filepath.Join(base, "agents"), session} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(base, "meta", "config.json"), []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	err = SlotAdd(session, t.TempDir(), "env-1", "inc-1")
-	want := "run slot add with --root " + hookfile.ShellQuote(base)
-	if !errors.Is(err, ErrNotFamilyBase) || !strings.HasSuffix(err.Error(), want) {
-		t.Fatalf("SlotAdd on a session = %v, want %q", err, want)
 	}
 }
 
