@@ -143,7 +143,7 @@ type importEdge struct{ from, to string }
 // contextExceptions are imports of a private package that exist today although
 // the border is right. Each one names what would remove it.
 var contextExceptions = map[importEdge]string{
-	{"internal/launch", "internal/zaptx"}: "launch asks whether a finished transfer gave this root its open gate; only the transfer journal can also refuse a pending or unreadable transfer, so the pause gate cannot answer alone",
+	{"internal/launch", "internal/zaptx"}: "launch asks whether a finished transfer gave this root its open gate; only the transfer journal can also refuse a pending or unreadable transfer, so this stays until that journal's read model is a published package",
 }
 
 // TestContextsImportOnlyPublishedPackages keeps each package below the entry
