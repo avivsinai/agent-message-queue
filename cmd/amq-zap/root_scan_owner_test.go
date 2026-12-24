@@ -104,7 +104,8 @@ func TestSeatLeftoversStayOnHost(t *testing.T) {
 		".wake.dialog/" + strings.Repeat("0123456789abcdef", 2) + ".json": append(encoded(t, map[string]any{
 			"schema": 1, "event": "PreToolUse", "tool_use_id": "t1", "opened_at": "2026-12-23T15:00:00Z",
 		}), '\n'),
-		".wake.dialog.tmp.96982.928cd35dbf13309e978b51ef": nil,
+		".wake.dialog.tmp.96982.928cd35dbf13309e978b51ef":             nil,
+		".wake.dialog.tmp.96982.0b9f6c1e-3d57-4a86-9c2f-6e1a7d40b385": nil,
 		"../bob/.wake.dialog": append(encoded(t, map[string]any{
 			"schema": 1, "event": "PermissionRequest", "opened_at": "2026-07-23T15:00:00Z",
 		}), '\n'),

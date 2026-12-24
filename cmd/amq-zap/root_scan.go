@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -516,7 +517,7 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 	case ".wake.prepared":
 		// This file without a lock does not prove that its wake ended. A new
 		// wake removes the lock of a wake that it cannot verify and does not
-		// stop it; that wake runs on until its next doorbell.
+		// stop it; that wake can run on until its next doorbell.
 		return true, unsettled(rel + " (the wake of this seat is running or did not end cleanly; close the seat; if its wake crashed, run amq doctor --fix-wake-locks in the project folder, open the seat again and exit it)")
 	case ".rules-change.lock", ".wake.lifecycle.lock", ".wake.dialog.lock", ".wake.log", ".wake.repair.log", ".presence.lock", "follow-ups/.lock", "receipts/" + fsq.NotificationJournal + ".lock":
 		return true, nil
@@ -668,6 +669,9 @@ func withoutWakeLock(b *fsq.DeliveryRoot, dir string) bool {
 	return errors.Is(err, os.ErrNotExist)
 }
 
+// piDialogNonce is the UUID that the Pi bridge appends to its dialog temp file.
+var piDialogNonce = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
 // hostStateTemp reports an unpublished copy of a host-local seat file, which a
 // writer killed before its rename leaves behind. No reader opens it, so its
 // bytes can be partial. Only the exact name form of each file's writer counts.
@@ -683,6 +687,9 @@ func hostStateTemp(leaf string) bool {
 	for _, name := range []string{".held-hook.json", ".presence.json", wakelock.DialogFileName, wakelock.DialogFileName + ".entry", wakelock.DialogFileName + "/" + wakelock.DialogFileName + ".entry"} {
 		if suffix, ok := strings.CutPrefix(leaf, name+".tmp."); ok {
 			pid, nonce, _ := strings.Cut(suffix, ".")
+			if name == wakelock.DialogFileName && piDialogNonce.MatchString(nonce) {
+				return digits(pid)
+			}
 			return digits(pid) && len(nonce) == 24 && strings.Trim(nonce, "0123456789abcdef") == ""
 		}
 	}

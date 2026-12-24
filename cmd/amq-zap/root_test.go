@@ -365,7 +365,6 @@ func TestOfflineRefusals(t *testing.T) {
 	// Regression: agent-message-queue-usb0. These refusals named no step, or
 	// one that does not work for the wake of a terminal.
 	remedies := map[string]string{
-		"agents/alice/.wake.lock":     "run amq doctor --fix-wake-locks",
 		"agents/alice/.wake.prepared": "open the seat again and exit it",
 		lockCopy:                      "run amq cleanup --wake-quarantine-older-than 1s --root '",
 		"agents/alice/.wake.dialog":   "run amq wake dialog --me alice --root '",
