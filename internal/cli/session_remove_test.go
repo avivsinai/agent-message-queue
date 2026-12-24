@@ -60,9 +60,23 @@ func newSessionRemoveTestFixture(t *testing.T, name string, agents ...string) se
 	return sessionRemoveTestFixture{base: base, root: created.Path, project: project}
 }
 
-func (f sessionRemoveTestFixture) publishExitedSeat(t *testing.T, handle, provider string) {
+func deadSessionRemoveSeatHolder(t *testing.T) launch.HolderIdentity {
 	t.Helper()
 	holder := deadSeatHolderForTest(t)
+	self, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder.ProcessStart = self.ProcessStart
+	if state, reason := launch.InspectHolder(holder); state != launch.LeaseStale {
+		t.Fatalf("dead seat holder state = %s (%s)", state, reason)
+	}
+	return holder
+}
+
+func (f sessionRemoveTestFixture) publishExitedSeat(t *testing.T, handle, provider string) {
+	t.Helper()
+	holder := deadSessionRemoveSeatHolder(t)
 	start, err := launch.ProcessStartUnix(holder)
 	if err != nil {
 		t.Fatal(err)
