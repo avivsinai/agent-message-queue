@@ -707,11 +707,18 @@ func withIdleWriters(root string, publish func() error) error {
 type WritersActiveError struct {
 	Root string
 	Name string // hint: which companion holds the lease
+	// Remote is the family root that a running amq-remote serves; empty when
+	// none does.
+	Remote string
 }
 
 func (e *WritersActiveError) Error() string {
 	if e.Name != "" {
-		return fmt.Sprintf("WRITERS_ACTIVE: %s; stop %s", e.Root, e.Name)
+		text := fmt.Sprintf("WRITERS_ACTIVE: %s; stop %s", e.Root, e.Name)
+		if e.Remote != "" {
+			text += fmt.Sprintf("; to stop amq-remote, end its process amq-remote up --root %s; if it is the login service, run amq-remote service uninstall --root %s", e.Remote, e.Remote)
+		}
+		return text
 	}
 	return fmt.Sprintf("WRITERS_ACTIVE: %s; stop the companion serving this root", e.Root)
 }

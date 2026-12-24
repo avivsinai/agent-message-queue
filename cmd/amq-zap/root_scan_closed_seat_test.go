@@ -210,6 +210,14 @@ func TestClosedSeatResidueScannerMatrix(t *testing.T) {
 			removeFile(t, filepath.Join(bridge, "bridge.liveness"))
 			put(t, filepath.Join(bridge, "cancels", ".tmp-123-8ec81118-f987-4db9-8c76-4a30c49a3d33"), []byte(`{}`))
 		}, want: "requires a stopped bridge"},
+		// Live check for agent-message-queue-i9ro: AMQ Remote writes a delivery
+		// without a protocol, and the move refused each project that had one.
+		{name: "Pi request as AMQ Remote writes it passes", mutate: func(t *testing.T, _, bridge string) {
+			put(t, filepath.Join(bridge, "requests", ref+".json"), encoded(t, map[string]any{
+				"ref": ref, "text": "say ok", "deliver_as": "followUp", "epoch_hint": "closed-generation",
+				"created_at": "2026-12-22T15:00:00Z", "not_after": "2026-12-22T15:05:00Z", "bridge_revision": 3,
+			}))
+		}},
 		{name: "refused Pi request passes without receipt", mutate: func(t *testing.T, _, bridge string) {
 			removeFile(t, filepath.Join(bridge, "receipts", ref+".json"))
 			put(t, filepath.Join(bridge, "events", ref+".jsonl"), encoded(t, map[string]any{

@@ -209,6 +209,10 @@ func TestOfflineExport(t *testing.T) {
 		}
 		put(t, b+"/agents/local/presence.json", []byte(`{"schema":1,"handle":"local","note":"SENTINEL"}`))
 		put(t, b+"/agents/local/.presence.lock", nil)
+		// AMQ Remote state belongs to this computer.
+		put(t, b+"/extensions/remote/keys/session-1/body.key", []byte("SENTINEL"))
+		put(t, b+"/child/extensions/remote/manifest.json", []byte("SENTINEL"))
+		put(t, b+"/child/agents/bob/extensions/remote/replies/2026-12-24T07:49:18.535Z_reply_1.json", []byte(`{"data":"SENTINEL","sent":true}`))
 		// #2448 review: the root reply lock is host-local and must not block export.
 		put(t, b+"/meta/reply.lock", nil)
 		// A real session creation left this empty lock and blocked checkpoint export.
@@ -362,6 +366,7 @@ func TestOfflineDiscardAndReplay(t *testing.T) {
 
 func TestOfflineRefusals(t *testing.T) {
 	const lockCopy = "agents/alice/.wake.lock.quarantined.20261202T155128.170318000Z"
+	const pendingCommand = "s1/extensions/remote/sender/local__11111111-1111-4111-8111-111111111111.json"
 	// Regression: agent-message-queue-usb0. These refusals named no step, or
 	// one that does not work for the wake of a terminal.
 	remedies := map[string]string{
@@ -371,6 +376,7 @@ func TestOfflineRefusals(t *testing.T) {
 		"extensions/other-tool/x":     "move it out of the queue folder",
 		"other-tool/x":                "move it out of the queue folder",
 		"notes.txt":                   "move it out of the queue folder",
+		pendingCommand:                "run amq-remote up --root '",
 	}
 	for _, tc := range []struct{ name, content string }{
 		{"meta/config.json", `{"agents":[],"one_way_actions":{}}`},
@@ -383,6 +389,7 @@ func TestOfflineRefusals(t *testing.T) {
 		{"agents/alice/remote-files/x", "x"},
 		{"bridge/outbox/x", "x"},
 		{"extensions/remote/requests/x", "x"},
+		{pendingCommand, `{"state":"pending"}`},
 		{"agents/alice/.wake.lock", "x"},
 		{"agents/alice/receipts-pending/x", "x"},
 		{"agents/alice/receipts/" + fsq.NotificationJournal, "{}"},
@@ -402,6 +409,9 @@ func TestOfflineRefusals(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b, _ := slot(t, func(b string) {
+				if strings.HasPrefix(tc.name, "s1/") {
+					mustOK(t, fsq.EnsureRootDirs(b+"/s1"))
+				}
 				if tc.name != "open" {
 					put(t, b+"/"+tc.name, []byte(tc.content))
 				}
