@@ -370,7 +370,12 @@ func writeMachineHistory(b *strings.Builder, history MachineHistory) {
 		return
 	}
 	if !history.MergeHasData() {
-		fmt.Fprintf(b, "Whole machine, %s: no totals recorded; %s\n", machineWindowLabel(history.Window), history.State)
+		if history.State == "reading" && history.SourceTime == nil {
+			// Without a source time there is no saved view to read totals from.
+			fmt.Fprintf(b, "Whole machine, %s: reading; no history is saved yet, amq-board sync --watch collects it\n", machineWindowLabel(history.Window))
+		} else {
+			fmt.Fprintf(b, "Whole machine, %s: no totals recorded; %s\n", machineWindowLabel(history.Window), history.State)
+		}
 		writeMachinePublication(b, history)
 		writeMachineFullWarning(b, history)
 		return

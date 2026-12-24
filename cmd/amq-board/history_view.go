@@ -450,3 +450,10 @@ func applyHistoryView(model board.Model, snapshot *boardusage.HistoryViewSnapsho
 	}
 	return board.WithMachineHistorySnapshot(model, snapshot)
 }
+
+// withSavedHistory attaches the saved history view to a one-shot read's model.
+// A failed read is a state of the model, so every face already names it.
+func withSavedHistory(model board.Model) board.Model {
+	model, _ = (&serveSnapshot{history: readHistoryViewStore}).attachSavedHistory(model)
+	return model
+}
