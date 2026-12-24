@@ -78,6 +78,7 @@ sleep 30 &
 printf '%s\n' "$!" > "$1"
 : > "$2"
 n=0; while [ "$n" -lt 2000 ] && [ ! -e "$3" ]; do sleep 0.01; n=$((n+1)); done
+[ -e "$3" ] || exit 1
 exit 0
 `
 	cmd := exec.Command("/bin/sh", "-c", script, "sh", descendantPath, ready, release)

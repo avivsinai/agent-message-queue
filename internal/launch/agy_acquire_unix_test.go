@@ -215,6 +215,7 @@ exec /bin/sleep 30`)
 	if writeErr := os.WriteFile(filepath.Join(dir, "ps"), []byte(`#!/bin/sh
 : > "$AMQ_GATE_PS_ENTERED"
 n=0; while [ "$n" -lt 7000 ] && [ ! -e "$AMQ_GATE_PS_RELEASE" ]; do /bin/sleep 0.001; n=$((n+1)); done
+[ -e "$AMQ_GATE_PS_RELEASE" ] || exit 1
 exec /bin/ps "$@"
 `), 0o700); writeErr != nil {
 		t.Fatal(writeErr)

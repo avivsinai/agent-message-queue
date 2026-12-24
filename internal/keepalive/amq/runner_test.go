@@ -405,6 +405,7 @@ while [ "$n" -lt 2000 ] && [ ! -f "$AMQ_KEEPALIVE_RELEASE" ]; do
   sleep 0.01
   n=$((n+1))
 done
+[ -f "$AMQ_KEEPALIVE_RELEASE" ] || exit 1
 : > "$AMQ_KEEPALIVE_EXITED"
 `)
 	registerDetachedWakeCleanup(t, pidFile, release)
@@ -481,6 +482,7 @@ done
 umask 077
 printf '%s\n' '{"schema":1,"generation":"test-generation","target_digest":"test-digest"}' > "$ready"
 n=0; while [ "$n" -lt 2000 ] && [ ! -f "$AMQ_KEEPALIVE_TRIGGER" ]; do sleep 0.01; n=$((n+1)); done
+[ -f "$AMQ_KEEPALIVE_TRIGGER" ] || exit 12
 # Phase markers: a failed stderr write must FAIL this regression, not pass
 # it. dd's exit code is recorded and, if nonzero, the script exits with that
 # code BEFORE either success marker (phase-dd-ok / survived) is written.

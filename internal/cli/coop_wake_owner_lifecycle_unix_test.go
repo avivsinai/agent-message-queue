@@ -180,6 +180,8 @@ func TestKernelOwnerObserverIgnoresDescendantInheritedFDs(t *testing.T) {
 sleep 30 &
 printf '%s\n' "$!" > "$1"
 n=0; while [ "$n" -lt 2000 ] && [ ! -e "$2" ]; do sleep 0.01; n=$((n+1)); done
+# No gate: exit with the status this case does not expect.
+[ -e "$2" ] || { [ "$3" = crash ] && exit 0; exit 1; }
 if [ "$3" = crash ]; then
 	kill -KILL $$
 fi
