@@ -48,7 +48,7 @@ if [[ "\$retry_until" != injected ]]; then
 fi
 touch "\$ready_file"
 trap 'exit 0' TERM INT
-while :; do sleep 1; done
+n=0; while [[ \$n -lt 30 ]]; do sleep 1; n=\$((n+1)); done
 EOF
   chmod +x "$path"
 }
