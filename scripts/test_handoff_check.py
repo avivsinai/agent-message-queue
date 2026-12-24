@@ -333,8 +333,15 @@ fi
 exit 0
 ''')
         write(bin_dir / "make", "#!/bin/sh\nexit 0\n")
+        # agent-message-queue-3fs6: a Linux run kept a home because make sends
+        # the group TERM to its shell again, and that ended the cleanup. This
+        # stand-in delivers the second TERM while the cleanup runs.
+        write(bin_dir / "chmod", "#!/bin/sh\n"
+              "[ \"$FAKE_GO_CASE\" != term ] || kill -TERM \"$PPID\"\n"
+              "exec /bin/chmod \"$@\"\n")
         (bin_dir / "go").chmod(0o755)
         (bin_dir / "make").chmod(0o755)
+        (bin_dir / "chmod").chmod(0o755)
 
         # One clean pushed branch is enough for every handoff invocation: the
         # stand-in tools never change its worktree or refs.
