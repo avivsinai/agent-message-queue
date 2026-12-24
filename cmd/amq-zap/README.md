@@ -1132,7 +1132,7 @@ The uncompressed v1 tar starts with `manifest.json` and contains one regular `bl
 | Teams, durable board records, chat watches or remote files | Keep the family on its host until the data can be represented. |
 | Bridge or companion work | Credentials and bindings stay local. Settle external work through its companion before stopping it. Unrecognized runtime files block export. |
 | Presence, identity, hook state, held-doorbell, compaction and prompt-submit records, notification journal, locks, slot metadata and turn caches | Leave known local records and the unpublished temporary copies of presence and hook files behind. A handle with only local files creates no mailbox in the copy. |
-| Remains of a stopped wake | Leave a self-upgrade attempt, a restart request that was set aside, and a control socket behind when the seat has no `.wake.lock`. With that lock, retire the wake first. |
+| Remains of a stopped wake | Leave a self-upgrade attempt, a restart request that was set aside, and a control socket behind when the seat has no `.wake.lock`. With that lock, export refuses. After a crash, `amq doctor --fix-wake-locks` removes the lock of a dead wake; if `.wake.prepared` stays, open the seat again and exit it. |
 | Locks of dispatched work items | Leave the empty lock files in `extensions/dispatch/` behind. A held lock refuses export until the `amq dispatch` command ends. |
 | AMQ Remote state | No command clears `extensions/remote/`. A project with more than the manifest there cannot move yet. |
 | Files of other tools, configuration backups and files made by hand | The refusal names the path. Move the file out of the queue folder and run the command again. |
