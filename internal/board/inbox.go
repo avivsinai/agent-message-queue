@@ -289,7 +289,8 @@ func ownerItemForAsk(s Snapshot, threads map[[2]string][]string, a Ask, sessionP
 				}
 			}
 		}
-		it.bodyKey = a.Key
+		// Body keys are public: a failed evidence read names only that key.
+		it.bodyKey = publicMessageKey(a.Key, s.labelKey)
 		it.Body, it.BodyCut = ownerQuestionBody(message.Body)
 		it.Thread, it.ThreadOlder = ownerQuestionThread(s, threads[[2]string{message.Namespace, message.Thread}], root, a.Owner.Session)
 	}
@@ -433,7 +434,7 @@ func ownerQuestionThread(s Snapshot, keys []string, root, session string) ([]Own
 	for _, d := range messages {
 		message := d.message
 		body, cut := ownerQuestionBody(message.Body)
-		thread = append(thread, OwnerThreadMessage{key: message.Key, ID: message.ID, From: ownerFromLabel(Participant{Project: message.FromProject, Session: message.Session, Handle: message.From}), Kind: message.Kind, Created: message.Created, Body: body, BodyCut: cut})
+		thread = append(thread, OwnerThreadMessage{key: publicMessageKey(message.Key, s.labelKey), ID: message.ID, From: ownerFromLabel(Participant{Project: message.FromProject, Session: message.Session, Handle: message.From}), Kind: message.Kind, Created: message.Created, Body: body, BodyCut: cut})
 	}
 	return thread, older
 }
