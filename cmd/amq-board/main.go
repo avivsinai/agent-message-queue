@@ -199,6 +199,9 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 	switch {
 	case view != "" || task != "":
+		if view == "cost" {
+			model = withSavedHistory(model)
+		}
 		if err := writeSelection(readCtx, os.Stdout, state, model, view, task, *asJSON); err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board:", err)
 			return exitcode.GetExitCode(err)
@@ -214,6 +217,7 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 			fmt.Fprintln(os.Stderr, "amq-board:", err)
 			return exitGeneral
 		}
+		model = withSavedHistory(model)
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		err = enc.Encode(model)

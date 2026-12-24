@@ -164,6 +164,9 @@ type MachineHistory struct {
 	Partial              bool                    `json:"partial"`
 	Full                 bool                    `json:"full"`
 	UnindexedFiles       int                     `json:"unindexed_files"`
+	// unsaved is true when collection is on and no saved view exists. A saved
+	// view that cannot be read leaves it false.
+	unsaved bool
 }
 
 type machineAggregate struct {
