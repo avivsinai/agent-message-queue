@@ -214,7 +214,8 @@ exec /bin/sleep 30`)
 	t.Setenv("AMQ_GATE_PS_RELEASE", release)
 	if writeErr := os.WriteFile(filepath.Join(dir, "ps"), []byte(`#!/bin/sh
 : > "$AMQ_GATE_PS_ENTERED"
-while [ ! -e "$AMQ_GATE_PS_RELEASE" ]; do /bin/sleep 0.001; done
+n=0; while [ "$n" -lt 7000 ] && [ ! -e "$AMQ_GATE_PS_RELEASE" ]; do /bin/sleep 0.001; n=$((n+1)); done
+[ -e "$AMQ_GATE_PS_RELEASE" ] || exit 1
 exec /bin/ps "$@"
 `), 0o700); writeErr != nil {
 		t.Fatal(writeErr)
@@ -294,7 +295,7 @@ func TestAgyAcquireErrorDoesNotWaitForEscapedStderrDescendant(t *testing.T) {
 	release := filepath.Join(dir, "release-holder")
 	provider := agyAcquireTestFixture(t, `printf 'Authentication required' >&2
 "$AMQ_TEST_HELPER" -test.run '^TestAgyAcquireEscapedProviderHelper$'
-while [ ! -e "$AMQ_TEST_HELPER_READY" ]; do /bin/sleep 0.01; done
+n=0; while [ "$n" -lt 7000 ] && [ ! -e "$AMQ_TEST_HELPER_READY" ]; do /bin/sleep 0.01; n=$((n+1)); done
 exit 23`)
 	helper, err := os.Executable()
 	if err != nil {
