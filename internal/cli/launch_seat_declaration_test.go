@@ -31,7 +31,7 @@ func TestExecuteLaunchSeatReplaceRequiresPiResumeProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	var captured launch.SeatReplaceRequest
-	_, err := executeLaunchSeatReplaceWith("demo", "", "coder", "", true, "new", true, true, time.Second, false, true, true, func(req launch.SeatReplaceRequest) launch.SeatReplaceResult {
+	_, err := executeLaunchSeatReplaceWith("demo", "", "coder", "", true, "new", true, true, time.Second, false, true, true, "", func(req launch.SeatReplaceRequest) launch.SeatReplaceResult {
 		captured = req
 		return launch.SeatReplaceResult{Outcome: "would_replace"}
 	})
@@ -130,7 +130,7 @@ func TestExecuteLaunchSeatReplaceConstructsModelDeclaration(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var captured launch.SeatReplaceRequest
-			_, err := executeLaunchSeatReplaceWith("demo", "", "claude", "", tt.model != "", tt.model, true, false, time.Second, false, tt.keep, true, func(req launch.SeatReplaceRequest) launch.SeatReplaceResult {
+			_, err := executeLaunchSeatReplaceWith("demo", "", "claude", "", tt.model != "", tt.model, true, false, time.Second, false, tt.keep, true, "", func(req launch.SeatReplaceRequest) launch.SeatReplaceResult {
 				captured = req
 				return launch.SeatReplaceResult{Outcome: "would_replace"}
 			})

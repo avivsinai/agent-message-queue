@@ -13,6 +13,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	teamlayer "github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -35,6 +36,9 @@ type ownerActionOutcome struct {
 	terminal bool
 	commit   bool
 	payload  json.RawMessage
+	// reply reaches only the browser that made this request. The journal and
+	// a later replay never hold it.
+	reply json.RawMessage
 }
 
 // ownerActionSpec defines one allowlisted owner-action kind executed through
@@ -69,6 +73,9 @@ func execPinnedOwnerAMQ(ctx context.Context, pinned board.Env, dir string, argv 
 // non-shell AMQ subcommand. Message actions act as --me user; seat replacement
 // uses the checked root and launch generation instead of an actor flag.
 func allowlistedOwnerArgv(argv []string) bool {
+	if len(argv) == 19 && argv[16] == "--trust-digest" && launch.ValidTrustDigest(argv[17]) {
+		argv = slices.Delete(slices.Clone(argv), 16, 18)
+	}
 	if len(argv) == 17 && argv[0] == "amq" && argv[1] == "launch" && argv[2] == "seat" && argv[3] == "replace" &&
 		argv[4] == "--root" && argv[5] != "" && argv[6] == "--handle" && argv[7] != "" &&
 		argv[8] == "--model" && argv[9] != "" && argv[10] == "--keep-conversation" && argv[11] == "--stop" &&
@@ -371,6 +378,7 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 		if err := store.CommitOwnerAction(q, board.OwnerActionPending, outcome.state, outcome.result, outcome.payload, outcome.terminal); err != nil {
 			return uncertainAt(plan.root, plan.thread, "action completed but its result could not be saved")
 		}
+		outcome.result.Payload = outcome.reply
 		return outcome.result
 	}
 	return uncertainAt(plan.root, plan.thread, outcome.result.Reason)

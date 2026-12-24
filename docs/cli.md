@@ -3622,11 +3622,12 @@ A changed declaration needs the same terminal trust prompt as amq launch. Script
 ```text
 $ amq launch seat replace --help
 Usage:
-  amq launch seat replace (--session NAME | --root PATH) --handle HANDLE [--model ID] [--keep-conversation] [--stop] [--wait DURATION] [--abandon-failed] [--dry-run] [--if-generation TOKEN] [--json]
+  amq launch seat replace (--session NAME | --root PATH) --handle HANDLE [--model ID] [--keep-conversation] [--stop] [--wait DURATION] [--abandon-failed] [--dry-run] [--trust-digest DIGEST] [--if-generation TOKEN] [--json]
 
 Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation. With --model ID, replace the declared model. Add --keep-conversation to resume the saved conversation without touching surviving sibling seats. For an idle Pi seat on a retained tmux pane, --model ID --keep-conversation --stop performs a model-only live stop and replacement. Run from outside the target session.
 Live seats are refused; exit the seat first. The only exception is the Pi model-only stop above. Other replacements, including one that creates a terminal tab, do not stop a live holder. --stop also retires a leftover wake on an already-exited seat.
 Trust confirmation is scoped to the selected session: unchanged declarations keep other sessions trusted; after editing .amq/launch.json, each session of the project confirms the edited declaration once when it next launches or replaces a seat.
+With --json, a replacement that needs this confirmation refuses with trust_digest and trust_plan, the text the terminal shows before its question. After the owner reads trust_plan, --trust-digest DIGEST confirms that declaration. Any other declaration still refuses before a stop. An agent session cannot use --trust-digest.
 
 Options:
   -abandon-failed
@@ -3649,6 +3650,8 @@ Options:
         Existing session under the current project
   -stop
         Retire or recover a leftover wake, or stop an idle Pi seat for a --model --keep-conversation replacement
+  -trust-digest string
+        With --json, confirm trust only for the declaration with this digest; owner terminal only
   -wait duration
         Wait deadline for --stop wake retirement, native Pi stop, and recovery (1s..120s) (default 15s)
 ```
