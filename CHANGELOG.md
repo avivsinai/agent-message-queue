@@ -8,6 +8,27 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.296.0](https://github.com/avivsinai/agent-message-queue/compare/v0.295.0...v0.296.0) (2026-12-24)
+
+
+### Features
+
+* **launch:** reopen a closed embedded Codex seat with its saved conversation ([#2913](https://github.com/avivsinai/agent-message-queue/issues/2913)) ([f1578f9](https://github.com/avivsinai/agent-message-queue/commit/f1578f9f3808f4f71073178047865cd0cfbd88ec))
+* **pi:** deliver urgent mail to a busy chat in a host application ([#2924](https://github.com/avivsinai/agent-message-queue/issues/2924)) ([fb0e4e5](https://github.com/avivsinai/agent-message-queue/commit/fb0e4e5b2af9732482ca91d70bf3eedf3994ec83))
+
+
+### Bug Fixes
+
+* **board:** show machine usage in the terminal cost view ([#2921](https://github.com/avivsinai/agent-message-queue/issues/2921)) ([04a7246](https://github.com/avivsinai/agent-message-queue/commit/04a7246485eca9dc0468484c9058570cc6edd6fa))
+* **board:** start with an old saved snapshot ([#2925](https://github.com/avivsinai/agent-message-queue/issues/2925)) ([778ba76](https://github.com/avivsinai/agent-message-queue/commit/778ba7681dc97681c43739d1e57734462539f883))
+* **coop:** ignore local PID for foreign wake locks ([#2929](https://github.com/avivsinai/agent-message-queue/issues/2929)) ([febf50c](https://github.com/avivsinai/agent-message-queue/commit/febf50c1ae55869c2b5b081af33ca4659ae86b6e))
+* **dispatch:** explain why a seat cannot take its own item ([#2910](https://github.com/avivsinai/agent-message-queue/issues/2910)) ([e08a35c](https://github.com/avivsinai/agent-message-queue/commit/e08a35c7bf95c59f7f30ce42c7e29f43d0c02acb))
+* **keepalive:** restore settings after hook uninstall ([#2914](https://github.com/avivsinai/agent-message-queue/issues/2914)) ([a777e17](https://github.com/avivsinai/agent-message-queue/commit/a777e17782834a1ebe3b2a5de50c07c881e2b1ed))
+* **zap:** do not refuse a move because of an ended process ([#2919](https://github.com/avivsinai/agent-message-queue/issues/2919)) ([5b78c5a](https://github.com/avivsinai/agent-message-queue/commit/5b78c5afdeccaf27b16d684fcd800090ef67861d))
+* **zap:** let a moved project move again and name a refusal's cause ([#2920](https://github.com/avivsinai/agent-message-queue/issues/2920)) ([c142da4](https://github.com/avivsinai/agent-message-queue/commit/c142da45b1da46e9d2c2fe400c50102f3b00f661))
+* **zap:** move a project after its seats close ([#2927](https://github.com/avivsinai/agent-message-queue/issues/2927)) ([7b7c933](https://github.com/avivsinai/agent-message-queue/commit/7b7c933d6bb9ba4783f4860785f4f0562edae1b2))
+* **zap:** start a move while a seat waits for mail ([#2915](https://github.com/avivsinai/agent-message-queue/issues/2915)) ([8b00750](https://github.com/avivsinai/agent-message-queue/commit/8b0075035ccff64fb7ab8707c163f4e29fcd090d))
+
 ## [0.295.0](https://github.com/avivsinai/agent-message-queue/compare/v0.294.0...v0.295.0) (2026-12-23)
 
 
