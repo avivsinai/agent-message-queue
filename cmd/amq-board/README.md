@@ -243,8 +243,9 @@ Canvas and List. Desktop List is a flat server-rendered table of the
 coordinator, team agents, and non-team stations, with state, current owned
 work, last recorded activity, and filters. Team rows open the original article;
 non-team rows say Not on a team. A non-team row shows its unread messages.
-Its panel gives a wake check and, when the page has no message form for that
-seat, the command that messages it with a Copy button. With no team chart,
+Its panel gives a wake check and one way to message the seat: the message
+form for a base-root seat on the live page, else the command with a Copy
+button. Such a seat has no second Not on a team card. With no team chart,
 the List still shows the non-team seats. Focus reveals an off-screen card, and
 page replacement restores its frame position. Print shows the whole chart without its frame.
 The chart adds no execution controls or another data read.
