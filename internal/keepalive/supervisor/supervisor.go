@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/backoff"
 	"github.com/avivsinai/agent-message-queue/internal/keepalive/adapter"
 	"github.com/avivsinai/agent-message-queue/internal/keepalive/amq"
 	"github.com/avivsinai/agent-message-queue/internal/keepalive/registry"
@@ -22,8 +23,6 @@ const (
 	defaultActiveCheckInterval = 5 * time.Minute
 	defaultDetachedBackoffBase = 5 * time.Minute
 	defaultDetachedBackoffMax  = time.Hour
-	DefaultFailureBackoffBase  = time.Minute
-	DefaultFailureBackoffMax   = 15 * time.Minute
 )
 
 type Adapter interface {
@@ -173,11 +172,11 @@ func (r Reconciler) now() time.Time {
 func (r Reconciler) backoff(failureCount int) time.Duration {
 	base := r.BackoffBase
 	if base <= 0 {
-		base = DefaultFailureBackoffBase
+		base = backoff.DefaultBase
 	}
 	maxDelay := r.BackoffMax
 	if maxDelay <= 0 {
-		maxDelay = DefaultFailureBackoffMax
+		maxDelay = backoff.DefaultMax
 	}
 	return r.exponentialBackoff(failureCount, base, maxDelay)
 }
@@ -194,24 +193,8 @@ func (r Reconciler) detachedBackoff(failureCount int) time.Duration {
 	return r.exponentialBackoff(failureCount, base, maxDelay)
 }
 
-// BackoffStep is the failure backoff before jitter: base doubled per
-// failure after the first, capped at maxDelay.
-func BackoffStep(failureCount int, base, maxDelay time.Duration) time.Duration {
-	if failureCount < 1 {
-		failureCount = 1
-	}
-	delay := base
-	for i := 1; i < failureCount; i++ {
-		delay *= 2
-		if delay >= maxDelay {
-			return maxDelay
-		}
-	}
-	return min(delay, maxDelay)
-}
-
 func (r Reconciler) exponentialBackoff(failureCount int, base, maxDelay time.Duration) time.Duration {
-	delay := BackoffStep(failureCount, base, maxDelay)
+	delay := backoff.Step(failureCount, base, maxDelay)
 	if delay < base || (failureCount > 1 && delay == maxDelay) {
 		return delay // capped: no jitter
 	}

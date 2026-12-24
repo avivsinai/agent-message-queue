@@ -62,9 +62,27 @@ func WriteConfigOn(root *fsq.DeliveryRoot, cfg Config, force bool) error {
 		if err != nil {
 			return err
 		}
-		_, err = r.WriteFileAtomic("meta", "config.json", append(data, '\n'), 0o600)
-		return err
+		return WriteEncoded(r, append(data, '\n'))
 	})
+}
+
+// WriteEncoded atomically replaces config.json through the root capability.
+// data is the encoder's output with its final newline. It takes no lock.
+// A caller that read the current file holds the config lock from that read to
+// this write, or it can lose a handle that EnsureAgent adds in between. A
+// managed launch holds only its launch lease, which EnsureAgent does not take.
+func WriteEncoded(root *fsq.DeliveryRoot, data []byte) error {
+	_, err := root.WriteFileAtomic("meta", "config.json", data, 0o600)
+	return err
+}
+
+// WriteEncodedAt is WriteEncoded for a caller that has only the root's path.
+// It creates a missing root or meta directory and follows no link below the
+// root. Its caller, amq setup, holds no lock and no lease, so it can lose a
+// handle that is registered between its read and this write.
+func WriteEncodedAt(rootDir string, data []byte) error {
+	_, err := fsq.WriteStateFile(rootDir, filepath.Join("meta", "config.json"), data, 0o600)
+	return err
 }
 
 func LoadConfig(path string) (Config, error) {
@@ -189,7 +207,7 @@ func ensureAgentLocked(root *fsq.DeliveryRoot, handle string, create bool) (bool
 		if mErr != nil {
 			return false, mErr
 		}
-		if _, wErr := root.WriteFileAtomic("meta", "config.json", append(out, '\n'), 0o600); wErr != nil {
+		if wErr := WriteEncoded(root, append(out, '\n')); wErr != nil {
 			return false, wErr
 		}
 		return true, nil
@@ -287,7 +305,7 @@ func mergeAgentsLocked(root *fsq.DeliveryRoot, data []byte, handles []string, pr
 	if err != nil {
 		return nil, err
 	}
-	if _, err := root.WriteFileAtomic("meta", "config.json", append(out, '\n'), 0o600); err != nil {
+	if err := WriteEncoded(root, append(out, '\n')); err != nil {
 		return nil, err
 	}
 	return added, nil

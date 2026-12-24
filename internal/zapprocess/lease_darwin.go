@@ -8,7 +8,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
+	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
@@ -31,7 +31,7 @@ func holdsWriterLease(pid int, root string) bool {
 	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
-	socket := ipc.SocketPath(filepath.Join(root, "extensions", "remote"))
+	socket := manifest.EndpointSocketPath(filepath.Join(root, "extensions", "remote"))
 	conn, err := net.DialTimeout("unix", socket, time.Second)
 	if err != nil {
 		return false

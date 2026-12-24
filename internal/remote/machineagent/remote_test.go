@@ -19,9 +19,11 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
 	"github.com/avivsinai/agent-message-queue/internal/remote/fake"
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
+	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mirror"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
+	"github.com/avivsinai/agent-message-queue/internal/remote/sessionlog"
 	remoteturn "github.com/avivsinai/agent-message-queue/internal/remote/turn"
 
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
@@ -63,7 +65,7 @@ func remoteEndpoint(t *testing.T, att core.Attachment, crash core.CrashPoint, re
 func endpointRoot(t *testing.T) string {
 	t.Helper()
 	root := testenv.ShortSocketDir(t, "r")
-	if sock := ipc.SocketPath(filepath.Join(root, remoteStateDir)); runtime.GOOS != "windows" && len(sock) >= 104 {
+	if sock := manifest.EndpointSocketPath(filepath.Join(root, remoteStateDir)); runtime.GOOS != "windows" && len(sock) >= 104 {
 		t.Fatalf("endpoint socket %s is %d bytes, over the 104-byte Unix socket path limit; set a shorter TMPDIR", sock, len(sock))
 	}
 	return root
@@ -171,7 +173,7 @@ func TestCodexCarrierRecordsTheClientUserMessageID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sent := codex.ClientUserMessageID(key.CreatorHost, key.TargetID, key.RequestID); !mirror.CarriedIn(dir)(mirror.CodexCarriedID(sent)) {
+	if sent := codex.ClientUserMessageID(key.CreatorHost, key.TargetID, key.RequestID); !mirror.CarriedIn(dir)(sessionlog.CodexCarriedID(sent)) {
 		t.Fatalf("no carrier record for clientUserMessageId %q", sent)
 	}
 }
