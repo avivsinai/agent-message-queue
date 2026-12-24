@@ -101,19 +101,54 @@ func TestPausedWakeStartup(t *testing.T) {
 	}
 }
 
-func recoveryWakeRoot(t *testing.T) string {
+func setClosedWakeRoot(t *testing.T, root, control, reason string) {
 	t.Helper()
-	root, control := probeZapRoot(t)
 	g, _, err := zapgate.Status(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.State, g.Reason = zapgate.StateClosed, zapgate.ReasonRecovery
+	g.State, g.Reason = zapgate.StateClosed, reason
 	g.Generation++
 	if err := zapgate.WriteGate(control, g); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func closedWakeRoot(t *testing.T, reason string) string {
+	t.Helper()
+	root, control := probeZapRoot(t)
+	setClosedWakeRoot(t, root, control, reason)
 	return root
+}
+
+func recoveryWakeRoot(t *testing.T) string {
+	t.Helper()
+	return closedWakeRoot(t, zapgate.ReasonRecovery)
+}
+
+func surrenderedWakeRoot(t *testing.T) string {
+	t.Helper()
+	return closedWakeRoot(t, zapgate.ReasonSurrendered)
+}
+
+// A new wake must not ring for mail that the surrendered queue refuses to drain.
+func TestSurrenderedWakeStartupMatchesDrain(t *testing.T) {
+	root := surrenderedWakeRoot(t)
+	before := snapshotTreeDigest(t, root)
+	drainErr := runDrain([]string{"--root", root, "--me", "bob"})
+	wakeErr := runWakeWithLoop([]string{"--root", root, "--me", "bob", "--inject-mode", "none", "--interrupt-cmd", "none", "--no-self-upgrade"}, func(wakeConfig) error {
+		t.Fatal("wake started on a surrendered queue")
+		return nil
+	})
+	if drainErr == nil || wakeErr == nil || drainErr.Error() != wakeErr.Error() {
+		t.Fatalf("drain=%v wake=%v, want the same refusal", drainErr, wakeErr)
+	}
+	if err := checkWakeRecovery(root); err != nil {
+		t.Fatalf("running wake recovery behavior changed: %v", err)
+	}
+	if before != snapshotTreeDigest(t, root) {
+		t.Fatal("surrendered wake startup changed the queue")
+	}
 }
 
 // A reclaimed scratch queue admitted an existing wake mailbox before discharge.

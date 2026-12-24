@@ -703,6 +703,27 @@ reachable. Neither Zap nor AMQ transfers the user role, wrapper, provider
 gateway or its authentication: provision those separately on each host and
 repeat this inspection after a move.
 
+### Transfer command flags
+
+Run `plan` and `push` on the current owner. After a push, run `status`,
+`pull`, `recover` and `abort` on the host named by the command output or
+transaction evidence. These examples show every transfer flag; `--json`
+can also follow any `plan`, `push`, `pull`, `status`, `recover` or `abort`
+command.
+
+| Command and flag | Example |
+| --- | --- |
+| `plan --to` | `amq-zap plan demo --to hostb` |
+| `plan --no-handoff` | `amq-zap plan demo --to hostb --no-handoff builder --no-handoff session/work:reviewer` |
+| `push --to` | `amq-zap push demo --to hostb` |
+| `push --no-handoff` | `amq-zap push demo --to hostb --no-handoff builder --no-handoff session/work:reviewer` |
+| `pull --from` | `amq-zap pull demo --from hostb` |
+| `status --root` | `amq-zap status --root "$root"` |
+| `status --tx` | `amq-zap status --root "$root" --tx "$tx"` |
+| `recover --root` | `amq-zap recover --root "$root" "$tx"` |
+| `abort --root` | `amq-zap abort --root "$root" "$tx"` |
+| `abort --settle-local` | `amq-zap abort --root "$root" "$tx" --settle-local` |
+
 ### Return an environment
 
 On B, sync any tracker changes, send fresh handoffs and stop writers as
@@ -746,17 +767,21 @@ files, and only when the seal does not name them. The return keeps the
 parked files with the displaced copy.
 
 The sender prints the code and reason of a refused preparation, such as
-`PARKED_DIVERGED`, and shows `[path on the receiver]` instead of a path.
-Only the rest of a folder name after `: ` or `; ` can still show. The output
-of a failed command is left out, and an error without a code arrives as
-`PREPARE_FAILED`. In a pull, the command that you run on the receiver prints
-the full text. A push does not show it on either computer.
+`PARKED_DIVERGED`, prefixed with `on the destination computer:` and with
+`[path on the destination]` instead of a path. Only the rest of a folder name
+after `: ` or `; ` can still show. The output of a failed command is left out,
+and an error without a code arrives as `PREPARE_FAILED`. On the destination,
+the command that you run prints the full text. A push does not show it on
+either computer.
 
 If the source refuses a pull for a cause that you can settle on it, the text
 after the code starts with `on the source computer:`. Do what it says there,
 such as sending the handoff named after `HANDOFF_MISSING`, then pull again.
-`[path on the source]` replaces a path, with the same limit, and the output
-of a failed command is left out. Run `amq-zap plan` on the source to see the full text.
+Run the printed handoff command from the registered project folder on that
+computer. Its workspace-relative `--root` and inline body work without a
+handoff file and survive peer path redaction. `[path on the source]` replaces
+other paths, with the same limit, and the output of a failed command is left
+out. Run `amq-zap plan` on the source to see the full text.
 
 If a pull reports `PARKED_DIVERGED`, stop and keep both copies intact.
 Set `tx` to the **failed pull's** ID. Inspect that transaction on both

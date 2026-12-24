@@ -55,7 +55,7 @@ func TestPlanInspectsOpenFamilyWithoutWrites(t *testing.T) {
 	}
 	waivers := map[zapstate.Handoff]bool{{Root: "base", Seat: "builder"}: true}
 	for call := 0; call < 2; call++ {
-		handoffs, err := planHandoffs(root, report.roots, waivers)
+		handoffs, err := planHandoffs(root, dir, report.roots, waivers)
 		mustOK(t, err)
 		if len(handoffs) != 1 || !handoffs[0].Waived || len(waivers) != 1 {
 			t.Fatalf("call %d: handoffs=%v waivers=%v", call, handoffs, waivers)

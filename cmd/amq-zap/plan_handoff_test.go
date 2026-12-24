@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -16,7 +17,7 @@ func TestSelectHandoffsUsesCurrentTenureAndRoot(t *testing.T) {
 		{Root: "session/child", Seat: "builder", ID: "child", Created: tenure.Add(time.Second)},
 	}
 	mailboxes := []zapstate.Handoff{{Root: "base", Seat: "builder"}, {Root: "session/child", Seat: "builder"}, {Root: "session/child", Seat: "reviewer"}}
-	got, err := selectHandoffs(candidates, mailboxes, tenure, true, map[zapstate.Handoff]bool{{Root: "session/child", Seat: "reviewer"}: true})
+	got, err := selectHandoffs(candidates, mailboxes, tenure, true, map[zapstate.Handoff]bool{{Root: "session/child", Seat: "reviewer"}: true}, "/queue root")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,6 +29,32 @@ func TestSelectHandoffsUsesCurrentTenureAndRoot(t *testing.T) {
 		if got[i] != want[i] {
 			t.Errorf("handoff %d = %#v, want %#v", i, got[i], want[i])
 		}
+	}
+}
+
+func TestSelectHandoffsPrintsRunnableMissingHandoffCommand(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		mailbox zapstate.Handoff
+		root    string
+	}{
+		{name: "base", mailbox: zapstate.Handoff{Root: "base", Seat: "builder"}, root: "'.agent-mail'"},
+		{name: "session", mailbox: zapstate.Handoff{Root: "session/work", Seat: "reviewer"}, root: "'.agent-mail/sessions/work'"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := selectHandoffs(nil, []zapstate.Handoff{test.mailbox}, time.Time{}, false, nil, ".agent-mail")
+			if err == nil {
+				t.Fatal("missing handoff succeeded")
+			}
+			for _, want := range []string{"--root " + test.root, "--me " + test.mailbox.Seat, "--to " + test.mailbox.Seat, "--body 'Continue the saved work of this seat after the transfer.'"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("handoff remedy %q lacks %q", err, want)
+				}
+			}
+			if strings.Contains(err.Error(), "@handoff.md") {
+				t.Fatalf("handoff remedy needs a file that does not exist: %s", err)
+			}
+		})
 	}
 }
 

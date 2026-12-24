@@ -55,6 +55,12 @@ func fixStaleWakeLockForDoctor(
 			} else if preparedExists {
 				err = errors.Join(err, removePreparedMarkerOfStaleWakeAt(scope, recheck, prepared))
 			}
+			err = errors.Join(err, cleanupGenericWakeRepairFloorAt(
+				dirfd,
+				agentDir,
+				recheck,
+				wakeLockAcquireOptions{},
+			))
 		}
 		if err != nil {
 			return err

@@ -181,9 +181,14 @@ func runDoctor(args []string) error {
 		result.Checks = append(result.Checks, checkConfig(configRoot))
 	}
 
-	// Zap gate: doctor --fix mutates portable state.
+	// Mailbox repair mutates portable state. Wake repair touches only
+	// host-local residue and can clean a surrendered queue.
 	if (*fixMailboxesFlag || *fixWakeLocksFlag) && root != "" {
-		admission, err := admitZapGate(root)
+		admit := admitDoctorWakeRepair
+		if *fixMailboxesFlag {
+			admit = admitZapGate
+		}
+		admission, err := admit(root)
 		if err != nil {
 			return err
 		}

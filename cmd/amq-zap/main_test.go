@@ -221,7 +221,16 @@ func zapTestGit(args ...string) (string, error) {
 func TestZapUsageTextMentionsBothCommands(t *testing.T) {
 	// The usage line is the only CLI documentation some terminals see.
 	text := zapUsageText()
-	for _, want := range []string{"worktree export", "worktree import"} {
+	for _, want := range []string{
+		"worktree export",
+		"worktree import",
+		"plan ENV --to HOST [--no-handoff SEAT | --no-handoff session/NAME:SEAT]",
+		"push ENV --to HOST [--no-handoff SEAT | --no-handoff session/NAME:SEAT]",
+		"pull ENV --from HOST",
+		"status --root R [--tx TX]",
+		"recover --root R TX",
+		"abort --root R TX [--settle-local]",
+	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("usage text lacks %q:\n%s", want, text)
 		}

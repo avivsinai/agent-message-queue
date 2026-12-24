@@ -149,6 +149,49 @@ func TestPullRefusesOccupiedSlotBeforePrecheck(t *testing.T) {
 	}
 }
 
+func TestSurrenderedCommandsWorkOnCurrentComputer(t *testing.T) {
+	a, _, _ := pushBeforeReturn(t)
+	stdoutReader, stdoutWriter, err := os.Pipe()
+	mustOK(t, err)
+	oldStdout := os.Stdout
+	os.Stdout = stdoutWriter
+	code := run([]string{"status", "--root", a.Root})
+	os.Stdout = oldStdout
+	mustOK(t, stdoutWriter.Close())
+	statusOutput, err := io.ReadAll(stdoutReader)
+	mustOK(t, err)
+	mustOK(t, stdoutReader.Close())
+	if code != 0 || !bytes.Contains(statusOutput, []byte("amq-zap pull proj --from b")) || !bytes.Contains(statusOutput, []byte("current owner b")) {
+		t.Fatalf("surrendered status exit %d, output %s", code, statusOutput)
+	}
+
+	stdoutReader, stdoutWriter, err = os.Pipe()
+	mustOK(t, err)
+	os.Stdout = stdoutWriter
+	code = run([]string{"status", "--root", a.Root, "--json"})
+	os.Stdout = oldStdout
+	mustOK(t, stdoutWriter.Close())
+	statusOutput, err = io.ReadAll(stdoutReader)
+	mustOK(t, err)
+	mustOK(t, stdoutReader.Close())
+	var status slotResult
+	mustOK(t, json.Unmarshal(statusOutput, &status))
+	if code != 0 || status.CurrentOwner != "b" || status.Next != "amq-zap pull proj --from b" {
+		t.Fatalf("surrendered JSON status exit %d, output %s", code, statusOutput)
+	}
+
+	put(t, filepath.Join(a.Workspace, "tree", "parked-edit"), []byte("keep this copy"))
+	peer, err := xferv3.ParseHost(a.PeerHostID)
+	mustOK(t, err)
+	_, err = pullTransfer(t.Context(), a.Env, peer)
+	if err == nil || !strings.Contains(err.Error(), "PARKED_DIVERGED") {
+		t.Fatalf("parked pull error = %v", err)
+	}
+	if !strings.Contains(err.Error(), "Resolve PARKED_DIVERGED") || !strings.Contains(err.Error(), "amq-zap pull proj --from b") || strings.Contains(err.Error(), "amq-zap recover") {
+		t.Fatalf("parked pull remedy = %v", err)
+	}
+}
+
 func pushPair(t *testing.T) (zapslot.Slot, zapslot.Slot) {
 	t.Helper()
 	aKey, err := bridge.GenerateHostKey("alpha")

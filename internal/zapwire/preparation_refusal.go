@@ -26,7 +26,8 @@ var (
 // preparationRefusal returns the code and the line the sender sees when this
 // receiver cannot prepare a transfer.
 func preparationRefusal(cause error, code, line string) (string, string) {
-	return causeRefusal(cause, "receiver", code, line)
+	code, line = causeRefusal(cause, "destination", code, line)
+	return code, "on the destination computer: " + line
 }
 
 // pullRefusal returns the code and the line the pulling peer sees when this
