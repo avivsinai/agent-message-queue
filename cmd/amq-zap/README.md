@@ -721,6 +721,7 @@ command.
 | `status --root` | `amq-zap status --root "$root"` |
 | `status --tx` | `amq-zap status --root "$root" --tx "$tx"` |
 | `recover --root` | `amq-zap recover --root "$root" "$tx"` |
+| `recover --slot` | `amq-zap recover --slot demo "$tx"` resolves the root through the local slot registry; remote recovery advice uses this form |
 | `abort --root` | `amq-zap abort --root "$root" "$tx"` |
 | `abort --settle-local` | `amq-zap abort --root "$root" "$tx" --settle-local` |
 

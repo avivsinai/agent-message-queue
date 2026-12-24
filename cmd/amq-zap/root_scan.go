@@ -640,7 +640,7 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 	// ingested. The next owner send or handoff under the owner-evidence lock
 	// ingests it (ingestStagedCaptures).
 	if p[1] == "user" && strings.HasPrefix(leaf, "outbox/sent/.amq-capture-") && strings.HasSuffix(leaf, ".md") {
-		return true, &unsettledStep{rel, "staged capture; run amq send --me user before the move to ingest it"}
+		return true, &unsettledStep{rel, "staged capture; run amq send" + queueOption(b, rel, name) + " --me user --to user --allow-self --kind status --notify passive --body 'Ingest staged owner captures before the transfer.' to ingest it"}
 	}
 	if strings.HasPrefix(leaf, "extensions/pi-bridge/") {
 		return true, nil

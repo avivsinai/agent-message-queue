@@ -16,6 +16,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
@@ -119,10 +120,15 @@ func TestZapSlotInterruptedPublicationRetriesThroughCLI(t *testing.T) {
 }
 
 func TestRecoverActivatesGrantedDestination(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	dir := t.TempDir()
 	root, control := filepath.Join(dir, "queue"), filepath.Join(dir, "control")
+	incarnation := strings.Repeat("c", 32)
 	mustOK(t, fsq.EnsureRootDirs(root))
-	mustOK(t, zapgate.SlotAdd(root, control, "demo-recover", "local"))
+	mustOK(t, zapgate.SlotAdd(root, control, "demo-recover", incarnation))
+	slotIdentity, err := fsq.StableTreeIdentity(root)
+	mustOK(t, err)
+	mustOK(t, zapslot.Add(zapslot.Slot{Version: 1, Env: "demo-recover", Root: root, RootIdentity: slotIdentity, Workspace: dir, Control: control, PeerHostID: "peer", Incarnation: incarnation, Created: time.Now().UTC()}))
 	tx := strings.Repeat("1", 32)
 	kept := filepath.Join(root, "agents", "a", "inbox", "new")
 	mustOK(t, os.MkdirAll(kept, 0700))
@@ -139,7 +145,7 @@ func TestRecoverActivatesGrantedDestination(t *testing.T) {
 	mustOK(t, err)
 	mustOK(t, os.MkdirAll(filepath.Join(control, "plans"), 0700))
 	mustOK(t, os.WriteFile(filepath.Join(control, "plans", tx+".json"), raw, 0600))
-	begin := zaptx.Begin{Env: "demo-recover", Role: zaptx.Destination, SrcSlot: "remote", DstSlot: "local", Peer: "peer", Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: strings.Repeat("2", 32)}
+	begin := zaptx.Begin{Env: "demo-recover", Role: zaptx.Destination, SrcSlot: "remote", DstSlot: incarnation, Peer: "peer", Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: strings.Repeat("2", 32)}
 	hello := zaptx.Hello{Proto: 1, Tx: tx, Env: begin.Env, Role: zaptx.Source, SrcSlot: begin.SrcSlot, DstSlot: begin.DstSlot, Epoch: 1, Predecessor: begin.Predecessor, Nonce: begin.Nonce}
 	mustOK(t, zaptx.Start(root, begin.Peer, hello, func(*fsq.DeliveryRoot) (zaptx.Slot, zaptx.History, error) {
 		return zaptx.Slot{Env: begin.Env, Local: begin.DstSlot, Remote: begin.SrcSlot, Role: zaptx.Destination, Peer: begin.Peer}, zaptx.History{GrantHash: begin.Predecessor}, nil
@@ -152,7 +158,7 @@ func TestRecoverActivatesGrantedDestination(t *testing.T) {
 	mustOK(t, err)
 	stdout := os.Stdout
 	os.Stdout = out
-	code := zapRunInspection("recover", []string{"--root", root, tx}, true)
+	code := zapRunInspection("recover", []string{"--slot", "demo-recover", tx}, true)
 	os.Stdout = stdout
 	mustOK(t, out.Close())
 	printed, err := os.ReadFile(out.Name())
@@ -198,8 +204,9 @@ func TestAbortRefusalDirectsInspectionToStatus(t *testing.T) {
 	mustOK(t, out.Close())
 	advice, err := os.ReadFile(out.Name())
 	mustOK(t, err)
-	if code != exitcode.ExitActionRequired || !strings.Contains(string(advice), "amq-zap status --tx") {
-		t.Fatalf("exit %d, advice %s", code, advice)
+	want := "amq-zap status --root " + hookfile.ShellQuote(root) + " --tx " + tx
+	if code != exitcode.ExitActionRequired || !strings.Contains(string(advice), want) {
+		t.Fatalf("exit %d, advice %s, want %s", code, advice, want)
 	}
 }
 

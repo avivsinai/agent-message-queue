@@ -14,6 +14,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
@@ -182,8 +183,10 @@ func TestStagedCaptureRefusesScanner(t *testing.T) {
 	if !strings.Contains(err.Error(), "UNSETTLED_STATE") {
 		t.Fatalf("expected UNSETTLED_STATE, got: %v", err)
 	}
-	if !strings.Contains(err.Error(), "amq send --me user") {
-		t.Fatalf("expected ingest step in error, got: %v", err)
+	for _, want := range []string{"amq send --root " + hookfile.ShellQuote(base), "--me user", "--to user", "--allow-self", "--body 'Ingest staged owner captures before the transfer.'"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("expected %q in ingest step, got: %v", want, err)
+		}
 	}
 }
 

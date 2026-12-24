@@ -294,7 +294,7 @@ func TestPullSourceDirectsRecoveryToCaller(t *testing.T) {
 		t.Fatal("pull source dialed the caller")
 		return nil
 	})
-	want := "UNSETTLED_STATE: run amq-zap recover " + tx + " on a"
+	want := "UNSETTLED_STATE: on a, run amq-zap recover --slot " + b.Env + " " + tx
 	if err == nil || err.Error() != want || v.Next != "recover-on-peer" {
 		t.Fatalf("source recovery = %v, status %+v, want %s", err, v, want)
 	}

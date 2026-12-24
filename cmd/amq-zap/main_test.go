@@ -229,6 +229,7 @@ func TestZapUsageTextMentionsBothCommands(t *testing.T) {
 		"pull ENV --from HOST",
 		"status --root R [--tx TX]",
 		"recover --root R TX",
+		"recover --slot ENV TX",
 		"abort --root R TX [--settle-local]",
 	} {
 		if !strings.Contains(text, want) {

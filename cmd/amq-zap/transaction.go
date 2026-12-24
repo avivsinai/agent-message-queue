@@ -9,6 +9,8 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/commanddial"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
+	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 	"github.com/avivsinai/agent-message-queue/internal/zapworktree"
 )
@@ -19,7 +21,11 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 	fs.SetOutput(io.Discard)
 	root := zapRootFlag(fs)
 	var tx string
+	var slotName string
 	var settle bool
+	if op == "recover" {
+		fs.StringVar(&slotName, "slot", "", "registered environment whose root receives the recovery")
+	}
 	if op == "abort" {
 		// Accept the documented trailing flag as well as ordinary flag order.
 		if len(args) > 0 && args[len(args)-1] == "--settle-local" {
@@ -29,6 +35,9 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 		fs.BoolVar(&settle, "settle-local", settle, "settle a pre-grant source abort locally")
 	}
 	usage := fmt.Errorf("expected %s --root R TX", op)
+	if op == "recover" {
+		usage = fmt.Errorf("expected recover --root R TX or recover --slot ENV TX")
+	}
 	wantArgs := 1
 	if op == "status" {
 		wantArgs = 0
@@ -41,8 +50,15 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 			return nil
 		})
 	}
-	if fs.Parse(args) != nil || *root == "" || fs.NArg() != wantArgs {
+	if fs.Parse(args) != nil || fs.NArg() != wantArgs || (*root == "") == (slotName == "") {
 		return reportRootError(usage, exitcode.ExitUsage, jsonOut)
+	}
+	if *root == "" {
+		slot, err := zapslot.Load(slotName)
+		if err != nil {
+			return reportRootError(err, exitcode.ExitActionRequired, jsonOut)
+		}
+		*root = slot.Root
 	}
 	if op != "status" {
 		tx = fs.Arg(0)
@@ -73,7 +89,11 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 		return zapPrintTransaction(view, jsonOut)
 	}
 	if op == "recover" && view.PullCaller != "" {
-		return reportRootError(pullCallerRemedy(view), exitcode.ExitActionRequired, jsonOut)
+		evidence, evidenceErr := zaptx.ReadSourceEvidence(*root, tx)
+		if evidenceErr != nil {
+			return reportRootError(evidenceErr, exitcode.ExitActionRequired, jsonOut)
+		}
+		return reportRootError(pullCallerRemedy(evidence.Begin.Env, view), exitcode.ExitActionRequired, jsonOut)
 	}
 	if view.Next == "inspect" && op != "recover" {
 		return reportRootError(zaptx.ErrJournal, exitcode.ExitActionRequired, jsonOut)
@@ -105,7 +125,7 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 	}
 	if op == "abort" {
 		if !view.CanAbort() {
-			return reportRootError(fmt.Errorf("abort refused for %s in phase %s. Use amq-zap status --tx to inspect the next step", tx, view.Phase), exitcode.ExitActionRequired, jsonOut)
+			return reportRootError(fmt.Errorf("abort refused for %s in phase %s. Use amq-zap status --root %s --tx %s to inspect the next step", tx, view.Phase, hookfile.ShellQuote(*root), tx), exitcode.ExitActionRequired, jsonOut)
 		}
 		if err := abortSource(zapCommandContext(), *root, tx); err != nil {
 			return reportRootError(err, exitcode.ExitActionRequired, jsonOut)

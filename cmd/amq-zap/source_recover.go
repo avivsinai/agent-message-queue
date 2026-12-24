@@ -22,7 +22,7 @@ func recoverSourceDial(ctx context.Context, root, tx string, dial sourceDial) (z
 		return zaptx.View{}, err
 	}
 	if e.View.PullCaller != "" {
-		return zaptx.View{}, pullCallerRemedy(e.View)
+		return zaptx.View{}, pullCallerRemedy(e.Begin.Env, e.View)
 	}
 	switch e.View.Phase {
 	case "fenced", "sealed", "prepared", "granted":
@@ -112,11 +112,10 @@ func abortSourceDial(ctx context.Context, root, tx string, dial sourceDial) erro
 	}
 	if err := reconnectSource(ctx, root, e, dial, func(ctx context.Context, conn zaptx.Peer) error { return conn.Abort(ctx, tx) }); err != nil {
 		if _, checkErr := zaptx.InspectLocalAbort(root, tx); checkErr == nil {
-			retry := fmt.Sprintf("amq-zap recover --root %q %s", root, tx)
 			if e.View.Pull {
-				retry = fmt.Sprintf("amq-zap recover %s on %s", tx, e.Begin.Peer)
+				return fmt.Errorf("UNSETTLED_STATE: abort awaiting peer: %w. On %s, run amq-zap recover --slot %s %s. If the peer is permanently gone, run amq-zap abort --root %q %s --settle-local", err, e.Begin.Peer, e.Begin.Env, tx, root, tx)
 			}
-			return fmt.Errorf("UNSETTLED_STATE: abort awaiting peer: %w. Retry %s. If the peer is permanently gone, run amq-zap abort --root %q %s --settle-local", err, retry, root, tx)
+			return fmt.Errorf("UNSETTLED_STATE: abort awaiting peer: %w. Retry amq-zap recover --root %q %s. If the peer is permanently gone, run amq-zap abort --root %q %s --settle-local", err, root, tx, root, tx)
 		}
 		return err
 	}
@@ -134,6 +133,6 @@ func errSourcePreGrantRecovery(root, tx string) error {
 	return fmt.Errorf("UNSETTLED_STATE: source transfer %s is not granted; run amq-zap abort --root %q %s", tx, root, tx)
 }
 
-func pullCallerRemedy(v zaptx.View) error {
-	return fmt.Errorf("UNSETTLED_STATE: run amq-zap recover %s on %s", v.Tx, v.PullCaller)
+func pullCallerRemedy(env string, v zaptx.View) error {
+	return fmt.Errorf("UNSETTLED_STATE: on %s, run amq-zap recover --slot %s %s", v.PullCaller, env, v.Tx)
 }
