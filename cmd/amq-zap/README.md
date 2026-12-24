@@ -498,13 +498,15 @@ and the move refuses that name. Clear it with `amq-remote` stopped:
 
 ```sh
 amq drain --me HANDLE --root "$root"
+amq thread open --me HANDLE --root "$root" --json
 amq thread settle --me HANDLE --thread THREAD --older-than 0 --root "$root"
 amq cleanup --root "$root" --history-older-than DURATION --yes
 ```
 
-HANDLE is the mailbox that the refusal names; `drain` prints the THREAD of each
-mail. Settle only when the request was a `todo` or a `question`: cleanup keeps
-the mail of an open request. DURATION must be shorter than the age of the
+HANDLE is the mailbox that the refusal names. `amq thread open` lists each open
+`todo` and `question`; its `thread` field is THREAD. Settle those that `remote`
+or `amq-remote` owes, because cleanup keeps the mail of an open request. If it
+lists none, go on with the cleanup. DURATION must be shorter than the age of the
 answer; cleanup removes the older read history of all mailboxes in this queue.
 Do not start `amq-remote` again before the move, because it answers the settle
 mail with another such name.

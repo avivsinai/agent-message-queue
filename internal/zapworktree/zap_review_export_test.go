@@ -118,9 +118,8 @@ func TestZapRefusesTrackedKeysBelowAgentMail(t *testing.T) {
 
 // TestZapExportRefusesWorkingBridgeIdentityOutsideAgentMail proves an
 // untracked bridge identity file on disk refuses through the working-tree
-// scan. Files below a .agent-mail component stay covered by the membership
-// exclusion for the working and staged check, and the committed scan
-// refuses them regardless.
+// scan. An untracked file below a .agent-mail component stays behind; the
+// index and history scans refuse a tracked one.
 func TestZapExportRefusesWorkingBridgeIdentityOutsideAgentMail(t *testing.T) {
 	ctx := zapTestContext(t)
 	repo := zapInitRepo(t)
