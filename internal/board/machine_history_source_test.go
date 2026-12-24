@@ -33,10 +33,10 @@ func TestUsagePageKeepsLocalHistoryAndProjectFactsDistinct(t *testing.T) {
 	}}}
 	model = WithMachineHistorySnapshot(model, &view)
 	html := renderCompleteUsagePage(t, model)
-	if got := strings.Count(html, projectFactsSourceNote(true)); got != 1 {
+	if got := strings.Count(html, pageProjectFactsNote(true)); got != 1 {
 		t.Fatalf("source note count = %d, want one", got)
 	}
-	if note := `<p class="note usage-project-source">` + projectFactsSourceNote(true) + `</p>`; !strings.Contains(html, note) {
+	if note := `<p class="note usage-project-source">` + pageProjectFactsNote(true) + `</p>`; !strings.Contains(html, note) {
 		t.Fatal("source note did not render as one text field")
 	}
 	// One total card holds the machine total, this project's figures and the account limits.
@@ -72,7 +72,7 @@ func TestUsagePageKeepsLocalHistoryAndProjectFactsDistinct(t *testing.T) {
 	}
 
 	legacy := renderCompleteUsagePage(t, Model{GeneratedAt: model.GeneratedAt, Usage: model.Usage})
-	if strings.Contains(legacy, projectFactsSourceNote(false)) || strings.Contains(legacy, `class="usage-project-source"`) || !strings.Contains(legacy, `class="usage-headline"`) {
+	if strings.Contains(legacy, pageProjectFactsNote(false)) || strings.Contains(legacy, `class="usage-project-source"`) || !strings.Contains(legacy, `class="usage-headline"`) {
 		t.Fatal("source distinction changed the existing project-only Cost page")
 	}
 	if !strings.Contains(legacy, `<div class="usage-limit`) {
@@ -96,7 +96,7 @@ func TestUsagePageUsesAccountModelsWithoutLocalHistoryTotals(t *testing.T) {
 	if page.Machine.ShowTotals || len(page.Models) != 1 {
 		t.Fatalf("no local-history totals did not retain account-facts models: %+v", page.Models)
 	}
-	if !strings.Contains(html, projectFactsSourceNote(false)) {
+	if !strings.Contains(html, pageProjectFactsNote(false)) {
 		t.Fatal("account-facts fallback lacks its source note")
 	}
 	if got := strings.Count(html, `data-usage-model`); got != 1 {
