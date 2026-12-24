@@ -242,15 +242,21 @@ const (
 	historyMaxPartitionMod  = 1024
 )
 
+// historyMergeBloomProbes is the probe count of the short-lived bitsets of one
+// merge, which can hold few bits per row.
+const historyMergeBloomProbes = 3
+
 type historyBloom struct {
-	words []uint64
-	mask  uint64
+	words  []uint64
+	mask   uint64
+	probes int
 }
 
-func newHistoryBloom(bits uint64) *historyBloom {
+func newHistoryBloom(bits uint64, probes int) *historyBloom {
 	return &historyBloom{
-		words: make([]uint64, bits/64),
-		mask:  bits - 1,
+		words:  make([]uint64, bits/64),
+		mask:   bits - 1,
+		probes: probes,
 	}
 }
 
@@ -276,24 +282,34 @@ func splitmix64(x uint64) uint64 {
 	return x ^ (x >> 31)
 }
 
-func (b *historyBloom) probes(h uint64) (uint64, uint64, uint64) {
-	a := splitmix64(h)
-	c := splitmix64(a)
-	return a & b.mask, (a >> 32) & b.mask, c & b.mask
+// bit returns the position of one probe. Each hash state serves two probes, one
+// from each half.
+func (b *historyBloom) bit(state uint64, probe int) uint64 {
+	return (state >> (32 * uint(probe&1))) & b.mask
 }
 
 func (b *historyBloom) has(h uint64) bool {
-	p1, p2, p3 := b.probes(h)
-	return (b.words[p1>>6]&(1<<(p1&63))) != 0 &&
-		(b.words[p2>>6]&(1<<(p2&63))) != 0 &&
-		(b.words[p3>>6]&(1<<(p3&63))) != 0
+	state := h
+	for probe := range b.probes {
+		if probe&1 == 0 {
+			state = splitmix64(state)
+		}
+		if bit := b.bit(state, probe); b.words[bit>>6]&(1<<(bit&63)) == 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func (b *historyBloom) add(h uint64) {
-	p1, p2, p3 := b.probes(h)
-	b.words[p1>>6] |= 1 << (p1 & 63)
-	b.words[p2>>6] |= 1 << (p2 & 63)
-	b.words[p3>>6] |= 1 << (p3 & 63)
+	state := h
+	for probe := range b.probes {
+		if probe&1 == 0 {
+			state = splitmix64(state)
+		}
+		bit := b.bit(state, probe)
+		b.words[bit>>6] |= 1 << (bit & 63)
+	}
 }
 
 type historyPassSig struct {
@@ -518,8 +534,8 @@ func (m *HistoryMerger) mergeOnce(prices Prices, listPrices bool, responseFilter
 	// Pass 1: stream all records once through two compact Bloom bitsets to
 	// identify every repeated row hash with zero false negatives.
 	bloomBits := historyBloomBits(len(paths))
-	seen := newHistoryBloom(bloomBits)
-	maybeDup := newHistoryBloom(bloomBits)
+	seen := newHistoryBloom(bloomBits, historyMergeBloomProbes)
+	maybeDup := newHistoryBloom(bloomBits, historyMergeBloomProbes)
 	var pass1Sig historyPassSig
 	anyMaybeDup := false
 	for _, entry := range paths {
@@ -546,7 +562,7 @@ func (m *HistoryMerger) mergeOnce(prices Prices, listPrices bool, responseFilter
 	}
 	seen = nil // release before Pass 2
 	if retained != nil {
-		retained.seen = newHistoryBloom(historyRetainedBloomBits(totalRows))
+		retained.seen = newHistoryBloom(historyRetainedBloomBits(totalRows), historyRetainedBloomProbes)
 	}
 	// confirmed collects each row hash seen more than once, with the paths of
 	// the records that hold it, for the retained duplicate links of a
