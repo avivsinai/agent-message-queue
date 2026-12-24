@@ -1894,20 +1894,29 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 				break
 			}
 		}
-		if lostDialogCandidate(previousRoster, nextRoster) {
-			delivered, deliveredErr := s.readDelivered()
+		retainDialogs := lostDialogCandidate(previousRoster, nextRoster)
+		var delivered map[deliveredEntry]time.Time
+		var mergedUsage *UsageView
+		if retainDialogs {
+			var deliveredErr error
+			delivered, deliveredErr = s.readDelivered()
 			if deliveredErr != nil {
 				return deliveredErr
 			}
 			confirmedAt := held.SourceObservedAt(s.Freshness())
-			mergedUsage := mergePublishedUsage(held.Usage, a.Usage, confirmedAt, a.Input.Now)
-			for i := range a.Input.Results {
-				if a.Input.Results[i].Name != "amq" {
-					continue
-				}
-				a.Input.Results[i].Result.Roster = slices.Clone(a.Input.Results[i].Result.Roster)
-				retainDialogIncidents(previousRoster, mergedUsage, a.Input.Results[i].Result.Roster, delivered, a.Input.Results[i].Result.ObservedAt)
+			mergedUsage = mergePublishedUsage(held.Usage, a.Usage, confirmedAt, a.Input.Now)
+		}
+		for i := range a.Input.Results {
+			if a.Input.Results[i].Name != "amq" {
+				continue
 			}
+			roster := slices.Clone(a.Input.Results[i].Result.Roster)
+			observedAt := a.Input.Results[i].Result.ObservedAt
+			retainProcessGoneObservation(previousRoster, roster, observedAt)
+			if retainDialogs {
+				retainDialogIncidents(previousRoster, mergedUsage, roster, delivered, observedAt)
+			}
+			a.Input.Results[i].Result.Roster = roster
 		}
 		state.Input = a.Input
 		// The manual sync publishes next's view beside the watch's stored

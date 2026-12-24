@@ -286,9 +286,13 @@ type RosterEntry struct {
 	PiBridge                       string                 `json:"pi_bridge,omitempty"`
 	DoorbellDelivery               *DoorbellDelivery      `json:"doorbell_delivery,omitempty"`
 	Doorbell                       *SeatDoorbell          `json:"doorbell,omitempty"`
-	OldestUnreadAt                 time.Time              `json:"oldest_unread_at,omitzero"`
-	OldestEligibleUnreadAt         time.Time              `json:"oldest_eligible_unread_at,omitzero"`
-	PresenceAt                     time.Time              `json:"presence_at,omitzero"`
+	// ProcessGoneAt is when this board first observed the current continuous
+	// process_gone report. Newer seat activity rebuts that report as a hand
+	// restart. It is board observation state, not doctor's process exit time.
+	ProcessGoneAt          time.Time `json:"process_gone_at,omitzero"`
+	OldestUnreadAt         time.Time `json:"oldest_unread_at,omitzero"`
+	OldestEligibleUnreadAt time.Time `json:"oldest_eligible_unread_at,omitzero"`
+	PresenceAt             time.Time `json:"presence_at,omitzero"`
 	// LastSentAt is when the seat last sent a message, and LastReadAt when
 	// it last read mail, as doctor --ops dated them at the AMQ read; zero
 	// when doctor reports none.

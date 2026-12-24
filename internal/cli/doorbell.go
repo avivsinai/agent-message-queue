@@ -39,6 +39,30 @@ func inspectManagedSeatDoorbell(root *fsq.DeliveryRoot, handle string) *managedD
 		}
 		return &managedDoorbell{State: doorbellUnknown, Reason: "execution ticket is unreadable"}
 	}
+	binding, err := launch.LoadBinding(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return &managedDoorbell{State: doorbellUnknown, Reason: "launch binding is unreadable"}
+	}
+	if ticket.LaunchNonce != binding.LaunchNonce && ticket.LaunchNonce != binding.EffectiveGeneration() {
+		return nil
+	}
+	bound := false
+	for _, resource := range binding.Resources.Resources {
+		if resource.Agent == handle {
+			bound = true
+			break
+		}
+	}
+	if !bound {
+		return nil
+	}
+	hostname, err := os.Hostname()
+	if err != nil || launch.CompareHostIdentity(binding.HostIdentity, hostname) != launch.HostMatch {
+		return &managedDoorbell{State: doorbellUnknown, Reason: "launch binding host is not verified as this host"}
+	}
 	result := inspectManagedTicketDoorbell(ticket)
 	return &result
 }

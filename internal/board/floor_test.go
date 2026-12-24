@@ -1,6 +1,7 @@
 package board
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -214,6 +215,20 @@ func TestStationProcessGone(t *testing.T) {
 	unverifiedCoop.Doorbell = &SeatDoorbell{State: "unknown", Reason: "process start time unavailable"}
 	noRecentFacts := withGoneEvidence(base)
 	noRecentFacts.StartedAt = time.Time{}
+	unreadNoActivity := withGoneEvidence(base)
+	unreadNoActivity.StartedAt = time.Time{}
+	unreadNoActivity.UnreadCount, unreadNoActivity.EligibleCount = 1, 1
+	unreadNoActivity.OldestUnreadAt = now.Add(-5 * time.Minute)
+	unreadNoActivity.OldestEligibleUnreadAt = unreadNoActivity.OldestUnreadAt
+	limited := withGoneEvidence(base)
+	resets := now.Add(time.Hour)
+	limited.LimitReached = &usage.Limit{Kind: "reached", Name: "five_hour", ResetsAt: &resets, AsOf: now.Add(-time.Hour)}
+	modelFailed := withGoneEvidence(base)
+	modelFailed.modelError = "provider rejected the model"
+	unconfirmedPrompt := withGoneEvidence(base)
+	unconfirmedPrompt.Dialog = &RosterDialog{State: "unconfirmed", OpenedAt: now.Add(-time.Hour).Format(time.RFC3339)}
+	unreadableInbox := withGoneEvidence(base)
+	unreadableInbox.Counted, unreadableInbox.CountError = false, "permission denied"
 	for _, tc := range []struct {
 		name  string
 		seat  RosterAgent
@@ -225,6 +240,12 @@ func TestStationProcessGone(t *testing.T) {
 		{"exited seat with stalled mail", stalledMail, true, StationOff},
 		{"exited seat with fresh mail", freshMail, true, StationOff},
 		{"exited seat with no recent facts is not dormant", noRecentFacts, false, StationOff},
+		// PR #2934 review: proven process end precedes stale states and missing activity.
+		{"exited seat with unread mail and no activity", unreadNoActivity, false, StationOff},
+		{"exited seat with an active limit", limited, true, StationOff},
+		{"exited seat with a model error", modelFailed, true, StationOff},
+		{"exited seat with an unconfirmed prompt", unconfirmedPrompt, true, StationOff},
+		{"unreadable inbox stays unknown", unreadableInbox, false, StationUnknown},
 		{"live wake keeps recent usage working", live, true, StationWorking},
 		{"live but unverified coop seat stays unmeasured", unverifiedCoop, true, StationNotMeasured},
 		{"no process evidence keeps recent start unmeasured", base, true, StationNotMeasured},
@@ -236,6 +257,97 @@ func TestStationProcessGone(t *testing.T) {
 			}
 			if tc.state == StationOff && st.StateWhy != "The seat's process has ended." {
 				t.Fatalf("reason = %q", st.StateWhy)
+			}
+		})
+	}
+}
+
+// PR #2934 review: only activity newer than the first process-gone reading
+// proves a hand restart. The observation time follows the exact seat across
+// snapshots and resets after doctor clears process_gone.
+func TestStationProcessGoneObservationRetention(t *testing.T) {
+	firstAt := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	secondAt := firstAt.Add(time.Minute)
+	thirdAt := secondAt.Add(time.Minute)
+	for _, tc := range []struct {
+		name          string
+		activity      string
+		secondSession string
+		clear         bool
+		wantState     StationState
+		wantStamp     string
+	}{
+		{name: "first seen time carries across two readings", wantState: StationOff, wantStamp: "first"},
+		{name: "newer usage proves a hand restart", activity: "usage", wantState: StationWorking, wantStamp: "first"},
+		{name: "newer sent mail proves a hand restart", activity: "sent", wantState: StationNotMeasured, wantStamp: "first"},
+		{name: "newer read mail proves a hand restart", activity: "read", wantState: StationNotMeasured, wantStamp: "first"},
+		{name: "clearing process gone resets the next first seen time", clear: true, wantStamp: "third"},
+		{name: "same handle in another session gets a new first seen time", secondSession: "s2", wantState: StationOff, wantStamp: "second"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, projectID := acquisitionTestStore(t)
+			commit := func(at time.Time, session string, gone bool, activity string) Snapshot {
+				t.Helper()
+				entry := RosterEntry{Session: session, Handle: "worker", ValidHandle: true, Counted: true}
+				if gone {
+					entry.Doorbell = &SeatDoorbell{State: "not_running", ProcessGone: true}
+				}
+				switch activity {
+				case "sent":
+					entry.LastSentAt = at
+				case "read":
+					entry.LastReadAt = at
+				}
+				acq := Acquisition{ProjectID: projectID, Input: Input{Now: at, Results: []NamedResult{{Name: "amq", Result: Result{
+					Status: StatusOK, ObservedAt: at,
+					AMQ:    &AMQContext{Sessions: []SessionInfo{{Name: session, Path: store.BaseRoot}}},
+					Roster: []RosterEntry{entry},
+				}}}}}
+				if activity == "usage" {
+					acq.Usage = &UsageView{Accounts: []AccountUsage{{Key: "pi:test", Harness: "pi", Workers: []WorkerUsage{{
+						Session: session, Handle: "worker", Usage: []Usage{{Window: usage.Window5h, AsOf: at}},
+					}}}}}
+				}
+				state, err := store.CommitState(context.Background(), acq)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return state
+			}
+			commit(firstAt, "s1", true, "")
+			session := tc.secondSession
+			if session == "" {
+				session = "s1"
+			}
+			state := commit(secondAt, session, !tc.clear, tc.activity)
+			observed := secondAt
+			wantAt := firstAt
+			switch tc.wantStamp {
+			case "second":
+				wantAt = secondAt
+			case "third":
+				state = commit(thirdAt, "s1", true, "")
+				observed, wantAt = thirdAt, thirdAt
+			}
+			if tc.wantState != "" {
+				model := state.Project(DefaultConfig(), observed, "test")
+				if len(model.Stations) != 1 || model.Stations[0].State != tc.wantState {
+					t.Errorf("stations = %+v, want one %s station", model.Stations, tc.wantState)
+				}
+			}
+			entry := state.Input.Results[0].Result.Roster[0]
+			data, err := json.Marshal(entry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields struct {
+				ProcessGoneAt string `json:"process_gone_at"`
+			}
+			if err := json.Unmarshal(data, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if want := wantAt.Format(time.RFC3339Nano); fields.ProcessGoneAt != want {
+				t.Errorf("process_gone_at = %q, want %q; roster JSON = %s", fields.ProcessGoneAt, want, data)
 			}
 		})
 	}

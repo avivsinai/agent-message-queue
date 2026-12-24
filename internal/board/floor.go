@@ -397,34 +397,14 @@ func olderStatus(status string) string {
 	return status + " (set at an unknown time)"
 }
 
-// newStation applies the seat table to one mailbox, first match wins. A
-// mailbox with no live wake, no owned work, no activity inside the liveness
-// window, and no unread mail newer than stale_after is dormant; so is one
-// whose mail is fresh but whose last activity is older than stale_after,
-// so an abandoned mailbox that receives mail does not alarm. Then, first
-// match wins: 1 Limit reached (unchanged), 2 Stalled (unchanged), 3 Working
-// (measured and the newest usage record inside the liveness window;
-// presence, sent mail and read receipts never make it), 4 Off (no live
-// wake and no fact of any kind - usage, sent mail, read receipt, the
-// seat's fixed start time - inside the window, for measured and unmeasured
-// seats alike), 5 Not measured (no work-evidence source, with the reason
-// why; a failed or off usage read is reason (d)), 6 Unknown (an inbox
-// that cannot be read is an unknown, not an absence), 7 Quiet (measured,
-// not Working). ownsWork is whether a current card names this seat;
-// observed is when AMQ was read, which dates the unread ages. A
-// mailbox with no live wake, no owned work, no activity inside the liveness
-// window, and no unread mail newer than stale_after is dormant; so is one
-// whose mail is fresh but whose last activity is older than stale_after,
-// so an abandoned mailbox that receives mail does not alarm. Then, first
-// match wins: 1 Limit reached (unchanged), 2 Stalled (unchanged), 3 Working
-// (measured and the newest usage record inside the liveness window;
-// presence, sent mail and read receipts never make it), 4 Off (no live
-// wake and no fact of any kind - usage, sent mail, read receipt - inside
-// the window, for measured and unmeasured seats alike), 5 Not measured
-// (no work-evidence source, with the reason why), 6 Quiet (measured, not
-// Working), 7 Unknown (as before). ownsWork is whether a current card
-// names this seat; observed is when AMQ was read, which dates the unread
-// ages.
+// newStation applies the seat table to one mailbox. Dormancy folds seats
+// with no current evidence out of the Floor. A confirmed prompt or a proven
+// process end returns before the ordinary model, limit, mail, and work rows.
+// Process-gone evidence is ignored when newer activity proves a hand restart.
+// The remaining rows distinguish Stalled, Working, Unknown, Off, Not measured,
+// and Quiet; an unconfirmed prompt can qualify the states that read no seat
+// activity. ownsWork names current cards for the seat, and observed dates the
+// mailbox ages at the AMQ read.
 func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg Config, now time.Time) Station {
 	// Legacy snapshots and hand-built entries may lack the split;
 	// splitUnread normalizes them at the projection boundary so the stall
@@ -546,9 +526,18 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 		st.eligibleArrived = eligibleArrived
 	}
 	freshMail := a.Counted && eligibleCount > 0 && oldestEligible < cfg.StaleAfter && !staleActivity
-	processGone := !st.Wake.Live && a.Doorbell != nil && a.Doorbell.ProcessGone
+	processGone := !st.Wake.Live && a.Doorbell != nil && a.Doorbell.ProcessGone && !processGoneRebutted(a)
 	if !a.ValidHandle || !processGone && !st.Wake.Live && !ownsWork && !recent && !freshMail && !dialogHoldsSeat(a.Dialog) && (a.Doorbell == nil || a.Doorbell.State != "no_wake") {
 		st.State = stationDormant
+		return st
+	}
+
+	// Positive launch and process evidence outranks stale limits, model
+	// errors, mail, missing activity, and unconfirmed prompts. An unreadable
+	// inbox stays Unknown, and activity newer than the first sighting already
+	// rebutted processGone as a hand restart.
+	if processGone && a.Counted {
+		st.State, st.StateWhy = StationOff, "The seat's process has ended."
 		return st
 	}
 
@@ -574,8 +563,8 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 			st.LimitNote += "; the account was active since then"
 		}
 	}
-	// Off uses every existence fact already read (usage, sent mail, a
-	// read receipt, the fixed start). It precedes Stalled: unread mail
+	// The ordinary Off row uses every existence fact already read (usage, sent
+	// mail, a read receipt, the fixed start). It precedes Stalled: unread mail
 	// left for an ended process is not evidence that the process stalled.
 	// Unknown still precedes Off because an unreadable inbox is not an
 	// absence. A live wake keeps Stalled for a parked or unresponsive
@@ -583,10 +572,6 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 	mayBeOff := !st.Wake.Live && !evidenceRecent && !startRecent(a, cfg, now)
 	unread := unreadLine(eligibleCount, oldestEligible, passiveCount)
 	switch {
-	case processGone && a.Counted && (eligibleCount == 0 || known):
-		// Positive launch and process evidence outranks recent usage, the
-		// fixed start, and mail. Unknown keeps its existing precedence.
-		st.State, st.StateWhy = StationOff, "The seat's process has ended."
 	case a.Counted && eligibleCount > 0 && oldestEligible > cfg.LivenessWindow && known && last.Before(eligibleArrived) && !mayBeOff:
 		// Old actionable mail can stall a seat only while some existing
 		// fact still places its process inside the liveness window.

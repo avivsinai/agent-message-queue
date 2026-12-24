@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	boardsource "github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
@@ -125,6 +127,9 @@ func TestManagedSeatProcessGone(t *testing.T) {
 		unverifiedCoopExec bool
 		otherCoopExecRoot  bool
 		want               bool
+		wantState          string
+		wantNil            bool
+		forbidReasonPath   bool
 	}{
 		{name: "live process", want: false},
 		{name: "exited process", mutate: func(ticket *launch.ExecutionTicket) {
@@ -171,6 +176,71 @@ func TestManagedSeatProcessGone(t *testing.T) {
 		{name: "pending launch with a live process", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.State = launch.ExecutionPending
 		}, want: false},
+		// PR #2934 review: a closed or replaced launch must not mark its old seat gone.
+		{name: "closed launch seats can become dormant again", mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
+		}, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
+			if err := os.Remove(filepath.Join(root.Base(), "meta", "launch", "binding.json")); err != nil {
+				t.Fatal(err)
+			}
+		}, wantNil: true},
+		{name: "older execution ticket does not belong to current binding", mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
+		}, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
+			ticket.LaunchNonce = "019c5a10-75d8-7eef-8db7-5ee77f70eabd"
+			writeDoorbellBinding(t, root, ticket, nil)
+		}, wantNil: true},
+		{name: "execution ticket handle is absent from current binding", mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
+		}, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
+			writeDoorbellBinding(t, root, ticket, func(binding *launch.BindingRecord) {
+				binding.Resources.Resources[0].Agent = "other"
+			})
+		}, wantNil: true},
+		{name: "current binding belongs to another host", mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
+		}, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
+			writeDoorbellBinding(t, root, ticket, func(binding *launch.BindingRecord) {
+				binding.HostIdentity = "pr-2934-foreign-host"
+			})
+		}, wantState: doorbellUnknown},
+		{name: "exited replaced seat matches current binding revision", mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
+		}, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
+			writeDoorbellBinding(t, root, ticket, func(binding *launch.BindingRecord) {
+				binding.LaunchNonce = "019c5a10-75d8-7eef-8db7-5ee77f70eabe"
+				binding.Revision = ticket.LaunchNonce
+			})
+		}, want: true},
+		// PR #2934 review: incomplete coop-exec reads are unknown and never leak paths.
+		{name: "unreadable current coop exec marker", mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
+		}, currentCoopExec: true, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
+			dir := filepath.Join(os.Getenv("HOME"), ".amq", "exec-records", "current")
+			names, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range names {
+				if filepath.Ext(name.Name()) != ".json" {
+					continue
+				}
+				path := filepath.Join(dir, name.Name())
+				if err := os.Chmod(path, 0); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+			}
+		}, wantState: doorbellUnknown, forbidReasonPath: true},
+		{name: "unreadable current coop exec records directory", mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
+		}, currentCoopExec: true, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
+			path := filepath.Join(os.Getenv("HOME"), ".amq", "exec-records", "records")
+			if err := os.Chmod(path, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(path, 0o700) })
+		}, wantState: doorbellUnknown, forbidReasonPath: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
@@ -222,8 +292,17 @@ func TestManagedSeatProcessGone(t *testing.T) {
 				tc.afterWrite(t, pinned, ticket)
 			}
 			got := inspectManagedSeatDoorbell(pinned, "coder")
+			if tc.wantNil {
+				if got != nil {
+					t.Fatalf("doorbell = %+v, want no current managed doorbell", got)
+				}
+				return
+			}
 			if got == nil {
 				t.Fatal("doorbell is nil")
+			}
+			if tc.wantState != "" && got.State != tc.wantState {
+				t.Errorf("doorbell state = %q, want %q", got.State, tc.wantState)
 			}
 			data, err := json.Marshal(got)
 			if err != nil {
@@ -236,7 +315,10 @@ func TestManagedSeatProcessGone(t *testing.T) {
 				t.Fatal(err)
 			}
 			if fields.ProcessGone != tc.want {
-				t.Fatalf("doorbell JSON = %s, process_gone = %t, want %t", data, fields.ProcessGone, tc.want)
+				t.Errorf("doorbell JSON = %s, process_gone = %t, want %t", data, fields.ProcessGone, tc.want)
+			}
+			if tc.forbidReasonPath && strings.Contains(got.Reason, os.Getenv("HOME")) {
+				t.Errorf("doorbell reason leaks a local path: %q", got.Reason)
 			}
 		})
 	}
@@ -401,6 +483,40 @@ func writeDoorbellTicket(t *testing.T, root *fsq.DeliveryRoot, ticket launch.Exe
 	if err := lease.Release(); err != nil {
 		t.Fatal(err)
 	}
+	writeDoorbellBinding(t, root, ticket, nil)
+}
+
+func writeDoorbellBinding(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket, mutate func(*launch.BindingRecord)) {
+	t.Helper()
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := launch.AcquireLease(root, ticket.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := lease.Release(); err != nil {
+			t.Errorf("release launch lease: %v", err)
+		}
+	}()
+	if err := lease.LockHandles(ticket.Handle); err != nil {
+		t.Fatal(err)
+	}
+	binding := launch.BindingRecord{
+		Version: launch.BindingVersion, Backend: ticket.Backend, HostIdentity: host,
+		InstanceIdentity: "doorbell-test-instance", Profile: ticket.Profile, LaunchNonce: ticket.LaunchNonce,
+		Resources: launch.ResourceIdentitySet{Version: launch.ResourceSetVersion, Resources: []launch.ResourceIdentity{{
+			OpaqueID: "tmux:v1:pane:%1", Agent: ticket.Handle,
+		}}},
+	}
+	if mutate != nil {
+		mutate(&binding)
+	}
+	if err := launch.WriteBinding(root, lease, binding); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestDoctorOpsReportsManagedDoorbell(t *testing.T) {
@@ -447,6 +563,86 @@ func TestDoctorOpsReportsManagedDoorbell(t *testing.T) {
 	}
 	if decoded.Ops == nil || len(decoded.Ops.Agents) != 1 || decoded.Ops.Agents[0].Doorbell == nil || decoded.Ops.Agents[0].Doorbell.State != doorbellNoWake {
 		t.Fatalf("doctor JSON = %+v", decoded.Ops)
+	}
+}
+
+// PR #2934 review: an unreadable exec record must not put the local home
+// path in doctor JSON or in the board roster built from that doctor output.
+func TestDoctorOpsUnreadableExecRecordsOmitsLocalPath(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := secureTempDirForTest(t)
+	if err := fsq.EnsureAgentDirs(root, "coder"); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteConfig(filepath.Join(root, "meta", "config.json"), config.Config{Version: 1, Agents: []string{"coder"}}, true); err != nil {
+		t.Fatal(err)
+	}
+	self, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket := doorbellTicketForTest(t, root, self)
+	ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
+	writeDoorbellTicketAtPath(t, root, ticket)
+	startUnix, err := launch.ProcessStartUnix(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseRootID, err := fsq.StableTreeIdentity(filepath.Dir(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
+		Harness: ticket.Provider, Holder: self, StartUnix: startUnix,
+		Root: root, BaseRoot: filepath.Dir(root), Session: "collab", Me: ticket.Handle,
+		RootID: ticket.SessionIdentity, BaseRootID: baseRootID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	records := filepath.Join(os.Getenv("HOME"), ".amq", "exec-records", "records")
+	if err := os.Chmod(records, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(records, 0o700) })
+
+	stdout, _, err := captureEnvOutput(t, func() error {
+		return runDoctor([]string{"--root", root, "--ops", "--json"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded doctorResult
+	if err := json.Unmarshal([]byte(stdout), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Ops == nil || len(decoded.Ops.Agents) != 1 || decoded.Ops.Agents[0].Doorbell == nil {
+		t.Fatalf("doctor doorbell = %+v", decoded.Ops)
+	}
+	if reason := decoded.Ops.Agents[0].Doorbell.Reason; reason != "current coop-exec records are unreadable" || strings.Contains(reason, os.Getenv("HOME")) {
+		t.Errorf("doctor doorbell reason = %q, want fixed text without a local path", reason)
+	}
+	envDoc, err := json.Marshal(map[string]any{"base_root": root, "project": "p", "peers": map[string]any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionDoc, err := json.Marshal(map[string]any{"sessions": []any{}, "base": map[string]any{"path": root, "agents": []string{"coder"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := boardsource.BuildAMQ(boardsource.AMQCapture{
+		Env: envDoc, SessionList: sessionDoc, Who: []byte(`[{"name":"","agents":[{"handle":"coder"}]}]`),
+		Doctor: map[string][]byte{"": []byte(stdout)}, DoctorErr: map[string]error{},
+		ThreadOpen: []byte(`{"schema":"amq/thread-open/v1","items":[]}`), ObservedAt: time.Now(),
+	})
+	if result.Status != board.StatusOK || len(result.Roster) != 1 {
+		t.Fatalf("board source result = %+v", result)
+	}
+	boardJSON, err := json.Marshal(board.Model{Roster: []board.RosterSession{{Agents: []board.RosterAgent{{RosterEntry: result.Roster[0]}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(boardJSON), os.Getenv("HOME")) {
+		t.Errorf("board JSON leaks the local home path: %s", boardJSON)
 	}
 }
 

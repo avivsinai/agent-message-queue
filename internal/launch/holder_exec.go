@@ -95,18 +95,17 @@ func InspectCurrentCoopExecHolder(ticket ExecutionTicket) (HolderIdentity, Manag
 			return HolderIdentity{}, ManagedExecObservation{Reason: fmt.Sprintf("session identity unavailable for %s", ticket.Handle)}
 		}
 	}
-	entries, err := harnessidentity.ExecList()
+	entries, err := harnessidentity.ExecListCurrentFor([]harnessidentity.ExecCurrentRoot{{
+		Root: ticket.SessionRoot, RootID: rootID, Handles: []string{ticket.Handle},
+	}})
 	if err != nil {
-		return HolderIdentity{}, ManagedExecObservation{Reason: err.Error()}
+		return HolderIdentity{}, ManagedExecObservation{Reason: "current coop-exec records are unreadable"}
 	}
 	for _, entry := range entries {
 		if !entry.Current {
 			continue
 		}
 		rec := entry.Record
-		if rec.Me != ticket.Handle || !fsq.SamePersistedTreeIdentity(rootID, rec.RootID) {
-			continue
-		}
 		observation := inspectManagedExecHolder(rec.Holder)
 		if observation.State == ManagedExecNotRunning {
 			continue
