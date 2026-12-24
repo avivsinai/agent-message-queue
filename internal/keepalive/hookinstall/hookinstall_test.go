@@ -118,6 +118,7 @@ func TestUninstallRestoresSettingsWithoutOwnedContainers(t *testing.T) {
 		{name: "unrelated codex hook", json: `{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"keep-me"}]}]},"theme":"dark"}`, agent: AgentCodex, path: "codex/hooks.json"},
 		{name: "escaped event key", json: `{"hooks":{"\u0053essionStart":[]},"theme":"dark"}`, agent: AgentClaude, path: "claude/settings.json", want: `{"theme":"dark"}`},
 		{name: "root key containing slash", json: `{"hooks/SessionStart":[],"theme":"dark"}`, agent: AgentClaude, path: "claude/settings.json"},
+		{name: "root key containing slash, not a list", json: `{"hooks/SessionStart":true,"theme":"dark"}`, agent: AgentClaude, path: "claude/settings.json"},
 		{name: "duplicate event refusal text", json: `{"hooks":{"SessionStart":[],"SessionStart":[]}}`, agent: AgentClaude, path: "claude/settings.json", wantErr: "settings has a duplicate hooks.SessionStart key; refusing to edit"},
 	}
 	for _, tt := range tests {
@@ -929,8 +930,10 @@ func TestSessionStartTimeoutKillsReattachProcessGroup(t *testing.T) {
 	}
 	writeExecutableBody(t, filepath.Join(binDir, "sleep"), `#!/bin/sh
 if [ "$1" = "2" ]; then
-  while [ ! -f "$AMQ_KEEPALIVE_GRANDCHILD_READY" ]; do
+  n=0
+  while [ "$n" -lt 2000 ] && [ ! -f "$AMQ_KEEPALIVE_GRANDCHILD_READY" ]; do
     /bin/sleep 0.01
+    n=$((n+1))
   done
 fi
 /bin/sleep "$1"

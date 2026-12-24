@@ -453,7 +453,8 @@ started in the registration second or a service whose identity or lease
 cannot be verified can trigger this check. The check runs until the slot
 closes its gate for its first transfer. Wait for it to finish or arrange
 a safe stop with its owner before repeating the plan. Do not stop a shared
-service without coordinating with its users.
+service without coordinating with its users. A process that has ended and
+only waits for its parent to collect it does not trigger this check.
 
 ### Push a transfer
 

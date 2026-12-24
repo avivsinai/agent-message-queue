@@ -31,7 +31,7 @@ func TestBeadCommandsRequireMatchingSyncDirectory(t *testing.T) {
 	bd := `#!/bin/sh
 find_dir() {
   if [ -n "${BEADS_DIR:-}" ]; then printf '%s\n' "$BEADS_DIR"; return 0; fi
-  d=$(pwd -P)
+  d=$(pwd -P); [ -n "$d" ] || return 1
   while :; do
     if [ -d "$d/.beads" ]; then printf '%s\n' "$d/.beads"; return 0; fi
     [ "$d" = "/" ] && return 1
