@@ -450,6 +450,7 @@ func TestDailyDigestOneShotSyncIgnoresTime(t *testing.T) {
 }
 
 func TestSyncWatchReturnsOnContextCancel(t *testing.T) {
+	resetCollectorPercent(t)
 	exe := buildAnswerCLI(t)
 	f := newAnswerFixtureMode(t, exe, "", false, true, "")
 	testenv.ClearSessionRouting()

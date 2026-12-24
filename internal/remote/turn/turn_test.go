@@ -16,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
 	"github.com/avivsinai/agent-message-queue/internal/remote/fake"
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
+	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
 	"github.com/avivsinai/agent-message-queue/internal/testenv"
@@ -57,7 +58,7 @@ func remoteServer(t *testing.T, att core.Attachment, crash core.CrashPoint) *rem
 func endpointRoot(t *testing.T) string {
 	t.Helper()
 	root := testenv.ShortSocketDir(t, "r")
-	if sock := ipc.SocketPath(filepath.Join(root, "extensions", "remote")); runtime.GOOS != "windows" && len(sock) >= 104 {
+	if sock := manifest.EndpointSocketPath(filepath.Join(root, "extensions", "remote")); runtime.GOOS != "windows" && len(sock) >= 104 {
 		t.Fatalf("endpoint socket %s is %d bytes, over the 104-byte Unix socket path limit; set a shorter TMPDIR", sock, len(sock))
 	}
 	return root
@@ -219,7 +220,7 @@ func TestRemoteRedeliveryLookupFailureIsUncertain(t *testing.T) {
 	if _, err := e.run("hello", eventID, newTurn(), func(string, string) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	path := ipc.SocketPath(e.dir)
+	path := manifest.EndpointSocketPath(e.dir)
 	if err := os.Rename(path, path+".hold"); err != nil {
 		t.Fatal(err)
 	}

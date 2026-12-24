@@ -24,6 +24,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
+	"github.com/avivsinai/agent-message-queue/internal/wakelock"
 )
 
 const (
@@ -32,7 +33,7 @@ const (
 	wakeResumePreflightFlag    = "wake-resume-preflight"
 	wakeResumePreflightOK      = "wake-resume-preflight-ok"
 	wakeResumePreflightTimeout = 5 * time.Second
-	wakeRestartFileName        = ".wake.restart"
+	wakeRestartFileName        = wakelock.RestartFileName
 	wakeRestartSchemaV1        = 1
 	wakeRestartSchemaV2        = 2
 	wakeRestartPending         = "pending"
