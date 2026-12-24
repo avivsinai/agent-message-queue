@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -16,10 +17,15 @@ import (
 
 const psStartLayout = "Mon Jan _2 15:04:05 2006"
 
+// psState matches a state letter, or "?" when ps itself has no letter, and its
+// flags. It rejects a weekday, so a row without a state cannot shift columns.
+var psState = regexp.MustCompile(`^[A-Za-z?][A-Zls<>+]*$`)
+
 func listProcesses(ctx context.Context) ([]process, error) {
 	// ucomm is the kernel's executable basename, independent of argv0. This
 	// matters when argv0 contains spaces or was changed by the process.
-	cmd := exec.CommandContext(ctx, "ps", "-axo", "pid=,lstart=,ucomm=,command=")
+	// stat, unlike state, shows the thread flag on Linux; see ended.
+	cmd := exec.CommandContext(ctx, "ps", "-axo", "pid=,stat=,lstart=,ucomm=,command=")
 	cmd.Env = []string{"LC_ALL=C"}
 	cmd.WaitDelay = time.Second
 	output, err := cmd.Output()
@@ -62,18 +68,25 @@ func parseProcessRow(line string) (process, bool, error) {
 	if len(fields) == 0 {
 		return process{}, false, nil
 	}
-	if len(fields) < 7 {
-		return process{}, false, fmt.Errorf("short process row")
-	}
 	pid, err := strconv.Atoi(fields[0])
 	if err != nil || pid <= 0 {
 		return process{}, false, fmt.Errorf("invalid process id")
 	}
-	executable := executableName(fields[6])
+	if len(fields) < 2 || !psState.MatchString(fields[1]) {
+		return process{}, false, fmt.Errorf("invalid process state")
+	}
+	// The rest of an ended process's row can be short.
+	if ended(fields[1]) {
+		return process{}, false, nil
+	}
+	if len(fields) < 8 {
+		return process{}, false, fmt.Errorf("short process row")
+	}
+	executable := executableName(fields[7])
 	// On Linux up executes /proc/self/exe with the installed argv0. The
 	// kernel reports "exe". Treat it as a candidate, never as proof.
 	if runtime.GOOS == "linux" && executable == "exe" {
-		if _, ok := consumeArgv0(fields[7:], "amq-remote"); ok {
+		if _, ok := consumeArgv0(fields[8:], "amq-remote"); ok {
 			executable = "amq-remote"
 		}
 	}
@@ -83,10 +96,10 @@ func parseProcessRow(line string) (process, bool, error) {
 	p := process{pid: pid, executable: executable}
 	// A nil args slice means argv0 could not be proven. The caller may still
 	// pass a known-newer process, but never certify an old one from argv text.
-	if args, ok := consumeArgv0(fields[7:], executable); ok {
+	if args, ok := consumeArgv0(fields[8:], executable); ok {
 		p.args = args
 	}
-	started, err := time.ParseInLocation(psStartLayout, strings.Join(fields[1:6], " "), time.Local)
+	started, err := time.ParseInLocation(psStartLayout, strings.Join(fields[2:7], " "), time.Local)
 	if err != nil {
 		// The executable is known even when its timestamp is malformed. Keep
 		// the row so the pure filter returns WRITERS_UNRESOLVED, not a generic
@@ -96,6 +109,13 @@ func parseProcessRow(line string) (process, bool, error) {
 	p.started = started
 	p.startKnown = true
 	return p, true, nil
+}
+
+// ended reports a process that only waits for its parent to collect it. It
+// cannot write, and no signal removes it. On Linux "Zl" is different: the first
+// thread has ended, but other threads still run and can write.
+func ended(state string) bool {
+	return strings.HasPrefix(state, "Z") && !strings.Contains(state, "l")
 }
 
 func consumeArgv0(fields []string, executable string) ([]string, bool) {
