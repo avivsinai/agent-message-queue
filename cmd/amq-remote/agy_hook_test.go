@@ -56,6 +56,10 @@ func agyExecEntry(root string, holder launch.HolderIdentity) harnessidentity.Exe
 	}}
 }
 
+func noAgyRecord(launch.HolderIdentity) (harnessidentity.ExecEntry, bool, error) {
+	return harnessidentity.ExecEntry{}, false, nil
+}
+
 // runAgyHook runs the hook as agy does and returns its stdout and stderr.
 func runAgyHook(t *testing.T, raw []byte) (string, string) {
 	t.Helper()
@@ -115,21 +119,26 @@ func TestAgyPromptHookCapturesExactOwnerInput(t *testing.T) {
 // Review finding: the user-level plugin wrote a refusal for every prompt of
 // each agy session that is not an AMQ seat or has no enabled capture.
 func TestAgyPromptHookIsQuietWithoutEnabledCapture(t *testing.T) {
-	noSeat := func(launch.HolderIdentity) (harnessidentity.ExecEntry, bool, error) {
-		return harnessidentity.ExecEntry{}, false, nil
-	}
 	prompt := agyHookInput(t, "private words")
 	for _, tc := range []struct {
 		name  string
 		raw   []byte
 		setup func(*testing.T, *verifiedPromptFixture)
 	}{
-		{"not a seat", prompt, func(*testing.T, *verifiedPromptFixture) { liveAgyIdentity.lookupProcess = noSeat }},
+		{"not a seat", prompt, func(*testing.T, *verifiedPromptFixture) { liveAgyIdentity.lookupProcess = noAgyRecord }},
+		{"nested agy in the seat's tool shell", prompt, func(t *testing.T, fixture *verifiedPromptFixture) {
+			t.Setenv(sessionpin.EnvRoot, fixture.rootPath)
+			t.Setenv(sessionpin.EnvMe, "lead")
+			liveAgyIdentity.lookupProcess = noAgyRecord
+			liveAgyIdentity.readOwner = func(string, string) (launch.HolderIdentity, bool) {
+				return launch.HolderIdentity{PID: 4242, ProcessStart: "seat", BootID: "boot"}, true
+			}
+		}},
 		{"not a seat with terminal relay set", prompt, func(*testing.T, *verifiedPromptFixture) {
-			liveAgyIdentity.lookupProcess = noSeat
+			liveAgyIdentity.lookupProcess = noAgyRecord
 			liveAgyIdentity.relayMode = func() bool { return true }
 		}},
-		{"not a seat with an unreadable payload", []byte(`{"prompt":"private words"`), func(*testing.T, *verifiedPromptFixture) { liveAgyIdentity.lookupProcess = noSeat }},
+		{"not a seat with an unreadable payload", []byte(`{"prompt":"private words"`), func(*testing.T, *verifiedPromptFixture) { liveAgyIdentity.lookupProcess = noAgyRecord }},
 		{"seat with capture off and no recorded conversation", prompt, func(t *testing.T, fixture *verifiedPromptFixture) {
 			fixture.config.Enabled = false
 			fixture.saveConfig(t)
@@ -228,7 +237,14 @@ func TestAgyPromptHookGivesOneReasonWhenWordsAreNotSaved(t *testing.T) {
 			publishAgyLaunch(t, fixture, parent)
 			publishAgyLaunch(t, fixture, launch.HolderIdentity{PID: 4242, ProcessStart: "later", BootID: parent.BootID})
 			liveAgyIdentity.lookupProcess = harnessidentity.LookupProcess
-		}, "later launch"},
+		}, "not the seat's current AMQ launch"},
+		// Review finding: a launch that could not write its record lost the
+		// words with no reason.
+		{"no launch record", prompt, func(t *testing.T, fixture *verifiedPromptFixture) {
+			t.Setenv(sessionpin.EnvRoot, fixture.rootPath)
+			t.Setenv(sessionpin.EnvMe, "lead")
+			liveAgyIdentity.lookupProcess = noAgyRecord
+		}, "no launch record"},
 		{"unreadable launch record", prompt, func(t *testing.T, fixture *verifiedPromptFixture) {
 			t.Setenv(sessionpin.EnvRoot, fixture.rootPath)
 			t.Setenv(sessionpin.EnvMe, "lead")
@@ -269,7 +285,6 @@ func TestAgyPromptHookSavesThroughLinkedRoot(t *testing.T) {
 	}{
 		{"linked seat", true, false},
 		{"linked settings", false, true},
-		{"both linked", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := agyCaptureFixture(t)

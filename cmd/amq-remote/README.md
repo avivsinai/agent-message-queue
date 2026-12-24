@@ -1465,7 +1465,8 @@ not an AMQ seat or in a seat without enabled agy capture. In a seat with
 enabled capture, or with a settings file that cannot be read or decoded, it
 writes one reason line, without the prompt, when the owner's words are not
 saved. A later launch of the same handle, also one that has ended, is such a
-reason: start agy again in the seat. In agy 1.6.3, background and subagent
+reason, and so is a launch that AMQ could not record: start agy again in the
+seat. In agy 1.6.3, background and subagent
 results did not fire the hook. Text injected by another terminal program is
 indistinguishable from owner typing; AMQ refuses only its own recognized wake and injection lines.
 A queued prompt is captured once when agy submits it, and a continuation after

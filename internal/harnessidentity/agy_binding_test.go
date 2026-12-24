@@ -135,6 +135,29 @@ func TestAgyPublishBindingRevocationNoReclaimAndStrictChecks(t *testing.T) {
 	}
 }
 
+// Review finding: without a conversation store in the home, a store below the
+// working directory proved a binding.
+func TestAgyCurrentBindingIgnoresAStoreInTheWorkingDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	record := AgyBindingRecord{
+		ConversationID: "11111111-1111-4111-8111-111111111111", AppDataDir: filepath.Join(home, "agy-data"),
+		Root: filepath.Join(home, "queue"), BaseRoot: filepath.Join(home, "queue"),
+		Me: "agy", RootID: "v1:test:1:1", BaseRootID: "v1:test:1:1",
+	}
+	if err := AgyPublishBinding(record); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Join(home, ".amq", agyLayout.name))
+	empty := t.TempDir()
+	t.Setenv("HOME", empty)
+	t.Setenv("USERPROFILE", empty)
+	if got, current, err := CurrentBinding(record.Root, record.RootID, record.Me, record.ConversationID); err != nil || current {
+		t.Fatalf("binding without a store = %+v, current = %v, %v", got, current, err)
+	}
+}
+
 // Review finding: interrupted publication between record/current/transition
 // writes must recover on retry without conflating unfinished publication with
 // supersession; transition replay must isolate roots by canonical path as well

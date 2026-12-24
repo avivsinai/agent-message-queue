@@ -21,10 +21,10 @@ const (
 	agyStatusMessagesEnv = "AGY_CLI_OSC7501_MESSAGES"
 )
 
-// agyRelayPlan decides whether coop exec relays agy's terminal. agy runs no
-// hooks with Google Cloud sign-in, so the only signal that its permission or
-// sign-in prompt is open is the OSC 7501 status it writes to its terminal
-// when the person set AGY_CLI_OSC7501=on. Only then, and only when stdin is
+// agyRelayPlan decides whether coop exec relays agy's terminal. No agy hook
+// reports an open permission or sign-in prompt: the only signal is the OSC
+// 7501 status that agy writes to its terminal when the person set
+// AGY_CLI_OSC7501=on. Only then, and only when stdin is
 // a terminal, coop exec stays as agy's terminal: agy runs on a pty whose
 // output the relay reads, and the wake holds the doorbell while a prompt is
 // open. Otherwise agy runs directly and gets the plain doorbell.

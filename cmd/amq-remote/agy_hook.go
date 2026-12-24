@@ -90,48 +90,63 @@ func sameAgyProcess(a, b launch.HolderIdentity) bool {
 // seat names the AMQ seat of the agy process that runs the hook. It only
 // selects the seat whose capture settings apply; bind proves the prompt.
 func (r agyIdentityResolver) seat(parent launch.HolderIdentity) (agySeat, bool) {
-	if seat, ok := r.recordedSeat(parent); ok {
-		return seat, true
+	entry, found, err := r.lookupProcess(parent)
+	seat, ok := recordedAgySeat(entry, found, err)
+	if !found && err == nil {
+		seat, ok = r.unrecordedAgySeat(parent)
 	}
-	if !r.relayMode() {
-		return agySeat{}, false
+	if ok || !r.relayMode() {
+		return seat, ok
 	}
 	chain := r.ancestors()
 	if len(chain) <= agyRelayAncestor {
 		return agySeat{}, false
 	}
-	seat, ok := r.recordedSeat(chain[agyRelayAncestor])
+	seat, ok = recordedAgySeat(r.lookupProcess(chain[agyRelayAncestor]))
 	seat.relayed = true
 	return seat, ok
 }
 
-// recordedSeat finds the seat of one launched process. A record that a later
-// launch replaced still names the seat, with a refusal.
-func (r agyIdentityResolver) recordedSeat(holder launch.HolderIdentity) (agySeat, bool) {
-	entry, found, err := r.lookupProcess(holder)
+// recordedAgySeat is the seat that a launch-record lookup names. A record that
+// is not the seat's current one still names the seat, with a refusal.
+func recordedAgySeat(entry harnessidentity.ExecEntry, found bool, err error) (agySeat, bool) {
 	if err != nil && !found {
-		return unreadableAgySeat(err)
+		return environmentAgySeat(agyLaunchUnreadable(err))
 	}
 	seat := agySeat{record: entry.Record, root: canonicalAgyRoot(entry.Record.Root)}
 	if err != nil {
 		seat.refusal = agyLaunchUnreadable(err)
 	} else if !entry.Current {
-		seat.refusal = errors.New("a later launch of this seat replaced this agy process; start agy again in the seat to save owner input")
+		seat.refusal = errors.New("this agy process is not the seat's current AMQ launch; start agy again in the seat")
 	}
 	return seat, found && entry.Record.Harness == "agy"
 }
 
-// unreadableAgySeat uses the seat that coop exec put in the environment when
-// the launch record of the process cannot be read. The environment is no proof:
-// it only selects the settings that decide whether the refusal is written.
-func unreadableAgySeat(err error) (agySeat, bool) {
+// unrecordedAgySeat finds the seat of an agy process that has no launch record,
+// because coop exec starts agy also when it cannot write one. Only the live
+// wake owner of the seat in the environment gets the refusal: an agy that runs
+// in the seat's tool shell has the same environment and is not the seat.
+func (r agyIdentityResolver) unrecordedAgySeat(parent launch.HolderIdentity) (agySeat, bool) {
+	seat, ok := environmentAgySeat(errors.New("AMQ has no launch record of this agy process; start agy again in the seat"))
+	if !ok {
+		return agySeat{}, false
+	}
+	owner, ok := r.readOwner(seat.root, seat.record.Me)
+	return seat, ok && sameAgyProcess(owner, parent)
+}
+
+// environmentAgySeat is the seat that coop exec put in the environment, with
+// the reason why the launch record does not prove it. The environment is no
+// proof: it only selects the settings that decide whether the refusal is
+// written.
+func environmentAgySeat(refusal error) (agySeat, bool) {
 	root, me := os.Getenv(sessionpin.EnvRoot), os.Getenv(sessionpin.EnvMe)
 	if !filepath.IsAbs(root) || me == "" {
 		return agySeat{}, false
 	}
 	return agySeat{
 		record: harnessidentity.ExecRecord{Root: root, Me: me}, root: canonicalAgyRoot(root),
-		refusal: agyLaunchUnreadable(err),
+		refusal: refusal,
 	}, true
 }
 
@@ -233,7 +248,7 @@ func captureAgyPrompt(stdin io.Reader, deadline time.Time, newMessageID func(tim
 	if err == nil {
 		seat, found = r.seat(parent)
 	} else {
-		seat, found = unreadableAgySeat(err)
+		seat, found = environmentAgySeat(agyLaunchUnreadable(err))
 	}
 	var cfg instruction.CaptureConfig
 	var settingsErr error

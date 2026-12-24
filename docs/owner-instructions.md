@@ -161,7 +161,13 @@ seat with enabled agy capture it writes one reason line, without the prompt, on
 stderr when the owner's words are not saved. When the binding is proved, AMQ's
 own wake and injection lines are skipped with no line. A capture settings file
 that cannot be read or decoded also gets a reason line. A queue root that no
-longer exists has no settings, so its seat gets no line.
+longer exists has no settings, so its seat gets no line. When the four seconds
+end before the hook has read the seat's settings, it cannot know that capture
+is enabled and gives no line.
+
+`amq coop exec` starts agy also when it cannot write its launch record in
+`~/.amq`; it then prints a warning. Without that record AMQ saves nothing and
+gives a reason for each prompt until you start agy again in the seat.
 
 Another `amq coop exec` launch of the same handle replaces the seat's current
 agy process, also when that launch has already ended. The first process then

@@ -484,10 +484,7 @@ func readAgyCurrentBinding(dir, root, rootID, handle string, out *agyCurrentBind
 func CurrentBinding(root, rootID, me, conversationID string) (AgyBindingRecord, bool, error) {
 	root = resolvedPath(root)
 	dir, err := openStoreDir(agyLayout, false)
-	if errors.Is(err, os.ErrNotExist) {
-		return AgyBindingRecord{}, false, nil
-	}
-	if err != nil {
+	if err != nil || dir == "" {
 		return AgyBindingRecord{}, false, err
 	}
 	var current agyCurrentBinding
