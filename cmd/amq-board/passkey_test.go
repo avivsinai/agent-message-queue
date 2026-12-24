@@ -175,41 +175,32 @@ func passkeyTestTerminal(t *testing.T, input string) (master, slave *os.File) {
 }
 
 type passkeyTerminalCapture struct {
-	master *os.File
 	slave  *os.File
-	buffer bytes.Buffer
-	done   chan struct{}
+	output chan string
 }
 
 func passkeyTestTerminalCapture(t *testing.T, input string) *passkeyTerminalCapture {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("pseudo-terminal is unavailable on Windows")
-	}
-	master, slave, err := pty.Open()
-	if err != nil {
-		t.Fatal(err)
-	}
-	capture := &passkeyTerminalCapture{master: master, slave: slave, done: make(chan struct{})}
+	master, slave := passkeyTestTerminal(t, input)
+	capture := &passkeyTerminalCapture{slave: slave, output: make(chan string, 1)}
 	go func() {
-		_, _ = io.Copy(&capture.buffer, master)
-		close(capture.done)
+		output, _ := bufio.NewReader(master).ReadString(0)
+		capture.output <- strings.TrimSuffix(output, "\x00")
 	}()
-	if _, err := io.WriteString(master, input); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = master.Close(); _ = slave.Close() })
 	return capture
 }
 
+// passkeyTerminalOutput returns all output up to an end marker that it writes
+// after the command. The slave stays open until then: on macOS its close drops
+// unread output when a signal interrupts the close.
 func passkeyTerminalOutput(t *testing.T, capture *passkeyTerminalCapture) string {
 	t.Helper()
-	if err := capture.slave.Close(); err != nil {
+	if _, err := capture.slave.Write([]byte{0}); err != nil {
 		t.Fatal(err)
 	}
 	select {
-	case <-capture.done:
-		return capture.buffer.String()
+	case output := <-capture.output:
+		return output
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out reading passkey terminal output")
 		return ""
