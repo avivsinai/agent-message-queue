@@ -85,3 +85,69 @@ func VerifyZapWorktreeIdentity(ctx context.Context, expected ZapWorktreeIdentity
 	}
 	return result, nil
 }
+
+// VerifySealedZapWorktree verifies the checkout at path against its entry in a
+// retained seal and returns the complete current identity. A seal made by
+// release 0.294 or earlier does not name tracked project configuration, so
+// content the seal cannot describe is left out of this one comparison. HEAD,
+// branch, index and every other file must match exactly, and the returned
+// digest always covers all current content.
+func VerifySealedZapWorktree(ctx context.Context, path string, sealed ZapWorktreeEntry) (ZapWorktreeIdentity, error) {
+	want, err := DigestWorktreeFiles(sealed)
+	if err != nil {
+		return ZapWorktreeIdentity{}, zapRefuse("PLAN_MISMATCH", "sealed evidence for %s is unreadable: %v", path, err)
+	}
+	identity, err := VerifyZapWorktreeIdentity(ctx, ZapWorktreeIdentity{Path: path, Head: sealed.HeadOID, Branch: sealed.Branch})
+	if err != nil {
+		return ZapWorktreeIdentity{}, err
+	}
+	current := ZapWorktreeEntry{HeadOID: identity.Head}
+	if err := zapCollectFiles(ctx, identity.Path, &current); err != nil {
+		return ZapWorktreeIdentity{}, err
+	}
+	if identity.ContentDigest, err = DigestWorktreeFiles(current); err != nil {
+		return ZapWorktreeIdentity{}, err
+	}
+	compared, err := DigestWorktreeFiles(withoutUnsealedProjectConfig(current, sealed))
+	if err != nil {
+		return ZapWorktreeIdentity{}, err
+	}
+	if compared != want {
+		return ZapWorktreeIdentity{}, zapRefuse("PLAN_MISMATCH", "worktree content differs at %s", identity.Path)
+	}
+	matches, err := indexMatchesTree(ctx, identity.Path, sealed.IndexTree)
+	if err != nil {
+		return ZapWorktreeIdentity{}, err
+	}
+	if !matches {
+		return ZapWorktreeIdentity{}, zapRefuse("PLAN_MISMATCH", "worktree index differs at %s", identity.Path)
+	}
+	identity.IndexTree = sealed.IndexTree
+	return identity, nil
+}
+
+// withoutUnsealedProjectConfig copies current without the project
+// configuration files that sealed names neither as present nor as absent.
+func withoutUnsealedProjectConfig(current, sealed ZapWorktreeEntry) ZapWorktreeEntry {
+	named := map[string]bool{}
+	for _, file := range sealed.Files {
+		named[file.Path] = true
+	}
+	for _, path := range sealed.Absent {
+		named[path] = true
+	}
+	unsealed := func(path string) bool { return zapHostLocalProjectConfig(path) && !named[path] }
+	result := current
+	result.Files, result.Absent = nil, nil
+	for _, file := range current.Files {
+		if !unsealed(file.Path) {
+			result.Files = append(result.Files, file)
+		}
+	}
+	for _, path := range current.Absent {
+		if !unsealed(path) {
+			result.Absent = append(result.Absent, path)
+		}
+	}
+	return result
+}
