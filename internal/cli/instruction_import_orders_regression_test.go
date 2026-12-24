@@ -273,7 +273,8 @@ func TestStandingOrderImportSkipsOrderWithdrawnBeforeAddSend(t *testing.T) {
 	t.Cleanup(func() { standingOrderNoticeDeliveryHookForTest = previousHook })
 	standingOrderNoticeDeliveryHookForTest = func() {
 		queue := reopenCLIImportRoot(t, rootPath)
-		closedPlan, err := instruction.PlanImportAt(queue, closed, time.Now().UTC())
+		// A later run: an order written in the same millisecond counts as part of this import.
+		closedPlan, err := instruction.PlanImportAt(queue, closed, time.Now().UTC().Add(time.Second))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -331,7 +332,8 @@ func TestStandingOrderImportProjectsBeforeEachAdd(t *testing.T) {
 	closed.Records[0].Scope = "all"
 	closed.Records[0].State = "withdrawn"
 	closed.Records[0].ClosedAt = "2026-01-02T00:00:00Z"
-	closedPlan, err := instruction.PlanImportAt(root, closed, time.Now().UTC())
+	// A later run: an order written in the same millisecond counts as part of this import.
+	closedPlan, err := instruction.PlanImportAt(root, closed, time.Now().UTC().Add(time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
