@@ -210,7 +210,7 @@ func TestStandingOrderImportResumesMissingNotices(t *testing.T) {
 	bundle.Records[0].ClosedAt = "2026-01-02T00:00:00Z"
 	closedPath, closedDigest := writeCLIStandingOrderBundle(t, bundle)
 	root = reopenCLIImportRoot(t, rootPath)
-	closedStamp := time.Now().UTC()
+	closedStamp := importStamp.Add(time.Second)
 	closedPlan, err := instruction.PlanImportAt(root, bundle, closedStamp)
 	if err != nil {
 		t.Fatal(err)
