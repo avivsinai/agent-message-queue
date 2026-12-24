@@ -242,6 +242,20 @@ func TestSlotRemoveThenAdd(t *testing.T) {
 		want   string // Empty: the queue registers again.
 	}{
 		{name: "same queue", change: func(t *testing.T, s *Slot) { s.Workspace = tempDir(t) }},
+		// A reboot changed the device number of the volume. The new slot record
+		// then differed from the binding, and recovery refused the queue.
+		{name: "renumbered volume", change: func(t *testing.T, s *Slot) {
+			m, _, err := zapgate.LoadMarker(s.Root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			token := strings.Split(m.RootToken, ":")
+			token[2] += "7"
+			m.RootToken = strings.Join(token, ":")
+			if err := os.WriteFile(zapgate.BindingPath(s.Root), mustJSON(t, m), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{name: "other control", change: func(t *testing.T, s *Slot) { s.Control = tempDir(t) }, want: "run amq-zap slot add project-a --root '"},
 		{name: "other name", change: func(_ *testing.T, s *Slot) { s.Env = "project-b" }, want: "run amq-zap slot add project-a --root '"},
 		// Another name was no step here: the binding of this queue keeps its name.
@@ -255,7 +269,28 @@ func TestSlotRemoveThenAdd(t *testing.T) {
 			if err := os.RemoveAll(s.Control); err != nil {
 				t.Fatal(err)
 			}
-		}, want: "is missing; put it back from a copy, then run amq-zap slot add project-a --root '"},
+		}, want: "is missing; put it back from a copy made after the last transfer, then run amq-zap slot add project-a --root '"},
+		// The refusal was a raw gate error, or a command that ended in it.
+		{name: "control reused", change: func(t *testing.T, s *Slot) {
+			if err := os.RemoveAll(s.Control); err != nil {
+				t.Fatal(err)
+			}
+			other := newSlot(t)
+			other.Env, other.Control = "project-b", s.Control
+			if err := Add(other); err != nil {
+				t.Fatal(err)
+			}
+		}, want: "to register this queue, run amq-zap slot remove project-b, move that folder away"},
+		// The refusal did not name the folder to put back.
+		{name: "lost workspace", change: func(t *testing.T, s *Slot) {
+			if err := Add(*s); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.RemoveAll(s.Workspace); err != nil {
+				t.Fatal(err)
+			}
+			s.Workspace = tempDir(t)
+		}, want: "/workspace' is missing); put back what is missing"},
 		{name: "other queue", change: func(t *testing.T, s *Slot) {
 			other := newSlot(t)
 			s.Root, s.RootIdentity = other.Root, other.RootIdentity
@@ -325,7 +360,11 @@ func TestSlotRemoveThenAdd(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			again.Incarnation = s.Incarnation
+			m, _, err := zapgate.LoadMarker(s.Root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			again.Incarnation, again.RootIdentity = s.Incarnation, m.RootToken
 			if got, err := Load(s.Env); err != nil || got != again {
 				t.Fatalf("slot = %+v, %v; want %+v", got, err, again)
 			}

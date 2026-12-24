@@ -27,8 +27,6 @@ const SlotFilename = "slot.json"
 var (
 	ErrExists = errors.New("SLOT_EXISTS: environment is already registered on this host")
 	ErrMoved  = errors.New("SLOT_MOVED: registered root identity does not match")
-
-	errNotCanonical = errors.New("SLOT_INVALID: root, workspace and control must be existing canonical paths")
 )
 
 type Slot struct {
@@ -52,18 +50,32 @@ type indexEntry struct {
 }
 
 func validate(s Slot) error {
-	if resolved, err := filepath.EvalSymlinks(s.Control); err != nil || resolved != s.Control {
-		return errNotCanonical
+	if err := requireCanonical("control folder", s.Control); err != nil {
+		return err
 	}
 	return validateNew(s)
 }
 
+func requireCanonical(name, path string) error {
+	resolved, err := filepath.EvalSymlinks(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return fmt.Errorf("SLOT_INVALID: the %s %s is missing", name, hookfile.ShellQuote(path))
+	case err != nil:
+		return fmt.Errorf("SLOT_INVALID: the %s cannot be read: %w", name, err)
+	case resolved != path:
+		return fmt.Errorf("SLOT_INVALID: the %s %s is not a canonical path", name, hookfile.ShellQuote(path))
+	}
+	return nil
+}
+
 // validateNew accepts a control folder that does not exist yet.
 func validateNew(s Slot) error {
-	for _, path := range []string{s.Root, s.Workspace} {
-		if resolved, err := filepath.EvalSymlinks(path); err != nil || resolved != path {
-			return errNotCanonical
-		}
+	if err := requireCanonical("queue folder", s.Root); err != nil {
+		return err
+	}
+	if err := requireCanonical("workspace", s.Workspace); err != nil {
+		return err
 	}
 	if s.Version != 1 || fsq.ValidateHandle(s.Env) != nil || !filepath.IsAbs(s.Root) ||
 		s.RootIdentity == "" || !filepath.IsAbs(s.Workspace) || !filepath.IsAbs(s.Control) ||
@@ -147,8 +159,11 @@ func loadControl(control string) (Slot, error) {
 		return Slot{}, err
 	}
 	var s Slot
-	if err := decode(raw, &s); err != nil || validate(s) != nil {
+	if err := decode(raw, &s); err != nil {
 		return Slot{}, errors.New("SLOT_INVALID: malformed slot record")
+	}
+	if err := validate(s); err != nil {
+		return Slot{}, err
 	}
 	return s, nil
 }
@@ -326,7 +341,16 @@ func boundStep(s Slot, m zapgate.Marker) string {
 		if _, err := os.Lstat(m.Control); err == nil {
 			state = "has no gate file"
 		}
-		return fmt.Sprintf("the control folder %s %s; put it back from a copy, then %s", control, state, add)
+		return fmt.Sprintf("the control folder %s %s; put it back from a copy made after the last transfer, then %s", control, state, add)
+	}
+	if other, ok := otherGate(m); ok {
+		free := ""
+		if entry, err := readIndex(other); err == nil && entry.Control == m.Control {
+			_, _, free = nameHolder(other, entry)
+			free += ", "
+		}
+		return fmt.Sprintf("the control folder %s now holds the gate of another queue with the name %s, and only one of the two can be registered; to register this queue, %smove that folder away and keep it, put the folder of this queue back from a copy made after the last transfer, then %s",
+			control, other, free, add)
 	}
 	entry, err := readIndex(m.Env)
 	switch {
@@ -340,13 +364,24 @@ func boundStep(s Slot, m zapgate.Marker) string {
 	held, owner, free := nameHolder(m.Env, entry)
 	switch {
 	case held.Root == "" && entry.Control == m.Control:
-		return fmt.Sprintf("it is registered, but its slot cannot be loaded; put %s and the folders that it names back", hookfile.ShellQuote(filepath.Join(m.Control, SlotFilename)))
+		return fmt.Sprintf("it is registered with %s; put back what is missing, then run slot add again", owner)
 	case held.Root != m.RootPath:
 		return fmt.Sprintf("that name now belongs to %s; to free it, %s; then %s", owner, free, add)
 	case held.Workspace == s.Workspace && held.PeerHostID == s.PeerHostID:
 		return fmt.Sprintf("it is registered with the control folder %s; nothing to do", control)
 	}
 	return fmt.Sprintf("it is registered with the workspace %s and the peer %s; to change them, %s, then %s", hookfile.ShellQuote(held.Workspace), held.PeerHostID, free, add)
+}
+
+// otherGate returns the name in a gate that took the place of the gate of m.
+// A slot record of m means that an interrupted recovery changed the gate.
+func otherGate(m zapgate.Marker) (string, bool) {
+	g, err := zapgate.ReadGate(m.Control)
+	if err != nil || g.Env == m.Env && g.Incarnation == m.Incarnation {
+		return "", false
+	}
+	stored, err := loadControl(m.Control)
+	return g.Env, err != nil || stored.Root != m.RootPath
 }
 
 // resumeRegistration registers a queue that keeps its binding: after an
@@ -359,12 +394,12 @@ func resumeRegistration(s Slot, bound error) error {
 		return fmt.Errorf("%w: "+format, append([]any{bound}, args...)...)
 	}
 	_, marker, err := zapgate.Status(s.Root)
-	if errors.Is(err, os.ErrNotExist) {
-		if m, present, markerErr := zapgate.LoadMarker(s.Root); markerErr == nil && present {
-			return refuse("%s", boundStep(s, m))
-		}
-	}
 	if err != nil {
+		if m, present, markerErr := zapgate.LoadMarker(s.Root); markerErr == nil && present {
+			if _, other := otherGate(m); other || errors.Is(err, os.ErrNotExist) {
+				return refuse("%s", boundStep(s, m))
+			}
+		}
 		return err
 	}
 	if marker.Env != s.Env {
@@ -397,7 +432,9 @@ func resumeRegistration(s Slot, bound error) error {
 				registered.PeerHostID = history.LastPeer
 				return refuse("the queue moved with the host %s, not %s; run %s", history.LastPeer, s.PeerHostID, addCommand(registered))
 			}
-			s.Incarnation = marker.Incarnation
+			// Recovery compares both identity tokens exactly, and a reboot can
+			// change the device number in the live token.
+			s.Incarnation, s.RootIdentity = marker.Incarnation, marker.RootToken
 			raw, err := json.Marshal(s)
 			if err != nil {
 				return err
