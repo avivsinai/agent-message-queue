@@ -904,11 +904,16 @@ its run like this:
   `uncertain`; tool-use preamble text is never a final answer. Output after
   that point never belongs to the request;
 - the start of the wake's doorbell or urgent line when the request's own run is
-  already over: its last assistant message calls no tool, or
-  `agent_before_settle` reported `error`. The request then ends with the outcome
-  that `agent_settled` would give it, so the mail turn's text or abort is never
-  the request's. In the middle of the request's run neither line changes
-  anything.
+  already over. The request then ends with the outcome that `agent_settled`
+  would give it, so the mail turn's text or abort is never the request's. pi
+  starts a queued doorbell only where the run would stop, also after a model
+  error and before `agent_before_settle`, so after the request's first assistant
+  message a doorbell always ends it. pi can start the urgent line in the middle
+  of the run and in an automatic retry, so that line ends the request only when
+  its last assistant message calls no tool and has no error, or when
+  `agent_before_settle` already reported. An urgent line that starts after a
+  model error leaves the request open, because pi does not tell the extension
+  whether it retries.
 
 The request stays in flight until its terminal event is durable.
 

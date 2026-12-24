@@ -290,9 +290,10 @@ type Inflight = {
 	// that message is a final answer: stop reason "stop" and no tool call.
 	// "" while the run is mid-tool-use or its last message is not final.
 	finalText: string;
-	// answered is true while the request's last message is an assistant
-	// message that ends its run: no tool call, no error, not aborted.
-	answered: boolean;
+	// last is how the request's last assistant message ended: "tools" when it
+	// calls a tool, "answered" when it calls none, or pi's own "error" or
+	// "aborted". "" before the first one.
+	last: "" | "tools" | "answered" | "error" | "aborted";
 	// outcome is what agent_before_settle reported after the last assistant
 	// message, "" before that.
 	outcome: string;
@@ -1115,16 +1116,31 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		return f && !f.terminal && !bridge?.deliver ? f : null;
 	};
 
+	// settleRun writes the outcome of the request's own finished run.
+	const settleRun = (b: Bridge, f: Inflight, aborted: boolean): void => {
+		const outcome = f.outcome || f.last;
+		if (aborted || outcome === "aborted") {
+			settle(b, { event: "cancelled" });
+		} else if (outcome === "error") {
+			settle(b, { event: "failed", error: f.lastError || "pi run ended with an error" });
+		} else {
+			settle(b, { event: "completed", text: f.lastText });
+		}
+	};
+
 	// closeBeforeWakeLine runs when the doorbell or the urgent line starts.
 	// That line is other work: when the request's own run is already over, its
 	// outcome is written now, as agent_settled would, so the answer or an abort
 	// of the mail turn never becomes the request's. In the middle of the
-	// request's run it changes nothing.
-	const closeBeforeWakeLine = (b: Bridge): void => {
+	// request's run it changes nothing. pi starts the doorbell, a follow-up,
+	// only where the run would stop, and before agent_before_settle. It can
+	// start the urgent line in an automatic retry too, so an error alone does
+	// not end the request there.
+	const closeBeforeWakeLine = (b: Bridge, line: "doorbell" | "urgent"): void => {
 		const f = active();
 		if (!f?.started) return;
-		if (f.outcome === "error") settle(b, { event: "failed", error: f.lastError || "pi run ended with an error" });
-		else if (f.answered) settle(b, { event: "completed", text: f.lastText });
+		const over = line === "doorbell" ? f.last !== "" : f.last === "answered" || f.outcome !== "";
+		if (over) settleRun(b, f, false);
 	};
 
 	// The request's own user message is the first user message whose text
@@ -1179,7 +1195,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 						writeDoorbellTurn(b, attempt, "running");
 						publishDoorbellResult(b.dir, attempt, { accepted: true });
 						if (wasQueued && owns(b)) writeLiveness(b, true);
-						closeBeforeWakeLine(b);
+						closeBeforeWakeLine(b, "doorbell");
 						return;
 					}
 				}
@@ -1197,7 +1213,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 				writeUrgentSteerObservation(path.join(b.dir, "urgent-steer"), b.generation, steer.cohort);
 				b.urgentSteer.neverResend.add(`${b.generation}/${steer.cohort}`);
 				b.urgentSteer.active = null;
-				closeBeforeWakeLine(b);
+				closeBeforeWakeLine(b, "urgent");
 				return;
 			}
 		}
@@ -1231,7 +1247,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			f.lastText = "";
 			f.lastError = "";
 			f.finalText = "";
-			f.answered = false;
+			f.last = "";
 			f.outcome = "";
 			appendEvent(b.dir, f.ref, { event: "started" });
 		}
@@ -1283,13 +1299,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		// never the request's outcome; the start watchdog in scan closes a
 		// request that never starts.
 		if (!b || !f || !f.started) return;
-		if (event.aborted || f.outcome === "aborted") {
-			settle(b, { event: "cancelled" });
-		} else if (f.outcome === "error") {
-			settle(b, { event: "failed", error: f.lastError || "pi run ended with an error" });
-		} else {
-			settle(b, { event: "completed", text: f.lastText });
-		}
+		settleRun(b, f, event.aborted === true);
 		if (!b.inflight) scanSafely(pi, b, scanShutdown);
 	});
 
@@ -2175,7 +2185,7 @@ function scan(pi: ExtensionAPI, b: Bridge): void {
 			lastText: "",
 			lastError: "",
 			finalText: "",
-			answered: false,
+			last: "",
 			outcome: "",
 			terminal: null,
 		};
@@ -2837,7 +2847,7 @@ function noteAssistant(f: Inflight, message: unknown): void {
 	if (typeof msg.errorMessage === "string" && msg.errorMessage) f.lastError = msg.errorMessage;
 	const toolCall = Array.isArray(msg.content) && msg.content.some((p) => p && p.type === "toolCall");
 	f.finalText = msg.stopReason === "stop" && !toolCall ? text : "";
-	f.answered = !toolCall && msg.stopReason !== "error" && msg.stopReason !== "aborted";
+	f.last = msg.stopReason === "error" || msg.stopReason === "aborted" ? msg.stopReason : toolCall ? "tools" : "answered";
 	f.outcome = "";
 }
 

@@ -3439,10 +3439,15 @@ test("a host with busyDoorbell gets the queued doorbell and one urgent line whil
 // Review of the urgent line's custom form: pi runs a queued doorbell in the
 // same run as the request before it, so the request took the mail turn's text
 // or its abort as its own outcome.
-for (const [name, line, failed, want] of [
-	["doorbell after the answer", "doorbell", false, ["completed", "the answer", undefined]],
-	["urgent line after the answer", "urgent", false, ["completed", "the answer", undefined]],
-	["doorbell after a failed run", "doorbell", true, ["failed", undefined, "model unavailable"]],
+const modelError = { message: { role: "assistant", content: [], stopReason: "error", errorMessage: "model unavailable" } };
+for (const [name, line, last, want] of [
+	["doorbell after the answer", "doorbell", assistantMessage("the answer"), ["completed", "the answer", undefined]],
+	["urgent line after the answer", "urgent", assistantMessage("the answer"), ["completed", "the answer", undefined]],
+	// pi starts a queued doorbell after agent_end, before agent_before_settle.
+	["doorbell after a failed run", "doorbell", modelError, ["failed", undefined, "model unavailable"]],
+	["doorbell after a run that a tool ended", "doorbell", toolUseMessage("handed off"), ["completed", "handed off", undefined]],
+	// pi starts the urgent line in an automatic retry; the request goes on.
+	["urgent line in a retry", "urgent", modelError, ["completed", "answer after the retry", undefined]],
 ] as const) {
 	test(`a remote request keeps its own outcome: ${name}`, async () => {
 		const h = harness();
@@ -3463,13 +3468,13 @@ for (const [name, line, failed, want] of [
 				await h.emit("message_start", urgent);
 				assert.deepEqual(h.events(REF).map((e) => e.event), ["started"]);
 			}
-			if (failed) {
-				await h.emit("message_end", { message: { role: "assistant", content: [], stopReason: "error", errorMessage: "model unavailable" } });
-				await h.emit("agent_before_settle", { outcome: "error" });
-			} else {
-				await h.emit("message_end", assistantMessage("the answer"));
-			}
+			await h.emit("message_end", last);
+			if (last === modelError) await h.emit("agent_end", { messages: [modelError.message] });
 			await h.emit("message_start", line === "doorbell" ? doorbellMessageStart("doorbell-1", generation) : urgent);
+			if (line === "urgent" && last === modelError) {
+				await h.emit("message_end", assistantMessage("answer after the retry"));
+				await h.emit("message_start", doorbellMessageStart("doorbell-1", generation));
+			}
 			await h.emit("message_end", assistantMessage("mail turn text"));
 			await h.emit("agent_settled", { aborted: true });
 			assert.deepEqual(h.events(REF).slice(1).map((e) => [e.event, e.text, e.error]), [want]);
