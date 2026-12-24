@@ -306,6 +306,19 @@ if [ "$1" = env ]; then
   exit 0
 fi
 if [ "$1" = test ]; then
+  if [ "$FAKE_GO_CASE" = shellterm ]; then
+    case "$2" in
+      one|./pkg)
+        echo "$PPID" >"$GO_SHELL_PID"
+        : >"$GO_STARTED"
+        while [ ! -f "$GO_RELEASE" ]; do sleep 0.01; done
+        ;;
+      two|./pkg2) : >"$GO_SECOND_PACKAGE" ;;
+    esac
+    exit 0
+  fi
+  # Only the shell-only TERM rows need a second handoff package.
+  [ "$2" != ./pkg2 ] || exit 0
   : >"$GO_STARTED"
   case "$FAKE_GO_CASE" in
     fail) exit 23 ;;
@@ -339,9 +352,21 @@ exit 0
         git("push", "-u", "origin", "main")
         git("switch", "-c", "candidate")
         write(work / "pkg/new.go", "package pkg\n")
+        write(work / "pkg2/new.go", "package pkg2\n")
         git("add", ".")
         git("commit", "-m", "candidate")
         git("push", "-u", "origin", "candidate")
+
+        signal_makefile = root / "signal.mk"
+        makefile = (SCRIPT.parent.parent / "Makefile").read_text()
+        scratch_macro = "define with_scratch_home\n" + makefile.split(
+            "define with_scratch_home\n", 1)[1].split("\nendef", 1)[0] + "\nendef\n"
+        # Execute the exact current macro without unrelated Makefile targets or
+        # variable evaluation. The two fake packages share one wrapper shell.
+        write(signal_makefile, scratch_macro + '''.PHONY: scratch-shell-term
+scratch-shell-term:
+	$(call with_scratch_home,go test one; go test two)
+''')
 
         def one(wrapper: str, case: str) -> None:
             home = root / f"{wrapper}-{case}-home"
@@ -349,10 +374,19 @@ exit 0
             other_run = home / ".amq-th.keep"
             other_run.mkdir()
             started = root / f"{wrapper}-{case}-started"
+            shell_pid = root / f"{wrapper}-{case}-shell-pid"
+            release = root / f"{wrapper}-{case}-release"
+            second_package = root / f"{wrapper}-{case}-second-package"
             env = os.environ.copy()
             env.update(HOME=str(home), PATH=f"{bin_dir}:{env['PATH']}", FIXTURE_ROOT=str(root),
-                       GO_STARTED=str(started), FAKE_GO_CASE=case, GIT_CONFIG_NOSYSTEM="1")
-            if wrapper == "make":
+                       GO_STARTED=str(started), FAKE_GO_CASE=case, GIT_CONFIG_NOSYSTEM="1",
+                       GO_SHELL_PID=str(shell_pid), GO_RELEASE=str(release),
+                       GO_SECOND_PACKAGE=str(second_package))
+            if wrapper == "make" and case == "shellterm":
+                cwd = SCRIPT.parent.parent
+                command = ["/usr/bin/make", "-f", str(signal_makefile), "scratch-shell-term",
+                           "GO_FILES=", "GOFMT=true"]
+            elif wrapper == "make":
                 cwd = SCRIPT.parent.parent
                 # Skip unrelated source discovery/formatter setup; execute the
                 # real test target and its real scratch-home wrapper.
@@ -365,18 +399,29 @@ exit 0
                                        stderr=subprocess.STDOUT, start_new_session=True)
             try:
                 if case in ("term", "int"):
-                    deadline = time.monotonic() + 2
-                    while not started.exists() and process.poll() is None and time.monotonic() < deadline:
+                    while not started.exists() and process.poll() is None:
                         time.sleep(0.01)
                     assert started.exists(), f"{wrapper}/{case}: stand-in go did not start"
                     os.killpg(process.pid, signal.SIGTERM if case == "term" else signal.SIGINT)
-                try:
-                    status = process.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.wait()
-                    raise
+                elif case == "shellterm":
+                    # Package one writes its wrapper PID immediately before it
+                    # blocks. Wait for that event (or an early wrapper exit),
+                    # not for a wall-clock allowance on a busy test host.
+                    while not shell_pid.exists() and process.poll() is None:
+                        time.sleep(0.01)
+                    assert shell_pid.exists(), (f"{wrapper}/{case}: wrapper shell did not start package one; "
+                                                f"log:\n{(root / f'{wrapper}-{case}.log').read_text()}")
+                    os.kill(int(shell_pid.read_text()), signal.SIGTERM)
+                    release.touch()  # Let package one return so the shell runs its deferred trap.
+                status = process.wait()
             finally:
+                if process.poll() is None:
+                    release.touch()
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    process.wait()
                 output.close()
             expected_status = 23 if wrapper == "handoff" and case == "fail" else None
             if case in ("normal", "mode000", "mode500"):
@@ -385,6 +430,9 @@ exit 0
                 assert status == expected_status, (wrapper, case, status)
             elif case == "fail" or case in ("term", "int"):
                 assert status != 0, (wrapper, case, status)
+            if case == "shellterm":
+                assert status != 0, f"{wrapper}/shellterm: interrupted wrapper returned {status}"
+                assert not second_package.exists(), f"{wrapper}/shellterm: package two started"
             remaining = [p for p in home.glob(".amq-th.*") if p != other_run]
             if case in ("term", "int"):
                 # A group signal can end handoff's parent before its test
@@ -400,6 +448,7 @@ exit 0
         cases = [(wrapper, case) for wrapper in ("make", "handoff")
                  for case in ("normal", "fail", "mode000", "mode500", "term")]
         cases.append(("make", "int"))  # Bash already cleaned this case; /bin/sh did not.
+        cases.extend((wrapper, "shellterm") for wrapper in ("make", "handoff"))
         try:
             # Each row has a separate HOME, log and process group. The Git
             # fixture and stand-in tools are read-only, so rows can run in

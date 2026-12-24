@@ -10,3 +10,8 @@ amq_test_scratch_home_cleanup() {
   fi
   exit "$status"
 }
+
+# A signal must not turn the interrupted test step into a successful one.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'amq_test_scratch_home_cleanup' EXIT
