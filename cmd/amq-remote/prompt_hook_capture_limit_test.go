@@ -16,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
+	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
 	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
@@ -55,7 +56,7 @@ func TestPromptHookChannelChangeDoesNotSendInput(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "inst-1"), loc, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	socket := ipc.SocketPath(stateDir)
+	socket := manifest.EndpointSocketPath(stateDir)
 	first, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)

@@ -14,11 +14,11 @@ import (
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
+	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
@@ -264,13 +264,6 @@ func EndpointFeatures(stateDir string) (f Features, ok bool, err error) {
 // (108 on Linux, 104 on macOS) is defined in platform-tagged files.
 var ErrSocketPathTooLong = errors.New("socket path exceeds unix sun_path limit")
 
-// SocketPath returns the endpoint socket for a state directory. Unix socket
-// paths are short-lived and length-limited, so the socket lives beside the
-// state directory's lock rather than deep inside a mailbox tree.
-func SocketPath(stateDir string) string {
-	return filepath.Join(stateDir, "endpoint.sock")
-}
-
 // Server accepts local connections and hands commands to the endpoint.
 type captureBindingKey struct {
 	target, instance, nativeSession string
@@ -340,7 +333,7 @@ func (s *Server) SetRegistrar(r Registrar) { s.registrar = r }
 // Listen binds the socket with owner-only permissions. A stale socket file
 // from a dead endpoint is removed only after a connect attempt fails.
 func Listen(stateDir string, ep *core.Endpoint) (*Server, error) {
-	path := SocketPath(stateDir)
+	path := manifest.EndpointSocketPath(stateDir)
 	if len(path) >= maxUnixSocketPathLen {
 		usable := maxUnixSocketPathLen - 1 // NUL terminator
 		return nil, fmt.Errorf("%w: path is %d bytes, max usable is %d (suffix \"endpoint.sock\" is %d bytes); use a shorter --root (or AM_ROOT) so the state directory is closer to the filesystem root",
@@ -785,7 +778,7 @@ func mustJSON(v any) json.RawMessage {
 // Call sends one request to the endpoint at stateDir and returns its response.
 // A missing endpoint is an action-required refusal that names the fix.
 func Call(stateDir string, req Request) (*Response, error) {
-	path := SocketPath(stateDir)
+	path := manifest.EndpointSocketPath(stateDir)
 	conn, err := net.DialTimeout("unix", path, 2*time.Second)
 	if err != nil {
 		return nil, protocol.Refuse(protocol.CodeEndpointUnreachable, "no endpoint at %s; start one with `amq-remote serve`", path)
@@ -850,9 +843,9 @@ func ValidatePromptRequest(req PromptRequest) error {
 // endpoint that does not know the report answers with an error.
 func Prompt(stateDir string, req PromptRequest, within time.Duration) (PromptReply, error) {
 	deadline := time.Now().Add(within)
-	conn, err := net.DialTimeout("unix", SocketPath(stateDir), within)
+	conn, err := net.DialTimeout("unix", manifest.EndpointSocketPath(stateDir), within)
 	if err != nil {
-		return PromptReply{}, protocol.Refuse(protocol.CodeEndpointUnreachable, "no endpoint at %s", SocketPath(stateDir))
+		return PromptReply{}, protocol.Refuse(protocol.CodeEndpointUnreachable, "no endpoint at %s", manifest.EndpointSocketPath(stateDir))
 	}
 	defer func() { _ = conn.Close() }()
 	if err := conn.SetDeadline(deadline); err != nil {
@@ -887,9 +880,9 @@ type PromptCaptureSession struct{ conn net.Conn }
 // when the endpoint consents on that same connection.
 func OpenPromptCapture(stateDir string, req PromptRequest, within time.Duration) (*PromptCaptureSession, PromptReply, error) {
 	deadline := time.Now().Add(within)
-	conn, err := net.DialTimeout("unix", SocketPath(stateDir), within)
+	conn, err := net.DialTimeout("unix", manifest.EndpointSocketPath(stateDir), within)
 	if err != nil {
-		return nil, PromptReply{}, protocol.Refuse(protocol.CodeEndpointUnreachable, "no endpoint at %s", SocketPath(stateDir))
+		return nil, PromptReply{}, protocol.Refuse(protocol.CodeEndpointUnreachable, "no endpoint at %s", manifest.EndpointSocketPath(stateDir))
 	}
 	fail := func(err error) (*PromptCaptureSession, PromptReply, error) {
 		_ = conn.Close()
@@ -973,7 +966,7 @@ func Activity(ctx context.Context, stateDir string, req Request, fn func(json.Ra
 	if req.Activity == nil {
 		return protocol.Refuse(protocol.CodeInvalid, "activity request is not set")
 	}
-	path := SocketPath(stateDir)
+	path := manifest.EndpointSocketPath(stateDir)
 	conn, err := net.DialTimeout("unix", path, 2*time.Second)
 	if err != nil {
 		return protocol.Refuse(protocol.CodeEndpointUnreachable, "no endpoint at %s; start one with `amq-remote serve`", path)

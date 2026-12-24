@@ -18,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mirror"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
+	"github.com/avivsinai/agent-message-queue/internal/remote/sessionlog"
 	remoteturn "github.com/avivsinai/agent-message-queue/internal/remote/turn"
 )
 
@@ -385,7 +386,7 @@ func (s *Agent) runBound(sessionID, text, eventID string, turn *turnState) (remo
 	case "claude":
 		_ = mirror.RecordCarried(b.Name, claude.FrameMsgID(ipc.LocalHost, b.Target, id))
 	case "codex":
-		_ = mirror.RecordCarried(b.Name, mirror.CodexCarriedID(codex.ClientUserMessageID(ipc.LocalHost, b.Target, id)))
+		_ = mirror.RecordCarried(b.Name, sessionlog.CodexCarriedID(codex.ClientUserMessageID(ipc.LocalHost, b.Target, id)))
 	case "pi":
 		// The pi bridge records the request's reference on the run's
 		// user record.

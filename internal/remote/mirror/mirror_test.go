@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
+	"github.com/avivsinai/agent-message-queue/internal/remote/sessionlog"
 )
 
 // base is the time of the first synthetic line; at(n) is n seconds later.
@@ -90,7 +91,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			assistant("m3", "end_turn", 70, nil, thinking()),
 			assistant("m3", "end_turn", 74, nil, text("Fixed the off-by-one; all tests pass.")),
 		},
-		events: []string{Opened, Progress, Progress, Ended},
+		events: []string{sessionlog.Opened, sessionlog.Progress, sessionlog.Progress, sessionlog.Ended},
 		posts:  []string{"▶ run the tests and fix the failure\n✓ 3 tools (Bash ×2, Read) · 1m12s\nFixed the off-by-one; all tests pass."},
 	}, {
 		name: "a peer line between the two lines of the closing message",
@@ -100,7 +101,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			user("p2", 2, map[string]any{"origin": map[string]any{"kind": "peer", "msg_id": "peer-1"}}, text(envelope)),
 			assistant("m1", "end_turn", 3, nil, text("Summary.")),
 		},
-		events: []string{Opened, Ended, Continued},
+		events: []string{sessionlog.Opened, sessionlog.Ended, sessionlog.Continued},
 		posts:  []string{"▶ summarize\n✓ 3s\nSummary."},
 	}, {
 		name: "a shell command typed during a turn",
@@ -112,7 +113,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			user("p1", 4, nil, result("t-Read", false)),
 			assistant("m2", "end_turn", 6, nil, text("Build is clean.")),
 		},
-		events: []string{Opened, Ended},
+		events: []string{sessionlog.Opened, sessionlog.Ended},
 		posts:  []string{"▶ check the build\n✓ 1 tool (Read) · 6s\nBuild is clean."},
 	}, {
 		name: "a local slash command",
@@ -122,7 +123,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			prompt("o2", "p2", 2, "<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>42</command-args>"),
 			assistant("m1", "end_turn", 3, nil, text("Looks good.")),
 		},
-		events: []string{Ended},
+		events: []string{sessionlog.Ended},
 		posts:  []string{"▶ /review\n✓ 1s\nLooks good."},
 	}, {
 		name: "a compaction summary inside a turn",
@@ -133,7 +134,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			user("p2", 3, map[string]any{"isCompactSummary": true, "isVisibleInTranscriptOnly": true}, text("This session is being continued from a previous conversation.")),
 			assistant("m2", "end_turn", 9, nil, text("Refactored.")),
 		},
-		events: []string{Opened, Ended},
+		events: []string{sessionlog.Opened, sessionlog.Ended},
 		posts:  []string{"▶ refactor the parser\n✓ 1 tool (Edit) · 9s\nRefactored."},
 	}, {
 		name: "a Stop hook that refused the stop",
@@ -145,7 +146,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			user("p1", 4, nil, result("t-Bash", false)),
 			assistant("m3", "end_turn", 5, nil, text("Tests pass; shipped.")),
 		},
-		events: []string{Ended, Progress, Continued},
+		events: []string{sessionlog.Ended, sessionlog.Progress, sessionlog.Continued},
 		posts:  []string{"▶ ship it\n✓ 1 tool (Bash) · 5s\nTests pass; shipped."},
 	}, {
 		name: "a deny with feedback, then the interrupt text and an answer",
@@ -157,7 +158,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			user("p1", 2, nil, text("[Request interrupted by user for tool use]")),
 			assistant("m2", "end_turn", 3, nil, text("Running a dry run instead.")),
 		},
-		events: []string{Opened, Progress, Ended},
+		events: []string{sessionlog.Opened, sessionlog.Progress, sessionlog.Ended},
 		posts:  []string{"▶ clean the tree\n✓ 1 tool (Bash) · 3s\nRunning a dry run instead."},
 	}, {
 		// agent-message-queue-07h review: an interrupted turn kept showing
@@ -168,7 +169,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			assistant("m1", "tool_use", 1, nil, tool("Bash")),
 			user("p1", 2, nil, text("[Request interrupted by user]")),
 		},
-		events: []string{Opened, Progress},
+		events: []string{sessionlog.Opened, sessionlog.Progress},
 		posts:  []string{"▶ run the suite\n✗ interrupted · 1 tool (Bash) · 2s"},
 	}, {
 		name: "an auto-continuation",
@@ -178,7 +179,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			user("p2", 2, map[string]any{"isMeta": true, "origin": map[string]any{"kind": "auto-continuation"}}, text("Continue from where you left off.")),
 			assistant("m2", "end_turn", 4, nil, text("Part two.")),
 		},
-		events: []string{Ended, Ended},
+		events: []string{sessionlog.Ended, sessionlog.Ended},
 		posts:  []string{"▶ write the report\n✓ 1s\nPart one.", "▶ continued\n✓ 2s\nPart two."},
 	}, {
 		name: "a scheduled fire",
@@ -186,7 +187,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			user("p1", 0, map[string]any{"isMeta": true, "turnOrigin": "scheduled", "scheduledTaskId": "job-1"}, text("check the deploy")),
 			assistant("m1", "end_turn", 2, nil, text("Deploy is healthy.")),
 		},
-		events: []string{Ended},
+		events: []string{sessionlog.Ended},
 		posts:  []string{"▶ scheduled task\n✓ 2s\nDeploy is healthy."},
 	}, {
 		name: "a shell command the model answers",
@@ -195,7 +196,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			user("p1", 1, nil, text("<bash-stdout>FAIL</bash-stdout><bash-stderr></bash-stderr>")),
 			assistant("m1", "end_turn", 3, nil, text("The test fails on a nil map.")),
 		},
-		events: []string{Ended},
+		events: []string{sessionlog.Ended},
 		posts:  []string{"▶ shell command\n✓ 3s\nThe test fails on a nil map."},
 	}, {
 		name: "a prompt that starts with harness markup",
@@ -203,7 +204,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			prompt("o1", "p1", 0, "<system-reminder>\nToday is Tuesday.\n</system-reminder>\nfix the build\nplease"),
 			assistant("m1", "end_turn", 1, nil, text("Fixed.")),
 		},
-		events: []string{Ended},
+		events: []string{sessionlog.Ended},
 		posts:  []string{"▶ fix the build\n✓ 1s\nFixed."},
 	}, {
 		// agent-message-queue-6r9 live check: a doorbell turn posted the doorbell text itself.
@@ -212,7 +213,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			prompt("o1", "p1", 0, harness.Doorbell),
 			assistant("m1", "end_turn", 2, nil, text("Drained one message.")),
 		},
-		events: []string{Ended},
+		events: []string{sessionlog.Ended},
 		posts:  []string{"▶ AMQ message\n✓ 2s\nDrained one message."},
 	}, {
 		// The doorbell changed its text; a transcript from an older wake
@@ -224,7 +225,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			prompt("o2", "p2", 3, harness.Doorbell),
 			assistant("m2", "end_turn", 5, nil, text("Drained one message.")),
 		},
-		events: []string{Ended, Ended},
+		events: []string{sessionlog.Ended, sessionlog.Ended},
 		posts:  []string{"▶ AMQ message\n✓ 2s\nDrained one message.", "▶ AMQ message\n✓ 2s\nDrained one message."},
 	}, {
 		// agent-message-queue-6r9 review: a native wake sends the doorbell
@@ -235,7 +236,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 				text("<cross-session-message from=\"amq-doorbell\" from-session=\"amq\" from-name=\"amq-wake\" from-mode=\"code\">\n"+harness.Doorbell+"\n</cross-session-message>")),
 			assistant("m1", "end_turn", 2, nil, text("Drained one message.")),
 		},
-		events: []string{Ended},
+		events: []string{sessionlog.Ended},
 		posts:  []string{"▶ AMQ message\n✓ 2s\nDrained one message."},
 	}, {
 		// agent-message-queue-07h design review: Buzz refuses a post with an
@@ -245,7 +246,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			prompt("o1", "p1", 0, "@sam check user@host"),
 			assistant("m1", "end_turn", 1, nil, text("Asked @sam.")),
 		},
-		events: []string{Ended},
+		events: []string{sessionlog.Ended},
 		posts:  []string{"▶ @\u2060sam check user@host\n✓ 1s\nAsked @\u2060sam."},
 	}, {
 		name: "an inline code span with an at name",
@@ -253,7 +254,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			prompt("o1", "p1", 0, "show @sam"),
 			assistant("m1", "end_turn", 1, nil, text("Run `buzz @scope/pkg` and ask @alice.")),
 		},
-		events: []string{Ended},
+		events: []string{sessionlog.Ended},
 		posts:  []string{"▶ show @\u2060sam\n✓ 1s\nRun `buzz @\u2060scope/pkg` and ask @\u2060alice."},
 	}, {
 		name: "a fenced code block with an at name",
@@ -261,7 +262,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			prompt("o1", "p1", 0, "show @sam"),
 			assistant("m1", "end_turn", 1, nil, text("```sh\nbuzz messages send --content @alice\n```\nAsk @sam.")),
 		},
-		events: []string{Ended},
+		events: []string{sessionlog.Ended},
 		posts:  []string{"▶ show @\u2060sam\n✓ 1s\n```sh\nbuzz messages send --content @\u2060alice\n```\nAsk @\u2060sam."},
 	}, {
 		name: "sidechain lines of a subagent",
@@ -273,7 +274,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			user("p1", 4, nil, result("t-Task", false)),
 			assistant("m2", "end_turn", 5, nil, text("The bug is in cache.go.")),
 		},
-		events: []string{Opened, Ended},
+		events: []string{sessionlog.Opened, sessionlog.Ended},
 		posts:  []string{"▶ find the bug\n✓ 1 tool (Task) · 5s\nThe bug is in cache.go."},
 	}, {
 		// Field, 2026-11-09 (Claude Desktop, --native): Buzz showed each
@@ -288,7 +289,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			user("p1", 3, nil, result("t-Bash", false)),
 			assistant("m2", "end_turn", 4, nil, text("Deployed.")),
 		},
-		events: []string{Opened, Ended},
+		events: []string{sessionlog.Opened, sessionlog.Ended},
 		posts:  []string{"▶ deploy\n✓ 1 tool (Bash) · 4s"},
 	}, {
 		// Field, 2026-10-27: a prompt queued with a pasted image is a list of
@@ -303,7 +304,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			user("p1", 3, nil, result("t-Bash", false)),
 			assistant("m2", "end_turn", 4, nil, text("Deployed.")),
 		},
-		events: []string{Opened, Ended},
+		events: []string{sessionlog.Opened, sessionlog.Ended},
 		posts:  []string{"▶ deploy\n✓ 1 tool (Bash) · 4s\nDeployed."},
 	}, {
 		// Review of the mirror: the closing message's later text block
@@ -315,7 +316,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			assistant("m1", "end_turn", 2, nil, thinking()),
 			assistant("m1", "end_turn", 3, nil, text("Second part.")),
 		},
-		events: []string{Ended, Continued, Continued},
+		events: []string{sessionlog.Ended, sessionlog.Continued, sessionlog.Continued},
 		posts:  []string{"▶ explain\n✓ 3s\nFirst part.\nSecond part."},
 	}, {
 		// Review of the mirror: a task notification with the ended turn's
@@ -327,7 +328,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			user("p1", 5, map[string]any{"isMeta": true, "origin": map[string]any{"kind": "task-notification"}}, text("<task-notification>build finished</task-notification>")),
 			assistant("m2", "end_turn", 7, nil, text("The build passed.")),
 		},
-		events: []string{Ended, Ended},
+		events: []string{sessionlog.Ended, sessionlog.Ended},
 		posts:  []string{"▶ ship it\n✓ 1s\nShipped.", "▶ background task finished\n✓ 2s\nThe build passed."},
 	}, {
 		// Review of the mirror: a doorbell turn that took a Buzz frame
@@ -341,7 +342,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			user("p1", 3, nil, result("t-Bash", false)),
 			assistant("m2", "end_turn", 4, nil, text("Answered.")),
 		},
-		events: []string{Opened, Ended},
+		events: []string{sessionlog.Opened, sessionlog.Ended},
 		posts:  []string{"▶ Buzz\n✓ 1 tool (Bash) · 4s"},
 	}, {
 		name: "an API error end",
@@ -349,13 +350,13 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			prompt("o1", "p1", 0, "hello"),
 			assistant("e1", "stop_sequence", 1, map[string]any{"isApiErrorMessage": true}, text("API Error: 529 overloaded")),
 		},
-		events: []string{Ended},
+		events: []string{sessionlog.Ended},
 		posts:  []string{"▶ hello\n✗ error · 1s\nAPI Error: 529 overloaded"},
 	}}
 	isCarried := func(id string) bool { return id == carried }
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			var st State
+			var st sessionlog.State
 			var kinds, order []string
 			posts := map[string]string{}
 			for _, raw := range row.lines {
@@ -363,8 +364,8 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 				if !ok {
 					t.Fatalf("line does not parse: %s", raw)
 				}
-				var evs []Event
-				st, evs = Fold(st, l, isCarried)
+				var evs []sessionlog.Event
+				st, evs = sessionlog.Fold(st, l, isCarried)
 				for _, ev := range evs {
 					kinds = append(kinds, ev.Kind)
 					if _, seen := posts[ev.Turn.ID]; !seen {
@@ -389,7 +390,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 
 // A cut inside a fence must not render the cut note as code.
 func TestCutClosesOpenCodeFence(t *testing.T) {
-	input := "```go\n" + strings.Repeat("🙂\n", TextMax) + "```\n"
+	input := "```go\n" + strings.Repeat("🙂\n", sessionlog.TextMax) + "```\n"
 	got := cut(input)
 	if !strings.HasSuffix(got, "\n```\n"+cutNote) {
 		t.Fatalf("cut does not close the fence before its note: %q", got[len(got)-100:])
@@ -397,7 +398,7 @@ func TestCutClosesOpenCodeFence(t *testing.T) {
 	if !utf8.ValidString(got) {
 		t.Fatal("cut returned invalid UTF-8")
 	}
-	if max := TextMax + len("\n```\n"+cutNote); len(got) > max {
+	if max := sessionlog.TextMax + len("\n```\n"+cutNote); len(got) > max {
 		t.Fatalf("cut length = %d, want at most %d", len(got), max)
 	}
 }
@@ -406,7 +407,7 @@ func TestCutDoesNotTreatInlineBackticksAsAFence(t *testing.T) {
 	// A backtick fence's info string has no backtick, so a line that starts
 	// with a triple-backtick inline span opens no fence.
 	for _, line := range []string{"`inline`", "```foo``` and more"} {
-		input := line + "\n" + strings.Repeat("x\n", TextMax)
+		input := line + "\n" + strings.Repeat("x\n", sessionlog.TextMax)
 		got := cut(input)
 		if !strings.HasSuffix(got, "\n"+cutNote) || strings.HasSuffix(got, "\n```\n"+cutNote) {
 			t.Fatalf("cut added a fence after %q: %q", line, got[len(got)-100:])
