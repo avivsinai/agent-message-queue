@@ -25,6 +25,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
+	"github.com/avivsinai/agent-message-queue/internal/wakelock"
 	"golang.org/x/sys/unix"
 )
 
@@ -760,7 +761,7 @@ func closeStartupMarkerAt(dirfd int, agentDir *wakeAgentDir, openedAt, kind, sta
 func clearWakeDialogMarker(dirfd int, agentDir *wakeAgentDir, in wakeDialogHookInput) error {
 	return withWakeDialogMarkerLock(dirfd, func() error {
 		return removeWakeDialogEntriesAt(dirfd, agentDir, func(name string, raw []byte, _ os.FileInfo) bool {
-			if wakeDialogKeyedEntry(name) || claudeDialogHookMarker(raw) {
+			if wakelock.IsDialogEntryName(name) || claudeDialogHookMarker(raw) {
 				return wakeDialogEntriesClosedBy(raw, in)
 			}
 			return wakeDialogMarkerClosedBy(dirfd, agentDir, raw, in)

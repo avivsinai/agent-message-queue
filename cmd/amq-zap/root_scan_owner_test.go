@@ -62,9 +62,9 @@ func TestCaptureJSONPassesScanner(t *testing.T) {
 // Regression: agent-message-queue-usb0. Closed seats leave these host-local
 // files behind: the mail waiter's lock, owner and state, the record of a held
 // doorbell, the compaction and submit evidence, an upgrade attempt that no wake
-// can finish, a refused restart, a control socket, and unpublished temp files
-// of killed writers. A dispatched item leaves its lock. They must neither
-// refuse the export nor travel in it.
+// can finish, a refused restart, a replaced target, an open dialog, a control
+// socket, and unpublished temp files of killed writers. A dispatched item
+// leaves its lock. They must neither refuse the export nor travel in it.
 func TestSeatLeftoversStayOnHost(t *testing.T) {
 	files := map[string][]byte{
 		".rewake-hook.lock":                 nil,
@@ -95,7 +95,19 @@ func TestSeatLeftoversStayOnHost(t *testing.T) {
 				SHA256: "sha256:" + strings.Repeat("a", 64), EmbeddedVersion: "0.295.0",
 			}, time.Now())},
 		}),
-		".wake.restart.quarantined.20261202T155128.170318000Z":                         nil,
+		".wake.restart.quarantined.20261202T155128.170318000Z": nil,
+		".wake.target.quarantined.20261202T155128.170318000Z":  nil,
+		// One seat holds a directory of dialogs, the other a single record.
+		".wake.dialog/legacy.json": append(encoded(t, map[string]any{
+			"schema": 1, "kind": "Startup", "opened_at": "2026-12-23T15:00:00.123456789Z",
+		}), '\n'),
+		".wake.dialog/" + strings.Repeat("0123456789abcdef", 2) + ".json": append(encoded(t, map[string]any{
+			"schema": 1, "event": "PreToolUse", "tool_use_id": "t1", "opened_at": "2026-12-23T15:00:00Z",
+		}), '\n'),
+		".wake.dialog.tmp.96982.928cd35dbf13309e978b51ef": nil,
+		"../bob/.wake.dialog": append(encoded(t, map[string]any{
+			"schema": 1, "event": "PermissionRequest", "opened_at": "2026-07-23T15:00:00Z",
+		}), '\n'),
 		"../../extensions/dispatch/" + strings.Repeat("0123456789abcdef", 4) + ".lock": nil,
 	}
 	const socket = ".w.0123456789abcdef"

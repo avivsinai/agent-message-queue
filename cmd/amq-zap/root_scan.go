@@ -20,6 +20,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/displayid"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
@@ -43,8 +44,13 @@ func unsettled(name string) error {
 func unknown(rel string) error {
 	return fmt.Errorf("UNSUPPORTED_STATE: %q: AMQ does not know this path; if another tool or a person made it, move it out of the queue folder and run the command again", rel)
 }
-func wakePresent(rel, seat string) error {
-	return unsettled(rel + " (wake state is present; run amq wake check --me " + seat + " --json, then retire it)")
+func wakePresent(rel string) error {
+	return unsettled(rel + " (the wake of this seat is running or did not end cleanly; close the seat; if its wake crashed, run amq doctor --fix-wake-locks in the project folder)")
+}
+
+// queueOption names the queue that holds rel for a command of the user.
+func queueOption(b *fsq.DeliveryRoot, rel, name string) string {
+	return " --root " + hookfile.ShellQuote(filepath.Join(b.Base(), strings.TrimSuffix(rel, name)))
 }
 
 // localName removes the session directory from a path below the base root.
@@ -69,7 +75,11 @@ func unknownExtension(rel string) error {
 	switch {
 	case layer == "remote":
 		return fmt.Errorf("UNSUPPORTED_STATE: %q: AMQ Remote state belongs to this host and no command clears it; a project with AMQ Remote state cannot move yet", rel)
-	case root, layer == "acp-host", layer == "instructions", layer == "pi-bridge":
+	case root:
+		if slices.Contains([]string{"actiongate", "amq-team", "board", "chat-watch", "dispatch", "instructions", "permlearn", "teams", "thread-turn-cache"}, layer) {
+			return nil
+		}
+	case slices.Contains([]string{"acp-host", "claude-adoption", "instructions", "pi-bridge"}, layer):
 		return nil
 	}
 	return unknown(rel)
@@ -103,7 +113,7 @@ func walkSlot(dir *fsq.DeliveryRoot, prefix string, visit func(string, bool) err
 			// Without that lock the socket is a remnant of a stopped wake.
 			if p := strings.Split(localName(rel), "/"); len(p) == 3 && p[0] == "agents" {
 				if !withoutWakeLock(dir, ".") {
-					return wakePresent(rel, p[1])
+					return wakePresent(rel)
 				}
 				continue
 			}
@@ -340,7 +350,7 @@ func queueDir(rel, name string, mail map[string]bool) error {
 	switch fsq.MailboxLeaf(strings.Join(p[2:], "/")) {
 	case "inbox", "outbox", "dlq", fsq.MailboxInboxTmp, fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent, fsq.MailboxDLQNew, fsq.MailboxDLQCur, fsq.MailboxDLQTmp, "acks", fsq.MailboxAckReceived, fsq.MailboxAckSent:
 		mail[p[1]] = true
-	case fsq.MailboxFollowUps, fsq.MailboxReceipts, fsq.MailboxReceiptsPending, fsq.MailboxDLQLocks, "remote-files", "extensions", "extensions/acp-host", "extensions/pi-bridge", "extensions/instructions":
+	case fsq.MailboxFollowUps, fsq.MailboxReceipts, fsq.MailboxReceiptsPending, fsq.MailboxDLQLocks, "remote-files", wakelock.DialogFileName, "extensions", "extensions/acp-host", "extensions/pi-bridge", "extensions/instructions":
 	default:
 		if len(p) == 3 && !strings.HasPrefix(p[2], ".wake") {
 			return unknown(rel)
@@ -502,9 +512,12 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 		}
 		return true, nil
 	case ".wake.lock":
-		return true, wakePresent(rel, p[1])
+		return true, wakePresent(rel)
 	case ".wake.prepared":
-		return true, unsettled(rel + " (wake preparation is present; run amq wake check --me " + p[1] + " --json, then retire it)")
+		// This file without a lock does not prove that its wake ended. A new
+		// wake removes the lock of a wake that it cannot verify and does not
+		// stop it; that wake runs on until its next doorbell.
+		return true, unsettled(rel + " (the wake of this seat is running or did not end cleanly; close the seat; if its wake crashed, run amq doctor --fix-wake-locks in the project folder, open the seat again and exit it)")
 	case ".rules-change.lock", ".wake.lifecycle.lock", ".wake.dialog.lock", ".wake.log", ".wake.repair.log", ".presence.lock", "follow-ups/.lock", "receipts/" + fsq.NotificationJournal + ".lock":
 		return true, nil
 	case fsq.OwnerEvidenceCaptureLock, fsq.OwnerEvidenceCleanupLock, fsq.StandingOrderNoticeDeliveryLock:
@@ -569,9 +582,27 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 	if hostStateTemp(leaf) {
 		return true, nil
 	}
-	if _, ok := wakelock.ParseQuarantineName(wakelock.RestartFileName, leaf); ok {
-		// Evidence of a refused restart of one wake on this host.
-		return true, nil
+	for _, source := range []string{wakelock.RestartFileName, wakelock.TargetFileName} {
+		if _, ok := wakelock.ParseQuarantineName(source, leaf); ok {
+			// Evidence of a wake file of this host that a later wake set aside.
+			return true, nil
+		}
+	}
+	if _, ok := wakelock.ParseQuarantineName(wakelock.FileName, leaf); ok {
+		return true, unsettled(rel + " (a damaged wake lock was set aside, which does not prove that its wake ended; make sure that no amq wake process runs for this seat, then run amq cleanup --wake-quarantine-older-than 1s" + queueOption(b, rel, name) + ")")
+	}
+	if entry, ok := strings.CutPrefix(leaf, wakelock.DialogFileName+"/"); leaf == wakelock.DialogFileName || ok && (entry == wakelock.DialogSingleEntry || wakelock.IsDialogEntryName(entry)) {
+		// A dialog of one harness process on this host.
+		data, err := readRecord(b, rel)
+		if err != nil {
+			return true, err
+		}
+		if wakelock.ValidDialogRecord(data) {
+			return true, nil
+		}
+	}
+	if leaf == wakelock.DialogFileName || strings.HasPrefix(leaf, wakelock.DialogFileName+"/") {
+		return true, unsettled(rel + " (no AMQ release writes this form of a dialog record; close the seat, then run amq wake dialog --me " + p[1] + queueOption(b, rel, name) + " close < /dev/null)")
 	}
 	if len(p) == 5 && p[2] == "dlq" && p[3] == "locks" && strings.HasSuffix(p[4], ".md.lock") && fsq.ValidateMessageFilename(strings.TrimSuffix(p[4], ".lock")) == nil {
 		return true, nil
@@ -649,7 +680,7 @@ func hostStateTemp(leaf string) bool {
 		}
 	}
 	// The wake appends its process id and a 12-byte nonce.
-	for _, name := range []string{".held-hook.json", ".presence.json"} {
+	for _, name := range []string{".held-hook.json", ".presence.json", wakelock.DialogFileName, wakelock.DialogFileName + ".entry", wakelock.DialogFileName + "/" + wakelock.DialogFileName + ".entry"} {
 		if suffix, ok := strings.CutPrefix(leaf, name+".tmp."); ok {
 			pid, nonce, _ := strings.Cut(suffix, ".")
 			return digits(pid) && len(nonce) == 24 && strings.Trim(nonce, "0123456789abcdef") == ""

@@ -15,6 +15,13 @@ import (
 const (
 	// RestartFileName is the restart request of a running wake.
 	RestartFileName = ".wake.restart"
+	// TargetFileName names the terminal or injector that a wake writes to.
+	TargetFileName = ".wake.target"
+	// DialogFileName holds the open harness dialogs of a seat. It is one record,
+	// or a directory with one record for each dialog.
+	DialogFileName = ".wake.dialog"
+	// DialogSingleEntry is the entry that keeps a single record in the directory.
+	DialogSingleEntry = "legacy.json"
 	// QuarantineTimestampLayout dates a wake file that was set aside.
 	QuarantineTimestampLayout = "20060102T150405.000000000Z"
 	// ControlSocketPrefix starts the name of a wake's control socket. Sixteen
@@ -66,4 +73,21 @@ func ParseQuarantineName(source, name string) (time.Time, bool) {
 func IsControlSocketName(name string) bool {
 	id, ok := strings.CutPrefix(name, ControlSocketPrefix)
 	return ok && len(id) == 16 && strings.Trim(id, "0123456789abcdef") == ""
+}
+
+// IsDialogEntryName reports the exact name form of the entry that a Claude Code
+// dialog writes: 32 lowercase hexadecimal digits and ".json".
+func IsDialogEntryName(name string) bool {
+	key, ok := strings.CutSuffix(name, ".json")
+	return ok && len(key) == 32 && strings.Trim(key, "0123456789abcdef") == ""
+}
+
+// ValidDialogRecord reports a complete dialog record. Every writer sets the
+// schema and the opening time; the other fields differ by harness and release.
+func ValidDialogRecord(data []byte) bool {
+	var record struct {
+		Schema   int       `json:"schema"`
+		OpenedAt time.Time `json:"opened_at"`
+	}
+	return json.Unmarshal(data, &record) == nil && record.Schema == 1 && !record.OpenedAt.IsZero()
 }
