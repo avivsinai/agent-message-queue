@@ -1,4 +1,4 @@
-package mirror
+package sessionlog
 
 import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"

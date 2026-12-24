@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -125,11 +126,25 @@ func modelReplacementRequest(id string, record OwnerActionRecord) (CoderModelReq
 		if !record.Terminal || record.Result.Reason == "" {
 			return CoderModelRequest{}, true, errors.New("invalid model replacement refusal")
 		}
-		request.State, request.Reason = "refused", record.Result.Reason
+		request.State, request.Reason, request.askedTrustDigest = "refused", record.Result.Reason, replacement.AskedTrustDigest
 	default:
 		return CoderModelRequest{}, true, errors.New("unknown model replacement state")
 	}
 	return request, true, nil
+}
+
+// AskedModelTrust reports whether a refused replacement of the same seat and
+// model asked the owner to confirm this digest. A confirmation of another seat,
+// session, model or digest never reaches the launch command.
+func (s Store) AskedModelTrust(q AnswerRequest) (bool, error) {
+	digest := ConfirmedModelTrustDigest(q)
+	requests, err := s.readModelChanges()
+	if err != nil || digest == "" {
+		return false, err
+	}
+	return slices.ContainsFunc(requests, func(request CoderModelRequest) bool {
+		return request.Session == q.Session && request.Handle == q.Handle && request.Model == q.Model && request.askedTrustDigest == digest
+	}), nil
 }
 
 func ownerThreadCheck(base, session, threadID string) string {

@@ -4,6 +4,8 @@ package cli
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -17,10 +19,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
-// Regression (codex-lead review of 1ea75e8f): `amq launch seat replace --json` on a
-// terminal must not emit an interactive trust prompt to stdout; it must fail closed
-// with a single valid JSON document reporting untrusted_config_digest.
-func TestLaunchSeatReplaceJSONDoesNotPromptOnTerminal(t *testing.T) {
+// exitedClaudeSeatFixture gives session demo one bound tmux seat whose program
+// has exited, so a replacement reaches its trust check without a live terminal.
+func exitedClaudeSeatFixture(t *testing.T) string {
+	t.Helper()
 	project, _ := launchCLIFixture(t, "demo")
 	bin := t.TempDir()
 	claudeBin := filepath.Join(bin, "claude")
@@ -142,6 +144,14 @@ func TestLaunchSeatReplaceJSONDoesNotPromptOnTerminal(t *testing.T) {
 	if err := lease.Release(); err != nil {
 		t.Fatal(err)
 	}
+	return project
+}
+
+// Regression (codex-lead review of 1ea75e8f): `amq launch seat replace --json` on a
+// terminal must not emit an interactive trust prompt to stdout; it must fail closed
+// with a single valid JSON document reporting untrusted_config_digest.
+func TestLaunchSeatReplaceJSONDoesNotPromptOnTerminal(t *testing.T) {
+	exitedClaudeSeatFixture(t)
 
 	jsonOut, _, err := captureEnvOutput(t, func() error {
 		return runLaunch([]string{"seat", "replace", "--session", "demo", "--handle", "claude", "--json"})
@@ -149,7 +159,7 @@ func TestLaunchSeatReplaceJSONDoesNotPromptOnTerminal(t *testing.T) {
 	if GetExitCode(err) != ExitActionRequired {
 		t.Fatalf("exit=%d err=%v out=%q, want ExitActionRequired", GetExitCode(err), err, jsonOut)
 	}
-	if strings.Contains(jsonOut, "Launch plan") {
+	if strings.Contains(jsonOut, "Trust this declaration") {
 		t.Fatalf("--json wrote interactive trust prompt to stdout: %q", jsonOut)
 	}
 	var payload launch.SeatReplaceResult
@@ -158,6 +168,69 @@ func TestLaunchSeatReplaceJSONDoesNotPromptOnTerminal(t *testing.T) {
 	}
 	if payload.Reason != "untrusted_config_digest" || payload.ExitCode != ExitActionRequired || !payload.ActionRequired {
 		t.Fatalf("unexpected JSON payload = %+v", payload)
+	}
+}
+
+// The JSON confirmation is bound to one declaration: the owner reads trust_plan,
+// and a declaration that changed after that read refuses again.
+func TestLaunchSeatReplaceTrustDigestConfirmsOnlyTheReadDeclaration(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false) // The owner terminal has no seat pin.
+	project := exitedClaudeSeatFixture(t)
+	declare := func(prompt string) {
+		t.Helper()
+		named, input := true, func(text string) *launch.InitialInputRequest {
+			sum := sha256.Sum256([]byte(text))
+			return &launch.InitialInputRequest{Kind: launch.InitialInputArgument, Value: text, SHA256: "sha256:" + hex.EncodeToString(sum[:])}
+		}
+		data, err := launch.MarshalProjectConfig(launch.ProjectConfig{Schema: launch.ProjectConfigSchema, DefaultSession: "demo", Named: &named,
+			Layout: launch.LayoutIntent{Type: launch.LayoutColumns},
+			Agents: []launch.ProjectAgentConfig{{Handle: "claude", Adapter: "claude", Command: []string{"claude"}, Named: &named, ResumePolicy: launch.ResumeEnabled,
+				InitialInput: input(prompt), ResumeInput: input("Read the inbox, then continue.")}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(project, setupConfigPath), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replace := func(extra ...string) launch.SeatReplaceResult {
+		t.Helper()
+		out, _, _ := captureEnvOutput(t, func() error {
+			return runLaunch(append([]string{"seat", "replace", "--session", "demo", "--handle", "claude", "--json"}, extra...))
+		})
+		var result launch.SeatReplaceResult
+		if err := json.Unmarshal([]byte(out), &result); err != nil {
+			t.Fatalf("replacement output: %v: %q", err, out)
+		}
+		return result
+	}
+
+	declare("Build the <first> task.")
+	first := replace()
+	for _, want := range []string{"claude: initial_input (argument)\n    | Build the <first> task.\n",
+		"claude: resume_input (argument)\n    | Read the inbox, then continue.\n", "Launch plan (" + first.TrustDigest + "):\n"} {
+		if first.Reason != "untrusted_config_digest" || !strings.Contains(first.TrustPlan, want) {
+			t.Fatalf("refusal %s lacks %q in trust_plan:\n%s", first.Reason, want, first.TrustPlan)
+		}
+	}
+
+	declare("Build the second task.")
+	stale := replace("--trust-digest", first.TrustDigest)
+	if stale.Reason != "untrusted_config_digest" || stale.TrustDigest == first.TrustDigest || !strings.Contains(stale.TrustPlan, "Build the second task.") {
+		t.Fatalf("digest of an earlier declaration = %+v", stale)
+	}
+
+	t.Run("agent session", func(t *testing.T) {
+		t.Setenv("CLAUDE_CODE_SESSION_ID", "agent-session")
+		if refused := replace("--trust-digest", stale.TrustDigest); refused.Reason != "context_mismatch" {
+			t.Fatalf("agent session confirmed trust: %+v", refused)
+		}
+	})
+
+	// The fixture terminal cannot start a seat, so a confirmed replacement
+	// passes the trust check and stops at the terminal.
+	if confirmed := replace("--trust-digest", stale.TrustDigest); confirmed.Reason == "untrusted_config_digest" || confirmed.SeatGeneration == "" {
+		t.Fatalf("confirmed digest = %+v", confirmed)
 	}
 }
 
