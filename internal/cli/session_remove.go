@@ -16,11 +16,16 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 const sessionRemoveSchema = "amq/session-remove/v1"
+
+// Archive crash-point seams are nil-equivalent no-ops outside tests.
+var beforeSessionRemoveArchive = func() {}
+var afterSessionRemoveRename = func() {}
 
 type sessionRemoveSeat struct {
 	Handle    string `json:"handle"`
@@ -29,18 +34,21 @@ type sessionRemoveSeat struct {
 }
 
 type sessionRemoveResult struct {
-	Schema      string                  `json:"schema"`
-	Session     string                  `json:"session"`
-	Outcome     string                  `json:"outcome"`
-	Reason      string                  `json:"reason,omitempty"`
-	DryRun      bool                    `json:"dry_run"`
-	Seats       []sessionRemoveSeat     `json:"seats"`
-	Withdrawals []threadSettleEntryJSON `json:"withdrawals"`
-	ArchivePath string                  `json:"archive_path,omitempty"`
-	TeamRecord  string                  `json:"team_record"`
-	ExitCode    int                     `json:"exit_code"`
-	Remedy      string                  `json:"remedy,omitempty"`
-	archived    bool
+	Schema           string                  `json:"schema"`
+	Session          string                  `json:"session"`
+	Outcome          string                  `json:"outcome"`
+	Reason           string                  `json:"reason,omitempty"`
+	DryRun           bool                    `json:"dry_run"`
+	Seats            []sessionRemoveSeat     `json:"seats"`
+	Withdrawals      []threadSettleEntryJSON `json:"withdrawals"`
+	ArchivePath      string                  `json:"archive_path,omitempty"`
+	TeamRecord       string                  `json:"team_record"`
+	UserUnread       int                     `json:"user_unread"`
+	LateUnread       int                     `json:"late_unread,omitempty"`
+	LateOpenRequests int                     `json:"late_open_requests,omitempty"`
+	ExitCode         int                     `json:"exit_code"`
+	Remedy           string                  `json:"remedy,omitempty"`
+	archived         bool
 }
 
 type sessionRemoveRefusal struct {
@@ -118,13 +126,15 @@ func runSessionRemove(args []string) error {
 	if common.JSON {
 		return writeJSON(os.Stdout, result)
 	}
-	stopped, exited := 0, 0
+	stopped, exited, noRecord := 0, 0, 0
 	for _, seat := range result.Seats {
 		switch seat.State {
 		case "stopped", "would_stop":
 			stopped++
 		case "already_exited":
 			exited++
+		case "no_record":
+			noRecord++
 		}
 	}
 	verb := "Removed"
@@ -135,8 +145,8 @@ func runSessionRemove(args []string) error {
 	for _, withdrawal := range result.Withdrawals {
 		requestCount += withdrawal.Count
 	}
-	return writeStdout("%s session %q: %d stopped, %d already exited; withdrew %d requests in %d groups; archive %s; team record %s.\n",
-		verb, name, stopped, exited, requestCount, len(result.Withdrawals), result.ArchivePath, result.TeamRecord)
+	return writeStdout("%s session %q: %d stopped, %d already exited, %d no record; withdrew %d requests in %d groups; user unread %d; archive %s; team record %s.\n",
+		verb, name, stopped, exited, noRecord, requestCount, len(result.Withdrawals), result.UserUnread, result.ArchivePath, result.TeamRecord)
 }
 
 func runSessionRemoveOperation(result *sessionRemoveResult, common *commonFlags, name string, wait time.Duration) error {
@@ -176,6 +186,10 @@ func runSessionRemoveOperation(result *sessionRemoveResult, common *commonFlags,
 	if err := sessionRemoveManagedLayoutGuard(child, name); err != nil {
 		return err
 	}
+	result.UserUnread, err = sessionRemoveUnread(child.Base(), reservedHumanHandle, name)
+	if err != nil {
+		return sessionRemoveRefuse(ExitActionRequired, "mailbox_unverified", "Read the user inbox before removal: %v", err)
+	}
 	declaration, err := team.ReadRecord(base, name)
 	if err == nil {
 		result.TeamRecord = declaration.State
@@ -196,7 +210,11 @@ func runSessionRemoveOperation(result *sessionRemoveResult, common *commonFlags,
 	if err != nil {
 		markSessionRemoveTargetRefused(targets, handle)
 		copySessionRemoveSeats(result, targets)
-		return sessionRemoveRefuse(ExitActionRequired, reason, "%v", err)
+		remedy := err.Error()
+		if strings.Contains(remedy, "no matching launch execution ticket") {
+			remedy = fmt.Sprintf("Seat %s is still running but has no matching launch execution ticket. Exit it in its terminal, then run amq session remove %s again.", handle, name)
+		}
+		return sessionRemoveRefuse(ExitActionRequired, reason, "%s", remedy)
 	}
 	if !result.DryRun {
 		ctx, cancel := context.WithTimeout(context.Background(), wait)
@@ -255,19 +273,33 @@ func runSessionRemoveOperation(result *sessionRemoveResult, common *commonFlags,
 	if err := child.Close(); err != nil {
 		return err
 	}
+	beforeSessionRemoveArchive()
 	if err := baseRoot.RenameNoReplace(name, archiveRel); err != nil {
 		return sessionRemoveRefuse(ExitActionRequired, "archive_failed", "Session %q was not archived: %v", name, err)
 	}
 	result.archived = true
 	result.Outcome = "archived"
+	afterSessionRemoveRename()
 	if err := baseRoot.SyncDirChain(filepath.Dir(archiveRel)); err != nil {
-		return sessionRemoveRefuse(ExitActionRequired, "archive_sync_failed", "Session %q is archived at %s, but directory sync failed: %v", name, result.ArchivePath, err)
+		remedy := fmt.Sprintf("Session %q is archived at %s, but directory sync failed: %v", name, result.ArchivePath, err)
+		if declaration.State == "open" && declaration.Origin == team.OriginDeclared {
+			remedy += fmt.Sprintf(" Close its declaration with: amq team close %s.", name)
+		}
+		return sessionRemoveRefuse(ExitActionRequired, "archive_sync_failed", "%s", remedy)
 	}
 	if declaration.State == "open" && declaration.Origin == team.OriginDeclared {
 		if _, err := team.CloseDeclaredRecord(base, name); err != nil {
 			return sessionRemoveRefuse(ExitActionRequired, "team_record_close_failed", "Session %q is archived at %s. Close its declaration with: amq team close %s (%v)", name, result.ArchivePath, name, err)
 		}
 		result.TeamRecord = "closed"
+	}
+	lateUnread, lateOpen, err := scanSessionRemoveArchive(result.ArchivePath, name, result.UserUnread)
+	if err != nil {
+		return sessionRemoveRefuse(ExitActionRequired, "archive_recheck_failed", "Session %q is archived at %s, but its final activity scan failed: %v", name, result.ArchivePath, err)
+	}
+	result.LateUnread, result.LateOpenRequests = lateUnread, lateOpen
+	if lateUnread != 0 || lateOpen != 0 {
+		return sessionRemoveRefuse(ExitActionRequired, "late_delivery", "Session %q is archived at %s with %d new unread messages and %d open requests. Inspect the archive and settle or route that activity manually.", name, result.ArchivePath, lateUnread, lateOpen)
 	}
 	result.Outcome = "removed"
 	return nil
@@ -373,7 +405,10 @@ func planSessionRemoveSeats(root, base, name string) ([]launch.LayoutCloseTarget
 		if unread != 0 {
 			return nil, nil, sessionRemoveRefuse(ExitActionRequired, "seat_unread_mail", "Seat %s has %d unread messages. Drain them as that seat, then run amq session remove %s again.", handle, unread, name)
 		}
-		target := launch.LayoutCloseTarget{Handle: handle, StopState: "already_exited", WakeState: "unknown", Outcome: "not_attempted"}
+		if sessionRemovePresenceLive(agent.Presence) {
+			return nil, nil, sessionRemoveRefuse(ExitActionRequired, "seat_live", "Seat %s has live presence (running or background activity). Exit it in its terminal, then run amq session remove %s again.", handle, name)
+		}
+		target := launch.LayoutCloseTarget{Handle: handle, StopState: "no_record", WakeState: "unknown", Outcome: "not_attempted"}
 		provider := ""
 		if agent.Registration.Identity != nil {
 			provider = agent.Registration.Identity.Harness
@@ -392,8 +427,11 @@ func planSessionRemoveSeats(root, base, name string) ([]launch.LayoutCloseTarget
 			return nil, nil, sessionRemoveRefuse(ExitActionRequired, "wake_unverified", "Seat %s: %v", handle, err)
 		}
 		if hasWakeHolder {
-			if hasHolder && (holder.PID != wakeHolder.PID || holder.ProcessStart != wakeHolder.ProcessStart || holder.BootID != wakeHolder.BootID) {
-				return nil, nil, sessionRemoveRefuse(ExitActionRequired, "seat_ownership_unverified", "Seat %s has different process identities in its exec record and wake.", handle)
+			if hasHolder {
+				if holder.PID != wakeHolder.PID || holder.ProcessStart != wakeHolder.ProcessStart || launch.CompareBootID(holder.BootID, wakeHolder.BootID) != launch.BootIDMatch {
+					return nil, nil, sessionRemoveRefuse(ExitActionRequired, "seat_ownership_unverified", "Seat %s has different process identities in its exec record and wake.", handle)
+				}
+				wakeHolder.PIDNamespace = holder.PIDNamespace
 			}
 			holder, hasHolder = wakeHolder, true
 		}
@@ -417,17 +455,60 @@ func planSessionRemoveSeats(root, base, name string) ([]launch.LayoutCloseTarget
 				return nil, nil, sessionRemoveRefuse(ExitActionRequired, "seat_ownership_unverified", "Seat %s process state is not verified (%s). Exit it in its terminal, then retry.", handle, why)
 			}
 			evidence[handle] = launch.SeatStopRuntime{Provider: provider, Holder: holder}
-		} else {
-			if wake.Exists && wake.Status == wakeLockValid && !wakeLockStaleFromProcessExamination(wake) {
-				return nil, nil, sessionRemoveRefuse(ExitActionRequired, "seat_ownership_unverified", "Seat %s has a live wake but no verified seat process. Stop it in its terminal, then retry.", handle)
-			}
-			if agent.Registration.Identity != nil {
-				return nil, nil, sessionRemoveRefuse(ExitActionRequired, "seat_exit_unproven", "Seat %s has no process record that proves it exited. Exit it in its terminal, then retry.", handle)
-			}
+		} else if wake.Exists && wake.Status == wakeLockValid && !wakeLockStaleFromProcessExamination(wake) {
+			return nil, nil, sessionRemoveRefuse(ExitActionRequired, "seat_ownership_unverified", "Seat %s has a live wake but no verified seat process. Stop it in its terminal, then retry.", handle)
 		}
 		targets = append(targets, target)
 	}
 	return targets, evidence, nil
+}
+
+func sessionRemovePresenceLive(p *presence.Presence) bool {
+	if p == nil {
+		return false
+	}
+	if p.Status == "running" || p.Status == "background" {
+		return true
+	}
+	return p.HookActivity != nil && (p.HookActivity.State == "running" || p.HookActivity.BackgroundActive)
+}
+
+func scanSessionRemoveArchive(root, name string, userUnreadBaseline int) (int, int, error) {
+	lateUnread := 0
+	for _, handle := range listSessionAgents(root) {
+		unread, err := sessionRemoveUnread(root, handle, name)
+		if err != nil {
+			return 0, 0, fmt.Errorf("read %s inbox: %w", handle, err)
+		}
+		if handle == reservedHumanHandle {
+			unread -= userUnreadBaseline
+			if unread < 0 {
+				unread = 0
+			}
+		}
+		lateUnread += unread
+	}
+	_, reduced, err := thread.ScanObligations([]thread.ScanRoot{{Session: name, Root: root}}, time.Time{}, func(path string, err error) error {
+		return fmt.Errorf("read request evidence %s: %w", path, err)
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	if len(reduced.Skipped)+len(reduced.Unresolved)+len(reduced.Ambiguous) != 0 {
+		return 0, 0, errors.New("archived request history is unreadable or ambiguous")
+	}
+	lateOpen := 0
+	for _, obligation := range reduced.Obligations {
+		if obligation.Open() {
+			lateOpen++
+		}
+	}
+	for _, routed := range reduced.OutboundOpeners {
+		if routed.Session == name {
+			lateOpen++
+		}
+	}
+	return lateUnread, lateOpen, nil
 }
 
 func sessionRemoveUnread(root, handle, name string) (int, error) {
@@ -486,6 +567,8 @@ func withdrawSessionRemoveRequests(result *sessionRemoveResult, root, name strin
 		}
 		var settled threadSettleResult
 		if err := runThreadSettleWithOptions(args, threadSettleOptions{scanAll: true, collect: &settled}); err != nil {
+			result.Withdrawals = append(result.Withdrawals, settled.Settled...)
+			result.Withdrawals = append(result.Withdrawals, settled.Failed...)
 			return sessionRemoveRefuse(ExitActionRequired, "withdrawal_failed", "Session %q was not archived. Withdraw requests owed to %s: %v", name, owner, err)
 		}
 		result.Withdrawals = append(result.Withdrawals, settled.Settled...)

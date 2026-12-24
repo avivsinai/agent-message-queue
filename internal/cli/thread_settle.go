@@ -37,6 +37,7 @@ type threadSettleResult struct {
 	OlderThanSeconds int64                   `json:"older_than_seconds"`
 	Settled          []threadSettleEntryJSON `json:"settled"`
 	Kept             int                     `json:"kept"`
+	Failed           []threadSettleEntryJSON `json:"-"`
 }
 
 type threadSettleEntryJSON struct {
@@ -393,6 +394,13 @@ func runThreadSettleWithOptions(args []string, options threadSettleOptions) erro
 		to := participantLabel(participant{Session: g.OwnerSession, Handle: g.OwnerHandle})
 		text := fmt.Sprintf("settled %d %s to %s in %s through %s (%q) as %%s",
 			len(g.Openers), pluralRequest(len(g.Openers)), to, anc.Opener.Thread, anc.Opener.ID, anc.Opener.Subject)
+		entry := threadSettleEntryJSON{
+			Thread:    g.Thread,
+			OwedBy:    &reportParticipant{Project: g.OwnerProject, Session: g.OwnerSession, Handle: g.OwnerHandle},
+			Through:   obligationJSON(anc, time.Now()),
+			Count:     len(g.Openers),
+			OpenerIDs: openerIDs,
+		}
 		if result.DryRun {
 			if !common.JSON {
 				if *allRequestersFlag {
@@ -403,14 +411,7 @@ func runThreadSettleWithOptions(args []string, options threadSettleOptions) erro
 					_ = writeStdout("would settle %d %s to %s in %s through %s (%q)\n", len(g.Openers), pluralRequest(len(g.Openers)), to, anc.Opener.Thread, anc.Opener.ID, anc.Opener.Subject)
 				}
 			}
-			result.Settled = append(result.Settled, threadSettleEntryJSON{
-				Thread:    g.Thread,
-				OwedBy:    &reportParticipant{Project: g.OwnerProject, Session: g.OwnerSession, Handle: g.OwnerHandle},
-				Through:   obligationJSON(anc, time.Now()),
-				Count:     len(g.Openers),
-				OpenerIDs: openerIDs,
-				MessageID: "",
-			})
+			result.Settled = append(result.Settled, entry)
 			continue
 		}
 		msgID := ""
@@ -455,20 +456,16 @@ func runThreadSettleWithOptions(args []string, options threadSettleOptions) erro
 		}
 
 		if err != nil {
+			result.Failed = append(result.Failed, entry)
 			_ = writeStderr("settle %s: %v\n", strings.TrimSuffix(text, " as %s"), err)
 			if firstErr == nil {
 				firstErr = err
 			}
 			continue
 		}
-		result.Settled = append(result.Settled, threadSettleEntryJSON{
-			Thread:    g.Thread,
-			OwedBy:    &reportParticipant{Project: g.OwnerProject, Session: g.OwnerSession, Handle: g.OwnerHandle},
-			Through:   obligationJSON(anc, time.Now()),
-			Count:     len(g.Openers),
-			OpenerIDs: openerIDs,
-			MessageID: msgID,
-		})
+		entry.MessageID = msgID
+		entry.Through = obligationJSON(anc, time.Now())
+		result.Settled = append(result.Settled, entry)
 		if !common.JSON {
 			if *allRequestersFlag {
 				for _, ob := range g.Openers {
