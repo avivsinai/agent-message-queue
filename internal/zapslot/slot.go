@@ -27,6 +27,8 @@ const SlotFilename = "slot.json"
 var (
 	ErrExists = errors.New("SLOT_EXISTS: environment is already registered on this host")
 	ErrMoved  = errors.New("SLOT_MOVED: registered root identity does not match")
+
+	errNotCanonical = errors.New("SLOT_INVALID: root, workspace and control must be existing canonical paths")
 )
 
 type Slot struct {
@@ -50,10 +52,17 @@ type indexEntry struct {
 }
 
 func validate(s Slot) error {
-	for _, path := range []string{s.Root, s.Workspace, s.Control} {
-		resolved, err := filepath.EvalSymlinks(path)
-		if err != nil || resolved != path {
-			return errors.New("SLOT_INVALID: root, workspace and control must be existing canonical paths")
+	if resolved, err := filepath.EvalSymlinks(s.Control); err != nil || resolved != s.Control {
+		return errNotCanonical
+	}
+	return validateNew(s)
+}
+
+// validateNew accepts a control folder that does not exist yet.
+func validateNew(s Slot) error {
+	for _, path := range []string{s.Root, s.Workspace} {
+		if resolved, err := filepath.EvalSymlinks(path); err != nil || resolved != path {
+			return errNotCanonical
 		}
 	}
 	if s.Version != 1 || fsq.ValidateHandle(s.Env) != nil || !filepath.IsAbs(s.Root) ||
@@ -190,16 +199,39 @@ func publishIndex(env, control string, retired bool) error {
 	return writeIndex(env, entry)
 }
 
+// resolveControl returns the canonical path of a control folder that can be
+// missing. It resolves the links of the part that exists and creates nothing.
+func resolveControl(path string) (string, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	parent := filepath.Dir(path)
+	if !errors.Is(err, os.ErrNotExist) || parent == path {
+		return resolved, err
+	}
+	parent, err = resolveControl(parent)
+	return filepath.Join(parent, filepath.Base(path)), err
+}
+
 // Add writes the slot before the binding commit and its index afterward,
 // under the environment and gate control locks. A queue that is already bound
-// keeps its durable identity, not the fresh CLI-generated incarnation.
+// keeps its durable identity, not the fresh CLI-generated incarnation. Add
+// creates a missing control folder only for a queue without a binding, so a
+// refusal does not leave an empty folder in the place of a lost one.
 func Add(s Slot) error {
-	if err := validate(s); err != nil {
+	control, err := resolveControl(s.Control)
+	if err != nil {
+		return err
+	}
+	s.Control = control
+	if err := validateNew(s); err != nil {
 		return err
 	}
 	return Lock(s.Env, func() error {
-		if _, err := readIndex(s.Env); err == nil {
-			return ErrExists
+		if entry, err := readIndex(s.Env); err == nil {
+			return nameTaken(s, entry)
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -236,6 +268,79 @@ func Add(s Slot) error {
 	})
 }
 
+// nameTaken refuses a name that the index holds. A queue with a binding keeps
+// the name of that binding, so another name is a step only without a binding.
+func nameTaken(s Slot, entry indexEntry) error {
+	base, err := zapgate.FamilyBase(s.Root)
+	if err != nil {
+		return err
+	}
+	marker, bound, err := zapgate.LoadMarker(base)
+	if err == nil && bound {
+		err = zapgate.VerifyBinding(base, marker)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrExists, err)
+	}
+	if bound {
+		return fmt.Errorf("%w: the queue %s has the name %s; %s", ErrExists, hookfile.ShellQuote(base), marker.Env, boundStep(s, marker))
+	}
+	if entry.Retired {
+		return fmt.Errorf("%w: a fork retired the name %s; choose another NAME", ErrExists, s.Env)
+	}
+	_, owner, free := nameHolder(s.Env, entry)
+	return fmt.Errorf("%w: the name %s belongs to %s; choose another NAME, or to free this one, %s", ErrExists, s.Env, owner, free)
+}
+
+// nameHolder describes the slot that holds env and the step that frees the
+// name. The slot is empty when its records cannot be loaded.
+func nameHolder(env string, entry indexEntry) (held Slot, owner, free string) {
+	free = "run amq-zap slot remove " + env
+	held, err := Load(env)
+	if err != nil {
+		return Slot{}, fmt.Sprintf("the control folder %s, whose slot cannot be loaded (%v)", hookfile.ShellQuote(entry.Control), err),
+			"put the files of that slot back, then " + free
+	}
+	root := hookfile.ShellQuote(held.Root)
+	if g, _, err := zapgate.Status(held.Root); err == nil && g.State != zapgate.StateOpen {
+		free = "open that queue (amq-zap status --root " + root + " shows its state), then " + free
+	}
+	return held, "the queue " + root, free
+}
+
+// boundStep names the step for a queue that has a binding. The binding stays
+// after Remove, so only its name and its control folder register the queue.
+func boundStep(s Slot, m zapgate.Marker) string {
+	s.Root, s.Env, s.Control = m.RootPath, m.Env, m.Control
+	control, add := hookfile.ShellQuote(m.Control), "run "+addCommand(s)
+	if _, err := os.Lstat(filepath.Join(m.Control, zapgate.GateName)); errors.Is(err, os.ErrNotExist) {
+		state := "is missing"
+		if _, err := os.Lstat(m.Control); err == nil {
+			state = "has no gate file"
+		}
+		return fmt.Sprintf("the control folder %s %s; put it back from a copy, then %s", control, state, add)
+	}
+	entry, err := readIndex(m.Env)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return add
+	case err != nil:
+		return fmt.Sprintf("the registration of that name cannot be read: %v", err)
+	case entry.Retired:
+		return "a fork of another queue retired that name, so this queue cannot be registered again on this host"
+	}
+	held, owner, free := nameHolder(m.Env, entry)
+	switch {
+	case held.Root == "" && entry.Control == m.Control:
+		return fmt.Sprintf("it is registered, but its slot cannot be loaded; put %s and the folders that it names back", hookfile.ShellQuote(filepath.Join(m.Control, SlotFilename)))
+	case held.Root != m.RootPath:
+		return fmt.Sprintf("that name now belongs to %s; to free it, %s; then %s", owner, free, add)
+	case held.Workspace == s.Workspace && held.PeerHostID == s.PeerHostID:
+		return fmt.Sprintf("it is registered with the control folder %s; nothing to do", control)
+	}
+	return fmt.Sprintf("it is registered with the workspace %s and the peer %s; to change them, %s, then %s", hookfile.ShellQuote(held.Workspace), held.PeerHostID, free, add)
+}
+
 // resumeRegistration registers a queue that keeps its binding: after an
 // interrupted Add, which left its slot record, or after Remove, which deleted
 // that record. The binding, the gate and the transaction history stay as they
@@ -246,16 +351,19 @@ func resumeRegistration(s Slot, bound error) error {
 		return fmt.Errorf("%w: "+format, append([]any{bound}, args...)...)
 	}
 	_, marker, err := zapgate.Status(s.Root)
+	if errors.Is(err, os.ErrNotExist) {
+		if m, present, markerErr := zapgate.LoadMarker(s.Root); markerErr == nil && present {
+			return refuse("%s", boundStep(s, m))
+		}
+	}
 	if err != nil {
 		return err
 	}
-	registered := s
-	registered.Env, registered.Control = marker.Env, marker.Control
-	if marker.Control != s.Control {
-		return refuse("the queue belongs to the control folder %s; run %s", hookfile.ShellQuote(marker.Control), addCommand(registered))
-	}
 	if marker.Env != s.Env {
-		return refuse("the queue has the name %s, not %s; run %s", marker.Env, s.Env, addCommand(registered))
+		return refuse("the queue has the name %s, not %s; %s", marker.Env, s.Env, boundStep(s, marker))
+	}
+	if marker.Control != s.Control {
+		return refuse("the queue belongs to the control folder %s; %s", hookfile.ShellQuote(marker.Control), boundStep(s, marker))
 	}
 	return lock.WithExclusiveFileLock(filepath.Join(s.Control, zapgate.ControlLockName), func() error {
 		g, current, err := zapgate.Status(s.Root)
@@ -277,6 +385,7 @@ func resumeRegistration(s Slot, bound error) error {
 				return fmt.Errorf("SLOT_INVALID: the slot record is missing and a transaction is in flight or its journal is unreadable: %w", err)
 			}
 			if history.LastPeer != "" && history.LastPeer != s.PeerHostID {
+				registered := s
 				registered.PeerHostID = history.LastPeer
 				return refuse("the queue moved with the host %s, not %s; run %s", history.LastPeer, s.PeerHostID, addCommand(registered))
 			}

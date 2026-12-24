@@ -65,6 +65,15 @@ func TestZapSlotLifecycle(t *testing.T) {
 	if listed := list(); listed == nil || len(listed) != 0 {
 		t.Fatalf("empty slot list = %#v, want non-nil empty slice", listed)
 	}
+	// Regression from the review of agent-message-queue-xn04: slot add made an
+	// empty folder in the place of a lost control folder.
+	mustOK(t, os.RemoveAll(filepath.Join(dir, "control")))
+	if code := run(args); code == 0 {
+		t.Fatal("slot add accepted a lost control folder")
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "control")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("slot add created the lost control folder: %v", err)
+	}
 }
 
 func TestZapSlotInterruptedPublicationRetriesThroughCLI(t *testing.T) {

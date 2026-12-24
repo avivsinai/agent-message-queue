@@ -20,12 +20,19 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 )
 
-func newSlot(t *testing.T) Slot {
+// tempDir is canonical: the temporary folder of macOS is behind a link.
+func tempDir(t *testing.T) string {
 	t.Helper()
-	base, err := filepath.EvalSymlinks(t.TempDir())
+	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	return dir
+}
+
+func newSlot(t *testing.T) Slot {
+	t.Helper()
+	base := tempDir(t)
 	root := filepath.Join(base, "root")
 	workspace := filepath.Join(base, "workspace")
 	for _, path := range []string{root, workspace, filepath.Join(base, "control")} {
@@ -53,7 +60,7 @@ func TestSlotLifecycle(t *testing.T) {
 		t.Fatalf("load: %+v, %v", got, err)
 	}
 	s.RootIdentity = "not-the-identity"
-	if err := Add(s); !errors.Is(err, ErrExists) {
+	if err := Add(s); !errors.Is(err, ErrExists) || !strings.HasSuffix(err.Error(), "; nothing to do") {
 		t.Fatalf("duplicate add: %v", err)
 	}
 	listed, err := List()
@@ -234,9 +241,21 @@ func TestSlotRemoveThenAdd(t *testing.T) {
 		change func(*testing.T, *Slot)
 		want   string // Empty: the queue registers again.
 	}{
-		{name: "same queue", change: func(t *testing.T, s *Slot) { s.Workspace = t.TempDir() }},
-		{name: "other control", change: func(t *testing.T, s *Slot) { s.Control = t.TempDir() }, want: "run amq-zap slot add project-a --root '"},
+		{name: "same queue", change: func(t *testing.T, s *Slot) { s.Workspace = tempDir(t) }},
+		{name: "other control", change: func(t *testing.T, s *Slot) { s.Control = tempDir(t) }, want: "run amq-zap slot add project-a --root '"},
 		{name: "other name", change: func(_ *testing.T, s *Slot) { s.Env = "project-b" }, want: "run amq-zap slot add project-a --root '"},
+		// Another name was no step here: the binding of this queue keeps its name.
+		{name: "name taken", change: func(t *testing.T, s *Slot) {
+			other := newSlot(t)
+			if err := Add(other); err != nil {
+				t.Fatal(err)
+			}
+		}, want: "; to free it, run amq-zap slot remove project-a; then run amq-zap slot add project-a --root '"},
+		{name: "lost control", change: func(t *testing.T, s *Slot) {
+			if err := os.RemoveAll(s.Control); err != nil {
+				t.Fatal(err)
+			}
+		}, want: "is missing; put it back from a copy, then run amq-zap slot add project-a --root '"},
 		{name: "other queue", change: func(t *testing.T, s *Slot) {
 			other := newSlot(t)
 			s.Root, s.RootIdentity = other.Root, other.RootIdentity
@@ -294,8 +313,8 @@ func TestSlotRemoveThenAdd(t *testing.T) {
 			}
 			again := s
 			again.Incarnation, again.Created = strings.Repeat("f", 32), s.Created.Add(time.Hour)
-			tc.change(t, &again)
 			before := observe()
+			tc.change(t, &again)
 			err := Add(again)
 			if tc.want != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.want) {
