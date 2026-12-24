@@ -157,8 +157,11 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	bin := buildPrivacyBoard(t.Context())
 	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) {
 		// Full Inbox question bodies do not expose a local project path or
-		// the path in a picture reference.
-		body := "Inspect " + f.projectDir + "/private/report.go\n[image: agents/asker/remote-files/evidence.png]"
+		// the path in a picture reference. The first sentence names no
+		// folder: a summary is that sentence cut at 120 runes, so a folder
+		// in it shows whole on a short temporary path and is cut away on a
+		// long one, and the sweep would differ by operating system.
+		body := privacyQuestionLead + "\nInspect " + f.projectDir + "/private/report.go\n[image: agents/asker/remote-files/evidence.png]"
 		f.run("send", "--root", filepath.Join(filepath.Dir(f.rootDir), "owner"), "--me", "asker", "--to", "user", "--kind", "question", "--body", body, "--thread", "privacy-question", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`)
 	})
 	f.env = f.store.LabelEnv(f.env)
@@ -532,22 +535,31 @@ var privacySenderText = map[string]bool{
 	"$.requests.undated[].message.body": true,
 }
 
+// privacyQuestionLead is the first sentence of the sweep's owner question.
+const privacyQuestionLead = "Read the report below."
+
 // expectRequestBodyAsSent checks that the JSON face keeps a request body's
-// bytes as its sender wrote them, project folder included.
+// bytes as its sender wrote them, project folder included, and that its
+// summary starts with the first sentence on every operating system.
 func expectRequestBodyAsSent(t *testing.T, sweep privacySweep, out []byte) {
 	t.Helper()
+	type request struct {
+		Summary string
+		Message struct{ Body string }
+	}
 	var document struct {
-		Requests struct {
-			Recent, Older, Undated []struct{ Message struct{ Body string } }
-		}
+		Requests struct{ Recent, Older, Undated []request }
 	}
 	if err := json.Unmarshal(out, &document); err != nil {
 		t.Fatal(err)
 	}
-	want := "Inspect " + sweep.dir + "/private/report.go"
-	for _, requests := range [][]struct{ Message struct{ Body string } }{document.Requests.Recent, document.Requests.Older, document.Requests.Undated} {
+	want := privacyQuestionLead + "\nInspect " + sweep.dir + "/private/report.go"
+	for _, requests := range [][]request{document.Requests.Recent, document.Requests.Older, document.Requests.Undated} {
 		for _, request := range requests {
 			if strings.HasPrefix(request.Message.Body, want) {
+				if !strings.HasPrefix(request.Summary, privacyQuestionLead) {
+					t.Errorf("question summary = %q, want it to start with %q", request.Summary, privacyQuestionLead)
+				}
 				return
 			}
 		}
