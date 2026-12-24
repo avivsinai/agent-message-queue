@@ -23,6 +23,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/mirror"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
+	"github.com/avivsinai/agent-message-queue/internal/remote/sessionlog"
 	remoteturn "github.com/avivsinai/agent-message-queue/internal/remote/turn"
 
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
@@ -172,7 +173,7 @@ func TestCodexCarrierRecordsTheClientUserMessageID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sent := codex.ClientUserMessageID(key.CreatorHost, key.TargetID, key.RequestID); !mirror.CarriedIn(dir)(mirror.CodexCarriedID(sent)) {
+	if sent := codex.ClientUserMessageID(key.CreatorHost, key.TargetID, key.RequestID); !mirror.CarriedIn(dir)(sessionlog.CodexCarriedID(sent)) {
 		t.Fatalf("no carrier record for clientUserMessageId %q", sent)
 	}
 }

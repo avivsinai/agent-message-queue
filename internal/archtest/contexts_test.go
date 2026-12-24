@@ -66,7 +66,7 @@ var boundedContexts = []boundedContext{
 			internal/claudepeer internal/remote/binding internal/remote/buzzevent
 			internal/remote/claude internal/remote/codex internal/remote/dialog
 			internal/remote/mailboxsetup internal/remote/mailprompt internal/remote/manifest
-			internal/remote/pi internal/remote/turn`,
+			internal/remote/pi internal/remote/sessionlog internal/remote/turn`,
 		private: `
 			internal/relay internal/relayurl internal/remote/activity internal/remote/amqio
 			internal/remote/bodykey internal/remote/buzzdirect internal/remote/buzzio
@@ -144,7 +144,6 @@ type importEdge struct{ from, to string }
 // the border is right. Each one names what would remove it.
 var contextExceptions = map[importEdge]string{
 	{"internal/launch", "internal/zaptx"}:                  "launch asks whether a transfer still owns the root; the pause gate should answer that",
-	{"internal/launch/adoption", "internal/remote/mirror"}: "adoption needs only the fold that finds the last finished turn of a transcript",
 }
 
 // TestContextsImportOnlyPublishedPackages keeps each package below the entry

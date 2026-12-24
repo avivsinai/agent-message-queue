@@ -9,7 +9,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	remoteclaude "github.com/avivsinai/agent-message-queue/internal/remote/claude"
-	"github.com/avivsinai/agent-message-queue/internal/remote/mirror"
+	"github.com/avivsinai/agent-message-queue/internal/remote/sessionlog"
 )
 
 const (
@@ -24,7 +24,7 @@ func verifyClaudeCompletion(ctx context.Context, transcript, transcriptIdentity,
 		}
 	}
 	var latestCwd string
-	err := foldMetadataTail(ctx, transcript, transcriptIdentity, func(state mirror.State, raw string) (mirror.State, error) {
+	err := foldMetadataTail(ctx, transcript, transcriptIdentity, func(state sessionlog.State, raw string) (sessionlog.State, error) {
 		line, ok := remoteclaude.ParseTranscriptLine(raw)
 		if !ok {
 			return state, refuse(launch.NativeAdoptionSourceUnreadable, errors.New("invalid Claude transcript metadata"))
@@ -35,7 +35,7 @@ func verifyClaudeCompletion(ctx context.Context, transcript, transcriptIdentity,
 		if line.Cwd != "" {
 			latestCwd = line.Cwd
 		}
-		next, _ := mirror.Fold(state, line, nil)
+		next, _ := sessionlog.Fold(state, line, nil)
 		return next, nil
 	})
 	if err != nil {
@@ -63,7 +63,7 @@ func matchWorkingDirectory(actual string, request launch.NativeConversationInspe
 // foldMetadataTail folds bounded tail windows through one fold function. It
 // never expands a successful match with older history: the latest effective
 // turn must be the one that proved completion.
-func foldMetadataTail(ctx context.Context, path, expectedIdentity string, fold func(mirror.State, string) (mirror.State, error)) error {
+func foldMetadataTail(ctx context.Context, path, expectedIdentity string, fold func(sessionlog.State, string) (sessionlog.State, error)) error {
 	file, info, err := fsq.OpenRegularNoFollowBounded(path, 0)
 	if err != nil {
 		return refuse(launch.NativeAdoptionSourceUnreadable, err)
@@ -90,7 +90,7 @@ func foldMetadataTail(ctx context.Context, path, expectedIdentity string, fold f
 		if start < 0 {
 			start = 0
 		}
-		var state mirror.State
+		var state sessionlog.State
 		seenOpen := false
 		offset := start
 		for offset < size {
@@ -123,7 +123,7 @@ func foldMetadataTail(ctx context.Context, path, expectedIdentity string, fold f
 		if state.Open != nil {
 			return refuse(launch.NativeAdoptionSourceIncomplete, errors.New("the source has an open final turn"))
 		}
-		if state.Last != nil && state.Last.End == mirror.EndDone && seenOpen {
+		if state.Last != nil && state.Last.End == sessionlog.EndDone && seenOpen {
 			// A small-file read can finish before another writer appends a line.
 			// Revalidate the source identity at that EOF before accepting the fold.
 			chunk, err := remoteclaude.ReadTranscript(path, size, false)
@@ -132,7 +132,7 @@ func foldMetadataTail(ctx context.Context, path, expectedIdentity string, fold f
 			}
 			return nil
 		}
-		if state.Last != nil && state.Last.End != mirror.EndDone {
+		if state.Last != nil && state.Last.End != sessionlog.EndDone {
 			return refuse(launch.NativeAdoptionSourceIncomplete, errors.New("the source's latest effective turn did not complete"))
 		}
 		if start == 0 {
