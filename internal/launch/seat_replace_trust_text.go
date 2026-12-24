@@ -89,13 +89,25 @@ func trustDeclarationLines(cfg ProjectConfig, amqPath string) []string {
 	return lines
 }
 
-// visibleTrustText writes characters that a terminal or page would hide, or
-// use to reorder the line, as their code point.
+// blankTrustRunes are printable characters that have no visible glyph and that
+// Unicode does not mark as ignorable.
+const blankTrustRunes = "\u2800\ufffc\U00013441\U00013442\U00016fe4\U0001d159"
+
+// hiddenTrustRune reports a character that a terminal or page would hide, or
+// use to reorder the line. IsPrint alone accepts variation selectors, fillers
+// and blank symbols, which can carry text that the reader does not see.
+func hiddenTrustRune(r rune) bool {
+	return !unicode.IsPrint(r) ||
+		unicode.In(r, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) ||
+		strings.ContainsRune(blankTrustRunes, r)
+}
+
+// visibleTrustText writes hidden characters as their code point.
 func visibleTrustText(text string) string {
 	var visible strings.Builder
 	for _, r := range text {
 		switch {
-		case r == '\n' || r == '\t' || unicode.IsPrint(r):
+		case r == '\n' || r == '\t' || !hiddenTrustRune(r):
 			visible.WriteRune(r)
 		case r > 0xffff:
 			fmt.Fprintf(&visible, `\U%08x`, r)
