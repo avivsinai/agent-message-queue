@@ -11,8 +11,8 @@ import (
 	"time"
 )
 
-// Field failure on 24 December 2026: two chats started at the same moment and
-// one "amq-remote pi bridge-path" failed with "file exists" on the other's
+// Bead agent-message-queue-gooi: two chats started at the same moment and one
+// "amq-remote pi bridge-path" failed with "file exists" on the other's
 // staging file, because the name held only the clock. The bubble's clock
 // stands still, so the other writer's file and each write share one instant.
 func TestAtomicWritersAtTheSameInstantDoNotCollide(t *testing.T) {
