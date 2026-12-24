@@ -102,7 +102,10 @@ type wakePiBridgeLiveness struct {
 	Surface        string
 	Doorbell       bool
 	BridgeRevision int
-	OpenPrompts    int
+	// UrgentSteer is the lowest urgent-steer record revision the bridge serves,
+	// or 0 when the bridge may not put a line into a running turn.
+	UrgentSteer int
+	OpenPrompts int
 	// FreshLiveProcess reports a fresh live pi-bridge heartbeat on any surface
 	// (including non-TUI rpc/print/json) for advisory-only doctor diagnosis;
 	// wake delivery continues to gate strictly on State == piBridgeLivenessLive.
@@ -517,6 +520,7 @@ func inspectWakePiBridgeLiveness(root string, me string, now time.Time) wakePiBr
 		Surface           string          `json:"surface"`
 		Doorbell          bool            `json:"doorbell"`
 		BridgeRevision    int             `json:"bridge_revision"`
+		UrgentSteer       int             `json:"urgent_steer"`
 		OpenPrompts       int             `json:"open_prompts"`
 		Upgrade           json.RawMessage `json:"upgrade"`
 		QueuedDoorbell    *struct {
@@ -534,6 +538,7 @@ func inspectWakePiBridgeLiveness(root string, me string, now time.Time) wakePiBr
 		Surface:          rec.Surface,
 		Doorbell:         rec.Doorbell,
 		BridgeRevision:   rec.BridgeRevision,
+		UrgentSteer:      rec.UrgentSteer,
 		OpenPrompts:      rec.OpenPrompts,
 		FreshLiveProcess: rec.Protocol == wakePiBridgeProtocol && rec.Live && rec.PID > 0 && rec.SessionGeneration != "" && age <= wakePiBridgeHeartbeatMaxAge,
 		Age:              age,

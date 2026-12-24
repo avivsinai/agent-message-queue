@@ -773,15 +773,17 @@ The adapter's epoch rules:
 ## Bridge revision 10: urgent wake steering
 
 The wake handles unread urgent headers separately from ordinary `amq-remote`
-requests. After its presented doorbell is claimed and the same attempt has
-positive `queued_doorbell` evidence, it creates
+requests. After its presented doorbell is claimed, the same attempt has
+positive `queued_doorbell` evidence, and the live record advertises
+`urgent_steer` at revision 10 or higher, it creates
 `urgent-steer/<generation>/<cohort>.json`. `cohort` hashes only the sorted
 urgent message IDs. The request has `protocol`, `op: "urgent_steer"`,
 `generation`, `doorbell_attempt`, `message_ids`, `created_at`, `held_reason`,
 and `bridge_revision: 10`. It contains no message body. A request and its
-result belong to one generation. A revision below 10 keeps the existing
-busy-doorbell behavior and the wake logs `urgent steer unavailable: bridge
-revision N` once.
+result belong to one generation. The advertisement decides, not the seat's
+harness name, because a host application runs under its own name. A revision
+below 10 keeps the existing busy-doorbell behavior and the wake logs
+`urgent steer unavailable: bridge revision N` once.
 
 The reference bridge advertises `urgent_steer: 10` in `bridge.liveness` when
 it may put its own lines into a running turn: always as the plain extension,
