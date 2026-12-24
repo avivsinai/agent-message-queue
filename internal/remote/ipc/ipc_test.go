@@ -12,6 +12,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
 	"github.com/avivsinai/agent-message-queue/internal/remote/fake"
+	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
 )
@@ -69,7 +70,7 @@ func TestOldServeDoesNotRemoveReplacementSocket(t *testing.T) {
 	if err := <-oldDone; err != nil {
 		t.Fatalf("old Serve: %v", err)
 	}
-	conn, err := net.Dial("unix", SocketPath(dir))
+	conn, err := net.Dial("unix", manifest.EndpointSocketPath(dir))
 	if err != nil {
 		t.Fatalf("replacement socket after old Serve returned: %v", err)
 	}

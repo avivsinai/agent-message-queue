@@ -144,7 +144,6 @@ type importEdge struct{ from, to string }
 // the border is right. Each one names what would remove it.
 var contextExceptions = map[importEdge]string{
 	{"internal/launch", "internal/zaptx"}:                  "launch asks whether a transfer still owns the root; the pause gate should answer that",
-	{"internal/zapprocess", "internal/remote/ipc"}:         "the writer check needs only the endpoint's socket path",
 	{"internal/launch/adoption", "internal/remote/mirror"}: "adoption needs only the fold that finds the last finished turn of a transcript",
 }
 

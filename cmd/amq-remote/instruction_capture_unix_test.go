@@ -21,6 +21,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
+	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
 	"github.com/avivsinai/agent-message-queue/internal/remote/registry"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
 	"github.com/avivsinai/agent-message-queue/internal/testenv"
@@ -314,7 +315,7 @@ func TestPromptCaptureEndpointReplacementGetsNoContent(t *testing.T) {
 	fixture := newVerifiedPromptFixture(t)
 	session, full := fixture.openCaptureConsent(t, "endpoint-replacement-content", "content after endpoint replacement")
 	fixture.stopServe()
-	socket := ipc.SocketPath(fixture.stateDir)
+	socket := manifest.EndpointSocketPath(fixture.stateDir)
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		_, err := os.Stat(socket)
