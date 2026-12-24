@@ -268,13 +268,15 @@ func TestPullPreparedFailureAllowsAbort(t *testing.T) {
 }
 
 // Every failed preparation reached the sender as "prepared transaction does
-// not match hello", so nobody there could see that the parked copy was refused
+// not match hello", so nobody there could see that the parked copy was refused.
+// A refused pull kept its cause on the source in the same way
 // (agent-message-queue-bfgy).
 func TestPreparationRefusalNamesItsCauseToTheSender(t *testing.T) {
 	const parked = "PARKED_DIVERGED: parked worktree /home/ann/My Work/app differs from the previous seal: PLAN_MISMATCH: worktree content differs at /home/ann/My Work/app"
 	for _, tc := range []struct {
 		name            string
 		offer, prepared error
+		pull            error
 		tx, want        string
 	}{
 		{name: "coded cause without its path", prepared: errors.New(parked), want: "PARKED_DIVERGED: parked worktree [path on the receiver]: PLAN_MISMATCH: worktree content differs at [path on the receiver]"},
@@ -283,6 +285,12 @@ func TestPreparationRefusalNamesItsCauseToTheSender(t *testing.T) {
 		{name: "refused offer", offer: errors.New(`DIGEST_MISMATCH: artifact "root": got a, want b`), want: `DIGEST_MISMATCH: artifact "root": got a, want b; check that both computers run the same amq-zap release`},
 		{name: "uncoded cause", prepared: errors.New("open /home/ann/plan: denied"), want: "PREPARE_FAILED: the receiver could not prepare the transfer"},
 		{name: "another transaction", tx: strings.Repeat("9", 32), want: "PROTO_MISMATCH: prepared transaction does not match hello"},
+		{name: "pull with an old writer", pull: errors.New("WRITERS_UNRESOLVED: pid 42 (amq-remote up) started before slot registration; let it finish or stop it, then try again"), want: "WRITERS_UNRESOLVED: on the source computer: pid 42 (amq-remote up) started before slot registration; let it finish or stop it, then try again"},
+		{name: "pull without a handoff", pull: errors.New("HANDOFF_MISSING: session/work:other: send a handoff with amq send --to other"), want: "HANDOFF_MISSING: on the source computer: session/work:other: send a handoff with amq send --to other"},
+		{name: "pull without its path", pull: errors.New("WRITERS_ACTIVE: /home/ann/My Work/root; stop amq-remote"), want: "WRITERS_ACTIVE: on the source computer: [path on the source]"},
+		{name: "pull without command output", pull: errors.New("WORKTREE_LIST_FAILED: cannot list worktrees: exit status 128: fatal: printed text"), want: "WORKTREE_LIST_FAILED: on the source computer: cannot list worktrees: exit status 128"},
+		{name: "pull with an uncoded cause", pull: errors.New("open /home/ann/plan: denied"), want: "PREPARE_FAILED: on the source computer: cannot start the transfer; run amq-zap plan there to see the cause"},
+		{name: "pull without authorization", pull: errors.New("NOT_AUTHORIZED: check local bridge identity and destination host"), want: "NOT_AUTHORIZED: pull does not match the local source binding"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := pullHello()
@@ -298,8 +306,17 @@ func TestPreparationRefusalNamesItsCauseToTheSender(t *testing.T) {
 				_, refused = c.Prepared(ctx)
 				return nil
 			}
+			if tc.pull != nil {
+				cfg.AuthorizePull = func(string, zaptx.Pull) (zaptx.Hello, error) { return zaptx.Hello{}, tc.pull }
+			}
 			conn, left, done := pullPair(t, cfg)
 			got, err := conn.Pull(t.Context(), zaptx.Pull{Proto: 1, Env: h.Env, DstSlot: h.DstSlot, Epoch: 1, Versions: h.Versions})
+			if tc.pull != nil {
+				if err == nil || err.Error() != tc.want {
+					t.Fatalf("puller saw %v\nwant %s", err, tc.want)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}

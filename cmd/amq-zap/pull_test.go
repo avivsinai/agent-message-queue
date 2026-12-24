@@ -6,10 +6,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -22,6 +24,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
+	"github.com/avivsinai/agent-message-queue/internal/zapprocess"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 	"github.com/avivsinai/agent-message-queue/internal/zapwire"
@@ -225,6 +228,10 @@ func interruptPull(t *testing.T, ctx context.Context, a zapslot.Slot, d *destina
 
 // Review found that a lost pull offer made the source attempt a push handshake.
 func TestPullSourceDirectsRecoveryToCaller(t *testing.T) {
+	if os.Getenv("ZAP_TEST_OLD_WRITER") != "" {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		return
+	}
 	a, b, _ := pushBeforeReturn(t)
 	ctx, cancel := context.WithCancel(zapCommandContext())
 	defer cancel()
@@ -279,6 +286,38 @@ func TestPullSourceDirectsRecoveryToCaller(t *testing.T) {
 		_, err = zapslot.InspectRecovery(b.Root, b.Env, "")
 		if err == nil || err.Error() != "this host already owns "+b.Env {
 			t.Fatalf("reclaim after settlement: %v", err)
+		}
+	})
+	// A login service that a push accepted after the first fence still blocked
+	// every pull from the same slot (agent-message-queue-bfgy).
+	t.Run("a fenced source does not check old writers again", func(t *testing.T) {
+		exe, err := os.Executable()
+		mustOK(t, err)
+		data, err := os.ReadFile(exe)
+		mustOK(t, err)
+		old := filepath.Join(t.TempDir(), "amq-old")
+		mustOK(t, os.WriteFile(old, data, 0700))
+		cmd := exec.Command(old, "-test.run=^TestPullSourceDirectsRecoveryToCaller$")
+		cmd.Env = append(os.Environ(), "ZAP_TEST_OLD_WRITER=1")
+		stdin, err := cmd.StdinPipe()
+		mustOK(t, err)
+		mustOK(t, cmd.Start())
+		defer func() { _ = stdin.Close(); _ = cmd.Wait() }()
+
+		slot := b
+		slot.Created = time.Now().Add(time.Hour).UTC().Round(0)
+		raw, err := json.Marshal(slot)
+		mustOK(t, err)
+		put(t, filepath.Join(slot.Control, zapslot.SlotFilename), raw)
+		var unresolved *zapprocess.WritersUnresolvedError
+		if err := zapprocess.CheckWriters(t.Context(), slot.Root, slot.Created); !errors.As(err, &unresolved) {
+			t.Fatalf("old writer is not visible: %v", err)
+		}
+		cfg := zapwire.ServerConfig{Versions: zapwire.LocalVersions(version)}
+		configurePullSource(t.Context(), &cfg, slot)
+		hello, err := cfg.AuthorizePull("a", zaptx.Pull{Proto: zapwire.Protocol, Env: slot.Env, DstSlot: a.Incarnation, Epoch: 1, Versions: cfg.Versions})
+		if err != nil || hello.Epoch != 2 {
+			t.Fatalf("repeated pull: %+v, %v", hello, err)
 		}
 	})
 }

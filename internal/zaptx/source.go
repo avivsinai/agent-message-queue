@@ -23,7 +23,7 @@ func NextHistory(root string) (History, error) {
 		if idx.pending != "" {
 			return ErrBusy
 		}
-		h = History{Epoch: idx.epoch, GrantHash: idx.grant, Reclaimed: idx.reclaimed()}
+		h = History{Epoch: idx.epoch, GrantHash: idx.grant, Reclaimed: idx.reclaimed(), Fenced: idx.fenced}
 		if h.Epoch == 0 {
 			h.GrantHash = strings.Repeat("0", 64)
 		}
@@ -216,7 +216,7 @@ func PullHistory(root, peer string, req Pull) (History, error) {
 		if req.Env != g.Env || req.Epoch == 0 || req.Epoch != idx.epoch || idx.activeEpoch != idx.epoch || idx.grant != g.GrantHash || g.State != zapgate.StateOpen || g.Reason != "" || peer != idx.lastPeer || req.DstSlot != idx.lastRemote {
 			return ErrUnauthorized
 		}
-		h = History{Epoch: idx.epoch, GrantHash: idx.grant}
+		h = History{Epoch: idx.epoch, GrantHash: idx.grant, Fenced: idx.fenced}
 		if idx.pending != "" {
 			s := set.states[idx.pending]
 			b := s.begin

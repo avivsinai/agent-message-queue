@@ -450,7 +450,8 @@ lease on the moving queue, coordinate a stop with its owner. If Zap then
 reports unsupported Remote files, keep the family on its host.
 If you see `WRITERS_UNRESOLVED`, check the reported PID and command. A process
 started in the registration second or a service whose identity or lease
-cannot be verified can trigger this check. Wait for it to finish or arrange
+cannot be verified can trigger this check. The check runs until the slot
+closes its gate for its first transfer. Wait for it to finish or arrange
 a safe stop with its owner before repeating the plan. Do not stop a shared
 service without coordinating with its users.
 
@@ -747,6 +748,12 @@ The sender prints the code and reason of a refused preparation, such as
 `PARKED_DIVERGED`, and shows `[path on the receiver]` instead of a path.
 An error without a code arrives as `PREPARE_FAILED`. The receiver's own
 output has the full text.
+
+If the source refuses a pull for a cause that you can settle on it, the text
+after the code starts with `on the source computer:`. Do what it says there,
+such as sending the handoff named after `HANDOFF_MISSING`, then pull again.
+`[path on the source]` replaces a path, and the output of a failed command
+is left out. Run `amq-zap plan` on the source to see the full text.
 
 If a pull reports `PARKED_DIVERGED`, stop and keep both copies intact.
 Set `tx` to the **failed pull's** ID. Inspect that transaction on both

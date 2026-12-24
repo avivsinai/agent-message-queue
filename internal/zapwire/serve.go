@@ -351,22 +351,8 @@ func servePull(ctx context.Context, conn *Conn, peer xferv3.Host, body []byte, c
 	}
 	hello, err := cfg.AuthorizePull(peer.String(), pull)
 	if err != nil {
-		// Report actionable categories without forwarding paths or command output.
-		code, _, _ := strings.Cut(err.Error(), ":")
-		switch code {
-		case "SUPERSEDED":
-			return refuseOrError(conn, code, "the owning incarnation was retired", err)
-		case "HANDOFF_MISSING":
-			return refuseOrError(conn, code, "send a fresh handoff for each mailbox on the source", err)
-		case "TRACKER_UNAVAILABLE":
-			return refuseOrError(conn, code, "check the declared source tracker", err)
-		case "TRACKER_SCHEMA_MISMATCH":
-			return refuseOrError(conn, code, "upgrade bd on the source host", err)
-		case "TX_IN_FLIGHT", "UNSETTLED_STATE", "WRITERS_UNRESOLVED":
-			return refuseOrError(conn, code, "settle the source before pulling", err)
-		default:
-			return refuseOrError(conn, "NOT_AUTHORIZED", "pull does not match the local source binding", err)
-		}
+		code, line := pullRefusal(err)
+		return refuseOrError(conn, code, line, err)
 	}
 	// The authorized Hello is authoritative: check it agrees with the pull
 	// request and this host's advertised versions instead of rewriting it.
