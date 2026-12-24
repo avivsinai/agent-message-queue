@@ -1540,13 +1540,6 @@ func commitSetup(state setupState) ([]string, error) {
 	return written, nil
 }
 
-// setupWriteAtomicIfChanged replaces rel below root (the queue root or the
-// project directory) when its bytes differ; no directory below root is
-// followed as a link.
-// Invariant: running session writers hold the launch lease from their
-// original-bytes compare through the write and join.
-// SHORTCUT: setup itself has no cross-process declaration lease; add the same
-// lease if setup's preview/apply flow needs that guarantee.
 // setupWriteRosterIfChanged is setupWriteAtomicIfChanged for the config.json
 // of root, which package config writes.
 func setupWriteRosterIfChanged(root string, data []byte) (bool, error) {
@@ -1561,6 +1554,13 @@ func setupWriteRosterIfChanged(root string, data []byte) (bool, error) {
 	return err == nil, err
 }
 
+// setupWriteAtomicIfChanged replaces rel below root (the queue root or the
+// project directory) when its bytes differ; no directory below root is
+// followed as a link.
+// Invariant: running session writers hold the launch lease from their
+// original-bytes compare through the write and join.
+// SHORTCUT: setup itself has no cross-process declaration lease; add the same
+// lease if setup's preview/apply flow needs that guarantee.
 func setupWriteAtomicIfChanged(root, rel string, data []byte, mode os.FileMode) (bool, error) {
 	current, exists, err := readOptionalRegular(filepath.Join(root, rel))
 	if err != nil {
