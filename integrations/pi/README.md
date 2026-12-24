@@ -78,9 +78,8 @@ the default export:
   `sendUserMessage`. The host reports `started` and then exactly one terminal
   outcome for each request it is handed.
 - `busyDoorbell: true`, together with `deliver`, lets AMQ queue its doorbell and
-  its urgent line into a turn that pi already runs, so the first urgent mail of
-  a turn arrives at pi's next tool step. A second urgent mail in the same turn
-  waits until the turn ends. Default: off, and mail waits until the turn ends.
+  its urgent line into a turn that pi already runs, so each urgent mail arrives
+  at pi's next tool step. Default: off, and mail waits until the turn ends.
 - `upgrade` is the remedy `amq-remote` shows when the bridge is too old.
 - `seatStatus: true` enables the same running and idle presence reports as
   `AMQ_SEAT_STATUS=1` for the plain extension, in a TUI session only.
@@ -142,18 +141,22 @@ model already present at session start.
 
 A bridge at revision 10 advertises `urgent_steer: 10` when it may put its own
 lines into a running turn. When the pinned wake has unread urgent headers
-and its own claimed doorbell is queued behind a busy pi, it requests one fixed
-steer: a custom message of type `amq-urgent-steer`, sent with
-`{ deliverAs: "steer" }`. The request has
+and a claimed doorbell of this seat is queued behind a busy pi, it requests one
+fixed steer for each new group of urgent mail: a custom message of type
+`amq-urgent-steer`, sent with `{ deliverAs: "steer" }`. The request has
 no message bodies and never aborts work or changes ordinary remote-request
 `busy` refusals. A host with its own `deliver` advertises the capability only
 with `busyDoorbell: true`, and receives no implicit fallback without it.
 
-Pi observes steering only after the current assistant message's tool batch
-finishes; a running tool is not interrupted. The bridge records `submitted_at`
-before the call and `observed_at` only after that custom message's own
-`message_start`. Call return alone is uncertain. Crash, timeout, a session
-change, or an unreadable result never triggers a blind retry. Manual drain
+The bridge sends the line when the current assistant message's tool batch ends,
+and pi shows it to the model at once; a running tool is not interrupted. Urgent
+mail that a tool of that batch drained gets no line; if it drained only a part,
+one line asks for the rest. Urgent mail that waits when Esc or `/compact` ends
+the run gets its line in the next run, after pi holds the doorbell again. The
+bridge records `submitted_at` before the call and `observed_at` only after that
+custom message's own `message_start`. Call return alone is uncertain. A line
+that never started is sent again only in a later run, and only for mail that is
+still unread; a crash or a session change never triggers a retry. Manual drain
 and the normal follow-up doorbell remain available.
 
 ## Declare the target

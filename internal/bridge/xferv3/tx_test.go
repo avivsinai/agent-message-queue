@@ -66,8 +66,10 @@ func TestInspectionRejectsMalformedPendingEvidence(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(filepath.Dir(path), ".tmp-12345"), []byte("staging"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".tmp-12345"), []byte("staging"), 0o600); err != nil {
-		t.Fatal(err)
+	for _, suffix := range []string{".tmp-12345", ".tmp-1798117420615930000-96982-928cd35dbf13"} {
+		if err := os.WriteFile(filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+suffix), []byte("staging"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := ListTxMetadataForInspection(local.root, remote.host); err != nil {
 		t.Fatalf("writer staging file blocked inspection: %v", err)

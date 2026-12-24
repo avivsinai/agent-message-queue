@@ -1,4 +1,4 @@
-package mirror
+package sessionlog
 
 import (
 	"cmp"

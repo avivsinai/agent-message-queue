@@ -1493,8 +1493,7 @@ func commitSetup(state setupState) ([]string, error) {
 			return written, err
 		}
 	}
-	baseConfig := filepath.Join("meta", "config.json")
-	if changed, err := setupWriteAtomicIfChanged(state.queueRoot, baseConfig, state.unionConfigData, 0o600); err != nil {
+	if changed, err := setupWriteRosterIfChanged(state.queueRoot, state.unionConfigData); err != nil {
 		return written, err
 	} else if changed {
 		if err := step("roster_compatible"); err != nil {
@@ -1508,7 +1507,7 @@ func commitSetup(state setupState) ([]string, error) {
 			return written, err
 		}
 	}
-	if changed, err := setupWriteAtomicIfChanged(state.queueRoot, baseConfig, state.baseConfigData, 0o600); err != nil {
+	if changed, err := setupWriteRosterIfChanged(state.queueRoot, state.baseConfigData); err != nil {
 		return written, err
 	} else if changed {
 		if err := step("roster_final"); err != nil {
@@ -1539,6 +1538,20 @@ func commitSetup(state setupState) ([]string, error) {
 		}
 	}
 	return written, nil
+}
+
+// setupWriteRosterIfChanged is setupWriteAtomicIfChanged for the config.json
+// of root, which package config writes.
+func setupWriteRosterIfChanged(root string, data []byte) (bool, error) {
+	current, exists, err := readOptionalRegular(filepath.Join(root, "meta", "config.json"))
+	if err != nil {
+		return false, err
+	}
+	if exists && bytes.Equal(current, data) {
+		return false, nil
+	}
+	err = config.WriteEncodedAt(root, data)
+	return err == nil, err
 }
 
 // setupWriteAtomicIfChanged replaces rel below root (the queue root or the

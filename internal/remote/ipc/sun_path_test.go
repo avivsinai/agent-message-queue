@@ -16,8 +16,8 @@ import (
 // socket path exceeds the Unix sun_path limit.
 // Regression: agent-message-queue-611.23.
 func TestListenRefusesSocketPathTooLong(t *testing.T) {
-	// Build a state dir whose SocketPath will exceed maxUnixSocketPathLen.
-	// SocketPath = stateDir + "/endpoint.sock" (16 bytes for the suffix).
+	// Build a state dir whose EndpointSocketPath will exceed maxUnixSocketPathLen.
+	// EndpointSocketPath = stateDir + "/endpoint.sock" (16 bytes for the suffix).
 	suffix := "/endpoint.sock"
 	need := maxUnixSocketPathLen - len(suffix) + 1
 	if need < 1 {

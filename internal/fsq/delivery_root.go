@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
-	"time"
 )
 
 const deliveryRootChangedRemedy = "re-run the command against the current root"
@@ -932,23 +931,11 @@ func (r *DeliveryRoot) WriteFileAtomicStream(dir, filename string, perm os.FileM
 	return r.replaceInExistingDir(dir, filename, perm, write)
 }
 
-// IsAtomicWriteTempName reports a private staging name for finalName.
-func IsAtomicWriteTempName(name, finalName string) bool {
-	prefix := "." + finalName + ".tmp-"
-	if !strings.HasPrefix(name, prefix) || len(name) == len(prefix) {
-		return false
-	}
-	for _, r := range strings.TrimPrefix(name, prefix) {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
-}
-
 func (r *DeliveryRoot) replaceInExistingDir(dir, filename string, perm os.FileMode, write func(io.Writer) error) (string, error) {
-	tmpName := fmt.Sprintf(".%s.tmp-%d", filename, time.Now().UnixNano())
-	tmpPath := filepath.Join(dir, tmpName)
+	tmpPath, err := atomicTempPath(dir, filename)
+	if err != nil {
+		return "", err
+	}
 	finalPath := filepath.Join(dir, filename)
 	if err := r.writeStreamAndSync(tmpPath, perm, write); err != nil {
 		return "", err
@@ -972,7 +959,10 @@ func (r *DeliveryRoot) replaceInExistingDir(dir, filename string, perm os.FileMo
 // writeStateBatchFile stages a file without publishing it. The caller owns
 // the batch-wide durability barrier and temporary-file cleanup.
 func (r *DeliveryRoot) writeStateBatchFile(dir, filename string, perm os.FileMode, write func(io.Writer) error, flush func(*os.File) error) (tmpName string, err error) {
-	name := fmt.Sprintf(".%s.tmp-%d", filename, time.Now().UnixNano())
+	name, err := AtomicTempName(filename)
+	if err != nil {
+		return "", err
+	}
 	if stateBatchOpenCollisionForTest != nil {
 		if err := stateBatchOpenCollisionForTest(name); err != nil {
 			return "", err
@@ -1015,7 +1005,10 @@ func (r *DeliveryRoot) WriteHeartbeatFile(dir, filename string, data []byte, per
 	if err := r.root.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmpPath := filepath.Join(dir, fmt.Sprintf(".%s.tmp-%d", filename, time.Now().UnixNano()))
+	tmpPath, err := atomicTempPath(dir, filename)
+	if err != nil {
+		return err
+	}
 	file, err := r.root.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
 		return err
@@ -1078,7 +1071,10 @@ func (r *DeliveryRoot) WriteFileWholeExclusive(dir, filename string, data []byte
 	if err := r.VerifyBase(); err != nil {
 		return err
 	}
-	tmpPath := filepath.Join(dir, fmt.Sprintf(".%s.tmp-%d", filename, time.Now().UnixNano()))
+	tmpPath, err := atomicTempPath(dir, filename)
+	if err != nil {
+		return err
+	}
 	file, err := r.root.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
 		return err
