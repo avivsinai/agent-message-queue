@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
@@ -475,7 +475,7 @@ func sessionRemovePresenceLive(p *presence.Presence, now time.Time) bool {
 		return false
 	}
 	observedAt, err := time.Parse(time.RFC3339Nano, activity.ObservedAt)
-	return err != nil || now.Sub(observedAt) < board.DefaultConfig().LivenessWindow
+	return err != nil || now.Sub(observedAt) < boardcontract.DefaultLivenessWindow
 }
 
 func scanSessionRemoveArchive(root, name string, userUnreadBaseline int) (int, int, error) {
