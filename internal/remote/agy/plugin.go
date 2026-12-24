@@ -73,6 +73,17 @@ func promptPluginFiles(executable string) []pluginFile {
 	}
 }
 
+// pluginFileNames is in removal order. The marker goes last so an interrupted
+// uninstall stays recognizable.
+func pluginFileNames() []string {
+	var names []string
+	for _, file := range promptPluginFiles("/unused") {
+		names = append(names, file.name)
+	}
+	slices.Reverse(names)
+	return append(names, pluginMarker)
+}
+
 func readPluginFile(path string) ([]byte, os.FileInfo, error) {
 	f, info, err := fsq.OpenRegularNoFollowBounded(path, 64<<10)
 	if err != nil {
@@ -97,8 +108,20 @@ func readOwnedMarker(dir string) error {
 	return nil
 }
 
-// inspectPluginDir reports whether the plugin is installed. An empty folder,
-// left when an uninstall stopped at its last step, is not an installation.
+// isStagingFile reports a file that a stopped install left before its rename.
+func isStagingFile(entry os.DirEntry) bool {
+	return entry.Type().IsRegular() && slices.ContainsFunc(pluginFileNames(), func(name string) bool {
+		return fsq.IsAtomicWriteTempName(entry.Name(), name)
+	})
+}
+
+// holdsPlugin reports whether a plugin folder has content. A folder that a
+// stopped change left empty, or with only AMQ's staging files, has none.
+func holdsPlugin(entries []os.DirEntry) bool {
+	return slices.ContainsFunc(entries, func(entry os.DirEntry) bool { return !isStagingFile(entry) })
+}
+
+// inspectPluginDir reports whether the plugin folder has content.
 func inspectPluginDir(home string) (string, bool, error) {
 	dir, err := pluginDir(home)
 	if err != nil {
@@ -118,7 +141,7 @@ func inspectPluginDir(home string) (string, bool, error) {
 	if err != nil {
 		return dir, false, err
 	}
-	return dir, len(entries) != 0, nil
+	return dir, holdsPlugin(entries), nil
 }
 
 // InstallPromptPlugin installs or updates only AMQ's user-level agy plugin.
@@ -164,14 +187,12 @@ func InstallPromptPlugin(home, executable string) (bool, error) {
 // UninstallPromptPlugin removes only files written by AMQ. It refuses an
 // unexpected extra file before changing anything.
 func UninstallPromptPlugin(home string) error {
-	dir, exists, err := inspectPluginDir(home)
+	dir, _, err := inspectPluginDir(home)
 	if err != nil {
 		return err
 	}
-	if exists {
-		if err := removePluginFiles(dir); err != nil {
-			return err
-		}
+	if err := removePluginFiles(dir); err != nil {
+		return err
 	}
 	if err := os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -181,25 +202,26 @@ func UninstallPromptPlugin(home string) error {
 
 func removePluginFiles(dir string) error {
 	entries, err := os.ReadDir(dir)
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := readOwnedMarker(dir); err != nil {
-		return err
+	if holdsPlugin(entries) {
+		if err := readOwnedMarker(dir); err != nil {
+			return err
+		}
 	}
-	// The marker goes last so an interrupted uninstall stays recognizable.
-	var names []string
-	for _, file := range promptPluginFiles("/unused") {
-		names = append(names, file.name)
-	}
-	slices.Reverse(names)
-	names = append(names, pluginMarker)
+	names := pluginFileNames()
+	var staging []string
 	for _, entry := range entries {
-		if !slices.Contains(names, entry.Name()) {
+		if isStagingFile(entry) {
+			staging = append(staging, entry.Name())
+		} else if !slices.Contains(names, entry.Name()) {
 			return fmt.Errorf("AMQ agy plugin contains an extra file %q; remove it explicitly before uninstall", entry.Name())
 		}
 	}
-	for _, name := range names {
+	// Staging files go just before the marker, so hooks.json still goes first.
+	last := len(names) - 1
+	for _, name := range slices.Concat(names[:last], staging, names[last:]) {
 		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}

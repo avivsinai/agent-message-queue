@@ -103,7 +103,8 @@ func matchCaptureConfig(root *fsq.DeliveryRoot, req ipc.PromptRequest, warn func
 // openConfiguredSeatRoot opens root for one seat and reads the seat's capture
 // settings. The settings and every saved record name the root in the spelling
 // the owner configured, so a root reached through a symlink opens in that
-// spelling once it proves to be the same directory.
+// spelling once it proves to be the same directory. An error keeps the settings
+// that ReadCaptureConfig could decode.
 func openConfiguredSeatRoot(root, seat string) (*fsq.DeliveryRoot, instruction.CaptureConfig, error) {
 	identity, err := fsq.SnapshotDeliveryRoot(root)
 	if err != nil {
@@ -123,7 +124,7 @@ func openConfiguredSeatRoot(root, seat string) (*fsq.DeliveryRoot, instruction.C
 	}
 	if err != nil {
 		_ = deliveryRoot.Close()
-		return nil, instruction.CaptureConfig{}, err
+		return nil, cfg, err
 	}
 	return deliveryRoot, cfg, nil
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 )
 
 const agyTestConversation = "01a165af-5f6d-7270-bb60-671490b46ea1"
@@ -136,6 +137,19 @@ func TestAgyPromptHookIsQuietWithoutEnabledCapture(t *testing.T) {
 				return harnessidentity.AgyBindingRecord{}, false, nil
 			}
 		}},
+		// Review finding: settings that do not enable agy capture gave a refusal
+		// when they were not valid for the seat's queue root.
+		{"moved root with capture off", prompt, func(t *testing.T, fixture *verifiedPromptFixture) {
+			fixture.config.Enabled = false
+			moveAgyRoot(t, fixture)
+		}},
+		{"moved root with capture for another harness", prompt, func(t *testing.T, fixture *verifiedPromptFixture) {
+			fixture.config.Harness = "claude"
+			moveAgyRoot(t, fixture)
+		}},
+		{"queue root does not exist", prompt, func(t *testing.T, fixture *verifiedPromptFixture) {
+			lookupAgySeatAt(filepath.Join(fixture.rootPath, "absent"))
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.setup(t, agyCaptureFixture(t))
@@ -143,6 +157,34 @@ func TestAgyPromptHookIsQuietWithoutEnabledCapture(t *testing.T) {
 				t.Fatalf("hook output = %q, diagnostics = %q", output, diagnostics)
 			}
 		})
+	}
+}
+
+// moveAgyRoot copies the fixture's settings to a new root, which they do not
+// name, and moves the seat there.
+func moveAgyRoot(t *testing.T, fixture *verifiedPromptFixture) {
+	t.Helper()
+	fixture.saveConfig(t)
+	moved := filepath.Join(canonicalTempDir(t), "moved")
+	if err := os.CopyFS(moved, os.DirFS(fixture.rootPath)); err != nil {
+		t.Fatal(err)
+	}
+	lookupAgySeatAt(moved)
+}
+
+func lookupAgySeatAt(root string) {
+	liveAgyIdentity.lookupProcess = func(holder launch.HolderIdentity) (harnessidentity.ExecEntry, bool, error) {
+		return agyExecEntry(root, holder), true, nil
+	}
+}
+
+// publishAgyLaunch records one launch of the fixture's seat in the real store.
+func publishAgyLaunch(t *testing.T, fixture *verifiedPromptFixture, holder launch.HolderIdentity) {
+	t.Helper()
+	record := agyExecEntry(fixture.rootPath, holder).Record
+	record.StartUnix, record.BaseRootID = 1, record.RootID
+	if err := harnessidentity.ExecPublish(record); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -176,6 +218,30 @@ func TestAgyPromptHookGivesOneReasonWhenWordsAreNotSaved(t *testing.T) {
 		{"parent is not the wake owner", prompt, func(*testing.T, *verifiedPromptFixture) {
 			liveAgyIdentity.readOwner = func(string, string) (launch.HolderIdentity, bool) { return launch.HolderIdentity{}, false }
 		}, "wake owner"},
+		// Review finding: a second launch of the handle, or a launch record that
+		// cannot be read, lost the words with no reason.
+		{"later launch of the handle", prompt, func(t *testing.T, fixture *verifiedPromptFixture) {
+			parent, err := launch.HolderOf(os.Getppid())
+			if err != nil {
+				t.Fatal(err)
+			}
+			publishAgyLaunch(t, fixture, parent)
+			publishAgyLaunch(t, fixture, launch.HolderIdentity{PID: 4242, ProcessStart: "later", BootID: parent.BootID})
+			liveAgyIdentity.lookupProcess = harnessidentity.LookupProcess
+		}, "later launch"},
+		{"unreadable launch record", prompt, func(t *testing.T, fixture *verifiedPromptFixture) {
+			t.Setenv(sessionpin.EnvRoot, fixture.rootPath)
+			t.Setenv(sessionpin.EnvMe, "lead")
+			liveAgyIdentity.lookupProcess = func(launch.HolderIdentity) (harnessidentity.ExecEntry, bool, error) {
+				return harnessidentity.ExecEntry{}, false, os.ErrPermission
+			}
+		}, "launch record"},
+		{"settings cannot be decoded", prompt, func(t *testing.T, fixture *verifiedPromptFixture) {
+			path := filepath.Join(fixture.rootPath, "agents", "lead", "extensions", "instructions", "capture.json")
+			if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "capture settings"},
 		{"malformed payload", []byte(`{"prompt":"private words"`), func(*testing.T, *verifiedPromptFixture) {}, "payload cannot be read"},
 		{"oversized payload", bytes.Repeat([]byte("x"), 6<<20+1), func(*testing.T, *verifiedPromptFixture) {}, "payload cannot be read"},
 	} {

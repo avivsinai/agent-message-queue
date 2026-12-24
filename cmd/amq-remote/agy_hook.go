@@ -21,6 +21,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"github.com/avivsinai/agent-message-queue/internal/wakelock"
 )
 
@@ -30,6 +31,8 @@ type agySeat struct {
 	root   string // canonical
 	// relayed means coop exec stays above agy, so agy is not the wake owner.
 	relayed bool
+	// refusal is why the launch record does not prove this process as the seat.
+	refusal error
 }
 
 type agyOwnerBinding struct {
@@ -87,8 +90,8 @@ func sameAgyProcess(a, b launch.HolderIdentity) bool {
 // seat names the AMQ seat of the agy process that runs the hook. It only
 // selects the seat whose capture settings apply; bind proves the prompt.
 func (r agyIdentityResolver) seat(parent launch.HolderIdentity) (agySeat, bool) {
-	if record, ok := r.agyRecord(parent); ok {
-		return agySeat{record: record, root: canonicalAgyRoot(record.Root)}, true
+	if seat, ok := r.recordedSeat(parent); ok {
+		return seat, true
 	}
 	if !r.relayMode() {
 		return agySeat{}, false
@@ -97,21 +100,51 @@ func (r agyIdentityResolver) seat(parent launch.HolderIdentity) (agySeat, bool) 
 	if len(chain) <= agyRelayAncestor {
 		return agySeat{}, false
 	}
-	record, ok := r.agyRecord(chain[agyRelayAncestor])
-	if !ok {
-		return agySeat{}, false
-	}
-	return agySeat{record: record, root: canonicalAgyRoot(record.Root), relayed: true}, true
+	seat, ok := r.recordedSeat(chain[agyRelayAncestor])
+	seat.relayed = true
+	return seat, ok
 }
 
-func (r agyIdentityResolver) agyRecord(holder launch.HolderIdentity) (harnessidentity.ExecRecord, bool) {
-	entry, current, err := r.lookupProcess(holder)
-	return entry.Record, err == nil && current && entry.Record.Harness == "agy"
+// recordedSeat finds the seat of one launched process. A record that a later
+// launch replaced still names the seat, with a refusal.
+func (r agyIdentityResolver) recordedSeat(holder launch.HolderIdentity) (agySeat, bool) {
+	entry, found, err := r.lookupProcess(holder)
+	if err != nil && !found {
+		return unreadableAgySeat(err)
+	}
+	seat := agySeat{record: entry.Record, root: canonicalAgyRoot(entry.Record.Root)}
+	if err != nil {
+		seat.refusal = agyLaunchUnreadable(err)
+	} else if !entry.Current {
+		seat.refusal = errors.New("a later launch of this seat replaced this agy process; start agy again in the seat to save owner input")
+	}
+	return seat, found && entry.Record.Harness == "agy"
+}
+
+// unreadableAgySeat uses the seat that coop exec put in the environment when
+// the launch record of the process cannot be read. The environment is no proof:
+// it only selects the settings that decide whether the refusal is written.
+func unreadableAgySeat(err error) (agySeat, bool) {
+	root, me := os.Getenv(sessionpin.EnvRoot), os.Getenv(sessionpin.EnvMe)
+	if !filepath.IsAbs(root) || me == "" {
+		return agySeat{}, false
+	}
+	return agySeat{
+		record: harnessidentity.ExecRecord{Root: root, Me: me}, root: canonicalAgyRoot(root),
+		refusal: agyLaunchUnreadable(err),
+	}, true
+}
+
+func agyLaunchUnreadable(err error) error {
+	return fmt.Errorf("the AMQ launch record of this agy process cannot be read: %w", err)
 }
 
 // bind proves that the prompt came from the seat's live agy process and from
 // the conversation that AMQ recorded for the seat.
 func (r agyIdentityResolver) bind(seat agySeat, parent, child launch.HolderIdentity, conversation string) (agyOwnerBinding, error) {
+	if seat.refusal != nil {
+		return agyOwnerBinding{}, seat.refusal
+	}
 	if seat.relayed {
 		return agyOwnerBinding{}, errors.New("agy OSC relay mode is unsupported for owner capture; unset AGY_CLI_OSC7501 or use a direct launch")
 	}
@@ -179,6 +212,17 @@ func runAgyPromptHook(stdin io.Reader, stdout, stderr io.Writer, newMessageID fu
 	return 0
 }
 
+// agyCaptureEnabled reports whether a seat's settings enable agy capture.
+// Settings that decode say so themselves, also when they are not valid for the
+// seat. A file that cannot be read or decoded may enable it; a queue root that
+// does not exist holds no settings.
+func agyCaptureEnabled(cfg instruction.CaptureConfig, err error) bool {
+	if err != nil && cfg == (instruction.CaptureConfig{}) {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	return cfg.Enabled && cfg.Harness == "agy"
+}
+
 func captureAgyPrompt(stdin io.Reader, deadline time.Time, newMessageID func(time.Time) (string, error), r agyIdentityResolver, enabled *atomic.Bool) agyHookOutcome {
 	refused := func(reason any) agyHookOutcome {
 		return agyHookOutcome{reason: fmt.Sprintf("agy owner-input capture refused: %v", reason)}
@@ -188,13 +232,14 @@ func captureAgyPrompt(stdin io.Reader, deadline time.Time, newMessageID func(tim
 	parent, child, err := r.processes()
 	if err == nil {
 		seat, found = r.seat(parent)
+	} else {
+		seat, found = unreadableAgySeat(err)
 	}
 	var cfg instruction.CaptureConfig
 	var settingsErr error
 	if found {
 		cfg, settingsErr = readSeatCaptureConfig(seat.root, seat.record.Me)
-		// Settings that cannot be read may be enabled, so they get a reason.
-		enabled.Store(settingsErr != nil || (cfg.Enabled && cfg.Harness == "agy"))
+		enabled.Store(agyCaptureEnabled(cfg, settingsErr))
 	}
 	in, readable := remoteagy.ParsePromptInput(stdin)
 	switch {
@@ -203,7 +248,7 @@ func captureAgyPrompt(stdin io.Reader, deadline time.Time, newMessageID func(tim
 	case !enabled.Load():
 		return agyHookOutcome{}
 	case settingsErr != nil:
-		return refused(fmt.Errorf("the seat's queue root or capture settings cannot be read: %w", settingsErr))
+		return refused(fmt.Errorf("the seat's capture settings cannot be used: %w", settingsErr))
 	case !readable:
 		return refused("payload cannot be read")
 	case in.Words == "":

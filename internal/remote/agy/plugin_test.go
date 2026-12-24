@@ -3,6 +3,7 @@
 package agy
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -68,6 +69,45 @@ func TestPromptPluginInstallsIntoEmptyFolder(t *testing.T) {
 	}
 	if changed, err := InstallPromptPlugin(home, "/stable/amq-remote"); err != nil || !changed {
 		t.Fatalf("install changed = %v, %v", changed, err)
+	}
+}
+
+// Review finding: a killed install left a staging file that made a later
+// install, uninstall, or both refuse the folder as not AMQ's.
+func TestPromptPluginRecoversFromKilledInstall(t *testing.T) {
+	for _, tc := range []struct {
+		killedAt string
+		marked   bool
+	}{{pluginMarker, false}, {pluginCommand, true}, {"plugin.json", true}, {"hooks.json", true}} {
+		for _, reinstall := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s reinstall %v", tc.killedAt, reinstall), func(t *testing.T) {
+				home := t.TempDir()
+				dir := filepath.Join(home, ".gemini", "config", "plugins", pluginDirName)
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				files := map[string]string{"." + tc.killedAt + ".tmp-1": "part"}
+				if tc.marked {
+					files[pluginMarker] = pluginMarkerV1
+				}
+				for name, data := range files {
+					if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if reinstall {
+					if _, err := InstallPromptPlugin(home, "/stable/amq-remote"); err != nil {
+						t.Fatalf("install: %v", err)
+					}
+				}
+				if err := UninstallPromptPlugin(home); err != nil {
+					t.Fatalf("uninstall: %v", err)
+				}
+				if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+					t.Fatalf("plugin folder remains: %v", err)
+				}
+			})
+		}
 	}
 }
 

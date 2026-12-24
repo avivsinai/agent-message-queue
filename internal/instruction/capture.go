@@ -185,6 +185,8 @@ func EnabledCaptureConflict(root *fsq.DeliveryRoot, candidate CaptureConfig) (st
 
 // ReadCaptureConfig reloads settings on every call. An absent file is disabled,
 // not enabled with a default seat. A malformed file is never treated as disabled.
+// Settings that decode but are not valid here are returned with the error; the
+// zero value with an error means that the file could not be read or decoded.
 func ReadCaptureConfig(root *fsq.DeliveryRoot, seat string) (CaptureConfig, error) {
 	if err := fsq.ValidateHandle(seat); err != nil {
 		return CaptureConfig{}, err

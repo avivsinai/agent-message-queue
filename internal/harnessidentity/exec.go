@@ -252,18 +252,17 @@ func execProcessKey(r ExecRecord) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-// LookupProcess reads only the current record selected by one exact process
-// identity. A historical process is a non-match, not evidence for a live hook.
+// LookupProcess reads the record of one exact process. It reports whether the
+// process has a record; Current tells whether the handle's marker still names
+// it, which a later launch of the same handle ends. A record whose marker
+// cannot be read is returned with the error.
 func LookupProcess(holder HolderIdentity) (ExecEntry, bool, error) {
 	dir, err := openStoreDir(execLayout, false)
-	if errors.Is(err, os.ErrNotExist) {
-		return ExecEntry{}, false, nil
-	}
-	if err != nil {
+	if err != nil || dir == "" {
 		return ExecEntry{}, false, err
 	}
-	probe := ExecRecord{Holder: holder}
-	entry, err := readExecEntryStrict(dir, execProcessKey(probe))
+	key := execProcessKey(ExecRecord{Holder: holder})
+	entry, err := readExecEntryStrict(dir, key)
 	if errors.Is(err, os.ErrNotExist) {
 		return ExecEntry{}, false, nil
 	}
@@ -271,15 +270,10 @@ func LookupProcess(holder HolderIdentity) (ExecEntry, bool, error) {
 		return ExecEntry{}, false, err
 	}
 	var current execCurrentRecord
-	if err := readExecCurrent(dir, entry.Record, &current); errors.Is(err, os.ErrNotExist) {
-		return ExecEntry{}, false, nil
-	} else if err != nil {
-		return ExecEntry{}, false, err
+	if err := readExecCurrent(dir, entry.Record, &current); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return entry, true, err
 	}
-	if current.Process != execProcessKey(entry.Record) {
-		return ExecEntry{}, false, nil
-	}
-	entry.Current = true
+	entry.Current = current.Process == key
 	return entry, true, nil
 }
 

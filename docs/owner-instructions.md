@@ -158,11 +158,19 @@ direct launch without that setting.
 The receiver has a four-second local capture budget. In a session that is not
 an AMQ seat, or in a seat without enabled agy capture, it writes nothing. In a
 seat with enabled agy capture it writes one reason line, without the prompt, on
-stderr when the owner's words are not saved; AMQ's own wake and injection lines
-are skipped with no line. A seat whose capture settings cannot be read also
-gets a reason line. Every prompt keeps stdout empty and exits 0. In agy 1.6.3, background and subagent results did not fire this
-hook. Text injected by another terminal program is indistinguishable from
-owner typing to this hook; AMQ refuses only its own recognized wake and
+stderr when the owner's words are not saved. When the binding is proved, AMQ's
+own wake and injection lines are skipped with no line. A capture settings file
+that cannot be read or decoded also gets a reason line. A queue root that no
+longer exists has no settings, so its seat gets no line.
+
+Another `amq coop exec` launch of the same handle replaces the seat's current
+agy process, also when that launch has already ended. The first process then
+saves nothing and gives a reason for each prompt until you start agy again in
+the seat.
+
+Every prompt keeps stdout empty and exits 0. In agy 1.6.3, background and
+subagent results did not fire this hook. Text injected by another terminal
+program is indistinguishable from owner typing to this hook; AMQ refuses only its own recognized wake and
 injection lines. A queued prompt is captured once when agy submits it; a
 continuation after a Stop hook is not captured. Doctor reports that agy's
 service controls plugin loading and shows an enabled conversation that is not
