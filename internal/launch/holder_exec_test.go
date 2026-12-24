@@ -12,20 +12,17 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 )
 
-// A live coop process with unverified identity is not proof of exit.
+// A live coop process with unverified identity is not proof of exit, even
+// when its coop-exec record uses a symlinked AM_ROOT spelling.
 func TestInspectManagedSeatExecHolderKeepsUnverifiedCoopProcessUnknown(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	base := t.TempDir()
+	canonicalBase := t.TempDir()
+	base := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(canonicalBase, base); err != nil {
+		t.Fatal(err)
+	}
 	root := filepath.Join(base, "collab")
 	if err := fsq.EnsureRootDirs(root); err != nil {
-		t.Fatal(err)
-	}
-	root, _, err := canonicalDirectory(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	base, _, err = canonicalDirectory(base)
-	if err != nil {
 		t.Fatal(err)
 	}
 	rootID, err := fsq.StableTreeIdentity(root)
@@ -61,7 +58,7 @@ func TestInspectManagedSeatExecHolderKeepsUnverifiedCoopProcessUnknown(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, observation := InspectManagedSeatExecHolder(ticket)
+	_, observation := InspectManagedSeatExecHolder(ticket, root)
 	if observation.State != ManagedExecUnknown {
 		t.Fatalf("observation = %+v, want unknown for a live but unverified coop process", observation)
 	}

@@ -45,6 +45,40 @@ type ExecCurrentRoot struct {
 	Handles []string
 }
 
+// ExecCurrentRootSelectors selects each authorized spelling of one physical
+// root. AlternateRoots preserves the spelling a caller received, while the
+// resolved path covers a ticket or another canonical reader. RootID keeps
+// every selector bound to the same directory.
+func ExecCurrentRootSelectors(root, rootID string, handles []string, alternateRoots ...string) []ExecCurrentRoot {
+	spellings := make([]string, 0, len(alternateRoots)+2)
+	add := func(path string) {
+		if path == "" {
+			return
+		}
+		path = filepath.Clean(path)
+		for _, existing := range spellings {
+			if existing == path {
+				return
+			}
+		}
+		spellings = append(spellings, path)
+	}
+	add(root)
+	for _, path := range alternateRoots {
+		add(path)
+	}
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		if absolute, err := filepath.Abs(resolved); err == nil {
+			add(absolute)
+		}
+	}
+	selectors := make([]ExecCurrentRoot, 0, len(spellings))
+	for _, path := range spellings {
+		selectors = append(selectors, ExecCurrentRoot{Root: path, RootID: rootID, Handles: handles})
+	}
+	return selectors
+}
+
 // ExecReadError identifies the kind of exec-store file that could not be read.
 // Other readable entries remain available to the caller.
 type ExecReadError struct {

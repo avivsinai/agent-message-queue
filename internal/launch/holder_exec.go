@@ -24,7 +24,7 @@ type ManagedExecObservation struct {
 // InspectManagedSeatExecHolder resolves and inspects the process that execs a
 // managed seat. Recovery, doorbell reporting, and phone linking share this
 // lookup while keeping their own policy decisions separate.
-func InspectManagedSeatExecHolder(ticket ExecutionTicket) (HolderIdentity, ManagedExecObservation) {
+func InspectManagedSeatExecHolder(ticket ExecutionTicket, deliveryRootBase string) (HolderIdentity, ManagedExecObservation) {
 	if holder := ticket.SeatExecHolder(); holder != nil {
 		return *holder, inspectManagedExecHolder(*holder)
 	}
@@ -32,13 +32,13 @@ func InspectManagedSeatExecHolder(ticket ExecutionTicket) (HolderIdentity, Manag
 	if !defaultTmux {
 		return HolderIdentity{}, ManagedExecObservation{Reason: "seat has no recorded exec holder"}
 	}
-	return defaultTmuxExecHolder(ticket)
+	return defaultTmuxExecHolder(ticket, deliveryRootBase)
 }
 
 // LiveManagedSeatExecHolder returns ticket's exec holder only when it is
 // positively proven live.
 func LiveManagedSeatExecHolder(ticket ExecutionTicket) (HolderIdentity, error) {
-	holder, observation := InspectManagedSeatExecHolder(ticket)
+	holder, observation := InspectManagedSeatExecHolder(ticket, "")
 	if observation.State != ManagedExecLive {
 		return HolderIdentity{}, errors.New(observation.Reason)
 	}
@@ -77,16 +77,16 @@ func inspectManagedExecHolder(holder HolderIdentity) ManagedExecObservation {
 	}
 }
 
-func defaultTmuxExecHolder(ticket ExecutionTicket) (HolderIdentity, ManagedExecObservation) {
+func defaultTmuxExecHolder(ticket ExecutionTicket, deliveryRootBase string) (HolderIdentity, ManagedExecObservation) {
 	if ticket.ProviderProcess != nil {
 		return *ticket.ProviderProcess, inspectManagedExecHolder(*ticket.ProviderProcess)
 	}
-	return InspectCurrentCoopExecHolder(ticket)
+	return InspectCurrentCoopExecHolder(ticket, deliveryRootBase)
 }
 
 // InspectCurrentCoopExecHolder inspects the current coop-exec marker for the
 // ticket's handle and session root. It does not consult ticket-held processes.
-func InspectCurrentCoopExecHolder(ticket ExecutionTicket) (HolderIdentity, ManagedExecObservation) {
+func InspectCurrentCoopExecHolder(ticket ExecutionTicket, deliveryRootBase string) (HolderIdentity, ManagedExecObservation) {
 	rootID := ticket.SessionIdentity
 	if rootID == "" {
 		var err error
@@ -95,9 +95,8 @@ func InspectCurrentCoopExecHolder(ticket ExecutionTicket) (HolderIdentity, Manag
 			return HolderIdentity{}, ManagedExecObservation{Reason: fmt.Sprintf("session identity unavailable for %s", ticket.Handle)}
 		}
 	}
-	entries, err := harnessidentity.ExecListCurrentFor([]harnessidentity.ExecCurrentRoot{{
-		Root: ticket.SessionRoot, RootID: rootID, Handles: []string{ticket.Handle},
-	}})
+	selectors := harnessidentity.ExecCurrentRootSelectors(ticket.SessionRoot, rootID, []string{ticket.Handle}, deliveryRootBase)
+	entries, err := harnessidentity.ExecListCurrentFor(selectors)
 	if err != nil {
 		return HolderIdentity{}, ManagedExecObservation{Reason: "current coop-exec records are unreadable"}
 	}

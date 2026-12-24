@@ -67,11 +67,11 @@ func TestInspectManagedSeatDoorbell(t *testing.T) {
 	if err := os.Remove(filepath.Join(fsq.AgentBase(root, "coder"), ".wake.lock")); err != nil {
 		t.Fatal(err)
 	}
-	if got := inspectManagedTicketDoorbell(spawned); got.State != doorbellNoWake {
+	if got := inspectManagedTicketDoorbell(spawned, root); got.State != doorbellNoWake {
 		t.Fatalf("capture spawn_attempted = %+v, want no_wake", got)
 	}
 	spawned.Mode = launch.AdapterModeMint
-	if got := inspectManagedTicketDoorbell(spawned); got.State != doorbellNotRunning {
+	if got := inspectManagedTicketDoorbell(spawned, root); got.State != doorbellNotRunning {
 		t.Fatalf("mint spawn_attempted = %+v, want not_running", got)
 	}
 
@@ -80,12 +80,12 @@ func TestInspectManagedSeatDoorbell(t *testing.T) {
 	legacy.RecoverExitedSeat = false
 	legacy.TmuxPane = nil
 	legacy.ProviderProcess = &self
-	if got := inspectManagedTicketDoorbell(legacy); got.State != doorbellNoWake {
+	if got := inspectManagedTicketDoorbell(legacy, root); got.State != doorbellNoWake {
 		t.Fatalf("live default-tmux fallback = %+v, want no_wake", got)
 	}
 	dead := deadSeatHolderForTest(t)
 	legacy.ProviderProcess = &dead
-	if got := inspectManagedTicketDoorbell(legacy); got.State != doorbellNotRunning {
+	if got := inspectManagedTicketDoorbell(legacy, root); got.State != doorbellNotRunning {
 		t.Fatalf("exited default-tmux fallback = %+v, want not_running", got)
 	}
 
@@ -216,6 +216,9 @@ func TestManagedSeatProcessGone(t *testing.T) {
 		{name: "unreadable current coop exec marker", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
 		}, currentCoopExec: true, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
+			if os.Geteuid() == 0 {
+				t.Skip("root ignores filesystem permission denials")
+			}
 			dir := filepath.Join(os.Getenv("HOME"), ".amq", "exec-records", "current")
 			names, err := os.ReadDir(dir)
 			if err != nil {
@@ -235,6 +238,9 @@ func TestManagedSeatProcessGone(t *testing.T) {
 		{name: "unreadable current coop exec records directory", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
 		}, currentCoopExec: true, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
+			if os.Geteuid() == 0 {
+				t.Skip("root ignores filesystem permission denials")
+			}
 			path := filepath.Join(os.Getenv("HOME"), ".amq", "exec-records", "records")
 			if err := os.Chmod(path, 0); err != nil {
 				t.Fatal(err)
@@ -593,6 +599,9 @@ func TestDoctorOpsReportsManagedDoorbell(t *testing.T) {
 // PR #2934 review: an unreadable exec record must not put the local home
 // path in doctor JSON or in the board roster built from that doctor output.
 func TestDoctorOpsUnreadableExecRecordsOmitsLocalPath(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores filesystem permission denials")
+	}
 	t.Setenv("HOME", t.TempDir())
 	root := secureTempDirForTest(t)
 	if err := fsq.EnsureAgentDirs(root, "coder"); err != nil {

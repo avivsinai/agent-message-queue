@@ -63,15 +63,15 @@ func inspectManagedSeatDoorbell(root *fsq.DeliveryRoot, handle string) *managedD
 	if err != nil || launch.CompareHostIdentity(binding.HostIdentity, hostname) != launch.HostMatch {
 		return &managedDoorbell{State: doorbellUnknown, Reason: "launch binding host is not verified as this host"}
 	}
-	result := inspectManagedTicketDoorbell(ticket)
+	result := inspectManagedTicketDoorbell(ticket, root.Base())
 	return &result
 }
 
-func inspectManagedTicketDoorbell(ticket launch.ExecutionTicket) managedDoorbell {
-	_, observation := inspectManagedSeatExecHolder(ticket)
+func inspectManagedTicketDoorbell(ticket launch.ExecutionTicket, deliveryRootBase string) managedDoorbell {
+	_, observation := inspectManagedSeatExecHolder(ticket, deliveryRootBase)
 	if observation.State == managedExecNotRunning {
 		// A stale ticket holder does not prove that a hand-restarted coop seat exited.
-		if _, current := launch.InspectCurrentCoopExecHolder(ticket); current.State != managedExecNotRunning {
+		if _, current := launch.InspectCurrentCoopExecHolder(ticket, deliveryRootBase); current.State != managedExecNotRunning {
 			observation = current
 		}
 	}
