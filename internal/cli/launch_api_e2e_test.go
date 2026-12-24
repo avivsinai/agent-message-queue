@@ -158,7 +158,7 @@ func TestCompatibilityFloorAndEndToEndMatrix(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
 		env := append(fixture.env(), "TMUX_TMPDIR="+socketDir)
-		t.Cleanup(func() { stopHermeticTmuxServer(t, socketDir, fixture.sessionRoot, "claude", false) })
+		t.Cleanup(func() { stopHermeticTmuxServer(t, socketDir, fixture.sessionRoot, []string{"claude"}, false) })
 
 		stdout, stderr, exit := runRealAMQWithExit(t, amqBinary, fixture.project, env,
 			"launch", "--plan", intentPath, "--prepare", "--json", "--launcher", "tmux")
