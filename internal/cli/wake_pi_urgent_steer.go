@@ -1,7 +1,9 @@
 package cli
 
 // The wake publishes at most one fixed urgent steer for a generation after
-// pi accepts its followUp doorbell. The bridge owns delivery and evidence;
+// pi accepts its followUp doorbell. The live bridge's urgent_steer decides
+// whether it may, not the seat's harness name: a host application that embeds
+// pi runs under its own name. The bridge owns delivery and evidence;
 // this path never inspects message bodies, aborts work, or retries an
 // uncertain delivery. Normal mail remains on the ordinary wake path.
 
@@ -87,7 +89,7 @@ func readWakePiBridgeUrgentSteerResult(dir, cohort string) *wakePiBridgeUrgentSt
 }
 
 func (cfg *wakeConfig) maybePublishPiUrgentSteer(bridge wakePiBridgeDoorbellResult, now time.Time) {
-	if !cfg.piBridgeTerminalTransport() || !isPiNamedSeat(cfg) || len(cfg.cohortUrgentIDs) == 0 {
+	if bridge.outcome == wakePiBridgeNotApplicable || len(cfg.cohortUrgentIDs) == 0 {
 		return
 	}
 	ids := append([]string(nil), cfg.cohortIDs...)
@@ -107,7 +109,7 @@ func (cfg *wakeConfig) maybePublishPiUrgentSteer(bridge wakePiBridgeDoorbellResu
 		facts.ProcessStatus != piBridgeProcessAlive || facts.OwnerProofErr != nil {
 		return
 	}
-	if live.QueuedDoorbell == nil || live.QueuedDoorbell.Attempt != bridge.attemptID || live.BridgeRevision < wakePiBridgeUrgentSteerRevision {
+	if live.QueuedDoorbell == nil || live.QueuedDoorbell.Attempt != bridge.attemptID || live.UrgentSteer < wakePiBridgeUrgentSteerRevision {
 		return
 	}
 	// Reuse the pure claim decision without executing its one-shot cadence.
@@ -145,7 +147,7 @@ func (cfg *wakeConfig) maybePublishPiUrgentSteer(bridge wakePiBridgeDoorbellResu
 }
 
 func (cfg *wakeConfig) notePiBridgeUrgentSteerResult(live wakePiBridgeLiveness) {
-	if !cfg.piBridgeTerminalTransport() || !isPiNamedSeat(cfg) || len(cfg.cohortUrgentIDs) == 0 {
+	if !cfg.piBridgeTerminalTransport() || live.UrgentSteer < wakePiBridgeUrgentSteerRevision || len(cfg.cohortUrgentIDs) == 0 {
 		return
 	}
 	cohort := wakePiBridgeUrgentCohort(cfg.cohortUrgentIDs)

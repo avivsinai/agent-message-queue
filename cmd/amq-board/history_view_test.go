@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/internal/usagecache"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
@@ -240,6 +242,75 @@ func TestServeCostReadErrorsKeepPublishedHistoryView(t *testing.T) {
 			}
 			if testHTTP.cache.historySnapshot == nil || testHTTP.cache.historyUnavailable != test.wantHistoryErr || model.MachineHistory == nil {
 				t.Fatalf("cost error discarded the published history view: snapshot=%+v unavailable=%t model=%+v", testHTTP.cache.historySnapshot, testHTTP.cache.historyUnavailable, model.MachineHistory)
+			}
+		})
+	}
+}
+
+// Field defect agent-message-queue-0lcg: the first load of an old snapshot had
+// no verified model to keep, and its saved history stopped serve with a panic.
+// Its review found that a model without the snapshot's facts then showed the
+// history as fresh and gave this project's cost to other projects.
+func TestServeFirstLoadKeepsHistoryAgeAndProject(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		damaged bool
+	}{
+		{name: "old snapshot"},
+		{name: "old snapshot with damaged message evidence", damaged: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			testHTTP := newHistoryViewHTTPTest(t, func(store edge.HistoryViewPersistence) (edge.HistoryViewPersistence, error) {
+				return store, nil
+			})
+			store := testHTTP.cache.store
+			initial, err := store.ReadContext(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			published := initial.PublishedAt.Truncate(time.Second)
+			view := testHTTP.view
+			view.Pass, view.SourceTime, view.Merge.Buckets[0].Time = nil, published, published.Add(-time.Hour)
+			data, err := boardusage.EncodeHistoryView(view)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := testHTTP.store.SaveHistoryView(data); err != nil {
+				t.Fatal(err)
+			}
+			entry := thread.Entry{ID: "request", Thread: "review", From: "worker", To: []string{"user"}, Kind: "review_request",
+				Subject: "Review work", Body: "Review the change.", Created: published.Format(time.RFC3339Nano)}
+			raw, err := json.Marshal(entry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			digest := fmt.Sprintf("%x", sha256.Sum256(raw))
+			if _, err = store.PublishPass(t.Context(), board.Acquisition{ProjectID: initial.ProjectID,
+				Input:    board.Input{Now: published, Dir: historyPrivateSource, Config: board.DefaultConfig()},
+				Messages: []board.Message{board.MessageFromEntry(store.BaseRoot, store.BaseRoot, "", entry, digest)}, Evidence: [][]byte{raw},
+			}, initial, testHTTP.cache.now); err != nil {
+				t.Fatal(err)
+			}
+			if test.damaged {
+				if err := os.WriteFile(filepath.Join(store.Dir, "evidence", digest+".json"), []byte("replacement"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			*testHTTP.clock = published.Add(72 * time.Hour)
+			_, unavailable, body := testHTTP.read(t)
+			var model board.Model
+			if err := json.Unmarshal([]byte(body), &model); err != nil {
+				t.Fatal(err)
+			}
+			history := model.MachineHistory
+			if unavailable || !model.Stale || hasDegradedBoardSource(model) != test.damaged || history == nil {
+				t.Fatalf("first load: unavailable=%t stale=%t sources=%+v history=%+v", unavailable, model.Stale, model.Sources, history)
+			}
+			if !history.Stale || history.PublishedAgeSeconds == nil || *history.PublishedAgeSeconds != 72*60*60 {
+				t.Errorf("history age: stale=%t age=%v, want stale at 72 h", history.Stale, history.PublishedAgeSeconds)
+			}
+			if !history.ProjectNotOnTeam.Recorded || history.OtherOnMachine.Usage.Recorded {
+				t.Errorf("this project = %+v, other = %+v", history.ProjectNotOnTeam, history.OtherOnMachine)
 			}
 		})
 	}

@@ -240,7 +240,15 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	}
 	var evidenceErr error
 	if evidenceErr = state.FillModel(ctx, &model, true); evidenceErr != nil {
-		model = c.model // Serve only a previously verified model after a failed refresh.
+		// Serve only previously verified messages after a failed refresh. The
+		// first load has none, so it serves the facts its history needs.
+		if c.model.GeneratedAt.IsZero() {
+			model = board.HistoryFacts(model)
+		} else {
+			model = c.model
+			model.GeneratedAt = at
+			board.MarkStale(&model)
+		}
 		logSnapshotEvidence(logf, evidenceErr)
 		err = evidenceErr
 		ownerStateDegraded = true
