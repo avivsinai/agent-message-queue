@@ -637,7 +637,11 @@ fixed doorbell line once as the operator signal.
   busy and queues it through pi's `sendMessage` API with
   `{ triggerTurn: true, deliverAs: "followUp" }`, keeping the editor empty.
   Behind a host's `deliver` it does so only with `busyDoorbell` (see
-  [Embedding](#embedding)); without it a busy pi refuses.
+  [Embedding](#embedding)); without it a busy pi refuses. "Busy" here means an
+  active agent run, from `agent_start` to `agent_settled`. Outside one, a
+  doorbell starts a turn, so `deliver.busy` decides, and the plain extension
+  refuses while `ctx.isIdle()` is false, as during a manual `/compact`. The
+  wake asks again after a refusal.
   After `sendMessage` succeeds without starting immediately, the bridge
   publishes an optional generation-scoped `queued_doorbell` object
   (`{ "attempt": "<attempt>", "enqueued_at": "<RFC 3339>" }`) in
@@ -800,8 +804,8 @@ It calls `sendMessage` with `customType: "amq-urgent-steer"`, the text as
 content, `display: true`, `details` with the exact `cohort` and `generation`,
 and `{ deliverAs: "steer" }`. The line is a custom message, like the doorbell,
 so neither a host nor a transcript reader takes it for a person's words. It is
-sent only while a turn runs, because an idle pi would store it without a model
-call. Pi schedules this
+sent only while an agent run is active (`agent_start` to `agent_settled`),
+because pi would otherwise store it without a model call. Pi schedules this
 message after the current assistant message's tool-call batch finishes and
 before the next model call. It does not interrupt a command that is already
 running. The agent must drain in its tool loop; the wake cannot guarantee
@@ -816,7 +820,10 @@ result never sends; otherwise `sendMessage` returning without a
 matching `message_start` is uncertain and is not retried. Only the
 `message_start` of a custom message with this `customType` and the same
 `cohort` and `generation` permits `<cohort>.observed.json` with `observed_at`. Return from the call alone is
-not evidence of session admission. Crash, timeout, unobserved delivery, or a
+not evidence of session admission. When the run settles without that
+`message_start`, the call is no longer active, so the next cohort gets its own
+line. pi drops its queued lines on Esc, but keeps them across a manual
+`/compact`; a line that starts in a later run is still observed. Crash, timeout, unobserved delivery, or a
 session change leaves the durable request pending and does not justify a
 retry. A new generation has its own namespace. The wake records the result
 once; an unreadable result remains pending and is never treated as success.
@@ -915,7 +922,10 @@ its run like this:
   its last assistant message calls no tool and has no error, or when
   `agent_before_settle` already reported. An urgent line that starts after a
   model error leaves the request open, because pi does not tell the extension
-  whether it retries.
+  whether it retries. An answer that the token limit cuts off counts as an
+  answer, so an urgent line that starts when pi compacts and repeats that call
+  ends the request with the cut-off text. A line that pi kept from an earlier
+  run follows the same rules.
 
 The request stays in flight until its terminal event is durable.
 
@@ -1025,7 +1035,8 @@ included, waits until the turn ends. With it, the bridge serves
 [the busy doorbell](#bridge-revision-9-busy-doorbell-queueing-and-never-type-rule)
 and [urgent steering](#bridge-revision-10-urgent-wake-steering) as the plain
 extension does. `deliver.busy` still decides for every remote request, and for a
-doorbell in an idle pi, because that doorbell starts a turn. Both lines are
+doorbell when no agent run is active (an idle pi, or a manual `/compact`),
+because that doorbell starts a turn. Both lines are
 custom messages (`role: "custom"`), never user messages, and the bridge writes
 no event for the host's request when one starts.
 
