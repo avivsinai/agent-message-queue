@@ -979,8 +979,27 @@ a journal reservation exists.
 
 The action runs one `amq launch seat replace --root <session-root> --handle <handle> --model <alias> --keep-conversation --stop --wait 15s --if-generation <generation> --json`.
 It does not send the lead a model-change question. A model-only edit inherits
-an exact trust record for the current declaration; any other declaration
-change still needs trust confirmation in a terminal. After a confirmed
+an exact trust record for the current declaration. For any other declaration
+the command refuses before a stop, and the panel shows what the owner must
+trust: the authority lines, every initial and resume instruction, the other
+declared fields and the launch plan, as `amq launch seat replace` prints them
+in a terminal. The panel numbers each line of that text, so the wrapped part of
+a long line has no number. A seat that declares `resume_policy: fresh`, as the
+board's own teams do, keeps its conversation for this one replacement; a later
+normal launch starts it fresh again.
+
+**Confirm and change model** starts a new action with its own ID and the
+payload `{"version":1,"trust_digest":"sha256:..."}`. The board accepts it only
+when a refused action asked about that digest for the same session, seat and
+model, then adds `--trust-digest <digest>` to the command. The command makes
+the decision: it trusts the declaration only when its current digest is equal.
+A declaration that changed after the owner read it refuses before a stop, and
+the panel shows the new text. The journal keeps the digest and never the text,
+so a replayed action returns its refusal without the text, and a page reload
+needs **Change model** again. A text over 256 KiB is not cut: the refusal names
+the terminal command. A board that runs in an agent session cannot confirm.
+
+After a confirmed
 replacement, or after the live execution ticket confirms that the model
 already runs, the action updates only that seat's `Seat.Model` through
 `team.EnsureRecord`, which appends the change to `team.ModelAt` history. The

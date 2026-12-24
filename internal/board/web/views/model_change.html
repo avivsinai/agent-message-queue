@@ -17,9 +17,16 @@
         <button class="btn small primary coders-change-submit" type="submit" hidden>Change model</button>
       </form>{{else}}<p class="request-note">The team declaration has no other model for this seat.</p>{{end}}
     </div>
+    <div class="coders-trust" data-model-trust hidden>
+      <p class="coders-trust-title">Confirm the launch settings before {{.Handle}} changes to <span data-model-trust-model></span></p>
+      <p>The launch settings of this team are not confirmed for this session. Nothing has changed yet. Read what these seats may do and which instructions they get:</p>
+      <pre class="coders-trust-text" data-model-trust-text tabindex="0" role="region" aria-label="Launch settings to confirm"></pre>
+      <p>If you confirm, AMQ trusts exactly these settings for this session. Then it stops {{.Handle}} if it is idle, and resumes its saved conversation with the new model. If the settings changed after you read them, nothing stops and you see the new text.</p>
+      <button type="button" class="btn small primary" data-model-trust-confirm>Confirm and change model</button>
+    </div>
     <span class="coders-model-response" data-model-change-result role="status" hidden></span>
     <button type="button" class="btn small coders-change-open" data-model-change-retry hidden>Try again</button>
-    {{with .ModelRequest}}{{template "model-change-status" .}}{{end}}
+    {{with .ModelRequest}}<div data-model-saved-request>{{template "model-change-status" .}}</div>{{end}}
   </div>
   {{end}}
 {{end}}

@@ -39,6 +39,12 @@
 .team-small { color: var(--muted); font-size: 13px; }
 .team-quote { font-weight: 600; overflow-wrap: anywhere; }
 .team-agent { padding: 8px 0; border-top: 1px solid var(--row-line); }
+.coders-trust { margin-top: .75rem; font-size: .875rem; }
+.coders-trust > p { margin: 0 0 .5rem; overflow-wrap: anywhere; }
+.coders-trust-title { font-weight: 600; }
+.coders-trust-text { max-height: 24rem; margin: 0 0 .5rem; padding: .75rem; overflow: auto; border: 1px solid var(--row-line); background: var(--subtle); white-space: pre-wrap; overflow-wrap: anywhere; font: .8125rem/1.5 var(--font-mono); counter-reset: trust-line; }
+.coders-trust-line { display: block; position: relative; padding-left: 3.75rem; counter-increment: trust-line; }
+.coders-trust-line::before { content: counter(trust-line); position: absolute; left: 0; width: 3rem; color: var(--muted); text-align: right; user-select: none; }
 .team-agent-line { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
 .team-agent-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .team-agent-who { display: flex; flex-direction: column; min-width: 0; }

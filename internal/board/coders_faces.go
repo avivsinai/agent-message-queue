@@ -69,6 +69,8 @@ type CoderModelRequest struct {
 	// CheckThread is the read-only thread command the page's Copy button
 	// holds. It names the project by its identity token, never by a path.
 	CheckThread string `json:"-"`
+	// askedTrustDigest is the digest a refusal asked the owner to confirm.
+	askedTrustDigest string
 }
 
 // CanChangeModel reports whether declared team facts permit a model request.

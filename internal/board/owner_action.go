@@ -218,7 +218,7 @@ func (s Store) ReserveOwnerAction(q AnswerRequest, state string) (OwnerActionRec
 	fingerprint, _ := ownerActionFingerprint(q)
 	record = OwnerActionRecord{Version: ownerActionRecordVersion, ActionID: q.ActionID, Fingerprint: fingerprint, State: state}
 	if q.Action == ActionChangeModelExecute {
-		record.Payload = json.RawMessage(q.Payload)
+		record.Payload = OwnerModelReplacementPayload(q, "")
 	}
 	if err := s.writeOwnerAction(record); err != nil {
 		return OwnerActionRecord{}, false, fmt.Errorf("reserve owner action: %w", err)

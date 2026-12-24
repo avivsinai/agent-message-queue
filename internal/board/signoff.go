@@ -282,7 +282,7 @@ func decodeSignoff(w http.ResponseWriter, r *http.Request, invalid string) (sign
 			return signoffWire{}, invalid
 		}
 	case ActionDialogAnswer:
-		if wire.Item == "" || wire.Option == "" || wire.Text != "" || !validDialogRequestDigest(wire.Expect) {
+		if wire.Item == "" || wire.Option == "" || wire.Text != "" || !validSHA256Digest(wire.Expect) {
 			return signoffWire{}, invalid
 		}
 	default:
