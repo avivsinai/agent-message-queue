@@ -17,7 +17,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
-	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	remoteagy "github.com/avivsinai/agent-message-queue/internal/remote/agy"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
@@ -276,53 +275,68 @@ func doctorHooks(files []string, all []binding.Binding, native bool, machine age
 	return rows
 }
 
-func agyCaptureOptIn() (bool, string) {
+// agyCaptureMismatch is an enabled seat whose configured conversation is not
+// the seat's current one.
+type agyCaptureMismatch struct{ detail, remedy string }
+
+// agyCaptureOptIn reads the capture settings of every seat in the agy
+// conversation store. The live root identity selects a seat's current
+// conversation, so a record of a deleted and recreated root does not count.
+func agyCaptureOptIn() (bool, []agyCaptureMismatch) {
 	bindings, err := harnessidentity.AgyBindings()
 	if err != nil {
-		return false, ""
+		return false, nil
 	}
 	optedIn := false
-	mismatch := ""
+	var mismatches []agyCaptureMismatch
 	seen := make(map[string]bool)
 	for _, candidate := range bindings {
-		if !candidate.Revoked.IsZero() || candidate.Uncertain || seen[candidate.Root+"\x00"+candidate.Me] {
+		root, seat := canonicalAgyRoot(candidate.Root), candidate.Me
+		if seen[root+"\x00"+seat] {
 			continue
 		}
-		seen[candidate.Root+"\x00"+candidate.Me] = true
-		identity, err := fsq.SnapshotDeliveryRoot(candidate.Root)
+		seen[root+"\x00"+seat] = true
+		rootID, err := fsq.StableTreeIdentity(root)
 		if err != nil {
 			continue
 		}
-		root, err := fsq.OpenDeliveryRoot(candidate.Root, identity)
-		if err != nil {
+		cfg, err := readSeatCaptureConfig(root, seat)
+		if err != nil || !cfg.Enabled || cfg.Harness != "agy" {
 			continue
 		}
-		cfg, readErr := instruction.ReadCaptureConfig(root, candidate.Me)
-		_ = root.Close()
-		if readErr == nil && cfg.Enabled && cfg.Harness == "agy" {
-			optedIn = true
-			if mismatch == "" && cfg.NativeSession != candidate.ConversationID {
-				mismatch = fmt.Sprintf("enabled capture conversation %q differs from current agy conversation %q", cfg.NativeSession, candidate.ConversationID)
+		optedIn = true
+		if _, current, err := harnessidentity.CurrentBinding(root, rootID, seat, cfg.NativeSession); err == nil && current {
+			continue
+		}
+		conversation := "CONVERSATION_UUID"
+		detail := fmt.Sprintf("enabled capture conversation %q of seat %s is not a current agy conversation", cfg.NativeSession, seat)
+		for _, live := range bindings {
+			if live.Revoked.IsZero() && !live.Uncertain && live.Me == seat && canonicalAgyRoot(live.Root) == root && fsq.SamePersistedTreeIdentity(live.RootID, rootID) {
+				conversation = live.ConversationID
+				detail = fmt.Sprintf("enabled capture conversation %q of seat %s differs from current agy conversation %q", cfg.NativeSession, seat, conversation)
 			}
 		}
+		mismatches = append(mismatches, agyCaptureMismatch{detail: detail, remedy: fmt.Sprintf(
+			"in your own terminal, run `amq instruction configure --harness agy --root %s --me user --seat %s --native-session %s --target-id %s%s --instance %s --enable --json`",
+			shQuote(cfg.RootNamespace), seat, conversation, agyTargetPrefix, seat, agyInstance)})
 	}
-	return optedIn, mismatch
+	return optedIn, mismatches
 }
 
 func doctorAgyPromptHook(home string, fail, note reportFunc) map[string]any {
 	if runtime.GOOS != "darwin" {
 		return nil
 	}
-	optedIn, conversationMismatch := agyCaptureOptIn()
+	optedIn, mismatches := agyCaptureOptIn()
 	plugin, err := remoteagy.InspectPromptPlugin(home)
 	if err != nil {
 		note("agy_prompt_hook", home, "cannot inspect the AMQ agy plugin: "+err.Error(), "run `amq-remote agy install-prompt-hook` after resolving the plugin path")
 		return map[string]any{"state": "unreadable"}
 	}
 	row := map[string]any{"state": plugin.State, "plugin": plugin.Dir}
-	if conversationMismatch != "" {
+	for _, mismatch := range mismatches {
 		row["conversation"] = "mismatch"
-		note("agy_prompt_hook", home, conversationMismatch, "run `amq-remote instruction capture setup` against the current agy conversation")
+		note("agy_prompt_hook", home, mismatch.detail, mismatch.remedy)
 	}
 	if plugin.State == remoteagy.PluginMissing {
 		if !optedIn {

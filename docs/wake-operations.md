@@ -1040,9 +1040,11 @@ repairs AMQ entries; unrelated unsafe content needs an operator edit.
 
 ## Dialog guard (agy turns and prompts)
 
-agy runs no hooks with Google Cloud sign-in; its only prompt signal is the
-terminal status (OSC 7501) it writes when `AGY_CLI_OSC7501=on`. AMQ does not
-turn it on. When the person sets it and stdin is a terminal,
+AMQ reads agy's prompt state only from the terminal status (OSC 7501) that agy
+writes when `AGY_CLI_OSC7501=on`. AMQ does not turn it on. No agy hook opens or
+closes the marker: the [owner-input plugin](owner-instructions.md) handles
+submitted prompts only. With Google Cloud sign-in, agy 1.6.3 loads that
+plugin's hook; it is not verified that agy runs it with that sign-in. When the person sets it and stdin is a terminal,
 `amq coop exec agy` runs agy on a pseudo-terminal, passes its output
 through unchanged, sets `AGY_CLI_OSC7501_MESSAGES=brief` unless it is set,
 and keeps the marker in step with the status. Otherwise agy runs directly

@@ -138,21 +138,35 @@ amq instruction configure --root /path/to/queue --me user --seat SEAT \
   --instance wake-owner --enable --json
 ```
 
+The conversation must first have an AMQ record as the seat's current one. Only
+an `amq` command that agy itself runs in its launched seat writes that record;
+neither `amq coop exec`, the hook, nor `amq instruction configure` does. In the
+seat, ask agy to run `amq who --json` once, and again after agy starts another
+conversation. The command needs write access to `~/.amq`. When agy's tool
+sandbox denies that access, the command still succeeds, but AMQ records nothing
+and gives no notice. If agy asks to run the command outside its sandbox, you
+decide. AMQ changes no agy sandbox or permission setting. The record is a file
+in `~/.amq/agy-conversations/current/`; its `conversation_id` is the
+`CONVERSATION_UUID` for the command above.
+
 The receiver accepts only a `UserPromptSubmit` whose direct parent is the
 seat's live AMQ wake owner and whose conversation is that seat's current,
 certain agy binding. It checks both again before capture. A child `agy-stream`,
 a stale conversation, an unmanaged process, or another seat records nothing.
-OSC relay mode (`AGY_CLI_OSC7501=on`) is unsupported: the receiver refuses it
-with a reason. Use a direct launch without that setting for owner capture.
-The receiver has a four-second local capture budget. Local failures write one
-reason line without the prompt on stderr. Every local path keeps stdout empty
-and exits 0. In agy 1.6.3, background and subagent results did not fire this
+OSC relay mode (`AGY_CLI_OSC7501=on`) is unsupported for owner capture. Use a
+direct launch without that setting.
+The receiver has a four-second local capture budget. In a session that is not
+an AMQ seat, or in a seat without enabled agy capture, it writes nothing. In a
+seat with enabled agy capture it writes one reason line, without the prompt, on
+stderr when the owner's words are not saved; AMQ's own wake and injection lines
+are skipped with no line. Every prompt keeps stdout empty and exits 0. In agy 1.6.3, background and subagent results did not fire this
 hook. Text injected by another terminal program is indistinguishable from
 owner typing to this hook; AMQ refuses only its own recognized wake and
 injection lines. A queued prompt is captured once when agy submits it; a
 continuation after a Stop hook is not captured. Doctor reports that agy's
-service controls plugin loading and shows an enabled conversation that differs
-from the current binding. Portable hooks treat empty stdout as no opinion;
+service controls plugin loading and shows an enabled conversation that is not
+the seat's current one. It cannot check a seat for which AMQ has never recorded
+a conversation. Portable hooks treat empty stdout as no opinion;
 `{}` is not a valid no-op
 response. Remove only AMQ's plugin with
 `amq-remote agy uninstall-prompt-hook`. Run that uninstall step **before**

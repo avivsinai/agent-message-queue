@@ -8,7 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -27,6 +27,7 @@ const (
 )
 
 type pluginFile struct {
+	name string
 	data []byte
 	mode os.FileMode
 }
@@ -49,7 +50,9 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
 
-func promptPluginFiles(executable string) map[string]pluginFile {
+// promptPluginFiles is in installation order. agy runs the plugin only through
+// hooks.json, so that file comes last on install and leaves first on uninstall.
+func promptPluginFiles(executable string) []pluginFile {
 	manifest, _ := json.MarshalIndent(map[string]any{
 		"$schema":     pluginSchema,
 		"name":        pluginDirName,
@@ -63,10 +66,10 @@ func promptPluginFiles(executable string) map[string]pluginFile {
 		},
 	}, "", "  ")
 	wrapper := "#!/bin/sh\nif [ ! -x " + shellQuote(executable) + " ]; then\n  exit 0\nfi\nif ! " + shellQuote(executable) + " agy prompt-hook </dev/null >/dev/null 2>&1; then\n  exit 0\nfi\nexec " + shellQuote(executable) + " agy prompt-hook \"$@\"\n"
-	return map[string]pluginFile{
-		"plugin.json": {data: append(manifest, '\n'), mode: 0o600},
-		"hooks.json":  {data: append(hooks, '\n'), mode: 0o600},
-		pluginCommand: {data: []byte(wrapper), mode: 0o700},
+	return []pluginFile{
+		{name: pluginCommand, data: []byte(wrapper), mode: 0o700},
+		{name: "plugin.json", data: append(manifest, '\n'), mode: 0o600},
+		{name: "hooks.json", data: append(hooks, '\n'), mode: 0o600},
 	}
 }
 
@@ -94,6 +97,8 @@ func readOwnedMarker(dir string) error {
 	return nil
 }
 
+// inspectPluginDir reports whether the plugin is installed. An empty folder,
+// left when an uninstall stopped at its last step, is not an installation.
 func inspectPluginDir(home string) (string, bool, error) {
 	dir, err := pluginDir(home)
 	if err != nil {
@@ -109,7 +114,11 @@ func inspectPluginDir(home string) (string, bool, error) {
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return dir, false, errors.New("AMQ agy plugin path is not a plain directory")
 	}
-	return dir, true, nil
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return dir, false, err
+	}
+	return dir, len(entries) != 0, nil
 }
 
 // InstallPromptPlugin installs or updates only AMQ's user-level agy plugin.
@@ -133,8 +142,8 @@ func InstallPromptPlugin(home, executable string) (bool, error) {
 		}
 	}
 	changed := !exists
-	for name, want := range promptPluginFiles(executable) {
-		path := filepath.Join(dir, name)
+	for _, want := range promptPluginFiles(executable) {
+		path := filepath.Join(dir, want.name)
 		current, info, err := readPluginFile(path)
 		if err == nil {
 			if info.Mode().Perm() == want.mode && bytes.Equal(current, want.data) {
@@ -143,7 +152,7 @@ func InstallPromptPlugin(home, executable string) (bool, error) {
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return changed, err
 		}
-		rel := filepath.Join(".gemini", "config", "plugins", pluginDirName, name)
+		rel := filepath.Join(".gemini", "config", "plugins", pluginDirName, want.name)
 		if _, err := fsq.WriteStateFile(home, rel, want.data, want.mode); err != nil {
 			return changed, err
 		}
@@ -156,43 +165,44 @@ func InstallPromptPlugin(home, executable string) (bool, error) {
 // unexpected extra file before changing anything.
 func UninstallPromptPlugin(home string) error {
 	dir, exists, err := inspectPluginDir(home)
-	if err != nil || !exists {
-		return err
-	}
-	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
 	}
-	if len(entries) == 0 {
-		return os.Remove(dir)
-	}
-	if err := readOwnedMarker(dir); err != nil {
-		return err
-	}
-	names := make([]string, 0, len(entries))
-	for name := range promptPluginFiles("/unused") {
-		names = append(names, name)
-	}
-	allowed := make(map[string]bool, len(names)+1)
-	for _, name := range names {
-		allowed[name] = true
-	}
-	allowed[pluginMarker] = true
-	for _, entry := range entries {
-		if !allowed[entry.Name()] {
-			return fmt.Errorf("AMQ agy plugin contains an extra file %q; remove it explicitly before uninstall", entry.Name())
-		}
-	}
-	sort.Strings(names)
-	// Remove ownership last so an interrupted uninstall stays recognizable.
-	names = append(names, pluginMarker)
-	for _, name := range names {
-		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if exists {
+		if err := removePluginFiles(dir); err != nil {
 			return err
 		}
 	}
 	if err := os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	return nil
+}
+
+func removePluginFiles(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	if err := readOwnedMarker(dir); err != nil {
+		return err
+	}
+	// The marker goes last so an interrupted uninstall stays recognizable.
+	var names []string
+	for _, file := range promptPluginFiles("/unused") {
+		names = append(names, file.name)
+	}
+	slices.Reverse(names)
+	names = append(names, pluginMarker)
+	for _, entry := range entries {
+		if !slices.Contains(names, entry.Name()) {
+			return fmt.Errorf("AMQ agy plugin contains an extra file %q; remove it explicitly before uninstall", entry.Name())
+		}
+	}
+	for _, name := range names {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
 	return nil
 }

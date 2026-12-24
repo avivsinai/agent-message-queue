@@ -9,10 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
-	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
@@ -23,12 +24,22 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/wakelock"
 )
 
+// agySeat is the AMQ seat that coop exec recorded for a running agy process.
+type agySeat struct {
+	record harnessidentity.ExecRecord
+	root   string // canonical
+	// relayed means coop exec stays above agy, so agy is not the wake owner.
+	relayed bool
+}
+
 type agyOwnerBinding struct {
 	root, seat, target, instance, conversation string
 	holder                                     launch.HolderIdentity
 }
 
 type agyIdentityResolver struct {
+	processes      func() (parent, child launch.HolderIdentity, err error)
+	ancestors      func() []launch.HolderIdentity
 	lookupProcess  func(launch.HolderIdentity) (harnessidentity.ExecEntry, bool, error)
 	currentBinding func(string, string, string, string) (harnessidentity.AgyBindingRecord, bool, error)
 	readOwner      func(string, string) (launch.HolderIdentity, bool)
@@ -38,6 +49,13 @@ type agyIdentityResolver struct {
 }
 
 var liveAgyIdentity = agyIdentityResolver{
+	processes: func() (parent, child launch.HolderIdentity, err error) {
+		if parent, err = launch.HolderOf(os.Getppid()); err == nil {
+			child, err = launch.HolderOf(os.Getpid())
+		}
+		return parent, child, err
+	},
+	ancestors:      launch.Ancestors,
 	lookupProcess:  harnessidentity.LookupProcess,
 	currentBinding: harnessidentity.CurrentBinding,
 	readOwner:      wakelock.ReadOwner,
@@ -45,6 +63,15 @@ var liveAgyIdentity = agyIdentityResolver{
 	directChild:    launch.DirectChild,
 	relayMode:      func() bool { return os.Getenv("AGY_CLI_OSC7501") == "on" },
 }
+
+// agyRelayAncestor is the position of coop exec among the hook's ancestors
+// when it relays agy's terminal: agy, the relay helper, coop exec.
+const agyRelayAncestor = 2
+
+const (
+	agyTargetPrefix = "agy:"
+	agyInstance     = "wake-owner"
+)
 
 func canonicalAgyRoot(root string) string {
 	if resolved, err := filepath.EvalSymlinks(root); err == nil {
@@ -57,149 +84,167 @@ func sameAgyProcess(a, b launch.HolderIdentity) bool {
 	return a.PID > 0 && a.PID == b.PID && a.ProcessStart != "" && a.ProcessStart == b.ProcessStart && launch.CompareBootID(a.BootID, b.BootID) == launch.BootIDMatch
 }
 
-func (r agyIdentityResolver) resolve(parent, child launch.HolderIdentity, conversation string) (agyOwnerBinding, error) {
+// seat names the AMQ seat of the agy process that runs the hook. It only
+// selects the seat whose capture settings apply; bind proves the prompt.
+func (r agyIdentityResolver) seat(parent launch.HolderIdentity) (agySeat, bool) {
+	if record, ok := r.agyRecord(parent); ok {
+		return agySeat{record: record, root: canonicalAgyRoot(record.Root)}, true
+	}
+	if !r.relayMode() {
+		return agySeat{}, false
+	}
+	chain := r.ancestors()
+	if len(chain) <= agyRelayAncestor {
+		return agySeat{}, false
+	}
+	record, ok := r.agyRecord(chain[agyRelayAncestor])
+	if !ok {
+		return agySeat{}, false
+	}
+	return agySeat{record: record, root: canonicalAgyRoot(record.Root), relayed: true}, true
+}
+
+func (r agyIdentityResolver) agyRecord(holder launch.HolderIdentity) (harnessidentity.ExecRecord, bool) {
+	entry, current, err := r.lookupProcess(holder)
+	return entry.Record, err == nil && current && entry.Record.Harness == "agy"
+}
+
+// bind proves that the prompt came from the seat's live agy process and from
+// the conversation that AMQ recorded for the seat.
+func (r agyIdentityResolver) bind(seat agySeat, parent, child launch.HolderIdentity, conversation string) (agyOwnerBinding, error) {
+	if seat.relayed {
+		return agyOwnerBinding{}, errors.New("agy OSC relay mode is unsupported for owner capture; unset AGY_CLI_OSC7501 or use a direct launch")
+	}
 	if state, _ := r.inspectHolder(parent); state != launch.LeaseValid || !r.directChild(parent, child) {
 		return agyOwnerBinding{}, errors.New("agy prompt parent is not the live direct parent")
 	}
-	entry, current, err := r.lookupProcess(parent)
-	if err != nil || !current || entry.Record.Harness != "agy" {
-		if r.relayMode != nil && r.relayMode() {
-			return agyOwnerBinding{}, errors.New("agy OSC relay mode is unsupported for owner capture; unset AGY_CLI_OSC7501 or use a direct launch")
-		}
-		return agyOwnerBinding{}, errors.New("agy prompt parent has no current AMQ exec identity")
-	}
-	record := entry.Record
-	owner, ok := r.readOwner(record.Root, record.Me)
+	record := seat.record
+	owner, ok := r.readOwner(seat.root, record.Me)
 	if !ok || !sameAgyProcess(owner, parent) {
 		return agyOwnerBinding{}, errors.New("agy prompt parent is not the seat's live wake owner")
 	}
-	binding, current, err := r.currentBinding(record.Root, record.RootID, record.Me, conversation)
-	if err != nil || !current || canonicalAgyRoot(binding.Root) != canonicalAgyRoot(record.Root) || canonicalAgyRoot(binding.BaseRoot) != canonicalAgyRoot(record.BaseRoot) || binding.Me != record.Me {
-		return agyOwnerBinding{}, errors.New("agy conversation has no current certain binding for this seat")
+	binding, current, err := r.currentBinding(seat.root, record.RootID, record.Me, conversation)
+	if err != nil {
+		return agyOwnerBinding{}, fmt.Errorf("the seat's agy conversation record cannot be read: %w", err)
+	}
+	if !current || canonicalAgyRoot(binding.Root) != seat.root || canonicalAgyRoot(binding.BaseRoot) != canonicalAgyRoot(record.BaseRoot) || binding.Me != record.Me {
+		return agyOwnerBinding{}, errors.New("AMQ has not recorded this conversation as the seat's current one; an amq command that agy runs with write access to ~/.amq records it")
 	}
 	return agyOwnerBinding{
-		root: record.Root, seat: record.Me, target: "agy:" + record.Me,
-		instance: "wake-owner", conversation: conversation, holder: parent,
+		root: seat.root, seat: record.Me, target: agyTargetPrefix + record.Me,
+		instance: agyInstance, conversation: conversation, holder: parent,
 	}, nil
 }
 
-func agyConfigNamesAnotherConversation(rootPath, seat, conversation string) bool {
-	identity, err := fsq.SnapshotDeliveryRoot(rootPath)
-	if err != nil {
-		return false
-	}
-	root, err := fsq.OpenDeliveryRoot(rootPath, identity)
-	if err != nil {
-		return false
-	}
-	defer func() { _ = root.Close() }()
-	cfg, err := instruction.ReadCaptureConfig(root, seat)
-	return err == nil && cfg.Enabled && cfg.Harness == "agy" && cfg.NativeSession != conversation
-}
-
-func resolveLiveAgyOwner(conversation string) (agyOwnerBinding, error) {
-	parent, err := launch.HolderOf(os.Getppid())
-	if err != nil {
-		return agyOwnerBinding{}, err
-	}
-	child, err := launch.HolderOf(os.Getpid())
-	if err != nil {
-		return agyOwnerBinding{}, err
-	}
-	return liveAgyIdentity.resolve(parent, child, conversation)
-}
-
 // agyPromptHook emits no opinion and exits 0 on every local path.
-// Only the metadata parser runs in a goroutine, bounded by promptHookBudget.
 func agyPromptHook(stdin io.Reader, stdout io.Writer, newMessageID func(time.Time) (string, error)) int {
-	return agyPromptHookWithResolver(stdin, stdout, os.Stderr, newMessageID, resolveLiveAgyOwner)
+	return runAgyPromptHook(stdin, stdout, os.Stderr, newMessageID, liveAgyIdentity)
 }
 
-func agyPromptHookWithResolver(stdin io.Reader, stdout, stderr io.Writer, newMessageID func(time.Time) (string, error), resolve func(string) (agyOwnerBinding, error)) (code int) {
-	defer func() {
-		if recover() != nil {
-			code = 0
-		}
-	}()
+const agyOutcomeUnknown = "agy owner-input capture outcome unknown"
+
+type agyHookOutcome struct {
+	probe  bool
+	reason string // one line, without the prompt
+}
+
+// runAgyPromptHook bounds the whole attempt by promptHookBudget. agy loads the
+// plugin for every session of the user, so the hook writes nothing until it
+// has found a seat with enabled agy capture. For such a seat it writes one
+// reason line when the owner's words are not saved.
+func runAgyPromptHook(stdin io.Reader, stdout, stderr io.Writer, newMessageID func(time.Time) (string, error), r agyIdentityResolver) int {
 	deadline := time.Now().Add(promptHookBudget)
-	type parsed struct {
-		in remoteagy.PromptInput
-		ok bool
-	}
-	read := make(chan parsed, 1)
+	var enabled atomic.Bool
+	done := make(chan agyHookOutcome, 1)
 	go func() {
-		defer func() { _ = recover() }()
-		in, ok := remoteagy.ParsePromptInput(stdin)
-		read <- parsed{in: in, ok: ok}
+		out := agyHookOutcome{reason: agyOutcomeUnknown}
+		defer func() {
+			_ = recover()
+			done <- out
+		}()
+		out = captureAgyPrompt(stdin, deadline, newMessageID, r, &enabled)
 	}()
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
-	var in remoteagy.PromptInput
+	out := agyHookOutcome{reason: agyOutcomeUnknown}
 	select {
-	case got := <-read:
-		if !got.ok {
-			if os.Getenv(hookProbeEnv) == "1" {
-				_, _ = fmt.Fprintf(stdout, "amq-remote %s\n", version)
-			} else {
-				_, _ = fmt.Fprintln(stderr, "agy owner-input capture refused: payload cannot be read")
-			}
-			return 0
-		}
-		in = got.in
+	case out = <-done:
 	case <-timer.C:
-		_, _ = fmt.Fprintln(stderr, "agy owner-input capture outcome unknown")
-		return 0
 	}
-	if in.Words == "" {
-		return 0
-	}
-	if time.Until(deadline) <= 0 {
-		_, _ = fmt.Fprintln(stderr, "agy owner-input capture outcome unknown")
-		return 0
-	}
-	done := make(chan struct{})
-	var captureOutput bytes.Buffer
-	go func() {
-		defer close(done)
-		defer func() { _ = recover() }()
-		owner, err := resolve(in.ConversationID)
-		if err != nil {
-			_, _ = fmt.Fprintf(&captureOutput, "agy owner-input capture refused: %v\n", err)
-			return
-		}
-		if agyConfigNamesAnotherConversation(owner.root, owner.seat, in.ConversationID) {
-			_, _ = fmt.Fprintln(&captureOutput, "agy owner-input capture refused: configured conversation differs from submitted conversation")
-			return
-		}
-		at := time.Now().UTC()
-		eventID, err := newMessageID(at)
-		if err != nil {
-			_, _ = fmt.Fprintf(&captureOutput, "agy owner-input capture refused: cannot allocate an event ID\n")
-			return
-		}
-		verify := func(core.PromptReport) bool {
-			current, err := resolve(in.ConversationID)
-			return err == nil && current == owner
-		}
-		capture := captureOwnerPromptForSeat(verify, owner.seat, owner.root, &captureOutput)
-		left := time.Until(deadline)
-		if left < 0 {
-			left = 0
-		}
-		capture(ipc.PromptRequest{
-			TargetID: owner.target, Instance: owner.instance, NativeSession: in.ConversationID,
-			Harness: "agy", Mode: "interactive", WaitMS: int(left / time.Millisecond),
-			Words: in.Words, EventID: eventID, ObservedAt: at.Format(time.RFC3339Nano),
-			SourceBodySHA256: instruction.Digest(in.Words),
-		})
-	}()
-	select {
-	case <-done:
-		_, _ = stderr.Write(captureOutput.Bytes())
-	case <-timer.C:
-		_, _ = fmt.Fprintln(stderr, "agy owner-input capture outcome unknown")
+	if out.probe {
+		_, _ = fmt.Fprintf(stdout, "amq-remote %s\n", version)
+	} else if out.reason != "" && enabled.Load() {
+		_, _ = fmt.Fprintln(stderr, out.reason)
 	}
 	return 0
+}
+
+func captureAgyPrompt(stdin io.Reader, deadline time.Time, newMessageID func(time.Time) (string, error), r agyIdentityResolver, enabled *atomic.Bool) agyHookOutcome {
+	refused := func(reason any) agyHookOutcome {
+		return agyHookOutcome{reason: fmt.Sprintf("agy owner-input capture refused: %v", reason)}
+	}
+	var seat agySeat
+	found := false
+	parent, child, err := r.processes()
+	if err == nil {
+		seat, found = r.seat(parent)
+	}
+	var cfg instruction.CaptureConfig
+	var settingsErr error
+	if found {
+		cfg, settingsErr = readSeatCaptureConfig(seat.root, seat.record.Me)
+		// Settings that cannot be read may be enabled, so they get a reason.
+		enabled.Store(settingsErr != nil || (cfg.Enabled && cfg.Harness == "agy"))
+	}
+	in, readable := remoteagy.ParsePromptInput(stdin)
+	switch {
+	case !readable && os.Getenv(hookProbeEnv) == "1":
+		return agyHookOutcome{probe: true}
+	case !enabled.Load():
+		return agyHookOutcome{}
+	case settingsErr != nil:
+		return refused(fmt.Errorf("the seat's queue root or capture settings cannot be read: %w", settingsErr))
+	case !readable:
+		return refused("payload cannot be read")
+	case in.Words == "":
+		return agyHookOutcome{}
+	case time.Until(deadline) <= 0:
+		return agyHookOutcome{reason: agyOutcomeUnknown}
+	}
+	at := time.Now().UTC()
+	eventID, err := newMessageID(at)
+	if err != nil {
+		return refused("cannot allocate an event ID")
+	}
+	req := ipc.PromptRequest{
+		TargetID: agyTargetPrefix + seat.record.Me, Instance: agyInstance, NativeSession: in.ConversationID,
+		Harness: "agy", Mode: "interactive", Words: in.Words, EventID: eventID,
+		ObservedAt: at.Format(time.RFC3339Nano), SourceBodySHA256: instruction.Digest(in.Words),
+	}
+	if err := captureBindingMismatch(cfg, req); err != nil {
+		return refused(err)
+	}
+	owner, err := r.bind(seat, parent, child, in.ConversationID)
+	if err != nil {
+		return refused(err)
+	}
+	verify := func(core.PromptReport) bool {
+		again, ok := r.seat(parent)
+		if !ok {
+			return false
+		}
+		current, err := r.bind(again, parent, child, in.ConversationID)
+		return err == nil && current == owner
+	}
+	var output bytes.Buffer
+	req.WaitMS = int(max(0, time.Until(deadline)) / time.Millisecond)
+	if captureOwnerPromptForSeat(verify, owner.seat, owner.root, &output)(req).CaptureStatus == "saved" {
+		return agyHookOutcome{}
+	}
+	// AMQ's own doorbell and relayed lines are not owner words; the capture
+	// path skips them without a line.
+	line, _, _ := strings.Cut(output.String(), "\n")
+	return agyHookOutcome{reason: line}
 }
 
 func agySubcommand(args []string, stdin io.Reader, stdout io.Writer) int {

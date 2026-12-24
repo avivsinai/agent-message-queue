@@ -56,21 +56,61 @@ func TestPromptPluginInstallAndRemoveOnlyAMQFiles(t *testing.T) {
 	}
 }
 
-func TestPromptPluginRefusesForeignDirectory(t *testing.T) {
+// Review finding: an empty plugin folder, left by a stopped uninstall, refused
+// a new install.
+func TestPromptPluginInstallsIntoEmptyFolder(t *testing.T) {
 	home := t.TempDir()
-	dir := filepath.Join(home, ".gemini", "config", "plugins", pluginDirName)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(home, ".gemini", "config", "plugins", pluginDirName), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	foreign := filepath.Join(dir, "plugin.json")
-	if err := os.WriteFile(foreign, []byte("foreign"), 0o600); err != nil {
-		t.Fatal(err)
+	if plugin, err := InspectPromptPlugin(home); err != nil || plugin.State != PluginMissing {
+		t.Fatalf("empty folder = %+v, %v", plugin, err)
 	}
-	if _, err := InstallPromptPlugin(home, "/stable/amq-remote"); err == nil {
-		t.Fatal("install replaced a foreign plugin directory")
+	if changed, err := InstallPromptPlugin(home, "/stable/amq-remote"); err != nil || !changed {
+		t.Fatalf("install changed = %v, %v", changed, err)
 	}
-	if raw, err := os.ReadFile(foreign); err != nil || string(raw) != "foreign" {
-		t.Fatalf("foreign plugin changed: %q, %v", raw, err)
+}
+
+// Review finding: a stopped install or uninstall could leave hooks.json, which
+// makes agy run the plugin, without the plugin's other files.
+func TestPromptPluginStoppedChangeLeavesNoActiveHook(t *testing.T) {
+	for _, tc := range []struct {
+		name, blocked string
+		change        func(home, dir string) error
+	}{
+		{"install", "plugin.json", func(home, dir string) error {
+			if err := os.Remove(filepath.Join(dir, "hooks.json")); err != nil {
+				t.Fatal(err)
+			}
+			_, err := InstallPromptPlugin(home, "/stable/amq-remote")
+			return err
+		}},
+		{"uninstall", pluginCommand, func(home, _ string) error { return UninstallPromptPlugin(home) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The defect wrote the files in a random order, so one attempt
+			// could miss it.
+			for range 5 {
+				home := t.TempDir()
+				if _, err := InstallPromptPlugin(home, "/stable/amq-remote"); err != nil {
+					t.Fatal(err)
+				}
+				dir := filepath.Join(home, ".gemini", "config", "plugins", pluginDirName)
+				blocked := filepath.Join(dir, tc.blocked)
+				if err := os.Remove(blocked); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(filepath.Join(blocked, "child"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := tc.change(home, dir); err == nil {
+					t.Fatal("change passed a non-empty directory in place of a plugin file")
+				}
+				if _, err := os.Lstat(filepath.Join(dir, "hooks.json")); !os.IsNotExist(err) {
+					t.Fatalf("stopped change left hooks.json: %v", err)
+				}
+			}
+		})
 	}
 }
 

@@ -6,13 +6,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
@@ -20,17 +20,63 @@ import (
 
 const agyTestConversation = "01a165af-5f6d-7270-bb60-671490b46ea1"
 
-func agyCaptureFixture(t *testing.T) (*verifiedPromptFixture, agyOwnerBinding) {
+// agyCaptureFixture enables agy capture for the seat of this test's parent
+// process, and makes that process the seat's proved agy process.
+func agyCaptureFixture(t *testing.T) *verifiedPromptFixture {
 	t.Helper()
 	fixture := newVerifiedPromptFixture(t)
-	owner := agyOwnerBinding{root: fixture.rootPath, seat: "lead", target: "agy:lead", instance: "4242", conversation: agyTestConversation,
-		holder: launch.HolderIdentity{PID: 4242, ProcessStart: "start", BootID: "boot"}}
 	fixture.config.Harness = "agy"
 	fixture.config.NativeSession = agyTestConversation
-	fixture.config.TargetID = owner.target
-	fixture.config.Instance = owner.instance
+	fixture.config.TargetID = "agy:lead"
+	fixture.config.Instance = "wake-owner"
 	fixture.saveConfig(t)
-	return fixture, owner
+	parent, err := launch.HolderOf(os.Getppid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := liveAgyIdentity
+	t.Cleanup(func() { liveAgyIdentity = live })
+	liveAgyIdentity.lookupProcess = func(launch.HolderIdentity) (harnessidentity.ExecEntry, bool, error) {
+		return agyExecEntry(fixture.rootPath, parent), true, nil
+	}
+	liveAgyIdentity.currentBinding = func(root, rootID, me, conversation string) (harnessidentity.AgyBindingRecord, bool, error) {
+		return harnessidentity.AgyBindingRecord{Root: root, BaseRoot: root, RootID: rootID, Me: me, ConversationID: conversation}, true, nil
+	}
+	liveAgyIdentity.readOwner = func(string, string) (launch.HolderIdentity, bool) { return parent, true }
+	liveAgyIdentity.inspectHolder = func(launch.HolderIdentity) (launch.LeaseState, string) { return launch.LeaseValid, "" }
+	liveAgyIdentity.directChild = func(launch.HolderIdentity, launch.HolderIdentity) bool { return true }
+	liveAgyIdentity.relayMode = func() bool { return false }
+	return fixture
+}
+
+func agyExecEntry(root string, holder launch.HolderIdentity) harnessidentity.ExecEntry {
+	return harnessidentity.ExecEntry{Current: true, Record: harnessidentity.ExecRecord{
+		Harness: "agy", Root: root, BaseRoot: root, RootID: "root-id", Me: "lead", Holder: holder,
+	}}
+}
+
+// runAgyHook runs the hook as agy does and returns its stdout and stderr.
+func runAgyHook(t *testing.T, raw []byte) (string, string) {
+	t.Helper()
+	file, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	stderr := os.Stderr
+	os.Stderr = file
+	defer func() { os.Stderr = stderr }()
+	var output bytes.Buffer
+	code := agyPromptHook(bytes.NewReader(raw), &output, fixedAgyEventID)
+	os.Stderr = stderr
+	if code != 0 {
+		t.Fatalf("hook code = %d", code)
+	}
+	diagnostics, err := os.ReadFile(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return output.String(), string(diagnostics)
 }
 
 func agyHookInput(t *testing.T, words string) []byte {
@@ -50,14 +96,10 @@ func fixedAgyEventID(time.Time) (string, error) {
 }
 
 func TestAgyPromptHookCapturesExactOwnerInput(t *testing.T) {
-	fixture, owner := agyCaptureFixture(t)
+	fixture := agyCaptureFixture(t)
 	words := "source_native_text=typed\r\n\ufeff\tkeep exact agy bytes "
-	resolve := func(string) (agyOwnerBinding, error) {
-		return owner, nil
-	}
-	var output bytes.Buffer
-	if code := agyPromptHookWithResolver(bytes.NewReader(agyHookInput(t, words)), &output, io.Discard, fixedAgyEventID, resolve); code != 0 || output.Len() != 0 {
-		t.Fatalf("hook code = %d, output = %q", code, output.String())
+	if output, _ := runAgyHook(t, agyHookInput(t, words)); output != "" {
+		t.Fatalf("hook output = %q", output)
 	}
 	eventID, _ := fixedAgyEventID(time.Time{})
 	record, err := instruction.Lookup(fixture.root, "", eventID)
@@ -69,144 +111,184 @@ func TestAgyPromptHookCapturesExactOwnerInput(t *testing.T) {
 	}
 }
 
-func TestAgyPromptHookRefusesDifferentConfigSeat(t *testing.T) {
-	fixture, owner := agyCaptureFixture(t)
-	fixture.config.Enabled = false
-	fixture.saveConfig(t)
-	other := fixture.config
-	other.Seat = "other"
-	other.Enabled = true
-	if err := instruction.WriteCaptureConfig(fixture.root, other); err != nil {
-		t.Fatal(err)
+// Review finding: the user-level plugin wrote a refusal for every prompt of
+// each agy session that is not an AMQ seat or has no enabled capture.
+func TestAgyPromptHookIsQuietWithoutEnabledCapture(t *testing.T) {
+	noSeat := func(launch.HolderIdentity) (harnessidentity.ExecEntry, bool, error) {
+		return harnessidentity.ExecEntry{}, false, nil
 	}
-	var output bytes.Buffer
-	if code := agyPromptHookWithResolver(bytes.NewReader(agyHookInput(t, "must stay with the resolved seat")), &output, io.Discard, fixedAgyEventID,
-		func(string) (agyOwnerBinding, error) { return owner, nil }); code != 0 || output.Len() != 0 {
-		t.Fatalf("hook code = %d, output = %q", code, output.String())
-	}
-	eventID, _ := fixedAgyEventID(time.Time{})
-	if _, err := instruction.Lookup(fixture.root, "", eventID); !errors.Is(err, instruction.ErrNotFound) {
-		t.Fatalf("different config seat received agy evidence: %v", err)
-	}
-}
-
-// Review finding: an enabled binding for another conversation failed
-// silently, and diagnostics could disclose the submitted prompt.
-func TestAgyPromptHookReportsConversationMismatchWithoutPrompt(t *testing.T) {
-	fixture, owner := agyCaptureFixture(t)
-	fixture.config.NativeSession = "01a165af-5f6d-7270-bb60-671490b46ea2"
-	fixture.saveConfig(t)
-	words := "private prompt for another conversation"
-	var output, diagnostics bytes.Buffer
-	if code := agyPromptHookWithResolver(bytes.NewReader(agyHookInput(t, words)), &output, &diagnostics, fixedAgyEventID,
-		func(string) (agyOwnerBinding, error) { return owner, nil }); code != 0 || output.Len() != 0 {
-		t.Fatalf("hook code = %d, output = %q", code, output.String())
-	}
-	want := "agy owner-input capture refused: configured conversation differs from submitted conversation\n"
-	if diagnostics.String() != want || strings.Contains(diagnostics.String(), words) {
-		t.Fatalf("mismatch diagnostics = %q", diagnostics.String())
-	}
-	eventID, _ := fixedAgyEventID(time.Time{})
-	if _, err := instruction.Lookup(fixture.root, "", eventID); !errors.Is(err, instruction.ErrNotFound) {
-		t.Fatalf("mismatched conversation received agy evidence: %v", err)
-	}
-}
-
-// Review finding: malformed and oversized payloads failed without one safe
-// reason line.
-func TestAgyPromptHookReportsUnreadablePayload(t *testing.T) {
+	prompt := agyHookInput(t, "private words")
 	for _, tc := range []struct {
-		name string
-		raw  []byte
+		name  string
+		raw   []byte
+		setup func(*testing.T, *verifiedPromptFixture)
 	}{
-		{name: "malformed", raw: []byte(`{"prompt":"private words"`)},
-		{name: "too large", raw: bytes.Repeat([]byte("x"), 6<<20+1)},
+		{"not a seat", prompt, func(*testing.T, *verifiedPromptFixture) { liveAgyIdentity.lookupProcess = noSeat }},
+		{"not a seat with terminal relay set", prompt, func(*testing.T, *verifiedPromptFixture) {
+			liveAgyIdentity.lookupProcess = noSeat
+			liveAgyIdentity.relayMode = func() bool { return true }
+		}},
+		{"not a seat with an unreadable payload", []byte(`{"prompt":"private words"`), func(*testing.T, *verifiedPromptFixture) { liveAgyIdentity.lookupProcess = noSeat }},
+		{"seat with capture off and no recorded conversation", prompt, func(t *testing.T, fixture *verifiedPromptFixture) {
+			fixture.config.Enabled = false
+			fixture.saveConfig(t)
+			liveAgyIdentity.currentBinding = func(string, string, string, string) (harnessidentity.AgyBindingRecord, bool, error) {
+				return harnessidentity.AgyBindingRecord{}, false, nil
+			}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var output, diagnostics bytes.Buffer
-			if code := agyPromptHookWithResolver(bytes.NewReader(tc.raw), &output, &diagnostics, fixedAgyEventID,
-				func(string) (agyOwnerBinding, error) {
-					t.Fatal("resolved unreadable payload")
-					return agyOwnerBinding{}, nil
-				}); code != 0 || output.Len() != 0 {
-				t.Fatalf("hook code = %d, output = %q", code, output.String())
-			}
-			want := "agy owner-input capture refused: payload cannot be read\n"
-			if diagnostics.String() != want || strings.Contains(diagnostics.String(), "private words") {
-				t.Fatalf("payload diagnostics = %q", diagnostics.String())
+			tc.setup(t, agyCaptureFixture(t))
+			if output, diagnostics := runAgyHook(t, tc.raw); output != "" || diagnostics != "" {
+				t.Fatalf("hook output = %q, diagnostics = %q", output, diagnostics)
 			}
 		})
 	}
 }
 
+// Review finding: with enabled capture, a different target or instance lost
+// the words with no reason, and a diagnostic could disclose the prompt.
+func TestAgyPromptHookGivesOneReasonWhenWordsAreNotSaved(t *testing.T) {
+	const words = "private words"
+	prompt := agyHookInput(t, words)
+	configure := func(change func(*instruction.CaptureConfig)) func(*testing.T, *verifiedPromptFixture) {
+		return func(t *testing.T, fixture *verifiedPromptFixture) {
+			change(&fixture.config)
+			fixture.saveConfig(t)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		raw   []byte
+		setup func(*testing.T, *verifiedPromptFixture)
+		want  string
+	}{
+		{"different target", prompt, configure(func(cfg *instruction.CaptureConfig) { cfg.TargetID = "agy:other" }), "configured target"},
+		{"different instance", prompt, configure(func(cfg *instruction.CaptureConfig) { cfg.Instance = "other" }), "configured instance"},
+		{"different conversation", prompt, configure(func(cfg *instruction.CaptureConfig) {
+			cfg.NativeSession = "01a165af-5f6d-7270-bb60-671490b46ea2"
+		}), "configured conversation differs"},
+		{"conversation not recorded", prompt, func(*testing.T, *verifiedPromptFixture) {
+			liveAgyIdentity.currentBinding = func(string, string, string, string) (harnessidentity.AgyBindingRecord, bool, error) {
+				return harnessidentity.AgyBindingRecord{}, false, nil
+			}
+		}, "conversation"},
+		{"parent is not the wake owner", prompt, func(*testing.T, *verifiedPromptFixture) {
+			liveAgyIdentity.readOwner = func(string, string) (launch.HolderIdentity, bool) { return launch.HolderIdentity{}, false }
+		}, "wake owner"},
+		{"malformed payload", []byte(`{"prompt":"private words"`), func(*testing.T, *verifiedPromptFixture) {}, "payload cannot be read"},
+		{"oversized payload", bytes.Repeat([]byte("x"), 6<<20+1), func(*testing.T, *verifiedPromptFixture) {}, "payload cannot be read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := agyCaptureFixture(t)
+			tc.setup(t, fixture)
+			output, diagnostics := runAgyHook(t, tc.raw)
+			if output != "" || strings.Count(diagnostics, "\n") != 1 || !strings.Contains(diagnostics, tc.want) || strings.Contains(diagnostics, words) {
+				t.Fatalf("hook output = %q, diagnostics = %q, want one line with %q", output, diagnostics, tc.want)
+			}
+			eventID, _ := fixedAgyEventID(time.Time{})
+			if _, err := instruction.Lookup(fixture.root, "", eventID); !errors.Is(err, instruction.ErrNotFound) {
+				t.Fatalf("refused prompt left evidence: %v", err)
+			}
+		})
+	}
+}
+
+// Review finding: a seat root and capture settings that name one directory in
+// different spellings lost the words.
+func TestAgyPromptHookSavesThroughLinkedRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		linkedSeat, linkedConf bool
+	}{
+		{"linked seat", true, false},
+		{"linked settings", false, true},
+		{"both linked", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := agyCaptureFixture(t)
+			link, linked := linkedAgyRoot(t, fixture)
+			reader := fixture.root
+			if tc.linkedConf {
+				reader = linked
+				fixture.config.RootNamespace = link
+				if err := instruction.WriteCaptureConfig(linked, fixture.config); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.linkedSeat {
+				lookup := liveAgyIdentity.lookupProcess
+				liveAgyIdentity.lookupProcess = func(holder launch.HolderIdentity) (harnessidentity.ExecEntry, bool, error) {
+					entry, current, err := lookup(holder)
+					entry.Record.Root, entry.Record.BaseRoot = link, link
+					return entry, current, err
+				}
+			}
+			_, diagnostics := runAgyHook(t, agyHookInput(t, "typed words"))
+			eventID, _ := fixedAgyEventID(time.Time{})
+			record, err := instruction.Lookup(reader, "", eventID)
+			if err != nil || !record.Verify().OwnerVerified {
+				t.Fatalf("verification = %+v, %v, diagnostics = %q", record.Verify(), err, diagnostics)
+			}
+		})
+	}
+}
+
+// linkedAgyRoot opens the fixture root through a symlink.
+func linkedAgyRoot(t *testing.T, fixture *verifiedPromptFixture) (string, *fsq.DeliveryRoot) {
+	t.Helper()
+	link := filepath.Join(canonicalTempDir(t), "root-link")
+	if err := os.Symlink(fixture.rootPath, link); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(link, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	return link, root
+}
+
 // Review finding: a capture that outlived its deadline returned silently and
 // could print a late reason after the timeout.
 func TestAgyPromptHookDeadlineReportsOutcomeUnknown(t *testing.T) {
+	agyCaptureFixture(t)
 	release := make(chan struct{})
 	defer close(release)
-	var output, diagnostics bytes.Buffer
-	if code := agyPromptHookWithResolver(bytes.NewReader(agyHookInput(t, "private words")), &output, &diagnostics, fixedAgyEventID,
-		func(string) (agyOwnerBinding, error) {
-			<-release
-			return agyOwnerBinding{}, errors.New("late resolution")
-		}); code != 0 || output.Len() != 0 {
-		t.Fatalf("hook code = %d, output = %q", code, output.String())
+	liveAgyIdentity.currentBinding = func(string, string, string, string) (harnessidentity.AgyBindingRecord, bool, error) {
+		<-release
+		return harnessidentity.AgyBindingRecord{}, false, errors.New("late resolution")
 	}
-	if want := "agy owner-input capture outcome unknown\n"; diagnostics.String() != want {
-		t.Fatalf("deadline diagnostics = %q, want %q", diagnostics.String(), want)
+	output, diagnostics := runAgyHook(t, agyHookInput(t, "private words"))
+	if want := "agy owner-input capture outcome unknown\n"; output != "" || diagnostics != want {
+		t.Fatalf("hook output = %q, deadline diagnostics = %q, want %q", output, diagnostics, want)
 	}
 }
 
 func TestAgyPromptHookAnswersDoctorProbe(t *testing.T) {
+	agyCaptureFixture(t)
 	t.Setenv(hookProbeEnv, "1")
-	called := false
-	var output bytes.Buffer
-	if code := agyPromptHookWithResolver(bytes.NewReader(nil), &output, io.Discard, fixedAgyEventID,
-		func(string) (agyOwnerBinding, error) { called = true; return agyOwnerBinding{}, nil }); code != 0 || output.String() != "amq-remote "+version+"\n" {
-		t.Fatalf("doctor probe code = %d, output = %q", code, output.String())
-	}
-	if called {
-		t.Fatal("doctor probe resolved an owner without prompt input")
+	if output, diagnostics := runAgyHook(t, nil); output != "amq-remote "+version+"\n" || diagnostics != "" {
+		t.Fatalf("doctor probe output = %q, diagnostics = %q", output, diagnostics)
 	}
 }
 
-func TestAgyIdentityRequiresParentOwnerAndCurrentConversation(t *testing.T) {
-	parent := launch.HolderIdentity{PID: 4242, ProcessStart: "start", BootID: "boot"}
-	child := launch.HolderIdentity{PID: 4243, ProcessStart: "child-start", BootID: "boot"}
-	record := harnessidentity.ExecRecord{Harness: "agy", Root: "/root", RootID: "root-id", Me: "lead", Holder: parent}
-	binding := harnessidentity.AgyBindingRecord{Root: record.Root, BaseRoot: record.BaseRoot, RootID: record.RootID, Me: record.Me, ConversationID: agyTestConversation}
-	newResolver := func() agyIdentityResolver {
-		return agyIdentityResolver{
-			lookupProcess: func(launch.HolderIdentity) (harnessidentity.ExecEntry, bool, error) {
-				return harnessidentity.ExecEntry{Record: record, Current: true}, true, nil
-			},
-			currentBinding: func(string, string, string, string) (harnessidentity.AgyBindingRecord, bool, error) {
-				return binding, true, nil
-			},
-			readOwner:     func(string, string) (launch.HolderIdentity, bool) { return parent, true },
-			inspectHolder: func(launch.HolderIdentity) (launch.LeaseState, string) { return launch.LeaseValid, "" },
-			directChild:   func(launch.HolderIdentity, launch.HolderIdentity) bool { return true },
-		}
+// A relayed seat is found above agy, and its refusal names the relay.
+func TestAgyPromptHookNamesUnsupportedRelay(t *testing.T) {
+	fixture := agyCaptureFixture(t)
+	relay := launch.HolderIdentity{PID: 4242, ProcessStart: "relay", BootID: "boot"}
+	liveAgyIdentity.relayMode = func() bool { return true }
+	liveAgyIdentity.ancestors = func() []launch.HolderIdentity {
+		return []launch.HolderIdentity{{PID: 4244}, {PID: 4243}, relay}
 	}
-	if owner, err := newResolver().resolve(parent, child, agyTestConversation); err != nil || owner.root != record.Root || owner.seat != record.Me {
-		t.Fatalf("valid agy identity = %+v, %v", owner, err)
+	liveAgyIdentity.lookupProcess = func(holder launch.HolderIdentity) (harnessidentity.ExecEntry, bool, error) {
+		return agyExecEntry(fixture.rootPath, relay), holder == relay, nil
 	}
-	realRoot := t.TempDir()
-	linkedRoot := filepath.Join(t.TempDir(), "root-link")
-	if err := os.Symlink(realRoot, linkedRoot); err != nil {
-		t.Fatal(err)
-	}
-	record.Root = linkedRoot
-	binding.Root = realRoot
-	if owner, err := newResolver().resolve(parent, child, agyTestConversation); err != nil || owner.root != linkedRoot {
-		t.Fatalf("symlinked-root agy identity = %+v, %v", owner, err)
-	}
-	relay := newResolver()
-	relay.lookupProcess = func(launch.HolderIdentity) (harnessidentity.ExecEntry, bool, error) {
-		return harnessidentity.ExecEntry{}, false, nil
-	}
-	relay.relayMode = func() bool { return true }
-	if _, err := relay.resolve(parent, child, agyTestConversation); err == nil || !strings.Contains(err.Error(), "OSC relay mode") {
-		t.Fatalf("OSC relay refusal = %v", err)
+	if output, diagnostics := runAgyHook(t, agyHookInput(t, "private words")); output != "" || strings.Count(diagnostics, "\n") != 1 || !strings.Contains(diagnostics, "OSC relay mode is unsupported") {
+		t.Fatalf("hook output = %q, relay diagnostics = %q", output, diagnostics)
 	}
 }

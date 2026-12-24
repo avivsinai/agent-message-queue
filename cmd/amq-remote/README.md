@@ -1457,18 +1457,20 @@ with no output. Empty stdout is no opinion; `{}` is not a valid no-op response.
 The receiver has a four-second budget for the whole local capture attempt.
 It records owner evidence only when the direct parent is the seat's live wake
 owner and the payload's conversation is that seat's current, certain agy
-binding. OSC relay mode (`AGY_CLI_OSC7501=on`) is refused with a reason; use a
-direct launch without that setting. Capture remains subject to the explicit
+binding. OSC relay mode (`AGY_CLI_OSC7501=on`) is unsupported; use a direct
+launch without that setting. Capture remains subject to the explicit
 `amq instruction configure` consent and exact binding described in
-`docs/owner-instructions.md`. The receiver emits one reason line without the
-prompt on failure. In agy 1.6.3, background and subagent results did not fire
+`docs/owner-instructions.md`. The receiver writes nothing in a session that is
+not an AMQ seat or in a seat without enabled agy capture. In a seat with
+enabled capture it writes one reason line, without the prompt, when the owner's
+words are not saved. In agy 1.6.3, background and subagent results did not fire
 the hook. Text injected by another terminal program is indistinguishable from
 owner typing; AMQ refuses only its own recognized wake and injection lines.
 A queued prompt is captured once when agy submits it, and a continuation after
 a Stop hook is not captured. Installation never changes repository plugins,
 launch declarations, or setup digests. Doctor probes an installed receiver,
 reports service-controlled plugin-loading uncertainty, and shows an enabled
-conversation that differs from the current binding. A missing-plugin note
+conversation that is not the seat's current one. A missing-plugin note
 appears only when an enabled agy capture binding opts in. Before downgrading to an `amq-remote` without the `agy` subcommand, run
 the uninstall command while the newer binary is still installed.
 
