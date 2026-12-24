@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -72,15 +73,19 @@ func (e *setupConfigRefusalError) Error() string {
 func (e *setupConfigRefusalError) Unwrap() error { return e.Err }
 
 type setupState struct {
-	projectRoot       string
-	queueRoot         string
-	projectConfig     launch.ProjectConfig
-	roles             []launch.RoleSource
-	localConfig       launch.LocalConfig
-	projectData       []byte
-	localData         []byte
-	amqrcData         []byte
-	gitignoreData     []byte
+	projectRoot   string
+	queueRoot     string
+	projectConfig launch.ProjectConfig
+	roles         []launch.RoleSource
+	localConfig   launch.LocalConfig
+	projectData   []byte
+	localData     []byte
+	amqrcData     []byte
+	gitignoreData []byte
+	// rosterPreview is the queue's config.json that the preview was computed
+	// from, nil when there was none.
+	rosterPreview     []byte
+	baseConfig        config.Config
 	baseConfigData    []byte
 	unionConfigData   []byte
 	needsProvision    bool
@@ -524,6 +529,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		projectRoot: options.projectRoot, queueRoot: root, projectConfig: projectConfig, roles: roles,
 		localConfig: localConfig, projectData: projectData, localData: localData,
 		amqrcData: amqrcData, gitignoreData: gitignoreData,
+		rosterPreview: currentBaseData, baseConfig: baseConfig,
 		baseConfigData: baseConfigData, unionConfigData: unionConfigData,
 		needsProvision: needsProvision, sessionRootDirect: sessionRootDirect, available: availableLaunchers, explanations: explanations, noGitignore: options.noGitignore,
 	}
@@ -1467,50 +1473,50 @@ func commitSetup(state setupState) ([]string, error) {
 		}
 		return nil
 	}
-	if state.needsProvision {
-		if state.sessionRootDirect {
+	if setupRosterStepsPending(state) {
+		if state.rosterPreview == nil {
+			// A first setup makes the queue root that holds the config lock.
 			if err := fsq.EnsureRootDirs(state.queueRoot); err != nil {
 				return written, fmt.Errorf("failed to create root directories: %w", err)
 			}
-			identity, err := fsq.SnapshotDeliveryRoot(state.queueRoot)
+		}
+		// The config lock covers every step from the second roster read to the
+		// final roster, so a refusal comes before the first write and an agent
+		// that registers in between waits and is then added.
+		if err := config.UpdateAt(state.queueRoot, func(current []byte, exists bool, write config.WriteFunc) error {
+			union, final, err := setupRosterAtCommit(state, current, exists)
 			if err != nil {
-				return written, err
+				return err
 			}
-			sessionRoot, err := fsq.OpenDeliveryRoot(state.queueRoot, identity)
-			if err != nil {
-				return written, err
-			}
-			defer func() { _ = sessionRoot.Close() }()
-			for _, agent := range withReservedHumanHandle(projectRosterHandles(state.projectConfig)) {
-				if err := sessionRoot.EnsureAgentDirs(agent); err != nil {
-					return written, fmt.Errorf("failed to create session mailbox for %s: %w", agent, err)
+			if state.needsProvision {
+				if err := provisionSetupMailboxes(state); err != nil {
+					return err
+				}
+				if err := step("provision"); err != nil {
+					return err
 				}
 			}
-		} else if err := provisionCoopBaseAndSession(state.queueRoot, state.projectConfig.DefaultSession, projectRosterHandles(state.projectConfig)); err != nil {
-			return written, err
-		}
-		if err := step("provision"); err != nil {
-			return written, err
-		}
-	}
-	if changed, err := setupWriteRosterIfChanged(state.queueRoot, state.unionConfigData); err != nil {
-		return written, err
-	} else if changed {
-		if err := step("roster_compatible"); err != nil {
-			return written, err
-		}
-	}
-	if changed, err := setupWriteAtomicIfChanged(".", setupConfigPath, state.projectData, 0o644); err != nil {
-		return written, err
-	} else if changed {
-		if err := step("project_config"); err != nil {
-			return written, err
-		}
-	}
-	if changed, err := setupWriteRosterIfChanged(state.queueRoot, state.baseConfigData); err != nil {
-		return written, err
-	} else if changed {
-		if err := step("roster_final"); err != nil {
+			if changed, err := write(union); err != nil {
+				return err
+			} else if changed {
+				if err := step("roster_compatible"); err != nil {
+					return err
+				}
+			}
+			if changed, err := setupWriteAtomicIfChanged(".", setupConfigPath, state.projectData, 0o644); err != nil {
+				return err
+			} else if changed {
+				if err := step("project_config"); err != nil {
+					return err
+				}
+			}
+			if changed, err := write(final); err != nil {
+				return err
+			} else if changed {
+				return step("roster_final")
+			}
+			return nil
+		}); err != nil {
 			return written, err
 		}
 	}
@@ -1540,18 +1546,106 @@ func commitSetup(state setupState) ([]string, error) {
 	return written, nil
 }
 
-// setupWriteRosterIfChanged is setupWriteAtomicIfChanged for the config.json
-// of root, which package config writes.
-func setupWriteRosterIfChanged(root string, data []byte) (bool, error) {
-	current, exists, err := readOptionalRegular(filepath.Join(root, "meta", "config.json"))
+// provisionSetupMailboxes creates the queue directories and the mailboxes of
+// the declared handles.
+func provisionSetupMailboxes(state setupState) error {
+	handles := projectRosterHandles(state.projectConfig)
+	if !state.sessionRootDirect {
+		return provisionCoopBaseAndSession(state.queueRoot, state.projectConfig.DefaultSession, handles)
+	}
+	if err := fsq.EnsureRootDirs(state.queueRoot); err != nil {
+		return fmt.Errorf("failed to create root directories: %w", err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(state.queueRoot)
 	if err != nil {
-		return false, err
+		return err
 	}
-	if exists && bytes.Equal(current, data) {
-		return false, nil
+	sessionRoot, err := fsq.OpenDeliveryRoot(state.queueRoot, identity)
+	if err != nil {
+		return err
 	}
-	err = config.WriteEncodedAt(root, data)
-	return err == nil, err
+	defer func() { _ = sessionRoot.Close() }()
+	for _, agent := range withReservedHumanHandle(handles) {
+		if err := sessionRoot.EnsureAgentDirs(agent); err != nil {
+			return fmt.Errorf("failed to create session mailbox for %s: %w", agent, err)
+		}
+	}
+	return nil
+}
+
+// setupRosterStepsPending reports whether setup still has a mailbox, roster,
+// or declaration to write. A setup that already matches takes no lock.
+func setupRosterStepsPending(state setupState) bool {
+	return state.needsProvision ||
+		!bytes.Equal(state.unionConfigData, state.baseConfigData) ||
+		fileDiffers(filepath.Join(state.queueRoot, "meta", "config.json"), state.baseConfigData) ||
+		fileDiffers(setupConfigPath, state.projectData)
+}
+
+// setupRosterAtCommit returns the compatible and the final config.json for the
+// roster that is on disk now, which the caller read under the config lock. An
+// agent that registered after the preview is kept in both. A change that the
+// confirmed preview contradicts is refused.
+func setupRosterAtCommit(state setupState, current []byte, exists bool) (union, final []byte, err error) {
+	if exists == (state.rosterPreview != nil) && bytes.Equal(current, state.rosterPreview) {
+		return state.unionConfigData, state.baseConfigData, nil
+	}
+	refuse := func(reason string) error {
+		return ActionRequiredError("%s changed after the preview: %s; nothing was written, run amq setup again",
+			filepath.Join(state.queueRoot, "meta", "config.json"), reason)
+	}
+	if !exists {
+		return nil, nil, refuse("the file was removed")
+	}
+	type roster struct {
+		Version    any      `json:"version"`
+		CreatedUTC string   `json:"created_utc"`
+		Agents     []string `json:"agents"`
+		SendPeers  any      `json:"send_peers"`
+	}
+	// Without a file at the preview, a new roster that holds only agents is the
+	// one that a registration creates.
+	before, now := roster{Version: float64(state.baseConfig.Version)}, roster{}
+	if state.rosterPreview != nil {
+		before.Version = nil
+		if err := json.Unmarshal(state.rosterPreview, &before); err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := json.Unmarshal(current, &now); err != nil {
+		return nil, nil, refuse("the file is not valid JSON")
+	}
+	if !reflect.DeepEqual(before.Version, now.Version) {
+		return nil, nil, refuse("version is different")
+	}
+	if !reflect.DeepEqual(before.SendPeers, now.SendPeers) {
+		return nil, nil, refuse("the send_peers rules are different")
+	}
+	declared := projectRosterHandles(state.projectConfig)
+	for _, handle := range before.Agents {
+		if slices.Contains(declared, handle) && !slices.Contains(now.Agents, handle) {
+			return nil, nil, refuse(fmt.Sprintf("agent %s was removed", handle))
+		}
+	}
+	cfg := state.baseConfig
+	cfg.CreatedUTC = now.CreatedUTC
+	cfg.Agents = slices.Clone(declared)
+	for _, handle := range now.Agents {
+		if err := fsq.ValidateHandle(handle); err != nil {
+			return nil, nil, refuse(fmt.Sprintf("invalid agent: %v", err))
+		}
+		if !slices.Contains(before.Agents, handle) && !slices.Contains(cfg.Agents, handle) {
+			cfg.Agents = append(cfg.Agents, handle)
+		}
+	}
+	if final, err = marshalSetupBaseConfig(cfg, current); err != nil {
+		return nil, nil, err
+	}
+	cfg.Agents = sortedUnion(now.Agents, declared)
+	if union, err = marshalSetupCompatibleConfig(cfg, current); err != nil {
+		return nil, nil, err
+	}
+	return union, final, nil
 }
 
 // setupWriteAtomicIfChanged replaces rel below root (the queue root or the
