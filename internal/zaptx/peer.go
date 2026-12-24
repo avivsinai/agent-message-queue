@@ -174,6 +174,7 @@ type Activated struct {
 type Slot struct{ Env, Local, Remote, Peer, Role string }
 type History struct {
 	Reclaimed bool
+	Fenced    bool
 	Epoch     uint64
 	GrantHash string
 	PendingTx string

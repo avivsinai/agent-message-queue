@@ -50,6 +50,12 @@ func resolveRepositoryAnchor(ctx context.Context, root string, repo planReposito
 	return checkout, common, nil
 }
 
+// worktreeStageRoot is where preparation stages the worktrees of one
+// transaction, inside the common dir of their repository.
+func worktreeStageRoot(commonDir, tx string) string {
+	return filepath.Join(commonDir, "amq-zap-stage-"+tx)
+}
+
 func byRepoID(scope planScope, id string) planRepository {
 	for _, repo := range scope.Repositories {
 		if repo.ID == id {
