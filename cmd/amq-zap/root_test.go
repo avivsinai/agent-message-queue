@@ -369,6 +369,8 @@ func TestOfflineRefusals(t *testing.T) {
 		lockCopy:                      "run amq cleanup --wake-quarantine-older-than 1s --root '",
 		"agents/alice/.wake.dialog":   "run amq wake dialog --me alice --root '",
 		"extensions/other-tool/x":     "move it out of the queue folder",
+		"other-tool/x":                "move it out of the queue folder",
+		"notes.txt":                   "move it out of the queue folder",
 	}
 	for _, tc := range []struct{ name, content string }{
 		{"meta/config.json", `{"agents":[],"one_way_actions":{}}`},
@@ -390,6 +392,8 @@ func TestOfflineRefusals(t *testing.T) {
 		// Regression: agent-message-queue-usb0. The path must name the session.
 		{"s1/agents/alice/extensions/other-tool/x", "x"},
 		{"extensions/other-tool/x", "x"},
+		{"other-tool/x", "x"},
+		{"notes.txt", "x"},
 		{"agents/alice/.wake.prepared", `{"schema":1,"generation":"g1"}`},
 		{lockCopy, `{"pid":`},
 		{"agents/alice/.wake.dialog", `{"opened_at":"2026-12-23T15:00:00Z"}`},
@@ -411,7 +415,7 @@ func TestOfflineRefusals(t *testing.T) {
 			want := tc.name
 			if tc.name == "open" {
 				want = "pause the family"
-			} else if strings.Contains(tc.name, "/decisions/") || strings.Contains(tc.name, "/requests/") || strings.Contains(tc.name, "/other-tool/") {
+			} else if strings.Contains(tc.name, "/decisions/") || strings.Contains(tc.name, "/requests/") || strings.Contains(tc.name, "other-tool/") {
 				want = filepath.Dir(tc.name)
 			}
 			if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), remedies[tc.name]) || !reflect.DeepEqual(before, tree(t, b)) {

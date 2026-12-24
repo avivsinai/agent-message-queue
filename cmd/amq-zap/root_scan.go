@@ -177,17 +177,14 @@ func familyManifest(b *fsq.DeliveryRoot, m zapgate.Marker, empty bool) (*zapstat
 		top, name, sub := strings.Cut(rel, "/")
 		key := "base"
 		if !fsq.BaseOwnsDirName(top) {
-			if !zapstate.Session(top) {
-				return unsupported(rel)
+			if !zapstate.Session(top) || !sub && !dir {
+				return unknown(rel)
 			}
 			key = "session/" + top
 			if !sub {
-				if !dir {
-					return unsupported(rel)
-				}
 				info, err := b.Lstat(rel + "/agents")
 				if err != nil || !info.IsDir() {
-					return unsupported(rel)
+					return unknown(rel)
 				}
 				roots[key] = &zapstate.Root{Key: key, Namespace: filepath.Join(b.Base(), top)}
 				mail[key] = map[string]bool{}
