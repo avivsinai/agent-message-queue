@@ -295,27 +295,33 @@ func buildTeamHTMLViewPage(m Model) TeamViewPage {
 	floor := buildFloorPage(m, m.GeneratedAt, cards)
 	page.RemovableWorktrees = floor.RemovableWorktrees
 	stations := map[teamOrgSeatKey]*pageStation{}
+	var owners []*pageStation
 	for _, session := range floor.Sessions {
 		for j := range session.Stations {
 			station := &session.Stations[j]
 			key := teamOrgSeatKey{session: station.OwnerSendSession, handle: station.Handle}
 			stations[key] = station
 			if station.OwnerSend && !compatibility[key] {
-				page.OwnerSeats = append(page.OwnerSeats, *station)
+				owners = append(owners, station)
 			}
 		}
 	}
 	page.ListRows, page.ListFilters = buildTeamListRows(m, page.Org, cards)
+	listed := map[teamOrgSeatKey]bool{}
 	for i := range page.ListRows {
 		row := &page.ListRows[i]
-		station := stations[teamOrgSeatKey{session: row.Session, handle: row.Handle}]
-		if row.NoTeam && station != nil {
-			row.WakeCheck = station.InspectAction
-			// A base-root seat has its message form or command on its own
-			// Not on a team card, so its panel does not repeat it.
-			if !station.OwnerSend {
-				row.Message = station.Action
-			}
+		key := teamOrgSeatKey{session: row.Session, handle: row.Handle}
+		if station := stations[key]; row.NoTeam && station != nil {
+			listed[key] = true
+			row.WakeCheck, row.Message, row.OwnerSend = station.InspectAction, station.Action, station.OwnerSend
+		}
+	}
+	// A seat on no team has one place: its List panel, with the message form
+	// or the command. A base-root seat the List does not show as on no team,
+	// such as the coordinator, keeps its card.
+	for _, station := range owners {
+		if !listed[teamOrgSeatKey{session: station.OwnerSendSession, handle: station.Handle}] {
+			page.OwnerSeats = append(page.OwnerSeats, *station)
 		}
 	}
 	return page

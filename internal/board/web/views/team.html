@@ -55,17 +55,13 @@
       <div>{{range .Facts}}{{if .Value}}<div class="detail-row"><span class="detail-key">{{.Key}}</span><span class="detail-value">{{.Value}}</span></div>{{end}}{{end}}</div>
       {{with .TeamID}}<a class="btn" href="#{{.}}">Open team</a>{{end}}
     </aside>{{end}}
-    {{template "team-list-panels" $.Data}}
+    {{template "team-list-panels" $}}
   </div>{{else}}{{if not (or $.Data.RecordReadError $.Data.NoChart)}}<p class="org-empty" data-team-org-empty>{{if $closed}}No open teams.{{else}}No teams yet. Ask the coordinator to set one up.{{end}} To start a team yourself, run the command in the repository. <button type="button" class="btn small copy" data-command="amq team new" aria-label="Copy the command that starts a team">Copy command</button></p>{{end}}
-  {{if $.Data.ListRows}}<h2 class="list-heading" id="team-list-heading">Agents</h2><div class="org-body" data-team-org-body><div class="org-main">{{template "team-list" $.Data}}</div>{{template "team-list-panels" $.Data}}</div>{{end}}{{end}}
+  {{if $.Data.ListRows}}<h2 class="list-heading" id="team-list-heading">Agents</h2><div class="org-body" data-team-org-body><div class="org-main">{{template "team-list" $.Data}}</div>{{template "team-list-panels" $}}</div>{{end}}{{end}}
   {{with .NoChart}}<p class="org-empty" data-team-no-chart>No chart yet: {{range $i, $team := .}}{{if $i}}, {{end}}<a href="#{{$team.ID}}">{{$team.Name}}</a>{{end}}</p>{{end}}
   {{if .OwnerSeats}}<h2 class="list-heading" id="team-other-seats-heading">Not on a team</h2>
     {{range .OwnerSeats}}<article class="card team-other-seat" aria-label="{{.Handle}}"><h3>{{.Handle}}</h3><p>{{teamSeatWord .State}}{{if .Why}} · {{.Why}}{{end}}</p>
-      {{if and $.WriteToken .OwnerSend}}<details class="owner-send item-details"><summary>Message {{.Handle}}</summary><form data-owner-send-form data-session="{{.OwnerSendSession}}" data-handle="{{.Handle}}" data-owner-send-max-bytes="{{$.OwnerSendMaxBytes}}" data-owner-send-limit="{{$.AnswerLimit}}">
-        <label>Kind<select data-owner-send-kind><option value="todo">Message</option><option value="question">Request</option></select></label>
-        <label>Text<textarea rows="4" required data-owner-send-text></textarea></label>
-        <button type="submit" class="btn small primary">Send</button><p class="owner-send-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><input type="hidden"> <button type="button" class="btn small copy">Copy command</button></div>
-      </form></details>{{else if .Action}}<p class="note">To message {{.Handle}}, run the command in the project folder. <button type="button" class="btn small copy" data-command="{{.Action.Command}}" aria-label="Copy command: message {{.Handle}}">Copy command</button></p>{{end}}
+      {{if and $.WriteToken .OwnerSend}}{{template "owner-send-form" (ownerSendForm .Handle .OwnerSendSession $.OwnerSendMaxBytes $.AnswerLimit)}}{{else if .Action}}<p class="note">To message {{.Handle}}, run the command in the project folder. <button type="button" class="btn small copy" data-command="{{.Action.Command}}" aria-label="Copy command: message {{.Handle}}">Copy command</button></p>{{end}}
     </article>{{end}}{{end}}
   {{if $closed}}<h2 class="list-heading">Closed teams</h2><div class="card team-closed"><p class="team-small">A closed team keeps its mail. Open it to resume it.</p><ul class="team-closed-list">{{range .Sessions}}{{if .Closed}}<li><a class="tag" href="#{{.ID}}">{{.Name}}</a></li>{{end}}{{end}}</ul></div>{{end}}
   {{if .RemovableWorktrees}}<h2 class="list-heading">Removable worktrees</h2><div class="card removable-worktrees"><p>Only merged, clean worktrees are listed. To remove one, run its command in the project folder.</p>
@@ -173,9 +169,14 @@
           </tr>{{end}}</tbody>
         </table></div>
       </div>{{end}}
-{{define "team-list-panels"}}{{range .ListRows}}{{if .NoTeam}}{{$row := .}}<aside class="org-detail" id="{{.PanelID}}" aria-label="Agent details" data-team-detail data-org-detail="{{.Session}}/{{.Handle}}" hidden>
+{{define "owner-send-form"}}<details class="owner-send item-details"><summary>Message {{.Handle}}</summary><form data-owner-send-form data-session="{{.Session}}" data-handle="{{.Handle}}" data-owner-send-max-bytes="{{.MaxBytes}}" data-owner-send-limit="{{.Limit}}">
+        <label>Kind<select data-owner-send-kind><option value="todo">Message</option><option value="question">Request</option></select></label>
+        <label>Text<textarea rows="4" required data-owner-send-text></textarea></label>
+        <button type="submit" class="btn small primary">Send</button><p class="owner-send-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><input type="hidden"> <button type="button" class="btn small copy">Copy command</button></div>
+      </form></details>{{end}}
+{{define "team-list-panels"}}{{range .Data.ListRows}}{{if .NoTeam}}{{$row := .}}<aside class="org-detail" id="{{.PanelID}}" aria-label="Agent details" data-team-detail data-org-detail="{{.Session}}/{{.Handle}}" hidden>
       <div class="detail-top"><div><div class="detail-kicker">Not on a team</div><h2 class="detail-name">{{.Handle}}</h2></div><button type="button" class="close-btn" id="{{.PanelID}}-close" aria-label="Close details" data-org-close><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
       <div><div class="detail-row"><span class="detail-key">AMQ session</span><span class="detail-value">{{.SessionName}}</span></div><div class="detail-row"><span class="detail-key">State</span><span class="detail-value">{{.StateWord}}{{if .Why}} · {{.Why}}{{end}}</span></div>{{if .Doing}}<div class="detail-row"><span class="detail-key">Doing now</span><span class="detail-value">{{.Doing}}</span></div>{{end}}<div class="detail-row"><span class="detail-key">Last activity</span><span class="detail-value">{{.LastActivity}}</span></div><div class="detail-row"><span class="detail-key">Unread mail</span><span class="detail-value">{{.UnreadMail}}</span></div></div>
-      {{with .Message}}<p class="note">To message {{$row.Handle}}, run the command in the project folder. <button type="button" class="btn small copy" data-command="{{.Command}}"{{if .ProjectHint}} data-project-folder{{end}} aria-label="Copy command: message {{$row.Handle}}">Copy command</button></p>{{end}}
+      {{if and $.WriteToken .OwnerSend}}{{template "owner-send-form" (ownerSendForm .Handle .Session $.OwnerSendMaxBytes $.AnswerLimit)}}{{else}}{{with .Message}}<p class="note">To message {{$row.Handle}}, run the command in the project folder. <button type="button" class="btn small copy" data-command="{{.Command}}"{{if .ProjectHint}} data-project-folder{{end}} aria-label="Copy command: message {{$row.Handle}}">Copy command</button></p>{{end}}{{end}}
       {{with .WakeCheck}}<p class="note">To see what its wake is doing, run the wake check in the project folder. <button type="button" class="btn small copy" data-command="{{.Command}}"{{if .ProjectHint}} data-project-folder{{end}} aria-label="Copy wake check for {{$row.Handle}}">Copy wake check</button></p>{{end}}
     </aside>{{end}}{{end}}{{end}}

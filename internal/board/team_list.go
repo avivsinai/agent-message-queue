@@ -30,6 +30,8 @@ type TeamListRow struct {
 	UnreadMail string
 	HasUnread  bool
 	Message    *Action
+	// OwnerSend marks a base-root seat the live page can message with a form.
+	OwnerSend bool
 }
 
 type TeamListFilter struct {

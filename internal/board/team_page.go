@@ -28,6 +28,18 @@ var teamPageFuncs = template.FuncMap{
 	"teamTimeline":   func(conversation TeamConversation) []TeamTimelineEntry { return conversation.events },
 	"teamOrgChart":   buildTeamOrgChart,
 	"orgChip":        teamOrgChip,
+	"ownerSendForm":  newOwnerSendForm,
+}
+
+// ownerSendForm is what the owner's message form to one base-root seat
+// needs: the seat and the page's text limit.
+type ownerSendForm struct {
+	Handle, Session, Limit string
+	MaxBytes               int
+}
+
+func newOwnerSendForm(handle, session string, maxBytes int, limit string) ownerSendForm {
+	return ownerSendForm{Handle: handle, Session: session, Limit: limit, MaxBytes: maxBytes}
 }
 
 // TeamViewPage presents declared session facts. Its machine face keeps raw

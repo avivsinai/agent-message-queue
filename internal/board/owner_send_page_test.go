@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -119,7 +120,7 @@ func TestOwnerSendPageOnlyBaseSeatForms(t *testing.T) {
 	if err := WriteHTML(&static, model, ""); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(static.String(), "<form data-owner-send-form") || !strings.Contains(static.String(), "amq_context=") || !strings.Contains(static.String(), `amq send --me user --to worker --body -)" aria-label="Copy command: message worker">Copy command</button>`) {
+	if strings.Contains(static.String(), "<form data-owner-send-form") || !strings.Contains(static.String(), "amq_context=") || !strings.Contains(static.String(), `amq send --me user --to worker --body -)"`) || !strings.Contains(static.String(), `aria-label="Copy command: message worker">Copy command</button>`) {
 		t.Fatal("static page lost its copy-only fallback or gained live authority")
 	}
 	if strings.Contains(static.String(), "/authenticated/base") || strings.Contains(static.String(), "# Run from the project folder") {
@@ -137,7 +138,7 @@ func TestOwnerSendPageOnlyBaseSeatForms(t *testing.T) {
 // A base-root mailbox whose handle also exists in a named session is a
 // compatibility mailbox, not a seat (amq who calls it mailbox only): Teams
 // does not list it under Not on a team. A base-root handle that no named
-// session has is a real seat and keeps its message card.
+// session has is a real seat and keeps its message form, in its List panel.
 func TestTeamsLeavesOutBaseCompatibilityMailboxes(t *testing.T) {
 	now := time.Now()
 	for _, row := range []struct {
@@ -153,9 +154,15 @@ func TestTeamsLeavesOutBaseCompatibilityMailboxes(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			row.model.BaseRoot, row.model.GeneratedAt, row.model.PublishedAt = "/authenticated/base", now, now
+			page := buildTeamHTMLViewPage(row.model)
 			var got []string
-			for _, seat := range buildTeamHTMLViewPage(row.model).OwnerSeats {
+			for _, seat := range page.OwnerSeats {
 				got = append(got, seat.Handle)
+			}
+			for _, listed := range page.ListRows {
+				if listed.NoTeam && listed.OwnerSend {
+					got = append(got, listed.Handle)
+				}
 			}
 			if strings.Join(got, ",") != strings.Join(row.want, ",") {
 				t.Fatalf("Not on a team = %v, want %v", got, row.want)
@@ -197,8 +204,11 @@ func TestTeamsKeepsBaseRootCoordinatorAndHidesCompatibilityMailbox(t *testing.T)
 	for _, seat := range page.OwnerSeats {
 		seats = append(seats, seat.Handle)
 	}
-	if strings.Join(seats, ",") != "boss,lead" {
-		t.Fatalf("Not on a team message cards = %v, want the base-root coordinator and lead", seats)
+	// Review finding: the lead showed twice, as a card and in its List panel.
+	// A seat on no team has one place, its List panel. Only the coordinator,
+	// which the List shows as the coordinator, keeps a card.
+	if strings.Join(seats, ",") != "boss" {
+		t.Fatalf("Not on a team message cards = %v, want only the base-root coordinator", seats)
 	}
 	var listed []string
 	for _, row := range page.ListRows {
@@ -220,7 +230,12 @@ func TestTeamsKeepsBaseRootCoordinatorAndHidesCompatibilityMailbox(t *testing.T)
 			handles = append(handles, regexp.MustCompile(`data-handle="([^"]*)"`).FindStringSubmatch(form)[1])
 		}
 	}
+	slices.Sort(handles)
 	if strings.Join(handles, ",") != "boss,lead" {
 		t.Fatalf("base-root message forms = %v, want the coordinator and the lead with unread mail", handles)
+	}
+	panel := sourceBlock(t, live.String(), `data-org-detail="/lead"`, "</aside>")
+	if !strings.Contains(panel, `<form data-owner-send-form`) || strings.Contains(panel, "Copy command: message lead") || strings.Contains(live.String(), `<article class="card team-other-seat" aria-label="lead"`) {
+		t.Fatalf("the lead is not in one place with its message form: %s", panel)
 	}
 }
