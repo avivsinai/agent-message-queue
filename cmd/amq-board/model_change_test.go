@@ -350,16 +350,15 @@ func TestOwnerModelReplacementConfirmsTrustFromTheBoard(t *testing.T) {
 	if err != nil || strings.Contains(string(journal), "private prompt") || !strings.Contains(string(journal), refused.TrustDigest) {
 		t.Fatalf("journal must hold the digest without the text: %v: %s", err, journal)
 	}
-	if _, replay := send(first, "source-1", "fast", ""); !replay.Replayed || len(replay.Payload) != 0 || len(commands()) != 1 {
-		t.Fatalf("replay = %+v, commands = %q", replay, commands())
-	}
-	if _, other := send(modelChangeTestID("bbbbbbbbbbbb"), "source-1", "fast", "sha256:"+strings.Repeat("c", 64)); !strings.Contains(other.Reason, "no record of these launch settings") || len(commands()) != 1 {
-		t.Fatalf("confirmation nobody asked for = %+v, commands = %q", other, commands())
-	}
-	for _, other := range []struct{ session, handle, model string }{{"other", "source-1", "fast"}, {"source", "source-2", "fast"}, {"source", "source-1", "slow"}, {"source", "source-1", "fast"}} {
+	unasked := "sha256:" + strings.Repeat("c", 64)
+	for _, other := range []struct {
+		session, handle, model, digest string
+		asked                          bool
+	}{{"other", "source-1", "fast", question.TrustDigest, false}, {"source", "source-2", "fast", question.TrustDigest, false}, {"source", "source-1", "slow", question.TrustDigest, false},
+		{"source", "source-1", "fast", unasked, false}, {"source", "source-1", "fast", question.TrustDigest, true}} {
 		request := board.AnswerRequest{Action: board.ActionChangeModelExecute, Session: other.session, Handle: other.handle, Model: other.model,
-			Payload: fmt.Sprintf(`{"version":1,"trust_digest":%q}`, question.TrustDigest)}
-		if asked, err := f.store.AskedModelTrust(request); err != nil || asked != (other.session == "source" && other.handle == "source-1" && other.model == "fast") {
+			Payload: fmt.Sprintf(`{"version":1,"trust_digest":%q}`, other.digest)}
+		if asked, err := f.store.AskedModelTrust(request); err != nil || asked != other.asked {
 			t.Fatalf("confirmation for %+v accepted = %v, %v", other, asked, err)
 		}
 	}

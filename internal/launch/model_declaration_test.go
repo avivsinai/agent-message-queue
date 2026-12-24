@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"slices"
 	"testing"
 	"time"
@@ -334,12 +335,25 @@ func TestReplaceSeatRefusalAfterTrustApprovalKeepsCurrentTrust(t *testing.T) {
 	}
 }
 
-// A digest read from a refusal confirms that declaration, with the team shape
-// the board writes, and the replacement then runs.
+// Regression (review of the board trust confirmation): a board team declares
+// resume_policy "fresh", so its model change stopped at
+// keep_conversation_identity_unverified and never asked for trust. The fixture
+// has the fields of a declaration that the board writes, except the coder's
+// worktree, which needs a Git repository.
 func TestReplaceSeatConfirmedTrustDigestReplaces(t *testing.T) {
 	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
 	path := filepath.Join(t.TempDir(), "launch.json")
-	data := []byte(`{"schema":1,"named":true,"agents":[{"handle":"lead","command":["claude"],"named":true},{"handle":"coder","command":["claude","--model","old"],"named":true,"resume_policy":"resume"}]}`)
+	data := []byte(`{
+  "recover_exited_seats": true,
+  "schema": 1,
+  "default_session": "collab",
+  "named": true,
+  "agents": [
+    {"handle": "lead", "command": ["claude", "--model", "old"], "named": true, "resume_policy": "fresh"},
+    {"handle": "coder", "command": ["claude", "--model", "old"], "named": true, "resume_policy": "fresh"}
+  ],
+  "layout": {"type": "main"}
+}`)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -356,11 +370,29 @@ func TestReplaceSeatConfirmedTrustDigestReplaces(t *testing.T) {
 	if refused.Reason != "untrusted_config_digest" || refused.TrustPlan == "" || len(f.respawned) != 0 {
 		t.Fatalf("refusal = %+v remedy=%s respawned=%v", refused, seatRemedy(refused), f.respawned)
 	}
+	for _, want := range []string{`default_session: "collab"`, "  named: true\n", `lead: resume_policy "fresh", named true`, `coder: resume_policy "fresh", named true`} {
+		if !strings.Contains(refused.TrustPlan, want) {
+			t.Fatalf("trust text lacks %q:\n%s", want, refused.TrustPlan)
+		}
+	}
+	if strings.Contains(refused.TrustPlan, `"resume_policy": "resume"`) {
+		t.Fatalf("the plan contradicts the declared policy:\n%s", refused.TrustPlan)
+	}
 	f.req.Config = mustParseProjectConfig(t, path)
 	f.req.ConfirmTrust = func(_ Plan, digest string) (bool, error) { return digest == refused.TrustDigest, nil }
 	result := ReplaceSeat(f.req)
 	if result.ExitCode != 0 || result.Outcome != "replaced" || result.TrustPlan != "" || len(f.respawned) != 1 {
 		t.Fatalf("confirmed replacement = %+v remedy=%s", result, seatRemedy(result))
+	}
+	if result.Target.ConversationDisposition != string(DispositionResumed) {
+		t.Fatalf("conversation = %q, want resumed", result.Target.ConversationDisposition)
+	}
+	// The next normal launch reads an unchanged policy that is already trusted.
+	launched := f.req
+	launched.Config, launched.KeepConversation = mustParseProjectConfig(t, path), false
+	plan, _, digest, _, _, err := buildSeatReplaceFreshPlan(launched, launched.Config, f.req.AMQPath, testConversationID)
+	if err != nil || digest != refused.TrustDigest || plan.Agents[1].ResumePolicy != ResumeFresh {
+		t.Fatalf("next plan = %+v digest=%s err=%v, want the trusted fresh declaration %s", plan, digest, err, refused.TrustDigest)
 	}
 }
 

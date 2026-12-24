@@ -2683,6 +2683,12 @@ func buildSeatReplaceFreshPlan(req SeatReplaceRequest, cfg ProjectConfig, amqPat
 		// whole-project trust contract without creating fresh tickets.
 		for _, cfgAgent := range cfg.Agents {
 			if cfgAgent.Handle == req.Handle {
+				// The declared policy governs a normal launch. An explicit
+				// --keep-conversation resumes a fresh seat for this one plan;
+				// trust and the declaration below keep the declared policy.
+				if cfgAgent.ResumePolicy == ResumeFresh {
+					cfgAgent.ResumePolicy = ResumeEnabled
+				}
 				reconcileReq.Config.Agents = []ProjectAgentConfig{cfgAgent}
 				break
 			}

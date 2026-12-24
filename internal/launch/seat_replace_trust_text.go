@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -26,6 +28,14 @@ func SeatReplaceTrustText(req SeatReplaceRequest, plan Plan, digest string) (str
 	amqPath, err := resolveLaunchAMQExecutable(req.AMQPath, req.ProjectRoot)
 	if err != nil {
 		return "", err
+	}
+	// The digest covers each seat's declared resume policy, not the policy of
+	// this one run, so the printed plan shows the declared value.
+	plan.Agents = slices.Clone(plan.Agents)
+	for i := range plan.Agents {
+		if declared, found := findDeclaredAgent(req.Config, plan.Agents[i].Handle); found {
+			plan.Agents[i].ResumePolicy = declared.ResumePolicy
+		}
 	}
 	var planJSON bytes.Buffer
 	encoder := json.NewEncoder(&planJSON)
@@ -65,7 +75,8 @@ func trustInstructionLines(cfg ProjectConfig) []string {
 			lines = append(lines, fmt.Sprintf("%s: %s (%s)", agent.Handle, input.name, input.value.Kind))
 			// Every line of the prompt carries a marker, so a prompt cannot
 			// print a line that reads as another part of this text.
-			for _, line := range strings.Split(input.value.Value, "\n") {
+			// A typed backslash is doubled, so it cannot read as an escape.
+			for _, line := range strings.Split(strings.ReplaceAll(input.value.Value, `\`, `\\`), "\n") {
 				lines = append(lines, "  | "+line)
 			}
 		}
@@ -78,15 +89,32 @@ func trustDeclarationLines(cfg ProjectConfig, amqPath string) []string {
 	lines := []string{fmt.Sprintf("AMQ program: %q", amqPath)}
 	layout := cfg.Layout.Type
 	if cfg.Layout.Target != "" {
-		layout += ", target " + cfg.Layout.Target
+		layout += fmt.Sprintf(", target %q", cfg.Layout.Target)
 	}
-	lines = append(lines, "layout: "+layout)
+	lines = append(lines, "layout: "+layout,
+		fmt.Sprintf("default_session: %q", cfg.DefaultSession),
+		"named: "+declaredNamed(cfg.Named))
+	for _, consultant := range cfg.Consultants {
+		lines = append(lines, fmt.Sprintf("consultant %d: program %q, model %q, effort %q", consultant.N, consultant.Program, consultant.Model, consultant.Effort))
+	}
 	for _, agent := range cfg.Agents {
+		line := fmt.Sprintf("%s: resume_policy %q, named %s, adapter %q", agent.Handle, agent.ResumePolicy, declaredNamed(agent.Named), agent.Adapter)
+		if agent.Role != "" {
+			line += fmt.Sprintf(", role %q", agent.Role)
+		}
+		lines = append(lines, line)
 		if agent.AdoptConversation != "" {
 			lines = append(lines, fmt.Sprintf("%s: adopts saved conversation %q", agent.Handle, agent.AdoptConversation))
 		}
 	}
 	return lines
+}
+
+func declaredNamed(named *bool) string {
+	if named == nil {
+		return "not set"
+	}
+	return strconv.FormatBool(*named)
 }
 
 // blankTrustRunes are printable characters that have no visible glyph and that

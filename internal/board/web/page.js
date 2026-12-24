@@ -1504,7 +1504,16 @@
       if (asked && !current) { modelTrust.delete(modelKey(form)); }
       box.hidden = !current;
       box.querySelector("[data-model-trust-model]").textContent = current ? form.querySelector("[data-model-target]").value : "";
-      box.querySelector("[data-model-trust-text]").textContent = current ? asked.text : "";
+      // Each line is its own numbered block, so the wrapped tail of a long
+      // line cannot look like a new line of the text.
+      var text = box.querySelector("[data-model-trust-text]");
+      text.textContent = "";
+      (current ? asked.text.replace(/\n$/, "").split("\n") : []).forEach(function (line) {
+        var row = document.createElement("span");
+        row.className = "coders-trust-line";
+        row.textContent = line + "\n";
+        text.appendChild(row);
+      });
       form.querySelector("[type=submit]").hidden = current || form.hidden;
       // The saved refusal asks for a step that the open question replaces.
       var saved = area.querySelector("[data-model-saved-request]");
