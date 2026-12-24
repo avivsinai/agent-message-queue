@@ -15,15 +15,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
+	"github.com/avivsinai/agent-message-queue/internal/wakelock"
 )
 
 const wakeSubmitFile = ".wake.submit"
-
-type wakeSubmit struct {
-	Host launch.HolderIdentity `json:"host"`
-	TTY  string                `json:"tty"`
-	At   time.Time             `json:"at"`
-}
 
 func wakeSubmitModeSupported(cursor bool, mode string) bool {
 	if cursor {
@@ -61,7 +56,7 @@ func recordWakeSubmit(dirfd int, dir *wakeAgentDir, in wakeDialogHookInput) {
 	if info, err := os.Lstat(target.TTY); err != nil || info.Mode()&os.ModeCharDevice == 0 {
 		return
 	}
-	raw, err = json.Marshal(wakeSubmit{Host: *host, TTY: target.TTY, At: time.Now().UTC()})
+	raw, err = json.Marshal(wakelock.Submit{Host: *host, TTY: target.TTY, At: time.Now().UTC()})
 	if err == nil {
 		_ = writeWakeRepairMetadataAt(dirfd, dir, wakeSubmitFile, "wake submit stamp", raw, maxWakeMetadataFileBytes)
 	}
@@ -160,7 +155,7 @@ func cursorSubmitBinary(path string) string {
 }
 
 func wakeSubmitTime(dir *wakeAgentDir, host launch.HolderIdentity, started time.Time, tty string) time.Time {
-	var stamp wakeSubmit
+	var stamp wakelock.Submit
 	err := dir.withFD(func(fd int) error {
 		if err := validateWakeStateAgentDirAt(fd, dir); err != nil {
 			return err

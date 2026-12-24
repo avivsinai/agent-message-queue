@@ -5,6 +5,7 @@ import (
 
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -28,6 +29,7 @@ import (
 	remotepi "github.com/avivsinai/agent-message-queue/internal/remote/pi"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/internal/wakelock"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapstate"
 )
@@ -37,6 +39,40 @@ func unsupported(name string) error {
 }
 func unsettled(name string) error {
 	return fmt.Errorf("UNSETTLED_STATE: %q: settle pending work and stop its writer before pausing", name)
+}
+func unknown(rel string) error {
+	return fmt.Errorf("UNSUPPORTED_STATE: %q: AMQ does not know this path; if another tool or a person made it, move it out of the queue folder and run the command again", rel)
+}
+func wakePresent(rel, seat string) error {
+	return unsettled(rel + " (wake state is present; run amq wake check --me " + seat + " --json, then retire it)")
+}
+
+// localName removes the session directory from a path below the base root.
+func localName(rel string) string {
+	if top, rest, ok := strings.Cut(rel, "/"); ok && !fsq.BaseOwnsDirName(top) {
+		return rest
+	}
+	return rel
+}
+
+// unknownExtension refuses extension state that no rule of the scan covers. It
+// returns nil when AMQ owns the path and the caller has its own refusal.
+func unknownExtension(rel string) error {
+	name := localName(rel)
+	layer, root := strings.CutPrefix(name, "extensions/")
+	if p := strings.SplitN(name, "/", 4); !root && len(p) == 4 && p[0] == "agents" && p[2] == "extensions" {
+		layer = p[3]
+	} else if !root {
+		return nil
+	}
+	layer, _, _ = strings.Cut(layer, "/")
+	switch {
+	case layer == "remote":
+		return fmt.Errorf("UNSUPPORTED_STATE: %q: AMQ Remote state belongs to this host and no command clears it; a project with AMQ Remote state cannot move yet", rel)
+	case root, layer == "acp-host", layer == "instructions", layer == "pi-bridge":
+		return nil
+	}
+	return unknown(rel)
 }
 
 // Walk only pinned directories. No archive path is passed to this walker.
@@ -62,8 +98,18 @@ func walkSlot(dir *fsq.DeliveryRoot, prefix string, visit func(string, bool) err
 		if err != nil {
 			return err
 		}
+		if info.Mode().Type() == os.ModeSocket && wakelock.IsControlSocketName(name) {
+			// A live wake answers on this socket and holds the lock beside it.
+			// Without that lock the socket is a remnant of a stopped wake.
+			if p := strings.Split(localName(rel), "/"); len(p) == 3 && p[0] == "agents" {
+				if !withoutWakeLock(dir, ".") {
+					return wakePresent(rel, p[1])
+				}
+				continue
+			}
+		}
 		if !info.IsDir() && (!info.Mode().IsRegular() || !fsq.SingleLink(info)) {
-			return unsupported(rel)
+			return cmp.Or(unknownExtension(rel), unsupported(rel))
 		}
 		if err := visit(rel, info.IsDir()); err != nil {
 			return err
@@ -148,7 +194,7 @@ func familyManifest(b *fsq.DeliveryRoot, m zapgate.Marker, empty bool) (*zapstat
 				// The bridge directory's owner check accepted these local records.
 				return nil
 			}
-			if err := queueDir(name, mail[key]); err != nil {
+			if err := queueDir(rel, name, mail[key]); err != nil {
 				return err
 			}
 			if name == "meta/launch" {
@@ -265,7 +311,7 @@ func familyManifest(b *fsq.DeliveryRoot, m zapgate.Marker, empty bool) (*zapstat
 	return manifest, nil
 }
 
-func queueDir(name string, mail map[string]bool) error {
+func queueDir(rel, name string, mail map[string]bool) error {
 	switch name {
 	case "agents", "threads", "meta", "meta/zap", "meta/launch", "meta/removing", "bridge", "bridge/exchange", "bridge/peers", "bridge/trusted", "bridge/ledger", "bridge/ledger/v3", "bridge/tx", "bridge/rx", "bridge/outbox", "bridge/drop", "bridge/receipts", "extensions", "extensions/dispatch", "extensions/dispatch/pull", "extensions/thread-turn-cache", "extensions/board", "extensions/chat-watch", "extensions/amq-team", "extensions/remote", "extensions/instructions":
 		return nil
@@ -286,7 +332,7 @@ func queueDir(name string, mail map[string]bool) error {
 		return nil
 	}
 	if len(p) < 2 || p[0] != "agents" || fsq.ValidateHandle(p[1]) != nil {
-		return unsupported(name)
+		return cmp.Or(unknownExtension(rel), unsupported(rel))
 	}
 	if len(p) == 2 {
 		return nil
@@ -296,7 +342,10 @@ func queueDir(name string, mail map[string]bool) error {
 		mail[p[1]] = true
 	case fsq.MailboxFollowUps, fsq.MailboxReceipts, fsq.MailboxReceiptsPending, fsq.MailboxDLQLocks, "remote-files", "extensions", "extensions/acp-host", "extensions/pi-bridge", "extensions/instructions":
 	default:
-		return unsupported(name)
+		if len(p) == 3 && !strings.HasPrefix(p[2], ".wake") {
+			return unknown(rel)
+		}
+		return cmp.Or(unknownExtension(rel), unsupported(rel))
 	}
 	return nil
 }
@@ -341,6 +390,12 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 	if len(p) == 4 && strings.HasPrefix(name, "extensions/dispatch/pull/") && strings.HasSuffix(p[3], ".lock") && fsq.ValidateHandle(strings.TrimSuffix(p[3], ".lock")) == nil {
 		return true, nil
 	}
+	if key, ok := strings.CutSuffix(name, ".lock"); ok && len(p) == 3 && strings.HasPrefix(name, "extensions/dispatch/") {
+		// Each item leaves its lock behind under the hash of the item name.
+		if hash := path.Base(key); len(hash) == 64 && strings.Trim(hash, "0123456789abcdef") == "" {
+			return true, freeLock(b, rel, "an amq dispatch command still runs; wait until it ends")
+		}
+	}
 	if len(p) == 4 && p[0] == "extensions" && p[1] == "thread-turn-cache" && (p[3] == "v1.json" || p[3] == "standing-orders-v2.json") {
 		data, err := readRecord(b, rel)
 		if err != nil || !json.Valid(data) {
@@ -349,7 +404,13 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 		return true, nil
 	}
 	if len(p) < 3 || p[0] != "agents" {
-		if strings.HasPrefix(name, "meta/launch/") || strings.HasPrefix(name, "meta/removing/") || strings.HasPrefix(name, "bridge/") || strings.HasPrefix(name, "extensions/dispatch/") || strings.HasPrefix(name, "extensions/remote/") {
+		if err := unknownExtension(rel); err != nil {
+			return true, err
+		}
+		if strings.HasPrefix(name, "meta/config.json") {
+			return true, unknown(rel) // A backup that an editor or a person made.
+		}
+		if strings.HasPrefix(name, "meta/launch/") || strings.HasPrefix(name, "meta/removing/") || strings.HasPrefix(name, "bridge/") || strings.HasPrefix(name, "extensions/dispatch/") {
 			return true, unsettled(rel)
 		}
 		return true, unsupported(rel)
@@ -359,19 +420,7 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 	case ".handoff.lock":
 		return true, nil
 	case ".rewake-hook.lock":
-		file, _, err := b.OpenRegularNoFollow(rel)
-		if err != nil {
-			return true, err
-		}
-		free, lockErr := lock.TryLock(file)
-		if free {
-			_ = lock.Unlock(file)
-		}
-		_ = file.Close()
-		if lockErr != nil || !free {
-			return true, unsettled(rel + " (a writer still holds this lock; stop it before pausing)")
-		}
-		return true, nil
+		return true, freeLock(b, rel, "a writer still holds this lock; stop it before pausing")
 	case ".rewake-hook.owner":
 		data, err := readRecord(b, rel)
 		if err != nil {
@@ -434,6 +483,16 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 			return true, unsupported(rel)
 		}
 		return true, nil
+	case ".wake.submit":
+		// It names a process and a terminal of this host.
+		data, err := readRecord(b, rel)
+		if err != nil {
+			return true, err
+		}
+		if _, err := wakelock.DecodeSubmit(data); err != nil {
+			return true, unsupported(rel)
+		}
+		return true, nil
 	case ".wake.selfupgrade.attempt":
 		return true, inspectSelfUpgradeResidue(b, rel)
 	case ".wake.selfupgrade":
@@ -443,7 +502,7 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 		}
 		return true, nil
 	case ".wake.lock":
-		return true, unsettled(rel + " (wake state is present; run amq wake check --me " + p[1] + " --json, then retire it)")
+		return true, wakePresent(rel, p[1])
 	case ".wake.prepared":
 		return true, unsettled(rel + " (wake preparation is present; run amq wake check --me " + p[1] + " --json, then retire it)")
 	case ".rules-change.lock", ".wake.lifecycle.lock", ".wake.dialog.lock", ".wake.log", ".wake.repair.log", ".presence.lock", "follow-ups/.lock", "receipts/" + fsq.NotificationJournal + ".lock":
@@ -510,6 +569,10 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 	if hostStateTemp(leaf) {
 		return true, nil
 	}
+	if _, ok := wakelock.ParseQuarantineName(wakelock.RestartFileName, leaf); ok {
+		// Evidence of a refused restart of one wake on this host.
+		return true, nil
+	}
 	if len(p) == 5 && p[2] == "dlq" && p[3] == "locks" && strings.HasSuffix(p[4], ".md.lock") && fsq.ValidateMessageFilename(strings.TrimSuffix(p[4], ".lock")) == nil {
 		return true, nil
 	}
@@ -538,10 +601,40 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 	if strings.HasPrefix(leaf, "extensions/pi-bridge/") {
 		return true, nil
 	}
+	if err := unknownExtension(rel); err != nil {
+		return true, err
+	}
 	if strings.HasPrefix(leaf, ".wake.") || strings.HasPrefix(leaf, "receipts-pending/") || strings.HasPrefix(leaf, string(fsq.MailboxInboxTmp)+"/") || strings.HasPrefix(leaf, string(fsq.MailboxDLQTmp)+"/") || strings.HasPrefix(leaf, "extensions/") {
 		return true, unsettled(rel)
 	}
+	if len(p) == 3 {
+		return true, unknown(rel) // No portable record lives directly in a seat folder.
+	}
 	return false, nil
+}
+
+// freeLock accepts an empty lock file that no process holds.
+func freeLock(b *fsq.DeliveryRoot, rel, held string) error {
+	file, info, err := b.OpenRegularNoFollow(rel)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	if info.Size() != 0 {
+		return unsupported(rel)
+	}
+	if free, err := lock.TryLock(file); err != nil || !free {
+		return unsettled(rel + " (" + held + ")")
+	}
+	_ = lock.Unlock(file)
+	return nil
+}
+
+// withoutWakeLock reports that a seat directory holds no wake lock. A wake
+// keeps the lock while it runs, also while it replaces its own image.
+func withoutWakeLock(b *fsq.DeliveryRoot, dir string) bool {
+	_, err := b.Lstat(path.Join(dir, wakelock.FileName))
+	return errors.Is(err, os.ErrNotExist)
 }
 
 // hostStateTemp reports an unpublished copy of a host-local seat file, which a
@@ -588,6 +681,9 @@ func inspectSelfUpgradeResidue(b *fsq.DeliveryRoot, name string) error {
 	}
 	if selfupgrade.ValidateAttempts(file.Attempts) != nil {
 		return unsupported(name)
+	}
+	if withoutWakeLock(b, path.Dir(name)) {
+		return nil // Only the wake that holds the lock can finish an attempt.
 	}
 	for _, attempt := range file.Attempts {
 		if attempt.Status != selfupgrade.AttemptStatusSettled {

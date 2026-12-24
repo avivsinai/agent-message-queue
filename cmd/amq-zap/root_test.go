@@ -378,6 +378,8 @@ func TestOfflineRefusals(t *testing.T) {
 		{"agents/alice/inbox/tmp/x", "x"},
 		{"agents/alice/dlq/new/bad.md", "x"},
 		{"agents/alice/unknown", "x"},
+		// Regression: agent-message-queue-usb0. The path must name the session.
+		{"s1/agents/alice/extensions/other-tool/x", "x"},
 		{"agents/alice/.git", "gitdir: elsewhere"},
 		{"open", ""},
 	} {
@@ -396,7 +398,7 @@ func TestOfflineRefusals(t *testing.T) {
 			want := tc.name
 			if tc.name == "open" {
 				want = "pause the family"
-			} else if strings.Contains(tc.name, "/decisions/") || strings.Contains(tc.name, "/requests/") {
+			} else if strings.Contains(tc.name, "/decisions/") || strings.Contains(tc.name, "/requests/") || strings.Contains(tc.name, "/other-tool/") {
 				want = filepath.Dir(tc.name)
 			}
 			if err == nil || !strings.Contains(err.Error(), want) || !reflect.DeepEqual(before, tree(t, b)) {

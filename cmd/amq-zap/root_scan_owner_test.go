@@ -4,13 +4,17 @@ package main
 
 import (
 	"bytes"
+	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
 // Regression: after an owner send, agents/user/ holds
@@ -57,9 +61,11 @@ func TestCaptureJSONPassesScanner(t *testing.T) {
 
 // Regression: agent-message-queue-usb0. Closed seats leave these host-local
 // files behind: the mail waiter's lock, owner and state, the record of a held
-// doorbell, the compaction evidence, and unpublished temp files of killed
-// writers. They must neither refuse the export nor travel in it.
-func TestMailWaiterFilesStayOnHost(t *testing.T) {
+// doorbell, the compaction and submit evidence, an upgrade attempt that no wake
+// can finish, a refused restart, a control socket, and unpublished temp files
+// of killed writers. A dispatched item leaves its lock. They must neither
+// refuse the export nor travel in it.
+func TestSeatLeftoversStayOnHost(t *testing.T) {
 	files := map[string][]byte{
 		".rewake-hook.lock":                 nil,
 		".rewake-hook.owner":                append(encoded(t, "65639-1798050114432789000"), '\n'),
@@ -79,12 +85,32 @@ func TestMailWaiterFilesStayOnHost(t *testing.T) {
 		".presence.json.tmp-1798050114432789000":             nil,
 		".stop-hook-state.json.tmp.2871340967":               nil,
 		".wake.compact.json.tmp.2871340967":                  nil,
+		".wake.submit": encoded(t, map[string]any{
+			"host": map[string]any{"pid": 65639, "process_start": "1797951886.187274000", "boot_id": "b"},
+			"tty":  "/dev/ttys004", "at": "2026-12-23T15:00:00Z",
+		}),
+		".wake.selfupgrade.attempt": encoded(t, map[string]any{
+			"schema": 2, "attempts": []selfupgrade.Attempt{selfupgrade.NewAttempt(selfupgrade.ImageEvidence{
+				Platform: runtime.GOOS, Device: 1, Inode: 2, Size: 3,
+				SHA256: "sha256:" + strings.Repeat("a", 64), EmbeddedVersion: "0.295.0",
+			}, time.Now())},
+		}),
+		".wake.restart.quarantined.20261202T155128.170318000Z":                         nil,
+		"../../extensions/dispatch/" + strings.Repeat("0123456789abcdef", 4) + ".lock": nil,
 	}
+	const socket = ".w.0123456789abcdef"
 	base, _ := slot(t, func(b string) {
 		mustOK(t, fsq.EnsureAgentDirs(b, "alice"))
 		for name, data := range files {
-			put(t, b+"/agents/alice/"+name, data)
+			put(t, filepath.Join(b, "agents/alice", name), data)
 		}
+		// A relative name keeps the socket path below the system limit.
+		t.Chdir(b + "/agents/alice")
+		listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket})
+		mustOK(t, err)
+		listener.SetUnlinkOnClose(false)
+		mustOK(t, listener.Close())
+		files[socket] = nil
 
 		msg, err := (format.Message{Header: format.Header{ID: "x", From: "alice", To: []string{"bob"}, Thread: "test"}, Body: "inert"}).Marshal()
 		mustOK(t, err)
@@ -99,7 +125,7 @@ func TestMailWaiterFilesStayOnHost(t *testing.T) {
 		t.Fatal("export must hold the message")
 	}
 	for name := range files {
-		if bytes.Contains(archive, []byte("agents/alice/"+name)) {
+		if bytes.Contains(archive, []byte(filepath.Base(name))) {
 			t.Errorf("export must not hold %s", name)
 		}
 	}
