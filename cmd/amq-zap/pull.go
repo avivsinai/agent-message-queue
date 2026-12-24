@@ -189,8 +189,12 @@ func configurePullSource(ctx context.Context, cfg *zapwire.ServerConfig, slot za
 		if err != nil {
 			return empty, err
 		}
-		if err := zapprocess.CheckWriters(ctx, slot.Root, slot.Created); err != nil {
-			return empty, err
+		// As in a push, only the slot's first fence needs the process check. No
+		// process can start before registration after that check has passed.
+		if !history.Fenced {
+			if err := zapprocess.CheckWriters(ctx, slot.Root, slot.Created); err != nil {
+				return empty, err
+			}
 		}
 		p.Destination.DstSlotIncarnation = req.DstSlot
 		p.Destination.Epoch = req.Epoch
