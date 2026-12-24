@@ -440,6 +440,13 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 		var pages []string
 		pages, droppedPages = pageSelection(*raw.Pages)
 		raw.Pages = &pages
+		if len(pages) == 0 {
+			// The list names only removed pages: it selects nothing now.
+			raw.Pages = nil
+		}
+	}
+	if raw.LandingView != nil && removedPages[*raw.LandingView] {
+		raw.LandingView = nil
 	}
 	landingFitsPages := false
 	if raw.Pages != nil && raw.LandingView != nil {
@@ -548,6 +555,11 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 	}
 }
 
+// removedPages had an HTML page before the one page layout. A board.json
+// from then may name them in pages or landing_view: the reader skips them
+// without a warning, because that file was valid when it was written.
+var removedPages = map[string]bool{"flow": true, "newteam": true}
+
 var retiredPageViewIDs = map[string]string{
 	"home": "inbox", "decisions": "inbox", "requests": "inbox",
 	"coders": "team", "floor": "team",
@@ -589,7 +601,7 @@ func marshalRawConfigObject(fields map[string]json.RawMessage) []byte {
 }
 
 // migrateRetiredPageFields maps retired IDs only: a pages entry with no HTML
-// page stays in the owner's file, and the reader drops it with a warning. A
+// page stays in the owner's file, and the reader skips or drops it. A
 // pages list the reader refuses, such as one that repeats a view, stays as
 // written, so the migration never turns a refused list into an accepted one.
 func migrateRetiredPageFields(fields map[string]json.RawMessage) bool {
@@ -660,12 +672,15 @@ func migrateRetiredPages(pages []string) ([]string, bool) {
 
 // pageSelection turns a valid pages list, as the user wrote it, into the HTML
 // page set. A retired ID becomes its current view, and a view that several
-// retired IDs name appears once. A view with no HTML page, such as flow since
-// the Work page left, is dropped and returned as the user wrote it.
+// retired IDs name appears once. A removed page is skipped. Another view with
+// no HTML page is dropped and returned as the user wrote it.
 func pageSelection(written []string) (pages, dropped []string) {
 	seen := map[string]bool{}
 	for _, id := range written {
 		view, _ := migrateRetiredPage(id)
+		if removedPages[view] {
+			continue
+		}
 		if v, _ := boardViews.lookup(view); v.nav == cliOnly {
 			dropped = append(dropped, id)
 			continue
@@ -680,13 +695,14 @@ func pageSelection(written []string) (pages, dropped []string) {
 
 // validatePages checks a pages list as the user wrote it, so an error names
 // the user's own entry. A retired ID counts as its current view. Views with no
-// HTML page are dropped later; a list of only such views is refused.
+// HTML page are dropped later; a list with no HTML page is refused and names
+// its first such entry. A removed page is not counted there.
 func validatePages(pages []string) error {
 	if len(pages) == 0 {
 		return errors.New("must name at least one view")
 	}
 	seen := map[string]bool{}
-	hasPage := false
+	hasPage, noPage := false, -1
 	for i, id := range pages {
 		if seen[id] {
 			return fmt.Errorf("entry %d repeats view %q", i, id)
@@ -697,10 +713,15 @@ func validatePages(pages []string) error {
 		if err != nil {
 			return fmt.Errorf("entry %d: %w", i, err)
 		}
-		hasPage = hasPage || v.nav != cliOnly
+		switch {
+		case v.nav != cliOnly:
+			hasPage = true
+		case !removedPages[view] && noPage < 0:
+			noPage = i
+		}
 	}
-	if !hasPage {
-		return fmt.Errorf("entry 0: view %q has no HTML page", pages[0])
+	if !hasPage && noPage >= 0 {
+		return fmt.Errorf("entry %d: view %q has no HTML page", noPage, pages[noPage])
 	}
 	return nil
 }
