@@ -469,7 +469,7 @@ func (p *realPreparer) buildWorktreePlans(ctx context.Context, id prepareIdentit
 			return nil, err
 		}
 		artifact.RepoRoot, artifact.CommonDir = checkout, commonDir
-		stageRoot := filepath.Join(commonDir, "amq-zap-stage-"+id.Tx)
+		stageRoot := worktreeStageRoot(commonDir, id.Tx)
 		displacedRoot := filepath.Join(commonDir, "amq-zap-displaced-"+id.Tx)
 		artifactPath := filepath.Join(staging, "artifact-"+artifact.Artifact.Name)
 		entries, err := zapworktree.ZapReadWorktreeArtifact(artifactPath)
@@ -512,11 +512,7 @@ func (p *realPreparer) buildWorktreePlans(ctx context.Context, id prepareIdentit
 			if !ok {
 				return nil, fmt.Errorf("PARKED_DIVERGED: retained worktree %s/%s is absent from the previous seal", a.repoID, a.entry.ID)
 			}
-			sealedContent, err := zapworktree.DigestWorktreeFiles(sealed)
-			if err != nil {
-				return nil, fmt.Errorf("PARKED_DIVERGED: parked worktree %s has unreadable sealed evidence", a.target)
-			}
-			identity, err := zapworktree.VerifyZapWorktreeIdentity(ctx, zapworktree.ZapWorktreeIdentity{Path: a.target, Head: sealed.HeadOID, Branch: sealed.Branch, ContentDigest: sealedContent, IndexTree: sealed.IndexTree})
+			identity, err := zapworktree.VerifySealedZapWorktree(ctx, a.target, sealed)
 			if err != nil {
 				return nil, fmt.Errorf("PARKED_DIVERGED: parked worktree %s differs from the previous seal: %v", a.target, err)
 			}
@@ -551,7 +547,7 @@ func (p *realPreparer) buildWorktreePlans(ctx context.Context, id prepareIdentit
 				return nil, err
 			}
 		}
-		stageRoot := filepath.Join(commonDir, "amq-zap-stage-"+id.Tx)
+		stageRoot := worktreeStageRoot(commonDir, id.Tx)
 		if err := os.MkdirAll(stageRoot, 0o700); err != nil {
 			return nil, err
 		}

@@ -30,14 +30,14 @@ func TestCheckWriters(t *testing.T) {
 		want    string
 		wantErr bool
 	}{
-		{name: "old one shot", process: process{pid: 42, executable: "/usr/local/bin/amq", args: []string{"send", "--to", "private-name"}, started: before, startKnown: true}, want: "WRITERS_UNRESOLVED: pid 42 (amq send) started before slot registration; let it finish or stop it, then rerun plan", wantErr: true},
+		{name: "old one shot", process: process{pid: 42, executable: "/usr/local/bin/amq", args: []string{"send", "--to", "private-name"}, started: before, startKnown: true}, want: "WRITERS_UNRESOLVED: pid 42 (amq send) started before slot registration; let it finish or stop it, then try again", wantErr: true},
 		{name: "unknown start fails closed", process: process{pid: 43, executable: "amq", args: []string{"drain"}}, wantErr: true},
 		{name: "registration second fails closed", process: process{pid: 44, executable: "amq", args: []string{"drain"}, started: sameSecond, startKnown: true}, wantErr: true},
 		{name: "later instant in registration second fails closed", process: process{pid: 44, executable: "amq", args: []string{"drain"}, started: sameSecond.Add(900000000), startKnown: true}, wantErr: true},
 		{name: "later second passes", process: process{pid: 45, executable: "amq", args: []string{"drain"}, started: after, startKnown: true}},
 		{name: "bare wake excluded", process: process{pid: 46, executable: "amq", args: []string{"wake", "--me", "private-name"}, started: before, startKnown: true}},
 		{name: "wake after global flag excluded", process: process{pid: 46, executable: "amq", args: []string{"--no-update-check", "wake", "--me", "private-name"}, started: before, startKnown: true}},
-		{name: "wake check refused", process: process{pid: 46, executable: "amq", args: []string{"wake", "check", "--me", "private-name"}, started: before, startKnown: true}, want: "WRITERS_UNRESOLVED: pid 46 (amq wake) started before slot registration; let it finish or stop it, then rerun plan", wantErr: true},
+		{name: "wake check refused", process: process{pid: 46, executable: "amq", args: []string{"wake", "check", "--me", "private-name"}, started: before, startKnown: true}, want: "WRITERS_UNRESOLVED: pid 46 (amq wake) started before slot registration; let it finish or stop it, then try again", wantErr: true},
 		{name: "monitor excluded", process: process{pid: 47, executable: "amq", args: []string{"monitor"}, started: before, startKnown: true}},
 		{name: "claude waiter excluded", process: process{pid: 47, executable: "amq", args: []string{"coop", "hook", "wait"}, started: before, startKnown: true}},
 		{name: "claude waiter after global flag excluded", process: process{pid: 47, executable: "amq", args: []string{"--no-update-check", "coop", "hook", "wait"}, started: before, startKnown: true}},
@@ -52,8 +52,8 @@ func TestCheckWriters(t *testing.T) {
 		{name: "pre-lease bridge refused", process: process{pid: 53, executable: "amq-bridge", args: []string{"up"}, started: before, startKnown: true}, wantErr: true},
 		{name: "companion refused", process: process{pid: 54, executable: "amq-acp", args: []string{"serve"}, started: before, startKnown: true}, wantErr: true},
 		{name: "non AMQ ignored", process: process{pid: 55, executable: "not-amq", args: []string{"send"}, started: before, startKnown: true}},
-		{name: "option value is not subcommand", process: process{pid: 56, executable: "amq", args: []string{"--root", "private-path", "drain"}, started: before, startKnown: true}, want: "WRITERS_UNRESOLVED: pid 56 (amq drain) started before slot registration; let it finish or stop it, then rerun plan", wantErr: true},
-		{name: "unknown option is unresolved", process: process{pid: 57, executable: "amq", args: []string{"--private-value", "drain"}, started: before, startKnown: true}, want: "WRITERS_UNRESOLVED: pid 57 (amq unknown) started before slot registration; let it finish or stop it, then rerun plan", wantErr: true},
+		{name: "option value is not subcommand", process: process{pid: 56, executable: "amq", args: []string{"--root", "private-path", "drain"}, started: before, startKnown: true}, want: "WRITERS_UNRESOLVED: pid 56 (amq drain) started before slot registration; let it finish or stop it, then try again", wantErr: true},
+		{name: "unknown option is unresolved", process: process{pid: 57, executable: "amq", args: []string{"--private-value", "drain"}, started: before, startKnown: true}, want: "WRITERS_UNRESOLVED: pid 57 (amq unknown) started before slot registration; let it finish or stop it, then try again", wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
