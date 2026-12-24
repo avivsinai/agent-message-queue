@@ -48,9 +48,12 @@ func prepareCoopWakeLock(root, agent string, yes bool, remedy string) (retErr er
 		}
 		return nil
 	}
-	// A live process that affirmative process inspection proves is not this wake
-	// must never be signaled or have its lock removed by a coop retry.
-	if inspection.Process.Running && wakeProcessProvenNotWake(inspection.Process) {
+	// A same-machine live process that affirmative process inspection proves is
+	// not this wake must never be signaled or have its lock removed by a coop
+	// retry. A foreign generic lock's PID belongs to another machine; its
+	// consent-based cleanup below removes only the exact metadata, with no signal.
+	if inspection.Process.Running && wakeProcessProvenNotWake(inspection.Process) &&
+		!wakeForeignGenericLock(inspection) {
 		return fmt.Errorf("wake lock for %s names a running process proven not to be this wake; refusing to signal or remove it; lock: %s; root: %s; reason: %s; inspect with %s", agent, inspection.LockPath, inspection.Root, inspection.Reason, wakeCheckRemedy(inspection.Root, inspection.Agent).String())
 	}
 
