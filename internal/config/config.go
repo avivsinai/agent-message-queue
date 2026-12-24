@@ -62,9 +62,25 @@ func WriteConfigOn(root *fsq.DeliveryRoot, cfg Config, force bool) error {
 		if err != nil {
 			return err
 		}
-		_, err = r.WriteFileAtomic("meta", "config.json", append(data, '\n'), 0o600)
-		return err
+		return WriteEncoded(r, append(data, '\n'))
 	})
+}
+
+// WriteEncoded atomically replaces config.json through the root capability.
+// data is the encoder's output with its final newline. It takes no lock: the
+// caller holds the config lock, or has the root for itself, as a launch does
+// with its lease.
+func WriteEncoded(root *fsq.DeliveryRoot, data []byte) error {
+	_, err := root.WriteFileAtomic("meta", "config.json", data, 0o600)
+	return err
+}
+
+// WriteEncodedAt is WriteEncoded for a caller that has only the root's path.
+// It creates a missing root or meta directory and follows no link below the
+// root.
+func WriteEncodedAt(rootDir string, data []byte) error {
+	_, err := fsq.WriteStateFile(rootDir, filepath.Join("meta", "config.json"), data, 0o600)
+	return err
 }
 
 func LoadConfig(path string) (Config, error) {
@@ -189,7 +205,7 @@ func ensureAgentLocked(root *fsq.DeliveryRoot, handle string, create bool) (bool
 		if mErr != nil {
 			return false, mErr
 		}
-		if _, wErr := root.WriteFileAtomic("meta", "config.json", append(out, '\n'), 0o600); wErr != nil {
+		if wErr := WriteEncoded(root, append(out, '\n')); wErr != nil {
 			return false, wErr
 		}
 		return true, nil
@@ -287,7 +303,7 @@ func mergeAgentsLocked(root *fsq.DeliveryRoot, data []byte, handles []string, pr
 	if err != nil {
 		return nil, err
 	}
-	if _, err := root.WriteFileAtomic("meta", "config.json", append(out, '\n'), 0o600); err != nil {
+	if err := WriteEncoded(root, append(out, '\n')); err != nil {
 		return nil, err
 	}
 	return added, nil

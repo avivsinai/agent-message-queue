@@ -79,9 +79,9 @@ mailbox folders of messaging: the wake its notification journal in
 `<seat>/receipts/`, the ACP companion its events in `<seat>/outbox/`, and owner
 instructions the owner messages in the `user` mailbox. Remote control also
 leaves requests for the ACP host in `<seat>/extensions/acp-host/`. Seat launch
-writes the handles of a session into `<root>/meta/config.json` with the encoder
-that the bus publishes. A transfer replaces entries of a paused root, whichever
-context owns them.
+and `amq setup` write the handles of a session into `<root>/meta/config.json`
+through `internal/config`, the bus package that holds its only writer. A
+transfer replaces entries of a paused root, whichever context owns them.
 
 ## Enforcement
 

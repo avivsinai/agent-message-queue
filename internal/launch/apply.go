@@ -86,10 +86,6 @@ var collectApplyEvidenceRefs = CollectEvidenceRefs
 var publishApplySession = func(base *fsq.DeliveryRoot, session string, initialize func(*fsq.DeliveryRoot) error) (*fsq.DeliveryRoot, error) {
 	return base.PublishInitializedDirectChildExclusive(session, 0o700, initialize)
 }
-var writeApplyConfigFile = func(root *fsq.DeliveryRoot, data []byte) error {
-	_, err := root.WriteFileAtomic("meta", "config.json", data, 0o600)
-	return err
-}
 
 // Apply retains the same authority from its re-Prepare through roster and
 // launch mutation. Stable authority-lock inodes are substrate; all decision,
@@ -536,8 +532,7 @@ func initializeApplySession(root *fsq.DeliveryRoot, handles []string) error {
 	if err != nil {
 		return err
 	}
-	data = append(data, '\n')
-	if _, err := root.WriteFileAtomic("meta", "config.json", data, 0o600); err != nil {
+	if err := config.WriteEncoded(root, append(data, '\n')); err != nil {
 		return err
 	}
 	for _, handle := range handles {
@@ -646,7 +641,7 @@ func writeApplySessionConfig(root *fsq.DeliveryRoot, lease *Lease, createdUTC st
 	if err := lease.authorizeWrite(root); err != nil {
 		return err
 	}
-	err = writeApplyConfigFile(root, append(data, '\n'))
+	err = config.WriteEncoded(root, append(data, '\n'))
 	if err != nil {
 		var committed *fsq.CommittedDurabilityError
 		if errors.As(err, &committed) {
