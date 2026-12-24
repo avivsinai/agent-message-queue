@@ -101,7 +101,7 @@ type pageFloorSession struct {
 }
 
 type pageStation struct {
-	ID, Key, State, Word, Glyph, Why string
+	ID, Key, State, Glyph, Why string
 	// SetupNoteID links a Not measured plate face to the single Floor setup note
 	// while Why keeps the full reason inside its side sheet.
 	SetupNoteID string
@@ -280,7 +280,7 @@ func buildFloorPage(m Model, now time.Time, cards map[string]Card) pageFloor {
 		key := st.Session + "/" + st.Handle
 		ps := pageStation{
 			ID: stationPlateID(st.Session, st.Handle), Key: clean(key),
-			State: string(st.State), Word: st.State.Title(), Glyph: st.State.Glyph(), Why: clean(st.StateWhy),
+			State: string(st.State), Glyph: st.State.Glyph(), Why: clean(st.StateWhy),
 			Handle: clean(st.Handle), Session: clean(sessionLabel(st.Session)), Harness: pageHarnessLabel(st.Harness), OwnerSendSession: st.Session,
 			Now: sum.Now, NowStage: sum.NowStage, NowMore: sum.NowMore, Shared: sum.Shared,
 			Says: sum.Says, Status: sum.Status, HookLine: sum.HookLine, DoorbellLine: sum.DoorbellLine, OlderNotes: sum.Older, Inbox: sum.Inbox,
@@ -398,7 +398,7 @@ func costViewPage(p *pageData, m Model) any {
 				continue
 			}
 			// The page names the account without its key or home path.
-			text := accountPageName(a, m.Usage.Accounts) + ": other sessions (" + otherCount(a) + "): " + spendLine(a.Other, m.GeneratedAt, false)
+			text := accountPageName(a, m.Usage.Accounts) + ": other sessions (" + otherCount(a) + "): " + spendLine(a.Other, m.GeneratedAt)
 			if a.Detail != "" {
 				text += " · " + a.Detail
 			}

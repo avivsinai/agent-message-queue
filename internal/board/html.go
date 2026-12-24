@@ -301,11 +301,11 @@ func buildPage(m Model, regenerate string) pageData {
 		p.Regenerate = ""
 	}
 	if m.Usage != nil && len(m.Usage.Fleet) > 0 {
-		p.Fleet = clean(spendLine(m.Usage.Fleet, now, false))
+		p.Fleet = clean(spendLine(m.Usage.Fleet, now))
 		for _, a := range m.Usage.Accounts {
 			other := ""
 			if a.OtherSessions > 0 {
-				other = "other sessions (" + otherCount(a) + "): " + spendLine(a.Other, now, false)
+				other = "other sessions (" + otherCount(a) + "): " + spendLine(a.Other, now)
 			}
 			if a.Detail != "" {
 				other = strings.TrimPrefix(other+" · "+a.Detail, " · ")
