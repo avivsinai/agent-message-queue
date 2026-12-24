@@ -67,9 +67,10 @@ func WriteConfigOn(root *fsq.DeliveryRoot, cfg Config, force bool) error {
 }
 
 // WriteEncoded atomically replaces config.json through the root capability.
-// data is the encoder's output with its final newline. It takes no lock: the
-// caller holds the config lock, or has the root for itself, as a launch does
-// with its lease.
+// data is the encoder's output with its final newline. It takes no lock.
+// A caller that read the current file holds the config lock from that read to
+// this write, or it can lose a handle that EnsureAgent adds in between. A
+// managed launch holds only its launch lease, which EnsureAgent does not take.
 func WriteEncoded(root *fsq.DeliveryRoot, data []byte) error {
 	_, err := root.WriteFileAtomic("meta", "config.json", data, 0o600)
 	return err
@@ -77,7 +78,8 @@ func WriteEncoded(root *fsq.DeliveryRoot, data []byte) error {
 
 // WriteEncodedAt is WriteEncoded for a caller that has only the root's path.
 // It creates a missing root or meta directory and follows no link below the
-// root.
+// root. Its caller, amq setup, holds no lock and no lease, so it can lose a
+// handle that is registered between its read and this write.
 func WriteEncodedAt(rootDir string, data []byte) error {
 	_, err := fsq.WriteStateFile(rootDir, filepath.Join("meta", "config.json"), data, 0o600)
 	return err

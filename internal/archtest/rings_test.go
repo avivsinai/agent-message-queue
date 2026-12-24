@@ -40,7 +40,7 @@ var layerMembers = map[string]string{
 		internal/remote/requests internal/remote/sender internal/remote/sharestate
 		internal/remote/sessionlog internal/remote/turn internal/seatstatus internal/selfupgrade internal/semver internal/sessionguard
 		internal/ownerproof internal/permlearn internal/procgroup internal/terminalrelay internal/update internal/usagecache
-		internal/zapfence internal/zapgate internal/zapprocess internal/zapstate internal/zaptx
+		internal/zapfence internal/zapgate internal/zapmoved internal/zapprocess internal/zapstate internal/zaptx
 		internal/zapslot internal/zapwire internal/zapworktree
 		internal/wakecmd internal/wakelock internal/wakemutation internal/writerlock
 		launchapi usage usage/collect usage/edge usage/taskcost`,
