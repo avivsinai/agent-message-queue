@@ -3,10 +3,13 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import os
 import pathlib
+import signal
 import subprocess
 import tempfile
+import time
 
 
 SCRIPT = pathlib.Path(__file__).with_name("handoff-check.sh")
@@ -287,7 +290,136 @@ def test_parallel_global_analyzer() -> None:
         assert "TestGoodParent" not in stdin_run.stdout
 
 
+def test_scratch_home_cleanup() -> None:
+    # agent-message-queue-6em9: permission-restricted fixtures and catchable
+    # signals left the per-run home behind with the old plain EXIT/rm traps.
+    with tempfile.TemporaryDirectory(prefix=".amq-scratch-home-", dir=pathlib.Path.cwd()) as tmp:
+        root = pathlib.Path(tmp)
+        bin_dir = root / "bin"
+        write(bin_dir / "go", r'''#!/bin/sh
+if [ "$1" = env ]; then
+  case "$2" in
+    GOROOT) printf '%s\n' "$FIXTURE_ROOT/goroot" ;;
+    GOENV) printf '%s\n' "$FIXTURE_ROOT/goenv" ;;
+    *) printf '%s\n' "$FIXTURE_ROOT/cache" ;;
+  esac
+  exit 0
+fi
+if [ "$1" = test ]; then
+  : >"$GO_STARTED"
+  case "$FAKE_GO_CASE" in
+    fail) exit 23 ;;
+    mode000|mode500)
+      mkdir "$HOME/blocked"
+      : >"$HOME/blocked/file"
+      chmod "${FAKE_GO_CASE#mode}" "$HOME/blocked"
+      ;;
+    term|int) sleep 30 ;;
+  esac
+fi
+exit 0
+''')
+        write(bin_dir / "make", "#!/bin/sh\nexit 0\n")
+        (bin_dir / "go").chmod(0o755)
+        (bin_dir / "make").chmod(0o755)
+
+        # One clean pushed branch is enough for every handoff invocation: the
+        # stand-in tools never change its worktree or refs.
+        work = root / "work"
+        remote = root / "remote.git"
+        run(root, "git", "init", "--bare", str(remote))
+        run(root, "git", "init", "-b", "main", str(work))
+        git = lambda *args: run(work, "git", *args)
+        git("config", "user.name", "Scratch Home Fixture")
+        git("config", "user.email", "scratch@example.invalid")
+        write(work / "pkg/base.go", "package pkg\n")
+        git("add", ".")
+        git("commit", "-m", "base")
+        git("remote", "add", "origin", str(remote))
+        git("push", "-u", "origin", "main")
+        git("switch", "-c", "candidate")
+        write(work / "pkg/new.go", "package pkg\n")
+        git("add", ".")
+        git("commit", "-m", "candidate")
+        git("push", "-u", "origin", "candidate")
+
+        def one(wrapper: str, case: str) -> None:
+            home = root / f"{wrapper}-{case}-home"
+            home.mkdir()
+            other_run = home / ".amq-th.keep"
+            other_run.mkdir()
+            started = root / f"{wrapper}-{case}-started"
+            env = os.environ.copy()
+            env.update(HOME=str(home), PATH=f"{bin_dir}:{env['PATH']}", FIXTURE_ROOT=str(root),
+                       GO_STARTED=str(started), FAKE_GO_CASE=case, GIT_CONFIG_NOSYSTEM="1")
+            if wrapper == "make":
+                cwd = SCRIPT.parent.parent
+                # Skip unrelated source discovery/formatter setup; execute the
+                # real test target and its real scratch-home wrapper.
+                command = ["/usr/bin/make", "GO_FILES=", "GOFMT=true", "test"]
+            else:
+                cwd = work
+                command = ["/bin/bash", str(SCRIPT)]
+            output = (root / f"{wrapper}-{case}.log").open("w")
+            process = subprocess.Popen(command, cwd=cwd, env=env, stdout=output,
+                                       stderr=subprocess.STDOUT, start_new_session=True)
+            try:
+                if case in ("term", "int"):
+                    deadline = time.monotonic() + 2
+                    while not started.exists() and process.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    assert started.exists(), f"{wrapper}/{case}: stand-in go did not start"
+                    os.killpg(process.pid, signal.SIGTERM if case == "term" else signal.SIGINT)
+                try:
+                    status = process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait()
+                    raise
+            finally:
+                output.close()
+            expected_status = 23 if wrapper == "handoff" and case == "fail" else None
+            if case in ("normal", "mode000", "mode500"):
+                expected_status = 0
+            if expected_status is not None:
+                assert status == expected_status, (wrapper, case, status)
+            elif case == "fail" or case in ("term", "int"):
+                assert status != 0, (wrapper, case, status)
+            remaining = [p for p in home.glob(".amq-th.*") if p != other_run]
+            if case in ("term", "int"):
+                # A group signal can end handoff's parent before its test
+                # subshell finishes the trapped cleanup. Wait for that child;
+                # never mistake its in-flight cleanup for a retained home.
+                deadline = time.monotonic() + 2
+                while remaining and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                    remaining = [p for p in home.glob(".amq-th.*") if p != other_run]
+            assert remaining == [], f"{wrapper}/{case}: retained {[p.name for p in remaining]}"
+            assert other_run.is_dir(), f"{wrapper}/{case}: cleanup touched another run"
+
+        cases = [(wrapper, case) for wrapper in ("make", "handoff")
+                 for case in ("normal", "fail", "mode000", "mode500", "term")]
+        cases.append(("make", "int"))  # Bash already cleaned this case; /bin/sh did not.
+        try:
+            # Each row has a separate HOME, log and process group. The Git
+            # fixture and stand-in tools are read-only, so rows can run in
+            # parallel and stay below the shell-regression test time limit.
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(cases)) as pool:
+                futures = [pool.submit(one, wrapper, case) for wrapper, case in cases]
+                for future in futures:
+                    future.result()
+        finally:
+            # RED runs deliberately leave mode-000 fixtures. Restore only this
+            # test's temporary tree so TemporaryDirectory can remove it.
+            for path in sorted(root.rglob("*"), reverse=True):
+                try:
+                    path.chmod(0o700 if path.is_dir() else 0o600)
+                except FileNotFoundError:
+                    pass
+
+
 if __name__ == "__main__":
     test_changed_packages_and_pushed_head()
     test_parallel_global_analyzer()
+    test_scratch_home_cleanup()
     print("handoff-check fixture passed")
