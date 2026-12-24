@@ -245,3 +245,76 @@ func TestWakePiBridgeUrgentSteerUsesTheDoorbellThatPiAlreadyHolds(t *testing.T) 
 		})
 	}
 }
+
+// wakePiBridgeClaimedUrgentMail puts two urgent mails in the real inbox and
+// stops where pi claimed and queued their doorbell, before a pass of the wake
+// recorded that claim. It returns the path of the request for the urgent line.
+func wakePiBridgeClaimedUrgentMail(t *testing.T, h *wakePiBridgeHarness) string {
+	t.Helper()
+	h.capableBridge()
+	h.live.State = piBridgeLivenessLive
+	h.live.BridgeRevision = 13
+	h.live.UrgentSteer = 10
+	h.bridgeDecision = "claimed"
+	ids := []string{"u-1", "u-2"}
+	for _, id := range ids {
+		msg := format.Message{Header: format.Header{
+			Schema: 1, ID: id, From: "peer", To: []string{"codex"},
+			Thread: "p2p/codex__peer", Subject: id, Priority: format.PriorityUrgent,
+			Created: "2026-12-24T00:00:00Z",
+		}}
+		data, err := msg.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := deliverToInboxForTest(t, h.root, "codex", id+".md", data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := notifyNewMessages(h.cfg); err != nil {
+		t.Fatal(err)
+	}
+	h.respond()
+	requests := h.publishedRequests()
+	if len(requests) != 1 {
+		t.Fatalf("doorbell requests = %v, want one", requests)
+	}
+	h.live.QueuedDoorbell = &wakePiBridgeQueuedDoorbell{Attempt: strings.TrimSuffix(requests[0], ".json"), EnqueuedAt: h.now}
+	return filepath.Join(wakePiBridgeUrgentSteerDir(h.root, "codex", "gen-1"), wakePiBridgeUrgentCohort(ids)+".json")
+}
+
+// Live run of two urgent mails during one tool of 5 s: the pass that recorded
+// pi's claim moved the next attempt 5 s away, and the urgent line came one or
+// two tools late. An open permission question still holds the line.
+func TestWakePiBridgeUrgentSteerGoesWithTheClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		dialog wakeDialogState
+		asks   bool
+	}{
+		{name: "no dialog", dialog: wakeDialogClosed, asks: true},
+		{name: "open dialog", dialog: wakeDialogOpen},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newWakePiBridgeHarness(t)
+			request := wakePiBridgeClaimedUrgentMail(t, h)
+			dialog := tc.dialog
+			h.cfg.dialogSource = func(time.Time) (wakeDialogState, error) { return dialog, nil }
+			h.advance(wakeDialogRecheck)
+			if err := notifyNewMessages(h.cfg); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(request); (err == nil) != tc.asks {
+				t.Fatalf("urgent line asked for with the claim = %v (%v), want %v", err == nil, err, tc.asks)
+			}
+			dialog = wakeDialogClosed
+			h.advance(wakeDoorbellRetryBase)
+			if err := notifyNewMessages(h.cfg); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(request); err != nil {
+				t.Fatalf("no urgent line was asked for after the dialog closed: %v", err)
+			}
+		})
+	}
+}

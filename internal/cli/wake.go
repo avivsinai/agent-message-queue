@@ -1343,7 +1343,7 @@ func deliverNewMessageNotification(
 	// ordinary ticks; the delivery path collects too, before any early
 	// return, so a delivery tick never skips a result that already landed.
 	cfg.reconcilePiBridgeHold(pending.physical)
-	cfg.collectPiBridgeResults()
+	claimed := cfg.collectPiBridgeResults()
 	if cfg.settings.attended {
 		cfg.endPiBridgeHold("cause changed (seat became attended)")
 	}
@@ -1379,6 +1379,9 @@ func deliverNewMessageNotification(
 		return cfg.deliverAttended(notice.output, currentPending)
 	}
 	if !plan.attempt {
+		if claimed {
+			cfg.askPiUrgentSteerAtClaim(now)
+		}
 		return nil
 	}
 	if plan.progress && cfg.inputDelivery.pending() && wakeCohortProgressed(previousCohort, pending.physical) {

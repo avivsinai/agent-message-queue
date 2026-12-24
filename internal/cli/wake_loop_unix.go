@@ -1029,9 +1029,6 @@ func (l *wakeLoop) promoteFollowUps() {
 
 func (l *wakeLoop) maintain() error {
 	l.promoteFollowUps()
-	// Doorbell results are evidence that arrives later; ordinary ticks
-	// record them, whether or not mail is being delivered.
-	l.cfg.collectPiBridgeResults()
 	if err := maintainWakeOutputBounds(l.maintenanceOutputs...); err != nil {
 		_ = writeWakeDiagnostic(
 			&l.cfg,
@@ -1047,6 +1044,10 @@ func (l *wakeLoop) maintain() error {
 			return err
 		}
 	}
+	// Doorbell results are evidence that arrives later; ordinary ticks
+	// record them, whether or not mail is being delivered. The scan above goes
+	// first: it asks for the urgent line when it records a claim.
+	l.cfg.collectPiBridgeResults()
 
 	// Keep presence alive so `amq who` reports the agent as active
 	l.touchPresence()
