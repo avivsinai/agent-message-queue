@@ -29,7 +29,8 @@ type OwnerThreadMessage struct {
 	From    string `json:"from"`
 	Kind    string `json:"kind"`
 	Created string `json:"created"`
-	Body    string `json:"body"`
+	// Body is left out where a view reads no bodies (home, status).
+	Body    string `json:"body,omitempty"`
 	BodyCut bool   `json:"body_cut,omitempty"`
 }
 

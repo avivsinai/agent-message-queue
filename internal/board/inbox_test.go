@@ -599,6 +599,57 @@ func TestInboxMessageCardsShareOneReadLine(t *testing.T) {
 	}
 }
 
+// A question's thread in the JSON views: the Inbox view reads each body from
+// the evidence, and the views that read no bodies leave the field out
+// instead of printing an empty text.
+func TestOwnerThreadBodyIsFilledOrLeftOut(t *testing.T) {
+	store, project := acquisitionTestStore(t)
+	acquisition := Acquisition{ProjectID: project, Input: Input{Dir: store.BaseRoot}}
+	for i, entry := range []thread.Entry{
+		{ID: "ask", Thread: "p2p/lead__user", From: "lead", To: []string{reservedHuman}, Kind: format.KindQuestion, Subject: "Which path?", Body: "Which path should we take?"},
+		{ID: "note", Thread: "p2p/lead__user", From: "lead", To: []string{reservedHuman}, Kind: format.KindStatus, Subject: "More", Body: "The old path is slow."},
+	} {
+		entry.Created = requestNow.Add(time.Duration(i-2) * time.Hour).Format(time.RFC3339Nano)
+		raw, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		message := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", entry, evidenceDigest(raw))
+		message.Copies = []MessageCopy{{Root: store.BaseRoot, Agents: []string{"lead", reservedHuman}}}
+		acquisition.Messages = append(acquisition.Messages, message)
+		acquisition.Evidence = append(acquisition.Evidence, raw)
+	}
+	if err := store.Commit(t.Context(), acquisition); err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range []string{"inbox", "home", "status"} {
+		t.Run(view, func(t *testing.T) {
+			state, err := store.ReadView(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			model := state.ProjectFresh(DefaultConfig(), requestNow, "test", Freshness{})
+			spec, err := SelectView(t.Context(), view, state, &model, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(spec.JSONFields(model))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(raw), `"thread":[`) {
+				t.Fatalf("the %s view has no question thread: %s", view, raw)
+			}
+			if strings.Contains(string(raw), `"body":""`) {
+				t.Errorf("the %s view prints an empty body: %s", view, raw)
+			}
+			if view == "inbox" && !strings.Contains(string(raw), "The old path is slow.") {
+				t.Errorf("the Inbox view lacks the thread body: %s", raw)
+			}
+		})
+	}
+}
+
 // A published snapshot keeps no message bodies: a message card reads its
 // text from the evidence, as a question card does. A project folder in the
 // subject or the text shows by its label.
