@@ -1307,6 +1307,26 @@ func testOwnerAnswerRefusalsLeaveMailAlone(t *testing.T) {
 				t.Fatal("the answer form shows a byte count")
 			}
 		})
+		// A question answered after the snapshot names the closed outcome, so
+		// the page does not tell the owner to answer it again in a terminal.
+		t.Run("already answered", func(t *testing.T) {
+			g := newAnswerFixture(t, exe, "")
+			state, err := g.store.ReadContext(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := board.AnswerRequest{Action: "answer", Item: state.ProjectFresh(board.DefaultConfig(), time.Now(), "test", g.store.Freshness()).PublicMessageKey(g.key), Option: "Later"}
+			always := func(context.Context) bool { return true }
+			if first := submitAnswer(t.Context(), g.store, g.env, state, q, always); first.ID == "" {
+				t.Fatalf("first answer failed: %+v", first)
+			}
+			if again := submitAnswer(t.Context(), g.store, g.env, state, q, always); again.ID != "" || again.Outcome != "closed" || again.Reason != "this question was already answered" {
+				t.Fatalf("second answer = %+v, want the closed outcome", again)
+			}
+			if got := len(g.answers(t)); got != 1 {
+				t.Fatalf("two answers delivered %d replies, want 1", got)
+			}
+		})
 		t.Run("stale publication", func(t *testing.T) {
 			dir := filepath.Join(f.model.Dir, ".amq")
 			if err := os.MkdirAll(dir, 0700); err != nil {

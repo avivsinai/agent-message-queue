@@ -626,18 +626,26 @@
             target.querySelectorAll(".own-words, .audit-choices, .audit-batch-actions").forEach(function (node) { node.hidden = true; });
             var clock = new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hour12: false});
             var answer = payload.context ? "review dispositions" : (payload.disposition || payload.option || payload.text);
-            result(target, "Sent to " + reply.recipient + ": " + answer + ". " + clock + ".", "It moves to Answered at the next update.", false);
+            // Answered lists questions only: a review leaves the Inbox.
+            var after = target.dataset.review !== undefined ? "The review leaves the Inbox at the next update." : "It moves to Answered at the next update.";
+            result(target, "Sent to " + reply.recipient + ": " + answer + ". " + clock + ".", after, false);
             rememberDelivery(target);
           } else if (response.status >= 400 && response.status < 500 && reply.reason) {
             delete target.dataset.delivery;
             disable(target, false);
-            notSent(target, "Not sent: " + reply.reason + ".", "Copy the answer and run it in your terminal.");
+            // A closed item was answered elsewhere: a terminal answer would
+            // answer it twice.
+            if (reply.outcome === "closed") { result(target, "Not sent: it was already answered or closed.", "Update the board.", true); }
+            else { notSent(target, "Not sent: " + reply.reason + ".", "Copy the answer and run it in your terminal."); }
             rememberDelivery(target);
           } else { uncertain(reply.check_thread); }
         } catch (_) { uncertain(); }
         finally { if (payload.disposition !== "acknowledge" || !button.disabled) { labelNode(button).textContent = label; } button.removeAttribute("aria-busy"); }
       }
       var holdLabel = payload.context ? "review dispositions" : (payload.disposition || payload.option || payload.text);
+      // The answer is valid now: an earlier warning no longer applies.
+      var warning = row.querySelector(".answer-result");
+      if (warning && warning.textContent) { result(row, "", "", false); }
       // An answer that is not an option leaves no box chosen.
       markChosen(row, payload.option);
       if ((row.dataset.oneWay === "true" || permissionWrite) && (payload.option || payload.text)) {

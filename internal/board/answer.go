@@ -50,6 +50,18 @@ func validGateRequestID(id string) bool {
 	return err == nil && id[2:] == strings.ToLower(id[2:])
 }
 
+// ErrQuestionClosed refuses an answer to an item that is not open in the
+// Inbox: it was answered or closed after the page was drawn.
+var ErrQuestionClosed = errors.New("question is no longer open")
+
+// QuestionClosed is ErrQuestionClosed in its own words.
+func QuestionClosed(reason string) error { return questionClosed(reason) }
+
+type questionClosed string
+
+func (e questionClosed) Error() string      { return string(e) }
+func (questionClosed) Is(target error) bool { return target == ErrQuestionClosed }
+
 func validSHA256Digest(digest string) bool {
 	if len(digest) != len("sha256:")+64 || !strings.HasPrefix(digest, "sha256:") {
 		return false
@@ -204,7 +216,7 @@ func (q AnswerRequest) Select(inbox Inbox) (QuestionPlan, string, error) {
 		match = item
 	}
 	if match == nil {
-		return QuestionPlan{}, "", errors.New("question is no longer open")
+		return QuestionPlan{}, "", ErrQuestionClosed
 	}
 	if match.Audit != nil {
 		return q.selectReviewAudit(*match)

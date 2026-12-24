@@ -501,12 +501,12 @@ func TestServedReviewCardAnswersFromThePage(t *testing.T) {
   runTimers(mark);
   await settle(); await settle();
   const sent = posts.filter(p => p.url === "actions");
-  process.stdout.write("\n" + JSON.stringify({result: row.querySelector(".answer-result").textContent, body: sent.length ? sent[0].options.body : "", headers: sent.length ? sent[0].options.headers : {}, count: sent.length}));
+  process.stdout.write("\n" + JSON.stringify({result: row.querySelector(".answer-result").textContent, note: row.querySelector(".answer-note").textContent, body: sent.length ? sent[0].options.body : "", headers: sent.length ? sent[0].options.headers : {}, count: sent.length}));
 `)
 		var got struct {
-			Result, Body string
-			Headers      map[string]string
-			Count        int
+			Result, Note, Body string
+			Headers            map[string]string
+			Count              int
 		}
 		if err := json.Unmarshal([]byte(out[strings.LastIndex(out, "\n")+1:]), &got); err != nil {
 			t.Fatalf("the page request: %v\n%s", err, out)
@@ -524,6 +524,10 @@ func TestServedReviewCardAnswersFromThePage(t *testing.T) {
 		if reply.Code != http.StatusOK || got.Count != 1 || len(s.sent) != 1 || s.sent[0].Item != s.item || s.sent[0].Option != option || s.sent[0].Text != words && option != reviewApprove {
 			t.Fatalf("%s: answer = %d %s, posts %d, sent %+v", option, reply.Code, reply.Body.String(), got.Count, s.sent)
 		}
+		// Answered lists questions only, so a sent review says where it goes.
+		if got.Note != "The review leaves the Inbox at the next update." {
+			t.Errorf("%s: the sent review says %q", option, got.Note)
+		}
 		return ""
 	}
 	press(t, reviewApprove, "")
@@ -536,6 +540,29 @@ func TestServedReviewCardAnswersFromThePage(t *testing.T) {
 		t.Errorf("Request changes with no words posted, or said %q", said)
 	}
 	press(t, reviewRequestChanges, "Add a test for the empty list.")
+
+	// The Approve warning goes once Request changes makes the answer valid,
+	// and a review answered elsewhere offers no terminal answer.
+	s := newServedInboxWith(t, ask)
+	runServedPage(t, s.page(t), `
+  const row = document.querySelectorAll("[data-question]").find(n => n.dataset.question === "`+s.item+`");
+  const box = label => row.querySelectorAll("[data-option]").find(n => n.dataset.option === label);
+  const line = row.querySelector(".answer-result");
+  row.querySelector(".own-words textarea").value = "Add a test for the empty list.";
+  fire("click", box(`+strconv.Quote(reviewApprove)+`));
+  assert.strictEqual(line.textContent, "Clear your words, or choose Request changes.");
+  const mark = timers.length;
+  respond = () => ({status: 409, body: {reason: "question is no longer open", outcome: "closed"}});
+  fire("click", box(`+strconv.Quote(reviewRequestChanges)+`));
+  assert.ok(line.textContent === "" && !line.classList.contains("answer-error"), "the warning stayed after Request changes: " + line.textContent);
+  runTimers(mark);
+  await settle(); await settle();
+  assert.strictEqual(posts.filter(p => p.url === "actions").length, 1, "Request changes did not post once");
+  assert.strictEqual(line.textContent, "Not sent: it was already answered or closed.");
+  const note = row.querySelector(".answer-note").textContent;
+  assert.ok(!note.includes("terminal"), "a closed review says to answer in the terminal: " + note);
+  assert.strictEqual(row.querySelector(".card-copy").hidden, true, "a closed review shows its copy buttons");
+`)
 }
 
 // domModelJS is a small DOM for page-script tests. It parses served HTML,

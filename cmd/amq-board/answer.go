@@ -197,6 +197,15 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		return submitOwnerInstructionAccept(ctx, store, env, state, q, versionMatches)
 	}
 	refuse := func(reason string) board.AnswerResult { return board.AnswerResult{Reason: reason} }
+	// A closed item names its outcome, so the page offers no terminal answer:
+	// that would answer it twice.
+	refuseErr := func(err error) board.AnswerResult {
+		result := refuse(err.Error())
+		if errors.Is(err, board.ErrQuestionClosed) {
+			result.Outcome = "closed"
+		}
+		return result
+	}
 	if notice := ownerAnswerNotice(env); notice != "" {
 		return refuse(notice)
 	}
@@ -260,7 +269,7 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	}
 	delivery, err := planOwnerMessage(store.BaseRoot, state, model, q)
 	if err != nil {
-		return refuse(err.Error())
+		return refuseErr(err)
 	}
 	deliveries := append([]ownerMessage{delivery}, delivery.additional...)
 	runners := make([]ownerMessageRunner, len(deliveries))
@@ -289,7 +298,7 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 			switch q.Action {
 			case "answer":
 				if err := source.CheckQuestionOpen(ctx, pinned, store.BaseRoot, current.question); err != nil {
-					return refuse(err.Error())
+					return refuseErr(err)
 				}
 			case "overrule":
 				message, ok := state.MessageForPublicKey(q.Item)

@@ -1191,7 +1191,7 @@ func CheckQuestionOpen(ctx context.Context, env board.Env, base string, plan boa
 	}
 	for _, outcome := range c.Outcomes {
 		if count == 0 && outcome.OpenerID == want.OpenerID && outcome.OwedBy.Handle == reservedHuman && outcome.OwedBy.Session == want.OwnerSession && outcome.State == "closed" {
-			return errors.New("this " + noun + " was already answered")
+			return board.QuestionClosed("this " + noun + " was already answered")
 		}
 	}
 	return unverified
