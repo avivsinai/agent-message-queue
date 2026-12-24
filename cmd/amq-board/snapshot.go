@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -137,6 +138,11 @@ func boardServeLog(stderr *os.File) io.Writer {
 
 var errBoardWatcherRunning = errors.New("another board watcher runs on this board")
 
+// watchGCPercent bounds the dead heap of a long-running watch in proportion to
+// its live heap. A fixed limit near the live heap makes the collector run all
+// the time.
+const watchGCPercent = 35
+
 func runSync(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -187,6 +193,9 @@ func runSyncWithContext(parent context.Context, args []string) int {
 	if *watch {
 		if err := boardRunFromStore(version); err != nil {
 			_, _ = fmt.Fprintln(log, "amq-board: keeps running from the installed image:", err)
+		}
+		if _, set := os.LookupEnv("GOGC"); !set {
+			debug.SetGCPercent(watchGCPercent)
 		}
 	}
 	dir, err := os.Getwd()
