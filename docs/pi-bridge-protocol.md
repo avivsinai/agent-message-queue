@@ -71,7 +71,10 @@ record that is absent or not live is taken at the next heartbeat; a clean
 exit writes `live: false`. A `live: true` record is taken only after two of
 these heartbeats, at least a heartbeat apart, saw it older than
 `OWNER_STALE_MS` and unchanged, so an owner that resumes from sleep refreshes
-it first. A stalled owner keeps the mailbox until then. Only the owner writes
+it first. A stalled owner keeps the mailbox until then. A record that an
+earlier image of the same process wrote has no owner left: it is taken at the
+next heartbeat, without a notice (see
+[Restart in place](#restart-in-place)). Only the owner writes
 liveness, including `live: false` on shutdown. Only the owner opens the wake
 dialog marker or a Buzz dialog for the mailbox. A pi always closes a marker
 or dialog it opened itself, at prompt end and at every session boundary,
@@ -295,7 +298,8 @@ is fresh, parses, carries this protocol, and has `live: true` and `pid > 0`. `se
 current generation; the adapter addresses first-contact requests to it. Only the
 owner (see [Ownership](#ownership)) writes the record; the adapter's 5-second
 staleness says whether the bridge is reachable now, not who owns the mailbox. On shutdown it writes
-`live: false`, so the adapter sees the bridge offline at once.
+`live: false`, so the adapter sees the bridge offline at once; only a
+[restart in place](#restart-in-place) leaves the record live.
 `surface` is the pi run mode (`tui`, `rpc`, `json`, or `print`).
 `bridge_revision` is the extension's implementation revision. An extension
 may also publish `upgrade`, its own remedy for an owner whose bridge is too
@@ -1088,6 +1092,44 @@ mirrored as local work. The host must report a
 terminal outcome: until it does, the request stays in flight and the
 extension refuses every other request `busy`. `session_shutdown` closes it as
 described above.
+
+A host that calls `registerAmqBridge` after pi's load phase must call the
+bridge's handlers itself for every event that pi does not send to them. pi takes
+the handler list of an event when it sends that event, so a handler that is
+registered while pi sends `session_start` does not get it. When a chat closes and
+the bridge gets no `session_shutdown`, its timers go on and read a closed chat.
+
+## Restart in place
+
+A host application can replace the pi process image (`execve`) and open the same
+chat again. The pid, the start time, and the terminal stay, so the wake, its
+lock, and its owner proof stay valid.
+
+Before the `execve`, the host calls the bridge's `session_shutdown` handlers
+with the reason `restart` and waits for them. pi itself has no such reason. The
+bridge then stops its timers, does not read the pi context again, and leaves its
+liveness record with `live: true`. The record gets old while its process still
+runs, so the wake holds the mail and types nothing. With every other reason,
+`quit` included, the bridge writes `live: false`.
+
+The bridge of the new image takes the mailbox at its first heartbeat, without a
+notice, when the record has its own `pid`, its own `process_start`, and an `at`
+before the start of the new image. This also works after an `execve` without a
+shutdown. When one side has no `process_start`, or another process has the same
+pid, the record counts as another live bridge's until it is older than
+`OWNER_STALE_MS`.
+
+The host must obey these rules:
+
+- Restart only while pi is idle and no `amq drain` runs. A drain that the
+  restart stops can take mail that the chat never shows.
+- Start the new image with the same arguments and one session file, the file of
+  the open chat.
+- Keep the environment and the terminal unchanged.
+- Load the bridge in the new image. Without it, the wake holds the mail while
+  the process runs.
+- After the reason `restart`, replace the image or end the process. When the
+  process ends, the wake ends with it.
 
 ## Capabilities
 

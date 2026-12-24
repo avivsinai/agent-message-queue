@@ -834,6 +834,8 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// that is absent or not live is taken at the next beat. A live record is
 	// taken only after two of these beats at least a beat apart saw it stale
 	// and unchanged, so an owner that resumes from sleep refreshes it first.
+	// The record of this process's own earlier image has no such owner: the
+	// next beat takes it.
 	let waiting: ReturnType<typeof setInterval> | null = null;
 	const stopWaiting = () => {
 		if (waiting) clearInterval(waiting);
@@ -851,6 +853,14 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		}
 		scanSafely(pi, bridge, scanShutdown);
 	};
+	// tellHeldOff tells the owner once that another live bridge serves the
+	// mailbox. While the start token is still being read, the record can be
+	// this process's own, so the next beat decides.
+	const tellHeldOff = (ctx: ExtensionContext, held: Holder) => {
+		if (held.stale || held.replaced !== false || ownerNotice.shown) return;
+		ownerNotice.shown = true;
+		notify(ctx, `amq-bridge inactive: another live pi bridge${typeof held.pid === "number" ? ` (pid ${held.pid})` : ""} serves this AMQ mailbox, so amq-remote reaches that pi, not this one.`);
+	};
 	// serve starts the bridge for identity, or waits while another live
 	// bridge holds the mailbox.
 	const serve = (ctx: ExtensionContext, identity: AmqIdentity): void => {
@@ -858,19 +868,17 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		const dir = bridgeDir(identity);
 		const held = holderOf(dir);
 		if (!held) return begin(ctx, identity);
-		if (!held.stale && !ownerNotice.shown) {
-			ownerNotice.shown = true;
-			notify(ctx, `amq-bridge inactive: another live pi bridge${typeof held.pid === "number" ? ` (pid ${held.pid})` : ""} serves this AMQ mailbox, so amq-remote reaches that pi, not this one.`);
-		}
+		tellHeldOff(ctx, held);
 		let seen: { key: string; at: number } | null = null;
 		waiting = setInterval(() => {
 			const now = Date.now();
 			const h = holderOf(dir);
-			if (h && !h.stale) {
+			if (h && !h.stale && !h.replaced) {
+				tellHeldOff(ctx, h);
 				seen = null;
 				return;
 			}
-			if (h) {
+			if (h && !h.replaced) {
 				// Less a poll for timer jitter: the two beats are a beat apart.
 				if (!seen || seen.key !== h.key) seen = { key: h.key, at: now };
 				if (now - seen.at < HEARTBEAT_MS - POLL_MS) return;
@@ -1073,7 +1081,10 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			for (const child of bridge.captureObservers) child.kill();
 			bridge.captureObservers.clear();
 		}
-		stop(bridge, event.reason);
+		// A host that replaces this process image in place names the reason
+		// "restart", which pi itself has not
+		// (docs/pi-bridge-protocol.md, Restart in place).
+		stop(bridge, event.reason, (event.reason as string) === "restart");
 		// A claimed doorbell never crosses a session boundary: a claim whose
 		// acceptance never arrived waits for the wake's deadline, and a new
 		// generation cannot service its predecessor's request.
@@ -1581,11 +1592,16 @@ function retire(b: Bridge): void {
 	for (const promptId of [...b.gateDialogs]) closeAdvisoryGateDialog(b, promptId);
 }
 
-// holderOf reads the liveness record of the bridge that holds the mailbox:
-// its pid, whether it is older than OWNER_STALE_MS, and a key that changes
-// on every write. It is null when the record is absent, unreadable, or not
-// live; such a mailbox is free.
-function holderOf(dir: string): { pid: unknown; stale: boolean; key: string } | null {
+// Holder is the bridge that a live liveness record names: its pid, whether the
+// record is older than OWNER_STALE_MS, and a key that changes on every write.
+// replaced is true when that bridge ran in an earlier image of this very
+// process, so an in-place exec ended it; undefined while the start token that
+// decides it is still being read.
+type Holder = { pid: unknown; stale: boolean; key: string; replaced: boolean | undefined };
+
+// holderOf reads the liveness record of the bridge that holds the mailbox. It
+// is null when the record is absent or not live; such a mailbox is free.
+function holderOf(dir: string): Holder | null {
 	const file = path.join(dir, "bridge.liveness");
 	let mtime: number;
 	let text: string;
@@ -1595,20 +1611,31 @@ function holderOf(dir: string): { pid: unknown; stale: boolean; key: string } | 
 	} catch (err) {
 		// Only a missing record frees the mailbox; a record that cannot be
 		// read now may be a live holder's.
-		return (err as NodeJS.ErrnoException).code === "ENOENT" ? null : { pid: undefined, stale: false, key: "" };
+		return (err as NodeJS.ErrnoException).code === "ENOENT" ? null : { pid: undefined, stale: false, key: "", replaced: false };
 	}
 	// A clock step can put the mtime ahead of now; one more than
 	// OWNER_STALE_MS ahead is stale too.
 	const age = Date.now() - mtime;
 	const stale = age >= OWNER_STALE_MS || -age > OWNER_STALE_MS;
-	let rec: { protocol?: unknown; live?: unknown; pid?: unknown };
+	let rec: { protocol?: unknown; live?: unknown; pid?: unknown; process_start?: unknown; at?: unknown };
 	try {
 		rec = JSON.parse(text);
 	} catch {
-		return { pid: undefined, stale, key: `${mtime}:${text}` };
+		return { pid: undefined, stale, key: `${mtime}:${text}`, replaced: false };
 	}
 	if (rec?.protocol !== PROTOCOL || rec.live !== true) return null;
-	return { pid: rec.pid, stale, key: `${mtime}:${text}` };
+	return { pid: rec.pid, stale, key: `${mtime}:${text}`, replaced: fromEarlierImage(rec) };
+}
+
+// fromEarlierImage reports whether an earlier image of this process wrote the
+// liveness record. An in-place exec keeps the pid and the start token and
+// starts a new image, so the record is older than this image. A second bridge
+// in this image writes a younger record, and another process that has the same
+// pid, as in another container, has another start token.
+function fromEarlierImage(rec: { pid?: unknown; process_start?: unknown; at?: unknown }): boolean | undefined {
+	if (rec.pid !== process.pid || typeof rec.at !== "string" || !(Date.parse(rec.at) < performance.timeOrigin)) return false;
+	if (!processStartDone) return undefined;
+	return processStart !== undefined && rec.process_start === processStart;
 }
 
 // livenessOf is the generation and pid the liveness record names, or null
@@ -1640,7 +1667,9 @@ function owns(b: Bridge): boolean {
 	return false;
 }
 
-function stop(b: Bridge | null, reason: string): void {
+// stop ends the bridge. restarting leaves its liveness record live, so the wake
+// waits for the next image of this process and types nothing.
+function stop(b: Bridge | null, reason: string, restarting = false): void {
 	if (!b) return;
 	retire(b);
 	const f = b.inflight;
@@ -1657,6 +1686,7 @@ function stop(b: Bridge | null, reason: string): void {
 		appendEvent(b.dir, f.ref, fields);
 		b.inflight = null;
 	}
+	if (restarting) return;
 	// Only the owner marks the mailbox offline.
 	const rec = livenessOf(b.dir);
 	if (!rec || rec.generation === b.generation) writeLiveness(b, false);

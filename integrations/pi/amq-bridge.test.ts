@@ -1002,6 +1002,71 @@ test("a bridge stays inactive while another generation's liveness is live, and t
 	}
 });
 
+// Field review of a pi that replaced its own process image: the new image took
+// its own earlier record for another live pi, so mail waited 60 s behind a false
+// notice. Another process with the same pid, as in another container, is still
+// a live owner.
+for (const [name, processStart, taken] of [
+	["a pi that replaced its own process image takes its mailbox at the next beat", "12345.000000000", true],
+	["a pi stays inactive while another process with its pid serves the mailbox", "99999.000000000", false],
+] as const) {
+	test(name, async () => {
+		// pi starts the session before the start token is read.
+		let release = () => {};
+		tokenGate = new Promise((r) => { release = r; });
+		const h = harness(undefined, undefined, await freshBridge());
+		tokenGate = null;
+		const live = path.join(h.dir, "bridge.liveness");
+		const earlier = JSON.stringify({ protocol: "amq:pi-bridge:v1", live: true, at: new Date(performance.timeOrigin - 1000).toISOString(), pid: process.pid, process_start: processStart, surface: "tui", session_generation: "earlier", bridge_revision: 13 });
+		fs.mkdirSync(h.dir, { recursive: true });
+		fs.writeFileSync(live, earlier);
+		await h.start();
+		release();
+		try {
+			for (let i = 0; i < 150 && h.generation() === "earlier" && h.notices.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+			assert.equal(h.generation() !== "earlier", taken);
+			assert.equal(h.notices.length, taken ? 0 : 1);
+			if (!taken) assert.match(h.notices[0], /another live pi bridge/);
+		} finally {
+			await h.done();
+		}
+	});
+}
+
+// Field review of a host that restarts pi in place: a clean shutdown marked the
+// mailbox offline, so the wake typed into the restarting terminal, and without
+// a shutdown the bridge's timers read the closed chat and threw.
+test("the shutdown reason restart leaves the mailbox live and the closed chat unread, quit marks it offline", async () => {
+	const h = harness();
+	const live = path.join(h.dir, "bridge.liveness");
+	await h.start();
+	try {
+		const generation = h.generation();
+		await h.emit("session_shutdown", { reason: "restart" });
+		const left = fs.readFileSync(live, "utf8");
+		assert.deepEqual([JSON.parse(left).live, JSON.parse(left).session_generation], [true, generation]);
+		const reads: string[] = [];
+		const open = Object.getOwnPropertyDescriptors(h.ctx);
+		for (const key of Object.keys(open)) {
+			Object.defineProperty(h.ctx, key, { configurable: true, get() { reads.push(key); throw new Error("the chat is closed"); } });
+		}
+		await new Promise((r) => setTimeout(r, 2300)); // more than one beat
+		Object.defineProperties(h.ctx, open);
+		assert.deepEqual(reads, []);
+		assert.equal(fs.readFileSync(live, "utf8"), left);
+	} finally {
+		await h.done();
+	}
+	const quit = harness();
+	await quit.start();
+	try {
+		await quit.emit("session_shutdown", { reason: "quit" });
+		assert.equal(JSON.parse(fs.readFileSync(path.join(quit.dir, "bridge.liveness"), "utf8")).live, false);
+	} finally {
+		await quit.done();
+	}
+});
+
 // Review of the liveness ownership: a displaced bridge stayed inactive after the bridge that displaced it left.
 test("a displaced bridge waits and serves again once the other bridge leaves", async () => {
 	const h = harness();
