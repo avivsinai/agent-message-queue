@@ -504,7 +504,8 @@ and for `SESSION/agents/HANDLE/...` it is `$root/SESSION`.
 queue="$root"
 amq list --me HANDLE --root "$queue"
 amq read --me HANDLE --root "$queue" --id ID
-amq thread open --me HANDLE --root "$queue" --owed-by remote,amq-remote --json
+amq thread open --me HANDLE --root "$queue" --owed-by remote,amq-remote \
+  --max-age 0 --json
 amq thread settle --me HANDLE --thread THREAD --owed-by remote,amq-remote \
   --older-than 0 --root "$queue"
 amq cleanup --root "$queue" --history-older-than DURATION --dry-run
@@ -516,7 +517,11 @@ amq cleanup --root "$queue" --history-older-than DURATION --yes
    unread mail as read without its text, and then the cleanup deletes that mail.
 2. `amq thread open` lists the requests that AMQ Remote still owes to HANDLE;
    the `thread` field is THREAD. Settle each one, because cleanup keeps the mail
-   of an open request. If it lists none, go on with the cleanup.
+   of an open request. `amq thread settle` looks back 14 days only. If it says
+   that there is nothing to settle for a thread in the list, close that request
+   with its message ID, the field `opener.id`: `amq reply --me remote --root "$queue" --id ID
+   --kind answer --labels done --body closed`. If the list is empty, go on with
+   the cleanup.
 3. The cleanup deletes the history older than DURATION in **all** mailboxes of
    this queue, not only these answers: read mail, sent copies, receipts and
    received pictures. Unread mail and the mail of open requests stay.
