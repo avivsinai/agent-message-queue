@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -102,6 +103,15 @@ type teamAgentFace struct {
 	modelDisplay string
 	// pageModel is the model in the page's plain words.
 	pageModel string
+	// reviews are the seat's review requests that wait for the owner. The
+	// page counts them with Waiting; the JSON and text do not.
+	reviews []TeamOwnerQuestion
+}
+
+// PageAsks is everything the seat waits on the owner for, as the page counts
+// it: the questions, then the review requests.
+func (agent teamAgentFace) PageAsks() []TeamOwnerQuestion {
+	return append(slices.Clip(agent.Waiting), agent.reviews...)
 }
 
 // PageMission is the mission the page shows: Mission, else the first
@@ -196,7 +206,7 @@ func teamViewTime(value string) string {
 }
 
 func teamSessionState(session TeamSessionPage) teamAgentFace {
-	if session.Conversation.WaitingForOwner {
+	if session.Conversation.WaitingForOwner || len(session.Conversation.reviews) > 0 {
 		return teamAgentFace{State: "waits", StateWord: "waits for you", Glyph: "●"}
 	}
 	for _, question := range session.Conversation.Questions {
@@ -240,7 +250,7 @@ func pageSeatWord(state, word string) string {
 }
 
 func teamAgentPageWord(agent teamAgentFace) string {
-	if len(agent.Waiting) > 0 {
+	if len(agent.PageAsks()) > 0 {
 		return "waits for you"
 	}
 	return pageSeatWord(agent.State, agent.StateWord)

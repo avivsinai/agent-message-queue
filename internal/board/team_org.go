@@ -53,7 +53,11 @@ type TeamOrgNode struct {
 	Target       string `json:"target,omitempty"`
 	HTMLTarget   string `json:"html_target,omitempty"`
 	teamName     string
-	questions    []TeamOwnerQuestion
+	// questions is what the seat waits on the owner for on the page: the
+	// questions WaitingCount counts, then the review requests.
+	questions []TeamOwnerQuestion
+	// pageTarget is the Inbox link of the first of questions.
+	pageTarget string
 	// mail, owes, limit and context are the details panel's seat facts in
 	// plain words. They are page-only and stay out of the JSON and text faces.
 	mail, owes, limit, context string
@@ -259,6 +263,7 @@ func teamOrgRoot(index teamOrgIndex, conversation TeamConversation) *TeamOrgNode
 	face := faces[0]
 	face.modelDisplay, face.pageModel = index.modelLabels[key].modelDisplay, index.modelLabels[key].pageModel
 	face.Waiting = conversation.waitingFor(agent.Session, agent.Handle)
+	face.reviews = conversation.reviewsFor(agent.Session, agent.Handle)
 	node := teamOrgNodeFromFace(index, agent.Session, face)
 	return &node
 }
@@ -267,7 +272,7 @@ func teamOrgNodeFromFace(index teamOrgIndex, session string, face teamAgentFace)
 	node := TeamOrgNode{
 		Session: session, Handle: clean(face.Handle), Model: clean(face.Model), ModelLabel: clean(face.modelDisplay), pageModel: clean(face.pageModel),
 		State: string(face.State), StateWord: teamAgentStateWord(face),
-		WaitingCount: len(face.Waiting), PromptNote: "prompt state not reported", questions: face.Waiting,
+		WaitingCount: len(face.Waiting), PromptNote: "prompt state not reported", questions: face.PageAsks(),
 	}
 	station := index.stations[teamOrgSeatKey{session: session, handle: face.Handle}]
 	if station.Dialog != nil {
@@ -285,13 +290,16 @@ func teamOrgNodeFromFace(index teamOrgIndex, session string, face teamAgentFace)
 		node.State = "waits"
 	}
 	if index.inboxView {
-		for _, question := range face.Waiting {
+		for i, question := range node.questions {
 			key := question.key
 			if key == "" {
 				key = question.ID
 			}
 			if target, ok := index.inboxLinks[key]; ok {
-				node.Target = target
+				if i < len(face.Waiting) {
+					node.Target = target
+				}
+				node.pageTarget = inboxHTMLTarget(target)
 				break
 			}
 		}
@@ -389,11 +397,40 @@ func (node TeamOrgNode) Label() string { return cmp.Or(node.pageModel, plainMode
 // CardLabel is the short model name on the seat's chart card.
 func (node TeamOrgNode) CardLabel() string { return pageCardModel(node.Label()) }
 
-// Chip is the seat's state chip on the chart.
-func (node TeamOrgNode) Chip() string { return teamOrgChip(node.State) }
+// Chip is the seat's state chip on the chart. A review that waits for the
+// owner makes it "waits", as a question does.
+func (node TeamOrgNode) Chip() string {
+	if len(node.questions) > 0 {
+		return "waits"
+	}
+	return teamOrgChip(node.State)
+}
 
 // PageWord is the seat's state word on the page.
-func (node TeamOrgNode) PageWord() string { return pageSeatWord(node.State, node.StateWord) }
+func (node TeamOrgNode) PageWord() string {
+	if len(node.questions) > 0 {
+		return "waits for you"
+	}
+	return pageSeatWord(node.State, node.StateWord)
+}
+
+// PageTarget is the Inbox link of the seat's details panel.
+func (node TeamOrgNode) PageTarget() string { return node.pageTarget }
+
+// AskHead is the head of the seat's details panel: what waits for the owner.
+func (node TeamOrgNode) AskHead() string {
+	var parts []string
+	if node.WaitingCount > 0 {
+		parts = append(parts, pluralize(node.WaitingCount, "question"))
+	}
+	if reviews := len(node.questions) - node.WaitingCount; reviews > 0 {
+		parts = append(parts, pluralize(reviews, "review"))
+	}
+	if len(node.questions) == 1 {
+		return parts[0] + " waits for you"
+	}
+	return strings.Join(parts, " and ") + " wait for you"
+}
 
 // teamOrgChip maps a seat state to a state chip: the reference states, plus
 // "look" for the seats AMQ marks as stalled, at a limit or stopped on a

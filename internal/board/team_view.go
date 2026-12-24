@@ -234,6 +234,7 @@ func (s Snapshot) fillTeamWithAdmissionSources(m *Model, read execRecordReader, 
 		agents := teamAgentFaces(teamSeats, m.GeneratedAt, FreshnessWindow(m.Config))
 		for i := range agents {
 			agents[i].Waiting = conversation.waitingFor(group.Session, agents[i].Handle)
+			agents[i].reviews = conversation.reviewsFor(group.Session, agents[i].Handle)
 		}
 		// Without a readable record the page names the project folder, as the
 		// page header does. The CLI and JSON keep the queue root's folder name.

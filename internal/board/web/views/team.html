@@ -64,7 +64,7 @@
     {{range $chart.Details}}{{$node := .Node}}<aside class="org-detail" id="org-detail-{{.Node.DOMID}}" aria-label="Agent details" data-team-detail data-org-detail="{{.Node.Key}}" hidden>
       <div class="detail-top"><div><div class="detail-kicker">{{.Kicker}}</div><h2 class="detail-name">{{.Node.Handle}}</h2></div><button type="button" class="close-btn" id="org-detail-{{.Node.DOMID}}-close" aria-label="Close details" data-org-close><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
       {{template "org-chip" .Node}}
-      {{with .Node.WaitingCount}}<div class="ask-box"><div class="ask-head">{{if eq . 1}}1 question waits{{else}}{{.}} questions wait{{end}} for you</div>{{with $node.Questions}}<ul class="ask-list">{{range .}}<li>{{.Title}}</li>{{end}}</ul>{{end}}{{if $node.Target}}<a class="ask-link" href="#{{$node.HTMLTarget}}">Answer in Inbox</a>{{end}}</div>{{end}}
+      {{with $node.Questions}}<div class="ask-box"><div class="ask-head">{{$node.AskHead}}</div><ul class="ask-list">{{range .}}<li>{{.Title}}</li>{{end}}</ul>{{with $node.PageTarget}}<a class="ask-link" href="#{{.}}">Answer in Inbox</a>{{end}}</div>{{end}}
       <div>{{range .Facts}}{{if .Value}}<div class="detail-row"><span class="detail-key">{{.Key}}</span><span class="detail-value">{{.Value}}</span></div>{{end}}{{end}}</div>
       {{with .TeamID}}<a class="btn" href="#{{.}}">Open team</a>{{end}}
     </aside>{{end}}
@@ -123,10 +123,10 @@
           {{if $.Data.ModelRequestReadError}}<p class="team-small">Model requests could not be read. New changes are unavailable.</p>{{end}}
           {{range $team.Agents}}{{$remove := and $.WriteToken (not $.AnswerNotice) (canRemoveCoder $team .)}}{{$change := and $.WriteToken (or .ModelChange $remove)}}<div class="team-agent" data-team-agent="{{.Handle}}"><div class="team-agent-line">
             <div class="team-agent-who"><span class="team-agent-name">{{.Handle}}</span><span class="team-model">{{teamRole .}}</span>
-              {{with teamAskLine .Waiting}}<span class="org-ask">{{.}}</span>{{end}}
+              {{with teamAskLine .PageAsks}}<span class="org-ask">{{.}}</span>{{end}}
               {{if and (eq .State "unknown") .Why}}<span class="team-model">{{.Why}}</span>{{end}}
             </div>
-            <div class="team-agent-side"><span class="org-chip s-{{if .Waiting}}waits{{else}}{{orgChip .State}}{{end}}"><span class="org-dot" aria-hidden="true"></span>{{teamAgentState .}}</span>{{if $change}}<button type="button" class="btn team-mini" data-team-change aria-expanded="false" aria-controls="team-change-{{$team.Session}}-{{.Handle}}">Change</button>{{end}}</div>
+            <div class="team-agent-side"><span class="org-chip s-{{if .PageAsks}}waits{{else}}{{orgChip .State}}{{end}}"><span class="org-dot" aria-hidden="true"></span>{{teamAgentState .}}</span>{{if $change}}<button type="button" class="btn team-mini" data-team-change aria-expanded="false" aria-controls="team-change-{{$team.Session}}-{{.Handle}}">Change</button>{{end}}</div>
           </div>
           {{if $change}}<div class="team-change" id="team-change-{{$team.Session}}-{{.Handle}}" hidden>
             <div class="team-change-actions">{{template "model-change-toggle" .}}{{if $remove}}<button type="button" class="btn small danger coders-change-open team-coder-remove" data-coder-remove data-session="{{$team.Session}}" data-handle="{{.Handle}}">Ask to remove {{.Handle}}</button>{{end}}</div>

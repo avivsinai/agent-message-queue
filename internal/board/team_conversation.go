@@ -9,6 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/picture"
 )
 
@@ -109,10 +110,13 @@ type TeamConversation struct {
 	Questions         []TeamOwnerQuestion `json:"questions"`
 	QuestionsCut      bool                `json:"questions_cut"`
 	waiting           []TeamOwnerQuestion
-	members           map[[2]string]teamMemberRef
-	events            []TeamTimelineEntry
-	missionMessages   []TeamChatMessage
-	missionOwnerCut   bool
+	// reviews are the review requests that wait for the owner. Only the page
+	// counts them; the JSON and text keep waiting to questions.
+	reviews         []TeamOwnerQuestion
+	members         map[[2]string]teamMemberRef
+	events          []TeamTimelineEntry
+	missionMessages []TeamChatMessage
+	missionOwnerCut bool
 	// pageMission is the mission the page shows for a team without one
 	// lead. Mission, in the JSON and text, needs one recorded lead.
 	pageMission *TeamQuote
@@ -238,12 +242,19 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 	for _, ask := range asks {
 		member := memberFor(ask.From.Session, ask.From.Handle)
 		timelineMember := member.Role == "lead" || member.Role == "consultant" || teamCoder(member.Role)
-		if !ask.Human || ask.Kind != "question" || ask.From.Project != "" || member.Session != ask.From.Session ||
+		review := ask.Kind == format.KindReviewRequest
+		if !ask.Human || ask.Kind != "question" && !review || ask.From.Project != "" || member.Session != ask.From.Session ||
 			(!timelineMember && member.Role != "coordinator") {
 			continue
 		}
 		envelope := s.messageEnvelope(ask.Key)
 		question := readTeamOwnerQuestion(envelope, ask)
+		if review {
+			if question.Waiting {
+				out.reviews = append(out.reviews, question)
+			}
+			continue
+		}
 		if reply, ok := latestOwnerReply(ownerReplies[envelope.ID]); ok && slices.Contains(reply.Labels, "discuss") {
 			question.State, question.StateLabel, question.Waiting = "discuss", "Marked to discuss", true
 		}
@@ -431,13 +442,21 @@ func readTeamOwnerQuestion(message Message, ask Ask) TeamOwnerQuestion {
 }
 
 func (conversation TeamConversation) waitingFor(session, handle string) []TeamOwnerQuestion {
-	var waiting []TeamOwnerQuestion
-	for _, question := range conversation.waiting {
-		if question.FromSession == session && question.By == handle {
-			waiting = append(waiting, question)
+	return seatAsks(conversation.waiting, session, handle)
+}
+
+func (conversation TeamConversation) reviewsFor(session, handle string) []TeamOwnerQuestion {
+	return seatAsks(conversation.reviews, session, handle)
+}
+
+func seatAsks(asks []TeamOwnerQuestion, session, handle string) []TeamOwnerQuestion {
+	var out []TeamOwnerQuestion
+	for _, ask := range asks {
+		if ask.FromSession == session && ask.By == handle {
+			out = append(out, ask)
 		}
 	}
-	return waiting
+	return out
 }
 
 func teamMessageInSession(message Message, session string) bool {

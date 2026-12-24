@@ -54,7 +54,7 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 			ID:      "team-list-" + strings.TrimPrefix(stationPlateID(node.Session, node.Handle), "station-"),
 			Session: node.Session, Handle: node.Handle, Team: teamName,
 			Model: node.Label(), State: node.State, StateWord: node.PageWord(),
-			WaitingCount: node.WaitingCount, Coordinator: coordinator, Lead: lead,
+			WaitingCount: len(node.questions), Coordinator: coordinator, Lead: lead,
 			PanelID: teamSessionID(node.Session),
 		}
 		if coordinator {
@@ -86,7 +86,7 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 		if stationNeedsLook(state) {
 			groups = append(groups, "look")
 		}
-		if node.WaitingCount > 0 {
+		if len(node.questions) > 0 {
 			groups = append(groups, "you")
 		}
 		switch state {

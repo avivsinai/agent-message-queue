@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -193,6 +194,58 @@ func TestTeamOrgRealDeclarationReachesServedPage(t *testing.T) {
 	if !strings.Contains(text.String(), "Team chart") || !strings.Contains(text.String(), "alpha-consultant-2 · consultant-two-model — waits for you — 1 question") {
 		t.Fatalf("text chart does not agree: %s", text.String())
 	}
+
+	// A team whose only wait is one review: the page says it waits, as the
+	// Inbox does. The team JSON and text count questions only, so they are
+	// the same as with no review at all.
+	m.Asks, m.Inbox.Items, snapshot.Messages = nil, nil, map[string]Message{}
+	snapshot.fillTeam(&m)
+	quietJSON, err := json.Marshal(teamViewFields(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text.Reset()
+	writeTeam(&text, m.TeamPage)
+	quietText := text.String()
+	m.Asks = []Ask{{Key: "r1", Kind: format.KindReviewRequest, Human: true, Subject: "Review the retry change", Opened: now.Add(-time.Minute),
+		From: Participant{Session: "alpha", Handle: "alpha-1"}, Owner: Participant{Handle: "user"}}}
+	m.Inbox.Items = []OwnerItem{{ID: "r1", Kind: format.KindReviewRequest, Title: "Review the retry change"}}
+	snapshot.Messages = map[string]Message{"r1": {Key: "r1", ID: "r1", Session: "alpha", From: "alpha-1", Kind: format.KindReviewRequest, Subject: "Review the retry change"}}
+	snapshot.fillTeam(&m)
+	reviewJSON, err := json.Marshal(teamViewFields(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(reviewJSON) != string(quietJSON) {
+		t.Errorf("a waiting review changed the team JSON:\n%s\n%s", quietJSON, reviewJSON)
+	}
+	text.Reset()
+	writeTeam(&text, m.TeamPage)
+	if text.String() != quietText {
+		t.Errorf("a waiting review changed the team text:\n%s", text.String())
+	}
+	page.Reset()
+	if err := WriteHTML(&page, m, "amq-board --html"); err != nil {
+		t.Fatal(err)
+	}
+	html = page.String()
+	for _, want := range []string{
+		`<p class="org-summary" data-team-org-summary>6 agents in 2 teams. 1 waits for you`, `<span class="pill-dot" aria-hidden="true"></span>alpha-1 waits for you</button>`,
+		`<div class="ask-head">1 review waits for you</div><ul class="ask-list"><li>Review the retry change</li></ul><a class="ask-link" href="#` + inboxAnchor("r1") + `">Answer in Inbox</a>`,
+		`<span class="org-ask">Review the retry change</span>`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("page with one waiting review lacks %q", want)
+		}
+	}
+	if strings.Contains(html, "No one waits for you") {
+		t.Error("the page says no one waits while a review waits")
+	}
+	seat := html[strings.Index(html, `data-team-agent="alpha-1"`):]
+	seat = seat[:strings.Index(seat[1:], `data-team-agent="`)+1]
+	if !regexp.MustCompile(`<h1 id="heading-team/alpha">[^<]*</h1><span class="org-chip s-waits">`).MatchString(html) || !strings.Contains(seat, `<span class="org-chip s-waits">`) {
+		t.Error("the team page head or the seat row does not say the team waits")
+	}
 }
 
 // Review finding: user report on the v0.288.0 board: a chart card said "model not recorded" while Details showed the seat's observed model.
@@ -268,8 +321,10 @@ func TestTeamOrgUsesOneRecordedRootForAllSessions(t *testing.T) {
 		}
 	}
 	org.Root.WaitingCount = 1
+	org.Root.questions = []TeamOwnerQuestion{{ID: "q1", Title: "Which path?", Waiting: true}}
 	org.Root.Target = inboxAnchor("q1")
 	org.Root.HTMLTarget = org.Root.Target
+	org.Root.pageTarget = org.Root.HTMLTarget
 	inboxLink := `<a class="ask-link" href="#` + org.Root.Target + `">Answer in Inbox</a>`
 	page.Reset()
 	if err := WriteHTML(&page, m, ""); err != nil {
