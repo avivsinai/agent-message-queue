@@ -34,8 +34,9 @@ func TestPageAlwaysUsesSidebarWithoutSavedChoice(t *testing.T) {
 	}
 }
 
-// On a narrow screen the menu sits above the page. A menu tap scrolls to the page content when it starts
-// below the menu; a wide screen and the first load still open at the top.
+// On a narrow screen the menu folds under a Menu button above the page. A menu
+// tap opens the page at the top with that button in view, as a wide screen and
+// the first load do; it does not scroll past the button to the content.
 func TestPageScriptMenuTapOnNarrowScreenShowsThePage(t *testing.T) {
 	block := pageScriptBlock(t, "  function selectView(focus, preserveScroll) {", "\n  function restoreFocus() {")
 	harness := `
@@ -53,7 +54,7 @@ const context = {
 };
 vm.createContext(context);
 vm.runInContext(SOURCE, context);
-for (const [name, top, focus, want] of [["narrow menu tap", 420, true, 420], ["wide menu tap", 0, true, 0], ["narrow first load", 420, false, 0]]) {
+for (const [name, top, focus, want] of [["narrow menu tap", 130, true, 0], ["wide menu tap", 0, true, 0], ["narrow first load", 130, false, 0]]) {
   content.offsetTop = top; scrolls.length = 0; context.current = undefined;
   context.selectView(focus);
   if (context.current !== "rules" || scrolls.length !== 2 || scrolls.some(y => y !== want)) {

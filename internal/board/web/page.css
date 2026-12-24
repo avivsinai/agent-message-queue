@@ -41,6 +41,10 @@ input::placeholder, textarea::placeholder { color: var(--placeholder); }
 .brand { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px 12px; }
 .project-name { font: 600 21px Newsreader, Georgia, serif; overflow-wrap: anywhere; }
 .kit-name, .team-heading { font-size: 12px; color: var(--muted); }
+/* The Menu button folds the links on a narrow screen; see the 860px rules.
+   On a wide screen the links stand in the sidebar as before. */
+.menu-toggle { display: none; }
+.menu-items { display: contents; }
 .nav-items { display: grid; gap: 2px; }
 .nav-item {
   min-height: 36px;
@@ -122,6 +126,14 @@ textarea, .text-input { width: 100%; padding: 9px 11px; border: 1px solid var(--
   .nav-items { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sidebar-spacer { min-height: 8px; }
   main { padding-top: 28px; }
+  /* Once the script runs, the links fold under a Menu button in the brand
+     row, so the page starts near the top. Without the script the whole menu
+     stays open. The footer stays out of the fold: a failed update shows. */
+  .brand { align-items: baseline; gap: 10px; }
+  .enhanced .menu-toggle { display: inline-flex; align-items: center; gap: 8px; flex: none; margin-left: auto; white-space: nowrap; }
+  .menu-toggle[aria-expanded="true"] { background: var(--active); }
+  .menu-count:empty { display: none; }
+  .enhanced .sidebar-nav:has(.menu-toggle[aria-expanded="false"]) :is(.menu-items, .sidebar-spacer) { display: none; }
 }
 @media (max-width: 520px) {
   .nav-items, .pros-cons { grid-template-columns: 1fr; }

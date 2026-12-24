@@ -15,10 +15,10 @@
 <a class="skip" href="#content">Skip to content</a>
 <div class="shell" id="app">
   <aside class="sidebar"><nav id="sidebar" class="sidebar-nav" aria-label="Main">
-    <div class="brand"><span class="project-name">AMQ board</span><span class="kit-name">{{.Project}}</span></div>
-    <div class="nav-items">{{range .PrimaryNav}}{{template "nav-link" .}}{{end}}</div>
+    <div class="brand"><span class="project-name">AMQ board</span><span class="kit-name">{{.Project}}</span><button type="button" class="btn menu-toggle" aria-expanded="false" aria-controls="menu-items"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg>Menu<span class="menu-count">{{range .PrimaryNav}}{{if and (eq .ID "inbox") .Count}}<span class="nav-count" aria-hidden="true">{{.Count}}</span><span class="sr-only">, {{.Count}} waiting in Inbox</span>{{end}}{{end}}</span></button></div>
+    <div class="menu-items" id="menu-items"><div class="nav-items">{{range .PrimaryNav}}{{template "nav-link" .}}{{end}}</div>
     {{if .HasView "teams"}}<div class="team-heading">Teams</div>
-    <div class="team-items">{{range .Teams}}<a class="nav-item team-item" href="#{{.ID}}" data-view-link="teams"><span class="nav-main"><span>{{.Name}}</span></span></a>{{else}}<div class="team-empty">No teams yet</div>{{end}}</div>{{end}}
+    <div class="team-items">{{range .Teams}}<a class="nav-item team-item" href="#{{.ID}}" data-view-link="teams"><span class="nav-main"><span>{{.Name}}</span></span></a>{{else}}<div class="team-empty">No teams yet</div>{{end}}</div>{{end}}</div>
     <time id="live-time" class="sr-only"{{if .Generated}} datetime="{{.Generated}}"{{if .Confirmed}} data-confirmed="{{.Confirmed}}"{{end}}{{end}}>{{.Clock}}</time>
     <div class="sidebar-spacer"></div>
     {{if or .Live .PasskeyText}}<div class="sidebar-footer">
