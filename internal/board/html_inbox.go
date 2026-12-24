@@ -38,8 +38,12 @@ type pageInbox struct {
 	// Messages are the plain messages to the owner, read-only cards after
 	// the items. MessagesRead is the one command, copied and never shown,
 	// that reads them in a terminal.
-	Messages       []pageOwnerMessage
-	MessagesRead   string
+	Messages     []pageOwnerMessage
+	MessagesRead string
+	// MessagesNote is the read line's sentence. It also counts the unread
+	// mail with no card (MailMore), so every unread message has a sign.
+	MessagesNote   string
+	MailMore       bool
 	Filters        []pageInboxFilter
 	TeamFilters    []pageInboxTeamFilter
 	BetweenOpen    int
@@ -250,10 +254,16 @@ func ownerMessagesRead(inbox Inbox) string {
 		reads[mail.Session] = mail.pageRead
 	}
 	var sessions []string
-	for _, message := range inbox.messages {
-		if reads[message.teamSession] != nil && !slices.Contains(sessions, message.teamSession) {
-			sessions = append(sessions, message.teamSession)
+	add := func(session string) {
+		if reads[session] != nil && !slices.Contains(sessions, session) {
+			sessions = append(sessions, session)
 		}
+	}
+	for _, message := range inbox.messages {
+		add(message.teamSession)
+	}
+	for session := range inbox.mailMore {
+		add(session)
 	}
 	slices.Sort(sessions)
 	commands := make([]string, len(sessions))
@@ -261,6 +271,23 @@ func ownerMessagesRead(inbox Inbox) string {
 		commands[i] = reads[session].Command
 	}
 	return strings.Join(commands, "; ")
+}
+
+// ownerMessagesNote is the read line under the message cards. Unread mail
+// with no card is counted there, so it is never without a sign.
+func ownerMessagesNote(cards bool, more int) string {
+	switch {
+	case more == 0 && cards:
+		return "Read these messages in your terminal."
+	case more == 0:
+		return ""
+	case cards:
+		return "Read these messages in your terminal, and " + pluralize(more, "more unread message") + "."
+	case more == 1:
+		return "1 unread message for you. Read it in your terminal."
+	default:
+		return pluralize(more, "unread message") + " for you. Read them in your terminal."
+	}
 }
 
 // inboxAnchor is the element id of an owner item on the page, which the Flow
@@ -331,6 +358,7 @@ func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) p
 	now := m.GeneratedAt
 	inbox := m.Inbox
 	inbox.Items = pageOwnerItems(&m, inbox.Items)
+	inbox.messages = pageOwnerMessages(&m, inbox.messages)
 	if inbox.Older != nil {
 		older := *inbox.Older
 		older.Owner = pageOwnerItems(&m, older.Owner)
@@ -467,6 +495,11 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 		p.Messages = append(p.Messages, pm)
 	}
 	p.MessagesRead = ownerMessagesRead(inbox)
+	more := 0
+	for _, n := range inbox.mailMore {
+		more += n
+	}
+	p.MessagesNote, p.MailMore = ownerMessagesNote(len(p.Messages) > 0, more), more > 0
 	if inbox.Older != nil {
 		older := &pageOlderObligations{Window: formatConfiguredDuration(inbox.Older.Window), Total: inbox.Older.Total, Live: inbox.Older.Live, OffOrDormant: inbox.Older.OffOrDormant, Unknown: inbox.Older.Unknown, Agents: inbox.Older.Agents}
 		for _, it := range inbox.Older.Owner {

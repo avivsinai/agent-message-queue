@@ -61,9 +61,11 @@
     var empty = view.querySelector("[data-inbox-filter-empty]");
     if (empty) { empty.hidden = shown !== 0 || rows.length === 0 && !narrowed; }
     // The read line belongs to the message cards: it hides when a filter
-    // hides every message card.
+    // hides every message card. Unread mail with no card keeps it under All
+    // and Messages, with no team or search narrowing.
     var read = view.querySelector("[data-owner-messages-read]");
-    if (read) { read.hidden = !rows.some(function (row) { return !row.hidden && row.dataset.inboxKind === "message"; }); }
+    var mailMore = read && read.hasAttribute("data-owner-mail-more") && (route.kind === "all" || route.kind === "message") && route.team === null && !query;
+    if (read) { read.hidden = !mailMore && !rows.some(function (row) { return !row.hidden && row.dataset.inboxKind === "message"; }); }
     var more = view.querySelector("[data-inbox-more]");
     if (more) { more.hidden = narrowed; }
   }

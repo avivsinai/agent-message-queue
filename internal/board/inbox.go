@@ -179,6 +179,9 @@ type OwnerMessage struct {
 	BodyCut                  bool
 	Since                    time.Time
 	teamSession              string
+	// bodyKey is the public key FillInbox reads the body with: a published
+	// snapshot holds no message bodies.
+	bodyKey string
 }
 
 // OwnerOldMail is the unread mail older than the obligation age, folded to
@@ -242,6 +245,9 @@ type Inbox struct {
 	// messages are the plain messages in the owner's unread mail, newest
 	// first. Only the page shows them; the machine faces keep Mail counts.
 	messages []OwnerMessage
+	// mailMore counts, per session, the unread mail with no card: decisions
+	// and the owner's own notes, such as the one amq thread settle writes.
+	mailMore map[string]int
 	Mail     []OwnerMail       `json:"mail,omitempty"`
 	OldMail  *OwnerOldMail     `json:"old_mail,omitempty"`
 	Older    *OlderObligations `json:"older_obligations,omitempty"`
@@ -500,7 +506,7 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 		inbox.Mail = append(inbox.Mail, mail)
 	}
 	foldOldMail(&inbox, cfg)
-	inbox.messages = ownerMessages(s, m.Gates)
+	inbox.messages, inbox.mailMore = ownerMessages(s, m.Gates)
 	for _, rs := range m.Roster {
 		for _, a := range rs.Agents {
 			if d := dialogOwnerItem(sessionRoot(a.Session), a, now, cfg); d != nil {
@@ -588,14 +594,16 @@ func answeredItems(messages map[string]Message, receipts map[string]AnswerReceip
 }
 
 // ownerMessages picks the plain messages out of the owner's unread mail in
-// each session, newest first.
+// each session, newest first, and counts per session the unread mail that has
+// no card: a decision or the owner's own note. An open question, review or
+// task is an item card.
 //
 // SHORTCUT: AMQ reports only each session's unread count for the owner, not
 // which messages are unread. The newest that many messages to the owner in
 // the session stand for the unread ones; drain reads oldest first, so this
 // holds unless the owner read single messages out of order. Upgrade: a list
 // of unread message ids from amq doctor.
-func ownerMessages(s Snapshot, gates []Gate) []OwnerMessage {
+func ownerMessages(s Snapshot, gates []Gate) ([]OwnerMessage, map[string]int) {
 	unread := map[string]int{}
 	for _, g := range gates {
 		unread[g.Session] += g.OpenCount
@@ -606,7 +614,7 @@ func ownerMessages(s Snapshot, gates []Gate) []OwnerMessage {
 	}
 	bySession := map[string][]dated{}
 	for _, m := range s.Messages {
-		if m.From == reservedHuman || !slices.Contains(m.To, reservedHuman) {
+		if !slices.Contains(m.To, reservedHuman) {
 			continue
 		}
 		session := m.Session
@@ -623,26 +631,32 @@ func ownerMessages(s Snapshot, gates []Gate) []OwnerMessage {
 		bySession[session] = append(bySession[session], dated{m, at})
 	}
 	var out []OwnerMessage
+	more := map[string]int{}
 	for session, messages := range bySession {
 		slices.SortFunc(messages, func(a, b dated) int {
 			return cmp.Or(b.at.Compare(a.at), cmp.Compare(a.message.Key, b.message.Key))
 		})
 		for _, d := range messages[:min(len(messages), unread[session])] {
 			m := d.message
-			if slices.Contains(thread.OpenerKinds, m.Kind) || m.Kind == format.KindDecision {
+			if slices.Contains(thread.OpenerKinds, m.Kind) {
+				continue
+			}
+			if m.Kind == format.KindDecision || m.From == reservedHuman {
+				more[session]++
 				continue
 			}
 			body, cut := ownerQuestionBody(m.Body)
 			out = append(out, OwnerMessage{
 				Key: m.Key, Subject: m.Subject, Body: body, BodyCut: cut, Since: d.at, teamSession: session,
-				From: ownerFromLabel(Participant{Project: m.FromProject, Session: m.Session, Handle: m.From}),
+				From:    ownerFromLabel(Participant{Project: m.FromProject, Session: m.Session, Handle: m.From}),
+				bodyKey: publicMessageKey(m.Key, s.labelKey),
 			})
 		}
 	}
 	slices.SortFunc(out, func(a, b OwnerMessage) int {
 		return cmp.Or(b.Since.Compare(a.Since), cmp.Compare(a.Key, b.Key))
 	})
-	return out
+	return out, more
 }
 
 // foldOldMail moves mail whose oldest message is past the obligation age (the

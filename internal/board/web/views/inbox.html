@@ -18,7 +18,7 @@
   {{if not .Items}}<p class="empty">Nothing waits on you. Agents ask here when a decision is yours.</p>{{end}}
   <div data-inbox-current>{{range .Items}}{{template "inbox-item" .}}{{end}}{{range .Messages}}{{template "inbox-message" .}}{{end}}</div>
   {{- /* The board cannot read mail for the owner: one line under the message cards, and a Copy button that copies the read command without showing it. */}}
-  {{if .Messages}}<div class="owner-messages-read" data-owner-messages-read><p class="note">Read these messages in your terminal.</p>{{with .MessagesRead}}<button type="button" class="btn copy" data-command="{{.}}" data-project-folder>Copy read command</button>{{end}}</div>{{end}}
+  {{if .MessagesNote}}<div class="owner-messages-read" data-owner-messages-read{{if .MailMore}} data-owner-mail-more{{end}}><p class="note">{{.MessagesNote}}</p>{{with .MessagesRead}}<button type="button" class="btn copy" data-command="{{.}}" data-project-folder>Copy read command</button>{{end}}</div>{{end}}
   {{with .Older}}<details class="item-details older-obligations"><summary>{{.Total}} open before the {{.Window}} obligation window: {{len .Owner}} for you, {{.Live}} for live agent seats, {{.OffOrDormant}} for off or dormant seats, {{.Unknown}} for unknown seats</summary><div class="detail-content">
     <p class="request-note">These records are visible here, not current waiting items, Floor alerts, or owed mail. Live means a station has a live wake. Off or dormant does not claim retirement; unknown means station evidence is missing or unreadable.</p>
     {{range .Owner}}{{template "inbox-item" .}}{{end}}

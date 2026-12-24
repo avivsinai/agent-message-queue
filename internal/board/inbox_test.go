@@ -12,6 +12,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 // A question to the owner that carries context.decision is one Inbox item
@@ -561,6 +562,82 @@ func TestInboxMessageCardsShareOneReadLine(t *testing.T) {
 	if html := page(none); strings.Contains(html, line) || strings.Contains(html, "Copy read command") || strings.Contains(html, "data-owner-messages-read") {
 		t.Error("a page with no message card shows the read line")
 	}
+
+	// Unread mail with no card, a decision or the owner's own note that amq
+	// thread settle writes, is counted on the read line, and its session is
+	// in the read command.
+	decision := requestMessage("decided", format.KindDecision, "p2p/lead__user", "lead", []string{reservedHuman}, "review", now.Add(-40*time.Minute))
+	settled := requestMessage("settled", format.KindDecision, "p2p/lead__user", reservedHuman, []string{reservedHuman}, "review", now.Add(-20*time.Minute))
+	for _, row := range []struct {
+		name     string
+		messages []Message
+		gates    []Gate
+		note     string
+	}{
+		{"with cards", []Message{requestMessage("update", "status", "p2p/lead__user", "lead", []string{reservedHuman}, "collab", now.Add(-time.Hour)), decision, settled},
+			[]Gate{{Session: "collab", OpenCount: 1, OldestAgeSeconds: time.Hour.Seconds()}, {Session: "review", OpenCount: 2, OldestAgeSeconds: time.Hour.Seconds()}},
+			"Read these messages in your terminal, and 2 more unread messages."},
+		{"no card", []Message{decision}, []Gate{{Session: "review", OpenCount: 1, OldestAgeSeconds: time.Hour.Seconds()}},
+			"1 unread message for you. Read it in your terminal."},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := requestSnapshot(row.messages...)
+			s.BaseRoot = "/base"
+			s.Input.Results[0].Result.AMQ.Gates = row.gates
+			html := page(s)
+			if !strings.Contains(html, `<p class="note">`+row.note+`</p>`) {
+				t.Errorf("the read line does not say %q", row.note)
+			}
+			buttons := regexp.MustCompile(`data-command="([^"]*)" data-project-folder>Copy read command</button>`).FindAllStringSubmatch(html, -1)
+			if len(buttons) != 1 || !strings.Contains(stdhtml.UnescapeString(buttons[0][1]), "--session review") {
+				t.Errorf("read buttons = %q, want one that reads the review session", buttons)
+			}
+			if strings.Contains(html, "subject decided") || strings.Contains(html, "subject settled") {
+				t.Error("a decision got a message card")
+			}
+		})
+	}
+}
+
+// A published snapshot keeps no message bodies: a message card reads its
+// text from the evidence, as a question card does. A project folder in the
+// subject or the text shows by its label.
+func TestInboxMessageCardsReadThePublishedStore(t *testing.T) {
+	store, project := acquisitionTestStore(t)
+	note := thread.Entry{ID: "note", Thread: "p2p/lead__user", From: "lead", To: []string{reservedHuman}, Kind: format.KindStatus,
+		Subject: "Report in " + store.BaseRoot + "/out", Body: "See " + store.BaseRoot + "/out/report.md for the numbers.", Created: requestNow.Add(-time.Hour).Format(time.RFC3339Nano)}
+	raw, err := json.Marshal(note)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", note, evidenceDigest(raw))
+	message.Copies = []MessageCopy{{Root: store.BaseRoot, Agents: []string{"lead", reservedHuman}}}
+	gates := []Gate{{Session: "", OpenCount: 1, OldestAgeSeconds: time.Hour.Seconds()}}
+	acquisition := Acquisition{ProjectID: project, Messages: []Message{message}, Evidence: [][]byte{raw},
+		Input: Input{Dir: store.BaseRoot, Results: []NamedResult{{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: requestNow, AMQ: &AMQContext{Gates: gates}}}}}}
+	if err := store.Commit(t.Context(), acquisition); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.ReadView(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := state.ProjectFresh(DefaultConfig(), requestNow, "test", Freshness{})
+	if err := state.FillModel(t.Context(), &model, true); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := WriteHTML(&out, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	cards := regexp.MustCompile(`(?s)<article class="card owner-item owner-message".*?</article>`).FindAllString(out.String(), -1)
+	label := projectLabel(model.Project, store.BaseRoot)
+	if len(cards) != 1 || !strings.Contains(cards[0], "See "+label+"/out/report.md for the numbers.") || !strings.Contains(cards[0], "Report in "+label+"/out") {
+		t.Fatalf("message cards = %q, want one card with the text and subject under the label %q", cards, label)
+	}
+	if strings.Contains(cards[0], store.BaseRoot) {
+		t.Errorf("the message card shows the project folder: %s", cards[0])
+	}
 }
 
 // Mail in the base root is read too: the one Copy button drains the base
@@ -640,6 +717,28 @@ func TestInboxReadLineFollowsTheMessageCards(t *testing.T) {
   assert.ok(read.hidden, "the read line shows with every message card hidden");
   fire("click", kindChip("message"));
   assert.ok(!read.hidden, "the Messages chip did not show the read line");
+`)
+
+	// Unread mail with no card keeps the line under All, though no message
+	// card shows.
+	only := requestSnapshot(
+		requestMessage("decided", format.KindDecision, "p2p/lead__user", "lead", []string{reservedHuman}, "collab", now.Add(-2*time.Hour)),
+		requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "collab", now.Add(-time.Hour)),
+	)
+	only.BaseRoot = "/base"
+	only.Input.Results[0].Result.AMQ.Gates = []Gate{{Session: "collab", OpenCount: 2, OldestAgeSeconds: (2 * time.Hour).Seconds()}}
+	out.Reset()
+	if err := WriteHTML(&out, only.Project(DefaultConfig(), now, "test"), ""); err != nil {
+		t.Fatal(err)
+	}
+	runServedPage(t, out.String(), `
+  const view = document.getElementById("inbox");
+  const read = view.querySelector("[data-owner-messages-read]");
+  const kindChip = kind => view.querySelectorAll("[data-inbox-filter]").find(c => c.dataset.inboxFilter === kind);
+  go("#inbox");
+  assert.ok(read && !read.hidden, "unread mail with no card hid the read line");
+  fire("click", kindChip("question"));
+  assert.ok(read.hidden, "the Questions chip kept the read line");
 `)
 }
 

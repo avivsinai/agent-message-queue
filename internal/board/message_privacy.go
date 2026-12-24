@@ -338,6 +338,17 @@ func publicOwnerQuestionText(model *Model, text string) string {
 	return text
 }
 
+// pageOwnerMessages gives the message cards the same folder labels as the
+// item cards.
+func pageOwnerMessages(model *Model, messages []OwnerMessage) []OwnerMessage {
+	messages = slices.Clone(messages)
+	for i := range messages {
+		messages[i].Subject = publicOwnerQuestionText(model, messages[i].Subject)
+		messages[i].Body = publicOwnerQuestionText(model, messages[i].Body)
+	}
+	return messages
+}
+
 // pageOwnerItems gives the Inbox page its own words for owner items: local
 // project folders by their labels and senders without base-root words. The
 // text and JSON faces keep the released text.
