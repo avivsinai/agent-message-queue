@@ -45,7 +45,7 @@ func inspectManagedSeatDoorbell(root *fsq.DeliveryRoot, handle string) *managedD
 
 func inspectManagedTicketDoorbell(ticket launch.ExecutionTicket) managedDoorbell {
 	_, observation := inspectManagedSeatExecHolder(ticket)
-	if ticket.SeatExecHolder() != nil && observation.State == managedExecNotRunning && ticket.Backend == launch.LauncherTMux {
+	if observation.State == managedExecNotRunning {
 		// A stale ticket holder does not prove that a hand-restarted coop seat exited.
 		if _, current := launch.InspectCurrentCoopExecHolder(ticket); current.State != managedExecNotRunning {
 			observation = current

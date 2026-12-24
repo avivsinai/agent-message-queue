@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -191,6 +192,9 @@ func setupMailboxSetupFixture(t *testing.T) (*fsq.DeliveryRoot, string, launch.H
 	t.Cleanup(func() { _ = deliveryRoot.Close() })
 	holder, err := launch.HolderOf(os.Getpid())
 	if err != nil {
+		if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
+			t.Fatal(err)
+		}
 		t.Skip("no process identity on this platform")
 	}
 	return deliveryRoot, root, holder
@@ -218,7 +222,7 @@ func TestResolveSeatHolderRejectsStaleTicketHolderWithLiveCurrentCoopExec(t *tes
 		Mode: launch.AdapterModeMint, Provider: launch.ClaudeProvider, Backend: launch.LauncherTMux, Profile: "default",
 		ProjectRoot: root, SessionRoot: root, Cwd: root,
 		ProviderExecutable: executable, AMQExecutable: executable, TargetArgv: []string{executable},
-		State: launch.ExecutionAcknowledged, Reason: "acknowledged",
+		State: launch.ExecutionPending,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -226,8 +230,22 @@ func TestResolveSeatHolderRejectsStaleTicketHolderWithLiveCurrentCoopExec(t *tes
 	ticket.RecoverExitedSeat = true
 	ticket.TmuxPane = &launch.TmuxSeatProcess{
 		Session: "$1", Window: "@1", Pane: "%1", LayoutNonce: nonce,
-		Server: stale, PaneProcess: stale, Exec: stale,
+		Server: live, PaneProcess: live, Exec: live,
 	}
+	if err := launch.WriteExecutionTicket(deliveryRoot, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := launch.CompareAndSwapExecutionTicket(deliveryRoot, lease, ticket.Handle, launch.ExecutionPending, launch.ExecutionSpawnAttempted, "spawn_attempted"); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err = launch.CompareAndSwapExecutionTicket(deliveryRoot, lease, ticket.Handle, launch.ExecutionSpawnAttempted, launch.ExecutionAcknowledged, "child_spawn_acknowledged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.TmuxPane.Server = stale
+	ticket.TmuxPane.PaneProcess = stale
+	ticket.TmuxPane.Exec = stale
+	ticket.ExecutionProcess = &stale
 	if err := launch.WriteExecutionTicket(deliveryRoot, lease, ticket); err != nil {
 		t.Fatal(err)
 	}
@@ -247,8 +265,8 @@ func TestResolveSeatHolderRejectsStaleTicketHolderWithLiveCurrentCoopExec(t *tes
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if holder, err := resolveSeatHolder(deliveryRoot, Seat{Handle: "agent"}); err == nil {
-		t.Fatalf("resolveSeatHolder = %+v, want stale ticket holder error", holder)
+	if holder, err := resolveSeatHolder(deliveryRoot, Seat{Handle: "agent"}); err == nil || err.Error() != "boot id mismatch" {
+		t.Fatalf("resolveSeatHolder = %+v, %v; want boot id mismatch", holder, err)
 	}
 }
 

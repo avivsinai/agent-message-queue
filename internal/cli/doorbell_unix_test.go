@@ -118,7 +118,9 @@ func TestManagedSeatProcessGone(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name               string
+		newTicket          func(*testing.T, string, launch.HolderIdentity) launch.ExecutionTicket
 		mutate             func(*launch.ExecutionTicket)
+		afterWrite         func(*testing.T, *fsq.DeliveryRoot, launch.ExecutionTicket)
 		currentCoopExec    bool
 		unverifiedCoopExec bool
 		otherCoopExecRoot  bool
@@ -131,6 +133,18 @@ func TestManagedSeatProcessGone(t *testing.T) {
 		// A hand-restarted live coop seat vetoes the stale ticket holder.
 		{name: "exited ticket process with live current coop exec", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
+		}, currentCoopExec: true, want: false},
+		{name: "default-tmux Codex capture with live current coop exec", newTicket: func(t *testing.T, root string, holder launch.HolderIdentity) launch.ExecutionTicket {
+			return codexCaptureDoorbellTicketForTest(t, root, launch.LauncherTMux, "default", launch.ExecutionAcknowledged)
+		}, mutate: func(ticket *launch.ExecutionTicket) {
+			dead := deadSeatHolderForTest(t)
+			ticket.ProviderProcess = &dead
+			ticket.ExecutionProcess = &dead
+		}, currentCoopExec: true, want: false},
+		{name: "ghostty with live current coop exec", newTicket: ghosttyDoorbellTicketForTest, mutate: func(ticket *launch.ExecutionTicket) {
+			dead := deadSeatHolderForTest(t)
+			ticket.GhosttySeat.Holder = &dead
+			ticket.ExecutionProcess = &dead
 		}, currentCoopExec: true, want: false},
 		{name: "exited ticket process with unverified current coop exec", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
@@ -145,19 +159,18 @@ func TestManagedSeatProcessGone(t *testing.T) {
 			ticket.RecoverExitedSeat = true
 		}, want: true},
 		// A settled capture argv failure has no live process.
-		{name: "pending spawn failed without a process", mutate: func(ticket *launch.ExecutionTicket) {
-			ticket.Mode = launch.AdapterModeCapture
-			ticket.Backend, ticket.Profile = "", ""
-			ticket.State = launch.ExecutionPending
-			ticket.Reason = "spawn_failed"
-			ticket.TmuxPane = nil
-			ticket.RecoverExitedSeat = true
+		{name: "pending spawn failed without a process", newTicket: func(t *testing.T, root string, holder launch.HolderIdentity) launch.ExecutionTicket {
+			return codexCaptureDoorbellTicketForTest(t, root, launch.CommandsBackendName, launch.CommandsProfile().Identity(), launch.ExecutionPending)
+		}, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
+			if err := launch.FailExecutionArgv(root, ticket.Handle, ticket.LaunchNonce, errors.New("argv resolution failed")); err != nil {
+				t.Fatal(err)
+			}
 		}, want: true},
 		{name: "spawn attempted rerun without a process", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.State = launch.ExecutionSpawnAttempted
 			ticket.Reason = "spawn_attempted"
 			ticket.TmuxPane = nil
-			ticket.RecoverExitedSeat = true
+			ticket.RecoverExitedSeat = false
 		}, want: false},
 		{name: "pending launch with a live process", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.State = launch.ExecutionPending
@@ -168,6 +181,9 @@ func TestManagedSeatProcessGone(t *testing.T) {
 			root := secureTempDirForTest(t)
 			pinned := openDoorbellTestRoot(t, root)
 			ticket := doorbellTicketForTest(t, root, self)
+			if tc.newTicket != nil {
+				ticket = tc.newTicket(t, root, self)
+			}
 			if tc.mutate != nil {
 				tc.mutate(&ticket)
 			}
@@ -206,6 +222,9 @@ func TestManagedSeatProcessGone(t *testing.T) {
 				}
 			}
 			writeDoorbellTicket(t, pinned, ticket)
+			if tc.afterWrite != nil {
+				tc.afterWrite(t, pinned, ticket)
+			}
 			got := inspectManagedSeatDoorbell(pinned, "coder")
 			if got == nil {
 				t.Fatal("doorbell is nil")
@@ -262,6 +281,59 @@ func doorbellTicketForTest(t *testing.T, root string, holder launch.HolderIdenti
 	ticket.TmuxPane = &launch.TmuxSeatProcess{
 		Session: "$1", Window: "@1", Pane: "%1", LayoutNonce: ticket.LaunchNonce,
 		Server: holder, PaneProcess: holder, Exec: holder,
+	}
+	return ticket
+}
+
+func codexCaptureDoorbellTicketForTest(t *testing.T, root, backend, profile string, state launch.ExecutionState) launch.ExecutionTicket {
+	t.Helper()
+	provider := writeExecutableScriptForTest(t, "codex", "#!/bin/sh\nexit 0\n")
+	amq := writeExecutableScriptForTest(t, "amq", "#!/bin/sh\nexit 0\n")
+	notify, err := json.Marshal([]string{amq, "__codex-notify", "--root", root, "--handle", "coder"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reason := ""
+	if state == launch.ExecutionAcknowledged {
+		reason = "acknowledged"
+	}
+	ticket, err := launch.NewExecutionTicket(launch.ExecutionTicketRequest{
+		Handle: "coder", LaunchNonce: "019c5a10-75d8-7eef-8db7-5ee77f70eabb",
+		Mode: launch.AdapterModeCapture, Provider: launch.CodexProvider, ProviderVersion: launch.CodexDaemonMinimumVersion,
+		Backend: backend, Profile: profile, ProjectRoot: root, SessionRoot: root, Cwd: root,
+		ProviderExecutable: provider, AMQExecutable: amq, TargetArgv: []string{provider, "-c", "notify=" + string(notify)}, State: state, Reason: reason,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ticket
+}
+
+func ghosttyDoorbellTicketForTest(t *testing.T, root string, holder launch.HolderIdentity) launch.ExecutionTicket {
+	t.Helper()
+	ticket := doorbellTicketForTest(t, root, holder)
+	ticket.Backend = launch.LauncherGhostty
+	ticket.Profile = (launch.Profile{Backend: launch.LauncherGhostty, Platform: "darwin", Version: 1}).Identity()
+	ticket.TmuxPane = nil
+	ticket.RecoverExitedSeat = false
+	data, err := json.Marshal(ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Fatal(err)
+	}
+	record["ghostty_seat"] = map[string]any{"layout": ticket.LaunchNonce}
+	data, err = json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := ticket.Validate(); err != nil {
+		t.Fatal(err)
 	}
 	return ticket
 }
