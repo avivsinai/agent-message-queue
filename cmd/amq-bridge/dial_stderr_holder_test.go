@@ -30,7 +30,7 @@ func TestDialTimeoutBoundsStderrHolderOutsideTheGroup(t *testing.T) {
 	// pid. Perl ships on darwin and linux CI.
 	body := `#!/bin/sh
 perl -e 'use POSIX qw(setsid); setsid(); my $tmp = "$ENV{FAKE_PID}.$$"; open my $f, ">", $tmp or die $!; print $f $$; close $f or die $!; rename $tmp, $ENV{FAKE_PID} or die $!; exec "sleep", "30"' &
-while [ ! -s "$FAKE_PID" ]; do sleep 0.01; done
+n=0; while [ "$n" -lt 2000 ] && [ ! -s "$FAKE_PID" ]; do sleep 0.01; n=$((n+1)); done
 exec sleep 30
 `
 	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
