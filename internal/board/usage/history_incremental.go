@@ -13,15 +13,16 @@ import (
 
 var errHistoryIncrementalLimit = errors.New("incremental history merge requires full limits")
 
-// historyMaxRetainedBloomBits caps the retained row filter at 4 MiB.
-const historyMaxRetainedBloomBits = 1 << 25
+// historyMaxRetainedBloomBits caps the retained row filter at 16 MiB. That is
+// 16 bits per row up to 8.3 million rows. Above that the rate of false repeats
+// rises, and reaches 1% near 14 million rows.
+const historyMaxRetainedBloomBits = 1 << 27
 
-// historyRetainedBloomProbes suits the 16 or more bits per row that the
-// retained filter has up to two million rows.
+// historyRetainedBloomProbes suits a filter with 16 or more bits per row.
 const historyRetainedBloomProbes = 7
 
 // historyRetainedFile holds what a later pass needs to prove that one record is
-// unchanged, or changed only by appended rows.
+// unchanged, or changed only at its end.
 type historyRetainedFile struct {
 	version         edge.HistoryRecordVersion
 	fingerprint     string
@@ -30,6 +31,8 @@ type historyRetainedFile struct {
 	sessions        []SessionRef
 	rows            int
 	maxLine         int64
+	// lastHash is the hash of the row at maxLine.
+	lastHash uint64
 	// digest covers the sorted row hashes, so a rewritten or removed row is
 	// detected even when it keeps its line number.
 	digest [32]byte
@@ -62,6 +65,9 @@ type historyIncrementalResult struct {
 	oldRows       int
 }
 
+// historyRetainedBloomBits sizes the retained filter for the rows of a full
+// merge. Rows added later do not resize it: when they cause a false repeat, the
+// full merge that follows sizes the next filter.
 func historyRetainedBloomBits(rows int) uint64 {
 	// 16 bits per row with seven probes keeps the false-positive rate below 0.1%.
 	bits := uint64(historyMinBloomBits)
@@ -105,11 +111,45 @@ func historyRecordFacts(file edge.HistoryFile, record edge.HistoryRecord) histor
 		if ref := historyRowSession(record, row); !slices.Contains(facts.sessions, ref) {
 			facts.sessions = append(facts.sessions, ref)
 		}
-		facts.maxLine = max(facts.maxLine, row.Line)
+		if len(hashes) == 1 || row.Line > facts.maxLine {
+			facts.maxLine, facts.lastHash = row.Line, row.Hash
+		}
 	}
 	facts.rows = len(unique)
 	facts.digest = historyHashDigest(hashes)
 	return facts
+}
+
+// split separates the row hashes of a newer record into the retained ones and
+// the added ones. ok proves that the newer record still holds every retained
+// row.
+//
+// A harness can write one response as several lines. Each line replaces the row
+// of that response, so the last row of a file can move past maxLine under the
+// same hash.
+func (f historyRetainedFile) split(rows []edge.HistoryRow) (kept, added []uint64, ok bool) {
+	if f.rows == 0 {
+		for _, row := range rows {
+			added = append(added, row.Hash)
+		}
+		return nil, added, true
+	}
+	lastKept := false
+	for _, row := range rows {
+		if row.Line <= f.maxLine {
+			kept = append(kept, row.Hash)
+			lastKept = lastKept || row.Hash == f.lastHash
+			continue
+		}
+		added = append(added, row.Hash)
+	}
+	if !lastKept {
+		if i := slices.Index(added, f.lastHash); i >= 0 {
+			kept = append(kept, f.lastHash)
+			added = slices.Delete(added, i, i+1)
+		}
+	}
+	return kept, added, historyHashDigest(kept) == f.digest
 }
 
 func compareHistoryBuckets(a, b HistoryBucket) int {
@@ -229,8 +269,10 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previousRevi
 			return false, nil
 		}
 		selectPath(path)
-		old, existed := state.files[path]
-		var kept []uint64
+		_, added, intact := state.files[path].split(record.Rows)
+		if !intact {
+			return false, nil
+		}
 		for _, row := range record.Rows {
 			sessions[historyRowSession(record, row)] = struct{}{}
 			// A changed record that now repeats a known duplicate brings
@@ -240,21 +282,16 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previousRevi
 					selectPath(holder)
 				}
 			}
-			if existed && row.Line <= old.maxLine {
-				kept = append(kept, row.Hash)
-				continue
-			}
+		}
+		for _, hash := range added {
 			// A new row may repeat a known hash only when its prior holder is
 			// selected; the closure check below proves it against the retained
 			// rows of selected records.
-			if _, linked := state.dupHashes[row.Hash]; !linked && state.seen.has(row.Hash) {
-				pendingRepeats[row.Hash] = struct{}{}
+			if _, linked := state.dupHashes[hash]; !linked && state.seen.has(hash) {
+				pendingRepeats[hash] = struct{}{}
 			}
-			preparedNewHashes[path] = append(preparedNewHashes[path], row.Hash)
 		}
-		if existed && historyHashDigest(kept) != old.digest {
-			return false, nil
-		}
+		preparedNewHashes[path] = added
 		facts := historyRecordFacts(index.Files[path], record)
 		facts.version = changedVersions[path]
 		facts.versionCaptured = true
@@ -297,14 +334,8 @@ func (m *HistoryMerger) PrepareIncrementalListPrices(prices Prices, previousRevi
 				return false, nil
 			}
 			_, isChanged := changedVersions[path]
-			retained := make([]uint64, 0, len(record.Rows))
-			for _, row := range record.Rows {
-				if isChanged && row.Line > old.maxLine {
-					continue
-				}
-				retained = append(retained, row.Hash)
-			}
-			if historyHashDigest(retained) != old.digest {
+			retained, added, intact := old.split(record.Rows)
+			if !intact || !isChanged && len(added) > 0 {
 				return false, nil
 			}
 			for _, hash := range retained {
