@@ -16,6 +16,10 @@ var errHistoryIncrementalLimit = errors.New("incremental history merge requires 
 // historyMaxRetainedBloomBits caps the retained row filter at 4 MiB.
 const historyMaxRetainedBloomBits = 1 << 25
 
+// historyRetainedBloomProbes suits the 16 or more bits per row that the
+// retained filter has up to two million rows.
+const historyRetainedBloomProbes = 7
+
 // historyRetainedFile holds what a later pass needs to prove that one record is
 // unchanged, or changed only by appended rows.
 type historyRetainedFile struct {
@@ -59,7 +63,7 @@ type historyIncrementalResult struct {
 }
 
 func historyRetainedBloomBits(rows int) uint64 {
-	// 16 bits per row with three probes keeps the false-positive rate near 0.2%.
+	// 16 bits per row with seven probes keeps the false-positive rate below 0.1%.
 	bits := uint64(historyMinBloomBits)
 	for bits < uint64(rows)*16 && bits < historyMaxRetainedBloomBits {
 		bits <<= 1

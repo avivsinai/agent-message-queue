@@ -112,3 +112,14 @@ func TestMachineHistoryPublicationReachesHTMLAndText(t *testing.T) {
 		t.Fatal("a write failure without retained data fabricated a zero total")
 	}
 }
+
+// Review of agent-message-queue-x709: with no saved history, the time of an old
+// publication attempt was shown as the age of usage data.
+func TestMachineHistoryUnsavedShowsNoUsageAge(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	model := WithMachineHistoryPublication(Model{labelKey: testLabelKey, GeneratedAt: now}, now.Add(-30*time.Minute), "")
+	page := buildMachineHistoryPage(model)
+	if page.Age != "" || page.PublicationAttempt != "Last publication attempt: 2026-12-09T11:30:00Z." {
+		t.Fatalf("page age = %q, attempt = %q", page.Age, page.PublicationAttempt)
+	}
+}

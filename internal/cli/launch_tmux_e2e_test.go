@@ -140,7 +140,7 @@ exec /bin/sleep 60
 		"AMQ_NO_UPDATE_CHECK=1",
 	)
 	serverRunning := false
-	t.Cleanup(func() { stopHermeticTmuxServer(t, socketDir, sessionRoot, "claude", serverRunning) })
+	t.Cleanup(func() { stopHermeticTmuxServer(t, socketDir, sessionRoot, []string{"claude"}, serverRunning) })
 	firstOutput, firstErrOutput, firstErr := runRealAMQStreams(t, amqBinary, project, env, "launch", "--launcher", "tmux", "--json")
 	if firstErr != nil {
 		ticket, ticketErr := launch.LoadExecutionTicket(root, "claude")
@@ -176,7 +176,7 @@ exec /bin/sleep 60
 	}
 
 	serverRunning = false
-	stopHermeticTmuxServer(t, socketDir, sessionRoot, "claude", true)
+	stopHermeticTmuxServer(t, socketDir, sessionRoot, []string{"claude"}, true)
 	resumePlan, err := adapter.PlanResume(launch.ResumeRequest{
 		PlanRequest: launch.PlanRequest{
 			Handle: "claude", ProjectRoot: canonicalProject, Cwd: canonicalProject, AMQExecutable: amqBinary,
@@ -336,7 +336,7 @@ int main(int argc, char **argv) {
 		"HOME="+t.TempDir(), "XDG_STATE_HOME="+xdgState, "TMUX_TMPDIR="+socketDir,
 		"PATH="+testPath, "AMQ_NO_UPDATE_CHECK=1",
 	)
-	t.Cleanup(func() { stopHermeticTmuxServer(t, socketDir, sessionRoot, "claude", false) })
+	t.Cleanup(func() { stopHermeticTmuxServer(t, socketDir, sessionRoot, []string{"claude"}, false) })
 	// CI run of 2026-12-21 17:11Z: a wall clock bound failed on a loaded host.
 	// The text proves that the pane child reported the failure, and that the
 	// launch did not wait for ExecutionOutcomeDeadline.
@@ -478,27 +478,47 @@ func TestStopHermeticTmuxServerAllowsServerExitBeforeKill(t *testing.T) {
 			t.Fatalf("stop hermetic tmux server during teardown: %v\n%s", err, output)
 		}
 	}
-	stopHermeticTmuxServer(t, socketDir, filepath.Join(socketDir, "missing-root"), "unused", false)
+	stopHermeticTmuxServer(t, socketDir, filepath.Join(socketDir, "missing-root"), []string{"unused"}, false)
 }
 
 var beforeHermeticTmuxKillServer = func() {}
 
-func stopHermeticTmuxServer(t *testing.T, socketDir, sessionRoot, handle string, requireServer bool) {
+func stopHermeticTmuxServer(t *testing.T, socketDir, sessionRoot string, handles []string, requireServer bool) {
 	t.Helper()
-	processes, serverFound, wakeFound, err := hermeticTmuxProcesses(socketDir, sessionRoot, handle)
+	if len(handles) == 0 {
+		t.Fatal("hermetic tmux teardown has no seat handles")
+	}
+	processes, serverFound, firstWakeFound, err := hermeticTmuxProcesses(socketDir, sessionRoot, handles[0])
 	if err != nil {
 		t.Fatal(err)
+	}
+	missingWake := ""
+	if !firstWakeFound {
+		missingWake = handles[0]
+	}
+	for _, handle := range handles[1:] {
+		wake := inspectWakeLock(sessionRoot, handle)
+		if !wake.Exists {
+			if missingWake == "" {
+				missingWake = handle
+			}
+			continue
+		}
+		if wake.PID <= 0 {
+			t.Fatalf("hermetic wake lock for %s has invalid pid %d", handle, wake.PID)
+		}
+		processes = append(processes, hermeticTmuxProcess{pid: wake.PID, role: "wake " + handle})
 	}
 	if requireServer && !serverFound {
 		t.Fatal("hermetic tmux server disappeared before teardown")
 	}
-	if requireServer && !wakeFound {
+	if requireServer && missingWake != "" {
 		// coop exec starts the provider only after the wake reported ready or
 		// the launch gave up (superviseWakeHelper -> waitForWakeReadyWithOwner,
 		// then execAgent), so a missing lock here means the wake ended, not a
 		// late lock. One look is enough: dump the wake log and the pane text so
 		// the failure names why the wake ended instead of hiding it behind a wait.
-		t.Fatalf("hermetic tmux pane had no wake lock for %s\n%s", handle, hermeticWakeDiagnostics(socketDir, sessionRoot, handle))
+		t.Fatalf("hermetic tmux pane had no wake lock for %s\n%s", missingWake, hermeticWakeDiagnostics(socketDir, sessionRoot, missingWake))
 	}
 	if serverFound {
 		beforeHermeticTmuxKillServer()

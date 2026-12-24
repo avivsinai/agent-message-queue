@@ -168,7 +168,8 @@ exec /bin/sleep 60
 	xdgState := t.TempDir()
 	env := append(seatAddIsolatedEnv(os.Environ()), "HOME="+t.TempDir(), "XDG_STATE_HOME="+xdgState, "TMUX_TMPDIR="+socketDir, "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"), "AMQ_NO_UPDATE_CHECK=1")
 	serverRunning := false
-	t.Cleanup(func() { stopHermeticTmuxServer(t, socketDir, sessionRoot, "claude", serverRunning) })
+	seatHandles := []string{"claude"}
+	t.Cleanup(func() { stopHermeticTmuxServer(t, socketDir, sessionRoot, seatHandles, serverRunning) })
 	preview, previewErr, previewRunErr := runRealAMQStreams(t, amqBinary, project, env, "launch", "--launcher", "tmux", "--dry-run", "--json")
 	var initial struct {
 		Digest string `json:"semantic_digest"`
@@ -221,6 +222,7 @@ exec /bin/sleep 60
 			}
 			trustSeatAddDryRun(t, amqBinary, project, sessionRoot, xdgState, env, args...)
 			output := runRealAMQ(t, amqBinary, project, env, append(args, "--json")...)
+			seatHandles = append(seatHandles, tc.handle)
 			var result launchSeatAddResult
 			if err := json.Unmarshal(output, &result); err != nil || result.ExitCode != 0 || !result.DeclarationWritten {
 				t.Fatalf("seat add = %s, decode=%v", output, err)

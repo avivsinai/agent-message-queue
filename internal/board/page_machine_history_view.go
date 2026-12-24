@@ -306,7 +306,7 @@ func buildMachineHistoryPage(m Model) pageMachineHistory {
 	case "partial":
 		page.Note += " Partial coverage: figures may be lower bounds."
 	}
-	if history.PublishedAt != nil && history.PublishedAgeSeconds != nil {
+	if !history.unsaved && history.PublishedAt != nil && history.PublishedAgeSeconds != nil {
 		page.Age = "Usage " + machineAge(*history.PublishedAgeSeconds) + " old"
 		if history.Stale {
 			page.Age += ", STALE"
@@ -370,7 +370,11 @@ func writeMachineHistory(b *strings.Builder, history MachineHistory) {
 		return
 	}
 	if !history.MergeHasData() {
-		fmt.Fprintf(b, "Whole machine, %s: no totals recorded; %s\n", machineWindowLabel(history.Window), history.State)
+		if history.unsaved {
+			fmt.Fprintf(b, "Whole machine, %s: %s; no history is saved yet, amq-board sync --watch collects it\n", machineWindowLabel(history.Window), history.State)
+		} else {
+			fmt.Fprintf(b, "Whole machine, %s: no totals recorded; %s\n", machineWindowLabel(history.Window), history.State)
+		}
 		writeMachinePublication(b, history)
 		writeMachineFullWarning(b, history)
 		return
@@ -436,7 +440,7 @@ func writeMachineHistory(b *strings.Builder, history MachineHistory) {
 }
 
 func writeMachinePublication(b *strings.Builder, history MachineHistory) {
-	if history.PublishedAt != nil && history.PublishedAgeSeconds != nil {
+	if !history.unsaved && history.PublishedAt != nil && history.PublishedAgeSeconds != nil {
 		status := ""
 		if history.Stale {
 			status = ", STALE"

@@ -645,3 +645,26 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 		})
 	}
 }
+
+// A false repeat among the new rows of one pass costs a full merge. A profiled
+// watch at the filter's size limit had 3 among 167 rows
+// (agent-message-queue-2677.6).
+func TestHistoryRetainedFilterRarelyReportsFalseRepeats(t *testing.T) {
+	const rows, fresh = 1_700_000, 20_000
+	seen := newHistoryBloom(historyRetainedBloomBits(rows), historyRetainedBloomProbes)
+	for i := range uint64(rows) {
+		seen.add(splitmix64(i))
+	}
+	repeats := 0
+	for i := range uint64(fresh) {
+		if !seen.has(splitmix64(i)) {
+			t.Fatalf("filter lost row %d", i)
+		}
+		if seen.has(splitmix64(rows + i)) {
+			repeats++
+		}
+	}
+	if repeats > 10 {
+		t.Errorf("false repeats = %d of %d new rows, want at most 10", repeats, fresh)
+	}
+}

@@ -3,7 +3,8 @@
 `amq-board` reads published tasks for one AMQ project. An explicit `sync`
 reads sources. Ordinary views read only the published snapshot. Model quality
 and the served Usage view also read the durable local history index, compact
-response records, and journal for exact cost. Exact response rows are limited
+response records, and journal for exact cost. `--view cost` and
+the full `--json` output also read the saved usage history. Exact response rows are limited
 to settled-task seats and exclusive work windows. Unknown boundaries retain the
 relevant conversation. Ordinary Usage hour buckets are unchanged. Response-only
 cost reads do not build buckets, and their cache is keyed by its seat/window filter. Read paths never scan transcripts or
@@ -157,7 +158,7 @@ recovery does not resend notices for ongoing incidents.
 | `--view floor` | Seats, observed state, dormant mailbox counts. |
 | `--view newteam` | Configured repositories and models for one owner-approved team setup. Paths, launch preferences and executable arguments stay server-side. |
 | `--view team` | Declared session teams, derived Mission and Repo facts, shared seat facts and a bounded direct conversation. |
-| `--view cost` | Account limits and fleet, model and seat usage at list prices, plus locally retained machine-wide usage when history is enabled. |
+| `--view cost` | Account limits and fleet, model and seat usage at list prices, plus locally retained machine-wide usage when history is enabled. It reads the saved history and never collects; while no history is saved it says so and names `amq-board sync --watch`. |
 | `--view requests` | Counts and coverage; up to five recent requests per addressee, unreplied first. |
 | `--view orders` | Active standing orders from the owner, newest first, with the full text. |
 | `--view instructions` | Owner-only view of open and deviated promoted or imported instructions in the authenticated owner's queue, with exact words, capture source seat, promoter, lifecycle, assignee and overdue clock. The live owner page offers Done, Drop, and Ask again on current open rows. Done uses the existing resolve operation. Ask again sends the exact words to the assignee with the instruction ref; the message format appends a final newline when the captured words lack one. Drop records an owner-only withdrawn resolution through the existing CLI and owner-action journal. Deviations retain their reason and acceptance. Accept records the exact current deviation through the same owner-proof path; stale, agent, repeat and non-deviated requests are refused. At most 128 deviated rows are retained within the sidecar room left by current open and error rows, including promise text, with the omitted count shown; open rows and their overdue alerts are independent of that cap. If history is too large to read, open rows still show and the page says the history was not read. An older CLI without `--include-deviations` gets an open-only retry only for the exact unsupported-flag usage error. It also reports the count and oldest age of verified, unpromoted base-root captures as information, with no Floor problem, check failure or notice. Session roots are not included. Each unavailable optional read says `not read`; an unrecorded-read failure has a null JSON count, never zero. Non-owner static HTML and JSON omit these rows and show this summary as `not read` with a null count. Optional reads do not change AMQ status or coverage. |
