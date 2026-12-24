@@ -350,16 +350,18 @@ func TestOwnerModelReplacementConfirmsTrustFromTheBoard(t *testing.T) {
 	if err != nil || strings.Contains(string(journal), "private prompt") || !strings.Contains(string(journal), refused.TrustDigest) {
 		t.Fatalf("journal must hold the digest without the text: %v: %s", err, journal)
 	}
-	unasked := "sha256:" + strings.Repeat("c", 64)
-	for _, other := range []struct {
-		session, handle, model, digest string
-		asked                          bool
-	}{{"other", "source-1", "fast", question.TrustDigest, false}, {"source", "source-2", "fast", question.TrustDigest, false}, {"source", "source-1", "slow", question.TrustDigest, false},
-		{"source", "source-1", "fast", unasked, false}, {"source", "source-1", "fast", question.TrustDigest, true}} {
+	// A confirmation of another seat, session, model or digest stops before the
+	// board reserves the action or runs a command.
+	for _, other := range []struct{ session, handle, model, digest string }{
+		{"other", "source-1", "fast", question.TrustDigest},
+		{"source", "source-2", "fast", question.TrustDigest},
+		{"source", "source-1", "slow", question.TrustDigest},
+		{"source", "source-1", "fast", "sha256:" + strings.Repeat("c", 64)},
+	} {
 		request := board.AnswerRequest{Action: board.ActionChangeModelExecute, Session: other.session, Handle: other.handle, Model: other.model,
 			Payload: fmt.Sprintf(`{"version":1,"trust_digest":%q}`, other.digest)}
-		if asked, err := f.store.AskedModelTrust(request); err != nil || asked != other.asked {
-			t.Fatalf("confirmation for %+v accepted = %v, %v", other, asked, err)
+		if reason := ownerModelReplacementSpec().preReserve(t.Context(), f.store, f.model, f.env, ownerActionPlan{}, request); !strings.Contains(reason, "no record of these launch settings") {
+			t.Fatalf("confirmation for %+v = %q, want a refusal", other, reason)
 		}
 	}
 	confirm := modelChangeTestID("cccccccccccc")
