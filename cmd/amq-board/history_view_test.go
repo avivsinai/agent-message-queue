@@ -245,6 +245,27 @@ func TestServeCostReadErrorsKeepPublishedHistoryView(t *testing.T) {
 	}
 }
 
+// Field defect agent-message-queue-0lcg: the first load of an old snapshot has
+// no verified model to keep, and its saved history stopped serve with a panic.
+func TestServeStartsWithOldSnapshotAndShowsSavedHistory(t *testing.T) {
+	testHTTP := newHistoryViewHTTPTest(t, func(store edge.HistoryViewPersistence) (edge.HistoryViewPersistence, error) {
+		return store, nil
+	})
+	*testHTTP.clock = time.Now().Add(5 * time.Hour)
+	_, unavailable, body := testHTTP.read(t)
+	var model struct {
+		Stale          bool                 `json:"stale"`
+		MachineHistory board.MachineHistory `json:"machine_history"`
+	}
+	if err := json.Unmarshal([]byte(body), &model); err != nil {
+		t.Fatal(err)
+	}
+	projects := model.MachineHistory.Projects
+	if unavailable || !model.Stale || len(projects) != 1 || projects[0].Tokens.Input != 12 {
+		t.Fatalf("old snapshot start: unavailable=%t stale=%t history=%+v", unavailable, model.Stale, model.MachineHistory)
+	}
+}
+
 func TestServeHistoryViewRefreshesByStampAndKeepsLastGood(t *testing.T) {
 	t.Parallel()
 	var historyOpens atomic.Int32

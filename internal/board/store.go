@@ -328,6 +328,13 @@ func (s Store) LabelEnv(env Env) Env {
 	return env
 }
 
+// LabelModel binds a model's public labels to this store's identity. A caller
+// that serves a model no snapshot projected binds it before it attaches facts.
+func (s Store) LabelModel(m Model) Model {
+	m.labelKey = s.labelKey
+	return m
+}
+
 func (s Store) validateBoardLabelKey() error {
 	if s.labelKeyInfo == nil {
 		return nil

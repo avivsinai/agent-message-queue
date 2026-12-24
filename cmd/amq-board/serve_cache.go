@@ -240,7 +240,9 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	}
 	var evidenceErr error
 	if evidenceErr = state.FillModel(ctx, &model, true); evidenceErr != nil {
-		model = c.model // Serve only a previously verified model after a failed refresh.
+		// Serve only a previously verified model after a failed refresh. The
+		// first load has none, so its empty model gets the label key here.
+		model = c.store.LabelModel(c.model)
 		logSnapshotEvidence(logf, evidenceErr)
 		err = evidenceErr
 		ownerStateDegraded = true
