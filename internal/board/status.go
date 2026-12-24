@@ -217,10 +217,11 @@ func statusMissingDetail(code string) string {
 type statusSource struct {
 	Name, Detail, State string
 	Gap, Age            string
-	// Note is the source row's plain words. The reader's own words, such as
-	// an error, a tool name or a path, stay in the text and JSON faces: Gap
-	// only picks the state words.
-	Note           string
+	// Note is the source row's plain words. Gap only picks the state words.
+	Note string
+	// Reason is the public reason a failed source gives, such as
+	// "bd not on PATH". The page shows it under Read details.
+	Reason         string
 	Alert, Partial bool
 	Muted          bool
 	// Steps are the owner steps the board detects for this source, such as
@@ -432,6 +433,10 @@ func statusViewPage(page *pageData, m Model) any {
 			Name: sourceDisplayName(src.Name),
 			Gap:  gap, Age: sourceAge,
 			Alert: alert, Partial: src.Partial, Muted: src.Status == StatusDisabled || absentTool,
+		}
+		if alert {
+			// The published snapshot holds public reasons only.
+			row.Reason = clean(src.Detail)
 		}
 		row.State, row.Note = statusSourceWords(row, src.Status == StatusDisabled, absentTool, unboundNote)
 		var noStep bool

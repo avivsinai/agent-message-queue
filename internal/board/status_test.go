@@ -493,29 +493,28 @@ func TestStatusUnresolvedCardOwnerCannotAttachToBaseRoot(t *testing.T) {
 	}
 }
 
-// Health Read details show no reader error words, paths or ids. The page
-// says what happened in plain words; the text face keeps the reader's words.
+// Health says a failure in plain words and gives the source's public reason
+// under Read details. The published snapshot turns a reader error with a
+// path into the generic reason, so no path or reader words reach the page.
 func TestStatusSourceErrorStaysOffThePage(t *testing.T) {
 	now := time.Date(2026, 12, 9, 4, 0, 0, 0, time.UTC)
 	for _, row := range []struct {
-		src        SourceView
-		fact, note string
+		result       Result
+		fact, reason string
 	}{
-		{SourceView{Name: "beads", Status: StatusDegraded, Detail: "bd: open /home/owner/.beads/db: database is locked"}, "database is locked", "The board could not read this source."},
-		{SourceView{Name: "beads", Status: StatusUnavailable, Detail: "optional state is absent", Partial: true, Coverage: Coverage{Detail: "optional state is absent", Scope: "/home/owner/.beads"}}, "optional state is absent", "The board could not read this source."},
+		{Result{Status: StatusDegraded, Detail: "bd: open /home/owner/.beads/db: database is locked"}, "database is locked", genericSourceFailure},
+		{Result{Status: StatusUnavailable, Detail: "optional state is absent", Coverage: Coverage{Detail: "optional state is absent", Scope: "/home/owner/.beads"}}, "optional state is absent", genericSourceFailure},
+		{Result{Status: StatusUnavailable, Detail: "bd not on PATH"}, "", "bd not on PATH"},
 	} {
-		m := Model{Config: DefaultConfig(), GeneratedAt: now, PublishedAt: now, Sources: []SourceView{row.src}}
+		state := Snapshot{Input: Input{Results: []NamedResult{{Name: "beads", Result: row.result}}}}
+		m := publicErrorSnapshot(state).Project(DefaultConfig(), now, "test")
 		health := viewHTML(t, renderClarityPage(t, m), `<section class="view view-status"`)
 		sources, _, _ := strings.Cut(health[strings.Index(health, `<table class="status-table health-sources">`):], "</table>")
-		if strings.Contains(health, row.fact) || strings.Contains(health, "/home/owner") || !strings.Contains(sources, "<p>"+row.note+"</p>") {
-			t.Errorf("Health shows reader words or lacks %q:\n%s", row.note, sources)
+		if row.fact != "" && strings.Contains(health, row.fact) || strings.Contains(health, "/home/owner") {
+			t.Errorf("Health shows reader words or a path:\n%s", sources)
 		}
-		var text strings.Builder
-		if err := WriteViewText(&text, m, "status"); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(text.String(), row.fact) {
-			t.Errorf("Status text lost the reader's words %q:\n%s", row.fact, text.String())
+		if !strings.Contains(sources, "<p>The board could not read this source.</p>") || !strings.Contains(sources, "<p>Reason: "+row.reason+"</p>") {
+			t.Errorf("Health lacks the plain line or the reason %q:\n%s", row.reason, sources)
 		}
 	}
 }
