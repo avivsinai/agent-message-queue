@@ -291,9 +291,9 @@
   // menu folds them and puts focus back on the button.
   var menuToggle = document.querySelector(".menu-toggle");
   function setMenu(open) { if (menuToggle) { menuToggle.setAttribute("aria-expanded", String(open)); } }
-  document.addEventListener("click", function (event) {
-    if (menuToggle && event.target.closest(".menu-toggle")) { setMenu(menuToggle.getAttribute("aria-expanded") !== "true"); }
-  });
+  if (menuToggle) {
+    menuToggle.addEventListener("click", function () { setMenu(menuToggle.getAttribute("aria-expanded") !== "true"); });
+  }
   document.addEventListener("keydown", function (event) {
     if (event.key !== "Escape" || !menuToggle || menuToggle.getAttribute("aria-expanded") !== "true" || !menuToggle.getClientRects().length) { return; }
     var active = document.activeElement;
@@ -992,7 +992,7 @@
     moved: "New data arrived while loading.",
     changed: "The board's pages changed. Reload the page."
   };
-  var liveFailKind = "", liveFailDetail = "";
+  var liveFailReason = "";
   function liveFailure(kind) { var error = new Error(kind); error.liveKind = kind; return error; }
   function responseFailure(response) {
     var status = response.status;
@@ -1011,8 +1011,7 @@
     liveFail.hidden = !liveError;
     liveFailAge.textContent = "Showing data from " + liveAge() + ".";
     if (liveError) {
-      var reason = liveFailDetail || (Object.prototype.hasOwnProperty.call(liveFailReasons, liveFailKind) ? liveFailReasons[liveFailKind] : "");
-      liveFailText.textContent = "Could not load new data." + (reason ? " " + reason : "");
+      liveFailText.textContent = "Could not load new data." + (liveFailReason ? " " + liveFailReason : "");
       return;
     }
     // An out-of-date board never reads as live: the footer agrees with the
@@ -1023,7 +1022,11 @@
     liveText.textContent = liveMessage || (liveWaiting ? "Live, the next update waits while you work" : !current ? "Out of date, waiting for new data" : "Live, updated " + liveAge());
   }
   function stateText(value) { liveMessage = value; syncLiveStatus(); }
-  function stateError(value, kind, detail) { liveError = value; liveFailKind = value && kind || ""; liveFailDetail = value && detail || ""; syncLiveStatus(); }
+  function stateError(value, kind, detail) {
+    liveError = value;
+    liveFailReason = !value ? "" : detail || (Object.prototype.hasOwnProperty.call(liveFailReasons, kind) ? liveFailReasons[kind] : "");
+    syncLiveStatus();
+  }
   syncLiveStatus();
   window.setInterval(syncLiveStatus, 1000);
   function freshPage(expected) {

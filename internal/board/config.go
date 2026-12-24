@@ -445,7 +445,7 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 			raw.Pages = nil
 		}
 	}
-	if raw.LandingView != nil && removedPages[*raw.LandingView] {
+	if raw.LandingView != nil && removedPage(*raw.LandingView) {
 		raw.LandingView = nil
 	}
 	landingFitsPages := false
@@ -559,6 +559,13 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 // from then may name them in pages or landing_view: the reader skips them
 // without a warning, because that file was valid when it was written.
 var removedPages = map[string]bool{"flow": true, "newteam": true}
+
+// removedPage reports whether a page name a board.json may hold, retired IDs
+// included, names a removed page.
+func removedPage(id string) bool {
+	view, _ := migrateRetiredPage(id)
+	return removedPages[view]
+}
 
 var retiredPageViewIDs = map[string]string{
 	"home": "inbox", "decisions": "inbox", "requests": "inbox",
@@ -677,10 +684,10 @@ func migrateRetiredPages(pages []string) ([]string, bool) {
 func pageSelection(written []string) (pages, dropped []string) {
 	seen := map[string]bool{}
 	for _, id := range written {
-		view, _ := migrateRetiredPage(id)
-		if removedPages[view] {
+		if removedPage(id) {
 			continue
 		}
+		view, _ := migrateRetiredPage(id)
 		if v, _ := boardViews.lookup(view); v.nav == cliOnly {
 			dropped = append(dropped, id)
 			continue
@@ -716,7 +723,7 @@ func validatePages(pages []string) error {
 		switch {
 		case v.nav != cliOnly:
 			hasPage = true
-		case !removedPages[view] && noPage < 0:
+		case !removedPage(id) && noPage < 0:
 			noPage = i
 		}
 	}

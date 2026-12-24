@@ -54,11 +54,11 @@ const context = {
 };
 vm.createContext(context);
 vm.runInContext(SOURCE, context);
-for (const [name, top, focus, want] of [["narrow menu tap", 130, true, 0], ["wide menu tap", 0, true, 0], ["narrow first load", 130, false, 0]]) {
+for (const [name, top, focus] of [["narrow menu tap", 130, true], ["wide menu tap", 0, true], ["narrow first load", 130, false]]) {
   content.offsetTop = top; scrolls.length = 0; context.current = undefined;
   context.selectView(focus);
-  if (context.current !== "rules" || scrolls.length !== 2 || scrolls.some(y => y !== want)) {
-    throw new Error(name + " scrolled to " + JSON.stringify(scrolls) + ", want " + want);
+  if (context.current !== "rules" || scrolls.length !== 2 || scrolls.some(y => y !== 0)) {
+    throw new Error(name + " scrolled to " + JSON.stringify(scrolls) + ", want 0");
   }
 }
 `

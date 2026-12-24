@@ -38,18 +38,15 @@ type homeStage struct {
 func readHomePage(m Model) homePage {
 	now := m.GeneratedAt
 	inbox := buildInboxPage(m.Inbox, now)
-	owned := make(map[string]OwnerItem, len(m.Inbox.Items))
-	for _, item := range m.Inbox.Items {
-		owned[inboxAnchor(item.ID)] = item
-	}
 	page := homePage{}
 	for i, item := range inbox.Items {
 		if i == homeNeedsLimit {
 			break
 		}
+		// buildInboxPage keeps the owner items in order, one row each.
 		page.Needs = append(page.Needs, homeItem{
 			Target: item.ID, Title: item.Title, Summary: item.Summary,
-			Kind: homeKindWord(owned[item.ID]), From: item.From, Age: item.Age, Blocking: item.Blocking,
+			Kind: homeKindWord(m.Inbox.Items[i]), From: item.From, Age: item.Age, Blocking: item.Blocking,
 		})
 	}
 	if more := inbox.Count - len(page.Needs); more > 0 {

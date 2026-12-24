@@ -165,14 +165,14 @@ func TestTeamListNoTeamSeatPanelNamesSessionAndWakeCheck(t *testing.T) {
 			if !test.chart && !strings.Contains(html, `To start a team yourself, run the command in the repository. <button type="button" class="btn small copy" data-command="amq team new"`) {
 				t.Fatal("Teams with no team does not give the command that starts one")
 			}
-			if !strings.Contains(html, `<span class="cell-sub">2 unread messages</span>`) {
+			if !strings.Contains(html, `<span class="cell-sub">2 unread messages, oldest 1 min</span>`) {
 				t.Fatal("the non-team row does not say its unread mail")
 			}
 			panel := sourceBlock(t, html, `<aside class="org-detail" id="`+row.PanelID+`"`, "</aside>")
 			if !strings.Contains(panel, `data-org-detail="solo/helper"`) || !strings.Contains(panel, `<span class="detail-key">AMQ session</span><span class="detail-value">solo</span>`) {
 				t.Fatalf("side panel lacks the seat's session: %s", panel)
 			}
-			if !strings.Contains(panel, `<span class="detail-key">Unread</span><span class="detail-value">2 unread messages</span>`) {
+			if !strings.Contains(panel, `<span class="detail-key">Unread mail</span><span class="detail-value">2 unread messages, oldest 1 min</span>`) {
 				t.Fatalf("side panel lacks the unread mail: %s", panel)
 			}
 			if !strings.Contains(panel, `To message helper, run the command in the project folder. <button type="button" class="btn small copy" data-command="`) || !strings.Contains(panel, `aria-label="Copy command: message helper">Copy command</button>`) || !strings.Contains(panel, "amq send --session solo --me user --to helper") {

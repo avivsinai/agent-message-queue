@@ -204,6 +204,7 @@ func TestLoadConfigMapsRetiredPages(t *testing.T) {
 		// was refused.
 		{name: "removed Work and New team pages", body: `{"pages":["newteam","inbox","flow","roadmap","orders"],"landing_view":"flow"}`, pages: "inbox,orders"},
 		{name: "only removed pages", body: `{"pages":["projects","newteam"],"landing_view":"newteam"}`},
+		{name: "retired ID of a removed page as landing view", body: `{"pages":["inbox","orders"],"landing_view":"roadmap"}`, pages: "inbox,orders"},
 		{name: "removed page beside another view with no HTML page", body: `{"pages":["flow","next","inbox"]}`, pages: "inbox", dropped: "next"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

@@ -25,11 +25,11 @@ type TeamListRow struct {
 	NoTeam      bool
 	SessionName string
 	WakeCheck   *Action
-	// Unread says the seat's unread mail in words; UnreadCount is 0 when
-	// there is none or the board did not count it.
-	Unread      string
-	UnreadCount int
-	Message     *Action
+	// UnreadMail is the seat's unread mail in the chart panel's words;
+	// HasUnread is true when counted mail waits.
+	UnreadMail string
+	HasUnread  bool
+	Message    *Action
 }
 
 type TeamListFilter struct {
@@ -40,8 +40,7 @@ type TeamListFilter struct {
 // buildTeamListRows reads cards, m.FlowCards() built once by the caller.
 // Without a chart the list still names every seat on no team.
 func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]TeamListRow, []TeamListFilter) {
-	noChart := org == nil
-	if noChart {
+	if org == nil {
 		org = &TeamOrgPage{}
 	}
 	stations := make(map[teamOrgSeatKey]Station, len(m.Stations))
@@ -122,10 +121,10 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 	}
 	// A base-root compatibility mailbox is not a seat, so it is not listed.
 	skip := baseCompatibilityMailboxes(m)
-	models := map[teamOrgSeatKey]string{}
+	seats := map[teamOrgSeatKey]RosterAgent{}
 	for _, group := range m.Roster {
 		for _, seat := range append(append([]RosterAgent{}, group.Agents...), group.Quiet...) {
-			models[teamOrgSeatKey{session: seat.Session, handle: seat.Handle}] = seat.Model
+			seats[teamOrgSeatKey{session: seat.Session, handle: seat.Handle}] = seat
 			if seat.Human || seat.Role == "coordinator" {
 				skip[teamOrgSeatKey{session: seat.Session, handle: seat.Handle}] = true
 			}
@@ -136,24 +135,19 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 		if seen[key] || skip[key] || teamSessions[station.Session] {
 			continue
 		}
-		node := TeamOrgNode{Session: station.Session, Handle: station.Handle, Model: models[key],
+		seat, known := seats[key]
+		node := TeamOrgNode{Session: station.Session, Handle: station.Handle, Model: seat.Model,
 			State: string(station.State), StateWord: teamStationWord(station.State)}
 		add(node, "Not on a team", false, false)
 		row := &rows[len(rows)-1]
 		row.NoTeam = true
 		row.PanelID = row.ID + "-panel"
 		row.SessionName = sessionLabel(station.Session)
-		switch {
-		case !station.Counted:
-			row.Unread = "not counted"
-		case station.Unread == 0:
-			row.Unread = "none"
-		default:
-			row.Unread, row.UnreadCount = pluralize(station.Unread, "unread message"), station.Unread
+		row.UnreadMail = "not counted"
+		if known {
+			row.UnreadMail = teamOrgSeatMail(seat)
+			row.HasUnread = seat.Counted && seat.CountError == "" && seat.UnreadCount > 0
 		}
-	}
-	if noChart && len(rows) == 0 {
-		return nil, nil
 	}
 	counts := map[string]int{"all": len(rows)}
 	for _, row := range rows {

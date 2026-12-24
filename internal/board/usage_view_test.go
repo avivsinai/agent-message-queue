@@ -72,6 +72,27 @@ func TestLimitTheAccountSpentAfterReadsAsPast(t *testing.T) {
 	}
 }
 
+// The 5 h cache-read share truncates to one decimal instead of rounding up:
+// only a zero fresh count prints 100.0 (field observation 2026-11-25: 99.96%
+// rounded to 100.0 would overstate the share). A window with no cache reads,
+// such as a pi seat's, has no share.
+func TestCacheReadShareTruncates(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		use  Usage
+		want string
+	}{
+		{"Claude lead", Usage{CacheRead: 38630586, Fresh: 1394337}, "96.5%"},
+		{"near-total share", Usage{CacheRead: 9996, Fresh: 4}, "99.9%"},
+		{"no fresh tokens", Usage{CacheRead: 1000}, "100.0%"},
+		{"no cache reads", Usage{Fresh: 87182}, ""},
+	} {
+		if got, ok := cacheReadShare(test.use); got != test.want || ok != (test.want != "") {
+			t.Errorf("%s: cacheReadShare = %q, %t; want %q", test.name, got, ok, test.want)
+		}
+	}
+}
+
 // A partial account with zero mapped-out sessions produces no such row.
 func TestPartialAccountCountsOtherSessionsAsALowerBound(t *testing.T) {
 	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
