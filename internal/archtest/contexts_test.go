@@ -36,7 +36,7 @@ var boundedContexts = []boundedContext{
 		name:     "Host services",
 		programs: `internal/cli`,
 		published: `
-			internal/desktopnotice internal/loginservice internal/procgroup internal/selfupgrade
+			internal/backoff internal/desktopnotice internal/loginservice internal/procgroup internal/selfupgrade
 			internal/semver internal/update`,
 	},
 	{
@@ -146,7 +146,6 @@ var contextExceptions = map[importEdge]string{
 	{"internal/launch", "internal/zaptx"}:                  "launch asks whether a transfer still owns the root; the pause gate should answer that",
 	{"internal/zapprocess", "internal/remote/ipc"}:         "the writer check needs only the endpoint's socket path",
 	{"internal/launch/adoption", "internal/remote/mirror"}: "adoption needs only the fold that finds the last finished turn of a transcript",
-	{"cmd/amq-remote", "internal/keepalive/supervisor"}:    "up reuses only the restart backoff, which is not a keepalive concept",
 }
 
 // TestContextsImportOnlyPublishedPackages keeps each package below the entry
