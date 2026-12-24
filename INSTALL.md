@@ -424,8 +424,9 @@ default both. In Codex, open `/hooks` once afterwards and approve the AMQ
 entries again: their command trust hash changed with the rewrite, and Codex
 runs them only in a chat opened after that approval.
 `amq-keepalive uninstall-hook --agent claude|codex|both` removes the
-registration again, keeping every other byte of the config and leaving the
-hook script on disk. `amq launch` and
+registration again, removing an empty SessionStart list and empty `hooks`
+object, keeping other config content unchanged, and leaving the hook script
+on disk. `amq launch` and
 `amq upgrade` never touch hooks; `amq-remote attach` only reports the
 repair command when the Stop hook is missing. Rewritten commands stay silent
 (exit 0, no output) when the AMQ binary is briefly missing during an upgrade.
