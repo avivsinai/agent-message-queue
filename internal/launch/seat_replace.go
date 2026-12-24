@@ -102,6 +102,7 @@ type SeatReplaceResult struct {
 	Generation          string            `json:"generation,omitempty"`
 	SeatGeneration      string            `json:"seat_generation,omitempty"`
 	TrustDigest         string            `json:"trust_digest,omitempty"`
+	TrustPlan           string            `json:"trust_plan,omitempty"`
 	Model               string            `json:"model,omitempty"`
 	DeclarationPath     string            `json:"declaration_path,omitempty"`
 	DeclarationReplaced bool              `json:"declaration_replaced,omitempty"`
@@ -2833,14 +2834,18 @@ func ensureSeatReplaceTrust(req SeatReplaceRequest, plan Plan, digest, amqPath, 
 			}
 		}
 	}
-	if req.DryRun || req.ConfirmTrust == nil {
-		return false, "untrusted_config_digest", nil
-	}
-	confirmed, err := req.ConfirmTrust(plan, digest)
-	if err != nil {
-		return false, "trust_confirmation_failed", err
+	confirmed := false
+	if !req.DryRun && req.ConfirmTrust != nil {
+		if confirmed, err = req.ConfirmTrust(plan, digest); err != nil {
+			return false, "trust_confirmation_failed", err
+		}
 	}
 	if !confirmed {
+		textReq := req
+		textReq.AMQPath = amqPath
+		if r.TrustPlan, err = SeatReplaceTrustText(textReq, plan, digest); err != nil {
+			return false, "trust_confirmation_failed", err
+		}
 		return false, "untrusted_config_digest", nil
 	}
 	approval.needsWrite = true

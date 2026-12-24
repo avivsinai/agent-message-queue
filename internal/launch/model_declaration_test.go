@@ -334,6 +334,36 @@ func TestReplaceSeatRefusalAfterTrustApprovalKeepsCurrentTrust(t *testing.T) {
 	}
 }
 
+// A digest read from a refusal confirms that declaration, with the team shape
+// the board writes, and the replacement then runs.
+func TestReplaceSeatConfirmedTrustDigestReplaces(t *testing.T) {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	path := filepath.Join(t.TempDir(), "launch.json")
+	data := []byte(`{"schema":1,"named":true,"agents":[{"handle":"lead","command":["claude"],"named":true},{"handle":"coder","command":["claude","--model","old"],"named":true,"resume_policy":"resume"}]}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.req.Config = mustParseProjectConfig(t, path)
+	f.req.DeclarationPath, f.req.Model = path, "new-model"
+	f.req.ReloadConfig = func() (ProjectConfig, error) { return ParseProjectConfig(path, data) }
+	f.req.KeepConversation, f.req.Stop = true, true
+	f.req.PlanStopSeats = func(request StopSeatsRequest) (StopSeatPlan, string, string, error) {
+		request.Targets[0].StopState = "already_exited"
+		return removeStopSeatPlan{apply: func([]LayoutCloseTarget, func() error) (string, string, error) { return "", "", nil }}, "", "", nil
+	}
+	f.req.ConfirmTrust = nil
+	refused := ReplaceSeat(f.req)
+	if refused.Reason != "untrusted_config_digest" || refused.TrustPlan == "" || len(f.respawned) != 0 {
+		t.Fatalf("refusal = %+v remedy=%s respawned=%v", refused, seatRemedy(refused), f.respawned)
+	}
+	f.req.Config = mustParseProjectConfig(t, path)
+	f.req.ConfirmTrust = func(_ Plan, digest string) (bool, error) { return digest == refused.TrustDigest, nil }
+	result := ReplaceSeat(f.req)
+	if result.ExitCode != 0 || result.Outcome != "replaced" || result.TrustPlan != "" || len(f.respawned) != 1 {
+		t.Fatalf("confirmed replacement = %+v remedy=%s", result, seatRemedy(result))
+	}
+}
+
 // PR #2818 review: a declaration match does not prove that the running ticket
 // uses the requested model. Replace that seat, then refuse a further stop only
 // when its live, acknowledged ticket confirms the requested model.

@@ -55,7 +55,7 @@ func validGateRequestID(id string) bool {
 	return err == nil && id[2:] == strings.ToLower(id[2:])
 }
 
-func validDialogRequestDigest(digest string) bool {
+func validSHA256Digest(digest string) bool {
 	if len(digest) != len("sha256:")+64 || !strings.HasPrefix(digest, "sha256:") {
 		return false
 	}
@@ -592,7 +592,7 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 	case ActionPermlearnBlock, ActionPermlearnWrite:
 		return q, q.Item != "" && q.Option != "" && q.Text == "" && standardFieldsEmpty && len(q.Context) == 0
 	case ActionDialogAnswer:
-		if len(fields) != 4 || q.Item == "" || !validDialogRequestDigest(q.Expect) || (q.Option != "") == (q.Text != "") {
+		if len(fields) != 4 || q.Item == "" || !validSHA256Digest(q.Expect) || (q.Option != "") == (q.Text != "") {
 			return AnswerRequest{}, false
 		}
 		for key := range fields {

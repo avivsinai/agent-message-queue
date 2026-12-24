@@ -46,19 +46,29 @@ func TestModelChangeScriptRefusalStartsNewAttempt(t *testing.T) {
 const vm = require("vm");
 const requests = [], submissions = [], clicks = [], store = new Map();
 let mode = "refused", randomByte = 0;
+const digest = "b".repeat(64);
 const target = {value:"fast", disabled:false};
 const button = {disabled:false, setAttribute(){}, removeAttribute(){}};
 const output = {hidden:true, textContent:"", classList:{toggle(){}}};
 const retry = {hidden:true, closest(s){return s === "[data-model-change-retry]" ? retry : s === "[data-model-change-area]" ? cell : null;}};
-const cell = {querySelector(s){return s === "[data-model-change-result]" ? output : s === "[data-model-change-retry]" ? retry : s === "form[data-model-change]" ? form : null;}};
+const trustText = {textContent:"", focus(){}}, trustModel = {textContent:""}, confirmButton = {disabled:false, setAttribute(){}, removeAttribute(){},
+  closest(s){return s === "[data-model-trust-confirm]" ? this : s === "[data-model-change-area]" ? cell : null;}};
+const trustBox = {hidden:true, querySelector(s){return s === "[data-model-trust-text]" ? trustText : s === "[data-model-trust-model]" ? trustModel : null;}};
+const saved = {hidden:false};
+const cell = {querySelectorAll(){return [button, target, confirmButton];}, querySelector(s){return s === "[data-model-saved-request]" ? saved : s === "[data-model-trust]" ? trustBox : s === "[data-model-trust-text]" ? trustText : s === "[data-model-trust-confirm]" ? confirmButton : s === "[data-model-change-result]" ? output : s === "[data-model-change-retry]" ? retry : s === "form[data-model-change]" ? form : null;}};
 const form = {dataset:{session:"source", handle:"coder", currentModel:"opus", viewCurrentModel:"opus", generation:"01a4655d-6b95-4538-8fba-9cb388c5a059"},
   closest(s){return s === "form[data-model-change]" ? this : s === "[data-model-change-area]" ? cell : null;},
   querySelector(s){return s === "[data-model-target]" ? target : s === "[type=submit]" ? button : null;},
   querySelectorAll(){return [button, target];}};
+// Review finding: the Teams page has no table row around the button, so a click
+// threw before the panel opened.
+const panel = {hidden:true, querySelector(s){return s === "form[data-model-change]" ? form : null;}};
+const open = {id:"toggle", setAttribute(){}, getAttribute(){return "panel";}, closest(s){return s === "[data-model-change-open]" ? this : null;}};
+target.focus = function(){};
 const context = {writeAuthority:{dataset:{writeToken:"t"}}, writeToken:"t", storageKey:"test", confirmedAt:24*60*60*1000, freshnessWindow:60,
   TextEncoder, Date:{now(){return 24*60*60*1000;}}, say(){},
   crypto:{getRandomValues(values){randomByte++; values.fill(randomByte); return values;}},
-  document:{getElementById(){return null;}, createElement(){throw new Error("unexpected option");},
+  document:{getElementById(id){return id === "panel" ? panel : null;}, createElement(){throw new Error("unexpected option");},
     querySelector(s){return s === "[data-write-token]" ? context.writeAuthority : null;},
     querySelectorAll(s){return s === "form[data-model-change]" ? [form] : [];},
     addEventListener(name, fn){if(name === "submit") submissions.push(fn); if(name === "click") clicks.push(fn);}},
@@ -66,6 +76,7 @@ const context = {writeAuthority:{dataset:{writeToken:"t"}}, writeToken:"t", stor
   async fetch(url, init){
     requests.push({url, init});
     if (mode === "lost") throw new Error("lost connection");
+    if (mode === "trust") return {ok:false, json:async()=>({reason:"The launch settings need your confirmation.", payload:{trust_digest:"sha256:" + digest, trust_plan:"private prompt <b>"}})};
     if (mode === "unknown") return {ok:false, json:async()=>({indeterminate:true, reason:"Inspect replacement journal jr-1 before retrying."})};
     return {ok:false, json:async()=>({reason:"This seat is busy. Wait, then retry."})};
   }};
@@ -73,7 +84,9 @@ context.globalThis = context;
 vm.createContext(context);
 ` + "vm.runInContext(" + strconv.Quote(helpers+block) + ", context);\n" + `
 (async function(){
-  const submit = submissions.find(function(fn){return fn.toString().includes("model.change.execute");});
+  clicks.find(function(fn){return fn.toString().includes("data-model-change-open");})({target:open});
+  if (panel.hidden || form.hidden) throw new Error("Change model did not open the panel");
+  const submit = submissions.find(function(fn){return fn.toString().includes("requestModelChange");});
   if (!submit) throw new Error("model-change submit listener not found");
   await submit({target:form, preventDefault(){}});
   await submit({target:form, preventDefault(){}});
@@ -104,6 +117,26 @@ vm.createContext(context);
     throw new Error("wrong execute no-response text: " + output.textContent);
   }
   if (JSON.parse(requests[5].init.body).action_id !== JSON.parse(requests[4].init.body).action_id) throw new Error("lost response changed its action id");
+  // The confirmation is a new action for the text on the screen, and a retry
+  // after a lost response sends the same action again.
+  await retryClick({target:retry, preventDefault(){}});
+  mode = "trust";
+  await submit({target:form, preventDefault(){}});
+  if (trustBox.hidden || trustText.textContent !== "private prompt <b>") throw new Error("refusal did not show the launch settings");
+  if (!saved.hidden) throw new Error("the saved refusal contradicts the open question");
+  if ([...store.values()].join().includes("private prompt")) throw new Error("browser storage holds the launch settings");
+  const confirm = clicks.find(function(fn){return fn.toString().includes("data-model-trust-confirm");});
+  mode = "lost";
+  await confirm({target:confirmButton});
+  await confirm({target:confirmButton});
+  const [asked, confirmed, again] = requests.slice(-3).map(function(request){return JSON.parse(request.init.body);});
+  if (asked.payload || confirmed.action_id === asked.action_id || JSON.stringify(again) !== JSON.stringify(confirmed) ||
+      confirmed.model !== "fast" || confirmed.payload !== JSON.stringify({version:1, trust_digest:"sha256:" + digest})) {
+    throw new Error("wrong confirmation: " + JSON.stringify([asked, confirmed, again]));
+  }
+  target.value = "slow";
+  await confirm({target:confirmButton});
+  if (!trustBox.hidden || requests.length !== 9) throw new Error("the confirmation of one model was used for another model");
 })().catch(function(err){console.error(err);process.exit(1);});
 `
 	cmd := exec.Command(node, "-")
