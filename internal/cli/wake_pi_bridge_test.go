@@ -27,6 +27,38 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/notificationattempt"
 )
 
+func writePiBridgeLivenessFile(t *testing.T, root, me string, pid int, gen string, rev int, live bool, mod time.Time, processStart ...string) {
+	t.Helper()
+	dir := filepath.Join(root, "agents", me, "extensions", "pi-bridge")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record := map[string]any{
+		"protocol":           wakePiBridgeProtocol,
+		"live":               live,
+		"at":                 mod.UTC().Format(time.RFC3339Nano),
+		"pid":                pid,
+		"surface":            "tui",
+		"session_generation": gen,
+		"bridge_revision":    rev,
+		"doorbell":           true,
+	}
+	if len(processStart) > 0 {
+		record["process_start"] = processStart[0]
+	}
+	payload, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "bridge.liveness")
+	if err := os.WriteFile(path, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, mod, mod); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type wakePiBridgeHarness struct {
 	t         *testing.T
 	root      string
