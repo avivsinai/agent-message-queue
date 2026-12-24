@@ -178,16 +178,16 @@ func TestOpenRemoteStateStopsAMove(t *testing.T) {
 		}, "extensions/remote/v1/requests/local/mail__" + requestID + ".json", []string{"was not delivered", up}},
 		{"unreadable request", func(t *testing.T, root string) {
 			put(t, root, "extensions/remote/v1/requests/local/mail__"+requestID+".json", "{", 0o600)
-		}, "extensions/remote/v1/requests/local/mail__" + requestID + ".json", []string{"cannot be read", "amq-remote doctor"}},
+		}, "extensions/remote/v1/requests/local/mail__" + requestID + ".json", []string{"cannot be read", "repair this file"}},
 		// Review: a state that no version writes was printed as an open request.
 		{"request in an unknown state", func(t *testing.T, root string) {
 			put(t, root, "extensions/remote/v1/requests/local/mail__"+requestID+".json", `{"schema":"`+protocol.SchemaRequest+
 				`","request_id":"`+requestID+`","creator_host":"local","target_id":"mail","revision":1,"state":"SENTINEL"}`, 0o600)
-		}, "extensions/remote/v1/requests/local/mail__" + requestID + ".json", []string{"cannot be read", "amq-remote doctor"}},
+		}, "extensions/remote/v1/requests/local/mail__" + requestID + ".json", []string{"cannot be read", "repair this file"}},
 		{"request of another name", func(t *testing.T, root string) {
 			put(t, root, "extensions/remote/v1/requests/local/mail__"+requestID+".json", `{"schema":"`+protocol.SchemaRequest+
 				`","request_id":"`+requestID+`","creator_host":"local","target_id":"SENTINEL","revision":1,"state":"running"}`, 0o600)
-		}, "extensions/remote/v1/requests", []string{"cannot be read", "amq-remote doctor"}},
+		}, "extensions/remote/v1/requests/local/mail__" + requestID + ".json", []string{"cannot be read", "repair this file or restore it from a copy"}},
 		{"pending envelope", func(t *testing.T, root string) { envelopeOf(t, root, false) },
 			"extensions/remote/sender/local__" + requestID + ".json", []string{"was not sent", up}},
 		{"output without an OK", func(t *testing.T, root string) { prepared(t, ledger(t, root)) },
@@ -202,7 +202,7 @@ func TestOpenRemoteStateStopsAMove(t *testing.T) {
 		}, "agents/builder/extensions/remote/replies/m1.json", []string{"was not delivered", up}},
 		{"reply of another format", func(t *testing.T, root string) {
 			put(t, root, "agents/builder/extensions/remote/replies/m1.json", `{}`, 0o600)
-		}, "agents/builder/extensions/remote/replies/m1.json", []string{"cannot be read", "amq-remote doctor"}},
+		}, "agents/builder/extensions/remote/replies/m1.json", []string{"cannot be read", "repair this file"}},
 		{"unknown name", func(t *testing.T, root string) { put(t, root, "extensions/remote/link/work/other.json", "{}", 0o600) },
 			"extensions/remote/link/work/other.json", []string{"does not write this path"}},
 		{"unknown seat state", func(t *testing.T, root string) {

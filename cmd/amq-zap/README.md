@@ -482,9 +482,11 @@ Before the move, settle what AMQ Remote still owes:
 [Plan and push](../../internal/remote/closedroot/closedroot.go) refuse with
 `UNSETTLED_STATE` while a request is open or its result is not delivered, a
 command waits to be sent, or a session is still connected. The refusal names
-the file or the session and the command that settles it. A binding file in
-`~/.amq/remote` that cannot be read also refuses, because it can belong to this
-project. Keys are checked by name and file mode only; they are never opened.
+the file or the session and the command that settles it. A record that cannot be
+read, or that does not match its file name, also refuses: repair the named file
+or restore it from a copy. A binding file in `~/.amq/remote` that cannot be read
+refuses too, because it can belong to this project. Keys are checked by name
+and file mode only; they are never opened.
 
 A reply that the relay did not accept is sent only while its session is
 attached. If that session ended, attach the same session again.
@@ -494,22 +496,38 @@ session is attached: `amq-remote requests release REF --yes`. For another
 harness, or when that session is gone, the project cannot move.
 
 An answer that AMQ Remote sent by mail to an agent has a `:` in its file name,
-and the move refuses that name. Clear it with `amq-remote` stopped:
+and the move refuses that name. Clear it with `amq-remote` stopped. The refusal
+gives the queue and the mailbox: for `agents/HANDLE/...` the queue is `$root`,
+and for `SESSION/agents/HANDLE/...` it is `$root/SESSION`.
 
 ```sh
-amq drain --me HANDLE --root "$root"
-amq thread open --me HANDLE --root "$root" --json
-amq thread settle --me HANDLE --thread THREAD --older-than 0 --root "$root"
-amq cleanup --root "$root" --history-older-than DURATION --yes
+queue="$root"
+amq list --me HANDLE --root "$queue"
+amq read --me HANDLE --root "$queue" --id ID
+amq thread open --me HANDLE --root "$queue" --owed-by remote,amq-remote --json
+amq thread settle --me HANDLE --thread THREAD --owed-by remote,amq-remote \
+  --older-than 0 --root "$queue"
+amq cleanup --root "$queue" --history-older-than DURATION --dry-run
+amq cleanup --root "$queue" --history-older-than DURATION --yes
 ```
 
-HANDLE is the mailbox that the refusal names. `amq thread open` lists each open
-`todo` and `question`; its `thread` field is THREAD. Settle those that `remote`
-or `amq-remote` owes, because cleanup keeps the mail of an open request. If it
-lists none, go on with the cleanup. DURATION must be shorter than the age of the
-answer; cleanup removes the older read history of all mailboxes in this queue.
-Do not start `amq-remote` again before the move, because it answers the settle
-mail with another such name.
+1. `amq list` shows the ID of each mail. Read each ID that has a `:`;
+   `amq read` prints its text. Do not use `amq drain` here: it marks other
+   unread mail as read without its text, and then the cleanup deletes that mail.
+2. `amq thread open` lists the requests that AMQ Remote still owes to HANDLE;
+   the `thread` field is THREAD. Settle each one, because cleanup keeps the mail
+   of an open request. If it lists none, go on with the cleanup.
+3. The cleanup deletes the history older than DURATION in **all** mailboxes of
+   this queue, not only these answers: read mail, sent copies, receipts and
+   received pictures. Unread mail and the mail of open requests stay.
+   `--dry-run` lists the files first. To keep the history, copy the queue
+   folder to a place outside the workspace before this step.
+
+DURATION must be shorter than the time since you read the last answer, because
+reading writes a receipt with the same name. For example, wait two minutes and
+use `1m`. Then repeat the plan, and do the steps again for each queue and
+mailbox that it names. Do not start `amq-remote` again before the move, because
+it answers the settle mail with another such name.
 
 AMQ Remote uses the mailboxes `buzz`, `amq-remote` and `remote`. Name those that
 exist in the scope. No agent reads a handoff there, so use

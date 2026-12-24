@@ -29,6 +29,9 @@ const stateDir = "extensions/remote"
 // records reaches it.
 const maxRecordBytes = 16 << 20
 
+// repair is the step for a record that cannot be read. No command does it.
+const repair = "repair this file or restore it from a copy"
+
 // Refusal says why the state of a root does not permit a move. It names the
 // file or the binding and the step that settles it, never message text.
 type Refusal struct {
@@ -195,7 +198,7 @@ func (s *scan) walk(base, dir string, classify func(string) kind, known *regexp.
 			continue // no reader opens it
 		}
 		if reason, err := s.owed(k, rel); err != nil {
-			return &Refusal{Path: rel, Reason: "this record cannot be read; run amq-remote doctor" + s.option}
+			return &Refusal{Path: rel, Reason: "this record cannot be read; " + repair}
 		} else if reason != "" {
 			return &Refusal{Path: rel, Reason: reason}
 		}
@@ -297,16 +300,24 @@ func (s *scan) requests() error {
 		return err
 	}
 	unreadable := func(rel string) error {
-		return &Refusal{Path: rel, Reason: "this request cannot be read; run amq-remote doctor" + s.option}
+		return &Refusal{Path: rel, Reason: "this request cannot be read; " + repair}
 	}
 	if len(poison) > 0 {
 		return unreadable(path.Join(dir, poison[0].Key.CreatorHost, filepath.Base(poison[0].Path)))
 	}
+	files, err := s.requestFiles(dir)
+	if err != nil {
+		return err
+	}
+	byName := make(map[string]*requests.Record, len(records))
 	for _, r := range records {
-		rel := path.Join(dir, r.CreatorHost, r.TargetID+"__"+r.RequestID+".json")
+		byName[path.Join(dir, r.CreatorHost, r.TargetID+"__"+r.RequestID+".json")] = r
+	}
+	for _, rel := range files {
 		// Only names of real files are printed, never text from a record.
-		if _, err := s.root.Lstat(rel); err != nil {
-			return unreadable(dir)
+		r := byName[rel]
+		if r == nil {
+			return unreadable(rel)
 		}
 		ref := protocol.EncodeRef(r.CreatorHost, r.TargetID, r.RequestID)
 		var reason string
@@ -325,6 +336,32 @@ func (s *scan) requests() error {
 		return &Refusal{Path: rel, Reason: reason}
 	}
 	return s.root.VerifyBase()
+}
+
+// requestFiles lists the record files below dir. The walk of the state
+// directory refuses every other name there.
+func (s *scan) requestFiles(dir string) ([]string, error) {
+	hosts, err := s.root.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, host := range hosts {
+		if !host.IsDir() {
+			continue
+		}
+		records, err := s.root.ReadDir(path.Join(dir, host.Name()))
+		if err != nil {
+			return nil, err
+		}
+		for _, record := range records {
+			name := path.Join("v1/requests", host.Name(), record.Name())
+			if !record.IsDir() && fileKind(name) == settled {
+				files = append(files, path.Join(stateDir, name))
+			}
+		}
+	}
+	return files, nil
 }
 
 // bindings refuses a session of this root that AMQ Remote still serves. An

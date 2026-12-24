@@ -71,49 +71,63 @@ func TestZapExportRefusesStagedBridgeIdentityOutsideAgentMail(t *testing.T) {
 	}
 }
 
+// Every key file of AMQ Remote and every bridge identity is refused by its
+// path, in any queue root. The scans of the index, the history and the
+// working files share this rule.
+func TestZapSecretPaths(t *testing.T) {
+	for path, secret := range map[string]bool{
+		".agent-mail/extensions/remote/keys/s/body.key":                 true,
+		".agent-mail/s1/extensions/remote/link/work/device.key":         true,
+		"extensions/remote/link/work/local_key.json":                    true,
+		"queues/q/extensions/remote/link/work/consent_keys.json":        true,
+		".agent-mail/bridge/identity":                                   true,
+		".agent-mail/s1/bridge/host-id":                                 true,
+		".agent-mail/extensions/remote/keys/s/body.pub":                 false,
+		".agent-mail/extensions/remote/link/work/consent_keys.json.bak": false,
+		"docs/remote/keys/s/body.key":                                   false,
+	} {
+		err := zapRefuseSecretPath(path)
+		if !secret && err != nil {
+			t.Errorf("%s: %v", path, err)
+		}
+		if secret && (err == nil || !strings.Contains(err.Error(), "SECRET_MATERIAL") || !strings.Contains(err.Error(), path)) {
+			t.Errorf("%s: refusal = %v", path, err)
+		}
+	}
+}
+
 // Review of agent-message-queue-i9ro: a transfer carried a key of AMQ Remote
-// that was committed, and a key or a bridge identity that was only staged
-// below .agent-mail. The plan refuses too, before the queue closes.
+// that was only staged below .agent-mail, or committed. The plan refuses too,
+// before the queue closes. A key that Git does not track stays behind.
 func TestZapRefusesTrackedKeysBelowAgentMail(t *testing.T) {
 	ctx := zapTestContext(t)
 	repo := zapInitRepo(t)
-	wt := zapAddWorktree(t, repo, "keys")
-	plan := func() error {
-		_, err := ZapPlanWorktrees(ctx, repo, []string{wt})
-		return err
-	}
-	export := func() error {
-		_, err := ZapWorktreeExport(ctx, repo, []string{wt}, filepath.Join(t.TempDir(), "zap.tar"))
-		return err
-	}
-	refuses := func(step, path string, err error) {
-		t.Helper()
-		if err == nil || !strings.Contains(err.Error(), "SECRET_MATERIAL") || !strings.Contains(err.Error(), path) {
-			t.Errorf("%s of %s: %v", step, path, err)
-		}
-	}
-	const share = ".agent-mail/extensions/remote/keys/s/body.key"
-	staged := []string{".agent-mail/s1/extensions/remote/link/work/device.key", ".agent-mail/bridge/identity", share}
-	for _, path := range staged {
-		file := filepath.Join(wt, filepath.FromSlash(path))
+	key := func(session string) string {
+		path := ".agent-mail/extensions/remote/keys/" + session + "/body.key"
+		file := filepath.Join(repo, filepath.FromSlash(path))
 		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		zapWrite(t, file, "k", 0o600)
+		return path
 	}
-	if err := plan(); err != nil {
-		t.Fatalf("a key that Git does not track stays behind: %v", err)
-	}
-	for _, path := range staged {
-		zapGit(t, repo, "-C", wt, "add", "-f", path)
-		refuses("plan", path, plan())
-		if path != share {
-			zapGit(t, repo, "-C", wt, "reset", "-q", "--", path)
+	refuses := func(step, path string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "SECRET_MATERIAL") || !strings.Contains(err.Error(), path) {
+			t.Errorf("%s: %v, want a refusal of %s", step, err, path)
 		}
 	}
-	refuses("export of the index", share, export())
-	zapGit(t, repo, "-C", wt, "commit", "-qm", "key")
-	refuses("export of the history", share, export())
+	key("a-untracked")
+	staged := key("b-staged")
+	zapGit(t, repo, "-C", repo, "add", "-f", staged)
+	_, err := ZapPlanWorktrees(ctx, repo, []string{repo})
+	refuses("plan of a staged key", staged, err)
+	_, err = ZapWorktreeExport(ctx, repo, []string{repo}, filepath.Join(t.TempDir(), "zap.tar"))
+	refuses("export of a staged key", staged, err)
+
+	zapGit(t, repo, "-C", repo, "commit", "-qm", "key")
+	// Plan and export read the history with this scan.
+	refuses("history", staged, zapRefuseSecrets(ctx, repo, []string{"HEAD"}, nil))
 }
 
 // TestZapExportRefusesWorkingBridgeIdentityOutsideAgentMail proves an
