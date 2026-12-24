@@ -30,6 +30,9 @@ type ViewSpec struct {
 	fields          func(Model) map[string]any
 	includesSources bool
 	prepare         func(context.Context, Snapshot, *Model, bool) error
+	// selectionOnly marks a prepare that only refuses a CLI selection of this
+	// view. The complete publication serves the same model marked stale.
+	selectionOnly bool
 }
 
 type viewRegistry []ViewSpec
@@ -107,7 +110,7 @@ var boardViews = viewRegistry{
 	},
 	{
 		ID: "status", Title: "Health", route: "health", nav: primaryNav,
-		page: statusViewPage, text: writeStatus, prepare: prepareStatus,
+		page: statusViewPage, text: writeStatus, prepare: prepareStatus, selectionOnly: true,
 		fields: func(m Model) map[string]any {
 			return map[string]any{"status": statusForModel(m)}
 		},
