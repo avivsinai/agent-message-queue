@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -161,12 +162,18 @@ func TestDoctorFixWakeLocksRemovesProjectStaleLocksAndKeepsUnverified(t *testing
 	base, session1, session2 := doctorWakeProjectFixture(t)
 	t.Setenv(envRoot, base)
 
-	// An unverified lock in session2 stays preserved by the fix.
+	// An unverified lock in session2 stays preserved by the fix. A malformed
+	// lock younger than two seconds is one that is still being created, so the
+	// test sets an older age itself: a slow machine must not change the state.
 	unverifiedPath := filepath.Join(fsq.AgentBase(session2, "legacy"), ".wake.lock")
 	if err := os.MkdirAll(fsq.AgentBase(session2, "legacy"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(unverifiedPath, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(unverifiedPath, past, past); err != nil {
 		t.Fatal(err)
 	}
 	output, err := captureEnvStdout(t, func() error {
@@ -230,7 +237,7 @@ func TestDoctorFixWakeLocksRemovesProjectStaleLocksAndKeepsUnverified(t *testing
 			structuralRow = check
 		}
 	}
-	if structuralRow.Message != "1 stale (session2: 1)" {
+	if structuralRow.Message != "1 stale; 1 unverified (kept; see amq doctor --ops) (session2: 1)" {
 		t.Fatalf("retained structural summary = %q, want no generic fix", structuralRow.Message)
 	}
 	if len(structuralResult.WakeLockSummary.Fixes) != 0 {
