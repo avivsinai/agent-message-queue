@@ -86,7 +86,7 @@ func trustInstructionLines(cfg ProjectConfig) []string {
 
 // trustDeclarationLines names what the digest covers and the plan does not show.
 func trustDeclarationLines(cfg ProjectConfig, amqPath string) []string {
-	lines := []string{fmt.Sprintf("AMQ program: %q", amqPath)}
+	lines := []string{fmt.Sprintf("AMQ program: %q", amqPath), fmt.Sprintf("schema: %d", cfg.Schema)}
 	layout := cfg.Layout.Type
 	if cfg.Layout.Target != "" {
 		layout += fmt.Sprintf(", target %q", cfg.Layout.Target)

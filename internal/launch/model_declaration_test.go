@@ -370,7 +370,7 @@ func TestReplaceSeatConfirmedTrustDigestReplaces(t *testing.T) {
 	if refused.Reason != "untrusted_config_digest" || refused.TrustPlan == "" || len(f.respawned) != 0 {
 		t.Fatalf("refusal = %+v remedy=%s respawned=%v", refused, seatRemedy(refused), f.respawned)
 	}
-	for _, want := range []string{`default_session: "collab"`, "  named: true\n", `lead: resume_policy "fresh", named true`, `coder: resume_policy "fresh", named true`} {
+	for _, want := range []string{"  schema: 1\n", `default_session: "collab"`, "  named: true\n", `lead: resume_policy "fresh", named true`, `coder: resume_policy "fresh", named true`} {
 		if !strings.Contains(refused.TrustPlan, want) {
 			t.Fatalf("trust text lacks %q:\n%s", want, refused.TrustPlan)
 		}
