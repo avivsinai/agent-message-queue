@@ -200,11 +200,7 @@ func (s Snapshot) fillTeamWithAdmissionSources(m *Model, read execRecordReader, 
 	for _, launch := range m.LaunchSessions {
 		launches[launch.Name] = launch
 	}
-	named := namedRosterSession(m.Roster)
 	for _, group := range seats.Sessions {
-		if named && group.Session == "" {
-			continue
-		}
 		for i, seat := range group.Agents {
 			key := usage.RosterKey{Session: seat.Session, Handle: seat.Handle}
 			_, recorded := records[seat.Session]

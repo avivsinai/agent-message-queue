@@ -35,10 +35,17 @@ func TestTeamListUsesMeasuredStateAndIncludesNonTeamSeats(t *testing.T) {
 	m.Inbox.Items = []OwnerItem{{ID: "q", Kind: "question"}}
 	snapshot := Snapshot{BaseRoot: root, Messages: map[string]Message{"q": {Key: "q", ID: "q", Session: "alpha", From: "coder", Kind: "question"}}}
 	snapshot.fillTeam(&m)
-	for _, session := range m.TeamPage.Sessions {
-		if session.Session == "" {
-			t.Fatalf("base compatibility mailbox became a team: %+v", session)
-		}
+	// Review finding: a base-root group with a team role is a team, as on
+	// main, also when the project has named sessions. It stays in --view
+	// team and in its JSON.
+	baseTeam := false
+	for _, session := range openTeamSessions(m.TeamPage.Sessions) {
+		baseTeam = baseTeam || session.Session == "" && len(session.Agents) == 2
+	}
+	var teamText strings.Builder
+	writeTeam(&teamText, m.TeamPage)
+	if !baseTeam || !strings.Contains(teamText.String(), "base root") {
+		t.Fatalf("the base-root team left Teams when named sessions exist:\n%s", teamText.String())
 	}
 	if m.TeamPage.Org == nil || len(m.TeamPage.Org.Teams) != 1 || m.TeamPage.Org.Teams[0].Coders[0].State != "waits" {
 		t.Fatalf("real TeamOrg waiting projection = %+v", m.TeamPage.Org)
