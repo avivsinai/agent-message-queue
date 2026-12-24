@@ -1038,7 +1038,13 @@ extension does. `deliver.busy` still decides for every remote request, and for a
 doorbell when no agent run is active (an idle pi, or a manual `/compact`),
 because that doorbell starts a turn. Both lines are
 custom messages (`role: "custom"`), never user messages, and the bridge writes
-no event for the host's request when one starts.
+no event for the host's request when one starts. The host must therefore end its
+own request when a custom `amq-doorbell` message starts: that turn can follow in
+the same pi run, also after a model error, and its answer belongs to the mail.
+
+One run gets one urgent line: while the first doorbell of the run is still
+queued, a second urgent mail waits until the run ends. This is the same in the
+plain extension.
 
 `registerAmqBridge` returns a handle whose `openDialog` lets the owner answer
 an extension's own prompt from Buzz; see

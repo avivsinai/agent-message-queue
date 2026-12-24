@@ -78,8 +78,9 @@ the default export:
   `sendUserMessage`. The host reports `started` and then exactly one terminal
   outcome for each request it is handed.
 - `busyDoorbell: true`, together with `deliver`, lets AMQ queue its doorbell and
-  its urgent line into a turn that pi already runs, so urgent mail arrives at
-  pi's next tool step. Default: off, and mail waits until the turn ends.
+  its urgent line into a turn that pi already runs, so the first urgent mail of
+  a turn arrives at pi's next tool step. A second urgent mail in the same turn
+  waits until the turn ends. Default: off, and mail waits until the turn ends.
 - `upgrade` is the remedy `amq-remote` shows when the bridge is too old.
 - `seatStatus: true` enables the same running and idle presence reports as
   `AMQ_SEAT_STATUS=1` for the plain extension, in a TUI session only.
