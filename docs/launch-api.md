@@ -345,8 +345,8 @@ one that cannot fulfill the observed identity protocol is refused at Prepare.
 A saved interactive conversation is resumed with only `--conversation <id>`;
 agy 1.5.20 rejects a nonexistent conversation id with no model turn (rather
 than silently selecting a different conversation). After the interactive terminal resumes, AMQ does not observe its reported id or
-change the saved conversation. Exited managed tmux seat recovery is only for Pi
-and Claude Code seats; an exited `agy` seat refuses before respawn with exit `6`
+change the saved conversation. Exited managed tmux seat recovery does not
+include `agy`; an exited `agy` seat refuses before respawn with exit `6`
 and a single-seat `amq launch seat replace` remedy
 ([Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat)).
 The separate `amq-acp host` observes and records a mismatch when it opens agy's
@@ -916,12 +916,16 @@ setting retains new tmux panes after exit. Set it to false for the old close-on-
 in declaration order and focuses the layout as usual when all seats are live
 and no recovery is pending. Closing a pane does not retire its seat; remove
 the seat declaration and use `amq launch seat remove`, or opt out of recovery.
-Only Pi and Claude Code seats recover in place;
+Pi, Claude Code, and (on tmux) embedded Codex seats recover in place;
 other exited adapters refuse recovery with exit `6`. Existing layouts still
 need execution evidence: the new default cannot backfill a never-replaced
-seat. Codex resume proof and agy adoption proof are follow-up work; those
-providers refuse before respawn until then. See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
-For Ghostty with `recover_exited_seats` enabled, an explicit launch resumes a proven-exited Claude Code or Pi seat either in a new split of its original window (when its bound terminal disappeared, updating that one terminal in the binding) or in its existing idle pane (without changing its terminal UUID or binding; a busy or unreadable tty returns `action_required` before key input). Other providers refuse recovery with exit `6` before any split or key input (`ghostty_seat_recovery_unsupported` with a single-seat `amq launch seat replace` command when exited in a present bound terminal). See [Recover an exited Ghostty seat](launch-recovery.md#recover-an-exited-ghostty-seat).
+seat. Codex daemon capture and agy exited-seat recovery stay refused before respawn.
+Embedded Codex proof binds the ready capture, the identity record's home
+(matched to `CODEX_HOME` of the `amq launch` process), working directory,
+live provider, one open rollout, and writer lock as described in
+[Embedded Codex resume proof](launch-recovery.md#embedded-codex-resume-proof).
+See [Recover an exited tmux seat](launch-recovery.md#recover-an-exited-tmux-seat).
+For Ghostty with `recover_exited_seats` enabled, an explicit launch resumes a proven-exited Claude Code or Pi seat either in a new split of its original window (when its bound terminal disappeared, updating that one terminal in the binding) or in its existing idle pane (without changing its terminal UUID or binding; a busy or unreadable tty returns `action_required` before key input). Other providers and Codex execution shapes refuse recovery with exit `6` before any split or key input (`ghostty_seat_recovery_unsupported` with a single-seat `amq launch seat replace` command when exited in a present bound terminal). See [Recover an exited Ghostty seat](launch-recovery.md#recover-an-exited-ghostty-seat).
 For Rex, on a layout created with the setting, an explicit launch replaces each proven-exited Claude Code or Pi seat's pane with a new pane in the same place that resumes its conversation, and reports the new pane. See [Recover an exited Rex seat](launch-recovery.md#recover-an-exited-rex-seat).
 After a Rex server restart, an explicit launch with the setting adopts the restored layout when it is the same tab and panes on the same server (its recorded host id), every seat is Claude Code or Pi with a saved conversation, and every recorded exec is gone; it then replaces each restored pane while it is a login shell at its prompt or its shell has exited. A layout with any other seat stays `foreign_binding`, with evidence naming that seat, and `--rebind` works as before. The idle check does not see a background job started from a restored shell or text typed at its prompt and not entered. See [Recover a Rex layout after a server restart](launch-recovery.md#recover-a-rex-layout-after-a-server-restart).
 

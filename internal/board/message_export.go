@@ -67,8 +67,9 @@ func (s Snapshot) FillModel(ctx context.Context, m *Model, bodies bool) error {
 	defer publicMessageReferences(m)
 	// Each registered view prepares its publication once. The Inbox keeps
 	// its existing evidence verification; Decisions needs this same read.
+	// An old snapshot is not an evidence failure: it stays readable as STALE.
 	for _, view := range boardViews {
-		if view.prepare != nil {
+		if view.prepare != nil && !view.selectionOnly {
 			if err := view.prepare(ctx, s, m, false); err != nil {
 				return err
 			}

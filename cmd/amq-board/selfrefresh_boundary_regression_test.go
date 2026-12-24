@@ -146,6 +146,7 @@ func TestAcceptedConnectionCannotEnterAfterStop(t *testing.T) {
 }
 
 func TestFromStoreRunsAfterFlagsOnlyForLongLivedCommands(t *testing.T) {
+	resetCollectorPercent(t)
 	original := boardRunFromStore
 	t.Cleanup(func() { boardRunFromStore = original })
 	called := 0

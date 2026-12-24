@@ -132,7 +132,17 @@ func writeCodexRolloutCLI(t *testing.T, threadID, cwd string) {
 	}
 }
 
+type codexNotifySeedOptions struct {
+	nonce, conversationID string
+	providerSymlink       bool
+}
+
 func seedCodexNotifyCLI(t *testing.T, providerVersion string) (string, *fsq.DeliveryRoot, string) {
+	t.Helper()
+	return seedCodexNotifyCLIWithOptions(t, providerVersion, codexNotifySeedOptions{})
+}
+
+func seedCodexNotifyCLIWithOptions(t *testing.T, providerVersion string, options codexNotifySeedOptions) (string, *fsq.DeliveryRoot, string) {
 	t.Helper()
 	project := t.TempDir()
 	session := filepath.Join(t.TempDir(), "collab")
@@ -168,17 +178,40 @@ func seedCodexNotifyCLI(t *testing.T, providerVersion string) (string, *fsq.Deli
 	if err := os.WriteFile(provider, []byte("provider"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	nonce := "78787878-7878-4787-8787-787878787878"
+	if options.providerSymlink {
+		target := provider + "-real"
+		if err := os.Rename(provider, target); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, provider); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nonce := options.nonce
+	if nonce == "" {
+		nonce = "78787878-7878-4787-8787-787878787878"
+	}
 	notifyArgv := []string{amq, "__codex-notify", "--root", session, "--handle", "codex"}
 	encoded, err := json.Marshal(notifyArgv)
 	if err != nil {
 		t.Fatal(err)
 	}
+	targetArgv := []string{provider, "-c", "notify=" + string(encoded)}
+	var dynamicArgv []launch.DynamicArg
+	if options.conversationID != "" {
+		targetArgv = []string{provider, "resume", "-c", "notify=" + string(encoded), options.conversationID}
+		dynamicArgv = []launch.DynamicArg{{Index: 4, Kind: launch.DynamicArgConversationID}}
+	}
+	// Production's committed execution environment never carries HOME or
+	// CODEX_HOME for Codex: the adapter admits only a fixed safe set, so the
+	// ticket leaves TargetEnv empty. The provider home comes from the process
+	// environment (see codexRecoveryHome), which the recovery fixtures set.
+	var targetEnv map[string]string
 	ticket, err := launch.NewExecutionTicket(launch.ExecutionTicketRequest{
 		Handle: "codex", LaunchNonce: nonce, Mode: launch.AdapterModeCapture, Provider: launch.CodexProvider,
 		ProviderVersion: providerVersion, Backend: launch.CommandsBackendName, Profile: launch.CommandsProfile().Identity(),
 		ProjectRoot: project, SessionRoot: session, Cwd: cwd, ProviderExecutable: provider, AMQExecutable: amq,
-		TargetArgv: []string{provider, "-c", "notify=" + string(encoded)}, State: launch.ExecutionPending,
+		TargetArgv: targetArgv, DynamicArgv: dynamicArgv, TargetEnv: targetEnv, ConversationID: options.conversationID, State: launch.ExecutionPending,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -202,10 +235,11 @@ func seedCodexNotifyCLI(t *testing.T, providerVersion string) (string, *fsq.Deli
 	if err := lease.Release(); err != nil {
 		t.Fatal(err)
 	}
-	// The test process stands in for __launch-exec: it acknowledges the spawn
+	environment := os.Environ()
+	// The test process stands in for __launch-exec: it records the spawn
 	// and so becomes the provider process the notify receiver runs under.
 	if _, err := launch.PrepareExecution(root, "codex", nonce, launch.ExecutionEnvelope{
-		Cwd: cwd, AMQExecutable: amq, ProviderExecutable: provider, TargetArgv: ticket.TargetArgv, Environment: os.Environ(),
+		Cwd: cwd, AMQExecutable: amq, ProviderExecutable: provider, TargetArgv: ticket.TargetArgv, Environment: environment,
 	}); err != nil {
 		t.Fatal(err)
 	}

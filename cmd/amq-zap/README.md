@@ -450,9 +450,11 @@ lease on the moving queue, coordinate a stop with its owner. If Zap then
 reports unsupported Remote files, keep the family on its host.
 If you see `WRITERS_UNRESOLVED`, check the reported PID and command. A process
 started in the registration second or a service whose identity or lease
-cannot be verified can trigger this check. Wait for it to finish or arrange
+cannot be verified can trigger this check. The check runs until the slot
+closes its gate for its first transfer. Wait for it to finish or arrange
 a safe stop with its owner before repeating the plan. Do not stop a shared
-service without coordinating with its users.
+service without coordinating with its users. A process that has ended and
+only waits for its parent to collect it does not trigger this check.
 
 ### Push a transfer
 
@@ -737,6 +739,24 @@ sent, where `TX` is the push ID. A return checks the portable queue, [worktree s
 [HEAD, branch, index and files](../../internal/zapworktree/zap_identity.go)
 against that evidence. Restore the exact state at the time of the push,
 including any staged and unstaged changes.
+
+A seal made by release 0.294 or earlier does not name tracked `.amqrc` and
+`.amq/launch.json`. The check ignores the working content of only these two
+files, and only when the seal does not name them. The return keeps the
+parked files with the displaced copy.
+
+The sender prints the code and reason of a refused preparation, such as
+`PARKED_DIVERGED`, and shows `[path on the receiver]` instead of a path.
+Only the rest of a folder name after `: ` or `; ` can still show. The output
+of a failed command is left out, and an error without a code arrives as
+`PREPARE_FAILED`. In a pull, the command that you run on the receiver prints
+the full text. A push does not show it on either computer.
+
+If the source refuses a pull for a cause that you can settle on it, the text
+after the code starts with `on the source computer:`. Do what it says there,
+such as sending the handoff named after `HANDOFF_MISSING`, then pull again.
+`[path on the source]` replaces a path, with the same limit, and the output
+of a failed command is left out. Run `amq-zap plan` on the source to see the full text.
 
 If a pull reports `PARKED_DIVERGED`, stop and keep both copies intact.
 Set `tx` to the **failed pull's** ID. Inspect that transaction on both
@@ -1077,7 +1097,7 @@ and a closed gate. Inspect the transaction before taking further action.
 | `WORKTREE_CHANGED` | a file changed while the artifact was written |
 | `DEST_EXISTS` | the destination already holds that worktree path, or the path is a registered worktree |
 | `BRANCH_CONFLICT` | the recorded branch exists at a different commit or is checked out in another destination worktree |
-| `DIGEST_MISMATCH` | manifest digest does not match the bundle or a sidecar byte |
+| `DIGEST_MISMATCH` | manifest digest does not match the bundle or a sidecar byte, or a staged copy differs from what the sender described; in a transfer between hosts, check that both computers run the same `amq-zap` release |
 | `SECRET_MATERIAL` | the bundled history contains a bridge identity or host id file at any depth |
 | `IMPORT_IN_PROGRESS` | another import holds the destination's lock |
 | `NAME_COLLISION` | two selected paths the destination filesystem cannot distinguish (case folding or Unicode) |
@@ -1126,12 +1146,16 @@ The uncompressed v1 tar starts with `manifest.json` and contains one regular `bl
 | Receipts, follow-up and news timers, legacy acknowledgments | Copy settled records. Resume for receipt repair if any receipts are pending. |
 | DLQ new and cur | Copy settled envelopes without moving them. Resolve pending or indeterminate retries with the owning tool. |
 | Roster | Only a plain roster is portable. Use a separate plain-roster slot if local policy or extra fields exist. Keep policy intact. |
-| Pending pull, removal, launch or uncertain wake | Finish the operation or retire wake before pausing. |
+| Pending pull, removal, launch or uncertain wake | Finish the operation, or close the seat, before pausing. |
 | Closed managed-seat records | Leave settled launch tickets, conversations and close records behind. Host-local evidence, indexes and creation locks are opaque regular files; deleted residue and unpublished dotfiles are allowed. Active launch state, unfinished recovery, declared-team reservations or unrecognized non-dot records refuse export. Finish the operation, resolve the team or start the seat again and run `amq launch close`; never delete evidence to permit export. |
 | Closed Pi bridge records | Prove that the bridge and every granted-guard process stopped, then leave published receipts, events, cancels, doorbells, steering, activity and gate state behind without decoding their formats. A request must have a terminal event, including `refused`, `uncertain` or a completed shutdown; no receipt is required. `live:false` with a fresh timestamp is a normal close. Crash evidence remains `live:true` and requires old heartbeat evidence. Unpublished dotfiles and deleted records stay behind only after stopped-process proof. A live process, unfinished request or unknown non-dot record refuses export. Start the seat again, wait until its Pi bridge settles the request, then run `amq launch close`. |
 | Teams, durable board records, chat watches or remote files | Keep the family on its host until the data can be represented. |
 | Bridge or companion work | Credentials and bindings stay local. Settle external work through its companion before stopping it. Unrecognized runtime files block export. |
-| Presence, identity, hook state, notification journal, locks, slot metadata and turn caches | Leave known local records behind. A handle with only local files creates no mailbox in the copy. |
+| Presence, identity, hook state, held-doorbell, compaction and prompt-submit records, notification journal, locks, slot metadata and turn caches | Leave known local records and the unpublished temporary copies of presence and hook files behind. A handle with only local files creates no mailbox in the copy. |
+| Remains of a stopped wake | Leave a self-upgrade attempt, a dialog record, a restart request or a target that was set aside, and a control socket behind when the seat has no `.wake.lock`. With that lock, export refuses. After a crash, `amq doctor --fix-wake-locks` removes the lock of a dead wake; if `.wake.prepared` stays, open the seat again and exit it. A damaged lock that was set aside refuses export, because its wake can still run; the refusal names the command that removes it. |
+| Locks of dispatched work items | Leave the empty lock files in `extensions/dispatch/` behind. A held lock refuses export until the `amq dispatch` command ends. |
+| AMQ Remote state | No command clears `extensions/remote/`. A project with more than the manifest there cannot move yet. |
+| Files of other tools, configuration backups and files made by hand | The refusal names the path. Move the file out of the queue folder and run the command again. |
 | Temporary mail, unknown entries, links, inaccessible or malformed state | Resolve incomplete operations, restore access or obtain codec support. Never remove evidence just to allow export. |
 | Invalid archive, conflicting digest or unexplained stage state | Check the original file and slot status. Use the matching file or digest. Preserve inconsistent state for inspection. |
 
@@ -1157,6 +1181,11 @@ see [Return an environment](#return-an-environment).
   blocks a new transfer even if the source has yet to close its gate.
   Run `recover` to confirm peer cleanup and release any source fence.
   After peer confirmation, the source removes the aborted transfer archive.
+  The destination removes the worktrees it staged for that transaction. If its
+  scope or a repository no longer resolves, the abort still succeeds and
+  those worktrees stay without a notice. `git worktree list` in that
+  repository shows them below `amq-zap-stage-TX`, where `TX` is the aborted
+  transaction. Remove each with `git worktree remove --force --force PATH`.
   After a grant, abort exits 6. Use `status --tx` to inspect the next step.
 - `recover` continues the same source transaction. Before sealing, it checks
   the committed scope and uses the recorded handoff waivers. After sealing,

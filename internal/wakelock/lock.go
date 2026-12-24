@@ -1,5 +1,6 @@
 // Package wakelock reads and validates the wake lock that `amq wake` writes
-// under an agent mailbox. It never writes, removes, or publishes a lock.
+// under an agent mailbox, and recognizes the other files that a wake leaves
+// there. It never writes, removes, or publishes a lock.
 package wakelock
 
 import (

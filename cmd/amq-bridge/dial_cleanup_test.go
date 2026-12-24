@@ -21,7 +21,7 @@ func TestDialChildExitDoesNotLeaveStderrWaitOrDescendant(t *testing.T) {
 	pidPath := filepath.Join(dir, "pid")
 	body := `#!/bin/sh
 sh -c 'echo $$ > "$1"; exec sleep 30' sh "$FAKE_PID" &
-while [ ! -s "$FAKE_PID" ]; do sleep 0.01; done
+n=0; while [ "$n" -lt 2000 ] && [ ! -s "$FAKE_PID" ]; do sleep 0.01; n=$((n+1)); done
 exit 0
 `
 	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {

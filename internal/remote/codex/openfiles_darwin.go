@@ -4,13 +4,20 @@ package codex
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"runtime"
 	"unsafe"
 
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/writerlock"
 	"golang.org/x/sys/unix"
 )
+
+func holderLockHeld(path string, _ launch.HolderIdentity) (bool, error) {
+	return writerlock.Held(context.Background(), path)
+}
 
 // proc_info(2) as libproc's proc_pidinfo and proc_pidfdinfo call it.
 const (

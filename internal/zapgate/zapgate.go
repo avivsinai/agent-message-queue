@@ -53,7 +53,7 @@ type BindingCopiedError struct {
 }
 
 func (e *BindingCopiedError) Error() string {
-	return fmt.Sprintf("BINDING_COPIED: %s is a copy of a registered slot; delete %s/meta/zap-binding to use it unregistered", e.Root, e.Root)
+	return fmt.Sprintf("BINDING_COPIED: %s is a copy of a registered slot; to use it unregistered, delete the binding file %s/meta/zap-binding", e.Root, e.Root)
 }
 
 // Marker is the host-local binding record under meta/zap-binding.

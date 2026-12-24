@@ -50,6 +50,22 @@ func machineHistoryForModel(m Model, window string) MachineHistory {
 	return view
 }
 
+// HistoryFacts returns only the parts of a projection that attribute and date
+// the saved machine history. A reader whose message evidence failed can serve
+// them, because no request, card or message text comes with them. The result
+// names no publication, so every face marks it stale and claims no health.
+func HistoryFacts(m Model) Model {
+	out := Model{
+		Config: m.Config, GeneratedAt: m.GeneratedAt, Version: m.Version,
+		Dir: m.Dir, Project: m.Project,
+		Roster: m.Roster, Stations: m.Stations, Conversations: m.Conversations,
+		Usage: m.Usage, UsageState: m.UsageState,
+		labelKey: m.labelKey, usageMeasuredAt: m.usageMeasuredAt,
+	}
+	MarkStale(&out)
+	return out
+}
+
 // WithMachineHistorySnapshot attaches a locally published history view.
 // The snapshot is immutable after attachment, and always stays out of the
 // serialized project model. Only the safe projection is serialized.
@@ -111,6 +127,8 @@ func WithMachineHistoryStatus(m Model, enabled, failed bool) Model {
 	m.MachineHistoryData = nil
 	history := emptyMachineHistory(machineHistoryWindow(m))
 	if enabled {
+		// A later publication-status failure does not make a missing view exist.
+		history.unsaved = !failed || (m.MachineHistory != nil && m.MachineHistory.unsaved)
 		history.Enabled, history.State, history.Pass.State = true, "reading", "reading"
 		if failed {
 			history.State, history.Pass.State = "failed", "failed"

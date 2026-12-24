@@ -1,6 +1,7 @@
 // Package zapprocess finds AMQ commands that could have started writing
-// before a slot was registered. Plan checks them before the slot's first
-// fence; process listing never changes process or queue state.
+// before a slot was registered. Plan, push and the source of a pull check them
+// before the slot's first fence; process listing never changes process or
+// queue state.
 package zapprocess
 
 import (
@@ -30,7 +31,7 @@ func (e *WritersUnresolvedError) Error() string {
 	if subcommand == "" {
 		subcommand = "unknown"
 	}
-	return fmt.Sprintf("WRITERS_UNRESOLVED: pid %d (%s %s) started before slot registration; let it finish or stop it, then rerun plan", e.PID, e.Executable, subcommand)
+	return fmt.Sprintf("WRITERS_UNRESOLVED: pid %d (%s %s) started before slot registration; let it finish or stop it, then try again", e.PID, e.Executable, subcommand)
 }
 
 // CheckWriters refuses when another AMQ-family process could predate created.

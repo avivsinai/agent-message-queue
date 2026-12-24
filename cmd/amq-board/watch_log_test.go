@@ -12,6 +12,7 @@ import (
 // The service review found that a restart loop wrote its earliest route
 // error outside rotation, especially after the project's store was rerouted.
 func TestWatchStartupFailureRotatesInheritedLog(t *testing.T) {
+	resetCollectorPercent(t)
 	dir := t.TempDir()
 	t.Chdir(dir)
 	t.Setenv("PATH", dir)

@@ -19,6 +19,12 @@ func TestPrepareCoopWakeLockLiveRawAttachedIsRefusedWithoutMutation(t *testing.T
 func TestPrepareCoopWakeLockUnverifiedNeverSignals(t *testing.T) {
 	root := secureTempDirForTest(t)
 	lockPath := writeUnverifiedCoopWakeLock(t, root)
+	// Regression from agent-message-queue-xj5e: the foreign lock's PID belongs
+	// to another machine. A local non-wake process reusing that number must not
+	// block consent-based exact removal of the foreign generic lock.
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+		return wakeProcessInfo{PID: pid, Running: true, Executable: "go", Args: []string{"go", "test"}}
+	})
 	stubSignalWakeProcess(t, func(int, os.Signal) error {
 		t.Fatal("unverified wake must never be signaled")
 		return nil

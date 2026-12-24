@@ -12,6 +12,55 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
+// Review of busyDoorbell: a host application that embeds pi runs under its own
+// name, so its wake has harness "other" and never asked for the urgent line
+// that the live bridge advertised.
+func TestWakePiBridgeUrgentSteerFollowsTheLiveBridgeNotTheHarnessName(t *testing.T) {
+	h := newWakePiBridgeHarness(t)
+	h.cfg.harness = harness.Other
+	h.cfg.cohortIDs = []string{"u-1"}
+	h.cfg.cohortUrgentIDs = []string{"u-1"}
+	h.cfg.piBridgeLivenessRead = nil // read real bridge.liveness from disk
+	h.capableBridge()
+	h.bridgeDecision = "claimed"
+	writePiBridgeLivenessFile(t, h.root, h.cfg.me, 4242, "gen-1", 13, true, h.now)
+	h.deliverPending()
+	h.presentViaBridge()
+	h.advance(wakeDoorbellRetryBase) // the steer goes with the next attempt
+
+	requests := h.publishedRequests()
+	if len(requests) != 1 {
+		t.Fatalf("doorbell requests = %v, want one", requests)
+	}
+	path := filepath.Join(h.root, "agents", h.cfg.me, "extensions", "pi-bridge", "bridge.liveness")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Fatal(err)
+	}
+	record["urgent_steer"] = 10
+	record["queued_doorbell"] = map[string]any{
+		"attempt": strings.TrimSuffix(requests[0], ".json"), "enqueued_at": h.now.UTC().Format(time.RFC3339Nano),
+	}
+	if data, err = json.Marshal(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, h.now, h.now); err != nil {
+		t.Fatal(err)
+	}
+	h.deliver()
+	request := filepath.Join(wakePiBridgeUrgentSteerDir(h.root, h.cfg.me, "gen-1"), wakePiBridgeUrgentCohort([]string{"u-1"})+".json")
+	if _, err := os.Stat(request); err != nil {
+		t.Fatalf("the wake did not ask an advertising bridge for the urgent line: %v", err)
+	}
+}
+
 // Urgent headers are selected from a real inbox. A queued claimed doorbell
 // permits one request; its persistent result is the uncertainty fence.
 func TestWakePiBridgeUrgentSteerFromRealHeaders(t *testing.T) {
@@ -43,6 +92,7 @@ func TestWakePiBridgeUrgentSteerFromRealHeaders(t *testing.T) {
 	h.capableBridge()
 	h.live.State = piBridgeLivenessLive
 	h.live.BridgeRevision = 10
+	h.live.UrgentSteer = 10
 	h.bridgeDecision = "claimed"
 	h.deliverPending()
 	// Regression from jxiy live acceptance: presentation spends the

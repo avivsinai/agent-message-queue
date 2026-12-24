@@ -4,11 +4,14 @@
 // settings file, as amq doctor and amq-remote doctor read and install it.
 package dialogguard
 
-import "github.com/avivsinai/agent-message-queue/internal/semver"
+import (
+	"github.com/avivsinai/agent-message-queue/internal/semver"
+	"github.com/avivsinai/agent-message-queue/internal/wakelock"
+)
 
 const (
 	// FileName is the dialog marker in <root>/agents/<me>/.
-	FileName = ".wake.dialog"
+	FileName = wakelock.DialogFileName
 	// HookMarker starts every hook command the installer writes; uninstall
 	// and doctor find AMQ's entries by it.
 	HookMarker = "AMQ_DIALOG_HOOK=1 "
