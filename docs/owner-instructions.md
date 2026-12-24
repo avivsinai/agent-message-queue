@@ -166,8 +166,9 @@ end before the hook has read the seat's settings, it cannot know that capture
 is enabled and gives no line.
 
 `amq coop exec` starts agy also when it cannot write its launch record in
-`~/.amq`; it then prints a warning. Without that record AMQ saves nothing and
-gives a reason for each prompt until you start agy again in the seat.
+`~/.amq`; it then prints a warning. Without that record AMQ saves nothing until
+you start agy again in the seat. It gives a reason for each prompt when the
+seat's live wake belongs to this agy, and no line in a launch without a wake.
 
 Another `amq coop exec` launch of the same handle replaces the seat's current
 agy process, also when that launch has already ended. The first process then
