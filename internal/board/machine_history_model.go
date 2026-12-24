@@ -111,6 +111,8 @@ func WithMachineHistoryStatus(m Model, enabled, failed bool) Model {
 	m.MachineHistoryData = nil
 	history := emptyMachineHistory(machineHistoryWindow(m))
 	if enabled {
+		// A later publication-status failure does not make a missing view exist.
+		history.unsaved = !failed || (m.MachineHistory != nil && m.MachineHistory.unsaved)
 		history.Enabled, history.State, history.Pass.State = true, "reading", "reading"
 		if failed {
 			history.State, history.Pass.State = "failed", "failed"

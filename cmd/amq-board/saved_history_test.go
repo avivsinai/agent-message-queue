@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/testenv"
@@ -22,13 +23,22 @@ import (
 // history on disk and the JSON outputs left machine_history out.
 func TestOneShotCostReadsSavedMachineHistory(t *testing.T) {
 	exe := buildAnswerCLI(t)
+	userHome, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", userHome)
+	t.Setenv("USERPROFILE", userHome)
+	home, err := amqhome.EnsureDir()
+	if err != nil {
+		t.Fatal(err)
+	}
 	fixture := newAnswerFixtureMode(t, exe, "", false, true, "")
 	testenv.ClearSessionRouting()
 	t.Setenv("AMQ_NO_UPDATE_CHECK", "1")
 	t.Setenv("AM_ME", thread.HumanHandle)
 	t.Setenv("PATH", filepath.Dir(exe)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Chdir(fixture.projectDir)
-	home := filepath.Join(os.Getenv("HOME"), ".amq")
 	read := func(args ...string) string {
 		t.Helper()
 		before := modelCostTree(t, home)
@@ -57,6 +67,12 @@ func TestOneShotCostReadsSavedMachineHistory(t *testing.T) {
 	}
 	store := history.(edge.HistoryViewPersistence)
 	now := time.Now().UTC()
+	if err := store.SaveJournal(edge.Journal{HistoryPublish: &edge.HistoryPublishAttempt{At: now.Add(-3 * boardusage.HistoryPublishInterval)}}); err != nil {
+		t.Fatal(err)
+	}
+	if text := read("--view", "cost"); !strings.Contains(text, "stale; no history is saved yet, amq-board sync --watch collects it") || !strings.Contains(text, "publication overdue") {
+		t.Fatalf("cost view with an old attempt and no saved view:\n%s", text)
+	}
 	cost := 6.2
 	data, err := boardusage.EncodeHistoryView(boardusage.HistoryViewSnapshot{Schema: boardusage.HistoryViewSchema, SourceTime: now, ErrorCodes: []string{},
 		Merge: boardusage.HistoryMerge{Stats: boardusage.HistoryMergeStats{Revision: 1, Rows: 1}, Buckets: []boardusage.HistoryBucket{{
