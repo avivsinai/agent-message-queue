@@ -165,8 +165,9 @@ complete `--external` list (with `--fleet`, in the `external` list of the fleet
 file). That list replaces the declared one.
 An agent that registers while setup runs stays. For a roster change that setup
 cannot merge, for example to `send_peers`, it exits `6` without writes. Run the
-same command again with `--preview` in place of `-y` or `--apply` to see which
-agents it would remove now.
+same command again with `--preview` in place of `-y` or `--apply <digest>` to
+see which agents it would remove now. If the roster file is not valid JSON or
+has an invalid agent name, correct the file first; `--preview` fails until then.
 
 `--agents` takes adapter names (`claude,codex`) or `handle=adapter` pairs
 (`reviewer=claude,codex`). The handle names the agent and its mailbox; the

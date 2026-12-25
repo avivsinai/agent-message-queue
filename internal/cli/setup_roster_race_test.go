@@ -25,6 +25,7 @@ func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 		atProbe bool
 		change  func(t *testing.T, root string)
 		refusal []string
+		absent  string
 	}{
 		{name: "a registered agent stays", change: func(t *testing.T, root string) {
 			if _, err := config.EnsureAgent(root, "remote"); err != nil {
@@ -39,7 +40,7 @@ func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 		// Review finding on #2949 (agent-message-queue-wehx): the advice named
 		// --external and only the new agent. That flag replaces the declared list,
 		// so a user who followed the advice lost the agents declared before.
-		{name: "changed send_peers is refused before any write", refusal: []string{"send_peers", "run the same command again with --preview in place of -y or --apply, or interactively", "in the complete --external list (with --fleet: in the external list of the fleet file)"}, change: func(t *testing.T, root string) {
+		{name: "changed send_peers is refused before any write", refusal: []string{"send_peers", "run the same command again with --preview in place of -y or --apply <digest>, or interactively", "in the complete --external list (with --fleet: in the external list of the fleet file)"}, change: func(t *testing.T, root string) {
 			if _, err := config.EnsureAgent(root, "remote"); err != nil {
 				t.Error(err)
 			}
@@ -60,9 +61,15 @@ func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 				t.Error(err)
 			}
 		}},
-		// Review finding (agent-message-queue-wehx): the refusal did not say that
-		// the next setup fails until the user corrects the name.
-		{name: "an invalid agent must be corrected first", refusal: []string{"invalid agent, which you must correct in the file first"}, change: func(t *testing.T, root string) {
+		// Review findings (agent-message-queue-wehx): the refusal did not say that
+		// the next setup fails until the user corrects the file, and then it still
+		// advised --preview, which fails too.
+		{name: "invalid JSON must be corrected first", refusal: []string{"not valid JSON; nothing was written; correct the file first"}, absent: "--preview", change: func(t *testing.T, root string) {
+			if err := os.WriteFile(filepath.Join(root, "meta", "config.json"), []byte("{"), 0o600); err != nil {
+				t.Error(err)
+			}
+		}},
+		{name: "an invalid agent must be corrected first", refusal: []string{"invalid agent: ", "nothing was written; correct the file first"}, absent: "--preview", change: func(t *testing.T, root string) {
 			if err := os.WriteFile(filepath.Join(root, "meta", "config.json"), []byte(`{"version":1,"agents":["claude","BAD X"]}`), 0o600); err != nil {
 				t.Error(err)
 			}
@@ -103,6 +110,9 @@ func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 					if !strings.Contains(err.Error(), word) {
 						t.Fatalf("setup error = %v, want it to name %s", err, word)
 					}
+				}
+				if tc.absent != "" && strings.Contains(err.Error(), tc.absent) {
+					t.Fatalf("setup error = %v, want it without %s", err, tc.absent)
 				}
 				if setupTreeDigest(t, project) != before {
 					t.Fatal("refused setup changed the project")

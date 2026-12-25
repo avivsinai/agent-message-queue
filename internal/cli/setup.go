@@ -1617,10 +1617,17 @@ func setupRosterAtCommit(state setupState, current []byte, exists bool) (union, 
 	}
 	declared := projectRosterHandles(state.projectConfig)
 	var added []string
+	changed := func(reason, next string) error {
+		return ActionRequiredError("%s changed while setup ran: %s; nothing was written; %s",
+			filepath.Join(state.queueRoot, "meta", "config.json"), reason, next)
+	}
 	refuse := func(reason string) error {
 		// --preview takes no typed answers and refuses -y and --apply.
-		return ActionRequiredError("%s changed while setup ran: %s; nothing was written; run the same command again with --preview in place of -y or --apply, or interactively and read the preview before you confirm; the preview names each agent that setup would remove; to keep one, declare it, for example in the complete --external list (with --fleet: in the external list of the fleet file), because that list replaces the declared one",
-			filepath.Join(state.queueRoot, "meta", "config.json"), reason)
+		return changed(reason, "run the same command again with --preview in place of -y or --apply <digest>, or interactively and read the preview before you confirm; the preview names each agent that setup would remove; to keep one, declare it, for example in the complete --external list (with --fleet: in the external list of the fleet file), because that list replaces the declared one")
+	}
+	// Setup reads no roster that it cannot parse, so --preview fails too.
+	refuseUnreadable := func(reason string) error {
+		return changed(reason, "correct the file first, because setup and its preview fail until then")
 	}
 	if !exists {
 		return nil, nil, refuse("the file was removed")
@@ -1641,11 +1648,11 @@ func setupRosterAtCommit(state setupState, current []byte, exists bool) (union, 
 		}
 	}
 	if err := json.Unmarshal(current, &now); err != nil {
-		return nil, nil, refuse("the file is not valid JSON, which you must correct first")
+		return nil, nil, refuseUnreadable("the file is not valid JSON")
 	}
 	for _, handle := range now.Agents {
 		if err := fsq.ValidateHandle(handle); err != nil {
-			return nil, nil, refuse(fmt.Sprintf("invalid agent, which you must correct in the file first: %v", err))
+			return nil, nil, refuseUnreadable(fmt.Sprintf("invalid agent: %v", err))
 		}
 		if !slices.Contains(before.Agents, handle) && !slices.Contains(declared, handle) && !slices.Contains(added, handle) {
 			added = append(added, handle)
