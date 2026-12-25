@@ -1,0 +1,159 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/config"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+)
+
+// Review finding on #2938 (agent-message-queue-2mpd): setup wrote the roster
+// that it read before its question, so an agent that registered while the
+// question was open was gone after the answer. Review finding on the first fix:
+// setup read the roster after the harness probes and the first questions, so an
+// agent that registered during those was still gone.
+func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		atProbe bool
+		change  func(t *testing.T, root string)
+		refusal []string
+	}{
+		{name: "a registered agent stays", change: func(t *testing.T, root string) {
+			if _, err := config.EnsureAgent(root, "remote"); err != nil {
+				t.Error(err)
+			}
+		}},
+		{name: "an agent registered before the first question stays", atProbe: true, change: func(t *testing.T, root string) {
+			if _, err := config.EnsureAgent(root, "remote"); err != nil {
+				t.Error(err)
+			}
+		}},
+		{name: "changed send_peers is refused before any write", refusal: []string{"send_peers", "--external", "remote"}, change: func(t *testing.T, root string) {
+			if _, err := config.EnsureAgent(root, "remote"); err != nil {
+				t.Error(err)
+			}
+			path := filepath.Join(root, "meta", "config.json")
+			var fields map[string]any
+			data, err := os.ReadFile(path)
+			if err == nil {
+				err = json.Unmarshal(data, &fields)
+			}
+			if err == nil {
+				fields["send_peers"] = map[string][]string{"codex": {"claude"}}
+				data, err = json.Marshal(fields)
+			}
+			if err == nil {
+				err = os.WriteFile(path, data, 0o600)
+			}
+			if err != nil {
+				t.Error(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := setupProjectFixture(t, "claude", "codex")
+			if _, err := captureEnvStdout(t, func() error {
+				return runSetup([]string{"-y", "--agents", "claude", "--default-session", "work", "--launcher-preference", "commands"})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			root := filepath.Join(project, defaultCoopRoot)
+			var before [32]byte
+			if tc.atProbe {
+				adapters := setupHarnessAdapters()
+				adapters[0] = setupProbeAdapter{setupFixtureAdapter{name: "claude"}, func() { tc.change(t, root) }}
+				setupHarnessAdapters = func() []launch.HarnessAdapter { return adapters }
+			}
+			err := runSetupAnswering(t, "claude,codex\nwork\ncommands\n", func() {
+				if !tc.atProbe {
+					tc.change(t, root)
+				}
+				before = setupTreeDigest(t, project)
+			})
+			if tc.refusal != nil {
+				if GetExitCode(err) != ExitActionRequired {
+					t.Fatalf("setup error = %v, want a refusal", err)
+				}
+				for _, word := range tc.refusal {
+					if !strings.Contains(err.Error(), word) {
+						t.Fatalf("setup error = %v, want it to name %s", err, word)
+					}
+				}
+				if setupTreeDigest(t, project) != before {
+					t.Fatal("refused setup changed the project")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := config.LoadConfig(filepath.Join(root, "meta", "config.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"claude", "codex", "remote"}; !slices.Equal(cfg.Agents, want) {
+				t.Fatalf("agents = %v, want %v", cfg.Agents, want)
+			}
+		})
+	}
+}
+
+// setupProbeAdapter calls probed when setup asks the harness for its version.
+type setupProbeAdapter struct {
+	setupFixtureAdapter
+	probed func()
+}
+
+func (a setupProbeAdapter) Capabilities(ctx context.Context) launch.AdapterCapabilities {
+	a.probed()
+	return a.setupFixtureAdapter.Capabilities(ctx)
+}
+
+// runSetupAnswering runs interactive setup with input, calls atPrompt while
+// the last question is open, and then confirms.
+func runSetupAnswering(t *testing.T, input string, atPrompt func()) error {
+	t.Helper()
+	stdin, answers, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	screen, stdout, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStdin, oldStdout := os.Stdin, os.Stdout
+	os.Stdin, os.Stdout = stdin, stdout
+	setupIsTerminal = func() bool { return true }
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		defer func() { _ = answers.Close() }()
+		_, _ = answers.WriteString(input)
+		reader, seen := bufio.NewReader(screen), ""
+		for {
+			char, err := reader.ReadByte()
+			if err != nil {
+				return
+			}
+			if seen += string(char); strings.HasSuffix(seen, "Create this setup? [Y/n]: ") {
+				atPrompt()
+				_, _ = answers.WriteString("y\n")
+			}
+		}
+	}()
+	runErr := runSetup(nil)
+	os.Stdin, os.Stdout = oldStdin, oldStdout
+	_ = stdout.Close()
+	<-watched
+	_ = screen.Close()
+	_ = stdin.Close()
+	return runErr
+}
