@@ -64,7 +64,12 @@
     var button = form.querySelector("button");
     var status = form.querySelector('[role="status"]');
     if (button.disabled) { return; }
-    if (!window.amqPage.fresh()) { status.textContent = "Update the board before changing standing orders."; return; }
+    // The page has no update control, and its automatic update waits while
+    // a form has words. A reload clears typed words, so say to copy them.
+    if (!window.amqPage.fresh()) {
+      status.textContent = "Reload the page before changing standing orders." + (form.elements.text ? " Copy your words first: a reload clears them." : "");
+      return;
+    }
     var add = form.hasAttribute("data-add-order");
     var change = form.hasAttribute("data-change-order");
     var payload = add ? {action: "add-order", text: form.elements.text.value} : change ?

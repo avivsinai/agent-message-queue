@@ -221,7 +221,7 @@
     }
     async function changeAway(button) {
       if (button.disabled) { return; }
-      if (!page.fresh()) { awayResult("Update the board before changing the away period.", true); return; }
+      if (!page.fresh()) { awayResult("Reload the page before changing the away period.", true); return; }
       var starting = button.hasAttribute("data-away-start");
       var payload = {action: starting ? "away.start" : "away.return"};
       if (starting) {
