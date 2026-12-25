@@ -69,8 +69,6 @@ func drainInboxItemsPinned(
 	return items, joinOutcomeErr(err, repairErr)
 }
 
-// joinOutcomeErr adds a later failure without wrapping a lone primary error,
-// so callers that classify the primary error still see it unchanged.
 // auditInboxBatch reports a batch whose root moved into a session archive; a
 // pinned batch root does not check its path. Other root changes pass.
 func auditInboxBatch(root *fsq.DeliveryRoot, items []inboxItem, err error) error {
@@ -85,6 +83,8 @@ func auditInboxBatch(root *fsq.DeliveryRoot, items []inboxItem, err error) error
 	return err
 }
 
+// joinOutcomeErr adds a later failure without wrapping a lone primary error,
+// so callers that classify the primary error still see it unchanged.
 func joinOutcomeErr(primary, later error) error {
 	if later == nil {
 		return primary
