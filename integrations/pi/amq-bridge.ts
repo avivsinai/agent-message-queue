@@ -1052,7 +1052,10 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		});
 		return { trusted: "undecided" };
 	});
-	pi.on("ui_prompt_start", (event) => {
+	pi.on("ui_prompt_start", (event, ctx) => {
+		// Another extension's slow handler can delay this event until its chat has
+		// ended; the marker and the dialog then belong to the next chat.
+		if (chatEnded(ctx)) return;
 		if (++openPrompts !== 1) return;
 		const ev = event as { title?: string; prompt_id?: unknown };
 		outerPrompt = { kind: event.kind, title: ev.title ?? "", promptId: validPromptId(ev.prompt_id) };

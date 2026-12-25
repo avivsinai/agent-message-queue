@@ -1300,6 +1300,27 @@ test("a prompt end reported after its chat ended keeps the next chat's hold", as
 	}
 });
 
+// The same review: when pi reported the start of that prompt late too, it
+// replaced the hold of the next chat's trust prompt, and the end removed it.
+test("a prompt reported only after its chat ended keeps the next chat's hold", async () => {
+	const h = harness();
+	const marker = path.join(h.dir, "..", "..", ".wake.dialog");
+	await h.start();
+	await h.emit("session_shutdown", { reason: "new" });
+	const chat = closeChat(h.ctx);
+	try {
+		const next = JSON.stringify({ schema: 1, event: "project_trust", harness: "pi", kind: "select" });
+		fs.writeFileSync(marker, next);
+		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "confirm" });
+		assert.equal(fs.readFileSync(marker, "utf8"), next);
+		await h.emit("ui_prompt_end", { reason: "ui_prompt", kind: "confirm" });
+		assert.equal(fs.readFileSync(marker, "utf8"), next);
+	} finally {
+		chat.reopen();
+		await h.done();
+	}
+});
+
 // Review of the late callbacks: the start token was read after a conditional
 // shutdown had stopped the bridge, and the record said live again.
 test("a start token read after a conditional shutdown leaves the mailbox offline", async () => {
