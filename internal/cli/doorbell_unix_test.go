@@ -321,7 +321,8 @@ func TestManagedSeatProcessGone(t *testing.T) {
 			if tc.currentCoopExec {
 				markerHolder := self
 				if tc.unverifiedCoopExec {
-					markerHolder.BootID = "incomparable-boot-id"
+					// A seat started in a container: another pid namespace and another pid.
+					markerHolder = launch.HolderIdentity{PID: 42, ProcessStart: self.ProcessStart, BootID: self.BootID, PIDNamespace: "4026532301"}
 				}
 				markerRoot := ticket.SessionRoot
 				markerRootID := ticket.SessionIdentity
