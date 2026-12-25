@@ -115,7 +115,11 @@ type Snapshot struct {
 	PublishedAt       time.Time                    `json:"published_at"`
 	AwayPeriods       []AwayPeriod                 `json:"away_periods,omitempty"`
 	Input             Input                        `json:"input"`
-	Usage             *UsageView                   `json:"usage,omitempty"`
+	// ProcessGoneSince is when this board first observed each seat's current
+	// continuous process_gone report, keyed "session/handle". It outlives a
+	// read that did not see the seat; RosterEntry.ProcessGoneAt publishes it.
+	ProcessGoneSince map[string]time.Time `json:"process_gone_since,omitempty"`
+	Usage            *UsageView           `json:"usage,omitempty"`
 	// ModelObservations are internal native evidence. The public Model copies
 	// UsageView, not this snapshot; these observations must not ride that view.
 	ModelObservations []usage.ModelObservation `json:"model_observations,omitzero"`
@@ -1912,7 +1916,7 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 			}
 			roster := slices.Clone(a.Input.Results[i].Result.Roster)
 			observedAt := a.Input.Results[i].Result.ObservedAt
-			retainProcessGoneObservation(previousRoster, roster, observedAt)
+			state.ProcessGoneSince = retainProcessGoneObservation(state.ProcessGoneSince, roster, a.Input.Results[i].Result.ReadFailed, observedAt)
 			if retainDialogs {
 				retainDialogIncidents(previousRoster, mergedUsage, roster, delivered, observedAt)
 			}

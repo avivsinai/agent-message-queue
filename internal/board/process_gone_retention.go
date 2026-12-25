@@ -1,28 +1,40 @@
 package board
 
-import "time"
+import (
+	"maps"
+	"time"
+)
 
 // retainProcessGoneObservation dates each continuous process_gone report at
-// its first board reading. Exact seat identity prevents one session's evidence
-// from moving to another. A cleared report starts a new observation next time.
-func retainProcessGoneObservation(previous, next []RosterEntry, observedAt time.Time) {
-	old := make(map[string]RosterEntry, len(previous))
-	for _, seat := range previous {
-		old[seat.Session+"\x00"+seat.Handle] = seat
+// its first board reading and returns the dates to keep, by exact seat, so
+// one session's evidence never moves to another. Only a doctor reading of the
+// seat without process_gone ends a report. A seat that doctor did not read,
+// or that a failed read left out, keeps its date.
+func retainProcessGoneObservation(since map[string]time.Time, next []RosterEntry, readFailed bool, observedAt time.Time) map[string]time.Time {
+	kept := make(map[string]time.Time, len(since))
+	if readFailed {
+		maps.Copy(kept, since)
 	}
 	for i := range next {
 		seat := &next[i]
-		if seat.Doorbell == nil || !seat.Doorbell.ProcessGone {
-			seat.ProcessGoneAt = time.Time{}
-			continue
+		key := seat.Session + "/" + seat.Handle
+		switch {
+		case seat.Doorbell != nil && seat.Doorbell.ProcessGone:
+			at, ok := since[key]
+			if !ok {
+				at = observedAt
+			}
+			seat.ProcessGoneAt, kept[key] = at, at
+		case seat.Counted || seat.CountError != "":
+			// Only a doctor row has a count or a count error.
+			delete(kept, key)
+		default:
+			if at, ok := since[key]; ok {
+				kept[key] = at
+			}
 		}
-		prior, ok := old[seat.Session+"\x00"+seat.Handle]
-		if ok && prior.Doorbell != nil && prior.Doorbell.ProcessGone && !prior.ProcessGoneAt.IsZero() {
-			seat.ProcessGoneAt = prior.ProcessGoneAt
-			continue
-		}
-		seat.ProcessGoneAt = observedAt
 	}
+	return kept
 }
 
 // processGoneRebutted reports activity that proves a process started after the
