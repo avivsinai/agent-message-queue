@@ -238,6 +238,9 @@ func (s *scan) owed(k kind, rel string) (string, error) {
 		}
 		// An answer to the mailbox of AMQ Remote itself has no reader. Older
 		// versions recorded such answers, and no version delivers them now.
+		// The rule also accepts an answer for a caller in another session or
+		// project whose handle is equal to the handle of the endpoint, because
+		// the row does not name the project.
 		if r.To != "" && r.To == strings.Split(rel, "/")[1] {
 			return "", nil
 		}

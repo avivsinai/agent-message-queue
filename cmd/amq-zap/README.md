@@ -520,9 +520,13 @@ amq cleanup --root "$queue" --history-older-than DURATION --yes
    the `thread` field is THREAD. Settle each one, because cleanup keeps the mail
    of an open request. `amq thread settle` looks back 14 days only. If it says
    that there is nothing to settle for a thread in the list, close that request
-   with its message ID, the field `opener.id`: `amq reply --me remote --root "$queue" --id ID
-   --kind answer --labels done --body closed`. If the list is empty, go on with
-   the cleanup.
+   with its message ID, the field `opener.id`:
+
+   ```sh
+   amq reply --me remote --root "$queue" --id ID --kind answer --labels done --body closed
+   ```
+
+   If the list is empty, go on with the cleanup.
 3. The cleanup deletes the history older than DURATION in **all** mailboxes of
    this queue, not only these answers: read mail, sent copies, receipts and
    received pictures. Unread mail and the mail of open requests stay.
