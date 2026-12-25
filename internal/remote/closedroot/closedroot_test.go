@@ -203,8 +203,13 @@ func TestOpenRemoteStateStopsAMove(t *testing.T) {
 			put(t, root, "extensions/remote/mailbox/mail/"+mailRef+".json", `{"message_id":"m1"}`, 0o600)
 		}, "extensions/remote/mailbox/mail/" + mailRef + ".json", []string{"was not collected", up}},
 		{"owed reply", func(t *testing.T, root string) {
-			put(t, root, "agents/builder/extensions/remote/replies/m1.json", `{"sent":false}`, 0o600)
-		}, "agents/builder/extensions/remote/replies/m1.json", []string{"was not delivered", up}},
+			put(t, root, "agents/remote/extensions/remote/replies/m1.json", `{"sent":false}`, 0o600)
+		}, "agents/remote/extensions/remote/replies/m1.json", []string{"was not delivered", up}},
+		// Review of PR #2959: without the handle, the printed command serves
+		// another mailbox and the answer stays unsent.
+		{"owed reply of another handle", func(t *testing.T, root string) {
+			put(t, root, "agents/bot/extensions/remote/replies/m1.json", `{"sent":false}`, 0o600)
+		}, "agents/bot/extensions/remote/replies/m1.json", []string{"run amq-remote up --me bot --root '"}},
 		{"reply of another format", func(t *testing.T, root string) {
 			put(t, root, "agents/builder/extensions/remote/replies/m1.json", `{}`, 0o600)
 		}, "agents/builder/extensions/remote/replies/m1.json", []string{"cannot be read", "repair this file"}},
