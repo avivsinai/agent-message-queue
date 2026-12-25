@@ -175,6 +175,27 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 	return out
 }
 
+// pageTeamOrg is a copy of the chart for the page. A team seat with no
+// declared role gets the questions and reviews it asked: the team
+// conversation, which the JSON and text charts read, counts only declared
+// roles, but the page counts every seat that waits, as the Inbox does.
+func pageTeamOrg(m Model) *TeamOrgPage {
+	if m.TeamPage.Org == nil {
+		return nil
+	}
+	org := *m.TeamPage.Org
+	org.Teams = slices.Clone(org.Teams)
+	links := teamOrgInboxLinks(m)
+	for i := range org.Teams {
+		others := slices.Clone(org.Teams[i].Others)
+		for j, node := range others {
+			others[j].setAsks(seatAsks(m.TeamPage.ownerWaiting, node.Session, node.Handle), seatAsks(m.TeamPage.ownerReviews, node.Session, node.Handle), links)
+		}
+		org.Teams[i].Others = others
+	}
+	return &org
+}
+
 // teamOrgInboxLinks is the Inbox link of each Inbox card: the card when it
 // is among the rendered first viewLimit, else the Inbox view. It is nil when
 // the page has no Inbox.

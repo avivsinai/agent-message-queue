@@ -413,3 +413,38 @@ func TestTeamListCountsQuestionsFromSeatsOnNoTeam(t *testing.T) {
 		})
 	}
 }
+
+// Review finding: a team seat with no declared role that asked the owner
+// something was not counted on Teams. The team conversation keeps the asks
+// of declared roles only, so the chart showed the seat without its question
+// and the summary did not count it, while the Inbox did.
+func TestTeamsCountsQuestionsFromTeamSeatsWithNoRole(t *testing.T) {
+	asked := requestNow.Add(-time.Minute)
+	m := noTeamAsksModel(t, time.Minute,
+		[]RosterEntry{{Session: "alpha", Handle: "alpha-helper", ValidHandle: true, Counted: true, LastSentAt: asked}},
+		requestMessage("alpha-question", format.KindQuestion, "p2p/alpha-helper__user", "alpha-helper", []string{reservedHuman}, "alpha", asked))
+	others := m.TeamPage.Org.Teams[0].Others
+	if len(others) != 1 || others[0].Handle != "alpha-helper" || len(others[0].Questions()) != 0 {
+		t.Fatalf("fixture: alpha's seats with no role = %+v, want alpha-helper with no question in the model's chart", others)
+	}
+	team := teamsHTML(t, m)
+	if !strings.Contains(team, `data-team-org-summary>2 agents in 1 team. 3 wait for you (2 on no team)`) || !strings.Contains(team, `<span class="pill-dot" aria-hidden="true"></span>3 wait for you</button>`) {
+		t.Errorf("the Teams summary and pill do not count the team seat with no role:\n%s", sourceBlock(t, team, `<header class="org-head">`, "</header>"))
+	}
+	if !strings.Contains(team, `data-team-list-filter="you" aria-pressed="false">Waiting on you 3</button>`) {
+		t.Error("the Waiting on you filter does not count the team seat with no role")
+	}
+	panel := sourceBlock(t, team, `data-org-detail="alpha/alpha-helper"`, "</aside>")
+	if !strings.Contains(panel, `<div class="ask-head">1 question waits for you</div>`) || !strings.Contains(panel, `<li>subject alpha-question</li>`) {
+		t.Errorf("the chart panel of the seat with no role does not list its question: %s", panel)
+	}
+	var row TeamListRow
+	for _, r := range buildTeamHTMLViewPage(m).ListRows {
+		if r.Handle == "alpha-helper" {
+			row = r
+		}
+	}
+	if row.NoTeam || row.Team != "alpha" || row.StateWord != "waits for you" {
+		t.Errorf("alpha-helper List row = %+v, want a seat of alpha that waits for you", row)
+	}
+}
