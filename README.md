@@ -116,8 +116,8 @@ On a setup rerun without a fleet file, omit `--external` to keep the list
 or pass a comma-separated list to replace it.
 Setup removes each agent from the roster that the project does not declare. The
 preview names it, for example `finalize roster; removes mayor`. Its mailbox
-stays. If the roster changes while setup runs and setup refuses, read the
-preview again before you repeat the setup.
+stays. If the roster or `.amq/launch.json` changes while setup runs and setup
+refuses, read the preview again before you repeat the setup.
 
 ### 4. Start both agents
 
