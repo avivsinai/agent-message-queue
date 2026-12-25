@@ -147,6 +147,7 @@ type Ambiguous struct {
 type RoutedOpener struct {
 	ID      string `json:"id"`
 	Session string `json:"session"`
+	Kind    string `json:"-"` // for the closing reply; not in thread open output
 }
 
 // Reduction is the result of ReduceObligations: every obligation in opener
@@ -668,7 +669,7 @@ func (red *Reduction) open(rec *record) []*Obligation {
 	red.supersedeReviews(rec, opened)
 	if routed {
 		red.Outbound[rec.sender.Session]++
-		red.OutboundOpeners = append(red.OutboundOpeners, RoutedOpener{ID: msg.ID, Session: rec.sender.Session})
+		red.OutboundOpeners = append(red.OutboundOpeners, RoutedOpener{ID: msg.ID, Session: rec.sender.Session, Kind: msg.Kind})
 	}
 	return opened
 }

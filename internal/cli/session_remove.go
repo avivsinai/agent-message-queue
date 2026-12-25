@@ -374,7 +374,7 @@ func planSessionRemoveRequestsAcross(roots []thread.ScanRoot, name string) (sess
 	}
 	for _, routed := range reduced.OutboundOpeners {
 		if routed.Session == name {
-			return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "cross_session_request", "Session %q has cross-session request %s. Its receiver closes it with: %s", name, routed.ID, closeReplyCommand("", routed.ID, ""))
+			return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "cross_session_request", "Session %q has cross-session request %s. Its receiver closes it with: %s", name, routed.ID, closeReplyCommand("", routed.ID, routed.Kind))
 		}
 	}
 	owners := map[string]bool{}

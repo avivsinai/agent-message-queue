@@ -1141,6 +1141,33 @@ func TestSessionRemoveChecksSiblingRequests(t *testing.T) {
 	}
 }
 
+func TestSessionRemoveCrossProjectQuestionPrintsAnswerReply(t *testing.T) {
+	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+	peerBase := filepath.Join(t.TempDir(), "peer", ".agent-mail")
+	if err := fsq.EnsureAgentDirs(filepath.Join(peerBase, "demo"), "bob"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(map[string]any{"root": ".agent-mail", "project": "source", "peers": map[string]string{"peer": peerBase}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(fixture.base), ".amqrc"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resetAmqrcCache()
+	t.Cleanup(resetAmqrcCache)
+	// The receiver of this question is in another project, outside the roots
+	// that removal scans, so the refusal prints the reply its receiver sends.
+	question := runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "bob", "--project", "peer", "--kind", "question", "--body", "wait", "--json")
+	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
+	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "cross_session_request") ||
+		!strings.Contains(err.Error(), "closes it with: amq reply --id "+shellQuoteArg(question["id"].(string))+" --kind answer --body @<file>") {
+		t.Fatalf("cross-project request refusal = %v (%s)", err, out)
+	}
+	assertSessionRemoveRefusalUnchanged(t, fixture)
+}
+
 func TestSessionRemoveRefusesOpenDispatch(t *testing.T) {
 	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
 	runSendJSONForTest(t, "--root", fixture.root, "--me", "user", "--to", "alpha", "--kind", "todo",
