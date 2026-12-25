@@ -162,13 +162,22 @@ func TestBoardPageLayout(t *testing.T) {
 		if alert := boardHTMLElement(root, "id", "live-fail"); alert == nil || !boardHTMLWithin(alert, nav) || boardHTMLWithin(alert, fold) {
 			t.Error("the failed-update alert folds away with the links")
 		}
-		// On a narrow screen (the button has a box) Menu opens the links,
-		// Escape folds them and gives focus back to Menu, and a link tap
-		// folds them too.
+		// On a wide screen the Menu button has no box: Escape leaves the
+		// links open and does not move focus to the hidden button. On a
+		// narrow screen (the button has a box) Menu opens the links, Escape
+		// folds them and gives focus back to Menu, and a link tap folds them
+		// too.
 		runServedPage(t, out.String(), `
   const toggle = document.querySelector(".menu-toggle");
-  toggle.getClientRects = () => [{}];
   const escape = () => (document.listeners.keydown || []).forEach(fn => fn.call(document, {type: "keydown", key: "Escape", target: document.activeElement, preventDefault(){}}));
+  // Review finding: every row stubbed the narrow-screen box, so nothing
+  // checked that Escape leaves the wide-screen links alone.
+  fire("click", toggle);
+  escape();
+  assert.strictEqual(toggle.getAttribute("aria-expanded"), "true", "Escape folded the links on a wide screen");
+  assert.notStrictEqual(document.activeElement, toggle, "Escape moved focus to the hidden Menu button");
+  fire("click", toggle);
+  toggle.getClientRects = () => [{}];
   fire("click", toggle);
   assert.strictEqual(toggle.getAttribute("aria-expanded"), "true", "Menu did not open the links");
   escape();
