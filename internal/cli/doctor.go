@@ -197,6 +197,9 @@ func runDoctor(args []string) error {
 		defer admission.Release()
 	}
 
+	// One coop-exec scan serves every seat of this run.
+	scan := new(harnessidentity.ExecCurrentScan)
+
 	// Check 5: Mailbox permissions
 	var doctorDeliveryRoot *fsq.DeliveryRoot
 	if root != "" {
@@ -210,7 +213,6 @@ func runDoctor(args []string) error {
 		mailboxes, repair, check := inspectDoctorMailboxes(root, baseRoot, *fixMailboxesFlag, *ignoreSessionPinFlag)
 		result.Mailboxes = mailboxes
 		decls := roster.For(root, opsDeclarationBase(root, baseRoot))
-		scan := new(harnessidentity.ExecCurrentScan)
 		for i := range result.Mailboxes {
 			mailbox := &result.Mailboxes[i]
 			if reason := heldHookUncertainty(root, mailbox.Handle); reason != "" {
@@ -303,7 +305,7 @@ func runDoctor(args []string) error {
 		if !rootExplicit {
 			source = amqrcSource
 		}
-		result.Ops = runOpsChecksWithDeliveryRoot(root, string(source), fixWakeLocks, *jsonSchemaFlag, doctorDeliveryRoot, baseRoot)
+		result.Ops = runOpsChecksWithDeliveryRoot(root, string(source), fixWakeLocks, *jsonSchemaFlag, doctorDeliveryRoot, scan, baseRoot)
 	}
 
 	// Plain and ops consume the same guarded roots. Ops is the sole writer,

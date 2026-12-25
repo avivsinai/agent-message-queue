@@ -242,7 +242,7 @@ func runOpsChecksWithSchema(
 	jsonSchema int,
 	explicitBaseRoot ...string,
 ) *doctorOpsResult {
-	return runOpsChecksWithDeliveryRoot(root, rootSource, fixWakeLocks, jsonSchema, nil, explicitBaseRoot...)
+	return runOpsChecksWithDeliveryRoot(root, rootSource, fixWakeLocks, jsonSchema, nil, new(harnessidentity.ExecCurrentScan), explicitBaseRoot...)
 }
 
 func runOpsChecksWithDeliveryRoot(
@@ -251,6 +251,7 @@ func runOpsChecksWithDeliveryRoot(
 	fixWakeLocks bool,
 	jsonSchema int,
 	deliveryRoot *fsq.DeliveryRoot,
+	scan *harnessidentity.ExecCurrentScan,
 	explicitBaseRoot ...string,
 ) *doctorOpsResult {
 	result := &doctorOpsResult{}
@@ -321,7 +322,6 @@ func runOpsChecksWithDeliveryRoot(
 	// Agent rows: every declared handle (with or without a mailbox) and every
 	// mailbox of this root, so an unrostered agent's backlog is reported.
 	scope := inventoryDeliveryRoot(root, opsDeclarationBase(root, explicitBaseRoot...))
-	scan := new(harnessidentity.ExecCurrentScan)
 	for _, row := range opsAgentRows(root, scope) {
 		handle := row.Handle
 		if hint, ok := codexStartupHoldHint(root, handle); ok {

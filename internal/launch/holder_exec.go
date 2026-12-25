@@ -23,8 +23,7 @@ type ManagedExecObservation struct {
 
 // InspectManagedSeatExecHolder resolves and inspects the process that execs a
 // managed seat. Recovery, doorbell reporting, and phone linking share this
-// lookup while keeping their own policy decisions separate. A caller that
-// inspects many seats passes one shared scan, see InspectCurrentCoopExecHolder.
+// lookup while keeping their own policy decisions separate.
 func InspectManagedSeatExecHolder(ticket ExecutionTicket, deliveryRootBase string, scan *harnessidentity.ExecCurrentScan) (HolderIdentity, ManagedExecObservation) {
 	if holder := ticket.SeatExecHolder(); holder != nil {
 		return *holder, inspectManagedExecHolder(*holder)
@@ -87,8 +86,7 @@ func defaultTmuxExecHolder(ticket ExecutionTicket, deliveryRootBase string, scan
 
 // InspectCurrentCoopExecHolder inspects the current coop-exec records of the
 // ticket's handle in its session root, under any spelling of that root. It
-// does not consult ticket-held processes. Other spellings are found in scan,
-// one read of the whole store; nil reads the store for this call.
+// does not consult ticket-held processes. Other spellings are read from scan.
 func InspectCurrentCoopExecHolder(ticket ExecutionTicket, deliveryRootBase string, scan *harnessidentity.ExecCurrentScan) (HolderIdentity, ManagedExecObservation) {
 	rootID := ticket.SessionIdentity
 	if rootID == "" {
