@@ -1453,10 +1453,12 @@ func TestSessionRemoveReportsPublishedAndFailedWithdrawals(t *testing.T) {
 	}
 	t.Cleanup(func() { beforeThreadSettleReplyLock = previous })
 	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
-	if GetExitCode(err) != ExitActionRequired {
+	retry := "Fix that, then run amq session remove demo again."
+	result := decodeSessionRemoveResult(t, out)
+	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "withdrawal_failed") || !strings.Contains(err.Error(), retry) ||
+		!strings.Contains(result.Remedy, retry) {
 		t.Fatalf("withdrawal failure = %v (%s)", err, out)
 	}
-	result := decodeSessionRemoveResult(t, out)
 	if len(result.Withdrawals) != 2 || result.Withdrawals[0].MessageID == "" || result.Withdrawals[1].MessageID != "" ||
 		len(result.Withdrawals[1].OpenerIDs) != 1 || result.Withdrawals[1].OpenerIDs[0] != question["id"].(string) {
 		t.Fatalf("withdrawal failure result = %+v", result.Withdrawals)
@@ -1477,6 +1479,30 @@ func TestSessionRemoveReportsPublishedAndFailedWithdrawals(t *testing.T) {
 	}
 	if got := len(decodeSessionRemoveResult(t, out).Withdrawals); got != 1 {
 		t.Fatalf("retry repeated a completed withdrawal group: %d groups", got)
+	}
+}
+
+func TestSessionRemoveRefusesRequestOpenedDuringWithdrawal(t *testing.T) {
+	fixture := newSessionRemoveTestFixture(t, "demo", "alpha", "beta")
+	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+	fixture.publishExitedSeat(t, "beta", launch.CodexProvider)
+	runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "user", "--kind", "question", "--body", "withdraw me", "--json")
+	// A peer request opens while removal withdraws the requests it planned.
+	previous := beforeThreadSettleReplyLock
+	beforeThreadSettleReplyLock = func() {
+		beforeThreadSettleReplyLock = previous
+		runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "beta", "--kind", "todo", "--body", "late peer work", "--json")
+	}
+	t.Cleanup(func() { beforeThreadSettleReplyLock = previous })
+	retry := "Run amq session remove demo again."
+	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
+	result := decodeSessionRemoveResult(t, out)
+	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "withdrawal_incomplete") || !strings.Contains(err.Error(), retry) ||
+		!strings.Contains(result.Remedy, retry) {
+		t.Fatalf("request opened during withdrawal = %v (%s)", err, out)
+	}
+	if _, err := os.Stat(fixture.root); err != nil {
+		t.Fatalf("session was archived: %v", err)
 	}
 }
 

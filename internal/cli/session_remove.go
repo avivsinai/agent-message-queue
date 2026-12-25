@@ -663,7 +663,7 @@ func withdrawSessionRemoveRequests(result *sessionRemoveResult, root, name strin
 		if err := runThreadSettleWithOptions(args, threadSettleOptions{scanAll: true, collect: &settled}); err != nil {
 			result.Withdrawals = append(result.Withdrawals, settled.Settled...)
 			result.Withdrawals = append(result.Withdrawals, settled.Failed...)
-			return sessionRemoveRefuse(ExitActionRequired, "withdrawal_failed", "Session %q was not archived. Withdraw requests owed to %s: %v", name, owner, err)
+			return sessionRemoveRefuse(ExitActionRequired, "withdrawal_failed", "Session %q was not archived. Withdraw requests owed to %s: %v. Fix that, then run amq session remove %s again.", name, owner, err, name)
 		}
 		result.Withdrawals = append(result.Withdrawals, settled.Settled...)
 	}
@@ -675,7 +675,7 @@ func withdrawSessionRemoveRequests(result *sessionRemoveResult, root, name strin
 		return err
 	}
 	if verify.count != 0 {
-		return sessionRemoveRefuse(ExitActionRequired, "withdrawal_incomplete", "Session %q was not archived: %d local requests remain open.", name, verify.count)
+		return sessionRemoveRefuse(ExitActionRequired, "withdrawal_incomplete", "Session %q was not archived: %d local requests remain open. Run amq session remove %s again.", name, verify.count, name)
 	}
 	return nil
 }
