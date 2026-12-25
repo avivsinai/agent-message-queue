@@ -497,10 +497,10 @@ func readCodexThread(dir, thread string) (CodexRecord, error) {
 		return CodexRecord{}, err
 	}
 	if err := r.check(); err != nil {
-		return CodexRecord{}, fmt.Errorf("the identity record of Codex thread %s is invalid: %v", thread, err)
+		return CodexRecord{}, fmt.Errorf("the identity record %s of Codex thread %s is invalid: %v", filepath.Join(dir, "threads", thread+".json"), thread, err)
 	}
 	if r.Thread != thread {
-		return CodexRecord{}, fmt.Errorf("the identity record of Codex thread %s names thread %s", thread, r.Thread)
+		return CodexRecord{}, fmt.Errorf("the identity record %s of Codex thread %s names thread %s", filepath.Join(dir, "threads", thread+".json"), thread, r.Thread)
 	}
 	return r, nil
 }

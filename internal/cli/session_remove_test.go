@@ -1030,6 +1030,12 @@ func TestSessionRemoveJoinedHarnessRefuses(t *testing.T) {
 			if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, want) {
 				t.Fatalf("joined refusal = %v (%s)", err, out)
 			}
+			// No seat exit repairs the record: the whole removal names it and
+			// the next step.
+			if tc.damaged && (decodeSessionRemoveResult(t, out).BlockedSeat != "" || !strings.Contains(err.Error(), recordPath) ||
+				!strings.Contains(err.Error(), "If no running session uses it, repair or move it, then retry.")) {
+				t.Fatalf("damaged join record refusal = %v (%s)", err, out)
+			}
 			assertSessionRemoveRefusalUnchanged(t, fixture)
 		})
 	}

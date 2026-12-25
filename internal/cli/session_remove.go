@@ -422,6 +422,10 @@ func (e *sessionRemoveSeatEvidence) process(holder launch.HolderIdentity, eviden
 	}
 }
 
+// sessionRemoveRecordRemedy is the next step for a harness record that cannot
+// be read. The stores hold the records of every project on this computer.
+const sessionRemoveRecordRemedy = "The record can belong to any project on this computer. Inspect it first: a record from a newer amq needs an amq upgrade. If no running session uses it, repair or move it, then retry."
+
 func planSessionRemoveSeats(root, base, name string) ([]sessionRemoveSeat, error) {
 	scope := inventoryDeliveryRoot(root, base)
 	if scope.Err != nil || len(scope.Skipped) != 0 {
@@ -496,8 +500,11 @@ func planSessionRemoveSeats(root, base, name string) ([]sessionRemoveSeat, error
 		}
 		claude, claudeErr := harnessidentity.ClaudeHolders(rootID, handle)
 		codex, codexErr := harnessidentity.CodexHolders(rootID, handle)
+		if err := errors.Join(claudeErr, codexErr); err != nil {
+			return nil, sessionRemoveRefuse(ExitActionRequired, "join_unverified", "Read coop join records for session %q: %v. %s", name, err, sessionRemoveRecordRemedy)
+		}
 		evidence.used = evidence.used || len(claude)+len(codex) != 0
-		if live, err := sessionRemoveJoinRuns(claude, codex); claudeErr != nil || codexErr != nil || err != nil {
+		if live, err := sessionRemoveJoinRuns(claude, codex); err != nil {
 			evidence.unverified, evidence.badEvidence = true, "join_unverified"
 		} else if live != "" {
 			evidence.live, evidence.liveEvidence = true, live

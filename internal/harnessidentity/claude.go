@@ -221,8 +221,8 @@ func ClaudeHolders(rootID, me string) ([]ClaudeRecord, error) {
 		}
 		var r ClaudeRecord
 		_, err := readStrictJSON(claudeSessionPath(dir, session), claudeLayout.maxBytes, ErrClaudeNone, &r)
-		if err == nil {
-			err = r.check()
+		if checkErr := r.check(); err == nil && checkErr != nil {
+			err = fmt.Errorf("%s: %w", claudeSessionPath(dir, session), checkErr)
 		}
 		if err != nil && !errors.Is(err, ErrClaudeNone) {
 			return nil, fmt.Errorf("the identity record of Claude session %s cannot be read: %w", session, err)
