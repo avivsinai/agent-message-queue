@@ -183,8 +183,8 @@ func ClaudeRelease(claudeSession, configDir string) (out ClaudeRecord, freed boo
 	return out, freed, err
 }
 
-// ClaudeHolderRecord returns the identity record that currently holds me.
-func ClaudeHolderRecord(root, rootID, me string) (ClaudeRecord, bool, error) {
+// ClaudeHolder returns the identity record that currently holds me.
+func ClaudeHolder(root, rootID, me string) (ClaudeRecord, bool, error) {
 	dir, err := openStoreDir(claudeLayout, false)
 	if err != nil || dir == "" {
 		return ClaudeRecord{}, false, err
@@ -196,12 +196,8 @@ func ClaudeHolderRecord(root, rootID, me string) (ClaudeRecord, bool, error) {
 	return holder, true, nil
 }
 
-// ClaudeHolder returns the session key that holds handle me in the root at root
-// with identity token rootID: the session the handle's holder marker names,
-// when that session's record is unreleased and still binds this handle. ok is
-// false when no session holds the handle.
-func ClaudeHolder(root, rootID, me string) (claudeSession string, ok bool, err error) {
-	holder, ok, err := ClaudeHolderRecord(root, rootID, me)
+func ClaudeHolderName(root, rootID, me string) (string, bool, error) {
+	holder, ok, err := ClaudeHolder(root, rootID, me)
 	return holder.ClaudeSession, ok, err
 }
 

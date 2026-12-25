@@ -258,12 +258,8 @@ func CodexRelease(thread, codexHome string) (out CodexRecord, freed bool, err er
 	return out, freed, nil
 }
 
-// CodexHolder returns the thread that holds handle me in the root at root with
-// identity token rootID: the thread the handle's current marker names, when
-// that thread's record still binds it to this handle. ok is false when no
-// thread holds the handle.
-// CodexHolderRecord returns the identity record that currently holds me.
-func CodexHolderRecord(root, rootID, me string) (CodexRecord, bool, error) {
+// CodexHolder returns the identity record that currently holds me.
+func CodexHolder(root, rootID, me string) (CodexRecord, bool, error) {
 	dir, err := openStoreDir(codexLayout, false)
 	if err != nil || dir == "" {
 		return CodexRecord{}, false, err
@@ -275,8 +271,8 @@ func CodexHolderRecord(root, rootID, me string) (CodexRecord, bool, error) {
 	return holder, true, nil
 }
 
-func CodexHolder(root, rootID, me string) (thread string, ok bool, err error) {
-	holder, ok, err := CodexHolderRecord(root, rootID, me)
+func CodexHolderName(root, rootID, me string) (string, bool, error) {
+	holder, ok, err := CodexHolder(root, rootID, me)
 	return holder.Thread, ok, err
 }
 

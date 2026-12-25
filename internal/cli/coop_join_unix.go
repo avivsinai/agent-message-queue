@@ -172,8 +172,8 @@ func claudeJoinSession() (*joinSession, error) {
 			defer func() { _ = pinned.Close() }()
 			return adoption.RecordClaudeSource(pinned, id, configDir, record.SessionID, source)
 		},
-		holder: harnessidentity.ClaudeHolder,
-		other:  harnessidentity.CodexHolder, otherKind: "Codex thread",
+		holder: harnessidentity.ClaudeHolderName,
+		other:  harnessidentity.CodexHolderName, otherKind: "Codex thread",
 		release: func() (string, string, bool, error) {
 			rec, freed, err := harnessidentity.ClaudeRelease(key, configDir)
 			return rec.Me, rec.Root, freed, err
@@ -226,8 +226,8 @@ func codexJoinSession(thread string) (*joinSession, error) {
 			}
 			return replaced, "", err
 		},
-		holder: harnessidentity.CodexHolder,
-		other:  harnessidentity.ClaudeHolder, otherKind: "Claude session",
+		holder: harnessidentity.CodexHolderName,
+		other:  harnessidentity.ClaudeHolderName, otherKind: "Claude session",
 		release: func() (string, string, bool, error) {
 			rec, freed, err := harnessidentity.CodexRelease(thread, codexHome)
 			return rec.Me, rec.Root, freed, err
