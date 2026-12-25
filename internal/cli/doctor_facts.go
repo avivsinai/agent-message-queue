@@ -3,6 +3,8 @@ package cli
 import (
 	"os"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 // A missing or unreadable session stays distinguishable from an empty queue.
@@ -40,9 +42,17 @@ func writeDoctorFacts() error {
 		if baseQueue && len(scope.Agents) == 0 {
 			return
 		}
+		// A root that cannot be pinned reports no doorbell, as in doctor --ops.
+		identity, err := fsq.SnapshotDeliveryRoot(root)
+		var deliveryRoot *fsq.DeliveryRoot
+		if err == nil {
+			if deliveryRoot, err = fsq.OpenDeliveryRoot(root, identity); err == nil {
+				defer func() { _ = deliveryRoot.Close() }()
+			}
+		}
 		facts := doctorFacts{OperatorGate: checkOperatorGate(root, now)}
 		for _, row := range opsAgentRows(root, scope) {
-			agent, _ := readOpsAgentFacts(root, row, now)
+			agent, _ := readOpsAgentFacts(root, deliveryRoot, row, now)
 			facts.Agents = append(facts.Agents, agent)
 		}
 		rows[root] = doctorFactsRow{Ops: &facts}

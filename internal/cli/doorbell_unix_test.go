@@ -3,8 +3,10 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -709,4 +711,90 @@ func TestCoopOptionalWakeLateReadyWarningNamesRemedy(t *testing.T) {
 	if err != nil || !strings.Contains(stderr, "warning: failed to prepare amq wake") || !strings.Contains(stderr, managedDoorbellRemedyFor("coder")) {
 		t.Fatalf("err=%v stderr=%q", err, stderr)
 	}
+}
+
+// PR #2934 review: the board reads doctor --facts, which left out the
+// doorbell, so a seat whose process ended never showed Off on the board.
+func TestDoctorFactsShowsExitedSeatOffOnBoard(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, key := range []string{envSession, envGlobalRoot, envRootID, envBaseRootID} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	project := secureTempDirForTest(t)
+	t.Chdir(project)
+	base := filepath.Join(project, defaultCoopRoot)
+	root := filepath.Join(base, "collab")
+	if err := fsq.EnsureRootDirs(base); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(root, "coder"); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteConfig(filepath.Join(root, "meta", "config.json"), config.Config{Version: 1, Agents: []string{"coder"}}, true); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envRoot, root)
+	t.Setenv(envBaseRoot, base)
+	self, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket := doorbellTicketForTest(t, root, self)
+	ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
+	writeDoorbellTicketAtPath(t, root, ticket)
+
+	now := time.Now()
+	result := boardsource.AMQ{}.Read(context.Background(), board.Env{
+		Dir: project, Now: func() time.Time { return now }, Run: inProcessAMQRunner{t: t},
+	})
+	if result.Status != board.StatusOK || len(result.Roster) != 1 || result.Roster[0].Doorbell == nil || !result.Roster[0].Doorbell.ProcessGone {
+		t.Fatalf("board source roster = %+v (%s)", result.Roster, result.Detail)
+	}
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.CommitState(context.Background(), board.Acquisition{ProjectID: initial.ProjectID, Input: board.Input{
+		Now: now, Results: []board.NamedResult{{Name: "amq", Result: result}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := state.Project(board.DefaultConfig(), now, "test")
+	if len(model.Stations) != 1 || model.Stations[0].Handle != "coder" || model.Stations[0].State != board.StationOff {
+		t.Fatalf("stations = %+v, want coder Off", model.Stations)
+	}
+}
+
+// inProcessAMQRunner answers the board's read-only amq commands with this
+// build's real commands. The launch close preview would ask the terminal
+// backend, so it is left unavailable.
+type inProcessAMQRunner struct{ t *testing.T }
+
+func (r inProcessAMQRunner) Run(_ context.Context, _ string, argv []string) ([]byte, error) {
+	if len(argv) < 2 || argv[0] != "amq" || argv[1] == "launch" {
+		return nil, fmt.Errorf("%v is not available in this test", argv)
+	}
+	stdout, _, err := captureEnvOutput(r.t, func() error {
+		return Run(append([]string{"--no-update-check"}, argv[1:]...), "test")
+	})
+	return []byte(stdout), err
+}
+
+func (r inProcessAMQRunner) RunLimited(ctx context.Context, dir string, argv []string, _ int) ([]byte, error) {
+	return r.Run(ctx, dir, argv)
 }
