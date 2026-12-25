@@ -146,9 +146,11 @@ func oldRemoteName(dir *fsq.DeliveryRoot, rel string) error {
 		return nil
 	}
 	queue := " --root " + hookfile.ShellQuote(strings.TrimSuffix(dir.Base(), filepath.FromSlash("/"+path.Dir(name))))
-	// A peer sees only the first 512 bytes, so the warning stands before the
-	// command that deletes.
-	step := "stop amq-remote; settle each open request of its thread, also to other seats: amq thread open --me " + p[1] + " --owed-to " + p[1] + " --max-age 0 --json" + queue +
+	// The start completes an answer that an older version sent but did not mark,
+	// and the cleanup can delete the request that this needs. A peer sees only
+	// the first 512 bytes, so the warning stands before the command that deletes.
+	step := "stop and update amq-remote; run amq-remote up" + queue + "; after a minute, stop it" +
+		"; settle each open request of its thread, also to other seats: amq thread open --me " + p[1] + " --owed-to " + p[1] + " --max-age 0 --json with the same --root" +
 		"; amq thread settle --me " + p[1] + " --older-than 0 --thread THREAD with the same --root" +
 		"; wait a minute; this deletes the read history of all mailboxes there: amq cleanup --history-older-than 1m --yes with the same --root"
 	switch strings.Join(p[2:], "/") {
