@@ -162,6 +162,24 @@ func TestBoardPageLayout(t *testing.T) {
 		if alert := boardHTMLElement(root, "id", "live-fail"); alert == nil || !boardHTMLWithin(alert, nav) || boardHTMLWithin(alert, fold) {
 			t.Error("the failed-update alert folds away with the links")
 		}
+		// On a narrow screen (the button has a box) Menu opens the links,
+		// Escape folds them and gives focus back to Menu, and a link tap
+		// folds them too.
+		runServedPage(t, out.String(), `
+  const toggle = document.querySelector(".menu-toggle");
+  toggle.getClientRects = () => [{}];
+  const escape = () => (document.listeners.keydown || []).forEach(fn => fn.call(document, {type: "keydown", key: "Escape", target: document.activeElement, preventDefault(){}}));
+  fire("click", toggle);
+  assert.strictEqual(toggle.getAttribute("aria-expanded"), "true", "Menu did not open the links");
+  escape();
+  assert.strictEqual(toggle.getAttribute("aria-expanded"), "false", "Escape did not fold the links");
+  assert.strictEqual(document.activeElement, toggle, "Escape did not give focus back to Menu");
+  fire("click", toggle);
+  const link = document.getElementById("menu-items").querySelectorAll("[data-view-link]")[0];
+  assert.ok(link, "the folded part has no page link");
+  fire("click", link);
+  assert.strictEqual(toggle.getAttribute("aria-expanded"), "false", "a link tap left the links open");
+`)
 	})
 
 	// Regression for bead agent-message-queue-kufz: check the single-column
