@@ -393,6 +393,8 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		return setupState{}, err
 	}
 	adapters := setupHarnessAdapters()
+	// Taken before DeclaredAgents leaves out the consultant seats.
+	handlesAtStart := projectRosterHandles(existingProject)
 	if projectExists {
 		if err := validateSetupCommittedConfig(existingProject, options.projectRoot, adapters); err != nil {
 			return setupState{}, err
@@ -551,7 +553,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	state.addChange(needsProvision, provisionPath, "ensure queue and roster mailboxes")
 	state.addChange(!bytes.Equal(rosterAtStart, unionConfigData), filepath.Join(root, "meta", "config.json"), "update compatible roster")
 	state.addChange(fileDiffers(setupConfigPath, projectData), setupConfigPath,
-		setupRemovalAction("write project declaration", projectRosterHandles(existingProject), handles))
+		setupRemovalAction("write project declaration", handlesAtStart, handles))
 	state.addChange(!bytes.Equal(unionConfigData, baseConfigData), filepath.Join(root, "meta", "config.json"),
 		setupRemovalAction("finalize roster", currentAgents, handles))
 	state.addChange(fileDiffers(setupLocalConfigPath, localData), setupLocalConfigPath, "write local preferences")
@@ -567,8 +569,9 @@ func (state *setupState) addChange(condition bool, path, action string) {
 }
 
 // setupRemovalAction adds to action each handle that a file lists now and does
-// not list after setup.
+// not list after setup, without the human handle, which needs no roster entry.
 func setupRemovalAction(action string, listed, declared []string) string {
+	declared = withReservedHumanHandle(declared)
 	removed := slices.DeleteFunc(sortedUnion(listed, nil), func(handle string) bool { return slices.Contains(declared, handle) })
 	if len(removed) == 0 {
 		return action
@@ -1622,18 +1625,32 @@ func setupRosterAtCommit(state setupState, current []byte, exists bool) (union, 
 	refuse := func(reason string) error {
 		message := fmt.Sprintf("%s changed while setup ran: %s; nothing was written, run amq setup again",
 			filepath.Join(state.queueRoot, "meta", "config.json"), reason)
-		// The human handle needs no declaration and cannot have one.
-		undeclared := slices.DeleteFunc(slices.Clone(added), func(handle string) bool { return handle == reservedHumanHandle })
-		if len(undeclared) > 0 {
-			// The next setup finds these agents at its start and drops them. A new
-			// external list replaces the declared one, so the advice gives all of it.
-			external := slices.Concat(state.projectConfig.External, undeclared)
-			advice := "--external " + strings.Join(external, ",")
-			if state.fleet != "" {
-				advice = fmt.Sprintf(`"external": ["%s"] in fleet file %s`, strings.Join(external, `", "`), state.fleet)
+		// The next run starts from the declaration that is on disk then, which a
+		// parallel setup can have changed. A fleet file replaces it.
+		next := state.projectConfig
+		if state.fleet == "" {
+			if onDisk, _, found, err := loadOptionalProjectConfig(state.projectRoot, setupConfigPath); err == nil && found {
+				next = onDisk
 			}
-			message += fmt.Sprintf("; that run removes each agent that registered in the meantime and is not declared (%s); to keep it, use for example %s",
-				strings.Join(undeclared, ", "), advice)
+		}
+		undeclared := slices.DeleteFunc(slices.Clone(added), func(handle string) bool {
+			return slices.Contains(withReservedHumanHandle(projectRosterHandles(next)), handle)
+		})
+		// Only these can be in an external list.
+		external := slices.DeleteFunc(slices.Clone(added), func(handle string) bool {
+			return slices.Contains(withReservedHumanHandle(projectAgentHandles(next.Agents)), handle) || next.ReservesConsultantHandle(handle)
+		})
+		if len(undeclared) > 0 {
+			message += fmt.Sprintf("; that run removes each agent that registered in the meantime and is not declared (%s)", strings.Join(undeclared, ", "))
+			if len(external) > 0 {
+				// A new external list replaces the declared one, so the advice gives all of it.
+				complete := slices.Concat(state.projectConfig.External, external)
+				advice := "--external " + strings.Join(complete, ",")
+				if state.fleet != "" {
+					advice = fmt.Sprintf(`"external": ["%s"] in fleet file %s`, strings.Join(complete, `", "`), state.fleet)
+				}
+				message += fmt.Sprintf("; to keep %s, use for example %s", strings.Join(external, ", "), advice)
+			}
 		}
 		return ActionRequiredError("%s", message)
 	}

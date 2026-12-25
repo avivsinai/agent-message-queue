@@ -222,9 +222,6 @@ func (cfg ProjectConfig) Validate() error {
 	if err != nil {
 		return fmt.Errorf("consultant: %w", err)
 	}
-	reservedConsultant := func(handle string) bool {
-		return len(cfg.Consultants) > 0 && strings.HasPrefix(handle, cfg.DefaultSession+"-consultant-")
-	}
 	derivedConsultants := make(map[string]struct{}, len(cfg.Consultants))
 	for _, consultant := range cfg.Consultants {
 		derivedConsultants[fmt.Sprintf("%s-consultant-%d", cfg.DefaultSession, consultant.N)] = struct{}{}
@@ -236,7 +233,7 @@ func (cfg ProjectConfig) Validate() error {
 		if !canonicalSessionPattern.MatchString(agent.Handle) || strings.HasPrefix(agent.Handle, "-") {
 			return fmt.Errorf("agent %d has invalid handle %q", i, agent.Handle)
 		}
-		if _, derived := derivedConsultants[agent.Handle]; reservedConsultant(agent.Handle) && !derived {
+		if _, derived := derivedConsultants[agent.Handle]; cfg.ReservesConsultantHandle(agent.Handle) && !derived {
 			return fmt.Errorf("agent %d handle %q uses the reserved consultant namespace", i, agent.Handle)
 		}
 		if _, ok := seen[agent.Handle]; ok {
@@ -273,7 +270,7 @@ func (cfg ProjectConfig) Validate() error {
 		if !canonicalSessionPattern.MatchString(handle) || handle == thread.HumanHandle {
 			return fmt.Errorf("invalid external handle %q", handle)
 		}
-		if reservedConsultant(handle) {
+		if cfg.ReservesConsultantHandle(handle) {
 			return fmt.Errorf("external handle %q uses the reserved consultant namespace", handle)
 		}
 		if _, exists := seen[handle]; exists {
@@ -361,6 +358,12 @@ func (cfg ProjectConfig) executionDeclaration() ProjectConfig {
 // HasConsultants reports declaration authority, never a seat's handle.
 func (cfg ProjectConfig) HasConsultants() bool {
 	return len(cfg.Consultants) != 0
+}
+
+// ReservesConsultantHandle reports whether handle is in the namespace that only
+// a declared consultant can use.
+func (cfg ProjectConfig) ReservesConsultantHandle(handle string) bool {
+	return len(cfg.Consultants) > 0 && strings.HasPrefix(handle, cfg.DefaultSession+"-consultant-")
 }
 
 // ConsultantNs returns the explicit identities declared for this launch.

@@ -506,16 +506,28 @@ func TestSetupPreviewNamesRemovedAgents(t *testing.T) {
 			{Path: setupConfigPath, Action: "write project declaration; removes bob"},
 			{Path: roster, Action: "finalize roster; removes bob, remote"},
 		}},
+		// Review finding (agent-message-queue-wehx): only the roster line named a
+		// consultant.
+		{name: "a fleet file without the consultant", args: []string{"--fleet", "smaller.json"}, want: []setupChange{
+			{Path: setupConfigPath, Action: "write project declaration; removes work-consultant-1"},
+			{Path: roster, Action: "finalize roster; removes remote, work-consultant-1"},
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			setupProjectFixture(t, "claude", "codex")
+			project := setupProjectFixture(t, "claude", "codex")
+			const fleet = `{"schema":1,"default_session":"work","agents":[{"handle":"claude","command":["claude"]},{"handle":"codex","command":["codex"]}],"external":["alice","bob"]`
+			writeSetupFile(t, filepath.Join(project, "fleet.json"), fleet+`,"consultants":[{"n":1,"program":"codex","model":"gpt-5"}]}`)
+			writeSetupFile(t, filepath.Join(project, "smaller.json"), fleet+`}`)
 			if _, err := captureEnvStdout(t, func() error {
-				return runSetup([]string{"-y", "--agents", "claude,codex", "--external", "alice,bob", "--default-session", "work", "--launcher-preference", "commands"})
+				return runSetup([]string{"-y", "--fleet", "fleet.json", "--launcher-preference", "commands"})
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := config.EnsureAgent(defaultCoopRoot, "remote"); err != nil {
-				t.Fatal(err)
+			// The human handle needs no declaration, so no line names it.
+			for _, handle := range []string{"remote", reservedHumanHandle} {
+				if _, err := config.EnsureAgent(defaultCoopRoot, handle); err != nil {
+					t.Fatal(err)
+				}
 			}
 			output, err := captureEnvStdout(t, func() error { return runSetup(append([]string{"--preview", "--json"}, tc.args...)) })
 			if err != nil {

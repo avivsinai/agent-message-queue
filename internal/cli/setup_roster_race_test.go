@@ -42,6 +42,21 @@ func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 		// only --external and the new agent, and that flag replaces the declared
 		// list, so a user who followed it lost alice. --fleet refuses the flag.
 		{name: "the advice for a fleet file gives its complete list", fleet: true, refusal: []string{"send_peers", `"external": ["alice", "remote"] in fleet file fleet.json`}, change: changeSendPeers},
+		// Review finding (agent-message-queue-wehx): the advice put a consultant
+		// into --external, which refuses it, and called a consultant undeclared
+		// that a parallel setup had declared.
+		{name: "the advice leaves out consultants", refusal: []string{"is not declared (remote, work-consultant-3); to keep remote, use for example --external alice,remote"}, change: func(t *testing.T, root string) {
+			declaration := `{"schema":1,"default_session":"work","agents":[{"handle":"claude","command":["claude"]}],"external":["alice"],"consultants":[{"n":1,"program":"codex","model":"gpt-5"}]}`
+			if err := os.WriteFile(setupConfigPath, []byte(declaration), 0o600); err != nil {
+				t.Error(err)
+			}
+			for _, handle := range []string{"work-consultant-1", "remote", "work-consultant-3"} {
+				if _, err := config.EnsureAgent(root, handle); err != nil {
+					t.Error(err)
+				}
+			}
+			changeSendPeers(t, root)
+		}},
 		// Review finding on #2949 (agent-message-queue-wehx): setup printed a raw
 		// error with exit code 1.
 		{name: "a removed queue folder is refused", refusal: []string{"config.json changed while setup ran: the file was removed"}, change: func(t *testing.T, root string) {
