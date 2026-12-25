@@ -14,8 +14,8 @@ hand-written stylesheets and scripts that the page inlines, plus one
 server-rendered template per `ViewSpec` model projection under `views/`. The
 page holds the text the owner reads: each Inbox question and review request
 with the newest 20 messages of its thread, the owner's unread messages, each
-cut at 16 KB, and Team messages cut at 4 KB. A cut message says so. Growing
-groups show their count and newest entries. No external fonts, scripts, or
+cut at 16 KB, and Team messages cut at 4,096 characters. A cut message says
+so. Growing groups show their count and newest entries. No external fonts, scripts, or
 CDNs.
 
 ## Users
