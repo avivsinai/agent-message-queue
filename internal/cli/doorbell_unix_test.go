@@ -3,8 +3,10 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -206,27 +208,28 @@ func TestManagedSeatProcessGone(t *testing.T) {
 		{name: "pending launch with a live process", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.State = launch.ExecutionPending
 		}, want: false},
-		// PR #2934 review: a closed or replaced launch must not mark its old seat gone.
+		// PR #2934 review: a closed or replaced launch must not mark its old seat
+		// gone, and it keeps the doorbell that the seat process gives.
 		{name: "closed launch seats can become dormant again", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
 		}, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
 			if err := os.Remove(filepath.Join(root.Base(), "meta", "launch", "binding.json")); err != nil {
 				t.Fatal(err)
 			}
-		}, wantNil: true},
+		}, wantState: doorbellNotRunning},
 		{name: "older execution ticket does not belong to current binding", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
 		}, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
 			ticket.LaunchNonce = "019c5a10-75d8-7eef-8db7-5ee77f70eabd"
 			writeDoorbellBinding(t, root, ticket, nil)
-		}, wantNil: true},
+		}, wantState: doorbellNotRunning},
 		{name: "execution ticket handle is absent from current binding", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
 		}, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
 			writeDoorbellBinding(t, root, ticket, func(binding *launch.BindingRecord) {
 				binding.Resources.Resources[0].Agent = "other"
 			})
-		}, wantNil: true},
+		}, wantState: doorbellNotRunning},
 		{name: "current binding belongs to another host", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
 		}, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
@@ -234,14 +237,16 @@ func TestManagedSeatProcessGone(t *testing.T) {
 				binding.HostIdentity = "pr-2934-foreign-host"
 			})
 		}, wantState: doorbellUnknown},
-		{name: "exited replaced seat matches current binding revision", mutate: func(ticket *launch.ExecutionTicket) {
+		// PR #2934 review: launch recovery and seat replace give the ticket a
+		// new nonce, so the seat matches the binding by its recorded layout.
+		{name: "exited recovered seat matches current binding layout", newTicket: recoveredDoorbellTicketForTest, mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
-		}, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
-			writeDoorbellBinding(t, root, ticket, func(binding *launch.BindingRecord) {
-				binding.LaunchNonce = "019c5a10-75d8-7eef-8db7-5ee77f70eabe"
-				binding.Revision = ticket.LaunchNonce
-			})
-		}, want: true},
+		}, afterWrite: writeRecoveredDoorbellBinding, want: true},
+		{name: "exited replaced seat matches current binding layout", newTicket: replacedDoorbellTicketForTest, mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
+		}, afterWrite: writeReplacedDoorbellBinding, want: true},
+		{name: "living replaced seat keeps the no-wake warning", newTicket: replacedDoorbellTicketForTest,
+			afterWrite: writeReplacedDoorbellBinding, wantState: doorbellNoWake},
 		// PR #2934 review: incomplete coop-exec reads are unknown and never leak paths.
 		{name: "unreadable current coop exec marker", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
@@ -419,10 +424,61 @@ func openDoorbellTestRoot(t *testing.T, root string) *fsq.DeliveryRoot {
 
 func doorbellTicketForTest(t *testing.T, root string, holder launch.HolderIdentity) launch.ExecutionTicket {
 	t.Helper()
+	return doorbellSeatTicketForTest(t, root, holder, doorbellLayoutNonce, "%1")
+}
+
+const (
+	// doorbellLayoutNonce is the layout of every doorbell test seat.
+	doorbellLayoutNonce = "019c5a10-75d8-7eef-8db7-5ee77f70eabb"
+	// doorbellSeatNonce is the ticket nonce that launch recovery or seat
+	// replace gives a seat of that layout.
+	doorbellSeatNonce = "019c5a10-75d8-7eef-8db7-5ee77f70eac1"
+)
+
+// recoveredDoorbellTicketForTest is the ticket that launch recovery leaves:
+// its own nonce, and the pane anchor that the seat wrapper records with the
+// layout nonce of the binding.
+func recoveredDoorbellTicketForTest(t *testing.T, root string, holder launch.HolderIdentity) launch.ExecutionTicket {
+	t.Helper()
+	return doorbellSeatTicketForTest(t, root, holder, doorbellSeatNonce, "%1")
+}
+
+// replacedDoorbellTicketForTest is the ticket that seat replace leaves: a new
+// pane anchor and the seat layout association that seat replace writes.
+func replacedDoorbellTicketForTest(t *testing.T, root string, holder launch.HolderIdentity) launch.ExecutionTicket {
+	t.Helper()
+	ticket := doorbellSeatTicketForTest(t, root, holder, doorbellSeatNonce, "%2")
+	ticket.SeatLayoutNonce, ticket.SeatResource = doorbellLayoutNonce, "tmux:v1:pane:%2"
+	return ticket
+}
+
+// writeRecoveredDoorbellBinding keeps the layout binding, which launch
+// recovery does not change.
+func writeRecoveredDoorbellBinding(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
+	t.Helper()
+	writeDoorbellBinding(t, root, ticket, func(binding *launch.BindingRecord) {
+		binding.LaunchNonce = doorbellLayoutNonce
+	})
+}
+
+// writeReplacedDoorbellBinding writes the binding that seat replace publishes:
+// the same layout, the new pane, and a new revision that differs from the
+// ticket nonce.
+func writeReplacedDoorbellBinding(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
+	t.Helper()
+	writeDoorbellBinding(t, root, ticket, func(binding *launch.BindingRecord) {
+		binding.LaunchNonce = doorbellLayoutNonce
+		binding.Revision = "019c5a10-75d8-7eef-8db7-5ee77f70eac2"
+		binding.Resources.Resources[0].OpaqueID = "tmux:v1:pane:%2"
+	})
+}
+
+func doorbellSeatTicketForTest(t *testing.T, root string, holder launch.HolderIdentity, nonce, pane string) launch.ExecutionTicket {
+	t.Helper()
 	provider := writeExecutableScriptForTest(t, "claude", "#!/bin/sh\nexit 0\n")
 	amq := writeExecutableScriptForTest(t, "amq", "#!/bin/sh\nexit 0\n")
 	ticket, err := launch.NewExecutionTicket(launch.ExecutionTicketRequest{
-		Handle: "coder", LaunchNonce: "019c5a10-75d8-7eef-8db7-5ee77f70eabb",
+		Handle: "coder", LaunchNonce: nonce,
 		Mode: launch.AdapterModeMint, Provider: launch.ClaudeProvider, Backend: launch.LauncherTMux, Profile: "default",
 		ProjectRoot: root, SessionRoot: root, Cwd: root,
 		ProviderExecutable: provider, AMQExecutable: amq, TargetArgv: []string{provider},
@@ -433,7 +489,7 @@ func doorbellTicketForTest(t *testing.T, root string, holder launch.HolderIdenti
 	}
 	ticket.RecoverExitedSeat = true
 	ticket.TmuxPane = &launch.TmuxSeatProcess{
-		Session: "$1", Window: "@1", Pane: "%1", LayoutNonce: ticket.LaunchNonce,
+		Session: "$1", Window: "@1", Pane: pane, LayoutNonce: doorbellLayoutNonce,
 		Server: holder, PaneProcess: holder, Exec: holder,
 	}
 	return ticket
@@ -755,4 +811,156 @@ func TestCoopOptionalWakeLateReadyWarningNamesRemedy(t *testing.T) {
 	if err != nil || !strings.Contains(stderr, "warning: failed to prepare amq wake") || !strings.Contains(stderr, managedDoorbellRemedyFor("coder")) {
 		t.Fatalf("err=%v stderr=%q", err, stderr)
 	}
+}
+
+// PR #2934 review: the board reads doctor --facts, which left out the
+// doorbell, so a seat whose process ended never showed Off on the board.
+func TestDoctorFactsShowsExitedSeatOffOnBoard(t *testing.T) {
+	project, base, root := doorbellFactsProjectForTest(t)
+	self, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket := doorbellTicketForTest(t, root, self)
+	ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
+	writeDoorbellTicketAtPath(t, root, ticket)
+
+	now := time.Now()
+	result := boardsource.AMQ{}.Read(context.Background(), board.Env{
+		Dir: project, Now: func() time.Time { return now }, Run: inProcessAMQRunner{t: t},
+	})
+	if result.Status != board.StatusOK || len(result.Roster) != 1 || result.Roster[0].Doorbell == nil || !result.Roster[0].Doorbell.ProcessGone {
+		t.Fatalf("board source roster = %+v (%s)", result.Roster, result.Detail)
+	}
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.CommitState(context.Background(), board.Acquisition{ProjectID: initial.ProjectID, Input: board.Input{
+		Now: now, Results: []board.NamedResult{{Name: "amq", Result: result}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := state.Project(board.DefaultConfig(), now, "test")
+	if len(model.Stations) != 1 || model.Stations[0].Handle != "coder" || model.Stations[0].State != board.StationOff {
+		t.Fatalf("stations = %+v, want coder Off", model.Stations)
+	}
+}
+
+// inProcessAMQRunner answers the board's read-only amq commands with this
+// build's real commands. The launch close preview would ask the terminal
+// backend, so it is left unavailable.
+type inProcessAMQRunner struct{ t *testing.T }
+
+func (r inProcessAMQRunner) Run(_ context.Context, _ string, argv []string) ([]byte, error) {
+	if len(argv) < 2 || argv[0] != "amq" || argv[1] == "launch" {
+		return nil, fmt.Errorf("%v is not available in this test", argv)
+	}
+	stdout, _, err := captureEnvOutput(r.t, func() error {
+		return Run(append([]string{"--no-update-check"}, argv[1:]...), "test")
+	})
+	return []byte(stdout), err
+}
+
+func (r inProcessAMQRunner) RunLimited(ctx context.Context, dir string, argv []string, _ int) ([]byte, error) {
+	return r.Run(ctx, dir, argv)
+}
+
+// PR #2934 review: an unreadable wake lock put its local path into the
+// doorbell reason, which the facts view now brings to the board.
+func TestDoctorUnreadableWakeLockReasonOmitsPath(t *testing.T) {
+	_, _, root := doorbellFactsProjectForTest(t)
+	self, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeDoorbellTicketAtPath(t, root, doorbellTicketForTest(t, root, self))
+	// The lock reader refuses mode 0 before it opens the file, so this lock
+	// is unreadable for root too.
+	lockPath := filepath.Join(fsq.AgentBase(root, "coder"), ".wake.lock")
+	if err := os.WriteFile(lockPath, []byte("{}"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(lockPath, 0o600) })
+	const want = "wake lock is unverified"
+
+	stdout, _, err := captureEnvOutput(t, func() error {
+		return runDoctor([]string{"--root", root, "--ops", "--json"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ops doctorResult
+	if err := json.Unmarshal([]byte(stdout), &ops); err != nil {
+		t.Fatal(err)
+	}
+	if ops.Ops == nil || len(ops.Ops.Agents) != 1 || ops.Ops.Agents[0].Doorbell == nil {
+		t.Fatalf("doctor --ops = %+v, want one doorbell", ops.Ops)
+	}
+	if got := ops.Ops.Agents[0].Doorbell.Reason; got != want {
+		t.Errorf("doctor --ops doorbell reason = %q, want %q", got, want)
+	}
+
+	stdout, _, err = captureEnvOutput(t, func() error {
+		return runDoctor([]string{"--facts", "--all-sessions", "--json"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var facts map[string]doctorFactsRow
+	if err := json.Unmarshal([]byte(stdout), &facts); err != nil {
+		t.Fatal(err)
+	}
+	row := facts[root]
+	if row.Ops == nil || len(row.Ops.Agents) != 1 || row.Ops.Agents[0].Doorbell == nil {
+		t.Fatalf("doctor --facts row = %+v, want one doorbell", row.Ops)
+	}
+	if got := row.Ops.Agents[0].Doorbell.Reason; got != want {
+		t.Errorf("doctor --facts doorbell reason = %q, want %q", got, want)
+	}
+	if strings.Contains(stdout, lockPath) {
+		t.Errorf("doctor --facts leaks the wake lock path: %s", stdout)
+	}
+}
+
+// doorbellFactsProjectForTest makes a project whose base root has one
+// session with a configured coder mailbox, selected through the environment
+// as the board runs doctor --facts.
+func doorbellFactsProjectForTest(t *testing.T) (project, base, root string) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	for _, key := range []string{envSession, envGlobalRoot, envRootID, envBaseRootID} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	project = secureTempDirForTest(t)
+	t.Chdir(project)
+	base = filepath.Join(project, defaultCoopRoot)
+	root = filepath.Join(base, "collab")
+	if err := fsq.EnsureRootDirs(base); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(root, "coder"); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteConfig(filepath.Join(root, "meta", "config.json"), config.Config{Version: 1, Agents: []string{"coder"}}, true); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envRoot, root)
+	t.Setenv(envBaseRoot, base)
+	return project, base, root
 }

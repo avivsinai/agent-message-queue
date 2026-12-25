@@ -55,7 +55,7 @@ func runDoctor(args []string) error {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	jsonFlag := fs.Bool("json", false, "Output as JSON")
 	jsonSchemaFlag := addJSONSchemaFlag(fs)
-	factsFlag := fs.Bool("facts", false, "With --all-sessions --json, report mailbox, activity, wake and operator gate facts by queue path")
+	factsFlag := fs.Bool("facts", false, "With --all-sessions --json, report mailbox, activity, wake, managed-seat doorbell and operator gate facts by queue path")
 	allSessionsFlag := fs.Bool("all-sessions", false, "Include canonical sessions and the base queue in the facts view")
 	opsFlag := fs.Bool("ops", false, "Include runtime operational checks")
 	fixWakeLocksFlag := fs.Bool("fix-wake-locks", false, "Remove stale wake lock files (implies --ops)")
