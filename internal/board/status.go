@@ -435,18 +435,21 @@ func statusViewPage(page *pageData, m Model) any {
 			Gap:  gap, Age: sourceAge,
 			Alert: alert, Partial: src.Partial, Muted: src.Status == StatusDisabled || absentTool,
 		}
-		if (alert || gap != "") && !absentTool {
+		if (alert || src.Partial && gap != "") && !absentTool {
 			// The reason is the source's own words, also for a source read
 			// in part. A served board reads them from the stored snapshot,
 			// which keeps public reasons only. A one-shot amq-board --html
-			// reads the sources live and shows the words as read.
+			// reads the sources live and shows the words as read. A source
+			// that is only out of date has no words of its own: its row says
+			// when the board last read it.
 			row.Reason = sourceWords
 		}
 		// A source that is degraded only by records it skipped, such as
 		// history that skipped a record, gave the board what it read: it has
 		// no failed read and no failure detail of its own.
 		failed := alert && (src.Status != StatusDegraded || src.ReadFailed || src.Detail != "")
-		row.State, row.Note = statusSourceWords(row, src.Status == StatusDisabled, absentTool, failed, unboundNote)
+		stale := sourceStale(src, m.Config, m.GeneratedAt)
+		row.State, row.Note = statusSourceWords(row, src.Status == StatusDisabled, absentTool, failed, stale, unboundNote)
 		var noStep bool
 		row.Steps, noStep = ownerSteps(src)
 		// A partly read source with no owner step says so in plain words.
@@ -557,7 +560,7 @@ func statusTurnRows(u *UsageView, now time.Time) []statusTurn {
 // statusSourceWords says in plain words how much of a source the board read:
 // a short state and the row's note, from the same case so they agree. A
 // reader's own words, such as "bd not on PATH", stay in Read details.
-func statusSourceWords(row statusSource, disabled, absentTool, failed bool, unbound string) (state, note string) {
+func statusSourceWords(row statusSource, disabled, absentTool, failed, stale bool, unbound string) (state, note string) {
 	switch {
 	case unbound != "":
 		return "partly read", "The board read part of this source: " + unbound + "."
@@ -569,6 +572,8 @@ func statusSourceWords(row statusSource, disabled, absentTool, failed bool, unbo
 		return "failed", "The board could not read this source."
 	case row.Partial:
 		return "partly read", "The board read part of this source."
+	case stale:
+		return "out of date", "The board has not read this source recently."
 	case row.Gap != "":
 		return "partly read", "The board did not read every record."
 	default:

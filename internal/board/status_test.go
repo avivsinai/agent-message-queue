@@ -516,6 +516,10 @@ func TestStatusSourceErrorStaysOffThePage(t *testing.T) {
 		// that skipped one record said the board could not read it at all.
 		{"amq", Result{Status: StatusOK, Coverage: Coverage{Skipped: 1, Detail: "1 unreadable messages"}}, "", "1 unreadable messages", partly},
 		{"amq-history", Result{Status: StatusDegraded, Coverage: Coverage{Unresolved: 1, Detail: "history enumeration skipped 1 records"}}, "", "history enumeration skipped 1 records", partly},
+		// Review finding: a source that was only out of date gave the reason
+		// "not every record assessed", a cause it did not have. It names no
+		// reason; its row says when the board last read it.
+		{"beads", Result{Status: StatusOK, ObservedAt: now.Add(-24 * time.Hour)}, "", "", "The board has not read this source recently."},
 	} {
 		state := Snapshot{Input: Input{Results: []NamedResult{{Name: row.name, Result: row.result}}}}
 		m := publicErrorSnapshot(state).Project(DefaultConfig(), now, "test")
@@ -524,7 +528,7 @@ func TestStatusSourceErrorStaysOffThePage(t *testing.T) {
 		if row.fact != "" && strings.Contains(health, row.fact) || strings.Contains(health, "/home/owner") {
 			t.Errorf("Health shows reader words or a path:\n%s", sources)
 		}
-		if !strings.Contains(sources, "<p>"+row.note+"</p>") || !strings.Contains(sources, "<p>Reason: "+row.reason+"</p>") {
+		if !strings.Contains(sources, "<p>"+row.note+"</p>") || row.reason != "" && !strings.Contains(sources, "<p>Reason: "+row.reason+"</p>") || row.reason == "" && strings.Contains(sources, "Reason:") {
 			t.Errorf("Health lacks the plain line %q or the reason %q:\n%s", row.note, row.reason, sources)
 		}
 	}

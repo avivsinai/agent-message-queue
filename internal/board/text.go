@@ -1310,9 +1310,13 @@ func windowForPeople(d time.Duration) string {
 	}
 }
 
+// sourceStale says the source's last read is older than the freshness window.
+func sourceStale(s SourceView, cfg Config, now time.Time) bool {
+	return s.Status != StatusDisabled && !s.ObservedAt.IsZero() && now.Sub(s.ObservedAt) > FreshnessWindow(cfg)
+}
+
 func sourceReadIncomplete(s SourceView, cfg Config, now time.Time) bool {
-	return s.Status != StatusDisabled && !s.ObservedAt.IsZero() && now.Sub(s.ObservedAt) > FreshnessWindow(cfg) ||
-		s.Partial || s.ReadFailed || s.Status == StatusDegraded || s.Status == StatusUnavailable
+	return sourceStale(s, cfg, now) || s.Partial || s.ReadFailed || s.Status == StatusDegraded || s.Status == StatusUnavailable
 }
 
 // WriteViewText uses the same section and coverage lines as the full board.
