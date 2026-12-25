@@ -637,7 +637,7 @@
             disable(target, false);
             // A closed item was answered elsewhere: a terminal answer would
             // answer it twice.
-            if (reply.outcome === "closed") { result(target, "Not sent: it was already answered or closed.", "Update the board.", true); }
+            if (reply.outcome === "closed") { result(target, "Not sent: it was already answered or closed.", "Reload the page.", true); }
             else { notSent(target, "Not sent: " + reply.reason + ".", "Copy the answer and run it in your terminal."); }
             rememberDelivery(target);
           } else { uncertain(reply.check_thread); }

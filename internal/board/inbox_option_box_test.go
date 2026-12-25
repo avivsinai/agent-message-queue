@@ -568,6 +568,10 @@ func TestServedReviewCardAnswersFromThePage(t *testing.T) {
   assert.strictEqual(line.textContent, "Not sent: it was already answered or closed.");
   const note = row.querySelector(".answer-note").textContent;
   assert.ok(!note.includes("terminal"), "a closed review says to answer in the terminal: " + note);
+  // Review finding: the closed card said "Update the board.", but the page
+  // has no such control and its automatic update waits while the box has
+  // words.
+  assert.strictEqual(note, "Reload the page.");
   assert.strictEqual(row.querySelector(".card-copy").hidden, true, "a closed review shows its copy buttons");
 `)
 }
