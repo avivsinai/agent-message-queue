@@ -377,9 +377,10 @@ func TestStatusViewMatchesFacesAndLeavesMissingDataExplicit(t *testing.T) {
 			t.Errorf("Status HTML lacks %q", text)
 		}
 	}
-	// The reader's own gap words stay in the text face, off the page.
-	if strings.Contains(page, "one unreadable task") || strings.Contains(page, "2 of 3 tasks") {
-		t.Error("Status HTML shows the reader's gap words")
+	// A source read in part gives its reason under Read details. Its read
+	// scope stays in the text face, off the page.
+	if !strings.Contains(page, "<p>Reason: one unreadable task</p>") || strings.Contains(page, "2 of 3 tasks") {
+		t.Error("Status HTML lacks the reason of a source read in part, or shows its scope")
 	}
 	noChecks := m
 	noChecks.openWork = nil
@@ -498,23 +499,29 @@ func TestStatusUnresolvedCardOwnerCannotAttachToBaseRoot(t *testing.T) {
 // path into the generic reason, so no path or reader words reach the page.
 func TestStatusSourceErrorStaysOffThePage(t *testing.T) {
 	now := time.Date(2026, 12, 9, 4, 0, 0, 0, time.UTC)
+	const failed, partly = "The board could not read this source.", "The board read part of this source."
 	for _, row := range []struct {
-		result       Result
-		fact, reason string
+		name               string
+		result             Result
+		fact, reason, note string
 	}{
-		{Result{Status: StatusDegraded, Detail: "bd: open /home/owner/.beads/db: database is locked"}, "database is locked", genericSourceFailure},
-		{Result{Status: StatusUnavailable, Detail: "optional state is absent", Coverage: Coverage{Detail: "optional state is absent", Scope: "/home/owner/.beads"}}, "optional state is absent", genericSourceFailure},
-		{Result{Status: StatusUnavailable, Detail: "bd not on PATH"}, "", "bd not on PATH"},
+		{"beads", Result{Status: StatusDegraded, Detail: "bd: open /home/owner/.beads/db: database is locked"}, "database is locked", genericSourceFailure, failed},
+		{"beads", Result{Status: StatusUnavailable, Detail: "optional state is absent", Coverage: Coverage{Detail: "optional state is absent", Scope: "/home/owner/.beads"}}, "optional state is absent", genericSourceFailure, failed},
+		{"beads", Result{Status: StatusUnavailable, Detail: "bd not on PATH"}, "", "bd not on PATH", failed},
+		// Review finding: a source read in part lost its reason, and history
+		// that skipped one record said the board could not read it at all.
+		{"amq", Result{Status: StatusOK, Coverage: Coverage{Skipped: 1, Detail: "1 unreadable messages"}}, "", "1 unreadable messages", partly},
+		{"amq-history", Result{Status: StatusDegraded, Coverage: Coverage{Unresolved: 1, Detail: "history enumeration skipped 1 records"}}, "", "history enumeration skipped 1 records", partly},
 	} {
-		state := Snapshot{Input: Input{Results: []NamedResult{{Name: "beads", Result: row.result}}}}
+		state := Snapshot{Input: Input{Results: []NamedResult{{Name: row.name, Result: row.result}}}}
 		m := publicErrorSnapshot(state).Project(DefaultConfig(), now, "test")
 		health := viewHTML(t, renderClarityPage(t, m), `<section class="view view-status"`)
 		sources, _, _ := strings.Cut(health[strings.Index(health, `<table class="status-table health-sources">`):], "</table>")
 		if row.fact != "" && strings.Contains(health, row.fact) || strings.Contains(health, "/home/owner") {
 			t.Errorf("Health shows reader words or a path:\n%s", sources)
 		}
-		if !strings.Contains(sources, "<p>The board could not read this source.</p>") || !strings.Contains(sources, "<p>Reason: "+row.reason+"</p>") {
-			t.Errorf("Health lacks the plain line or the reason %q:\n%s", row.reason, sources)
+		if !strings.Contains(sources, "<p>"+row.note+"</p>") || !strings.Contains(sources, "<p>Reason: "+row.reason+"</p>") {
+			t.Errorf("Health lacks the plain line %q or the reason %q:\n%s", row.note, row.reason, sources)
 		}
 	}
 }

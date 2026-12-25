@@ -144,7 +144,8 @@ structured identity controls how source records are grouped.
 - Health shows Problems, Sources, and This Mac. Problems contain only the
   status projection's lead problems. Partly read sources remain in Sources,
   and navigation needs-attention state continues to use the broader health
-  projection. Source Read details give the public reason a failed source gave
+  projection. Source Read details give the public reason a failed or partly
+  read source gave
   and retain exact task-list identities. A live update that fails because the
   board could not publish gives that reason in the footer, since the open page
   keeps its old snapshot. Static

@@ -177,8 +177,11 @@ func TestPageClarityRoundTwo(t *testing.T) {
 	detail := "3 messages with unresolved lineage; 298 ambiguous replies; 30 requests sent to other projects"
 	html := renderClarityPage(t, Model{GeneratedAt: time.Now(), Sources: []SourceView{{Name: "amq", Status: StatusOK, Partial: true, ObservedAt: time.Now(), Coverage: Coverage{Detail: detail}}}})
 	health := viewHTML(t, html, `<section class="view view-status"`)
-	if strings.Contains(health, "lineage") || strings.Count(health, "The board read part of this source.") != 1 {
-		t.Fatal("Health shows the reader's gap words or does not say once that it read part of the source")
+	// Review finding: a source read in part lost its reason on Health; main
+	// showed it. The plain line says once that the board read part of it,
+	// and Read details give the source's words.
+	if strings.Count(health, "<p>Reason: "+detail+"</p>") != 1 || strings.Count(health, "The board read part of this source.") != 1 {
+		t.Fatalf("Health lacks the source's reason or does not say once that it read part of the source:\n%s", health)
 	}
 	// The account is named by its provider: no key, container id or path.
 	limit := "Anthropic: other sessions"

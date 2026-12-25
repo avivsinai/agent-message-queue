@@ -219,8 +219,9 @@ type statusSource struct {
 	Gap, Age            string
 	// Note is the source row's plain words. Gap only picks the state words.
 	Note string
-	// Reason is the public reason a failed source gives, such as
-	// "bd not on PATH". The page shows it under Read details.
+	// Reason is the public reason a failed or partly read source gives,
+	// such as "bd not on PATH" or "1 unreadable messages". The page shows it
+	// under Read details.
 	Reason         string
 	Alert, Partial bool
 	Muted          bool
@@ -434,14 +435,18 @@ func statusViewPage(page *pageData, m Model) any {
 			Gap:  gap, Age: sourceAge,
 			Alert: alert, Partial: src.Partial, Muted: src.Status == StatusDisabled || absentTool,
 		}
-		if alert {
-			// The reason is the source's own detail. A served board reads it
-			// from the stored snapshot, which keeps public reasons only. A
-			// one-shot amq-board --html reads the sources live and shows the
-			// detail as read.
-			row.Reason = clean(src.Detail)
+		if (alert || gap != "") && !absentTool {
+			// The reason is the source's own words, also for a source read
+			// in part. A served board reads them from the stored snapshot,
+			// which keeps public reasons only. A one-shot amq-board --html
+			// reads the sources live and shows the words as read.
+			row.Reason = sourceWords
 		}
-		row.State, row.Note = statusSourceWords(row, src.Status == StatusDisabled, absentTool, unboundNote)
+		// A source that is degraded only by records it skipped, such as
+		// history that skipped a record, gave the board what it read: it has
+		// no failed read and no failure detail of its own.
+		failed := alert && (src.Status != StatusDegraded || src.ReadFailed || src.Detail != "")
+		row.State, row.Note = statusSourceWords(row, src.Status == StatusDisabled, absentTool, failed, unboundNote)
 		var noStep bool
 		row.Steps, noStep = ownerSteps(src)
 		// A partly read source with no owner step says so in plain words.
@@ -552,7 +557,7 @@ func statusTurnRows(u *UsageView, now time.Time) []statusTurn {
 // statusSourceWords says in plain words how much of a source the board read:
 // a short state and the row's note, from the same case so they agree. A
 // reader's own words, such as "bd not on PATH", stay in Read details.
-func statusSourceWords(row statusSource, disabled, absentTool bool, unbound string) (state, note string) {
+func statusSourceWords(row statusSource, disabled, absentTool, failed bool, unbound string) (state, note string) {
 	switch {
 	case unbound != "":
 		return "partly read", "The board read part of this source: " + unbound + "."
@@ -560,7 +565,7 @@ func statusSourceWords(row statusSource, disabled, absentTool bool, unbound stri
 		return "off", "Turned off in the board settings."
 	case absentTool:
 		return "not set up", "Not set up on this Mac. Nothing failed."
-	case row.Alert:
+	case failed:
 		return "failed", "The board could not read this source."
 	case row.Partial:
 		return "partly read", "The board read part of this source."
