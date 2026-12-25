@@ -125,26 +125,29 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 			}
 		}
 	}
-	// A base-root compatibility mailbox is not a seat, so it is not listed.
-	// The owner and the coordinator are never rows on no team.
+	// A base-root compatibility mailbox is not a seat, and a coordinator is
+	// the chart's root, so neither is listed from the stations. A
+	// coordinator the chart has no root for still gets a row while its
+	// question or review waits, also from a team's session. The owner never
+	// gets a row.
 	compatibility := baseCompatibilityMailboxes(m)
-	people := map[teamOrgSeatKey]bool{}
 	seats := map[teamOrgSeatKey]RosterAgent{}
 	for _, group := range m.Roster {
 		for _, seat := range append(append([]RosterAgent{}, group.Agents...), group.Quiet...) {
-			seats[teamOrgSeatKey{session: seat.Session, handle: seat.Handle}] = seat
-			if seat.Human || seat.Role == "coordinator" {
-				people[teamOrgSeatKey{session: seat.Session, handle: seat.Handle}] = true
+			key := teamOrgSeatKey{session: seat.Session, handle: seat.Handle}
+			seats[key] = seat
+			if seat.Role == "coordinator" {
+				compatibility[key] = true
 			}
 		}
 	}
 	inboxLinks := teamOrgInboxLinks(m)
 	noTeam := func(session, handle string, state StationState) {
 		key := teamOrgSeatKey{session: session, handle: handle}
-		if seen[key] || people[key] || teamSessions[session] {
+		seat, known := seats[key]
+		if seen[key] || seat.Human || teamSessions[session] && seat.Role != "coordinator" {
 			return
 		}
-		seat, known := seats[key]
 		node := TeamOrgNode{Session: session, Handle: handle, Model: seat.Model, State: string(state), StateWord: teamStationWord(state)}
 		node.setAsks(seatAsks(m.TeamPage.ownerWaiting, session, handle), seatAsks(m.TeamPage.ownerReviews, session, handle), inboxLinks)
 		add(node, "Not on a team", false, false)
