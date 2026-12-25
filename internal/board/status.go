@@ -435,7 +435,10 @@ func statusViewPage(page *pageData, m Model) any {
 			Alert: alert, Partial: src.Partial, Muted: src.Status == StatusDisabled || absentTool,
 		}
 		if alert {
-			// The published snapshot holds public reasons only.
+			// The reason is the source's own detail. A served board reads it
+			// from the stored snapshot, which keeps public reasons only. A
+			// one-shot amq-board --html reads the sources live and shows the
+			// detail as read.
 			row.Reason = clean(src.Detail)
 		}
 		row.State, row.Note = statusSourceWords(row, src.Status == StatusDisabled, absentTool, unboundNote)
