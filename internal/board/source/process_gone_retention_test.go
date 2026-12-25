@@ -16,13 +16,14 @@ import (
 // PR #2934 review: one failed read, or one doctor reading that could not
 // decide, cleared the first process_gone time. The next process_gone reading
 // then dated after the activity that proved a hand restart, and the living
-// seat showed Off.
+// seat showed Off. Only a good doctor reading clears the time.
 func TestProcessGoneFirstSeenSurvivesAFailedRead(t *testing.T) {
 	first := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 	restartedAt := first.Add(50 * time.Second)
 	for _, tc := range []struct {
-		name string
-		fail func(*source.AMQCapture)
+		name    string
+		fail    func(*source.AMQCapture)
+		wantOff bool
 	}{
 		{name: "doctor read failed", fail: func(c *source.AMQCapture) {
 			c.Doctor = map[string][]byte{}
@@ -37,6 +38,13 @@ func TestProcessGoneFirstSeenSurvivesAFailedRead(t *testing.T) {
 		{name: "doctor doorbell absent", fail: func(c *source.AMQCapture) {
 			c.Doctor["s1"] = []byte(`{"ops":{"agents":[{"handle":"worker","unread_count":0,"dlq_count":0}]}}`)
 		}},
+		// A good doctor reading ends the report even when another read of the
+		// same pass fails. The seat that exits after it dates from the new
+		// reading, so the older activity is no restart and the seat is Off.
+		{name: "good doctor reading with thread open failed", fail: func(c *source.AMQCapture) {
+			c.Doctor["s1"] = []byte(`{"ops":{"agents":[{"handle":"worker","unread_count":0,"dlq_count":0,"doorbell":{"state":"ok"}}]}}`)
+			c.ThreadErr = errors.New("thread open timed out")
+		}, wantOff: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base, err := filepath.EvalSymlinks(t.TempDir())
@@ -88,12 +96,12 @@ func TestProcessGoneFirstSeenSurvivesAFailedRead(t *testing.T) {
 			last := first.Add(3 * time.Minute)
 			commit(last, restartedAt, nil)
 			model := state.Project(board.DefaultConfig(), last, "test")
-			if len(model.Stations) != 1 || model.Stations[0].State == board.StationOff {
+			if len(model.Stations) != 1 || (model.Stations[0].State == board.StationOff) != tc.wantOff {
 				var states []board.StationState
 				for _, station := range model.Stations {
 					states = append(states, station.State)
 				}
-				t.Fatalf("station states = %v, want one station that is not Off", states)
+				t.Fatalf("station states = %v, want one station, Off = %v", states, tc.wantOff)
 			}
 		})
 	}
