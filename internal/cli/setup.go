@@ -82,6 +82,10 @@ type setupState struct {
 	localData     []byte
 	amqrcData     []byte
 	gitignoreData []byte
+	// declarationAtStart is .amq/launch.json as setup first read it, nil when
+	// there was none, and canonicalAtStart is its canonical form.
+	declarationAtStart []byte
+	canonicalAtStart   []byte
 	// rosterAtStart is the queue's config.json before setup looked for
 	// harnesses and asked its questions, nil when there was none.
 	rosterAtStart     []byte
@@ -473,10 +477,10 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	if err != nil {
 		return setupState{}, err
 	}
+	var existingCanonical []byte
 	if projectExists {
-		existingCanonical, marshalErr := launch.MarshalProjectConfig(existingProject)
-		if marshalErr != nil {
-			return setupState{}, marshalErr
+		if existingCanonical, err = launch.MarshalProjectConfig(existingProject); err != nil {
+			return setupState{}, err
 		}
 		if bytes.Equal(projectData, existingCanonical) {
 			projectData = existingProjectData
@@ -537,6 +541,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		projectRoot: options.projectRoot, queueRoot: root, projectConfig: projectConfig, roles: roles,
 		localConfig: localConfig, projectData: projectData, localData: localData,
 		amqrcData: amqrcData, gitignoreData: gitignoreData,
+		declarationAtStart: existingProjectData, canonicalAtStart: existingCanonical,
 		rosterAtStart: rosterAtStart, baseConfig: baseConfig,
 		baseConfigData: baseConfigData, unionConfigData: unionConfigData,
 		needsProvision: needsProvision, sessionRootDirect: sessionRootDirect, available: availableLaunchers, explanations: explanations, noGitignore: options.noGitignore,
@@ -1491,17 +1496,27 @@ func commitSetup(state setupState) ([]string, error) {
 	}
 	if setupRosterStepsPending(state) {
 		if state.rosterAtStart == nil {
-			// A first setup makes the queue root that holds the config lock.
+			// A first setup makes the queue root that holds the config lock, so
+			// it needs a check of its own before that write.
+			if _, err := setupDeclarationAtCommit(state); err != nil {
+				return written, err
+			}
 			if err := fsq.EnsureRootDirs(state.queueRoot); err != nil {
 				return written, fmt.Errorf("failed to create root directories: %w", err)
 			}
 		}
-		// The config lock covers every step from the second roster read to the
-		// final roster, so a refusal comes before the first write and an agent
-		// that registers in between waits and is then added.
+		// The config lock covers every step from the second read of the
+		// declaration and the roster to the final roster, so a refusal comes
+		// before the first write, a second setup of the same queue root waits
+		// and then sees this declaration, and an agent that registers in between
+		// is then added.
 		opened := false
 		err := config.UpdateAt(state.queueRoot, func(current []byte, exists bool, write config.WriteFunc) error {
 			opened = true
+			declaration, err := setupDeclarationAtCommit(state)
+			if err != nil {
+				return err
+			}
 			union, final, err := setupRosterAtCommit(state, current, exists)
 			if err != nil {
 				return err
@@ -1521,7 +1536,7 @@ func commitSetup(state setupState) ([]string, error) {
 					return err
 				}
 			}
-			if changed, err := setupWriteAtomicIfChanged(".", setupConfigPath, state.projectData, 0o644); err != nil {
+			if changed, err := setupWriteAtomicIfChanged(".", setupConfigPath, declaration, 0o644); err != nil {
 				return err
 			} else if changed {
 				if err := step("project_config"); err != nil {
@@ -1607,6 +1622,61 @@ func setupRosterStepsPending(state setupState) bool {
 		fileDiffers(setupConfigPath, state.projectData)
 }
 
+// setupChangedRefusal refuses to write because the file at path is not the one
+// that the confirmed preview was made from.
+func setupChangedRefusal(path, reason string) error {
+	// --preview takes no typed answers and refuses -y and --apply.
+	return setupChangedError(path, reason, "run the same command again with --preview in place of -y or --apply <digest>, or interactively and read the preview before you confirm; the preview names each agent that setup would remove; to keep one, declare it, for example in the complete --external list (with --fleet: in the external list of the fleet file), because that list replaces the declared one")
+}
+
+// setupUnreadableRefusal is setupChangedRefusal for a file that setup cannot
+// parse any more, so --preview fails too.
+func setupUnreadableRefusal(path, reason string) error {
+	return setupChangedError(path, reason, "correct the file first, because setup and its preview fail until then")
+}
+
+func setupChangedError(path, reason, next string) error {
+	return ActionRequiredError("%s changed while setup ran: %s; nothing was written; %s", path, reason, next)
+}
+
+// setupDeclarationAtCommit returns the bytes to write to .amq/launch.json, or
+// refuses when another command or an edit changed the declaration after setup
+// read it. A rewrite that declares the same is not a change, and a file that
+// already declares what setup writes keeps its bytes.
+func setupDeclarationAtCommit(state setupState) ([]byte, error) {
+	current, exists, err := readOptionalRegular(setupConfigPath)
+	if err != nil {
+		return nil, setupUnreadableRefusal(setupConfigPath, err.Error())
+	}
+	if exists == (state.declarationAtStart != nil) && bytes.Equal(current, state.declarationAtStart) {
+		return state.projectData, nil
+	}
+	if !exists {
+		return nil, setupChangedRefusal(setupConfigPath, "the file was removed, and without it --preview also needs --agents, --default-session, and --launcher-preference, or --fleet and --launcher-preference")
+	}
+	cfg, err := launch.ParseProjectConfig(filepath.Join(state.projectRoot, setupConfigPath), current)
+	if err != nil {
+		return nil, setupUnreadableRefusal(setupConfigPath, err.Error())
+	}
+	canonical, err := launch.MarshalProjectConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	desired, err := launch.MarshalProjectConfig(state.projectConfig)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case bytes.Equal(canonical, desired):
+		return current, nil
+	case state.declarationAtStart == nil:
+		return nil, setupChangedRefusal(setupConfigPath, "the file was created")
+	case bytes.Equal(canonical, state.canonicalAtStart):
+		return state.projectData, nil
+	}
+	return nil, setupChangedRefusal(setupConfigPath, "the declaration is different")
+}
+
 // setupRosterAtCommit returns the compatible and the final config.json for the
 // roster that is on disk now, which the caller read under the config lock. An
 // agent that registered after setup started is kept in both. A change that the
@@ -1617,20 +1687,9 @@ func setupRosterAtCommit(state setupState, current []byte, exists bool) (union, 
 	}
 	declared := projectRosterHandles(state.projectConfig)
 	var added []string
-	changed := func(reason, next string) error {
-		return ActionRequiredError("%s changed while setup ran: %s; nothing was written; %s",
-			filepath.Join(state.queueRoot, "meta", "config.json"), reason, next)
-	}
-	refuse := func(reason string) error {
-		// --preview takes no typed answers and refuses -y and --apply.
-		return changed(reason, "run the same command again with --preview in place of -y or --apply <digest>, or interactively and read the preview before you confirm; the preview names each agent that setup would remove; to keep one, declare it, for example in the complete --external list (with --fleet: in the external list of the fleet file), because that list replaces the declared one")
-	}
-	// Setup reads no roster that it cannot parse, so --preview fails too.
-	refuseUnreadable := func(reason string) error {
-		return changed(reason, "correct the file first, because setup and its preview fail until then")
-	}
+	path := filepath.Join(state.queueRoot, "meta", "config.json")
 	if !exists {
-		return nil, nil, refuse("the file was removed")
+		return nil, nil, setupChangedRefusal(path, "the file was removed")
 	}
 	type roster struct {
 		Version    any      `json:"version"`
@@ -1648,25 +1707,25 @@ func setupRosterAtCommit(state setupState, current []byte, exists bool) (union, 
 		}
 	}
 	if err := json.Unmarshal(current, &now); err != nil {
-		return nil, nil, refuseUnreadable("the file is not valid JSON")
+		return nil, nil, setupUnreadableRefusal(path, "the file is not valid JSON")
 	}
 	for _, handle := range now.Agents {
 		if err := fsq.ValidateHandle(handle); err != nil {
-			return nil, nil, refuseUnreadable(fmt.Sprintf("invalid agent: %v", err))
+			return nil, nil, setupUnreadableRefusal(path, fmt.Sprintf("invalid agent: %v", err))
 		}
 		if !slices.Contains(before.Agents, handle) && !slices.Contains(declared, handle) && !slices.Contains(added, handle) {
 			added = append(added, handle)
 		}
 	}
 	if !reflect.DeepEqual(before.Version, now.Version) {
-		return nil, nil, refuse("version is different")
+		return nil, nil, setupChangedRefusal(path, "version is different")
 	}
 	if !reflect.DeepEqual(before.SendPeers, now.SendPeers) {
-		return nil, nil, refuse("the send_peers rules are different")
+		return nil, nil, setupChangedRefusal(path, "the send_peers rules are different")
 	}
 	for _, handle := range before.Agents {
 		if slices.Contains(declared, handle) && !slices.Contains(now.Agents, handle) {
-			return nil, nil, refuse(fmt.Sprintf("agent %s was removed", handle))
+			return nil, nil, setupChangedRefusal(path, fmt.Sprintf("agent %s was removed", handle))
 		}
 	}
 	cfg := state.baseConfig
@@ -1687,8 +1746,10 @@ func setupRosterAtCommit(state setupState, current []byte, exists bool) (union, 
 // followed as a link.
 // Invariant: running session writers hold the launch lease from their
 // original-bytes compare through the write and join.
-// SHORTCUT: setup itself has no cross-process declaration lease; add the same
-// lease if setup's preview/apply flow needs that guarantee.
+// SHORTCUT: setup compares the declaration again under the config lock, but it
+// takes no launch lease, so a session writer, or a first setup that has another
+// queue root and so another config lock, can still write between that compare
+// and the write; add the same lease if setup needs that guarantee.
 func setupWriteAtomicIfChanged(root, rel string, data []byte, mode os.FileMode) (bool, error) {
 	current, exists, err := readOptionalRegular(filepath.Join(root, rel))
 	if err != nil {

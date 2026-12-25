@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -26,13 +27,14 @@ func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 		change  func(t *testing.T, root string)
 		refusal []string
 		absent  string
+		want    []string
 	}{
-		{name: "a registered agent stays", change: func(t *testing.T, root string) {
+		{name: "a registered agent stays", want: []string{"claude", "codex", "remote"}, change: func(t *testing.T, root string) {
 			if _, err := config.EnsureAgent(root, "remote"); err != nil {
 				t.Error(err)
 			}
 		}},
-		{name: "an agent registered before the first question stays", atProbe: true, change: func(t *testing.T, root string) {
+		{name: "an agent registered before the first question stays", atProbe: true, want: []string{"claude", "codex", "remote"}, change: func(t *testing.T, root string) {
 			if _, err := config.EnsureAgent(root, "remote"); err != nil {
 				t.Error(err)
 			}
@@ -81,6 +83,39 @@ func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 				t.Error(err)
 			}
 		}},
+		// Seen in a live run (agent-message-queue-z4hv): a second setup declared
+		// carol while the question was open, and the first one then wrote its older
+		// declaration over it and reported success.
+		{name: "a declaration that another setup changed is refused", refusal: []string{".amq/launch.json changed while setup ran: ", "run the same command again with --preview"}, change: func(t *testing.T, _ string) {
+			if err := runSetup([]string{"-y", "--external", "carol"}); err != nil {
+				t.Error(err)
+			}
+		}},
+		// Review finding (agent-message-queue-z4hv): the refusal advised --preview,
+		// which fails without the file unless these flags are given.
+		{name: "a removed declaration names the flags that the preview then needs", refusal: []string{".amq/launch.json changed while setup ran: the file was removed", "--preview also needs --agents, --default-session, and --launcher-preference"}, change: func(t *testing.T, _ string) {
+			if err := os.Remove(setupConfigPath); err != nil {
+				t.Error(err)
+			}
+		}},
+		{name: "an equal rewrite of the declaration is not refused", want: []string{"claude", "codex"}, change: func(t *testing.T, _ string) {
+			var compact bytes.Buffer
+			data, err := os.ReadFile(setupConfigPath)
+			if err == nil {
+				err = json.Compact(&compact, data)
+			}
+			if err == nil {
+				err = os.WriteFile(setupConfigPath, compact.Bytes(), 0o600)
+			}
+			if err != nil {
+				t.Error(err)
+			}
+		}},
+		{name: "the same declaration by another setup is not refused", want: []string{"claude", "codex"}, change: func(t *testing.T, _ string) {
+			if err := runSetup([]string{"-y", "--agents", "claude,codex"}); err != nil {
+				t.Error(err)
+			}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			project := setupProjectFixture(t, "claude", "codex")
@@ -126,8 +161,8 @@ func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := []string{"claude", "codex", "remote"}; !slices.Equal(cfg.Agents, want) {
-				t.Fatalf("agents = %v, want %v", cfg.Agents, want)
+			if !slices.Equal(cfg.Agents, tc.want) {
+				t.Fatalf("agents = %v, want %v", cfg.Agents, tc.want)
 			}
 		})
 	}
