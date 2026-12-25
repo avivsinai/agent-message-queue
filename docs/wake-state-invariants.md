@@ -137,6 +137,9 @@ the current lock still matches the expected generation and its lock/target
 relationship validates. Readers distinguish absence, a marker for a stale
 generation, and a valid marker for the current generation. Cleanup uses a
 captured generation-file snapshot and removes only that unchanged marker.
+When `doctor --fix-wake-locks` removes a proven-stale lock, it also removes the
+marker of that lock's generation and target digest. The proof for the lock is
+the only authority: without a lock, doctor leaves the marker.
 
 **Independence invariant:** lock acquisition does not imply preparation, and a
 prepared marker from an earlier generation does not prepare its replacement.
@@ -506,7 +509,7 @@ leave every bound claim permanently inconclusive after an upgrade.
 | Section or artifact | Lifetime | Validity | Writer and remover |
 | --- | --- | --- | --- |
 | `target` / `.wake.target` | Spans lock generations. It can stay installed with no lock after a pre-lock failure. | Describes injector intent only. A target without a lock is never ownership. A digest or identity change is an inconclusive snapshot, not permission to clean it. | A guarded mutating path. Release removes only the exact captured target after the exact lock is gone. |
-| `prepared` / `.wake.prepared` | Exactly one lock generation and target digest. | Absent or dead-generation means not prepared. Current generation plus current digest is preparation. Current generation with a wrong digest is invalid and MUST NOT be treated as ready. | A guarded path after lock/target validation. Release removes only an unchanged matching marker. |
+| `prepared` / `.wake.prepared` | Exactly one lock generation and target digest. | Absent or dead-generation means not prepared. Current generation plus current digest is preparation. Current generation with a wrong digest is invalid and MUST NOT be treated as ready. | A guarded path after lock/target validation. Release, and doctor after it removes the proven-stale lock, remove only an unchanged matching marker. |
 | `.wake.repair-floor` | Successor lineage. | Handed to a successor; never rebuilt by resnapshotting the inbox. | Repair-floor paths only; `.wake.state` readers never rewrite it. |
 | `.wake.lock` | One owner process generation. | Only the lock's validated identity and commit state authorize ownership. The state binding does not change this. | The lock publication and exact-removal protocol. |
 

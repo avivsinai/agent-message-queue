@@ -419,10 +419,6 @@ func zapRunSlotAdd(args []string, jsonOut bool) int {
 	}
 	rootPath := canonical(*root)
 	workspacePath := canonical(*workspace)
-	if err == nil {
-		err = os.MkdirAll(*control, 0700)
-	}
-	controlPath := canonical(*control)
 	if err != nil {
 		return rootError(err, jsonOut)
 	}
@@ -431,7 +427,7 @@ func zapRunSlotAdd(args []string, jsonOut bool) int {
 		return rootError(err, jsonOut)
 	}
 	s := zapslot.Slot{Version: 1, Env: env, Root: rootPath, RootIdentity: identity,
-		Workspace: workspacePath, Control: controlPath, PeerHostID: *peer,
+		Workspace: workspacePath, Control: *control, PeerHostID: *peer,
 		Incarnation: incarnation, Created: time.Now().UTC()}
 	if err := zapslot.Add(s); err != nil {
 		return rootError(err, jsonOut)

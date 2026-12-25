@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapstate"
 )
@@ -116,7 +117,9 @@ func outside(b, c *fsq.DeliveryRoot, file string) (string, error) {
 }
 
 func offline(op, root, file, digest string) (result rootResult, err error) {
+	base, resumable := root, false
 	err = zapgate.WithClosedFamily(root, func(b, c *fsq.DeliveryRoot, m zapgate.Marker, g zapgate.Gate, s *zapgate.Stage) error {
+		base, resumable = b.Base(), s == nil
 		if err := walkSlot(c, "", func(string, bool) error { return nil }); err != nil {
 			return err
 		}
@@ -153,6 +156,11 @@ func offline(op, root, file, digest string) (result rootResult, err error) {
 		}
 		return errors.New("unknown operation")
 	})
+	// A closed gate refuses the amq commands that such a step names. An offline
+	// stage also refuses resume, so the text names resume only without a stage.
+	if blocked := (*unsettledStep)(nil); resumable && errors.As(err, &blocked) {
+		err = &unsettledStep{blocked.rel, "the queue is paused, so first run amq-zap resume --root " + hookfile.ShellQuote(base) + "; then: " + blocked.step}
+	}
 	return result, err
 }
 
