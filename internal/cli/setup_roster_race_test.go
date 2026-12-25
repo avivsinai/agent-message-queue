@@ -24,6 +24,7 @@ func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 		name    string
 		atProbe bool
 		change  func(t *testing.T, root string)
+		fleet   bool
 		refusal []string
 	}{
 		{name: "a registered agent stays", change: func(t *testing.T, root string) {
@@ -36,24 +37,15 @@ func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 				t.Error(err)
 			}
 		}},
-		{name: "changed send_peers is refused before any write", refusal: []string{"send_peers", "--external", "remote"}, change: func(t *testing.T, root string) {
-			if _, err := config.EnsureAgent(root, "remote"); err != nil {
-				t.Error(err)
-			}
-			path := filepath.Join(root, "meta", "config.json")
-			var fields map[string]any
-			data, err := os.ReadFile(path)
-			if err == nil {
-				err = json.Unmarshal(data, &fields)
-			}
-			if err == nil {
-				fields["send_peers"] = map[string][]string{"codex": {"claude"}}
-				data, err = json.Marshal(fields)
-			}
-			if err == nil {
-				err = os.WriteFile(path, data, 0o600)
-			}
-			if err != nil {
+		{name: "changed send_peers is refused before any write", refusal: []string{"send_peers", "--external alice,remote"}, change: changeSendPeers},
+		// Review finding on #2949 (agent-message-queue-wehx): the advice named
+		// only --external and the new agent, and that flag replaces the declared
+		// list, so a user who followed it lost alice. --fleet refuses the flag.
+		{name: "the advice for a fleet file gives its complete list", fleet: true, refusal: []string{"send_peers", `"external": ["alice", "remote"] in fleet file fleet.json`}, change: changeSendPeers},
+		// Review finding on #2949 (agent-message-queue-wehx): setup printed a raw
+		// error with exit code 1.
+		{name: "a removed queue folder is refused", refusal: []string{"config.json changed while setup ran: the file was removed"}, change: func(t *testing.T, root string) {
+			if err := os.RemoveAll(root); err != nil {
 				t.Error(err)
 			}
 		}},
@@ -61,7 +53,7 @@ func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			project := setupProjectFixture(t, "claude", "codex")
 			if _, err := captureEnvStdout(t, func() error {
-				return runSetup([]string{"-y", "--agents", "claude", "--default-session", "work", "--launcher-preference", "commands"})
+				return runSetup([]string{"-y", "--agents", "claude", "--external", "alice", "--default-session", "work", "--launcher-preference", "commands"})
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -72,7 +64,16 @@ func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 				adapters[0] = setupProbeAdapter{setupFixtureAdapter{name: "claude"}, func() { tc.change(t, root) }}
 				setupHarnessAdapters = func() []launch.HarnessAdapter { return adapters }
 			}
-			err := runSetupAnswering(t, "claude,codex\nwork\ncommands\n", func() {
+			input, args := "claude,codex\nwork\ncommands\n", []string(nil)
+			if tc.fleet {
+				declaration, err := os.ReadFile(filepath.Join(project, setupConfigPath))
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeSetupFile(t, filepath.Join(project, "fleet.json"), string(declaration))
+				input, args = "commands\n", []string{"--fleet", "fleet.json"}
+			}
+			err := runSetupAnswering(t, input, args, func() {
 				if !tc.atProbe {
 					tc.change(t, root)
 				}
@@ -99,10 +100,33 @@ func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := []string{"claude", "codex", "remote"}; !slices.Equal(cfg.Agents, want) {
+			if want := []string{"claude", "codex", "alice", "remote"}; !slices.Equal(cfg.Agents, want) {
 				t.Fatalf("agents = %v, want %v", cfg.Agents, want)
 			}
 		})
+	}
+}
+
+// changeSendPeers registers an agent and changes a field that setup owns.
+func changeSendPeers(t *testing.T, root string) {
+	if _, err := config.EnsureAgent(root, "remote"); err != nil {
+		t.Error(err)
+	}
+	path := filepath.Join(root, "meta", "config.json")
+	var fields map[string]any
+	data, err := os.ReadFile(path)
+	if err == nil {
+		err = json.Unmarshal(data, &fields)
+	}
+	if err == nil {
+		fields["send_peers"] = map[string][]string{"codex": {"claude"}}
+		data, err = json.Marshal(fields)
+	}
+	if err == nil {
+		err = os.WriteFile(path, data, 0o600)
+	}
+	if err != nil {
+		t.Error(err)
 	}
 }
 
@@ -117,9 +141,9 @@ func (a setupProbeAdapter) Capabilities(ctx context.Context) launch.AdapterCapab
 	return a.setupFixtureAdapter.Capabilities(ctx)
 }
 
-// runSetupAnswering runs interactive setup with input, calls atPrompt while
-// the last question is open, and then confirms.
-func runSetupAnswering(t *testing.T, input string, atPrompt func()) error {
+// runSetupAnswering runs interactive setup with args and input, calls atPrompt
+// while the last question is open, and then confirms.
+func runSetupAnswering(t *testing.T, input string, args []string, atPrompt func()) error {
 	t.Helper()
 	stdin, answers, err := os.Pipe()
 	if err != nil {
@@ -149,7 +173,7 @@ func runSetupAnswering(t *testing.T, input string, atPrompt func()) error {
 			}
 		}
 	}()
-	runErr := runSetup(nil)
+	runErr := runSetup(args)
 	os.Stdin, os.Stdout = oldStdin, oldStdout
 	_ = stdout.Close()
 	<-watched

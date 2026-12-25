@@ -158,6 +158,10 @@ amq launch --session feature-x --resume-only
 `--apply` recomputes the preview and exits `6` without writes unless the
 approved `sha256:<hex>` digest matches. It is mutually exclusive with `-y`;
 `--preview` is also mutually exclusive with `-y`.
+Setup removes each agent from the roster that `.amq/launch.json` does not
+declare. Read the `removes <handles>` part of an entry in `.preview.changes`
+before you apply, and declare an agent that must stay, for example with the
+complete `--external` list.
 
 `--agents` takes adapter names (`claude,codex`) or `handle=adapter` pairs
 (`reviewer=claude,codex`). The handle names the agent and its mailbox; the

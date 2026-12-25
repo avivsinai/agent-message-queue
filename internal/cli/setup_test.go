@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
+	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
@@ -480,6 +481,62 @@ func TestSetupLayoutPreview(t *testing.T) {
 			}
 			if result.Preview.Layout.Type != layout {
 				t.Fatalf("layout = %q, want %q", result.Preview.Layout.Type, layout)
+			}
+		})
+	}
+}
+
+// Review finding on #2949 (agent-message-queue-wehx): the preview said only
+// "finalize roster", so a user did not see which agents setup removes.
+func TestSetupPreviewNamesRemovedAgents(t *testing.T) {
+	roster := filepath.Join(defaultCoopRoot, "meta", "config.json")
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []setupChange
+	}{
+		{name: "an agent that is not declared", want: []setupChange{
+			{Path: roster, Action: "finalize roster; removes remote"},
+		}},
+		{name: "a shorter external list", args: []string{"--external", "alice"}, want: []setupChange{
+			{Path: setupConfigPath, Action: "write project declaration; removes bob"},
+			{Path: roster, Action: "finalize roster; removes bob, remote"},
+		}},
+		{name: "an agent that becomes external stays", args: []string{"--agents", "claude", "--external", "alice,codex"}, want: []setupChange{
+			{Path: setupConfigPath, Action: "write project declaration; removes bob"},
+			{Path: roster, Action: "finalize roster; removes bob, remote"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupProjectFixture(t, "claude", "codex")
+			if _, err := captureEnvStdout(t, func() error {
+				return runSetup([]string{"-y", "--agents", "claude,codex", "--external", "alice,bob", "--default-session", "work", "--launcher-preference", "commands"})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := config.EnsureAgent(defaultCoopRoot, "remote"); err != nil {
+				t.Fatal(err)
+			}
+			output, err := captureEnvStdout(t, func() error { return runSetup(append([]string{"--preview", "--json"}, tc.args...)) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result setupResult
+			if err := json.Unmarshal([]byte(output), &result); err != nil {
+				t.Fatal(err)
+			}
+			want := append([]setupChange{{Path: roster, Action: "update compatible roster"}}, tc.want...)
+			if !slices.Equal(result.Preview.Changes, want) {
+				t.Fatalf("changes = %+v, want %+v", result.Preview.Changes, want)
+			}
+			text, err := captureEnvStdout(t, func() error { return runSetup(append([]string{"-y"}, tc.args...)) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, change := range tc.want {
+				if line := fmt.Sprintf("  - %s: %s\n", change.Path, change.Action); !strings.Contains(text, line) {
+					t.Fatalf("text preview does not contain %q:\n%s", line, text)
+				}
 			}
 		})
 	}

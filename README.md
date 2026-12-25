@@ -114,6 +114,9 @@ Keep at least one agent in `agents`. Each external handle must be unique
 and separate from agents, consultants and the reserved `user` handle.
 On a setup rerun without a fleet file, omit `--external` to keep the list
 or pass a comma-separated list to replace it.
+Setup removes each agent from the roster that the project does not declare. The
+preview names it, for example `finalize roster; removes mayor`. Its mailbox
+stays.
 
 ### 4. Start both agents
 
