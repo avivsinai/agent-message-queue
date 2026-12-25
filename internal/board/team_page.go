@@ -64,7 +64,7 @@ type TeamViewPage struct {
 	// ownerWaiting and ownerReviews are what waits for the owner from every
 	// seat; the List gives them to the seats on no team.
 	ownerWaiting, ownerReviews []TeamOwnerQuestion
-	coopExecSeats      map[usagefacts.RosterKey]bool
+	coopExecSeats              map[usagefacts.RosterKey]bool
 }
 
 type TeamSessionPage struct {
