@@ -1045,8 +1045,9 @@ func (l *wakeLoop) maintain() error {
 		}
 	}
 	// Doorbell results are evidence that arrives later; ordinary ticks
-	// record them, whether or not mail is being delivered. The scan above goes
-	// first: it asks for the urgent line when it records a claim.
+	// record them, whether or not mail is being delivered. The scan above, when
+	// it runs, goes first: it can ask for the urgent line with a claim that it
+	// records. A claim recorded here leaves that ask to the next attempt.
 	l.cfg.collectPiBridgeResults()
 
 	// Keep presence alive so `amq who` reports the agent as active
