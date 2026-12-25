@@ -392,7 +392,7 @@ func FenceLocked(m Marker, expected Gate) error {
 	if err := requireNoStage(m); err != nil {
 		return err
 	}
-	if g.State != StateOpen || g.Reason != "" {
+	if (g.State != StateOpen || g.Reason != "") && (g.State != StateClosing || g.Reason != ReasonTransferFence) {
 		return ErrClosed
 	}
 	return closeAdmission(m.RootPath, m, g, ReasonTransferFence)

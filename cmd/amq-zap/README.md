@@ -1288,7 +1288,7 @@ The uncompressed v1 tar starts with `manifest.json` and contains one regular `bl
 | Pictures in `agents/HANDLE/remote-files` | Remove unreferenced pictures with `amq cleanup --history-older-than DURATION`. A picture that unread mail or an open obligation names stays and keeps the family on its host. |
 | Bridge or companion work | Credentials and bindings stay local. Settle external work through its companion before stopping it. Unrecognized runtime files block export. |
 | Presence, identity, hook state, held-doorbell, compaction and prompt-submit records, notification journal, locks, slot metadata and turn caches | Leave known local records and the unpublished temporary copies of presence and hook files behind. A handle with only local files creates no mailbox in the copy. |
-| Remains of a stopped wake | Leave a self-upgrade attempt, a dialog record, a restart request or a target that was set aside, the injector target and its state, and a control socket behind when the seat has no `.wake.lock`. With that lock, export refuses. After a crash, `amq doctor --fix-wake-locks` removes the lock of a dead wake and the `.wake.prepared` and `.wake.repair-floor` of that wake. It works also on a queue that moved away, and changes only wake files there. A `.wake.prepared` or `.wake.repair-floor` without a lock, for example after an older `amq doctor`, proves nothing: open the seat again, exit it, then run the doctor command. On a queue that moved away no seat can open: restart the computer, so that no old wake can run, then move that file out of the queue folder. A damaged lock that was set aside refuses export, because its wake can still run; the refusal names the command that removes it. |
+| Remains of a stopped wake | Leave a self-upgrade attempt, a dialog record, a restart request or a target that was set aside, the injector target and its state, and a control socket behind when the seat has no `.wake.lock`. With that lock, export refuses. After a crash, `amq doctor --fix-wake-locks` removes the lock of a dead wake and the `.wake.prepared` and `.wake.repair-floor` of that wake. It works also on a queue that moved away, and changes only wake files there. A `.wake.prepared` or `.wake.repair-floor` without a lock, for example after an older `amq doctor`, proves nothing: open the seat again, exit it, then run the doctor command. On a queue that moved away no seat can open: restart the computer, so that no old wake can run, then move that file out of the queue folder. Do the same there with a damaged `.wake.lock`, which the doctor keeps. A damaged lock that was set aside refuses export, because its wake can still run; the refusal names the command that removes it. |
 | Locks of dispatched work items | Leave the empty lock files in `extensions/dispatch/` behind. A held lock refuses export until the `amq dispatch` command ends. |
 | AMQ Remote state | Leave settled state below `extensions/remote/` and `agents/HANDLE/extensions/remote/` behind. Open requests, undelivered results, unsent commands, connected sessions, unreadable records, keys that other users can read, and unknown names refuse export; see [A project that used AMQ Remote](#a-project-that-used-amq-remote). |
 | Files of other tools, configuration backups and files made by hand | The refusal names the path. Move the file out of the queue folder and run the command again. |
@@ -1311,7 +1311,8 @@ see [Return an environment](#return-an-environment).
 
 - `status --tx` shows the role, phase, epoch, gate, digest when known,
   whether abort is safe, and the next step. Without `--tx`, `status` shows
-  the slot and any offline stage.
+  the slot, any offline stage and an unfinished transfer with its next step,
+  and does not wait for a transfer that runs.
 - `abort` records a pending pre-grant abort, then reconnects with the
   original transaction and asks the destination to abort. A lost connection
   blocks a new transfer even if the source has yet to close its gate.
@@ -1324,7 +1325,9 @@ see [Return an environment](#return-an-environment).
   transaction. Remove each with `git worktree remove --force --force PATH`.
   After a grant, abort exits 6. Use `status --tx` to inspect the next step.
 - `recover` continues the same source transaction. Before sealing, it checks
-  the committed scope and uses the recorded handoff waivers. After sealing,
+  the committed scope and uses the recorded handoff waivers. If the push ended
+  while it waited for a running AMQ command, recovery waits for that command
+  and closes the queue. After sealing,
   it checks the archive against the journal digest. A prepared destination
   returns its original nonce. Once granted, recovery replays the same grant,
   waits for activation and finishes acknowledgement and surrender.

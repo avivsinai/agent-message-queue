@@ -104,21 +104,34 @@ func findQueueMove(m zapgate.Marker, g zapgate.Gate) *queueMove {
 	return moved
 }
 
-// findOpenTransfer names the recovery on the computer that started tx: a push
-// starts on the source and a pull on the destination.
-func findOpenTransfer(m zapgate.Marker, tx string) *queueMove {
-	view, err := zaptx.Read(m.RootPath, tx)
-	if err != nil || view.Next == "none" {
-		return nil
-	}
+// findOpenTransfer names the next step on the computer that started the
+// transfer: a push starts on the source and a pull on the destination. It takes
+// no lock, because a running transfer holds control.lock while it waits.
+func findOpenTransfer(m zapgate.Marker, view zaptx.View) *queueMove {
 	if view.Pull == (view.Role == zaptx.Destination) {
-		return &queueMove{Open: tx, Next: "amq-zap recover --root " + hookfile.ShellQuote(m.RootPath) + " " + tx}
+		return &queueMove{Open: view.Tx, Next: recoveryCommand(m.RootPath, view)}
 	}
 	slot, err := zapslot.Load(m.Env)
 	if err != nil {
 		return nil
 	}
-	return &queueMove{Open: tx, Next: "amq-zap recover --slot " + m.Env + " " + tx, NextOn: slot.PeerHostID}
+	open := &queueMove{Open: view.Tx, NextOn: slot.PeerHostID}
+	// Until this computer has the files of a push, its record does not show
+	// if the source must recover or abort.
+	if view.Pull || view.Phase != "begin" {
+		open.Next = "amq-zap recover --slot " + m.Env + " " + view.Tx
+	}
+	return open
+}
+
+// recoveryCommand is the command that finishes or cancels an interrupted
+// transfer on this computer.
+func recoveryCommand(root string, view zaptx.View) string {
+	op := "recover"
+	if view.Role == zaptx.Source && !isSourceRecoveryPhase(view) {
+		op = "abort"
+	}
+	return "amq-zap " + op + " --root " + hookfile.ShellQuote(root) + " " + view.Tx
 }
 
 func (m *queueMove) String() string {
@@ -127,6 +140,8 @@ func (m *queueMove) String() string {
 		text, purpose = "Transfer "+m.Open+" is not finished.", " If its command does not run any more,"
 	}
 	switch {
+	case m.NextOn != "" && m.Next == "":
+		text += " The status of the project on " + m.NextOn + " names the next step."
 	case m.NextOn != "":
 		text += purpose + " run this on " + m.NextOn + ": " + m.Next
 	case m.Next != "":
@@ -153,17 +168,16 @@ func transferCommand(op, env, direction, peer string, waivers map[zapstate.Hando
 // retry starts the transfer again and parked names the computer that holds the
 // closed copy.
 func transferFailure(root, tx, parked, retry string, cause error) error {
-	step := "Run amq-zap recover --root " + hookfile.ShellQuote(root) + " " + tx
 	view, err := zaptx.Read(root, tx)
-	switch {
-	case err != nil:
-	case view.Phase == "aborted" && view.Next == "none":
+	if err != nil {
+		view = zaptx.View{Tx: tx}
+	}
+	step := "Run " + recoveryCommand(root, view)
+	if view.Phase == "aborted" && view.Next == "none" {
 		step = "The transfer is cancelled. Settle the cause, then run " + retry
 		if strings.Contains(cause.Error(), "PARKED_DIVERGED: ") {
 			step = "The transfer is cancelled. The closed copy on " + parked + " is not as it was when the project moved away. Restore it as the section \"Resolve PARKED_DIVERGED\" of the amq-zap README shows, then run " + retry
 		}
-	case view.Role == zaptx.Source && !isSourceRecoveryPhase(view):
-		step = "Run amq-zap abort --root " + hookfile.ShellQuote(root) + " " + tx
 	}
 	return fmt.Errorf("transfer %s: %w\n%s", tx, cause, step)
 }

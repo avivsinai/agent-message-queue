@@ -289,12 +289,22 @@ func TestPullSourceDirectsRecoveryToCaller(t *testing.T) {
 		t.Fatalf("source recovery = %v, status %+v, want %s", err, v, want)
 	}
 	// Review of agent-message-queue-e4g4: during a transfer the plain status
-	// named neither the transfer nor a next step.
+	// named neither the transfer nor a next step, and then it waited for the
+	// lock of the running transfer.
+	controls := map[string]string{a.Root: a.Control, b.Root: b.Control}
 	for root, step := range map[string]string{
 		a.Root: "run amq-zap recover --root " + hookfile.ShellQuote(a.Root) + " " + tx,
 		b.Root: "run this on a: amq-zap recover --slot " + b.Env + " " + tx,
 	} {
+		held, err := os.OpenFile(filepath.Join(controls[root], zapgate.ControlLockName), os.O_RDWR, 0)
+		mustOK(t, err)
+		mustOK(t, lock.Lock(held))
+		waited := time.AfterFunc(5*time.Second, func() { _ = lock.Unlock(held) })
 		code, text := runPrinted(t, "status", "--root", root)
+		if !waited.Stop() {
+			t.Fatal("status waited for the running transfer")
+		}
+		mustOK(t, held.Close())
 		if code != 0 || !strings.Contains(text, "Transfer "+tx+" is not finished. If its command does not run any more, "+step+"\n") {
 			t.Fatalf("status during a transfer: exit %d, %s, want %s", code, text, step)
 		}

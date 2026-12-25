@@ -60,7 +60,7 @@ func resumePreGrant(ctx context.Context, conn zaptx.Peer, root string, e zaptx.S
 		if err != nil {
 			return err
 		}
-		if g.State == zapgate.StateOpen {
+		if g.State != zapgate.StateClosed {
 			if err := zaptx.FenceSource(m, tx, g); err != nil {
 				return err
 			}
