@@ -17,10 +17,8 @@ func writersActive(base string) error {
 	remote := ""
 	seen := map[string]bool{}
 	probe := func(path, name string) (held bool) {
-		if seen[name] {
-			return false
-		}
-		if active, err := ProbeWriterActive(path); err == nil && active {
+		active, err := ProbeWriterActive(path)
+		if err == nil && active && !seen[name] {
 			names = append(names, name)
 			seen[name] = true
 			return true
