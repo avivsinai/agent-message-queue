@@ -131,7 +131,6 @@ func TestManagedSeatProcessGone(t *testing.T) {
 		symlinkCoopExec    bool
 		want               bool
 		wantState          string
-		wantNil            bool
 		forbidReasonPath   bool
 	}{
 		{name: "live process", want: false},
@@ -355,12 +354,6 @@ func TestManagedSeatProcessGone(t *testing.T) {
 				tc.afterWrite(t, pinned, ticket)
 			}
 			got := doctorManagedDoorbellForTest(t, root)
-			if tc.wantNil {
-				if got != nil {
-					t.Fatalf("doorbell = %+v, want no current managed doorbell", got)
-				}
-				return
-			}
 			if got == nil {
 				t.Fatal("doorbell is nil")
 			}
