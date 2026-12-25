@@ -199,6 +199,8 @@ type Bridge = {
 	// must hold its doorbell instead of starting a session that cannot run it.
 	ready: boolean;
 	timers: ReturnType<typeof setInterval>[];
+	// retired is set when the bridge stops serving for good; owns is false then.
+	retired: boolean;
 	handled: Set<string>;
 	// shutdowns holds discovered shutdown refs until their terminal event.
 	shutdowns: Set<string>;
@@ -887,6 +889,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		tellHeldOff(ctx, held);
 		let seen: { key: string; at: number } | null = null;
 		waiting = setInterval(() => {
+			if (chatEnded(ctx)) return stopWaiting();
 			const now = Date.now();
 			const h = holderOf(dir);
 			if (h && !h.stale && !h.replaced) {
@@ -926,19 +929,21 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// Opt-in activity writes retain event order and belong to the serving
 	// bridge generation. A waiting or displaced pi never writes owner activity.
 	let seatStatusWrites = Promise.resolve();
+	// A report belongs to the bridge that asked for it. When that bridge does not
+	// serve any more, a failed report is expected and its chat can be closed, so
+	// the failure is dropped. seatStatusWrites never rejects.
 	const reportSeatStatus = (status: "running" | "idle", ctx: ExtensionContext): Promise<void> => {
-		if (!options.seatStatus || ctx.mode !== "tui" || !serving()) return seatStatusWrites;
-		const identity = who();
-		if (!identity) return seatStatusWrites;
 		const owner = bridge;
-		const generation = owner?.generation;
+		if (!options.seatStatus || !owner || modeOf(ctx) !== "tui") return seatStatusWrites;
+		const { identity, generation } = owner;
 		seatStatusWrites = seatStatusWrites.then(async () => {
-			if (!serving() || bridge !== owner || !generation) return;
+			if (bridge !== owner) return;
 			try {
 				const r = await pi.exec("amq", ["--no-update-check", "presence", "set", "--from-hook", "--serving-generation", generation, "--root", identity.root, "--me", identity.handle, "--status", status], { timeout: 3000 });
 				if (r.code !== 0) throw new Error(`amq exited ${r.code}: ${r.stderr.trim()}`);
 			} catch (err) {
-				ctx.ui.notify(`AMQ seat status "${status}" was not reported: ${err instanceof Error ? err.message : String(err)}`, "warning");
+				if (bridge !== owner || !owns(owner)) return;
+				notify(ctx, `AMQ seat status "${status}" was not reported: ${err instanceof Error ? err.message : String(err)}`, "warning");
 			}
 		});
 		return seatStatusWrites;
@@ -1057,11 +1062,12 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		}
 	});
 	pi.on("ui_prompt_end", () => {
-		if (--openPrompts <= 0) {
-			outerPrompt = null;
-			closeMarker();
-			closeRemoteDialog();
-		}
+		// Below zero is a prompt whose start is not reported yet, or a prompt of a
+		// chat that ended: the marker and the dialog can be the next chat's.
+		if (--openPrompts !== 0) return;
+		outerPrompt = null;
+		closeMarker();
+		closeRemoteDialog();
 	});
 
 	pi.on("agent_start", (_event, ctx) => reportSeatStatus("running", ctx));
@@ -1075,6 +1081,9 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 
 	pi.on("session_start", (_event, ctx) => {
 		trustOpen = false;
+		// Another extension's slow handler can delay this event until its chat has
+		// ended; the mailbox then belongs to the next chat.
+		if (chatEnded(ctx)) return;
 		openPrompts = 0;
 		outerPrompt = null;
 		closeRemoteDialog();
@@ -1535,6 +1544,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		// session-start readiness proof.
 		ready: Boolean(ctx.model),
 		timers: [],
+		retired: false,
 		handled: new Set(),
 		shutdowns: new Set(),
 		pending: new Map(),
@@ -1622,6 +1632,7 @@ function shutdownNow(pi: ExtensionAPI, b: Bridge, pending: { ref: string; deadli
 }
 
 function retire(b: Bridge): void {
+	b.retired = true;
 	for (const child of b.captureObservers) child.kill();
 	b.captureObservers.clear();
 	for (const t of b.timers.splice(0)) clearInterval(t);
@@ -1690,8 +1701,15 @@ function livenessOf(dir: string): { generation: unknown; pid: unknown } | null {
 // a bridge that reads another generation retires at once, tells its pi
 // once, and hands its pi back to waiting, so it never writes over the
 // owner's liveness or answers its requests. A record that cannot be read
-// leaves this bridge the owner.
+// leaves this bridge the owner. A retired bridge owns nothing, and a bridge
+// whose chat ended stops here: pi can report session_start after the
+// session_shutdown of the same chat.
 function owns(b: Bridge): boolean {
+	if (b.retired) return false;
+	if (chatEnded(b.ctx)) {
+		stop(b, "the chat ended");
+		return false;
+	}
 	const rec = livenessOf(b.dir);
 	if (!rec || rec.generation === b.generation) return true;
 	retire(b);
@@ -2418,6 +2436,12 @@ function examine(b: Bridge, ref: string): Verdict {
 	return { refuse: "", error: "", text: req.text, notAfter: req.not_after as string, granted, origin: originOf(req.origin) };
 }
 
+// chatEnded reports whether pi closed the chat of ctx: every read of a closed
+// chat throws, and a throw in a timer ends pi.
+function chatEnded(ctx: ExtensionContext): boolean {
+	return modeOf(ctx) === "";
+}
+
 // modeOf is pi's run mode now, "" when the context cannot tell.
 function modeOf(ctx: ExtensionContext): string {
 	try {
@@ -2555,7 +2579,7 @@ function writeLiveness(b: Bridge, live: boolean): void {
 		doorbell: b.ready,
 		prompt_state_dir: b.endpointStateDir,
 		prompt_target: `pi:${b.identity.handle}`,
-		has_ui: b.ctx.hasUI,
+		has_ui: !chatEnded(b.ctx) && b.ctx.hasUI,
 		open_prompts: b.openPrompts(),
 		queued_doorbell:
 			live && b.doorbell.queued?.enqueued
@@ -3297,9 +3321,9 @@ function winnerOf(dir: string, id: string, options: DialogOption[]): AmqDialogAn
 	return opt ? { by: "buzz", index: opt.n - 1 } : undefined;
 }
 
-function notify(ctx: ExtensionContext, message: string): void {
+function notify(ctx: ExtensionContext, message: string, level: "info" | "warning" = "info"): void {
 	try {
-		ctx.ui.notify(message, "info");
+		ctx.ui.notify(message, level);
 	} catch {
 		console.error(message);
 	}

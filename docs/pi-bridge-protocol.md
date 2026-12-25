@@ -1104,7 +1104,8 @@ A host that calls `registerAmqBridge` after pi's load phase must call the
 bridge's handlers itself for every event that pi does not send to them. pi takes
 the handler list of an event when it sends that event, so a handler that is
 registered while pi sends `session_start` does not get it. When a chat closes and
-the bridge gets no `session_shutdown`, its timers go on and read a closed chat.
+the bridge gets no `session_shutdown`, the bridge stops at its next poll and
+writes `live: false`.
 
 ## Restart in place
 

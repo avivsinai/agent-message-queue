@@ -198,6 +198,17 @@ async function freshBridge(pid?: number): Promise<BridgeModule> {
 	}
 }
 
+// closeChat makes every read of ctx throw, as pi does once a chat has ended.
+// reads names each property that was read since then.
+function closeChat(ctx: object): { reads: string[]; reopen: () => void } {
+	const open = Object.getOwnPropertyDescriptors(ctx);
+	const reads: string[] = [];
+	for (const key of Object.keys(open)) {
+		Object.defineProperty(ctx, key, { configurable: true, get() { reads.push(key); throw new Error("the chat is closed"); } });
+	}
+	return { reads, reopen: () => void Object.defineProperties(ctx, open) };
+}
+
 type Tool = { name: string; sourceInfo?: { source: string; path: string } };
 const builtinTool = (name: string): Tool => ({ name, sourceInfo: { source: "builtin", path: `builtin:${name}` } });
 
@@ -223,7 +234,7 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 	// custom messages, which never touch sendUserMessage.
 	const customSent: { content: unknown; options: unknown }[] = [];
 	const execCalls: { command: string; args: string[]; options: unknown }[] = [];
-	const state = { idle: true, pending: false, idleChecks: 0, aborts: 0, lookups: 0, throwSend: false, editor: "", shutdowns: 0 };
+	const state = { idle: true, pending: false, idleChecks: 0, aborts: 0, lookups: 0, throwSend: false, editor: "", shutdowns: 0, exec: async () => ({ code: 0, stdout: "", stderr: "" }) };
 	const notices: string[] = [];
 	// armedAtSend records, for each sendUserMessage, whether a guard file of
 	// this process existed at that moment.
@@ -256,7 +267,7 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 		},
 		async exec(command: string, args: string[], options: unknown) {
 			execCalls.push({ command, args, options });
-			return { code: 0, stdout: "", stderr: "" };
+			return state.exec();
 		},
 		getAllTools() {
 			state.lookups++;
@@ -1182,19 +1193,133 @@ test("a pi that restarts again before it takes its mailbox leaves the record and
 	const earlier = JSON.stringify({ protocol: "amq:pi-bridge:v1", live: true, at: new Date(performance.timeOrigin - 1000).toISOString(), pid: process.pid, process_start: "12345.000000000", session_generation: "earlier" });
 	fs.mkdirSync(h.dir, { recursive: true });
 	fs.writeFileSync(live, earlier);
-	const open = Object.getOwnPropertyDescriptors(h.ctx);
+	let chat: ReturnType<typeof closeChat> | undefined;
 	try {
 		await h.start();
 		await new Promise(setImmediate); // the start token is read
-		for (const key of Object.keys(open)) {
-			Object.defineProperty(h.ctx, key, { configurable: true, get() { throw new Error("the chat is closed"); } });
-		}
+		chat = closeChat(h.ctx);
 		await h.emit("session_shutdown", { reason: "restart" });
-		Object.defineProperties(h.ctx, open);
+		chat.reopen();
 		await new Promise((r) => setTimeout(r, 2300)); // more than one beat
 		assert.equal(fs.readFileSync(live, "utf8"), earlier);
 	} finally {
-		Object.defineProperties(h.ctx, open);
+		chat?.reopen();
+		await h.done();
+	}
+});
+
+// Review of the restart in place: /new or /reload during the takeover's seat
+// status command ended pi, because the failed report read the closed chat.
+test("a seat status report that fails after its chat ended is dropped, and the next chat reports", async () => {
+	const previous = process.env.AMQ_SEAT_STATUS;
+	process.env.AMQ_SEAT_STATUS = "1";
+	const h = harness(undefined, undefined, await freshBridge());
+	fs.mkdirSync(h.dir, { recursive: true });
+	fs.writeFileSync(path.join(h.dir, "bridge.liveness"), JSON.stringify({ protocol: "amq:pi-bridge:v1", live: true, at: new Date(performance.timeOrigin - 1000).toISOString(), pid: process.pid, process_start: "12345.000000000", session_generation: "earlier" }));
+	let finish = (_: { code: number; stdout: string; stderr: string }) => {};
+	h.state.exec = () => new Promise((r) => { finish = r; });
+	let chat: ReturnType<typeof closeChat> | undefined;
+	try {
+		await h.start();
+		for (let i = 0; i < 150 && h.execCalls.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+		assert.equal(h.execCalls.length, 1); // the takeover reports idle
+		await h.emit("session_shutdown", { reason: "new" });
+		chat = closeChat(h.ctx);
+		finish({ code: 5, stdout: "", stderr: "refused" });
+		await new Promise(setImmediate);
+		chat.reopen();
+		assert.deepEqual(chat.reads, []);
+		h.state.exec = async () => ({ code: 0, stdout: "", stderr: "" });
+		await h.start();
+		assert.equal(h.execCalls.length, 2);
+	} finally {
+		chat?.reopen();
+		await h.done();
+		if (previous === undefined) delete process.env.AMQ_SEAT_STATUS;
+		else process.env.AMQ_SEAT_STATUS = previous;
+	}
+});
+
+// Seen live in the review of the restart in place: /new twice while another
+// extension's session_start handler was slow. pi then reported the start of the
+// first chat after its end; the bridge waited for the mailbox with the closed
+// chat, and pi ended when the mailbox was free.
+test("a chat that ended before its start is reported does not wait for the mailbox", async () => {
+	const h = harness();
+	const live = path.join(h.dir, "bridge.liveness");
+	const next = { protocol: "amq:pi-bridge:v1", live: true, at: new Date().toISOString(), pid: process.pid, session_generation: "next-chat" };
+	fs.mkdirSync(h.dir, { recursive: true });
+	fs.writeFileSync(live, JSON.stringify(next));
+	await h.emit("session_shutdown", { reason: "new" });
+	const chat = closeChat(h.ctx);
+	try {
+		await h.start();
+		assert.deepEqual(chat.reads.filter((key) => key !== "mode"), []);
+		fs.writeFileSync(live, JSON.stringify({ ...next, live: false }));
+		await new Promise((r) => setTimeout(r, 2300)); // more than one beat
+		assert.equal(h.generation(), "next-chat");
+	} finally {
+		chat.reopen();
+		await h.done();
+	}
+});
+
+// The same review: between the end of a chat and the moment pi closes it, the
+// late start took the mailbox, and the heartbeat then read the closed chat.
+test("a bridge whose chat closes without a session_shutdown gives the mailbox back", async () => {
+	const h = harness();
+	await h.emit("session_shutdown", { reason: "new" });
+	await h.start();
+	const chat = closeChat(h.ctx);
+	const read = () => JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8")).live;
+	try {
+		assert.equal(read(), true);
+		await h.waitFor(() => !read());
+		assert.equal(read(), false);
+	} finally {
+		chat.reopen();
+		await h.done();
+	}
+});
+
+// Review of the late callbacks: pi can report the end of a prompt after its chat
+// ended. The late end removed the hold of the next chat's trust prompt.
+test("a prompt end reported after its chat ended keeps the next chat's hold", async () => {
+	const h = harness();
+	const marker = path.join(h.dir, "..", "..", ".wake.dialog");
+	await h.start();
+	try {
+		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "confirm" });
+		await h.emit("session_shutdown", { reason: "new" });
+		const next = JSON.stringify({ schema: 1, event: "project_trust", harness: "pi", kind: "select" });
+		fs.writeFileSync(marker, next);
+		await h.emit("ui_prompt_end", { reason: "ui_prompt", kind: "confirm" });
+		assert.equal(fs.readFileSync(marker, "utf8"), next);
+	} finally {
+		await h.done();
+	}
+});
+
+// Review of the late callbacks: the start token was read after a conditional
+// shutdown had stopped the bridge, and the record said live again.
+test("a start token read after a conditional shutdown leaves the mailbox offline", async () => {
+	let release = () => {};
+	tokenGate = new Promise((r) => { release = r; });
+	const h = harness(undefined, undefined, await freshBridge());
+	tokenGate = null;
+	try {
+		await h.start();
+		h.write(REF, {
+			protocol: "amq:pi-bridge:v1", ref: REF, kind: "shutdown", bridge_revision: 11,
+			session_generation: h.generation(), created_at: new Date().toISOString(),
+			not_after: new Date(Date.now() + 60_000).toISOString(),
+		});
+		await h.waitFor(() => h.state.shutdowns === 1);
+		release();
+		await new Promise(setImmediate); // the start token is read
+		assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8")).live, false);
+	} finally {
+		release();
 		await h.done();
 	}
 });
@@ -1250,14 +1375,10 @@ test("the shutdown reason restart leaves the mailbox live and the closed chat un
 		await h.emit("session_shutdown", { reason: "restart" });
 		const left = fs.readFileSync(live, "utf8");
 		assert.deepEqual([JSON.parse(left).live, JSON.parse(left).session_generation], [true, generation]);
-		const reads: string[] = [];
-		const open = Object.getOwnPropertyDescriptors(h.ctx);
-		for (const key of Object.keys(open)) {
-			Object.defineProperty(h.ctx, key, { configurable: true, get() { reads.push(key); throw new Error("the chat is closed"); } });
-		}
+		const chat = closeChat(h.ctx);
 		await new Promise((r) => setTimeout(r, 2300)); // more than one beat
-		Object.defineProperties(h.ctx, open);
-		assert.deepEqual(reads, []);
+		chat.reopen();
+		assert.deepEqual(chat.reads, []);
 		assert.equal(fs.readFileSync(live, "utf8"), left);
 	} finally {
 		await h.done();
