@@ -75,10 +75,11 @@ const PROMPT_HELPER = path.join(path.dirname(fileURLToPath(import.meta.url)), "a
 const HEARTBEAT_MS = 2000;
 // OWNER_STALE_MS is how long a live liveness record keeps the mailbox for
 // its generation. One bridge serves a mailbox: another bridge starts only on
-// a record that is older, not live, or absent, and a request is closed
-// uncertain as an orphan only when its last event is older. It is far longer
-// than the adapter's 5-second staleness, so a stalled owner keeps its
-// mailbox and its running request. The wake's wakePiBridgeOwnerStale
+// a record that is older, not live, absent, or written by an earlier image of
+// its own process (fromEarlierImage), and a request is closed uncertain as an
+// orphan only when its last event is older. It is far longer than the
+// adapter's 5-second staleness, so a stalled owner keeps its mailbox and its
+// running request. The wake's wakePiBridgeOwnerStale
 // (internal/cli/wake_pi_bridge.go) must match it.
 const OWNER_STALE_MS = 60_000;
 // SHUTDOWN_FLUSH_MS bounds how long session_shutdown waits for queued
@@ -198,6 +199,8 @@ type Bridge = {
 	// must hold its doorbell instead of starting a session that cannot run it.
 	ready: boolean;
 	timers: ReturnType<typeof setInterval>[];
+	// retired is set when the bridge stops serving for good; owns is false then.
+	retired: boolean;
 	handled: Set<string>;
 	// shutdowns holds discovered shutdown refs until their terminal event.
 	shutdowns: Set<string>;
@@ -238,7 +241,9 @@ type Bridge = {
 	// started, "" for none. sent maps the cohort of each line handed to pi to
 	// the message ids that the line announces. done holds the message ids that
 	// need no line: a line for them started, or this seat drained them.
-	urgentSteer: { waiting: string; sent: Map<string, string[]>; done: Set<string> };
+	// finished holds the cohorts whose message ids are all done; their request
+	// files are not read again.
+	urgentSteer: { waiting: string; sent: Map<string, string[]>; done: Set<string>; finished: Set<string> };
 
 	// doorbell is the state of the wake doorbell exchange: claimed holds each
 	// claimed attempt awaiting its matching message_start, queued names the
@@ -259,7 +264,8 @@ type Bridge = {
 	// seq numbers activity records within this runtime.
 	seq: number;
 	// run is the id of the open run, from the first agent_start after a
-	// settle to the next agent_settled; "" outside one. runs counts runs.
+	// settle, or from the start of a bridge that begins during the run, to the
+	// next agent_settled; "" outside one. runs counts runs.
 	// runActive reads it to decide what pi does with the bridge's own lines.
 	run: string;
 	runs: number;
@@ -728,7 +734,9 @@ export default function amqPiBridge(pi: ExtensionAPI): void {
 // its own identity, delivery, or upgrade remedy; without options this is
 // the plain extension.
 export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = {}): AmqBridge {
-	void readProcessStart();
+	void readProcessStart().then(() => {
+		if (bridge && owns(bridge)) writeLiveness(bridge, true);
+	});
 	// The guard does not use the mailbox: these handlers read only the arms,
 	// so a pi that lost or never took its mailbox stays guarded. pi emits
 	// session_start, which restores the guard file, before any run.
@@ -834,11 +842,19 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// that is absent or not live is taken at the next beat. A live record is
 	// taken only after two of these beats at least a beat apart saw it stale
 	// and unchanged, so an owner that resumes from sleep refreshes it first.
+	// The record of this process's own earlier image has no such owner: the
+	// next beat takes it.
 	let waiting: ReturnType<typeof setInterval> | null = null;
 	const stopWaiting = () => {
 		if (waiting) clearInterval(waiting);
 		waiting = null;
 	};
+	// runOpen reports whether pi has an open run, from agent_start to
+	// agent_settled, also while no bridge serves. A bridge that begins during
+	// the run takes the run over.
+	let runOpen = false;
+	pi.on("agent_start", () => { runOpen = true; });
+	pi.on("agent_settled", () => { runOpen = false; });
 	const begin = (ctx: ExtensionContext, identity: AmqIdentity) => {
 		bridge = start(pi, ctx, options, identity, ownerNotice, displaced, scanShutdown);
 		if (!bridge) return;
@@ -849,7 +865,19 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			openMarker(WAKE_DIALOG_PROMPT, outerPrompt.kind, outerPrompt.promptId);
 			if (ownDialogs === 0) openRemoteDialog(who(), outerPrompt.kind, outerPrompt.title, bridge.sessionId);
 		}
+		// pi is idle before agent_settled reports the end of the run.
+		const running = runOpen && !ctx.isIdle();
+		if (running) openRun(bridge);
+		void reportSeatStatus(running ? "running" : "idle", ctx);
 		scanSafely(pi, bridge, scanShutdown);
+	};
+	// tellHeldOff tells the owner once that another live bridge serves the
+	// mailbox. While the start token is still being read, the record can be
+	// this process's own, so the next beat decides.
+	const tellHeldOff = (ctx: ExtensionContext, held: Holder) => {
+		if (held.stale || held.replaced !== false || ownerNotice.shown) return;
+		ownerNotice.shown = true;
+		notify(ctx, `amq-bridge inactive: another live pi bridge${typeof held.pid === "number" ? ` (pid ${held.pid})` : ""} serves this AMQ mailbox, so amq-remote reaches that pi, not this one.`);
 	};
 	// serve starts the bridge for identity, or waits while another live
 	// bridge holds the mailbox.
@@ -858,19 +886,18 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		const dir = bridgeDir(identity);
 		const held = holderOf(dir);
 		if (!held) return begin(ctx, identity);
-		if (!held.stale && !ownerNotice.shown) {
-			ownerNotice.shown = true;
-			notify(ctx, `amq-bridge inactive: another live pi bridge${typeof held.pid === "number" ? ` (pid ${held.pid})` : ""} serves this AMQ mailbox, so amq-remote reaches that pi, not this one.`);
-		}
+		tellHeldOff(ctx, held);
 		let seen: { key: string; at: number } | null = null;
 		waiting = setInterval(() => {
+			if (chatEnded(ctx)) return stopWaiting();
 			const now = Date.now();
 			const h = holderOf(dir);
-			if (h && !h.stale) {
+			if (h && !h.stale && !h.replaced) {
+				tellHeldOff(ctx, h);
 				seen = null;
 				return;
 			}
-			if (h) {
+			if (h && !h.replaced) {
 				// Less a poll for timer jitter: the two beats are a beat apart.
 				if (!seen || seen.key !== h.key) seen = { key: h.key, at: now };
 				if (now - seen.at < HEARTBEAT_MS - POLL_MS) return;
@@ -902,19 +929,21 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// Opt-in activity writes retain event order and belong to the serving
 	// bridge generation. A waiting or displaced pi never writes owner activity.
 	let seatStatusWrites = Promise.resolve();
+	// A report belongs to the bridge that asked for it. When that bridge does not
+	// serve any more, a failed report is expected and its chat can be closed, so
+	// the failure is dropped. seatStatusWrites never rejects.
 	const reportSeatStatus = (status: "running" | "idle", ctx: ExtensionContext): Promise<void> => {
-		if (!options.seatStatus || ctx.mode !== "tui" || !serving()) return seatStatusWrites;
-		const identity = who();
-		if (!identity) return seatStatusWrites;
 		const owner = bridge;
-		const generation = owner?.generation;
+		if (!options.seatStatus || !owner || modeOf(ctx) !== "tui") return seatStatusWrites;
+		const { identity, generation } = owner;
 		seatStatusWrites = seatStatusWrites.then(async () => {
-			if (!serving() || bridge !== owner || !generation) return;
+			if (bridge !== owner) return;
 			try {
 				const r = await pi.exec("amq", ["--no-update-check", "presence", "set", "--from-hook", "--serving-generation", generation, "--root", identity.root, "--me", identity.handle, "--status", status], { timeout: 3000 });
 				if (r.code !== 0) throw new Error(`amq exited ${r.code}: ${r.stderr.trim()}`);
 			} catch (err) {
-				ctx.ui.notify(`AMQ seat status "${status}" was not reported: ${err instanceof Error ? err.message : String(err)}`, "warning");
+				if (bridge !== owner || !owns(owner)) return;
+				notify(ctx, `AMQ seat status "${status}" was not reported: ${err instanceof Error ? err.message : String(err)}`, "warning");
 			}
 		});
 		return seatStatusWrites;
@@ -941,13 +970,14 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// serving reports whether this pi may hold the wake doorbell and show Buzz
 	// dialogs for its mailbox: only the owning bridge may, never a pi that
 	// another live bridge holds off. Before the session starts, a pi serves
-	// unless a fresh live record names another bridge.
+	// unless a fresh live record names another bridge; the record of an earlier
+	// image of this process names none.
 	const serving = (): boolean => {
 		if (bridge) return true;
 		if (waiting) return false;
 		const id = who();
 		const h = id ? holderOf(bridgeDir(id)) : null;
-		return !h || h.stale;
+		return !h || h.stale || h.replaced === true;
 	};
 
 	// The doorbell must never answer a pi prompt. pi counts nested
@@ -1004,11 +1034,22 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// option-less copy is posted beside it: one open dialog takes the owner's
 	// typed reply.
 	let ownDialogs = 0;
+	// trustOpen reports whether pi may still ask its trust question: from
+	// project_trust until this registration's session starts. A session that
+	// ended does not open it again.
+	let trustOpen = false;
 	pi.on("project_trust", () => {
-		if (serving()) {
+		trustOpen = true;
+		const open = () => {
 			openMarker(WAKE_DIALOG_TRUST, "select");
 			openRemoteDialog(who(), "select", "Trust project folder?", "", "permission");
-		}
+		};
+		// After a restart in place, only the start token shows that the live
+		// record is this process's own; pi loads faster than the token is read.
+		if (serving()) open();
+		else void readProcessStart().then(() => {
+			if (trustOpen && serving()) open();
+		});
 		return { trusted: "undecided" };
 	});
 	pi.on("ui_prompt_start", (event) => {
@@ -1021,11 +1062,12 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		}
 	});
 	pi.on("ui_prompt_end", () => {
-		if (--openPrompts <= 0) {
-			outerPrompt = null;
-			closeMarker();
-			closeRemoteDialog();
-		}
+		// Below zero is a prompt whose start is not reported yet, or a prompt of a
+		// chat that ended: the marker and the dialog can be the next chat's.
+		if (--openPrompts !== 0) return;
+		outerPrompt = null;
+		closeMarker();
+		closeRemoteDialog();
 	});
 
 	pi.on("agent_start", (_event, ctx) => reportSeatStatus("running", ctx));
@@ -1038,6 +1080,10 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	});
 
 	pi.on("session_start", (_event, ctx) => {
+		trustOpen = false;
+		// Another extension's slow handler can delay this event until its chat has
+		// ended; the mailbox then belongs to the next chat.
+		if (chatEnded(ctx)) return;
 		openPrompts = 0;
 		outerPrompt = null;
 		closeRemoteDialog();
@@ -1060,20 +1106,30 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			const cause = root && !path.isAbsolute(root) ? `AM_ROOT (${root}) is not an absolute path` : "AM_ROOT and AM_ME are not set to a valid AMQ identity";
 			notify(ctx, `amq-bridge inactive: ${cause}. Run pi under \`amq coop exec\` to make it reachable by amq-remote.`);
 		}
-		return reportSeatStatus("idle", ctx);
+		return seatStatusWrites;
 	});
 
-	pi.on("session_shutdown", (event) => {
+	pi.on("session_shutdown", (event, ctx) => {
 		openPrompts = 0;
 		outerPrompt = null;
 		closeMarker();
 		closeRemoteDialog();
+		// A host that replaces this process image in place names the reason
+		// "restart", which pi itself has not
+		// (docs/pi-bridge-protocol.md, Restart in place).
+		const restarting = (event.reason as string) === "restart";
+		// The record of this process's earlier image has no other owner: a pi
+		// that ends before the takeover beat takes the mailbox now, so the stop
+		// below marks it offline. Before a restart the record is right as it is.
+		if (!restarting && waiting && session?.identity && holderOf(bridgeDir(session.identity))?.replaced) {
+			bridge = start(pi, ctx, options, session.identity, ownerNotice, displaced, scanShutdown);
+		}
 		stopWaiting();
 		if (bridge) {
 			for (const child of bridge.captureObservers) child.kill();
 			bridge.captureObservers.clear();
 		}
-		stop(bridge, event.reason);
+		stop(bridge, event.reason, restarting);
 		// A claimed doorbell never crosses a session boundary: a claim whose
 		// acceptance never arrived waits for the wake's deadline, and a new
 		// generation cannot service its predecessor's request.
@@ -1488,6 +1544,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		// session-start readiness proof.
 		ready: Boolean(ctx.model),
 		timers: [],
+		retired: false,
 		handled: new Set(),
 		shutdowns: new Set(),
 		pending: new Map(),
@@ -1507,7 +1564,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		revisionNoticeShown: false,
 		openPrompts: () => 0,
 		gateDialogs: new Set(),
-		urgentSteer: { waiting: "", sent: new Map(), done: new Set() },
+		urgentSteer: { waiting: "", sent: new Map(), done: new Set(), finished: new Set() },
 
 		doorbell: { claimed: new Map(), queued: null, done: new Set(), turn: "", agentEnded: false },
 		sessionId: sessionIdOf(ctx),
@@ -1575,17 +1632,23 @@ function shutdownNow(pi: ExtensionAPI, b: Bridge, pending: { ref: string; deadli
 }
 
 function retire(b: Bridge): void {
+	b.retired = true;
 	for (const child of b.captureObservers) child.kill();
 	b.captureObservers.clear();
 	for (const t of b.timers.splice(0)) clearInterval(t);
 	for (const promptId of [...b.gateDialogs]) closeAdvisoryGateDialog(b, promptId);
 }
 
-// holderOf reads the liveness record of the bridge that holds the mailbox:
-// its pid, whether it is older than OWNER_STALE_MS, and a key that changes
-// on every write. It is null when the record is absent, unreadable, or not
-// live; such a mailbox is free.
-function holderOf(dir: string): { pid: unknown; stale: boolean; key: string } | null {
+// Holder is the bridge that a live liveness record names: its pid, whether the
+// record is older than OWNER_STALE_MS, and a key that changes on every write.
+// replaced is true when that bridge ran in an earlier image of this very
+// process, so an in-place exec ended it; undefined while the start token that
+// decides it is still being read.
+type Holder = { pid: unknown; stale: boolean; key: string; replaced: boolean | undefined };
+
+// holderOf reads the liveness record of the bridge that holds the mailbox. It
+// is null when the record is absent or not live; such a mailbox is free.
+function holderOf(dir: string): Holder | null {
 	const file = path.join(dir, "bridge.liveness");
 	let mtime: number;
 	let text: string;
@@ -1595,20 +1658,31 @@ function holderOf(dir: string): { pid: unknown; stale: boolean; key: string } | 
 	} catch (err) {
 		// Only a missing record frees the mailbox; a record that cannot be
 		// read now may be a live holder's.
-		return (err as NodeJS.ErrnoException).code === "ENOENT" ? null : { pid: undefined, stale: false, key: "" };
+		return (err as NodeJS.ErrnoException).code === "ENOENT" ? null : { pid: undefined, stale: false, key: "", replaced: false };
 	}
 	// A clock step can put the mtime ahead of now; one more than
 	// OWNER_STALE_MS ahead is stale too.
 	const age = Date.now() - mtime;
 	const stale = age >= OWNER_STALE_MS || -age > OWNER_STALE_MS;
-	let rec: { protocol?: unknown; live?: unknown; pid?: unknown };
+	let rec: { protocol?: unknown; live?: unknown; pid?: unknown; process_start?: unknown; at?: unknown };
 	try {
 		rec = JSON.parse(text);
 	} catch {
-		return { pid: undefined, stale, key: `${mtime}:${text}` };
+		return { pid: undefined, stale, key: `${mtime}:${text}`, replaced: false };
 	}
 	if (rec?.protocol !== PROTOCOL || rec.live !== true) return null;
-	return { pid: rec.pid, stale, key: `${mtime}:${text}` };
+	return { pid: rec.pid, stale, key: `${mtime}:${text}`, replaced: fromEarlierImage(rec) };
+}
+
+// fromEarlierImage reports whether an earlier image of this process wrote the
+// liveness record. An in-place exec keeps the pid and the start token and
+// starts a new image, so the record is older than this image. A second bridge
+// in this image writes a younger record, and another process that has the same
+// pid, as in another container, has another start token.
+function fromEarlierImage(rec: { pid?: unknown; process_start?: unknown; at?: unknown }): boolean | undefined {
+	if (rec.pid !== process.pid || typeof rec.at !== "string" || !(Date.parse(rec.at) < performance.timeOrigin)) return false;
+	if (!processStartDone) return undefined;
+	return processStart !== undefined && rec.process_start === processStart;
 }
 
 // livenessOf is the generation and pid the liveness record names, or null
@@ -1627,8 +1701,15 @@ function livenessOf(dir: string): { generation: unknown; pid: unknown } | null {
 // a bridge that reads another generation retires at once, tells its pi
 // once, and hands its pi back to waiting, so it never writes over the
 // owner's liveness or answers its requests. A record that cannot be read
-// leaves this bridge the owner.
+// leaves this bridge the owner. A retired bridge owns nothing, and a bridge
+// whose chat ended stops here: pi can report session_start after the
+// session_shutdown of the same chat.
 function owns(b: Bridge): boolean {
+	if (b.retired) return false;
+	if (chatEnded(b.ctx)) {
+		stop(b, "the chat ended");
+		return false;
+	}
 	const rec = livenessOf(b.dir);
 	if (!rec || rec.generation === b.generation) return true;
 	retire(b);
@@ -1640,7 +1721,9 @@ function owns(b: Bridge): boolean {
 	return false;
 }
 
-function stop(b: Bridge | null, reason: string): void {
+// stop ends the bridge. restarting leaves its liveness record live, so the wake
+// waits for the next image of this process and types nothing.
+function stop(b: Bridge | null, reason: string, restarting = false): void {
 	if (!b) return;
 	retire(b);
 	const f = b.inflight;
@@ -1657,6 +1740,7 @@ function stop(b: Bridge | null, reason: string): void {
 		appendEvent(b.dir, f.ref, fields);
 		b.inflight = null;
 	}
+	if (restarting) return;
 	// Only the owner marks the mailbox offline.
 	const rec = livenessOf(b.dir);
 	if (!rec || rec.generation === b.generation) writeLiveness(b, false);
@@ -1719,7 +1803,7 @@ function scanDoorbell(pi: ExtensionAPI, b: Bridge): void {
 		} catch {
 			continue; // a partial or foreign file is never evidence
 		}
-		if (rec.protocol !== PROTOCOL || rec.op !== "doorbell" || rec.attempt !== attempt) continue;
+		if (rec?.protocol !== PROTOCOL || rec.op !== "doorbell" || rec.attempt !== attempt) continue;
 		// The request names the pi process it is for; a request whose target
 		// pid is not this process is never served.
 		if (rec.pid !== GUARD_PID) {
@@ -1874,10 +1958,11 @@ function runActive(b: Bridge): boolean {
 // touches ordinary request state. It runs at the end of a model step: without
 // an active run pi would store the line without a model call. Each request of
 // this generation says that its messages are urgent, whichever doorbell it
-// names. One line answers all of them, because the drain that follows it reads
-// all unread mail. A line that pi dropped announced nothing, so its mail gets
-// another one. pi holds one line at a time; a person's steering message can
-// keep that line waiting for one more step.
+// names. One line answers all of them: the drain that follows it takes urgent
+// mail first, at most 20 messages, and reports what is left. A line that pi
+// dropped announced nothing, so its mail gets another one. pi holds one line at
+// a time; a person's steering message can keep that line waiting for one more
+// step.
 function scanUrgentSteer(pi: ExtensionAPI, b: Bridge): void {
 	if (!b.ready || !b.doorbell.queued?.enqueued || b.urgentSteer.waiting || !ownsWakeLines(b)) return;
 	const dir = path.join(b.dir, "urgent-steer", b.generation);
@@ -1887,7 +1972,7 @@ function scanUrgentSteer(pi: ExtensionAPI, b: Bridge): void {
 	} catch {
 		return;
 	}
-	const { done } = b.urgentSteer;
+	const { done, finished } = b.urgentSteer;
 	const unread = new Set<string>();
 	// The line carries the cohort of the request that names the most of the mail.
 	let cohort = "";
@@ -1895,14 +1980,14 @@ function scanUrgentSteer(pi: ExtensionAPI, b: Bridge): void {
 	for (const name of names.sort()) {
 		if (!name.endsWith(".json") || name.endsWith(".result.json") || name.endsWith(".observed.json")) continue;
 		const candidate = name.slice(0, -5);
-		if (!URGENT_STEER_COHORT.test(candidate)) continue;
-		let rec: Record<string, unknown>;
+		if (!URGENT_STEER_COHORT.test(candidate) || finished.has(candidate)) continue;
+		let rec: Record<string, unknown> | null;
 		try {
 			rec = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
 		} catch {
 			continue;
 		}
-		if (rec.protocol !== PROTOCOL || rec.op !== "urgent_steer" || rec.generation !== b.generation || typeof rec.doorbell_attempt !== "string" || !DOORBELL_ATTEMPT.test(rec.doorbell_attempt) || rec.bridge_revision !== URGENT_STEER_REVISION) continue;
+		if (rec?.protocol !== PROTOCOL || rec.op !== "urgent_steer" || rec.generation !== b.generation || typeof rec.doorbell_attempt !== "string" || !DOORBELL_ATTEMPT.test(rec.doorbell_attempt) || rec.bridge_revision !== URGENT_STEER_REVISION) continue;
 		if (!Array.isArray(rec.message_ids) || !rec.message_ids.every((id) => typeof id === "string" && id.length > 0 && id.length <= 255)) continue;
 		let count = 0;
 		for (const id of rec.message_ids as string[]) {
@@ -1911,6 +1996,7 @@ function scanUrgentSteer(pi: ExtensionAPI, b: Bridge): void {
 			unread.add(id);
 			count++;
 		}
+		if (count === 0) finished.add(candidate);
 		if (count > most) [cohort, most] = [candidate, count];
 	}
 	if (!cohort || !publishUrgentSteerSubmitted(dir, cohort, b.generation)) return;
@@ -2350,6 +2436,12 @@ function examine(b: Bridge, ref: string): Verdict {
 	return { refuse: "", error: "", text: req.text, notAfter: req.not_after as string, granted, origin: originOf(req.origin) };
 }
 
+// chatEnded reports whether pi closed the chat of ctx: every read of a closed
+// chat throws, and a throw in a timer ends pi.
+function chatEnded(ctx: ExtensionContext): boolean {
+	return modeOf(ctx) === "";
+}
+
 // modeOf is pi's run mode now, "" when the context cannot tell.
 function modeOf(ctx: ExtensionContext): string {
 	try {
@@ -2404,7 +2496,12 @@ function linkNew(dir: string, file: string, body: string): void {
 // processStart is the native start token of this pi process. It does not
 // change while the process runs, so it is read once, when the extension
 // loads, without blocking pi. Until the read finishes, and when it fails,
-// it is undefined and liveness omits process_start. processStartRead
+// it is undefined and liveness omits process_start. The read may take
+// OWNER_STALE_MS: pi can block its event loop for seconds while it opens a long
+// chat, and a timer that expires in that time runs before the finished
+// command is seen. A later token would come too late for the takeover of an
+// earlier image's record, which is stale by then. Without a token this image's
+// own record has no process_start for the life of the image. processStartRead
 // settles when the read finished, failed or timed out; it never rejects.
 let processStart: string | undefined;
 let processStartDone = false;
@@ -2419,6 +2516,7 @@ function readProcessStart(): Promise<void> {
 			if (processStartDone) return;
 			processStartDone = true;
 			clearTimeout(timer);
+			process.off("exit", stop);
 			try {
 				const token: unknown = output === undefined ? undefined : JSON.parse(output);
 				if (typeof token === "string" && /^[0-9]+(?:\.[0-9]+)?$/.test(token)) processStart = token;
@@ -2428,17 +2526,15 @@ function readProcessStart(): Promise<void> {
 			resolve();
 		};
 		let child: childProcess.ChildProcess;
+		const stop = () => void child.kill();
 		try {
 			// stderr is ignored, so no diagnostic output can crowd out the token.
 			child = childProcess.spawn("amq", ["coop", "parent-start", "--json"], { stdio: ["ignore", "pipe", "ignore"] });
 		} catch {
 			return done();
 		}
-		timer = setTimeout(() => {
-			child.kill();
-			done();
-		}, 1000);
-		timer.unref();
+		child.on("error", () => done());
+		child.on("close", (code) => done(code === 0 ? Buffer.concat(chunks).toString("utf8") : undefined));
 		child.stdout?.on("data", (chunk: Buffer) => {
 			size += chunk.length;
 			if (size > 1024) {
@@ -2447,8 +2543,16 @@ function readProcessStart(): Promise<void> {
 			}
 			chunks.push(chunk);
 		});
-		child.on("error", () => done());
-		child.on("close", (code) => done(code === 0 ? Buffer.concat(chunks).toString("utf8") : undefined));
+		timer = setTimeout(() => {
+			stop();
+			done();
+		}, OWNER_STALE_MS);
+		// A command that hangs must not hold the exit of a one-shot pi, and must
+		// not outlive it. After a failed spawn, Bun's stdout has no unref.
+		process.once("exit", stop);
+		timer.unref();
+		child.unref();
+		(child.stdout as Partial<import("node:net").Socket> | null)?.unref?.();
 	});
 	return processStartRead;
 }
@@ -2475,7 +2579,7 @@ function writeLiveness(b: Bridge, live: boolean): void {
 		doorbell: b.ready,
 		prompt_state_dir: b.endpointStateDir,
 		prompt_target: `pi:${b.identity.handle}`,
-		has_ui: b.ctx.hasUI,
+		has_ui: !chatEnded(b.ctx) && b.ctx.hasUI,
 		open_prompts: b.openPrompts(),
 		queued_doorbell:
 			live && b.doorbell.queued?.enqueued
@@ -2786,10 +2890,7 @@ async function keepLastRun(w: ActivityWriter, file: string, from: number): Promi
 function activityHooks(pi: ExtensionAPI, get: () => Bridge | null): void {
 	pi.on("agent_start", () => {
 		const b = get();
-		if (!b || b.run) return;
-		b.run = `${b.generation.slice(0, 8)}-r${++b.runs}`;
-		b.runOutcome = "";
-		appendActivity(b, { kind: "run_start" });
+		if (b) openRun(b);
 	});
 	pi.on("agent_before_settle", (event) => {
 		const b = get();
@@ -2847,6 +2948,15 @@ function activityHooks(pi: ExtensionAPI, get: () => Bridge | null): void {
 		const bounded = Buffer.byteLength(text, "utf8") > cap ? `${truncateUtf8(text, cap)}\n[truncated]` : text;
 		appendActivity(b, { kind: "tool_end", id: event.toolCallId, tool: event.toolName, text: bounded, status: event.isError ? "failed" : "completed" });
 	});
+}
+
+// openRun opens pi's run in the bridge: at agent_start, or when the bridge
+// begins during the run. Inside an open run it changes nothing.
+function openRun(b: Bridge): void {
+	if (b.run) return;
+	b.run = `${b.generation.slice(0, 8)}-r${++b.runs}`;
+	b.runOutcome = "";
+	appendActivity(b, { kind: "run_start" });
 }
 
 function noteAssistant(f: Inflight, message: unknown): void {
@@ -3211,9 +3321,9 @@ function winnerOf(dir: string, id: string, options: DialogOption[]): AmqDialogAn
 	return opt ? { by: "buzz", index: opt.n - 1 } : undefined;
 }
 
-function notify(ctx: ExtensionContext, message: string): void {
+function notify(ctx: ExtensionContext, message: string, level: "info" | "warning" = "info"): void {
 	try {
-		ctx.ui.notify(message, "info");
+		ctx.ui.notify(message, level);
 	} catch {
 		console.error(message);
 	}
