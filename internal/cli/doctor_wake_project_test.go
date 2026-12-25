@@ -13,6 +13,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 func doctorWakeProjectFixture(t *testing.T) (base, session1, session2 string) {
@@ -61,6 +62,60 @@ func doctorWakeForeignBootIDForTest(t *testing.T) string {
 		t.Skipf("no provably foreign boot uuid available (current %q)", current)
 	}
 	return foreign
+}
+
+// A surrendered queue still owns its host-local wake residue. An active
+// transfer fence and portable mailbox repair keep the ordinary gate refusal.
+func TestDoctorWakeRepairOnSurrenderedQueue(t *testing.T) {
+	for _, reason := range []string{zapgate.ReasonSurrendered, zapgate.ReasonTransferFence} {
+		t.Run(reason, func(t *testing.T) {
+			root, control := t.TempDir(), t.TempDir()
+			if err := runInit([]string{"--root", root, "--agents", "alice,bob"}); err != nil {
+				t.Fatal(err)
+			}
+			stubCurrentWakeMachineID(t, testMachineUUID)
+			stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+				return wakeProcessInfo{PID: pid, Running: true, Executable: "go", Args: []string{"go", "test"}}
+			})
+			lockPath := writeWakeLockForTest(t, root, "bob", wakeLock{
+				PID: 4242, MachineID: testMachineUUID, BootID: doctorWakeForeignBootIDForTest(t), Executable: "amq", Generation: "stale-generation",
+			})
+			floorPath := filepath.Join(fsq.AgentBase(root, "bob"), wakeRepairFloorFileName)
+			if err := os.WriteFile(floorPath, []byte(`{"generation":"stale-generation"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			otherFloorPath := filepath.Join(fsq.AgentBase(root, "alice"), wakeRepairFloorFileName)
+			if err := os.WriteFile(otherFloorPath, []byte(`{"generation":"another-generation"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := zapgate.SlotAdd(root, control, "e", "i"); err != nil {
+				t.Fatal(err)
+			}
+			setClosedWakeRoot(t, root, control, reason)
+			if reason == zapgate.ReasonSurrendered {
+				err := runDoctor([]string{"--root", root, "--fix-mailboxes", "--json"})
+				if err == nil || !strings.Contains(err.Error(), "ZAP_GATE_CLOSED") {
+					t.Fatalf("mailbox repair on surrendered queue: %v", err)
+				}
+			}
+			_, err := captureEnvStdout(t, func() error {
+				return runDoctor([]string{"--root", root, "--fix-wake-locks", "--json"})
+			})
+			_, lockStatErr := os.Stat(lockPath)
+			_, floorStatErr := os.Stat(floorPath)
+			_, otherFloorStatErr := os.Stat(otherFloorPath)
+			if reason == zapgate.ReasonSurrendered {
+				if err != nil || !os.IsNotExist(lockStatErr) || !os.IsNotExist(floorStatErr) {
+					t.Fatalf("surrendered wake repair: err=%v lock=%v floor=%v", err, lockStatErr, floorStatErr)
+				}
+				if otherFloorStatErr != nil {
+					t.Fatalf("wake repair removed a floor of another generation: %v", otherFloorStatErr)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "ZAP_GATE_CLOSED") || lockStatErr != nil || floorStatErr != nil || otherFloorStatErr != nil {
+				t.Fatalf("transfer-fence wake repair: err=%v lock=%v floor=%v other-floor=%v", err, lockStatErr, floorStatErr, otherFloorStatErr)
+			}
+		})
+	}
 }
 
 func TestDoctorProjectWakeLockRowReportsSessionCounts(t *testing.T) {

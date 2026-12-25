@@ -1278,6 +1278,11 @@ to the replacement instead of taking a new inbox baseline, so arrivals during
 downtime and same-name DLQ retries remain eligible. Missing, corrupt, or
 mismatched continuity state requires a normal wake restart.
 
+A queue that moved to another computer accepts no new wake, so repair refuses
+there before it changes a file. `amq wake check` then names
+`amq doctor --fix-wake-locks`, which removes the proven-stale lock and starts
+no wake.
+
 Replacement diagnostics go to `agents/<agent>/.wake.repair.log`. Repair must
 not keep output pipes open after its command response exits. `doctor --ops`
 may report `target_present`, `repair_available`, and `repair_reason`, but it

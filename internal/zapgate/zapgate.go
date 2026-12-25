@@ -205,7 +205,20 @@ func classifyAdmission(err *error) {
 // Handle with no lock file (Release is a no-op). A registered base whose
 // marker does not match its directory refuses *BindingCopiedError. A closing
 // or closed gate refuses with a *Refusal.
-func Admit(root string) (_ *Handle, admissionErr error) {
+func Admit(root string) (*Handle, error) {
+	return admit(root, func(g Gate) bool { return g.State == StateOpen })
+}
+
+// AdmitHostRepair is Admit for a repair that changes only files of this host.
+// It also admits a queue that moved away. A return transfer takes the same
+// lock exclusively to close the gate, so it changes nothing before Release.
+func AdmitHostRepair(root string) (*Handle, error) {
+	return admit(root, func(g Gate) bool {
+		return g.State == StateOpen || g.State == StateClosed && g.Reason == ReasonSurrendered
+	})
+}
+
+func admit(root string, admits func(Gate) bool) (_ *Handle, admissionErr error) {
 	defer classifyAdmission(&admissionErr)
 	base, err := FamilyBase(root)
 	if err != nil {
@@ -224,10 +237,10 @@ func Admit(root string) (_ *Handle, admissionErr error) {
 	if err := VerifyBinding(base, m); err != nil {
 		return nil, err
 	}
-	return admitWithMarker(root, base, m)
+	return admitWithMarker(root, base, m, admits)
 }
 
-func admitWithMarker(root, base string, m Marker) (*Handle, error) {
+func admitWithMarker(root, base string, m Marker, admits func(Gate) bool) (*Handle, error) {
 	// Pre-read the gate before taking LOCK_SH. A closing or closed
 	// gate refuses immediately without holding the shared lock, preventing
 	// starvation of a waiting LOCK_EX (pause).
@@ -235,7 +248,7 @@ func admitWithMarker(root, base string, m Marker) (*Handle, error) {
 	if err != nil {
 		return nil, err
 	}
-	if g.State != StateOpen {
+	if !admits(g) {
 		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root, g.Env)}
 	}
 	lockPath := filepath.Join(m.Control, AdmissionLockName)
@@ -255,7 +268,7 @@ func admitWithMarker(root, base string, m Marker) (*Handle, error) {
 		_ = f.Close()
 		return nil, err
 	}
-	if g.State != StateOpen {
+	if !admits(g) {
 		_ = lock.Unlock(f)
 		_ = f.Close()
 		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root, g.Env)}
@@ -381,7 +394,7 @@ func FenceLocked(m Marker, expected Gate) error {
 	if err := requireNoStage(m); err != nil {
 		return err
 	}
-	if g.State != StateOpen || g.Reason != "" {
+	if (g.State != StateOpen || g.Reason != "") && (g.State != StateClosing || g.Reason != ReasonTransferFence) {
 		return ErrClosed
 	}
 	return closeAdmission(m.RootPath, m, g, ReasonTransferFence)

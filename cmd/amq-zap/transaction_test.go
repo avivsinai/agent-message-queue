@@ -16,6 +16,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
@@ -64,6 +65,10 @@ func TestZapSlotLifecycle(t *testing.T) {
 	}
 	if listed := list(); listed == nil || len(listed) != 0 {
 		t.Fatalf("empty slot list = %#v, want non-nil empty slice", listed)
+	}
+	// Review of agent-message-queue-e4g4: only "file does not exist" showed.
+	if code, text := runPrinted(t, "recover", "--slot", "demo", strings.Repeat("1", 32), "--json"); code != exitcode.ExitActionRequired || !strings.Contains(text, "project demo is not registered on this computer") || !strings.Contains(text, "run amq-zap slot list") {
+		t.Fatalf("recover of a removed slot: exit %d, %s", code, text)
 	}
 	// Regression from the review of agent-message-queue-xn04: slot add made an
 	// empty folder in the place of a lost control folder.
@@ -135,6 +140,11 @@ func TestRecoverActivatesGrantedDestination(t *testing.T) {
 	root, control := filepath.Join(dir, "queue"), filepath.Join(dir, "control")
 	mustOK(t, fsq.EnsureRootDirs(root))
 	mustOK(t, zapgate.SlotAdd(root, control, "demo-recover", local))
+	token, err := fsq.StableTreeIdentity(root)
+	mustOK(t, err)
+	s := zapslot.Slot{Version: 1, Env: "demo-recover", Root: root, RootIdentity: token, Workspace: dir, Control: control,
+		PeerHostID: "peer", Incarnation: local, Created: time.Now().UTC()}
+	mustOK(t, zapslot.Add(s))
 	tx := strings.Repeat("1", 32)
 	kept := filepath.Join(root, "agents", "a", "inbox", "new")
 	mustOK(t, os.MkdirAll(kept, 0700))
@@ -164,7 +174,7 @@ func TestRecoverActivatesGrantedDestination(t *testing.T) {
 	mustOK(t, err)
 	stdout := os.Stdout
 	os.Stdout = out
-	code := zapRunInspection("recover", []string{"--root", root, tx}, true)
+	code := zapRunInspection("recover", []string{"--slot", "demo-recover", tx}, true)
 	os.Stdout = stdout
 	mustOK(t, out.Close())
 	printed, err := os.ReadFile(out.Name())
@@ -181,11 +191,6 @@ func TestRecoverActivatesGrantedDestination(t *testing.T) {
 	}
 	// Regression from the review of agent-message-queue-xn04: the refusal told
 	// the user to remove the slot and add it with a peer that slot add refuses.
-	token, err := fsq.StableTreeIdentity(root)
-	mustOK(t, err)
-	s := zapslot.Slot{Version: 1, Env: begin.Env, Root: root, RootIdentity: token, Workspace: dir, Control: control,
-		PeerHostID: begin.Peer, Incarnation: local, Created: time.Now().UTC()}
-	mustOK(t, zapslot.Add(s))
 	s.PeerHostID = "elsewhere"
 	if err := zapslot.Add(s); !errors.Is(err, zapslot.ErrExists) || !strings.Contains(err.Error(), "the peer stays peer") || strings.Contains(err.Error(), "elsewhere") {
 		t.Fatalf("add with another peer after a transfer: %v", err)
@@ -216,13 +221,16 @@ func TestAbortRefusalDirectsInspectionToStatus(t *testing.T) {
 	mustOK(t, err)
 	stderr := os.Stderr
 	os.Stderr = out
-	code := zapRunInspection("abort", []string{"--root", root, tx}, false)
+	// Regression: agent-message-queue-e4g4. A relative root matched no slot.
+	t.Chdir(dir)
+	code := zapRunInspection("abort", []string{"--root", "queue", tx}, false)
 	os.Stderr = stderr
 	mustOK(t, out.Close())
 	advice, err := os.ReadFile(out.Name())
 	mustOK(t, err)
-	if code != exitcode.ExitActionRequired || !strings.Contains(string(advice), "amq-zap status --tx") {
-		t.Fatalf("exit %d, advice %s", code, advice)
+	want := "amq-zap status --root " + hookfile.ShellQuote(marker.RootPath) + " --tx " + tx
+	if code != exitcode.ExitActionRequired || !strings.Contains(string(advice), want) {
+		t.Fatalf("exit %d, advice %s, want %s", code, advice, want)
 	}
 }
 

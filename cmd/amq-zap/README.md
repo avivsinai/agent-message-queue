@@ -785,6 +785,28 @@ reachable. Neither Zap nor AMQ transfers the user role, wrapper, provider
 gateway or its authentication: provision those separately on each host and
 repeat this inspection after a move.
 
+### Transfer command flags
+
+Run `plan` and `push` on the host that has the project. Run `pull` on the
+host that it must return to. A command that AMQ prints works as it stands on
+the host where it shows, unless the text names the other host. These examples
+show every transfer flag. `--json` can follow each of these commands, and
+`--help` prints the options of each.
+
+| Command and flag | Example |
+| --- | --- |
+| `plan --to` | `amq-zap plan demo --to hostb` |
+| `plan --no-handoff` | `amq-zap plan demo --to hostb --no-handoff builder --no-handoff session/work:reviewer` |
+| `push --to` | `amq-zap push demo --to hostb` |
+| `push --no-handoff` | `amq-zap push demo --to hostb --no-handoff builder --no-handoff session/work:reviewer` |
+| `pull --from` | `amq-zap pull demo --from hostb` |
+| `status --root` | `amq-zap status --root "$root"` |
+| `status --tx` | `amq-zap status --root "$root" --tx "$tx"` |
+| `recover --root` | `amq-zap recover --root "$root" "$tx"` |
+| `recover --slot` | `amq-zap recover --slot demo "$tx"` finds the queue through the local slot, so it needs no path |
+| `abort --root` | `amq-zap abort --root "$root" "$tx"` |
+| `abort --settle-local` | `amq-zap abort --root "$root" "$tx" --settle-local` |
+
 ### Return an environment
 
 On B, sync any tracker changes, send fresh handoffs and stop writers as
@@ -798,7 +820,22 @@ amq list --root "$root" --me builder --new
 ```
 
 After a successful [pull](pull.go), A is open and B is surrendered.
-A return that displaces a worktree prints the path to its copy under `.git/amq-zap-displaced-TX/`.
+On B, `status` then names A as the computer that has the project and prints
+the command that brings it back. If B has no dial to A, that command is a push
+on A. B knows only the moves that it took part in.
+
+A return that displaces a worktree prints the path to its copy under
+`.git/amq-zap-displaced-TX/`. No `amq-zap` command removes that copy, which Git
+keeps locked, or the empty `.git/amq-zap-stage-TX` folder of a finished
+transfer. When you do not need the copy, remove both in the repository. Set `tx`
+to the ID of that finished pull and `copy` to the printed path. Git refuses to
+remove a copy with changed or untracked files.
+
+```sh
+git worktree unlock "$copy" && git worktree remove "$copy" &&
+  rmdir ".git/amq-zap-displaced-$tx" ".git/amq-zap-stage-$tx"
+```
+
 Activation removes A's private `receive-TX` offer. A first move keeps B's
 `seal-TX` as the evidence needed for a return; activation of that return
 removes the seal that this return consumed; copies from moves made before
@@ -829,7 +866,7 @@ parked files with the displaced copy.
 
 The sender prints the code and reason of a refused preparation, such as
 `PARKED_DIVERGED`. The text after the code starts with
-`on the receiving computer:`, so run a command that it names there. It shows
+`on the receiving computer`, so run a command that it names there. It shows
 `[path on the receiver]` instead of a path.
 Only the rest of a folder name after `: ` or `; ` can still show. The output
 of a failed command is left out, and an error without a code arrives as
@@ -837,10 +874,14 @@ of a failed command is left out, and an error without a code arrives as
 the full text. A push does not show it on either computer.
 
 If the source refuses a pull for a cause that you can settle on it, the text
-after the code starts with `on the source computer:`. Do what it says there,
+after the code starts with `on the source computer`. Do what it says there,
 such as sending the handoff named after `HANDOFF_MISSING`, then pull again.
 `[path on the source]` replaces a path, with the same limit, and the output
 of a failed command is left out. Run `amq-zap plan` on the source to see the full text.
+
+A printed command that needs the queue folder of the other computer names it
+relative to the project folder, and the text says `in its project folder`. Run
+that command there.
 
 If a pull reports `PARKED_DIVERGED`, stop and keep both copies intact.
 Set `tx` to the **failed pull's** ID. Inspect that transaction on both
@@ -1257,7 +1298,7 @@ The uncompressed v1 tar starts with `manifest.json` and contains one regular `bl
 | Pictures in `agents/HANDLE/remote-files` | Remove unreferenced pictures with `amq cleanup --history-older-than DURATION`. A picture that unread mail or an open obligation names stays and keeps the family on its host. |
 | Bridge or companion work | Credentials and bindings stay local. Settle external work through its companion before stopping it. Unrecognized runtime files block export. |
 | Presence, identity, hook state, held-doorbell, compaction and prompt-submit records, notification journal, locks, slot metadata and turn caches | Leave known local records and the unpublished temporary copies of presence and hook files behind. A handle with only local files creates no mailbox in the copy. |
-| Remains of a stopped wake | Leave a self-upgrade attempt, a dialog record, a restart request or a target that was set aside, and a control socket behind when the seat has no `.wake.lock`. With that lock, export refuses. After a crash, `amq doctor --fix-wake-locks` removes the lock of a dead wake and the `.wake.prepared` of that wake. A `.wake.prepared` without a lock, for example after an older `amq doctor`, proves nothing: open the seat again, exit it, then run the doctor command. A damaged lock that was set aside refuses export, because its wake can still run; the refusal names the command that removes it. |
+| Remains of a stopped wake | Leave a self-upgrade attempt, a dialog record, a restart request or a target that was set aside, the injector target and its state, and a control socket behind when the seat has no `.wake.lock`. With that lock, export refuses. After a crash, `amq doctor --fix-wake-locks` removes the lock of a dead wake and the `.wake.prepared` and `.wake.repair-floor` of that wake. It works also on a queue that moved away, and changes only wake files there. A `.wake.prepared` or `.wake.repair-floor` without a lock, for example after an older `amq doctor`, proves nothing: open the seat again, exit it, then run the doctor command. On a queue that moved away no seat can open: restart the computer, so that no old wake can run, then move that file out of the queue folder. Do the same there with a damaged `.wake.lock`, which the doctor keeps. A damaged lock that was set aside refuses export, because its wake can still run; the refusal names the command that removes it. |
 | Locks of dispatched work items | Leave the empty lock files in `extensions/dispatch/` behind. A held lock refuses export until the `amq dispatch` command ends. |
 | AMQ Remote state | Leave settled state below `extensions/remote/` and `agents/HANDLE/extensions/remote/` behind. Open requests, undelivered results, unsent commands, connected sessions, unreadable records, keys that other users can read, and unknown names refuse export; see [A project that used AMQ Remote](#a-project-that-used-amq-remote). |
 | Files of other tools, configuration backups and files made by hand | The refusal names the path. Move the file out of the queue folder and run the command again. |
@@ -1280,7 +1321,8 @@ see [Return an environment](#return-an-environment).
 
 - `status --tx` shows the role, phase, epoch, gate, digest when known,
   whether abort is safe, and the next step. Without `--tx`, `status` shows
-  the slot and any offline stage.
+  the slot, any offline stage and an unfinished transfer with its next step,
+  and does not wait for a transfer that runs.
 - `abort` records a pending pre-grant abort, then reconnects with the
   original transaction and asks the destination to abort. A lost connection
   blocks a new transfer even if the source has yet to close its gate.
@@ -1293,7 +1335,9 @@ see [Return an environment](#return-an-environment).
   transaction. Remove each with `git worktree remove --force --force PATH`.
   After a grant, abort exits 6. Use `status --tx` to inspect the next step.
 - `recover` continues the same source transaction. Before sealing, it checks
-  the committed scope and uses the recorded handoff waivers. After sealing,
+  the committed scope and uses the recorded handoff waivers. If the push ended
+  while it waited for a running AMQ command, recovery waits for that command
+  and closes the queue. After sealing,
   it checks the archive against the journal digest. A prepared destination
   returns its original nonce. Once granted, recovery replays the same grant,
   waits for activation and finishes acknowledgement and surrender.

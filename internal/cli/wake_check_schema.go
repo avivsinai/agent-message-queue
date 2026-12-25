@@ -60,6 +60,7 @@ const (
 	wakeReasonWakeStateUnverified        = "wake_state_unverified"
 	wakeReasonForeignMachineLock         = "foreign_machine_lock"
 	wakeReasonObservationChanged         = "observation_changed"
+	wakeReasonQueueClosed                = "queue_closed"
 	wakeReasonExecutableUnavailable      = "executable_identity_unavailable"
 	wakeReasonPlatformUnsupported        = "platform_unsupported"
 	wakeRepairReasonNoLock               = "no_wake_lock"
