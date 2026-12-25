@@ -3,7 +3,6 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
 )
 
@@ -278,55 +276,6 @@ func TestSendWaitForDrainedCompletesAfterReceiptWriteFailsOnce(t *testing.T) {
 	}
 	if len(failures) > 0 {
 		t.Fatal(strings.Join(failures, "\n"))
-	}
-}
-
-func TestInboxBatchReportsRootMovedIntoArchive(t *testing.T) {
-	for _, path := range []string{"drain", "drain for turn", "peek"} {
-		t.Run(path, func(t *testing.T) {
-			parent := t.TempDir()
-			rootPath := filepath.Join(parent, "demo")
-			archive := filepath.Join(parent, "meta", "session-archive", "demo", "20261225T000000.000000000Z")
-			ensureInboxCollectFixtureRoot(t, rootPath)
-			deliverInboxCollectFixture(t, rootPath, "batch.md", "batch-id", "batch body")
-			if err := os.MkdirAll(filepath.Dir(archive), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			deliveryRoot := openDeliveryRootForCLITest(t, rootPath)
-			// The session moves into its archive during the batch, as a
-			// concurrent amq session remove can do.
-			moved := false
-			move := func() error {
-				if moved {
-					return nil
-				}
-				moved = true
-				return os.Rename(rootPath, archive)
-			}
-			var items []inboxItem
-			var err error
-			switch path {
-			case "drain":
-				items, err = drainInboxItemsWithClaimHook(deliveryRoot, rootPath, "alice", true, 0, &headerValidator{}, func(string) error { return move() })
-			case "drain for turn":
-				deliveryRoot.SetSyncDirFaultForTest(func(dir string) error {
-					if filepath.ToSlash(dir) == "agents/alice/inbox/cur" {
-						return move()
-					}
-					return nil
-				})
-				items, _, err = drainForTurnItems(deliveryRoot, rootPath, "alice", 0, &headerValidator{})
-			case "peek":
-				items, err = collectInboxItems(deliveryRoot, "alice", true, 0, &headerValidator{}, move)
-			}
-			var archived *instruction.DeliveredToArchiveError
-			if !moved || len(items) != 1 || !errors.As(err, &archived) || archived.MessageID != "batch-id" || archived.ArchivePath != archive {
-				t.Fatalf("%s batch in archive: moved %v, %d items, %#v, %v", path, moved, len(items), archived, err)
-			}
-			if GetExitCode(err) != ExitActionRequired {
-				t.Fatalf("%s batch in archive exit = %d", path, GetExitCode(err))
-			}
-		})
 	}
 }
 

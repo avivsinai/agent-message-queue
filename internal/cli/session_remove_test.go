@@ -936,6 +936,53 @@ func TestSessionRemovePiWithoutWakeRefuses(t *testing.T) {
 	}
 }
 
+func TestInboxBatchReportsRootMovedIntoArchive(t *testing.T) {
+	for _, path := range []string{"drain", "drain for turn", "peek"} {
+		t.Run(path, func(t *testing.T) {
+			fixture := newSessionRemoveTestFixture(t, "demo", "alpha", "beta")
+			id := runSendJSONForTest(t, "--root", fixture.root, "--me", "beta", "--to", "alpha", "--kind", "status", "--notify", "wake", "--body", "batch body", "--json")["id"].(string)
+			archive := filepath.Join(fixture.base, "meta", "session-archive", "demo", "20261225T000000.000000000Z")
+			if err := os.MkdirAll(filepath.Dir(archive), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			deliveryRoot := openDeliveryRootForCLITest(t, fixture.root)
+			// The session moves into its archive during the batch, as a
+			// concurrent amq session remove can do.
+			moved := false
+			move := func() error {
+				if moved {
+					return nil
+				}
+				moved = true
+				return os.Rename(fixture.root, archive)
+			}
+			var items []inboxItem
+			var err error
+			switch path {
+			case "drain":
+				items, err = drainInboxItemsWithClaimHook(deliveryRoot, fixture.root, "alpha", true, 0, &headerValidator{}, func(string) error { return move() })
+			case "drain for turn":
+				deliveryRoot.SetSyncDirFaultForTest(func(dir string) error {
+					if filepath.ToSlash(dir) == "agents/alpha/inbox/cur" {
+						return move()
+					}
+					return nil
+				})
+				items, _, err = drainForTurnItems(deliveryRoot, fixture.root, "alpha", 0, &headerValidator{})
+			case "peek":
+				items, err = collectInboxItems(deliveryRoot, "alpha", true, 0, &headerValidator{}, move)
+			}
+			var archived *instruction.DeliveredToArchiveError
+			if !moved || len(items) != 1 || !errors.As(err, &archived) || archived.MessageID != id || archived.ArchivePath != archive {
+				t.Fatalf("%s batch in archive: moved %v, %d items, %#v, %v", path, moved, len(items), archived, err)
+			}
+			if GetExitCode(err) != ExitActionRequired {
+				t.Fatalf("%s batch in archive exit = %d", path, GetExitCode(err))
+			}
+		})
+	}
+}
+
 func TestSessionRemoveJoinedHarnessRefuses(t *testing.T) {
 	for _, tc := range []struct {
 		harness         string
