@@ -16,7 +16,7 @@ func TestOldRemoteAnswerNameRefusalNamesTheStep(t *testing.T) {
 	const id = "2026-12-24T07:49:18.535Z_reply_f41e12c4_f358000ffbdc"
 	for file, step := range map[string]string{
 		"inbox/new/" + id + ".md":               "amq read --me alice --id '" + id + "' --root '",
-		"inbox/cur/" + id + ".md":               "amq cleanup --history-older-than 1m",
+		"inbox/cur/" + id + ".md":               "deletes the read history of all mailboxes there: amq cleanup --history-older-than 1m",
 		"receipts/" + id + "__alice__read.json": "amq thread settle --me alice",
 	} {
 		t.Run(file, func(t *testing.T) {

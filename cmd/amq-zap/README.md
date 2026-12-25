@@ -505,10 +505,8 @@ and for `SESSION/agents/HANDLE/...` it is `$root/SESSION`.
 queue="$root"
 amq list --me HANDLE --root "$queue"
 amq read --me HANDLE --root "$queue" --id ID
-amq thread open --me HANDLE --root "$queue" --owed-by remote,amq-remote \
-  --max-age 0 --json
-amq thread settle --me HANDLE --thread THREAD --owed-by remote,amq-remote \
-  --older-than 0 --root "$queue"
+amq thread open --me HANDLE --root "$queue" --max-age 0 --json
+amq thread settle --me HANDLE --thread THREAD --older-than 0 --root "$queue"
 amq cleanup --root "$queue" --history-older-than DURATION --dry-run
 amq cleanup --root "$queue" --history-older-than DURATION --yes
 ```
@@ -516,22 +514,31 @@ amq cleanup --root "$queue" --history-older-than DURATION --yes
 1. `amq list` shows the ID of each mail. Read each ID that has a `:`;
    `amq read` prints its text. Do not use `amq drain` here: it marks other
    unread mail as read without its text, and then the cleanup deletes that mail.
-2. `amq thread open` lists the requests that AMQ Remote still owes to HANDLE;
-   the `thread` field is THREAD. Settle each one, because cleanup keeps the mail
-   of an open request. `amq thread settle` looks back 14 days only. If it says
-   that there is nothing to settle for a thread in the list, close that request
-   with its message ID, the field `opener.id`:
+2. `amq thread open` lists the open requests of HANDLE. Settle each one that
+   went to AMQ Remote (`opener.to` names `remote` or `amq-remote`), because
+   cleanup keeps the mail of an open request. The `thread` field is THREAD. If
+   the request also went to another seat, it stays open until that seat answers.
+   Wait for that answer, or settle: this withdraws the request from all seats.
+   `amq thread settle` looks back 14 days only. If it says that there is nothing
+   to settle for a thread in the list, close that request with its message ID,
+   the field `opener.id`. OWNER is the field `owed_by.handle`:
 
    ```sh
-   amq reply --me remote --root "$queue" --id ID --kind answer --labels done --body closed
+   amq reply --me OWNER --root "$queue" --id ID --kind answer --labels done --body closed
    ```
 
-   If the list is empty, go on with the cleanup.
+   If no such request is in the list, go on with the cleanup.
 3. The cleanup deletes the history older than DURATION in **all** mailboxes of
    this queue, not only these answers: read mail, sent copies, receipts and
    received pictures. Unread mail and the mail of open requests stay.
    `--dry-run` lists the files first. To keep the history, copy the queue
    folder to a place outside the workspace before this step.
+4. Cleanup never deletes mail on a thread whose name starts with `work/`. If the
+   plan still refuses such an answer (`amq read --json` shows its thread), close
+   the seat of HANDLE, read its unread mail, and remove its mailbox with all its
+   read mail, sent copies and receipts, also those of open requests:
+   `amq cleanup --mailbox HANDLE --root "$queue" --yes`. If this refuses, the
+   refusal names the cause. The mailbox comes back when the seat starts again.
 
 DURATION must be shorter than the time since you read the last answer, because
 reading writes a receipt with the same name. For example, wait two minutes and
