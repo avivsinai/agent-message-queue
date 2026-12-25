@@ -64,6 +64,83 @@ func TestInspectManagedSeatExecHolderKeepsUnverifiedCoopProcessUnknown(t *testin
 	}
 }
 
+// A phone-link lookup must find a live coop-exec record written through the
+// symlinked AM_ROOT spelling when the ticket stores the canonical root.
+func TestLiveSeatHolderSymlinkedSessionRoot(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	canonicalBase := t.TempDir()
+	base := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(canonicalBase, base); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "collab")
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	canonicalRoot := filepath.Join(canonicalBase, "collab")
+	rootID, err := fsq.StableTreeIdentity(canonicalRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseID, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dr, err := fsq.OpenDeliveryRoot(root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dr.Close() })
+	const nonce = "11111111-1111-4111-8111-111111111111"
+	lease, err := AcquireLease(dr, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lease.Release() })
+	if err := lease.LockHandles("coder"); err != nil {
+		t.Fatal(err)
+	}
+	executable := filepath.Join(t.TempDir(), "tool")
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := NewExecutionTicket(ExecutionTicketRequest{
+		Handle: "coder", LaunchNonce: nonce,
+		Mode: AdapterModeMint, Provider: CodexProvider, Backend: LauncherTMux, Profile: TmuxProfile().Identity(),
+		ProjectRoot: canonicalBase, SessionRoot: canonicalRoot, Cwd: canonicalBase,
+		ProviderExecutable: executable, AMQExecutable: executable, TargetArgv: []string{executable},
+		State: ExecutionAcknowledged, Reason: "acknowledged",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteExecutionTicket(dr, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	startUnix, err := ProcessStartUnix(holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
+		Schema: 1, Harness: "codex", Holder: holder, StartUnix: startUnix,
+		Root: root, BaseRoot: base, Session: "collab", Me: "coder", RootID: rootID, BaseRootID: baseID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LiveSeatHolder(dr, "coder")
+	if err != nil || got != holder {
+		t.Fatalf("LiveSeatHolder = %+v, %v; want %+v", got, err, holder)
+	}
+}
+
 func TestLiveSeatHolderTicketProcesses(t *testing.T) {
 	live, err := HolderOf(os.Getpid())
 	if err != nil {

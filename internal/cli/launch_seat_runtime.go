@@ -15,7 +15,7 @@ import (
 
 // checkManagedSeatRuntime joins the wake and provider's independent reports
 // to the exact exec for managed launch resume and neighbor checks.
-func checkManagedSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeState) (string, error) {
+func checkManagedSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeState, deliveryRootBase string) (string, error) {
 	if state == launch.SeatExited && ticket.Provider == launch.CodexProvider && launch.ResumeProofSupported(ticket) {
 		if err := proveCodexExited(ticket); err != nil {
 			return "", fmt.Errorf("%w for codex: %w", launch.ErrResumeProofUnavailable, err)
@@ -31,17 +31,17 @@ func checkManagedSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRun
 		}
 		return "", errors.New(notice + launch.PiBridgeRemedy(cliVersion))
 	}
-	return checkSeatRuntime(ticket, state, true)
+	return checkSeatRuntime(ticket, state, true, deliveryRootBase)
 }
 
 // checkFreshSeatRuntime verifies holder and wake evidence for fresh seat
 // operations (amq launch seat replace/remove) without requiring saved-
 // conversation resume proof.
-func checkFreshSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeState) (string, error) {
-	return checkSeatRuntime(ticket, state, false)
+func checkFreshSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeState, deliveryRootBase string) (string, error) {
+	return checkSeatRuntime(ticket, state, false, deliveryRootBase)
 }
 
-func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeState, verifyResumedConversation bool) (string, error) {
+func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeState, verifyResumedConversation bool, deliveryRootBase string) (string, error) {
 	exited := state == launch.SeatExited || state == launch.SeatWaiting
 	resumingReplacement := verifyResumedConversation && state == launch.SeatReplacement
 	defaultTmux := ticket.Backend == launch.LauncherTMux && !ticket.RecoverExitedSeat
@@ -57,7 +57,7 @@ func checkSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeSta
 		if !defaultTmux {
 			return "", fmt.Errorf("seat has no recorded exec holder")
 		}
-		resolved, err := liveManagedSeatExecHolder(ticket)
+		resolved, err := liveManagedSeatExecHolder(ticket, deliveryRootBase)
 		if err != nil {
 			return "", err
 		}
@@ -187,6 +187,6 @@ func inspectManagedSeatExecHolder(ticket launch.ExecutionTicket, deliveryRootBas
 	return launch.InspectManagedSeatExecHolder(ticket, deliveryRootBase)
 }
 
-func liveManagedSeatExecHolder(ticket launch.ExecutionTicket) (launch.HolderIdentity, error) {
-	return launch.LiveManagedSeatExecHolder(ticket)
+func liveManagedSeatExecHolder(ticket launch.ExecutionTicket, deliveryRootBase string) (launch.HolderIdentity, error) {
+	return launch.LiveManagedSeatExecHolder(ticket, deliveryRootBase)
 }

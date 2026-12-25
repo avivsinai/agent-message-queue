@@ -37,8 +37,8 @@ func InspectManagedSeatExecHolder(ticket ExecutionTicket, deliveryRootBase strin
 
 // LiveManagedSeatExecHolder returns ticket's exec holder only when it is
 // positively proven live.
-func LiveManagedSeatExecHolder(ticket ExecutionTicket) (HolderIdentity, error) {
-	holder, observation := InspectManagedSeatExecHolder(ticket, "")
+func LiveManagedSeatExecHolder(ticket ExecutionTicket, deliveryRootBase string) (HolderIdentity, error) {
+	holder, observation := InspectManagedSeatExecHolder(ticket, deliveryRootBase)
 	if observation.State != ManagedExecLive {
 		return HolderIdentity{}, errors.New(observation.Reason)
 	}
@@ -62,7 +62,7 @@ func LiveSeatHolder(root *fsq.DeliveryRoot, handle string) (HolderIdentity, erro
 			return holder, nil
 		}
 	}
-	return LiveManagedSeatExecHolder(ticket)
+	return LiveManagedSeatExecHolder(ticket, root.Base())
 }
 
 func inspectManagedExecHolder(holder HolderIdentity) ManagedExecObservation {

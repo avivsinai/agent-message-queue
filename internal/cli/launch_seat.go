@@ -313,9 +313,9 @@ func executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation stri
 		PlanStopSeats:     planStopCloseSeats,
 		CheckSeatRuntime: func(ticket launch.ExecutionTicket, state launch.SeatRuntimeState) (string, error) {
 			if !keepConversation {
-				return checkFreshSeatRuntime(ticket, state)
+				return checkFreshSeatRuntime(ticket, state, pinned.Base())
 			}
-			return checkManagedSeatRuntime(ticket, state)
+			return checkManagedSeatRuntime(ticket, state, pinned.Base())
 		},
 		GateWarningOutput: os.Stderr,
 	}
@@ -529,7 +529,9 @@ func executeLaunchSeatRemove(session, explicitRoot, handle, generation string, d
 		CheckCaller:       checkSeatReplaceCaller,
 		CheckTargetVacant: checkSeatReplaceTargetVacant,
 		PlanStopSeats:     planStopCloseSeats,
-		CheckSeatRuntime:  checkFreshSeatRuntime,
+		CheckSeatRuntime: func(ticket launch.ExecutionTicket, state launch.SeatRuntimeState) (string, error) {
+			return checkFreshSeatRuntime(ticket, state, pinned.Base())
+		},
 	}
 	return launch.RemoveSeat(req), nil
 }
