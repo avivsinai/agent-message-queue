@@ -300,7 +300,7 @@ func TestLinkRefusesAnOlderRunningEndpoint(t *testing.T) {
 	if err := requireLinkEndpoint(stateDir); err != nil {
 		t.Fatalf("no endpoint running = %v, want ok", err)
 	}
-	l, err := net.Listen("unix", ipc.SocketPath(stateDir))
+	l, err := net.Listen("unix", manifest.EndpointSocketPath(stateDir))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/core"
 	"github.com/avivsinai/agent-message-queue/internal/remote/fake"
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
+	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
 	remoteturn "github.com/avivsinai/agent-message-queue/internal/remote/turn"
@@ -118,7 +119,7 @@ func endpointRoot(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
-	if sock := ipc.SocketPath(filepath.Join(root, remoteStateDir)); runtime.GOOS != "windows" && len(sock) >= 104 {
+	if sock := manifest.EndpointSocketPath(filepath.Join(root, remoteStateDir)); runtime.GOOS != "windows" && len(sock) >= 104 {
 		t.Fatalf("endpoint socket %s is %d bytes, over the 104-byte Unix socket path limit; set a shorter TMPDIR", sock, len(sock))
 	}
 	return root

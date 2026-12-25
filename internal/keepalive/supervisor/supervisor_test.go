@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/backoff"
 	keepaliveadapter "github.com/avivsinai/agent-message-queue/internal/keepalive/adapter"
 	"github.com/avivsinai/agent-message-queue/internal/keepalive/amq"
 	"github.com/avivsinai/agent-message-queue/internal/keepalive/registry"
@@ -208,16 +209,16 @@ func TestDefaultFailureBackoffAndExponentialCap(t *testing.T) {
 		Wake:       wake,
 		Adapter:    probeAdapter{},
 		Now:        func() time.Time { return now },
-		BackoffMax: 8 * DefaultFailureBackoffBase,
+		BackoffMax: 8 * backoff.DefaultBase,
 		Jitter:     func(delay time.Duration) time.Duration { return delay },
 	}
 	entry := testEntry()
 
 	for i, want := range []time.Duration{
-		DefaultFailureBackoffBase,
-		2 * DefaultFailureBackoffBase,
-		4 * DefaultFailureBackoffBase,
-		8 * DefaultFailureBackoffBase,
+		backoff.DefaultBase,
+		2 * backoff.DefaultBase,
+		4 * backoff.DefaultBase,
+		8 * backoff.DefaultBase,
 	} {
 		var result Result
 		entry, result = reconciler.Reconcile(context.Background(), entry)

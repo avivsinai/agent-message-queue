@@ -210,6 +210,14 @@ func DefaultPath(stateDir string) string {
 	return filepath.Join(stateDir, "manifest.json")
 }
 
+// EndpointSocketPath returns the endpoint's socket inside the companion's
+// stateDir. Unix socket paths are short-lived and length-limited, so the
+// socket lives beside the state directory's lock rather than deep inside a
+// mailbox tree.
+func EndpointSocketPath(stateDir string) string {
+	return filepath.Join(stateDir, "endpoint.sock")
+}
+
 // Load reads and validates the manifest at path. An empty or absent file
 // yields a valid zero-adapter manifest (serve with no targets is legal).
 func Load(path string) (File, error) {

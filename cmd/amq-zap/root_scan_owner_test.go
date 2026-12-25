@@ -80,11 +80,12 @@ func TestSeatLeftoversStayOnHost(t *testing.T) {
 		".wake.compact.json": append(encoded(t, map[string]any{
 			"schema": 1, "session_id": "session-1", "source": "pre-compact",
 		}), '\n'),
-		".held-hook.json.tmp.96982.928cd35dbf13309e978b51ef": nil,
-		".presence.json.tmp.96982.928cd35dbf13309e978b51ef":  []byte(`{"schema":`),
-		".presence.json.tmp-1798050114432789000":             nil,
-		".stop-hook-state.json.tmp.2871340967":               nil,
-		".wake.compact.json.tmp.2871340967":                  nil,
+		".held-hook.json.tmp.96982.928cd35dbf13309e978b51ef":        nil,
+		".presence.json.tmp.96982.928cd35dbf13309e978b51ef":         []byte(`{"schema":`),
+		".presence.json.tmp-1798050114432789000":                    nil,
+		".presence.json.tmp-1798050114432789000-96982-928cd35dbf13": nil,
+		".stop-hook-state.json.tmp.2871340967":                      nil,
+		".wake.compact.json.tmp.2871340967":                         nil,
 		".wake.submit": encoded(t, map[string]any{
 			"host": map[string]any{"pid": 65639, "process_start": "1797951886.187274000", "boot_id": "b"},
 			"tty":  "/dev/ttys004", "at": "2026-12-23T15:00:00Z",
@@ -106,6 +107,9 @@ func TestSeatLeftoversStayOnHost(t *testing.T) {
 		}), '\n'),
 		".wake.dialog.tmp.96982.928cd35dbf13309e978b51ef":             nil,
 		".wake.dialog.tmp.96982.0b9f6c1e-3d57-4a86-9c2f-6e1a7d40b385": nil,
+		// Regression: agent-message-queue-xn04. A killed writer left this directory.
+		".wake.dialog.dir.tmp.96982.928cd35dbf13309e978b51ef/legacy.json":                                           []byte(`{"schema":`),
+		".wake.dialog.dir.tmp.96982.928cd35dbf13309e978b51ef/.wake.dialog.entry.tmp.96982.0123456789abcdef01234567": nil,
 		"../bob/.wake.dialog": append(encoded(t, map[string]any{
 			"schema": 1, "event": "PermissionRequest", "opened_at": "2026-07-23T15:00:00Z",
 		}), '\n'),

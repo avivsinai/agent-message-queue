@@ -1211,7 +1211,8 @@ presence freshness, integration hints, and wake health. Wake locks have two
 conservative problem states:
 
 - `stale`: AMQ proves that the recorded process is gone, mismatched, or not the
-  same `amq wake`. `--fix-wake-locks` rechecks and removes only this exact lock.
+  same `amq wake`. `--fix-wake-locks` rechecks and removes only this exact lock
+  and the `.wake.prepared` marker that the same wake wrote.
   After a machine restart, `amq wake`, `amq coop exec`, and
   `amq doctor --fix-wake-locks` each replace a proven-stale lock themselves; the
   PID the lock records may name an unrelated process.
@@ -1325,7 +1326,8 @@ The lifecycle boundaries are:
 
 - `repair` replaces a proven-stale eligible inject-via wake.
 - `recover-owner` releases one cooperative owner claim.
-- `doctor --fix-wake-locks` removes one proven-stale lock.
+- `doctor --fix-wake-locks` removes one proven-stale lock and the prepared
+  marker of its generation.
 - `retire` stops an identity-confirmed inject-via wake.
 - launchd, systemd, or the owning shell stops a raw wake.
 

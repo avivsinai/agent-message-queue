@@ -125,7 +125,11 @@ func Backfill(base *fsq.DeliveryRoot, confirmDigest string, snapshot func() ([]B
 }
 
 func buildBackfillPlan(base *fsq.DeliveryRoot, dryRun bool, records []BackfillRecord) (BackfillPlan, error) {
-	doc, raw, found, err := readImportWriter(base, true)
+	read := readSidecar
+	if dryRun { // The preview runs without the alias lock.
+		read = Read
+	}
+	doc, raw, found, err := readImportWriter(base, read, true)
 	if err != nil {
 		return BackfillPlan{}, err
 	}

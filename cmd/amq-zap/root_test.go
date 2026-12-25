@@ -18,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/followup"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
@@ -365,12 +366,13 @@ func TestOfflineRefusals(t *testing.T) {
 	// Regression: agent-message-queue-usb0. These refusals named no step, or
 	// one that does not work for the wake of a terminal.
 	remedies := map[string]string{
-		"agents/alice/.wake.prepared": "open the seat again and exit it",
+		"agents/alice/.wake.prepared": "open the seat again, exit it, then run amq doctor --root '",
 		lockCopy:                      "run amq cleanup --wake-quarantine-older-than 1s --root '",
 		"agents/alice/.wake.dialog":   "run amq wake dialog --me alice --root '",
 		"extensions/other-tool/x":     "move it out of the queue folder",
 		"other-tool/x":                "move it out of the queue folder",
 		"notes.txt":                   "move it out of the queue folder",
+		"s1/.DS_Store":                "move it out of the queue folder",
 	}
 	for _, tc := range []struct{ name, content string }{
 		{"meta/config.json", `{"agents":[],"one_way_actions":{}}`},
@@ -394,6 +396,8 @@ func TestOfflineRefusals(t *testing.T) {
 		{"extensions/other-tool/x", "x"},
 		{"other-tool/x", "x"},
 		{"notes.txt", "x"},
+		// Regression: agent-message-queue-xn04. This path named no step.
+		{"s1/.DS_Store", "x"},
 		{"agents/alice/.wake.prepared", `{"schema":1,"generation":"g1"}`},
 		{lockCopy, `{"pid":`},
 		{"agents/alice/.wake.dialog", `{"opened_at":"2026-12-23T15:00:00Z"}`},
@@ -402,6 +406,9 @@ func TestOfflineRefusals(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b, _ := slot(t, func(b string) {
+				if strings.HasPrefix(tc.name, "s1/") {
+					mustOK(t, fsq.EnsureAgentDirs(b+"/s1", "alice"))
+				}
 				if tc.name != "open" {
 					put(t, b+"/"+tc.name, []byte(tc.content))
 				}
@@ -417,6 +424,8 @@ func TestOfflineRefusals(t *testing.T) {
 				want = "pause the family"
 			} else if strings.Contains(tc.name, "/decisions/") || strings.Contains(tc.name, "/requests/") || strings.Contains(tc.name, "other-tool/") {
 				want = filepath.Dir(tc.name)
+			} else if tc.name == "notes.txt" || tc.name == "s1/.DS_Store" {
+				want = "/" + tc.name + "\"" // The complete path.
 			}
 			if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), remedies[tc.name]) || !reflect.DeepEqual(before, tree(t, b)) {
 				t.Fatalf("export refusal: %v", err)
@@ -425,6 +434,24 @@ func TestOfflineRefusals(t *testing.T) {
 				t.Fatal("published on refusal")
 			}
 		})
+	}
+}
+
+// Regression: agent-message-queue-xn04. An apostrophe in the path was escaped
+// twice, so the printed command failed, and the paused queue refused it anyway.
+func TestOfflineRefusalPrintsUsableCommands(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	mustOK(t, err)
+	base := filepath.Join(dir, "it's mine")
+	mustOK(t, fsq.EnsureRootDirs(base))
+	put(t, base+"/agents/alice/.wake.lock", []byte("x"))
+	mustOK(t, zapgate.SlotAdd(base, filepath.Join(t.TempDir(), "control"), "demo", "local"))
+	mustOK(t, zapgate.Pause(base))
+	_, err = offline("export", base, t.TempDir()+"/out", "")
+	resume := "first run amq-zap resume --root " + hookfile.ShellQuote(base) + ";"
+	doctor := "run amq doctor --root " + hookfile.ShellQuote(base) + " --fix-wake-locks"
+	if err == nil || !strings.Contains(err.Error(), resume) || !strings.Contains(err.Error(), doctor) {
+		t.Fatalf("export refusal: %v", err)
 	}
 }
 
