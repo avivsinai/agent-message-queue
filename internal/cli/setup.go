@@ -391,6 +391,8 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		return setupState{}, err
 	}
 	adapters := setupHarnessAdapters()
+	// Taken before DeclaredAgents leaves out the consultant seats.
+	handlesAtStart := projectRosterHandles(existingProject)
 	if projectExists {
 		if err := validateSetupCommittedConfig(existingProject, options.projectRoot, adapters); err != nil {
 			return setupState{}, err
@@ -545,8 +547,10 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	}
 	state.addChange(needsProvision, provisionPath, "ensure queue and roster mailboxes")
 	state.addChange(!bytes.Equal(rosterAtStart, unionConfigData), filepath.Join(root, "meta", "config.json"), "update compatible roster")
-	state.addChange(fileDiffers(setupConfigPath, projectData), setupConfigPath, "write project declaration")
-	state.addChange(!bytes.Equal(unionConfigData, baseConfigData), filepath.Join(root, "meta", "config.json"), "finalize roster")
+	state.addChange(fileDiffers(setupConfigPath, projectData), setupConfigPath,
+		setupRemovalAction("write project declaration", handlesAtStart, handles))
+	state.addChange(!bytes.Equal(unionConfigData, baseConfigData), filepath.Join(root, "meta", "config.json"),
+		setupRemovalAction("finalize roster", currentAgents, handles))
 	state.addChange(fileDiffers(setupLocalConfigPath, localData), setupLocalConfigPath, "write local preferences")
 	state.addChange(gitignoreChanged, ".gitignore", "append AMQ ignore entries")
 	state.addChange(!amqrcExists, ".amqrc", "activate project root discovery")
@@ -557,6 +561,17 @@ func (state *setupState) addChange(condition bool, path, action string) {
 	if condition {
 		state.changes = append(state.changes, setupChange{Path: path, Action: action})
 	}
+}
+
+// setupRemovalAction adds to action each handle that a file lists now and does
+// not list after setup, without the human handle, which needs no roster entry.
+func setupRemovalAction(action string, listed, declared []string) string {
+	declared = withReservedHumanHandle(declared)
+	removed := slices.DeleteFunc(sortedUnion(listed, nil), func(handle string) bool { return slices.Contains(declared, handle) })
+	if len(removed) == 0 {
+		return action
+	}
+	return action + "; removes " + strings.Join(removed, ", ")
 }
 
 func (state setupState) preview() (setupPreview, error) {
@@ -1484,7 +1499,9 @@ func commitSetup(state setupState) ([]string, error) {
 		// The config lock covers every step from the second roster read to the
 		// final roster, so a refusal comes before the first write and an agent
 		// that registers in between waits and is then added.
-		if err := config.UpdateAt(state.queueRoot, func(current []byte, exists bool, write config.WriteFunc) error {
+		opened := false
+		err := config.UpdateAt(state.queueRoot, func(current []byte, exists bool, write config.WriteFunc) error {
+			opened = true
 			union, final, err := setupRosterAtCommit(state, current, exists)
 			if err != nil {
 				return err
@@ -1517,7 +1534,12 @@ func commitSetup(state setupState) ([]string, error) {
 				return step("roster_final")
 			}
 			return nil
-		}); err != nil {
+		})
+		if !opened && state.rosterAtStart != nil && errors.Is(err, os.ErrNotExist) {
+			// Without the queue folder there is no roster either.
+			_, _, err = setupRosterAtCommit(state, nil, false)
+		}
+		if err != nil {
 			return written, err
 		}
 	}
@@ -1595,15 +1617,17 @@ func setupRosterAtCommit(state setupState, current []byte, exists bool) (union, 
 	}
 	declared := projectRosterHandles(state.projectConfig)
 	var added []string
+	changed := func(reason, next string) error {
+		return ActionRequiredError("%s changed while setup ran: %s; nothing was written; %s",
+			filepath.Join(state.queueRoot, "meta", "config.json"), reason, next)
+	}
 	refuse := func(reason string) error {
-		message := fmt.Sprintf("%s changed while setup ran: %s; nothing was written, run amq setup again",
-			filepath.Join(state.queueRoot, "meta", "config.json"), reason)
-		if len(added) > 0 {
-			// The next setup finds these agents at its start and drops them.
-			message += fmt.Sprintf("; first declare each agent that registered in the meantime, for example with --external, or that run removes it from the list: %s",
-				strings.Join(added, ", "))
-		}
-		return ActionRequiredError("%s", message)
+		// --preview takes no typed answers and refuses -y and --apply.
+		return changed(reason, "run the same command again with --preview in place of -y or --apply <digest>, or interactively and read the preview before you confirm; the preview names each agent that setup would remove; to keep one, declare it, for example in the complete --external list (with --fleet: in the external list of the fleet file), because that list replaces the declared one")
+	}
+	// Setup reads no roster that it cannot parse, so --preview fails too.
+	refuseUnreadable := func(reason string) error {
+		return changed(reason, "correct the file first, because setup and its preview fail until then")
 	}
 	if !exists {
 		return nil, nil, refuse("the file was removed")
@@ -1624,11 +1648,11 @@ func setupRosterAtCommit(state setupState, current []byte, exists bool) (union, 
 		}
 	}
 	if err := json.Unmarshal(current, &now); err != nil {
-		return nil, nil, refuse("the file is not valid JSON")
+		return nil, nil, refuseUnreadable("the file is not valid JSON")
 	}
 	for _, handle := range now.Agents {
 		if err := fsq.ValidateHandle(handle); err != nil {
-			return nil, nil, refuse(fmt.Sprintf("invalid agent: %v", err))
+			return nil, nil, refuseUnreadable(fmt.Sprintf("invalid agent: %v", err))
 		}
 		if !slices.Contains(before.Agents, handle) && !slices.Contains(declared, handle) && !slices.Contains(added, handle) {
 			added = append(added, handle)

@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
+	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
@@ -480,6 +481,74 @@ func TestSetupLayoutPreview(t *testing.T) {
 			}
 			if result.Preview.Layout.Type != layout {
 				t.Fatalf("layout = %q, want %q", result.Preview.Layout.Type, layout)
+			}
+		})
+	}
+}
+
+// Review finding on #2949 (agent-message-queue-wehx): the preview said only
+// "finalize roster", so a user did not see which agents setup removes.
+func TestSetupPreviewNamesRemovedAgents(t *testing.T) {
+	roster := filepath.Join(defaultCoopRoot, "meta", "config.json")
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []setupChange
+	}{
+		{name: "an agent that is not declared", want: []setupChange{
+			{Path: roster, Action: "finalize roster; removes remote"},
+		}},
+		{name: "a shorter external list", args: []string{"--external", "alice"}, want: []setupChange{
+			{Path: setupConfigPath, Action: "write project declaration; removes bob"},
+			{Path: roster, Action: "finalize roster; removes bob, remote"},
+		}},
+		{name: "an agent that becomes external stays", args: []string{"--agents", "claude", "--external", "alice,codex"}, want: []setupChange{
+			{Path: setupConfigPath, Action: "write project declaration; removes bob"},
+			{Path: roster, Action: "finalize roster; removes bob, remote"},
+		}},
+		// Review finding (agent-message-queue-wehx): only the roster line named a
+		// consultant.
+		{name: "a fleet file without the consultant", args: []string{"--fleet", "smaller.json"}, want: []setupChange{
+			{Path: setupConfigPath, Action: "write project declaration; removes work-consultant-1"},
+			{Path: roster, Action: "finalize roster; removes remote, work-consultant-1"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := setupProjectFixture(t, "claude", "codex")
+			const fleet = `{"schema":1,"default_session":"work","agents":[{"handle":"claude","command":["claude"]},{"handle":"codex","command":["codex"]}],"external":["alice","bob"]`
+			writeSetupFile(t, filepath.Join(project, "fleet.json"), fleet+`,"consultants":[{"n":1,"program":"codex","model":"gpt-5"}]}`)
+			writeSetupFile(t, filepath.Join(project, "smaller.json"), fleet+`}`)
+			if _, err := captureEnvStdout(t, func() error {
+				return runSetup([]string{"-y", "--fleet", "fleet.json", "--launcher-preference", "commands"})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			// The human handle needs no declaration, so no line names it.
+			for _, handle := range []string{"remote", reservedHumanHandle} {
+				if _, err := config.EnsureAgent(defaultCoopRoot, handle); err != nil {
+					t.Fatal(err)
+				}
+			}
+			output, err := captureEnvStdout(t, func() error { return runSetup(append([]string{"--preview", "--json"}, tc.args...)) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result setupResult
+			if err := json.Unmarshal([]byte(output), &result); err != nil {
+				t.Fatal(err)
+			}
+			want := append([]setupChange{{Path: roster, Action: "update compatible roster"}}, tc.want...)
+			if !slices.Equal(result.Preview.Changes, want) {
+				t.Fatalf("changes = %+v, want %+v", result.Preview.Changes, want)
+			}
+			text, err := captureEnvStdout(t, func() error { return runSetup(append([]string{"-y"}, tc.args...)) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, change := range tc.want {
+				if line := fmt.Sprintf("  - %s: %s\n", change.Path, change.Action); !strings.Contains(text, line) {
+					t.Fatalf("text preview does not contain %q:\n%s", line, text)
+				}
 			}
 		})
 	}
