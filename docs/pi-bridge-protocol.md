@@ -1129,7 +1129,9 @@ The host must obey these rules:
   restart stops can take mail that the chat never shows.
 - Start the new image with the same arguments and one session file, the file of
   the open chat.
-- Keep the environment and the terminal unchanged.
+- Keep the environment and the terminal unchanged, with `amq` on the `PATH`.
+- Restart only after `bridge.liveness` has `process_start`. An earlier restart
+  can get the notice and the wait of `OWNER_STALE_MS`.
 - Load the bridge in the new image. Without it, the wake holds the mail while
   the process runs.
 - After the reason `restart`, replace the image or end the process. When the
