@@ -1089,7 +1089,9 @@ test("a bridge stays inactive while another generation's liveness is live, and t
 // its own earlier record for another live pi, so mail waited 60 s behind a false
 // notice. Another process with the same pid, as in another container, is still
 // a live owner. In a later review, pi blocked its event loop for seconds while
-// it opened a long chat, and the finished start token was discarded.
+// it opened a long chat, and the finished start token was discarded. In the last
+// review, a takeover of an idle pi reported no seat status, so the seat had none
+// until its next run.
 for (const [name, processStart, taken, blockMs] of [
 	["a pi that replaced its own process image takes its mailbox at the next beat", "12345.000000000", true, 0],
 	["a pi that opens a long chat after a restart in place takes its mailbox at the next beat", "12345.000000000", true, 1100],
@@ -1099,7 +1101,11 @@ for (const [name, processStart, taken, blockMs] of [
 		// pi starts the session before the start token is read.
 		let release = () => {};
 		tokenGate = new Promise((r) => { release = r; });
+		const previous = process.env.AMQ_SEAT_STATUS;
+		process.env.AMQ_SEAT_STATUS = "1";
 		const h = harness(undefined, undefined, await freshBridge());
+		if (previous === undefined) delete process.env.AMQ_SEAT_STATUS;
+		else process.env.AMQ_SEAT_STATUS = previous;
 		tokenGate = null;
 		const live = path.join(h.dir, "bridge.liveness");
 		const earlier = JSON.stringify({ protocol: "amq:pi-bridge:v1", live: true, at: new Date(performance.timeOrigin - 1000).toISOString(), pid: process.pid, process_start: processStart, surface: "tui", session_generation: "earlier", bridge_revision: 13 });
@@ -1115,11 +1121,33 @@ for (const [name, processStart, taken, blockMs] of [
 			assert.equal(h.generation() !== "earlier", taken);
 			assert.equal(h.notices.length, taken ? 0 : 1);
 			if (!taken) assert.match(h.notices[0], /another live pi bridge/);
+			await new Promise(setImmediate);
+			const reported = h.execCalls.map(({ args }) => [args[args.indexOf("--serving-generation") + 1], args.at(-1)]);
+			assert.deepEqual(reported, taken ? [[h.generation(), "idle"]] : []);
 		} finally {
 			await h.done();
 		}
 	});
 }
+
+// Review of the restart in place: a pi that quit before its takeover beat left
+// the record of its earlier image live, so the next pi on the mailbox waited for
+// a minute behind a false notice.
+test("a pi that quits before it takes its mailbox after a restart in place marks it offline", async () => {
+	const h = harness(undefined, undefined, await freshBridge());
+	const live = path.join(h.dir, "bridge.liveness");
+	fs.mkdirSync(h.dir, { recursive: true });
+	fs.writeFileSync(live, JSON.stringify({ protocol: "amq:pi-bridge:v1", live: true, at: new Date(performance.timeOrigin - 1000).toISOString(), pid: process.pid, process_start: "12345.000000000", session_generation: "earlier" }));
+	try {
+		await h.start();
+		await new Promise(setImmediate); // the start token is read
+		assert.equal(h.generation(), "earlier");
+		await h.emit("session_shutdown", { reason: "quit" });
+		assert.equal(JSON.parse(fs.readFileSync(live, "utf8")).live, false);
+	} finally {
+		await h.done();
+	}
+});
 
 // Review of the restart in place: a prompt that started before the takeover beat
 // left the bridge without a run, so it refused every doorbell and sent no urgent

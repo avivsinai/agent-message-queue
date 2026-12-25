@@ -864,10 +864,9 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			if (ownDialogs === 0) openRemoteDialog(who(), outerPrompt.kind, outerPrompt.title, bridge.sessionId);
 		}
 		// pi is idle before agent_settled reports the end of the run.
-		if (runOpen && !ctx.isIdle()) {
-			openRun(bridge);
-			void reportSeatStatus("running", ctx);
-		}
+		const running = runOpen && !ctx.isIdle();
+		if (running) openRun(bridge);
+		void reportSeatStatus(running ? "running" : "idle", ctx);
 		scanSafely(pi, bridge, scanShutdown);
 	};
 	// tellHeldOff tells the owner once that another live bridge serves the
@@ -1092,14 +1091,20 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			const cause = root && !path.isAbsolute(root) ? `AM_ROOT (${root}) is not an absolute path` : "AM_ROOT and AM_ME are not set to a valid AMQ identity";
 			notify(ctx, `amq-bridge inactive: ${cause}. Run pi under \`amq coop exec\` to make it reachable by amq-remote.`);
 		}
-		return reportSeatStatus("idle", ctx);
+		return seatStatusWrites;
 	});
 
-	pi.on("session_shutdown", (event) => {
+	pi.on("session_shutdown", (event, ctx) => {
 		openPrompts = 0;
 		outerPrompt = null;
 		closeMarker();
 		closeRemoteDialog();
+		// The record of this process's earlier image has no other owner: a pi
+		// that ends before the takeover beat takes the mailbox now, so the stop
+		// below decides what the record says.
+		if (waiting && session?.identity && holderOf(bridgeDir(session.identity))?.replaced) {
+			bridge = start(pi, ctx, options, session.identity, ownerNotice, displaced, scanShutdown);
+		}
 		stopWaiting();
 		if (bridge) {
 			for (const child of bridge.captureObservers) child.kill();

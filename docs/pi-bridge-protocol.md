@@ -1129,6 +1129,10 @@ had not finished before the `execve`, or when another process has the same pid,
 the record counts as another live bridge's until it is older than
 `OWNER_STALE_MS`.
 
+When the new image quits before that heartbeat, the bridge writes `live: false`
+for the record of its own earlier image. When it quits even before it has read
+its `process_start`, it cannot know the record, and the record stays live.
+
 The host must obey these rules:
 
 - Restart only while pi is idle and no `amq drain` runs. A drain that the
