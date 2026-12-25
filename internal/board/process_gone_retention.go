@@ -1,7 +1,8 @@
 package board
 
 import (
-	"maps"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -9,12 +10,14 @@ import (
 // its first board reading and returns the dates to keep, by exact seat, so
 // one session's evidence never moves to another. Only a doctor reading of the
 // seat with a known doorbell and no process_gone ends a report. A seat that
-// doctor did not read or could not decide, or that a failed read left out,
-// keeps its date.
-func retainProcessGoneObservation(since map[string]time.Time, next []RosterEntry, readFailed bool, observedAt time.Time) map[string]time.Time {
+// doctor did not read or could not decide, that an incomplete read left out,
+// or whose session directory session list skipped, keeps its date.
+func retainProcessGoneObservation(since map[string]time.Time, next []RosterEntry, complete bool, skipped []string, observedAt time.Time) map[string]time.Time {
 	kept := make(map[string]time.Time, len(since))
-	if readFailed {
-		maps.Copy(kept, since)
+	for key, at := range since {
+		if session, _, _ := strings.Cut(key, "/"); !complete || slices.Contains(skipped, session) {
+			kept[key] = at
+		}
 	}
 	for i := range next {
 		seat := &next[i]

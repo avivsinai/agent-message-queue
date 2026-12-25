@@ -430,6 +430,9 @@ type AMQContext struct {
 	Sessions      []SessionInfo  `json:"sessions"`
 	Gates         []Gate         `json:"gates,omitempty"`
 	Conversations []Conversation `json:"conversations,omitempty"`
+	// SkippedSessions names the session directories that session list could
+	// not read in this pass. Only the store's commit reads it.
+	SkippedSessions []string `json:"-"`
 }
 
 // ClaudeUnboundList is structured fresh-reader evidence that a list needs

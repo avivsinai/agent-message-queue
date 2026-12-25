@@ -1914,9 +1914,15 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 			if a.Input.Results[i].Name != "amq" {
 				continue
 			}
-			roster := slices.Clone(a.Input.Results[i].Result.Roster)
-			observedAt := a.Input.Results[i].Result.ObservedAt
-			state.ProcessGoneSince = retainProcessGoneObservation(state.ProcessGoneSince, roster, a.Input.Results[i].Result.ReadFailed, observedAt)
+			result := a.Input.Results[i].Result
+			roster := slices.Clone(result.Roster)
+			observedAt := result.ObservedAt
+			var skipped []string
+			if result.AMQ != nil {
+				skipped = result.AMQ.SkippedSessions
+			}
+			complete := !result.ReadFailed && result.Status == StatusOK
+			state.ProcessGoneSince = retainProcessGoneObservation(state.ProcessGoneSince, roster, complete, skipped, observedAt)
 			if retainDialogs {
 				retainDialogIncidents(previousRoster, mergedUsage, roster, delivered, observedAt)
 			}

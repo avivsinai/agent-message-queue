@@ -32,6 +32,20 @@ func TestProcessGoneFirstSeenSurvivesAFailedRead(t *testing.T) {
 		{name: "session read failed", fail: func(c *source.AMQCapture) {
 			c.SessionErr = errors.New("session list timed out")
 		}},
+		// PR #2934 review: session list exits 0 and names a session directory
+		// it cannot read under skipped; who and doctor leave the session out.
+		{name: "session directory skipped", fail: func(c *source.AMQCapture) {
+			c.SessionList = []byte(`{"sessions":[],"skipped":[{"name":"s1","path":"/q/s1","reason":"not_a_session"}]}`)
+			c.Who = []byte(`[]`)
+			c.Doctor = map[string][]byte{}
+		}},
+		// A session whose agents folder is unreadable is listed without agents,
+		// and doctor reports an error for it: the read is not complete.
+		{name: "session agents unreadable", fail: func(c *source.AMQCapture) {
+			c.SessionList = []byte(`{"sessions":[{"name":"s1","path":"/q/s1","kind":"canonical","agents":[]}]}`)
+			c.Who = []byte(`[]`)
+			c.Doctor["s1"] = []byte(`{"error":"open /q/s1/agents: permission denied"}`)
+		}},
 		{name: "doctor doorbell unknown", fail: func(c *source.AMQCapture) {
 			c.Doctor["s1"] = []byte(`{"ops":{"agents":[{"handle":"worker","unread_count":0,"dlq_count":0,"doorbell":{"state":"unknown","reason":"current coop-exec records are unreadable"}}]}}`)
 		}},
