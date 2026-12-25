@@ -387,7 +387,7 @@ func planSessionRemoveRequestsAcross(roots []thread.ScanRoot, name string) (sess
 		localOwner := obligation.Owner.Project == "" && obligation.Owner.Session == name
 		if localRequester != localOwner {
 			route := ""
-			if i := slices.IndexFunc(roots, func(r thread.ScanRoot) bool { return r.Session == obligation.Owner.Session }); i >= 0 {
+			if i := slices.IndexFunc(roots, func(r thread.ScanRoot) bool { return r.Session == obligation.Owner.Session }); obligation.Owner.Project == "" && i >= 0 {
 				route = " --root " + shellQuoteArg(roots[i].Root) + " --me " + obligation.Owner.Handle
 			}
 			return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "cross_session_request", "Session %q has cross-session request %s. Close it with: %s", name, obligation.Opener.ID, closeReplyCommand(route, obligation.Opener.ID, obligation.Opener.Kind))
