@@ -34,8 +34,7 @@ func sessionRemoveWakeHolder(inspection wakeLockInspection) (launch.HolderIdenti
 	return launch.LocalHolder(owner.PID, owner.ProcessStart, owner.BootID), true, nil
 }
 
-// sessionRemoveJoinRuns names the evidence of a joined Claude session or Codex
-// thread that still runs, or returns "" when none does.
+// sessionRemoveJoinRuns names the evidence of a joined session that still runs.
 func sessionRemoveJoinRuns(claude []harnessidentity.ClaudeRecord, codex []harnessidentity.CodexRecord) (string, error) {
 	if slices.ContainsFunc(claude, claudeSessionRuns) {
 		return "claude_join", nil

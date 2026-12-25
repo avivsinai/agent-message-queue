@@ -16,8 +16,7 @@ func sessionRemoveWakeHolder(inspection wakeLockInspection) (launch.HolderIdenti
 	return launch.HolderIdentity{}, false, nil
 }
 
-// sessionRemoveJoinRuns cannot tell whether a joined session runs on this
-// platform, so a join record leaves its seat unverified.
+// sessionRemoveJoinRuns cannot probe a joined session here: the seat is unverified.
 func sessionRemoveJoinRuns(claude []harnessidentity.ClaudeRecord, codex []harnessidentity.CodexRecord) (string, error) {
 	if len(claude)+len(codex) != 0 {
 		return "", errors.New("joined session inspection is unsupported on this platform")
