@@ -505,7 +505,7 @@ and for `SESSION/agents/HANDLE/...` it is `$root/SESSION`.
 queue="$root"
 amq list --me HANDLE --root "$queue"
 amq read --me HANDLE --root "$queue" --id ID
-amq thread open --me HANDLE --root "$queue" --max-age 0 --json
+amq thread open --me HANDLE --owed-to HANDLE --root "$queue" --max-age 0 --json
 amq thread settle --me HANDLE --thread THREAD --older-than 0 --root "$queue"
 amq cleanup --root "$queue" --history-older-than DURATION --dry-run
 amq cleanup --root "$queue" --history-older-than DURATION --yes
@@ -514,7 +514,7 @@ amq cleanup --root "$queue" --history-older-than DURATION --yes
 1. `amq list` shows the ID of each mail. Read each ID that has a `:`;
    `amq read` prints its text. Do not use `amq drain` here: it marks other
    unread mail as read without its text, and then the cleanup deletes that mail.
-2. `amq thread open` lists the open requests of HANDLE. Settle each one that
+2. `amq thread open` lists the open requests that HANDLE sent. Settle each one that
    went to AMQ Remote (`opener.to` names `remote` or `amq-remote`), because
    cleanup keeps the mail of an open request. The `thread` field is THREAD. If
    the request also went to another seat, it stays open until that seat answers.

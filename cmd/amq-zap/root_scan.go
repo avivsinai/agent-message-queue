@@ -148,7 +148,7 @@ func oldRemoteName(dir *fsq.DeliveryRoot, rel string) error {
 	queue := " --root " + hookfile.ShellQuote(strings.TrimSuffix(dir.Base(), filepath.FromSlash("/"+path.Dir(name))))
 	// A peer sees only the first 512 bytes, so the warning stands before the
 	// command that deletes.
-	step := "stop amq-remote; settle the open requests of its thread, also those that other seats owe: amq thread open --me " + p[1] + " --max-age 0 --json" + queue +
+	step := "stop amq-remote; settle each open request of its thread, also to other seats: amq thread open --me " + p[1] + " --owed-to " + p[1] + " --max-age 0 --json" + queue +
 		"; amq thread settle --me " + p[1] + " --older-than 0 --thread THREAD with the same --root" +
 		"; wait a minute; this deletes the read history of all mailboxes there: amq cleanup --history-older-than 1m --yes with the same --root"
 	switch strings.Join(p[2:], "/") {
@@ -158,7 +158,7 @@ func oldRemoteName(dir *fsq.DeliveryRoot, rel string) error {
 	default:
 		return nil
 	}
-	return &unsettledStep{rel, "an older amq-remote gave this answer a name that cannot move; the amq-zap README has each case; " + step}
+	return &unsettledStep{rel, "an older amq-remote gave this name, which cannot move; the amq-zap README has each case; " + step}
 }
 
 // Walk only pinned directories. No archive path is passed to this walker.
