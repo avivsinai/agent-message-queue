@@ -369,7 +369,7 @@ func deliverToDLQ(root *DeliveryRoot, agent, filename string, data []byte) (stri
 		return "", err
 	}
 
-	tmpPath, err := uniqueAttemptTmpPath(tmpDir, filename)
+	tmpPath, err := atomicTempPath(tmpDir, filename)
 	if err != nil {
 		return "", err
 	}

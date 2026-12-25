@@ -255,6 +255,23 @@ func TestAllocateSerializesConcurrentWriters(t *testing.T) {
 	}
 }
 
+// CI macos-test of PR #2942: a send lost its alias because it opened the
+// sidecar before it held the lock, while another writer replaced the file.
+func TestAllocateOpensSidecarOnlyUnderLock(t *testing.T) {
+	root := writerRoot(t)
+	// Neither directory can be opened as a file, so the reason names the first
+	// one that Allocate opened.
+	for _, name := range []string{SidecarPath, SidecarLockPath} {
+		if err := os.Mkdir(filepath.Join(root.Base(), name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := Allocate(root, KindOwnerRecord, Target{Root: "base", ID: testMessageID})
+	if ErrorReason(err) != "lock" {
+		t.Fatalf("allocation error = %v, want the lock to be opened first", err)
+	}
+}
+
 func allocateForTest(t *testing.T, root *fsq.DeliveryRoot, kind Kind, target Target) string {
 	t.Helper()
 	alias, err := Allocate(root, kind, target)
