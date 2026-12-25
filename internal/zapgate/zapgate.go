@@ -209,7 +209,7 @@ func Admit(root string) (*Handle, error) {
 
 // AdmitHostRepair is Admit for a repair that changes only files of this host.
 // It also admits a queue that moved away. A return transfer takes the same
-// lock exclusively, so none can start before Release.
+// lock exclusively to close the gate, so it changes nothing before Release.
 func AdmitHostRepair(root string) (*Handle, error) {
 	return admit(root, func(g Gate) bool {
 		return g.State == StateOpen || g.State == StateClosed && g.Reason == ReasonSurrendered

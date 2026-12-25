@@ -217,12 +217,14 @@ func TestAbortRefusalDirectsInspectionToStatus(t *testing.T) {
 	mustOK(t, err)
 	stderr := os.Stderr
 	os.Stderr = out
-	code := zapRunInspection("abort", []string{"--root", root, tx}, false)
+	// Regression: agent-message-queue-e4g4. A relative root matched no slot.
+	t.Chdir(dir)
+	code := zapRunInspection("abort", []string{"--root", "queue", tx}, false)
 	os.Stderr = stderr
 	mustOK(t, out.Close())
 	advice, err := os.ReadFile(out.Name())
 	mustOK(t, err)
-	want := "amq-zap status --root " + hookfile.ShellQuote(root) + " --tx " + tx
+	want := "amq-zap status --root " + hookfile.ShellQuote(marker.RootPath) + " --tx " + tx
 	if code != exitcode.ExitActionRequired || !strings.Contains(string(advice), want) {
 		t.Fatalf("exit %d, advice %s, want %s", code, advice, want)
 	}
