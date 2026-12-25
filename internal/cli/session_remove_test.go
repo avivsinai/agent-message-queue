@@ -532,7 +532,8 @@ func TestSessionRemoveCountsRetainedState(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(fsq.AgentDLQNew(fixture.root, "alpha"), "dead.md"), []byte("retained"), 0o600); err != nil {
+	dead := runSendJSONForTest(t, "--root", fixture.root, "--me", "beta", "--to", "alpha", "--kind", "status", "--notify", "passive", "--body", "retained", "--json")["id"].(string)
+	if _, err := fsq.MoveToDLQ(openDeliveryRootForCLITest(t, fixture.root), "alpha", dead+".md", dead, "parse_error", "retained"); err != nil {
 		t.Fatal(err)
 	}
 	out, err := callSessionRemove("--root", fixture.base, "--dry-run", "demo")
