@@ -414,8 +414,8 @@ func TestTeamListCountsQuestionsFromSeatsOnNoTeam(t *testing.T) {
 	}
 }
 
-// Review finding: a team seat with no declared role that asked the owner
-// something was not counted on Teams. The team conversation keeps the asks
+// A team seat with no declared role that asked the owner something was not
+// counted on Teams. The team conversation keeps the asks
 // of declared roles only, so the chart showed the seat without its question
 // and the summary did not count it, while the Inbox did.
 func TestTeamsCountsQuestionsFromTeamSeatsWithNoRole(t *testing.T) {
