@@ -501,12 +501,13 @@ func TestServedReviewCardAnswersFromThePage(t *testing.T) {
   runTimers(mark);
   await settle(); await settle();
   const sent = posts.filter(p => p.url === "actions");
-  process.stdout.write("\n" + JSON.stringify({result: row.querySelector(".answer-result").textContent, note: row.querySelector(".answer-note").textContent, body: sent.length ? sent[0].options.body : "", headers: sent.length ? sent[0].options.headers : {}, count: sent.length}));
+  const answered = document.querySelector("[data-inbox-panel=answered] .empty");
+  process.stdout.write("\n" + JSON.stringify({result: row.querySelector(".answer-result").textContent, note: row.querySelector(".answer-note").textContent, answered: answered ? answered.textContent : "", body: sent.length ? sent[0].options.body : "", headers: sent.length ? sent[0].options.headers : {}, count: sent.length}));
 `)
 		var got struct {
-			Result, Note, Body string
-			Headers            map[string]string
-			Count              int
+			Result, Note, Answered, Body string
+			Headers                      map[string]string
+			Count                        int
 		}
 		if err := json.Unmarshal([]byte(out[strings.LastIndex(out, "\n")+1:]), &got); err != nil {
 			t.Fatalf("the page request: %v\n%s", err, out)
@@ -527,6 +528,12 @@ func TestServedReviewCardAnswersFromThePage(t *testing.T) {
 		// Answered lists questions only, so a sent review says where it goes.
 		if got.Note != "The review leaves the Inbox at the next update." {
 			t.Errorf("%s: the sent review says %q", option, got.Note)
+		}
+		// Review finding: after a review answer, the empty Answered panel said
+		// "No answers yet", as if the answer was lost. It names questions
+		// only and says where an answered review goes.
+		if want := "No answered questions in the last 12 hours.Your answers to questions show up here. A review that you answer leaves the Inbox."; got.Answered != want {
+			t.Errorf("%s: the empty Answered panel says %q, want %q", option, got.Answered, want)
 		}
 		return ""
 	}

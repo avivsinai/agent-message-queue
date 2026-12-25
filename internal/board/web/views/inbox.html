@@ -35,7 +35,7 @@
   </details>{{end}}
   </section>
   <section data-inbox-panel="answered" id="inbox/answered">
-  {{if not (or .Answered .Decided .DecidedAway .DecidedMore)}}<div class="empty"><h2>No answers yet.</h2><p>Answers you send from Waiting show up here.</p></div>{{end}}
+  {{if not (or .Answered .Decided .DecidedAway .DecidedMore)}}<div class="empty"><h2>No answered questions in the last 12 hours.</h2><p>Your answers to questions show up here. A review that you answer leaves the Inbox.</p></div>{{end}}
   {{if .Answered}}<details class="inbox-answered item-details">
     <summary>Answered (last 12h) <span class="stage-count">{{len .Answered}}</span></summary>
     <div class="detail-content work-list">{{range .Answered}}
