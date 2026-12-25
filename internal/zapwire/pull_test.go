@@ -289,20 +289,21 @@ func TestPreparationRefusalNamesItsCauseToTheSender(t *testing.T) {
 		{name: "output of a crashed command", prepared: errors.New("IMPORT_FAILED: cannot fetch: signal: aborted (core dumped): printed text"), want: "IMPORT_FAILED: on the destination computer: cannot fetch: signal: aborted (core dumped)"},
 		{name: "output of a crashed Windows command", prepared: errors.New("IMPORT_FAILED: cannot fetch: exit status 0xc0000005: printed text"), want: "IMPORT_FAILED: on the destination computer: cannot fetch: exit status 0xc0000005"},
 		{name: "uncoded cause", prepared: errors.New("open /home/ann/plan: denied"), want: "PREPARE_FAILED: on the destination computer: the receiver could not prepare the transfer"},
-		{name: "destination wake residue", prepared: errors.New("UNSETTLED_STATE: \"agents/alice/.wake.lock\": close the seat; run amq doctor --root /srv/queue --fix-wake-locks"), want: "UNSETTLED_STATE: on the destination computer: \"agents/alice/.wake.lock\": close the seat; run amq doctor --root [path on the destination]"},
+		{name: "command for a wake that crashed", prepared: errors.New(`UNSETTLED_STATE: "agents/alice/.wake.lock": if its wake crashed, run amq doctor --root '/home/ann/Ann'\''s Work/.agent-mail' --fix-wake-locks`), want: `UNSETTLED_STATE: on the destination computer, in its project folder: "agents/alice/.wake.lock": if its wake crashed, run amq doctor --root '.agent-mail' --fix-wake-locks`},
 		{name: "another transaction", tx: strings.Repeat("9", 32), want: "PROTO_MISMATCH: prepared transaction does not match hello"},
 		{name: "pull with an old writer", pull: errors.New("WRITERS_UNRESOLVED: pid 42 (amq-remote up) started before slot registration; let it finish or stop it, then try again"), want: "WRITERS_UNRESOLVED: on the source computer: pid 42 (amq-remote up) started before slot registration; let it finish or stop it, then try again"},
-		{name: "pull without a handoff", pull: errors.New("HANDOFF_MISSING: session/work:other: send a handoff with amq send --root '.agent-mail/sessions/work' --me other --to other --allow-self --body 'Continue the saved work of this seat after the transfer.'"), want: "HANDOFF_MISSING: on the source computer: session/work:other: send a handoff with amq send --root '.agent-mail/sessions/work' --me other --to other --allow-self --body 'Continue the saved work of this seat after the transfer.'"},
+		{name: "pull without a handoff", pull: errors.New(`HANDOFF_MISSING: session/work:other: send a handoff with amq send --root '/home/ann/Ann'\''s Work/.agent-mail/work' --me other --to other --body 'Continue.'`), want: `HANDOFF_MISSING: on the source computer, in its project folder: session/work:other: send a handoff with amq send --root '.agent-mail/work' --me other --to other --body 'Continue.'`},
 		{name: "pull without its path", pull: errors.New("WRITERS_ACTIVE: /home/ann/My Work/root; stop amq-remote"), want: "WRITERS_ACTIVE: on the source computer: [path on the source]; stop amq-remote"},
 		{name: "pull with a path in the remedy", pull: &zapgate.BindingCopiedError{Root: "/home/ann/My Work/root"}, want: "BINDING_COPIED: on the source computer: [path on the source]; to use it unregistered, delete the binding file [path on the source]"},
 		{name: "pull without command output", pull: errors.New("WORKTREE_LIST_FAILED: cannot list worktrees: exit status 128: fatal: printed text"), want: "WORKTREE_LIST_FAILED: on the source computer: cannot list worktrees: exit status 128"},
-		{name: "pull with an uncoded cause", pull: errors.New("open /home/ann/plan: denied"), want: "PREPARE_FAILED: on the source computer: cannot start the transfer; run amq-zap plan there to see the cause"},
+		{name: "pull with an uncoded cause", pull: errors.New("open /home/ann/plan: denied"), want: "PREPARE_FAILED: on the source computer: cannot start the transfer; a plan on that computer shows the cause"},
 		{name: "pull without authorization", pull: errors.New("NOT_AUTHORIZED: check local bridge identity and destination host"), want: "NOT_AUTHORIZED: pull does not match the local source binding"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := pullHello()
 			var refused error
 			cfg := pullConfig(h, nil)
+			cfg.Workspace = "/home/ann/Ann's Work"
 			cfg.SourceServe = func(ctx context.Context, c *Conn, h zaptx.Hello) error {
 				if tc.offer != nil {
 					offer := zaptx.Offer{Tx: h.Tx, ManifestDigest: strings.Repeat("d", 64), Artifacts: []zaptx.Artifact{{Name: "root", Size: 1, SHA256: strings.Repeat("e", 64)}}}
@@ -330,7 +331,7 @@ func TestPreparationRefusalNamesItsCauseToTheSender(t *testing.T) {
 			received := make(chan error, 1)
 			go func() {
 				received <- conn.ReceivePull(t.Context(), mustTestHost(t, "server"), ServerConfig{
-					Peer: "server", Versions: h.Versions,
+					Peer: "server", Versions: h.Versions, Workspace: "/home/ann/Ann's Work",
 					AuthorizeHello: func(string, zaptx.Hello) error { return nil },
 					Offer:          func(zaptx.Offer, io.Reader) error { return tc.offer },
 					Prepared:       func() (zaptx.Prepared, error) { return zaptx.Prepared{Tx: tc.tx}, tc.prepared },

@@ -10,6 +10,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/commanddial"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 	"github.com/avivsinai/agent-message-queue/internal/zapworktree"
@@ -62,6 +63,11 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 	}
 	if op != "status" {
 		tx = fs.Arg(0)
+		// The slot and the journal hold the canonical path. A folder that is
+		// not a slot keeps its own refusal below.
+		if _, m, err := zapgate.Status(*root); err == nil {
+			*root = m.RootPath
+		}
 	} else if tx == "" {
 		return zapRunStatus(*root, jsonOut)
 	}
@@ -125,7 +131,7 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 	}
 	if op == "abort" {
 		if !view.CanAbort() {
-			return reportRootError(fmt.Errorf("abort refused for %s in phase %s. Use amq-zap status --root %s --tx %s to inspect the next step", tx, view.Phase, hookfile.ShellQuote(*root), tx), exitcode.ExitActionRequired, jsonOut)
+			return reportRootError(fmt.Errorf("abort refused for %s in phase %s. To see the next step, run amq-zap status --root %s --tx %s", tx, view.Phase, hookfile.ShellQuote(*root), tx), exitcode.ExitActionRequired, jsonOut)
 		}
 		if err := abortSource(zapCommandContext(), *root, tx); err != nil {
 			return reportRootError(err, exitcode.ExitActionRequired, jsonOut)

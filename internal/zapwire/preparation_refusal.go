@@ -1,11 +1,13 @@
 package zapwire
 
 import (
+	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 )
 
 const (
@@ -25,16 +27,15 @@ var (
 
 // preparationRefusal returns the code and the line the sender sees when this
 // receiver cannot prepare a transfer.
-func preparationRefusal(cause error, code, line string) (string, string) {
-	code, line = causeRefusal(cause, "destination", code, line)
-	return code, "on the destination computer: " + line
+func preparationRefusal(cause error, workspace, code, line string) (string, string) {
+	return causeRefusal(cause, "destination", workspace, code, line)
 }
 
 // pullRefusal returns the code and the line the pulling peer sees when this
 // source cannot start the transfer. The peer learns nothing about a pull it is
 // not authorized for, and nothing a tracker printed.
-func pullRefusal(cause error) (string, string) {
-	code, line := causeRefusal(cause, "source", "PREPARE_FAILED", "cannot start the transfer; run amq-zap plan there to see the cause")
+func pullRefusal(cause error, workspace string) (string, string) {
+	code, line := causeRefusal(cause, "source", workspace, "PREPARE_FAILED", "cannot start the transfer; a plan on that computer shows the cause")
 	switch code {
 	case "NOT_AUTHORIZED", "PEER_NOT_PINNED":
 		return "NOT_AUTHORIZED", "pull does not match the local source binding"
@@ -45,27 +46,39 @@ func pullRefusal(cause error) (string, string) {
 	case "TRACKER_SCHEMA_MISMATCH":
 		return code, "upgrade bd on the source host"
 	}
-	return code, "on the source computer: " + line
+	return code, line
 }
 
-// causeRefusal returns what a peer sees of a cause on this side. A cause of the
-// form "CODE: text" crosses as that code and one bounded line without absolute
-// paths or command output. A path ends at ": " or "; ", so a remedy after it
-// stays. Any other cause stays on this host and the given fallback crosses
-// instead.
-func causeRefusal(cause error, side, code, line string) (string, string) {
+// causeRefusal returns what a peer sees of a cause on this side: which computer
+// it is about and what is wrong. A cause of the form "CODE: text" crosses as
+// that code and one bounded line without absolute paths or command output. A
+// path ends at ": " or "; ", so a remedy after it stays. Any other cause stays
+// on this host and the given fallback crosses instead.
+//
+// A --root option below the workspace crosses relative to it, so the command
+// that holds it works in the project folder of this host.
+func causeRefusal(cause error, side, workspace, code, line string) (string, string) {
+	where := "on the " + side + " computer: "
 	if cause == nil {
-		return code, line
+		return code, where + line
+	}
+	message := cause.Error()
+	if workspace != "" {
+		below := strings.TrimSuffix(hookfile.ShellQuote(workspace+string(filepath.Separator)), "'")
+		if strings.Contains(message, "--root "+below) {
+			message = strings.ReplaceAll(message, "--root "+below, "--root '")
+			where = "on the " + side + " computer, in its project folder: "
+		}
 	}
 	text := strings.Map(func(r rune) rune {
 		if format.IsControl(r) || format.IsBidiControl(r) {
 			return ' '
 		}
 		return r
-	}, strings.ToValidUTF8(cause.Error(), "?"))
+	}, strings.ToValidUTF8(message, "?"))
 	match := codedCause.FindStringSubmatch(strings.Join(strings.Fields(text), " "))
 	if match == nil {
-		return code, line
+		return code, where + line
 	}
 	code = match[1]
 	clauses := strings.Split(commandOutput.ReplaceAllString(match[2], "$1"), ": ")
@@ -87,5 +100,5 @@ func causeRefusal(cause error, side, code, line string) (string, string) {
 	if code == "DIGEST_MISMATCH" {
 		line += sameReleaseTip
 	}
-	return code, line
+	return code, where + line
 }

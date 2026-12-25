@@ -2330,7 +2330,12 @@ func (s *wakeStart) validateFlags() error {
 	}
 
 	s.root = resolveRoot(f.common.Root)
-	if err := checkWakeStart(s.root); err != nil {
+	// The new process of a running wake keeps the rule of that wake.
+	checkGate := checkWakeStart
+	if s.resumeBootstrap != nil || s.resumePreflight != nil {
+		checkGate = checkWakeRecovery
+	}
+	if err := checkGate(s.root); err != nil {
 		return err
 	}
 	if err := validateKnownHandles(s.root, f.common.Strict, s.me); err != nil {

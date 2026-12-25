@@ -149,36 +149,18 @@ func TestPullRefusesOccupiedSlotBeforePrecheck(t *testing.T) {
 	}
 }
 
+// The moved queue names its new computer and the command that returns it, and a
+// changed closed copy names the restore step (agent-message-queue-e4g4).
 func TestSurrenderedCommandsWorkOnCurrentComputer(t *testing.T) {
 	a, _, _ := pushBeforeReturn(t)
-	stdoutReader, stdoutWriter, err := os.Pipe()
-	mustOK(t, err)
-	oldStdout := os.Stdout
-	os.Stdout = stdoutWriter
-	code := run([]string{"status", "--root", a.Root})
-	os.Stdout = oldStdout
-	mustOK(t, stdoutWriter.Close())
-	statusOutput, err := io.ReadAll(stdoutReader)
-	mustOK(t, err)
-	mustOK(t, stdoutReader.Close())
-	if code != 0 || !bytes.Contains(statusOutput, []byte("amq-zap pull proj --from b")) || !bytes.Contains(statusOutput, []byte("current owner b")) {
-		t.Fatalf("surrendered status exit %d, output %s", code, statusOutput)
+	statusShows := func(want string) {
+		t.Helper()
+		code, text := runPrinted(t, "status", "--root", a.Root)
+		if code != 0 || !strings.Contains(text, "the project is now on b. To bring it back, "+want+"\n") {
+			t.Fatalf("status exit %d: %s", code, text)
+		}
 	}
-
-	stdoutReader, stdoutWriter, err = os.Pipe()
-	mustOK(t, err)
-	os.Stdout = stdoutWriter
-	code = run([]string{"status", "--root", a.Root, "--json"})
-	os.Stdout = oldStdout
-	mustOK(t, stdoutWriter.Close())
-	statusOutput, err = io.ReadAll(stdoutReader)
-	mustOK(t, err)
-	mustOK(t, stdoutReader.Close())
-	var status slotResult
-	mustOK(t, json.Unmarshal(statusOutput, &status))
-	if code != 0 || status.CurrentOwner != "b" || status.Next != "amq-zap pull proj --from b" {
-		t.Fatalf("surrendered JSON status exit %d, output %s", code, statusOutput)
-	}
+	statusShows("run amq-zap pull proj --from b")
 
 	put(t, filepath.Join(a.Workspace, "tree", "parked-edit"), []byte("keep this copy"))
 	peer, err := xferv3.ParseHost(a.PeerHostID)
@@ -190,6 +172,13 @@ func TestSurrenderedCommandsWorkOnCurrentComputer(t *testing.T) {
 	if !strings.Contains(err.Error(), "Resolve PARKED_DIVERGED") || !strings.Contains(err.Error(), "amq-zap pull proj --from b") || strings.Contains(err.Error(), "amq-zap recover") {
 		t.Fatalf("parked pull remedy = %v", err)
 	}
+
+	// Regression: agent-message-queue-e4g4. Only the computer with a dial can
+	// start a transfer, and the other one named a pull that always failed.
+	dial, err := bridge.DialConfigPath(a.Root, "b")
+	mustOK(t, err)
+	mustOK(t, os.Remove(dial))
+	statusShows("run this on b: amq-zap push proj --to a")
 }
 
 func pushPair(t *testing.T) (zapslot.Slot, zapslot.Slot) {

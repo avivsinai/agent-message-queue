@@ -129,7 +129,7 @@ func (p *planReport) inspectLocal(ctx context.Context, slot zapslot.Slot, m zapg
 		return err
 	}
 	var err error
-	p.Handoffs, err = planHandoffs(slot.Root, slot.Workspace, p.roots, waivers)
+	p.Handoffs, err = planHandoffs(slot.Root, p.roots, waivers)
 	return err
 }
 

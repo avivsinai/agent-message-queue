@@ -526,7 +526,7 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 		return true, nil
 	case ".wake.lock":
 		return true, wakePresent(rel, queueOption(b, rel, name))
-	case ".wake.prepared":
+	case ".wake.prepared", ".wake.repair-floor":
 		// This file without a lock does not prove that its wake ended. A new
 		// wake removes the lock of a wake that it cannot verify and does not
 		// stop it; that wake can run on until its next doorbell.
@@ -571,7 +571,10 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 			}
 		}
 		return true, nil
-	case ".rules-change.json", ".wake.settings", ".wake.settings.applied", "presence.json", "identity.json", ".stop-hook-state.json":
+	case ".rules-change.json", ".wake.settings", ".wake.settings.applied", wakelock.TargetFileName, ".wake.state", "presence.json", "identity.json", ".stop-hook-state.json":
+		// A wake that ends keeps its injector target and the state that repeats
+		// it. A wake that can still run also has a lock or a prepared marker,
+		// and each of those refuses.
 		data, err := readRecord(b, rel)
 		if err != nil {
 			return true, err
@@ -640,7 +643,7 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 	// ingested. The next owner send or handoff under the owner-evidence lock
 	// ingests it (ingestStagedCaptures).
 	if p[1] == "user" && strings.HasPrefix(leaf, "outbox/sent/.amq-capture-") && strings.HasSuffix(leaf, ".md") {
-		return true, &unsettledStep{rel, "staged capture; run amq send" + queueOption(b, rel, name) + " --me user --to user --allow-self --kind status --notify passive --body 'Ingest staged owner captures before the transfer.' to ingest it"}
+		return true, &unsettledStep{rel, "staged capture; to ingest it, run amq send" + queueOption(b, rel, name) + " --me user --to user --allow-self --kind status --notify passive --body 'Ingest staged owner captures before the transfer.'"}
 	}
 	if strings.HasPrefix(leaf, "extensions/pi-bridge/") {
 		return true, nil

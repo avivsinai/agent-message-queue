@@ -38,11 +38,11 @@ func TestSelectHandoffsPrintsRunnableMissingHandoffCommand(t *testing.T) {
 		mailbox zapstate.Handoff
 		root    string
 	}{
-		{name: "base", mailbox: zapstate.Handoff{Root: "base", Seat: "builder"}, root: "'.agent-mail'"},
-		{name: "session", mailbox: zapstate.Handoff{Root: "session/work", Seat: "reviewer"}, root: "'.agent-mail/sessions/work'"},
+		{name: "base", mailbox: zapstate.Handoff{Root: "base", Seat: "builder"}, root: "'/Ann'\\''s Work/.agent-mail'"},
+		{name: "session", mailbox: zapstate.Handoff{Root: "session/work", Seat: "reviewer"}, root: "'/Ann'\\''s Work/.agent-mail/work'"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := selectHandoffs(nil, []zapstate.Handoff{test.mailbox}, time.Time{}, false, nil, ".agent-mail")
+			_, err := selectHandoffs(nil, []zapstate.Handoff{test.mailbox}, time.Time{}, false, nil, "/Ann's Work/.agent-mail")
 			if err == nil {
 				t.Fatal("missing handoff succeeded")
 			}

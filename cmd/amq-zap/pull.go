@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/commanddial"
@@ -141,12 +140,11 @@ func pullTransfer(ctx context.Context, env string, peer xferv3.Host) (zaptx.View
 		return conn.ReceivePull(ctx, peer, cfg, h)
 	})
 	if err != nil {
-		if zaptx.ValidTx(tx) && strings.Contains(err.Error(), "PARKED_DIVERGED:") {
-			err = fmt.Errorf("transfer %s: %w. Restore the closed copy using the Resolve PARKED_DIVERGED section of the amq-zap README, then run amq-zap pull %s --from %s", tx, err, env, peer.String())
-		} else if d.tx != "" || zaptx.ValidTx(tx) && hasPullBegin(slot.Root, tx) {
-			err = fmt.Errorf("transfer %s: %w. Run amq-zap recover --root %q %s", tx, err, slot.Root, tx)
+		retry := transferCommand("pull", env, "--from", peer.String(), nil)
+		if d.tx != "" || zaptx.ValidTx(tx) && hasPullBegin(slot.Root, tx) {
+			err = transferFailure(slot.Root, tx, "this computer", retry, err)
 		} else if zaptx.ValidTx(tx) {
-			err = fmt.Errorf("transfer %s: %w. Run amq-zap pull %s --from %s again", tx, err, env, peer.String())
+			err = fmt.Errorf("transfer %s: %w\nTo try again, run %s", tx, err, retry)
 		}
 		return view, err
 	}

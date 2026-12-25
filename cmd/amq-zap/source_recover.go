@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 	"github.com/avivsinai/agent-message-queue/internal/zapwire"
@@ -113,9 +114,9 @@ func abortSourceDial(ctx context.Context, root, tx string, dial sourceDial) erro
 	if err := reconnectSource(ctx, root, e, dial, func(ctx context.Context, conn zaptx.Peer) error { return conn.Abort(ctx, tx) }); err != nil {
 		if _, checkErr := zaptx.InspectLocalAbort(root, tx); checkErr == nil {
 			if e.View.Pull {
-				return fmt.Errorf("UNSETTLED_STATE: abort awaiting peer: %w. On %s, run amq-zap recover --slot %s %s. If the peer is permanently gone, run amq-zap abort --root %q %s --settle-local", err, e.Begin.Peer, e.Begin.Env, tx, root, tx)
+				return fmt.Errorf("UNSETTLED_STATE: abort awaiting peer: %w. On %s, run amq-zap recover --slot %s %s. If the peer is permanently gone, run amq-zap abort --root %s %s --settle-local", err, e.Begin.Peer, e.Begin.Env, tx, hookfile.ShellQuote(root), tx)
 			}
-			return fmt.Errorf("UNSETTLED_STATE: abort awaiting peer: %w. Retry amq-zap recover --root %q %s. If the peer is permanently gone, run amq-zap abort --root %q %s --settle-local", err, root, tx, root, tx)
+			return fmt.Errorf("UNSETTLED_STATE: abort awaiting peer: %w. Retry amq-zap recover --root %s %s. If the peer is permanently gone, run amq-zap abort --root %s %s --settle-local", err, hookfile.ShellQuote(root), tx, hookfile.ShellQuote(root), tx)
 		}
 		return err
 	}
@@ -130,7 +131,7 @@ func isSourceRecoveryPhase(view zaptx.View) bool {
 }
 
 func errSourcePreGrantRecovery(root, tx string) error {
-	return fmt.Errorf("UNSETTLED_STATE: source transfer %s is not granted; run amq-zap abort --root %q %s", tx, root, tx)
+	return fmt.Errorf("UNSETTLED_STATE: source transfer %s is not granted; run amq-zap abort --root %s %s", tx, hookfile.ShellQuote(root), tx)
 }
 
 func pullCallerRemedy(env string, v zaptx.View) error {

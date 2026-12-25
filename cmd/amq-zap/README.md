@@ -705,11 +705,11 @@ repeat this inspection after a move.
 
 ### Transfer command flags
 
-Run `plan` and `push` on the current owner. After a push, run `status`,
-`pull`, `recover` and `abort` on the host named by the command output or
-transaction evidence. These examples show every transfer flag; `--json`
-can also follow any `plan`, `push`, `pull`, `status`, `recover` or `abort`
-command.
+Run `plan` and `push` on the host that has the project. Run `pull` on the
+host that it must return to. A command that AMQ prints works as it stands on
+the host where it shows, unless the text names the other host. These examples
+show every transfer flag. `--json` can follow each of these commands, and
+`--help` prints the options of each.
 
 | Command and flag | Example |
 | --- | --- |
@@ -721,7 +721,7 @@ command.
 | `status --root` | `amq-zap status --root "$root"` |
 | `status --tx` | `amq-zap status --root "$root" --tx "$tx"` |
 | `recover --root` | `amq-zap recover --root "$root" "$tx"` |
-| `recover --slot` | `amq-zap recover --slot demo "$tx"` resolves the root through the local slot registry; remote recovery advice uses this form |
+| `recover --slot` | `amq-zap recover --slot demo "$tx"` finds the queue through the local slot, so it needs no path |
 | `abort --root` | `amq-zap abort --root "$root" "$tx"` |
 | `abort --settle-local` | `amq-zap abort --root "$root" "$tx" --settle-local` |
 
@@ -738,7 +738,22 @@ amq list --root "$root" --me builder --new
 ```
 
 After a successful [pull](pull.go), A is open and B is surrendered.
-A return that displaces a worktree prints the path to its copy under `.git/amq-zap-displaced-TX/`.
+On B, `status` then names A as the computer that has the project and prints
+the command that brings it back. If B has no dial to A, that command is a push
+on A. B knows only the moves that it took part in.
+
+A return that displaces a worktree prints the path to its copy under
+`.git/amq-zap-displaced-TX/`. No `amq-zap` command removes that copy, which Git
+keeps locked, or the empty `.git/amq-zap-stage-TX` folder of a finished
+transfer. When you do not need the copy, remove both in the repository. Set `tx`
+to the ID of that finished pull and `copy` to the printed path. Git refuses to
+remove a copy with changed or untracked files.
+
+```sh
+git worktree unlock "$copy" && git worktree remove "$copy" &&
+  rmdir ".git/amq-zap-displaced-$tx" ".git/amq-zap-stage-$tx"
+```
+
 Activation removes A's private `receive-TX` offer. A first move keeps B's
 `seal-TX` as the evidence needed for a return; activation of that return
 removes the seal that this return consumed; copies from moves made before
@@ -776,13 +791,14 @@ the command that you run prints the full text. A push does not show it on
 either computer.
 
 If the source refuses a pull for a cause that you can settle on it, the text
-after the code starts with `on the source computer:`. Do what it says there,
+after the code starts with `on the source computer`. Do what it says there,
 such as sending the handoff named after `HANDOFF_MISSING`, then pull again.
-Run the printed handoff command from the registered project folder on that
-computer. Its workspace-relative `--root` and inline body work without a
-handoff file and survive peer path redaction. `[path on the source]` replaces
-other paths, with the same limit, and the output of a failed command is left
-out. Run `amq-zap plan` on the source to see the full text.
+`[path on the source]` replaces a path, with the same limit, and the output
+of a failed command is left out. Run `amq-zap plan` on the source to see the full text.
+
+A printed command that needs the queue folder of the other computer names it
+relative to the project folder, and the text says `in its project folder`. Run
+that command there.
 
 If a pull reports `PARKED_DIVERGED`, stop and keep both copies intact.
 Set `tx` to the **failed pull's** ID. Inspect that transaction on both
@@ -1188,7 +1204,7 @@ The uncompressed v1 tar starts with `manifest.json` and contains one regular `bl
 | Teams, durable board records, chat watches or remote files | Keep the family on its host until the data can be represented. |
 | Bridge or companion work | Credentials and bindings stay local. Settle external work through its companion before stopping it. Unrecognized runtime files block export. |
 | Presence, identity, hook state, held-doorbell, compaction and prompt-submit records, notification journal, locks, slot metadata and turn caches | Leave known local records and the unpublished temporary copies of presence and hook files behind. A handle with only local files creates no mailbox in the copy. |
-| Remains of a stopped wake | Leave a self-upgrade attempt, a dialog record, a restart request or a target that was set aside, and a control socket behind when the seat has no `.wake.lock`. With that lock, export refuses. After a crash, `amq doctor --fix-wake-locks` removes the lock of a dead wake and the `.wake.prepared` of that wake. A `.wake.prepared` without a lock, for example after an older `amq doctor`, proves nothing: open the seat again, exit it, then run the doctor command. A damaged lock that was set aside refuses export, because its wake can still run; the refusal names the command that removes it. |
+| Remains of a stopped wake | Leave a self-upgrade attempt, a dialog record, a restart request or a target that was set aside, the injector target and its state, and a control socket behind when the seat has no `.wake.lock`. With that lock, export refuses. After a crash, `amq doctor --fix-wake-locks` removes the lock of a dead wake and the `.wake.prepared` and `.wake.repair-floor` of that wake. It works also on a queue that moved away, and changes only these files there. A `.wake.prepared` or `.wake.repair-floor` without a lock, for example after an older `amq doctor`, proves nothing: open the seat again, exit it, then run the doctor command. A damaged lock that was set aside refuses export, because its wake can still run; the refusal names the command that removes it. |
 | Locks of dispatched work items | Leave the empty lock files in `extensions/dispatch/` behind. A held lock refuses export until the `amq dispatch` command ends. |
 | AMQ Remote state | No command clears `extensions/remote/`. A project with more than the manifest there cannot move yet. |
 | Files of other tools, configuration backups and files made by hand | The refusal names the path. Move the file out of the queue folder and run the command again. |

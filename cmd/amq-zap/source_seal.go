@@ -95,7 +95,7 @@ func (s *sourceSeal) build(ctx context.Context, slot zapslot.Slot, p planReport,
 		}
 		// The plan is advisory. A seat may have sent a newer note before admission closed.
 		sealed := *manifest
-		sealed.Handoffs, err = planHandoffs(slot.Root, slot.Workspace, manifest.Roots, waivers)
+		sealed.Handoffs, err = planHandoffs(slot.Root, manifest.Roots, waivers)
 		if err != nil {
 			return err
 		}

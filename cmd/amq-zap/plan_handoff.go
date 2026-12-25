@@ -26,7 +26,7 @@ type handoffCandidate struct {
 
 // selectHandoffs chooses the newest current-tenure self-sent status note
 // labelled zap-handoff for every incoming mailbox. Waivers are explicit.
-func selectHandoffs(candidates []handoffCandidate, mailboxes []zapstate.Handoff, tenure time.Time, hasTenure bool, waived map[zapstate.Handoff]bool, baseRoot string) ([]zapstate.Handoff, error) {
+func selectHandoffs(candidates []handoffCandidate, mailboxes []zapstate.Handoff, tenure time.Time, hasTenure bool, waived map[zapstate.Handoff]bool, base string) ([]zapstate.Handoff, error) {
 	selected := make(map[zapstate.Handoff]handoffCandidate)
 	for _, candidate := range candidates {
 		key := zapstate.Handoff{Root: candidate.Root, Seat: candidate.Seat}
@@ -46,11 +46,11 @@ func selectHandoffs(candidates []handoffCandidate, mailboxes []zapstate.Handoff,
 		}
 		candidate, ok := selected[key]
 		if !ok {
-			commandRoot := baseRoot
-			if mailbox.Root != "base" {
-				commandRoot = filepath.Join(baseRoot, "sessions", strings.TrimPrefix(mailbox.Root, "session/"))
+			root := base
+			if session, ok := strings.CutPrefix(mailbox.Root, "session/"); ok {
+				root = filepath.Join(base, session)
 			}
-			return nil, fmt.Errorf("HANDOFF_MISSING: %s:%s: send a handoff with amq send --root %s --me %s --to %s --allow-self --kind status --notify passive --labels zap-handoff --body 'Continue the saved work of this seat after the transfer.'", mailbox.Root, mailbox.Seat, hookfile.ShellQuote(commandRoot), mailbox.Seat, mailbox.Seat)
+			return nil, fmt.Errorf("HANDOFF_MISSING: %s:%s: send a handoff with amq send --root %s --me %s --to %s --allow-self --kind status --notify passive --labels zap-handoff --body 'Continue the saved work of this seat after the transfer.'", mailbox.Root, mailbox.Seat, hookfile.ShellQuote(root), mailbox.Seat, mailbox.Seat)
 		}
 		result = append(result, zapstate.Handoff{Root: mailbox.Root, Seat: mailbox.Seat, ID: candidate.ID})
 	}
@@ -65,7 +65,7 @@ func selectHandoffs(candidates []handoffCandidate, mailboxes []zapstate.Handoff,
 
 // planHandoffs reads handoff metadata without claiming messages or changing
 // receipts. It is also suitable for push after the source fence is closed.
-func planHandoffs(root, workspace string, roots []zapstate.Root, waived map[zapstate.Handoff]bool) ([]zapstate.Handoff, error) {
+func planHandoffs(root string, roots []zapstate.Root, waived map[zapstate.Handoff]bool) ([]zapstate.Handoff, error) {
 	tenure, hasTenure, err := zaptx.TenureStart(root)
 	if err != nil {
 		return nil, err
@@ -112,13 +112,7 @@ func planHandoffs(root, workspace string, roots []zapstate.Root, waived map[zaps
 	if len(remaining) != 0 {
 		return nil, fmt.Errorf("HANDOFF_WAIVER_UNKNOWN: waiver names a mailbox outside the declared scope")
 	}
-	commandRoot, err := filepath.Rel(workspace, root)
-	if err != nil || commandRoot == ".." || strings.HasPrefix(commandRoot, ".."+string(filepath.Separator)) {
-		return nil, fmt.Errorf("INVALID_SCOPE: handoff root is outside the registered workspace")
-	}
-	// A workspace-relative root survives peer path redaction, so the same
-	// remedy can be pasted in the project folder on either computer.
-	return selectHandoffs(candidates, mailboxes, tenure, hasTenure, waived, commandRoot)
+	return selectHandoffs(candidates, mailboxes, tenure, hasTenure, waived, root)
 }
 
 func readHandoffCandidates(root *fsq.DeliveryRoot, familyRoot, seat string) ([]handoffCandidate, error) {

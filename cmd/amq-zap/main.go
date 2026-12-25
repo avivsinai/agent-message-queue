@@ -56,7 +56,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
-	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 	"github.com/avivsinai/agent-message-queue/internal/zapworktree"
 )
 
@@ -144,6 +143,10 @@ func runSlot(args []string) int {
 	if len(args) == 0 {
 		zapUsage()
 		return 2
+	}
+	if help := zapCommandHelp(args); help != "" {
+		fmt.Print(help)
+		return 0
 	}
 	switch args[0] {
 	case "seat":
@@ -368,15 +371,14 @@ func zapRandomID() (string, error) {
 }
 
 type slotResult struct {
-	Stage        *zapgate.Stage  `json:"stage,omitempty"`
-	Root         string          `json:"root"`
-	Control      string          `json:"control,omitempty"`
-	Env          string          `json:"env,omitempty"`
-	Incarnation  string          `json:"incarnation,omitempty"`
-	CurrentOwner string          `json:"current_owner,omitempty"`
-	Next         string          `json:"next,omitempty"`
-	Gate         zapgate.Gate    `json:"gate"`
-	Marker       *zapgate.Marker `json:"marker,omitempty"`
+	Stage       *zapgate.Stage `json:"stage,omitempty"`
+	Root        string         `json:"root"`
+	Control     string         `json:"control,omitempty"`
+	Env         string         `json:"env,omitempty"`
+	Incarnation string         `json:"incarnation,omitempty"`
+	*movedAway
+	Gate   zapgate.Gate    `json:"gate"`
+	Marker *zapgate.Marker `json:"marker,omitempty"`
 }
 
 func zapRootFlag(fs *flag.FlagSet) *string {
@@ -579,19 +581,13 @@ func zapRunStatus(root string, jsonOut bool) int {
 	if !jsonOut && res.Stage != nil {
 		fmt.Printf("offline %s digest %s\n", res.Stage.State, res.Stage.Digest)
 	}
-	if g.State == zapgate.StateClosed && g.Reason == zapgate.ReasonSurrendered {
-		observation, observeErr := zaptx.Observe(m, g)
-		if observeErr == nil && observation.Surrendered && observation.LastPeer != "" {
-			res.CurrentOwner = observation.LastPeer
-			res.Next = fmt.Sprintf("amq-zap pull %s --from %s", m.Env, observation.LastPeer)
-		}
-	}
+	res.movedAway = findMovedAway(m, g)
 	if jsonOut {
 		return zapPrintJSON(res)
 	}
 	fmt.Printf("root %s env %s incarnation %s state %s reason %s generation %d\n", root, m.Env, m.Incarnation, g.State, g.Reason, g.Generation)
-	if res.Next != "" {
-		fmt.Printf("current owner %s; next %s\n", res.CurrentOwner, res.Next)
+	if res.movedAway != nil {
+		fmt.Println(res.movedAway)
 	}
 	return 0
 }

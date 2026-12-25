@@ -99,6 +99,10 @@ func TestSeatLeftoversStayOnHost(t *testing.T) {
 		}),
 		".wake.restart.quarantined.20261202T155128.170318000Z": nil,
 		".wake.target.quarantined.20261202T155128.170318000Z":  nil,
+		// Regression: agent-message-queue-e4g4. The doctor removed the lock of a
+		// crashed wake, and what stayed refused the next transfer.
+		".wake.target": encoded(t, map[string]any{"schema": 1, "mode": "inject-via"}),
+		".wake.state":  encoded(t, map[string]any{"schema": 1}),
 		// One seat holds a directory of dialogs, the other a single record.
 		".wake.dialog/legacy.json": append(encoded(t, map[string]any{
 			"schema": 1, "kind": "Startup", "opened_at": "2026-12-23T15:00:00.123456789Z",
