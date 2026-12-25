@@ -308,6 +308,7 @@ func buildTeamHTMLViewPage(m Model) TeamViewPage {
 	}
 	page.ListRows, page.ListFilters = buildTeamListRows(m, page.Org, cards)
 	listed := map[teamOrgSeatKey]bool{}
+	var noTeamWaiting []TeamOrgNode
 	for i := range page.ListRows {
 		row := &page.ListRows[i]
 		key := teamOrgSeatKey{session: row.Session, handle: row.Handle}
@@ -315,6 +316,16 @@ func buildTeamHTMLViewPage(m Model) TeamViewPage {
 			listed[key] = true
 			row.WakeCheck, row.Message, row.OwnerSend = station.InspectAction, station.Action, station.OwnerSend
 		}
+		if row.NoTeam && len(row.Node.questions) > 0 {
+			noTeamWaiting = append(noTeamWaiting, row.Node)
+		}
+	}
+	// The chart's summary and pill count the seats on no team that wait. The
+	// copy keeps them out of the model's chart.
+	if page.Org != nil && len(noTeamWaiting) > 0 {
+		org := *page.Org
+		org.noTeamWaiting = noTeamWaiting
+		page.Org = &org
 	}
 	// A seat on no team has one place: its List panel, with the message form
 	// or the command. A base-root seat the List does not show as on no team,

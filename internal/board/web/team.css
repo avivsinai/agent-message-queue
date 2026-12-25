@@ -66,8 +66,10 @@
 .team-change-actions:empty { display: none; }
 .team-change .coders-change-submit { width: 100%; }
 .team-change .coders-at { display: block; margin-top: 4px; }
-/* The owner's send result and its copy button sit under the inline composer. */
+/* The owner's send result and its copy button sit under the inline composer.
+   The text box needs 220 px; with less, the Send row wraps under it. */
 .team-compose .composer.inline { flex-wrap: wrap; }
+.team-compose .composer.inline .composer-text { flex: 1 1 220px; }
 .team-compose .owner-send-result, .team-compose .check-thread { flex-basis: 100%; margin: 0; font-size: 14px; }
 .team-q-state a { display: inline-flex; align-items: center; min-height: 32px; }
 /* Touch and narrow screens: every small control is 44 px tall. These follow

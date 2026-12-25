@@ -19,6 +19,9 @@ type TeamListRow struct {
 	WaitingCount          int
 	Coordinator, Lead     bool
 	PanelID               string
+	// Node is the seat's chart node. A seat on no team has one too, with
+	// what it waits on the owner for, so its panel lists that.
+	Node TeamOrgNode
 	// NoTeam marks a station outside every team. It has no team page; its
 	// side panel names the session, its unread mail and the message command
 	// and, when the seat has a doorbell state, the wake check to copy.
@@ -63,7 +66,7 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 			Session: node.Session, Handle: node.Handle, Team: teamName,
 			Model: node.Label(), State: node.State, StateWord: node.PageWord(),
 			WaitingCount: len(node.questions), Coordinator: coordinator, Lead: lead,
-			PanelID: teamSessionID(node.Session),
+			PanelID: teamSessionID(node.Session), Node: node,
 		}
 		if coordinator {
 			row.PanelID = "team-coordinator"
@@ -132,6 +135,7 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 			}
 		}
 	}
+	inboxLinks := teamOrgInboxLinks(m)
 	for _, station := range m.Stations {
 		key := teamOrgSeatKey{session: station.Session, handle: station.Handle}
 		if seen[key] || skip[key] || teamSessions[station.Session] {
@@ -140,6 +144,7 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 		seat, known := seats[key]
 		node := TeamOrgNode{Session: station.Session, Handle: station.Handle, Model: seat.Model,
 			State: string(station.State), StateWord: teamStationWord(station.State)}
+		node.setAsks(seatAsks(m.TeamPage.ownerWaiting, station.Session, station.Handle), seatAsks(m.TeamPage.ownerReviews, station.Session, station.Handle), inboxLinks)
 		add(node, "Not on a team", false, false)
 		row := &rows[len(rows)-1]
 		row.NoTeam = true
@@ -170,6 +175,7 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 // identity record, no presence and no hook activity. A base-root seat with
 // any of those, or whose handle is in no named session, such as a
 // coordinator or a lead with its own mail, is a real seat and stays on Teams.
+// So does a mailbox that holds counted unread mail: the owner must see it.
 func baseCompatibilityMailboxes(m Model) map[teamOrgSeatKey]bool {
 	out := map[teamOrgSeatKey]bool{}
 	sessionHandles := map[string]bool{}
@@ -192,7 +198,7 @@ func baseCompatibilityMailboxes(m Model) map[teamOrgSeatKey]bool {
 		}
 	}
 	for _, station := range m.Stations {
-		if station.Session != "" || evidence[station.Handle] || !sessionHandles[station.Handle] {
+		if station.Session != "" || evidence[station.Handle] || !sessionHandles[station.Handle] || station.Counted && station.Unread > 0 {
 			continue
 		}
 		if station.Role == "" && station.StartedAt.IsZero() && !station.Wake.Live && station.HookActivity == nil {

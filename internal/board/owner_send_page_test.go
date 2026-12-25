@@ -183,11 +183,13 @@ func TestTeamsKeepsBaseRootCoordinatorAndHidesCompatibilityMailbox(t *testing.T)
 		{Session: "", Agents: []RosterAgent{
 			{RosterEntry: RosterEntry{Session: "", Handle: "boss", Role: "coordinator", Model: "provider/model", ValidHandle: true, Counted: true, UnreadCount: 1, EligibleCount: 1, OldestEligibleUnreadAgeSeconds: 60}},
 			{RosterEntry: RosterEntry{Session: "", Handle: "lead", ValidHandle: true, Counted: true, UnreadCount: 1, EligibleCount: 1, OldestEligibleUnreadAgeSeconds: 60}},
-			{RosterEntry: RosterEntry{Session: "", Handle: "coder", ValidHandle: true, Counted: true, UnreadCount: 1, EligibleCount: 1, OldestEligibleUnreadAgeSeconds: 60}},
+			{RosterEntry: RosterEntry{Session: "", Handle: "coder", ValidHandle: true, Counted: true, LastSentAt: now.Add(-time.Minute)}},
+			{RosterEntry: RosterEntry{Session: "", Handle: "helper", ValidHandle: true, Counted: true, UnreadCount: 3, EligibleCount: 3, OldestEligibleUnreadAgeSeconds: 60}},
 		}},
 		{Session: "alpha", Agents: []RosterAgent{
 			{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-lead", Role: "lead", ValidHandle: true, Counted: true, UnreadCount: 1, EligibleCount: 1, OldestEligibleUnreadAgeSeconds: 60}},
 			{RosterEntry: RosterEntry{Session: "alpha", Handle: "coder", Role: "coder", ValidHandle: true, Counted: true}},
+			{RosterEntry: RosterEntry{Session: "alpha", Handle: "helper", Role: "coder", ValidHandle: true, Counted: true}},
 		}},
 	}}
 	buildFloor(&m, now, m.Config, now, "")
@@ -196,8 +198,8 @@ func TestTeamsKeepsBaseRootCoordinatorAndHidesCompatibilityMailbox(t *testing.T)
 	for _, station := range m.Stations {
 		onFloor[station.Session+"/"+station.Handle] = true
 	}
-	if !onFloor["/boss"] || !onFloor["/lead"] || !onFloor["/coder"] {
-		t.Fatalf("the three base-root mailboxes must be stations for this check: %v", onFloor)
+	if !onFloor["/boss"] || !onFloor["/lead"] || !onFloor["/coder"] || !onFloor["/helper"] {
+		t.Fatalf("the four base-root mailboxes must be stations for this check: %v", onFloor)
 	}
 	page := buildTeamHTMLViewPage(m)
 	var seats []string
@@ -216,8 +218,12 @@ func TestTeamsKeepsBaseRootCoordinatorAndHidesCompatibilityMailbox(t *testing.T)
 			listed = append(listed, row.Handle)
 		}
 	}
-	if strings.Join(listed, ",") != "boss,lead" {
-		t.Fatalf("base-root List rows = %v, want the base-root coordinator and lead", listed)
+	// Review finding: a base-root mailbox whose handle is also in a named
+	// session was hidden even with unread mail, so Teams lost the seat that
+	// Health pointed to. Only an empty one (coder) is left out.
+	slices.Sort(listed)
+	if strings.Join(listed, ",") != "boss,helper,lead" {
+		t.Fatalf("base-root List rows = %v, want the coordinator, the lead and the mailbox with unread mail", listed)
 	}
 	var live strings.Builder
 	if err := writeLiveHTML(&live, m, "fixture-authority", ""); err != nil {
@@ -231,8 +237,8 @@ func TestTeamsKeepsBaseRootCoordinatorAndHidesCompatibilityMailbox(t *testing.T)
 		}
 	}
 	slices.Sort(handles)
-	if strings.Join(handles, ",") != "boss,lead" {
-		t.Fatalf("base-root message forms = %v, want the coordinator and the lead with unread mail", handles)
+	if strings.Join(handles, ",") != "boss,helper,lead" {
+		t.Fatalf("base-root message forms = %v, want the coordinator and the seats with unread mail", handles)
 	}
 	panel := sourceBlock(t, live.String(), `data-org-detail="/lead"`, "</aside>")
 	if !strings.Contains(panel, `<form data-owner-send-form`) || strings.Contains(panel, "Copy command: message lead") || strings.Contains(live.String(), `<article class="card team-other-seat" aria-label="lead"`) {

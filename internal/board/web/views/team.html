@@ -42,8 +42,8 @@
       {{template "team-list" $.Data}}
       <div class="org-legend" data-team-org-legend>
         <span class="legend-item running"><span class="legend-dot s-running" aria-hidden="true"></span>running</span><span class="legend-item idle"><span class="legend-dot s-idle" aria-hidden="true"></span>idle</span><span class="legend-item waits"><span class="legend-dot s-waits" aria-hidden="true"></span>waits for you</span><span class="legend-item look"><span class="legend-dot s-look" aria-hidden="true"></span>needs a look</span><span class="legend-item off"><span class="legend-dot s-off" aria-hidden="true"></span>off</span><span class="legend-item unknown"><span class="legend-dot s-unknown" aria-hidden="true"></span>no signal</span>
-        <span class="legend-item"><span class="legend-path" aria-hidden="true"></span>path to who waits for you</span>
-        {{if $chart.Consultants}}<span class="legend-item"><span class="legend-edge" aria-hidden="true"></span>consultant: works beside its team lead</span>{{end}}
+        <span class="legend-item legend-chart"><span class="legend-path" aria-hidden="true"></span>path to who waits for you</span>
+        {{if $chart.Consultants}}<span class="legend-item legend-chart"><span class="legend-edge" aria-hidden="true"></span>consultant: works beside its team lead</span>{{end}}
         <span class="legend-note">Running and idle are what each seat reports. Needs a look means stalled, at a limit or stopped on a model error. No signal means the board has no report from the seat.</span>
         <span class="org-hint" id="org-hint">Drag to move the chart. Pinch, or hold Control and scroll, to zoom. With the chart focused: + and - zoom, 0 fits, arrow keys move.</span>
       </div>
@@ -51,7 +51,7 @@
     {{range $chart.Details}}{{$node := .Node}}<aside class="org-detail" id="org-detail-{{.Node.DOMID}}" aria-label="Agent details" data-team-detail data-org-detail="{{.Node.Key}}" hidden>
       <div class="detail-top"><div><div class="detail-kicker">{{.Kicker}}</div><h2 class="detail-name">{{.Node.Handle}}</h2></div><button type="button" class="close-btn" id="org-detail-{{.Node.DOMID}}-close" aria-label="Close details" data-org-close><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
       {{template "org-chip" .Node}}
-      {{with $node.Questions}}<div class="ask-box"><div class="ask-head">{{$node.AskHead}}</div><ul class="ask-list">{{range .}}<li>{{.Title}}</li>{{end}}</ul>{{with $node.PageTarget}}<a class="ask-link" href="#{{.}}">Answer in Inbox</a>{{end}}</div>{{end}}
+      {{template "org-asks" $node}}
       <div>{{range .Facts}}{{if .Value}}<div class="detail-row"><span class="detail-key">{{.Key}}</span><span class="detail-value">{{.Value}}</span></div>{{end}}{{end}}</div>
       {{with .TeamID}}<a class="btn" href="#{{.}}">Open team</a>{{end}}
     </aside>{{end}}
@@ -152,6 +152,7 @@
 </section>
 {{end}}
 
+{{define "org-asks"}}{{$node := .}}{{with .Questions}}<div class="ask-box"><div class="ask-head">{{$node.AskHead}}</div><ul class="ask-list">{{range .}}<li>{{.Title}}</li>{{end}}</ul>{{with $node.PageTarget}}<a class="ask-link" href="#{{.}}">Answer in Inbox</a>{{end}}</div>{{end}}{{end}}
 {{define "org-chip"}}<span class="org-chip s-{{.Chip}}"><span class="org-dot" aria-hidden="true"></span>{{.PageWord}}</span>{{end}}
 
 {{define "org-team-head"}}{{with .Head}}<button type="button" class="org-node s-{{.Chip}}" id="org-node-{{.DOMID}}" data-org-open="{{.Key}}" aria-expanded="false" aria-controls="org-detail-{{.DOMID}}"><span class="team-name">{{$.Team.Name}}</span><span class="node-handle">{{.Handle}}</span><span class="node-role">Team lead</span>{{template "org-chip" .}}{{with teamAskLine .Questions}}<span class="org-ask">{{.}}</span>{{end}}</button>{{else}}<div class="org-node s-unknown"><span class="team-name">{{.Team.Name}}</span>{{if .Team.RecordReadError}}<span class="node-role" data-team-org-error>record unreadable; hierarchy unavailable.</span>{{else}}<span class="node-role">{{or .Team.PageLeadNote "no team lead recorded"}}</span>{{end}}</div>{{end}}{{end}}
@@ -176,6 +177,7 @@
       </form></details>{{end}}
 {{define "team-list-panels"}}{{range .Data.ListRows}}{{if .NoTeam}}{{$row := .}}<aside class="org-detail" id="{{.PanelID}}" aria-label="Agent details" data-team-detail data-org-detail="{{.Session}}/{{.Handle}}" hidden>
       <div class="detail-top"><div><div class="detail-kicker">Not on a team</div><h2 class="detail-name">{{.Handle}}</h2></div><button type="button" class="close-btn" id="{{.PanelID}}-close" aria-label="Close details" data-org-close><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
+      {{template "org-asks" .Node}}
       <div><div class="detail-row"><span class="detail-key">AMQ session</span><span class="detail-value">{{.SessionName}}</span></div><div class="detail-row"><span class="detail-key">State</span><span class="detail-value">{{.StateWord}}{{if .Why}} · {{.Why}}{{end}}</span></div>{{if .Doing}}<div class="detail-row"><span class="detail-key">Doing now</span><span class="detail-value">{{.Doing}}</span></div>{{end}}<div class="detail-row"><span class="detail-key">Last activity</span><span class="detail-value">{{.LastActivity}}</span></div><div class="detail-row"><span class="detail-key">Unread mail</span><span class="detail-value">{{.UnreadMail}}</span></div></div>
       {{if and $.WriteToken .OwnerSend}}{{template "owner-send-form" (ownerSendForm .Handle .Session $.OwnerSendMaxBytes $.AnswerLimit)}}{{else}}{{with .Message}}<p class="note">To message {{$row.Handle}}, run the command in the project folder. <button type="button" class="btn small copy" data-command="{{.Command}}"{{if .ProjectHint}} data-project-folder{{end}} aria-label="Copy command: message {{$row.Handle}}">Copy command</button></p>{{end}}{{end}}
       {{with .WakeCheck}}<p class="note">To see what its wake is doing, run the wake check in the project folder. <button type="button" class="btn small copy" data-command="{{.Command}}"{{if .ProjectHint}} data-project-folder{{end}} aria-label="Copy wake check for {{$row.Handle}}">Copy wake check</button></p>{{end}}

@@ -186,6 +186,7 @@ func (s Snapshot) fillTeamWithAdmissionSources(m *Model, read execRecordReader, 
 		}
 	}
 	out := TeamViewPage{Sessions: make([]TeamSessionPage, 0, len(seats.Sessions)), recordsPresent: len(records) > 0, coopExecSeats: admission.coopExecSeats, ExecStoreReadError: admission.execStoreUnreadable}
+	out.ownerWaiting, out.ownerReviews = teamOwnerAsks(s, m.Asks)
 	if err != nil {
 		out.RecordReadError = true
 		m.TeamPage = out

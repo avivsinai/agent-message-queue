@@ -647,6 +647,33 @@ assert.ok(text().classList.contains("clamped") && more().textContent === "Show a
 	runTeamScript(t, harness, map[string]string{"SCRIPT": string(js), "HTML": section})
 }
 
+// Review finding: in List view the legend under the list still said "Drag
+// to move the chart" and showed the path to who waits for you, though the
+// List shows no chart. List mode hides the chart frame (the script test
+// above checks that), and the rule below hides those lines with it.
+func TestTeamListHidesTheChartLegendLines(t *testing.T) {
+	section, _ := teamOrgScriptPage(t, nil, "")
+	main := sourceBlock(t, section, `<div class="org-main">`, `<aside`)
+	frame, legend := strings.Index(main, `<div class="org-frame"`), strings.Index(main, `<div class="org-legend"`)
+	if frame < 0 || legend < frame {
+		t.Fatalf("the legend does not follow the chart frame: frame at %d, legend at %d", frame, legend)
+	}
+	for _, line := range []string{
+		`<span class="legend-item legend-chart"><span class="legend-path" aria-hidden="true"></span>path to who waits for you</span>`,
+		`<span class="legend-item legend-chart"><span class="legend-edge" aria-hidden="true"></span>consultant: works beside its team lead</span>`,
+		`<span class="org-hint" id="org-hint">Drag to move the chart.`,
+	} {
+		if !strings.Contains(main[legend:], line) {
+			t.Errorf("the legend lacks the chart line %q", line)
+		}
+	}
+	for _, selector := range []string{".org-frame[hidden] ~ .org-legend .legend-chart", ".org-frame[hidden] ~ .org-legend .org-hint"} {
+		if got := cssRuleDeclarations(assetText(t, "team_org.css"), selector); got["display"] != "none" {
+			t.Errorf("%s sets %v, want display none in List view", selector, got)
+		}
+	}
+}
+
 func TestTeamOrgCSSKeepsReferenceRulesAndReadableWaits(t *testing.T) {
 	for name, css := range map[string]string{"team_org.css": assetText(t, "team_org.css"), "team.css": assetText(t, "team.css")} {
 		// A cut-off @media block would swallow every later page rule.

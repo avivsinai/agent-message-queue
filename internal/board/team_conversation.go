@@ -242,21 +242,18 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 	for _, ask := range asks {
 		member := memberFor(ask.From.Session, ask.From.Handle)
 		timelineMember := member.Role == "lead" || member.Role == "consultant" || teamCoder(member.Role)
-		review := ask.Kind == format.KindReviewRequest
-		if !ask.Human || ask.Kind != "question" && !review || ask.From.Project != "" || member.Session != ask.From.Session ||
-			(!timelineMember && member.Role != "coordinator") {
+		if member.Session != ask.From.Session || (!timelineMember && member.Role != "coordinator") {
 			continue
 		}
-		envelope := s.messageEnvelope(ask.Key)
-		question := readTeamOwnerQuestion(envelope, ask)
+		question, review, ok := teamOwnerAsk(s, ownerReplies, ask)
+		if !ok {
+			continue
+		}
 		if review {
 			if question.Waiting {
 				out.reviews = append(out.reviews, question)
 			}
 			continue
-		}
-		if reply, ok := latestOwnerReply(ownerReplies[envelope.ID]); ok && slices.Contains(reply.Labels, "discuss") {
-			question.State, question.StateLabel, question.Waiting = "discuss", "Marked to discuss", true
 		}
 		if question.Waiting {
 			out.waiting = append(out.waiting, question)
@@ -417,6 +414,45 @@ func sortTeamChatMessages(messages []TeamChatMessage) {
 		}
 		return messages[i].ID < messages[j].ID
 	})
+}
+
+// teamOwnerAsk reads an ask as a question or a review request to the owner.
+// ok is false for any other ask, and for an ask from another project.
+func teamOwnerAsk(s Snapshot, ownerReplies map[string][]Message, ask Ask) (question TeamOwnerQuestion, review, ok bool) {
+	review = ask.Kind == format.KindReviewRequest
+	if !ask.Human || ask.Kind != "question" && !review || ask.From.Project != "" {
+		return TeamOwnerQuestion{}, false, false
+	}
+	envelope := s.messageEnvelope(ask.Key)
+	question = readTeamOwnerQuestion(envelope, ask)
+	if reply, found := latestOwnerReply(ownerReplies[envelope.ID]); !review && found && slices.Contains(reply.Labels, "discuss") {
+		question.State, question.StateLabel, question.Waiting = "discuss", "Marked to discuss", true
+	}
+	return question, review, true
+}
+
+// teamOwnerAsks are the questions and the review requests that wait for the
+// owner, from every seat. The Teams List gives them to a seat that no chart
+// team shows.
+func teamOwnerAsks(s Snapshot, asks []Ask) (waiting, reviews []TeamOwnerQuestion) {
+	if s.evidence != nil {
+		// As in readTeamConversation: a failed optional read stays out of
+		// the other views.
+		evidence := *s.evidence
+		s.evidence = &evidence
+	}
+	ownerReplies := ownerReplyIndex(s.Messages)
+	for _, ask := range asks {
+		question, review, ok := teamOwnerAsk(s, ownerReplies, ask)
+		switch {
+		case !ok || !question.Waiting:
+		case review:
+			reviews = append(reviews, question)
+		default:
+			waiting = append(waiting, question)
+		}
+	}
+	return waiting, reviews
 }
 
 func readTeamOwnerQuestion(message Message, ask Ask) TeamOwnerQuestion {
