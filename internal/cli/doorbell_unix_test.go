@@ -299,22 +299,6 @@ func TestManagedSeatProcessGone(t *testing.T) {
 			if tc.mutate != nil {
 				tc.mutate(&ticket)
 			}
-			// The record coop exec --root <root> writes, with holder as its process.
-			publishCoopExec := func(holder launch.HolderIdentity, root string) {
-				t.Helper()
-				startUnix, err := launch.ProcessStartUnix(self)
-				if err != nil {
-					t.Fatal(err)
-				}
-				id := harnessidentity.IdentityFromEnv(buildCoopExecEnvironment(nil, root, ticket.Handle, coopSessionIdentity(root, "", root)))
-				if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
-					Harness: ticket.Provider, Holder: holder, StartUnix: startUnix,
-					Root: id.Root, BaseRoot: id.BaseRoot, Session: id.Session, Me: id.Me,
-					RootID: id.RootID, BaseRootID: id.BaseRootID,
-				}); err != nil {
-					t.Fatal(err)
-				}
-			}
 			if tc.currentCoopExec {
 				markerHolder := self
 				if tc.unverifiedCoopExec {
@@ -328,14 +312,14 @@ func TestManagedSeatProcessGone(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				publishCoopExec(markerHolder, markerRoot)
+				publishCoopExecForTest(t, ticket, markerHolder, markerRoot)
 			}
 			if tc.symlinkCoopExec {
 				alias := filepath.Join(t.TempDir(), "alias")
 				if err := os.Symlink(ticket.SessionRoot, alias); err != nil {
 					t.Fatal(err)
 				}
-				publishCoopExec(self, alias)
+				publishCoopExecForTest(t, ticket, self, alias)
 			}
 			writeDoorbellTicket(t, pinned, ticket)
 			if tc.afterWrite != nil {
@@ -384,6 +368,24 @@ func doctorManagedDoorbellForTest(t *testing.T, root string) *managedDoorbell {
 		t.Fatalf("doctor ops agents = %+v, want only coder", decoded.Ops)
 	}
 	return decoded.Ops.Agents[0].Doorbell
+}
+
+// publishCoopExecForTest writes the record that coop exec --root <root>
+// writes for the seat of ticket, with holder as its process.
+func publishCoopExecForTest(t *testing.T, ticket launch.ExecutionTicket, holder launch.HolderIdentity, root string) {
+	t.Helper()
+	startUnix, err := launch.ProcessStartUnix(holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := harnessidentity.IdentityFromEnv(buildCoopExecEnvironment(nil, root, ticket.Handle, coopSessionIdentity(root, "", root)))
+	if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
+		Harness: ticket.Provider, Holder: holder, StartUnix: startUnix,
+		Root: id.Root, BaseRoot: id.BaseRoot, Session: id.Session, Me: id.Me,
+		RootID: id.RootID, BaseRootID: id.BaseRootID,
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func openDoorbellTestRoot(t *testing.T, root string) *fsq.DeliveryRoot {
@@ -700,21 +702,7 @@ func TestDoctorOpsUnreadableExecRecordsOmitsLocalPath(t *testing.T) {
 	ticket := doorbellTicketForTest(t, root, self)
 	ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
 	writeDoorbellTicketAtPath(t, root, ticket)
-	startUnix, err := launch.ProcessStartUnix(self)
-	if err != nil {
-		t.Fatal(err)
-	}
-	baseRootID, err := fsq.StableTreeIdentity(filepath.Dir(root))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
-		Harness: ticket.Provider, Holder: self, StartUnix: startUnix,
-		Root: root, BaseRoot: filepath.Dir(root), Session: "collab", Me: ticket.Handle,
-		RootID: ticket.SessionIdentity, BaseRootID: baseRootID,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	publishCoopExecForTest(t, ticket, self, root)
 	records := filepath.Join(os.Getenv("HOME"), ".amq", "exec-records", "records")
 	if err := os.Chmod(records, 0); err != nil {
 		t.Fatal(err)
@@ -959,21 +947,7 @@ func TestManagedDoorbellsShareOneCoopExecScan(t *testing.T) {
 	ticket := doorbellTicketForTest(t, root, self)
 	ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
 	writeDoorbellTicket(t, pinned, ticket)
-	startUnix, err := launch.ProcessStartUnix(self)
-	if err != nil {
-		t.Fatal(err)
-	}
-	baseRootID, err := fsq.StableTreeIdentity(filepath.Dir(root))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
-		Harness: ticket.Provider, Holder: ticket.TmuxPane.Exec, StartUnix: startUnix,
-		Root: root, BaseRoot: filepath.Dir(root), Session: "collab", Me: ticket.Handle,
-		RootID: ticket.SessionIdentity, BaseRootID: baseRootID,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	publishCoopExecForTest(t, ticket, ticket.TmuxPane.Exec, root)
 	scan := new(harnessidentity.ExecCurrentScan)
 	if got := inspectManagedSeatDoorbell(pinned, "coder", scan); got == nil || got.State != doorbellNotRunning {
 		t.Fatalf("first seat doorbell = %+v, want not_running", got)
