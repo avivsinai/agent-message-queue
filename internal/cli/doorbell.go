@@ -74,6 +74,12 @@ func inspectManagedTicketDoorbell(ticket launch.ExecutionTicket, deliveryRootBas
 		if _, current := launch.InspectCurrentCoopExecHolder(ticket, deliveryRootBase); current.State != managedExecNotRunning {
 			observation = current
 		}
+	} else if observation.State == managedExecUnknown && managedSpawnFailed(ticket) {
+		// A failed spawn that recorded no process does not prove that no seat
+		// was started by hand: the current coop-exec record decides.
+		if state, _ := ticket.SeatProcessState(); state == launch.LeaseMissing {
+			_, observation = launch.InspectCurrentCoopExecHolder(ticket, deliveryRootBase)
+		}
 	}
 	processGone := managedSeatProcessGone(ticket, observation)
 	executed := ticket.State == launch.ExecutionAcknowledged ||
@@ -117,16 +123,14 @@ func managedSeatProcessGone(ticket launch.ExecutionTicket, observation managedEx
 	if state == launch.LeaseStale {
 		return observation.State == managedExecNotRunning
 	}
-	// FailedSeatTicketAbandonable also requires a replacement nonce, which a
-	// doorbell does not have; use its Pending-or-SpawnAttempted failure rule.
-	if (ticket.State != launch.ExecutionPending && ticket.State != launch.ExecutionSpawnAttempted) || ticket.Reason != "spawn_failed" {
-		return false
-	}
-	if observation.State == managedExecNotRunning {
-		return true
-	}
 	// With no recorded process, a terminal spawn failure proves gone only
-	// when this backend has no default-tmux coop-exec fallback left unread.
-	return state == launch.LeaseMissing && observation.State == managedExecUnknown &&
-		(ticket.Backend != launch.LauncherTMux || ticket.RecoverExitedSeat)
+	// when the current coop-exec lookup finds no running process.
+	return managedSpawnFailed(ticket) && observation.State == managedExecNotRunning
+}
+
+// managedSpawnFailed reports a launch that ended in a terminal spawn failure.
+// FailedSeatTicketAbandonable also requires a replacement nonce, which a
+// doorbell does not have; this is its Pending-or-SpawnAttempted failure rule.
+func managedSpawnFailed(ticket launch.ExecutionTicket) bool {
+	return (ticket.State == launch.ExecutionPending || ticket.State == launch.ExecutionSpawnAttempted) && ticket.Reason == "spawn_failed"
 }

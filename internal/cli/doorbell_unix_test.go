@@ -182,6 +182,13 @@ func TestManagedSeatProcessGone(t *testing.T) {
 			ticket.TmuxPane = nil
 			ticket.RecoverExitedSeat = true
 		}, want: true},
+		// PR #2934 review: a failed spawn must not hide a seat started by hand.
+		{name: "terminal spawn failed without a process with live current coop exec", mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.State = launch.ExecutionSpawnAttempted
+			ticket.Reason = "spawn_failed"
+			ticket.TmuxPane = nil
+			ticket.RecoverExitedSeat = true
+		}, currentCoopExec: true, want: false},
 		// A settled capture argv failure has no live process.
 		{name: "pending spawn failed without a process", newTicket: func(t *testing.T, root string, holder launch.HolderIdentity) launch.ExecutionTicket {
 			return codexCaptureDoorbellTicketForTest(t, root, launch.CommandsBackendName, launch.CommandsProfile().Identity())
