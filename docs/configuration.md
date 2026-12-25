@@ -14,8 +14,10 @@ The user scope belongs to one user on one machine. It never travels with a
 root: a root on shared storage meets each host's own user scope.
 
 `~/.amq/setup-locks/` holds one empty lock file for each project folder that
-`amq setup` wrote. It makes two setups of one project by one user wait for each
-other, also when they name different queue roots.
+`amq setup` wrote, and a `.gitignore` that hides the folder from git. The lock
+makes two setups of one project by one user wait for each other, also when they
+name different queue roots. A setup that has something to write fails without
+changes to the project when `~/.amq` is a symlink or is not writable.
 
 A launch seat's role resolves from the project's `.amq/roles/` first, then
 from `~/.amq/roles/`; see [Roles](launch-api.md#roles).

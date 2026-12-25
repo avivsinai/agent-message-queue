@@ -172,6 +172,9 @@ while setup runs, unless the file then declares what this setup writes, and when
 same command again with `--preview` in place of `-y` or `--apply <digest>` to
 see which agents it would remove now. If the refusal says to correct the file
 first, do that; `--preview` fails until then.
+Setup takes a lock below `~/.amq` before it writes. If `~/.amq` is a symlink or
+is not writable, for example in a sandbox, setup exits `1` and does not change
+the project; `--preview` needs no lock and does not show this.
 
 `--agents` takes adapter names (`claude,codex`) or `handle=adapter` pairs
 (`reviewer=claude,codex`). The handle names the agent and its mailbox; the

@@ -1532,16 +1532,18 @@ func withSetupProjectLock(projectRoot string, fn func() error) error {
 			return fmt.Errorf("lock project setup: %w", err)
 		}
 	}
+	const dir = "setup-locks"
 	home, err := amqhome.EnsureDir()
-	if err != nil {
-		return fmt.Errorf("lock project setup: %w", err)
+	if err == nil {
+		// A project that is or holds the home folder has the locks below it, so
+		// their folder hides itself from git.
+		_, err = setupWriteAtomicIfChanged(home, filepath.Join(dir, ".gitignore"), []byte("*\n"), 0o600)
 	}
-	dir := filepath.Join(home, "setup-locks")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("lock project setup: %w", err)
+	if err != nil {
+		return fmt.Errorf("lock project setup: %w; the project is not changed; setup keeps its lock in ~/.amq/%s, so ~/.amq must be a folder that you can write to, not a symlink", err, dir)
 	}
 	sum := sha256.Sum256([]byte(key))
-	return lock.WithExclusiveFileLock(filepath.Join(dir, hex.EncodeToString(sum[:])+".lock"), fn)
+	return lock.WithExclusiveFileLock(filepath.Join(home, dir, hex.EncodeToString(sum[:])+".lock"), fn)
 }
 
 // commitSetupLocked writes the setup. The caller holds the project lock.
@@ -1704,7 +1706,7 @@ func setupChangedError(path, reason, next string) error {
 
 // setupAmqrcAtCommit refuses when .amqrc is neither as setup first read it nor
 // what this setup writes: another setup, command, or edit then chose the queue
-// root, and writing the older choice would leave its agents on an unused queue.
+// root or another field, and writing the older content would undo that choice.
 func setupAmqrcAtCommit(state setupState) error {
 	current, exists, err := readOptionalRegular(setupAmqrcPath)
 	if err != nil {
@@ -1724,6 +1726,12 @@ func setupAmqrcAtCommit(state setupState) error {
 	var selected amqrc
 	if err := json.Unmarshal(current, &selected); err != nil {
 		return setupUnreadableRefusal(setupAmqrcPath, err.Error())
+	}
+	switch selected.Root {
+	case "":
+		return setupChangedError(setupAmqrcPath, "it now selects no root", "name the root in the file before you run setup again")
+	case state.queueRoot:
+		return setupChangedRefusal(setupAmqrcPath, fmt.Sprintf("it selects the same root %q as this setup, but its other content is different", selected.Root))
 	}
 	return setupChangedRefusal(setupAmqrcPath, fmt.Sprintf("it now selects root %q, and setup and --preview refuse another --root, so omit --root or give that one", selected.Root))
 }

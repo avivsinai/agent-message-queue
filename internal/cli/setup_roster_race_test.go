@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -120,6 +121,13 @@ func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 				t.Error(err)
 			}
 		}},
+		// Found in the review of the same change: the refusal named another root
+		// when only another field was new.
+		{name: "another field in .amqrc is refused without advice about the root", refusal: []string{".amqrc changed while setup ran: it selects the same root \".agent-mail\"", "nothing was written"}, absent: "omit --root", change: func(t *testing.T, _ string) {
+			if err := os.WriteFile(".amqrc", []byte(`{"root":".agent-mail","project":"x"}`), 0o644); err != nil {
+				t.Error(err)
+			}
+		}},
 		{name: "a first setup that chose the same root is not refused", first: "qa", want: []string{"claude", "codex"}, change: func(t *testing.T, _ string) {
 			if err := runSetup([]string{"-y", "--root", "qa", "--agents", "claude,codex", "--default-session", "work", "--launcher-preference", "commands"}); err != nil {
 				t.Error(err)
@@ -183,6 +191,31 @@ func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 				t.Fatalf("agents = %v, want %v", cfg.Agents, tc.want)
 			}
 		})
+	}
+}
+
+// Found in the review of agent-message-queue-wdrn: in a project that is the home
+// folder, git status listed the lock file of setup.
+func TestSetupLockStaysOutOfGitStatusInAHomeProject(t *testing.T) {
+	project := setupProjectFixture(t, "claude")
+	t.Setenv("HOME", project)
+	if _, err := captureEnvStdout(t, func() error {
+		return runSetup([]string{"-y", "--no-gitignore", "--agents", "claude", "--default-session", "work", "--launcher-preference", "commands"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if locks, err := filepath.Glob(filepath.Join(project, ".amq", "setup-locks", "*.lock")); err != nil || len(locks) != 1 {
+		t.Fatalf("lock files = %v, %v, want one", locks, err)
+	}
+	if output, err := exec.Command("git", "init", "--quiet", project).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, output)
+	}
+	status, err := exec.Command("git", "-C", project, "status", "--porcelain", "--untracked-files=all").CombinedOutput()
+	if err != nil {
+		t.Fatalf("git status: %v\n%s", err, status)
+	}
+	if !strings.Contains(string(status), ".amq/launch.json") || strings.Contains(string(status), "setup-locks") {
+		t.Fatalf("git status = %s, want the declaration and no setup lock", status)
 	}
 }
 
