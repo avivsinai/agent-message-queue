@@ -336,7 +336,7 @@ func buildTeamHTMLViewPage(m Model) TeamViewPage {
 			noTeamWaiting = append(noTeamWaiting, row.Node)
 		}
 	}
-	// The chart's summary and pill count the seats on no team that wait.
+	// The chart's summary and pill count the seats that wait but are not in the chart.
 	if page.Org != nil {
 		page.Org.noTeamWaiting = noTeamWaiting
 	}
