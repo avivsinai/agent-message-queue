@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zapstate"
@@ -111,6 +112,19 @@ func TestResumeSourceAfterCrash(t *testing.T) {
 					t.Fatalf("status before the files arrive: exit %d, %s", code, text)
 				}
 				t.Setenv("HOME", sourceHome)
+			}
+			if point == "fenced" {
+				// Review of agent-message-queue-1frk: recover named only the wake
+				// repair, which refuses until the transfer ends.
+				lock := filepath.Join(root, "agents", "builder", ".wake.lock")
+				put(t, lock, []byte("x"))
+				_, err := recoverSourceDial(ctx, root, tx, func(ctx context.Context, _, _ string, run func(context.Context, zaptx.Peer) error) error {
+					return run(ctx, connect())
+				})
+				if err == nil || !strings.Contains(err.Error(), "--fix-wake-locks") || !strings.HasSuffix(err.Error(), " run amq-zap abort --root "+hookfile.ShellQuote(root)+" "+tx) {
+					t.Fatalf("recover beside a crashed wake: %v", err)
+				}
+				mustOK(t, os.Remove(lock))
 			}
 			v, err := recoverSourceDial(ctx, root, tx, func(ctx context.Context, _, _ string, run func(context.Context, zaptx.Peer) error) error {
 				return run(ctx, connect())

@@ -1,9 +1,12 @@
 package zaptx
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
@@ -20,7 +23,7 @@ func localAbort(c *fsq.DeliveryRoot, g zapgate.Gate, s state, idx index) (LocalA
 	// aborting excludes a concurrent grant under the same control lock.
 	open := g.State == zapgate.StateOpen && g.Reason == ""
 	fenced := g.State == zapgate.StateClosed && g.Reason == zapgate.ReasonTransferFence && g.Generation == s.generation
-	if s.phase != "aborting" || s.begin.Role != Source || idx.pending != s.tx || (!open && !fenced) || s.localView(g).Next != "abort" || s.begin.Epoch != idx.epoch+1 {
+	if s.phase != "aborting" || s.begin.Role != Source || idx.pending != s.tx || (!open && !fenced && !s.closingFence(g)) || s.localView(g).Next != "abort" || s.begin.Epoch != idx.epoch+1 {
 		return LocalAbort{}, ErrConflict
 	}
 	if idx.epoch == 0 && s.begin.Predecessor != strings.Repeat("0", 64) {
@@ -59,6 +62,17 @@ func InspectLocalAbort(root, tx string) (LocalAbort, error) {
 	return evidence, err
 }
 
+// admittedEnded finishes the check that a stopped fence left open. A closing
+// gate admits nothing new, so a free admission lock stays free.
+func admittedEnded(root string) error {
+	err := zapgate.ProbeIdle(root)
+	var active *zapgate.WritersActiveError
+	if errors.As(err, &active) {
+		return fmt.Errorf("WRITERS_ACTIVE: an AMQ command still uses %s. When it ends, run this command again", hookfile.ShellQuote(active.Root))
+	}
+	return err
+}
+
 // SettleLocalAbort records a local decision, never a peer acknowledgement.
 func SettleLocalAbort(root string, want LocalAbort) error {
 	err := appendStep(root, want.Tx, Record{Phase: "aborted", Reason: "owner settled locally"}, func(c *fsq.DeliveryRoot, s state, g zapgate.Gate, idx index) error {
@@ -68,6 +82,9 @@ func SettleLocalAbort(root string, want LocalAbort) error {
 		}
 		if current != want {
 			return ErrConflict
+		}
+		if g.State == zapgate.StateClosing {
+			return admittedEnded(root)
 		}
 		return nil
 	})

@@ -45,8 +45,7 @@ func FenceSource(m zapgate.Marker, tx string, expected zapgate.Gate) error {
 			return err
 		}
 		open := g.State == zapgate.StateOpen && s.generation == g.Generation
-		closing := g.State == zapgate.StateClosing && g.Reason == zapgate.ReasonTransferFence && s.generation+1 == g.Generation
-		if g != expected || !open && !closing || idx.pending != tx || s.begin.Role != Source || s.phase != "fenced" {
+		if g != expected || !open && !s.closingFence(g) || idx.pending != tx || s.begin.Role != Source || s.phase != "fenced" {
 			return ErrConflict
 		}
 		return zapgate.FenceLocked(m, g)
