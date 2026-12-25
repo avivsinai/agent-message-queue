@@ -262,16 +262,22 @@ func CodexRelease(thread, codexHome string) (out CodexRecord, freed bool, err er
 // identity token rootID: the thread the handle's current marker names, when
 // that thread's record still binds it to this handle. ok is false when no
 // thread holds the handle.
-func CodexHolder(root, rootID, me string) (thread string, ok bool, err error) {
+// CodexHolderRecord returns the identity record that currently holds me.
+func CodexHolderRecord(root, rootID, me string) (CodexRecord, bool, error) {
 	dir, err := openStoreDir(codexLayout, false)
 	if err != nil || dir == "" {
-		return "", false, err
+		return CodexRecord{}, false, err
 	}
 	holder, err := codexHeldBy(dir, CodexRecord{Root: root, RootID: rootID, Me: me})
 	if err != nil || holder.Thread == "" {
-		return "", false, err
+		return CodexRecord{}, false, err
 	}
-	return holder.Thread, true, nil
+	return holder, true, nil
+}
+
+func CodexHolder(root, rootID, me string) (thread string, ok bool, err error) {
+	holder, ok, err := CodexHolderRecord(root, rootID, me)
+	return holder.Thread, ok, err
 }
 
 // CodexLookup returns the identity recorded for thread under codexHome. It

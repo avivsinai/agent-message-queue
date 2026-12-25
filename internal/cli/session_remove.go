@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -27,11 +26,15 @@ const sessionRemoveSchema = "amq/session-remove/v1"
 // Archive crash-point seams are nil-equivalent no-ops outside tests.
 var beforeSessionRemoveArchive = func() {}
 var afterSessionRemoveRename = func() {}
+var beforeSessionRemoveRecheck = func() {}
 
 type sessionRemoveSeat struct {
-	Handle    string `json:"handle"`
-	State     string `json:"state"`
-	WakeState string `json:"wake_state,omitempty"`
+	Handle           string `json:"handle"`
+	State            string `json:"state"`
+	Evidence         string `json:"evidence"`
+	WakeState        string `json:"wake_state,omitempty"`
+	NeedConfirmation bool   `json:"need_confirmation,omitempty"`
+	OwnerConfirmed   bool   `json:"owner_confirmed,omitempty"`
 }
 
 type sessionRemoveResult struct {
@@ -72,11 +75,11 @@ type sessionRemoveRequestPlan struct {
 func runSessionRemove(args []string) error {
 	fs := flag.NewFlagSet("session remove", flag.ContinueOnError)
 	common := addCommonFlags(fs)
-	dryRun := fs.Bool("dry-run", false, "Inspect without stopping seats, withdrawing requests, or archiving")
-	wait := fs.Duration("wait", launch.DefaultCloseStopWait, "Wait deadline for seat exit and wake cleanup (1s..120s)")
-	usage := usageWithFlags(fs, "amq session remove <name> [--dry-run] [--wait DURATION] [--json]",
-		"Stop idle coop seats, withdraw local requests, archive a session, and close its declared team record.",
-		"Run from an unpinned owner terminal. Live non-Pi seats must be exited in their terminals first. Managed layouts use amq launch close. No mail is deleted.")
+	dryRun := fs.Bool("dry-run", false, "Inspect without withdrawing requests or archiving")
+	confirmExited := fs.String("confirm-exited", "", "Comma-separated unknown seats the owner confirms exited (no 'all')")
+	usage := usageWithFlags(fs, "amq session remove <name> [--dry-run] [--confirm-exited HANDLES] [--json]",
+		"Withdraw local requests, archive a finished coop session, and close its declared team record.",
+		"Run from an unpinned owner terminal. Every live seat must be exited in its terminal first. Managed layouts use amq launch close. No mail is deleted.")
 	name, flagArgs, peelErr := peelSessionCreateName(fs, args)
 	if peelErr != nil {
 		flagArgs = args
@@ -90,14 +93,11 @@ func runSessionRemove(args []string) error {
 	if fs.NArg() != 0 || strings.TrimSpace(name) == "" {
 		return UsageError("amq session remove requires exactly one session name")
 	}
-	if *wait < launch.MinCloseStopWait || *wait > launch.MaxCloseStopWait {
-		return UsageError("--wait must be between 1s and 120s")
-	}
 	result := sessionRemoveResult{
 		Schema: sessionRemoveSchema, Session: name, Outcome: "action_required", DryRun: *dryRun,
 		Seats: []sessionRemoveSeat{}, Withdrawals: []threadSettleEntryJSON{}, TeamRecord: "absent",
 	}
-	err := runSessionRemoveOperation(&result, common, name, *wait)
+	err := runSessionRemoveOperation(&result, common, name, *confirmExited)
 	if err != nil {
 		var refusal *sessionRemoveRefusal
 		if errors.As(err, &refusal) {
@@ -127,15 +127,15 @@ func runSessionRemove(args []string) error {
 	if common.JSON {
 		return writeJSON(os.Stdout, result)
 	}
-	stopped, exited, noRecord := 0, 0, 0
+	exited, neverStarted, confirmed := 0, 0, 0
 	for _, seat := range result.Seats {
 		switch seat.State {
-		case "stopped", "would_stop":
-			stopped++
-		case "already_exited":
+		case "exited":
 			exited++
-		case "no_record":
-			noRecord++
+		case "never_started":
+			neverStarted++
+		case "unknown":
+			confirmed++
 		}
 	}
 	verb := "Removed"
@@ -146,11 +146,11 @@ func runSessionRemove(args []string) error {
 	for _, withdrawal := range result.Withdrawals {
 		requestCount += withdrawal.Count
 	}
-	return writeStdout("%s session %q: %d stopped, %d already exited, %d no record; withdrew %d requests in %d groups; user unread %d; archive %s; team record %s.\n",
-		verb, name, stopped, exited, noRecord, requestCount, len(result.Withdrawals), result.UserUnread, result.ArchivePath, result.TeamRecord)
+	return writeStdout("%s session %q: %d exited, %d never started, %d owner-confirmed; withdrew %d requests in %d groups; user unread %d; archive %s; team record %s.\n",
+		verb, name, exited, neverStarted, confirmed, requestCount, len(result.Withdrawals), result.UserUnread, result.ArchivePath, result.TeamRecord)
 }
 
-func runSessionRemoveOperation(result *sessionRemoveResult, common *commonFlags, name string, wait time.Duration) error {
+func runSessionRemoveOperation(result *sessionRemoveResult, common *commonFlags, name, confirmExited string) error {
 	if err := validateSessionName(name); err != nil {
 		return UsageError("invalid session: %v", err)
 	}
@@ -201,36 +201,14 @@ func runSessionRemoveOperation(result *sessionRemoveResult, common *commonFlags,
 	if err != nil {
 		return err
 	}
-	targets, runtimes, err := planSessionRemoveSeats(child.Base(), base, name)
+	targets, err := planSessionRemoveSeats(child.Base(), base, name)
 	if err != nil {
 		return err
 	}
-	plan, handle, reason, err := planStopCloseSeats(launch.StopSeatsRequest{
-		Root: child, Targets: targets, Runtimes: runtimes, DryRun: result.DryRun, Wait: wait, StopLive: true,
-	})
-	if err != nil {
-		markSessionRemoveTargetRefused(targets, handle)
-		copySessionRemoveSeats(result, targets)
-		remedy := err.Error()
-		if strings.Contains(remedy, "no matching launch execution ticket") {
-			remedy = fmt.Sprintf("Seat %s is still running but has no matching launch execution ticket. Exit it in its terminal, then run amq session remove %s again.", handle, name)
-		}
-		return sessionRemoveRefuse(ExitActionRequired, reason, "%s", remedy)
+	result.Seats = targets
+	if err := checkSessionRemoveSeatConfirmation(result, confirmExited, name, false); err != nil {
+		return err
 	}
-	if !result.DryRun {
-		ctx, cancel := context.WithTimeout(context.Background(), wait)
-		defer cancel()
-		handle, reason, err = plan.Apply(ctx, targets, func() error { return child.VerifyBase() })
-		if err != nil {
-			code := ExitActionRequired
-			if reason == "stop_timed_out" || errors.Is(err, context.DeadlineExceeded) {
-				code = ExitTimeout
-			}
-			copySessionRemoveSeats(result, targets)
-			return sessionRemoveRefuse(code, reason, "Session %q was not archived. Seat %s: %v", name, handle, err)
-		}
-	}
-	copySessionRemoveSeats(result, targets)
 	if err := withdrawSessionRemoveRequests(result, child.Base(), name, requestPlan); err != nil {
 		return err
 	}
@@ -253,6 +231,15 @@ func runSessionRemoveOperation(result *sessionRemoveResult, common *commonFlags,
 		if unread != 0 {
 			return sessionRemoveRefuse(ExitActionRequired, "seat_unread_mail", "Seat %s received %d messages during removal. Drain them as that seat, then retry; the queue is not archived.", handle, unread)
 		}
+	}
+	beforeSessionRemoveRecheck()
+	targets, err = planSessionRemoveSeats(child.Base(), base, name)
+	if err != nil {
+		return err
+	}
+	result.Seats = targets
+	if err := checkSessionRemoveSeatConfirmation(result, confirmExited, name, true); err != nil {
+		return err
 	}
 	if err := child.VerifyBase(); err != nil {
 		return sessionRemoveRefuse(ExitActionRequired, "session_changed", "Session %q changed before archive: %v", name, err)
@@ -369,101 +356,193 @@ func planSessionRemoveRequests(root, name string) (sessionRemoveRequestPlan, err
 	return plan, nil
 }
 
-func planSessionRemoveSeats(root, base, name string) ([]launch.LayoutCloseTarget, map[string]launch.SeatStopRuntime, error) {
+type sessionRemoveSeatEvidence struct {
+	used, exited, live, unverified          bool
+	exitEvidence, liveEvidence, badEvidence string
+}
+
+func (e *sessionRemoveSeatEvidence) process(holder launch.HolderIdentity, evidence string) {
+	e.used = true
+	switch state, _ := launch.InspectHolder(holder); state {
+	case launch.LeaseStale:
+		e.exited, e.exitEvidence = true, evidence
+	case launch.LeaseValid:
+		e.live, e.liveEvidence = true, evidence
+	default:
+		e.unverified, e.badEvidence = true, evidence+"_unverified"
+	}
+}
+
+func planSessionRemoveSeats(root, base, name string) ([]sessionRemoveSeat, error) {
 	scope := inventoryDeliveryRoot(root, base)
 	if scope.Err != nil || len(scope.Skipped) != 0 {
-		return nil, nil, sessionRemoveRefuse(ExitActionRequired, "mailbox_unverified", "Inspect every mailbox in session %q before removal.", name)
-	}
-	handles := make([]string, 0, len(scope.Agents))
-	for _, agent := range scope.Agents {
-		if agent.Handle != reservedHumanHandle {
-			handles = append(handles, agent.Handle)
-		}
+		return nil, sessionRemoveRefuse(ExitActionRequired, "mailbox_unverified", "Inspect every mailbox in session %q before removal.", name)
 	}
 	rootID, _ := treeIdentityTokens(root, base)
-	entries, err := harnessidentity.ExecListCurrentFor([]harnessidentity.ExecCurrentRoot{{Root: root, RootID: rootID, Handles: handles}})
+	entries, err := harnessidentity.ExecList()
 	if err != nil {
-		return nil, nil, sessionRemoveRefuse(ExitActionRequired, "runtime_unverified", "Read coop process identities for session %q: %v", name, err)
+		return nil, sessionRemoveRefuse(ExitActionRequired, "runtime_unverified", "Read coop process identities for session %q: %v", name, err)
 	}
-	records := map[string]harnessidentity.ExecEntry{}
+	records := map[string][]harnessidentity.ExecRecord{}
 	for _, entry := range entries {
-		records[entry.Record.Me] = entry
+		if fsq.SamePersistedTreeIdentity(rootID, entry.Record.RootID) {
+			records[entry.Record.Me] = append(records[entry.Record.Me], entry.Record)
+		}
 	}
-	targets := []launch.LayoutCloseTarget{}
-	evidence := map[string]launch.SeatStopRuntime{}
+	targets := []sessionRemoveSeat{}
 	for _, agent := range scope.Agents {
 		if agent.Handle == reservedHumanHandle {
 			continue
 		}
 		handle := agent.Handle
-		if len(agent.MailboxIssues) != 0 || agent.PresenceErr != nil {
-			return nil, nil, sessionRemoveRefuse(ExitActionRequired, "mailbox_unverified", "Seat %s has unreadable mailbox or presence state. Inspect it, then retry.", handle)
+		if len(agent.MailboxIssues) != 0 {
+			return nil, sessionRemoveRefuse(ExitActionRequired, "mailbox_unverified", "Seat %s has an unreadable mailbox. Inspect it, then retry.", handle)
 		}
 		unread, err := sessionRemoveUnread(root, handle, name)
 		if err != nil {
-			return nil, nil, sessionRemoveRefuse(ExitActionRequired, "mailbox_unverified", "Seat %s has unreadable inbox state: %v", handle, err)
+			return nil, sessionRemoveRefuse(ExitActionRequired, "mailbox_unverified", "Seat %s has unreadable inbox state: %v", handle, err)
 		}
 		if unread != 0 {
-			return nil, nil, sessionRemoveRefuse(ExitActionRequired, "seat_unread_mail", "Seat %s has %d unread messages. Drain them as that seat, then run amq session remove %s again.", handle, unread, name)
+			return nil, sessionRemoveRefuse(ExitActionRequired, "seat_unread_mail", "Seat %s has %d unread messages. Run amq drain --session %s --me %s, then run amq session remove %s again.", handle, unread, name, handle, name)
 		}
-		target := launch.LayoutCloseTarget{Handle: handle, StopState: "no_record", WakeState: "unknown", Outcome: "not_attempted"}
-		provider := ""
-		if agent.Registration.Identity != nil {
-			provider = agent.Registration.Identity.Harness
+		target := sessionRemoveSeat{Handle: handle, WakeState: "none"}
+		var evidence sessionRemoveSeatEvidence
+		if agent.PresenceErr != nil {
+			evidence.unverified, evidence.badEvidence = true, "presence_unreadable"
 		}
-		record, hasRecord := records[handle]
-		var holder launch.HolderIdentity
-		hasHolder := false
-		if hasRecord {
-			provider = record.Record.Harness
-			holder = record.Record.Holder
-			hasHolder = true
+		if agent.Presence != nil {
+			evidence.used = true
+			if sessionRemovePresenceLive(agent.Presence, time.Now()) {
+				evidence.live, evidence.liveEvidence = true, "presence"
+			}
+		}
+		for _, record := range records[handle] {
+			evidence.process(record.Holder, "exec_record")
+			if launch.RunsUnderProcess(record.Holder) {
+				return nil, sessionRemoveRefuse(ExitContextMismatch, "caller_in_target_session", "Run amq session remove from outside seat %s.", handle)
+			}
 		}
 		wake := inspectWakeLock(root, handle)
-		wakeHolder, hasWakeHolder, err := sessionRemoveWakeHolder(wake)
+		if wake.Exists {
+			evidence.used = true
+			target.WakeState = "stale"
+		}
+		wakeHolder, hasWakeHolder, wakeErr := sessionRemoveWakeHolder(wake)
+		if wakeErr != nil {
+			evidence.unverified, evidence.badEvidence = true, "wake_unverified"
+		} else if hasWakeHolder {
+			evidence.process(wakeHolder, "wake_process")
+		} else if wake.Exists && wake.Status == wakeLockValid && !wakeLockStaleFromProcessExamination(wake) {
+			evidence.live, evidence.liveEvidence, target.WakeState = true, "wake", "live"
+		}
+		bridge := inspectWakePiBridgeLiveness(root, handle, time.Now())
+		switch bridge.State {
+		case piBridgeLivenessAbsent:
+		case piBridgeLivenessLive, piBridgeLivenessNotReady:
+			evidence.used, evidence.live, evidence.liveEvidence = true, true, "pi_bridge_"+string(bridge.State)
+		case piBridgeLivenessStale, piBridgeLivenessShutdown:
+			evidence.used = true
+		default:
+			evidence.used, evidence.unverified, evidence.badEvidence = true, true, "pi_bridge_"+string(bridge.State)
+		}
+		if joined, ok, err := harnessidentity.ClaudeHolderRecord(root, rootID, handle); err != nil {
+			evidence.unverified, evidence.badEvidence = true, "claude_join_unverified"
+		} else if ok {
+			evidence.used = true
+			if claudeSessionRuns(joined) {
+				evidence.live, evidence.liveEvidence = true, "claude_join"
+			}
+		}
+		if joined, ok, err := harnessidentity.CodexHolderRecord(root, rootID, handle); err != nil {
+			evidence.unverified, evidence.badEvidence = true, "codex_join_unverified"
+		} else if ok {
+			evidence.used = true
+			if codexThreadRuns(joined) {
+				evidence.live, evidence.liveEvidence = true, "codex_join"
+			}
+		}
+		if evidence.exited && evidence.liveEvidence == "presence" {
+			evidence.live = false
+		}
+		used, err := sessionRemoveSeatUsed(root, handle)
 		if err != nil {
-			return nil, nil, sessionRemoveRefuse(ExitActionRequired, "wake_unverified", "Seat %s: %v", handle, err)
+			evidence.unverified, evidence.badEvidence = true, "mail_history_unverified"
 		}
-		if hasWakeHolder {
-			if hasHolder {
-				if holder.PID != wakeHolder.PID || holder.ProcessStart != wakeHolder.ProcessStart || launch.CompareBootID(holder.BootID, wakeHolder.BootID) != launch.BootIDMatch {
-					return nil, nil, sessionRemoveRefuse(ExitActionRequired, "seat_ownership_unverified", "Seat %s has different process identities in its exec record and wake.", handle)
-				}
-				wakeHolder.PIDNamespace = holder.PIDNamespace
-			}
-			holder, hasHolder = wakeHolder, true
-		}
-		if hasHolder {
-			state, why := launch.InspectHolder(holder)
-			switch state {
-			case launch.LeaseStale:
-				target.StopState = "already_exited"
-			case launch.LeaseValid:
-				if launch.RunsUnderProcess(holder) {
-					return nil, nil, sessionRemoveRefuse(ExitContextMismatch, "caller_in_target_session", "Run amq session remove from outside seat %s.", handle)
-				}
-				if provider != launch.PiProvider {
-					if provider == "" {
-						provider = "unknown"
-					}
-					return nil, nil, sessionRemoveRefuse(ExitActionRequired, "stop_preconditions_unproven", "Seat %s (%s) is still running. Exit it in its terminal, then run amq session remove %s again.", handle, provider, name)
-				}
-				target.StopState = "still_running"
-			default:
-				return nil, nil, sessionRemoveRefuse(ExitActionRequired, "seat_ownership_unverified", "Seat %s process state is not verified (%s). Exit it in its terminal, then retry.", handle, why)
-			}
-			evidence[handle] = launch.SeatStopRuntime{Provider: provider, Holder: holder}
-		} else {
-			if sessionRemovePresenceLive(agent.Presence, time.Now()) {
-				return nil, nil, sessionRemoveRefuse(ExitActionRequired, "seat_live", "Seat %s has live presence (running or background activity). Exit it in its terminal, then run amq session remove %s again.", handle, name)
-			}
-			if wake.Exists && wake.Status == wakeLockValid && !wakeLockStaleFromProcessExamination(wake) {
-				return nil, nil, sessionRemoveRefuse(ExitActionRequired, "seat_ownership_unverified", "Seat %s has a live wake but no verified seat process. Stop it in its terminal, then retry.", handle)
-			}
+		evidence.used = evidence.used || used
+		switch {
+		case evidence.unverified:
+			target.State, target.Evidence = "live", evidence.badEvidence
+		case evidence.live:
+			target.State, target.Evidence = "live", evidence.liveEvidence
+		case evidence.exited:
+			target.State, target.Evidence = "exited", evidence.exitEvidence
+		case !evidence.used:
+			target.State, target.Evidence = "never_started", "no_process_or_mail_record"
+		default:
+			target.State, target.Evidence = "unknown", "used_without_exit_proof"
 		}
 		targets = append(targets, target)
 	}
-	return targets, evidence, nil
+	return targets, nil
+}
+
+func sessionRemoveSeatUsed(root, handle string) (bool, error) {
+	for _, dir := range []string{fsq.AgentInboxCur(root, handle), fsq.AgentOutboxSent(root, handle), fsq.AgentReceipts(root, handle), filepath.Join(fsq.AgentBase(root, handle), "receipts-pending")} {
+		entries, err := os.ReadDir(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		for _, entry := range entries {
+			if entry.Type().IsRegular() && !strings.HasPrefix(entry.Name(), ".") {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func checkSessionRemoveSeatConfirmation(result *sessionRemoveResult, raw, name string, beforeRename bool) error {
+	confirmed := map[string]bool{}
+	if raw != "" {
+		for _, handle := range strings.Split(raw, ",") {
+			handle = strings.TrimSpace(handle)
+			if handle == "" || handle == "all" || fsq.ValidateHandle(handle) != nil {
+				return UsageError("--confirm-exited requires a comma-separated list of seat names, not %q", handle)
+			}
+			confirmed[handle] = true
+		}
+	}
+	missing := []string{}
+	for i := range result.Seats {
+		seat := &result.Seats[i]
+		if seat.State == "live" {
+			return sessionRemoveRefuse(ExitActionRequired, "seat_live", "Seat %s is live (%s). Exit it in its terminal, then run amq session remove %s again.", seat.Handle, seat.Evidence, name)
+		}
+		if confirmed[seat.Handle] {
+			if seat.State != "unknown" {
+				remedy := "Retry amq session remove %s without the stale owner confirmation."
+				if beforeRename {
+					remedy = "Withdrawals already published stay. Retry amq session remove %s without the stale owner confirmation."
+				}
+				return sessionRemoveRefuse(ExitActionRequired, "session_changed", "Seat %s is %s, not unknown; owner confirmation is no longer valid. "+remedy, seat.Handle, seat.State, name)
+			}
+			seat.OwnerConfirmed = true
+		}
+		if seat.State == "unknown" && !seat.OwnerConfirmed {
+			seat.NeedConfirmation = true
+			missing = append(missing, seat.Handle)
+		}
+	}
+	if len(missing) != 0 {
+		if result.DryRun {
+			return nil
+		}
+		return sessionRemoveRefuse(ExitActionRequired, "seat_exit_unconfirmed", "Seat exit is unproven. Confirm the named seats with: amq session remove %s --confirm-exited %s", name, strings.Join(missing, ","))
+	}
+	return nil
 }
 
 func sessionRemovePresenceLive(p *presence.Presence, now time.Time) bool {
@@ -538,7 +617,7 @@ func sessionRemoveUnread(root, handle, name string) (int, error) {
 		for _, to := range header.To {
 			recipient = recipient || to == handle
 		}
-		if ownWithdrawal && recipient && withdrawal.Reason == fmt.Sprintf("session %q removed", name) &&
+		if ownWithdrawal && recipient && withdrawal.Reason == fmt.Sprintf("removal of session %s started", name) &&
 			header.Notify == format.NotifyPassive && header.Priority == format.PriorityLow && strings.TrimSuffix(entry.Name(), ".md") == header.ID {
 			continue
 		}
@@ -547,24 +626,9 @@ func sessionRemoveUnread(root, handle, name string) (int, error) {
 	return count, nil
 }
 
-func markSessionRemoveTargetRefused(targets []launch.LayoutCloseTarget, handle string) {
-	for i := range targets {
-		if handle == "" || targets[i].Handle == handle {
-			targets[i].Outcome = "refused"
-		}
-	}
-}
-
-func copySessionRemoveSeats(result *sessionRemoveResult, targets []launch.LayoutCloseTarget) {
-	result.Seats = make([]sessionRemoveSeat, 0, len(targets))
-	for _, target := range targets {
-		result.Seats = append(result.Seats, sessionRemoveSeat{Handle: target.Handle, State: target.StopState, WakeState: target.WakeState})
-	}
-}
-
 func withdrawSessionRemoveRequests(result *sessionRemoveResult, root, name string, plan sessionRemoveRequestPlan) error {
 	for _, owner := range plan.owners {
-		args := []string{"--root", root, "--me", reservedHumanHandle, "--owed-by", owner, "--all-requesters", "--older-than", "0", "--reason", fmt.Sprintf("session %q removed", name)}
+		args := []string{"--root", root, "--me", reservedHumanHandle, "--owed-by", owner, "--all-requesters", "--older-than", "0", "--reason", fmt.Sprintf("removal of session %s started", name)}
 		if result.DryRun {
 			args = append(args, "--dry-run")
 		} else {

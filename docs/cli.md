@@ -3505,14 +3505,16 @@ Options:
 ```text
 $ amq session remove --help
 Usage:
-  amq session remove <name> [--dry-run] [--wait DURATION] [--json]
+  amq session remove <name> [--dry-run] [--confirm-exited HANDLES] [--json]
 
-Stop idle coop seats, withdraw local requests, archive a session, and close its declared team record.
-Run from an unpinned owner terminal. Live non-Pi seats must be exited in their terminals first. Managed layouts use amq launch close. No mail is deleted.
+Withdraw local requests, archive a finished coop session, and close its declared team record.
+Run from an unpinned owner terminal. Every live seat must be exited in its terminal first. Managed layouts use amq launch close. No mail is deleted.
 
 Options:
+  -confirm-exited string
+        Comma-separated unknown seats the owner confirms exited (no 'all')
   -dry-run
-        Inspect without stopping seats, withdrawing requests, or archiving
+        Inspect without withdrawing requests or archiving
   -json
         Emit JSON output
   -me string
@@ -3521,8 +3523,6 @@ Options:
         Root directory for the queue (default ".agent-mail")
   -strict
         Error on unknown handles (default: send and reply warn)
-  -wait duration
-        Wait deadline for seat exit and wake cleanup (1s..120s) (default 15s)
 ```
 
 ## amq route explain

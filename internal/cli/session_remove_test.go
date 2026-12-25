@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -148,9 +147,12 @@ type sessionRemoveTestResult struct {
 	LateUnread       int    `json:"late_unread"`
 	LateOpenRequests int    `json:"late_open_requests"`
 	Seats            []struct {
-		Handle    string `json:"handle"`
-		State     string `json:"state"`
-		WakeState string `json:"wake_state"`
+		Handle           string `json:"handle"`
+		State            string `json:"state"`
+		Evidence         string `json:"evidence"`
+		WakeState        string `json:"wake_state"`
+		NeedConfirmation bool   `json:"need_confirmation"`
+		OwnerConfirmed   bool   `json:"owner_confirmed"`
 	} `json:"seats"`
 	Withdrawals []struct {
 		OpenerIDs []string `json:"opener_ids"`
@@ -246,98 +248,6 @@ func TestSessionRemoveWithdrawsRequestsOlderThanDefaultWindow(t *testing.T) {
 	}
 }
 
-func TestSessionRemoveReleasedReaderClosesCurrentAndOldRequests(t *testing.T) {
-	releasedAMQ := buildReleasedSessionRemoveAMQ(t)
-	for _, tc := range []struct {
-		name string
-		old  bool
-	}{
-		{name: "current request"},
-		{name: "request older than default window", old: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			agents := []string{"alpha"}
-			if !tc.old {
-				agents = append(agents, "beta")
-			}
-			fixture := newSessionRemoveTestFixture(t, "demo", agents...)
-			fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
-			var openerIDs []string
-			if tc.old {
-				created := time.Now().UTC().Add(-30 * 24 * time.Hour)
-				id, err := format.NewMessageID(created)
-				if err != nil {
-					t.Fatal(err)
-				}
-				openerIDs = []string{id}
-				writeSettleTestOpener(t, fixture.root, testOpener{
-					id: id, from: "alpha", to: "user", kind: format.KindQuestion,
-					subject: "Old decision", created: created.Format(time.RFC3339Nano),
-				}, "p2p/alpha__user")
-			} else {
-				question := runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "user",
-					"--kind", "question", "--thread", "p2p/alpha__user", "--subject", "Owner decision", "--body", "Choose", "--json")
-				openerIDs = []string{question["id"].(string)}
-				fixture.publishExitedSeat(t, "beta", launch.CodexProvider)
-				todo := runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "beta",
-					"--kind", "todo", "--thread", "p2p/alpha__beta", "--subject", "Peer work", "--body", "Work", "--json")
-				openerIDs = append(openerIDs, todo["id"].(string))
-				if _, err := captureEnvStdout(t, func() error {
-					return runDrain([]string{"--root", fixture.root, "--me", "beta", "--json"})
-				}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
-			if err != nil {
-				t.Fatalf("session remove: %v (%s)", err, out)
-			}
-			archive := decodeSessionRemoveResult(t, out).ArchivePath
-			command := exec.Command(releasedAMQ, "thread", "open", "--root", archive, "--me", "user", "--max-age", "0", "--json")
-			command.Env = append(os.Environ(), "AMQ_NO_UPDATE_CHECK=1")
-			raw, err := command.CombinedOutput()
-			if err != nil {
-				t.Fatalf("released thread open: %v (%s)", err, raw)
-			}
-			var opened threadOpenResult
-			if err := json.Unmarshal(raw, &opened); err != nil {
-				t.Fatalf("released thread open JSON: %v (%s)", err, raw)
-			}
-			if len(opened.Obligations) != 0 || len(opened.Coverage.Skipped) != 0 || len(opened.Coverage.UnresolvedLineage) != 0 || len(opened.Coverage.Ambiguous) != 0 {
-				t.Fatalf("released reader did not cleanly close the archive: %+v", opened)
-			}
-			closed := map[string]bool{}
-			for _, outcome := range opened.Coverage.ActionOutcomes {
-				closed[outcome.OpenerID] = outcome.State == "closed"
-			}
-			for _, id := range openerIDs {
-				if !closed[id] {
-					t.Fatalf("released reader has no closed outcome for %s: %+v", id, opened.Coverage.ActionOutcomes)
-				}
-			}
-		})
-	}
-}
-
-func buildReleasedSessionRemoveAMQ(t *testing.T) string {
-	t.Helper()
-	repo, err := cliTestRepoRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	source := filepath.Join(t.TempDir(), "v0.290.0")
-	if err := os.Mkdir(source, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	command := exec.Command("bash", "-o", "pipefail", "-c", `git -C "$1" archive v0.290.0 | tar -x -C "$2"`, "bash", repo, source)
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("check out released reader: %v (%s)", err, output)
-	}
-	binary := filepath.Join(t.TempDir(), "amq-v0.290.0")
-	buildTestAMQ(t, source, binary)
-	return binary
-}
-
 func TestSessionRemoveSeatEvidenceStates(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -374,7 +284,7 @@ func TestSessionRemoveSeatEvidenceStates(t *testing.T) {
 			t.Fatalf("exited seat with stale running presence: %v (%s)", err, out)
 		}
 		result := decodeSessionRemoveResult(t, out)
-		if result.Outcome != "removed" || len(result.Seats) != 1 || result.Seats[0].State != "already_exited" {
+		if result.Outcome != "removed" || len(result.Seats) != 1 || result.Seats[0].State != "exited" {
 			t.Fatalf("exited seat with stale running presence = %+v", result)
 		}
 	})
@@ -388,12 +298,12 @@ func TestSessionRemoveSeatEvidenceStates(t *testing.T) {
 		if err := presence.Write(fixture.root, activity); err != nil {
 			t.Fatal(err)
 		}
-		out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
+		out, err := callSessionRemove("--root", fixture.base, "--confirm-exited", "alpha", "--json", "demo")
 		if err != nil {
 			t.Fatalf("old running presence: %v (%s)", err, out)
 		}
 		result := decodeSessionRemoveResult(t, out)
-		if result.Outcome != "removed" || len(result.Seats) != 1 || result.Seats[0].State != "no_record" {
+		if result.Outcome != "removed" || len(result.Seats) != 1 || result.Seats[0].State != "unknown" {
 			t.Fatalf("old running presence = %+v", result)
 		}
 	})
@@ -414,7 +324,7 @@ func TestSessionRemoveSeatEvidenceStates(t *testing.T) {
 			t.Fatal(err)
 		}
 		out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
-		if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "not verified") {
+		if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "unverified") {
 			t.Fatalf("unverified process refusal = %v (%s)", err, out)
 		}
 		assertSessionRemoveRefusalUnchanged(t, fixture)
@@ -426,22 +336,109 @@ func TestSessionRemoveSeatEvidenceStates(t *testing.T) {
 			t.Fatalf("never-started seat: %v (%s)", err, out)
 		}
 		result := decodeSessionRemoveResult(t, out)
-		if result.Outcome != "removed" || len(result.Seats) != 1 || result.Seats[0].State != "no_record" {
+		if result.Outcome != "removed" || len(result.Seats) != 1 || result.Seats[0].State != "never_started" {
 			t.Fatalf("never-started result = %+v", result)
 		}
 	})
-	t.Run("hand exited pi seat has no record", func(t *testing.T) {
+}
+
+func TestSessionRemoveSeatStates(t *testing.T) {
+	t.Run("never started", func(t *testing.T) {
 		fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
-		fixture.publishSeatIdentity(t, "alpha", "pi")
-		out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
+		out, err := callSessionRemove("demo", "--root", fixture.base, "--dry-run", "--json")
 		if err != nil {
-			t.Fatalf("hand-exited Pi seat: %v (%s)", err, out)
+			t.Fatalf("never-started dry run: %v (%s)", err, out)
 		}
 		result := decodeSessionRemoveResult(t, out)
-		if result.Outcome != "removed" || len(result.Seats) != 1 || result.Seats[0].State != "no_record" {
-			t.Fatalf("hand-exited Pi result = %+v", result)
+		if len(result.Seats) != 1 || result.Seats[0].State != "never_started" {
+			t.Fatalf("never-started seat = %+v", result.Seats)
 		}
 	})
+	t.Run("exited", func(t *testing.T) {
+		fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+		fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+		out, err := callSessionRemove("demo", "--root", fixture.base, "--dry-run", "--json")
+		if err != nil {
+			t.Fatalf("exited dry run: %v (%s)", err, out)
+		}
+		result := decodeSessionRemoveResult(t, out)
+		if len(result.Seats) != 1 || result.Seats[0].State != "exited" {
+			t.Fatalf("exited seat = %+v", result.Seats)
+		}
+	})
+	t.Run("live", func(t *testing.T) {
+		fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+		holder, exit := startCloseStopSeat(t)
+		defer exit()
+		start, err := launch.ProcessStartUnix(holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rootID, baseID := treeIdentityTokens(fixture.root, fixture.base)
+		if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
+			Harness: launch.ClaudeProvider, Holder: holder, StartUnix: start,
+			Root: fixture.root, BaseRoot: fixture.base, Session: "demo", Me: "alpha", RootID: rootID, BaseRootID: baseID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		out, err := callSessionRemove("demo", "--root", fixture.base, "--dry-run", "--json")
+		result := decodeSessionRemoveResult(t, out)
+		if GetExitCode(err) != ExitActionRequired || len(result.Seats) != 1 || result.Seats[0].State != "live" {
+			t.Fatalf("live seat = %+v, err %v", result.Seats, err)
+		}
+	})
+	t.Run("unknown old presence", func(t *testing.T) {
+		fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+		activity, err := presence.SetHookActivity(fixture.root, "alpha", "running", "session", nil, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		activity.HookActivity.ObservedAt = time.Now().UTC().Add(-24 * time.Hour).Format(time.RFC3339Nano)
+		if err := presence.Write(fixture.root, activity); err != nil {
+			t.Fatal(err)
+		}
+		out, err := callSessionRemove("demo", "--root", fixture.base, "--dry-run", "--json")
+		result := decodeSessionRemoveResult(t, out)
+		if err != nil || len(result.Seats) != 1 || result.Seats[0].State != "unknown" || !result.Seats[0].NeedConfirmation {
+			t.Fatalf("unknown seat = %+v, err %v", result.Seats, err)
+		}
+	})
+}
+
+func TestSessionRemoveConfirmExited(t *testing.T) {
+	fixture := newSessionRemoveTestFixture(t, "demo", "alpha", "beta")
+	for _, handle := range []string{"alpha", "beta"} {
+		activity, err := presence.SetHookActivity(fixture.root, handle, "running", "session", nil, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		activity.HookActivity.ObservedAt = time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)
+		if err := presence.Write(fixture.root, activity); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := callSessionRemove("demo", "--root", fixture.base, "--json")
+	if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "amq session remove demo --confirm-exited alpha,beta") {
+		t.Fatalf("unconfirmed refusal = %v (%s)", err, out)
+	}
+	out, err = callSessionRemove("demo", "--root", fixture.base, "--confirm-exited", "alpha,beta", "--dry-run", "--json")
+	if err != nil {
+		t.Fatalf("confirmed dry run: %v (%s)", err, out)
+	}
+	result := decodeSessionRemoveResult(t, out)
+	for _, seat := range result.Seats {
+		if seat.State != "unknown" || !seat.OwnerConfirmed || seat.NeedConfirmation {
+			t.Fatalf("confirmed seat = %+v", seat)
+		}
+	}
+	out, err = callSessionRemove("demo", "--root", fixture.base, "--confirm-exited", "alpha,beta", "--json")
+	if err != nil {
+		t.Fatalf("confirmed removal: %v (%s)", err, out)
+	}
+	result = decodeSessionRemoveResult(t, out)
+	if result.Outcome != "removed" {
+		t.Fatalf("confirmed removal outcome = %+v", result)
+	}
 }
 
 func TestSessionRemoveReportsDeliveryDuringArchive(t *testing.T) {
@@ -623,62 +620,19 @@ func TestSessionRemoveRetriesAfterArchiveFailure(t *testing.T) {
 	}
 }
 
-func TestSessionRemoveStopsIdlePi(t *testing.T) {
-	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
-	fixture.publishSeatIdentity(t, "alpha", "pi")
-	holder, exit := startCloseStopSeat(t)
-	sessionID, err := getWakeProcessSID(holder.PID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	owner := wakeOwner{PID: holder.PID, ProcessStart: holder.ProcessStart, BootID: holder.BootID, SessionID: sessionID}
-	writeOwnerBoundWakeForTest(t, fixture.root, "alpha", "0123456789abcdef0123456789abcdef", owner, 61616)
-	writePiBridgeLiveness(t, fixture.root, "alpha", holder.PID)
-	asked := 0
-	stubStopPiSeat(t, func(string) string {
-		asked++
-		exit()
-		return ""
-	})
-
-	out, err := callSessionRemove("--root", fixture.base, "--dry-run", "--json", "demo")
-	if err != nil {
-		t.Fatalf("pi dry-run: %v (%s)", err, out)
-	}
-	preview := decodeSessionRemoveResult(t, out)
-	if preview.Seats[0].State != "would_stop" || asked != 0 {
-		t.Fatalf("pi preview = %+v, asked=%d", preview, asked)
-	}
-	out, err = callSessionRemove("--root", fixture.base, "--json", "demo")
-	if err != nil {
-		t.Fatalf("pi stop: %v (%s)", err, out)
-	}
-	result := decodeSessionRemoveResult(t, out)
-	if result.Outcome != "removed" || result.Seats[0].State != "stopped" || result.Seats[0].WakeState != "recovered" || asked != 1 {
-		t.Fatalf("pi result = %+v, asked=%d", result, asked)
-	}
-}
-
 func TestSessionRemoveReportsDeclarationFailureAfterArchive(t *testing.T) {
 	fixture := newSessionRemoveTestFixture(t, "demo", "alpha", "beta")
 	fixture.declareTeam(t)
-	fixture.publishSeatIdentity(t, "alpha", "pi")
-	holder, exit := startCloseStopSeat(t)
-	sessionID, err := getWakeProcessSID(holder.PID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	owner := wakeOwner{PID: holder.PID, ProcessStart: holder.ProcessStart, BootID: holder.BootID, SessionID: sessionID}
-	writeOwnerBoundWakeForTest(t, fixture.root, "alpha", "0123456789abcdef0123456789abcdef", owner, 61616)
-	writePiBridgeLiveness(t, fixture.root, "alpha", holder.PID)
-	stubStopPiSeat(t, func(string) string {
-		exit()
+	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+	fixture.publishExitedSeat(t, "beta", launch.CodexProvider)
+	previous := afterSessionRemoveRename
+	afterSessionRemoveRename = func() {
 		path := filepath.Join(fixture.base, "extensions", "amq-team", "teams", "demo.json")
 		if err := os.WriteFile(path, []byte("{\n"), 0o600); err != nil {
 			t.Errorf("damage declaration after preflight: %v", err)
 		}
-		return ""
-	})
+	}
+	t.Cleanup(func() { afterSessionRemoveRename = previous })
 	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
 	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "team_record_close_failed") || !strings.Contains(out, "amq team close demo") {
 		t.Fatalf("declaration failure = %v (%s)", err, out)
@@ -695,48 +649,107 @@ func TestSessionRemoveReportsDeclarationFailureAfterArchive(t *testing.T) {
 	}
 }
 
-func TestSessionRemovePartialPiStopRetry(t *testing.T) {
-	fixture := newSessionRemoveTestFixture(t, "demo", "alpha", "beta")
-	holders := map[string]launch.HolderIdentity{}
-	exits := map[string]func(){}
-	for _, handle := range []string{"alpha", "beta"} {
-		fixture.publishSeatIdentity(t, handle, "pi")
-		holder, exit := startCloseStopSeat(t)
-		holders[handle], exits[handle] = holder, exit
-		sessionID, err := getWakeProcessSID(holder.PID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		owner := wakeOwner{PID: holder.PID, ProcessStart: holder.ProcessStart, BootID: holder.BootID, SessionID: sessionID}
-		writeOwnerBoundWakeForTest(t, fixture.root, handle, "0123456789abcdef0123456789abcdef", owner, 61616)
-		writePiBridgeLiveness(t, fixture.root, handle, holder.PID)
+func TestSessionRemoveRechecksOwnerConfirmation(t *testing.T) {
+	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+	fixture.publishSeatIdentity(t, "alpha", "pi")
+	activity, err := presence.SetHookActivity(fixture.root, "alpha", "running", "session", nil, true)
+	if err != nil {
+		t.Fatal(err)
 	}
-	busy := true
-	stubStopPiSeat(t, func(handle string) string {
-		if handle == "beta" && busy {
-			return "seat_busy_in_turn"
+	activity.HookActivity.ObservedAt = time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)
+	if err := presence.Write(fixture.root, activity); err != nil {
+		t.Fatal(err)
+	}
+	previous := beforeSessionRemoveRecheck
+	beforeSessionRemoveRecheck = func() {
+		if _, err := presence.SetHookActivity(fixture.root, "alpha", "running", "session", nil, true); err != nil {
+			t.Error(err)
 		}
-		exits[handle]()
-		return ""
-	})
+	}
+	t.Cleanup(func() { beforeSessionRemoveRecheck = previous })
+	out, err := callSessionRemove("--root", fixture.base, "--confirm-exited", "alpha", "--json", "demo")
+	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "seat_live") || !strings.Contains(out, "presence") {
+		t.Fatalf("fresh live evidence = %v (%s)", err, out)
+	}
+	assertSessionRemoveRefusalUnchanged(t, fixture)
+}
+
+func TestSessionRemovePiWithoutWakeRefuses(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		evidence string
+		live     bool
+	}{
+		{name: "live bridge", evidence: "pi_bridge_live", live: true},
+		{name: "live process not ready bridge", evidence: "pi_bridge_not_ready"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+			holder, exit := startCloseStopSeat(t)
+			defer exit()
+			if tc.live {
+				writePiBridgeLivenessFile(t, fixture.root, "alpha", holder.PID, "4e357c5d-876b-453b-b521-cce00a49c6ad", 11, true, time.Now().Add(time.Hour))
+			} else {
+				writePiBridgeLiveness(t, fixture.root, "alpha", holder.PID)
+			}
+			out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
+			if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, tc.evidence) {
+				t.Fatalf("Pi refusal = %v (%s)", err, out)
+			}
+			assertSessionRemoveRefusalUnchanged(t, fixture)
+		})
+	}
+}
+
+func TestSessionRemoveJoinedHarnessRefuses(t *testing.T) {
+	for _, harness := range []string{launch.ClaudeProvider, launch.CodexProvider} {
+		t.Run(harness, func(t *testing.T) {
+			fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+			rootID, baseID := treeIdentityTokens(fixture.root, fixture.base)
+			home, err := os.UserHomeDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if harness == launch.ClaudeProvider {
+				session := "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+				identity := harnessidentity.Identity{Root: fixture.root, BaseRoot: fixture.base, Session: "demo", Me: "alpha", RootID: rootID, BaseRootID: baseID}
+				if _, err := harnessidentity.ClaudeBind(harnessidentity.ClaudeRecord{ClaudeSession: session, ConfigDir: filepath.Join(home, ".claude"), Identity: identity}, func(harnessidentity.ClaudeRecord) bool { return true }); err != nil {
+					t.Fatal(err)
+				}
+				claudeSessionRecord(t, os.Getpid(), session)
+			} else {
+				record := harnessidentity.CodexRecord{Thread: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", CodexHome: filepath.Join(home, ".codex"), Root: fixture.root, BaseRoot: fixture.base, Session: "demo", Me: "alpha", RootID: rootID, BaseRootID: baseID}
+				if _, err := harnessidentity.CodexBind(record, func(harnessidentity.CodexRecord) bool { return true }); err != nil {
+					t.Fatal(err)
+				}
+				holdCodexThread(t, record.CodexHome, record.Thread)
+			}
+			out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
+			if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, harness+"_join") {
+				t.Fatalf("joined refusal = %v (%s)", err, out)
+			}
+			assertSessionRemoveRefusalUnchanged(t, fixture)
+		})
+	}
+}
+
+func TestSessionRemoveStaleResumeOwnerLockIsExited(t *testing.T) {
+	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+	holder, exit := startCloseStopSeat(t)
+	sessionID, err := getWakeProcessSID(holder.PID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := wakeOwner{PID: holder.PID, ProcessStart: holder.ProcessStart, BootID: holder.BootID, SessionID: sessionID}
+	writeOwnerBoundWakeForTest(t, fixture.root, "alpha", "0123456789abcdef0123456789abcdef", owner, 61616)
+	exit()
 	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
-	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "seat_busy_in_turn") {
-		t.Fatalf("partial stop = %v (%s)", err, out)
+	if err != nil {
+		t.Fatalf("stale resume owner: %v (%s)", err, out)
 	}
 	result := decodeSessionRemoveResult(t, out)
-	if result.Seats[0].State != "stopped" || result.Seats[1].State != "still_running" {
-		t.Fatalf("partial states = %+v", result.Seats)
-	}
-	if _, err := os.Stat(fixture.root); err != nil {
-		t.Fatalf("partial stop archived root: %v", err)
-	}
-	busy = false
-	out, err = callSessionRemove("--root", fixture.base, "--json", "demo")
-	if err != nil {
-		t.Fatalf("retry partial stop: %v (%s)", err, out)
-	}
-	if result := decodeSessionRemoveResult(t, out); result.Outcome != "removed" {
-		t.Fatalf("retry result = %+v", result)
+	if result.Seats[0].State != "exited" || result.Seats[0].Evidence != "wake_process" {
+		t.Fatalf("stale resume owner result = %+v", result.Seats)
 	}
 }
 
@@ -768,7 +781,7 @@ func TestSessionRemoveRealProcessRefusalThenRetry(t *testing.T) {
 	_ = root.Close()
 
 	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
-	want := "Seat alpha (claude) is still running. Exit it in its terminal, then run amq session remove demo again."
+	want := "Seat alpha is live (exec_record). Exit it in its terminal, then run amq session remove demo again."
 	if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), want) || !strings.Contains(out, want) {
 		t.Fatalf("live refusal = %v (%s), want %q", err, out, want)
 	}
@@ -782,7 +795,7 @@ func TestSessionRemoveRealProcessRefusalThenRetry(t *testing.T) {
 		t.Fatalf("retry after process exit: %v (%s)", err, out)
 	}
 	result := decodeSessionRemoveResult(t, out)
-	if result.Outcome != "removed" || len(result.Seats) != 1 || result.Seats[0].State != "already_exited" {
+	if result.Outcome != "removed" || len(result.Seats) != 1 || result.Seats[0].State != "exited" {
 		t.Fatalf("retry result = %+v", result)
 	}
 }
@@ -819,6 +832,7 @@ func TestSessionRemoveArchiveSyncFailureNamesTeamClose(t *testing.T) {
 func TestSessionRemoveReportsPublishedAndFailedWithdrawals(t *testing.T) {
 	fixture := newSessionRemoveTestFixture(t, "demo", "alpha", "beta")
 	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+	fixture.publishExitedSeat(t, "beta", launch.CodexProvider)
 	runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "beta", "--kind", "todo", "--body", "peer", "--json")
 	question := runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "user", "--kind", "question", "--body", "owner", "--json")
 	if _, err := captureEnvStdout(t, func() error {
@@ -872,7 +886,7 @@ func TestSessionRemoveNamesSeatForTicketlessLiveProcess(t *testing.T) {
 	}
 	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
 	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
-	want := "Seat alpha is still running but has no matching launch execution ticket. Exit it in its terminal, then run amq session remove demo again."
+	want := "Seat alpha is live (exec_record). Exit it in its terminal, then run amq session remove demo again."
 	if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), want) || !strings.Contains(out, want) {
 		t.Fatalf("ticketless live refusal = %v (%s)", err, out)
 	}

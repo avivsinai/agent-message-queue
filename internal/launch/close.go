@@ -30,23 +30,14 @@ type StopSeatPlan interface {
 	Apply(ctx context.Context, targets []LayoutCloseTarget, checkState func() error) (handle, reason string, err error)
 }
 
-// SeatStopRuntime is a verified coop seat process that has no launch ticket.
-// The stop planner still rechecks its holder and native stop preconditions.
-type SeatStopRuntime struct {
-	Provider string
-	Holder   HolderIdentity
-}
-
 // StopSeatsRequest passes the verified binding and ordered targets to the
 // supervisor integration for read-only --stop preflight planning.
 type StopSeatsRequest struct {
 	Root    *fsq.DeliveryRoot
 	Binding BindingRecord
 	Targets []LayoutCloseTarget
-	// Runtimes supplies coop holders when there is no managed execution ticket.
-	Runtimes map[string]SeatStopRuntime
-	DryRun   bool
-	Wait     time.Duration
+	DryRun  bool
+	Wait    time.Duration
 	// ModelOnlyReplacement requires a bridge-owned wake so no external
 	// injector can write to the provider while native shutdown is in flight.
 	ModelOnlyReplacement bool
