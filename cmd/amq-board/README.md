@@ -1460,7 +1460,10 @@ The board never edits the template.
   every dark seat, so a simultaneous drop reads as a fleet event, not seat
   churn. Sessions never aggregate together. A quiet seat with recent
   evidence, a live wake, a parked doorbell, a fresh start, or an idle seat
-  with no work and no mail raises nothing. A seat already carrying a silence
+  with no work and no mail raises nothing. But a managed seat launched with a
+  wake that runs without one, also one restarted on purpose with
+  `coop exec --no-wake`, raises `seat_wake_dead` at once, because doctor
+  reports its doorbell as `no_wake`. A seat already carrying a silence
   or stall problem keeps that single notice with the wake-check remedy
   appended: silence guidance alone never says the seat cannot drain until
   its wake is restored. Model-error, limit and dialog seats keep their own
