@@ -18,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
@@ -789,6 +790,44 @@ func TestSessionRemoveRechecksOwnerConfirmation(t *testing.T) {
 		t.Fatalf("fresh live evidence = %v (%s)", err, out)
 	}
 	assertSessionRemoveRefusalUnchanged(t, fixture)
+}
+
+func TestSendIntoSessionMovedToArchiveReportsArchive(t *testing.T) {
+	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+	other := filepath.Join(fixture.base, "other")
+	if _, err := provisionCoopSession(fixture.base, "other", []string{"bob"}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	configureSendTestRoot(t, other, "bob")
+	archive := filepath.Join(fixture.base, "meta", "session-archive", "demo", "20261225T000000.000000000Z")
+	if err := os.MkdirAll(filepath.Dir(archive), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The session moves into its archive right after the message is published
+	// into its inbox, as a concurrent amq session remove can do.
+	inbox := filepath.Join("demo", "agents", "alpha", "inbox", "new")
+	moved := false
+	restore := fsq.SetPackageSyncDirFaultForTest(func(dir string) error {
+		if entries, _ := os.ReadDir(dir); !moved && strings.HasSuffix(dir, inbox) && len(entries) != 0 {
+			moved = true
+			return os.Rename(fixture.root, archive)
+		}
+		return nil
+	})
+	defer restore()
+	_, err := captureEnvStdout(t, func() error {
+		return runSend([]string{"--root", fixture.base, "--from-session", "other", "--me", "bob", "--session", "demo", "--to", "alpha", "--kind", "question", "--follow-up", "1h", "--body", "late", "--json"})
+	})
+	var archived *instruction.DeliveredToArchiveError
+	if !errors.As(err, &archived) || GetExitCode(err) != ExitActionRequired || !strings.HasSuffix(archived.ArchivePath, filepath.Join("session-archive", "demo", filepath.Base(archive))) {
+		t.Fatalf("send into archived session = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(archive, "agents", "alpha", "inbox", "new", archived.MessageID+".md")); err != nil {
+		t.Fatalf("message is not in the archive: %v", err)
+	}
+	if entries, err := os.ReadDir(fsq.AgentFollowUps(other, "bob")); len(entries) != 0 {
+		t.Fatalf("follow-up armed for a message in the archive: %d, %v", len(entries), err)
+	}
 }
 
 func TestSessionRemovePiWithoutWakeRefuses(t *testing.T) {
