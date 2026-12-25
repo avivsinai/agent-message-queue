@@ -119,6 +119,11 @@ func TestInboxQuestionCapsLongBodyWithTerminalFallback(t *testing.T) {
 					t.Errorf("long %s page lacks %q", tc.kind, want)
 				}
 			}
+			// Review finding: the note that the text is cut sat inside the
+			// closed fold, so it did not show next to Approve.
+			if !strings.Contains(page.String(), `</p></details><p class="note">Message is longer than the board shows.`) {
+				t.Errorf("long %s page puts the cut note inside the fold", tc.kind)
+			}
 		})
 	}
 }
