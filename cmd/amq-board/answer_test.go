@@ -775,6 +775,25 @@ func TestOwnerAnswerAllowsOwnerActor(t *testing.T) {
 	}
 }
 
+// A board.json the last release accepted may name the removed Work and New
+// team pages. It still loads with no warning, so a page answer goes out.
+func TestOwnerAnswerAcceptsBoardConfigFromTheLastRelease(t *testing.T) {
+	t.Parallel()
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	dir := filepath.Join(f.model.Dir, ".amq")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"pages":["newteam","inbox","flow","projects"],"landing_view":"flow"}`
+	if err := os.WriteFile(filepath.Join(dir, board.ConfigFile), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := f.serve(f.request(`{"action":"answer","item":"$ITEM","option":"Later"}`))
+	if w.Code != http.StatusOK || len(f.answers(t)) != 1 {
+		t.Fatalf("answer with a last-release board.json: HTTP %d: %s", w.Code, w.Body.String())
+	}
+}
+
 // A browser answer is delivered through the original reply route, including
 // a free answer outside the options the asker offered.
 func TestOwnerAnswerDeliversInTheOriginalThreadOption(t *testing.T) {
