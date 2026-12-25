@@ -18,8 +18,9 @@ import (
 )
 
 // StationState is a seat's state on the Floor. The board cannot see a
-// process, so no state says a worker runs or has stopped: each one names the
-// evidence it rests on, and missing evidence is Unknown.
+// process, so no state says a worker runs, and only Off says one has stopped,
+// when doctor proves that the process of a managed seat has ended. Each state
+// names the evidence it rests on, and missing evidence is Unknown.
 type StationState string
 
 const (
