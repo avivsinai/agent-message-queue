@@ -204,7 +204,7 @@ func runSessionRemoveOperation(result *sessionRemoveResult, common *commonFlags,
 	})
 }
 
-func runSessionRemoveAtBase(result *sessionRemoveResult, baseRoot *fsq.DeliveryRoot, base, name, confirmExited string) error {
+func runSessionRemoveAtBase(result *sessionRemoveResult, baseRoot *fsq.DeliveryRoot, base, name, confirmExited string) (err error) {
 	child, err := baseRoot.OpenDirectChild(name)
 	if errors.Is(err, os.ErrNotExist) {
 		return recoverSessionRemove(result, baseRoot, base, name)
@@ -248,6 +248,12 @@ func runSessionRemoveAtBase(result *sessionRemoveResult, baseRoot *fsq.DeliveryR
 	if archiveParent != nil {
 		defer func() { _ = archiveParent.Close() }()
 	}
+	defer func() {
+		var refusal *sessionRemoveRefusal
+		if errors.As(err, &refusal) && !result.archived && slices.ContainsFunc(result.Withdrawals, func(w threadSettleEntryJSON) bool { return w.MessageID != "" }) {
+			refusal.remedy += " The published withdrawals stay; a retry does not publish them again."
+		}
+	}()
 	if err := withdrawSessionRemoveRequests(result, child.Base(), name, requestPlan, requestRoots); err != nil {
 		return err
 	}
@@ -553,7 +559,7 @@ func checkSessionRemoveSeatConfirmation(result *sessionRemoveResult, raw, name s
 		}
 		if confirmed[seat.Handle] {
 			if seat.State != "unknown" {
-				return seatErr(sessionRemoveRefuse(ExitActionRequired, "session_changed", "Seat %s is %s, not unknown; owner confirmation is no longer valid. Any published withdrawals stay. Retry amq session remove %s without it.", seat.Handle, seat.State, name), seat.Handle)
+				return seatErr(sessionRemoveRefuse(ExitActionRequired, "session_changed", "Seat %s is %s, not unknown; owner confirmation is no longer valid. Retry amq session remove %s without it.", seat.Handle, seat.State, name), seat.Handle)
 			}
 			seat.OwnerConfirmed = true
 		}

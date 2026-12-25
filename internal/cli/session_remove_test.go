@@ -804,28 +804,70 @@ func TestSessionRemoveReportsDeclarationFailureAfterArchive(t *testing.T) {
 }
 
 func TestSessionRemoveRechecksOwnerConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason, evidence string
+		change                 func(*testing.T, sessionRemoveTestFixture)
+	}{
+		{name: "seat live again", reason: "seat_live", evidence: "presence", change: func(t *testing.T, f sessionRemoveTestFixture) {
+			if _, err := presence.SetHookActivity(f.root, "alpha", "running", "session", nil, true); err != nil {
+				t.Error(err)
+			}
+		}},
+		{name: "seat exit proven", reason: "session_changed", evidence: "exited, not unknown", change: func(t *testing.T, f sessionRemoveTestFixture) {
+			f.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+			fixture.publishSeatIdentity(t, "alpha", "pi")
+			activity, err := presence.SetHookActivity(fixture.root, "alpha", "running", "session", nil, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			activity.HookActivity.ObservedAt = time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)
+			if err := presence.Write(fixture.root, activity); err != nil {
+				t.Fatal(err)
+			}
+			runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "user", "--kind", "question", "--body", "withdraw me", "--json")
+			previous := beforeSessionRemoveRecheck
+			beforeSessionRemoveRecheck = func() { tc.change(t, fixture) }
+			t.Cleanup(func() { beforeSessionRemoveRecheck = previous })
+			out, err := callSessionRemove("--root", fixture.base, "--confirm-exited", "alpha", "--json", "demo")
+			if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, tc.reason) || !strings.Contains(out, tc.evidence) {
+				t.Fatalf("recheck refusal = %v (%s)", err, out)
+			}
+			if result := decodeSessionRemoveResult(t, out); len(result.Withdrawals) != 1 || result.Withdrawals[0].MessageID == "" {
+				t.Fatalf("recheck refusal withdrawals = %+v", result.Withdrawals)
+			}
+			if !strings.Contains(err.Error(), "The published withdrawals stay; a retry does not publish them again.") {
+				t.Fatalf("recheck refusal does not say the withdrawals stay: %v", err)
+			}
+		})
+	}
+}
+
+func TestSessionRemoveRefusesSymlinkedArchiveParent(t *testing.T) {
 	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
-	fixture.publishSeatIdentity(t, "alpha", "pi")
-	activity, err := presence.SetHookActivity(fixture.root, "alpha", "running", "session", nil, true)
-	if err != nil {
+	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+	runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "user", "--kind", "question", "--body", "keep open", "--json")
+	elsewhere := t.TempDir()
+	if err := os.Symlink(elsewhere, filepath.Join(fixture.base, "meta", "session-archive")); err != nil {
 		t.Fatal(err)
 	}
-	activity.HookActivity.ObservedAt = time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)
-	if err := presence.Write(fixture.root, activity); err != nil {
-		t.Fatal(err)
-	}
-	previous := beforeSessionRemoveRecheck
-	beforeSessionRemoveRecheck = func() {
-		if _, err := presence.SetHookActivity(fixture.root, "alpha", "running", "session", nil, true); err != nil {
-			t.Error(err)
+	for _, dryRun := range []bool{true, false} {
+		args := []string{"--root", fixture.base, "--json", "demo"}
+		if dryRun {
+			args = append(args, "--dry-run")
 		}
+		out, err := callSessionRemove(args...)
+		if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "archive_parent_unavailable") || len(decodeSessionRemoveResult(t, out).Withdrawals) != 0 {
+			t.Fatalf("symlinked archive parent dry=%v = %v (%s)", dryRun, err, out)
+		}
+		assertSessionRemoveRefusalUnchanged(t, fixture)
 	}
-	t.Cleanup(func() { beforeSessionRemoveRecheck = previous })
-	out, err := callSessionRemove("--root", fixture.base, "--confirm-exited", "alpha", "--json", "demo")
-	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "seat_live") || !strings.Contains(out, "presence") {
-		t.Fatalf("fresh live evidence = %v (%s)", err, out)
+	if entries, err := os.ReadDir(elsewhere); err != nil || len(entries) != 0 {
+		t.Fatalf("symlink target changed: %d entries, %v", len(entries), err)
 	}
-	assertSessionRemoveRefusalUnchanged(t, fixture)
 }
 
 func TestSendIntoSessionMovedToArchiveReportsArchive(t *testing.T) {
