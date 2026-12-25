@@ -21,9 +21,8 @@ const (
 
 // AtomicTempName returns a private staging name for one write of filename. The
 // clock alone repeats when two writers start within its resolution, so the
-// name also holds the process id and a random part. Every writer that creates
-// its staging file exclusively takes the name from here, and
-// IsAtomicWriteTempName recognizes it.
+// name also holds the process id and a random part. IsAtomicWriteTempName
+// recognizes the name.
 func AtomicTempName(filename string) (string, error) {
 	var b [atomicTempRandomBytes]byte
 	if _, err := readRandom(b[:]); err != nil {
