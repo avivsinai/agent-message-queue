@@ -452,6 +452,9 @@ func TestTeamsCountsQuestionsFromTeamSeatsWithNoRole(t *testing.T) {
 	if !strings.Contains(agent, `<span class="org-ask">subject alpha-question</span>`) || !strings.Contains(agent, `<span class="org-chip s-waits"><span class="org-dot" aria-hidden="true"></span>waits for you`) {
 		t.Errorf("alpha's Agents list does not show that alpha-helper waits for you: %s", agent)
 	}
+	if title := sourceBlock(t, team, `<div class="team-title"><h1 id="heading-`+teamSessionID("alpha")+`">`, "</div>"); !strings.Contains(title, `<span class="org-chip s-waits"><span class="org-dot" aria-hidden="true"></span>waits for you</span>`) {
+		t.Errorf("alpha's title does not say the team waits for you: %s", title)
+	}
 	// The JSON and the text read the model, which keeps the asks out.
 	for _, session := range m.TeamPage.Sessions {
 		for _, face := range session.Agents {
