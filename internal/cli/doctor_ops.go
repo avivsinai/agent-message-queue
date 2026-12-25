@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/keepalive/registry"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/notificationattempt"
@@ -320,6 +321,7 @@ func runOpsChecksWithDeliveryRoot(
 	// Agent rows: every declared handle (with or without a mailbox) and every
 	// mailbox of this root, so an unrostered agent's backlog is reported.
 	scope := inventoryDeliveryRoot(root, opsDeclarationBase(root, explicitBaseRoot...))
+	scan := new(harnessidentity.ExecCurrentScan)
 	for _, row := range opsAgentRows(root, scope) {
 		handle := row.Handle
 		if hint, ok := codexStartupHoldHint(root, handle); ok {
@@ -330,7 +332,7 @@ func runOpsChecksWithDeliveryRoot(
 		} else if reason != "" {
 			result.Hints = append(result.Hints, opsHint{Code: "codex_terminal_approvals", Status: "warn", Message: fmt.Sprintf("%s: Buzz approvals: terminal only: %s", handle, reason)})
 		}
-		agent, hint := readOpsAgentFacts(root, deliveryRoot, row, now)
+		agent, hint := readOpsAgentFacts(root, deliveryRoot, row, now, scan)
 		if agent.Doorbell != nil && agent.Doorbell.State == doorbellNoWake {
 			remedy := managedDoorbellRemedyFor(handle)
 			result.Hints = append(result.Hints, opsHint{
@@ -418,7 +420,7 @@ func runOpsChecksWithDeliveryRoot(
 // readOpsAgentFacts reads the activity, mailbox, wake and managed-seat
 // doorbell facts shared by full diagnostics and the project-wide read-only
 // facts view. A nil deliveryRoot reports no doorbell.
-func readOpsAgentFacts(root string, deliveryRoot *fsq.DeliveryRoot, row inventoryAgent, now time.Time) (opsAgent, *opsHint) {
+func readOpsAgentFacts(root string, deliveryRoot *fsq.DeliveryRoot, row inventoryAgent, now time.Time, scan *harnessidentity.ExecCurrentScan) (opsAgent, *opsHint) {
 	handle := row.Handle
 	agent := opsAgent{Handle: handle, agentRegistrationJSON: row.Registration.JSON()}
 	var hint *opsHint
@@ -489,7 +491,7 @@ func readOpsAgentFacts(root string, deliveryRoot *fsq.DeliveryRoot, row inventor
 		}
 	}
 	agent.Dialog = opsAgentDialogFor(&agent, root, handle, now)
-	agent.Doorbell = inspectManagedSeatDoorbell(deliveryRoot, handle)
+	agent.Doorbell = inspectManagedSeatDoorbell(deliveryRoot, handle, scan)
 	// Round to reasonable precision
 	agent.OldestUnreadAgeSeconds = math.Round(agent.OldestUnreadAgeSeconds)
 	agent.OldestEligibleUnreadAgeSeconds = math.Round(agent.OldestEligibleUnreadAgeSeconds)

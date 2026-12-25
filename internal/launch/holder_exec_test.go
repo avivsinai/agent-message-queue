@@ -58,7 +58,7 @@ func TestInspectManagedSeatExecHolderKeepsUnverifiedCoopProcessUnknown(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, observation := InspectManagedSeatExecHolder(ticket, root)
+	_, observation := InspectManagedSeatExecHolder(ticket, root, nil)
 	if observation.State != ManagedExecUnknown {
 		t.Fatalf("observation = %+v, want unknown for a live but unverified coop process", observation)
 	}

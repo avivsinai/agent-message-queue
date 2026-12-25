@@ -15,6 +15,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
 	"github.com/avivsinai/agent-message-queue/internal/semver"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
@@ -209,6 +210,7 @@ func runDoctor(args []string) error {
 		mailboxes, repair, check := inspectDoctorMailboxes(root, baseRoot, *fixMailboxesFlag, *ignoreSessionPinFlag)
 		result.Mailboxes = mailboxes
 		decls := roster.For(root, opsDeclarationBase(root, baseRoot))
+		scan := new(harnessidentity.ExecCurrentScan)
 		for i := range result.Mailboxes {
 			mailbox := &result.Mailboxes[i]
 			if reason := heldHookUncertainty(root, mailbox.Handle); reason != "" {
@@ -223,7 +225,7 @@ func runDoctor(args []string) error {
 				}
 			}
 			if doctorDeliveryRoot != nil {
-				if doorbell := inspectManagedSeatDoorbell(doctorDeliveryRoot, mailbox.Handle); doorbell != nil && doorbell.State == doorbellNoWake {
+				if doorbell := inspectManagedSeatDoorbell(doctorDeliveryRoot, mailbox.Handle, scan); doorbell != nil && doorbell.State == doorbellNoWake {
 					result.Checks = append(result.Checks, doctorCheck{
 						Name:    "Doorbell",
 						Status:  "warn",

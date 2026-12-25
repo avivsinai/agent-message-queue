@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -179,11 +180,34 @@ func ExecListCurrentFor(roots []ExecCurrentRoot) ([]ExecEntry, error) {
 	return execListCurrent(dir, markers, func(record ExecRecord) bool { return execMatchesCurrentRoot(record, roots) })
 }
 
-// ExecListCurrentSameTree reads every current marker and returns the current
-// records of handle whose root has the directory identity rootID under any
-// spelling. An unreadable marker or record is an error, as in
-// ExecListCurrentFor, because it can belong to handle.
-func ExecListCurrentSameTree(rootID, handle string) ([]ExecEntry, error) {
+// ExecCurrentScan is one read of every current marker and the records they
+// name, taken on first use. A caller that inspects many seats shares one
+// scan, so the store is read once. A nil scan reads the store on each call.
+type ExecCurrentScan struct {
+	once    sync.Once
+	entries []ExecEntry
+	err     error
+}
+
+// SameTree returns the current records of handle whose root has the
+// directory identity rootID under any spelling. An unreadable marker or
+// record is an error, as in ExecListCurrentFor, because it can belong to
+// handle.
+func (s *ExecCurrentScan) SameTree(rootID, handle string) ([]ExecEntry, error) {
+	if s == nil {
+		s = new(ExecCurrentScan)
+	}
+	s.once.Do(func() { s.entries, s.err = execListEveryCurrent() })
+	var entries []ExecEntry
+	for _, entry := range s.entries {
+		if entry.Record.Me == handle && fsq.SamePersistedTreeIdentity(entry.Record.RootID, rootID) {
+			entries = append(entries, entry)
+		}
+	}
+	return entries, s.err
+}
+
+func execListEveryCurrent() ([]ExecEntry, error) {
 	dir, err := openStoreDir(execLayout, false)
 	if err != nil || dir == "" {
 		return nil, err
@@ -201,9 +225,7 @@ func ExecListCurrentSameTree(rootID, handle string) ([]ExecEntry, error) {
 			markers = append(markers, key)
 		}
 	}
-	return execListCurrent(dir, markers, func(record ExecRecord) bool {
-		return record.Me == handle && fsq.SamePersistedTreeIdentity(record.RootID, rootID)
-	})
+	return execListCurrent(dir, markers, func(ExecRecord) bool { return true })
 }
 
 // execListCurrent reads the named current markers, then the records they
