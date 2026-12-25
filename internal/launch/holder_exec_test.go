@@ -141,6 +141,66 @@ func TestLiveSeatHolderSymlinkedSessionRoot(t *testing.T) {
 	}
 }
 
+// The records of one seat under two spellings of its root come back in
+// process-key order, so an unverified record can come before a live one. The
+// live one decides the seat in either order.
+func TestInspectCurrentExecEntriesLiveWinsInEitherOrder(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := filepath.Join(t.TempDir(), "collab")
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Fatal(err)
+	}
+	live, err := HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	startUnix, err := ProcessStartUnix(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A seat started in a container: another pid namespace and another pid.
+	unverified := HolderIdentity{PID: 42, ProcessStart: live.ProcessStart, BootID: live.BootID, PIDNamespace: "4026532301"}
+	for _, published := range []struct {
+		root   string
+		holder HolderIdentity
+	}{{root, unverified}, {alias, live}} {
+		rootID, err := fsq.StableTreeIdentity(published.root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
+			Schema: 1, Harness: "codex", Holder: published.holder, StartUnix: startUnix,
+			Root: published.root, BaseRoot: published.root, Me: "coder", RootID: rootID, BaseRootID: rootID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rootID, err := fsq.StableTreeIdentity(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := harnessidentity.ExecListCurrentSameTree(rootID, "coder")
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("same-tree records = %d, %v; want 2", len(entries), err)
+	}
+	alone := map[HolderIdentity]ManagedExecState{live: ManagedExecLive, unverified: ManagedExecUnknown}
+	for _, entry := range entries {
+		want, known := alone[entry.Record.Holder]
+		if _, observation := inspectCurrentExecEntries([]harnessidentity.ExecEntry{entry}); !known || observation.State != want {
+			t.Fatalf("record of %+v alone = %+v", entry.Record.Holder, observation)
+		}
+	}
+	for i, order := range [][]harnessidentity.ExecEntry{entries, {entries[1], entries[0]}} {
+		if holder, observation := inspectCurrentExecEntries(order); observation.State != ManagedExecLive || holder != live {
+			t.Fatalf("order %d: holder %+v, %+v; want live %+v", i, holder, observation, live)
+		}
+	}
+}
+
 func TestLiveSeatHolderTicketProcesses(t *testing.T) {
 	live, err := HolderOf(os.Getpid())
 	if err != nil {
