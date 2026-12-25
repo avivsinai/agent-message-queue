@@ -934,8 +934,9 @@ func doorbellFactsProjectForTest(t *testing.T) (project, base, root string) {
 	return project, base, root
 }
 
-// PR #2934 review: the facts view is the fast one, but each ended seat read
-// every current coop-exec marker again. One scan now serves every seat.
+// One doctor run reads the current coop-exec markers once, and every ended
+// seat it checks uses that scan. A marker that turns unreadable after the
+// scan changes only the next run.
 func TestManagedDoorbellsShareOneCoopExecScan(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	root := secureTempDirForTest(t)
