@@ -42,8 +42,8 @@
       {{template "team-list" $.Data}}
       <div class="org-legend" data-team-org-legend>
         <span class="legend-item running"><span class="legend-dot s-running" aria-hidden="true"></span>running</span><span class="legend-item idle"><span class="legend-dot s-idle" aria-hidden="true"></span>idle</span><span class="legend-item waits"><span class="legend-dot s-waits" aria-hidden="true"></span>waits for you</span><span class="legend-item look"><span class="legend-dot s-look" aria-hidden="true"></span>needs a look</span><span class="legend-item off"><span class="legend-dot s-off" aria-hidden="true"></span>off</span><span class="legend-item unknown"><span class="legend-dot s-unknown" aria-hidden="true"></span>no signal</span>
-        <span class="legend-item"><span class="legend-path" aria-hidden="true"></span>path to who waits for you</span>
-        {{if $chart.Consultants}}<span class="legend-item"><span class="legend-edge" aria-hidden="true"></span>consultant: works beside its team lead</span>{{end}}
+        <span class="legend-item legend-chart"><span class="legend-path" aria-hidden="true"></span>path to who waits for you</span>
+        {{if $chart.Consultants}}<span class="legend-item legend-chart"><span class="legend-edge" aria-hidden="true"></span>consultant: works beside its team lead</span>{{end}}
         <span class="legend-note">Running and idle are what each seat reports. Needs a look means stalled, at a limit or stopped on a model error. No signal means the board has no report from the seat.</span>
         <span class="org-hint" id="org-hint">Drag to move the chart. Pinch, or hold Control and scroll, to zoom. With the chart focused: + and - zoom, 0 fits, arrow keys move.</span>
       </div>

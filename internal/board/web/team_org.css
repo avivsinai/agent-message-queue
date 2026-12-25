@@ -97,6 +97,9 @@
 .legend-path { width: 18px; border-top: 2px solid var(--wait); }
 .legend-note { flex: 1 1 260px; color: #5E5C56; text-align: right; }
 .org-hint { flex-basis: 100%; color: #5E5C56; }
+/* The List hides the chart, so it hides the legend's chart lines and the
+   drag hint too. */
+.org-frame[hidden] ~ .org-legend .legend-chart, .org-frame[hidden] ~ .org-legend .org-hint { display: none; }
 .org-detail { min-width: 0; display: flex; flex-direction: column; gap: 14px; padding: 18px 20px 20px; border: 1px solid #D8D3C4; border-radius: 16px; background: var(--card); }
 .detail-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .detail-kicker { color: #5E5C56; font-size: 12px; }
