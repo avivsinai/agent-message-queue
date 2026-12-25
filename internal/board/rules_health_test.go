@@ -190,27 +190,43 @@ if (sent.join() !== "data-add-order,data-change-order,data-withdraw-order") thro
 	runPageScript(t, harness, block)
 }
 
-// An out-of-date page refuses a standing-rule change, posts nothing and
-// says to reload. Only a box that holds words is told to copy them first: a
-// reload clears them.
+// Standing-rule changes use the page's freshness check. An out-of-date page
+// refuses, posts nothing and says to reload. Only a box that holds words is
+// told to copy them first: a reload clears them. An up-to-date page posts the
+// rule once. The served page shares its real check as window.amqPage.fresh.
 func TestRuleScriptStaleRefusalAsksToCopyOnlyTypedWords(t *testing.T) {
-	block := scriptFileBlock(t, "rules.js", "  async function submitRule(form) {", "\n  document.addEventListener(\"click\"")
+	block := freshScript(t) + scriptFileBlock(t, "rules.js", "  async function submitRule(form) {", "\n  document.addEventListener(\"click\"")
 	harness := `
 const vm = require("vm");
-const context = {window:{amqPage:{fresh(){return false;}}}, async fetch(){ throw new Error("an out-of-date page posted"); }};
+const day = 24 * 60 * 60 * 1000, posts = [];
+const context = {confirmedAt: 0, freshnessWindow: 60, Date: {now(){ return day; }},
+  async fetch(url, init){ posts.push({url, init}); return {ok: true, status: 200, json: async () => ({id: "order-1"})}; }};
+context.window = {amqPage: {fresh(){ return context.fresh(); }}};
 vm.createContext(context); vm.runInContext(SOURCE, context);
 const reload = "Reload the page before changing standing orders.", copy = " Copy your words first: a reload clears them.";
+function form(elements, attr) {
+  const status = {textContent:""};
+  return {status, elements, dataset:{}, reset(){}, hasAttribute(a){ return a === attr; }, closest(){ return {dataset:{writeToken:"t"}}; },
+    querySelector(s){ return s === "button" ? {disabled:false} : s === '[role="status"]' ? status : null; }};
+}
 (async function(){
   for (const [name, elements, want] of [["empty box", {text:{value:""}}, reload], ["blank box", {text:{value:"  \n"}}, reload], ["box with words", {text:{value:"Run the tests first."}}, reload + copy], ["no box", {}, reload]]) {
-    const status = {textContent:""};
-    const form = {elements, hasAttribute(){ return false; }, closest(){ return {dataset:{writeToken:"t"}}; },
-      querySelector(s){ return s === "button" ? {disabled:false} : s === '[role="status"]' ? status : null; }};
-    await context.submitRule(form);
-    if (status.textContent !== want) throw new Error(name + " says " + JSON.stringify(status.textContent));
+    const f = form(elements, "");
+    await context.submitRule(f);
+    if (f.status.textContent !== want || posts.length) throw new Error(name + " says " + JSON.stringify(f.status.textContent) + " after " + posts.length + " posts");
   }
+  context.confirmedAt = day;
+  const add = form({text:{value:"Run the tests first."}, audience_kind:{value:""}, audience_name:{value:""}}, "data-add-order");
+  await context.submitRule(add);
+  if (posts.length !== 1 || JSON.parse(posts[0].init.body).action !== "add-order" || add.status.textContent !== "Rule added.") throw new Error("an up-to-date rule posted " + posts.length + " times and says " + JSON.stringify(add.status.textContent));
 })().catch(function(err){ console.error(err); process.exit(1); });
 `
 	runPageScript(t, harness, block)
+	// The rules script reads the page's check through window.amqPage.
+	runServedPage(t, newServedInbox(t).page(t), `
+  assert.strictEqual(typeof window.amqPage.fresh, "function", "page.js does not share its freshness check");
+  assert.strictEqual(window.amqPage.fresh(), true, "a just-confirmed page is not fresh");
+`)
 }
 
 // Health owns the status pattern. The Sources table keeps the reference
