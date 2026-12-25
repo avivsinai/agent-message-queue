@@ -1062,6 +1062,36 @@ func raiseRecordSchema(t *testing.T, path string) {
 	}
 }
 
+func TestSessionRemoveRefusesClaudeRecordOfNewerSchema(t *testing.T) {
+	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A join record of another project that this amq cannot check: it decodes,
+	// but its schema is newer, so it may hold any seat on this computer.
+	otherBase := filepath.Join(t.TempDir(), ".agent-mail")
+	otherRoot := filepath.Join(otherBase, "demo")
+	if err := fsq.EnsureRootDirs(otherRoot); err != nil {
+		t.Fatal(err)
+	}
+	rootID, baseID := treeIdentityTokens(otherRoot, otherBase)
+	session := "cccccccc-cccc-cccc-cccc-cccccccccccc"
+	identity := harnessidentity.Identity{Root: otherRoot, BaseRoot: otherBase, Session: "demo", Me: "alpha", RootID: rootID, BaseRootID: baseID}
+	if _, err := harnessidentity.ClaudeBind(harnessidentity.ClaudeRecord{ClaudeSession: session, ConfigDir: filepath.Join(home, ".claude"), Identity: identity}, func(harnessidentity.ClaudeRecord) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	recordPath := filepath.Join(home, ".amq", "claude-sessions", "sessions", session+".json")
+	raiseRecordSchema(t, recordPath)
+	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
+	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "join_unverified") || !strings.Contains(err.Error(), recordPath) ||
+		!strings.Contains(err.Error(), "Inspect it first") {
+		t.Fatalf("newer Claude record refusal = %v (%s)", err, out)
+	}
+	assertSessionRemoveRefusalUnchanged(t, fixture)
+}
+
 func TestSessionRemoveRefusesDamagedExecRecord(t *testing.T) {
 	for _, damage := range []string{"unreadable", "newer schema"} {
 		t.Run(damage, func(t *testing.T) {
