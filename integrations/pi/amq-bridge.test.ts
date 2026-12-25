@@ -740,6 +740,31 @@ test("the trust prompt after a restart in place holds the wake doorbell", async 
 	}
 });
 
+// Review of the restart in place: when /new or /reload ended the session before
+// the start token was read, the late trust hold stayed and held all mail.
+test("a trust prompt that is over when the start token is read holds nothing", async () => {
+	let release = () => {};
+	tokenGate = new Promise((r) => { release = r; });
+	const h = harness(undefined, undefined, await freshBridge());
+	tokenGate = null;
+	const store = remoteStore(h.root);
+	fs.mkdirSync(h.dir, { recursive: true, mode: 0o700 });
+	fs.writeFileSync(path.join(h.dir, "bridge.liveness"), JSON.stringify({ protocol: "amq:pi-bridge:v1", live: true, at: new Date(performance.timeOrigin - 1000).toISOString(), pid: process.pid, process_start: "12345.000000000", session_generation: "earlier" }));
+	try {
+		await h.emit("project_trust", { cwd: "/work" });
+		await h.start();
+		await h.emit("session_shutdown", { reason: "new" });
+		release();
+		await new Promise(setImmediate); // the start token is read
+		assert.equal(fs.existsSync(path.join(h.dir, "..", "..", ".wake.dialog")), false);
+		assert.equal(fs.existsSync(path.join(store.dialogs, "requests")), false, "no remote dialog");
+	} finally {
+		release();
+		store.done();
+		await h.done();
+	}
+});
+
 // Review of the restart in place: a pi built with Bun did not start when amq
 // was not on the PATH, because the failed command's stdout has no unref.
 test("pi without amq on the PATH starts and publishes no start token", async () => {
@@ -1145,6 +1170,31 @@ test("a pi that quits before it takes its mailbox after a restart in place marks
 		await h.emit("session_shutdown", { reason: "quit" });
 		assert.equal(JSON.parse(fs.readFileSync(live, "utf8")).live, false);
 	} finally {
+		await h.done();
+	}
+});
+
+// Review of the restart in place: a second restart before the takeover beat read
+// the chat that the host had closed, threw, and left the takeover beat running.
+test("a pi that restarts again before it takes its mailbox leaves the record and the closed chat alone", async () => {
+	const h = harness(undefined, undefined, await freshBridge());
+	const live = path.join(h.dir, "bridge.liveness");
+	const earlier = JSON.stringify({ protocol: "amq:pi-bridge:v1", live: true, at: new Date(performance.timeOrigin - 1000).toISOString(), pid: process.pid, process_start: "12345.000000000", session_generation: "earlier" });
+	fs.mkdirSync(h.dir, { recursive: true });
+	fs.writeFileSync(live, earlier);
+	const open = Object.getOwnPropertyDescriptors(h.ctx);
+	try {
+		await h.start();
+		await new Promise(setImmediate); // the start token is read
+		for (const key of Object.keys(open)) {
+			Object.defineProperty(h.ctx, key, { configurable: true, get() { throw new Error("the chat is closed"); } });
+		}
+		await h.emit("session_shutdown", { reason: "restart" });
+		Object.defineProperties(h.ctx, open);
+		await new Promise((r) => setTimeout(r, 2300)); // more than one beat
+		assert.equal(fs.readFileSync(live, "utf8"), earlier);
+	} finally {
+		Object.defineProperties(h.ctx, open);
 		await h.done();
 	}
 });

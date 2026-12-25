@@ -1029,7 +1029,12 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// option-less copy is posted beside it: one open dialog takes the owner's
 	// typed reply.
 	let ownDialogs = 0;
+	// trustOpen reports whether pi may still ask its trust question: from
+	// project_trust until this registration's session starts. A session that
+	// ended does not open it again.
+	let trustOpen = false;
 	pi.on("project_trust", () => {
+		trustOpen = true;
 		const open = () => {
 			openMarker(WAKE_DIALOG_TRUST, "select");
 			openRemoteDialog(who(), "select", "Trust project folder?", "", "permission");
@@ -1038,7 +1043,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		// record is this process's own; pi loads faster than the token is read.
 		if (serving()) open();
 		else void readProcessStart().then(() => {
-			if (!session && serving()) open();
+			if (trustOpen && serving()) open();
 		});
 		return { trusted: "undecided" };
 	});
@@ -1069,6 +1074,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	});
 
 	pi.on("session_start", (_event, ctx) => {
+		trustOpen = false;
 		openPrompts = 0;
 		outerPrompt = null;
 		closeRemoteDialog();
@@ -1099,10 +1105,14 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		outerPrompt = null;
 		closeMarker();
 		closeRemoteDialog();
+		// A host that replaces this process image in place names the reason
+		// "restart", which pi itself has not
+		// (docs/pi-bridge-protocol.md, Restart in place).
+		const restarting = (event.reason as string) === "restart";
 		// The record of this process's earlier image has no other owner: a pi
 		// that ends before the takeover beat takes the mailbox now, so the stop
-		// below decides what the record says.
-		if (waiting && session?.identity && holderOf(bridgeDir(session.identity))?.replaced) {
+		// below marks it offline. Before a restart the record is right as it is.
+		if (!restarting && waiting && session?.identity && holderOf(bridgeDir(session.identity))?.replaced) {
 			bridge = start(pi, ctx, options, session.identity, ownerNotice, displaced, scanShutdown);
 		}
 		stopWaiting();
@@ -1110,10 +1120,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			for (const child of bridge.captureObservers) child.kill();
 			bridge.captureObservers.clear();
 		}
-		// A host that replaces this process image in place names the reason
-		// "restart", which pi itself has not
-		// (docs/pi-bridge-protocol.md, Restart in place).
-		stop(bridge, event.reason, (event.reason as string) === "restart");
+		stop(bridge, event.reason, restarting);
 		// A claimed doorbell never crosses a session boundary: a claim whose
 		// acceptance never arrived waits for the wake's deadline, and a new
 		// generation cannot service its predecessor's request.
