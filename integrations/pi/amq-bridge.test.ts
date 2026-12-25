@@ -1215,6 +1215,26 @@ test("a displaced bridge waits and serves again once the other bridge leaves", a
 	}
 });
 
+// Review of the restart in place: a displaced bridge that came back during a run
+// refused every doorbell until that run ended.
+test("a displaced bridge that serves again during a run queues the doorbell and sends the urgent line", async () => {
+	const h = harness();
+	await h.start();
+	try {
+		await startRun(h);
+		fs.writeFileSync(path.join(h.dir, "bridge.liveness"), JSON.stringify({ protocol: "amq:pi-bridge:v1", live: false, at: new Date().toISOString(), pid: 4242, session_generation: "other-generation" })); // the other bridge left at once
+		await h.waitFor(() => h.generation() !== "other-generation");
+		doorbell(h, "doorbell-1", { bridge_revision: 9 });
+		await h.waitFor(() => doorbellDecision(h, "doorbell-1") !== null);
+		assert.equal(doorbellDecision(h, "doorbell-1")?.decision, "claimed");
+		publishUrgentSteer(h, "a24a7f55f278dd49", h.generation());
+		await endStep(h);
+		assert.deepEqual(urgentLines(h), ["a24a7f55f278dd49"]);
+	} finally {
+		await h.done();
+	}
+});
+
 // Review of dialog ownership: a pi displaced while its prompt was open left its marker, holding the serving pi's doorbell.
 test("a prompt opened while serving closes its marker after the pi is displaced", async () => {
 	const h = harness();

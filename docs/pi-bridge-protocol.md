@@ -338,8 +338,8 @@ content.
 
 A revision 9 bridge can also publish `process_start`, the opaque native
 start token of its pid. It runs `amq coop parent-start --json` once, without
-waiting, when the extension loads. It stops a command that still runs after
-`OWNER_STALE_MS`, or when pi exits normally. A signal that ends pi in its first
+waiting, when the extension loads. The bridge stops a command that still
+runs after one minute, or when pi exits normally. A signal that ends pi in its first
 moments, or `SIGKILL` at any time, can leave the command running.
 A record written before the command finishes, or after it fails, omits the field,
 and the wake then checks only whether the pid is running. The bridge writes the
