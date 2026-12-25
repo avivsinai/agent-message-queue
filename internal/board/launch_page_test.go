@@ -79,6 +79,12 @@ vm.runInContext(SCRIPT, context);
   if (body.action !== "resume.session" || body.generation !== "generation-r") throw new Error("bad Resume payload");
   if (context.checkAutomatic !== false || !/Resume confirmed/.test(context.confirmationMessage) || !/publication arrives/.test(output.textContent)) throw new Error("Resume result used the Close label or skipped the normal update check");
   if (stored.get("test:close-ask:vacant") || removed.length !== startRemovals + 1) throw new Error("confirmed Resume did not clear the saved close request without Ask rendered");
+  // Review finding: an out-of-date page said "Update the published board",
+  // but the page has no such control.
+  context.confirmedAt = 0;
+  await reopen.handlers.click();
+  if (requests.length !== 2 || output.textContent !== "Reload the page before you close or resume this team.") throw new Error("Resume on an out-of-date page says " + JSON.stringify(output.textContent));
+  context.confirmedAt = Date.now();
   stored.set("test:close-ask:vacant", "A-00000003-0123456789ab");
   row.dataset.closeOutcome = "already_closed";
   output.textContent = "";
@@ -90,6 +96,10 @@ vm.runInContext(SCRIPT, context);
   delete row.dataset.waiting;
   vm.runInContext(RENDER_SCRIPT, context);
   if (ask.disabled || row.dataset.waiting || /Waiting for the team to exit/.test(output.textContent)) throw new Error("old close request disabled Ask after Close and Reopen");
+  context.confirmedAt = 0;
+  await ask.handlers.click();
+  if (requests.length !== 2 || output.textContent !== "Reload the page before asking the team lead.") throw new Error("Ask on an out-of-date page says " + JSON.stringify(output.textContent));
+  context.confirmedAt = Date.now();
   context.reply = {reason:"refused"};
   await ask.handlers.click();
   if (saved.length || row.dataset.waiting) throw new Error("refused Ask was saved as a sent handoff");

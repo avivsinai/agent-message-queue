@@ -144,6 +144,13 @@ vm.createContext(context);
   if (output.textContent !== "Replaced with Opus 4.5 for lead. The saved conversation resumed; reported model IDs confirm the running model.") {
     throw new Error("a sent change does not name the model in plain words, or shows a message id: " + output.textContent);
   }
+  // Review finding: an out-of-date page said "Update the published board",
+  // but the page has no such control. A reload keeps the chosen model.
+  context.confirmedAt = 0;
+  const sentCount = requests.length;
+  await submit({target:form, preventDefault(){}});
+  if (requests.length !== sentCount || output.textContent !== "Reload the page first. The page keeps your chosen model.") throw new Error("a change on an out-of-date page says " + JSON.stringify(output.textContent));
+  if (JSON.parse(store.get("test:model:source/coder")).target !== target.value) throw new Error("the chosen model is not kept for the reload");
 })().catch(function(err){console.error(err);process.exit(1);});
 `
 	cmd := exec.Command(node, "-")

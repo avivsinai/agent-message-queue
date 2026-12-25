@@ -74,7 +74,9 @@ form.dataset.draft = context.ownerSignature(form);
   await ownerSubmit({target:form, preventDefault(){}});
   if (requests.length !== 2) throw new Error("a changed stale draft bypassed freshness");
   if (form.dataset.actionId) throw new Error("a changed draft borrowed the saved action id");
-  if (!output.textContent.includes("Update the published board")) throw new Error("a changed stale draft did not request an update");
+  // Review finding: an out-of-date page said "Update the published board",
+  // but the page has no such control and its update waits while you work.
+  if (output.textContent !== "Reload the page before sending. The page keeps your draft.") throw new Error("a changed stale draft says " + JSON.stringify(output.textContent));
 })().catch(function(err){console.error(err);process.exit(1);});
 `
 	cmd := exec.Command(node, "-")

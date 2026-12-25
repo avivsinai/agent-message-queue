@@ -362,7 +362,10 @@
   // No bound from the server means no client timer: the page must not guess one.
   var freshnessWindow = freshnessNode ? Number(freshnessNode.textContent) : Infinity;
   // fresh says whether the shown snapshot is still current. An unknown or
-  // invalid confirmation time counts as out of date.
+  // invalid confirmation time counts as out of date. An out-of-date page asks
+  // for a reload: it has no update control, and its automatic update waits
+  // while the owner works. Session storage keeps a draft or a chosen model
+  // across the reload.
   function fresh() {
     var elapsed = Date.now() - confirmedAt;
     return Number.isFinite(elapsed) && elapsed <= freshnessWindow * 1000;
@@ -593,7 +596,7 @@
         form.dataset.currentModel = form.dataset.viewCurrentModel || "";
       }
       persistModel(form, false);
-      if (!validActionId(form.dataset.actionId) && !fresh()) { report("Update the published board first. Your choices are preserved.", true); return; }
+      if (!validActionId(form.dataset.actionId) && !fresh()) { report("Reload the page first. The page keeps your chosen model.", true); return; }
       if (!validActionId(form.dataset.actionId)) {
         form.dataset.actionId = newActionId();
         form.dataset.trustDigest = trustDigest;
@@ -701,7 +704,7 @@
       }
       var savedAttempt = validActionId(button.dataset.actionId);
       if (!savedAttempt && !fresh()) {
-        report("Update the published board before asking.", true);
+        report("Reload the page before asking the team lead.", true);
         return;
       }
       button.dataset.actionId = button.dataset.actionId || newActionId();
@@ -758,7 +761,7 @@
       var savedAttempt = validActionId(form.dataset.actionId) && form.dataset.draft !== undefined && form.dataset.draft === signature(form);
       // An unchanged saved attempt may look up its result after staleness.
       // The server still enforces freshness before a new delivery.
-      if (!savedAttempt && !fresh()) { report("Update the published board before sending. Your draft and action id are preserved.", true); return; }
+      if (!savedAttempt && !fresh()) { report("Reload the page before sending. The page keeps your draft.", true); return; }
       form.dataset.busy = "true";
       form.dataset.actionId = form.dataset.actionId || newActionId();
       form.dataset.draft = signature(form);
@@ -832,7 +835,7 @@
       row.querySelectorAll("[data-launch-start]").forEach(function (button) {
         button.addEventListener("click", function (event) {
           if (button.disabled || row.dataset.busy) { return; }
-          if (!fresh()) { report("Update the published board before changing a session.", true); return; }
+          if (!fresh()) { report("Reload the page before you close or resume this team.", true); return; }
           if (!button.dataset.confirmed) {
             button.dataset.confirmed = "true";
             button.textContent = "Confirm " + button.textContent.toLowerCase();
@@ -862,7 +865,7 @@
         } catch (_) { /* storage is optional */ }
         ask.addEventListener("click", function (event) {
           if (ask.disabled || row.dataset.busy) { return; }
-          if (!fresh()) { report("Update the published board before asking the team lead.", true); return; }
+          if (!fresh()) { report("Reload the page before asking the team lead.", true); return; }
           ask.dataset.actionId = validActionId(ask.dataset.actionId) ? ask.dataset.actionId : newActionId();
           var session = ask.dataset.session;
           var text = "Close this team safely, in this order:\n1. Tell every coder to exit gracefully.\n2. Confirm every coder has exited.\n3. Exit the lead seat yourself.\n4. Tell user that every seat is vacant and the owner can close the session from the board.\nDo not kill a live or uncertain seat.";
@@ -922,7 +925,7 @@
       if (form.dataset.draft !== undefined && form.dataset.draft !== sig) { delete form.dataset.actionId; }
       var savedAttempt = validActionId(form.dataset.actionId) && form.dataset.draft !== undefined && form.dataset.draft === sig;
       if (!savedAttempt && !fresh()) {
-        report("Update the published board before dispatching. Your input is preserved.", true);
+        report("Reload the page before you change this instruction.", true);
         return;
       }
       form.dataset.busy = "true";
