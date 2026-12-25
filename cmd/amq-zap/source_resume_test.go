@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
@@ -134,6 +135,12 @@ func TestResumeSourceAfterCrash(t *testing.T) {
 					t.Fatalf("recover beside a crashed wake: %v", err)
 				}
 				mustOK(t, os.Remove(lock))
+				// Review of the same correction: recover named amq send first, which
+				// the closed queue refuses.
+				_, missing := selectHandoffs(nil, []zapstate.Handoff{{Root: "base", Seat: "builder"}}, time.Time{}, false, nil, root)
+				if err := nameAbort(root, tx, missing); !strings.HasSuffix(err.Error(), " run amq-zap abort --root "+hookfile.ShellQuote(root)+" "+tx+"; then: "+missing.Error()) {
+					t.Fatalf("recover without a handoff: %v", err)
+				}
 			}
 			v, err := recoverSourceDial(ctx, root, tx, func(ctx context.Context, _, _ string, run func(context.Context, zaptx.Peer) error) error {
 				return run(ctx, connect())
@@ -200,18 +207,46 @@ func TestSettledPushEndsWhenOtherComputerReturns(t *testing.T) {
 			settled, _, err := zapgate.Status(root)
 			mustOK(t, err)
 
-			want := " When " + src.slot.PeerHostID + " is back, run amq-zap recover --root " + hookfile.ShellQuote(root) + " " + tx
+			// Review: with another version, the refusal did not name the cause.
+			if err := back(ctx, "", "", func(ctx context.Context, p zaptx.Peer) error {
+				older := src.hello
+				older.Versions = zapwire.LocalVersions("0.0.1")
+				_, err := p.Hello(ctx, older)
+				return err
+			}); err == nil || !strings.HasPrefix(err.Error(), "VERSION_MISMATCH: ") {
+				t.Fatalf("hello of another version: %v", err)
+			}
+			want := " When " + src.slot.PeerHostID + " is back and its status shows this transfer, run amq-zap recover --root " + hookfile.ShellQuote(root) + " " + tx
 			if code, text := runPrinted(t, "status", "--root", root); code != 0 || !strings.HasSuffix(text, want+"\n") {
 				t.Fatalf("status after the settlement: exit %d, %s", code, text)
 			}
 			seen, err := zaptx.Observe(src.marker, settled)
 			mustOK(t, err)
 			refusal := &zapwire.Refusal{Code: "UNSETTLED_STATE", Line: "local transfer journal is unsettled"}
-			if err := nameSettled(root, src.slot.PeerHostID, seen.Settled, refusal); !strings.HasSuffix(err.Error(), want) {
+			if err := nameSettled(root, src.slot.PeerHostID, seen, refusal); !strings.HasSuffix(err.Error(), want) {
 				t.Fatalf("refusal of the next push: %v", err)
 			}
 			if _, err := recoverSourceDial(ctx, root, tx, gone); !errors.Is(err, io.EOF) || !strings.HasSuffix(err.Error(), want) {
 				t.Fatalf("recover before the return: %v", err)
+			}
+			// Review: with another computer in the slot, status named that one and
+			// recover named only itself.
+			other := src.slot
+			other.PeerHostID = "hostc"
+			mustOK(t, zapslot.Remove(other.Env))
+			mustOK(t, zapslot.Add(other))
+			if code, text := runPrinted(t, "status", "--root", root); code != 0 || !strings.HasSuffix(text, want+"\n") {
+				t.Fatalf("status with another computer in the slot: exit %d, %s", code, text)
+			}
+			_, err = recoverSourceDial(ctx, root, tx, back)
+			if err == nil || !strings.Contains(err.Error(), " --peer "+src.slot.PeerHostID+"; then: amq-zap recover ") {
+				t.Fatalf("recover with another computer in the slot: %v", err)
+			}
+			_, printed, _ := strings.Cut(err.Error(), "To end it there, run ")
+			for _, command := range strings.Split(strings.ReplaceAll(printed, "'", ""), "; then: ")[:2] {
+				if code := run(strings.Fields(command)[1:]); code != 0 {
+					t.Fatalf("%s: exit %d", command, code)
+				}
 			}
 
 			// The second recovery has nothing left to do and needs no peer.

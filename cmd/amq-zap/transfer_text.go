@@ -96,11 +96,7 @@ func findQueueMove(m zapgate.Marker, g zapgate.Gate) *queueMove {
 		return findOpenTransfer(m, g, seen.Pending)
 	}
 	if err == nil && seen.Settled != "" {
-		slot, err := zapslot.Load(m.Env)
-		if err != nil {
-			return nil
-		}
-		return &queueMove{Settled: seen.Settled, Next: settledCommand(m.RootPath, seen.Settled), text: settledStep(m.RootPath, slot.PeerHostID, seen.Settled)}
+		return &queueMove{Settled: seen.Settled, Next: settledCommand(m.RootPath, seen.Settled), text: settledStep(m.RootPath, seen.SettledPeer, seen.Settled)}
 	}
 	if err != nil || !seen.Surrendered || seen.LastPeer == "" {
 		return nil
@@ -145,19 +141,21 @@ func settledCommand(root, tx string) string {
 }
 
 // settledStep says how a push that the owner settled here ends on the other
-// computer. Without that computer there is nothing left to do.
+// computer. Without that computer there is nothing left to do. A computer that
+// never got the transfer does not need it either, and an empty replacement slot
+// must stay without history.
 func settledStep(root, peer, tx string) string {
-	return "Transfer " + tx + " is settled only on this computer. When " + peer + " is back, run " + settledCommand(root, tx)
+	return "Transfer " + tx + " is settled only on this computer. When " + peer + " is back and its status shows this transfer, run " + settledCommand(root, tx)
 }
 
 // nameSettled adds that step to the refusal of a computer that still holds a
 // transfer.
-func nameSettled(root, peer, tx string, cause error) error {
+func nameSettled(root, peer string, seen zaptx.Observation, cause error) error {
 	var refusal *zapwire.Refusal
-	if tx == "" || !errors.As(cause, &refusal) || refusal.Code != "UNSETTLED_STATE" {
+	if seen.Settled == "" || seen.SettledPeer != peer || !errors.As(cause, &refusal) || refusal.Code != "UNSETTLED_STATE" {
 		return cause
 	}
-	return fmt.Errorf("%w\n%s", cause, settledStep(root, peer, tx))
+	return fmt.Errorf("%w\n%s", cause, settledStep(root, peer, seen.Settled))
 }
 
 func resumeCommand(root string) string {

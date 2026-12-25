@@ -106,7 +106,7 @@ func (d *destination) AuthorizeHello(peer string, request zaptx.Hello) error {
 		return zaptx.ErrUnauthorized
 	}
 	if !maps.Equal(request.Versions, zapwire.LocalVersions(version)) {
-		return zaptx.ErrUnauthorized
+		return &zapwire.Refusal{Code: "VERSION_MISMATCH", Line: "the other computer runs AMQ " + version + "; install the same version on both computers, then run the command again"}
 	}
 	current, err := zapslot.Load(request.Env)
 	if errors.Is(err, zaptx.ErrSuperseded) {

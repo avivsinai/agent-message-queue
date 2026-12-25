@@ -102,7 +102,7 @@ func planTransfer(ctx context.Context, env, peer string, waivers map[zapstate.Ha
 		return probeErr
 	})
 	if err != nil {
-		return p, nameSettled(slot.Root, peer, history.Settled, err)
+		return p, nameSettled(slot.Root, peer, history, err)
 	}
 	if err := p.checkDestination(m, dst); err != nil {
 		return p, err

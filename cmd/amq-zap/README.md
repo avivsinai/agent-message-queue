@@ -1396,10 +1396,15 @@ a peer acknowledgement. It reopens only this transfer’s fence and cannot
 cancel a grant.
 If the push ended while it waited for a running AMQ command, that command
 must end first. Until then the settlement refuses with `WRITERS_ACTIVE`.
-The old peer may still be fenced. If it comes back, run
-`amq-zap recover --root R TX` on this computer again. It asks the peer to cancel
-the same transaction, records the confirmation and leaves this queue open. Until
-then the peer refuses the next push, and `status` shows the command again.
+The old peer may still be fenced. If it comes back and `amq-zap status` there
+shows the transaction, run `amq-zap recover --root R TX` on this computer again.
+It asks the peer to cancel the same transaction, records the confirmation and
+leaves this queue open. Until then the peer refuses the next push, and `status`
+shows the command again. Both computers need the same AMQ version for this;
+otherwise the peer refuses with `VERSION_MISMATCH`, or an older version with
+`NOT_AUTHORIZED`. If the peer does not show the transaction, do not run the
+command: the cancelled transaction would be history, and after a reclaim a
+replacement slot must have none.
 
 ## Recover from the local checkpoint
 

@@ -291,7 +291,7 @@ type index struct {
 	pending              string
 	epoch                uint64
 	grant                string
-	settled              string // Newest push that the owner settled here without the peer.
+	settled, settledPeer string // Newest push that the owner settled here without the peer.
 }
 
 // Fail closed on torn records or competing attempts. Keep the newest
@@ -423,7 +423,7 @@ func validateJournalSet(c *fsq.DeliveryRoot, g zapgate.Gate) (journalSet, error)
 			continue
 		}
 		if at := item.records[len(item.records)-1].At; set.idx.settled == "" || at.After(newest) {
-			set.idx.settled, newest = id, at
+			set.idx.settled, set.idx.settledPeer, newest = id, item.begin.Peer, at
 		}
 	}
 	if set.idx.pending != "" && set.idx.epoch != 0 {
@@ -611,7 +611,7 @@ func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, sta
 type Observation struct {
 	Pending                         View // Set only with ErrBusy: the unfinished transaction.
 	LastPeer, LastRemote, GrantHash string
-	Settled                         string // Newest push that the owner settled here without the peer.
+	Settled, SettledPeer            string // Newest push that the owner settled here without the peer.
 	Surrendered                     bool
 	Fenced                          bool
 	Activated                       bool
@@ -662,7 +662,7 @@ func Observe(m zapgate.Marker, g zapgate.Gate) (Observation, error) {
 	if idx.pending != "" {
 		return Observation{Pending: set.states[idx.pending].view(g)}, ErrBusy
 	}
-	return Observation{Settled: idx.settled, GrantHash: idx.grant, LastPeer: idx.lastPeer, LastRemote: idx.lastRemote, Surrendered: idx.acked && g.State == zapgate.StateClosed && g.Reason == zapgate.ReasonSurrendered, Fenced: idx.fenced, Activated: idx.activeEpoch != 0, Epoch: idx.epoch}, nil
+	return Observation{Settled: idx.settled, SettledPeer: idx.settledPeer, GrantHash: idx.grant, LastPeer: idx.lastPeer, LastRemote: idx.lastRemote, Surrendered: idx.acked && g.State == zapgate.StateClosed && g.Reason == zapgate.ReasonSurrendered, Fenced: idx.fenced, Activated: idx.activeEpoch != 0, Epoch: idx.epoch}, nil
 }
 
 var ErrUnknown = errors.New("TX_UNKNOWN: no local transaction record")
