@@ -39,8 +39,9 @@ Adapter declarations are `<root>/extensions/remote/manifest.json` unless
 `--manifest` points somewhere else.
 
 `--root` is required for every command that opens that directory, except the
-link commands. It defaults to `AM_ROOT` and must be absolute. A missing or
-relative root is exit 2. A link command without `--root` finds its link in the
+link commands. It defaults to `AM_ROOT`. A relative `--root` starts at the
+current folder; every record holds the absolute path. A missing root or a
+relative `AM_ROOT` is exit 2. A link command without `--root` finds its link in the
 machine root, `~/.amq/remote/root`, or in `AM_ROOT`.
 
 ## Owner capture configuration
@@ -1217,7 +1218,7 @@ in `internal/remote/protocol` returns those codes. It does not return 5.
 
 ## Doctor
 
-`amq-remote doctor --root <absolute-root>` checks every link between the
+`amq-remote doctor --root ROOT` checks every link between the
 owner and the sessions of this machine; without `--root` or `AM_ROOT` it
 checks the machine root. It runs these checks with or without an endpoint
 state directory:
