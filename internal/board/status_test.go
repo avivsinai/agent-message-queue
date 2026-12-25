@@ -16,7 +16,7 @@ import (
 func statusFixture(now time.Time) Model {
 	m := Model{
 		Config: DefaultConfig(), GeneratedAt: now, PublishedAt: now, Generation: 1, Version: "v-test",
-		Sources: []SourceView{{Name: "amq", Status: StatusOK}, {Name: "beads", Status: StatusOK, Partial: true, Coverage: Coverage{Scope: "2 of 3 tasks", Detail: "one unreadable task"}}},
+		Sources: []SourceView{{Name: "amq", Status: StatusOK, Coverage: Coverage{Scope: "obligations since 2026-12-01"}}, {Name: "beads", Status: StatusOK, Partial: true, Coverage: Coverage{Skipped: 1, Detail: "1 beads with an invalid id"}}},
 		Stations: []Station{
 			{Session: "s1", Handle: "worker", State: StationWorking, Harness: "claude", Wake: StationWake{Live: true}, Status: "finished", HookActivity: &presence.HookActivity{State: "idle", ObservedAt: now.Add(-time.Minute).Format(time.RFC3339Nano)}},
 			{Session: "s2", Handle: "worker", State: StationQuiet, HandleSessions: 2},
@@ -381,9 +381,9 @@ func TestStatusViewMatchesFacesAndLeavesMissingDataExplicit(t *testing.T) {
 	if strings.Contains(strings.ToLower(page), "this mac") {
 		t.Error("Status HTML says this Mac")
 	}
-	// A source read in part gives its reason under Read details. Its read
-	// scope stays in the text face, off the page.
-	if !strings.Contains(page, "<p>Reason: one unreadable task</p>") || strings.Contains(page, "2 of 3 tasks") {
+	// A source read in part gives its reason under Read details. A read
+	// scope stays off the page.
+	if !strings.Contains(page, "<p>Reason: 1 beads with an invalid id</p>") || strings.Contains(page, "obligations since") {
 		t.Error("Status HTML lacks the reason of a source read in part, or shows its scope")
 	}
 	noChecks := m
@@ -399,7 +399,7 @@ func TestStatusViewMatchesFacesAndLeavesMissingDataExplicit(t *testing.T) {
 	}
 	var text strings.Builder
 	writeStatus(&text, m)
-	for _, want := range []string{"Needs you: 7", "not measured (no declared team roles)", "seat_silent_on_work: s2/worker", "Coverage beads: ok; one unreadable task", "Lead turns: no turn counts yet."} {
+	for _, want := range []string{"Needs you: 7", "not measured (no declared team roles)", "seat_silent_on_work: s2/worker", "Coverage beads: ok; 1 beads with an invalid id", "Lead turns: no turn counts yet."} {
 		if !strings.Contains(text.String(), want) {
 			t.Errorf("Status text lacks %q:\n%s", want, text.String())
 		}

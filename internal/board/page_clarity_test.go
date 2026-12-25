@@ -175,7 +175,7 @@ func TestPageClarityRoundTwo(t *testing.T) {
 		t.Fatal("the live age must follow the publication clock while the banner holds confirmation freshness")
 	}
 	detail := "3 messages with unresolved lineage; 298 ambiguous replies; 30 requests sent to other projects"
-	html := renderClarityPage(t, Model{GeneratedAt: time.Now(), Sources: []SourceView{{Name: "amq", Status: StatusOK, Partial: true, ObservedAt: time.Now(), Coverage: Coverage{Detail: detail}}}})
+	html := renderClarityPage(t, Model{GeneratedAt: time.Now(), Sources: []SourceView{{Name: "amq", Status: StatusOK, Partial: true, ObservedAt: time.Now(), Coverage: Coverage{Unresolved: 3 + 298, Detail: detail}}}})
 	health := viewHTML(t, html, `<section class="view view-status"`)
 	// Review finding: a source read in part lost its reason on Health; main
 	// showed it. The plain line says once that the board read part of it,
