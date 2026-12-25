@@ -432,9 +432,12 @@ func planSessionRemoveSeats(root, base, name string) ([]sessionRemoveSeat, error
 		return nil, sessionRemoveRefuse(ExitActionRequired, "mailbox_unverified", "Inspect every mailbox in session %q before removal.", name)
 	}
 	rootID, err := resolveTreeIdentityToken(root)
-	entries, listErr := harnessidentity.ExecListStrict()
-	if err = errors.Join(err, listErr); err != nil {
-		return nil, sessionRemoveRefuse(ExitActionRequired, "runtime_unverified", "Read coop process identities for session %q: %v", name, err)
+	if err != nil {
+		return nil, sessionRemoveRefuse(ExitActionRequired, "runtime_unverified", "Read the tree identity of session %q: %v", name, err)
+	}
+	entries, err := harnessidentity.ExecListStrict()
+	if err != nil {
+		return nil, sessionRemoveRefuse(ExitActionRequired, "runtime_unverified", "Read coop process identities for session %q: %v. %s", name, err, sessionRemoveRecordRemedy)
 	}
 	records := map[string][]harnessidentity.ExecRecord{}
 	for _, entry := range entries {

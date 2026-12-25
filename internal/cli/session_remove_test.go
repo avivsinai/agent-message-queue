@@ -1041,26 +1041,54 @@ func TestSessionRemoveJoinedHarnessRefuses(t *testing.T) {
 	}
 }
 
-func TestSessionRemoveRefusesDamagedExecRecord(t *testing.T) {
-	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
-	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
-	home, err := os.UserHomeDir()
+// raiseRecordSchema gives a store record a schema this amq does not know: the
+// record still decodes, and only its check fails.
+func raiseRecordSchema(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	records, err := filepath.Glob(filepath.Join(home, ".amq", "exec-records", "records", "*.json"))
-	if err != nil || len(records) != 1 {
-		t.Fatalf("exec records = %v, %v", records, err)
-	}
-	// A process record that cannot be read may name a live seat.
-	if err := os.WriteFile(records[0], []byte("{"), 0o600); err != nil {
+	var record map[string]any
+	if err := json.Unmarshal(data, &record); err != nil {
 		t.Fatal(err)
 	}
-	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
-	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "runtime_unverified") {
-		t.Fatalf("damaged exec record refusal = %v (%s)", err, out)
+	record["schema"] = 99
+	if data, err = json.Marshal(record); err != nil {
+		t.Fatal(err)
 	}
-	assertSessionRemoveRefusalUnchanged(t, fixture)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSessionRemoveRefusesDamagedExecRecord(t *testing.T) {
+	for _, damage := range []string{"unreadable", "newer schema"} {
+		t.Run(damage, func(t *testing.T) {
+			fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+			fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+			home, err := os.UserHomeDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			records, err := filepath.Glob(filepath.Join(home, ".amq", "exec-records", "records", "*.json"))
+			if err != nil || len(records) != 1 {
+				t.Fatalf("exec records = %v, %v", records, err)
+			}
+			// A process record that cannot be read may name a live seat.
+			if damage == "newer schema" {
+				raiseRecordSchema(t, records[0])
+			} else if err := os.WriteFile(records[0], []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
+			if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "runtime_unverified") || !strings.Contains(err.Error(), records[0]) ||
+				!strings.Contains(err.Error(), "Inspect it first") || !strings.Contains(err.Error(), "repair or move it, then retry.") {
+				t.Fatalf("damaged exec record refusal = %v (%s)", err, out)
+			}
+			assertSessionRemoveRefusalUnchanged(t, fixture)
+		})
+	}
 }
 
 func TestSessionRemoveStaleResumeOwnerLockIsExited(t *testing.T) {

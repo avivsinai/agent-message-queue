@@ -121,7 +121,7 @@ func execList(strict bool) ([]ExecEntry, error) {
 		entry, err := readExecEntryStrict(dir, key)
 		if err != nil {
 			if strict && !errors.Is(err, os.ErrNotExist) {
-				return nil, fmt.Errorf("the exec record %s cannot be read: %w", key, err)
+				return nil, fmt.Errorf("an exec record cannot be read: %w", err)
 			}
 			continue
 		}
@@ -221,15 +221,16 @@ func execMatchesCurrentRoot(record ExecRecord, roots []ExecCurrentRoot) bool {
 
 func readExecEntryStrict(dir, key string) (ExecEntry, error) {
 	var r ExecRecord
-	info, err := readStrictJSON(filepath.Join(dir, "records", key+".json"), execLayout.maxBytes, nil, &r)
+	path := filepath.Join(dir, "records", key+".json")
+	info, err := readStrictJSON(path, execLayout.maxBytes, nil, &r)
 	if err != nil {
 		return ExecEntry{}, err
 	}
 	if err := r.check(); err != nil {
-		return ExecEntry{}, err
+		return ExecEntry{}, fmt.Errorf("%s: %w", path, err)
 	}
 	if execProcessKey(r) != key {
-		return ExecEntry{}, fmt.Errorf("exec record does not match its process key")
+		return ExecEntry{}, fmt.Errorf("exec record %s does not match its process key", path)
 	}
 	return ExecEntry{Record: r, RecordedAt: info.ModTime()}, nil
 }
