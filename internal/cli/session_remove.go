@@ -134,15 +134,17 @@ func runSessionRemove(args []string) error {
 	if common.JSON {
 		return writeJSON(os.Stdout, result)
 	}
-	exited, neverStarted, confirmed := 0, 0, 0
+	exited, neverStarted, confirmed, need := 0, 0, 0, []string{}
 	for _, seat := range result.Seats {
-		switch seat.State {
-		case "exited":
-			exited++
-		case "never_started":
-			neverStarted++
-		case "unknown":
+		switch {
+		case seat.OwnerConfirmed:
 			confirmed++
+		case seat.NeedConfirmation:
+			need = append(need, seat.Handle)
+		case seat.State == "exited":
+			exited++
+		case seat.State == "never_started":
+			neverStarted++
 		}
 	}
 	verb := "Removed"
@@ -153,8 +155,8 @@ func runSessionRemove(args []string) error {
 	for _, withdrawal := range result.Withdrawals {
 		requestCount += withdrawal.Count
 	}
-	return writeStdout("%s session %q: %d exited, %d never started, %d owner-confirmed; withdrew %d requests in %d groups; user unread %d; archive %s; team record %s.\n",
-		verb, name, exited, neverStarted, confirmed, requestCount, len(result.Withdrawals), result.UserUnread, result.ArchivePath, result.TeamRecord)
+	return writeStdout("%s session %q: %d exited, %d never started, %d owner-confirmed, %d need confirmation [%s]; withdrew %d requests in %d groups; user unread %d; dead letters %d; armed follow-ups %d; archive %s; team record %s.\n",
+		verb, name, exited, neverStarted, confirmed, len(need), strings.Join(need, ","), requestCount, len(result.Withdrawals), result.UserUnread, result.DeadLetters, result.ArmedFollowUps, result.ArchivePath, result.TeamRecord)
 }
 
 func runSessionRemoveOperation(result *sessionRemoveResult, common *commonFlags, name, confirmExited string) error {

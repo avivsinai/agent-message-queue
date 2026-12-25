@@ -428,6 +428,10 @@ func TestSessionRemoveConfirmExited(t *testing.T) {
 	if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "amq session remove demo --confirm-exited alpha,beta") {
 		t.Fatalf("unconfirmed refusal = %v (%s)", err, out)
 	}
+	out, err = callSessionRemove("demo", "--root", fixture.base, "--dry-run")
+	if err != nil || !strings.Contains(out, "0 owner-confirmed, 2 need confirmation [alpha,beta]") {
+		t.Fatalf("unconfirmed text dry run = %v (%s)", err, out)
+	}
 	out, err = callSessionRemove("demo", "--root", fixture.base, "--confirm-exited", "alpha,beta", "--dry-run", "--json")
 	if err != nil {
 		t.Fatalf("confirmed dry run: %v (%s)", err, out)
@@ -519,7 +523,11 @@ func TestSessionRemoveCountsRetainedState(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fsq.AgentDLQNew(fixture.root, "alpha"), "dead.md"), []byte("retained"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
+	out, err := callSessionRemove("--root", fixture.base, "--dry-run", "demo")
+	if err != nil || !strings.Contains(out, "dead letters 1; armed follow-ups 1;") {
+		t.Fatalf("retained state text dry run = %v (%s)", err, out)
+	}
+	out, err = callSessionRemove("--root", fixture.base, "--json", "demo")
 	if err != nil {
 		t.Fatalf("retained state removal: %v (%s)", err, out)
 	}
