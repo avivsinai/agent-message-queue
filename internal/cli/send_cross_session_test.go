@@ -246,9 +246,11 @@ func runSendJSONForTest(t *testing.T, args ...string) map[string]any {
 		t.Fatalf("pipe: %v", err)
 	}
 	os.Stdout = w
-	t.Cleanup(func() {
+	// A caller may already capture stdout, so restore its value when this
+	// returns, not at test end when that capture is closed.
+	defer func() {
 		os.Stdout = oldStdout
-	})
+	}()
 
 	err = runSend(args)
 
