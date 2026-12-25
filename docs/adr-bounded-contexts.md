@@ -37,7 +37,7 @@ writes.
 
 | Context | Responsible for | Its words | State it owns | Program or command |
 | --- | --- | --- | --- | --- |
-| Messaging | Delivery, threads, routing, receipts, presence. This is the bus. | **Root**: one queue directory. **Handle**: the name of a mailbox in a root. **Thread**: messages that share a thread ID. **Receipt**: the consumer's record that it drained or dead-lettered a message. | `<seat>/` mailbox folders, `<root>/meta/config.json`, `<root>/extensions/thread-turn-cache/` | `amq send`, `amq drain`, `amq thread` |
+| Messaging | Delivery, threads, routing, receipts, presence. This is the bus. | **Root**: one queue directory. **Handle**: the name of a mailbox in a root. **Thread**: messages that share a thread ID. **Receipt**: the consumer's record that it drained or dead-lettered a message. | `<seat>/` mailbox folders, `<root>/meta/config.json`, `<root>/extensions/thread-turn-cache/`, `<base>/meta/session-archive/` | `amq send`, `amq drain`, `amq thread` |
 | Workspace | Git worktrees for seats. | **Plan**: the path, action, and pinned base of one worktree. **Prepare**: make the plan without a write. **Verify**: check the plan again and create the worktree when that is authorized. | Linked Git worktrees; no AMQ folder | None; other contexts call it |
 | Host services | What any long-running program needs from the host: self-upgrade, login services, process cleanup, desktop notices, the delay before a restart. | **Safe point**: the moment a program may replace itself. **Unit**: one login service definition for launchd or systemd. **Version store**: the copies that long-running programs run from on macOS. | `~/.amq/state/versions/` on macOS | `amq upgrade` |
 | Seat launch | Starts and identifies one harness seat, and recovers a launch. | **Seat**: one agent position with a handle and a harness. **Binding**: the committed record of a launched session. **Journal**: the record written before a terminal is created. **Trust**: the owner's confirmation of a launch declaration. | `<root>/meta/launch/`, `~/.amq/launch-roots/`, `~/.amq/state/launch/` (launch trust; a host that still has the older `launch` folder in its platform state directory keeps it there), the identity stores such as `~/.amq/claude-sessions/` | `amq launch`, `amq coop exec` |
@@ -53,6 +53,8 @@ writes.
 | Board | Shows the fleet's work and takes the owner's answers. | **Card**: one unit of work with its evidence. **Source**: a read-only origin of facts. **Snapshot**: the published state that views read. **Station**: one seat as the board observes it. | `<root>/extensions/board/`, `<root>/extensions/teams/`, `~/.amq/board/` | `amq-board` |
 | Dispatch and team | Assigns work items and records declared teams. | **Item**: one unit of work with a local thread. **Opener**: the message that starts one assignment. **Land**: merge a reviewed head and finish the item. **Team record**: the declared seats of one session. | `<root>/extensions/dispatch/`, `<root>/extensions/amq-team/` | `amq dispatch`, `amq team` |
 | Swarm bridge | Connects a seat to a Claude Code Agent Team. | **Agent Team**: the harness's own team and task list. **Member**: a registered participant. **Bridge**: the process that turns task changes into messages. | `meta/swarm-bridge/` in the base root | `amq swarm` |
+
+AMQ never deletes an archive under `<base>/meta/session-archive/`; the owner does.
 
 ## Rules
 

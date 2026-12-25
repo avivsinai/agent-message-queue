@@ -437,7 +437,7 @@ func planSessionRemoveSeats(root, base, name string) ([]sessionRemoveSeat, error
 		if agent.PresenceErr != nil {
 			evidence.unverified, evidence.badEvidence = true, "presence_unreadable"
 		}
-		if agent.Presence != nil {
+		if agent.Presence != nil && agent.Presence.HookActivity != nil {
 			evidence.used = true
 			if sessionRemovePresenceLive(agent.Presence, time.Now()) {
 				evidence.live, evidence.liveEvidence = true, "presence"
@@ -561,9 +561,6 @@ func checkSessionRemoveSeatConfirmation(result *sessionRemoveResult, raw, name s
 }
 
 func sessionRemovePresenceLive(p *presence.Presence, now time.Time) bool {
-	if p == nil || p.HookActivity == nil {
-		return false
-	}
 	if p.HookActivity.State != "running" && !p.HookActivity.BackgroundActive {
 		return false
 	}

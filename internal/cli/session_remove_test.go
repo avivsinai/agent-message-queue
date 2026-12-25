@@ -683,7 +683,8 @@ func TestSessionRemoveRecoversRenameBeforeDeclarationClose(t *testing.T) {
 	afterSessionRemoveRename = func() { panic("crash before declaration close") }
 	func() {
 		defer func() { _ = recover() }()
-		_, _ = callSessionRemove("--root", fixture.base, "--json", "demo")
+		result := &sessionRemoveResult{Schema: sessionRemoveSchema, TeamRecord: "absent"}
+		_ = runSessionRemoveOperation(result, &commonFlags{Root: fixture.base}, "demo", "")
 	}()
 	afterSessionRemoveRename = previous
 	entries, err := os.ReadDir(filepath.Join(fixture.base, "meta", "session-archive", "demo"))
