@@ -37,7 +37,7 @@ func ImportTime(base *fsq.DeliveryRoot, digest string) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	doc, _, _, err := readImportWriter(base, true)
+	doc, _, _, err := readImportWriter(base, Read, true)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -57,7 +57,7 @@ func ImportPending(base *fsq.DeliveryRoot, digest string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	doc, _, _, err := readImportWriter(base, true)
+	doc, _, _, err := readImportWriter(base, Read, true)
 	if err != nil {
 		return false, err
 	}
@@ -76,7 +76,7 @@ func Reserve(base *fsq.DeliveryRoot, digest string, assignments []Assignment, ob
 	}
 	reservedAt = reservedAt.UTC()
 	return withAliasLock(base, func() error {
-		doc, raw, _, err := readImportWriter(base, true)
+		doc, raw, _, err := readImportWriter(base, readSidecar, true)
 		if err != nil {
 			return err
 		}
@@ -119,7 +119,7 @@ func ImportBatch(base *fsq.DeliveryRoot, digest string, assignments []Assignment
 		return err
 	}
 	return withAliasLock(base, func() error {
-		doc, raw, found, err := readImportWriter(base, false)
+		doc, raw, found, err := readImportWriter(base, readSidecar, false)
 		if err != nil {
 			return err
 		}
@@ -185,9 +185,11 @@ func importDigest(value string) (string, error) {
 	return strings.ToLower(value), nil
 }
 
-func readImportWriter(base *fsq.DeliveryRoot, allowMissing bool) (writerDocument, map[string]json.RawMessage, bool, error) {
+// readImportWriter takes the read: readSidecar under the alias lock, Read
+// without it.
+func readImportWriter(base *fsq.DeliveryRoot, read func(*fsq.DeliveryRoot) ([]byte, error), allowMissing bool) (writerDocument, map[string]json.RawMessage, bool, error) {
 	doc := writerDocument{Schema: schema, Aliases: map[Kind]map[string]Target{}, Next: map[string]uint64{}}
-	data, err := readSidecar(base)
+	data, err := read(base)
 	if err != nil {
 		if allowMissing && ErrorReason(err) == "not_initialized" {
 			return doc, map[string]json.RawMessage{}, false, nil

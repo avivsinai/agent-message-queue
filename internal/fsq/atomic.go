@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 )
 
 // StateFile describes one durable file in a batch.
@@ -254,8 +253,10 @@ func WriteFileAtomicFollowLinksChecked(dir, filename string, data []byte, perm o
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	tmpName := fmt.Sprintf(".%s.tmp-%d", filename, time.Now().UnixNano())
-	tmpPath := filepath.Join(dir, tmpName)
+	tmpPath, err := atomicTempPath(dir, filename)
+	if err != nil {
+		return "", err
+	}
 	finalPath := filepath.Join(dir, filename)
 
 	if err := writeAndSync(tmpPath, data, perm); err != nil {
