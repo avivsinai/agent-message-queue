@@ -1266,6 +1266,11 @@ func checkWakeLocksWithHintsSchema(
 		}
 		if fix {
 			stage = diagnoseWakeRestartStage(root, agent, inspection)
+			// With the lock gone and no restart residue left, a repeat of the
+			// command has nothing to fix.
+			if !inspection.Exists && stage.Status == "" {
+				lock.Fix = ""
+			}
 		}
 		appendLock(agent, lock, inspection, staleBinary, stage)
 	}

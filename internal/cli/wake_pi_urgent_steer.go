@@ -89,6 +89,23 @@ func readWakePiBridgeUrgentSteerResult(dir, cohort string) *wakePiBridgeUrgentSt
 	return &res
 }
 
+// askPiUrgentSteerAtClaim asks for the urgent line in the delivery pass that
+// recorded pi's claim. That record moves the next doorbell attempt a full
+// retry away, and a short tool ends before it. The checks are those of an
+// attempt. A closed gate changes no schedule: the next attempt asks.
+func (cfg *wakeConfig) askPiUrgentSteerAtClaim(now time.Time) {
+	if !cfg.piBridgeTerminalTransport() || cfg.settings.attended {
+		return
+	}
+	if state, _ := cfg.dialogState(); state != wakeDialogClosed {
+		return
+	}
+	if _, held := cfg.preAttemptHold(now, false, cfg.cohortIDs); held {
+		return
+	}
+	cfg.maybePublishPiUrgentSteer(wakePiBridgeDoorbellResult{outcome: wakePiBridgePresented}, now)
+}
+
 func (cfg *wakeConfig) maybePublishPiUrgentSteer(bridge wakePiBridgeDoorbellResult, now time.Time) {
 	if bridge.outcome == wakePiBridgeNotApplicable || len(cfg.cohortUrgentIDs) == 0 {
 		return
