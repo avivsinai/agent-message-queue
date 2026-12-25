@@ -497,9 +497,13 @@ harness, or when that session is gone, the project cannot move.
 
 An answer that AMQ Remote 0.296.0 or older sent by mail to an agent has a `:` in
 its file name, and the move refuses that name. Newer versions use names that
-move, and the names of old mail do not change. Clear the old mail with
-`amq-remote` stopped. The refusal gives the queue and the mailbox: for `agents/HANDLE/...` the queue is `$root`,
-and for `SESSION/agents/HANDLE/...` it is `$root/SESSION`.
+move, and the names of old mail do not change. First start the updated AMQ
+Remote for this queue, let it run for a minute and stop it: it completes an
+answer that an older version sent but did not mark as sent, and the cleanup
+below can delete the request that it needs for this. Then clear the old mail
+with `amq-remote` stopped. The refusal gives the queue and the mailbox: for
+`agents/HANDLE/...` the queue is `$root`, and for `SESSION/agents/HANDLE/...`
+it is `$root/SESSION`.
 
 ```sh
 queue="$root"
@@ -514,8 +518,8 @@ amq cleanup --root "$queue" --history-older-than DURATION --yes
 1. `amq list` shows the ID of each mail. Read each ID that has a `:`;
    `amq read` prints its text. Do not use `amq drain` here: it marks other
    unread mail as read without its text, and then the cleanup deletes that mail.
-2. `amq thread open` lists the open requests that HANDLE sent. Settle each one that
-   went to AMQ Remote (`opener.to` names `remote` or `amq-remote`), because
+2. `amq thread open` lists the open requests that HANDLE sent. Settle each one
+   that went to AMQ Remote (`opener.to` names `remote` or `amq-remote`), because
    cleanup keeps the mail of an open request. The `thread` field is THREAD. If
    the request also went to another seat, it stays open until that seat answers.
    Wait for that answer, or settle: this withdraws the request from all seats.
@@ -539,6 +543,9 @@ amq cleanup --root "$queue" --history-older-than DURATION --yes
    read mail, sent copies and receipts, also those of open requests:
    `amq cleanup --mailbox HANDLE --root "$queue" --yes`. If this refuses, the
    refusal names the cause. The mailbox comes back when the seat starts again.
+   This step does not work for the mailbox `user`, because
+   `amq cleanup --mailbox user` always refuses, so a project with such an answer
+   to `user` cannot move.
 
 DURATION must be shorter than the time since you read the last answer, because
 reading writes a receipt with the same name. For example, wait two minutes and

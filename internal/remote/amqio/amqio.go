@@ -694,8 +694,8 @@ func (c *Carrier) recoverOne(root *fsq.DeliveryRoot, curDir, name string) error 
 	// not gate the reply inside !hasReceipt: if the receipt landed but the
 	// reply did not (crash between the two), the next sweep would see
 	// hasReceipt=true and skip the entry forever — the caller would never get
-	// the outcome. The recovery reply is idempotent by construction
-	// (deterministic message id + resolvePublishCollision), so a
+	// the outcome. The recovery reply has a deterministic message id, and
+	// finalizeDelivery sends nothing while the mailbox holds that id, so a
 	// duplicate reply is free. ALWAYS attempt the reply, subject only to the
 	// PublishedRevision check (a separate and correct concern: if the outcome
 	// already went out via Publish, there is nothing to re-send).
@@ -1146,11 +1146,11 @@ func (c *Carrier) replyWith(root *fsq.DeliveryRoot, origin map[string]string, su
 	// For Publish (revision publication), use a DETERMINISTIC message id
 	// derived from (request_ref, revision) so a republish of the same
 	// immutable revision resolves to the SAME filename and identical bytes.
-	// resolvePublishCollision returns nil on a byte-identical collision, so
-	// every retry after the first is a genuine no-op — at-least-once delivery
-	// with an idempotent write is exactly-once in effect, and it needs no
-	// cooperation from the receiver. The Created timestamp is also stable
-	// (derived from the revision, not wall-clock) so the bytes never drift.
+	// finalizeDelivery looks for that filename in the unread and the read mail
+	// of the caller. While a copy is there, a retry sends nothing; after a
+	// cleanup deleted it, a retry sends the reply again. The Created timestamp
+	// is also stable (derived from the revision, not wall-clock) so the bytes
+	// never drift.
 	// The inline reply keeps the fresh id — it has no retry, so amplification
 	// is impossible.
 	isPublish := body != nil && refusal == nil
@@ -1217,10 +1217,11 @@ func (c *Carrier) replyWith(root *fsq.DeliveryRoot, origin map[string]string, su
 
 // replyWithRecovery delivers a recovery reply with a DETERMINISTIC message id
 // derived from the command's message id, so recovering the same command twice
-// produces the IDENTICAL filename and bytes and resolvePublishCollision
-// returns nil on the second pass. The id shape mirrors the Publish id
-// (timestamp prefix for drain ordering, then a deterministic body) but uses
-// the command's message id as the digest source. Uses the same reply path
+// produces the IDENTICAL filename and bytes, and finalizeDelivery sends nothing
+// on the second pass while the mailbox holds the first copy. The id shape
+// mirrors the Publish id (timestamp prefix for drain ordering, then a
+// deterministic body) but uses the command's message id as the digest source.
+// Uses the same reply path
 // (same as the inline reply) — the recovery path has no retry amplification
 // because the id is already idempotent.
 func (c *Carrier) replyWithRecovery(root *fsq.DeliveryRoot, origin map[string]string, subject string, body any, refusal error, cmdMsgID, msgCreated string) error {
@@ -1240,9 +1241,8 @@ func (c *Carrier) replyWithRecovery(root *fsq.DeliveryRoot, origin map[string]st
 	// Deterministic recovery id: timestamp prefix (for drain --limit ordering)
 	// + "recover" + short digest of the command message id. The timestamp is
 	// derived from the ORIGINAL message's Created, not time.Now, so a second
-	// recovery of the same command mints the IDENTICAL id —
-	// resolvePublishCollision returns nil on byte-identical data. A second
-	// recovery is a genuine no-op.
+	// recovery of the same command with the same body mints the IDENTICAL id,
+	// and finalizeDelivery sends nothing while the mailbox holds that id.
 	msgDigest := requests.Digest([]byte(cmdMsgID))
 	msgDigest = strings.TrimPrefix(msgDigest, "sha256:")[:8]
 	recovered, perr := protocol.ParseTime(msgCreated)
@@ -1252,9 +1252,9 @@ func (c *Carrier) replyWithRecovery(root *fsq.DeliveryRoot, origin map[string]st
 	// Include the revision in the recovery reply ID so different
 	// revisions of the same command produce different filenames. Without
 	// this, a recovery that publishes the running snapshot and a later
-	// recovery that publishes the completed snapshot would collide on the
-	// same filename with different bytes — resolvePublishCollision rejects
-	// non-byte-identical collisions and retains a conflict temp file.
+	// recovery that publishes the completed snapshot would have the same
+	// filename. finalizeDelivery goes by the name and does not compare bytes,
+	// so the completed snapshot would never arrive.
 	// Derive the suffix from the content hash (first 12 hex of
 	// sha256(encoded body)), not a type switch. Identical content -> same
 	// id -> no-op; different content -> both delivered. Handles refusal
@@ -1363,7 +1363,8 @@ func deliveredReply(dest *fsq.DeliveryRoot, to, id string) (string, error) {
 // place, never re-delivered, because the path is the message identity and
 // re-delivery after consumption can never be idempotent. Persistent failure
 // is reported through Warn and still counts as delivered. A copy that the
-// mailbox already holds, unread or read, is that same published reply.
+// mailbox already holds, unread or read, is that same published reply: the
+// name decides, and the bytes are not compared.
 func (c *Carrier) finalizeDelivery(dest *fsq.DeliveryRoot, to, id string, data []byte) error {
 	relPath, err := deliveredReply(dest, to, id)
 	if err != nil {
@@ -1499,9 +1500,9 @@ func (c *Carrier) writeLedger(msgID string, rec *replyRecord) error {
 
 // composeReply builds the caller-facing reply message for a command with a
 // DETERMINISTIC id: <command created>_reply_<command msg digest>_<body digest>.
-// Identical content re-sent for the same command lands on the same filename
-// and resolves as a no-op collision; different content (a later revision, a
-// different refusal) lands beside it.
+// Identical content re-sent for the same command has the same filename, and
+// finalizeDelivery sends nothing while the mailbox holds it; different content
+// (a later revision, a different refusal) lands beside it.
 func (c *Carrier) composeReply(origin map[string]string, to, subject string, body any, refusal error, cmdMsgID, msgCreated string) (string, []byte, error) {
 	now := c.now()
 	subject, labels, context, text, err := shapeReply(subject, body, refusal)

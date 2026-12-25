@@ -3,6 +3,7 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -24,7 +25,11 @@ func TestOldRemoteAnswerNameRefusalNamesTheStep(t *testing.T) {
 				mustOK(t, fsq.EnsureAgentDirs(b, "alice"))
 				put(t, b+"/agents/alice/"+file, []byte("inert"))
 			})
-			_, err := offline("export", base, t.TempDir()+"/snapshot.tar", "")
+			// The refusal prints the physical path; the temporary folder of
+			// macOS is behind a symlink.
+			base, err := filepath.EvalSymlinks(base)
+			mustOK(t, err)
+			_, err = offline("export", base, t.TempDir()+"/snapshot.tar", "")
 			if err == nil || !strings.Contains(err.Error(), step) || !strings.Contains(err.Error(), "--root '"+base+"'") {
 				t.Fatalf("refusal %v, want the step %q for the queue %s", err, step, base)
 			}
