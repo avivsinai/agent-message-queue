@@ -568,6 +568,14 @@ func TestInboxMessageCardsShareOneReadLine(t *testing.T) {
 	// in the read command.
 	decision := requestMessage("decided", format.KindDecision, "p2p/lead__user", "lead", []string{reservedHuman}, "review", now.Add(-40*time.Minute))
 	settled := requestMessage("settled", format.KindDecision, "p2p/lead__user", reservedHuman, []string{reservedHuman}, "review", now.Add(-20*time.Minute))
+	// Review finding: a question, review or task that the owner had not read
+	// was never counted, also when it was closed or answered and so had no
+	// card. A task that arrived done then gave "Nothing waits on you" and no
+	// read command.
+	finished := requestMessage("finished", format.KindTodo, "p2p/lead__user", "lead", []string{reservedHuman}, "review", now.Add(-40*time.Minute))
+	finished.Labels = []string{"done"}
+	asked := requestMessage("asked", format.KindQuestion, "p2p/lead__user", "lead", []string{reservedHuman}, "review", now.Add(-50*time.Minute))
+	answer := requestMessage("answer", format.KindAnswer, asked.Thread, reservedHuman, []string{"lead"}, "review", now.Add(-45*time.Minute), asked.ID)
 	for _, row := range []struct {
 		name     string
 		messages []Message
@@ -578,6 +586,10 @@ func TestInboxMessageCardsShareOneReadLine(t *testing.T) {
 			[]Gate{{Session: "collab", OpenCount: 1, OldestAgeSeconds: time.Hour.Seconds()}, {Session: "review", OpenCount: 2, OldestAgeSeconds: time.Hour.Seconds()}},
 			"Read these messages in your terminal, and 2 more unread messages."},
 		{"no card", []Message{decision}, []Gate{{Session: "review", OpenCount: 1, OldestAgeSeconds: time.Hour.Seconds()}},
+			"1 unread message for you. Read it in your terminal."},
+		{"closed task", []Message{finished}, []Gate{{Session: "review", OpenCount: 1, OldestAgeSeconds: time.Hour.Seconds()}},
+			"1 unread message for you. Read it in your terminal."},
+		{"answered question still unread", []Message{asked, answer}, []Gate{{Session: "review", OpenCount: 1, OldestAgeSeconds: time.Hour.Seconds()}},
 			"1 unread message for you. Read it in your terminal."},
 	} {
 		t.Run(row.name, func(t *testing.T) {

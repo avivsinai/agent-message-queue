@@ -507,7 +507,7 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 		inbox.Mail = append(inbox.Mail, mail)
 	}
 	foldOldMail(&inbox, cfg)
-	inbox.messages, inbox.mailMore = ownerMessages(s, m.Gates)
+	inbox.messages, inbox.mailMore = ownerMessages(s, m.Gates, inbox)
 	for _, rs := range m.Roster {
 		for _, a := range rs.Agents {
 			if d := dialogOwnerItem(sessionRoot(a.Session), a, now, cfg); d != nil {
@@ -596,15 +596,23 @@ func answeredItems(messages map[string]Message, receipts map[string]AnswerReceip
 
 // ownerMessages picks the plain messages out of the owner's unread mail in
 // each session, newest first, and counts per session the unread mail that has
-// no card: a decision or the owner's own note. An open question, review or
-// task is an item card.
+// no card: a decision, the owner's own note, or a question, review or task
+// that no item card of the inbox shows, such as a closed or answered one.
 //
 // SHORTCUT: AMQ reports only each session's unread count for the owner, not
 // which messages are unread. The newest that many messages to the owner in
 // the session stand for the unread ones; drain reads oldest first, so this
 // holds unless the owner read single messages out of order. Upgrade: a list
 // of unread message ids from amq doctor.
-func ownerMessages(s Snapshot, gates []Gate) ([]OwnerMessage, map[string]int) {
+func ownerMessages(s Snapshot, gates []Gate, inbox Inbox) ([]OwnerMessage, map[string]int) {
+	carded := map[string]bool{}
+	cards := inbox.Items
+	if inbox.Older != nil {
+		cards = append(slices.Clip(cards), inbox.Older.Owner...)
+	}
+	for _, it := range cards {
+		carded[publicMessageKey(it.ID, s.labelKey)] = true
+	}
 	unread := map[string]int{}
 	for _, g := range gates {
 		unread[g.Session] += g.OpenCount
@@ -639,11 +647,10 @@ func ownerMessages(s Snapshot, gates []Gate) ([]OwnerMessage, map[string]int) {
 		})
 		for _, d := range messages[:min(len(messages), unread[session])] {
 			m := d.message
-			if slices.Contains(thread.OpenerKinds, m.Kind) {
-				continue
-			}
-			if m.Kind == format.KindDecision || m.From == reservedHuman {
-				more[session]++
+			if slices.Contains(thread.OpenerKinds, m.Kind) || m.Kind == format.KindDecision || m.From == reservedHuman {
+				if !carded[publicMessageKey(m.Key, s.labelKey)] {
+					more[session]++
+				}
 				continue
 			}
 			body, cut := ownerQuestionBody(m.Body)
