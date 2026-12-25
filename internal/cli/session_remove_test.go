@@ -995,6 +995,28 @@ func TestSessionRemoveJoinedHarnessRefuses(t *testing.T) {
 	}
 }
 
+func TestSessionRemoveRefusesDamagedExecRecord(t *testing.T) {
+	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, err := filepath.Glob(filepath.Join(home, ".amq", "exec-records", "records", "*.json"))
+	if err != nil || len(records) != 1 {
+		t.Fatalf("exec records = %v, %v", records, err)
+	}
+	// A process record that cannot be read may name a live seat.
+	if err := os.WriteFile(records[0], []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
+	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "runtime_unverified") {
+		t.Fatalf("damaged exec record refusal = %v (%s)", err, out)
+	}
+	assertSessionRemoveRefusalUnchanged(t, fixture)
+}
+
 func TestSessionRemoveStaleResumeOwnerLockIsExited(t *testing.T) {
 	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
 	holder, exit := startCloseStopSeat(t)

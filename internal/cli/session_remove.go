@@ -428,7 +428,7 @@ func planSessionRemoveSeats(root, base, name string) ([]sessionRemoveSeat, error
 		return nil, sessionRemoveRefuse(ExitActionRequired, "mailbox_unverified", "Inspect every mailbox in session %q before removal.", name)
 	}
 	rootID, err := resolveTreeIdentityToken(root)
-	entries, listErr := harnessidentity.ExecList()
+	entries, listErr := harnessidentity.ExecListStrict()
 	if err = errors.Join(err, listErr); err != nil {
 		return nil, sessionRemoveRefuse(ExitActionRequired, "runtime_unverified", "Read coop process identities for session %q: %v", name, err)
 	}

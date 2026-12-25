@@ -94,7 +94,13 @@ func ExecPublish(r ExecRecord) error {
 
 // ExecList returns every valid record in the store. It never creates the store;
 // a missing store lists nothing, and a damaged record is skipped.
-func ExecList() ([]ExecEntry, error) {
+func ExecList() ([]ExecEntry, error) { return execList(false) }
+
+// ExecListStrict is ExecList that fails on a damaged record, for a caller
+// that must not miss a process the record may name.
+func ExecListStrict() ([]ExecEntry, error) { return execList(true) }
+
+func execList(strict bool) ([]ExecEntry, error) {
 	dir, err := openStoreDir(execLayout, false)
 	if err != nil || dir == "" {
 		return nil, err
@@ -114,6 +120,9 @@ func ExecList() ([]ExecEntry, error) {
 		}
 		entry, err := readExecEntryStrict(dir, key)
 		if err != nil {
+			if strict && !errors.Is(err, os.ErrNotExist) {
+				return nil, fmt.Errorf("the exec record %s cannot be read: %w", key, err)
+			}
 			continue
 		}
 		var cur execCurrentRecord
