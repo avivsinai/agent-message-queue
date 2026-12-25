@@ -78,8 +78,7 @@ Only the owner writes liveness, including `live: false` on shutdown. Only the
 owner opens the wake dialog marker or a Buzz dialog for the mailbox. A pi always closes a marker
 or dialog it opened itself, at prompt end and at every session boundary,
 even after it stopped serving, so it never holds the owner's doorbell; only
-the owner closes a marker it did not open. A prompt of a chat that already
-ended never replaces a standing marker, which can be the next chat's.
+the owner closes a marker it did not open.
 
 ## Protocol string
 
