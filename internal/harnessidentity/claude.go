@@ -203,7 +203,7 @@ func ClaudeHolder(root, rootID, me string) (claudeSession string, ok bool, err e
 
 // ClaudeHolders returns the records of the sessions that hold handle me in the
 // tree rootID under any spelling of its path: records match by tree identity
-// and handle. A record that cannot be read is skipped, as ExecList skips one.
+// and handle. A record that cannot be read is an error, as it may hold me.
 func ClaudeHolders(rootID, me string) ([]ClaudeRecord, error) {
 	dir, err := openStoreDir(claudeLayout, false)
 	if err != nil || dir == "" {
@@ -215,9 +215,22 @@ func ClaudeHolders(rootID, me string) ([]ClaudeRecord, error) {
 	}
 	var out []ClaudeRecord
 	for _, name := range names {
+		session, ok := strings.CutSuffix(name.Name(), ".json")
+		if !ok || !ValidClaudeSession(session) {
+			continue
+		}
 		var r ClaudeRecord
-		if _, err := readStrictJSON(filepath.Join(dir, "sessions", name.Name()), claudeLayout.maxBytes, ErrClaudeNone, &r); err != nil ||
-			r.check() != nil || r.Me != me || !fsq.SamePersistedTreeIdentity(r.RootID, rootID) {
+		_, err := readStrictJSON(claudeSessionPath(dir, session), claudeLayout.maxBytes, ErrClaudeNone, &r)
+		if errors.Is(err, ErrClaudeNone) {
+			continue
+		}
+		if err == nil {
+			err = r.check()
+		}
+		if err != nil {
+			return nil, fmt.Errorf("the identity record of Claude session %s cannot be read: %w", session, err)
+		}
+		if r.Me != me || !fsq.SamePersistedTreeIdentity(r.RootID, rootID) {
 			continue
 		}
 		holder, err := claudeHeldBy(dir, currentMarkerKey(r.Root, r.RootID, r.Me))

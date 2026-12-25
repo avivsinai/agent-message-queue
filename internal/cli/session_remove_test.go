@@ -937,14 +937,15 @@ func TestSessionRemovePiWithoutWakeRefuses(t *testing.T) {
 
 func TestSessionRemoveJoinedHarnessRefuses(t *testing.T) {
 	for _, tc := range []struct {
-		harness string
-		linked  bool
+		harness         string
+		linked, damaged bool
 	}{
 		{harness: launch.ClaudeProvider}, {harness: launch.CodexProvider},
 		{harness: launch.ClaudeProvider, linked: true}, {harness: launch.CodexProvider, linked: true},
+		{harness: launch.ClaudeProvider, damaged: true}, {harness: launch.CodexProvider, damaged: true},
 	} {
 		harness := tc.harness
-		t.Run(fmt.Sprintf("%s linked=%v", harness, tc.linked), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s linked=%v damaged=%v", harness, tc.linked, tc.damaged), func(t *testing.T) {
 			fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
 			base := fixture.base
 			if tc.linked {
@@ -961,8 +962,10 @@ func TestSessionRemoveJoinedHarnessRefuses(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			recordPath := filepath.Join(home, ".amq", "codex-threads", "threads", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.json")
 			if harness == launch.ClaudeProvider {
 				session := "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+				recordPath = filepath.Join(home, ".amq", "claude-sessions", "sessions", session+".json")
 				identity := harnessidentity.Identity{Root: root, BaseRoot: base, Session: "demo", Me: "alpha", RootID: rootID, BaseRootID: baseID}
 				if _, err := harnessidentity.ClaudeBind(harnessidentity.ClaudeRecord{ClaudeSession: session, ConfigDir: filepath.Join(home, ".claude"), Identity: identity}, func(harnessidentity.ClaudeRecord) bool { return true }); err != nil {
 					t.Fatal(err)
@@ -975,8 +978,16 @@ func TestSessionRemoveJoinedHarnessRefuses(t *testing.T) {
 				}
 				holdCodexThread(t, record.CodexHome, record.Thread)
 			}
+			want := harness + "_join"
+			if tc.damaged {
+				// A join record that cannot be read may still hold the seat.
+				want = "join_unverified"
+				if err := os.WriteFile(recordPath, []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
-			if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, harness+"_join") {
+			if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, want) {
 				t.Fatalf("joined refusal = %v (%s)", err, out)
 			}
 			assertSessionRemoveRefusalUnchanged(t, fixture)

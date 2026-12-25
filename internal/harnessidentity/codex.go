@@ -291,7 +291,13 @@ func CodexHolders(rootID, me string) ([]CodexRecord, error) {
 			continue
 		}
 		r, err := readCodexThread(dir, thread)
-		if err != nil || r.Me != me || !fsq.SamePersistedTreeIdentity(r.RootID, rootID) {
+		if errors.Is(err, ErrCodexNone) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if r.Me != me || !fsq.SamePersistedTreeIdentity(r.RootID, rootID) {
 			continue
 		}
 		holder, err := codexHeldBy(dir, r)
