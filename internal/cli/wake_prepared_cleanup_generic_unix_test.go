@@ -37,6 +37,37 @@ func TestGenericWakeCleanupRemovesOwnPreparedMarker(t *testing.T) {
 	}
 }
 
+// Regression: agent-message-queue-xn04. A crashed foreground wake left both
+// files, the doctor removed only the lock, and amq-zap refused the marker.
+func TestDoctorRemovesPreparedMarkerOfStaleLockOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		generation string
+		removed    bool
+	}{
+		{name: "same generation", removed: true},
+		{name: "other generation", generation: "other-generation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newGenericWakePreparedCleanupFixture(t, false)
+			stale := fixture.created.Lock
+			stale.PID = 999999999
+			if tc.generation != "" {
+				stale.Generation = tc.generation
+			}
+			writeWakeLockForTest(t, fixture.root, fixture.me, stale)
+			locks := runOpsChecks(fixture.root, "test_source", true).WakeLocks
+			if len(locks) != 1 || !locks[0].Removed {
+				t.Fatalf("wake locks = %#v, want one removed", locks)
+			}
+			fixture.assertLockMissing(t)
+			if _, err := os.Stat(fixture.preparedPath); os.IsNotExist(err) != tc.removed {
+				t.Fatalf("prepared marker stat = %v, want removed=%v", err, tc.removed)
+			}
+		})
+	}
+}
+
 func TestGenericWakeCleanupReplacementLockPreservesReplacementAndCleansOldFloor(t *testing.T) {
 	fixture := newGenericWakePreparedCleanupFixture(t, true)
 	floor, err := newWakeRepairFloor(
