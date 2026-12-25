@@ -140,10 +140,11 @@ func pullTransfer(ctx context.Context, env string, peer xferv3.Host) (zaptx.View
 		return conn.ReceivePull(ctx, peer, cfg, h)
 	})
 	if err != nil {
+		retry := transferCommand("pull", env, "--from", peer.String(), nil)
 		if d.tx != "" || zaptx.ValidTx(tx) && hasPullBegin(slot.Root, tx) {
-			err = fmt.Errorf("transfer %s: %w. Run amq-zap recover --root %q %s", tx, err, slot.Root, tx)
+			err = transferFailure(slot.Root, tx, "this computer", retry, err)
 		} else if zaptx.ValidTx(tx) {
-			err = fmt.Errorf("transfer %s: %w. Run amq-zap pull %s --from %s again", tx, err, env, peer.String())
+			err = fmt.Errorf("transfer %s: %w\nTo try again, run %s", tx, err, retry)
 		}
 		return view, err
 	}

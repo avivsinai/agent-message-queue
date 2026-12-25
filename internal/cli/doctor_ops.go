@@ -1062,6 +1062,10 @@ func assessWakeRepair(
 		assessment.RepairReason = err.Error()
 		return assessment
 	}
+	if err := checkWakeStart(root); err != nil {
+		assessment.RepairReason = err.Error()
+		return assessment
+	}
 	assessment.RepairAvailable = true
 	assessment.Repair = wakeRepairCommand(root, agent)
 	return assessment

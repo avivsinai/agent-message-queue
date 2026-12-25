@@ -72,7 +72,7 @@ func pushTransfer(ctx context.Context, env, peer string, waivers map[zapstate.Ha
 		if errors.Is(err, errAbortPending) {
 			err = errors.Join(err, abortSource(ctx, slot.Root, h.Tx))
 		}
-		return view, fmt.Errorf("transfer %s: %w. Run amq-zap recover --root %q %s", h.Tx, err, slot.Root, h.Tx)
+		return view, transferFailure(slot.Root, h.Tx, peer, transferCommand("push", env, "--to", peer, waivers), err)
 	}
 	return zaptx.Read(slot.Root, h.Tx)
 }

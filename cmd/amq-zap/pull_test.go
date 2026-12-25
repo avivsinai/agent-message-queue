@@ -22,6 +22,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapprocess"
@@ -149,6 +150,38 @@ func TestPullRefusesOccupiedSlotBeforePrecheck(t *testing.T) {
 	}
 }
 
+// The moved queue names its new computer and the command that returns it, and a
+// changed closed copy names the restore step (agent-message-queue-e4g4).
+func TestSurrenderedCommandsWorkOnCurrentComputer(t *testing.T) {
+	a, _, _ := pushBeforeReturn(t)
+	statusShows := func(want string) {
+		t.Helper()
+		code, text := runPrinted(t, "status", "--root", a.Root)
+		if code != 0 || !strings.Contains(text, "the project is now on b. To bring it back, "+want+"\n") {
+			t.Fatalf("status exit %d: %s", code, text)
+		}
+	}
+	statusShows("run amq-zap pull proj --from b")
+
+	put(t, filepath.Join(a.Workspace, "tree", "parked-edit"), []byte("keep this copy"))
+	peer, err := xferv3.ParseHost(a.PeerHostID)
+	mustOK(t, err)
+	_, err = pullTransfer(t.Context(), a.Env, peer)
+	if err == nil || !strings.Contains(err.Error(), "PARKED_DIVERGED") {
+		t.Fatalf("parked pull error = %v", err)
+	}
+	if !strings.Contains(err.Error(), "Resolve PARKED_DIVERGED") || !strings.Contains(err.Error(), "amq-zap pull proj --from b") || strings.Contains(err.Error(), "amq-zap recover") {
+		t.Fatalf("parked pull remedy = %v", err)
+	}
+
+	// Regression: agent-message-queue-e4g4. Only the computer with a dial can
+	// start a transfer, and the other one named a pull that always failed.
+	dial, err := bridge.DialConfigPath(a.Root, "b")
+	mustOK(t, err)
+	mustOK(t, os.Remove(dial))
+	statusShows("run this on b: amq-zap push proj --to a")
+}
+
 func pushPair(t *testing.T) (zapslot.Slot, zapslot.Slot) {
 	t.Helper()
 	aKey, err := bridge.GenerateHostKey("alpha")
@@ -251,9 +284,30 @@ func TestPullSourceDirectsRecoveryToCaller(t *testing.T) {
 		t.Fatal("pull source dialed the caller")
 		return nil
 	})
-	want := "UNSETTLED_STATE: run amq-zap recover " + tx + " on a"
+	want := "UNSETTLED_STATE: on a, run amq-zap recover --slot " + b.Env + " " + tx
 	if err == nil || err.Error() != want || v.Next != "recover-on-peer" {
 		t.Fatalf("source recovery = %v, status %+v, want %s", err, v, want)
+	}
+	// Review of agent-message-queue-e4g4: during a transfer the plain status
+	// named neither the transfer nor a next step, and then it waited for the
+	// lock of the running transfer.
+	controls := map[string]string{a.Root: a.Control, b.Root: b.Control}
+	for root, step := range map[string]string{
+		a.Root: "run amq-zap recover --root " + hookfile.ShellQuote(a.Root) + " " + tx,
+		b.Root: "run this on a: amq-zap recover --slot " + b.Env + " " + tx,
+	} {
+		held, err := os.OpenFile(filepath.Join(controls[root], zapgate.ControlLockName), os.O_RDWR, 0)
+		mustOK(t, err)
+		mustOK(t, lock.Lock(held))
+		waited := time.AfterFunc(5*time.Second, func() { _ = lock.Unlock(held) })
+		code, text := runPrinted(t, "status", "--root", root)
+		if !waited.Stop() {
+			t.Fatal("status waited for the running transfer")
+		}
+		mustOK(t, held.Close())
+		if code != 0 || !strings.Contains(text, "Transfer "+tx+" is not finished. If its command does not run any more, "+step+"\n") {
+			t.Fatalf("status during a transfer: exit %d, %s, want %s", code, text, step)
+		}
 	}
 	// Review found a permanently lost caller left the pull source fenced
 	// with neither a grant to reclaim nor an abort to settle.

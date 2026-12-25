@@ -82,7 +82,7 @@ func destinationConfig(d *destination) zapwire.ServerConfig {
 	slot := d.slot
 	d.withPreparer(newRealPreparer(slot))
 	cfg := zapwire.ServerConfig{
-		Versions: zapwire.LocalVersions(version), Root: slot.Root,
+		Versions: zapwire.LocalVersions(version), Root: slot.Root, Workspace: slot.Workspace,
 		Slot: zaptx.Slot{Env: slot.Env, Local: slot.Incarnation, Remote: slot.PeerHostID, Peer: slot.PeerHostID, Role: zaptx.Destination},
 		Peer: slot.PeerHostID, Incarnation: slot.Incarnation,
 		TrackerReachable: trackerReachable(slot.Workspace),

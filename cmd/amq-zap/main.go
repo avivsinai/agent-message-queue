@@ -20,6 +20,7 @@
 //	amq-zap push ENV --to HOST [--no-handoff SEAT | --no-handoff session/NAME:SEAT]
 //	amq-zap abort --root R TX [--settle-local]
 //	amq-zap recover --root R TX
+//	amq-zap recover --slot ENV TX
 //	amq-zap reclaim [--root R] ENV
 //	amq-zap fork --root R ENV --as NEWENV
 //	amq-zap reconcile ENV [--archive-all DIGEST | --discharge DIGEST]
@@ -142,6 +143,10 @@ func runSlot(args []string) int {
 		zapUsage()
 		return 2
 	}
+	if help := zapCommandHelp(args); help != "" {
+		fmt.Print(help)
+		return 0
+	}
 	switch args[0] {
 	case "seat":
 		if len(args) > 1 && args[1] == "preview" {
@@ -203,6 +208,7 @@ func zapUsageText() string {
   amq-zap status --root R [--tx TX]
   amq-zap abort --root R TX [--settle-local]       (request pre-grant abort)
   amq-zap recover --root R TX     (resume a durable transfer decision)
+  amq-zap recover --slot ENV TX   (resolve R through the local slot registry)
   amq-zap reclaim --root R ENV   (also reclaim ENV, two terminal confirmations)
   amq-zap fork --root R ENV --as NEWENV   (one terminal confirmation)
   amq-zap reconcile ENV [--archive-all DIGEST | --discharge DIGEST]
@@ -364,13 +370,14 @@ func zapRandomID() (string, error) {
 }
 
 type slotResult struct {
-	Stage       *zapgate.Stage  `json:"stage,omitempty"`
-	Root        string          `json:"root"`
-	Control     string          `json:"control,omitempty"`
-	Env         string          `json:"env,omitempty"`
-	Incarnation string          `json:"incarnation,omitempty"`
-	Gate        zapgate.Gate    `json:"gate"`
-	Marker      *zapgate.Marker `json:"marker,omitempty"`
+	Stage       *zapgate.Stage `json:"stage,omitempty"`
+	Root        string         `json:"root"`
+	Control     string         `json:"control,omitempty"`
+	Env         string         `json:"env,omitempty"`
+	Incarnation string         `json:"incarnation,omitempty"`
+	*queueMove
+	Gate   zapgate.Gate    `json:"gate"`
+	Marker *zapgate.Marker `json:"marker,omitempty"`
 }
 
 func zapRootFlag(fs *flag.FlagSet) *string {
@@ -540,9 +547,13 @@ func zapRunStatus(root string, jsonOut bool) int {
 	if !jsonOut && res.Stage != nil {
 		fmt.Printf("offline %s digest %s\n", res.Stage.State, res.Stage.Digest)
 	}
+	res.queueMove = findQueueMove(m, g)
 	if jsonOut {
 		return zapPrintJSON(res)
 	}
 	fmt.Printf("root %s env %s incarnation %s state %s reason %s generation %d\n", root, m.Env, m.Incarnation, g.State, g.Reason, g.Generation)
+	if res.queueMove != nil {
+		fmt.Println(res.queueMove)
+	}
 	return 0
 }
