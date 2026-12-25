@@ -94,8 +94,9 @@ type setupState struct {
 	available         []string
 	explanations      []string
 	noGitignore       bool
-	// fleet is the path of the fleet file, empty without --fleet.
-	fleet string
+	options           setupOptions
+	// externalAtStart is the external list that was declared when setup started.
+	externalAtStart []string
 }
 
 func defaultSetupHarnessAdapters() []launch.HarnessAdapter {
@@ -542,9 +543,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		rosterAtStart: rosterAtStart, baseConfig: baseConfig,
 		baseConfigData: baseConfigData, unionConfigData: unionConfigData,
 		needsProvision: needsProvision, sessionRootDirect: sessionRootDirect, available: availableLaunchers, explanations: explanations, noGitignore: options.noGitignore,
-	}
-	if options.fleetExplicit {
-		state.fleet = options.fleet
+		options: options, externalAtStart: existingProject.External,
 	}
 	provisionPath := root
 	if !sessionRootDirect {
@@ -1625,34 +1624,7 @@ func setupRosterAtCommit(state setupState, current []byte, exists bool) (union, 
 	refuse := func(reason string) error {
 		message := fmt.Sprintf("%s changed while setup ran: %s; nothing was written, run amq setup again",
 			filepath.Join(state.queueRoot, "meta", "config.json"), reason)
-		// The next run starts from the declaration that is on disk then, which a
-		// parallel setup can have changed. A fleet file replaces it.
-		next := state.projectConfig
-		if state.fleet == "" {
-			if onDisk, _, found, err := loadOptionalProjectConfig(state.projectRoot, setupConfigPath); err == nil && found {
-				next = onDisk
-			}
-		}
-		undeclared := slices.DeleteFunc(slices.Clone(added), func(handle string) bool {
-			return slices.Contains(withReservedHumanHandle(projectRosterHandles(next)), handle)
-		})
-		// Only these can be in an external list.
-		external := slices.DeleteFunc(slices.Clone(added), func(handle string) bool {
-			return slices.Contains(withReservedHumanHandle(projectAgentHandles(next.Agents)), handle) || next.ReservesConsultantHandle(handle)
-		})
-		if len(undeclared) > 0 {
-			message += fmt.Sprintf("; that run removes each agent that registered in the meantime and is not declared (%s)", strings.Join(undeclared, ", "))
-			if len(external) > 0 {
-				// A new external list replaces the declared one, so the advice gives all of it.
-				complete := slices.Concat(state.projectConfig.External, external)
-				advice := "--external " + strings.Join(complete, ",")
-				if state.fleet != "" {
-					advice = fmt.Sprintf(`"external": ["%s"] in fleet file %s`, strings.Join(complete, `", "`), state.fleet)
-				}
-				message += fmt.Sprintf("; to keep %s, use for example %s", strings.Join(external, ", "), advice)
-			}
-		}
-		return ActionRequiredError("%s", message)
+		return ActionRequiredError("%s", message+setupKeepAdvice(state, added))
 	}
 	if !exists {
 		return nil, nil, refuse("the file was removed")
@@ -1686,7 +1658,7 @@ func setupRosterAtCommit(state setupState, current []byte, exists bool) (union, 
 		}
 	}
 	if invalid != nil {
-		return nil, nil, refuse(fmt.Sprintf("invalid agent: %v", invalid))
+		return nil, nil, refuse(fmt.Sprintf("invalid agent, which you must correct in the file first: %v", invalid))
 	}
 	if !reflect.DeepEqual(before.Version, now.Version) {
 		return nil, nil, refuse("version is different")
@@ -1710,6 +1682,66 @@ func setupRosterAtCommit(state setupState, current []byte, exists bool) (union, 
 		return nil, nil, err
 	}
 	return union, final, nil
+}
+
+// setupKeepAdvice names each agent in added that the same command removes when
+// it runs again, and gives the complete external list that keeps them. That run
+// starts from the declaration on disk, which a parallel setup can have changed,
+// and its flags replace parts of it. A fleet file replaces all of it.
+func setupKeepAdvice(state setupState, added []string) string {
+	next, seatsFrom := state.projectConfig, state.projectConfig
+	listed := next.External
+	var parallel []string // declared by a parallel setup and not in this run's --external
+	if !state.options.fleetExplicit {
+		if onDisk, _, found, err := loadOptionalProjectConfig(state.projectRoot, setupConfigPath); err == nil && found {
+			next = onDisk
+			if state.options.sessionExplicit {
+				next.DefaultSession = state.projectConfig.DefaultSession
+			}
+			if !state.options.agentsExplicit {
+				seatsFrom = onDisk
+			}
+			if state.options.externalExplicit {
+				parallel = slices.DeleteFunc(slices.Clone(onDisk.External), func(handle string) bool {
+					return slices.Contains(state.externalAtStart, handle)
+				})
+			} else {
+				listed = onDisk.External
+			}
+		}
+	}
+	agents, err := seatsFrom.DeclaredAgents()
+	if err != nil {
+		return ""
+	}
+	seats := withReservedHumanHandle(projectAgentHandles(agents))
+	for _, n := range next.ConsultantNs() {
+		seats = append(seats, fmt.Sprintf("%s-consultant-%d", next.DefaultSession, n))
+	}
+	undeclared := slices.DeleteFunc(slices.Clone(added), func(handle string) bool {
+		return slices.Contains(seats, handle) || slices.Contains(listed, handle)
+	})
+	if len(undeclared) == 0 {
+		return ""
+	}
+	advice := fmt.Sprintf("; that run removes each agent that registered in the meantime and is not declared (%s)", strings.Join(undeclared, ", "))
+	// An external list refuses a seat and a consultant.
+	refused := func(handle string) bool {
+		return slices.Contains(seats, handle) || next.ReservesConsultantHandle(handle)
+	}
+	keep := slices.DeleteFunc(undeclared, refused)
+	if len(keep) == 0 {
+		return advice
+	}
+	if !state.options.externalExplicit {
+		listed = slices.DeleteFunc(slices.Clone(listed), refused)
+	}
+	complete := dedupeStrings(slices.Concat(listed, slices.DeleteFunc(parallel, refused), keep))
+	value := "--external " + strings.Join(complete, ",")
+	if state.options.fleetExplicit {
+		value = fmt.Sprintf(`"external": ["%s"] in fleet file %s`, strings.Join(complete, `", "`), state.options.fleet)
+	}
+	return advice + fmt.Sprintf("; to keep %s, use for example %s", strings.Join(keep, ", "), value)
 }
 
 // setupWriteAtomicIfChanged replaces rel below root (the queue root or the
