@@ -293,6 +293,9 @@ def test_parallel_global_analyzer() -> None:
 def test_scratch_home_cleanup() -> None:
     # agent-message-queue-6em9: permission-restricted fixtures and catchable
     # signals left the per-run home behind with the old plain EXIT/rm traps.
+    # A shell starts a background command with SIGINT ignored. A handler here
+    # gives each child the default action again, so the int row can end.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     with tempfile.TemporaryDirectory(prefix=".amq-scratch-home-", dir=pathlib.Path.cwd()) as tmp:
         root = pathlib.Path(tmp)
         bin_dir = root / "bin"
@@ -460,6 +463,21 @@ scratch-shell-term:
                     remaining = [p for p in home.glob(".amq-th.*") if p != other_run]
             assert remaining == [], f"{wrapper}/{case}: retained {[p.name for p in remaining]}"
             assert other_run.is_dir(), f"{wrapper}/{case}: cleanup touched another run"
+
+        # Review of agent-message-queue-3fs6: a signal that arrived while the
+        # EXIT trap started skipped the cleanup. The DEBUG trap sends one before
+        # the first command of the cleanup.
+        late_home = root / "late-signal-home"
+        late_home.mkdir()
+        late = subprocess.run(["/bin/bash", "-c", """
+set -euT
+. "$1"
+scratch="$2"
+trap 'case "${FUNCNAME[0]:-}" in *cleanup) trap - DEBUG; kill -TERM $$ ;; esac' DEBUG
+true
+""", "bash", str(SCRIPT.with_name("test-scratch-home.sh")), str(late_home)], check=False)
+        assert late.returncode == 143, f"late signal: status {late.returncode}"
+        assert not late_home.exists(), "late signal: retained the home"
 
         cases = [(wrapper, case) for wrapper in ("make", "handoff")
                  for case in ("normal", "fail", "mode000", "mode500", "term")]
