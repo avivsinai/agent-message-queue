@@ -146,11 +146,9 @@ func oldRemoteName(dir *fsq.DeliveryRoot, rel string) error {
 		return nil
 	}
 	queue := " --root " + hookfile.ShellQuote(strings.TrimSuffix(dir.Base(), filepath.FromSlash("/"+path.Dir(name))))
-	// The start completes an answer that an older version sent but did not mark,
-	// and the cleanup can delete the request that this needs. A peer sees only
-	// the first 512 bytes, so the warning stands before the command that deletes.
-	step := "stop and update amq-remote; run amq-remote up" + queue + "; after a minute, stop it" +
-		"; settle each open request of its thread, also to other seats: amq thread open --me " + p[1] + " --owed-to " + p[1] + " --max-age 0 --json with the same --root" +
+	// A peer sees only the first 512 bytes, so the warning stands before the
+	// command that deletes.
+	step := "stop amq-remote; settle each open request of its thread, also to other seats: amq thread open --me " + p[1] + " --owed-to " + p[1] + " --max-age 0 --json" + queue +
 		"; amq thread settle --me " + p[1] + " --older-than 0 --thread THREAD with the same --root" +
 		"; wait a minute; this deletes the read history of all mailboxes there: amq cleanup --history-older-than 1m --yes with the same --root"
 	switch strings.Join(p[2:], "/") {
@@ -160,7 +158,30 @@ func oldRemoteName(dir *fsq.DeliveryRoot, rel string) error {
 	default:
 		return nil
 	}
-	return &unsettledStep{rel, "an older amq-remote gave this name, which cannot move; the amq-zap README has each case; " + step}
+	return &oldNameStep{&unsettledStep{rel, "an older amq-remote gave this name, which cannot move; the amq-zap README has each case; " + step}}
+}
+
+// oldNameStep is the refusal of oldRemoteName. Its cleanup can delete a request
+// that AMQ Remote needs to complete an answer, so remoteOwes goes before it.
+type oldNameStep struct{ *unsettledStep }
+
+func (e *oldNameStep) Unwrap() error { return e.unsettledStep }
+
+// remoteOwes refuses while AMQ Remote still owes something in the base root or
+// in a session. An answer in one session can come from another one.
+func remoteOwes(b *fsq.DeliveryRoot) error {
+	items, err := b.ReadDir(".")
+	if err != nil {
+		return err
+	}
+	roots := []zapstate.Root{{Key: "base"}}
+	for _, item := range items {
+		if name := item.Name(); item.IsDir() && zapstate.Session(name) && !fsq.BaseOwnsDirName(name) {
+			roots = append(roots, zapstate.Root{Key: "session/" + name})
+		}
+	}
+	_, err = inspectRemoteState(b, roots)
+	return err
 }
 
 // Walk only pinned directories. No archive path is passed to this walker.
@@ -365,6 +386,9 @@ func familyManifest(b *fsq.DeliveryRoot, m zapgate.Marker, empty bool) (*zapstat
 		records = append(records, e)
 		return nil
 	})
+	if old := (*oldNameStep)(nil); errors.As(err, &old) {
+		err = cmp.Or(remoteOwes(b), err)
+	}
 	if err != nil {
 		return nil, err
 	}
