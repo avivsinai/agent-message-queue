@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,13 +27,9 @@ type Config struct {
 // `amq init --force` could land between a registration's read and write and
 // be silently undone.
 func WriteConfig(path string, cfg Config, force bool) error {
-	identity, err := fsq.SnapshotDeliveryRoot(filepath.Dir(filepath.Dir(path)))
+	root, err := openRoot(filepath.Dir(filepath.Dir(path)))
 	if err != nil {
-		return fmt.Errorf("snapshot root: %w", err)
-	}
-	root, err := fsq.OpenDeliveryRoot(filepath.Dir(filepath.Dir(path)), identity)
-	if err != nil {
-		return fmt.Errorf("open root: %w", err)
+		return err
 	}
 	defer func() { _ = root.Close() }()
 	return WriteConfigOn(root, cfg, force)
@@ -62,27 +59,76 @@ func WriteConfigOn(root *fsq.DeliveryRoot, cfg Config, force bool) error {
 		if err != nil {
 			return err
 		}
-		return WriteEncoded(r, append(data, '\n'))
+		return writeEncoded(r, append(data, '\n'))
 	})
 }
 
-// WriteEncoded atomically replaces config.json through the root capability.
-// data is the encoder's output with its final newline. It takes no lock.
-// A caller that read the current file holds the config lock from that read to
-// this write, or it can lose a handle that EnsureAgent adds in between. A
-// managed launch holds only its launch lease, which EnsureAgent does not take.
-func WriteEncoded(root *fsq.DeliveryRoot, data []byte) error {
+func writeEncoded(root *fsq.DeliveryRoot, data []byte) error {
 	_, err := root.WriteFileAtomic("meta", "config.json", data, 0o600)
 	return err
 }
 
-// WriteEncodedAt is WriteEncoded for a caller that has only the root's path.
-// It creates a missing root or meta directory and follows no link below the
-// root. Its caller, amq setup, holds no lock and no lease, so it can lose a
-// handle that is registered between its read and this write.
-func WriteEncodedAt(rootDir string, data []byte) error {
-	_, err := fsq.WriteStateFile(rootDir, filepath.Join("meta", "config.json"), data, 0o600)
-	return err
+// WriteFunc replaces config.json with data, the encoder's output with its
+// final newline. It skips bytes that are already on disk and reports whether
+// it replaced the file.
+type WriteFunc func(data []byte) (bool, error)
+
+// Update is the one read-change-write of config.json. It holds the config
+// lock from the read to the return of change, so an agent that registers in
+// the meantime waits and is then added to the result. change gets the current
+// bytes; exists is false when there is no file. A change that returns before
+// its first write leaves the file as it was.
+//
+// Lock order: a launch lease or a session creation lock comes before the
+// config lock, never after it. The config lock is not reentrant: change must
+// not call another writer of the same root's config.json.
+func Update(root *fsq.DeliveryRoot, change func(current []byte, exists bool, write WriteFunc) error) error {
+	return root.WithConfigLock(func(r *fsq.DeliveryRoot) error {
+		current, err := r.ReadRegularNoFollow("meta/config.json")
+		exists := err == nil
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("read config: %w", err)
+		}
+		onDisk, present := current, exists
+		return change(current, exists, func(data []byte) (bool, error) {
+			if present && bytes.Equal(onDisk, data) {
+				return false, nil
+			}
+			if err := writeEncoded(r, data); err != nil {
+				return false, err
+			}
+			onDisk, present = data, true
+			return true, nil
+		})
+	})
+}
+
+// UpdateAt is Update for a caller that has only the path of an existing root.
+// It refuses a meta directory that is a link.
+func UpdateAt(rootDir string, change func(current []byte, exists bool, write WriteFunc) error) error {
+	root, err := openRoot(rootDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if info, err := root.Lstat("meta"); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return &fsq.PathSymlinkError{Path: filepath.Join(root.Base(), "meta")}
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("stat meta: %w", err)
+	}
+	return Update(root, change)
+}
+
+func openRoot(rootDir string) (*fsq.DeliveryRoot, error) {
+	identity, err := fsq.SnapshotDeliveryRoot(rootDir)
+	if err != nil {
+		return nil, fmt.Errorf("snapshot root: %w", err)
+	}
+	root, err := fsq.OpenDeliveryRoot(rootDir, identity)
+	if err != nil {
+		return nil, fmt.Errorf("open root: %w", err)
+	}
+	return root, nil
 }
 
 func LoadConfig(path string) (Config, error) {
@@ -121,13 +167,9 @@ func EnsureAgent(rootDir, handle string) (bool, error) {
 	if err := fsq.ValidateHandle(handle); err != nil {
 		return false, fmt.Errorf("invalid handle %q: %w", handle, err)
 	}
-	identity, err := fsq.SnapshotDeliveryRoot(rootDir)
+	root, err := openRoot(rootDir)
 	if err != nil {
-		return false, fmt.Errorf("snapshot root: %w", err)
-	}
-	root, err := fsq.OpenDeliveryRoot(rootDir, identity)
-	if err != nil {
-		return false, fmt.Errorf("open root: %w", err)
+		return false, err
 	}
 	defer func() { _ = root.Close() }()
 	return EnsureAgentOn(root, handle)
@@ -151,29 +193,23 @@ func ensureAgentOn(root *fsq.DeliveryRoot, handle string, create bool) (bool, er
 	if err := fsq.ValidateHandle(handle); err != nil {
 		return false, fmt.Errorf("invalid handle %q: %w", handle, err)
 	}
-	// Guarded RMW via an exclusive advisory lock on meta/config.lock.
-	// The lock is held for the entire read-modify-write, so two concurrent
-	// EnsureAgent calls cannot lose a registration. This is the same
-	// flock-based seam DLQ envelope locks use (WithDLQEnvelopeLock), exposed
-	// as WithConfigLock for config.json mutations. The pin+verify pattern
+	// Two concurrent registrations cannot lose one: Update holds the config
+	// lock for the entire read-modify-write. A pin and verify of the file
 	// (OpenMailboxConfigAuthorization) alone is optimistic and cannot prevent
-	// last-writer-wins; the lock makes it correct.
-	var result struct {
-		added bool
-		err   error
-	}
-	err := root.WithConfigLock(func(r *fsq.DeliveryRoot) error {
-		result.added, result.err = ensureAgentLocked(r, handle, create)
-		return result.err
+	// last-writer-wins.
+	var added bool
+	err := Update(root, func(data []byte, exists bool, write WriteFunc) error {
+		var err error
+		added, err = ensureAgentLocked(root, data, exists, handle, create, write)
+		return err
 	})
 	if err != nil {
 		return false, err
 	}
-	return result.added, result.err
+	return added, nil
 }
 
-// ensureAgentLocked does the read-modify-write of config.json under the
-// config lock. It reads via the DeliveryRoot (regular-file, no-follow),
+// ensureAgentLocked is the change that ensureAgentOn gives to Update. It
 // preserves Version/CreatedUTC AND every unmodelled key (the
 // Config struct models version/created_utc/agents only; re-marshalling the
 // bare struct would drop any other key an operator hand-added or a newer
@@ -189,12 +225,8 @@ func ensureAgentOn(root *fsq.DeliveryRoot, handle string, create bool) (bool, er
 // The same preservation is shared by ALL config.json writers
 // (EnsureAgent/setup/apply overlay and the initializing writers, through
 // MarshalPreservingUnknowns). Creates an absent config only when create is true.
-func ensureAgentLocked(root *fsq.DeliveryRoot, handle string, create bool) (bool, error) {
-	data, err := root.ReadRegularNoFollow("meta/config.json")
-	if err != nil {
-		if !os.IsNotExist(err) {
-			return false, fmt.Errorf("read config: %w", err)
-		}
+func ensureAgentLocked(root *fsq.DeliveryRoot, data []byte, exists bool, handle string, create bool, write WriteFunc) (bool, error) {
+	if !exists {
 		if !create {
 			return false, nil
 		}
@@ -207,12 +239,12 @@ func ensureAgentLocked(root *fsq.DeliveryRoot, handle string, create bool) (bool
 		if mErr != nil {
 			return false, mErr
 		}
-		if wErr := WriteEncoded(root, append(out, '\n')); wErr != nil {
+		if _, wErr := write(append(out, '\n')); wErr != nil {
 			return false, wErr
 		}
 		return true, nil
 	}
-	added, err := mergeAgentsLocked(root, data, []string{handle}, nil)
+	added, err := mergeAgentsLocked(root, data, []string{handle}, nil, write)
 	return len(added) > 0, err
 }
 
@@ -236,27 +268,23 @@ func AddAgents(rootDir string, handles []string, provision func(r *fsq.DeliveryR
 			return nil, fmt.Errorf("invalid handle %q: %w", handle, err)
 		}
 	}
-	identity, err := fsq.SnapshotDeliveryRoot(rootDir)
+	root, err := openRoot(rootDir)
 	if err != nil {
-		return nil, fmt.Errorf("snapshot root: %w", err)
-	}
-	root, err := fsq.OpenDeliveryRoot(rootDir, identity)
-	if err != nil {
-		return nil, fmt.Errorf("open root: %w", err)
+		return nil, err
 	}
 	defer func() { _ = root.Close() }()
-	// Checked before WithConfigLock, which would create meta/config.lock.
+	// Checked before Update, which would create meta/config.lock.
 	if _, err := root.Stat("meta/config.json"); err != nil {
 		return nil, configReadError(root, err)
 	}
 	var added []string
-	err = root.WithConfigLock(func(r *fsq.DeliveryRoot) error {
-		data, rErr := r.ReadRegularNoFollow("meta/config.json")
-		if rErr != nil {
-			return configReadError(r, rErr)
+	err = Update(root, func(data []byte, exists bool, write WriteFunc) error {
+		if !exists {
+			return configReadError(root, fs.ErrNotExist)
 		}
-		added, rErr = mergeAgentsLocked(r, data, handles, provision)
-		return rErr
+		var err error
+		added, err = mergeAgentsLocked(root, data, handles, provision, write)
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -276,7 +304,7 @@ func configReadError(root *fsq.DeliveryRoot, err error) error {
 // every unmodelled key. The caller holds the config lock and read data under
 // it. With nothing to add it only re-syncs meta: a visible registration can
 // follow a failed post-rename sync.
-func mergeAgentsLocked(root *fsq.DeliveryRoot, data []byte, handles []string, provision func(r *fsq.DeliveryRoot, listed func(handle string) bool) error) ([]string, error) {
+func mergeAgentsLocked(root *fsq.DeliveryRoot, data []byte, handles []string, provision func(r *fsq.DeliveryRoot, listed func(handle string) bool) error, write WriteFunc) ([]string, error) {
 	var cfg Config
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
@@ -305,7 +333,7 @@ func mergeAgentsLocked(root *fsq.DeliveryRoot, data []byte, handles []string, pr
 	if err != nil {
 		return nil, err
 	}
-	if err := WriteEncoded(root, append(out, '\n')); err != nil {
+	if _, err := write(append(out, '\n')); err != nil {
 		return nil, err
 	}
 	return added, nil

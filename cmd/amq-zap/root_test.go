@@ -210,6 +210,10 @@ func TestOfflineExport(t *testing.T) {
 		}
 		put(t, b+"/agents/local/presence.json", []byte(`{"schema":1,"handle":"local","note":"SENTINEL"}`))
 		put(t, b+"/agents/local/.presence.lock", nil)
+		// AMQ Remote state belongs to this computer.
+		put(t, b+"/extensions/remote/keys/session-1/body.key", []byte("SENTINEL"))
+		put(t, b+"/child/extensions/remote/manifest.json", []byte("SENTINEL"))
+		put(t, b+"/child/agents/bob/extensions/remote/replies/2026-12-24T07:49:18.535Z_reply_1.json", []byte(`{"data":"SENTINEL","sent":true}`))
 		// #2448 review: the root reply lock is host-local and must not block export.
 		put(t, b+"/meta/reply.lock", nil)
 		// A real session creation left this empty lock and blocked checkpoint export.
@@ -363,16 +367,20 @@ func TestOfflineDiscardAndReplay(t *testing.T) {
 
 func TestOfflineRefusals(t *testing.T) {
 	const lockCopy = "agents/alice/.wake.lock.quarantined.20261202T155128.170318000Z"
+	const pendingCommand = "s1/extensions/remote/sender/local__11111111-1111-4111-8111-111111111111.json"
 	// Regression: agent-message-queue-usb0. These refusals named no step, or
 	// one that does not work for the wake of a terminal.
 	remedies := map[string]string{
-		"agents/alice/.wake.prepared": "open the seat again, exit it, then run amq doctor --root '",
-		lockCopy:                      "run amq cleanup --wake-quarantine-older-than 1s --root '",
-		"agents/alice/.wake.dialog":   "run amq wake dialog --me alice --root '",
-		"extensions/other-tool/x":     "move it out of the queue folder",
-		"other-tool/x":                "move it out of the queue folder",
-		"notes.txt":                   "move it out of the queue folder",
-		"s1/.DS_Store":                "move it out of the queue folder",
+		"agents/alice/.wake.prepared": "restart the computer and move this file out of the queue folder; if not, open the seat again, exit it, then run amq doctor --root '",
+		// Regression: agent-message-queue-e4g4. An earlier doctor left this file and no step was named.
+		"agents/alice/.wake.repair-floor": "restart the computer and move this file out of the queue folder; if not, open the seat again, exit it, then run amq doctor --root '",
+		lockCopy:                          "run amq cleanup --wake-quarantine-older-than 1s --root '",
+		"agents/alice/.wake.dialog":       "run amq wake dialog --me alice --root '",
+		"extensions/other-tool/x":         "move it out of the queue folder",
+		"other-tool/x":                    "move it out of the queue folder",
+		"notes.txt":                       "move it out of the queue folder",
+		"s1/.DS_Store":                    "move it out of the queue folder",
+		pendingCommand:                    "; then: this command was not sent to its session; run amq-remote up --root '",
 	}
 	for _, tc := range []struct{ name, content string }{
 		{"meta/config.json", `{"agents":[],"one_way_actions":{}}`},
@@ -385,6 +393,7 @@ func TestOfflineRefusals(t *testing.T) {
 		{"agents/alice/remote-files/x", "x"},
 		{"bridge/outbox/x", "x"},
 		{"extensions/remote/requests/x", "x"},
+		{pendingCommand, `{"state":"pending"}`},
 		{"agents/alice/.wake.lock", "x"},
 		{"agents/alice/receipts-pending/x", "x"},
 		{"agents/alice/receipts/" + fsq.NotificationJournal, "{}"},
@@ -399,6 +408,7 @@ func TestOfflineRefusals(t *testing.T) {
 		// Regression: agent-message-queue-xn04. This path named no step.
 		{"s1/.DS_Store", "x"},
 		{"agents/alice/.wake.prepared", `{"schema":1,"generation":"g1"}`},
+		{"agents/alice/.wake.repair-floor", `{"schema":1}`},
 		{lockCopy, `{"pid":`},
 		{"agents/alice/.wake.dialog", `{"opened_at":"2026-12-23T15:00:00Z"}`},
 		{"agents/alice/.git", "gitdir: elsewhere"},

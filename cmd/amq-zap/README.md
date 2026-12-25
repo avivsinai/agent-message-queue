@@ -446,8 +446,11 @@ beside `amq-zap`, verifies the child's writer lease, and checks that the
 moving queue and its sessions have no active writers.
 
 If you see `WRITERS_ACTIVE`, let routed writes finish. If a service holds a
-lease on the moving queue, coordinate a stop with its owner. If Zap then
-reports unsupported Remote files, keep the family on its host.
+lease on the moving queue, coordinate a stop with its owner. For AMQ Remote
+the refusal names the queue. Run `amq-remote service status --root ROOT` first.
+If the login service runs this queue, `amq-remote service uninstall` stops it.
+There is one login service for each user, so this ends it for all sessions. If
+the login service does not run this queue, end the `amq-remote up` process.
 If you see `WRITERS_UNRESOLVED`, check the reported PID and command. A process
 started in the registration second or a service whose identity or lease
 cannot be verified can trigger this check. The check runs until the slot
@@ -455,6 +458,104 @@ closes its gate for its first transfer. Wait for it to finish or arrange
 a safe stop with its owner before repeating the plan. Do not stop a shared
 service without coordinating with its users. A process that has ended and
 only waits for its parent to collect it does not trigger this check.
+
+#### A project that used AMQ Remote
+
+The project moves; its phone connection does not. Everything that AMQ Remote
+wrote in the queue, keys included, stays on this computer and is not in the
+transfer. `amq-zap plan` then prints a line that says so. On the destination,
+connect the session again with `amq-remote attach --self`. Git moves what it
+tracks, so a key file in the index or in the history of a selected worktree
+refuses with `SECRET_MATERIAL`.
+
+Before the move, settle what AMQ Remote still owes:
+
+1. Answer the open messages from your phone.
+2. Disconnect each session of the project: `amq-remote bindings` lists them,
+   and `amq-remote detach --name NAME` ends one. An ended session needs no
+   detach. After it, the move does not look for open phone messages. An answer
+   that your phone does not show yet is not sent after the move; it stays in
+   the mailbox.
+3. If you run `amq-remote up` for this queue, let it deliver its results, then
+   stop it.
+
+[Plan and push](../../internal/remote/closedroot/closedroot.go) refuse with
+`UNSETTLED_STATE` while a request is open or its result is not delivered, a
+command waits to be sent, or a session is still connected. The refusal names
+the file or the session and the command that settles it. A record that cannot be
+read, or that does not match its file name, also refuses: repair the named file
+or restore it from a copy. A binding file in `~/.amq/remote` that cannot be read
+refuses too, because it can belong to this project. Keys are checked by name
+and file mode only; they are never opened.
+
+A reply that the relay did not accept is sent only while its session is
+attached. If that session ended, attach the same session again.
+
+A request in the state `uncertain` can be released only while its Claude Code
+session is attached: `amq-remote requests release REF --yes`. For another
+harness, or when that session is gone, the project cannot move.
+
+An answer that AMQ Remote 0.296.0 or older sent by mail to an agent has a `:` in
+its file name, and the move refuses that name. Newer versions use names that
+move, and the names of old mail do not change. First start the updated AMQ
+Remote for this queue, let it run for a minute and stop it: it completes an
+answer that an older version sent but did not mark as sent, and the cleanup
+below can delete the request that it needs for this. Then clear the old mail
+with `amq-remote` stopped. The refusal gives the queue and the mailbox: for
+`agents/HANDLE/...` the queue is `$root`, and for `SESSION/agents/HANDLE/...`
+it is `$root/SESSION`.
+
+```sh
+queue="$root"
+amq list --me HANDLE --root "$queue"
+amq read --me HANDLE --root "$queue" --id ID
+amq thread open --me HANDLE --owed-to HANDLE --root "$queue" --max-age 0 --json
+amq thread settle --me HANDLE --thread THREAD --older-than 0 --root "$queue"
+amq cleanup --root "$queue" --history-older-than DURATION --dry-run
+amq cleanup --root "$queue" --history-older-than DURATION --yes
+```
+
+1. `amq list` shows the ID of each mail. Read each ID that has a `:`;
+   `amq read` prints its text. Do not use `amq drain` here: it marks other
+   unread mail as read without its text, and then the cleanup deletes that mail.
+2. `amq thread open` lists the open requests that HANDLE sent. Settle each one
+   that went to AMQ Remote (`opener.to` names `remote` or `amq-remote`), because
+   cleanup keeps the mail of an open request. The `thread` field is THREAD. If
+   the request also went to another seat, it stays open until that seat answers.
+   Wait for that answer, or settle: this withdraws the request from all seats.
+   `amq thread settle` looks back 14 days only. If it says that there is nothing
+   to settle for a thread in the list, close that request with its message ID,
+   the field `opener.id`. OWNER is the field `owed_by.handle`:
+
+   ```sh
+   amq reply --me OWNER --root "$queue" --id ID --kind answer --labels done --body closed
+   ```
+
+   If no such request is in the list, go on with the cleanup.
+3. The cleanup deletes the history older than DURATION in **all** mailboxes of
+   this queue, not only these answers: read mail, sent copies, receipts and
+   received pictures. Unread mail and the mail of open requests stay.
+   `--dry-run` lists the files first. To keep the history, copy the queue
+   folder to a place outside the workspace before this step.
+4. Cleanup never deletes mail on a thread whose name starts with `work/`. If the
+   plan still refuses such an answer (`amq read --json` shows its thread), close
+   the seat of HANDLE, read its unread mail, and remove its mailbox with all its
+   read mail, sent copies and receipts, also those of open requests:
+   `amq cleanup --mailbox HANDLE --root "$queue" --yes`. If this refuses, the
+   refusal names the cause. The mailbox comes back when the seat starts again.
+   This step does not work for the mailbox `user`, because
+   `amq cleanup --mailbox user` always refuses, so a project with such an answer
+   to `user` cannot move.
+
+DURATION must be shorter than the time since you read the last answer, because
+reading writes a receipt with the same name. For example, wait two minutes and
+use `1m`. Then repeat the plan, and do the steps again for each queue and
+mailbox that it names. Do not start AMQ Remote 0.296.0 or older again before the
+move, because it answers the settle mail with another such name.
+
+AMQ Remote uses the mailboxes `buzz`, `amq-remote` and `remote`. Name those that
+exist in the scope. No agent reads a handoff there, so use
+`--no-handoff buzz`, for example, on plan and push.
 
 ### Push a transfer
 
@@ -703,6 +804,28 @@ reachable. Neither Zap nor AMQ transfers the user role, wrapper, provider
 gateway or its authentication: provision those separately on each host and
 repeat this inspection after a move.
 
+### Transfer command flags
+
+Run `plan` and `push` on the host that has the project. Run `pull` on the
+host that it must return to. A command that AMQ prints works as it stands on
+the host where it shows, unless the text names the other host. These examples
+show every transfer flag. `--json` can follow each of these commands, and
+`--help` prints the options of each.
+
+| Command and flag | Example |
+| --- | --- |
+| `plan --to` | `amq-zap plan demo --to hostb` |
+| `plan --no-handoff` | `amq-zap plan demo --to hostb --no-handoff builder --no-handoff session/work:reviewer` |
+| `push --to` | `amq-zap push demo --to hostb` |
+| `push --no-handoff` | `amq-zap push demo --to hostb --no-handoff builder --no-handoff session/work:reviewer` |
+| `pull --from` | `amq-zap pull demo --from hostb` |
+| `status --root` | `amq-zap status --root "$root"` |
+| `status --tx` | `amq-zap status --root "$root" --tx "$tx"` |
+| `recover --root` | `amq-zap recover --root "$root" "$tx"` |
+| `recover --slot` | `amq-zap recover --slot demo "$tx"` finds the queue through the local slot, so it needs no path |
+| `abort --root` | `amq-zap abort --root "$root" "$tx"` |
+| `abort --settle-local` | `amq-zap abort --root "$root" "$tx" --settle-local` |
+
 ### Return an environment
 
 On B, sync any tracker changes, send fresh handoffs and stop writers as
@@ -716,7 +839,22 @@ amq list --root "$root" --me builder --new
 ```
 
 After a successful [pull](pull.go), A is open and B is surrendered.
-A return that displaces a worktree prints the path to its copy under `.git/amq-zap-displaced-TX/`.
+On B, `status` then names A as the computer that has the project and prints
+the command that brings it back. If B has no dial to A, that command is a push
+on A. B knows only the moves that it took part in.
+
+A return that displaces a worktree prints the path to its copy under
+`.git/amq-zap-displaced-TX/`. No `amq-zap` command removes that copy, which Git
+keeps locked, or the empty `.git/amq-zap-stage-TX` folder of a finished
+transfer. When you do not need the copy, remove both in the repository. Set `tx`
+to the ID of that finished pull and `copy` to the printed path. Git refuses to
+remove a copy with changed or untracked files.
+
+```sh
+git worktree unlock "$copy" && git worktree remove "$copy" &&
+  rmdir ".git/amq-zap-displaced-$tx" ".git/amq-zap-stage-$tx"
+```
+
 Activation removes A's private `receive-TX` offer. A first move keeps B's
 `seal-TX` as the evidence needed for a return; activation of that return
 removes the seal that this return consumed; copies from moves made before
@@ -746,17 +884,23 @@ files, and only when the seal does not name them. The return keeps the
 parked files with the displaced copy.
 
 The sender prints the code and reason of a refused preparation, such as
-`PARKED_DIVERGED`, and shows `[path on the receiver]` instead of a path.
+`PARKED_DIVERGED`. The text after the code starts with
+`on the receiving computer`, so run a command that it names there. It shows
+`[path on the receiver]` instead of a path.
 Only the rest of a folder name after `: ` or `; ` can still show. The output
 of a failed command is left out, and an error without a code arrives as
 `PREPARE_FAILED`. In a pull, the command that you run on the receiver prints
 the full text. A push does not show it on either computer.
 
 If the source refuses a pull for a cause that you can settle on it, the text
-after the code starts with `on the source computer:`. Do what it says there,
+after the code starts with `on the source computer`. Do what it says there,
 such as sending the handoff named after `HANDOFF_MISSING`, then pull again.
 `[path on the source]` replaces a path, with the same limit, and the output
 of a failed command is left out. Run `amq-zap plan` on the source to see the full text.
+
+A printed command that needs the queue folder of the other computer names it
+relative to the project folder, and the text says `in its project folder`. Run
+that command there.
 
 If a pull reports `PARKED_DIVERGED`, stop and keep both copies intact.
 Set `tx` to the **failed pull's** ID. Inspect that transaction on both
@@ -1046,7 +1190,9 @@ amq-zap slot remove ENV [--json]
 A slot records the queue root, workspace, private control directory, and
 pinned peer host. The host-local index is `~/.amq/zap/slots/ENV.json`; the
 full record is `C/slot.json`. The root, control, and workspace paths are
-canonicalized at registration. Adding an existing environment returns
+canonicalized at registration. The control directory and the queue cannot be
+inside one another: `slot add` refuses that and creates nothing. Adding an
+existing environment returns
 `SLOT_EXISTS`, which names the queue that holds the name and the next step;
 loading a slot whose root identity changed returns `SLOT_MOVED`.
 
@@ -1058,10 +1204,18 @@ keeps its incarnation and its transfer epoch. The workspace can change. The
 peer can change unless the last completed transfer was with another host. A
 different name, root or control directory is refused, and the refusal names the
 difference. If the control directory is lost, `slot add` creates nothing: put
-the directory back from a copy made after the last transfer, then run it again.
+the directory back from a copy made after the last transfer or recovery, then
+run it again.
 An older copy can hold an open gate for a queue that the peer owns now, and
 `slot add` cannot see that. A removed queue keeps its name. If another queue
-takes that name, remove the slot of that queue first. Slot commands are
+takes that name, remove the slot of that queue first. If you renamed the queue
+directory, move it back to its registered path.
+
+When a slot cannot be loaded, `slot add`, `slot list` and `slot remove` name
+the cause and the step, such as a directory to put back, or the
+`amq-zap reclaim` or `amq-zap fork` command of a recovery that did not finish.
+Keep the control directory: it holds the transfer history. Move it away only
+when the refusal says that it holds the gate of another queue. Slot commands are
 supported on macOS and Linux.
 
 ## Artifact
@@ -1108,7 +1262,7 @@ and a closed gate. Inspect the transaction before taking further action.
 | `DEST_EXISTS` | the destination already holds that worktree path, or the path is a registered worktree |
 | `BRANCH_CONFLICT` | the recorded branch exists at a different commit or is checked out in another destination worktree |
 | `DIGEST_MISMATCH` | manifest digest does not match the bundle or a sidecar byte, or a staged copy differs from what the sender described; in a transfer between hosts, check that both computers run the same `amq-zap` release |
-| `SECRET_MATERIAL` | the bundled history contains a bridge identity or host id file at any depth |
+| `SECRET_MATERIAL` | the history, the index or a selected file is a bridge identity, a host id or an AMQ Remote key file, at any depth |
 | `IMPORT_IN_PROGRESS` | another import holds the destination's lock |
 | `NAME_COLLISION` | two selected paths the destination filesystem cannot distinguish (case folding or Unicode) |
 | `ARTIFACT_CORRUPT` / `ARTIFACT_UNREADABLE` / `ARTIFACT_UNWRITABLE` | the artifact is damaged, unreadable, or its path unwritable |
@@ -1159,12 +1313,13 @@ The uncompressed v1 tar starts with `manifest.json` and contains one regular `bl
 | Pending pull, removal, launch or uncertain wake | Finish the operation, or close the seat, before pausing. |
 | Closed managed-seat records | Leave settled launch tickets, conversations and close records behind. Host-local evidence, indexes and creation locks are opaque regular files; deleted residue and unpublished dotfiles are allowed. Active launch state, unfinished recovery, declared-team reservations or unrecognized non-dot records refuse export. Finish the operation, resolve the team or start the seat again and run `amq launch close`; never delete evidence to permit export. |
 | Closed Pi bridge records | Prove that the bridge and every granted-guard process stopped, then leave published receipts, events, cancels, doorbells, steering, activity and gate state behind without decoding their formats. A request must have a terminal event, including `refused`, `uncertain` or a completed shutdown; no receipt is required. `live:false` with a fresh timestamp is a normal close. Crash evidence remains `live:true` and requires old heartbeat evidence. Unpublished dotfiles and deleted records stay behind only after stopped-process proof. A live process, unfinished request or unknown non-dot record refuses export. Start the seat again, wait until its Pi bridge settles the request, then run `amq launch close`. |
-| Teams, durable board records, chat watches or remote files | Keep the family on its host until the data can be represented. |
+| Teams, durable board records or chat watches | Keep the family on its host until the data can be represented. |
+| Pictures in `agents/HANDLE/remote-files` | Remove unreferenced pictures with `amq cleanup --history-older-than DURATION`. A picture that unread mail or an open obligation names stays and keeps the family on its host. |
 | Bridge or companion work | Credentials and bindings stay local. Settle external work through its companion before stopping it. Unrecognized runtime files block export. |
 | Presence, identity, hook state, held-doorbell, compaction and prompt-submit records, notification journal, locks, slot metadata and turn caches | Leave known local records and the unpublished temporary copies of presence and hook files behind. A handle with only local files creates no mailbox in the copy. |
-| Remains of a stopped wake | Leave a self-upgrade attempt, a dialog record, a restart request or a target that was set aside, and a control socket behind when the seat has no `.wake.lock`. With that lock, export refuses. After a crash, `amq doctor --fix-wake-locks` removes the lock of a dead wake and the `.wake.prepared` of that wake. A `.wake.prepared` without a lock, for example after an older `amq doctor`, proves nothing: open the seat again, exit it, then run the doctor command. A damaged lock that was set aside refuses export, because its wake can still run; the refusal names the command that removes it. |
+| Remains of a stopped wake | Leave a self-upgrade attempt, a dialog record, a restart request or a target that was set aside, the injector target and its state, and a control socket behind when the seat has no `.wake.lock`. With that lock, export refuses. After a crash, `amq doctor --fix-wake-locks` removes the lock of a dead wake and the `.wake.prepared` and `.wake.repair-floor` of that wake. It works also on a queue that moved away, and changes only wake files there. A `.wake.prepared` or `.wake.repair-floor` without a lock, for example after an older `amq doctor`, proves nothing: open the seat again, exit it, then run the doctor command. On a queue that moved away no seat can open: restart the computer, so that no old wake can run, then move that file out of the queue folder. Do the same there with a damaged `.wake.lock`, which the doctor keeps. A damaged lock that was set aside refuses export, because its wake can still run; the refusal names the command that removes it. |
 | Locks of dispatched work items | Leave the empty lock files in `extensions/dispatch/` behind. A held lock refuses export until the `amq dispatch` command ends. |
-| AMQ Remote state | No command clears `extensions/remote/`. A project with more than the manifest there cannot move yet. |
+| AMQ Remote state | Leave settled state below `extensions/remote/` and `agents/HANDLE/extensions/remote/` behind. Open requests, undelivered results, unsent commands, connected sessions, unreadable records, keys that other users can read, and unknown names refuse export; see [A project that used AMQ Remote](#a-project-that-used-amq-remote). |
 | Files of other tools, configuration backups and files made by hand | The refusal names the path. Move the file out of the queue folder and run the command again. |
 | Temporary mail, unknown entries, links, inaccessible or malformed state | Resolve incomplete operations, restore access or obtain codec support. Never remove evidence just to allow export. |
 | Invalid archive, conflicting digest or unexplained stage state | Check the original file and slot status. Use the matching file or digest. Preserve inconsistent state for inspection. |
@@ -1185,7 +1340,8 @@ see [Return an environment](#return-an-environment).
 
 - `status --tx` shows the role, phase, epoch, gate, digest when known,
   whether abort is safe, and the next step. Without `--tx`, `status` shows
-  the slot and any offline stage.
+  the slot, any offline stage and an unfinished transfer with its next step,
+  and does not wait for a transfer that runs.
 - `abort` records a pending pre-grant abort, then reconnects with the
   original transaction and asks the destination to abort. A lost connection
   blocks a new transfer even if the source has yet to close its gate.
@@ -1198,7 +1354,9 @@ see [Return an environment](#return-an-environment).
   transaction. Remove each with `git worktree remove --force --force PATH`.
   After a grant, abort exits 6. Use `status --tx` to inspect the next step.
 - `recover` continues the same source transaction. Before sealing, it checks
-  the committed scope and uses the recorded handoff waivers. After sealing,
+  the committed scope and uses the recorded handoff waivers. If the push ended
+  while it waited for a running AMQ command, recovery waits for that command
+  and closes the queue. After sealing,
   it checks the archive against the journal digest. A prepared destination
   returns its original nonce. Once granted, recovery replays the same grant,
   waits for activation and finishes acknowledgement and surrender.

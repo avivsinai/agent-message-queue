@@ -31,6 +31,7 @@ type planReport struct {
 	Repositories map[string][]zapworktree.ZapWorktreePlan `json:"repositories"`
 	Destination  planDestination                          `json:"destination"`
 	Handoffs     []zapstate.Handoff                       `json:"handoffs"`
+	RemoteStays  bool                                     `json:"remote_stays,omitempty"`
 	roots        []zapstate.Root
 }
 
@@ -65,6 +66,9 @@ func (p *planReport) inspectQueue(m zapgate.Marker) error {
 	}
 	manifest, err := familyManifest(base, m, false)
 	if err != nil {
+		return err
+	}
+	if p.RemoteStays, err = inspectRemoteState(base, manifest.Roots); err != nil {
 		return err
 	}
 	if len(manifest.Roots) != 1+len(p.Scope.Sessions) {

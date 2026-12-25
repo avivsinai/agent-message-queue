@@ -3,6 +3,8 @@ package launch
 import (
 	"encoding/json"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/config"
 )
 
 // TestWriteApplySessionConfigPreservesUnmodelledKeys pins 611.22.57 (the
@@ -31,7 +33,9 @@ func TestWriteApplySessionConfigPreservesUnmodelledKeys(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = lease.Release() })
 
-	if err := writeApplySessionConfig(root, lease, "2026-09-19T12:00:00Z", []string{"claude", "codex"}); err != nil {
+	if err := config.Update(root, func(current []byte, _ bool, write config.WriteFunc) error {
+		return writeApplySessionConfig(root, lease, current, "2026-09-19T12:00:00Z", []string{"claude", "codex"}, write)
+	}); err != nil {
 		t.Fatalf("writeApplySessionConfig: %v", err)
 	}
 

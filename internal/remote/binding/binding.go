@@ -844,7 +844,7 @@ func writeSession(b Binding, base string, inspect Inspector, launchMode bool, co
 		if err != nil {
 			return err
 		}
-		bound, err := scanNamed(dir)
+		bound, _, err := scanNamed(dir)
 		if err != nil {
 			return err
 		}
@@ -1129,22 +1129,38 @@ func writeNamed(b Binding, allow func(old Binding) bool) error {
 }
 
 // List returns every binding, named ones sorted by name, then the legacy one.
+// A binding file that cannot be read is skipped; see ListWithUnreadable.
 func List() ([]Binding, error) {
+	out, _, err := ListWithUnreadable()
+	return out, err
+}
+
+// ListWithUnreadable is List with the paths of the binding files that it
+// skipped, for a caller that must not take such a session as disconnected.
+func ListWithUnreadable() (out []Binding, unreadable []string, err error) {
 	dir, err := namedDir(false)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	out, err := scanNamed(dir)
+	out, unreadable, err = scanNamed(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if b, err := Read(); err == nil {
+	b, err := Read()
+	switch {
+	case err == nil:
 		// ReadNamed reads the legacy binding as the one called LegacyName.
 		out = slices.DeleteFunc(out, func(o Binding) bool { return o.Name == LegacyName })
 		b.Name = LegacyName
 		out = append(out, b)
+	case !errors.Is(err, ErrNone):
+		path, err := Path()
+		if err != nil {
+			return nil, nil, err
+		}
+		unreadable = append(unreadable, path)
 	}
-	return out, nil
+	return out, unreadable, nil
 }
 
 // TombstoneSuffix names the tombstone a removed binding leaves:
@@ -1200,7 +1216,7 @@ func retire(why string, match, ended func(Binding) bool) (removed, keptOff []str
 		if err != nil {
 			return err
 		}
-		bound, err := scanNamed(dir)
+		bound, _, err := scanNamed(dir)
 		if err != nil {
 			return err
 		}
@@ -1435,26 +1451,30 @@ func scanTombstones(dir string) ([]Binding, error) {
 	return out, nil
 }
 
-// scanNamed reads the named bindings in dir, sorted by name. A file that does
-// not read as a binding is skipped.
-func scanNamed(dir string) ([]Binding, error) {
+// scanNamed reads the named bindings in dir, sorted by name, and returns the
+// paths of the files that do not read as a binding.
+func scanNamed(dir string) (out []Binding, unreadable []string, err error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []Binding
 	for _, e := range entries {
 		name := strings.TrimSuffix(e.Name(), ".json")
 		if e.IsDir() || IsTombstone(e.Name()) || name == e.Name() || ValidName(name) != nil {
 			continue
 		}
-		b, err := read(filepath.Join(dir, e.Name()))
+		path := filepath.Join(dir, e.Name())
+		b, err := read(path)
+		if errors.Is(err, ErrNone) {
+			continue // removed since the listing
+		}
 		if err != nil {
+			unreadable = append(unreadable, path)
 			continue
 		}
 		b.Name = name
 		out = append(out, b)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, nil
+	return out, unreadable, nil
 }

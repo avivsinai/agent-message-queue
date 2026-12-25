@@ -6,6 +6,7 @@ package zapgate
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -46,6 +47,7 @@ var (
 	ErrAlreadyBound    = fmt.Errorf("zapgate: root already has a binding")
 	ErrControlBound    = fmt.Errorf("zapgate: control already has a gate")
 	ErrNotBound        = fmt.Errorf("zapgate: root has no binding")
+	errNotSeparate     = fmt.Errorf("UNSUPPORTED_STATE: keep the queue, control directory and archive separate")
 	ErrUnsupportedOS   = fmt.Errorf("zapgate: slot operations are not supported on %s", runtime.GOOS)
 )
 
@@ -203,7 +205,20 @@ func classifyAdmission(err *error) {
 // Handle with no lock file (Release is a no-op). A registered base whose
 // marker does not match its directory refuses *BindingCopiedError. A closing
 // or closed gate refuses with a *Refusal.
-func Admit(root string) (_ *Handle, admissionErr error) {
+func Admit(root string) (*Handle, error) {
+	return admit(root, func(g Gate) bool { return g.State == StateOpen })
+}
+
+// AdmitHostRepair is Admit for a repair that changes only files of this host.
+// It also admits a queue that moved away. A return transfer takes the same
+// lock exclusively to close the gate, so it changes nothing before Release.
+func AdmitHostRepair(root string) (*Handle, error) {
+	return admit(root, func(g Gate) bool {
+		return g.State == StateOpen || g.State == StateClosed && g.Reason == ReasonSurrendered
+	})
+}
+
+func admit(root string, admits func(Gate) bool) (_ *Handle, admissionErr error) {
 	defer classifyAdmission(&admissionErr)
 	base, err := FamilyBase(root)
 	if err != nil {
@@ -222,10 +237,10 @@ func Admit(root string) (_ *Handle, admissionErr error) {
 	if err := VerifyBinding(base, m); err != nil {
 		return nil, err
 	}
-	return admitWithMarker(root, base, m)
+	return admitWithMarker(root, base, m, admits)
 }
 
-func admitWithMarker(root, base string, m Marker) (*Handle, error) {
+func admitWithMarker(root, base string, m Marker, admits func(Gate) bool) (*Handle, error) {
 	// Pre-read the gate before taking LOCK_SH. A closing or closed
 	// gate refuses immediately without holding the shared lock, preventing
 	// starvation of a waiting LOCK_EX (pause).
@@ -233,7 +248,7 @@ func admitWithMarker(root, base string, m Marker) (*Handle, error) {
 	if err != nil {
 		return nil, err
 	}
-	if g.State != StateOpen {
+	if !admits(g) {
 		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root, g.Env)}
 	}
 	lockPath := filepath.Join(m.Control, AdmissionLockName)
@@ -253,7 +268,7 @@ func admitWithMarker(root, base string, m Marker) (*Handle, error) {
 		_ = f.Close()
 		return nil, err
 	}
-	if g.State != StateOpen {
+	if !admits(g) {
 		_ = lock.Unlock(f)
 		_ = f.Close()
 		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root, g.Env)}
@@ -379,7 +394,7 @@ func FenceLocked(m Marker, expected Gate) error {
 	if err := requireNoStage(m); err != nil {
 		return err
 	}
-	if g.State != StateOpen || g.Reason != "" {
+	if (g.State != StateOpen || g.Reason != "") && (g.State != StateClosing || g.Reason != ReasonTransferFence) {
 		return ErrClosed
 	}
 	return closeAdmission(m.RootPath, m, g, ReasonTransferFence)
@@ -488,6 +503,55 @@ func Status(root string) (Gate, Marker, error) {
 	return g, m, err
 }
 
+// CheckNewControl refuses a control folder and a queue that are inside one
+// another, because such a queue can never be exported. Registration also holds
+// the register lock of the queue, and its own write to a control folder that
+// counts as a session of that queue would wait for that lock without end. The
+// control folder can be missing. A queue with a binding keeps its control
+// folder.
+func CheckNewControl(root, control string) error {
+	base, err := FamilyBase(root)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(BindingPath(base)); err == nil {
+		return nil
+	}
+	if base, err = canonical(base); err != nil {
+		return err
+	}
+	queue, err := os.Lstat(base)
+	if err != nil {
+		return err
+	}
+	existing, err := filepath.Abs(control)
+	if err != nil {
+		return err
+	}
+	missing := false
+	for {
+		if _, err := os.Lstat(existing); !os.IsNotExist(err) {
+			break
+		}
+		existing, missing = filepath.Dir(existing), true
+	}
+	if existing, err = canonical(existing); err != nil {
+		return err
+	}
+	err = CheckOutside(existing, queue)
+	if err == nil && !missing {
+		var info os.FileInfo
+		if info, err = os.Lstat(existing); err == nil {
+			err = CheckOutside(base, info)
+		}
+	}
+	if errors.Is(err, errNotSeparate) {
+		return fmt.Errorf("SLOT_INVALID: the control folder %s and the queue %s cannot be inside one another; choose a folder outside the queue for --control",
+			hookfile.ShellQuote(control), hookfile.ShellQuote(base))
+	}
+	return err
+}
+
 // SlotAdd registers the family base B of root as a new slot under control C.
 // It refuses if B or C already carries a binding, or if C/gate already exists.
 // It writes the binding marker only at B; children created later inherit the
@@ -531,6 +595,9 @@ func SlotAddWithPublication(root, control, env, incarnation string, publication 
 		return err
 	}
 	if err := os.MkdirAll(filepath.Join(base, "meta"), 0700); err != nil {
+		return err
+	}
+	if err := CheckNewControl(base, control); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(control, 0700); err != nil {
@@ -709,11 +776,19 @@ func withIdleWriters(root string, publish func() error) error {
 type WritersActiveError struct {
 	Root string
 	Name string // hint: which companion holds the lease
+	// Remote is the family root that a running amq-remote serves; empty when
+	// none does.
+	Remote string
 }
 
 func (e *WritersActiveError) Error() string {
 	if e.Name != "" {
-		return fmt.Sprintf("WRITERS_ACTIVE: %s; stop %s", e.Root, e.Name)
+		text := fmt.Sprintf("WRITERS_ACTIVE: %s; stop %s", e.Root, e.Name)
+		if e.Remote != "" {
+			root := hookfile.ShellQuote(e.Remote)
+			text += fmt.Sprintf("; to stop amq-remote, first run amq-remote service status --root %s; if the login service runs this queue, amq-remote service uninstall stops it and removes the one login service of this user, for all sessions; if not, end the process amq-remote up --root %s", root, root)
+		}
+		return text
 	}
 	return fmt.Sprintf("WRITERS_ACTIVE: %s; stop the companion serving this root", e.Root)
 }
@@ -1012,7 +1087,7 @@ func CheckOutside(dir string, excluded ...os.FileInfo) error {
 		}
 		for _, base := range excluded {
 			if os.SameFile(base, info) {
-				return fmt.Errorf("UNSUPPORTED_STATE: keep the queue, control directory and archive separate")
+				return errNotSeparate
 			}
 		}
 		parent := filepath.Dir(dir)

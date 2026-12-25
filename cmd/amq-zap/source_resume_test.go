@@ -44,7 +44,7 @@ func (p resumePeer) Activated(context.Context) (zaptx.Activated, error) {
 func (p resumePeer) Ack(_ context.Context, tx string) error { return p.d.Ack(tx) }
 
 func resumeFixture(t *testing.T, dst zapslot.Slot, point string) preparedSource {
-	if point != "fenced" && point != "seal-partial" {
+	if point != "closing" && point != "fenced" && point != "seal-partial" {
 		slot, plan := sourcePlan(t)
 		plan.Destination.DstSlotIncarnation = dst.Incarnation
 		src, err := prepareSource(slot, plan)
@@ -80,8 +80,10 @@ func resumeFixture(t *testing.T, dst zapslot.Slot, point string) preparedSource 
 
 // The source crash audit found that recover refused the durable pre-grant
 // phases. Stop at each real journal boundary and discard both handlers.
+// Review of agent-message-queue-e4g4: status named recover for a push that ended
+// while it waited for a live command, and recover always refused.
 func TestResumeSourceAfterCrash(t *testing.T) {
-	for _, point := range []string{"fenced", "seal-partial", "sealed", "offer-lost", "prepared"} {
+	for _, point := range []string{"closing", "fenced", "seal-partial", "sealed", "offer-lost", "prepared"} {
 		t.Run(point, func(t *testing.T) {
 			ctx := t.Context()
 			home := t.TempDir()
@@ -101,6 +103,15 @@ func TestResumeSourceAfterCrash(t *testing.T) {
 			peer := connect()
 			stopSourceAt(t, point, src, peer)
 			mustOK(t, peer.d.Close())
+			if point == "closing" {
+				sourceHome := os.Getenv("HOME")
+				t.Setenv("HOME", home)
+				want := "Transfer " + tx + " is not finished. The status of the project on source names the next step.\n"
+				if code, text := runPrinted(t, "status", "--root", dst.Root); code != 0 || !strings.Contains(text, want) {
+					t.Fatalf("status before the files arrive: exit %d, %s", code, text)
+				}
+				t.Setenv("HOME", sourceHome)
+			}
 			v, err := recoverSourceDial(ctx, root, tx, func(ctx context.Context, _, _ string, run func(context.Context, zaptx.Peer) error) error {
 				return run(ctx, connect())
 			})
@@ -132,6 +143,12 @@ func stopSourceAt(t *testing.T, point string, src preparedSource, peer resumePee
 	intent, err := sourceIntent(src.plan)
 	mustOK(t, err)
 	mustOK(t, zaptx.Append(root, tx, zaptx.Record{Phase: "fenced", Intent: intent}))
+	if point == "closing" {
+		gate := src.plan.Source
+		gate.State, gate.Reason, gate.Generation = zapgate.StateClosing, zapgate.ReasonTransferFence, gate.Generation+1
+		mustOK(t, zapgate.WriteGate(src.slot.Control, gate))
+		return
+	}
 	mustOK(t, zaptx.FenceSource(src.marker, tx, src.plan.Source))
 	if point == "seal-partial" {
 		path := filepath.Join(src.slot.Control, "seal-"+tx)

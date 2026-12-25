@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/lock"
@@ -55,6 +56,34 @@ func TestBusyWriterNamesBridge(t *testing.T) {
 	defer release()
 	var active *WritersActiveError
 	if err := Pause(base); !errors.As(err, &active) || active.Name != "amq-bridge up" {
+		t.Fatalf("pause: %v", err)
+	}
+}
+
+// A running amq-remote on the moving family was not named by plan, so the
+// refusal did not say what to stop.
+func TestBusyWriterNamesRemoteAndHowToStopIt(t *testing.T) {
+	base, c := probeFamily(t)
+	if err := SlotAdd(base, c, "e", "i"); err != nil {
+		t.Fatal(err)
+	}
+	l, err := AcquireWriterLease(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Release()
+	state := filepath.Join(base, "extensions", "remote", "v1")
+	if err := os.MkdirAll(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	release, ok, err := lock.TryExclusive(filepath.Join(state, "owner.lock"))
+	if err != nil || !ok {
+		t.Fatalf("remote lock: %v", err)
+	}
+	defer release()
+	var active *WritersActiveError
+	if err := Pause(base); !errors.As(err, &active) || active.Name != "amq-remote" ||
+		!strings.Contains(err.Error(), "amq-remote up --root '"+active.Remote+"'") || !strings.Contains(err.Error(), "run amq-remote service status --root '"+active.Remote+"'") || !strings.Contains(err.Error(), "for all sessions") {
 		t.Fatalf("pause: %v", err)
 	}
 }

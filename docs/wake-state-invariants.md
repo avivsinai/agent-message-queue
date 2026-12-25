@@ -138,8 +138,9 @@ relationship validates. Readers distinguish absence, a marker for a stale
 generation, and a valid marker for the current generation. Cleanup uses a
 captured generation-file snapshot and removes only that unchanged marker.
 When `doctor --fix-wake-locks` removes a proven-stale lock, it also removes the
-marker of that lock's generation and target digest. The proof for the lock is
-the only authority: without a lock, doctor leaves the marker.
+marker of that lock's generation and target digest, and the repair floor of
+that generation. The proof for the lock is the only authority: without a lock,
+doctor leaves both.
 
 **Independence invariant:** lock acquisition does not imply preparation, and a
 prepared marker from an earlier generation does not prepare its replacement.

@@ -596,6 +596,7 @@ func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, sta
 // Observation describes durable local evidence without taking control.lock.
 // It cannot substitute for an authorization check at transaction start.
 type Observation struct {
+	Pending                         View // Set only with ErrBusy: the unfinished transaction.
 	LastPeer, LastRemote, GrantHash string
 	Surrendered                     bool
 	Fenced                          bool
@@ -639,12 +640,13 @@ func Observe(m zapgate.Marker, g zapgate.Gate) (Observation, error) {
 		return Observation{}, err
 	}
 	defer func() { _ = c.Close() }()
-	_, idx, err := scan(c, g, "")
+	set, err := validateJournalSet(c, g)
 	if err != nil {
 		return Observation{}, err
 	}
+	idx := set.idx
 	if idx.pending != "" {
-		return Observation{}, ErrBusy
+		return Observation{Pending: set.states[idx.pending].view(g)}, ErrBusy
 	}
 	return Observation{GrantHash: idx.grant, LastPeer: idx.lastPeer, LastRemote: idx.lastRemote, Surrendered: idx.acked && g.State == zapgate.StateClosed && g.Reason == zapgate.ReasonSurrendered, Fenced: idx.fenced, Activated: idx.activeEpoch != 0, Epoch: idx.epoch}, nil
 }
