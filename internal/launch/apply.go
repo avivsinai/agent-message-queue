@@ -520,19 +520,11 @@ func initializeApplySession(root *fsq.DeliveryRoot, handles []string) error {
 	if err := root.EnsureRootDirs(); err != nil {
 		return err
 	}
-	// Review-823-r1 P2-1: route through the shared preserving encoder so the
-	// initializing write emits the same sorted layout every other config.json
-	// writer uses (this path only ever runs inside
-	// PublishInitializedDirectChildExclusive, which refuses an existing name,
-	// so there is nothing to preserve — the empty original yields sorted
-	// struct keys, matching WriteConfig and the create arms).
-	data, err := config.MarshalPreservingUnknowns(nil, config.Config{
+	// This path only runs inside PublishInitializedDirectChildExclusive, which
+	// refuses an existing name, so there is no roster to merge with.
+	if err := config.WriteConfigOn(root, config.Config{
 		Version: 1, CreatedUTC: time.Now().UTC().Format(time.RFC3339), Agents: slices.Clone(handles),
-	})
-	if err != nil {
-		return err
-	}
-	if err := config.WriteEncoded(root, append(data, '\n')); err != nil {
+	}, false); err != nil {
 		return err
 	}
 	for _, handle := range handles {
@@ -543,58 +535,54 @@ func initializeApplySession(root *fsq.DeliveryRoot, handles []string) error {
 	return nil
 }
 
+// provisionExistingApplyRoster adds handles to the roster of an existing
+// session and repairs their mailboxes. The caller holds the launch lease; the
+// config lock is held from the roster read to its write, so an agent that
+// registers during the launch stays in the roster.
 func provisionExistingApplyRoster(root *fsq.DeliveryRoot, lease *Lease, handles []string) error {
 	if err := lease.authorizeWrite(root); err != nil {
 		return fmt.Errorf("authorize Apply roster write: %w", err)
 	}
-	authorization, inventory, err := fsq.OpenMailboxConfigAuthorization(root)
-	if err != nil {
-		if inventory.ActiveConfigStatus != string(fsq.MailboxPathMissing) {
-			return err
+	return config.Update(root, func(current []byte, exists bool, write config.WriteFunc) error {
+		if !exists {
+			roster, err := discoveredApplyRoster(root, handles)
+			if err != nil {
+				return err
+			}
+			if err := writeApplySessionConfig(root, lease, nil, time.Now().UTC().Format(time.RFC3339), roster, write); err != nil {
+				return err
+			}
 		}
-		roster, discoverErr := discoveredApplyRoster(root, handles)
-		if discoverErr != nil {
-			return discoverErr
-		}
-		if err := writeApplySessionConfig(root, lease, time.Now().UTC().Format(time.RFC3339), roster); err != nil {
-			return err
-		}
-		authorization, _, err = fsq.OpenMailboxConfigAuthorization(root)
+		authorization, _, err := fsq.OpenMailboxConfigAuthorization(root)
 		if err != nil {
 			return err
 		}
-	}
-	defer func() { _ = authorization.Close() }()
-	effective := append(authorization.ConfiguredAgents(), handles...)
-	slices.Sort(effective)
-	effective = slices.Compact(effective)
-	// Repair only the requested roster. Configured/discovered extras and all of
-	// their history are observations, never mutation targets for Apply.
-	repaired := fsq.RepairMailboxLayoutForAgentsWithAuthorizationAndWriteGuard(root, authorization, handles, func() error {
-		return lease.authorizeWrite(root)
-	})
-	if repaired.Status == "failed" {
-		return fmt.Errorf("provision Apply roster: %s", repaired.Failure.Message)
-	}
-	if !slices.Equal(effective, authorization.ConfiguredAgents()) {
-		var current struct {
+		defer func() { _ = authorization.Close() }()
+		// Repair only the requested roster. Configured/discovered extras and all of
+		// their history are observations, never mutation targets for Apply.
+		repaired := fsq.RepairMailboxLayoutForAgentsWithAuthorizationAndWriteGuard(root, authorization, handles, func() error {
+			return lease.authorizeWrite(root)
+		})
+		if repaired.Status == "failed" {
+			return fmt.Errorf("provision Apply roster: %s", repaired.Failure.Message)
+		}
+		effective := append(authorization.ConfiguredAgents(), handles...)
+		slices.Sort(effective)
+		effective = slices.Compact(effective)
+		if slices.Equal(effective, authorization.ConfiguredAgents()) {
+			return nil
+		}
+		var recorded struct {
 			CreatedUTC string `json:"created_utc"`
 		}
-		data, readErr := root.ReadFile(filepath.Join("meta", "config.json"))
-		if readErr != nil {
-			return readErr
-		}
-		if err := json.Unmarshal(data, &current); err != nil {
+		if err := json.Unmarshal(current, &recorded); err != nil {
 			return err
 		}
 		if err := authorization.Verify(); err != nil {
 			return err
 		}
-		if err := writeApplySessionConfig(root, lease, current.CreatedUTC, effective); err != nil {
-			return err
-		}
-	}
-	return nil
+		return writeApplySessionConfig(root, lease, current, recorded.CreatedUTC, effective, write)
+	})
 }
 
 func discoveredApplyRoster(root *fsq.DeliveryRoot, requested []string) ([]string, error) {
@@ -619,7 +607,9 @@ func discoveredApplyRoster(root *fsq.DeliveryRoot, requested []string) ([]string
 	return slices.Compact(roster), nil
 }
 
-func writeApplySessionConfig(root *fsq.DeliveryRoot, lease *Lease, createdUTC string, handles []string) error {
+// writeApplySessionConfig writes the roster through the write of a
+// config.Update; existing is the file that Update read.
+func writeApplySessionConfig(root *fsq.DeliveryRoot, lease *Lease, existing []byte, createdUTC string, handles []string, write config.WriteFunc) error {
 	if createdUTC == "" {
 		createdUTC = time.Now().UTC().Format(time.RFC3339)
 	}
@@ -630,10 +620,6 @@ func writeApplySessionConfig(root *fsq.DeliveryRoot, lease *Lease, createdUTC st
 	// missing file yields an empty raw map, so the output is the modelled
 	// struct alone in the same sorted-map form.
 	cfg := config.Config{Version: 1, CreatedUTC: createdUTC, Agents: slices.Clone(handles)}
-	existing, readErr := root.ReadFile("meta/config.json")
-	if readErr != nil && !os.IsNotExist(readErr) {
-		return fmt.Errorf("read config for key preservation: %w", readErr)
-	}
 	data, err := config.MarshalPreservingUnknowns(existing, cfg)
 	if err != nil {
 		return err
@@ -641,8 +627,7 @@ func writeApplySessionConfig(root *fsq.DeliveryRoot, lease *Lease, createdUTC st
 	if err := lease.authorizeWrite(root); err != nil {
 		return err
 	}
-	err = config.WriteEncoded(root, append(data, '\n'))
-	if err != nil {
+	if _, err = write(append(data, '\n')); err != nil {
 		var committed *fsq.CommittedDurabilityError
 		if errors.As(err, &committed) {
 			return &applyCommittedMutationError{Reason: "roster_config_durability_uncertain", Err: err}

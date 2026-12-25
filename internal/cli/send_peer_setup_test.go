@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/config"
-	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -33,7 +32,7 @@ func TestSetupSendPeersUsesFirstAgentAndClearsRemovedRules(t *testing.T) {
 		},
 		Consultants: []launch.ProjectConsultantConfig{{N: 1}, {N: 2}},
 	}
-	cfg, _, _, err := setupBaseConfig(t.TempDir(), project, "")
+	cfg, _, err := setupBaseConfig(nil, project, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +52,7 @@ func TestSetupSendPeersUsesFirstAgentAndClearsRemovedRules(t *testing.T) {
 		t.Fatalf("rerun changed config: %v\n%s\n%s", err, original, rerun)
 	}
 	project.Consultants = nil
-	removed, _, _, err := setupBaseConfig(t.TempDir(), project, "")
+	removed, _, err := setupBaseConfig(nil, project, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,16 +205,9 @@ func TestSetupInterruptedRosterKeepsConsultantsRestricted(t *testing.T) {
 
 func TestSetupSendPeersRepairsInvalidStoredRules(t *testing.T) {
 	isolateSetupAmqrc(t)
-	root := t.TempDir()
-	if err := fsq.EnsureRootDirs(root); err != nil {
-		t.Fatal(err)
-	}
 	original := []byte(`{"version":1,"created_utc":"2026-01-01T00:00:00Z","agents":["team-lead"],"send_peers":{"broken":[]}}`)
-	if err := os.WriteFile(filepath.Join(root, "meta", "config.json"), original, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	project := launch.ProjectConfig{DefaultSession: "team", Agents: []launch.ProjectAgentConfig{{Handle: "team-lead", Role: "lead"}}, Consultants: []launch.ProjectConsultantConfig{{N: 1}}}
-	cfg, _, _, err := setupBaseConfig(root, project, "")
+	cfg, _, err := setupBaseConfig(original, project, "")
 	if err != nil {
 		t.Fatalf("setup could not repair invalid stored rules: %v", err)
 	}
