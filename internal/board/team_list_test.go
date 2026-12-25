@@ -383,7 +383,7 @@ func TestTeamListCountsQuestionsFromSeatsOnNoTeam(t *testing.T) {
 				t.Fatalf("fixture: %d stations, want %d", len(m.Stations), test.stations)
 			}
 			team := teamsHTML(t, m)
-			if !strings.Contains(team, `data-team-org-summary>1 agent in 1 team. 2 wait for you (2 on no team)`) {
+			if !strings.Contains(team, `data-team-org-summary>1 agent in 1 team. 2 wait for you (2 not in the chart)`) {
 				t.Errorf("the Teams summary does not count the seats on no team that wait:\n%s", sourceBlock(t, team, `<header class="org-head">`, "</header>"))
 			}
 			// The pill opens the details of the first seat that waits: here
@@ -428,7 +428,7 @@ func TestTeamsCountsQuestionsFromTeamSeatsWithNoRole(t *testing.T) {
 		t.Fatalf("fixture: alpha's seats with no role = %+v, want alpha-helper with no question in the model's chart", others)
 	}
 	team := teamsHTML(t, m)
-	if !strings.Contains(team, `data-team-org-summary>2 agents in 1 team. 3 wait for you (2 on no team)`) || !strings.Contains(team, `<span class="pill-dot" aria-hidden="true"></span>3 wait for you</button>`) {
+	if !strings.Contains(team, `data-team-org-summary>2 agents in 1 team. 3 wait for you (2 not in the chart)`) || !strings.Contains(team, `<span class="pill-dot" aria-hidden="true"></span>3 wait for you</button>`) {
 		t.Errorf("the Teams summary and pill do not count the team seat with no role:\n%s", sourceBlock(t, team, `<header class="org-head">`, "</header>"))
 	}
 	if !strings.Contains(team, `data-team-list-filter="you" aria-pressed="false">Waiting on you 3</button>`) {
@@ -492,7 +492,7 @@ func TestTeamsCountsAQuestionFromACoordinatorTheChartCannotPlace(t *testing.T) {
 				t.Fatalf("fixture: chart root %+v, note %q, want no root for two coordinators", m.TeamPage.Org.Root, m.TeamPage.Org.CoordinatorNote)
 			}
 			team := teamsHTML(t, m)
-			if !strings.Contains(team, `data-team-org-summary>1 agent in 1 team. 3 wait for you`) || !strings.Contains(team, `<span class="pill-dot" aria-hidden="true"></span>3 wait for you</button>`) || !strings.Contains(team, `data-team-list-filter="you" aria-pressed="false">Waiting on you 3</button>`) {
+			if !strings.Contains(team, `data-team-org-summary>1 agent in 1 team. 3 wait for you (3 not in the chart)`) || !strings.Contains(team, `<span class="pill-dot" aria-hidden="true"></span>3 wait for you</button>`) || !strings.Contains(team, `data-team-list-filter="you" aria-pressed="false">Waiting on you 3</button>`) {
 				t.Errorf("the summary, the pill or the filter does not count the coordinator's question:\n%s", sourceBlock(t, team, `<header class="org-head">`, "</header>"))
 			}
 			rows := map[string]TeamListRow{}

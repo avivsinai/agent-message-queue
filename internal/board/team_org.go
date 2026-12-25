@@ -15,8 +15,9 @@ type TeamOrgPage struct {
 	CoordinatorNote string        `json:"coordinator_note,omitempty"`
 	QuestionNote    string        `json:"question_note,omitempty"`
 	Teams           []TeamOrgTeam `json:"teams"`
-	// noTeamWaiting are the seats on no team that wait for the owner. Only
-	// the page sets them, so its summary and pill count them.
+	// noTeamWaiting are the seats that wait for the owner but are not in
+	// the chart: the List's rows under Not on a team. Only the page sets
+	// them, so its summary and pill count them.
 	noTeamWaiting []TeamOrgNode
 }
 
@@ -592,11 +593,11 @@ func buildTeamOrgChart(org *TeamOrgPage) teamOrgChart {
 		text += fmt.Sprintf("%d wait for you", len(chart.Waiting))
 	}
 	if len(org.noTeamWaiting) > 0 {
-		text += fmt.Sprintf(" (%d on no team)", len(org.noTeamWaiting))
+		text += fmt.Sprintf(" (%d not in the chart)", len(org.noTeamWaiting))
 	}
 	// Every chip but waits has its count, in the legend's order, so the
-	// counts add up to the agent total. The seats on no team that wait are
-	// counted apart.
+	// counts add up to the agent total. The seats that wait but are not in
+	// the chart are counted apart.
 	var more []string
 	for _, part := range []struct{ chip, one, many string }{
 		{"running", "running", "running"}, {"idle", "idle", "idle"}, {"look", "needs a look", "need a look"},
