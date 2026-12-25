@@ -3,6 +3,7 @@ package board
 import (
 	"encoding/json"
 	stdhtml "html"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -324,11 +325,17 @@ func TestTeamListCountsQuestionsFromSeatsOnNoTeam(t *testing.T) {
 	asked := requestNow.Add(-time.Minute)
 	question := requestMessage("solo-question", format.KindQuestion, "p2p/helper__user", "helper", []string{reservedHuman}, "solo", asked)
 	review := requestMessage("base-review", format.KindReviewRequest, "p2p/base-coder__user", "base-coder", []string{reservedHuman}, "", asked)
-	review.Root, review.Copies[0].Root = "/base", "/base"
+	// Each message lives under the base root, in its session's folder; the
+	// base-root session's folder is the base root itself.
+	for _, m := range []*Message{&question, &review} {
+		m.Namespace, m.Key = root, root+"#"+m.ID
+		m.Root = filepath.Join(root, m.Session)
+		m.Copies[0].Root = m.Root
+	}
 	s := requestSnapshot(question, review)
 	s.BaseRoot, s.Input.Now = root, requestNow
 	amq := &s.Input.Results[0].Result
-	amq.AMQ.Sessions = []SessionInfo{{Name: ""}, {Name: "alpha"}, {Name: "solo"}}
+	amq.AMQ.Sessions = []SessionInfo{{Name: "", Path: root}, {Name: "alpha", Path: filepath.Join(root, "alpha")}, {Name: "solo", Path: filepath.Join(root, "solo")}}
 	amq.Roster = []RosterEntry{
 		{Session: "alpha", Handle: "alpha-lead", Role: "lead", ValidHandle: true, Counted: true, LastSentAt: asked},
 		{Session: "solo", Handle: "helper", ValidHandle: true, Counted: true, LastSentAt: asked},
