@@ -63,23 +63,11 @@ func newSessionRemoveTestFixture(t *testing.T, name string, agents ...string) se
 	return sessionRemoveTestFixture{base: base, root: created.Path, project: project}
 }
 
-func deadSessionRemoveSeatHolder(t *testing.T) launch.HolderIdentity {
-	t.Helper()
-	holder := deadSeatHolderForTest(t)
-	self, err := launch.HolderOf(os.Getpid())
-	if err != nil {
-		t.Fatal(err)
-	}
-	holder.ProcessStart = self.ProcessStart
-	if state, reason := launch.InspectHolder(holder); state != launch.LeaseStale {
-		t.Fatalf("dead seat holder state = %s (%s)", state, reason)
-	}
-	return holder
-}
-
+// publishExitedSeat records a seat process as its harness does, from the
+// running process, then ends that process.
 func (f sessionRemoveTestFixture) publishExitedSeat(t *testing.T, handle, provider string) {
 	t.Helper()
-	holder := deadSessionRemoveSeatHolder(t)
+	holder, exit := startCloseStopSeat(t)
 	start, err := launch.ProcessStartUnix(holder)
 	if err != nil {
 		t.Fatal(err)
@@ -91,6 +79,10 @@ func (f sessionRemoveTestFixture) publishExitedSeat(t *testing.T, handle, provid
 		RootID: rootID, BaseRootID: baseID,
 	}); err != nil {
 		t.Fatal(err)
+	}
+	exit()
+	if state, reason := launch.InspectHolder(holder); state != launch.LeaseStale {
+		t.Fatalf("exited seat holder state = %s (%s)", state, reason)
 	}
 }
 
