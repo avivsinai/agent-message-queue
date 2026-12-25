@@ -557,6 +557,44 @@ assert.ok(listShown(open(1440, "list")), "the saved List choice lost to the scre
 	runTeamScript(t, harness, map[string]string{"SCRIPT": string(js), "HTML": section, "MODEL": model})
 }
 
+// Review finding: when the waits pill opened the details of a seat on no
+// team, Escape closed them and the keyboard focus was lost, since the chart
+// has no node for that seat. Focus now goes back to the pill.
+func TestTeamOrgScriptReturnsFocusToThePillForASeatOnNoTeam(t *testing.T) {
+	js, err := os.ReadFile("web/team_org.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	section := teamsHTML(t, noTeamAsksModel(t, time.Minute, nil))
+	harness := `
+const vm = require("vm"), assert = require("assert");
+const document = {listeners: [], activeElement: null, addEventListener(type, fn) { this.listeners.push({type, fn}); }};
+documentRef = document;
+const window = {amqPage: {storageKey: "amq-board-ui:fixture"}, listeners: [], addEventListener(type, fn) { this.listeners.push({type, fn}); },
+  sessionStorage: {getItem() { return null; }, setItem() {}}};
+class ResizeObserver { observe() {} }
+vm.runInContext(SCRIPT, vm.createContext({document, window, ResizeObserver, WeakSet, Math, JSON, Number, Array, String}));
+const view = parse(HTML);
+view.querySelector("[data-team-org-frame]").size = [1200, 600];
+window.amqRenderTeamOrg(view);
+const pill = view.querySelector(".waits-pill"), key = pill.getAttribute("data-org-open");
+const panel = view.querySelector('[data-org-detail="' + key + '"]');
+assert.ok(panel && !view.querySelector('[data-team-org-frame] [data-org-open="' + key + '"]'), "fixture: the pill must open a seat that has no node in the chart");
+for (const close of [
+  () => dispatch(panel.querySelector("[data-org-close]"), "keydown", {key: "Escape"}),
+  () => dispatch(panel.querySelector("[data-org-close]"), "click"),
+]) {
+  dispatch(pill, "click");
+  assert.ok(!panel.hidden, "the pill did not open the details");
+  document.activeElement = null;
+  close();
+  assert.ok(panel.hidden, "the details did not close");
+  assert.strictEqual(document.activeElement, pill, "focus did not go back to the waits pill");
+}
+`
+	runTeamScript(t, harness, map[string]string{"SCRIPT": string(js), "HTML": section})
+}
+
 func TestTeamScriptRoutesTeamsAndKeepsReadingState(t *testing.T) {
 	js, err := os.ReadFile("web/team.js")
 	if err != nil {

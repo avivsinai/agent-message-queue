@@ -283,13 +283,15 @@
     applyView(p, false);
   }
   function focus(node) { if (node) { node.focus({preventScroll:false}); } }
-  // Closing the details gives focus back to the seat that opened them.
+  // Closing the details gives focus back to the seat that opened them. A seat
+  // on no team has no node in the chart: the waits pill opened its details.
   function closeDetails(view) {
     var was = chart.selected, p = parts(view);
     chart.selected = "";
     applySelection(view);
     var mode = chart.mode === "list" ? view.querySelector("[data-team-list]") : p && p.frame;
-    focus(mode ? Array.prototype.find.call(mode.querySelectorAll("[data-org-open]"), function (b) { return b.getAttribute("data-org-open") === was; }) : null);
+    var opener = mode && Array.prototype.find.call(mode.querySelectorAll("[data-org-open]"), function (b) { return b.getAttribute("data-org-open") === was; });
+    focus(opener || view.querySelector(".waits-pill"));
   }
   // Escape closes the open details, unless it would drop a typed message.
   document.addEventListener("keydown", function (event) {
