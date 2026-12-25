@@ -1392,15 +1392,15 @@ func (cfg *wakeConfig) notePiBridgeFailureByKey(cohortKey, attemptID string) {
 // its attempt's presentation landed and only when its protocol and attempt
 // name match the claim it answers. A result is marked seen only after its
 // ledger record landed, so a failed recording is retried on a later tick.
-// Control flow never waits.
-func (cfg *wakeConfig) collectPiBridgeResults() {
+// Control flow never waits. It reports whether it recorded a claim.
+func (cfg *wakeConfig) collectPiBridgeResults() (claimed bool) {
 	if cfg == nil {
-		return
+		return false
 	}
 	dir := filepath.Join(cfg.root, "agents", cfg.me, "extensions", "pi-bridge", "doorbell")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return
+		return false
 	}
 	if cfg.piBridgeResultsSeen == nil {
 		cfg.piBridgeResultsSeen = map[string]bool{}
@@ -1444,6 +1444,7 @@ func (cfg *wakeConfig) collectPiBridgeResults() {
 			// the wake scheduler, and every decision recheck publishes
 			// another ask.
 			cfg.piBridgeAttemptAccounting(cfg.wakeDoorbellNow(), id)
+			claimed = true
 		}
 	}
 	// Then the results, each validated against the claim it answers and
@@ -1561,6 +1562,7 @@ func (cfg *wakeConfig) collectPiBridgeResults() {
 	now := cfg.wakeDoorbellNow()
 	keepLiveAsk := cfg.piBridgeInspectLiveness(now).State == piBridgeLivenessAbsent
 	pruneWakePiBridgeAttemptsWithKeep(dir, cfg.piBridgeResultsSeen, cfg.piBridgeAttemptsProcessed, keepLiveAsk, cfg.piBridgeParkedAttempts, now)
+	return claimed
 }
 
 // wakePiBridgeCohort is the claim-time association between a doorbell

@@ -242,7 +242,7 @@ func TestOfferReceiverFailureRefusesPrepared(t *testing.T) {
 	}
 	_, err = conn.Prepared(context.Background())
 	var refusal *Refusal
-	if !errors.As(err, &refusal) || refusal.Code != "OFFER_FAILED" || refusal.Line != "offered artifacts were not accepted" {
+	if !errors.As(err, &refusal) || refusal.Code != "OFFER_FAILED" || refusal.Line != "on the receiving computer: offered artifacts were not accepted" {
 		t.Fatalf("Prepared error = %v", err)
 	}
 	_ = left.Close()

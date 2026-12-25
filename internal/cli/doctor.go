@@ -18,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/roster"
 	"github.com/avivsinai/agent-message-queue/internal/semver"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 type doctorCheck struct {
@@ -181,9 +182,14 @@ func runDoctor(args []string) error {
 		result.Checks = append(result.Checks, checkConfig(configRoot))
 	}
 
-	// Zap gate: doctor --fix mutates portable state.
+	// Mailbox repair changes mail that moves with the queue. Wake repair
+	// changes only files of this host, so it also works after a move.
 	if (*fixMailboxesFlag || *fixWakeLocksFlag) && root != "" {
-		admission, err := admitZapGate(root)
+		admit := zapgate.AdmitHostRepair
+		if *fixMailboxesFlag {
+			admit = admitZapGate
+		}
+		admission, err := admit(root)
 		if err != nil {
 			return err
 		}

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
@@ -130,6 +131,10 @@ func TestSourceAbortReconnects(t *testing.T) {
 				mustOK(t, zaptx.Append(root, tx, zaptx.Record{Phase: "fenced"}))
 				mustOK(t, zaptx.FenceSource(src.marker, tx, src.plan.Source))
 				put(t, filepath.Join(seal, "root"), []byte("sealed"))
+			} else if code, text := runPrinted(t, "status", "--root", root); code != 0 || !strings.Contains(text, "run amq-zap abort --root "+hookfile.ShellQuote(src.marker.RootPath)+" "+tx+"\n") {
+				// Review of agent-message-queue-e4g4: status named recover, which
+				// always refuses a push that the other computer did not answer.
+				t.Fatalf("status before the peer answered: exit %d, %s", code, text)
 			}
 			peer := &sourceRecoveryPeer{drop: "abort"}
 			dial := func(ctx context.Context, _, _ string, run func(context.Context, zaptx.Peer) error) error {

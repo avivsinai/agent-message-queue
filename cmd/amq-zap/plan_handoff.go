@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/zapstate"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 )
@@ -24,7 +26,7 @@ type handoffCandidate struct {
 
 // selectHandoffs chooses the newest current-tenure self-sent status note
 // labelled zap-handoff for every incoming mailbox. Waivers are explicit.
-func selectHandoffs(candidates []handoffCandidate, mailboxes []zapstate.Handoff, tenure time.Time, hasTenure bool, waived map[zapstate.Handoff]bool) ([]zapstate.Handoff, error) {
+func selectHandoffs(candidates []handoffCandidate, mailboxes []zapstate.Handoff, tenure time.Time, hasTenure bool, waived map[zapstate.Handoff]bool, base string) ([]zapstate.Handoff, error) {
 	selected := make(map[zapstate.Handoff]handoffCandidate)
 	for _, candidate := range candidates {
 		key := zapstate.Handoff{Root: candidate.Root, Seat: candidate.Seat}
@@ -44,7 +46,11 @@ func selectHandoffs(candidates []handoffCandidate, mailboxes []zapstate.Handoff,
 		}
 		candidate, ok := selected[key]
 		if !ok {
-			return nil, fmt.Errorf("HANDOFF_MISSING: %s:%s: send a handoff with amq send --to %s --allow-self --kind status --notify passive --labels zap-handoff --body @handoff.md", mailbox.Root, mailbox.Seat, mailbox.Seat)
+			root := base
+			if session, ok := strings.CutPrefix(mailbox.Root, "session/"); ok {
+				root = filepath.Join(base, session)
+			}
+			return nil, fmt.Errorf("HANDOFF_MISSING: %s:%s: send a handoff with amq send --root %s --me %s --to %s --allow-self --kind status --notify passive --labels zap-handoff --body 'Continue the saved work of this seat after the transfer.'", mailbox.Root, mailbox.Seat, hookfile.ShellQuote(root), mailbox.Seat, mailbox.Seat)
 		}
 		result = append(result, zapstate.Handoff{Root: mailbox.Root, Seat: mailbox.Seat, ID: candidate.ID})
 	}
@@ -106,7 +112,7 @@ func planHandoffs(root string, roots []zapstate.Root, waived map[zapstate.Handof
 	if len(remaining) != 0 {
 		return nil, fmt.Errorf("HANDOFF_WAIVER_UNKNOWN: waiver names a mailbox outside the declared scope")
 	}
-	return selectHandoffs(candidates, mailboxes, tenure, hasTenure, waived)
+	return selectHandoffs(candidates, mailboxes, tenure, hasTenure, waived, root)
 }
 
 func readHandoffCandidates(root *fsq.DeliveryRoot, familyRoot, seat string) ([]handoffCandidate, error) {

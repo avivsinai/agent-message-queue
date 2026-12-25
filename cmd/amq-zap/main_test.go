@@ -212,6 +212,25 @@ func TestZapPrintImportedPrintsActualDestination(t *testing.T) {
 	}
 }
 
+// runPrinted runs a command line and returns its exit code and standard output.
+func runPrinted(t *testing.T, args ...string) (int, string) {
+	t.Helper()
+	file, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	stdout := os.Stdout
+	os.Stdout = file
+	defer func() { os.Stdout = stdout }()
+	code := run(args)
+	text, err := os.ReadFile(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code, string(text)
+}
+
 func zapTestGit(args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	out, err := cmd.CombinedOutput()
@@ -221,9 +240,29 @@ func zapTestGit(args ...string) (string, error) {
 func TestZapUsageTextMentionsBothCommands(t *testing.T) {
 	// The usage line is the only CLI documentation some terminals see.
 	text := zapUsageText()
-	for _, want := range []string{"worktree export", "worktree import"} {
+	for _, want := range []string{
+		"worktree export",
+		"worktree import",
+		"plan ENV --to HOST [--no-handoff SEAT | --no-handoff session/NAME:SEAT]",
+		"push ENV --to HOST [--no-handoff SEAT | --no-handoff session/NAME:SEAT]",
+		"pull ENV --from HOST",
+		"status --root R [--tx TX]",
+		"recover --root R TX",
+		"recover --slot ENV TX",
+		"abort --root R TX [--settle-local]",
+	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("usage text lacks %q:\n%s", want, text)
+		}
+	}
+}
+
+// Regression: agent-message-queue-e4g4. --help printed one line about --root.
+func TestTransferCommandHelpListsOptions(t *testing.T) {
+	for command, option := range map[string]string{"plan": "--no-handoff", "push": "--no-handoff", "pull": "--from", "status": "--tx", "recover": "--slot", "abort": "--settle-local"} {
+		code, text := runPrinted(t, command, "--help")
+		if code != 0 || !strings.Contains(text, "usage: amq-zap "+command) || !strings.Contains(text, "\n  "+option) || !strings.Contains(text, "\n  --json") {
+			t.Errorf("%s --help: exit %d:\n%s", command, code, text)
 		}
 	}
 }

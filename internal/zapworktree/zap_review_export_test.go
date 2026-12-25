@@ -71,11 +71,71 @@ func TestZapExportRefusesStagedBridgeIdentityOutsideAgentMail(t *testing.T) {
 	}
 }
 
+// Every key file of AMQ Remote and every bridge identity is refused by its
+// path, in any queue root. The scans of the index, the history and the
+// working files share this rule.
+func TestZapSecretPaths(t *testing.T) {
+	for path, secret := range map[string]bool{
+		".agent-mail/extensions/remote/keys/s/body.key":          true,
+		".agent-mail/s1/extensions/remote/link/work/device.key":  true,
+		"extensions/remote/link/work/local_key.json":             true,
+		"queues/q/extensions/remote/link/work/consent_keys.json": true,
+		// Review: a writer that is killed leaves the key under this name.
+		".agent-mail/extensions/remote/link/work/.consent_keys.json.tmp-3141592653": true,
+		".agent-mail/bridge/identity":                                   true,
+		".agent-mail/s1/bridge/host-id":                                 true,
+		".agent-mail/extensions/remote/keys/s/body.pub":                 false,
+		".agent-mail/extensions/remote/link/work/consent_keys.json.bak": false,
+		"docs/remote/keys/s/body.key":                                   false,
+	} {
+		err := zapRefuseSecretPath(path)
+		if !secret && err != nil {
+			t.Errorf("%s: %v", path, err)
+		}
+		if secret && (err == nil || !strings.Contains(err.Error(), "SECRET_MATERIAL") || !strings.Contains(err.Error(), path)) {
+			t.Errorf("%s: refusal = %v", path, err)
+		}
+	}
+}
+
+// Review of agent-message-queue-i9ro: a transfer carried a key of AMQ Remote
+// that was only staged below .agent-mail, or committed. The plan refuses too,
+// before the queue closes. A key that Git does not track stays behind.
+func TestZapRefusesTrackedKeysBelowAgentMail(t *testing.T) {
+	ctx := zapTestContext(t)
+	repo := zapInitRepo(t)
+	key := func(session string) string {
+		path := ".agent-mail/extensions/remote/keys/" + session + "/body.key"
+		file := filepath.Join(repo, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		zapWrite(t, file, "k", 0o600)
+		return path
+	}
+	refuses := func(step, path string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "SECRET_MATERIAL") || !strings.Contains(err.Error(), path) {
+			t.Errorf("%s: %v, want a refusal of %s", step, err, path)
+		}
+	}
+	key("a-untracked")
+	staged := key("b-staged")
+	zapGit(t, repo, "-C", repo, "add", "-f", staged)
+	_, err := ZapPlanWorktrees(ctx, repo, []string{repo})
+	refuses("plan of a staged key", staged, err)
+	_, err = ZapWorktreeExport(ctx, repo, []string{repo}, filepath.Join(t.TempDir(), "zap.tar"))
+	refuses("export of a staged key", staged, err)
+
+	zapGit(t, repo, "-C", repo, "commit", "-qm", "key")
+	// Plan and export read the history with this scan.
+	refuses("history", staged, zapRefuseSecrets(ctx, repo, []string{"HEAD"}, nil))
+}
+
 // TestZapExportRefusesWorkingBridgeIdentityOutsideAgentMail proves an
 // untracked bridge identity file on disk refuses through the working-tree
-// scan. Files below a .agent-mail component stay covered by the membership
-// exclusion for the working and staged check, and the committed scan
-// refuses them regardless.
+// scan. An untracked file below a .agent-mail component stays behind; the
+// index and history scans refuse a tracked one.
 func TestZapExportRefusesWorkingBridgeIdentityOutsideAgentMail(t *testing.T) {
 	ctx := zapTestContext(t)
 	repo := zapInitRepo(t)

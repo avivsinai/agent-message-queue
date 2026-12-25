@@ -14,6 +14,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 )
 
@@ -98,6 +99,10 @@ func TestSeatLeftoversStayOnHost(t *testing.T) {
 		}),
 		".wake.restart.quarantined.20261202T155128.170318000Z": nil,
 		".wake.target.quarantined.20261202T155128.170318000Z":  nil,
+		// Regression: agent-message-queue-e4g4. The doctor removed the lock of a
+		// crashed wake, and what stayed refused the next transfer.
+		".wake.target": encoded(t, map[string]any{"schema": 1, "mode": "inject-via"}),
+		".wake.state":  encoded(t, map[string]any{"schema": 1}),
 		// One seat holds a directory of dialogs, the other a single record.
 		".wake.dialog/legacy.json": append(encoded(t, map[string]any{
 			"schema": 1, "kind": "Startup", "opened_at": "2026-12-23T15:00:00.123456789Z",
@@ -183,8 +188,12 @@ func TestStagedCaptureRefusesScanner(t *testing.T) {
 	if !strings.Contains(err.Error(), "UNSETTLED_STATE") {
 		t.Fatalf("expected UNSETTLED_STATE, got: %v", err)
 	}
-	if !strings.Contains(err.Error(), "amq send --me user") {
-		t.Fatalf("expected ingest step in error, got: %v", err)
+	resolved, resolveErr := filepath.EvalSymlinks(base)
+	mustOK(t, resolveErr)
+	for _, want := range []string{"amq send --root " + hookfile.ShellQuote(resolved), "--me user", "--to user", "--allow-self", "--body 'Ingest staged owner captures before the transfer.'"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("expected %q in ingest step, got: %v", want, err)
+		}
 	}
 }
 

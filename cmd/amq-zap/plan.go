@@ -46,6 +46,9 @@ func zapRunPlan(args []string, jsonOut bool) int {
 			fmt.Printf("handoff %s:%s %s\n", handoff.Root, handoff.Seat, handoff.ID)
 		}
 	}
+	if p.RemoteStays {
+		fmt.Println("AMQ Remote stays on this computer; connect again on the destination with amq-remote attach --self")
+	}
 	if p.Destination.PendingTransfers == nil {
 		fmt.Println("peer did not report pending transfers")
 	} else {
