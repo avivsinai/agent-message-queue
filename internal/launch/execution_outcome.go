@@ -46,9 +46,6 @@ func ReportExecutionOutcomes(ctx context.Context, root *fsq.DeliveryRoot, result
 	}
 	deadlineAt := time.Now().Add(deadline)
 	for {
-		// A child can write its ticket and then end. Look at the panes first, so
-		// that the ticket read below always decides over an ended program.
-		observeEndedPrograms(ctx, result.ExecutionReport, *result, deadlineAt)
 		allDone := true
 		for i := range seats {
 			seat := &seats[i]
@@ -65,6 +62,9 @@ func ReportExecutionOutcomes(ctx context.Context, root *fsq.DeliveryRoot, result
 		if allDone || !time.Now().Before(deadlineAt) {
 			break
 		}
+		// A child can write its ticket and then end. The answer counts only after
+		// the next ticket read, so that the ticket decides over an ended program.
+		observeEndedPrograms(ctx, result.ExecutionReport, *result, deadlineAt)
 		timer := time.NewTimer(executionOutcomePollInterval)
 		select {
 		case <-ctx.Done():
@@ -271,7 +271,7 @@ func executionTicketMatchesBinding(ticket ExecutionTicket, backend string, seat 
 }
 
 func markUnconfirmedExecutions(result *ReconcileResult, seats []ExecutionSeat) {
-	var ended []string
+	ended := false
 	for _, seat := range seats {
 		for i := range result.Agents {
 			agent := &result.Agents[i]
@@ -282,7 +282,7 @@ func markUnconfirmedExecutions(result *ReconcileResult, seats []ExecutionSeat) {
 			agent.DebugDetail = fmt.Sprintf("pane %s has not confirmed provider execution; inspect that pane", seat.Resource)
 			if seat.ended != "" {
 				agent.DebugDetail = seat.ended
-				ended = append(ended, "seat "+seat.Handle+": "+seat.ended)
+				ended = true
 			}
 		}
 	}
@@ -290,8 +290,15 @@ func markUnconfirmedExecutions(result *ReconcileResult, seats []ExecutionSeat) {
 	if result.AggregateCode != 0 {
 		result.Reason = firstReconcileReason(result.Agents, result.AggregateCode)
 	}
-	if len(ended) != 0 && result.Reason == "execution_unconfirmed" {
-		result.Detail = strings.Join(ended, "; ")
+	if ended && result.Reason == "execution_unconfirmed" {
+		// Name each unconfirmed seat: another program can still be running.
+		var causes []string
+		for _, agent := range result.Agents {
+			if agent.Reason == "execution_unconfirmed" && agent.DebugDetail != "" {
+				causes = append(causes, "seat "+agent.Handle+": "+agent.DebugDetail)
+			}
+		}
+		result.Detail = strings.Join(causes, "; ")
 	}
 }
 

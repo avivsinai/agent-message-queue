@@ -187,6 +187,12 @@ func TestReportExecutionOutcomesRereadsEachSeatWithinOneDeadline(t *testing.T) {
 	if err := lease.Release(); err != nil {
 		t.Fatal(err)
 	}
+	// Review finding agent-message-queue-rtwv: a backend that hangs delayed a
+	// launch that the tickets had already decided.
+	result.ExecutionReport.endedPrograms = func(context.Context, []string) map[string]string {
+		t.Error("asked the backend although the tickets had decided each seat")
+		return nil
+	}
 	start := time.Now()
 	ReportExecutionOutcomes(context.Background(), root, &result, 2*time.Second)
 	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
@@ -357,5 +363,26 @@ func TestLaunchReportsEndedPaneProgram(t *testing.T) {
 				t.Errorf("the launch changed the ticket: %+v, %v", after, err)
 			}
 		})
+	}
+}
+
+// Review finding agent-message-queue-rtwv: when one program had ended and
+// another seat was unconfirmed, the error text named only the ended seat.
+func TestLaunchNamesEachUnconfirmedSeatWhenOneProgramEnded(t *testing.T) {
+	_, root := openTestRoot(t)
+	result := ReconcileResult{
+		Outcome: OutcomeCreated, Backend: LauncherTMux,
+		Agents: []AgentReconcileResult{{Handle: "claude"}, {Handle: "codex"}},
+		ExecutionReport: &ExecutionReport{
+			Seats: []ExecutionSeat{{Handle: "claude", Resource: "tmux:v1:pane:%1"}, {Handle: "codex", Resource: "tmux:v1:pane:%2"}},
+			endedPrograms: func(context.Context, []string) map[string]string {
+				return map[string]string{"tmux:v1:pane:%2": "the program in pane %2 ended"}
+			},
+		},
+	}
+	ReportExecutionOutcomes(context.Background(), root, &result, 50*time.Millisecond)
+	want := "seat claude: pane tmux:v1:pane:%1 has not confirmed provider execution; inspect that pane; seat codex: the program in pane %2 ended"
+	if result.Detail != want {
+		t.Errorf("detail = %q, want %q", result.Detail, want)
 	}
 }

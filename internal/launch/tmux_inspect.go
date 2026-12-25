@@ -90,8 +90,9 @@ func (b *TmuxBackend) inspect(ctx context.Context, binding BindingRecord) (Inspe
 	return InspectResult{Status: InspectPresent, Evidence: "tmux session nonce and resource inventory match"}, nil
 }
 
-// endedPrograms reads one inventory of the server. Only the server generation
-// of the binding can prove that a pane is dead or gone.
+// endedPrograms reads one inventory of the server. Two answers prove that a
+// pane is dead or gone: an inventory from the server generation of the binding,
+// or the tmux diagnostic that no server runs on this socket.
 func (b *TmuxBackend) endedPrograms(ctx context.Context, binding BindingRecord, resources []string) map[string]string {
 	epoch, started := parseTmuxEpoch(binding), tmuxServerStart(binding)
 	if !positiveTmuxNumber(epoch) || !positiveTmuxNumber(started) {
