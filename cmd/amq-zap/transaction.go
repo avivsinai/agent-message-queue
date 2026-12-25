@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 
 	"github.com/avivsinai/agent-message-queue/internal/commanddial"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
@@ -56,6 +57,9 @@ func zapRunInspection(op string, args []string, jsonOut bool) int {
 	}
 	if *root == "" {
 		slot, err := zapslot.Load(slotName)
+		if errors.Is(err, os.ErrNotExist) {
+			err = fmt.Errorf("project %s is not registered on this computer, or its folder is gone. To see the registered projects, run amq-zap slot list", slotName)
+		}
 		if err != nil {
 			return reportRootError(err, exitcode.ExitActionRequired, jsonOut)
 		}

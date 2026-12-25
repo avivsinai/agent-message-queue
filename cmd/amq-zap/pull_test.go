@@ -22,6 +22,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapprocess"
@@ -286,6 +287,17 @@ func TestPullSourceDirectsRecoveryToCaller(t *testing.T) {
 	want := "UNSETTLED_STATE: on a, run amq-zap recover --slot " + b.Env + " " + tx
 	if err == nil || err.Error() != want || v.Next != "recover-on-peer" {
 		t.Fatalf("source recovery = %v, status %+v, want %s", err, v, want)
+	}
+	// Review of agent-message-queue-e4g4: during a transfer the plain status
+	// named neither the transfer nor a next step.
+	for root, step := range map[string]string{
+		a.Root: "run amq-zap recover --root " + hookfile.ShellQuote(a.Root) + " " + tx,
+		b.Root: "run this on a: amq-zap recover --slot " + b.Env + " " + tx,
+	} {
+		code, text := runPrinted(t, "status", "--root", root)
+		if code != 0 || !strings.Contains(text, "Transfer "+tx+" is not finished. If its command does not run any more, "+step+"\n") {
+			t.Fatalf("status during a transfer: exit %d, %s, want %s", code, text, step)
+		}
 	}
 	// Review found a permanently lost caller left the pull source fenced
 	// with neither a grant to reclaim nor an abort to settle.

@@ -1093,6 +1093,14 @@ func repairWake(root, me string) (wakeRepairResult, error) {
 		result.Reason = err.Error()
 		return result, err
 	}
+	// Repair removes the lock of the dead wake before the new wake starts. A
+	// refusal of that start would leave files that no lock explains.
+	if err := checkWakeStart(root); err != nil {
+		result.Status = "refused"
+		err = withWakeDiagnostic(err, result.Root, result.Agent)
+		result.Reason = err.Error()
+		return result, err
+	}
 	agentDir, err := openWakeAgentDir(root, me)
 	if err != nil {
 		result.Status = "error"
@@ -2330,9 +2338,10 @@ func (s *wakeStart) validateFlags() error {
 	}
 
 	s.root = resolveRoot(f.common.Root)
-	// The new process of a running wake keeps the rule of that wake.
+	// The new process of a running wake keeps the rule of that wake. The
+	// process of a repair follows the check that repairWake already made.
 	checkGate := checkWakeStart
-	if s.resumeBootstrap != nil || s.resumePreflight != nil {
+	if s.resumeBootstrap != nil || s.resumePreflight != nil || s.repairHandoffPresent {
 		checkGate = checkWakeRecovery
 	}
 	if err := checkGate(s.root); err != nil {

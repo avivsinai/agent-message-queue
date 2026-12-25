@@ -371,9 +371,9 @@ func TestOfflineRefusals(t *testing.T) {
 	// Regression: agent-message-queue-usb0. These refusals named no step, or
 	// one that does not work for the wake of a terminal.
 	remedies := map[string]string{
-		"agents/alice/.wake.prepared": "open the seat again, exit it, then run amq doctor --root '",
+		"agents/alice/.wake.prepared": "restart the computer and move this file out of the queue folder; if not, open the seat again, exit it, then run amq doctor --root '",
 		// Regression: agent-message-queue-e4g4. An earlier doctor left this file and no step was named.
-		"agents/alice/.wake.repair-floor": "open the seat again, exit it, then run amq doctor --root '",
+		"agents/alice/.wake.repair-floor": "restart the computer and move this file out of the queue folder; if not, open the seat again, exit it, then run amq doctor --root '",
 		lockCopy:                          "run amq cleanup --wake-quarantine-older-than 1s --root '",
 		"agents/alice/.wake.dialog":       "run amq wake dialog --me alice --root '",
 		"extensions/other-tool/x":         "move it out of the queue folder",

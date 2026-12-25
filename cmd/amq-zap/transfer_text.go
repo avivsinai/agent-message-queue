@@ -9,6 +9,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
+	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zapstate"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 )
@@ -72,21 +73,26 @@ func zapCommandHelp(args []string) string {
 	return ""
 }
 
-// movedAway says where a surrendered queue went and which command returns it.
-// It is the last move that this computer took part in, so a later move
-// between other computers does not show.
-type movedAway struct {
-	To     string `json:"moved_to"`
+// queueMove says where a surrendered queue went and which command returns it,
+// or which transfer is not finished and which command finishes it. The first is
+// the last move that this computer took part in, so a later move between other
+// computers does not show.
+type queueMove struct {
+	To     string `json:"moved_to,omitempty"`
+	Open   string `json:"open_transfer,omitempty"`
 	Next   string `json:"next,omitempty"`
 	NextOn string `json:"next_on,omitempty"` // Empty means this computer.
 }
 
-func findMovedAway(m zapgate.Marker, g zapgate.Gate) *movedAway {
+func findQueueMove(m zapgate.Marker, g zapgate.Gate) *queueMove {
 	seen, err := zaptx.Observe(m, g)
+	if errors.Is(err, zaptx.ErrBusy) {
+		return findOpenTransfer(m, seen.Pending)
+	}
 	if err != nil || !seen.Surrendered || seen.LastPeer == "" {
 		return nil
 	}
-	moved := &movedAway{To: seen.LastPeer}
+	moved := &queueMove{To: seen.LastPeer}
 	_, err = bridge.LoadDialConfig(m.RootPath, moved.To)
 	if err == nil {
 		moved.Next = transferCommand("pull", m.Env, "--from", moved.To, nil)
@@ -98,13 +104,33 @@ func findMovedAway(m zapgate.Marker, g zapgate.Gate) *movedAway {
 	return moved
 }
 
-func (m *movedAway) String() string {
-	text := "As far as this computer knows, the project is now on " + m.To + "."
+// findOpenTransfer names the recovery on the computer that started tx: a push
+// starts on the source and a pull on the destination.
+func findOpenTransfer(m zapgate.Marker, tx string) *queueMove {
+	view, err := zaptx.Read(m.RootPath, tx)
+	if err != nil || view.Next == "none" {
+		return nil
+	}
+	if view.Pull == (view.Role == zaptx.Destination) {
+		return &queueMove{Open: tx, Next: "amq-zap recover --root " + hookfile.ShellQuote(m.RootPath) + " " + tx}
+	}
+	slot, err := zapslot.Load(m.Env)
+	if err != nil {
+		return nil
+	}
+	return &queueMove{Open: tx, Next: "amq-zap recover --slot " + m.Env + " " + tx, NextOn: slot.PeerHostID}
+}
+
+func (m *queueMove) String() string {
+	text, purpose := "As far as this computer knows, the project is now on "+m.To+".", " To bring it back,"
+	if m.Open != "" {
+		text, purpose = "Transfer "+m.Open+" is not finished.", " If its command does not run any more,"
+	}
 	switch {
 	case m.NextOn != "":
-		text += " To bring it back, run this on " + m.NextOn + ": " + m.Next
+		text += purpose + " run this on " + m.NextOn + ": " + m.Next
 	case m.Next != "":
-		text += " To bring it back, run " + m.Next
+		text += purpose + " run " + m.Next
 	}
 	return text
 }

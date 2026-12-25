@@ -66,6 +66,10 @@ func TestZapSlotLifecycle(t *testing.T) {
 	if listed := list(); listed == nil || len(listed) != 0 {
 		t.Fatalf("empty slot list = %#v, want non-nil empty slice", listed)
 	}
+	// Review of agent-message-queue-e4g4: only "file does not exist" showed.
+	if code, text := runPrinted(t, "recover", "--slot", "demo", strings.Repeat("1", 32), "--json"); code != exitcode.ExitActionRequired || !strings.Contains(text, "project demo is not registered on this computer") || !strings.Contains(text, "run amq-zap slot list") {
+		t.Fatalf("recover of a removed slot: exit %d, %s", code, text)
+	}
 	// Regression from the review of agent-message-queue-xn04: slot add made an
 	// empty folder in the place of a lost control folder.
 	mustOK(t, os.RemoveAll(filepath.Join(dir, "control")))

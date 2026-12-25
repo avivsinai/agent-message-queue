@@ -151,6 +151,54 @@ func TestSurrenderedWakeStartupMatchesDrain(t *testing.T) {
 	}
 }
 
+// Review of agent-message-queue-e4g4: wake check offered a repair as agent_safe
+// on a queue that moved away. The repair removed the lock, the gate refused the
+// new wake, and the files that stayed blocked each return of the project.
+func TestSurrenderedQueueRefusesWakeRepairAndNamesDoctor(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	root, control := t.TempDir(), t.TempDir()
+	if err := runInit([]string{"--root", root, "--agents", "alice,bob"}); err != nil {
+		t.Fatal(err)
+	}
+	target := mustNewWakeTargetForTest(t, root, "bob", writeExecutableForTest(t, "injector"), nil)
+	lockPath := writeWakeLockForTest(t, root, "bob", bindWakeLockToTarget(wakeLock{PID: 4242, Executable: "/opt/homebrew/bin/amq"}, target))
+	stubInspectWakeProcess(t, func(pid int) wakeProcessInfo { return wakeProcessInfo{PID: pid} })
+	if err := writeWakeTarget(root, "bob", target); err != nil {
+		t.Fatal(err)
+	}
+	writeWakeRepairFloorForTest(t, root, "bob", target, nil)
+	if err := zapgate.SlotAdd(root, control, "e", "i"); err != nil {
+		t.Fatal(err)
+	}
+	setClosedWakeRoot(t, root, control, zapgate.ReasonSurrendered)
+	stubStartWakeFromTarget(t, func(string, string, wakeTarget, wakeRepairFloor) (int, error) {
+		t.Fatal("repair started a wake on a surrendered queue")
+		return 0, nil
+	})
+
+	before := snapshotTreeDigest(t, root)
+	if result, err := repairWake(root, "bob"); err == nil || !strings.Contains(err.Error(), "ZAP_GATE_CLOSED") || result.Status != "refused" {
+		t.Fatalf("repair = %+v, %v", result, err)
+	}
+	if before != snapshotTreeDigest(t, root) {
+		t.Fatal("the refused repair changed the queue")
+	}
+	doctor := wakeDoctorStaleWakeRemedy(canonicalWakeRoot(root)).String()
+	check := renderWakeCheckV1(inspectWakeCheckDecision(root, "bob"))
+	if check.CanRepairInjectVia || check.CanStartHere || check.RestartCapability != wakeRestartAgentSafe || !strings.HasSuffix(check.NextAction, doctor) {
+		t.Fatalf("check of the crashed wake = %+v", check)
+	}
+
+	// Without the lock nothing is left to do here, and a new wake always refuses.
+	if err := os.Remove(lockPath); err != nil {
+		t.Fatal(err)
+	}
+	check = renderWakeCheckV1(inspectWakeCheckDecision(root, "bob"))
+	if check.CanStartHere || check.RestartCapability != wakeRestartUnavailable || !strings.Contains(check.NextAction, "see amq-zap status --root") {
+		t.Fatalf("check without a wake = %+v", check)
+	}
+}
+
 // A reclaimed scratch queue admitted an existing wake mailbox before discharge.
 func TestWakeRefusesUndischargedRecovery(t *testing.T) {
 	root := recoveryWakeRoot(t)

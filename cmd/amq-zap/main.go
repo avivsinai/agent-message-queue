@@ -375,7 +375,7 @@ type slotResult struct {
 	Control     string         `json:"control,omitempty"`
 	Env         string         `json:"env,omitempty"`
 	Incarnation string         `json:"incarnation,omitempty"`
-	*movedAway
+	*queueMove
 	Gate   zapgate.Gate    `json:"gate"`
 	Marker *zapgate.Marker `json:"marker,omitempty"`
 }
@@ -547,13 +547,13 @@ func zapRunStatus(root string, jsonOut bool) int {
 	if !jsonOut && res.Stage != nil {
 		fmt.Printf("offline %s digest %s\n", res.Stage.State, res.Stage.Digest)
 	}
-	res.movedAway = findMovedAway(m, g)
+	res.queueMove = findQueueMove(m, g)
 	if jsonOut {
 		return zapPrintJSON(res)
 	}
 	fmt.Printf("root %s env %s incarnation %s state %s reason %s generation %d\n", root, m.Env, m.Incarnation, g.State, g.Reason, g.Generation)
-	if res.movedAway != nil {
-		fmt.Println(res.movedAway)
+	if res.queueMove != nil {
+		fmt.Println(res.queueMove)
 	}
 	return 0
 }

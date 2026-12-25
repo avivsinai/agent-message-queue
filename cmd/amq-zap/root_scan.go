@@ -564,7 +564,7 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 		// This file without a lock does not prove that its wake ended. A new
 		// wake removes the lock of a wake that it cannot verify and does not
 		// stop it; that wake can run on until its next doorbell.
-		return true, &unsettledStep{rel, "a wake of this seat did not end cleanly and left no lock that proves its end; open the seat again, exit it, then run amq doctor" + queueOption(b, rel, name) + " --fix-wake-locks"}
+		return true, &unsettledStep{rel, "a wake of this seat did not end cleanly and left no lock that proves its end; if the project moved away from this computer, no seat can open here, so restart the computer and move this file out of the queue folder; if not, open the seat again, exit it, then run amq doctor" + queueOption(b, rel, name) + " --fix-wake-locks"}
 	case ".rules-change.lock", ".wake.lifecycle.lock", ".wake.dialog.lock", ".wake.log", ".wake.repair.log", ".presence.lock", "follow-ups/.lock", "receipts/" + fsq.NotificationJournal + ".lock":
 		return true, nil
 	case fsq.OwnerEvidenceCaptureLock, fsq.OwnerEvidenceCleanupLock, fsq.StandingOrderNoticeDeliveryLock:
