@@ -488,6 +488,35 @@ func TestSessionRemoveReportsDeliveryDuringArchive(t *testing.T) {
 	}
 }
 
+func TestSessionRemoveRefusesMailDuringRemoval(t *testing.T) {
+	fixture := newSessionRemoveTestFixture(t, "demo", "alpha", "beta")
+	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+	fixture.publishExitedSeat(t, "beta", launch.CodexProvider)
+	runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "user", "--kind", "question", "--body", "withdraw me", "--json")
+	// A message reaches a seat while removal publishes the withdrawal of the
+	// question into the user inbox.
+	inbox := filepath.Join("demo", "agents", "user", "inbox", "new")
+	sent := false
+	restore := fsq.SetPackageSyncDirFaultForTest(func(dir string) error {
+		if !sent && strings.HasSuffix(dir, inbox) {
+			sent = true
+			runSendJSONForTest(t, "--root", fixture.root, "--me", "beta", "--to", "alpha", "--kind", "status", "--notify", "passive", "--body", "late", "--json")
+		}
+		return nil
+	})
+	defer restore()
+	drain := "amq drain --session demo --me alpha"
+	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
+	result := decodeSessionRemoveResult(t, out)
+	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "seat_unread_mail") || !strings.Contains(err.Error(), drain) ||
+		!strings.Contains(result.Remedy, drain) || result.BlockedSeat != "alpha" {
+		t.Fatalf("mail during removal = %v (%s), want %s", err, out, drain)
+	}
+	if _, err := os.Stat(fixture.root); err != nil {
+		t.Fatalf("session was archived: %v", err)
+	}
+}
+
 func TestSessionRemovePausedGatePublishesNoWithdrawal(t *testing.T) {
 	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
 	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)

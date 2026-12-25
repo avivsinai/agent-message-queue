@@ -270,7 +270,7 @@ func runSessionRemoveAtBase(result *sessionRemoveResult, baseRoot *fsq.DeliveryR
 			return sessionRemoveRefuse(ExitActionRequired, "mailbox_unverified", "Recheck seat %s before archive: %v", handle, err)
 		}
 		if len(unread) != 0 {
-			return sessionRemoveRefuse(ExitActionRequired, "seat_unread_mail", "Seat %s received %d messages during removal. Drain them as that seat, then retry; the queue is not archived.", handle, len(unread))
+			return seatErr(sessionRemoveRefuse(ExitActionRequired, "seat_unread_mail", "Seat %s received %d messages during removal; the queue is not archived. Run amq drain --session %s --me %s, then run amq session remove %s again.", handle, len(unread), name, handle, name), handle)
 		}
 	}
 	beforeSessionRemoveRecheck()
