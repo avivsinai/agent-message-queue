@@ -20,7 +20,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
-const maxJournalBytes = 32 << 10 // At most six records, including escaped labels.
+const maxJournalBytes = 32 << 10 // At most seven records, including escaped labels.
 
 type entry struct {
 	Tx         string `json:"tx"`
@@ -291,6 +291,7 @@ type index struct {
 	pending              string
 	epoch                uint64
 	grant                string
+	settled              string // Newest push that the owner settled here without the peer.
 }
 
 // Fail closed on torn records or competing attempts. Keep the newest
@@ -414,6 +415,15 @@ func validateJournalSet(c *fsq.DeliveryRoot, g zapgate.Gate) (journalSet, error)
 				return journalSet{}, ErrJournal
 			}
 			set.idx.pending = id
+		}
+	}
+	var newest time.Time
+	for id, item := range set.states {
+		if _, retired := set.retired[id]; retired || !set.idx.unconfirmed(item) {
+			continue
+		}
+		if at := item.records[len(item.records)-1].At; set.idx.settled == "" || at.After(newest) {
+			set.idx.settled, newest = id, at
 		}
 	}
 	if set.idx.pending != "" && set.idx.epoch != 0 {
@@ -601,6 +611,7 @@ func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, sta
 type Observation struct {
 	Pending                         View // Set only with ErrBusy: the unfinished transaction.
 	LastPeer, LastRemote, GrantHash string
+	Settled                         string // Newest push that the owner settled here without the peer.
 	Surrendered                     bool
 	Fenced                          bool
 	Activated                       bool
@@ -651,7 +662,7 @@ func Observe(m zapgate.Marker, g zapgate.Gate) (Observation, error) {
 	if idx.pending != "" {
 		return Observation{Pending: set.states[idx.pending].view(g)}, ErrBusy
 	}
-	return Observation{GrantHash: idx.grant, LastPeer: idx.lastPeer, LastRemote: idx.lastRemote, Surrendered: idx.acked && g.State == zapgate.StateClosed && g.Reason == zapgate.ReasonSurrendered, Fenced: idx.fenced, Activated: idx.activeEpoch != 0, Epoch: idx.epoch}, nil
+	return Observation{Settled: idx.settled, GrantHash: idx.grant, LastPeer: idx.lastPeer, LastRemote: idx.lastRemote, Surrendered: idx.acked && g.State == zapgate.StateClosed && g.Reason == zapgate.ReasonSurrendered, Fenced: idx.fenced, Activated: idx.activeEpoch != 0, Epoch: idx.epoch}, nil
 }
 
 var ErrUnknown = errors.New("TX_UNKNOWN: no local transaction record")
@@ -659,12 +670,12 @@ var ErrUnknown = errors.New("TX_UNKNOWN: no local transaction record")
 // withTransaction runs fn under control.lock with the scanned state for tx,
 // after validating tx and rejecting an unknown transaction. Read and
 // DestinationEvidence share this single locked lookup.
-func withTransaction(root, tx string, fn func(s state, g zapgate.Gate) error) error {
+func withTransaction(root, tx string, fn func(s state, g zapgate.Gate, idx index) error) error {
 	if !ValidTx(tx) {
 		return ErrConflict
 	}
 	return withControl(root, func(c *fsq.DeliveryRoot, g zapgate.Gate) error {
-		s, _, err := scan(c, g, tx)
+		s, idx, err := scan(c, g, tx)
 		if err != nil {
 			return err
 		}
@@ -674,14 +685,14 @@ func withTransaction(root, tx string, fn func(s state, g zapgate.Gate) error) er
 		if s.phase == "superseded" {
 			return ErrSuperseded
 		}
-		return fn(s, g)
+		return fn(s, g, idx)
 	})
 }
 
 // Read returns advice only. It does not contact the peer or change admission.
 func Read(root, tx string) (View, error) {
 	var v View
-	err := withTransaction(root, tx, func(s state, g zapgate.Gate) error {
+	err := withTransaction(root, tx, func(s state, g zapgate.Gate, _ index) error {
 		v = s.view(g)
 		return nil
 	})
@@ -695,7 +706,7 @@ func Read(root, tx string) (View, error) {
 // so a duplicate Prepared is idempotent and the original Grant still verifies.
 // An unknown transaction or a non-destination transaction is rejected.
 func DestinationEvidence(root, tx string) (phase string, begin Begin, prepared Prepared, plan string, err error) {
-	err = withTransaction(root, tx, func(s state, _ zapgate.Gate) error {
+	err = withTransaction(root, tx, func(s state, _ zapgate.Gate, _ index) error {
 		if s.begin.Role != Destination {
 			return ErrUnauthorized
 		}

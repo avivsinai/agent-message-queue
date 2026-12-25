@@ -818,7 +818,7 @@ func classifyWakeCheckRestart(
 	diagnosticCommand := diagnosticRemedy.String()
 	diagnosticArgv := diagnosticRemedy.actionCommand()
 	retryCheckArgv := diagnosticArgv
-	if classifyClosedQueueWakeCheck(decision, inspection) {
+	if classifyClosedQueueWakeCheck(decision, inspection) || classifyFencedWakeCheck(decision, inspection) {
 		return
 	}
 	if !inspection.Exists {
@@ -1000,20 +1000,28 @@ func classifyClosedQueueWakeCheck(decision *wakeCheckDecision, inspection wakeLo
 	return true
 }
 
-// classifyFencedWakeCleanup decides the action while a project transfer is not
-// finished, because doctor --fix-wake-locks refuses there. It names no new
-// wake: the transfer cannot seal a queue that has a wake.
-func classifyFencedWakeCleanup(decision *wakeCheckDecision) bool {
+// classifyFencedWakeCheck decides the action without a wake, or for a
+// proven-stale one, while a project transfer is not finished. It names no new
+// wake and no repair, because the transfer cannot seal a queue that has a
+// wake, and no cleanup, because doctor --fix-wake-locks refuses there.
+func classifyFencedWakeCheck(decision *wakeCheckDecision, inspection wakeLockInspection) bool {
+	if inspection.Exists && (inspection.Status != wakeLockStale || decision.Wake.OwnerBound) {
+		return false
+	}
 	refusal := checkWakeGate(decision.Root, zapgate.ReasonTransferFence)
 	if refusal == nil {
 		return false
+	}
+	message := "start no wake before the project transfer ends, because a wake stops the transfer: "
+	if inspection.Exists {
+		message = "the cleanup of the proven-stale lock works only after the project transfer ends: "
 	}
 	decision.RestartCapability = wakeRestartUnavailable
 	decision.Action = wakeCheckActionDecision{
 		Kind:       wakeActionUnsupported,
 		Actor:      wakeActionActorNone,
 		ReasonCode: wakeReasonQueueClosed,
-		Message:    "the cleanup of the proven-stale lock works only after the project transfer ends: " + refusal.Error(),
+		Message:    message + refusal.Error(),
 	}
 	return true
 }
@@ -1041,9 +1049,6 @@ func classifyStaleWakeCheckRestart(
 		return
 	}
 	if wakeInspectionBinaryDirGone(inspection) {
-		if classifyFencedWakeCleanup(decision) {
-			return
-		}
 		fixRemedy := wakeDoctorStaleWakeRemedy(decision.Root)
 		legacyMessage := wakeBinaryDirGoneMessage + "; run " + doctorRootCommandForOS(decision.Root, "", runtime.GOOS, "--fix-wake-locks")
 		decision.RestartCapability = wakeRestartAgentSafe
@@ -1081,9 +1086,6 @@ func classifyStaleWakeCheckRestart(
 			Message:       legacyMessage + "; inspect with " + diagnosticCommand,
 			legacyMessage: legacyMessage,
 		}
-		return
-	}
-	if classifyFencedWakeCleanup(decision) {
 		return
 	}
 	message := fmt.Sprintf(
