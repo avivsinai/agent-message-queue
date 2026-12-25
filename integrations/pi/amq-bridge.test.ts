@@ -3305,11 +3305,11 @@ test("a remote request in flight keeps the stable busy reason and names its caus
 	}
 });
 
-function publishUrgentSteer(h: ReturnType<typeof harness>, cohort: string, generation: string, attempt = "doorbell-1"): string {
+function publishUrgentSteer(h: ReturnType<typeof harness>, cohort: string, generation: string, attempt = "doorbell-1", ids = ["urgent-1"]): string {
 	const dir = path.join(h.dir, "urgent-steer", generation);
 	fs.mkdirSync(dir, { recursive: true });
 	const file = path.join(dir, `${cohort}.json`);
-	fs.writeFileSync(file, JSON.stringify({ protocol: "amq:pi-bridge:v1", op: "urgent_steer", generation, doorbell_attempt: attempt, message_ids: ["urgent-1"], bridge_revision: 10, held_reason: "manual amq drain remains available" }), { flag: "wx" });
+	fs.writeFileSync(file, JSON.stringify({ protocol: "amq:pi-bridge:v1", op: "urgent_steer", generation, doorbell_attempt: attempt, message_ids: ids, bridge_revision: 10, held_reason: "manual amq drain remains available" }), { flag: "wx" });
 	return dir;
 }
 
@@ -3332,13 +3332,28 @@ async function settleRun(h: ReturnType<typeof harness>, aborted = false): Promis
 	await h.emit("agent_settled", { aborted });
 }
 
+// endStep is the end of one model step and its tools, where the bridge hands the
+// urgent line to pi.
+const endStep = (h: ReturnType<typeof harness>) => h.emit("turn_end", toolUseMessage("a tool"));
+
+// urgentLines are the cohorts of the urgent lines handed to pi, in order.
+const urgentLines = (h: ReturnType<typeof harness>) =>
+	h.customSent.map((m) => m.content as { customType: string; details: { cohort?: string } }).filter((m) => m.customType === "amq-urgent-steer").map((m) => m.details.cohort);
+
+// drainMail leaves the receipts that a drain of this seat writes.
+function drainMail(h: ReturnType<typeof harness>, ...ids: string[]): void {
+	const dir = path.join(h.root, "agents", "pi-seat", "receipts");
+	fs.mkdirSync(dir, { recursive: true });
+	for (const id of ids) fs.writeFileSync(path.join(dir, `${id}__pi-seat__drained.json`), "{}");
+}
+
 async function publishUrgentSteerAfterDoorbell(h: ReturnType<typeof harness>, attempt = "doorbell-1"): Promise<string> {
 	const generation = h.generation();
 	doorbell(h, attempt, { bridge_revision: 9, generation });
 	await h.waitFor(() => doorbellDecision(h, attempt)?.decision === "claimed");
 	publishUrgentSteer(h, "a24a7f55f278dd49", generation, attempt);
+	await endStep(h);
 }
-
 
 test("jxiy: an unclaimed urgent record does not steer", async () => {
 	const h = harness();
@@ -3346,8 +3361,9 @@ test("jxiy: an unclaimed urgent record does not steer", async () => {
 	try {
 		await startRun(h);
 		const dir = publishUrgentSteer(h, "a24a7f55f278dd49", h.generation());
-		await new Promise((resolve) => setTimeout(resolve, 300));
+		await endStep(h);
 		assert.deepEqual(h.sent, []);
+		assert.deepEqual(h.customSent, []);
 		assert.equal(fs.existsSync(path.join(dir, "a24a7f55f278dd49.result.json")), false);
 	} finally {
 		await h.done();
@@ -3361,8 +3377,9 @@ test("jxiy: urgent steering is one-shot and matches its own message_start", asyn
 		await startRun(h);
 		const generation = h.generation();
 		doorbell(h, "doorbell-1", { bridge_revision: 9, generation });
+		await h.waitFor(() => h.customSent.length === 1);
 		const dir = publishUrgentSteer(h, "a24a7f55f278dd49", h.generation());
-		await h.waitFor(() => h.customSent.length > 1);
+		await endStep(h);
 		assert.deepEqual(h.customSent[1], {
 			content: { customType: "amq-urgent-steer", content: URGENT_STEER_LINE, display: true, details: { cohort: "a24a7f55f278dd49", generation } },
 			options: { deliverAs: "steer" },
@@ -3377,7 +3394,7 @@ test("jxiy: urgent steering is one-shot and matches its own message_start", asyn
 		await h.emit("message_start", urgentMessageStart("a24a7f55f278dd49", generation));
 		assert.equal(fs.existsSync(path.join(dir, "a24a7f55f278dd49.observed.json")), true);
 		await h.emit("agent_start");
-		await new Promise((resolve) => setTimeout(resolve, 300));
+		await endStep(h);
 		assert.equal(h.customSent.length, 2);
 	} finally {
 		await h.done();
@@ -3391,12 +3408,10 @@ test("jxiy: a session change cannot redeliver an uncertain urgent steer", async 
 		await startRun(h);
 		await publishUrgentSteerAfterDoorbell(h);
 		const steers = () => h.customSent.filter((m) => (m.content as { customType?: string }).customType === "amq-urgent-steer").length;
-		await h.waitFor(() => steers() === 1);
 		assert.equal(steers(), 1);
 		await h.emit("session_start", { reason: "new" });
 		await startRun(h);
 		await publishUrgentSteerAfterDoorbell(h, "doorbell-2");
-		await h.waitFor(() => steers() === 2);
 		assert.equal(steers(), 2);
 		assert.equal(h.state.aborts, 0);
 		h.publish(REF, "remote task", h.generation());
@@ -3428,8 +3443,9 @@ test("a host with busyDoorbell gets the queued doorbell and one urgent line whil
 		await startRun(h);
 		await h.emit("message_start", userMessage("remote task"));
 		doorbell(h, "doorbell-1", { bridge_revision: 9 });
+		await h.waitFor(() => h.customSent.length === 1);
 		const dir = publishUrgentSteer(h, "a24a7f55f278dd49", generation);
-		await h.waitFor(() => h.customSent.length === 2);
+		await endStep(h);
 		assert.deepEqual(h.customSent.map((m) => (m.content as { customType: string }).customType), ["amq-doorbell", "amq-urgent-steer"]);
 		assert.equal(live().queued_doorbell?.attempt, "doorbell-1");
 
@@ -3473,8 +3489,9 @@ for (const [name, line, last, want] of [
 			await h.emit("message_start", userMessage("remote task"));
 			await h.emit("message_end", toolUseMessage("looking"));
 			doorbell(h, "doorbell-1", { bridge_revision: 9 });
+			await h.waitFor(() => h.customSent.length === 1);
 			publishUrgentSteer(h, "a24a7f55f278dd49", generation);
-			await h.waitFor(() => h.customSent.length === 2);
+			await endStep(h);
 			assert.equal(h.customSent.length, 2);
 			const urgent = urgentMessageStart("a24a7f55f278dd49", generation);
 			if (line === "doorbell") {
@@ -3508,23 +3525,192 @@ test("an urgent line that never started does not block the next one", async () =
 	try {
 		const generation = h.generation();
 		const [first, second] = ["a24a7f55f278dd49", "b35b8a66a389ee50"];
-		const steers = () => h.customSent.map((m) => m.content as { customType: string; details: { cohort?: string } }).filter((m) => m.customType === "amq-urgent-steer").map((m) => m.details.cohort);
+		const steers = () => urgentLines(h);
 		await startRun(h);
 		doorbell(h, "doorbell-1", { bridge_revision: 9 });
+		await h.waitFor(() => h.customSent.length === 1);
 		const dir = publishUrgentSteer(h, first, generation);
-		await h.waitFor(() => steers().length === 1);
+		await endStep(h);
+		assert.deepEqual(steers(), [first]);
 		await settleRun(h, true);
 
 		await startRun(h);
 		doorbell(h, "doorbell-2", { bridge_revision: 9 });
-		publishUrgentSteer(h, second, generation, "doorbell-2");
-		await h.waitFor(() => steers().length === 2);
+		await h.waitFor(() => h.customSent.length === 3);
+		publishUrgentSteer(h, second, generation, "doorbell-2", ["urgent-1", "urgent-2"]);
+		await endStep(h);
 		assert.deepEqual(steers(), [first, second]);
 		for (const cohort of [first, second]) {
 			assert.equal(fs.existsSync(path.join(dir, `${cohort}.observed.json`)), false);
 			await h.emit("message_start", urgentMessageStart(cohort, generation));
 			assert.equal(fs.existsSync(path.join(dir, `${cohort}.observed.json`)), true);
 		}
+	} finally {
+		await h.done();
+	}
+});
+
+// Review of the second urgent line: the line went to pi while a tool still ran,
+// and pi cannot take it back, so mail that this tool drained got a line for an
+// empty inbox. The groups of one long tool also overlap: one line reads all.
+test("urgent mail gets its line where the step ends, and none when it is drained", async () => {
+	const h = harness();
+	await h.start();
+	try {
+		const generation = h.generation();
+		const steers = () => urgentLines(h);
+		const ask = (cohort: string, ...ids: string[]) => publishUrgentSteer(h, cohort, generation, "doorbell-1", ids);
+		const drain = (...ids: string[]) => drainMail(h, ...ids);
+		await startRun(h);
+		doorbell(h, "doorbell-1", { bridge_revision: 9 });
+		await h.waitFor(() => h.customSent.length === 1);
+
+		ask("1111111111111111", "u-1");
+		await new Promise((resolve) => setTimeout(resolve, 300));
+		assert.deepEqual(steers(), [], "the tool still runs and can drain the mail");
+		drain("u-1");
+		await endStep(h);
+		assert.deepEqual(steers(), []);
+
+		const both = "2323232323232323";
+		ask("2222222222222222", "u-2");
+		ask(both, "u-2", "u-3");
+		await endStep(h);
+		assert.deepEqual(steers(), [both], "one line for the mail of one tool");
+		// A person's steering message goes first, so the line still waits.
+		await endStep(h);
+		assert.deepEqual(steers(), [both]);
+
+		// The model left the mail of this line unread, then read part of it.
+		await h.emit("message_start", urgentMessageStart(both, generation));
+		drain("u-2");
+		ask("3333333333333333", "u-3");
+		await endStep(h);
+		assert.deepEqual(steers(), [both]);
+
+		// Later urgent mail gets its own line, but not from an aborted step.
+		const later = "4444444444444444";
+		ask(later, "u-3", "u-4");
+		h.ctx.signal = AbortSignal.abort();
+		await endStep(h);
+		assert.deepEqual(steers(), [both]);
+		h.ctx.signal = undefined;
+		await endStep(h);
+		assert.deepEqual(steers(), [both, later]);
+	} finally {
+		await h.done();
+	}
+});
+
+// Review of the second urgent line: Esc or /compact ended the run while the
+// request of the second mail waited for the end of a tool, and the next prompt
+// followed at once. The request names the doorbell of the ended run and the wake
+// cannot write another one for the same mail, so the mail got no line.
+test("urgent mail that waits when a run is aborted gets its line in the next run", async () => {
+	const h = harness();
+	await h.start();
+	try {
+		const generation = h.generation();
+		const [first, second] = ["1111111111111111", "2222222222222222"];
+		await startRun(h);
+		doorbell(h, "doorbell-1", { bridge_revision: 9 });
+		await h.waitFor(() => h.customSent.length === 1);
+		publishUrgentSteer(h, first, generation, "doorbell-1", ["u-1"]);
+		await endStep(h);
+		await h.emit("message_start", urgentMessageStart(first, generation));
+		drainMail(h, "u-1");
+		publishUrgentSteer(h, second, generation, "doorbell-1", ["u-2"]);
+		await settleRun(h, true);
+
+		await startRun(h);
+		doorbell(h, "doorbell-2", { bridge_revision: 9 });
+		await h.waitFor(() => h.customSent.length === 3);
+		await endStep(h);
+		assert.deepEqual(urgentLines(h), [first, second]);
+	} finally {
+		await h.done();
+	}
+});
+
+// Review of the second urgent line: pi drops a queued line on Esc. The mail of
+// that line stayed unread and never got another one.
+test("the mail of an urgent line that pi dropped gets a line in the next run", async () => {
+	const h = harness();
+	await h.start();
+	try {
+		const generation = h.generation();
+		const cohort = "1111111111111111";
+		await startRun(h);
+		doorbell(h, "doorbell-1", { bridge_revision: 9 });
+		await h.waitFor(() => h.customSent.length === 1);
+		publishUrgentSteer(h, cohort, generation, "doorbell-1", ["u-1"]);
+		await endStep(h);
+		// /compact keeps the line, here behind a person's queued message.
+		h.state.pending = true;
+		await settleRun(h, true);
+		await startRun(h);
+		await endStep(h);
+		assert.deepEqual(urgentLines(h), [cohort], "pi still holds the line");
+
+		h.state.pending = false;
+		await settleRun(h, true);
+		await startRun(h);
+		doorbell(h, "doorbell-2", { bridge_revision: 9 });
+		await h.waitFor(() => h.customSent.length === 3);
+		await endStep(h);
+		assert.deepEqual(urgentLines(h), [cohort, cohort]);
+		await h.emit("message_start", urgentMessageStart(cohort, generation));
+		await endStep(h);
+		assert.deepEqual(urgentLines(h), [cohort, cohort], "the line that started announced the mail");
+	} finally {
+		await h.done();
+	}
+});
+
+// Review of the second urgent line: one request named two mails, a tool read
+// only the first one, and the second one got no line.
+test("urgent mail gets its line when a tool read only a part of its group", async () => {
+	const h = harness();
+	await h.start();
+	try {
+		const generation = h.generation();
+		const [both, rest] = ["1212121212121212", "2222222222222222"];
+		await startRun(h);
+		doorbell(h, "doorbell-1", { bridge_revision: 9 });
+		await h.waitFor(() => h.customSent.length === 1);
+		publishUrgentSteer(h, both, generation, "doorbell-1", ["u-1", "u-2"]);
+		drainMail(h, "u-1");
+		await endStep(h);
+		assert.deepEqual(urgentLines(h), [both]);
+		// The wake asks for the rest too; the line that started named it.
+		await h.emit("message_start", urgentMessageStart(both, generation));
+		publishUrgentSteer(h, rest, generation, "doorbell-1", ["u-2"]);
+		await endStep(h);
+		assert.deepEqual(urgentLines(h), [both]);
+	} finally {
+		await h.done();
+	}
+});
+
+// Review of the busy host: pi is busy before it reports agent_start, so a host
+// whose deliver.busy returns false got a doorbell that the bridge took for the
+// start of a turn. The run ahead of it then never got an urgent line.
+test("a doorbell claimed while pi starts a run still opens the urgent line", async () => {
+	const h = hostHarness({ busy: () => false, send: () => {} }, { busyDoorbell: true });
+	await h.start();
+	try {
+		const generation = h.generation();
+		const queued = () => JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8")).queued_doorbell?.attempt;
+		h.state.idle = false;
+		doorbell(h, "doorbell-1", { bridge_revision: 9 });
+		await h.waitFor(() => h.customSent.length === 1);
+		await h.emit("agent_start");
+		assert.equal(queued(), undefined, "the doorbell itself can still start this run");
+		await h.emit("message_start", toolUseMessage("looking"));
+		assert.equal(queued(), "doorbell-1");
+		publishUrgentSteer(h, "a24a7f55f278dd49", generation);
+		await endStep(h);
+		assert.equal((h.customSent[1]?.content as { customType: string } | undefined)?.customType, "amq-urgent-steer");
 	} finally {
 		await h.done();
 	}

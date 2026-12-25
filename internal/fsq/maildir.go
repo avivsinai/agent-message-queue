@@ -2,7 +2,6 @@ package fsq
 
 import (
 	"bytes"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -10,7 +9,6 @@ import (
 	"sort"
 	"strings"
 	"syscall"
-	"time"
 )
 
 // DeliverToInbox writes a message using Maildir semantics (tmp -> new).
@@ -122,7 +120,7 @@ func DeliverToInboxes(root *DeliveryRoot, recipients []string, filename string, 
 	for _, recipient := range recipients {
 		tmpDir := MailboxRootRelativePath(recipient, MailboxInboxTmp)
 		newDir := MailboxRootRelativePath(recipient, MailboxInboxNew)
-		tmpPath, err := uniqueAttemptTmpPath(tmpDir, filename)
+		tmpPath, err := atomicTempPath(tmpDir, filename)
 		if err != nil {
 			return nil, cleanupStagedTmp(root, stages, err)
 		}
@@ -206,7 +204,7 @@ func DeliverToExistingInbox(root *DeliveryRoot, agent, filename string, data []b
 		return "", fmt.Errorf("peer inbox new dir does not exist: %s", root.displayPath(newDir))
 	}
 
-	tmpPath, err := uniqueAttemptTmpPath(tmpDir, filename)
+	tmpPath, err := atomicTempPath(tmpDir, filename)
 	if err != nil {
 		return "", err
 	}
@@ -303,27 +301,11 @@ func cleanupTmpStages(root *DeliveryRoot, stages []stagedDelivery) error {
 	return cleanupErr
 }
 
-func uniqueAttemptTmpPath(tmpDir, filename string) (string, error) {
-	name, err := uniqueAttemptTmpName(filename)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(tmpDir, name), nil
-}
-
-func uniqueAttemptTmpName(filename string) (string, error) {
-	var b [6]byte
-	if _, err := readRandom(b[:]); err != nil {
-		return "", fmt.Errorf("generate unique tmp name: %w", err)
-	}
-	return fmt.Sprintf(".%s.tmp-%d-%d-%s", filename, time.Now().UnixNano(), os.Getpid(), hex.EncodeToString(b[:])), nil
-}
-
 func attemptTmpMatches(filename, name string) bool {
 	if name == filename {
 		return true
 	}
-	return strings.HasPrefix(name, "."+filename+".tmp-")
+	return strings.HasPrefix(name, "."+filename+atomicTempMarker) || strings.HasPrefix(name, atomicTempPrefix(filename))
 }
 
 func (r *DeliveryRoot) publishTmpNoReplace(tmpPath, newPath string, data []byte) error {

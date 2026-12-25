@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode"
 
@@ -176,7 +175,6 @@ func finishRecoveryLink(c *fsq.DeliveryRoot, name string, info os.FileInfo) erro
 	if err != nil {
 		return err
 	}
-	prefix := "." + name + ".tmp-"
 	var tmp string
 	for _, entry := range entries {
 		path := entry.Name()
@@ -190,9 +188,7 @@ func finishRecoveryLink(c *fsq.DeliveryRoot, name string, info os.FileInfo) erro
 		if !os.SameFile(info, other) {
 			continue
 		}
-		suffix, ok := strings.CutPrefix(path, prefix)
-		stamp, err := strconv.ParseInt(suffix, 10, 64)
-		if !ok || err != nil || stamp <= 0 || strconv.FormatInt(stamp, 10) != suffix || fsq.LinkCount(info) != 2 {
+		if !fsq.IsAtomicWriteTempName(path, name) || fsq.LinkCount(info) != 2 {
 			return fmt.Errorf("UNSETTLED_STATE: recovery file %q also linked at %q; inspect both paths before retrying", name, path)
 		}
 		tmp = path
