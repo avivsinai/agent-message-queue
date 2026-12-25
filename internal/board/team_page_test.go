@@ -209,6 +209,20 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 	}
 }
 
+// Review finding: the team message box was 26 px wide in a 900 px window
+// and 140 px in a 1024 px one. The Send row took the line and the text box
+// got what was left. The text box now starts at 220 px, and the Send row
+// wraps under it when the line is too short for both.
+func TestTeamMessageBoxStartsAt220Pixels(t *testing.T) {
+	got := cssRuleDeclarations(assetText(t, "team.css"), ".team-compose .composer.inline .composer-text")
+	if got["flex"] != "11220px" {
+		t.Fatalf("the team message box rule sets %v, want flex 1 1 220px", got)
+	}
+	if wrap := cssRuleDeclarations(assetText(t, "team.css"), ".team-compose .composer.inline"); wrap["flex-wrap"] != "wrap" {
+		t.Fatalf("the team message box does not wrap its Send row: %v", wrap)
+	}
+}
+
 func TestTeamConversationUsesReferenceEmptyText(t *testing.T) {
 	model := Model{TeamPage: TeamViewPage{Sessions: []TeamSessionPage{{ID: "team/alpha", Name: "alpha", Conversation: TeamConversation{Messages: []TeamChatMessage{}, Threads: []TeamThread{}, Questions: []TeamOwnerQuestion{}}}}}}
 	var out strings.Builder
