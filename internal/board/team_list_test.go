@@ -447,4 +447,20 @@ func TestTeamsCountsQuestionsFromTeamSeatsWithNoRole(t *testing.T) {
 	if row.NoTeam || row.Team != "alpha" || row.StateWord != "waits for you" {
 		t.Errorf("alpha-helper List row = %+v, want a seat of alpha that waits for you", row)
 	}
+	// alpha's own Agents list on the same page says it too.
+	agent := sourceBlock(t, team, `<div class="team-agent" data-team-agent="alpha-helper">`, `</span></div>`)
+	if !strings.Contains(agent, `<span class="org-ask">subject alpha-question</span>`) || !strings.Contains(agent, `<span class="org-chip s-waits"><span class="org-dot" aria-hidden="true"></span>waits for you`) {
+		t.Errorf("alpha's Agents list does not show that alpha-helper waits for you: %s", agent)
+	}
+	// The JSON and the text read the model, which keeps the asks out.
+	for _, session := range m.TeamPage.Sessions {
+		for _, face := range session.Agents {
+			if face.Handle == "alpha-helper" && len(face.PageAsks()) != 0 {
+				t.Errorf("the page wrote its asks into the model's Agents: %+v", face)
+			}
+		}
+	}
+	if others := m.TeamPage.Org.Teams[0].Others; len(others[0].Questions()) != 0 {
+		t.Errorf("the page wrote its asks into the model's chart: %+v", others)
+	}
 }
