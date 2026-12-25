@@ -185,7 +185,10 @@ At 861 px and above the menu is a sidebar. At 860 px and below it sits above
 the page, and with JavaScript its links fold under a Menu button that shows the
 Inbox count. There is no Navigation control, and an old browser-local
 navigation choice has no effect. Machine faces keep their registered IDs:
-Flow, New team, Home, Floor and Cost remain machine views with no HTML page.
+`flow`, `newteam`, `home` and `floor` are machine views with no HTML page of
+their own. `cost` is the ID of the Usage page and `team` the ID of the Teams
+page. In `pages` and `landing_view`, `floor` selects Teams and `home` selects
+Inbox.
 A `board.json` from before this menu can name the removed pages `flow`,
 `newteam`, `projects`, `roadmap` or `history` in `pages` or `landing_view`.
 The board skips those names without a warning, so owner actions and
@@ -2202,7 +2205,7 @@ one line when it changes them: `home`,
 order. Every width uses the same sidebar; at 860px and below it sits above
 the page.
 `pages` accepts only IDs with an HTML page. Unknown, duplicate, or empty
-IDs are refused with a key-specific warning. A CLI-only ID, such as `flow`, is
+IDs are refused with a key-specific warning. A CLI-only ID, such as `next`, is
 dropped with a warning and the rest applies. The page emits no
 links to unrendered sections. `pages` is a display and navigation filter,
 not an access boundary: `model.json`, `pane.json`, and `/actions` keep the

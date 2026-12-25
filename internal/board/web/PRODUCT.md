@@ -9,14 +9,14 @@ web
 ## Stack
 
 A static HTML page that `amq-board --html --out <file>` renders from Go
-`html/template`. The files are under `internal/board/web/`: one template, one
-hand-written stylesheet, and one script, plus one server-rendered template
-per `ViewSpec` model projection under `views/`. The page embeds only its publication
-identity and the owner item count, plus bounded Team message excerpts; complete bodies and
-complete evidence stay in
-`--json`. Every task, pull request, issue, and request carries a one-sentence
-summary cut from its own prose; the page never embeds a full body. Growing groups show their count and newest entries. No external
-fonts, scripts, or CDNs.
+`html/template`. The files are under `internal/board/web/`: one page template,
+hand-written stylesheets and scripts that the page inlines, plus one
+server-rendered template per `ViewSpec` model projection under `views/`. The
+page holds the text the owner reads: each Inbox question and review request
+with the newest 20 messages of its thread, the owner's unread messages, each
+cut at 16 KB, and Team messages cut at 4 KB. A cut message says so. Growing
+groups show their count and newest entries. No external fonts, scripts, or
+CDNs.
 
 ## Users
 

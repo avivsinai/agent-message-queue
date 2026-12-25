@@ -943,7 +943,7 @@ needed; noticing the message is the handle owner's business. A session that
 is not on AMQ is refused and pointed at `--native`.
 
 A committed-declaration `amq launch`, `amq launch --session <name> --resume-only`, reboot resume, or
-board New team Start creates a mailbox binding for each live successful seat
+`amq team new` creates a mailbox binding for each live successful seat
 that lacks one when the machine has an enrolled machine-agent credential. Launch
 never changes a binding whose session process is proven live. It replaces an
 ended one under the same name. When it cannot tell, it keeps the binding only
