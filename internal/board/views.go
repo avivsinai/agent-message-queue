@@ -5,6 +5,7 @@ import (
 	"context"
 	"html/template"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -284,6 +285,20 @@ func (v ViewSpec) JSONFields(m Model) map[string]any {
 
 func buildTeamHTMLViewPage(m Model) TeamViewPage {
 	page := m.TeamPage
+	// A team seat with no declared role gets the asks it made, as its chart
+	// card does in pageTeamOrg. The copies keep the model's sessions as the
+	// JSON and text read them.
+	page.Sessions = slices.Clone(page.Sessions)
+	for i := range page.Sessions {
+		session := &page.Sessions[i]
+		session.Agents = slices.Clone(session.Agents)
+		for j := range session.Agents {
+			if agent := &session.Agents[j]; agent.Role == "" {
+				agent.Waiting = seatAsks(m.TeamPage.ownerWaiting, session.Session, agent.Handle)
+				agent.reviews = seatAsks(m.TeamPage.ownerReviews, session.Session, agent.Handle)
+			}
+		}
+	}
 	for _, session := range openTeamSessions(page.Sessions) {
 		if session.rosterOnly {
 			page.NoChart = append(page.NoChart, session)

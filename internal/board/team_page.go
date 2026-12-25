@@ -229,6 +229,13 @@ func teamSessionState(session TeamSessionPage) teamAgentFace {
 			return teamAgentFace{State: "waits", StateWord: "waits for you", Glyph: "●"}
 		}
 	}
+	// The page gives a seat with no declared role its own asks, which the
+	// conversation does not hold.
+	for _, agent := range session.Agents {
+		if len(agent.PageAsks()) > 0 {
+			return teamAgentFace{State: "waits", StateWord: "waits for you", Glyph: "●"}
+		}
+	}
 	if session.LeadSession != nil {
 		return *session.LeadSession
 	}
