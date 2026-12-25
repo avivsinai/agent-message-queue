@@ -135,6 +135,32 @@ func inspectRemoteState(b *fsq.DeliveryRoot, roots []zapstate.Root) (bool, error
 	return used, nil
 }
 
+// oldRemoteName refuses mail, or its receipt, whose name holds a ':'. Older
+// versions of amq-remote named their answers so. It returns nil for any other
+// path. dir is the open folder that holds rel.
+func oldRemoteName(dir *fsq.DeliveryRoot, rel string) error {
+	name := localName(rel)
+	folder, file := path.Split(name)
+	p := strings.Split(folder, "/")
+	if !strings.Contains(file, ":") || len(p) < 4 || p[0] != "agents" {
+		return nil
+	}
+	queue := " --root " + hookfile.ShellQuote(strings.TrimSuffix(dir.Base(), filepath.FromSlash("/"+path.Dir(name))))
+	// A peer sees only the first 512 bytes, so the warning stands before the
+	// command that deletes.
+	step := "stop amq-remote; settle each open request of its thread, also to other seats: amq thread open --me " + p[1] + " --owed-to " + p[1] + " --max-age 0 --json" + queue +
+		"; amq thread settle --me " + p[1] + " --older-than 0 --thread THREAD with the same --root" +
+		"; wait a minute; this deletes the read history of all mailboxes there: amq cleanup --history-older-than 1m --yes with the same --root"
+	switch strings.Join(p[2:], "/") {
+	case "inbox/new/":
+		step = "read it with amq read --me " + p[1] + " --id " + hookfile.ShellQuote(strings.TrimSuffix(file, ".md")) + queue + "; run the command again"
+	case "inbox/cur/", "receipts/":
+	default:
+		return nil
+	}
+	return &unsettledStep{rel, "an older amq-remote gave this name, which cannot move; the amq-zap README has each case; " + step}
+}
+
 // Walk only pinned directories. No archive path is passed to this walker.
 func walkSlot(dir *fsq.DeliveryRoot, prefix string, visit func(string, bool) error) error {
 	items, err := dir.ReadDir(".")
@@ -152,7 +178,7 @@ func walkSlot(dir *fsq.DeliveryRoot, prefix string, visit func(string, bool) err
 			continue
 		}
 		if !zapstate.Safe(name) || name == ".git" || item.Type()&os.ModeSymlink != 0 {
-			return unsupported(rel)
+			return cmp.Or(oldRemoteName(dir, rel), unsupported(rel))
 		}
 		info, err := dir.Lstat(name)
 		if err != nil {
