@@ -62,7 +62,7 @@ func recoverSourceDial(ctx context.Context, root, tx string, dial sourceDial) (z
 func confirmSettledAbort(ctx context.Context, root string, e zaptx.SourceEvidence, dial sourceDial) error {
 	tx := e.View.Tx
 	if err := reconnectSource(ctx, root, e, dial, func(ctx context.Context, conn zaptx.Peer) error { return conn.Abort(ctx, tx) }); err != nil {
-		return fmt.Errorf("UNSETTLED_STATE: the transfer is settled on this computer, but %s did not confirm: %w\n%s", e.Begin.Peer, err, settledStep(root, e.Begin.Peer, tx))
+		return fmt.Errorf("UNSETTLED_STATE: %s did not confirm the end of the transfer: %w\n%s", e.Begin.Peer, err, settledStep(root, e.Begin.Peer, tx))
 	}
 	return zaptx.ConfirmLocalAbort(root, tx)
 }

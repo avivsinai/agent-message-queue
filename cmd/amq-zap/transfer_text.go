@@ -133,9 +133,9 @@ func findOpenTransfer(m zapgate.Marker, g zapgate.Gate, view zaptx.View) *queueM
 	// if the source must recover or abort.
 	if view.Pull || view.Phase != "begin" {
 		open.Next = "amq-zap recover --slot " + m.Env + " " + view.Tx
-		if g.Reason == zapgate.ReasonManualPause {
-			open.First = resumeCommand(m.RootPath)
-		}
+	}
+	if g.Reason == zapgate.ReasonManualPause {
+		open.First = resumeCommand(m.RootPath)
 	}
 	return open
 }
@@ -193,6 +193,10 @@ func (m *queueMove) String() string {
 	}
 	switch {
 	case m.NextOn != "" && m.Next == "":
+		if m.First != "" {
+			text += purpose + " the status of the project on " + m.NextOn + " names the next step."
+			break
+		}
 		text += " The status of the project on " + m.NextOn + " names the next step."
 	case m.NextOn != "":
 		text += purpose + " run this on " + m.NextOn + ": " + m.Next

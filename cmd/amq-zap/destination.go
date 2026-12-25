@@ -140,6 +140,11 @@ func (d *destination) AuthorizeHello(peer string, request zaptx.Hello) error {
 		}
 		return local, hist, nil
 	}); err != nil {
+		// The owner can pause this queue before its fence closes. The peer is
+		// authorized here, so it can learn which command lets it go on.
+		if g, m, statErr := zapgate.Status(d.slot.Root); statErr == nil && g.Reason == zapgate.ReasonManualPause {
+			return &zapwire.Refusal{Code: "QUEUE_PAUSED", Line: "the queue on the other computer is paused; run this there: " + resumeCommand(m.RootPath)}
+		}
 		return err
 	}
 	d.tx = request.Tx

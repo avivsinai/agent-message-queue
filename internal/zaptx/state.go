@@ -307,7 +307,7 @@ func (s state) localView(g zapgate.Gate) View {
 			v.Next = "none"
 			return v
 		}
-		if s.phase == "begin" && (g == *s.prior || g.State == zapgate.StateClosing && g.Reason == zapgate.ReasonTransferFence) {
+		if s.phase == "begin" && (g == *s.prior || s.openDestination(g) || g.State == zapgate.StateClosing && g.Reason == zapgate.ReasonTransferFence) {
 			v.Next = "fence"
 			return v
 		}
