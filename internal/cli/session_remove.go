@@ -356,7 +356,7 @@ func planSessionRemoveRequestsAcross(roots []thread.ScanRoot, name string) (sess
 	}
 	for _, routed := range reduced.OutboundOpeners {
 		if routed.Session == name {
-			return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "cross_session_request", "Session %q has cross-session request %s. Settle it in the receiving session before removal.", name, routed.ID)
+			return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "cross_session_request", "Session %q has cross-session request %s. Its receiver closes it with: %s", name, routed.ID, closeReplyCommand("", routed.ID, ""))
 		}
 	}
 	owners := map[string]bool{}
@@ -368,7 +368,11 @@ func planSessionRemoveRequestsAcross(roots []thread.ScanRoot, name string) (sess
 		localRequester := obligation.Requester.Project == "" && obligation.Requester.Session == name
 		localOwner := obligation.Owner.Project == "" && obligation.Owner.Session == name
 		if localRequester != localOwner {
-			return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "cross_session_request", "Session %q has cross-session request %s. Settle it before removal.", name, obligation.Opener.ID)
+			route := ""
+			if i := slices.IndexFunc(roots, func(r thread.ScanRoot) bool { return r.Session == obligation.Owner.Session }); i >= 0 {
+				route = " --root " + shellQuoteArg(roots[i].Root) + " --me " + obligation.Owner.Handle
+			}
+			return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "cross_session_request", "Session %q has cross-session request %s. Close it with: %s", name, obligation.Opener.ID, closeReplyCommand(route, obligation.Opener.ID, obligation.Opener.Kind))
 		}
 		if localRequester && localOwner {
 			item, ok, parseErr := format.ParseTaskRef(obligation.Opener.Context)

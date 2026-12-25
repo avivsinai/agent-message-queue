@@ -627,16 +627,32 @@ func TestSessionRemoveRefusesUnsafeState(t *testing.T) {
 	})
 	t.Run("cross session request", func(t *testing.T) {
 		fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+		fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+		other := filepath.Join(fixture.base, "other")
 		if _, err := provisionCoopSession(fixture.base, "other", []string{"bob"}, "", ""); err != nil {
 			t.Fatal(err)
 		}
-		configureSendTestRoot(t, filepath.Join(fixture.base, "other"), "bob")
-		runSendJSONForTest(t, "--root", fixture.base, "--from-session", "demo", "--me", "alpha", "--session", "other", "--to", "bob", "--kind", "question", "--body", "wait", "--json")
+		configureSendTestRoot(t, other, "bob")
+		id := runSendJSONForTest(t, "--root", fixture.base, "--from-session", "demo", "--me", "alpha", "--session", "other", "--to", "bob", "--kind", "question", "--body", "wait", "--json")["id"].(string)
 		out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
-		if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "cross-session") {
-			t.Fatalf("cross-session refusal = %v (%s)", err, out)
+		closeWith := "amq reply --root " + shellQuoteArg(other) + " --me bob --id " + shellQuoteArg(id) + " --kind answer --body @<file>"
+		if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), closeWith) {
+			t.Fatalf("cross-session refusal = %v (%s), want %s", err, out, closeWith)
 		}
 		assertSessionRemoveRefusalUnchanged(t, fixture)
+		if _, err := captureEnvStdout(t, func() error {
+			return runReply([]string{"--root", other, "--me", "bob", "--id", id, "--kind", "answer", "--body", "done", "--json"})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := captureEnvStdout(t, func() error {
+			return runDrain([]string{"--root", fixture.root, "--me", "alpha", "--json"})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := callSessionRemove("--root", fixture.base, "--json", "demo"); err != nil {
+			t.Fatalf("removal after the drained answer: %v (%s)", err, out)
+		}
 	})
 }
 
