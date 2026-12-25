@@ -59,12 +59,16 @@ func ReportExecutionOutcomes(ctx context.Context, root *fsq.DeliveryRoot, result
 			}
 			allDone = allDone && (done || seat.ended != "")
 		}
-		if allDone || !time.Now().Before(deadlineAt) {
+		if !time.Now().Before(deadlineAt) {
 			break
 		}
-		// A child can write its ticket and then end. The answer counts only after
-		// the next ticket read, so that the ticket decides over an ended program.
+		// A child can write its ticket and then end. While a ticket can still
+		// confirm its seat, the answer counts only after the next ticket read. A
+		// ticket that cannot confirm any more leaves only the cause to ask for.
 		observeEndedPrograms(ctx, result.ExecutionReport, *result, deadlineAt)
+		if allDone {
+			break
+		}
 		timer := time.NewTimer(executionOutcomePollInterval)
 		select {
 		case <-ctx.Done():
