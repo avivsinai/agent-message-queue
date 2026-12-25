@@ -116,11 +116,6 @@ components:
     textColor: "{colors.ink}"
     rounded: "{rounded.control}"
     padding: "1rem"
-  coverage:
-    backgroundColor: "{colors.warning-bg}"
-    textColor: "{colors.warning}"
-    rounded: "{rounded.control}"
-    padding: ".875rem 1rem"
   command:
     backgroundColor: "{colors.surface}"
     textColor: "{colors.ink}"
@@ -225,9 +220,6 @@ Details use the drawn chevron and keep source evidence and selectable commands i
 ### Header
 There is no header bar. The live indicator sits in the sidebar footer, and a screen-reader-only publication time sits in the sidebar. At 860px and below the footer stays outside the Menu fold. A failed poll shows one reason line and Try again. There is no Refresh or Update button. A view heading takes focus after a view change; it shows the focus ring only for keyboard focus.
 
-### Request Rows
-Requests is a reading lane. The headline sentence, the count of Inbox items as a link to the Inbox view, sits above the groups at title size, with the reminder that it is not a count of unfinished work and the "Include older than 14 days" checkbox under it in metadata size. One inline disclosure, "How this is counted", holds the count for requests to agents (one sentence that calls it the agents' bookkeeping), the coverage notes, and the recent and older partition. Each scoped addressee is a section heading with its count, holding one shared list surface of request rows. A row is a strip: the subject as title, then one observation per recipient as a drawn mark and words (a ring for no direct reply, in ink and medium weight; a filled disc for direct reply; a dashed ring for not assessed, both muted), with later thread messages after it, then kind, sender and recipients, and send time. The copy action is Copy thread command. A request without a direct reply has the copy action and Details: the message ID, bound tasks with their recorded states, text mentions, the attach control, and the owner commands. A replied request is a compact row with no commands. Each addressee shows five rows, replied or not, with a Show-more count of the rest that names `--json`. The reply-by time reads as "reply by 16:01 (in 11 min)" in the viewer's local time; once past, "(overdue 20 min)" follows in warning ink. The checkbox reveals one "Older than 14 days" disclosure at the end of the view: the same list surface with compact rows (subject, kind, people, and time), the view's search, and the newest 200 with a count of the rest. No row prints a namespace path outside a command.
-
 ### Inbox
 Inbox is a reading lane, the owner's queue. The view heading is followed by the leading sentence in display type: "2 items wait on you, 1 blocks work." or "Nothing waits on you." One shared list surface holds a row per item, blocking first, then oldest first: the first 25, with a count of the rest that points to `--json`; an item not shown links to the view. A card, top to bottom: one label line (kind or bead in accent ink and weight 600, then sender, age, and reply by, in warning ink with "(overdue)" once the time has passed); the title in display type, with the drawn diamond and the words Blocks work in accent when the item blocks work; the full question text in body ink; the options in the question's order, one bordered 12px-rounded box per option: "<letter> · <label>" in weight 600 (the same A, B, C the text view prints) with "Recommended" beside it in good ink, then the option's summary in body ink, then For and Against side by side in metadata size, stacked at 520px and below, an empty side omitted. On a page that can answer, the box is the answer button and uses the answer path of the old Choose button: hover draws the ink border, and the chosen box keeps the ink border on a #F7F5EF fill while its answer is held, sent, or unconfirmed; a sent answer leaves the boxes visible and disabled. On a read-only page the box is text. "Why recommended: …" follows the boxes and "If you answer later: …" names the fallback in muted metadata; then the Answer and Acknowledge buttons; then a closed Terminal commands disclosure with the copy buttons, one per option labelled "Copy answer: <option>", the recommended first, then "Copy free answer", and every command of the row as a command field, so a failed copy has a field to select. Terminal commands opens by default only on a card with no in-page action and no option boxes, so no command shows on a card by default. A plain question shows one "Copy answer"; a decision bead shows "Copy show bead"; a request without an answer command says why in muted words. A question whose context names door one-way carries the "One-way door" mark beside the title: a drawn 1.5px door outline (0.75rem wide by 1rem tall, with a quarter-width notch) in ink beside the written words, never colour alone, and a one-way-door task folds its own row into the question that names it; an open bead with the native human label is itself an Inbox row with its show-bead command. Option boxes are the only bordered boxes inside a row; there are no icons. After the items, each plain message in the owner's unread mail is a read-only card with a "Message" kicker, its sender, subject and text, and no control. The empty state sits inside the list surface: "Nothing waits on you. Agents ask here when a decision is yours." A link to an Inbox item, such as Answer in Inbox on Teams, scrolls to the item and focuses its title. One closed native disclosure, "Answered (last 12h)", follows the work-list and precedes decisions taken without the owner. Each row repeats the question, the chosen words and time, and the drained-receipt evidence: "read by <handle> at <time>" or "delivered, not read yet". A chat-settled question instead says "settled in chat", links the cited owner message, and shows no receipt because no answer was delivered. Another root or a missing receipt is never called read. These records share the work-list typography and Details, but count nowhere in Needs you, the Inbox headline, or mail.
 
@@ -239,21 +231,13 @@ Cost is a reading lane of sentences and three real tables. Current allowances le
 Account groups use the provider as a heading, with a separate row for each account and its recorded limit text. Where typed plan-window data is available, place a labeled meter beside the remaining percentage and reset time. Use muted ink for an inactive account and secondary spend. A missing reading takes a line of text without a meter.
 
 ### Models
-Models is one comparison table for delivered-task outcomes. Its window,
-coverage, unmatched-message rate, and generation time precede the table.
-Each model row names the team and task size, then shows first pass, mean
-rework rounds, takeover, escapes, false done, and cost per accepted task.
-Every metric carries its delivered-task count. Zero is a measurement; a null
-measurement is the word **unavailable**. Partial cost names its lower bound.
+Usage ends with Models, one comparison table for delivered-task outcomes, with its notes above it. Each model row names the team and task size and its count of delivered tasks, then shows confirmed, first pass, mean rework rounds, takeover, escapes, false done, and cost per accepted task. Every metric carries its delivered-task count. Zero is a measurement; a null measurement is the word **unavailable**. Partial cost names its lower bound.
 
-Top miss types open in an inline disclosure beneath their model. Examples
-show task, short commit, verdict, severity, and brief coverage. Repository
-paths become directory labels. At 600px and below, each model becomes a
-labeled reading list and each value keeps its sample count beside it.
+Top miss types open in an inline disclosure beneath their model. Examples show task, short commit, verdict, severity, brief, team, and repository. A repository path becomes a directory label. One line under the table gives the window, the coverage note, and the unmatched-message rate. On a narrow screen the table scrolls sideways in its own region.
 
 ## Text view
 
-The terminal opens with the owner’s Inbox, fleet Floor, a compact Flow, list-price cost and any gaps in work coverage. A named view gives the detail for one question.
+The terminal text, not the page, opens with the owner’s Inbox, the fleet Floor, a compact Flow, the list-price cost, and the sources that failed, are stale, or were read in part. A named view gives the detail for one question.
 
 ## Do's and Don'ts
 

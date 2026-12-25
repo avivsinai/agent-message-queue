@@ -3,6 +3,7 @@ package board
 import (
 	"encoding/json"
 	stdhtml "html"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -314,62 +315,136 @@ func TestTeamListDoingNowNamesCardTitles(t *testing.T) {
 	}
 }
 
-// Review finding: a seat in a session with no team record, or a seat on no
-// team, that asked the owner something was not counted on Teams. The Inbox
-// held the question, but the summary and the pill said "No one waits for
-// you" and the seat's List row said "no signal".
-func TestTeamListCountsQuestionsFromSeatsOnNoTeam(t *testing.T) {
+// noTeamAsksModel is a project with the chart team alpha and two seats on
+// no team that ask the owner: helper, in the session solo that has no team
+// record, asks a question, and base-coder, in the base root, asks for a
+// review. Every seat last sent mail `ago` before the board read. Extra seats
+// join the roster, and more messages join the queue. Each message lives
+// under the base root, in its session's folder, as the amq source writes it.
+func noTeamAsksModel(t *testing.T, ago time.Duration, extra []RosterEntry, more ...Message) Model {
+	t.Helper()
 	root := t.TempDir()
 	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
-	asked := requestNow.Add(-time.Minute)
-	question := requestMessage("solo-question", format.KindQuestion, "p2p/helper__user", "helper", []string{reservedHuman}, "solo", asked)
-	review := requestMessage("base-review", format.KindReviewRequest, "p2p/base-coder__user", "base-coder", []string{reservedHuman}, "", asked)
-	review.Root, review.Copies[0].Root = "/base", "/base"
-	s := requestSnapshot(question, review)
+	asked := requestNow.Add(-ago)
+	messages := append([]Message{
+		requestMessage("solo-question", format.KindQuestion, "p2p/helper__user", "helper", []string{reservedHuman}, "solo", asked),
+		requestMessage("base-review", format.KindReviewRequest, "p2p/base-coder__user", "base-coder", []string{reservedHuman}, "", asked),
+	}, more...)
+	for i := range messages {
+		m := &messages[i]
+		m.Namespace, m.Key = root, root+"#"+m.ID
+		m.Root = filepath.Join(root, m.Session)
+		m.Copies[0].Root = m.Root
+	}
+	s := requestSnapshot(messages...)
 	s.BaseRoot, s.Input.Now = root, requestNow
 	amq := &s.Input.Results[0].Result
-	amq.AMQ.Sessions = []SessionInfo{{Name: ""}, {Name: "alpha"}, {Name: "solo"}}
-	amq.Roster = []RosterEntry{
+	amq.AMQ.Sessions = []SessionInfo{{Name: "", Path: root}, {Name: "alpha", Path: filepath.Join(root, "alpha")}, {Name: "solo", Path: filepath.Join(root, "solo")}}
+	amq.Roster = append([]RosterEntry{
 		{Session: "alpha", Handle: "alpha-lead", Role: "lead", ValidHandle: true, Counted: true, LastSentAt: asked},
 		{Session: "solo", Handle: "helper", ValidHandle: true, Counted: true, LastSentAt: asked},
 		{Session: "", Handle: "base-coder", Role: "coder", ValidHandle: true, Counted: true, LastSentAt: asked},
-	}
+	}, extra...)
 	m := s.Project(DefaultConfig(), requestNow, "test")
 	s.fillTeam(&m)
-	if len(m.Inbox.Items) != 2 || len(m.Stations) != 3 || m.TeamPage.Org == nil || len(m.TeamPage.Org.Teams) != 1 {
-		t.Fatalf("fixture: %d Inbox items, %d stations, chart %+v", len(m.Inbox.Items), len(m.Stations), m.TeamPage.Org)
+	if len(m.Inbox.Items) != len(messages) || m.TeamPage.Org == nil || len(m.TeamPage.Org.Teams) != 1 {
+		t.Fatalf("fixture: %d Inbox items, chart %+v", len(m.Inbox.Items), m.TeamPage.Org)
 	}
+	return m
+}
+
+// teamsHTML is the Teams view of the page the board writes for m.
+func teamsHTML(t *testing.T, m Model) string {
+	t.Helper()
 	var out strings.Builder
 	if err := WriteHTML(&out, m, ""); err != nil {
 		t.Fatal(err)
 	}
-	html := withoutEmbeddedAssets(out.String())
-	team := viewHTML(t, html, `<section class="view view-team"`)
-	if !strings.Contains(team, `data-team-org-summary>1 agent in 1 team. 2 wait for you (2 on no team)`) {
-		t.Errorf("the Teams summary does not count the seats on no team that wait:\n%s", sourceBlock(t, team, `<header class="org-head">`, "</header>"))
+	return viewHTML(t, withoutEmbeddedAssets(out.String()), `<section class="view view-team"`)
+}
+
+// Review finding: a seat in a session with no team record, or a seat on no
+// team, that asked the owner something was not counted on Teams. The Inbox
+// held the question, but the summary and the pill said "No one waits for
+// you" and the seat's List row said "no signal". A seat that stays quiet
+// past the liveness window is no station any more, but its ask still waits.
+func TestTeamListCountsQuestionsFromSeatsOnNoTeam(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		ago      time.Duration
+		stations int
+	}{
+		{"seats with recent mail", time.Minute, 3},
+		{"seats quiet past the liveness window", 31 * time.Minute, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			m := noTeamAsksModel(t, test.ago, nil)
+			if len(m.Stations) != test.stations {
+				t.Fatalf("fixture: %d stations, want %d", len(m.Stations), test.stations)
+			}
+			team := teamsHTML(t, m)
+			if !strings.Contains(team, `data-team-org-summary>1 agent in 1 team. 2 wait for you (2 on no team)`) {
+				t.Errorf("the Teams summary does not count the seats on no team that wait:\n%s", sourceBlock(t, team, `<header class="org-head">`, "</header>"))
+			}
+			// The pill opens the details of the first seat that waits: here
+			// the List panel of a seat on no team.
+			pill := regexp.MustCompile(`class="waits-pill" data-org-open="([^"]*)"><span class="pill-dot" aria-hidden="true"></span>2 wait for you</button>`).FindStringSubmatch(team)
+			if pill == nil || !strings.Contains(team, `data-org-detail="`+pill[1]+`"`) || strings.Contains(team, "No one waits for you") {
+				t.Errorf("the pill does not count the seats on no team that wait:\n%s", sourceBlock(t, team, `<header class="org-head">`, "</header>"))
+			}
+			if !strings.Contains(team, `data-team-list-filter="you" aria-pressed="false">Waiting on you 2</button>`) {
+				t.Error("the Waiting on you filter does not count the seats on no team")
+			}
+			rows := map[string]TeamListRow{}
+			for _, row := range buildTeamHTMLViewPage(m).ListRows {
+				rows[row.Handle] = row
+			}
+			for handle, head := range map[string]string{"helper": "1 question waits for you", "base-coder": "1 review waits for you"} {
+				row := rows[handle]
+				if !row.NoTeam || row.StateWord != "waits for you" || !strings.Contains(" "+row.Groups+" ", " you ") {
+					t.Errorf("%s List row = %+v, want a seat on no team that waits for you", handle, row)
+					continue
+				}
+				panel := sourceBlock(t, team, `<aside class="org-detail" id="`+row.PanelID+`"`, "</aside>")
+				if !strings.Contains(panel, `<div class="ask-head">`+head+`</div>`) || !strings.Contains(panel, `<li>subject `) || !strings.Contains(panel, `>Answer in Inbox</a>`) {
+					t.Errorf("%s panel does not list what waits for you: %s", handle, panel)
+				}
+			}
+		})
 	}
-	// The pill opens the details of the first seat that waits: here the
-	// List panel of a seat on no team.
-	pill := regexp.MustCompile(`class="waits-pill" data-org-open="([^"]*)"><span class="pill-dot" aria-hidden="true"></span>2 wait for you</button>`).FindStringSubmatch(team)
-	if pill == nil || !strings.Contains(team, `data-org-detail="`+pill[1]+`"`) || strings.Contains(team, "No one waits for you") {
-		t.Errorf("the pill does not count the seats on no team that wait:\n%s", sourceBlock(t, team, `<header class="org-head">`, "</header>"))
+}
+
+// A team seat with no declared role that asked the owner something was not
+// counted on Teams. The team conversation keeps the asks
+// of declared roles only, so the chart showed the seat without its question
+// and the summary did not count it, while the Inbox did.
+func TestTeamsCountsQuestionsFromTeamSeatsWithNoRole(t *testing.T) {
+	asked := requestNow.Add(-time.Minute)
+	m := noTeamAsksModel(t, time.Minute,
+		[]RosterEntry{{Session: "alpha", Handle: "alpha-helper", ValidHandle: true, Counted: true, LastSentAt: asked}},
+		requestMessage("alpha-question", format.KindQuestion, "p2p/alpha-helper__user", "alpha-helper", []string{reservedHuman}, "alpha", asked))
+	others := m.TeamPage.Org.Teams[0].Others
+	if len(others) != 1 || others[0].Handle != "alpha-helper" || len(others[0].Questions()) != 0 {
+		t.Fatalf("fixture: alpha's seats with no role = %+v, want alpha-helper with no question in the model's chart", others)
 	}
-	if !strings.Contains(team, `data-team-list-filter="you" aria-pressed="false">Waiting on you 2</button>`) {
-		t.Error("the Waiting on you filter does not count the seats on no team")
+	team := teamsHTML(t, m)
+	if !strings.Contains(team, `data-team-org-summary>2 agents in 1 team. 3 wait for you (2 on no team)`) || !strings.Contains(team, `<span class="pill-dot" aria-hidden="true"></span>3 wait for you</button>`) {
+		t.Errorf("the Teams summary and pill do not count the team seat with no role:\n%s", sourceBlock(t, team, `<header class="org-head">`, "</header>"))
 	}
-	rows := map[string]TeamListRow{}
-	for _, row := range buildTeamHTMLViewPage(m).ListRows {
-		rows[row.Handle] = row
+	if !strings.Contains(team, `data-team-list-filter="you" aria-pressed="false">Waiting on you 3</button>`) {
+		t.Error("the Waiting on you filter does not count the team seat with no role")
 	}
-	for handle, head := range map[string]string{"helper": "1 question waits for you", "base-coder": "1 review waits for you"} {
-		row := rows[handle]
-		if !row.NoTeam || row.StateWord != "waits for you" || !strings.Contains(" "+row.Groups+" ", " you ") {
-			t.Errorf("%s List row = %+v, want a seat on no team that waits for you", handle, row)
-			continue
+	panel := sourceBlock(t, team, `data-org-detail="alpha/alpha-helper"`, "</aside>")
+	if !strings.Contains(panel, `<div class="ask-head">1 question waits for you</div>`) || !strings.Contains(panel, `<li>subject alpha-question</li>`) {
+		t.Errorf("the chart panel of the seat with no role does not list its question: %s", panel)
+	}
+	var row TeamListRow
+	for _, r := range buildTeamHTMLViewPage(m).ListRows {
+		if r.Handle == "alpha-helper" {
+			row = r
 		}
-		panel := sourceBlock(t, team, `<aside class="org-detail" id="`+row.PanelID+`"`, "</aside>")
-		if !strings.Contains(panel, `<div class="ask-head">`+head+`</div>`) || !strings.Contains(panel, `<li>subject `) || !strings.Contains(panel, `>Answer in Inbox</a>`) {
-			t.Errorf("%s panel does not list what waits for you: %s", handle, panel)
-		}
+	}
+	if row.NoTeam || row.Team != "alpha" || row.StateWord != "waits for you" {
+		t.Errorf("alpha-helper List row = %+v, want a seat of alpha that waits for you", row)
 	}
 }
