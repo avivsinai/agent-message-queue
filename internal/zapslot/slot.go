@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
@@ -69,12 +70,16 @@ func requireCanonical(name, path string) error {
 	return nil
 }
 
-// validateNew accepts a control folder that does not exist yet.
-func validateNew(s Slot) error {
+func requireFolders(s Slot) error {
 	if err := requireCanonical("queue folder", s.Root); err != nil {
 		return err
 	}
-	if err := requireCanonical("workspace", s.Workspace); err != nil {
+	return requireCanonical("workspace", s.Workspace)
+}
+
+// validateNew accepts a control folder that does not exist yet.
+func validateNew(s Slot) error {
+	if err := requireFolders(s); err != nil {
 		return err
 	}
 	if s.Version != 1 || fsq.ValidateHandle(s.Env) != nil || !filepath.IsAbs(s.Root) ||
@@ -134,7 +139,8 @@ func Load(env string) (Slot, error) {
 		return Slot{}, err
 	}
 	if s.Env != env || s.Control != entry.Control {
-		return Slot{}, errors.New("SLOT_INVALID: index and slot disagree")
+		return Slot{}, fmt.Errorf("SLOT_INVALID: the slot record %s is for the name %s and the control folder %s",
+			hookfile.ShellQuote(filepath.Join(entry.Control, SlotFilename)), s.Env, hookfile.ShellQuote(s.Control))
 	}
 	identity, err := fsq.StableTreeIdentity(s.Root)
 	if err != nil {
@@ -154,6 +160,18 @@ func Load(env string) (Slot, error) {
 }
 
 func loadControl(control string) (Slot, error) {
+	s, err := readRecord(control)
+	if err != nil {
+		return Slot{}, err
+	}
+	if err := validate(s); err != nil {
+		return Slot{}, err
+	}
+	return s, nil
+}
+
+// readRecord reads the slot record. The folders that it names can be missing.
+func readRecord(control string) (Slot, error) {
 	raw, err := fsq.ReadRegularNoFollowBounded(filepath.Join(control, SlotFilename), 64*1024)
 	if err != nil {
 		return Slot{}, err
@@ -161,9 +179,6 @@ func loadControl(control string) (Slot, error) {
 	var s Slot
 	if err := decode(raw, &s); err != nil {
 		return Slot{}, errors.New("SLOT_INVALID: malformed slot record")
-	}
-	if err := validate(s); err != nil {
-		return Slot{}, err
 	}
 	return s, nil
 }
@@ -198,7 +213,7 @@ func List() ([]Slot, error) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, loadRefusal(env, err)
 		}
 		out = append(out, s)
 	}
@@ -222,9 +237,20 @@ func resolveControl(path string) (string, error) {
 		return "", err
 	}
 	resolved, err := filepath.EvalSymlinks(path)
+	if err == nil {
+		if info, err := os.Stat(resolved); err != nil {
+			return "", err
+		} else if !info.IsDir() {
+			return "", fmt.Errorf("%s is not a folder", hookfile.ShellQuote(path))
+		}
+		return resolved, nil
+	}
 	parent := filepath.Dir(path)
-	if !errors.Is(err, os.ErrNotExist) || parent == path {
-		return resolved, err
+	if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) || parent == path {
+		return "", err
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return "", fmt.Errorf("%s is a link to a missing folder", hookfile.ShellQuote(path))
 	}
 	parent, err = resolveControl(parent)
 	return filepath.Join(parent, filepath.Base(path)), err
@@ -238,10 +264,14 @@ func resolveControl(path string) (string, error) {
 func Add(s Slot) error {
 	control, err := resolveControl(s.Control)
 	if err != nil {
-		return err
+		return fmt.Errorf("SLOT_INVALID: the control folder cannot be at %s: %w; choose another path for --control", hookfile.ShellQuote(s.Control), err)
 	}
 	s.Control = control
 	if err := validateNew(s); err != nil {
+		return err
+	}
+	// Before the environment lock, so that this refusal creates nothing.
+	if err := zapgate.CheckNewControl(s.Root, s.Control); err != nil {
 		return err
 	}
 	return Lock(s.Env, func() error {
@@ -295,7 +325,7 @@ func nameTaken(s Slot, entry indexEntry) error {
 		err = zapgate.VerifyBinding(base, marker)
 	}
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrExists, err)
+		return fmt.Errorf("%w: %w", ErrExists, bindingRefusal(base, marker, err))
 	}
 	if bound {
 		return fmt.Errorf("%w: the queue %s has the name %s; %s", ErrExists, hookfile.ShellQuote(base), marker.Env, boundStep(s, marker))
@@ -313,8 +343,9 @@ func nameHolder(env string, entry indexEntry) (held Slot, owner, free string) {
 	free = "run amq-zap slot remove " + env
 	held, err := Load(env)
 	if err != nil {
-		return Slot{}, fmt.Sprintf("the control folder %s, whose slot cannot be loaded (%v)", hookfile.ShellQuote(entry.Control), err),
-			"put the files of that slot back, then " + free
+		step, cause := loadFault(env, entry.Control, err)
+		return Slot{}, fmt.Sprintf("the control folder %s, whose slot cannot be loaded (%v)", hookfile.ShellQuote(entry.Control), cause),
+			step + ", then " + free
 	}
 	root := hookfile.ShellQuote(held.Root)
 	if g, _, err := zapgate.Status(held.Root); err == nil && g.State != zapgate.StateOpen {
@@ -336,21 +367,16 @@ func boundStep(s Slot, m zapgate.Marker) string {
 		}
 	}
 	control, add := hookfile.ShellQuote(m.Control), "run "+addCommand(s)
-	if _, err := os.Lstat(filepath.Join(m.Control, zapgate.GateName)); errors.Is(err, os.ErrNotExist) {
-		state := "is missing"
-		if _, err := os.Lstat(m.Control); err == nil {
-			state = "has no gate file"
-		}
-		return fmt.Sprintf("the control folder %s %s; put it back from a copy made after the last transfer, then %s", control, state, add)
+	notLoaded := func(err error) string {
+		step, cause := loadFault(m.Env, m.Control, err)
+		return fmt.Sprintf("its slot cannot be loaded (%v); %s, then %s", cause, step, add)
 	}
 	if other, ok := otherGate(m); ok {
-		free := ""
-		if entry, err := readIndex(other); err == nil && entry.Control == m.Control {
-			_, _, free = nameHolder(other, entry)
-			free += ", "
-		}
-		return fmt.Sprintf("the control folder %s now holds the gate of another queue with the name %s, and only one of the two can be registered; to register this queue, %smove that folder away and keep it, put the folder of this queue back from a copy made after the last transfer, then %s",
-			control, other, free, add)
+		return fmt.Sprintf("the control folder %s now holds the gate of another queue with the name %s, and only one of the two can be registered; to register this queue, %s, then %s",
+			control, other, replaceFolder(m.Env, other, m.Control), add)
+	}
+	if _, _, err := zapgate.Status(m.RootPath); err != nil {
+		return notLoaded(err)
 	}
 	entry, err := readIndex(m.Env)
 	switch {
@@ -359,12 +385,18 @@ func boundStep(s Slot, m zapgate.Marker) string {
 	case err != nil:
 		return fmt.Sprintf("the registration of that name cannot be read: %v", err)
 	case entry.Retired:
+		if command, ok := unfinishedRecovery(m.RootPath); ok {
+			return "the recovery of this queue did not finish; run " + command
+		}
 		return "a fork of another queue retired that name, so this queue cannot be registered again on this host"
+	}
+	if entry.Control == m.Control {
+		if _, err := Load(m.Env); err != nil {
+			return notLoaded(err)
+		}
 	}
 	held, owner, free := nameHolder(m.Env, entry)
 	switch {
-	case held.Root == "" && entry.Control == m.Control:
-		return fmt.Sprintf("it is registered with %s; put back what is missing, then run slot add again", owner)
 	case held.Root != m.RootPath:
 		return fmt.Sprintf("that name now belongs to %s; to free it, %s; then %s", owner, free, add)
 	case held.Workspace == s.Workspace && held.PeerHostID == s.PeerHostID:
@@ -374,14 +406,110 @@ func boundStep(s Slot, m zapgate.Marker) string {
 }
 
 // otherGate returns the name in a gate that took the place of the gate of m.
-// A slot record of m means that an interrupted recovery changed the gate.
+// A slot record of m means that an interrupted recovery changed the gate, and
+// a record that cannot be read proves nothing. slot remove deletes the record
+// of a queue and keeps its gate.
 func otherGate(m zapgate.Marker) (string, bool) {
 	g, err := zapgate.ReadGate(m.Control)
 	if err != nil || g.Env == m.Env && g.Incarnation == m.Incarnation {
 		return "", false
 	}
-	stored, err := loadControl(m.Control)
-	return g.Env, err != nil || stored.Root != m.RootPath
+	stored, err := readRecord(m.Control)
+	return g.Env, errors.Is(err, os.ErrNotExist) || err == nil && stored.Root != m.RootPath
+}
+
+// loadFault turns err, the reason that the slot env in this control folder
+// cannot be loaded, into the step that corrects it and the cause as the user
+// sees it. The caller does not hold the control lock.
+func loadFault(env, control string, err error) (step string, cause error) {
+	const fromCopy = "put it back from a copy made after the last transfer"
+	folder := hookfile.ShellQuote(control)
+	if info, statErr := os.Lstat(control); errors.Is(statErr, os.ErrNotExist) || errors.Is(statErr, syscall.ENOTDIR) || statErr == nil && !info.IsDir() {
+		return fromCopy, fmt.Errorf("SLOT_INVALID: the control folder %s is missing", folder)
+	}
+	g, gateErr := zapgate.ReadGate(control)
+	if errors.Is(gateErr, os.ErrNotExist) {
+		return fromCopy, fmt.Errorf("SLOT_INVALID: the control folder %s has no gate file", folder)
+	}
+	s, recordErr := readRecord(control)
+	switch {
+	case recordErr == nil:
+		// amq-zap reclaim needs these folders too, so they come first.
+		if err := requireFolders(s); err != nil {
+			return "put that folder back", err
+		}
+		if errors.Is(err, ErrMoved) {
+			return "put the registered queue folder back at " + hookfile.ShellQuote(s.Root), err
+		}
+		if command, ok := unfinishedRecovery(s.Root); ok {
+			return "run " + command, errors.New("SLOT_INVALID: the recovery of this queue did not finish")
+		}
+	case errors.Is(recordErr, os.ErrNotExist) && errors.Is(err, os.ErrNotExist):
+		return fromCopy, fmt.Errorf("SLOT_INVALID: the slot record %s is missing", hookfile.ShellQuote(filepath.Join(control, SlotFilename)))
+	}
+	holder := env
+	if gateErr == nil {
+		holder = g.Env
+	}
+	return replaceFolder(env, holder, control), err
+}
+
+// replaceFolder is the step for a control folder that is not the one of env.
+// A slot that uses the folder, with the name in holder, is removed first.
+func replaceFolder(env, holder, control string) string {
+	free := ""
+	if entry, err := readIndex(holder); holder != env && err == nil && entry.Control == control {
+		_, _, free = nameHolder(holder, entry)
+		free += ", "
+	}
+	return free + "move the control folder " + hookfile.ShellQuote(control) + " away and keep it, put the folder of this queue back from a copy made after the last transfer"
+}
+
+// unfinishedRecovery returns the command that completes a reclaim or a fork
+// that the journal of the queue holds and its gate does not.
+func unfinishedRecovery(root string) (command string, ok bool) {
+	err := zaptx.WithReclaimControl(root, func(c *fsq.DeliveryRoot, g zapgate.Gate) error {
+		e, err := zaptx.InspectOwnershipLocked(c, g, root)
+		if err != nil || !e.Reclaimed || g.Reason == zapgate.ReasonRecovery {
+			return err
+		}
+		command, ok = fmt.Sprintf("amq-zap reclaim --root %s %s", hookfile.ShellQuote(root), g.Env), true
+		if e.NewEnv != "" {
+			command = fmt.Sprintf("amq-zap fork --root %s %s --as %s", hookfile.ShellQuote(root), g.Env, e.NewEnv)
+		}
+		return nil
+	})
+	return command, ok && err == nil
+}
+
+// loadRefusal adds the step to err, the reason that Load refused env.
+func loadRefusal(env string, err error) error {
+	entry, indexErr := readIndex(env)
+	switch {
+	case errors.Is(indexErr, os.ErrNotExist):
+		return fmt.Errorf("SLOT_INVALID: this host has no slot with the name %s; to see the names, run amq-zap slot list", env)
+	case indexErr != nil || entry.Retired:
+		return err
+	}
+	step, cause := loadFault(env, entry.Control, err)
+	return fmt.Errorf("%w; to load the slot %s, %s, then run the command again", cause, env, step)
+}
+
+// bindingRefusal names the step for a queue folder that the user renamed. The
+// step of BINDING_COPIED is for a copy: it would end the registration.
+func bindingRefusal(root string, m zapgate.Marker, err error) error {
+	var copied *zapgate.BindingCopiedError
+	if !errors.As(err, &copied) {
+		return err
+	}
+	if _, statErr := os.Lstat(m.RootPath); !errors.Is(statErr, os.ErrNotExist) {
+		return err
+	}
+	live, idErr := fsq.StableTreeIdentity(root)
+	if idErr != nil || !fsq.SamePersistedTreeIdentity(m.RootToken, live) {
+		return err
+	}
+	return fmt.Errorf("SLOT_INVALID: the queue folder %s was registered at %s; move it back to that path, then run slot add again with that path for --root", hookfile.ShellQuote(root), hookfile.ShellQuote(m.RootPath))
 }
 
 // resumeRegistration registers a queue that keeps its binding: after an
@@ -393,14 +521,18 @@ func resumeRegistration(s Slot, bound error) error {
 	refuse := func(format string, args ...any) error {
 		return fmt.Errorf("%w: "+format, append([]any{bound}, args...)...)
 	}
-	_, marker, err := zapgate.Status(s.Root)
+	marker, present, err := zapgate.LoadMarker(s.Root)
 	if err != nil {
-		if m, present, markerErr := zapgate.LoadMarker(s.Root); markerErr == nil && present {
-			if _, other := otherGate(m); other || errors.Is(err, os.ErrNotExist) {
-				return refuse("%s", boundStep(s, m))
-			}
-		}
 		return err
+	}
+	if !present {
+		return bound
+	}
+	if err := zapgate.VerifyBinding(s.Root, marker); err != nil {
+		return bindingRefusal(s.Root, marker, err)
+	}
+	if _, _, err := zapgate.Status(s.Root); err != nil {
+		return refuse("%s", boundStep(s, marker))
 	}
 	if marker.Env != s.Env {
 		return refuse("the queue has the name %s, not %s; %s", marker.Env, s.Env, boundStep(s, marker))
@@ -442,7 +574,9 @@ func resumeRegistration(s Slot, bound error) error {
 			if _, err := fsq.WriteStateFile(s.Control, SlotFilename, raw, 0600); err != nil {
 				return err
 			}
-		case err != nil || stored.Incarnation != marker.Incarnation || stored.Env != s.Env || stored.Root != s.Root || stored.Control != s.Control:
+		case err != nil:
+			return refuse("the slot record %s cannot be loaded (%v); correct that or move the record away, then run slot add again", hookfile.ShellQuote(record), err)
+		case stored.Incarnation != marker.Incarnation || stored.Env != s.Env || stored.Root != s.Root || stored.Control != s.Control:
 			return refuse("the slot record %s does not match this queue; move it away, then run slot add again", hookfile.ShellQuote(record))
 		case stored.Workspace != s.Workspace:
 			return refuse("the interrupted registration has the workspace %s; run %s", hookfile.ShellQuote(stored.Workspace), addCommand(stored))
@@ -481,7 +615,7 @@ func Remove(env string) error {
 	return Lock(env, func() error {
 		s, err := Load(env)
 		if err != nil {
-			return err
+			return loadRefusal(env, err)
 		}
 		return lock.WithExclusiveFileLock(filepath.Join(s.Control, zapgate.ControlLockName), func() error {
 			current, err := loadControl(s.Control)

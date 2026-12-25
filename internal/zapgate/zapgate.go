@@ -6,6 +6,7 @@ package zapgate
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -46,6 +47,7 @@ var (
 	ErrAlreadyBound    = fmt.Errorf("zapgate: root already has a binding")
 	ErrControlBound    = fmt.Errorf("zapgate: control already has a gate")
 	ErrNotBound        = fmt.Errorf("zapgate: root has no binding")
+	errNotSeparate     = fmt.Errorf("UNSUPPORTED_STATE: keep the queue, control directory and archive separate")
 	ErrUnsupportedOS   = fmt.Errorf("zapgate: slot operations are not supported on %s", runtime.GOOS)
 )
 
@@ -488,6 +490,54 @@ func Status(root string) (Gate, Marker, error) {
 	return g, m, err
 }
 
+// CheckNewControl refuses a control folder and a queue that are inside one
+// another. Registration holds the register lock of the queue, so its own write
+// to a control folder in that queue never ends. A queue in its control
+// folder can never move. The control folder can be missing. A queue with a
+// binding keeps its control folder.
+func CheckNewControl(root, control string) error {
+	base, err := FamilyBase(root)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(BindingPath(base)); err == nil {
+		return nil
+	}
+	if base, err = canonical(base); err != nil {
+		return err
+	}
+	queue, err := os.Lstat(base)
+	if err != nil {
+		return err
+	}
+	existing, err := filepath.Abs(control)
+	if err != nil {
+		return err
+	}
+	missing := false
+	for {
+		if _, err := os.Lstat(existing); !os.IsNotExist(err) {
+			break
+		}
+		existing, missing = filepath.Dir(existing), true
+	}
+	if existing, err = canonical(existing); err != nil {
+		return err
+	}
+	err = CheckOutside(existing, queue)
+	if err == nil && !missing {
+		var info os.FileInfo
+		if info, err = os.Lstat(existing); err == nil {
+			err = CheckOutside(base, info)
+		}
+	}
+	if errors.Is(err, errNotSeparate) {
+		return fmt.Errorf("SLOT_INVALID: the control folder %s and the queue %s cannot be inside one another; choose a folder outside the queue for --control",
+			hookfile.ShellQuote(control), hookfile.ShellQuote(base))
+	}
+	return err
+}
+
 // SlotAdd registers the family base B of root as a new slot under control C.
 // It refuses if B or C already carries a binding, or if C/gate already exists.
 // It writes the binding marker only at B; children created later inherit the
@@ -531,6 +581,9 @@ func SlotAddWithPublication(root, control, env, incarnation string, publication 
 		return err
 	}
 	if err := os.MkdirAll(filepath.Join(base, "meta"), 0700); err != nil {
+		return err
+	}
+	if err := CheckNewControl(base, control); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(control, 0700); err != nil {
@@ -1012,7 +1065,7 @@ func CheckOutside(dir string, excluded ...os.FileInfo) error {
 		}
 		for _, base := range excluded {
 			if os.SameFile(base, info) {
-				return fmt.Errorf("UNSUPPORTED_STATE: keep the queue, control directory and archive separate")
+				return errNotSeparate
 			}
 		}
 		parent := filepath.Dir(dir)

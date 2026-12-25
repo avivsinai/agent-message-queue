@@ -220,6 +220,24 @@ func reclaimed(t *testing.T, s Slot) Slot {
 	return recovered
 }
 
+// interruptReclaim registers the queue and puts back the gate that the
+// recovery in reclaimed replaced, as if it stopped before that last write.
+func interruptReclaim(t *testing.T, s *Slot) {
+	t.Helper()
+	if err := Add(*s); err != nil {
+		t.Fatal(err)
+	}
+	g, _, err := zapgate.Status(s.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.State, g.Reason, g.Generation = zapgate.StateClosed, zapgate.ReasonSurrendered, g.Generation-2
+	g.Incarnation = "0123456789abcdef0123456789abcdef"
+	if err := zapgate.WriteGate(s.Control, g); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func closeGate(t *testing.T, s Slot, reason string) zapgate.Gate {
 	t.Helper()
 	g, _, err := zapgate.Status(s.Root)
@@ -269,7 +287,7 @@ func TestSlotRemoveThenAdd(t *testing.T) {
 			if err := os.RemoveAll(s.Control); err != nil {
 				t.Fatal(err)
 			}
-		}, want: "is missing; put it back from a copy made after the last transfer, then run amq-zap slot add project-a --root '"},
+		}, want: "is missing); put it back from a copy made after the last transfer, then run amq-zap slot add project-a --root '"},
 		// The refusal was a raw gate error, or a command that ended in it.
 		{name: "control reused", change: func(t *testing.T, s *Slot) {
 			if err := os.RemoveAll(s.Control); err != nil {
@@ -280,7 +298,7 @@ func TestSlotRemoveThenAdd(t *testing.T) {
 			if err := Add(other); err != nil {
 				t.Fatal(err)
 			}
-		}, want: "to register this queue, run amq-zap slot remove project-b, move that folder away"},
+		}, want: "to register this queue, run amq-zap slot remove project-b, move the control folder '"},
 		// The refusal did not name the folder to put back.
 		{name: "lost workspace", change: func(t *testing.T, s *Slot) {
 			if err := Add(*s); err != nil {
@@ -290,7 +308,42 @@ func TestSlotRemoveThenAdd(t *testing.T) {
 				t.Fatal(err)
 			}
 			s.Workspace = tempDir(t)
-		}, want: "/workspace' is missing); put back what is missing"},
+		}, want: "/workspace' is missing); put that folder back, then run amq-zap slot add"},
+		// Regressions from the review of PR 2943 (agent-message-queue-0tcw). The
+		// refusal told the user to put back what is missing, and nothing was.
+		{name: "unfinished recovery", change: interruptReclaim,
+			want: "the recovery of this queue did not finish); run amq-zap reclaim --root '"},
+		// The refusal said that the folder has the gate of another queue.
+		{name: "unfinished recovery, lost workspace", change: func(t *testing.T, s *Slot) {
+			interruptReclaim(t, s)
+			if err := os.RemoveAll(s.Workspace); err != nil {
+				t.Fatal(err)
+			}
+			s.Workspace = tempDir(t)
+		}, want: "its slot cannot be loaded (SLOT_INVALID: the workspace '"},
+		// The refusal said that the record does not match this queue.
+		{name: "interrupted, lost workspace", change: func(t *testing.T, s *Slot) {
+			if err := Add(*s); err != nil {
+				t.Fatal(err)
+			}
+			if err := removeIndex(s.Env); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.RemoveAll(s.Workspace); err != nil {
+				t.Fatal(err)
+			}
+			s.Workspace = tempDir(t)
+		}, want: "/workspace' is missing); correct that or move the record away, then run slot add again"},
+		// The refusal told the user to delete the binding.
+		{name: "renamed queue", change: func(t *testing.T, s *Slot) {
+			if err := Add(*s); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(s.Root, s.Root+"-new"); err != nil {
+				t.Fatal(err)
+			}
+			s.Root += "-new"
+		}, want: "/root'; move it back to that path, then run slot add again"},
 		{name: "other queue", change: func(t *testing.T, s *Slot) {
 			other := newSlot(t)
 			s.Root, s.RootIdentity = other.Root, other.RootIdentity
@@ -323,7 +376,7 @@ func TestSlotRemoveThenAdd(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(s.Control, SlotFilename), []byte("{"), 0600); err != nil {
 				t.Fatal(err)
 			}
-		}, want: "move it away, then run slot add again"},
+		}, want: "move the record away, then run slot add again"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
@@ -445,6 +498,21 @@ func mustJSON(t *testing.T, value any) []byte {
 	return raw
 }
 
+// refuseAdd fails, and does not wait, when the registration waits.
+func refuseAdd(t *testing.T, s Slot, want string) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- Add(s) }()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("add with control %s = %v, want %q", s.Control, err, want)
+		}
+	case <-time.After(3 * time.Second):
+		t.Errorf("add with control %s does not end", s.Control)
+	}
+}
+
 func TestSlotRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -468,6 +536,65 @@ func TestSlotRefusals(t *testing.T) {
 			if err := Remove(s.Env); err == nil {
 				t.Fatal("closed-gate remove succeeded")
 			}
+		}},
+		// Regressions from the review of PR 2943 (agent-message-queue-0tcw). Both
+		// commands printed a raw file error.
+		{name: "lost control", prepare: func(t *testing.T, s Slot) {
+			if err := os.Rename(s.Control, s.Control+"-moved"); err != nil {
+				t.Fatal(err)
+			}
+			want := "SLOT_INVALID: the control folder " + hookfile.ShellQuote(s.Control) + " is missing; to load the slot project-a, put it back from a copy"
+			_, listErr := List()
+			for _, err := range []error{listErr, Remove(s.Env)} {
+				if err == nil || !strings.HasPrefix(err.Error(), want) {
+					t.Errorf("refusal = %v, want %q", err, want)
+				}
+			}
+		}},
+		// The registration waited for its own lock, or gave a queue that can
+		// never move.
+		{name: "control in queue", prepare: func(t *testing.T, _ Slot) {
+			s := newSlot(t)
+			s.Env = "project-b"
+			for _, dir := range []string{"agents", "meta"} {
+				if err := os.Mkdir(filepath.Join(s.Root, dir), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(s.Root, "meta", "config.json"), []byte("{}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(filepath.Dir(s.Root), "link")
+			if err := os.Symlink(s.Root, link); err != nil {
+				t.Fatal(err)
+			}
+			for _, control := range []string{filepath.Join(link, "control"), filepath.Join(s.Root, "control"), filepath.Dir(s.Root)} {
+				s.Control = control
+				refuseAdd(t, s, "cannot be inside one another; choose a folder outside the queue for --control")
+			}
+			if entries, err := os.ReadDir(s.Root); err != nil || len(entries) != 2 {
+				t.Fatalf("queue = %v, %v; want agents and meta", entries, err)
+			}
+			if locks, err := filepath.Glob(filepath.Join(os.Getenv("HOME"), ".amq", "zap", "slots", ".project-b*")); err != nil || len(locks) != 0 {
+				t.Fatalf("locks = %v, %v", locks, err)
+			}
+		}},
+		// The refusals were "not a directory" without a path and "file exists".
+		{name: "control is no folder", prepare: func(t *testing.T, _ Slot) {
+			s := newSlot(t)
+			s.Env = "project-b"
+			dir := filepath.Dir(s.Root)
+			file, link := filepath.Join(dir, "file"), filepath.Join(dir, "link")
+			if err := os.WriteFile(file, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(dir, "missing"), link); err != nil {
+				t.Fatal(err)
+			}
+			s.Control = filepath.Join(file, "control")
+			refuseAdd(t, s, hookfile.ShellQuote(file)+" is not a folder; choose another path for --control")
+			s.Control = link
+			refuseAdd(t, s, hookfile.ShellQuote(link)+" is a link to a missing folder; choose another path for --control")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
