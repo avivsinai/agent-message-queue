@@ -770,28 +770,7 @@ func TestCoopOptionalWakeLateReadyWarningNamesRemedy(t *testing.T) {
 // PR #2934 review: the board reads doctor --facts, which left out the
 // doorbell, so a seat whose process ended never showed Off on the board.
 func TestDoctorFactsShowsExitedSeatOffOnBoard(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	for _, key := range []string{envSession, envGlobalRoot, envRootID, envBaseRootID} {
-		t.Setenv(key, "")
-		if err := os.Unsetenv(key); err != nil {
-			t.Fatal(err)
-		}
-	}
-	project := secureTempDirForTest(t)
-	t.Chdir(project)
-	base := filepath.Join(project, defaultCoopRoot)
-	root := filepath.Join(base, "collab")
-	if err := fsq.EnsureRootDirs(base); err != nil {
-		t.Fatal(err)
-	}
-	if err := fsq.EnsureAgentDirs(root, "coder"); err != nil {
-		t.Fatal(err)
-	}
-	if err := config.WriteConfig(filepath.Join(root, "meta", "config.json"), config.Config{Version: 1, Agents: []string{"coder"}}, true); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv(envRoot, root)
-	t.Setenv(envBaseRoot, base)
+	project, base, root := doorbellFactsProjectForTest(t)
 	self, err := launch.HolderOf(os.Getpid())
 	if err != nil {
 		t.Fatal(err)
@@ -851,4 +830,91 @@ func (r inProcessAMQRunner) Run(_ context.Context, _ string, argv []string) ([]b
 
 func (r inProcessAMQRunner) RunLimited(ctx context.Context, dir string, argv []string, _ int) ([]byte, error) {
 	return r.Run(ctx, dir, argv)
+}
+
+// PR #2934 review: an unreadable wake lock put its local path into the
+// doorbell reason, which the facts view now brings to the board.
+func TestDoctorUnreadableWakeLockReasonOmitsPath(t *testing.T) {
+	_, _, root := doorbellFactsProjectForTest(t)
+	self, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeDoorbellTicketAtPath(t, root, doorbellTicketForTest(t, root, self))
+	// The lock reader refuses mode 0 before it opens the file, so this lock
+	// is unreadable for root too.
+	lockPath := filepath.Join(fsq.AgentBase(root, "coder"), ".wake.lock")
+	if err := os.WriteFile(lockPath, []byte("{}"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(lockPath, 0o600) })
+	const want = "wake lock is unverified"
+
+	stdout, _, err := captureEnvOutput(t, func() error {
+		return runDoctor([]string{"--root", root, "--ops", "--json"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ops doctorResult
+	if err := json.Unmarshal([]byte(stdout), &ops); err != nil {
+		t.Fatal(err)
+	}
+	if ops.Ops == nil || len(ops.Ops.Agents) != 1 || ops.Ops.Agents[0].Doorbell == nil {
+		t.Fatalf("doctor --ops = %+v, want one doorbell", ops.Ops)
+	}
+	if got := ops.Ops.Agents[0].Doorbell.Reason; got != want {
+		t.Errorf("doctor --ops doorbell reason = %q, want %q", got, want)
+	}
+
+	stdout, _, err = captureEnvOutput(t, func() error {
+		return runDoctor([]string{"--facts", "--all-sessions", "--json"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var facts map[string]doctorFactsRow
+	if err := json.Unmarshal([]byte(stdout), &facts); err != nil {
+		t.Fatal(err)
+	}
+	row := facts[root]
+	if row.Ops == nil || len(row.Ops.Agents) != 1 || row.Ops.Agents[0].Doorbell == nil {
+		t.Fatalf("doctor --facts row = %+v, want one doorbell", row.Ops)
+	}
+	if got := row.Ops.Agents[0].Doorbell.Reason; got != want {
+		t.Errorf("doctor --facts doorbell reason = %q, want %q", got, want)
+	}
+	if strings.Contains(stdout, lockPath) {
+		t.Errorf("doctor --facts leaks the wake lock path: %s", stdout)
+	}
+}
+
+// doorbellFactsProjectForTest makes a project whose base root has one
+// session with a configured coder mailbox, selected through the environment
+// as the board runs doctor --facts.
+func doorbellFactsProjectForTest(t *testing.T) (project, base, root string) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	for _, key := range []string{envSession, envGlobalRoot, envRootID, envBaseRootID} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	project = secureTempDirForTest(t)
+	t.Chdir(project)
+	base = filepath.Join(project, defaultCoopRoot)
+	root = filepath.Join(base, "collab")
+	if err := fsq.EnsureRootDirs(base); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(root, "coder"); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteConfig(filepath.Join(root, "meta", "config.json"), config.Config{Version: 1, Agents: []string{"coder"}}, true); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envRoot, root)
+	t.Setenv(envBaseRoot, base)
+	return project, base, root
 }

@@ -99,10 +99,9 @@ func inspectManagedTicketDoorbell(ticket launch.ExecutionTicket, deliveryRootBas
 	if wakeLockStaleFromProcessExamination(wakeObservation) {
 		return managedDoorbell{State: doorbellNoWake, Reason: wakeObservation.Reason}
 	}
-	if wakeObservation.Reason == "" {
-		wakeObservation.Reason = fmt.Sprintf("wake lock is %s", wakeObservation.Status)
-	}
-	return managedDoorbell{State: doorbellUnknown, Reason: wakeObservation.Reason}
+	// The status alone names the problem: the read detail of an unreadable
+	// lock holds its local path.
+	return managedDoorbell{State: doorbellUnknown, Reason: fmt.Sprintf("wake lock is %s", wakeObservation.Status)}
 }
 
 // managedSeatProcessGone requires positive exit evidence. A live or
