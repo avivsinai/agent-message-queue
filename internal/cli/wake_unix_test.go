@@ -2731,6 +2731,12 @@ func TestRunWakeWithLoopRetriesCreatingWakeUntilPrepared(t *testing.T) {
 	if err := os.WriteFile(lockPath, []byte("{"), 0o600); err != nil {
 		t.Fatalf("write creating lock: %v", err)
 	}
+	// A malformed lock counts as "being created" only while it is younger than
+	// two seconds. A future age keeps that state on a slow machine.
+	future := time.Now().Add(time.Hour)
+	if err := os.Chtimes(lockPath, future, future); err != nil {
+		t.Fatal(err)
+	}
 	injector := writeExecutableForTest(t, "injector")
 	target := mustNewWakeTargetForTest(t, root, "orchestrator", injector, nil)
 	readyPath := filepath.Join(t.TempDir(), "wake.ready")
