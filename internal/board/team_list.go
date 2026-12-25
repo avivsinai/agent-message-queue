@@ -1,6 +1,7 @@
 package board
 
 import (
+	"slices"
 	"strings"
 	"time"
 )
@@ -125,36 +126,48 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 		}
 	}
 	// A base-root compatibility mailbox is not a seat, so it is not listed.
-	skip := baseCompatibilityMailboxes(m)
+	// The owner and the coordinator are never rows on no team.
+	compatibility := baseCompatibilityMailboxes(m)
+	people := map[teamOrgSeatKey]bool{}
 	seats := map[teamOrgSeatKey]RosterAgent{}
 	for _, group := range m.Roster {
 		for _, seat := range append(append([]RosterAgent{}, group.Agents...), group.Quiet...) {
 			seats[teamOrgSeatKey{session: seat.Session, handle: seat.Handle}] = seat
 			if seat.Human || seat.Role == "coordinator" {
-				skip[teamOrgSeatKey{session: seat.Session, handle: seat.Handle}] = true
+				people[teamOrgSeatKey{session: seat.Session, handle: seat.Handle}] = true
 			}
 		}
 	}
 	inboxLinks := teamOrgInboxLinks(m)
-	for _, station := range m.Stations {
-		key := teamOrgSeatKey{session: station.Session, handle: station.Handle}
-		if seen[key] || skip[key] || teamSessions[station.Session] {
-			continue
+	noTeam := func(session, handle string, state StationState) {
+		key := teamOrgSeatKey{session: session, handle: handle}
+		if seen[key] || people[key] || teamSessions[session] {
+			return
 		}
 		seat, known := seats[key]
-		node := TeamOrgNode{Session: station.Session, Handle: station.Handle, Model: seat.Model,
-			State: string(station.State), StateWord: teamStationWord(station.State)}
-		node.setAsks(seatAsks(m.TeamPage.ownerWaiting, station.Session, station.Handle), seatAsks(m.TeamPage.ownerReviews, station.Session, station.Handle), inboxLinks)
+		node := TeamOrgNode{Session: session, Handle: handle, Model: seat.Model, State: string(state), StateWord: teamStationWord(state)}
+		node.setAsks(seatAsks(m.TeamPage.ownerWaiting, session, handle), seatAsks(m.TeamPage.ownerReviews, session, handle), inboxLinks)
 		add(node, "Not on a team", false, false)
 		row := &rows[len(rows)-1]
 		row.NoTeam = true
 		row.PanelID = row.ID + "-panel"
-		row.SessionName = sessionLabel(station.Session)
+		row.SessionName = sessionLabel(session)
 		row.UnreadMail = "not counted"
 		if known {
 			row.UnreadMail = teamOrgSeatMail(seat)
 			row.HasUnread = seat.Counted && seat.CountError == "" && seat.UnreadCount > 0
 		}
+	}
+	for _, station := range m.Stations {
+		if !compatibility[teamOrgSeatKey{session: station.Session, handle: station.Handle}] {
+			noTeam(station.Session, station.Handle, station.State)
+		}
+	}
+	// A seat that asked the owner something keeps its row while the ask
+	// waits, also when it is no station: the floor drops a quiet seat after
+	// the liveness window, and the Inbox still counts its ask.
+	for _, ask := range append(slices.Clip(m.TeamPage.ownerWaiting), m.TeamPage.ownerReviews...) {
+		noTeam(ask.FromSession, ask.By, StationNotMeasured)
 	}
 	counts := map[string]int{"all": len(rows)}
 	for _, row := range rows {
