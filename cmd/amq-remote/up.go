@@ -15,9 +15,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/backoff"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/keepalive/registry"
-	"github.com/avivsinai/agent-message-queue/internal/keepalive/supervisor"
 	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
@@ -296,8 +296,8 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 
 	cfg := upConfig{
 		maxRestarts: *maxRestarts,
-		backoffBase: supervisor.DefaultFailureBackoffBase,
-		backoffMax:  supervisor.DefaultFailureBackoffMax,
+		backoffBase: backoff.DefaultBase,
+		backoffMax:  backoff.DefaultMax,
 		serveArgs:   serveArgs,
 		refresh:     refresh,
 	}
@@ -560,9 +560,9 @@ func runUpLoop(ctx context.Context, cfg upConfig, sp spawner, stderr io.Writer) 
 			say(stderr, "amq-remote up: max-restarts (%d) exceeded", cfg.maxRestarts)
 			return 1, fmt.Errorf("max-restarts exceeded")
 		}
-		// Backoff: keepalive's failure backoff step (exponential, capped).
+		// The shared failure backoff step (exponential, capped).
 		// The index (restart), not the budget, drives escalation.
-		delay := supervisor.BackoffStep(restart, cfg.backoffBase, cfg.backoffMax)
+		delay := backoff.Step(restart, cfg.backoffBase, cfg.backoffMax)
 		say(stderr, "amq-remote up: respawning in %s (attempt %d)", delay, restart)
 		select {
 		case <-ctx.Done():

@@ -1359,6 +1359,10 @@ validated saved conversation after an adapter-owned model-only declaration
 change. It never mints a fallback ID and never rewrites the saved conversation
 record. The replacement has fresh execution authority, nonces, ticket, and
 terminal holder; the saved conversation is evidence, not execution authority.
+`resume_policy` says how a normal launch starts the seat, so this explicit
+request resumes a seat that declares `resume` or `fresh` for this one
+replacement, and a seat that declares `disabled` refuses. The declaration keeps
+its value, and the next normal launch follows it.
 
 A model-only replacement with `--stop` can stop a live Pi seat through the
 same revision-11 bridge used by `launch close --stop`. The exact session

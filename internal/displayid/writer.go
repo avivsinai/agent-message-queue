@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path"
 	"path/filepath"
 	"sort"
@@ -70,13 +71,12 @@ func Allocate(base *fsq.DeliveryRoot, kind Kind, target Target) (alias string, e
 		return "", err
 	}
 	// Avoid creating lock state on a root that has not started numbering.
-	// The locked reread below closes the race with import reservation.
-	if _, err := readSidecar(base); err != nil {
-		if ErrorReason(err) != "not_initialized" {
-			return "", err
-		}
-		if _, statErr := base.Lstat(SidecarLockPath); statErr != nil {
-			return "", err
+	// The locked read below closes the race with import reservation. Only that
+	// read opens the sidecar: without the lock another writer can replace the
+	// file while it is opened.
+	if _, err := base.Lstat(SidecarPath); errors.Is(err, fs.ErrNotExist) {
+		if _, err := base.Lstat(SidecarLockPath); err != nil {
+			return "", errorf("unavailable", "not_initialized", "%s", SidecarPath)
 		}
 	}
 	err = withAliasLock(base, func() error {
@@ -184,7 +184,7 @@ func withAliasLock(base *fsq.DeliveryRoot, write func() error) error {
 // lock creation and again under the lock, so a concurrent first record either
 // blocks initialization or receives the first alias afterward.
 func StartNumbering(base *fsq.DeliveryRoot, hasRecords func() (bool, error)) (bool, error) {
-	data, err := readSidecar(base)
+	data, err := Read(base)
 	if err == nil {
 		if _, err := Decode(data); err != nil {
 			return false, err

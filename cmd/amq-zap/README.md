@@ -1073,16 +1073,22 @@ A slot records the queue root, workspace, private control directory, and
 pinned peer host. The host-local index is `~/.amq/zap/slots/ENV.json`; the
 full record is `C/slot.json`. The root, control, and workspace paths are
 canonicalized at registration. Adding an existing environment returns
-`SLOT_EXISTS`; loading a slot whose root identity changed returns
-`SLOT_MOVED`.
+`SLOT_EXISTS`, which names the queue that holds the name and the next step;
+loading a slot whose root identity changed returns `SLOT_MOVED`.
 
 Removal requires an open gate and no transaction in flight. It removes only
 the index and slot record. The queue root, gate binding, and completed
 transaction history remain. To register the queue again, run `slot add` with
 the same name, root, and control directory while the gate is open. The slot
-keeps its incarnation and its transfer epoch; the workspace can change. Each
-other combination is refused, and the refusal names the difference. Slot
-commands are supported on macOS and Linux.
+keeps its incarnation and its transfer epoch. The workspace can change. The
+peer can change unless the last completed transfer was with another host. A
+different name, root or control directory is refused, and the refusal names the
+difference. If the control directory is lost, `slot add` creates nothing: put
+the directory back from a copy made after the last transfer, then run it again.
+An older copy can hold an open gate for a queue that the peer owns now, and
+`slot add` cannot see that. A removed queue keeps its name. If another queue
+takes that name, remove the slot of that queue first. Slot commands are
+supported on macOS and Linux.
 
 ## Artifact
 

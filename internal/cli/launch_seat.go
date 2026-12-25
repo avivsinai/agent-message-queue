@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,6 +13,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
@@ -53,13 +54,15 @@ func runLaunchSeatReplace(args []string) error {
 	abandonFailed := fs.Bool("abandon-failed", false, "Settle a failed dead replacement for this handle; after its crash, a plain rerun resumes that Abandon journal")
 	model := fs.String("model", "", "Change this seat's declared --model value during replacement")
 	keepConversation := fs.Bool("keep-conversation", false, "Resume the saved conversation during replacement")
+	trustDigest := fs.String("trust-digest", "", "With --json, confirm trust only for the declaration with this digest; owner terminal only")
 	nonce := fs.String("if-generation", "", "Require this exact binding generation")
 	jsonOut := fs.Bool("json", false, "Emit amq/launch-seat/v1")
 	usage := usageWithFlags(fs,
-		"amq launch seat replace (--session NAME | --root PATH) --handle HANDLE [--model ID] [--keep-conversation] [--stop] [--wait DURATION] [--abandon-failed] [--dry-run] [--if-generation TOKEN] [--json]",
+		"amq launch seat replace (--session NAME | --root PATH) --handle HANDLE [--model ID] [--keep-conversation] [--stop] [--wait DURATION] [--abandon-failed] [--dry-run] [--trust-digest DIGEST] [--if-generation TOKEN] [--json]",
 		"Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation. With --model ID, replace the declared model. Add --keep-conversation to resume the saved conversation without touching surviving sibling seats. For an idle Pi seat on a retained tmux pane, --model ID --keep-conversation --stop performs a model-only live stop and replacement. Run from outside the target session.",
 		"Live seats are refused; exit the seat first. The only exception is the Pi model-only stop above. Other replacements, including one that creates a terminal tab, do not stop a live holder. --stop also retires a leftover wake on an already-exited seat.",
-		"Trust confirmation is scoped to the selected session: unchanged declarations keep other sessions trusted; after editing .amq/launch.json, each session of the project confirms the edited declaration once when it next launches or replaces a seat.")
+		"Trust confirmation is scoped to the selected session: unchanged declarations keep other sessions trusted; after editing .amq/launch.json, each session of the project confirms the edited declaration once when it next launches or replaces a seat.",
+		"With --json, a replacement that needs this confirmation refuses with trust_digest and trust_plan, the text the terminal shows before its question. After the owner reads trust_plan, --trust-digest DIGEST confirms that declaration. Any other declaration still refuses before a stop. An agent session cannot use --trust-digest.")
 
 	handled, err := parseFlags(fs, args, func() {})
 	if handled {
@@ -68,6 +71,13 @@ func runLaunchSeatReplace(args []string) error {
 	}
 	if err == nil && *keepConversation && *abandonFailed {
 		err = UsageError("--keep-conversation cannot be combined with --abandon-failed")
+	}
+	if err == nil && flagWasVisited(fs, "trust-digest") {
+		if !*jsonOut || *dry {
+			err = UsageError("--trust-digest requires --json and cannot be combined with --dry-run")
+		} else if !launch.ValidTrustDigest(*trustDigest) {
+			err = UsageError("--trust-digest must be sha256: and 64 lowercase hex digits")
+		}
 	}
 	if err == nil && fs.NArg() != 0 {
 		err = UsageError("launch seat replace takes no positional arguments")
@@ -116,7 +126,7 @@ func runLaunchSeatReplace(args []string) error {
 	emitJSON := *jsonOut || err != nil && !flagWasVisited(fs, "json") && (slices.Contains(args, "--json") || slices.Contains(args, "--json=true"))
 	if err == nil {
 		var res launch.SeatReplaceResult
-		res, err = executeLaunchSeatReplace(*session, *root, strings.TrimSpace(*handle), *nonce, flagWasVisited(fs, "model"), *model, *dry, *stop, *wait, *abandonFailed, *keepConversation, emitJSON)
+		res, err = executeLaunchSeatReplace(*session, *root, strings.TrimSpace(*handle), *nonce, flagWasVisited(fs, "model"), *model, *dry, *stop, *wait, *abandonFailed, *keepConversation, emitJSON, *trustDigest)
 		if err == nil {
 			result = res
 		}
@@ -161,16 +171,22 @@ func runLaunchSeatReplace(args []string) error {
 	return nil
 }
 
-func executeLaunchSeatReplace(session, explicitRoot, handle, generation string, modelSet bool, model string, dry, stop bool, wait time.Duration, abandonFailed, keepConversation, jsonMode bool) (launch.SeatReplaceResult, error) {
-	return executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation, modelSet, model, dry, stop, wait, abandonFailed, keepConversation, jsonMode, launch.ReplaceSeat)
+func executeLaunchSeatReplace(session, explicitRoot, handle, generation string, modelSet bool, model string, dry, stop bool, wait time.Duration, abandonFailed, keepConversation, jsonMode bool, trustDigest string) (launch.SeatReplaceResult, error) {
+	return executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation, modelSet, model, dry, stop, wait, abandonFailed, keepConversation, jsonMode, trustDigest, launch.ReplaceSeat)
 }
 
-func executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation string, modelSet bool, model string, dry, stop bool, wait time.Duration, abandonFailed, keepConversation, jsonMode bool, replace func(launch.SeatReplaceRequest) launch.SeatReplaceResult) (launch.SeatReplaceResult, error) {
+func executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation string, modelSet bool, model string, dry, stop bool, wait time.Duration, abandonFailed, keepConversation, jsonMode bool, trustDigest string, replace func(launch.SeatReplaceRequest) launch.SeatReplaceResult) (launch.SeatReplaceResult, error) {
 	pinned, err := openLaunchCloseSession(session, explicitRoot)
 	if err != nil {
 		return launch.SeatReplaceResult{}, err
 	}
 	defer func() { _ = pinned.Close() }()
+	// Trust is the owner's decision, so the owner check precedes every other step.
+	if trustDigest != "" {
+		if err := ownerproof.GuardWrite(pinned.Base(), thread.HumanHandle); err != nil {
+			return launch.SeatReplaceResult{}, err
+		}
+	}
 	var admission *zapgate.Handle
 	if !dry {
 		admission, err = admitZapGate(pinned.Base())
@@ -306,18 +322,11 @@ func executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation stri
 	if !dry && !jsonMode && launchIsTerminal() {
 		reader := launchInput()
 		req.ConfirmTrust = func(plan launch.Plan, digest string) (bool, error) {
-			authority, err := launch.PlanAuthorityLines(plan)
+			text, err := launch.SeatReplaceTrustText(req, plan, digest)
 			if err != nil {
 				return false, err
 			}
-			if wErr := printAuthorityBlock(authority); wErr != nil {
-				return false, wErr
-			}
-			data, mErr := json.MarshalIndent(plan, "", "  ")
-			if mErr != nil {
-				return false, mErr
-			}
-			if wErr := writeStdout("Launch plan (%s):\n%s\n", digest, data); wErr != nil {
+			if wErr := writeStdout("%s", text); wErr != nil {
 				return false, wErr
 			}
 			admission.Release()
@@ -328,6 +337,9 @@ func executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation stri
 			admission, err = admitZapGate(pinned.Base())
 			return ok, err
 		}
+	}
+	if trustDigest != "" {
+		req.ConfirmTrust = func(_ launch.Plan, digest string) (bool, error) { return digest == trustDigest, nil }
 	}
 	return replace(req), nil
 }

@@ -55,7 +55,7 @@ func doctor(args []string, probe ...*jsonProbe) (any, int, error) {
 	if err != nil {
 		return nil, protocol.ExitUsage, err
 	}
-	report := map[string]any{"root": c.root, "state_dir": stateDir, "socket": ipc.SocketPath(stateDir)}
+	report := map[string]any{"root": c.root, "state_dir": stateDir, "socket": manifest.EndpointSocketPath(stateDir)}
 	// failing names each broken link between the owner and a session:
 	// hooks, machine agent, channel, mailbox, stale harness, AMQ route,
 	// endpoint, registration, body key, tag expiry, relay auth, DM surface,

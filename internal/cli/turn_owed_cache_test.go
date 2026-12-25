@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,7 +13,10 @@ import (
 func TestTurnOwedCacheRereadsAChangedMessage(t *testing.T) {
 	root := setupReceiptsTestRoot(t)
 	now := time.Now().UTC()
-	id := "2026-12-10T12-00-00.000Z_pid1_abcdef"
+	id, err := format.NewMessageID(now.Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(root, "agents", "alice", "inbox", "cur", id+".md")
 	write := func(subject string) {
 		t.Helper()
@@ -91,7 +93,10 @@ func TestTurnOwedCacheRereadsAChangedMessage(t *testing.T) {
 func TestTurnOwedCacheSkipsUnchangedWriteAndPreservesContextError(t *testing.T) {
 	root := setupReceiptsTestRoot(t)
 	now := time.Now().UTC()
-	id := "2026-12-10T12-00-00.000Z_pid1_abcdef"
+	id, err := format.NewMessageID(now.Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(root, "agents", "alice", "inbox", "cur", id+".md")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
@@ -141,8 +146,11 @@ func TestTurnOwedCacheSeparatesSeatState(t *testing.T) {
 	root := setupReceiptsTestRoot(t)
 	now := time.Now().UTC()
 	delivery := openDeliveryRootForCLITest(t, root)
-	for index, handle := range []string{"alice", "bob"} {
-		id := fmt.Sprintf("2026-12-10T12-00-0%d.000Z_pid1_abcdef", index)
+	for _, handle := range []string{"alice", "bob"} {
+		id, err := format.NewMessageID(now.Add(-time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
 		data, err := (format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id, From: "bob", To: []string{handle}, Thread: "p2p/alice__bob", Subject: handle, Created: now.Add(-time.Hour).Format(time.RFC3339Nano), Kind: format.KindQuestion}, Body: "work"}).Marshal()
 		if err != nil {
 			t.Fatal(err)

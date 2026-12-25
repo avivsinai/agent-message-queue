@@ -247,6 +247,37 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 			}(),
 		},
 		{
+			// Measured on a real board (agent-message-queue-z88z): Claude Code
+			// writes one response as several lines, so its row moves to the
+			// newest line. Each such move cost a full merge.
+			name: "last row moves to a newer line of its response",
+			initial: func() []edge.HistoryRecord {
+				a := mergeRecord("/work/a.jsonl", "claude", "s1", "claude-sonnet-4-6", 1, at, 20)
+				a.Rows = append(a.Rows, row(7, at+1, 10, 30))
+				return []edge.HistoryRecord{a, mergeRecord("/work/b.jsonl", "claude", "s2", "claude-sonnet-4-6", 2, at, 30)}
+			}(),
+			steps: []step{
+				{name: "response grows", fast: true, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+					a := records["/work/a.jsonl"]
+					a.Rows[1] = row(7, at+2, 11, 45)
+					save(*a)
+				}},
+				{name: "response grows and a subagent repeats it", fast: true, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+					a := records["/work/a.jsonl"]
+					a.Rows[1] = row(7, at+3, 12, 50)
+					a.Rows = append(a.Rows, row(8, at+4, 13, 5))
+					sub := mergeRecord("/work/s1-sub.jsonl", "claude", "s1", "claude-sonnet-4-6", 7, at+1, 30)
+					sub.Rows[0].Line = 1
+					save(*a, sub)
+				}},
+				{name: "an older row leaves the record", fast: false, change: func(save func(...edge.HistoryRecord), records map[string]*edge.HistoryRecord) {
+					a := records["/work/a.jsonl"]
+					a.Rows = []edge.HistoryRow{a.Rows[1], row(8, at+5, 14, 6)}
+					save(*a)
+				}},
+			},
+		},
+		{
 			// Review finding (NO-GO blocker 1): a subagent record carries its
 			// parent's session, so a new record must recompute that session.
 			name: "new record in an existing session",
@@ -643,5 +674,31 @@ func TestHistoryIncrementalMatchesFullView(t *testing.T) {
 				previous = got
 			}
 		})
+	}
+}
+
+// A false repeat among the new rows of one pass costs a full merge. A profiled
+// watch at the filter's size limit had 3 among 167 rows
+// (agent-message-queue-2677.6). The filter must also keep that rate at four
+// times those rows (agent-message-queue-z88z).
+func TestHistoryRetainedFilterRarelyReportsFalseRepeats(t *testing.T) {
+	const fresh = 20_000
+	for _, rows := range []uint64{1_700_000, 7_000_000} {
+		seen := newHistoryBloom(historyRetainedBloomBits(int(rows)), historyRetainedBloomProbes)
+		for i := range rows {
+			seen.add(splitmix64(i))
+		}
+		repeats := 0
+		for i := range uint64(fresh) {
+			if !seen.has(splitmix64(i)) {
+				t.Fatalf("filter for %d rows lost row %d", rows, i)
+			}
+			if seen.has(splitmix64(rows + i)) {
+				repeats++
+			}
+		}
+		if repeats > 10 {
+			t.Errorf("filter for %d rows: false repeats = %d of %d new rows, want at most 10", rows, repeats, fresh)
+		}
 	}
 }

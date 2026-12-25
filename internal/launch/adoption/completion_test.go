@@ -10,7 +10,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
-	"github.com/avivsinai/agent-message-queue/internal/remote/mirror"
+	"github.com/avivsinai/agent-message-queue/internal/remote/sessionlog"
 )
 
 // A metadata fold must not commit a proof after the source changes at EOF.
@@ -39,14 +39,14 @@ func TestMetadataProofRefusesFileChangedBeforeEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	folded := false
-	err = foldMetadataTail(context.Background(), path, before, func(state mirror.State, raw string) (mirror.State, error) {
+	err = foldMetadataTail(context.Background(), path, before, func(state sessionlog.State, raw string) (sessionlog.State, error) {
 		folded = true
 		if strings.Contains(raw, "open") {
-			state.Open = &mirror.Turn{ID: "fixture"}
+			state.Open = &sessionlog.Turn{ID: "fixture"}
 		}
 		if strings.Contains(raw, "done") {
 			state.Open = nil
-			state.Last = &mirror.Turn{ID: "fixture", End: mirror.EndDone}
+			state.Last = &sessionlog.Turn{ID: "fixture", End: sessionlog.EndDone}
 		}
 		return state, nil
 	})
@@ -61,8 +61,8 @@ func TestMetadataProofRefusesCompletionWithoutOpenedTurn(t *testing.T) {
 	if err := os.WriteFile(path, []byte("{\"type\":\"done\"}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := foldMetadataTail(context.Background(), path, "", func(state mirror.State, raw string) (mirror.State, error) {
-		state.Last = &mirror.Turn{ID: "fixture", End: mirror.EndDone}
+	err := foldMetadataTail(context.Background(), path, "", func(state sessionlog.State, raw string) (sessionlog.State, error) {
+		state.Last = &sessionlog.Turn{ID: "fixture", End: sessionlog.EndDone}
 		return state, nil
 	})
 	requireClaudeRefusal(t, err, launch.NativeAdoptionSourceIncomplete)
@@ -74,13 +74,13 @@ func TestMetadataProofRefusesFileChangedAtEOF(t *testing.T) {
 		t.Fatal(err)
 	}
 	mutated := false
-	err := foldMetadataTail(context.Background(), path, "", func(state mirror.State, raw string) (mirror.State, error) {
+	err := foldMetadataTail(context.Background(), path, "", func(state sessionlog.State, raw string) (sessionlog.State, error) {
 		if strings.Contains(raw, "open") {
-			state.Open = &mirror.Turn{ID: "fixture"}
+			state.Open = &sessionlog.Turn{ID: "fixture"}
 		}
 		if strings.Contains(raw, "done") {
 			state.Open = nil
-			state.Last = &mirror.Turn{ID: "fixture", End: mirror.EndDone}
+			state.Last = &sessionlog.Turn{ID: "fixture", End: sessionlog.EndDone}
 			if !mutated {
 				mutated = true
 				file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)

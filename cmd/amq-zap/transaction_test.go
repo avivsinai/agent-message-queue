@@ -66,6 +66,15 @@ func TestZapSlotLifecycle(t *testing.T) {
 	if listed := list(); listed == nil || len(listed) != 0 {
 		t.Fatalf("empty slot list = %#v, want non-nil empty slice", listed)
 	}
+	// Regression from the review of agent-message-queue-xn04: slot add made an
+	// empty folder in the place of a lost control folder.
+	mustOK(t, os.RemoveAll(filepath.Join(dir, "control")))
+	if code := run(args); code == 0 {
+		t.Fatal("slot add accepted a lost control folder")
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "control")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("slot add created the lost control folder: %v", err)
+	}
 }
 
 func TestZapSlotInterruptedPublicationRetriesThroughCLI(t *testing.T) {
@@ -121,14 +130,17 @@ func TestZapSlotInterruptedPublicationRetriesThroughCLI(t *testing.T) {
 
 func TestRecoverActivatesGrantedDestination(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	dir := t.TempDir()
-	root, control := filepath.Join(dir, "queue"), filepath.Join(dir, "control")
-	incarnation := strings.Repeat("c", 32)
-	mustOK(t, fsq.EnsureRootDirs(root))
-	mustOK(t, zapgate.SlotAdd(root, control, "demo-recover", incarnation))
-	slotIdentity, err := fsq.StableTreeIdentity(root)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
 	mustOK(t, err)
-	mustOK(t, zapslot.Add(zapslot.Slot{Version: 1, Env: "demo-recover", Root: root, RootIdentity: slotIdentity, Workspace: dir, Control: control, PeerHostID: "peer", Incarnation: incarnation, Created: time.Now().UTC()}))
+	local := strings.Repeat("a", 32)
+	root, control := filepath.Join(dir, "queue"), filepath.Join(dir, "control")
+	mustOK(t, fsq.EnsureRootDirs(root))
+	mustOK(t, zapgate.SlotAdd(root, control, "demo-recover", local))
+	token, err := fsq.StableTreeIdentity(root)
+	mustOK(t, err)
+	s := zapslot.Slot{Version: 1, Env: "demo-recover", Root: root, RootIdentity: token, Workspace: dir, Control: control,
+		PeerHostID: "peer", Incarnation: local, Created: time.Now().UTC()}
+	mustOK(t, zapslot.Add(s))
 	tx := strings.Repeat("1", 32)
 	kept := filepath.Join(root, "agents", "a", "inbox", "new")
 	mustOK(t, os.MkdirAll(kept, 0700))
@@ -145,7 +157,7 @@ func TestRecoverActivatesGrantedDestination(t *testing.T) {
 	mustOK(t, err)
 	mustOK(t, os.MkdirAll(filepath.Join(control, "plans"), 0700))
 	mustOK(t, os.WriteFile(filepath.Join(control, "plans", tx+".json"), raw, 0600))
-	begin := zaptx.Begin{Env: "demo-recover", Role: zaptx.Destination, SrcSlot: "remote", DstSlot: incarnation, Peer: "peer", Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: strings.Repeat("2", 32)}
+	begin := zaptx.Begin{Env: "demo-recover", Role: zaptx.Destination, SrcSlot: "remote", DstSlot: local, Peer: "peer", Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: strings.Repeat("2", 32)}
 	hello := zaptx.Hello{Proto: 1, Tx: tx, Env: begin.Env, Role: zaptx.Source, SrcSlot: begin.SrcSlot, DstSlot: begin.DstSlot, Epoch: 1, Predecessor: begin.Predecessor, Nonce: begin.Nonce}
 	mustOK(t, zaptx.Start(root, begin.Peer, hello, func(*fsq.DeliveryRoot) (zaptx.Slot, zaptx.History, error) {
 		return zaptx.Slot{Env: begin.Env, Local: begin.DstSlot, Remote: begin.SrcSlot, Role: zaptx.Destination, Peer: begin.Peer}, zaptx.History{GrantHash: begin.Predecessor}, nil
@@ -172,6 +184,12 @@ func TestRecoverActivatesGrantedDestination(t *testing.T) {
 	mustOK(t, err)
 	if view.Phase != "active" || gate.State != zapgate.StateOpen {
 		t.Fatalf("recover: phase=%s gate=%s output=%s", view.Phase, gate.State, printed)
+	}
+	// Regression from the review of agent-message-queue-xn04: the refusal told
+	// the user to remove the slot and add it with a peer that slot add refuses.
+	s.PeerHostID = "elsewhere"
+	if err := zapslot.Add(s); !errors.Is(err, zapslot.ErrExists) || !strings.Contains(err.Error(), "the peer stays peer") || strings.Contains(err.Error(), "elsewhere") {
+		t.Fatalf("add with another peer after a transfer: %v", err)
 	}
 }
 

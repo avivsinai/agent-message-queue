@@ -440,12 +440,14 @@ func TestOfflineRefusals(t *testing.T) {
 // Regression: agent-message-queue-xn04. An apostrophe in the path was escaped
 // twice, so the printed command failed, and the paused queue refused it anyway.
 func TestOfflineRefusalPrintsUsableCommands(t *testing.T) {
-	base := filepath.Join(t.TempDir(), "it's mine")
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	mustOK(t, err)
+	base := filepath.Join(dir, "it's mine")
 	mustOK(t, fsq.EnsureRootDirs(base))
 	put(t, base+"/agents/alice/.wake.lock", []byte("x"))
 	mustOK(t, zapgate.SlotAdd(base, filepath.Join(t.TempDir(), "control"), "demo", "local"))
 	mustOK(t, zapgate.Pause(base))
-	_, err := offline("export", base, t.TempDir()+"/out", "")
+	_, err = offline("export", base, t.TempDir()+"/out", "")
 	resume := "first run amq-zap resume --root " + hookfile.ShellQuote(base) + ";"
 	doctor := "run amq doctor --root " + hookfile.ShellQuote(base) + " --fix-wake-locks"
 	if err == nil || !strings.Contains(err.Error(), resume) || !strings.Contains(err.Error(), doctor) {

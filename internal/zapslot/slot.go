@@ -50,11 +50,32 @@ type indexEntry struct {
 }
 
 func validate(s Slot) error {
-	for _, path := range []string{s.Root, s.Workspace, s.Control} {
-		resolved, err := filepath.EvalSymlinks(path)
-		if err != nil || resolved != path {
-			return errors.New("SLOT_INVALID: root, workspace and control must be existing canonical paths")
-		}
+	if err := requireCanonical("control folder", s.Control); err != nil {
+		return err
+	}
+	return validateNew(s)
+}
+
+func requireCanonical(name, path string) error {
+	resolved, err := filepath.EvalSymlinks(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return fmt.Errorf("SLOT_INVALID: the %s %s is missing", name, hookfile.ShellQuote(path))
+	case err != nil:
+		return fmt.Errorf("SLOT_INVALID: the %s cannot be read: %w", name, err)
+	case resolved != path:
+		return fmt.Errorf("SLOT_INVALID: the %s %s is not a canonical path", name, hookfile.ShellQuote(path))
+	}
+	return nil
+}
+
+// validateNew accepts a control folder that does not exist yet.
+func validateNew(s Slot) error {
+	if err := requireCanonical("queue folder", s.Root); err != nil {
+		return err
+	}
+	if err := requireCanonical("workspace", s.Workspace); err != nil {
+		return err
 	}
 	if s.Version != 1 || fsq.ValidateHandle(s.Env) != nil || !filepath.IsAbs(s.Root) ||
 		s.RootIdentity == "" || !filepath.IsAbs(s.Workspace) || !filepath.IsAbs(s.Control) ||
@@ -138,8 +159,11 @@ func loadControl(control string) (Slot, error) {
 		return Slot{}, err
 	}
 	var s Slot
-	if err := decode(raw, &s); err != nil || validate(s) != nil {
+	if err := decode(raw, &s); err != nil {
 		return Slot{}, errors.New("SLOT_INVALID: malformed slot record")
+	}
+	if err := validate(s); err != nil {
+		return Slot{}, err
 	}
 	return s, nil
 }
@@ -190,16 +214,39 @@ func publishIndex(env, control string, retired bool) error {
 	return writeIndex(env, entry)
 }
 
+// resolveControl returns the canonical path of a control folder that can be
+// missing. It resolves the links of the part that exists and creates nothing.
+func resolveControl(path string) (string, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	parent := filepath.Dir(path)
+	if !errors.Is(err, os.ErrNotExist) || parent == path {
+		return resolved, err
+	}
+	parent, err = resolveControl(parent)
+	return filepath.Join(parent, filepath.Base(path)), err
+}
+
 // Add writes the slot before the binding commit and its index afterward,
 // under the environment and gate control locks. A queue that is already bound
-// keeps its durable identity, not the fresh CLI-generated incarnation.
+// keeps its durable identity, not the fresh CLI-generated incarnation. Add
+// creates a missing control folder only for a queue without a binding, so a
+// refusal does not leave an empty folder in the place of a lost one.
 func Add(s Slot) error {
-	if err := validate(s); err != nil {
+	control, err := resolveControl(s.Control)
+	if err != nil {
+		return err
+	}
+	s.Control = control
+	if err := validateNew(s); err != nil {
 		return err
 	}
 	return Lock(s.Env, func() error {
-		if _, err := readIndex(s.Env); err == nil {
-			return ErrExists
+		if entry, err := readIndex(s.Env); err == nil {
+			return nameTaken(s, entry)
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -218,14 +265,123 @@ func Add(s Slot) error {
 			Prepare: prepare,
 			Publish: func(zapgate.Marker) error { return publishIndex(s.Env, s.Control, false) },
 		})
+		if errors.Is(err, zapgate.ErrNotFamilyBase) {
+			base, baseErr := zapgate.FamilyBase(s.Root)
+			if baseErr != nil {
+				return err
+			}
+			s.Root = base
+			return fmt.Errorf("%w; run %s", err, addCommand(s))
+		}
 		if errors.Is(err, zapgate.ErrControlBound) {
-			return fmt.Errorf("%w: control folder %s belongs to another queue; choose a new folder for --control", err, hookfile.ShellQuote(s.Control))
+			return fmt.Errorf("%w: control folder %s already has a gate that this queue is not bound to; choose a new folder for --control", err, hookfile.ShellQuote(s.Control))
 		}
 		if !errors.Is(err, zapgate.ErrAlreadyBound) {
 			return err
 		}
 		return resumeRegistration(s, err)
 	})
+}
+
+// nameTaken refuses a name that the index holds. A queue with a binding keeps
+// the name of that binding, so another name is a step only without a binding.
+func nameTaken(s Slot, entry indexEntry) error {
+	base, err := zapgate.FamilyBase(s.Root)
+	if err != nil {
+		return err
+	}
+	marker, bound, err := zapgate.LoadMarker(base)
+	if err == nil && bound {
+		err = zapgate.VerifyBinding(base, marker)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrExists, err)
+	}
+	if bound {
+		return fmt.Errorf("%w: the queue %s has the name %s; %s", ErrExists, hookfile.ShellQuote(base), marker.Env, boundStep(s, marker))
+	}
+	if entry.Retired {
+		return fmt.Errorf("%w: a fork retired the name %s; choose another NAME", ErrExists, s.Env)
+	}
+	_, owner, free := nameHolder(s.Env, entry)
+	return fmt.Errorf("%w: the name %s belongs to %s; choose another NAME, or to free this one, %s", ErrExists, s.Env, owner, free)
+}
+
+// nameHolder describes the slot that holds env and the step that frees the
+// name. The slot is empty when its records cannot be loaded.
+func nameHolder(env string, entry indexEntry) (held Slot, owner, free string) {
+	free = "run amq-zap slot remove " + env
+	held, err := Load(env)
+	if err != nil {
+		return Slot{}, fmt.Sprintf("the control folder %s, whose slot cannot be loaded (%v)", hookfile.ShellQuote(entry.Control), err),
+			"put the files of that slot back, then " + free
+	}
+	root := hookfile.ShellQuote(held.Root)
+	if g, _, err := zapgate.Status(held.Root); err == nil && g.State != zapgate.StateOpen {
+		free = "open that queue (amq-zap status --root " + root + " shows its state), then " + free
+	}
+	return held, "the queue " + root, free
+}
+
+// boundStep names the step for a queue that has a binding. The binding stays
+// after Remove, so only its name and its control folder register the queue. A
+// completed transfer fixes the peer in the same way.
+func boundStep(s Slot, m zapgate.Marker) string {
+	s.Root, s.Env, s.Control = m.RootPath, m.Env, m.Control
+	if g, current, err := zapgate.Status(m.RootPath); err == nil {
+		history, err := zaptx.Observe(current, g)
+		if err == nil && history.LastPeer != "" && history.LastPeer != s.PeerHostID {
+			s.PeerHostID = history.LastPeer
+			return fmt.Sprintf("the peer stays %s, because the queue moved with that host; %s", s.PeerHostID, boundStep(s, m))
+		}
+	}
+	control, add := hookfile.ShellQuote(m.Control), "run "+addCommand(s)
+	if _, err := os.Lstat(filepath.Join(m.Control, zapgate.GateName)); errors.Is(err, os.ErrNotExist) {
+		state := "is missing"
+		if _, err := os.Lstat(m.Control); err == nil {
+			state = "has no gate file"
+		}
+		return fmt.Sprintf("the control folder %s %s; put it back from a copy made after the last transfer, then %s", control, state, add)
+	}
+	if other, ok := otherGate(m); ok {
+		free := ""
+		if entry, err := readIndex(other); err == nil && entry.Control == m.Control {
+			_, _, free = nameHolder(other, entry)
+			free += ", "
+		}
+		return fmt.Sprintf("the control folder %s now holds the gate of another queue with the name %s, and only one of the two can be registered; to register this queue, %smove that folder away and keep it, put the folder of this queue back from a copy made after the last transfer, then %s",
+			control, other, free, add)
+	}
+	entry, err := readIndex(m.Env)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return add
+	case err != nil:
+		return fmt.Sprintf("the registration of that name cannot be read: %v", err)
+	case entry.Retired:
+		return "a fork of another queue retired that name, so this queue cannot be registered again on this host"
+	}
+	held, owner, free := nameHolder(m.Env, entry)
+	switch {
+	case held.Root == "" && entry.Control == m.Control:
+		return fmt.Sprintf("it is registered with %s; put back what is missing, then run slot add again", owner)
+	case held.Root != m.RootPath:
+		return fmt.Sprintf("that name now belongs to %s; to free it, %s; then %s", owner, free, add)
+	case held.Workspace == s.Workspace && held.PeerHostID == s.PeerHostID:
+		return fmt.Sprintf("it is registered with the control folder %s; nothing to do", control)
+	}
+	return fmt.Sprintf("it is registered with the workspace %s and the peer %s; to change them, %s, then %s", hookfile.ShellQuote(held.Workspace), held.PeerHostID, free, add)
+}
+
+// otherGate returns the name in a gate that took the place of the gate of m.
+// A slot record of m means that an interrupted recovery changed the gate.
+func otherGate(m zapgate.Marker) (string, bool) {
+	g, err := zapgate.ReadGate(m.Control)
+	if err != nil || g.Env == m.Env && g.Incarnation == m.Incarnation {
+		return "", false
+	}
+	stored, err := loadControl(m.Control)
+	return g.Env, err != nil || stored.Root != m.RootPath
 }
 
 // resumeRegistration registers a queue that keeps its binding: after an
@@ -239,13 +395,18 @@ func resumeRegistration(s Slot, bound error) error {
 	}
 	_, marker, err := zapgate.Status(s.Root)
 	if err != nil {
+		if m, present, markerErr := zapgate.LoadMarker(s.Root); markerErr == nil && present {
+			if _, other := otherGate(m); other || errors.Is(err, os.ErrNotExist) {
+				return refuse("%s", boundStep(s, m))
+			}
+		}
 		return err
 	}
-	if marker.Control != s.Control {
-		return refuse("the queue belongs to the control folder %s; run slot add with --control %[2]s", hookfile.ShellQuote(marker.Control))
-	}
 	if marker.Env != s.Env {
-		return refuse("the queue has the name %s, not %s; run slot add with the name %[2]s", marker.Env, s.Env)
+		return refuse("the queue has the name %s, not %s; %s", marker.Env, s.Env, boundStep(s, marker))
+	}
+	if marker.Control != s.Control {
+		return refuse("the queue belongs to the control folder %s; %s", hookfile.ShellQuote(marker.Control), boundStep(s, marker))
 	}
 	return lock.WithExclusiveFileLock(filepath.Join(s.Control, zapgate.ControlLockName), func() error {
 		g, current, err := zapgate.Status(s.Root)
@@ -260,16 +421,20 @@ func resumeRegistration(s Slot, bound error) error {
 		switch {
 		case errors.Is(err, os.ErrNotExist):
 			if g.State != zapgate.StateOpen {
-				return refuse("the queue is not open (%s, %s); run amq-zap resume --root %s, then run slot add again", g.State, g.Reason, hookfile.ShellQuote(s.Root))
+				return refuse("the queue is not open (%s, %s); %s", g.State, g.Reason, reopenStep(marker, g))
 			}
 			history, err := zaptx.Observe(marker, g)
 			if err != nil {
 				return fmt.Errorf("SLOT_INVALID: the slot record is missing and a transaction is in flight or its journal is unreadable: %w", err)
 			}
 			if history.LastPeer != "" && history.LastPeer != s.PeerHostID {
-				return refuse("the queue moved with the host %s, not %s; run slot add with --peer %[2]s", history.LastPeer, s.PeerHostID)
+				registered := s
+				registered.PeerHostID = history.LastPeer
+				return refuse("the queue moved with the host %s, not %s; run %s", history.LastPeer, s.PeerHostID, addCommand(registered))
 			}
-			s.Incarnation = marker.Incarnation
+			// Recovery compares both identity tokens exactly, and a reboot can
+			// change the device number in the live token.
+			s.Incarnation, s.RootIdentity = marker.Incarnation, marker.RootToken
 			raw, err := json.Marshal(s)
 			if err != nil {
 				return err
@@ -280,12 +445,35 @@ func resumeRegistration(s Slot, bound error) error {
 		case err != nil || stored.Incarnation != marker.Incarnation || stored.Env != s.Env || stored.Root != s.Root || stored.Control != s.Control:
 			return refuse("the slot record %s does not match this queue; move it away, then run slot add again", hookfile.ShellQuote(record))
 		case stored.Workspace != s.Workspace:
-			return refuse("the interrupted registration has the workspace %s; run slot add with --workspace %[2]s", hookfile.ShellQuote(stored.Workspace))
+			return refuse("the interrupted registration has the workspace %s; run %s", hookfile.ShellQuote(stored.Workspace), addCommand(stored))
 		case stored.PeerHostID != s.PeerHostID:
-			return refuse("the interrupted registration has the peer %s; run slot add with --peer %[2]s", stored.PeerHostID)
+			return refuse("the interrupted registration has the peer %s; run %s", stored.PeerHostID, addCommand(stored))
 		}
 		return publishIndex(s.Env, s.Control, false)
 	})
+}
+
+// addCommand is the complete slot add command for s, as a shell reads it.
+func addCommand(s Slot) string {
+	return fmt.Sprintf("amq-zap slot add %s --root %s --workspace %s --control %s --peer %s", s.Env,
+		hookfile.ShellQuote(s.Root), hookfile.ShellQuote(s.Workspace), hookfile.ShellQuote(s.Control), s.PeerHostID)
+}
+
+// reopenStep names the step that lets slot add register a closed queue. Resume
+// opens only a manual pause without an offline stage. Each other closed gate
+// belongs to a transfer or a recovery. The commands that finish those need the
+// slot record, and slot add accepts a kept record while the gate is closed.
+func reopenStep(m zapgate.Marker, g zapgate.Gate) string {
+	root := hookfile.ShellQuote(m.RootPath)
+	resume := "run amq-zap resume --root " + root + ", then run slot add again"
+	stage, err := zapgate.ReadStage(m, g)
+	switch {
+	case err == nil && stage != nil:
+		return fmt.Sprintf("it holds an imported offline copy; to delete that copy, run amq-zap root discard --root %s --digest %s; then %s", root, stage.Digest, resume)
+	case err == nil && g.Reason == zapgate.ReasonManualPause:
+		return resume
+	}
+	return fmt.Sprintf("the slot record %s is missing, and slot add writes a new one only for an open queue; put the record back from a copy, then run slot add again; to see the state, run amq-zap status --root %s", hookfile.ShellQuote(filepath.Join(m.Control, SlotFilename)), root)
 }
 
 // Remove removes only the registry records. The root and gate history stay.
