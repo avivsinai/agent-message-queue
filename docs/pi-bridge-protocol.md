@@ -71,9 +71,11 @@ record that is absent or not live is taken at the next heartbeat; a clean
 exit writes `live: false`. A `live: true` record is taken only after two of
 these heartbeats, at least a heartbeat apart, saw it older than
 `OWNER_STALE_MS` and unchanged, so an owner that resumes from sleep refreshes
-it first. A stalled owner keeps the mailbox until then. Only the owner writes
-liveness, including `live: false` on shutdown. Only the owner opens the wake
-dialog marker or a Buzz dialog for the mailbox. A pi always closes a marker
+it first. A stalled owner keeps the mailbox until then. A record that an
+earlier image of the same process wrote has no owner left: it is taken at the
+next heartbeat, without a notice (see [Restart in place](#restart-in-place)).
+Only the owner writes liveness, including `live: false` on shutdown. Only the
+owner opens the wake dialog marker or a Buzz dialog for the mailbox. A pi always closes a marker
 or dialog it opened itself, at prompt end and at every session boundary,
 even after it stopped serving, so it never holds the owner's doorbell; only
 the owner closes a marker it did not open.
@@ -240,6 +242,9 @@ run.
   `<first 8 characters of the session generation>-r<n>`, and every record
   from then until the run's `settled` record, inclusive, carries it as `run`.
   `agent_start` inside an open run opens nothing.
+- A bridge that takes the mailbox during a run opens that run at once, with its
+  own generation in the id. The records before the takeover, such as the run's
+  first `user` record, are missing.
 - `run_start` is written when the run opens.
 - `settled` is written at `agent_settled`. Its `status` is `aborted` when the
   event reports an abort, else the outcome of the run's last
@@ -295,7 +300,8 @@ is fresh, parses, carries this protocol, and has `live: true` and `pid > 0`. `se
 current generation; the adapter addresses first-contact requests to it. Only the
 owner (see [Ownership](#ownership)) writes the record; the adapter's 5-second
 staleness says whether the bridge is reachable now, not who owns the mailbox. On shutdown it writes
-`live: false`, so the adapter sees the bridge offline at once.
+`live: false`, so the adapter sees the bridge offline at once; only a
+[restart in place](#restart-in-place) leaves the record live.
 `surface` is the pi run mode (`tui`, `rpc`, `json`, or `print`).
 `bridge_revision` is the extension's implementation revision. An extension
 may also publish `upgrade`, its own remedy for an owner whose bridge is too
@@ -332,9 +338,12 @@ content.
 
 A revision 9 bridge can also publish `process_start`, the opaque native
 start token of its pid. It runs `amq coop parent-start --json` once, without
-waiting, when the extension loads, and stops the command after one second. A
-record written before the command finishes, or after it fails, omits the field, and the wake then checks only
-whether the pid is running. The heartbeat's pid, token when
+waiting, when the extension loads. The bridge stops a command that still
+runs after one minute, or when pi exits normally. A signal that ends pi in its first
+moments, or `SIGKILL` at any time, can leave the command running.
+A record written before the command finishes, or after it fails, omits the field,
+and the wake then checks only whether the pid is running. The bridge writes the
+record again as soon as the command ends. The heartbeat's pid, token when
 present, and generation identify one process. Another generation's ask
 supplies no identity for that heartbeat.
 
@@ -664,11 +673,12 @@ fixed doorbell line once as the operator signal.
   `amq doctor --ops` expose generation-bound `doorbell_delivery` evidence
   separately from uncertain holds: `queued` (`queued behind current turn`)
   only with direct queue evidence (`queued_doorbell` in `bridge.liveness`,
-  published only after a busy `sendMessage` enqueue succeeds and carrying
-  `enqueued_at`; a freshly reaffirmed `queued_doorbell` also keeps the queued
-  attempt alive across long turns past the 10-minute unconfirmed-claim ask
-  hold), `claimed` (`claimed, start unobserved`, dated by `oldest_unread`)
-  for weaker unconfirmed claims without matching `queued_doorbell` (including
+  published only after a busy `sendMessage` enqueue succeeds, or when a model
+  message starts before the claimed doorbell; `enqueued_at` is the time of that
+  enqueue, or in the second case the time of the claim; a freshly reaffirmed
+  `queued_doorbell` also keeps the queued attempt alive across long turns past
+  the 10-minute unconfirmed-claim ask hold), `claimed` (`claimed, start
+  unobserved`, dated by `oldest_unread`) for weaker unconfirmed claims without matching `queued_doorbell` (including
   idle submissions before `message_start` and older bridges), and
   `turn_running` (`doorbell turn running`) while a matching
   `doorbell/<attempt>.turn.json` attestation is running. Its age comes from the acceptance time (`started`)
@@ -825,11 +835,12 @@ A request says that its messages are urgent. At each such step, while pi holds
 a queued doorbell, the bridge takes the message IDs of all valid requests of its
 generation. It removes the IDs that a line which started already announced, and
 the IDs that this seat drained (a `drained` receipt exists). If at least one ID
-is left, it sends one line, because the drain that answers a line reads all
-unread mail. The line carries the cohort of the request that names the most of
-these IDs, and its start announces all of them. While no doorbell is queued
-there is no line: a run that the doorbell started already has its instruction to
-drain, and after Esc or `/compact` the wake first asks for a new doorbell.
+is left, it sends one line for all of them: the drain that answers a line takes
+urgent mail first, at most 20 messages, and reports what is left. The line
+carries the cohort of the request that names the most of these IDs, and its
+start announces all of them. While no doorbell is queued there is no line: a run
+that the doorbell started already has its instruction to drain, and after Esc or
+`/compact` the wake first asks for a new doorbell.
 
 When a person's steering message is queued first, pi can start the line one step
 later. Until it starts, the bridge sends no other line; when a tool drains the
@@ -1089,6 +1100,57 @@ terminal outcome: until it does, the request stays in flight and the
 extension refuses every other request `busy`. `session_shutdown` closes it as
 described above.
 
+A host that calls `registerAmqBridge` after pi's load phase must call the
+bridge's handlers itself for every event that pi does not send to them. pi takes
+the handler list of an event when it sends that event, so a handler that is
+registered while pi sends `session_start` does not get it. When a chat closes and
+the bridge gets no `session_shutdown`, the bridge stops at its next poll and
+writes `live: false`.
+
+## Restart in place
+
+A host application can replace the pi process image (`execve`) and open the same
+chat again. The pid, the start time, and the terminal stay, so the wake, its
+lock, and its owner proof stay valid.
+
+Before the `execve`, the host calls the bridge's `session_shutdown` handlers
+with the reason `restart` and waits for them. pi itself has no such reason. The
+bridge then stops its timers, does not read the pi context again, and leaves its
+liveness record with `live: true`. The record gets old while its process still
+runs, so the wake holds the mail and types nothing. With every other reason,
+`quit` included, the bridge writes `live: false`.
+
+The bridge of the new image takes the mailbox without a notice when the record
+has its own `pid`, its own `process_start`, and an `at` before the start of the
+new image. It does so at its first heartbeat after it has read its own
+`process_start`; work that blocks pi while it opens the chat delays the heartbeat
+but does not stop the read. This also works after an `execve` without a shutdown.
+When one side has no `process_start`, because `amq coop parent-start` failed or
+had not finished before the `execve`, or when another process has the same pid,
+the record counts as another live bridge's until it is older than
+`OWNER_STALE_MS`.
+
+When the new image quits before that heartbeat, the bridge writes `live: false`
+for the record of its own earlier image. When it quits even before it has read
+its `process_start`, it cannot know the record, and the record stays live.
+
+The host must obey these rules:
+
+- Restart only while pi is idle and no `amq drain` runs. A drain that the
+  restart stops can take mail that the chat never shows.
+- Start the new image with the same arguments and one session file, the file of
+  the open chat.
+- Keep the environment and the terminal unchanged, with `amq` on the `PATH`.
+- Restart only after `bridge.liveness` has `process_start`. An earlier restart
+  can get the notice and the wait of `OWNER_STALE_MS`.
+- Load the bridge in the new image. Without it, the wake holds the mail while
+  the process runs.
+- After the reason `restart`, replace the image or end the process. When the
+  process ends, the wake ends with it. The record then stays live, as after a
+  crash: a new pi on the mailbox shows the notice about another live bridge and
+  gets its mail through the typed doorbell until the record is older than
+  `OWNER_STALE_MS`.
+
 ## Capabilities
 
 v1 supports inspect and submit with `deliver_as: followUp` only, exact
@@ -1118,9 +1180,8 @@ request and an advisory-only record under
 `extensions/pi-bridge/gate-dialogs/<prompt_id>.json` scoped to the live bridge
 process, generation, root, and handle. The bridge writes this record only
 after the `process_start` read (see [`bridge.liveness`](#bridgeliveness))
-finishes, so the record can appear up to one second after the dialog opens,
-and it omits
-`process_start` when the read failed. `doctor --ops` reads this record only
+finishes, so a dialog that opens in the first moments of pi can get its record
+later, and the record omits `process_start` when the read failed. `doctor --ops` reads this record only
 when the live bridge process and generation match, and it never touches
 `.wake.dialog` or holds wake delivery.
 
