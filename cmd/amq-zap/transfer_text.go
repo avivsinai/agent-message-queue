@@ -117,13 +117,13 @@ func findOpenTransfer(m zapgate.Marker, g zapgate.Gate, view zaptx.View) *queueM
 		return nil
 	}
 	open := &queueMove{Open: view.Tx, NextOn: slot.PeerHostID}
-	if g.Reason == zapgate.ReasonManualPause {
-		open.First = resumeCommand(m.RootPath)
-	}
 	// Until this computer has the files of a push, its record does not show
 	// if the source must recover or abort.
 	if view.Pull || view.Phase != "begin" {
 		open.Next = "amq-zap recover --slot " + m.Env + " " + view.Tx
+		if g.Reason == zapgate.ReasonManualPause {
+			open.First = resumeCommand(m.RootPath)
+		}
 	}
 	return open
 }
@@ -134,12 +134,12 @@ func resumeCommand(root string) string {
 
 // recoveryCommand is the command that finishes or cancels an interrupted
 // transfer on this computer. A manual pause refuses both, so it ends first. It
-// also took the gate generation that a recorded fence needs, so after a pause
-// such a push can only be cancelled.
+// also takes the gate generation that a recorded fence needs, so during and
+// after a pause such a push can only be cancelled.
 func recoveryCommand(root string, g zapgate.Gate, view zaptx.View) string {
 	paused := g.Reason == zapgate.ReasonManualPause
 	op, first := "recover", ""
-	if view.Role == zaptx.Source && (!isSourceRecoveryPhase(view) || paused && view.Phase == "fenced") {
+	if view.Role == zaptx.Source && (!isSourceRecoveryPhase(view) || view.Phase == "fenced" && (paused || view.Next == "abort")) {
 		op = "abort"
 	}
 	if paused {

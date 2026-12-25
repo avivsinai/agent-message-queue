@@ -292,18 +292,27 @@ func TestStoppedPushOnPausedQueueNamesResumeFirst(t *testing.T) {
 				t.Fatalf("status exit %d, %s", code, text)
 			}
 			mustOK(t, zapgate.Resume(root))
+			want = "amq-zap abort --root " + dir + " " + tx
+			if code, text := runPrinted(t, "status", "--root", root); code != 0 || !strings.HasSuffix(text, " run "+want+"\n") {
+				t.Fatalf("status after the resume: exit %d, %s", code, text)
+			}
 			mustOK(t, abortSourceDial(t.Context(), root, tx, func(ctx context.Context, _, _ string, run func(context.Context, zaptx.Peer) error) error {
 				return run(ctx, &sourceRecoveryPeer{})
 			}))
 		})
 	}
-	t.Run("pull", func(t *testing.T) {
+	t.Run("other computer", func(t *testing.T) {
 		src := beginTestSource(t)
 		view := zaptx.View{Pull: true, Role: zaptx.Source, Phase: "begin", Tx: src.hello.Tx}
 		text := findOpenTransfer(src.marker, zapgate.Gate{State: zapgate.StateClosed, Reason: zapgate.ReasonManualPause}, view).String()
 		want := " run amq-zap resume --root " + hookfile.ShellQuote(src.marker.RootPath) + " here. Then run this on other: amq-zap recover --slot " + src.slot.Env + " " + view.Tx
 		if !strings.HasSuffix(text, want) {
 			t.Fatalf("status of the paused source of a pull: %s", text)
+		}
+		// Before the files arrive, the destination of a push names no step.
+		view = zaptx.View{Role: zaptx.Destination, Phase: "begin", Tx: view.Tx}
+		if move := findOpenTransfer(src.marker, zapgate.Gate{State: zapgate.StateClosed, Reason: zapgate.ReasonManualPause}, view); move.First != "" || move.Next != "" {
+			t.Fatalf("status of the paused destination of a push: %+v", move)
 		}
 	})
 }

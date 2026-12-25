@@ -316,6 +316,8 @@ func (s state) localView(g zapgate.Gate) View {
 			v.Next = "fence"
 			if s.phase == "begin" && g.State == zapgate.StateOpen {
 				v.Next = "hello"
+			} else if g.State == zapgate.StateOpen && g.Generation != s.generation {
+				v.Next = "abort" // FenceSource accepts only the recorded open gate.
 			}
 		}
 	}

@@ -1001,7 +1001,8 @@ func classifyClosedQueueWakeCheck(decision *wakeCheckDecision, inspection wakeLo
 }
 
 // classifyFencedWakeCleanup decides the action while a project transfer is not
-// finished: doctor --fix-wake-locks refuses there and the lock must stay.
+// finished, because doctor --fix-wake-locks refuses there. It names no new
+// wake: the transfer cannot seal a queue that has a wake.
 func classifyFencedWakeCleanup(decision *wakeCheckDecision) bool {
 	refusal := checkWakeGate(decision.Root, zapgate.ReasonTransferFence)
 	if refusal == nil {
@@ -1012,7 +1013,7 @@ func classifyFencedWakeCleanup(decision *wakeCheckDecision) bool {
 		Kind:       wakeActionUnsupported,
 		Actor:      wakeActionActorNone,
 		ReasonCode: wakeReasonQueueClosed,
-		Message:    "the proven-stale lock stays until the project transfer ends: " + refusal.Error(),
+		Message:    "the cleanup of the proven-stale lock works only after the project transfer ends: " + refusal.Error(),
 	}
 	return true
 }
