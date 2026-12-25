@@ -275,9 +275,42 @@ func TestSourceRecoveryReplaysRecordedGrant(t *testing.T) {
 	}
 }
 
+// Review of agent-message-queue-e4g4: after a push stopped and the user paused
+// the queue, status named a command that the pause refuses.
+func TestStoppedPushOnPausedQueueNamesResumeFirst(t *testing.T) {
+	for _, phase := range []string{"begin", "fenced"} {
+		t.Run(phase, func(t *testing.T) {
+			src := beginTestSource(t)
+			root, tx := src.slot.Root, src.hello.Tx
+			if phase == "fenced" {
+				mustOK(t, zaptx.Append(root, tx, zaptx.Record{Phase: "fenced"}))
+			}
+			mustOK(t, zapgate.Pause(root))
+			dir := hookfile.ShellQuote(src.marker.RootPath)
+			want := "amq-zap resume --root " + dir + " && amq-zap abort --root " + dir + " " + tx
+			if code, text := runPrinted(t, "status", "--root", root); code != 0 || !strings.HasSuffix(text, " run "+want+"\n") {
+				t.Fatalf("status exit %d, %s", code, text)
+			}
+			mustOK(t, zapgate.Resume(root))
+			mustOK(t, abortSourceDial(t.Context(), root, tx, func(ctx context.Context, _, _ string, run func(context.Context, zaptx.Peer) error) error {
+				return run(ctx, &sourceRecoveryPeer{})
+			}))
+		})
+	}
+	t.Run("pull", func(t *testing.T) {
+		src := beginTestSource(t)
+		view := zaptx.View{Pull: true, Role: zaptx.Source, Phase: "begin", Tx: src.hello.Tx}
+		text := findOpenTransfer(src.marker, zapgate.Gate{State: zapgate.StateClosed, Reason: zapgate.ReasonManualPause}, view).String()
+		want := " run amq-zap resume --root " + hookfile.ShellQuote(src.marker.RootPath) + " here. Then run this on other: amq-zap recover --slot " + src.slot.Env + " " + view.Tx
+		if !strings.HasSuffix(text, want) {
+			t.Fatalf("status of the paused source of a pull: %s", text)
+		}
+	})
+}
+
 // With an unreachable peer, only the owner can release an unconfirmed abort.
 func TestOwnerSettlesPendingSourceAbort(t *testing.T) {
-	for _, phase := range []string{"begin", "sealed"} {
+	for _, phase := range []string{"begin", "closing", "sealed"} {
 		t.Run(phase, func(t *testing.T) {
 			src := beginTestSource(t)
 			root, tx := src.slot.Root, src.hello.Tx
@@ -288,6 +321,20 @@ func TestOwnerSettlesPendingSourceAbort(t *testing.T) {
 				mustOK(t, zaptx.FenceSource(src.marker, tx, src.plan.Source))
 				mustOK(t, zaptx.Append(root, tx, zaptx.Record{Phase: "sealed", Digest: strings.Repeat("d", 64)}))
 				wantGate.Generation += 2 // Close and reopen.
+			}
+			// Review of agent-message-queue-e4g4: a push that ended while it waited
+			// for a running command stayed closed without its peer.
+			var running *zapgate.Handle
+			if phase == "closing" {
+				var err error
+				running, err = zapgate.Admit(root)
+				mustOK(t, err)
+				defer running.Release()
+				mustOK(t, zaptx.Append(root, tx, zaptx.Record{Phase: "fenced"}))
+				gate := src.plan.Source
+				gate.State, gate.Reason, gate.Generation = zapgate.StateClosing, zapgate.ReasonTransferFence, gate.Generation+1
+				mustOK(t, zapgate.WriteGate(src.slot.Control, gate))
+				wantGate.Generation += 2
 			}
 			peer := &sourceRecoveryPeer{drop: "abort"}
 			err := abortSourceDial(t.Context(), root, tx, func(ctx context.Context, _, _ string, run func(context.Context, zaptx.Peer) error) error {
@@ -305,6 +352,14 @@ func TestOwnerSettlesPendingSourceAbort(t *testing.T) {
 			in, out := os.Stdin, os.Stdout
 			defer func() { os.Stdin, os.Stdout = in, out }()
 			os.Stdin, os.Stdout = slave, slave
+			if running != nil {
+				evidence, err := zaptx.InspectLocalAbort(root, tx)
+				mustOK(t, err)
+				if err := zaptx.SettleLocalAbort(root, evidence); err == nil || !strings.HasPrefix(err.Error(), "WRITERS_ACTIVE: ") {
+					t.Fatalf("settled while a command still ran: %v", err)
+				}
+				running.Release()
+			}
 			_, err = master.WriteString("settle-local " + tx + "\n")
 			mustOK(t, err)
 			if code := run([]string{"abort", "--root", root, tx, "--settle-local"}); code != 0 {

@@ -114,6 +114,14 @@ func TestDoctorWakeRepairOnSurrenderedQueue(t *testing.T) {
 			} else if err == nil || !strings.Contains(err.Error(), "ZAP_GATE_CLOSED") || lockStatErr != nil || floorStatErr != nil || otherFloorStatErr != nil {
 				t.Fatalf("transfer-fence wake repair: err=%v lock=%v floor=%v other-floor=%v", err, lockStatErr, floorStatErr, otherFloorStatErr)
 			}
+			if reason == zapgate.ReasonTransferFence {
+				// Review of agent-message-queue-e4g4: wake check named this refused repair.
+				stubWakeCheckRuntime(t, true, "dev")
+				check := renderWakeCheckV1(inspectWakeCheckDecision(root, "bob"))
+				if strings.Contains(check.NextAction, "amq doctor") || !strings.Contains(check.NextAction, "amq-zap status --root") || check.RestartCapability != wakeRestartUnavailable {
+					t.Fatalf("wake check during a transfer: %s, %s", check.RestartCapability, check.NextAction)
+				}
+			}
 		})
 	}
 }

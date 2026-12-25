@@ -1000,6 +1000,23 @@ func classifyClosedQueueWakeCheck(decision *wakeCheckDecision, inspection wakeLo
 	return true
 }
 
+// classifyFencedWakeCleanup decides the action while a project transfer is not
+// finished: doctor --fix-wake-locks refuses there and the lock must stay.
+func classifyFencedWakeCleanup(decision *wakeCheckDecision) bool {
+	refusal := checkWakeGate(decision.Root, zapgate.ReasonTransferFence)
+	if refusal == nil {
+		return false
+	}
+	decision.RestartCapability = wakeRestartUnavailable
+	decision.Action = wakeCheckActionDecision{
+		Kind:       wakeActionUnsupported,
+		Actor:      wakeActionActorNone,
+		ReasonCode: wakeReasonQueueClosed,
+		Message:    "the proven-stale lock stays until the project transfer ends: " + refusal.Error(),
+	}
+	return true
+}
+
 // classifyStaleWakeCheckRestart decides the action for a proven-stale wake
 // lock: owner recovery, binary-gone cleanup, injector repair, or manual
 // cleanup from the owning terminal.
@@ -1023,6 +1040,9 @@ func classifyStaleWakeCheckRestart(
 		return
 	}
 	if wakeInspectionBinaryDirGone(inspection) {
+		if classifyFencedWakeCleanup(decision) {
+			return
+		}
 		fixRemedy := wakeDoctorStaleWakeRemedy(decision.Root)
 		legacyMessage := wakeBinaryDirGoneMessage + "; run " + doctorRootCommandForOS(decision.Root, "", runtime.GOOS, "--fix-wake-locks")
 		decision.RestartCapability = wakeRestartAgentSafe
@@ -1060,6 +1080,9 @@ func classifyStaleWakeCheckRestart(
 			Message:       legacyMessage + "; inspect with " + diagnosticCommand,
 			legacyMessage: legacyMessage,
 		}
+		return
+	}
+	if classifyFencedWakeCleanup(decision) {
 		return
 	}
 	message := fmt.Sprintf(

@@ -1372,6 +1372,8 @@ source abort before a grant. Check the peer, slots and transaction at the
 terminal and type `settle-local TX`. This records a local decision without
 a peer acknowledgement. It reopens only this transfer’s fence and cannot
 cancel a grant.
+If the push ended while it waited for a running AMQ command, that command
+must end first. Until then the settlement refuses with `WRITERS_ACTIVE`.
 The old peer may still be fenced. Resolve its reservation before reuse.
 
 ## Recover from the local checkpoint

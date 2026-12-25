@@ -108,6 +108,7 @@ type state struct {
 	prior      *zapgate.Gate
 	plan       string
 	generation uint64
+	fence      uint64 // Gate generation that the recorded fence takes; zero without a fence.
 	tx         string
 	begin      Begin
 	phase      string
@@ -115,6 +116,12 @@ type state struct {
 	prepared   Prepared
 	records    []Record
 	priorGate  *zapgate.Gate
+}
+
+// closingFence reports whether g is the gate of this transaction's own fence
+// before it finished waiting for the admitted operations.
+func (s *state) closingFence(g zapgate.Gate) bool {
+	return s.fence != 0 && g.Generation == s.fence && g.State == zapgate.StateClosing && g.Reason == zapgate.ReasonTransferFence
 }
 
 func (s *state) terminal() bool {
