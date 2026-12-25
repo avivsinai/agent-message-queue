@@ -221,16 +221,13 @@ func ClaudeHolders(rootID, me string) ([]ClaudeRecord, error) {
 		}
 		var r ClaudeRecord
 		_, err := readStrictJSON(claudeSessionPath(dir, session), claudeLayout.maxBytes, ErrClaudeNone, &r)
-		if errors.Is(err, ErrClaudeNone) {
-			continue
-		}
 		if err == nil {
 			err = r.check()
 		}
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrClaudeNone) {
 			return nil, fmt.Errorf("the identity record of Claude session %s cannot be read: %w", session, err)
 		}
-		if r.Me != me || !fsq.SamePersistedTreeIdentity(r.RootID, rootID) {
+		if err != nil || r.Me != me || !fsq.SamePersistedTreeIdentity(r.RootID, rootID) {
 			continue
 		}
 		holder, err := claudeHeldBy(dir, currentMarkerKey(r.Root, r.RootID, r.Me))
