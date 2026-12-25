@@ -129,7 +129,7 @@
                 {{if .BodyReadError}}<p class="team-note">Message body unavailable.</p>{{end}}
                 {{if and .Body .Long}}<div class="team-text clamped" id="team-text-{{$team.Session}}-{{.ID}}">{{.Body}}</div><button type="button" class="btn team-mini team-more" data-team-more="{{.ID}}" aria-expanded="false" aria-controls="team-text-{{$team.Session}}-{{.ID}}">Show all</button>
                 {{else if .Body}}<div class="team-text">{{.Body}}</div>{{end}}
-                {{if .BodyCut}}<p class="team-note">The message is longer. This shows its first 4 KB.</p>{{end}}
+                {{if .BodyCut}}<p class="team-note">The message is longer. This shows its first 4,096 characters.</p>{{end}}
               </div>
             </article>{{else}}{{with .Question}}<article class="team-question{{if .Waiting}} waits{{end}}">
               <div class="team-q-head">{{.By}} asked in the Inbox · <time datetime="{{.Created}}">{{.When}}</time></div>
