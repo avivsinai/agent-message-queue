@@ -194,7 +194,7 @@ func TestRecordEventRecentRepeatSkipsWrite(t *testing.T) {
 
 func TestRecordEventZapAdmission(t *testing.T) {
 	root := openRecordRoot(t)
-	if err := zapgate.SlotAdd(root.Base(), filepath.Join(root.Base(), "control"), "env", "inc"); err != nil {
+	if err := zapgate.SlotAdd(root.Base(), t.TempDir(), "env", "inc"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := RecordEvent(root, recordedEvent(t, "project")); err != nil {
