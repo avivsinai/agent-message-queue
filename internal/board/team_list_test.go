@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
 func TestTeamListUsesMeasuredStateAndIncludesNonTeamSeats(t *testing.T) {
@@ -308,6 +310,66 @@ func TestTeamListDoingNowNamesCardTitles(t *testing.T) {
 	for _, id := range []string{"github.com/demo/project#12", "demo-9"} {
 		if strings.Contains(teams, id) {
 			t.Errorf("Teams shows the card id %q", id)
+		}
+	}
+}
+
+// Review finding: a seat in a session with no team record, or a seat on no
+// team, that asked the owner something was not counted on Teams. The Inbox
+// held the question, but the summary and the pill said "No one waits for
+// you" and the seat's List row said "no signal".
+func TestTeamListCountsQuestionsFromSeatsOnNoTeam(t *testing.T) {
+	root := t.TempDir()
+	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
+	asked := requestNow.Add(-time.Minute)
+	question := requestMessage("solo-question", format.KindQuestion, "p2p/helper__user", "helper", []string{reservedHuman}, "solo", asked)
+	review := requestMessage("base-review", format.KindReviewRequest, "p2p/base-coder__user", "base-coder", []string{reservedHuman}, "", asked)
+	review.Root, review.Copies[0].Root = "/base", "/base"
+	s := requestSnapshot(question, review)
+	s.BaseRoot, s.Input.Now = root, requestNow
+	amq := &s.Input.Results[0].Result
+	amq.AMQ.Sessions = []SessionInfo{{Name: ""}, {Name: "alpha"}, {Name: "solo"}}
+	amq.Roster = []RosterEntry{
+		{Session: "alpha", Handle: "alpha-lead", Role: "lead", ValidHandle: true, Counted: true, LastSentAt: asked},
+		{Session: "solo", Handle: "helper", ValidHandle: true, Counted: true, LastSentAt: asked},
+		{Session: "", Handle: "base-coder", Role: "coder", ValidHandle: true, Counted: true, LastSentAt: asked},
+	}
+	m := s.Project(DefaultConfig(), requestNow, "test")
+	s.fillTeam(&m)
+	if len(m.Inbox.Items) != 2 || len(m.Stations) != 3 || m.TeamPage.Org == nil || len(m.TeamPage.Org.Teams) != 1 {
+		t.Fatalf("fixture: %d Inbox items, %d stations, chart %+v", len(m.Inbox.Items), len(m.Stations), m.TeamPage.Org)
+	}
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := withoutEmbeddedAssets(out.String())
+	team := viewHTML(t, html, `<section class="view view-team"`)
+	if !strings.Contains(team, `data-team-org-summary>1 agent in 1 team. 2 wait for you (2 on no team)`) {
+		t.Errorf("the Teams summary does not count the seats on no team that wait:\n%s", sourceBlock(t, team, `<header class="org-head">`, "</header>"))
+	}
+	// The pill opens the details of the first seat that waits: here the
+	// List panel of a seat on no team.
+	pill := regexp.MustCompile(`class="waits-pill" data-org-open="([^"]*)"><span class="pill-dot" aria-hidden="true"></span>2 wait for you</button>`).FindStringSubmatch(team)
+	if pill == nil || !strings.Contains(team, `data-org-detail="`+pill[1]+`"`) || strings.Contains(team, "No one waits for you") {
+		t.Errorf("the pill does not count the seats on no team that wait:\n%s", sourceBlock(t, team, `<header class="org-head">`, "</header>"))
+	}
+	if !strings.Contains(team, `data-team-list-filter="you" aria-pressed="false">Waiting on you 2</button>`) {
+		t.Error("the Waiting on you filter does not count the seats on no team")
+	}
+	rows := map[string]TeamListRow{}
+	for _, row := range buildTeamHTMLViewPage(m).ListRows {
+		rows[row.Handle] = row
+	}
+	for handle, head := range map[string]string{"helper": "1 question waits for you", "base-coder": "1 review waits for you"} {
+		row := rows[handle]
+		if !row.NoTeam || row.StateWord != "waits for you" || !strings.Contains(" "+row.Groups+" ", " you ") {
+			t.Errorf("%s List row = %+v, want a seat on no team that waits for you", handle, row)
+			continue
+		}
+		panel := sourceBlock(t, team, `<aside class="org-detail" id="`+row.PanelID+`"`, "</aside>")
+		if !strings.Contains(panel, `<div class="ask-head">`+head+`</div>`) || !strings.Contains(panel, `<li>subject `) || !strings.Contains(panel, `>Answer in Inbox</a>`) {
+			t.Errorf("%s panel does not list what waits for you: %s", handle, panel)
 		}
 	}
 }

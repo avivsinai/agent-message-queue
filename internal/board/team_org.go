@@ -15,6 +15,9 @@ type TeamOrgPage struct {
 	CoordinatorNote string        `json:"coordinator_note,omitempty"`
 	QuestionNote    string        `json:"question_note,omitempty"`
 	Teams           []TeamOrgTeam `json:"teams"`
+	// noTeamWaiting are the seats on no team that wait for the owner. Only
+	// the page sets them, so its summary and pill count them.
+	noTeamWaiting []TeamOrgNode
 }
 
 type TeamOrgTeam struct {
@@ -79,7 +82,6 @@ type teamOrgIndex struct {
 	modelLabels  map[teamOrgSeatKey]teamAgentFace
 	coordinators map[string][]RosterAgent
 	inboxLinks   map[string]string
-	inboxView    bool
 	now          time.Time
 	freshFor     time.Duration
 }
@@ -105,8 +107,7 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 		seats:        map[teamOrgSeatKey]RosterAgent{},
 		modelLabels:  m.TeamPage.coordinatorLabels,
 		coordinators: map[string][]RosterAgent{},
-		inboxLinks:   make(map[string]string, len(m.Inbox.Items)),
-		inboxView:    teamOrgViewEnabled(m.Config, "inbox"),
+		inboxLinks:   teamOrgInboxLinks(m),
 		now:          m.GeneratedAt,
 		freshFor:     FreshnessWindow(m.Config),
 	}
@@ -121,18 +122,6 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 					index.coordinators[agent.Handle] = append(index.coordinators[agent.Handle], agent)
 				}
 			}
-		}
-	}
-	// A seat links to its Inbox card when the card is among the rendered
-	// first viewLimit, else to the Inbox view.
-	shown := make(map[string]bool, viewLimit)
-	for _, item := range m.Inbox.Items[:min(len(m.Inbox.Items), viewLimit)] {
-		shown[item.ID] = true
-	}
-	for _, item := range m.Inbox.Items {
-		index.inboxLinks[item.ID] = "view-inbox"
-		if shown[item.ID] {
-			index.inboxLinks[item.ID] = inboxAnchor(item.ID)
 		}
 	}
 	out := &TeamOrgPage{Teams: make([]TeamOrgTeam, 0, len(sessions))}
@@ -184,6 +173,27 @@ func buildTeamOrg(m Model) *TeamOrgPage {
 		out.Teams = append(out.Teams, team)
 	}
 	return out
+}
+
+// teamOrgInboxLinks is the Inbox link of each Inbox card: the card when it
+// is among the rendered first viewLimit, else the Inbox view. It is nil when
+// the page has no Inbox.
+func teamOrgInboxLinks(m Model) map[string]string {
+	if !teamOrgViewEnabled(m.Config, "inbox") {
+		return nil
+	}
+	shown := make(map[string]bool, viewLimit)
+	for _, item := range m.Inbox.Items[:min(len(m.Inbox.Items), viewLimit)] {
+		shown[item.ID] = true
+	}
+	links := make(map[string]string, len(m.Inbox.Items))
+	for _, item := range m.Inbox.Items {
+		links[item.ID] = "view-inbox"
+		if shown[item.ID] {
+			links[item.ID] = inboxAnchor(item.ID)
+		}
+	}
+	return links
 }
 
 func teamOrgCoordinator(index teamOrgIndex, sessions []TeamSessionPage) (*TeamOrgNode, string) {
@@ -272,7 +282,7 @@ func teamOrgNodeFromFace(index teamOrgIndex, session string, face teamAgentFace)
 	node := TeamOrgNode{
 		Session: session, Handle: clean(face.Handle), Model: clean(face.Model), ModelLabel: clean(face.modelDisplay), pageModel: clean(face.pageModel),
 		State: string(face.State), StateWord: teamAgentStateWord(face),
-		WaitingCount: len(face.Waiting), PromptNote: "prompt state not reported", questions: face.PageAsks(),
+		PromptNote: "prompt state not reported",
 	}
 	station := index.stations[teamOrgSeatKey{session: session, handle: face.Handle}]
 	if station.Dialog != nil {
@@ -286,26 +296,27 @@ func teamOrgNodeFromFace(index teamOrgIndex, session string, face teamAgentFace)
 	if seat, ok := index.seats[teamOrgSeatKey{session: session, handle: face.Handle}]; ok {
 		node.mail, node.owes, node.limit, node.context = teamOrgSeatMail(seat), teamOrgSeatOwes(seat), teamOrgSeatLimit(seat, index.now), teamOrgSeatContext(seat, index.now)
 	}
-	if len(face.Waiting) > 0 {
+	node.setAsks(face.Waiting, face.reviews, index.inboxLinks)
+	return node
+}
+
+// setAsks gives the seat what waits for the owner: its questions, then its
+// review requests, and the Inbox link of the first one the Inbox shows.
+func (node *TeamOrgNode) setAsks(waiting, reviews []TeamOwnerQuestion, inboxLinks map[string]string) {
+	node.WaitingCount, node.questions = len(waiting), append(slices.Clip(waiting), reviews...)
+	if len(waiting) > 0 {
 		node.State = "waits"
 	}
-	if index.inboxView {
-		for i, question := range node.questions {
-			key := question.key
-			if key == "" {
-				key = question.ID
+	for i, question := range node.questions {
+		if target, ok := inboxLinks[cmp.Or(question.key, question.ID)]; ok {
+			if i < len(waiting) {
+				node.Target = target
 			}
-			if target, ok := index.inboxLinks[key]; ok {
-				if i < len(face.Waiting) {
-					node.Target = target
-				}
-				node.pageTarget = inboxHTMLTarget(target)
-				break
-			}
+			node.pageTarget = inboxHTMLTarget(target)
+			break
 		}
 	}
 	node.HTMLTarget = inboxHTMLTarget(node.Target)
-	return node
 }
 
 func writeTeamOrg(b *strings.Builder, org *TeamOrgPage) {
@@ -550,6 +561,7 @@ func buildTeamOrgChart(org *TeamOrgPage) teamOrgChart {
 	if n > 0 {
 		text = pluralize(len(seen), "agent") + " in " + pluralize(n, "team") + ". "
 	}
+	chart.Waiting = append(chart.Waiting, org.noTeamWaiting...)
 	switch len(chart.Waiting) {
 	case 0:
 		text += "No one waits for you"
@@ -558,8 +570,12 @@ func buildTeamOrgChart(org *TeamOrgPage) teamOrgChart {
 	default:
 		text += fmt.Sprintf("%d wait for you", len(chart.Waiting))
 	}
+	if len(org.noTeamWaiting) > 0 {
+		text += fmt.Sprintf(" (%d on no team)", len(org.noTeamWaiting))
+	}
 	// Every chip but waits has its count, in the legend's order, so the
-	// counts add up to the agent total.
+	// counts add up to the agent total. The seats on no team that wait are
+	// counted apart.
 	var more []string
 	for _, part := range []struct{ chip, one, many string }{
 		{"running", "running", "running"}, {"idle", "idle", "idle"}, {"look", "needs a look", "need a look"},

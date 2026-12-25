@@ -61,6 +61,9 @@ type TeamViewPage struct {
 	ListFilters        []TeamListFilter        `json:"-"`
 	recordsPresent     bool
 	coordinatorLabels  map[teamOrgSeatKey]teamAgentFace
+	// ownerWaiting and ownerReviews are what waits for the owner from every
+	// seat; the List gives them to the seats on no team.
+	ownerWaiting, ownerReviews []TeamOwnerQuestion
 	coopExecSeats      map[usagefacts.RosterKey]bool
 }
 
