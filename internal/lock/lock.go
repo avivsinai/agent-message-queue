@@ -33,21 +33,28 @@ func WithExclusiveFileLockUntil(lockPath string, stopped func() bool, fn func() 
 // WithExclusiveFileLockUntil. Callers that pin a lock through a filesystem
 // capability keep that authority instead of resolving its path again.
 func WithExclusiveFileLockUntilFile(f *os.File, stopped func() bool, fn func() error) error {
+	if err := LockUntil(f, stopped); err != nil {
+		return err
+	}
+	defer func() { _ = Unlock(f) }()
+	return fn()
+}
+
+// LockUntil is Lock that gives up with ErrStopped once stopped reports true.
+func LockUntil(f *os.File, stopped func() bool) error {
 	for {
 		ok, err := TryLock(f)
 		if err != nil {
 			return fmt.Errorf("acquire lock: %w", err)
 		}
 		if ok {
-			break
+			return nil
 		}
 		if stopped() {
 			return ErrStopped
 		}
 		time.Sleep(lockRetry)
 	}
-	defer func() { _ = Unlock(f) }()
-	return fn()
 }
 
 // TryExclusive takes an exclusive lock on lockPath without waiting. ok is
