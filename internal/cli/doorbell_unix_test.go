@@ -299,21 +299,18 @@ func TestManagedSeatProcessGone(t *testing.T) {
 			if tc.mutate != nil {
 				tc.mutate(&ticket)
 			}
-			publishCoopExec := func(holder launch.HolderIdentity, root, rootID string) {
+			// The record coop exec --root <root> writes, with holder as its process.
+			publishCoopExec := func(holder launch.HolderIdentity, root string) {
 				t.Helper()
 				startUnix, err := launch.ProcessStartUnix(self)
 				if err != nil {
 					t.Fatal(err)
 				}
-				baseRoot := filepath.Dir(root)
-				baseRootID, err := fsq.StableTreeIdentity(baseRoot)
-				if err != nil {
-					t.Fatal(err)
-				}
+				id := harnessidentity.IdentityFromEnv(buildCoopExecEnvironment(nil, root, ticket.Handle, coopSessionIdentity(root, "", root)))
 				if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
 					Harness: ticket.Provider, Holder: holder, StartUnix: startUnix,
-					Root: root, BaseRoot: baseRoot, Session: "collab", Me: ticket.Handle,
-					RootID: rootID, BaseRootID: baseRootID,
+					Root: id.Root, BaseRoot: id.BaseRoot, Session: id.Session, Me: id.Me,
+					RootID: id.RootID, BaseRootID: id.BaseRootID,
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -325,30 +322,20 @@ func TestManagedSeatProcessGone(t *testing.T) {
 					markerHolder = launch.HolderIdentity{PID: 42, ProcessStart: self.ProcessStart, BootID: self.BootID, PIDNamespace: "4026532301"}
 				}
 				markerRoot := ticket.SessionRoot
-				markerRootID := ticket.SessionIdentity
 				if tc.otherCoopExecRoot {
 					markerRoot = filepath.Join(t.TempDir(), "collab")
 					if err := fsq.EnsureRootDirs(markerRoot); err != nil {
 						t.Fatal(err)
 					}
-					var err error
-					markerRootID, err = fsq.StableTreeIdentity(markerRoot)
-					if err != nil {
-						t.Fatal(err)
-					}
 				}
-				publishCoopExec(markerHolder, markerRoot, markerRootID)
+				publishCoopExec(markerHolder, markerRoot)
 			}
 			if tc.symlinkCoopExec {
 				alias := filepath.Join(t.TempDir(), "alias")
 				if err := os.Symlink(ticket.SessionRoot, alias); err != nil {
 					t.Fatal(err)
 				}
-				aliasID, err := fsq.StableTreeIdentity(alias)
-				if err != nil {
-					t.Fatal(err)
-				}
-				publishCoopExec(self, alias, aliasID)
+				publishCoopExec(self, alias)
 			}
 			writeDoorbellTicket(t, pinned, ticket)
 			if tc.afterWrite != nil {
