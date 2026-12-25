@@ -467,3 +467,49 @@ func TestTeamsCountsQuestionsFromTeamSeatsWithNoRole(t *testing.T) {
 		t.Errorf("the page wrote its asks into the model's chart: %+v", others)
 	}
 }
+
+// Review finding: with two coordinators recorded, also when the second one
+// is an old mailbox, the chart has no root, and Teams said "No one waits
+// for you" while a coordinator's question waited. The List skipped every
+// coordinator, so the question was in no row, summary, pill or filter,
+// and a coordinator in a team's session was skipped with that session.
+func TestTeamsCountsAQuestionFromACoordinatorTheChartCannotPlace(t *testing.T) {
+	for _, test := range []struct {
+		name, session, asker, other, otherSession string
+	}{
+		{"the base root", "", "boss", "old-boss", "solo"},
+		{"a team's session", "alpha", "alpha-boss", "boss", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			asked := requestNow.Add(-time.Minute)
+			m := noTeamAsksModel(t, time.Minute,
+				[]RosterEntry{
+					{Session: test.session, Handle: test.asker, Role: "coordinator", ValidHandle: true, Counted: true, LastSentAt: asked},
+					{Session: test.otherSession, Handle: test.other, Role: "coordinator", ValidHandle: true, Counted: true, LastSentAt: asked},
+				},
+				requestMessage("coordinator-question", format.KindQuestion, "p2p/"+test.asker+"__user", test.asker, []string{reservedHuman}, test.session, asked))
+			if m.TeamPage.Org.Root != nil || m.TeamPage.Org.CoordinatorNote != "2 coordinators recorded" {
+				t.Fatalf("fixture: chart root %+v, note %q, want no root for two coordinators", m.TeamPage.Org.Root, m.TeamPage.Org.CoordinatorNote)
+			}
+			team := teamsHTML(t, m)
+			if !strings.Contains(team, `data-team-org-summary>1 agent in 1 team. 3 wait for you`) || !strings.Contains(team, `<span class="pill-dot" aria-hidden="true"></span>3 wait for you</button>`) || !strings.Contains(team, `data-team-list-filter="you" aria-pressed="false">Waiting on you 3</button>`) {
+				t.Errorf("the summary, the pill or the filter does not count the coordinator's question:\n%s", sourceBlock(t, team, `<header class="org-head">`, "</header>"))
+			}
+			rows := map[string]TeamListRow{}
+			for _, row := range buildTeamHTMLViewPage(m).ListRows {
+				rows[row.Handle] = row
+			}
+			row, ok := rows[test.asker]
+			if !ok || row.StateWord != "waits for you" {
+				t.Fatalf("%s List row = %+v, want the coordinator that waits for you", test.asker, row)
+			}
+			if panel := sourceBlock(t, team, `<aside class="org-detail" id="`+row.PanelID+`"`, "</aside>"); !strings.Contains(panel, `<li>subject coordinator-question</li>`) {
+				t.Errorf("the coordinator's panel does not list its question: %s", panel)
+			}
+			// The coordinator that does not wait stays off the List.
+			if row, ok := rows[test.other]; ok {
+				t.Errorf("%s is on the List: %+v", test.other, row)
+			}
+		})
+	}
+}
