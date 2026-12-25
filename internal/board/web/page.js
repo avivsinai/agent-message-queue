@@ -879,7 +879,9 @@
       var action = form.dataset.dispatchForm;
       if (!/^instruction\.(accept|done|drop|again)$/.test(action)) { return {error: "Unsupported action."}; }
       var payload = {action: action, item: form.dataset.item, expect: form.dataset.expect};
-      if (!payload.expect) { return {error: "Refresh the board to select the current assignment."}; }
+      // The board renders these buttons only with the instruction's current
+      // ID, so a reload brings it back.
+      if (!payload.expect) { return {error: "Reload the page before you change this instruction."}; }
       return {payload: payload};
     }
     function dispatchSignature(payload) {
