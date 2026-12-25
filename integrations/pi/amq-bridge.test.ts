@@ -1121,6 +1121,45 @@ for (const [name, processStart, taken, blockMs] of [
 	});
 }
 
+// Review of the restart in place: a prompt that started before the takeover beat
+// left the bridge without a run, so it refused every doorbell and sent no urgent
+// line until that run ended.
+test("a pi that takes its mailbox during a run queues the doorbell and sends the urgent line", async () => {
+	const previous = process.env.AMQ_SEAT_STATUS;
+	process.env.AMQ_SEAT_STATUS = "1";
+	let release = () => {};
+	tokenGate = new Promise((r) => { release = r; });
+	const h = harness(undefined, undefined, await freshBridge());
+	tokenGate = null;
+	fs.mkdirSync(h.dir, { recursive: true });
+	fs.writeFileSync(path.join(h.dir, "bridge.liveness"), JSON.stringify({ protocol: "amq:pi-bridge:v1", live: true, at: new Date(performance.timeOrigin - 1000).toISOString(), pid: process.pid, process_start: "12345.000000000", session_generation: "earlier" }));
+	try {
+		await h.start();
+		await startRun(h);
+		release();
+		for (let i = 0; i < 150 && h.generation() === "earlier"; i++) await new Promise((r) => setTimeout(r, 20));
+		const generation = h.generation();
+		assert.notEqual(generation, "earlier");
+		doorbell(h, "doorbell-1", { bridge_revision: 9 });
+		await h.waitFor(() => doorbellDecision(h, "doorbell-1") !== null);
+		assert.equal(doorbellDecision(h, "doorbell-1")?.decision, "claimed");
+		publishUrgentSteer(h, "a24a7f55f278dd49", generation);
+		await endStep(h);
+		assert.deepEqual(urgentLines(h), ["a24a7f55f278dd49"]);
+		await h.emit("agent_before_settle", { outcome: "completed" });
+		await settleRun(h);
+		const run = `${generation.slice(0, 8)}-r1`;
+		const rows = await h.activity((all) => all.some((row) => row.kind === "settled"));
+		assert.deepEqual(rows.filter((row) => row.kind !== "turn_end").map((row) => [row.kind, row.run, row.status]), [["run_start", run, undefined], ["settled", run, "completed"]]);
+		assert.deepEqual(h.execCalls.map((call) => call.args.at(-1)), ["running", "idle"]);
+	} finally {
+		release();
+		await h.done();
+		if (previous === undefined) delete process.env.AMQ_SEAT_STATUS;
+		else process.env.AMQ_SEAT_STATUS = previous;
+	}
+});
+
 // Field review of a host that restarts pi in place: a clean shutdown marked the
 // mailbox offline, so the wake typed into the restarting terminal, and without
 // a shutdown the bridge's timers read the closed chat and threw.
@@ -2449,6 +2488,9 @@ test("a gate dialog opened before the start token is read records the token", as
 		release();
 		await h.waitFor(() => fs.existsSync(gateFile));
 		assert.equal(JSON.parse(fs.readFileSync(gateFile, "utf8")).process_start, "12345.000000000");
+		// Review of the restart in place: the liveness record got the token only
+		// at the next beat, so a restart right after a reload waited 60 s.
+		assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8")).process_start, "12345.000000000");
 		fs.writeFileSync(
 			path.join(store.dialogs, "answers", file),
 			JSON.stringify({ id: request.id, option: 2, by: "buzz", at: new Date().toISOString() }),

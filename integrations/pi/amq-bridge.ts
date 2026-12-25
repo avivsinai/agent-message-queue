@@ -262,7 +262,8 @@ type Bridge = {
 	// seq numbers activity records within this runtime.
 	seq: number;
 	// run is the id of the open run, from the first agent_start after a
-	// settle to the next agent_settled; "" outside one. runs counts runs.
+	// settle, or from the start of a bridge that begins during the run, to the
+	// next agent_settled; "" outside one. runs counts runs.
 	// runActive reads it to decide what pi does with the bridge's own lines.
 	run: string;
 	runs: number;
@@ -731,7 +732,9 @@ export default function amqPiBridge(pi: ExtensionAPI): void {
 // its own identity, delivery, or upgrade remedy; without options this is
 // the plain extension.
 export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = {}): AmqBridge {
-	void readProcessStart();
+	void readProcessStart().then(() => {
+		if (bridge && owns(bridge)) writeLiveness(bridge, true);
+	});
 	// The guard does not use the mailbox: these handlers read only the arms,
 	// so a pi that lost or never took its mailbox stays guarded. pi emits
 	// session_start, which restores the guard file, before any run.
@@ -844,6 +847,12 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		if (waiting) clearInterval(waiting);
 		waiting = null;
 	};
+	// runOpen reports whether pi has an open run, from agent_start to
+	// agent_settled, also while no bridge serves. A bridge that begins during
+	// the run takes the run over.
+	let runOpen = false;
+	pi.on("agent_start", () => { runOpen = true; });
+	pi.on("agent_settled", () => { runOpen = false; });
 	const begin = (ctx: ExtensionContext, identity: AmqIdentity) => {
 		bridge = start(pi, ctx, options, identity, ownerNotice, displaced, scanShutdown);
 		if (!bridge) return;
@@ -853,6 +862,11 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		if (openPrompts > 0 && !written && outerPrompt) {
 			openMarker(WAKE_DIALOG_PROMPT, outerPrompt.kind, outerPrompt.promptId);
 			if (ownDialogs === 0) openRemoteDialog(who(), outerPrompt.kind, outerPrompt.title, bridge.sessionId);
+		}
+		// pi is idle before agent_settled reports the end of the run.
+		if (runOpen && !ctx.isIdle()) {
+			openRun(bridge);
+			void reportSeatStatus("running", ctx);
 		}
 		scanSafely(pi, bridge, scanShutdown);
 	};
@@ -2840,10 +2854,7 @@ async function keepLastRun(w: ActivityWriter, file: string, from: number): Promi
 function activityHooks(pi: ExtensionAPI, get: () => Bridge | null): void {
 	pi.on("agent_start", () => {
 		const b = get();
-		if (!b || b.run) return;
-		b.run = `${b.generation.slice(0, 8)}-r${++b.runs}`;
-		b.runOutcome = "";
-		appendActivity(b, { kind: "run_start" });
+		if (b) openRun(b);
 	});
 	pi.on("agent_before_settle", (event) => {
 		const b = get();
@@ -2901,6 +2912,15 @@ function activityHooks(pi: ExtensionAPI, get: () => Bridge | null): void {
 		const bounded = Buffer.byteLength(text, "utf8") > cap ? `${truncateUtf8(text, cap)}\n[truncated]` : text;
 		appendActivity(b, { kind: "tool_end", id: event.toolCallId, tool: event.toolName, text: bounded, status: event.isError ? "failed" : "completed" });
 	});
+}
+
+// openRun opens pi's run in the bridge: at agent_start, or when the bridge
+// begins during the run. Inside an open run it changes nothing.
+function openRun(b: Bridge): void {
+	if (b.run) return;
+	b.run = `${b.generation.slice(0, 8)}-r${++b.runs}`;
+	b.runOutcome = "";
+	appendActivity(b, { kind: "run_start" });
 }
 
 function noteAssistant(f: Inflight, message: unknown): void {

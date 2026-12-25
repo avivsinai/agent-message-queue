@@ -242,6 +242,9 @@ run.
   `<first 8 characters of the session generation>-r<n>`, and every record
   from then until the run's `settled` record, inclusive, carries it as `run`.
   `agent_start` inside an open run opens nothing.
+- A bridge that takes the mailbox during a run opens that run at once, with its
+  own generation in the id. The records before the takeover, such as the run's
+  first `user` record, are missing.
 - `run_start` is written when the run opens.
 - `settled` is written at `agent_settled`. Its `status` is `aborted` when the
   event reports an abort, else the outcome of the run's last
@@ -335,10 +338,12 @@ content.
 
 A revision 9 bridge can also publish `process_start`, the opaque native
 start token of its pid. It runs `amq coop parent-start --json` once, without
-waiting, when the extension loads, and stops the command after `OWNER_STALE_MS`
-or when pi exits.
+waiting, when the extension loads. It stops a command that still runs after
+`OWNER_STALE_MS`, or when pi exits normally. A signal that ends pi in its first
+moments, or `SIGKILL` at any time, can leave the command running.
 A record written before the command finishes, or after it fails, omits the field,
-and the wake then checks only whether the pid is running. The heartbeat's pid, token when
+and the wake then checks only whether the pid is running. The bridge writes the
+record again as soon as the command ends. The heartbeat's pid, token when
 present, and generation identify one process. Another generation's ask
 supplies no identity for that heartbeat.
 
