@@ -68,6 +68,8 @@ type CoderModelRequest struct {
 	// CheckThread can contain a local root. It is for internal repair only;
 	// every public face shows the independent AMQ thread name instead.
 	CheckThread string `json:"-"`
+	// askedTrustDigest is the digest a refusal asked the owner to confirm.
+	askedTrustDigest string
 }
 
 // CanChangeModel reports whether declared team facts permit a model request.

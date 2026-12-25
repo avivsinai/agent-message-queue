@@ -20,7 +20,7 @@ var layerMembers = map[string]string{
 		internal/format internal/fsq internal/jsonkeys internal/lock internal/machineid internal/ownedfile internal/presence
 		internal/receipt internal/roster internal/route internal/sessionpin internal/thread`,
 	"runtime": `
-		internal/acp internal/acp/acpwire internal/acp/host internal/actiongate internal/bridge
+		internal/acp internal/acp/acpwire internal/acp/host internal/actiongate internal/backoff internal/bridge
 		internal/bridge/xferv3 internal/bridge/xferv3/internal/canon internal/chatwatch internal/commanddial
 		internal/claudepeer internal/codexlaunch
 		internal/desktopnotice internal/dialogguard internal/displayid
@@ -38,9 +38,9 @@ var layerMembers = map[string]string{
 		internal/remote/mailboxsetup internal/remote/mailprompt internal/remote/manifest internal/remote/mirror
 		internal/remote/outbox internal/remote/pi internal/remote/protocol internal/remote/registry
 		internal/remote/requests internal/remote/sender internal/remote/sharestate
-		internal/remote/turn internal/seatstatus internal/selfupgrade internal/semver internal/sessionguard
+		internal/remote/sessionlog internal/remote/turn internal/seatstatus internal/selfupgrade internal/semver internal/sessionguard
 		internal/ownerproof internal/permlearn internal/procgroup internal/terminalrelay internal/update internal/usagecache
-		internal/zapfence internal/zapgate internal/zapprocess internal/zapstate internal/zaptx
+		internal/zapfence internal/zapgate internal/zapmoved internal/zapprocess internal/zapstate internal/zaptx
 		internal/zapslot internal/zapwire internal/zapworktree
 		internal/wakecmd internal/wakelock internal/wakemutation internal/writerlock
 		launchapi usage usage/collect usage/edge usage/taskcost`,

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
 )
 
 // Every operation other than link.v1 and interactive prompt evidence keeps
@@ -26,7 +28,7 @@ func TestNonLinkRecordOverOneMiBIsRefused(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go func() { _ = srv.Serve(ctx) }()
-	conn, err := net.Dial("unix", SocketPath(dir))
+	conn, err := net.Dial("unix", manifest.EndpointSocketPath(dir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +60,7 @@ func TestLinkRecordOverFourMiBIsRefused(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go func() { _ = srv.Serve(ctx) }()
-	conn, err := net.Dial("unix", SocketPath(dir))
+	conn, err := net.Dial("unix", manifest.EndpointSocketPath(dir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +92,7 @@ func TestEmptyPromptRecordOverOneMiBIsRefused(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go func() { _ = srv.Serve(ctx) }()
-	conn, err := net.Dial("unix", SocketPath(dir))
+	conn, err := net.Dial("unix", manifest.EndpointSocketPath(dir))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -35,8 +35,8 @@ build:
 define with_scratch_home
 @set -eu; \
 	export GOCACHE="$$(go env GOCACHE)" GOMODCACHE="$$(go env GOMODCACHE)" GOPATH="$$(go env GOPATH)" GOENV="$$(go env GOENV)"; \
+	. scripts/test-scratch-home.sh; \
 	scratch="$$(mktemp -d "$$HOME/.amq-th.XXXXXX")"; \
-	trap 'rm -rf "$$scratch"' EXIT; \
 	unset CLAUDE_CONFIG_DIR CODEX_HOME; \
 	HOME="$$scratch" USERPROFILE="$$scratch" $(1)
 endef

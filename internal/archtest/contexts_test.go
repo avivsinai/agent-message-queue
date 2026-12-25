@@ -36,7 +36,7 @@ var boundedContexts = []boundedContext{
 		name:     "Host services",
 		programs: `internal/cli`,
 		published: `
-			internal/desktopnotice internal/loginservice internal/procgroup internal/selfupgrade
+			internal/backoff internal/desktopnotice internal/loginservice internal/procgroup internal/selfupgrade
 			internal/semver internal/update`,
 	},
 	{
@@ -66,7 +66,7 @@ var boundedContexts = []boundedContext{
 			internal/claudepeer internal/remote/binding internal/remote/buzzevent
 			internal/remote/claude internal/remote/closedroot internal/remote/codex internal/remote/dialog
 			internal/remote/mailboxsetup internal/remote/mailprompt internal/remote/manifest
-			internal/remote/pi internal/remote/turn`,
+			internal/remote/pi internal/remote/sessionlog internal/remote/turn`,
 		private: `
 			internal/relay internal/relayurl internal/remote/activity internal/remote/amqio
 			internal/remote/bodykey internal/remote/buzzdirect internal/remote/buzzio
@@ -86,7 +86,7 @@ var boundedContexts = []boundedContext{
 	{
 		name:      "Host move",
 		programs:  `cmd/amq-zap`,
-		published: `internal/zapfence internal/zapgate`,
+		published: `internal/zapfence internal/zapgate internal/zapmoved`,
 		private: `
 			internal/zapprocess internal/zapslot internal/zapstate internal/zaptx
 			internal/zapwire internal/zapworktree`,
@@ -142,12 +142,7 @@ type importEdge struct{ from, to string }
 
 // contextExceptions are imports of a private package that exist today although
 // the border is right. Each one names what would remove it.
-var contextExceptions = map[importEdge]string{
-	{"internal/launch", "internal/zaptx"}:                  "launch asks whether a transfer still owns the root; the pause gate should answer that",
-	{"internal/zapprocess", "internal/remote/ipc"}:         "the writer check needs only the endpoint's socket path",
-	{"internal/launch/adoption", "internal/remote/mirror"}: "adoption needs only the fold that finds the last finished turn of a transcript",
-	{"cmd/amq-remote", "internal/keepalive/supervisor"}:    "up reuses only the restart backoff, which is not a keepalive concept",
-}
+var contextExceptions = map[importEdge]string{}
 
 // TestContextsImportOnlyPublishedPackages keeps each package below the entry
 // layer in one bounded context, each program in at least one, and each

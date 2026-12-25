@@ -179,13 +179,25 @@ type document struct {
 // Load reads one sidecar through an anchored delivery root and creates no
 // file, lock, or directory.
 func Load(root *fsq.DeliveryRoot) (Index, error) {
-	data, err := readSidecar(root)
+	data, err := Read(root)
 	if err != nil {
 		return Index{}, err
 	}
 	return Decode(data)
 }
 
+// Read returns the sidecar bytes without the alias lock. A writer can replace
+// the file while it is opened, so an unreadable result gets one second look.
+// The next replacement must first sync a new file under the lock.
+func Read(root *fsq.DeliveryRoot) ([]byte, error) {
+	data, err := readSidecar(root)
+	if ErrorReason(err) == "unreadable" {
+		return readSidecar(root)
+	}
+	return data, err
+}
+
+// readSidecar is the single strict read. Writers call it under the alias lock.
 func readSidecar(root *fsq.DeliveryRoot) ([]byte, error) {
 	file, info, err := root.OpenRegularNoFollow(SidecarPath)
 	if errors.Is(err, fs.ErrNotExist) {
