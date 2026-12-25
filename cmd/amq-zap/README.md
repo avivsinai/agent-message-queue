@@ -497,11 +497,11 @@ harness, or when that session is gone, the project cannot move.
 
 An answer that AMQ Remote 0.296.0 or older sent by mail to an agent has a `:` in
 its file name, and the move refuses that name. Newer versions use names that
-move, and the names of old mail do not change. First start the updated AMQ
-Remote for this queue, let it run for a minute and stop it: it completes an
-answer that an older version sent but did not mark as sent, and the cleanup
-below can delete the request that it needs for this. Then clear the old mail
-with `amq-remote` stopped. The refusal gives the queue and the mailbox: for
+move, and the names of old mail do not change. An older version could also send
+an answer and not mark it as sent. The plan then names that answer first, with
+the queue for which to start the updated AMQ Remote. Do this step before the
+cleanup below, which can delete the request that it needs. Then clear the old
+mail with `amq-remote` stopped. The refusal gives the queue and the mailbox: for
 `agents/HANDLE/...` the queue is `$root`, and for `SESSION/agents/HANDLE/...`
 it is `$root/SESSION`.
 
@@ -1391,6 +1391,8 @@ source abort before a grant. Check the peer, slots and transaction at the
 terminal and type `settle-local TX`. This records a local decision without
 a peer acknowledgement. It reopens only this transfer’s fence and cannot
 cancel a grant.
+If the push ended while it waited for a running AMQ command, that command
+must end first. Until then the settlement refuses with `WRITERS_ACTIVE`.
 The old peer may still be fenced. Resolve its reservation before reuse.
 
 ## Recover from the local checkpoint

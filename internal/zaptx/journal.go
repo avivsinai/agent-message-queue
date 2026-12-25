@@ -115,6 +115,9 @@ func load(c *fsq.DeliveryRoot, tx string) (state, error) {
 			s.priorGate.Generation = e.Generation
 		}
 		s.generation = e.Generation
+		if e.Phase == "fenced" {
+			s.fence = e.Generation + 1
+		}
 		// Accept only the encoding we wrote. This also rejects duplicate fields,
 		// unknown keys and incomplete lines that might disguise a grant.
 		encoded, err := json.Marshal(e)
