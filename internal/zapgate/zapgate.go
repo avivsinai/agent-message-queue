@@ -491,10 +491,11 @@ func Status(root string) (Gate, Marker, error) {
 }
 
 // CheckNewControl refuses a control folder and a queue that are inside one
-// another. Registration holds the register lock of the queue, so its own write
-// to a control folder in that queue never ends. A queue in its control
-// folder can never move. The control folder can be missing. A queue with a
-// binding keeps its control folder.
+// another, because such a queue can never be exported. Registration also holds
+// the register lock of the queue, and its own write to a control folder that
+// counts as a session of that queue would wait for that lock without end. The
+// control folder can be missing. A queue with a binding keeps its control
+// folder.
 func CheckNewControl(root, control string) error {
 	base, err := FamilyBase(root)
 	if err != nil {

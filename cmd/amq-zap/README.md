@@ -1060,15 +1060,18 @@ keeps its incarnation and its transfer epoch. The workspace can change. The
 peer can change unless the last completed transfer was with another host. A
 different name, root or control directory is refused, and the refusal names the
 difference. If the control directory is lost, `slot add` creates nothing: put
-the directory back from a copy made after the last transfer, then run it again.
+the directory back from a copy made after the last transfer or recovery, then
+run it again.
 An older copy can hold an open gate for a queue that the peer owns now, and
 `slot add` cannot see that. A removed queue keeps its name. If another queue
 takes that name, remove the slot of that queue first. If you renamed the queue
 directory, move it back to its registered path.
 
 When a slot cannot be loaded, `slot add`, `slot list` and `slot remove` name
-the cause and the step: a directory to put back, or the `amq-zap reclaim` or
-`amq-zap fork` command of a recovery that did not finish. Slot commands are
+the cause and the step, such as a directory to put back, or the
+`amq-zap reclaim` or `amq-zap fork` command of a recovery that did not finish.
+Keep the control directory: it holds the transfer history. Move it away only
+when the refusal says that it holds the gate of another queue. Slot commands are
 supported on macOS and Linux.
 
 ## Artifact

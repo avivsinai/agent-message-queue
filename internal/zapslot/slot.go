@@ -28,6 +28,9 @@ const SlotFilename = "slot.json"
 var (
 	ErrExists = errors.New("SLOT_EXISTS: environment is already registered on this host")
 	ErrMoved  = errors.New("SLOT_MOVED: registered root identity does not match")
+
+	errBadRecord  = errors.New("SLOT_INVALID: malformed slot record")
+	errUnfinished = errors.New("SLOT_INVALID: the recovery of this queue did not finish")
 )
 
 type Slot struct {
@@ -57,29 +60,41 @@ func validate(s Slot) error {
 	return validateNew(s)
 }
 
+// Steps that more than one refusal names.
+const (
+	correctIt = "correct that"
+	fromCopy  = "from a copy made after the last transfer or recovery"
+)
+
+// folderError says why a registered folder cannot be used, and names the step.
+type folderError struct{ cause, step string }
+
+func (e *folderError) Error() string { return "SLOT_INVALID: " + e.cause }
+
 func requireCanonical(name, path string) error {
+	const noLink = "put the folder itself at that path, without a link"
+	folder := name + " " + hookfile.ShellQuote(path)
 	resolved, err := filepath.EvalSymlinks(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		return fmt.Errorf("SLOT_INVALID: the %s %s is missing", name, hookfile.ShellQuote(path))
+		if _, err := os.Lstat(path); err == nil {
+			return &folderError{"the " + folder + " is a link to a missing folder", noLink}
+		}
+		return &folderError{"the " + folder + " is missing", "put that folder back"}
 	case err != nil:
-		return fmt.Errorf("SLOT_INVALID: the %s cannot be read: %w", name, err)
+		return &folderError{fmt.Sprintf("the %s cannot be read: %v", name, err), correctIt}
 	case resolved != path:
-		return fmt.Errorf("SLOT_INVALID: the %s %s is not a canonical path", name, hookfile.ShellQuote(path))
+		return &folderError{fmt.Sprintf("the path of the %s goes through a link to %s", folder, hookfile.ShellQuote(resolved)), noLink}
 	}
 	return nil
 }
 
-func requireFolders(s Slot) error {
+// validateNew accepts a control folder that does not exist yet.
+func validateNew(s Slot) error {
 	if err := requireCanonical("queue folder", s.Root); err != nil {
 		return err
 	}
-	return requireCanonical("workspace", s.Workspace)
-}
-
-// validateNew accepts a control folder that does not exist yet.
-func validateNew(s Slot) error {
-	if err := requireFolders(s); err != nil {
+	if err := requireCanonical("workspace", s.Workspace); err != nil {
 		return err
 	}
 	if s.Version != 1 || fsq.ValidateHandle(s.Env) != nil || !filepath.IsAbs(s.Root) ||
@@ -154,7 +169,8 @@ func Load(env string) (Slot, error) {
 		return Slot{}, err
 	}
 	if marker.Control != s.Control || marker.Env != s.Env || marker.Incarnation != s.Incarnation {
-		return Slot{}, errors.New("SLOT_INVALID: slot and gate binding disagree")
+		return Slot{}, fmt.Errorf("SLOT_INVALID: the slot record %s does not match the binding of the queue %s",
+			hookfile.ShellQuote(filepath.Join(entry.Control, SlotFilename)), hookfile.ShellQuote(s.Root))
 	}
 	return s, nil
 }
@@ -178,7 +194,7 @@ func readRecord(control string) (Slot, error) {
 	}
 	var s Slot
 	if err := decode(raw, &s); err != nil {
-		return Slot{}, errors.New("SLOT_INVALID: malformed slot record")
+		return Slot{}, errBadRecord
 	}
 	return s, nil
 }
@@ -213,7 +229,13 @@ func List() ([]Slot, error) {
 			continue
 		}
 		if err != nil {
-			return nil, loadRefusal(env, err)
+			refusal := loadRefusal(env, err)
+			// A recovery that ran during the first Load is complete now.
+			if s, err = Load(env); errors.Is(err, zaptx.ErrSuperseded) {
+				continue
+			} else if err != nil {
+				return nil, refusal
+			}
 		}
 		out = append(out, s)
 	}
@@ -344,6 +366,9 @@ func nameHolder(env string, entry indexEntry) (held Slot, owner, free string) {
 	held, err := Load(env)
 	if err != nil {
 		step, cause := loadFault(env, entry.Control, err)
+		if errors.Is(cause, errUnfinished) {
+			free = "run the command again" // The recovery can retire the name.
+		}
 		return Slot{}, fmt.Sprintf("the control folder %s, whose slot cannot be loaded (%v)", hookfile.ShellQuote(entry.Control), cause),
 			step + ", then " + free
 	}
@@ -359,6 +384,12 @@ func nameHolder(env string, entry indexEntry) (held Slot, owner, free string) {
 // completed transfer fixes the peer in the same way.
 func boundStep(s Slot, m zapgate.Marker) string {
 	s.Root, s.Env, s.Control = m.RootPath, m.Env, m.Control
+	// The recovery needs a slot record that loads.
+	if _, err := loadControl(m.Control); err == nil {
+		if command, _ := unfinishedRecovery(m.RootPath); command != "" {
+			return "the recovery of this queue did not finish; run " + command
+		}
+	}
 	if g, current, err := zapgate.Status(m.RootPath); err == nil {
 		history, err := zaptx.Observe(current, g)
 		if err == nil && history.LastPeer != "" && history.LastPeer != s.PeerHostID {
@@ -385,9 +416,6 @@ func boundStep(s Slot, m zapgate.Marker) string {
 	case err != nil:
 		return fmt.Sprintf("the registration of that name cannot be read: %v", err)
 	case entry.Retired:
-		if command, ok := unfinishedRecovery(m.RootPath); ok {
-			return "the recovery of this queue did not finish; run " + command
-		}
 		return "a fork of another queue retired that name, so this queue cannot be registered again on this host"
 	}
 	if entry.Control == m.Control {
@@ -406,52 +434,78 @@ func boundStep(s Slot, m zapgate.Marker) string {
 }
 
 // otherGate returns the name in a gate that took the place of the gate of m.
-// A slot record of m means that an interrupted recovery changed the gate, and
-// a record that cannot be read proves nothing. slot remove deletes the record
-// of a queue and keeps its gate.
+// An unfinished recovery also leaves another gate, and a record or a journal
+// that cannot be read proves nothing. slot remove deletes the record of a queue
+// and keeps its gate.
 func otherGate(m zapgate.Marker) (string, bool) {
 	g, err := zapgate.ReadGate(m.Control)
 	if err != nil || g.Env == m.Env && g.Incarnation == m.Incarnation {
 		return "", false
 	}
 	stored, err := readRecord(m.Control)
-	return g.Env, errors.Is(err, os.ErrNotExist) || err == nil && stored.Root != m.RootPath
+	if err != nil && !errors.Is(err, os.ErrNotExist) || err == nil && stored.Root == m.RootPath {
+		return "", false
+	}
+	command, err := unfinishedRecovery(m.RootPath)
+	return g.Env, command == "" && err == nil
 }
 
 // loadFault turns err, the reason that the slot env in this control folder
 // cannot be loaded, into the step that corrects it and the cause as the user
-// sees it. The caller does not hold the control lock.
+// sees it. The step replaces the control folder, which holds the live journal,
+// only on proof that the folder belongs to another slot. The caller does not
+// hold the control lock.
 func loadFault(env, control string, err error) (step string, cause error) {
-	const fromCopy = "put it back from a copy made after the last transfer"
-	folder := hookfile.ShellQuote(control)
-	if info, statErr := os.Lstat(control); errors.Is(statErr, os.ErrNotExist) || errors.Is(statErr, syscall.ENOTDIR) || statErr == nil && !info.IsDir() {
-		return fromCopy, fmt.Errorf("SLOT_INVALID: the control folder %s is missing", folder)
+	const putBack = "put it back " + fromCopy
+	folder, record := hookfile.ShellQuote(control), hookfile.ShellQuote(filepath.Join(control, SlotFilename))
+	var bad *folderError
+	if errors.As(requireCanonical("control folder", control), &bad) {
+		if _, err := os.Lstat(control); errors.Is(err, os.ErrNotExist) {
+			return putBack, bad
+		}
+		return bad.step, bad
 	}
 	g, gateErr := zapgate.ReadGate(control)
-	if errors.Is(gateErr, os.ErrNotExist) {
-		return fromCopy, fmt.Errorf("SLOT_INVALID: the control folder %s has no gate file", folder)
-	}
-	s, recordErr := readRecord(control)
+	s, recordErr := loadControl(control)
+	otherQueue := fmt.Errorf("SLOT_INVALID: the control folder %s now holds the gate of another queue with the name %s", folder, g.Env)
+	var unreadable *os.PathError
 	switch {
-	case recordErr == nil:
+	case errors.Is(gateErr, os.ErrNotExist):
+		return putBack, fmt.Errorf("SLOT_INVALID: the control folder %s has no gate file", folder)
+	case errors.As(gateErr, &unreadable):
+		return correctIt, err
+	case gateErr != nil:
+		return putBack, fmt.Errorf("SLOT_INVALID: the gate file %s is damaged", hookfile.ShellQuote(filepath.Join(control, zapgate.GateName)))
+	case errors.As(recordErr, &bad):
 		// amq-zap reclaim needs these folders too, so they come first.
-		if err := requireFolders(s); err != nil {
-			return "put that folder back", err
-		}
-		if errors.Is(err, ErrMoved) {
-			return "put the registered queue folder back at " + hookfile.ShellQuote(s.Root), err
-		}
-		if command, ok := unfinishedRecovery(s.Root); ok {
-			return "run " + command, errors.New("SLOT_INVALID: the recovery of this queue did not finish")
-		}
+		return bad.step, bad
+	case errors.Is(recordErr, errBadRecord):
+		return putBack, fmt.Errorf("SLOT_INVALID: the slot record %s is damaged", record)
 	case errors.Is(recordErr, os.ErrNotExist) && errors.Is(err, os.ErrNotExist):
-		return fromCopy, fmt.Errorf("SLOT_INVALID: the slot record %s is missing", hookfile.ShellQuote(filepath.Join(control, SlotFilename)))
+		// Both names of an unfinished fork have this folder in the index.
+		if entry, err := readIndex(g.Env); g.Env != env && (err != nil || entry.Control != control) {
+			return replaceFolder(env, g.Env, control), otherQueue
+		}
+		return putBack, fmt.Errorf("SLOT_INVALID: the slot record %s is missing", record)
+	case recordErr != nil:
+		return correctIt, err
+	case errors.Is(err, ErrMoved):
+		return "put the registered queue folder back at " + hookfile.ShellQuote(s.Root), err
+	case errors.Is(err, zapgate.ErrNotBound):
+		return putBack, fmt.Errorf("SLOT_INVALID: the binding file %s is missing", hookfile.ShellQuote(zapgate.BindingPath(s.Root)))
 	}
-	holder := env
-	if gateErr == nil {
-		holder = g.Env
+	command, recoveryErr := unfinishedRecovery(s.Root)
+	switch {
+	case command != "":
+		return "run " + command, errUnfinished
+	case errors.Is(recoveryErr, lock.ErrStopped):
+		return "wait until that command ends", fmt.Errorf("SLOT_INVALID: another command uses the control folder %s", folder)
+	case errors.As(recoveryErr, &unreadable):
+		return correctIt, recoveryErr
+	case recoveryErr == nil && g.Env != env:
+		return replaceFolder(env, g.Env, control), otherQueue
 	}
-	return replaceFolder(env, holder, control), err
+	return correctIt, err
 }
 
 // replaceFolder is the step for a control folder that is not the one of env.
@@ -462,24 +516,36 @@ func replaceFolder(env, holder, control string) string {
 		_, _, free = nameHolder(holder, entry)
 		free += ", "
 	}
-	return free + "move the control folder " + hookfile.ShellQuote(control) + " away and keep it, put the folder of this queue back from a copy made after the last transfer"
+	return free + "move the control folder " + hookfile.ShellQuote(control) + " away and keep it, put the folder of this queue back " + fromCopy
 }
 
 // unfinishedRecovery returns the command that completes a reclaim or a fork
-// that the journal of the queue holds and its gate does not.
-func unfinishedRecovery(root string) (command string, ok bool) {
-	err := zaptx.WithReclaimControl(root, func(c *fsq.DeliveryRoot, g zapgate.Gate) error {
+// that the journal of the queue holds and its gate does not. An error means
+// that this is not known.
+func unfinishedRecovery(root string) (command string, err error) {
+	// A command holds this lock for a few file writes.
+	deadline := time.Now().Add(time.Second)
+	stopped := func() bool { return time.Now().After(deadline) }
+	err = zaptx.TryReclaimControl(root, stopped, func(c *fsq.DeliveryRoot, g zapgate.Gate) error {
 		e, err := zaptx.InspectOwnershipLocked(c, g, root)
-		if err != nil || !e.Reclaimed || g.Reason == zapgate.ReasonRecovery {
+		var unreadable *os.PathError
+		if errors.Is(err, zaptx.ErrJournal) || errors.As(err, &unreadable) {
 			return err
 		}
-		command, ok = fmt.Sprintf("amq-zap reclaim --root %s %s", hookfile.ShellQuote(root), g.Env), true
+		if err != nil || !e.Reclaimed || g.Reason != zapgate.ReasonSurrendered && g.Reason != zapgate.ReasonTransferFence {
+			return nil
+		}
+		command = fmt.Sprintf("amq-zap reclaim --root %s %s", hookfile.ShellQuote(root), g.Env)
 		if e.NewEnv != "" {
 			command = fmt.Sprintf("amq-zap fork --root %s %s --as %s", hookfile.ShellQuote(root), g.Env, e.NewEnv)
 		}
 		return nil
 	})
-	return command, ok && err == nil
+	// An unfinished recovery keeps the gate of the transfer that it replaces.
+	if errors.Is(err, zapgate.ErrClosed) {
+		return "", nil
+	}
+	return command, err
 }
 
 // loadRefusal adds the step to err, the reason that Load refused env.
