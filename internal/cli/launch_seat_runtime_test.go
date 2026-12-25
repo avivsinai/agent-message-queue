@@ -48,10 +48,20 @@ func TestCheckSeatRuntimeSymlinkedSessionRoot(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	ticket := launch.ExecutionTicket{
-		Handle: "coder", Backend: launch.LauncherTMux, Provider: launch.CodexProvider,
-		SessionRoot: canonicalRoot, SessionIdentity: rootID,
+	executable := filepath.Join(t.TempDir(), "tool")
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := launch.NewExecutionTicket(launch.ExecutionTicketRequest{
+		Handle: "coder", LaunchNonce: "11111111-1111-4111-8111-111111111111",
+		Mode: launch.AdapterModeMint, Provider: launch.CodexProvider, Backend: launch.LauncherTMux, Profile: launch.TmuxProfile().Identity(),
+		ProjectRoot: canonicalBase, SessionRoot: canonicalRoot, Cwd: canonicalBase,
+		ProviderExecutable: executable, AMQExecutable: executable, TargetArgv: []string{executable},
+		State: launch.ExecutionAcknowledged, Reason: "acknowledged",
 		Execution: &launch.PrepareExecutionOptions{WakeMode: "disabled"},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	wake, err := checkSeatRuntime(ticket, launch.SeatLiveNeighbor, false, root)
 	if err != nil || wake != "disabled" {
