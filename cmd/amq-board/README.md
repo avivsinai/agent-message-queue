@@ -230,8 +230,9 @@ or ambiguous coordinators and leads, undeclared roles, and empty teams are
 named without hiding seats. A route that names no open team hides the chart.
 With no open team, Teams gives `amq team new` with a Copy button. Nodes use
 the measured seat state of `--view floor` and the Inbox wait count.
-The summary counts unique seats, waiting questions, running seats, and
-unreadable teams. Unreadable teams are excluded from the wait count and named;
+The summary counts unique seats, seats that wait for the owner, running seats,
+and unreadable teams. On the page a seat waits for an open question or review
+request; `--view team` and its JSON count questions only. Unreadable teams are excluded from the wait count and named;
 incomplete question reads use an at-least count with an explicit read note.
 The legend uses recorded state words, and orange connectors
 lead to waiting seats. Links use Inbox targets; an omitted Inbox row opens
@@ -1278,18 +1279,11 @@ and managed-launch role. This read uses the canonical base records, so a seat
 created after an order also receives it at startup. Notices and the SessionStart
 list are advisory context; agents decide how to act on the orders.
 
-## Work dispatch controls
+## Work dispatch
 
-On a live served page (`amq-board serve`), **Work** shows ready and in-progress
-beads with owner dispatch controls: **Assign** (roster seat picker and optional
-brief), **Move** (seat and reason), and **Finish** (PR number or disposition
-and reason). A ready bead with a closed assignment offers **Reopen** in the
-session that holds its history. Move and Finish pass the opener ID shown by the
-board as `--expect`. A partial move resumes against its predecessor. Each
-control runs the allowlisted `amq dispatch assign|move|finish` command as
-`--me user` with no shell through the shared owner-action runner and displays
-any typed refusal verbatim. AMQ's `dispatch` authority rules remain the sole
-authority; static exports stay read-only.
+The board has no dispatch controls. Assign, move and finish beads with
+`amq dispatch assign|move|finish` in a terminal; AMQ's `dispatch` authority
+rules remain the sole authority.
 
 ## Models
 
