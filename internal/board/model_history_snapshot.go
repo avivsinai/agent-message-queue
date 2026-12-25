@@ -279,6 +279,10 @@ func (s Snapshot) projectModelEvents(events []modelEvent, window ModelsWindow, c
 	if len(events) > 0 {
 		attribution = s.newModelAttributionContext()
 	}
+	return s.projectAttributedEvents(events, window, covered, attribution)
+}
+
+func (s Snapshot) projectAttributedEvents(events []modelEvent, window ModelsWindow, covered bool, attribution modelAttributionContext) ([]ModelTask, []ModelFinding, []retroReviewCycle) {
 	retained := map[modelTaskKey]bool{}
 	for _, event := range events {
 		if event.kind == modelEventDelivered && event.fixOf == "" && modelTimeInWindow(event.at, window) {
