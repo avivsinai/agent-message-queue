@@ -90,7 +90,6 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 	usage := usageWithFlags(fs, "amq send --me <agent> --to <recipients> [--project <name>] [--session <name>] [--from-session <name>] [options]", withAgentRule(agentRuleSend,
 		"",
 		"After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.",
-		"A status without --notify is refused before delivery (exit 2); choose wake for action now, passive for a record.",
 		"With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.",
 		"Use host/agent for one pinned cross-host recipient; delivery is queued for the next exchange.",
 		"Host recipients do not support --project, --session, --wait-for, --follow-up or --news-within.",

@@ -168,9 +168,12 @@ Agent rules (the amq-cli skill has the full text):
   Start in the right context:
     Use the first case that applies:
     AM_ME is set (amq coop exec or amq launch): run bare amq commands.
+    Do not override --me, reconstruct the root, or run amq env --me.
     Claude Code or Codex chat without AM_ME: run amq coop join once (add --me "<handle>" if named or taken; rejoin after /clear).
+    Do not use amq env export here (shell exports do not persist across calls).
     Any other shell: export full context first:
     amq_context="$(amq env --me "<handle>" --export)" && eval "$amq_context" && amq drain --for-turn
+    Route deliberately with --session or --project; never point a participating command at another queue via raw --root.
   Receive under a live wake:
     When a live injecting wake, wait hook, or attended seat is active (amq wake check --me <handle> --json), run amq drain --for-turn on each doorbell (and once early in any running turn) and act on actionable mail.
     When it reports remaining actionable mail, run it again; passive leftovers alone need no drain or turn.
@@ -360,7 +363,6 @@ Usage:
 
 
 After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.
-A status without --notify is refused before delivery (exit 2); choose wake for action now, passive for a record.
 With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.
 Use host/agent for one pinned cross-host recipient; delivery is queued for the next exchange.
 Host recipients do not support --project, --session, --wait-for, --follow-up or --news-within.
@@ -846,7 +848,6 @@ Usage:
 Reply to a message with automatic thread/refs handling.
 After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.
 An effective status without --notify is refused before delivery (exit 2), including a status inferred from the original message.
-Will the receiver do something now? yes: wake, no: passive. A non-urgent reply --labels done becomes passive; other status replies are refused without an explicit choice.
 With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.
 Finds the original message, sets to/thread/refs automatically.
 Cross-session replies are routed via reply_to header.
@@ -1243,9 +1244,12 @@ Agent rules:
   Start in the right context:
     Use the first case that applies:
     AM_ME is set (amq coop exec or amq launch): run bare amq commands.
+    Do not override --me, reconstruct the root, or run amq env --me.
     Claude Code or Codex chat without AM_ME: run amq coop join once (add --me "<handle>" if named or taken; rejoin after /clear).
+    Do not use amq env export here (shell exports do not persist across calls).
     Any other shell: export full context first:
     amq_context="$(amq env --me "<handle>" --export)" && eval "$amq_context" && amq drain --for-turn
+    Route deliberately with --session or --project; never point a participating command at another queue via raw --root.
 
 Options:
   -export
@@ -3058,9 +3062,12 @@ Agent rules:
   Start in the right context:
     Use the first case that applies:
     AM_ME is set (amq coop exec or amq launch): run bare amq commands.
+    Do not override --me, reconstruct the root, or run amq env --me.
     Claude Code or Codex chat without AM_ME: run amq coop join once (add --me "<handle>" if named or taken; rejoin after /clear).
+    Do not use amq env export here (shell exports do not persist across calls).
     Any other shell: export full context first:
     amq_context="$(amq env --me "<handle>" --export)" && eval "$amq_context" && amq drain --for-turn
+    Route deliberately with --session or --project; never point a participating command at another queue via raw --root.
 
 Options:
   -me string

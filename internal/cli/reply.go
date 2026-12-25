@@ -54,7 +54,6 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		"Reply to a message with automatic thread/refs handling.",
 		"After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.",
 		"An effective status without --notify is refused before delivery (exit 2), including a status inferred from the original message.",
-		"Will the receiver do something now? yes: wake, no: passive. A non-urgent reply --labels done becomes passive; other status replies are refused without an explicit choice.",
 		"With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.",
 		"Finds the original message, sets to/thread/refs automatically.",
 		"Cross-session replies are routed via reply_to header.",
