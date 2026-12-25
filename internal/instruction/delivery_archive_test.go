@@ -94,3 +94,27 @@ func TestApplyReportsOwnerInboxCommitInArchive(t *testing.T) {
 		t.Fatalf("lifecycle commit into archive exit = %d", exitcode.GetExitCode(err))
 	}
 }
+
+func TestApplyReportsOwnerInboxCommitAfterRootMove(t *testing.T) {
+	fixture, input := newLifecycleRecord(t, "complete the exact owner instruction\n")
+	moved := filepath.Join(filepath.Dir(fixture.path), "moved")
+	// The root moves somewhere other than a session archive right after the
+	// action is committed to the owner inbox, so the owner cannot see it.
+	fixture.root.SetSyncDirFaultForTest(func(dir string) error {
+		if _, err := os.Stat(moved); errors.Is(err, os.ErrNotExist) && filepath.ToSlash(dir) == "agents/"+thread.HumanHandle+"/inbox/new" {
+			return os.Rename(fixture.path, moved)
+		}
+		return nil
+	})
+	action := newTestAction(ActionPromote, "lead", input.EventID)
+	action.Kind = TypeInstruction
+	_, _, _, err := Apply(fixture.root, action)
+	committed, readErr := os.ReadDir(filepath.Join(moved, "agents", thread.HumanHandle, "inbox", "new"))
+	if readErr != nil || len(committed) != 1 {
+		t.Fatalf("owner inbox after the move = %v, %v", committed, readErr)
+	}
+	var archived *DeliveredToArchiveError
+	if !errors.Is(err, fsq.ErrDeliveryRootChanged) || errors.As(err, &archived) {
+		t.Fatalf("lifecycle commit after root move = %v", err)
+	}
+}
