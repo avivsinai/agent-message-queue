@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -63,25 +64,60 @@ func TestDeliverToInboxesReportsCommitInArchive(t *testing.T) {
 	}
 }
 
+// capturedSessionInstruction captures one owner instruction with the
+// production writer in session demo of a fresh base, and returns the root
+// path, the root and the action that promotes it.
+func capturedSessionInstruction(t *testing.T) (string, *fsq.DeliveryRoot, Action) {
+	t.Helper()
+	base := t.TempDir()
+	rootPath := filepath.Join(base, "demo")
+	for _, dir := range []string{base, rootPath} {
+		if err := fsq.EnsureRootDirs(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(rootPath, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	cfg := defaultCaptureConfig(root, "lead")
+	cfg.Enabled, cfg.Harness = true, "claude"
+	cfg.NativeSession, cfg.TargetID, cfg.Instance = "session-1", "cc-lead", "instance-1"
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	input := TerminalInput{Harness: "claude", NativeSession: "session-1", Seat: "lead", TargetID: "cc-lead", Instance: "instance-1",
+		EventID: testMessageID, Interactive: true, ObservedAt: time.Date(2026, 12, 9, 18, 0, 0, 0, time.UTC), Words: "complete the exact owner instruction\n"}
+	if got, err := CaptureTerminal(root, input); err != nil || !got.Captured {
+		t.Fatalf("capture = %#v, %v", got, err)
+	}
+	action := newTestAction(ActionPromote, "lead", input.EventID)
+	action.Kind = TypeInstruction
+	return rootPath, root, action
+}
+
 func TestApplyReportsOwnerInboxCommitInArchive(t *testing.T) {
-	fixture, input := newLifecycleRecord(t, "complete the exact owner instruction\n")
-	archive := filepath.Join(filepath.Dir(fixture.path), "meta", "session-archive", filepath.Base(fixture.path), "20261225T000000.000000000Z")
+	rootPath, root, action := capturedSessionInstruction(t)
+	archive := filepath.Join(filepath.Dir(rootPath), "meta", "session-archive", "demo", "20261225T000000.000000000Z")
 	if err := os.MkdirAll(filepath.Dir(archive), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	// The session moves into its archive right after the action is committed
 	// to the owner inbox, as a concurrent amq session remove can do.
 	moved := false
-	fixture.root.SetSyncDirFaultForTest(func(dir string) error {
+	root.SetSyncDirFaultForTest(func(dir string) error {
 		if !moved && filepath.ToSlash(dir) == "agents/"+thread.HumanHandle+"/inbox/new" {
 			moved = true
-			return os.Rename(fixture.path, archive)
+			return os.Rename(rootPath, archive)
 		}
 		return nil
 	})
-	action := newTestAction(ActionPromote, "lead", input.EventID)
-	action.Kind = TypeInstruction
-	_, _, _, err := Apply(fixture.root, action)
+	_, _, _, err := Apply(root, action)
 	committed, readErr := os.ReadDir(filepath.Join(archive, "agents", thread.HumanHandle, "inbox", "new"))
 	if readErr != nil || len(committed) != 1 {
 		t.Fatalf("owner inbox in archive = %v, %v", committed, readErr)
@@ -96,19 +132,17 @@ func TestApplyReportsOwnerInboxCommitInArchive(t *testing.T) {
 }
 
 func TestApplyReportsOwnerInboxCommitAfterRootMove(t *testing.T) {
-	fixture, input := newLifecycleRecord(t, "complete the exact owner instruction\n")
-	moved := filepath.Join(filepath.Dir(fixture.path), "moved")
+	rootPath, root, action := capturedSessionInstruction(t)
+	moved := filepath.Join(filepath.Dir(rootPath), "moved")
 	// The root moves somewhere other than a session archive right after the
 	// action is committed to the owner inbox, so the owner cannot see it.
-	fixture.root.SetSyncDirFaultForTest(func(dir string) error {
+	root.SetSyncDirFaultForTest(func(dir string) error {
 		if _, err := os.Stat(moved); errors.Is(err, os.ErrNotExist) && filepath.ToSlash(dir) == "agents/"+thread.HumanHandle+"/inbox/new" {
-			return os.Rename(fixture.path, moved)
+			return os.Rename(rootPath, moved)
 		}
 		return nil
 	})
-	action := newTestAction(ActionPromote, "lead", input.EventID)
-	action.Kind = TypeInstruction
-	_, _, _, err := Apply(fixture.root, action)
+	_, _, _, err := Apply(root, action)
 	committed, readErr := os.ReadDir(filepath.Join(moved, "agents", thread.HumanHandle, "inbox", "new"))
 	if readErr != nil || len(committed) != 1 {
 		t.Fatalf("owner inbox after the move = %v, %v", committed, readErr)
