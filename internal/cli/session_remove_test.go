@@ -1107,7 +1107,7 @@ func TestSessionRemoveRefusesJoinRecordOfNewerSchema(t *testing.T) {
 }
 
 func TestSessionRemoveRefusesDamagedExecRecord(t *testing.T) {
-	for _, damage := range []string{"unreadable", "newer schema"} {
+	for _, damage := range []string{"unreadable", "newer schema", "another key"} {
 		t.Run(damage, func(t *testing.T) {
 			fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
 			fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
@@ -1120,13 +1120,22 @@ func TestSessionRemoveRefusesDamagedExecRecord(t *testing.T) {
 				t.Fatalf("exec records = %v, %v", records, err)
 			}
 			// A process record that cannot be read may name a live seat.
-			if damage == "newer schema" {
-				raiseRecordSchema(t, records[0])
-			} else if err := os.WriteFile(records[0], []byte("{"), 0o600); err != nil {
-				t.Fatal(err)
+			recordPath := records[0]
+			switch damage {
+			case "newer schema":
+				raiseRecordSchema(t, recordPath)
+			case "another key":
+				recordPath = filepath.Join(filepath.Dir(recordPath), "0123456789abcdef0123456789abcdef.json")
+				if err := os.Rename(records[0], recordPath); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				if err := os.WriteFile(recordPath, []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
-			if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "runtime_unverified") || !strings.Contains(err.Error(), records[0]) ||
+			if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "runtime_unverified") || !strings.Contains(err.Error(), recordPath) ||
 				!strings.Contains(err.Error(), "Inspect it first") || !strings.Contains(err.Error(), "repair or move it, then retry.") {
 				t.Fatalf("damaged exec record refusal = %v (%s)", err, out)
 			}
