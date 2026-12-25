@@ -178,27 +178,28 @@ func TestManagedSeatProcessGone(t *testing.T) {
 		{name: "pending launch with a live process", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.State = launch.ExecutionPending
 		}, want: false},
-		// PR #2934 review: a closed or replaced launch must not mark its old seat gone.
+		// PR #2934 review: a closed or replaced launch must not mark its old seat
+		// gone, and it keeps the doorbell that the seat process gives.
 		{name: "closed launch seats can become dormant again", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
 		}, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
 			if err := os.Remove(filepath.Join(root.Base(), "meta", "launch", "binding.json")); err != nil {
 				t.Fatal(err)
 			}
-		}, wantNil: true},
+		}, wantState: doorbellNotRunning},
 		{name: "older execution ticket does not belong to current binding", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
 		}, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
 			ticket.LaunchNonce = "019c5a10-75d8-7eef-8db7-5ee77f70eabd"
 			writeDoorbellBinding(t, root, ticket, nil)
-		}, wantNil: true},
+		}, wantState: doorbellNotRunning},
 		{name: "execution ticket handle is absent from current binding", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
 		}, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
 			writeDoorbellBinding(t, root, ticket, func(binding *launch.BindingRecord) {
 				binding.Resources.Resources[0].Agent = "other"
 			})
-		}, wantNil: true},
+		}, wantState: doorbellNotRunning},
 		{name: "current binding belongs to another host", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
 		}, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
@@ -206,14 +207,16 @@ func TestManagedSeatProcessGone(t *testing.T) {
 				binding.HostIdentity = "pr-2934-foreign-host"
 			})
 		}, wantState: doorbellUnknown},
-		{name: "exited replaced seat matches current binding revision", mutate: func(ticket *launch.ExecutionTicket) {
+		// PR #2934 review: launch recovery and seat replace give the ticket a
+		// new nonce, so the seat matches the binding by its recorded layout.
+		{name: "exited recovered seat matches current binding layout", newTicket: recoveredDoorbellTicketForTest, mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
-		}, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
-			writeDoorbellBinding(t, root, ticket, func(binding *launch.BindingRecord) {
-				binding.LaunchNonce = "019c5a10-75d8-7eef-8db7-5ee77f70eabe"
-				binding.Revision = ticket.LaunchNonce
-			})
-		}, want: true},
+		}, afterWrite: writeRecoveredDoorbellBinding, want: true},
+		{name: "exited replaced seat matches current binding layout", newTicket: replacedDoorbellTicketForTest, mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
+		}, afterWrite: writeReplacedDoorbellBinding, want: true},
+		{name: "living replaced seat keeps the no-wake warning", newTicket: replacedDoorbellTicketForTest,
+			afterWrite: writeReplacedDoorbellBinding, wantState: doorbellNoWake},
 		// PR #2934 review: incomplete coop-exec reads are unknown and never leak paths.
 		{name: "unreadable current coop exec marker", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
@@ -375,10 +378,61 @@ func openDoorbellTestRoot(t *testing.T, root string) *fsq.DeliveryRoot {
 
 func doorbellTicketForTest(t *testing.T, root string, holder launch.HolderIdentity) launch.ExecutionTicket {
 	t.Helper()
+	return doorbellSeatTicketForTest(t, root, holder, doorbellLayoutNonce, "%1")
+}
+
+const (
+	// doorbellLayoutNonce is the layout of every doorbell test seat.
+	doorbellLayoutNonce = "019c5a10-75d8-7eef-8db7-5ee77f70eabb"
+	// doorbellSeatNonce is the ticket nonce that launch recovery or seat
+	// replace gives a seat of that layout.
+	doorbellSeatNonce = "019c5a10-75d8-7eef-8db7-5ee77f70eac1"
+)
+
+// recoveredDoorbellTicketForTest is the ticket that launch recovery leaves:
+// its own nonce, and the pane anchor that the seat wrapper records with the
+// layout nonce of the binding.
+func recoveredDoorbellTicketForTest(t *testing.T, root string, holder launch.HolderIdentity) launch.ExecutionTicket {
+	t.Helper()
+	return doorbellSeatTicketForTest(t, root, holder, doorbellSeatNonce, "%1")
+}
+
+// replacedDoorbellTicketForTest is the ticket that seat replace leaves: a new
+// pane anchor and the seat layout association that seat replace writes.
+func replacedDoorbellTicketForTest(t *testing.T, root string, holder launch.HolderIdentity) launch.ExecutionTicket {
+	t.Helper()
+	ticket := doorbellSeatTicketForTest(t, root, holder, doorbellSeatNonce, "%2")
+	ticket.SeatLayoutNonce, ticket.SeatResource = doorbellLayoutNonce, "tmux:v1:pane:%2"
+	return ticket
+}
+
+// writeRecoveredDoorbellBinding keeps the layout binding, which launch
+// recovery does not change.
+func writeRecoveredDoorbellBinding(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
+	t.Helper()
+	writeDoorbellBinding(t, root, ticket, func(binding *launch.BindingRecord) {
+		binding.LaunchNonce = doorbellLayoutNonce
+	})
+}
+
+// writeReplacedDoorbellBinding writes the binding that seat replace publishes:
+// the same layout, the new pane, and a new revision that differs from the
+// ticket nonce.
+func writeReplacedDoorbellBinding(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
+	t.Helper()
+	writeDoorbellBinding(t, root, ticket, func(binding *launch.BindingRecord) {
+		binding.LaunchNonce = doorbellLayoutNonce
+		binding.Revision = "019c5a10-75d8-7eef-8db7-5ee77f70eac2"
+		binding.Resources.Resources[0].OpaqueID = "tmux:v1:pane:%2"
+	})
+}
+
+func doorbellSeatTicketForTest(t *testing.T, root string, holder launch.HolderIdentity, nonce, pane string) launch.ExecutionTicket {
+	t.Helper()
 	provider := writeExecutableScriptForTest(t, "claude", "#!/bin/sh\nexit 0\n")
 	amq := writeExecutableScriptForTest(t, "amq", "#!/bin/sh\nexit 0\n")
 	ticket, err := launch.NewExecutionTicket(launch.ExecutionTicketRequest{
-		Handle: "coder", LaunchNonce: "019c5a10-75d8-7eef-8db7-5ee77f70eabb",
+		Handle: "coder", LaunchNonce: nonce,
 		Mode: launch.AdapterModeMint, Provider: launch.ClaudeProvider, Backend: launch.LauncherTMux, Profile: "default",
 		ProjectRoot: root, SessionRoot: root, Cwd: root,
 		ProviderExecutable: provider, AMQExecutable: amq, TargetArgv: []string{provider},
@@ -389,7 +443,7 @@ func doorbellTicketForTest(t *testing.T, root string, holder launch.HolderIdenti
 	}
 	ticket.RecoverExitedSeat = true
 	ticket.TmuxPane = &launch.TmuxSeatProcess{
-		Session: "$1", Window: "@1", Pane: "%1", LayoutNonce: ticket.LaunchNonce,
+		Session: "$1", Window: "@1", Pane: pane, LayoutNonce: doorbellLayoutNonce,
 		Server: holder, PaneProcess: holder, Exec: holder,
 	}
 	return ticket
