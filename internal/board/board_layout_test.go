@@ -170,8 +170,8 @@ func TestBoardPageLayout(t *testing.T) {
 		runServedPage(t, out.String(), `
   const toggle = document.querySelector(".menu-toggle");
   const escape = () => (document.listeners.keydown || []).forEach(fn => fn.call(document, {type: "keydown", key: "Escape", target: document.activeElement, preventDefault(){}}));
-  // Review finding: every row stubbed the narrow-screen box, so nothing
-  // checked that Escape leaves the wide-screen links alone.
+  // Every other row stubs the narrow-screen box, so this one checks
+  // that Escape leaves the wide-screen links alone.
   fire("click", toggle);
   escape();
   assert.strictEqual(toggle.getAttribute("aria-expanded"), "true", "Escape folded the links on a wide screen");
