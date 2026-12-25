@@ -24,7 +24,7 @@ type ManagedExecObservation struct {
 // InspectManagedSeatExecHolder resolves and inspects the process that execs a
 // managed seat. Recovery, doorbell reporting, and phone linking share this
 // lookup while keeping their own policy decisions separate.
-func InspectManagedSeatExecHolder(ticket ExecutionTicket, deliveryRootBase string) (HolderIdentity, ManagedExecObservation) {
+func InspectManagedSeatExecHolder(ticket ExecutionTicket, deliveryRootBase string, scan *harnessidentity.ExecCurrentScan) (HolderIdentity, ManagedExecObservation) {
 	if holder := ticket.SeatExecHolder(); holder != nil {
 		return *holder, inspectManagedExecHolder(*holder)
 	}
@@ -32,13 +32,13 @@ func InspectManagedSeatExecHolder(ticket ExecutionTicket, deliveryRootBase strin
 	if !defaultTmux {
 		return HolderIdentity{}, ManagedExecObservation{Reason: "seat has no recorded exec holder"}
 	}
-	return defaultTmuxExecHolder(ticket, deliveryRootBase)
+	return defaultTmuxExecHolder(ticket, deliveryRootBase, scan)
 }
 
 // LiveManagedSeatExecHolder returns ticket's exec holder only when it is
 // positively proven live.
 func LiveManagedSeatExecHolder(ticket ExecutionTicket, deliveryRootBase string) (HolderIdentity, error) {
-	holder, observation := InspectManagedSeatExecHolder(ticket, deliveryRootBase)
+	holder, observation := InspectManagedSeatExecHolder(ticket, deliveryRootBase, nil)
 	if observation.State != ManagedExecLive {
 		return HolderIdentity{}, errors.New(observation.Reason)
 	}
@@ -77,17 +77,17 @@ func inspectManagedExecHolder(holder HolderIdentity) ManagedExecObservation {
 	}
 }
 
-func defaultTmuxExecHolder(ticket ExecutionTicket, deliveryRootBase string) (HolderIdentity, ManagedExecObservation) {
+func defaultTmuxExecHolder(ticket ExecutionTicket, deliveryRootBase string, scan *harnessidentity.ExecCurrentScan) (HolderIdentity, ManagedExecObservation) {
 	if ticket.ProviderProcess != nil {
 		return *ticket.ProviderProcess, inspectManagedExecHolder(*ticket.ProviderProcess)
 	}
-	return InspectCurrentCoopExecHolder(ticket, deliveryRootBase)
+	return InspectCurrentCoopExecHolder(ticket, deliveryRootBase, scan)
 }
 
 // InspectCurrentCoopExecHolder inspects the current coop-exec records of the
 // ticket's handle in its session root, under any spelling of that root. It
-// does not consult ticket-held processes.
-func InspectCurrentCoopExecHolder(ticket ExecutionTicket, deliveryRootBase string) (HolderIdentity, ManagedExecObservation) {
+// does not consult ticket-held processes. Other spellings are read from scan.
+func InspectCurrentCoopExecHolder(ticket ExecutionTicket, deliveryRootBase string, scan *harnessidentity.ExecCurrentScan) (HolderIdentity, ManagedExecObservation) {
 	rootID := ticket.SessionIdentity
 	if rootID == "" {
 		var err error
@@ -107,7 +107,7 @@ func InspectCurrentCoopExecHolder(ticket ExecutionTicket, deliveryRootBase strin
 	// A seat started through another spelling of its root, such as a
 	// symlink, has its current marker under that spelling. The same handle
 	// and directory identity is the same seat under any spelling.
-	entries, err = harnessidentity.ExecListCurrentSameTree(rootID, ticket.Handle)
+	entries, err = scan.SameTree(rootID, ticket.Handle)
 	if err != nil {
 		return HolderIdentity{}, ManagedExecObservation{Reason: "current coop-exec records are unreadable"}
 	}

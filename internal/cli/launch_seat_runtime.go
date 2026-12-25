@@ -183,10 +183,6 @@ const (
 
 type managedExecObservation = launch.ManagedExecObservation
 
-func inspectManagedSeatExecHolder(ticket launch.ExecutionTicket, deliveryRootBase string) (launch.HolderIdentity, managedExecObservation) {
-	return launch.InspectManagedSeatExecHolder(ticket, deliveryRootBase)
-}
-
 func liveManagedSeatExecHolder(ticket launch.ExecutionTicket, deliveryRootBase string) (launch.HolderIdentity, error) {
 	return launch.LiveManagedSeatExecHolder(ticket, deliveryRootBase)
 }

@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -29,7 +30,7 @@ type managedDoorbell struct {
 	ProcessGone bool   `json:"process_gone,omitempty"`
 }
 
-func inspectManagedSeatDoorbell(root *fsq.DeliveryRoot, handle string) *managedDoorbell {
+func inspectManagedSeatDoorbell(root *fsq.DeliveryRoot, handle string, scan *harnessidentity.ExecCurrentScan) *managedDoorbell {
 	if root == nil {
 		return nil
 	}
@@ -40,7 +41,7 @@ func inspectManagedSeatDoorbell(root *fsq.DeliveryRoot, handle string) *managedD
 		}
 		return &managedDoorbell{State: doorbellUnknown, Reason: "execution ticket is unreadable"}
 	}
-	result := inspectManagedTicketDoorbell(ticket, root.Base())
+	result := inspectManagedTicketDoorbell(ticket, root.Base(), scan)
 	if !result.ProcessGone {
 		return &result
 	}
@@ -65,18 +66,18 @@ func inspectManagedSeatDoorbell(root *fsq.DeliveryRoot, handle string) *managedD
 	return &result
 }
 
-func inspectManagedTicketDoorbell(ticket launch.ExecutionTicket, deliveryRootBase string) managedDoorbell {
-	_, observation := inspectManagedSeatExecHolder(ticket, deliveryRootBase)
+func inspectManagedTicketDoorbell(ticket launch.ExecutionTicket, deliveryRootBase string, scan *harnessidentity.ExecCurrentScan) managedDoorbell {
+	_, observation := launch.InspectManagedSeatExecHolder(ticket, deliveryRootBase, scan)
 	if observation.State == managedExecNotRunning {
 		// A stale ticket holder does not prove that a hand-restarted coop seat exited.
-		if _, current := launch.InspectCurrentCoopExecHolder(ticket, deliveryRootBase); current.State != managedExecNotRunning {
+		if _, current := launch.InspectCurrentCoopExecHolder(ticket, deliveryRootBase, scan); current.State != managedExecNotRunning {
 			observation = current
 		}
 	} else if observation.State == managedExecUnknown && managedSpawnFailed(ticket) {
 		// A failed spawn that recorded no process does not prove that no seat
 		// was started by hand: the current coop-exec record decides.
 		if state, _ := ticket.SeatProcessState(); state == launch.LeaseMissing {
-			_, observation = launch.InspectCurrentCoopExecHolder(ticket, deliveryRootBase)
+			_, observation = launch.InspectCurrentCoopExecHolder(ticket, deliveryRootBase, scan)
 		}
 	}
 	processGone := managedSeatProcessGone(ticket, observation)

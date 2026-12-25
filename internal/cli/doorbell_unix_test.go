@@ -34,7 +34,7 @@ func TestInspectManagedSeatDoorbell(t *testing.T) {
 	pinned := openDoorbellTestRoot(t, root)
 	assertState := func(want string) managedDoorbell {
 		t.Helper()
-		got := inspectManagedSeatDoorbell(pinned, "coder")
+		got := inspectManagedSeatDoorbell(pinned, "coder", nil)
 		if got == nil || got.State != want {
 			t.Fatalf("doorbell = %+v, want %s", got, want)
 		}
@@ -69,11 +69,11 @@ func TestInspectManagedSeatDoorbell(t *testing.T) {
 	if err := os.Remove(filepath.Join(fsq.AgentBase(root, "coder"), ".wake.lock")); err != nil {
 		t.Fatal(err)
 	}
-	if got := inspectManagedTicketDoorbell(spawned, root); got.State != doorbellNoWake {
+	if got := inspectManagedTicketDoorbell(spawned, root, nil); got.State != doorbellNoWake {
 		t.Fatalf("capture spawn_attempted = %+v, want no_wake", got)
 	}
 	spawned.Mode = launch.AdapterModeMint
-	if got := inspectManagedTicketDoorbell(spawned, root); got.State != doorbellNotRunning {
+	if got := inspectManagedTicketDoorbell(spawned, root, nil); got.State != doorbellNotRunning {
 		t.Fatalf("mint spawn_attempted = %+v, want not_running", got)
 	}
 
@@ -82,12 +82,12 @@ func TestInspectManagedSeatDoorbell(t *testing.T) {
 	legacy.RecoverExitedSeat = false
 	legacy.TmuxPane = nil
 	legacy.ProviderProcess = &self
-	if got := inspectManagedTicketDoorbell(legacy, root); got.State != doorbellNoWake {
+	if got := inspectManagedTicketDoorbell(legacy, root, nil); got.State != doorbellNoWake {
 		t.Fatalf("live default-tmux fallback = %+v, want no_wake", got)
 	}
 	dead := deadSeatHolderForTest(t)
 	legacy.ProviderProcess = &dead
-	if got := inspectManagedTicketDoorbell(legacy, root); got.State != doorbellNotRunning {
+	if got := inspectManagedTicketDoorbell(legacy, root, nil); got.State != doorbellNotRunning {
 		t.Fatalf("exited default-tmux fallback = %+v, want not_running", got)
 	}
 
@@ -944,4 +944,49 @@ func doorbellFactsProjectForTest(t *testing.T) (project, base, root string) {
 	t.Setenv(envRoot, root)
 	t.Setenv(envBaseRoot, base)
 	return project, base, root
+}
+
+// PR #2934 review: the facts view is the fast one, but each ended seat read
+// every current coop-exec marker again. One scan now serves every seat.
+func TestManagedDoorbellsShareOneCoopExecScan(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := secureTempDirForTest(t)
+	pinned := openDoorbellTestRoot(t, root)
+	self, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket := doorbellTicketForTest(t, root, self)
+	ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
+	writeDoorbellTicket(t, pinned, ticket)
+	startUnix, err := launch.ProcessStartUnix(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseRootID, err := fsq.StableTreeIdentity(filepath.Dir(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
+		Harness: ticket.Provider, Holder: ticket.TmuxPane.Exec, StartUnix: startUnix,
+		Root: root, BaseRoot: filepath.Dir(root), Session: "collab", Me: ticket.Handle,
+		RootID: ticket.SessionIdentity, BaseRootID: baseRootID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	scan := new(harnessidentity.ExecCurrentScan)
+	if got := inspectManagedSeatDoorbell(pinned, "coder", scan); got == nil || got.State != doorbellNotRunning {
+		t.Fatalf("first seat doorbell = %+v, want not_running", got)
+	}
+	// A marker of another seat that turns unreadable after the scan.
+	marker := filepath.Join(os.Getenv("HOME"), ".amq", "exec-records", "current", strings.Repeat("0", 32)+".json")
+	if err := os.WriteFile(marker, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := inspectManagedSeatDoorbell(pinned, "coder", scan); got == nil || got.State != doorbellNotRunning {
+		t.Fatalf("next seat doorbell = %+v, want not_running from the shared scan", got)
+	}
+	if got := inspectManagedSeatDoorbell(pinned, "coder", nil); got == nil || got.State != doorbellUnknown || got.Reason != "current coop-exec records are unreadable" {
+		t.Fatalf("doorbell with a new scan = %+v, want unknown: an unreadable marker can belong to this seat", got)
+	}
 }
