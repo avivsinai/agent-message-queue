@@ -145,6 +145,7 @@ type sessionRemoveTestResult struct {
 	LateOpenRequests int    `json:"late_open_requests"`
 	DeadLetters      int    `json:"dead_letters"`
 	ArmedFollowUps   int    `json:"armed_follow_ups"`
+	Remedy           string `json:"remedy"`
 	Seats            []struct {
 		Handle           string `json:"handle"`
 		State            string `json:"state"`
@@ -590,13 +591,27 @@ func assertSessionRemoveRefusalUnchanged(t *testing.T, fixture sessionRemoveTest
 	}
 }
 
+func TestSessionRemoveMissingNameShowsExample(t *testing.T) {
+	for _, args := range [][]string{nil, {"--json"}} {
+		out, err := callSessionRemove(args...)
+		if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "usage: amq session remove feature-x") {
+			t.Fatalf("missing name %v = %v (%s)", args, err, out)
+		}
+	}
+}
+
 func TestSessionRemoveRefusesUnsafeState(t *testing.T) {
 	t.Run("unread seat mail", func(t *testing.T) {
 		fixture := newSessionRemoveTestFixture(t, "demo", "alpha", "beta")
 		runSendJSONForTest(t, "--root", fixture.root, "--me", "beta", "--to", "alpha", "--kind", "todo", "--body", "wait", "--json")
-		out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
-		if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "unread") {
-			t.Fatalf("unread refusal = %v (%s)", err, out)
+		drain := "amq drain --session demo --me alpha"
+		out, err := callSessionRemove("--root", fixture.base, "demo")
+		if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), drain) {
+			t.Fatalf("unread refusal = %v (%s), want %s", err, out, drain)
+		}
+		out, err = callSessionRemove("--root", fixture.base, "--json", "demo")
+		if GetExitCode(err) != ExitActionRequired || !strings.Contains(decodeSessionRemoveResult(t, out).Remedy, drain) {
+			t.Fatalf("unread JSON refusal = %v (%s), want %s", err, out, drain)
 		}
 		assertSessionRemoveRefusalUnchanged(t, fixture)
 	})

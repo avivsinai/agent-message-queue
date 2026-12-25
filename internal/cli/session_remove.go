@@ -102,10 +102,7 @@ func runSessionRemove(args []string) error {
 	if handled, err := parseFlagsAllowPositionals(fs, flagArgs, usage); handled || err != nil {
 		return err
 	}
-	if peelErr != nil {
-		return peelErr
-	}
-	if fs.NArg() != 0 || strings.TrimSpace(name) == "" {
+	if peelErr != nil || fs.NArg() != 0 || strings.TrimSpace(name) == "" {
 		return UsageError("amq session remove requires exactly one session name; usage: amq session remove feature-x")
 	}
 	result := sessionRemoveResult{
