@@ -1326,7 +1326,8 @@ func replyID(at time.Time, tail string) string {
 }
 
 // legacyReplyID is the id that versions with a ':' in the stamp gave the reply
-// that is now named id. It is empty when no file can have that name.
+// that is now named id. It is empty when no file can have that name, and for
+// an id that already has the old form.
 func legacyReplyID(id string) string {
 	at, ok := fsq.IDTime(id)
 	if !ok || runtime.GOOS == "windows" {
@@ -1336,20 +1337,21 @@ func legacyReplyID(id string) string {
 	return at.Format("2006-01-02T15:04:05.000Z") + "_" + tail
 }
 
-// legacyDelivery returns the path of the copy of reply id that an older
-// version delivered to the mailbox, or "". A reader moves mail from new to
-// cur, so new is checked first.
-func legacyDelivery(dest *fsq.DeliveryRoot, to, id string) (string, error) {
-	legacy := legacyReplyID(id)
-	if legacy == "" {
-		return "", nil
-	}
-	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur} {
-		relPath := filepath.Join(fsq.MailboxRootRelativePath(to, leaf), legacy+".md")
-		if _, err := dest.Lstat(relPath); err == nil {
-			return relPath, nil
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return "", err
+// deliveredReply returns the path of the copy of reply id that the mailbox
+// already holds, or "". An older version can have delivered it under its own
+// name. A reader moves mail from new to cur, so new is checked first.
+func deliveredReply(dest *fsq.DeliveryRoot, to, id string) (string, error) {
+	for _, name := range []string{id, legacyReplyID(id)} {
+		if name == "" {
+			continue
+		}
+		for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur} {
+			relPath := filepath.Join(fsq.MailboxRootRelativePath(to, leaf), name+".md")
+			if _, err := dest.Lstat(relPath); err == nil {
+				return relPath, nil
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return "", err
+			}
 		}
 	}
 	return "", nil
@@ -1360,10 +1362,10 @@ func legacyDelivery(dest *fsq.DeliveryRoot, to, id string) (string, error) {
 // that succeeded but whose directory fsync is unconfirmed is repaired in
 // place, never re-delivered, because the path is the message identity and
 // re-delivery after consumption can never be idempotent. Persistent failure
-// is reported through Warn and still counts as delivered. A copy that an older
-// version delivered under its own name is that same published reply.
+// is reported through Warn and still counts as delivered. A copy that the
+// mailbox already holds, unread or read, is that same published reply.
 func (c *Carrier) finalizeDelivery(dest *fsq.DeliveryRoot, to, id string, data []byte) error {
-	relPath, err := legacyDelivery(dest, to, id)
+	relPath, err := deliveredReply(dest, to, id)
 	if err != nil {
 		return err
 	}
