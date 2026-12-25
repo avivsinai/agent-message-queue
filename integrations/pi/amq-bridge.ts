@@ -2449,9 +2449,10 @@ function linkNew(dir: string, file: string, body: string): void {
 // it is undefined and liveness omits process_start. The read may take
 // OWNER_STALE_MS: pi can block its event loop for seconds while it opens a long
 // chat, and a timer that expires in that time runs before the finished
-// command is seen. A later token decides nothing, because a record from before
-// the start is stale by then. processStartRead settles when the read finished,
-// failed or timed out; it never rejects.
+// command is seen. A later token would come too late for the takeover of an
+// earlier image's record, which is stale by then. Without a token this image's
+// own record has no process_start for the life of the image. processStartRead
+// settles when the read finished, failed or timed out; it never rejects.
 let processStart: string | undefined;
 let processStartDone = false;
 let processStartRead: Promise<void> | null = null;
@@ -2465,6 +2466,7 @@ function readProcessStart(): Promise<void> {
 			if (processStartDone) return;
 			processStartDone = true;
 			clearTimeout(timer);
+			process.off("exit", stop);
 			try {
 				const token: unknown = output === undefined ? undefined : JSON.parse(output);
 				if (typeof token === "string" && /^[0-9]+(?:\.[0-9]+)?$/.test(token)) processStart = token;
@@ -2474,20 +2476,15 @@ function readProcessStart(): Promise<void> {
 			resolve();
 		};
 		let child: childProcess.ChildProcess;
+		const stop = () => void child.kill();
 		try {
 			// stderr is ignored, so no diagnostic output can crowd out the token.
 			child = childProcess.spawn("amq", ["coop", "parent-start", "--json"], { stdio: ["ignore", "pipe", "ignore"] });
 		} catch {
 			return done();
 		}
-		timer = setTimeout(() => {
-			child.kill();
-			done();
-		}, OWNER_STALE_MS);
-		// A command that hangs must not hold the exit of a one-shot pi.
-		timer.unref();
-		child.unref();
-		(child.stdout as import("node:net").Socket | null)?.unref();
+		child.on("error", () => done());
+		child.on("close", (code) => done(code === 0 ? Buffer.concat(chunks).toString("utf8") : undefined));
 		child.stdout?.on("data", (chunk: Buffer) => {
 			size += chunk.length;
 			if (size > 1024) {
@@ -2496,8 +2493,16 @@ function readProcessStart(): Promise<void> {
 			}
 			chunks.push(chunk);
 		});
-		child.on("error", () => done());
-		child.on("close", (code) => done(code === 0 ? Buffer.concat(chunks).toString("utf8") : undefined));
+		timer = setTimeout(() => {
+			stop();
+			done();
+		}, OWNER_STALE_MS);
+		// A command that hangs must not hold the exit of a one-shot pi, and must
+		// not outlive it. After a failed spawn, Bun's stdout has no unref.
+		process.once("exit", stop);
+		timer.unref();
+		child.unref();
+		(child.stdout as Partial<import("node:net").Socket> | null)?.unref?.();
 	});
 	return processStartRead;
 }

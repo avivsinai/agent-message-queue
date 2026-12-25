@@ -18,11 +18,19 @@ try {
 
 // tokenGate, when set, holds the start token until it resolves.
 let tokenGate: Promise<void> | null = null;
+// spawnFails, when set, answers as Bun does when amq is not on the PATH: an
+// error event and a stdout without unref.
+let spawnFails = false;
+let tokenKills = 0;
 mock.method(childProcess, "spawn", (command: string, args: string[], options: { stdio?: unknown }) => {
 	assert.equal(command, "amq");
 	assert.deepEqual(args, ["coop", "parent-start", "--json"]);
 	assert.deepEqual(options.stdio, ["ignore", "pipe", "ignore"]);
-	const child = Object.assign(new EventEmitter(), { stdout: Object.assign(new EventEmitter(), { unref() {} }), kill() {}, unref() {} });
+	const child = Object.assign(new EventEmitter(), { stdout: Object.assign(new EventEmitter(), spawnFails ? {} : { unref() {} }), kill() { tokenKills++; }, unref() {} });
+	if (spawnFails) {
+		queueMicrotask(() => child.emit("error", Object.assign(new Error("spawn amq ENOENT"), { code: "ENOENT" })));
+		return child as unknown as childProcess.ChildProcess;
+	}
 	void (tokenGate ?? Promise.resolve()).then(() => {
 		child.stdout.emit("data", Buffer.from(JSON.stringify("12345.000000000")));
 		child.emit("close", 0);
@@ -728,6 +736,53 @@ test("the trust prompt after a restart in place holds the wake doorbell", async 
 	} finally {
 		release();
 		store.done();
+		await h.done();
+	}
+});
+
+// Review of the restart in place: a pi built with Bun did not start when amq
+// was not on the PATH, because the failed command's stdout has no unref.
+test("pi without amq on the PATH starts and publishes no start token", async () => {
+	// pi ends on an unhandled rejection.
+	const rejections: unknown[] = [];
+	const onRejection = (reason: unknown) => void rejections.push(reason);
+	process.on("unhandledRejection", onRejection);
+	spawnFails = true;
+	try {
+		const h = harness(undefined, undefined, await freshBridge());
+		spawnFails = false;
+		await h.start();
+		const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
+		assert.equal(live.live, true);
+		assert.equal(live.process_start, undefined);
+		await h.done();
+		await new Promise(setImmediate);
+		assert.deepEqual(rejections, []);
+	} finally {
+		spawnFails = false;
+		process.off("unhandledRejection", onRejection);
+	}
+});
+
+// Review of the restart in place: a start token command that hangs stayed as an
+// orphan when pi ended first.
+test("pi stops a running start token command when it exits", async () => {
+	let release = () => {};
+	tokenGate = new Promise((r) => { release = r; });
+	const before = process.listeners("exit");
+	const h = harness(undefined, undefined, await freshBridge());
+	tokenGate = null;
+	const added = () => process.listeners("exit").filter((listener) => !before.includes(listener));
+	try {
+		const [stop] = added();
+		assert.ok(stop, "no exit listener while the command runs");
+		const kills = tokenKills;
+		stop(0);
+		assert.equal(tokenKills, kills + 1);
+		release();
+		await h.waitFor(() => added().length === 0);
+	} finally {
+		release();
 		await h.done();
 	}
 });
