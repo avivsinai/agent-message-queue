@@ -888,8 +888,8 @@ depends on an optional record.
 
 With live owner write authority and exactly one declared lead, a rounded
 message card stays open below the conversation, with its `To: team lead` pill
-inside the card. The placeholder is `Message <team>. The team lead records it,
-then passes it on.` There is no message-kind selector; the lead classifies
+inside the card. The placeholder is `Message the team. The team lead passes it
+on.` There is no message-kind selector; the lead classifies
 messages. It uses the existing `send.handle` action with the selected session
 and live declared lead. Static pages, seat-pinned boards, and teams without one
 declared lead do not offer the form.

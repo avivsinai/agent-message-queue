@@ -140,7 +140,7 @@
         </div>
         {{if and $.WriteToken $team.OwnerSendSession $team.OwnerSendHandle}}<div class="team-compose">
           <form class="composer inline" aria-label="Message {{$team.Name}}" data-owner-send-form data-session="{{$team.OwnerSendSession}}" data-handle="{{$team.OwnerSendHandle}}" data-owner-send-max-bytes="{{$.OwnerSendMaxBytes}}" data-owner-send-limit="{{$.AnswerLimit}}">
-            <textarea class="composer-text" rows="2" required data-owner-send-text aria-label="Message the {{$team.Name}} team" placeholder="Message {{$team.Name}}. The team lead records it, then passes it on."></textarea>
+            <textarea class="composer-text" rows="2" required data-owner-send-text aria-label="Message the {{$team.Name}} team" placeholder="Message the team. The team lead passes it on."></textarea>
             <div class="composer-row"><span class="calm-pill">To: team lead</span><input type="hidden" data-owner-send-kind value="todo"><button class="btn primary" type="submit">Send</button></div>
             <p class="owner-send-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><input type="hidden"> <button type="button" class="btn small copy">Copy command</button></div>
           </form>
