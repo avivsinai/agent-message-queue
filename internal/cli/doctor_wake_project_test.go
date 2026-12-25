@@ -255,6 +255,11 @@ func TestDoctorFixWakeLocksRemovesProjectStaleLocksAndKeepsUnverified(t *testing
 	if result.WakeLockSummary == nil || result.WakeLockSummary.Stale != 0 {
 		t.Fatalf("wake lock summary after fix = %#v, want zero stale", result.WakeLockSummary)
 	}
+	// A field run offered the same fix again for the locks it had just removed.
+	row := findDoctorCheck(t, result.Checks, "Wake locks")
+	if row.Message != "1 unverified (kept; see amq doctor --ops)" || len(result.WakeLockSummary.Fixes) != 0 {
+		t.Fatalf("Wake locks after fix = %q, fixes %q, want only the unverified lock", row.Message, result.WakeLockSummary.Fixes)
+	}
 
 	// Structural mismatch is a stale verdict before process examination, not
 	// proof that this lock is dead. The exact field-ruling boundary preserves it.

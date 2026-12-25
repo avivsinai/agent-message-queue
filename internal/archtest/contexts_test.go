@@ -64,7 +64,7 @@ var boundedContexts = []boundedContext{
 		programs: `cmd/amq-remote cmd/amq-owner-sign`,
 		published: `
 			internal/claudepeer internal/remote/binding internal/remote/buzzevent
-			internal/remote/claude internal/remote/codex internal/remote/dialog
+			internal/remote/claude internal/remote/closedroot internal/remote/codex internal/remote/dialog
 			internal/remote/mailboxsetup internal/remote/mailprompt internal/remote/manifest
 			internal/remote/pi internal/remote/sessionlog internal/remote/turn`,
 		private: `

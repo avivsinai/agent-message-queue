@@ -844,3 +844,57 @@ func TestImportCrossProjectPoisonDLQEmitsReceipt(t *testing.T) {
 		t.Fatalf("DLQ receipt msg_id=%q, want %q", rc.MsgID, id)
 	}
 }
+
+// A handoff note that the endpoint's own handle sent to itself was refused as
+// a command. The endpoint imported its own refusal as the next command and
+// answered that too, without an end (live check of agent-message-queue-i9ro).
+func TestImportDoesNotAnswerItsOwnMail(t *testing.T) {
+	root := t.TempDir()
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(root, DefaultHandle); err != nil {
+		t.Fatal(err)
+	}
+	store, err := requests.Open(filepath.Join(root, "extensions", "remote"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep := core.New(core.Config{Store: store})
+	t.Cleanup(func() { _ = ep.Close() })
+	carrier, err := New(root, DefaultHandle, ep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	id, err := format.NewMessageID(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := (format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id, From: DefaultHandle, To: []string{DefaultHandle},
+		Thread: "p2p/remote__remote", Created: now.UTC().Format(time.RFC3339Nano), Kind: format.KindStatus, Labels: []string{"zap-handoff"}}, Body: "next"}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	droot, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = droot.Close() }()
+	if _, err := fsq.DeliverToInboxes(droot, []string{DefaultHandle}, id+".md", data); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := carrier.ImportOnce(); err != nil || n != 1 {
+		t.Fatalf("import: n=%d err=%v", n, err)
+	}
+	if entries, _ := os.ReadDir(fsq.AgentInboxNew(root, DefaultHandle)); len(entries) != 0 {
+		t.Fatalf("the endpoint answered its own mail: %v", entries)
+	}
+	if entries, _ := os.ReadDir(fsq.AgentReceipts(root, DefaultHandle)); len(entries) != 1 {
+		t.Fatalf("no drained receipt: %d", len(entries))
+	}
+}

@@ -116,13 +116,20 @@ func ZapPlanWorktrees(ctx context.Context, repo string, selected []string) ([]Za
 				tracked[name] = true
 			}
 		}
+		amqRoots := zapFindAMQRoots(path)
 		var selectedNames []string
 		for name := range strings.SplitSeq(names.String(), "\x00") {
-			if name == "" || zapMembershipExcluded(name, tracked[name]) {
+			// Git carries every tracked name in its index and history, also one
+			// whose working file stays behind.
+			stays := zapMembershipExcluded(name, tracked[name]) || zapUnderAMQRoot(name, amqRoots)
+			if name == "" || stays && !tracked[name] {
 				continue
 			}
-			if err := zapRefuseIdentityPath(name); err != nil {
+			if err := zapRefuseSecretPath(name); err != nil {
 				return nil, err
+			}
+			if stays {
+				continue
 			}
 			selectedNames = append(selectedNames, name)
 		}
@@ -136,7 +143,7 @@ func ZapPlanWorktrees(ctx context.Context, repo string, selected []string) ([]Za
 		heads = append(heads, p.Head)
 		plans = append(plans, p)
 	}
-	if err := zapRefuseBridgeIdentity(ctx, repo, heads, nil); err != nil {
+	if err := zapRefuseSecrets(ctx, repo, heads, nil); err != nil {
 		return nil, err
 	}
 	return plans, nil

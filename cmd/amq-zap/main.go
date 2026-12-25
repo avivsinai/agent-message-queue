@@ -52,7 +52,6 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/keepalive/registry"
 	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
@@ -383,39 +382,6 @@ type slotResult struct {
 
 func zapRootFlag(fs *flag.FlagSet) *string {
 	return fs.String("root", "", "AMQ root (base or any family member)")
-}
-
-// Remote up owns a host registry lock outside the queue family.
-func remoteWriterActive(base string) bool {
-	path, err := registry.DefaultPath()
-	if err != nil {
-		return false
-	}
-	file, err := registry.New(path).Load()
-	if err != nil {
-		return false
-	}
-	info, err := os.Stat(base)
-	if err != nil {
-		return false
-	}
-	for _, entry := range file.Entries {
-		if entry.Adapter != "remote" {
-			continue
-		}
-		family, err := zapgate.FamilyBase(entry.Root)
-		if err != nil {
-			continue
-		}
-		other, err := os.Stat(family)
-		if err != nil || !os.SameFile(info, other) {
-			continue
-		}
-		if held, err := registry.ProbeLifetimeLock(path, entry.ID); err == nil && held {
-			return true
-		}
-	}
-	return false
 }
 
 func zapRunSlotAdd(args []string, jsonOut bool) int {
