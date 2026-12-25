@@ -115,28 +115,57 @@ func TestInspectManagedSeatDoorbell(t *testing.T) {
 
 // Regression: a stopped seat needs its launch ticket and real process state
 // to publish process-gone evidence through doctor JSON.
-func TestManagedSeatProcessGone(t *testing.T) {
+func TestManagedSeatProcessGoneTicketState(t *testing.T) {
 	self, err := launch.HolderOf(os.Getpid())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		name               string
-		newTicket          func(*testing.T, string, launch.HolderIdentity) launch.ExecutionTicket
-		mutate             func(*launch.ExecutionTicket)
-		afterWrite         func(*testing.T, *fsq.DeliveryRoot, launch.ExecutionTicket)
-		currentCoopExec    bool
-		unverifiedCoopExec bool
-		otherCoopExecRoot  bool
-		symlinkCoopExec    bool
-		want               bool
-		wantState          string
-		forbidReasonPath   bool
-	}{
+	runProcessGoneRows(t, self, []processGoneRow{
 		{name: "live process", want: false},
 		{name: "exited process", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
 		}, want: true},
+		{name: "terminal spawn failed without a process", mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.State = launch.ExecutionSpawnAttempted
+			ticket.Reason = "spawn_failed"
+			ticket.TmuxPane = nil
+			ticket.RecoverExitedSeat = true
+		}, want: true},
+		// PR #2934 review: a failed spawn must not hide a seat started by hand.
+		{name: "terminal spawn failed without a process with live current coop exec", mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.State = launch.ExecutionSpawnAttempted
+			ticket.Reason = "spawn_failed"
+			ticket.TmuxPane = nil
+			ticket.RecoverExitedSeat = true
+		}, currentCoopExec: true, want: false},
+		// A settled capture argv failure has no live process.
+		{name: "pending spawn failed without a process", newTicket: func(t *testing.T, root string, holder launch.HolderIdentity) launch.ExecutionTicket {
+			return codexCaptureDoorbellTicketForTest(t, root, launch.CommandsBackendName, launch.CommandsProfile().Identity())
+		}, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
+			if err := launch.FailExecutionArgv(root, ticket.Handle, ticket.LaunchNonce, errors.New("argv resolution failed")); err != nil {
+				t.Fatal(err)
+			}
+		}, want: true},
+		{name: "spawn attempted rerun without a process", mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.State = launch.ExecutionSpawnAttempted
+			ticket.Reason = "spawn_attempted"
+			ticket.TmuxPane = nil
+			ticket.RecoverExitedSeat = false
+		}, want: false},
+		{name: "pending launch with a live process", mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.State = launch.ExecutionPending
+		}, want: false},
+	})
+}
+
+// The current coop-exec record of a seat whose ticket process ended decides
+// whether doctor reports the seat gone.
+func TestManagedSeatProcessGoneCoopExec(t *testing.T) {
+	self, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runProcessGoneRows(t, self, []processGoneRow{
 		// A hand-restarted live coop seat vetoes the stale ticket holder.
 		{name: "exited ticket process with live current coop exec", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
@@ -177,36 +206,52 @@ func TestManagedSeatProcessGone(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, wantState: doorbellUnknown, forbidReasonPath: true},
-		{name: "terminal spawn failed without a process", mutate: func(ticket *launch.ExecutionTicket) {
-			ticket.State = launch.ExecutionSpawnAttempted
-			ticket.Reason = "spawn_failed"
-			ticket.TmuxPane = nil
-			ticket.RecoverExitedSeat = true
-		}, want: true},
-		// PR #2934 review: a failed spawn must not hide a seat started by hand.
-		{name: "terminal spawn failed without a process with live current coop exec", mutate: func(ticket *launch.ExecutionTicket) {
-			ticket.State = launch.ExecutionSpawnAttempted
-			ticket.Reason = "spawn_failed"
-			ticket.TmuxPane = nil
-			ticket.RecoverExitedSeat = true
-		}, currentCoopExec: true, want: false},
-		// A settled capture argv failure has no live process.
-		{name: "pending spawn failed without a process", newTicket: func(t *testing.T, root string, holder launch.HolderIdentity) launch.ExecutionTicket {
-			return codexCaptureDoorbellTicketForTest(t, root, launch.CommandsBackendName, launch.CommandsProfile().Identity())
-		}, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
-			if err := launch.FailExecutionArgv(root, ticket.Handle, ticket.LaunchNonce, errors.New("argv resolution failed")); err != nil {
+		// PR #2934 review: incomplete coop-exec reads are unknown and never leak paths.
+		{name: "unreadable current coop exec marker", mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
+		}, currentCoopExec: true, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
+			if os.Geteuid() == 0 {
+				t.Skip("root ignores filesystem permission denials")
+			}
+			dir := filepath.Join(os.Getenv("HOME"), ".amq", "exec-records", "current")
+			names, err := os.ReadDir(dir)
+			if err != nil {
 				t.Fatal(err)
 			}
-		}, want: true},
-		{name: "spawn attempted rerun without a process", mutate: func(ticket *launch.ExecutionTicket) {
-			ticket.State = launch.ExecutionSpawnAttempted
-			ticket.Reason = "spawn_attempted"
-			ticket.TmuxPane = nil
-			ticket.RecoverExitedSeat = false
-		}, want: false},
-		{name: "pending launch with a live process", mutate: func(ticket *launch.ExecutionTicket) {
-			ticket.State = launch.ExecutionPending
-		}, want: false},
+			for _, name := range names {
+				if filepath.Ext(name.Name()) != ".json" {
+					continue
+				}
+				path := filepath.Join(dir, name.Name())
+				if err := os.Chmod(path, 0); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+			}
+		}, wantState: doorbellUnknown, forbidReasonPath: true},
+		{name: "unreadable current coop exec records directory", mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
+		}, currentCoopExec: true, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
+			if os.Geteuid() == 0 {
+				t.Skip("root ignores filesystem permission denials")
+			}
+			path := filepath.Join(os.Getenv("HOME"), ".amq", "exec-records", "records")
+			if err := os.Chmod(path, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(path, 0o700) })
+		}, wantState: doorbellUnknown, forbidReasonPath: true},
+	})
+}
+
+// Only a ticket that belongs to the current launch binding reports its seat
+// gone.
+func TestManagedSeatProcessGoneBinding(t *testing.T) {
+	self, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runProcessGoneRows(t, self, []processGoneRow{
 		// PR #2934 review: a closed or replaced launch must not mark its old seat
 		// gone, and it keeps the doorbell that the seat process gives.
 		{name: "closed launch seats can become dormant again", mutate: func(ticket *launch.ExecutionTicket) {
@@ -246,42 +291,28 @@ func TestManagedSeatProcessGone(t *testing.T) {
 		}, afterWrite: writeReplacedDoorbellBinding, want: true},
 		{name: "living replaced seat keeps the no-wake warning", newTicket: replacedDoorbellTicketForTest,
 			afterWrite: writeReplacedDoorbellBinding, wantState: doorbellNoWake},
-		// PR #2934 review: incomplete coop-exec reads are unknown and never leak paths.
-		{name: "unreadable current coop exec marker", mutate: func(ticket *launch.ExecutionTicket) {
-			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
-		}, currentCoopExec: true, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
-			if os.Geteuid() == 0 {
-				t.Skip("root ignores filesystem permission denials")
-			}
-			dir := filepath.Join(os.Getenv("HOME"), ".amq", "exec-records", "current")
-			names, err := os.ReadDir(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, name := range names {
-				if filepath.Ext(name.Name()) != ".json" {
-					continue
-				}
-				path := filepath.Join(dir, name.Name())
-				if err := os.Chmod(path, 0); err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
-			}
-		}, wantState: doorbellUnknown, forbidReasonPath: true},
-		{name: "unreadable current coop exec records directory", mutate: func(ticket *launch.ExecutionTicket) {
-			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
-		}, currentCoopExec: true, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
-			if os.Geteuid() == 0 {
-				t.Skip("root ignores filesystem permission denials")
-			}
-			path := filepath.Join(os.Getenv("HOME"), ".amq", "exec-records", "records")
-			if err := os.Chmod(path, 0); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = os.Chmod(path, 0o700) })
-		}, wantState: doorbellUnknown, forbidReasonPath: true},
-	} {
+	})
+}
+
+// processGoneRow is one managed seat that doctor --ops reads.
+type processGoneRow struct {
+	name               string
+	newTicket          func(*testing.T, string, launch.HolderIdentity) launch.ExecutionTicket
+	mutate             func(*launch.ExecutionTicket)
+	afterWrite         func(*testing.T, *fsq.DeliveryRoot, launch.ExecutionTicket)
+	currentCoopExec    bool
+	unverifiedCoopExec bool
+	otherCoopExecRoot  bool
+	symlinkCoopExec    bool
+	want               bool
+	wantState          string
+	forbidReasonPath   bool
+}
+
+// runProcessGoneRows checks the doorbell that doctor --ops JSON gives each
+// row. Every row sets its own HOME, so the rows run one after another.
+func runProcessGoneRows(t *testing.T, self launch.HolderIdentity, rows []processGoneRow) {
+	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			root := secureTempDirForTest(t)
@@ -354,6 +385,7 @@ func TestManagedSeatProcessGone(t *testing.T) {
 
 func doctorManagedDoorbellForTest(t *testing.T, root string) *managedDoorbell {
 	t.Helper()
+	hideHarnessesForTest(t)
 	stdout, _, err := captureEnvOutput(t, func() error {
 		return runDoctor([]string{"--root", root, "--ops", "--json"})
 	})
@@ -392,6 +424,13 @@ func publishCoopExecForTest(t *testing.T, ticket launch.ExecutionTicket, holder 
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// hideHarnessesForTest gives doctor an empty PATH, so it runs no installed
+// harness, such as claude --version for the dialog hook check.
+func hideHarnessesForTest(t *testing.T) {
+	t.Helper()
+	t.Setenv("PATH", t.TempDir())
 }
 
 func openDoorbellTestRoot(t *testing.T, root string) *fsq.DeliveryRoot {
@@ -714,6 +753,7 @@ func TestDoctorOpsUnreadableExecRecordsOmitsLocalPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(records, 0o700) })
+	hideHarnessesForTest(t)
 
 	stdout, _, err := captureEnvOutput(t, func() error {
 		return runDoctor([]string{"--root", root, "--ops", "--json"})
@@ -799,6 +839,7 @@ func TestDoctorFactsShowsExitedSeatOffOnBoard(t *testing.T) {
 	ticket := doorbellTicketForTest(t, root, self)
 	ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
 	writeDoorbellTicketAtPath(t, root, ticket)
+	hideHarnessesForTest(t)
 
 	now := time.Now()
 	result := boardsource.AMQ{}.Read(context.Background(), board.Env{
@@ -869,6 +910,7 @@ func TestDoctorUnreadableWakeLockReasonOmitsPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(lockPath, 0o600) })
+	hideHarnessesForTest(t)
 	const want = "wake lock is unverified"
 
 	stdout, _, err := captureEnvOutput(t, func() error {
