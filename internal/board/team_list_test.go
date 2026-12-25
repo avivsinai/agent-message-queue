@@ -1,8 +1,10 @@
 package board
 
 import (
+	"encoding/json"
 	stdhtml "html"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +39,7 @@ func TestTeamListUsesMeasuredStateAndIncludesNonTeamSeats(t *testing.T) {
 	snapshot.fillTeam(&m)
 	// Review finding: a base-root group with a team role is a team, as on
 	// main, also when the project has named sessions. It stays in --view
-	// team and in its JSON.
+	// team, in its JSON and on the Teams page.
 	baseTeam := false
 	for _, session := range openTeamSessions(m.TeamPage.Sessions) {
 		baseTeam = baseTeam || session.Session == "" && len(session.Agents) == 2
@@ -46,6 +48,35 @@ func TestTeamListUsesMeasuredStateAndIncludesNonTeamSeats(t *testing.T) {
 	writeTeam(&teamText, m.TeamPage)
 	if !baseTeam || !strings.Contains(teamText.String(), "base root") {
 		t.Fatalf("the base-root team left Teams when named sessions exist:\n%s", teamText.String())
+	}
+	raw, err := json.Marshal(teamViewFields(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields struct {
+		Teams []struct {
+			Session string
+			Agents  []struct{ Handle string }
+		}
+	}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	baseJSON := slices.ContainsFunc(fields.Teams, func(team struct {
+		Session string
+		Agents  []struct{ Handle string }
+	}) bool {
+		return team.Session == "" && slices.ContainsFunc(team.Agents, func(a struct{ Handle string }) bool { return a.Handle == "base-coder" })
+	})
+	if !baseJSON {
+		t.Fatalf("the base-root team left the --view team JSON: %s", raw)
+	}
+	var page strings.Builder
+	if err := WriteHTML(&page, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(page.String(), `id="`+teamSessionID("")+`"`) {
+		t.Fatalf("the Teams page has no base-root team section %q", teamSessionID(""))
 	}
 	if m.TeamPage.Org == nil || len(m.TeamPage.Org.Teams) != 1 || m.TeamPage.Org.Teams[0].Coders[0].State != "waits" {
 		t.Fatalf("real TeamOrg waiting projection = %+v", m.TeamPage.Org)
