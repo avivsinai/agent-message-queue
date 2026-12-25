@@ -161,7 +161,12 @@ approved `sha256:<hex>` digest matches. It is mutually exclusive with `-y`;
 Setup removes each agent from the roster that `.amq/launch.json` does not
 declare. Read the `removes <handles>` part of an entry in `.preview.changes`
 before you apply, and declare an agent that must stay, for example with the
-complete `--external` list.
+complete `--external` list (with `--fleet`, in the `external` list of the fleet
+file). That list replaces the declared one.
+An agent that registers while setup runs stays. For a roster change that setup
+cannot merge, for example to `send_peers`, it exits `6` without writes. Run the
+same command again with `--preview` in place of `-y` or `--apply` to see which
+agents it would remove now.
 
 `--agents` takes adapter names (`claude,codex`) or `handle=adapter` pairs
 (`reviewer=claude,codex`). The handle names the agent and its mailbox; the
