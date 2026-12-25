@@ -164,8 +164,24 @@ func (s *upEntryFakeSpawner) releaseProc() {
 // codex P1 (the lifetime flock, not the per-write registry lock, refuses a
 // second up on the root) and the registry directory starts absent, which
 // pins codex P2 (a fresh registry directory was mislabeled "another owner").
+//
+// The relative row is from the review of PR #2959: a refused project move
+// prints the queue below the project folder, and up refused that path.
 func TestUpFreshRootStableIdentityRealEntryPath(t *testing.T) {
-	base := t.TempDir()
+	t.Run("absolute", func(t *testing.T) {
+		base := t.TempDir()
+		testUpFreshRoot(t, base, filepath.Join(base, "link", "fresh-root"))
+	})
+	t.Run("relative", func(t *testing.T) {
+		base := t.TempDir()
+		t.Chdir(base)
+		testUpFreshRoot(t, base, filepath.Join("link", "fresh-root"))
+	})
+}
+
+// testUpFreshRoot runs up with the option --root typed, which names the queue
+// link/fresh-root below base.
+func testUpFreshRoot(t *testing.T, base, typed string) {
 	// A symlinked fresh path makes the lexical/canonical divergence
 	// deterministic on every platform (on macOS any /tmp path diverges the
 	// same way via /private/tmp): the fresh root is reached through a
@@ -187,7 +203,7 @@ func TestUpFreshRootStableIdentityRealEntryPath(t *testing.T) {
 	firstDone := make(chan error, 1)
 	go func() {
 		code, err := up([]string{
-			"--root", root,
+			"--root", typed,
 			"--registry", regPath,
 			"--fake",
 		}, io.Discard, io.Discard, spawnFake)
@@ -271,11 +287,15 @@ func TestUpFreshRootStableIdentityRealEntryPath(t *testing.T) {
 		t.Fatalf("persisted entry id %q does not match canonical identity — second up would see corrupt registry", entry.ID)
 	}
 
+	if args := sp.forwardedArgs(); len(args) < 3 || args[1] != "--root" || args[2] != canonical {
+		t.Fatalf("serve args %q, want the root %q", args, canonical)
+	}
+
 	// The persisted identity stays valid while the first up lives: a second
 	// identical up must refuse with the ownership code, never a corrupt-
 	// registry error.
 	secondCode, secondErr := up([]string{
-		"--root", root,
+		"--root", typed,
 		"--registry", regPath,
 		"--fake",
 	}, io.Discard, io.Discard, spawnFake)
