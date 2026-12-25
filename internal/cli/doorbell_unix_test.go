@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -873,6 +874,107 @@ func TestDoctorFactsShowsExitedSeatOffOnBoard(t *testing.T) {
 	if len(model.Stations) != 1 || model.Stations[0].Handle != "coder" || model.Stations[0].State != board.StationOff {
 		t.Fatalf("stations = %+v, want coder Off", model.Stations)
 	}
+}
+
+// PR #2934 review: a read error that passes between the board's commands
+// leaves a pass that is not complete. session list and doctor cannot read the
+// agents folder and leave the seat out, while thread open, run after the
+// folder is readable again, succeeds. The seat keeps its first process-gone
+// time, so a send after that time still proves a hand restart.
+func TestDoctorFactsKeepProcessGoneTimeAcrossAPassingReadError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores filesystem permission denials")
+	}
+	project, base, root := doorbellFactsProjectForTest(t)
+	if err := fsq.EnsureAgentDirs(root, "lead"); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteConfig(filepath.Join(root, "meta", "config.json"), config.Config{Version: 1, Agents: []string{"coder", "lead"}}, true); err != nil {
+		t.Fatal(err)
+	}
+	self, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket := doorbellTicketForTest(t, root, self)
+	ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
+	writeDoorbellTicketAtPath(t, root, ticket)
+	hideHarnessesForTest(t)
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	agents := filepath.Join(root, "agents")
+	t.Cleanup(func() { _ = os.Chmod(agents, 0o700) })
+	read := func(now time.Time, run board.Runner) board.Result {
+		t.Helper()
+		result := boardsource.AMQ{}.Read(context.Background(), board.Env{Dir: project, Now: func() time.Time { return now }, Run: run})
+		if state, err = store.CommitState(context.Background(), board.Acquisition{ProjectID: state.ProjectID, Input: board.Input{
+			Now: now, Results: []board.NamedResult{{Name: "amq", Result: result}},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	coderGone := func(e board.RosterEntry) bool {
+		return e.Handle == "coder" && e.Doorbell != nil && e.Doorbell.ProcessGone
+	}
+	if first := read(time.Now().Add(-time.Second), inProcessAMQRunner{t: t}); !slices.ContainsFunc(first.Roster, coderGone) {
+		t.Fatalf("first pass roster = %+v (%s), want coder process-gone", first.Roster, first.Detail)
+	}
+	if err := runSend([]string{"--root", root, "--me", "coder", "--to", "lead", "--body", "back after a restart by hand"}); err != nil {
+		t.Fatal(err)
+	}
+	passing := read(time.Now(), agentsUnreadableRunner{inProcessAMQRunner{t: t}, agents})
+	if passing.Status == board.StatusOK || passing.ReadFailed || slices.ContainsFunc(passing.Roster, func(e board.RosterEntry) bool { return e.Handle == "coder" }) {
+		t.Fatalf("pass with the passing read error: status %s, read failed %t, roster %+v; want degraded, not failed, without coder", passing.Status, passing.ReadFailed, passing.Roster)
+	}
+	last := time.Now().Add(time.Second)
+	if again := read(last, inProcessAMQRunner{t: t}); !slices.ContainsFunc(again.Roster, coderGone) {
+		t.Fatalf("last pass roster = %+v (%s), want coder process-gone", again.Roster, again.Detail)
+	}
+	stations := state.Project(board.DefaultConfig(), last, "test").Stations
+	i := slices.IndexFunc(stations, func(st board.Station) bool { return st.Handle == "coder" })
+	if i < 0 {
+		t.Fatalf("no coder station in %d stations", len(stations))
+	}
+	if stations[i].State == board.StationOff {
+		t.Fatalf("coder station is Off (%s), want not Off: it sent after the first process-gone reading", stations[i].StateWhy)
+	}
+}
+
+// agentsUnreadableRunner makes one session's agents folder unreadable while
+// session list, who and doctor run, and readable again for every other
+// command.
+type agentsUnreadableRunner struct {
+	inProcessAMQRunner
+	agents string
+}
+
+func (r agentsUnreadableRunner) Run(ctx context.Context, dir string, argv []string) ([]byte, error) {
+	mode := os.FileMode(0o700)
+	if len(argv) > 1 && (argv[1] == "session" || argv[1] == "who" || argv[1] == "doctor") {
+		mode = 0
+	}
+	if err := os.Chmod(r.agents, mode); err != nil {
+		return nil, err
+	}
+	return r.inProcessAMQRunner.Run(ctx, dir, argv)
+}
+
+func (r agentsUnreadableRunner) RunLimited(ctx context.Context, dir string, argv []string, _ int) ([]byte, error) {
+	return r.Run(ctx, dir, argv)
 }
 
 // inProcessAMQRunner answers the board's read-only amq commands with this
