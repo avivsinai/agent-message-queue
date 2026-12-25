@@ -91,6 +91,13 @@ func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 				t.Error(err)
 			}
 		}},
+		// Review finding (agent-message-queue-z4hv): the refusal advised --preview,
+		// which fails without the file unless these flags are given.
+		{name: "a removed declaration names the flags that the preview then needs", refusal: []string{".amq/launch.json changed while setup ran: the file was removed", "--preview also needs --agents, --default-session, and --launcher-preference"}, change: func(t *testing.T, _ string) {
+			if err := os.Remove(setupConfigPath); err != nil {
+				t.Error(err)
+			}
+		}},
 		{name: "an equal rewrite of the declaration is not refused", want: []string{"claude", "codex"}, change: func(t *testing.T, _ string) {
 			var compact bytes.Buffer
 			data, err := os.ReadFile(setupConfigPath)

@@ -1507,8 +1507,9 @@ func commitSetup(state setupState) ([]string, error) {
 		}
 		// The config lock covers every step from the second read of the
 		// declaration and the roster to the final roster, so a refusal comes
-		// before the first write, a second setup waits and then sees this
-		// declaration, and an agent that registers in between is then added.
+		// before the first write, a second setup of the same queue root waits
+		// and then sees this declaration, and an agent that registers in between
+		// is then added.
 		opened := false
 		err := config.UpdateAt(state.queueRoot, func(current []byte, exists bool, write config.WriteFunc) error {
 			opened = true
@@ -1651,7 +1652,7 @@ func setupDeclarationAtCommit(state setupState) ([]byte, error) {
 		return state.projectData, nil
 	}
 	if !exists {
-		return nil, setupChangedRefusal(setupConfigPath, "the file was removed")
+		return nil, setupChangedRefusal(setupConfigPath, "the file was removed, and without it --preview also needs --agents, --default-session, and --launcher-preference, or --fleet and --launcher-preference")
 	}
 	cfg, err := launch.ParseProjectConfig(filepath.Join(state.projectRoot, setupConfigPath), current)
 	if err != nil {
@@ -1746,8 +1747,9 @@ func setupRosterAtCommit(state setupState, current []byte, exists bool) (union, 
 // Invariant: running session writers hold the launch lease from their
 // original-bytes compare through the write and join.
 // SHORTCUT: setup compares the declaration again under the config lock, but it
-// takes no launch lease, so a session writer can still write between that
-// compare and the write; add the same lease if setup needs that guarantee.
+// takes no launch lease, so a session writer, or a first setup that has another
+// queue root and so another config lock, can still write between that compare
+// and the write; add the same lease if setup needs that guarantee.
 func setupWriteAtomicIfChanged(root, rel string, data []byte, mode os.FileMode) (bool, error) {
 	current, exists, err := readOptionalRegular(filepath.Join(root, rel))
 	if err != nil {
