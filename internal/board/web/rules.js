@@ -67,7 +67,7 @@
     // The page has no update control, and its automatic update waits while
     // a form has words. A reload clears typed words, so say to copy them.
     if (!window.amqPage.fresh()) {
-      status.textContent = "Reload the page before changing standing orders." + (form.elements.text ? " Copy your words first: a reload clears them." : "");
+      status.textContent = "Reload the page before changing standing orders." + (form.elements.text && form.elements.text.value.trim() ? " Copy your words first: a reload clears them." : "");
       return;
     }
     var add = form.hasAttribute("data-add-order");

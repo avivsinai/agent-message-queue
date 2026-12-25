@@ -190,6 +190,29 @@ if (sent.join() !== "data-add-order,data-change-order,data-withdraw-order") thro
 	runPageScript(t, harness, block)
 }
 
+// An out-of-date page refuses a standing-rule change, posts nothing and
+// says to reload. Only a box that holds words is told to copy them first: a
+// reload clears them.
+func TestRuleScriptStaleRefusalAsksToCopyOnlyTypedWords(t *testing.T) {
+	block := scriptFileBlock(t, "rules.js", "  async function submitRule(form) {", "\n  document.addEventListener(\"click\"")
+	harness := `
+const vm = require("vm");
+const context = {window:{amqPage:{fresh(){return false;}}}, async fetch(){ throw new Error("an out-of-date page posted"); }};
+vm.createContext(context); vm.runInContext(SOURCE, context);
+const reload = "Reload the page before changing standing orders.", copy = " Copy your words first: a reload clears them.";
+(async function(){
+  for (const [name, elements, want] of [["empty box", {text:{value:""}}, reload], ["blank box", {text:{value:"  \n"}}, reload], ["box with words", {text:{value:"Run the tests first."}}, reload + copy], ["no box", {}, reload]]) {
+    const status = {textContent:""};
+    const form = {elements, hasAttribute(){ return false; }, closest(){ return {dataset:{writeToken:"t"}}; },
+      querySelector(s){ return s === "button" ? {disabled:false} : s === '[role="status"]' ? status : null; }};
+    await context.submitRule(form);
+    if (status.textContent !== want) throw new Error(name + " says " + JSON.stringify(status.textContent));
+  }
+})().catch(function(err){ console.error(err); process.exit(1); });
+`
+	runPageScript(t, harness, block)
+}
+
 // Health owns the status pattern. The Sources table keeps the reference
 // look at every width: a row heading sits at the top of its row in ink with
 // the row line across the full row (the shared page.css rule, Usage uses it
