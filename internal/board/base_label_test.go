@@ -51,9 +51,10 @@ func TestBaseRootLabelsInMachineTextAndInbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The owner removed the Inbox Mail tab: the base-root mail counts stay in
-	// the text face above and get no page row.
-	html := withoutEmbeddedAssets(page.String())
-	if strings.Contains(html, "unread message") || strings.Contains(html, "older unread") || strings.Contains(html, `data-inbox-panel="mail"`) {
+	// the text face above and get no Inbox row. Teams names a seat's own
+	// unread mail; that is not the owner's mail.
+	inbox := viewHTML(t, withoutEmbeddedAssets(page.String()), `<section class="view view-inbox"`)
+	if strings.Contains(inbox, "unread message") || strings.Contains(inbox, "older unread") || strings.Contains(inbox, `data-inbox-panel="mail"`) {
 		t.Errorf("page inbox still has a mail row")
 	}
 }

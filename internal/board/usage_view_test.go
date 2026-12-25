@@ -63,15 +63,33 @@ func TestFleetCountsTheTrailingWindows(t *testing.T) {
 // rejection on Oct 30, after which the account spent ~3M fresh tokens. The
 // sentence names the report and the work since it (slice x36b.11 copy).
 func TestLimitTheAccountSpentAfterReadsAsPast(t *testing.T) {
-	m, now := liveBoardUsage(t)
+	m, _ := liveBoardUsage(t)
 	const want = "A 7 d limit was reported 3 d ago. The account has worked since."
 	var b strings.Builder
 	writeUsage(&b, m)
 	if !strings.Contains(b.String(), want) || !strings.Contains(b.String(), m.Usage.Accounts[0].Key) {
 		t.Errorf("limits text lacks %q:\n%s", want, b.String())
 	}
-	if chip := usageLine(m.Roster[0].Agents[0], now); !strings.HasSuffix(chip, want) {
-		t.Errorf("chip = %q, want it to end %q", chip, want)
+}
+
+// The 5 h cache-read share truncates to one decimal instead of rounding up:
+// only a zero fresh count prints 100.0 (field observation 2026-11-25: 99.96%
+// rounded to 100.0 would overstate the share). A window with no cache reads,
+// such as a pi seat's, has no share.
+func TestCacheReadShareTruncates(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		use  Usage
+		want string
+	}{
+		{"Claude lead", Usage{CacheRead: 38630586, Fresh: 1394337}, "96.5%"},
+		{"near-total share", Usage{CacheRead: 9996, Fresh: 4}, "99.9%"},
+		{"no fresh tokens", Usage{CacheRead: 1000}, "100.0%"},
+		{"no cache reads", Usage{Fresh: 87182}, ""},
+	} {
+		if got, ok := cacheReadShare(test.use); got != test.want || ok != (test.want != "") {
+			t.Errorf("%s: cacheReadShare = %q, %t; want %q", test.name, got, ok, test.want)
+		}
 	}
 }
 
@@ -177,45 +195,6 @@ func TestLimitFactSentenceKeepsTheReachedCasesApart(t *testing.T) {
 			}
 		})
 	}
-}
-
-// Each seat shows one context line: the latest response's prompt size with
-// its age, and the 5 h cache-read share when the window holds cache reads
-// (pi records none). Origin: Field observation, 2026-11-25: a seat's latest
-// response carried an 888K-token context and the board showed only window
-// sums. Measured facts, not advice; no threshold. The text face renders it
-// as its own indented line under the seat's usage line, the HTML face as
-// its own paragraph in the Usage details.
-func TestSeatShowsContextSizeAndCacheReadShare(t *testing.T) {
-	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
-	row := func(agent RosterAgent, want string) {
-		t.Helper()
-		if got := contextLine(agent, now); got != want {
-			t.Errorf("contextLine = %q, want %q", got, want)
-		}
-	}
-	// A Claude lead: the newest response carried 887,765 prompt tokens,
-	// 99.7% of them cache reads, one hour ago.
-	lead := RosterAgent{Usage: []Usage{
-		{Window: usage.Window5h, In: 1294337, CacheRead: 38630586, Fresh: 1394337, LastContextTokens: 887765, LastAt: now.Add(-time.Hour)},
-		{Window: usage.Window7d, LastContextTokens: 887765, LastAt: now.Add(-time.Hour)},
-	}}
-	row(lead, "context 887.8K at 1 h ago · cache reads 96.5% of 5 h")
-	// A pi seat records no cache reads: the context shows, the share does not.
-	row(RosterAgent{Usage: []Usage{{Window: usage.Window5h, In: 86359, Fresh: 87182, LastContextTokens: 86359, LastAt: now.Add(-2 * time.Minute)}}},
-		"context 86.4K at 2 min ago")
-	// A near-total share truncates to one decimal instead of rounding up:
-	// only a genuinely zero fresh count prints 100.0 (field observation
-	// 2026-11-25: 99.96% rounded to 100.0 would overstate the share).
-	row(RosterAgent{Usage: []Usage{{Window: usage.Window5h, CacheRead: 9996, Fresh: 4, LastContextTokens: 887765, LastAt: now.Add(-time.Hour)}}},
-		"context 887.8K at 1 h ago · cache reads 99.9% of 5 h")
-	// Zero fresh with cache reads is genuinely 100.0.
-	row(RosterAgent{Usage: []Usage{{Window: usage.Window5h, CacheRead: 1000, Fresh: 0, LastContextTokens: 887765, LastAt: now.Add(-time.Hour)}}},
-		"context 887.8K at 1 h ago · cache reads 100.0% of 5 h")
-	// No counted response (no mapped session, or a pure output turn): no line.
-	row(RosterAgent{}, "")
-	row(RosterAgent{Usage: []Usage{{Window: usage.Window5h, LastContextTokens: 0, LastAt: now.Add(-time.Hour)}}}, "")
-
 }
 
 // The seat usage section is not on the Teams page: no page prints a seat's

@@ -172,16 +172,12 @@
     var detail = document.activeElement && document.activeElement.closest ? document.activeElement.closest("[data-team-detail]") : null;
     var keepTeamPanelFocus = current === "teams" && detail && !detail.hidden;
     if (keepTeamPanelFocus) { preserveScroll = true; target = null; }
-    // On a narrow screen the menu sits above the page. After a menu tap the
-    // chosen page starts at the top of the screen, not the menu.
-    var content = focus && !target ? document.getElementById("content") : null;
-    var top = content && content.offsetTop > 0 ? content.offsetTop : 0;
     // The page decides its own scroll for every entry: a view address opens
     // at the top of the page, a record fragment scrolls to its record. The browser
     // scrolls to a fragment's element before hashchange fires, and a young
     // document keeps retrying that jump, so the scroll is set here after
     // the view is shown and again on the next turn for the retries.
-    if (!preserveScroll) { window.scrollTo(0, top); }
+    if (!preserveScroll) { window.scrollTo(0, 0); }
     if (target && !preserveScroll) {
       keyboardNav = false;
       // A selected Team article starts below its shared title. Scroll the
@@ -218,7 +214,7 @@
     window.setTimeout(function () {
       if (keepTeamPanelFocus) { return; }
       if (preserveScroll && saved.scroll) { window.scrollTo(saved.scroll.x || 0, saved.scroll.y || 0); }
-      else if (target) { target.scrollIntoView({block:"start"}); } else { window.scrollTo(0, top); }
+      else if (target) { target.scrollIntoView({block:"start"}); } else { window.scrollTo(0, 0); }
     }, 0);
     save();
   }
@@ -285,10 +281,25 @@
     var link = event.target.closest("[data-view-link]");
     if (!link) { return; }
     event.preventDefault();
+    setMenu(false);
     var id = (link.getAttribute("href") || link.dataset.viewHref).slice(1);
     if (window.location.hash !== "#" + id) { history.pushState(null, "", "#" + id); }
     if (event.detail === 0) { keyboardNav = true; }
     selectView(true);
+  });
+  // On a narrow screen the links fold under the Menu button. Escape from the
+  // menu folds them and puts focus back on the button.
+  var menuToggle = document.querySelector(".menu-toggle");
+  function setMenu(open) { if (menuToggle) { menuToggle.setAttribute("aria-expanded", String(open)); } }
+  if (menuToggle) {
+    menuToggle.addEventListener("click", function () { setMenu(menuToggle.getAttribute("aria-expanded") !== "true"); });
+  }
+  document.addEventListener("keydown", function (event) {
+    if (event.key !== "Escape" || !menuToggle || menuToggle.getAttribute("aria-expanded") !== "true" || !menuToggle.getClientRects().length) { return; }
+    var active = document.activeElement;
+    if (active && active !== document.body && !active.closest("#sidebar")) { return; }
+    setMenu(false);
+    menuToggle.focus();
   });
   window.addEventListener("popstate", function () { selectView(true); });
   window.addEventListener("hashchange", function () { selectView(true); });
@@ -968,18 +979,20 @@
   var liveMessage = "", liveError = false, liveWaiting = false;
   // A failed update says what kind of failure it was, in plain words. The
   // kind comes from what the page can tell apart; a raw error message never
-  // reaches the page.
+  // reaches the page. A failed publication gives the board's own public
+  // reason instead: the open page keeps its old snapshot, so its Health page
+  // does not hold that reason.
   var liveFailReasons = {
     network: "The board could not be reached. Check that it is still running.",
     refused: "The board refused this page. Reload the page.",
     gone: "The board no longer serves this page. Reload the page.",
     server: "The board service had an error.",
     unreadable: "The board sent data this page cannot read. Reload the page.",
-    publication: "The reason is on the Health page.",
+    publication: "The board could not publish new data.",
     moved: "New data arrived while loading.",
     changed: "The board's pages changed. Reload the page."
   };
-  var liveFailKind = "";
+  var liveFailReason = "";
   function liveFailure(kind) { var error = new Error(kind); error.liveKind = kind; return error; }
   function responseFailure(response) {
     var status = response.status;
@@ -997,11 +1010,8 @@
     liveNode.hidden = liveError;
     liveFail.hidden = !liveError;
     liveFailAge.textContent = "Showing data from " + liveAge() + ".";
-    // The footer names the kind of failure; the reason a source failed is
-    // on the Health page.
     if (liveError) {
-      var reason = Object.prototype.hasOwnProperty.call(liveFailReasons, liveFailKind) ? liveFailReasons[liveFailKind] : "";
-      liveFailText.textContent = "Could not load new data." + (reason ? " " + reason : "");
+      liveFailText.textContent = "Could not load new data." + (liveFailReason ? " " + liveFailReason : "");
       return;
     }
     // An out-of-date board never reads as live: the footer agrees with the
@@ -1012,7 +1022,11 @@
     liveText.textContent = liveMessage || (liveWaiting ? "Live, the next update waits while you work" : !current ? "Out of date, waiting for new data" : "Live, updated " + liveAge());
   }
   function stateText(value) { liveMessage = value; syncLiveStatus(); }
-  function stateError(value, kind) { liveError = value; liveFailKind = value && kind || ""; syncLiveStatus(); }
+  function stateError(value, kind, detail) {
+    liveError = value;
+    liveFailReason = !value ? "" : detail || (Object.prototype.hasOwnProperty.call(liveFailReasons, kind) ? liveFailReasons[kind] : "");
+    syncLiveStatus();
+  }
   syncLiveStatus();
   window.setInterval(syncLiveStatus, 1000);
   function freshPage(expected) {
@@ -1076,9 +1090,9 @@
       if (notice) { notice.replaceWith(nextNotice); }
       else { document.getElementById("page").prepend(nextNotice); }
     } else if (notice) { notice.remove(); }
-    // The sidebar's page list and team list carry counts and teams; the
-    // live status in its footer stays, since the script holds its nodes.
-    ["#sidebar .nav-items", "#sidebar .team-items"].forEach(function (selector) {
+    // The sidebar's page list, team list and Menu button carry counts and
+    // teams; the live status in its footer stays, since the script holds its nodes.
+    ["#sidebar .nav-items", "#sidebar .team-items", "#sidebar .menu-count"].forEach(function (selector) {
       var before = document.querySelector(selector), after = page.document.querySelector(selector);
       if (before && after) { before.replaceWith(after); }
     });
@@ -1264,15 +1278,15 @@
       var newer = overlayChanged || holdChanged || model.generation !== snapshot.generation || (model.published_at || model.generated_at) !== previousPublication || (model.confirmed_at || null) !== (snapshot.confirmed_at || null);
       if (newer && snapshotUpdateBlocked(automatic)) {
         deferSnapshot(model);
-        if (publicationError) { stateError(true, "publication"); }
+        if (publicationError) { stateError(true, "publication", publicationError.detail); }
         return;
       }
       if (publicationError) {
         if (!overlayChanged) { deferredSnapshot = null; setSnapshotUpdateWaiting(false); }
         if (overlayChanged) {
-          return updateSnapshot(model, automatic).then(function () { stateError(true, "publication"); });
+          return updateSnapshot(model, automatic).then(function () { stateError(true, "publication", publicationError.detail); });
         }
-        stateError(true, "publication"); return;
+        stateError(true, "publication", publicationError.detail); return;
       }
       if (newer) { return updateSnapshot(model, automatic); }
       stateError(false); stateText("");

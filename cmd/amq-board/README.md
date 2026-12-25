@@ -180,11 +180,16 @@ The default view fits each row to the terminal width and prints whole rows
 when piped. Use `--view inbox` or `--task ID` for the full card and copyable
 commands.
 
-The HTML uses one navigation tree as a desktop sidebar at 861 px and above.
-Narrow screens use the board menu. There is no
-Navigation control, and an old browser-local navigation choice has no effect.
-Machine faces keep their registered IDs. The HTML routes are Inbox,
-Teams, Rules, Health, and Usage; Flow, Floor and Cost remain machine-view IDs.
+The HTML menu is Inbox, Teams, Rules, Usage, and Health. Inbox opens first.
+At 861 px and above the menu is a sidebar. At 860 px and below it sits above
+the page, and with JavaScript its links fold under a Menu button that shows the
+Inbox count. There is no Navigation control, and an old browser-local
+navigation choice has no effect. Machine faces keep their registered IDs:
+Flow, New team, Home, Floor and Cost remain machine views with no HTML page.
+A `board.json` from before this menu can name the removed pages `flow`,
+`newteam`, `projects`, `roadmap` or `history` in `pages` or `landing_view`.
+The board skips those names without a warning, so owner actions and
+`amq-board query` keep working.
 An index inside the Teams page lists each admitted team,
 including closed teams with a managed resume. `/<token>/#team/<session>`
 selects one team on the protected page. Without JavaScript, every team article
@@ -192,17 +197,15 @@ remains available through its index link. No tokenless path redirects to a
 token-bearing address. Print removes navigation and gives every view a
 full-width column.
 
-Work has Work, Done, and Retro panels. Done distinguishes Flow-shipped work
-from other completed, cancelled, and no-longer-tracked work, and preserves the
-existing evidence and commands in closed details. It shows the 25 most
-recently updated of N tasks when history exceeds that cap. Retro measures
-request and owner-wait facts from the previous seven days, and
-`amq-board retro` shows them. Its schedule runs every Sunday at 06:30 in the owner's time zone, on the first
+Work and Retro have no board page. `amq-board --view flow` prints the
+current cards and recently shipped work. Retro measures request and owner-wait
+facts from the previous seven days, and `amq-board retro --since 7d` shows
+them. Its schedule runs every Sunday at 06:30 in the owner's time zone, on the first
 production sync or board read after the slot. The first Sunday after a stored
 Monday slot is due. After an upgrade, the latest Sunday slot can be due at
 once, so a Retro and enabled mail can arrive immediately. Static HTML never
 runs the scheduler. Scheduled runs send owner mail only with
-`retro_mail: true`. The default is off. The mail names `amq-board retro`.
+`retro_mail: true`. The default is off. The mail names `amq-board retro --since 7d`.
 No board page shows or runs Retro.
 Sync and serve log corrupt schedule state, claims and refused Retro settings.
 
@@ -211,7 +214,7 @@ commands. Pending permission questions remain in Inbox. Health orders its
 sections as Problems, Sources, and This Mac. Only the status projection's lead
 problems appear in Problems; partial source reads stay in Sources.
 
-The Team page also shows a read-only chart from the same team records and
+The Teams page also shows a read-only chart from the same team records and
 seat projection. A coop-exec session is admitted by an exact live current
 process record; all roster seats stay visible. A seat with no live record
 and no other seat evidence is `Not measured`; presence and hook activity
@@ -224,7 +227,9 @@ column. A single lead card contains its team name. Every card reports confirmed,
 unconfirmed, or unreported permission-marker evidence; missing evidence says
 `prompt state not reported`, never `no prompt`. Missing
 or ambiguous coordinators and leads, undeclared roles, and empty teams are
-named without hiding seats. A route that names no open team hides the chart. Nodes use the existing Floor state and Inbox wait count.
+named without hiding seats. A route that names no open team hides the chart.
+With no open team, Teams gives `amq team new` with a Copy button. Nodes use
+the measured seat state of `--view floor` and the Inbox wait count.
 The summary counts unique seats, waiting questions, running seats, and
 unreadable teams. Unreadable teams are excluded from the wait count and named;
 incomplete question reads use an at-least count with an explicit read note.
@@ -237,8 +242,12 @@ fits on the focused frame. Buttons provide the same zoom and Fit actions plus
 Canvas and List. Desktop List is a flat server-rendered table of the
 coordinator, team agents, and non-team stations, with state, current owned
 work, last recorded activity, and filters. Team rows open the original article;
-non-team rows say Not on a team. Focus reveals an off-screen card, and page replacement restores its
-frame position. Print shows the whole chart without its frame.
+non-team rows say Not on a team. A non-team row shows its unread messages.
+Its panel gives a wake check and one way to message the seat: the message
+form for a base-root seat on the live page, else the command with a Copy
+button. Such a seat has no second Not on a team card. With no team chart,
+the List still shows the non-team seats. Focus reveals an off-screen card, and
+page replacement restores its frame position. Print shows the whole chart without its frame.
 The chart adds no execution controls or another data read.
 Team panel behavior, interaction, accessibility, and fallbacks follow the
 [board product contract](../../internal/board/web/PRODUCT.md).

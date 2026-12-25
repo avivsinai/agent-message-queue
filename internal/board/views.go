@@ -294,20 +294,34 @@ func buildTeamHTMLViewPage(m Model) TeamViewPage {
 	cards := m.FlowCards()
 	floor := buildFloorPage(m, m.GeneratedAt, cards)
 	page.RemovableWorktrees = floor.RemovableWorktrees
-	wakeChecks := map[teamOrgSeatKey]*Action{}
+	stations := map[teamOrgSeatKey]*pageStation{}
+	var owners []*pageStation
 	for _, session := range floor.Sessions {
-		for _, station := range session.Stations {
+		for j := range session.Stations {
+			station := &session.Stations[j]
 			key := teamOrgSeatKey{session: station.OwnerSendSession, handle: station.Handle}
-			wakeChecks[key] = station.InspectAction
+			stations[key] = station
 			if station.OwnerSend && !compatibility[key] {
-				page.OwnerSeats = append(page.OwnerSeats, station)
+				owners = append(owners, station)
 			}
 		}
 	}
 	page.ListRows, page.ListFilters = buildTeamListRows(m, page.Org, cards)
+	listed := map[teamOrgSeatKey]bool{}
 	for i := range page.ListRows {
-		if row := &page.ListRows[i]; row.NoTeam {
-			row.WakeCheck = wakeChecks[teamOrgSeatKey{session: row.Session, handle: row.Handle}]
+		row := &page.ListRows[i]
+		key := teamOrgSeatKey{session: row.Session, handle: row.Handle}
+		if station := stations[key]; row.NoTeam && station != nil {
+			listed[key] = true
+			row.WakeCheck, row.Message, row.OwnerSend = station.InspectAction, station.Action, station.OwnerSend
+		}
+	}
+	// A seat on no team has one place: its List panel, with the message form
+	// or the command. A base-root seat the List does not show as on no team,
+	// such as the coordinator, keeps its card.
+	for _, station := range owners {
+		if !listed[teamOrgSeatKey{session: station.OwnerSendSession, handle: station.Handle}] {
+			page.OwnerSeats = append(page.OwnerSeats, *station)
 		}
 	}
 	return page

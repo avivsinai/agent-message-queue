@@ -20,11 +20,18 @@ type TeamListRow struct {
 	Coordinator, Lead     bool
 	PanelID               string
 	// NoTeam marks a station outside every team. It has no team page; its
-	// side panel names the session and, when the seat has a doorbell state,
-	// the wake check to copy.
+	// side panel names the session, its unread mail and the message command
+	// and, when the seat has a doorbell state, the wake check to copy.
 	NoTeam      bool
 	SessionName string
 	WakeCheck   *Action
+	// UnreadMail is the seat's unread mail in the chart panel's words;
+	// HasUnread is true when counted mail waits.
+	UnreadMail string
+	HasUnread  bool
+	Message    *Action
+	// OwnerSend marks a base-root seat the live page can message with a form.
+	OwnerSend bool
 }
 
 type TeamListFilter struct {
@@ -33,9 +40,10 @@ type TeamListFilter struct {
 }
 
 // buildTeamListRows reads cards, m.FlowCards() built once by the caller.
+// Without a chart the list still names every seat on no team.
 func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]TeamListRow, []TeamListFilter) {
 	if org == nil {
-		return nil, nil
+		org = &TeamOrgPage{}
 	}
 	stations := make(map[teamOrgSeatKey]Station, len(m.Stations))
 	for _, station := range m.Stations {
@@ -115,10 +123,10 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 	}
 	// A base-root compatibility mailbox is not a seat, so it is not listed.
 	skip := baseCompatibilityMailboxes(m)
-	models := map[teamOrgSeatKey]string{}
+	seats := map[teamOrgSeatKey]RosterAgent{}
 	for _, group := range m.Roster {
 		for _, seat := range append(append([]RosterAgent{}, group.Agents...), group.Quiet...) {
-			models[teamOrgSeatKey{session: seat.Session, handle: seat.Handle}] = seat.Model
+			seats[teamOrgSeatKey{session: seat.Session, handle: seat.Handle}] = seat
 			if seat.Human || seat.Role == "coordinator" {
 				skip[teamOrgSeatKey{session: seat.Session, handle: seat.Handle}] = true
 			}
@@ -129,13 +137,19 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 		if seen[key] || skip[key] || teamSessions[station.Session] {
 			continue
 		}
-		node := TeamOrgNode{Session: station.Session, Handle: station.Handle, Model: models[key],
+		seat, known := seats[key]
+		node := TeamOrgNode{Session: station.Session, Handle: station.Handle, Model: seat.Model,
 			State: string(station.State), StateWord: teamStationWord(station.State)}
 		add(node, "Not on a team", false, false)
 		row := &rows[len(rows)-1]
 		row.NoTeam = true
 		row.PanelID = row.ID + "-panel"
 		row.SessionName = sessionLabel(station.Session)
+		row.UnreadMail = "not counted"
+		if known {
+			row.UnreadMail = teamOrgSeatMail(seat)
+			row.HasUnread = seat.Counted && seat.CountError == "" && seat.UnreadCount > 0
+		}
 	}
 	counts := map[string]int{"all": len(rows)}
 	for _, row := range rows {

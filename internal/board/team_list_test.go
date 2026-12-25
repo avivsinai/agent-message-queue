@@ -35,10 +35,17 @@ func TestTeamListUsesMeasuredStateAndIncludesNonTeamSeats(t *testing.T) {
 	m.Inbox.Items = []OwnerItem{{ID: "q", Kind: "question"}}
 	snapshot := Snapshot{BaseRoot: root, Messages: map[string]Message{"q": {Key: "q", ID: "q", Session: "alpha", From: "coder", Kind: "question"}}}
 	snapshot.fillTeam(&m)
-	for _, session := range m.TeamPage.Sessions {
-		if session.Session == "" {
-			t.Fatalf("base compatibility mailbox became a team: %+v", session)
-		}
+	// Review finding: a base-root group with a team role is a team, as on
+	// main, also when the project has named sessions. It stays in --view
+	// team and in its JSON.
+	baseTeam := false
+	for _, session := range openTeamSessions(m.TeamPage.Sessions) {
+		baseTeam = baseTeam || session.Session == "" && len(session.Agents) == 2
+	}
+	var teamText strings.Builder
+	writeTeam(&teamText, m.TeamPage)
+	if !baseTeam || !strings.Contains(teamText.String(), "base root") {
+		t.Fatalf("the base-root team left Teams when named sessions exist:\n%s", teamText.String())
 	}
 	if m.TeamPage.Org == nil || len(m.TeamPage.Org.Teams) != 1 || m.TeamPage.Org.Teams[0].Coders[0].State != "waits" {
 		t.Fatalf("real TeamOrg waiting projection = %+v", m.TeamPage.Org)
@@ -106,54 +113,82 @@ func TestTeamListUsesMeasuredStateAndIncludesNonTeamSeats(t *testing.T) {
 }
 
 // A seat on no team opens a side panel from the List. The panel names its
-// session and, when its doorbell has a delivery state, says how to check the
-// wake in one plain sentence with a Copy button. The command is copied, never
-// shown.
+// session, its unread mail and the command that messages it, and, when its
+// doorbell has a delivery state, says how to check the wake in one plain
+// sentence with a Copy button. A command is copied, never shown.
 func TestTeamListNoTeamSeatPanelNamesSessionAndWakeCheck(t *testing.T) {
-	root := t.TempDir()
-	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
-	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
-	m := Model{BaseRoot: root, GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(), Roster: []RosterSession{
-		{Session: "alpha", Agents: []RosterAgent{
-			{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-lead", Role: "lead", ValidHandle: true}},
-		}},
-		{Session: "solo", Agents: []RosterAgent{
-			{RosterEntry: RosterEntry{Session: "solo", Handle: "helper", ValidHandle: true, Counted: true, UnreadCount: 1, EligibleCount: 1, OldestEligibleUnreadAgeSeconds: 60,
-				DoorbellDelivery: &DoorbellDelivery{State: "claimed"}}},
-		}},
-	}}
-	buildFloor(&m, now, m.Config, now, "")
-	(Snapshot{BaseRoot: root}).fillTeam(&m)
-	var out strings.Builder
-	if err := WriteHTML(&out, m, ""); err != nil {
-		t.Fatal(err)
-	}
-	html := withoutEmbeddedAssets(out.String())
-	var row TeamListRow
-	for _, r := range buildTeamHTMLViewPage(m).ListRows {
-		if r.Handle == "helper" {
-			row = r
-		}
-	}
-	if !row.NoTeam || row.PanelID == "" || row.WakeCheck == nil {
-		t.Fatalf("non-team List row = %+v", row)
-	}
-	if !strings.Contains(html, `data-org-open="solo/helper" aria-expanded="false" aria-controls="`+row.PanelID+`">helper</button>`) {
-		t.Fatal("the non-team row does not open its side panel")
-	}
-	panel := sourceBlock(t, html, `<aside class="org-detail" id="`+row.PanelID+`"`, "</aside>")
-	if !strings.Contains(panel, `data-org-detail="solo/helper"`) || !strings.Contains(panel, `<span class="detail-key">AMQ session</span><span class="detail-value">solo</span>`) {
-		t.Fatalf("side panel lacks the seat's session: %s", panel)
-	}
-	if !strings.Contains(panel, `To see what its wake is doing, run the wake check in the project folder. <button type="button" class="btn small copy" data-command="`) || !strings.Contains(panel, `data-project-folder aria-label="Copy wake check for helper">Copy wake check</button>`) {
-		t.Fatalf("side panel lacks the wake check sentence and Copy button: %s", panel)
-	}
-	if !strings.Contains(panel, "amq wake check --me helper --json --locate-seat") {
-		t.Fatalf("Copy button does not copy the wake check: %s", panel)
-	}
-	visible := regexp.MustCompile(`<[^>]*>`).ReplaceAllString(panel, " ")
-	if strings.Contains(visible, "amq") || strings.Contains(visible, root) || strings.Contains(visible, "--") {
-		t.Fatalf("side panel shows a command or a path: %s", visible)
+	for _, test := range []struct {
+		name  string
+		chart bool
+	}{
+		{"beside a team chart", true},
+		// Review finding: with no chart, Teams said "No teams yet" and
+		// showed no seat, though seats on no team ran.
+		{"with no team chart", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			roster := []RosterSession{{Session: "solo", Agents: []RosterAgent{
+				{RosterEntry: RosterEntry{Session: "solo", Handle: "helper", ValidHandle: true, Counted: true, UnreadCount: 2, EligibleCount: 2, OldestEligibleUnreadAgeSeconds: 60,
+					DoorbellDelivery: &DoorbellDelivery{State: "claimed"}}},
+			}}}
+			if test.chart {
+				writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
+				roster = append(roster, RosterSession{Session: "alpha", Agents: []RosterAgent{
+					{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-lead", Role: "lead", ValidHandle: true}},
+				}})
+			}
+			now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+			m := Model{BaseRoot: root, GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(), Roster: roster}
+			buildFloor(&m, now, m.Config, now, "")
+			(Snapshot{BaseRoot: root}).fillTeam(&m)
+			if (m.TeamPage.Org != nil) != test.chart {
+				t.Fatalf("team chart = %+v, want chart %t", m.TeamPage.Org, test.chart)
+			}
+			var out strings.Builder
+			if err := WriteHTML(&out, m, ""); err != nil {
+				t.Fatal(err)
+			}
+			html := withoutEmbeddedAssets(out.String())
+			var row TeamListRow
+			for _, r := range buildTeamHTMLViewPage(m).ListRows {
+				if r.Handle == "helper" {
+					row = r
+				}
+			}
+			if !row.NoTeam || row.PanelID == "" || row.WakeCheck == nil {
+				t.Fatalf("non-team List row = %+v", row)
+			}
+			if !strings.Contains(html, `data-org-open="solo/helper" aria-expanded="false" aria-controls="`+row.PanelID+`">helper</button>`) {
+				t.Fatal("the non-team row does not open its side panel")
+			}
+			if !test.chart && !strings.Contains(html, `To start a team yourself, run the command in the repository. <button type="button" class="btn small copy" data-command="amq team new"`) {
+				t.Fatal("Teams with no team does not give the command that starts one")
+			}
+			if !strings.Contains(html, `<span class="cell-sub">2 unread messages, oldest 1 min</span>`) {
+				t.Fatal("the non-team row does not say its unread mail")
+			}
+			panel := sourceBlock(t, html, `<aside class="org-detail" id="`+row.PanelID+`"`, "</aside>")
+			if !strings.Contains(panel, `data-org-detail="solo/helper"`) || !strings.Contains(panel, `<span class="detail-key">AMQ session</span><span class="detail-value">solo</span>`) {
+				t.Fatalf("side panel lacks the seat's session: %s", panel)
+			}
+			if !strings.Contains(panel, `<span class="detail-key">Unread mail</span><span class="detail-value">2 unread messages, oldest 1 min</span>`) {
+				t.Fatalf("side panel lacks the unread mail: %s", panel)
+			}
+			if !strings.Contains(panel, `To message helper, run the command in the project folder. <button type="button" class="btn small copy" data-command="`) || !strings.Contains(panel, `aria-label="Copy command: message helper">Copy command</button>`) || !strings.Contains(panel, "amq send --session solo --me user --to helper") {
+				t.Fatalf("side panel lacks the message command and its Copy button: %s", panel)
+			}
+			if !strings.Contains(panel, `To see what its wake is doing, run the wake check in the project folder. <button type="button" class="btn small copy" data-command="`) || !strings.Contains(panel, `data-project-folder aria-label="Copy wake check for helper">Copy wake check</button>`) {
+				t.Fatalf("side panel lacks the wake check sentence and Copy button: %s", panel)
+			}
+			if !strings.Contains(panel, "amq wake check --me helper --json --locate-seat") {
+				t.Fatalf("Copy button does not copy the wake check: %s", panel)
+			}
+			visible := regexp.MustCompile(`<[^>]*>`).ReplaceAllString(panel, " ")
+			if strings.Contains(visible, "amq") || strings.Contains(visible, root) || strings.Contains(visible, "--") {
+				t.Fatalf("side panel shows a command or a path: %s", visible)
+			}
+		})
 	}
 }
 

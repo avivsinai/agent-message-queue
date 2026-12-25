@@ -39,20 +39,7 @@
           <button type="button" class="btn tool-btn" aria-label="Zoom out" data-team-org-zoom="out">−</button><span class="zoom-level" data-team-org-percent></span><button type="button" class="btn tool-btn" aria-label="Zoom in" data-team-org-zoom="in">+</button><button type="button" class="btn tool-btn" aria-label="Fit the chart" data-team-org-fit>Fit</button><button type="button" class="btn tool-btn" aria-pressed="false" data-team-org-mode="list">List</button>
         </div>
       </div>
-      <div class="org-list" data-team-list hidden>
-        <div class="chips" role="group" aria-label="Show agents"><button type="button" class="chip" data-team-org-mode="canvas">Show the chart</button>{{range $.Data.ListFilters}}<button type="button" class="chip" data-team-list-filter="{{.Kind}}" aria-pressed="false">{{.Label}} {{.Count}}</button>{{end}}</div>
-        <p class="empty" data-team-list-empty hidden>No agents match. <button type="button" class="btn small" data-team-list-filter="all">Show all</button></p>
-        <div class="table-wrap" data-team-list-table><table class="stack agent-table"><caption class="sr-only">Every agent</caption>
-          <thead><tr><th scope="col">Agent</th><th scope="col">Team</th><th scope="col">State</th><th scope="col">Doing now</th><th scope="col">Last activity</th></tr></thead>
-          <tbody>{{range $.Data.ListRows}}<tr id="{{.ID}}" data-team-list-row data-team-list-groups="{{.Groups}}">
-            <th scope="row"><button type="button" class="linkish" data-org-open="{{.Session}}/{{.Handle}}" aria-expanded="false"{{if .NoTeam}} aria-controls="{{.PanelID}}"{{end}}>{{.Handle}}</button><span class="cell-sub">{{if .Harness}}{{.Harness}}, {{end}}{{.Model}}</span></th>
-            <td data-label="Team">{{if .Coordinator}}<span class="muted">All teams</span>{{else if .NoTeam}}<span class="muted">Not on a team</span>{{else}}<a href="#{{.PanelID}}">{{.Team}}</a>{{end}}</td>
-            <td data-label="State">{{.StateWord}}{{if .Why}}<span class="cell-sub">{{.Why}}</span>{{end}}</td>
-            <td data-label="Doing now">{{.Doing}}</td>
-            <td data-label="Last activity">{{if .LastAt}}<time datetime="{{.LastAt}}">{{.LastActivity}}</time>{{else}}{{.LastActivity}}{{end}}</td>
-          </tr>{{end}}</tbody>
-        </table></div>
-      </div>
+      {{template "team-list" $.Data}}
       <div class="org-legend" data-team-org-legend>
         <span class="legend-item running"><span class="legend-dot s-running" aria-hidden="true"></span>running</span><span class="legend-item idle"><span class="legend-dot s-idle" aria-hidden="true"></span>idle</span><span class="legend-item waits"><span class="legend-dot s-waits" aria-hidden="true"></span>waits for you</span><span class="legend-item look"><span class="legend-dot s-look" aria-hidden="true"></span>needs a look</span><span class="legend-item off"><span class="legend-dot s-off" aria-hidden="true"></span>off</span><span class="legend-item unknown"><span class="legend-dot s-unknown" aria-hidden="true"></span>no signal</span>
         <span class="legend-item"><span class="legend-path" aria-hidden="true"></span>path to who waits for you</span>
@@ -68,20 +55,13 @@
       <div>{{range .Facts}}{{if .Value}}<div class="detail-row"><span class="detail-key">{{.Key}}</span><span class="detail-value">{{.Value}}</span></div>{{end}}{{end}}</div>
       {{with .TeamID}}<a class="btn" href="#{{.}}">Open team</a>{{end}}
     </aside>{{end}}
-    {{range $.Data.ListRows}}{{if .NoTeam}}{{$row := .}}<aside class="org-detail" id="{{.PanelID}}" aria-label="Agent details" data-team-detail data-org-detail="{{.Session}}/{{.Handle}}" hidden>
-      <div class="detail-top"><div><div class="detail-kicker">Not on a team</div><h2 class="detail-name">{{.Handle}}</h2></div><button type="button" class="close-btn" id="{{.PanelID}}-close" aria-label="Close details" data-org-close><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
-      <div><div class="detail-row"><span class="detail-key">AMQ session</span><span class="detail-value">{{.SessionName}}</span></div><div class="detail-row"><span class="detail-key">State</span><span class="detail-value">{{.StateWord}}{{if .Why}} · {{.Why}}{{end}}</span></div>{{if .Doing}}<div class="detail-row"><span class="detail-key">Doing now</span><span class="detail-value">{{.Doing}}</span></div>{{end}}<div class="detail-row"><span class="detail-key">Last activity</span><span class="detail-value">{{.LastActivity}}</span></div></div>
-      {{with .WakeCheck}}<p class="note">To see what its wake is doing, run the wake check in the project folder. <button type="button" class="btn small copy" data-command="{{.Command}}"{{if .ProjectHint}} data-project-folder{{end}} aria-label="Copy wake check for {{$row.Handle}}">Copy wake check</button></p>{{end}}
-    </aside>{{end}}{{end}}
-  </div>{{else}}{{if not (or $.Data.RecordReadError $.Data.NoChart)}}<p class="org-empty" data-team-org-empty>{{if $closed}}No open teams.{{else}}No teams yet. Ask the coordinator to set one up.{{end}}</p>{{end}}{{end}}
+    {{template "team-list-panels" $}}
+  </div>{{else}}{{if not (or $.Data.RecordReadError $.Data.NoChart)}}<p class="org-empty" data-team-org-empty>{{if $closed}}No open teams.{{else}}No teams yet. Ask the coordinator to set one up.{{end}} To start a team yourself, run the command in the repository. <button type="button" class="btn small copy" data-command="amq team new" aria-label="Copy the command that starts a team">Copy command</button></p>{{end}}
+  {{if $.Data.ListRows}}<h2 class="list-heading" id="team-list-heading">Agents</h2><div class="org-body" data-team-org-body><div class="org-main">{{template "team-list" $.Data}}</div>{{template "team-list-panels" $}}</div>{{end}}{{end}}
   {{with .NoChart}}<p class="org-empty" data-team-no-chart>No chart yet: {{range $i, $team := .}}{{if $i}}, {{end}}<a href="#{{$team.ID}}">{{$team.Name}}</a>{{end}}</p>{{end}}
   {{if .OwnerSeats}}<h2 class="list-heading" id="team-other-seats-heading">Not on a team</h2>
     {{range .OwnerSeats}}<article class="card team-other-seat" aria-label="{{.Handle}}"><h3>{{.Handle}}</h3><p>{{teamSeatWord .State}}{{if .Why}} · {{.Why}}{{end}}</p>
-      {{if and $.WriteToken .OwnerSend}}<details class="owner-send item-details"><summary>Message {{.Handle}}</summary><form data-owner-send-form data-session="{{.OwnerSendSession}}" data-handle="{{.Handle}}" data-owner-send-max-bytes="{{$.OwnerSendMaxBytes}}" data-owner-send-limit="{{$.AnswerLimit}}">
-        <label>Kind<select data-owner-send-kind><option value="todo">Message</option><option value="question">Request</option></select></label>
-        <label>Text<textarea rows="4" required data-owner-send-text></textarea></label>
-        <button type="submit" class="btn small primary">Send</button><p class="owner-send-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><input type="hidden"> <button type="button" class="btn small copy">Copy command</button></div>
-      </form></details>{{else if .Action}}<p class="note">To message {{.Handle}}, run the command in the project folder. <button type="button" class="btn small copy" data-command="{{.Action.Command}}" aria-label="Copy command: message {{.Handle}}">Copy command</button></p>{{end}}
+      {{if and $.WriteToken .OwnerSend}}{{template "owner-send-form" (ownerSendForm .Handle .OwnerSendSession $.OwnerSendMaxBytes $.AnswerLimit)}}{{else if .Action}}<p class="note">To message {{.Handle}}, run the command in the project folder. <button type="button" class="btn small copy" data-command="{{.Action.Command}}" aria-label="Copy command: message {{.Handle}}">Copy command</button></p>{{end}}
     </article>{{end}}{{end}}
   {{if $closed}}<h2 class="list-heading">Closed teams</h2><div class="card team-closed"><p class="team-small">A closed team keeps its mail. Open it to resume it.</p><ul class="team-closed-list">{{range .Sessions}}{{if .Closed}}<li><a class="tag" href="#{{.ID}}">{{.Name}}</a></li>{{end}}{{end}}</ul></div>{{end}}
   {{if .RemovableWorktrees}}<h2 class="list-heading">Removable worktrees</h2><div class="card removable-worktrees"><p>Only merged, clean worktrees are listed. To remove one, run its command in the project folder.</p>
@@ -175,4 +155,28 @@
 {{define "org-chip"}}<span class="org-chip s-{{.Chip}}"><span class="org-dot" aria-hidden="true"></span>{{.PageWord}}</span>{{end}}
 
 {{define "org-team-head"}}{{with .Head}}<button type="button" class="org-node s-{{.Chip}}" id="org-node-{{.DOMID}}" data-org-open="{{.Key}}" aria-expanded="false" aria-controls="org-detail-{{.DOMID}}"><span class="team-name">{{$.Team.Name}}</span><span class="node-handle">{{.Handle}}</span><span class="node-role">Team lead</span>{{template "org-chip" .}}{{with teamAskLine .Questions}}<span class="org-ask">{{.}}</span>{{end}}</button>{{else}}<div class="org-node s-unknown"><span class="team-name">{{.Team.Name}}</span>{{if .Team.RecordReadError}}<span class="node-role" data-team-org-error>record unreadable; hierarchy unavailable.</span>{{else}}<span class="node-role">{{or .Team.PageLeadNote "no team lead recorded"}}</span>{{end}}</div>{{end}}{{end}}
-
+{{define "team-list"}}<div class="org-list" data-team-list{{if .Org}} hidden{{end}}>
+        <div class="chips" role="group" aria-label="Show agents">{{if .Org}}<button type="button" class="chip" data-team-org-mode="canvas">Show the chart</button>{{end}}{{range .ListFilters}}<button type="button" class="chip" data-team-list-filter="{{.Kind}}" aria-pressed="false">{{.Label}} {{.Count}}</button>{{end}}</div>
+        <p class="empty" data-team-list-empty hidden>No agents match. <button type="button" class="btn small" data-team-list-filter="all">Show all</button></p>
+        <div class="table-wrap" data-team-list-table><table class="stack agent-table"><caption class="sr-only">Every agent</caption>
+          <thead><tr><th scope="col">Agent</th><th scope="col">Team</th><th scope="col">State</th><th scope="col">Doing now</th><th scope="col">Last activity</th></tr></thead>
+          <tbody>{{range .ListRows}}<tr id="{{.ID}}" data-team-list-row data-team-list-groups="{{.Groups}}">
+            <th scope="row"><button type="button" class="linkish" data-org-open="{{.Session}}/{{.Handle}}" aria-expanded="false"{{if .NoTeam}} aria-controls="{{.PanelID}}"{{end}}>{{.Handle}}</button><span class="cell-sub">{{if .Harness}}{{.Harness}}, {{end}}{{.Model}}</span></th>
+            <td data-label="Team">{{if .Coordinator}}<span class="muted">All teams</span>{{else if .NoTeam}}<span class="muted">Not on a team</span>{{else}}<a href="#{{.PanelID}}">{{.Team}}</a>{{end}}</td>
+            <td data-label="State">{{.StateWord}}{{if .Why}}<span class="cell-sub">{{.Why}}</span>{{end}}{{if .HasUnread}}<span class="cell-sub">{{.UnreadMail}}</span>{{end}}</td>
+            <td data-label="Doing now">{{.Doing}}</td>
+            <td data-label="Last activity">{{if .LastAt}}<time datetime="{{.LastAt}}">{{.LastActivity}}</time>{{else}}{{.LastActivity}}{{end}}</td>
+          </tr>{{end}}</tbody>
+        </table></div>
+      </div>{{end}}
+{{define "owner-send-form"}}<details class="owner-send item-details"><summary>Message {{.Handle}}</summary><form data-owner-send-form data-session="{{.Session}}" data-handle="{{.Handle}}" data-owner-send-max-bytes="{{.MaxBytes}}" data-owner-send-limit="{{.Limit}}">
+        <label>Kind<select data-owner-send-kind><option value="todo">Message</option><option value="question">Request</option></select></label>
+        <label>Text<textarea rows="4" required data-owner-send-text></textarea></label>
+        <button type="submit" class="btn small primary">Send</button><p class="owner-send-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><input type="hidden"> <button type="button" class="btn small copy">Copy command</button></div>
+      </form></details>{{end}}
+{{define "team-list-panels"}}{{range .Data.ListRows}}{{if .NoTeam}}{{$row := .}}<aside class="org-detail" id="{{.PanelID}}" aria-label="Agent details" data-team-detail data-org-detail="{{.Session}}/{{.Handle}}" hidden>
+      <div class="detail-top"><div><div class="detail-kicker">Not on a team</div><h2 class="detail-name">{{.Handle}}</h2></div><button type="button" class="close-btn" id="{{.PanelID}}-close" aria-label="Close details" data-org-close><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
+      <div><div class="detail-row"><span class="detail-key">AMQ session</span><span class="detail-value">{{.SessionName}}</span></div><div class="detail-row"><span class="detail-key">State</span><span class="detail-value">{{.StateWord}}{{if .Why}} · {{.Why}}{{end}}</span></div>{{if .Doing}}<div class="detail-row"><span class="detail-key">Doing now</span><span class="detail-value">{{.Doing}}</span></div>{{end}}<div class="detail-row"><span class="detail-key">Last activity</span><span class="detail-value">{{.LastActivity}}</span></div><div class="detail-row"><span class="detail-key">Unread mail</span><span class="detail-value">{{.UnreadMail}}</span></div></div>
+      {{if and $.WriteToken .OwnerSend}}{{template "owner-send-form" (ownerSendForm .Handle .Session $.OwnerSendMaxBytes $.AnswerLimit)}}{{else}}{{with .Message}}<p class="note">To message {{$row.Handle}}, run the command in the project folder. <button type="button" class="btn small copy" data-command="{{.Command}}"{{if .ProjectHint}} data-project-folder{{end}} aria-label="Copy command: message {{$row.Handle}}">Copy command</button></p>{{end}}{{end}}
+      {{with .WakeCheck}}<p class="note">To see what its wake is doing, run the wake check in the project folder. <button type="button" class="btn small copy" data-command="{{.Command}}"{{if .ProjectHint}} data-project-folder{{end}} aria-label="Copy wake check for {{$row.Handle}}">Copy wake check</button></p>{{end}}
+    </aside>{{end}}{{end}}{{end}}

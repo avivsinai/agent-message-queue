@@ -77,7 +77,7 @@ func writeUsage(b *strings.Builder, m Model) {
 			fmt.Fprintf(b, "      Set usage.accounts[%s] to declare its billing kind.\n", clean(a.Key))
 		}
 		if a.OtherSessions > 0 {
-			other := fmt.Sprintf("other sessions in this project (%s): %s", otherCount(a), spendLine(a.Other, now, false))
+			other := fmt.Sprintf("other sessions in this project (%s): %s", otherCount(a), spendLine(a.Other, now))
 			if a.Kind == usage.KindInternal {
 				other = fmt.Sprintf("other sessions in this project (%s): %s", otherCount(a), tokenFigure(a.Other))
 			}
@@ -473,49 +473,6 @@ func otherCount(a AccountUsage) string {
 	return n
 }
 
-// usageLine is a roster chip's spend line, or "" for a worker with no
-// mapped harness session. A reached account limit is named on the chip with
-// its reset time, a past one with its age; the account's other limits never
-// are. The context line is not part of the chip: it prints as its own
-// indented line under the usage line.
-func usageLine(a RosterAgent, now time.Time) string {
-	var parts []string
-	if len(a.Usage) > 0 {
-		parts = append(parts, spendLine(a.Usage, now, true))
-	}
-	if l := a.LimitReached; l != nil {
-		p := "limit reached"
-		switch {
-		case l.Past:
-			p = pastLimit(*l, now)
-		case l.ResetsAt != nil:
-			p += " until " + l.ResetsAt.Local().Format("15:04")
-		}
-		parts = append(parts, p)
-	}
-	return strings.Join(parts, " · ")
-}
-
-// contextLine is the seat's context line: the latest response's prompt size
-// with its age, and the 5 h cache-read share when the account records cache
-// reads. A worker with no counted response shows neither.
-func contextLine(a RosterAgent, now time.Time) string {
-	if len(a.Usage) == 0 || a.Usage[0].LastAt.IsZero() {
-		return ""
-	}
-	last := a.Usage[0]
-	// A response with no prompt tokens (a pure output turn) says nothing
-	// about context size, so the line stays off.
-	if last.LastContextTokens == 0 {
-		return ""
-	}
-	line := fmt.Sprintf("context %s at %s", si(last.LastContextTokens), age(now.Sub(last.LastAt))+" ago")
-	if share, ok := cacheReadShare(last); ok {
-		line += " · cache reads " + share + " of 5 h"
-	}
-	return line
-}
-
 // cacheWriteBreakdown partitions CacheWrite into explicit 5m, explicit 1h,
 // and unknown-TTL token counts while conserving total CacheWrite across legacy
 // snapshots and mixed-account sums.
@@ -594,10 +551,9 @@ func pastLimit(l usage.Limit, now time.Time) string {
 	return limitFactSentence(l, "", now)
 }
 
-// spendLine prints each window's fresh and cached tokens. A seat's line
-// also prints its 5 h cost; every other figure of money is in the cost
-// block.
-func spendLine(us []Usage, now time.Time, seat bool) string {
+// spendLine prints each window's fresh and cached tokens. Every figure of
+// money is in the cost block.
+func spendLine(us []Usage, now time.Time) string {
 	var parts []string
 	var asOf time.Time
 	for _, w := range us {
@@ -610,16 +566,6 @@ func spendLine(us []Usage, now time.Time, seat bool) string {
 			p += "at least "
 		}
 		p += si(w.Fresh) + " fresh, " + si(w.CacheRead) + " cached"
-		switch {
-		case !seat || w.Window != usage.Window5h:
-		case w.CostUSD != nil:
-			p += ", " + dollars(*w.CostUSD) + " " + w.CostKind
-			if w.Unpriced > 0 {
-				p += " + " + si(w.Unpriced) + " tokens unpriced"
-			}
-		case w.Unpriced > 0:
-			p += ", no price"
-		}
 		parts = append(parts, p)
 		asOf = later(asOf, w.AsOf)
 	}

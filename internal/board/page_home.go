@@ -43,9 +43,10 @@ func readHomePage(m Model) homePage {
 		if i == homeNeedsLimit {
 			break
 		}
+		// buildInboxPage keeps the owner items in order, one row each.
 		page.Needs = append(page.Needs, homeItem{
 			Target: item.ID, Title: item.Title, Summary: item.Summary,
-			Kind: item.Kind, From: item.From, Age: item.Age, Blocking: item.Blocking,
+			Kind: homeKindWord(m.Inbox.Items[i]), From: item.From, Age: item.Age, Blocking: item.Blocking,
 		})
 	}
 	if more := inbox.Count - len(page.Needs); more > 0 {
@@ -74,6 +75,18 @@ func readHomePage(m Model) homePage {
 		page.Floor = buildFloorPage(m, now, m.FlowCards()).Counts
 	}
 	return page
+}
+
+// homeKindWord is the released kind word of --view home. The Inbox card
+// says the same kind in sentence case.
+func homeKindWord(item OwnerItem) string {
+	switch {
+	case item.Bead != "":
+		return "bead " + clean(item.Bead)
+	case item.toolApprovalID != "":
+		return "tool approval"
+	}
+	return kindWord(clean(item.Kind), false)
 }
 
 func writeHome(b *strings.Builder, m Model) {

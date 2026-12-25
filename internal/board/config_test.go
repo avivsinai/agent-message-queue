@@ -189,15 +189,25 @@ func TestLoadConfigTeamRootsAreUserOwned(t *testing.T) {
 
 // Review finding: every amq-board call repeated the retired-page migration warning.
 func TestLoadConfigMapsRetiredPages(t *testing.T) {
-	// Retired IDs map in silence. Only IDs with no HTML page, here projects,
-	// roadmap and history that map to flow, get one drop warning that names
-	// them as written.
+	// Retired IDs map in silence. So do the removed Work and New team pages
+	// (flow, newteam, and projects, roadmap and history that map to flow):
+	// the reader skips them. Only another view with no HTML page gets one
+	// drop warning that names it as written.
 	for _, test := range []struct {
 		name, body, pages, landing, dropped string
 		mail                                bool
 	}{
-		{name: "main example", body: `{"pages":["home","decisions","inbox","coders","floor","projects","roadmap","history","models","sources"],"landing_view":"home","retro_mail":true}`, pages: "inbox,team,cost,status", landing: "inbox", dropped: "projects, roadmap, history", mail: true},
+		{name: "main example", body: `{"pages":["home","decisions","inbox","coders","floor","projects","roadmap","history","models","sources"],"landing_view":"home","retro_mail":true}`, pages: "inbox,team,cost,status", landing: "inbox", mail: true},
 		{name: "owner instructions", body: `{"pages":["inbox","instructions","orders"],"landing_view":"instructions"}`, pages: "inbox,orders", landing: "orders"},
+		// Review finding: a board.json the last release accepted, with the
+		// Work and New team pages, gave a warning, and every owner answer
+		// was refused.
+		{name: "removed Work and New team pages", body: `{"pages":["newteam","inbox","flow","roadmap","orders"],"landing_view":"flow"}`, pages: "inbox,orders"},
+		{name: "only removed pages", body: `{"pages":["projects","newteam"],"landing_view":"newteam"}`},
+		{name: "landing view projects", body: `{"pages":["inbox","orders"],"landing_view":"projects"}`, pages: "inbox,orders"},
+		{name: "landing view roadmap", body: `{"pages":["inbox","orders"],"landing_view":"roadmap"}`, pages: "inbox,orders"},
+		{name: "landing view history", body: `{"pages":["inbox","orders"],"landing_view":"history"}`, pages: "inbox,orders"},
+		{name: "removed page beside another view with no HTML page", body: `{"pages":["flow","next","inbox"]}`, pages: "inbox", dropped: "next"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "board.json")
@@ -219,15 +229,13 @@ func TestLoadConfigMapsRetiredPages(t *testing.T) {
 	}
 }
 
-// A pages entry with no HTML page, such as flow since the Work page left, is
-// dropped with one warning that names the entries as the user wrote them; the
-// rest of the selection still applies.
+// A pages entry with no HTML page, such as next, is dropped with one warning
+// that names the entries as the user wrote them; the rest of the selection
+// still applies.
 func TestLoadConfigDropsCLIOnlyPages(t *testing.T) {
 	for _, test := range []struct{ name, body, pages, dropped string }{
-		{"work page", `{"pages":["flow","orders","inbox"]}`, "orders,inbox", "flow"},
-		{"retired IDs that map to flow", `{"pages":["inbox","projects","roadmap"]}`, "inbox", "projects, roadmap"},
-		{"another CLI view", `{"pages":["next","inbox"]}`, "inbox", "next"},
-		{"removed New team page", `{"pages":["newteam","inbox","orders"]}`, "inbox,orders", "newteam"},
+		{"one CLI view", `{"pages":["next","orders","inbox"]}`, "orders,inbox", "next"},
+		{"CLI view beside a retired ID", `{"pages":["inbox","next","coders"]}`, "inbox,team", "next"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "board.json")
@@ -251,7 +259,7 @@ func TestLoadConfigPagesErrorNamesTheWrittenEntry(t *testing.T) {
 	for _, test := range []struct{ name, body, want string }{
 		{"repeat after a dropped entry", `{"pages":["flow","inbox","inbox"]}`, `entry 2 repeats view "inbox"`},
 		{"unknown after a retired entry", `{"pages":["projects","inbox","bogus"]}`, `entry 2: `},
-		{"only views with no HTML page", `{"pages":["projects","flow"]}`, `entry 0: view "projects" has no HTML page`},
+		{"only views with no HTML page", `{"pages":["flow","next"]}`, `entry 1: view "next" has no HTML page`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "board.json")

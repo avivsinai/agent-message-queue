@@ -103,19 +103,25 @@ func TestBoardPageLayout(t *testing.T) {
 		}
 	})
 
-	t.Run("narrow widths keep the reference sidebar", func(t *testing.T) {
+	t.Run("narrow widths fold the reference sidebar", func(t *testing.T) {
 		// At 860px and below the sidebar is a static block on top with a two-column
-		// nav grid (one column at 520px), as in the reference theme, not a slide-in
-		// drawer behind a Menu button and scrim.
+		// nav grid (one column at 520px), as in the reference theme. Once the
+		// script runs, its links fold under a Menu button in the brand row, so
+		// the page starts near the top. It is not a slide-in drawer behind a scrim.
 		narrow := cssMediaBlocks(sharedCSS, "(max-width:860px)")
 		for _, want := range []string{
 			".sidebar { flex: 1 1 100%; max-width: 100%; position: static; height: auto; overflow-y: visible; }",
 			".sidebar-nav { min-height: 0; border-right: 0; border-bottom: 1px solid var(--line); }",
 			".nav-items { grid-template-columns: repeat(2, minmax(0, 1fr)); }",
+			`.enhanced .sidebar-nav:has(.menu-toggle[aria-expanded="false"]) :is(.menu-items, .sidebar-spacer) { display: none; }`,
 		} {
 			if !strings.Contains(narrow, flat(want)) {
 				t.Errorf("860px media rules lack %q", want)
 			}
+		}
+		// Without the script the button stays hidden and the links stay open.
+		if !strings.Contains(sharedCSS, flat(".menu-toggle { display: none; }")) || !strings.Contains(narrow, flat(".enhanced .menu-toggle { display: inline-flex;")) {
+			t.Error("the Menu button shows without the script, or not on a narrow screen with it")
 		}
 		if phone := cssMediaBlocks(sharedCSS, "(max-width:520px)"); !strings.Contains(phone, flat(".nav-items, .pros-cons { grid-template-columns: 1fr; }")) {
 			t.Error("520px media rules do not put the nav in one column")
@@ -138,6 +144,23 @@ func TestBoardPageLayout(t *testing.T) {
 			if strings.Contains(out.String(), banned) {
 				t.Errorf("page still renders drawer control %q", banned)
 			}
+		}
+		// The button names the part it folds. The failed-update alert in the
+		// footer stays outside that part, so a closed menu never hides it.
+		root, err := parseBoardHTML(out.String())
+		if err != nil {
+			t.Fatalf("parse rendered page: %v", err)
+		}
+		nav, fold := boardHTMLElement(root, "id", "sidebar"), boardHTMLElement(root, "id", "menu-items")
+		toggle := boardHTMLElement(root, "aria-controls", "menu-items")
+		if nav == nil || fold == nil || toggle == nil || toggle.tag != "button" || toggle.attr("aria-expanded") != "false" || !boardHTMLWithin(toggle, nav) || boardHTMLWithin(toggle, fold) {
+			t.Fatal("the menu lacks a Menu button outside the folded links that names them")
+		}
+		if links := boardHTMLElement(root, "class", "nav-items"); links == nil || !boardHTMLWithin(links, fold) {
+			t.Error("the page links are not in the folded part")
+		}
+		if alert := boardHTMLElement(root, "id", "live-fail"); alert == nil || !boardHTMLWithin(alert, nav) || boardHTMLWithin(alert, fold) {
+			t.Error("the failed-update alert folds away with the links")
 		}
 	})
 

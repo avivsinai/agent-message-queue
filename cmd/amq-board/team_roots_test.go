@@ -392,8 +392,8 @@ func TestTeamRootsAddMigratesRetiredPagesOnce(t *testing.T) {
 	})
 
 	// Roots add maps retired IDs and nothing else: pages entries with no HTML
-	// page, such as flow and next, stay in the owner's file, and the reader
-	// keeps dropping them with its one warning.
+	// page, such as flow and next, stay in the owner's file. The reader skips
+	// the removed flow page in silence and keeps its one warning for next.
 	t.Run("pages entries with no HTML page stay in the file", func(t *testing.T) {
 		home, repo := teamRootsFixture(t)
 		dir := filepath.Join(home, ".amq")
@@ -420,16 +420,16 @@ func TestTeamRootsAddMigratesRetiredPagesOnce(t *testing.T) {
 		if len(fields) != 3 || string(data) != want {
 			t.Fatalf("file after roots add:\n%s\nwant:\n%s", data, want)
 		}
-		if _, warnings := board.LoadConfig(path, ""); len(warnings) != 1 || !strings.Contains(warnings[0], "flow, next have no HTML page; dropped") {
+		if _, warnings := board.LoadConfig(path, ""); len(warnings) != 1 || !strings.Contains(warnings[0], `key "pages": next have no HTML page; dropped`) {
 			t.Fatalf("warnings after roots add = %v", warnings)
 		}
 	})
 
-	// projects, roadmap and history map to flow, which has no HTML page. The
-	// reader dropped the entry before the migration and drops it after, so
+	// projects, roadmap and history map to flow, the removed Work page. The
+	// reader skips the entry in silence before and after the migration, so
 	// roots add still adds the root.
 	for _, retired := range []string{"projects", "roadmap", "history"} {
-		t.Run("already dropped "+retired+" is not a new warning", func(t *testing.T) {
+		t.Run("retired "+retired+" gives no warning", func(t *testing.T) {
 			home, repo := teamRootsFixture(t)
 			dir := filepath.Join(home, ".amq")
 			if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -444,14 +444,14 @@ func TestTeamRootsAddMigratesRetiredPagesOnce(t *testing.T) {
 				t.Fatalf("roots add exit=%d stdout=%q stderr=%q", code, stdout, stderr)
 			}
 			cfg, warnings := board.LoadConfig(path, "")
-			if len(cfg.Board.TeamRoots) != 1 || len(warnings) != 1 || !strings.Contains(warnings[0], `key "pages": flow have no HTML page; dropped`) {
+			if len(cfg.Board.TeamRoots) != 1 || len(warnings) != 0 {
 				t.Fatalf("after roots add: roots=%+v warnings=%v", cfg.Board.TeamRoots, warnings)
 			}
 		})
 	}
 
 	// projects and roadmap both map to flow. The file keeps one flow entry,
-	// and the reader's one warning about it is not new, so the root is added.
+	// which the reader skips in silence, so the root is added.
 	t.Run("two retired IDs that collapse into one", func(t *testing.T) {
 		home, repo := teamRootsFixture(t)
 		dir := filepath.Join(home, ".amq")
@@ -478,7 +478,7 @@ func TestTeamRootsAddMigratesRetiredPagesOnce(t *testing.T) {
 			t.Fatalf("pages after roots add = %s, want one flow entry", fields["pages"])
 		}
 		cfg, warnings := board.LoadConfig(path, "")
-		if len(cfg.Board.TeamRoots) != 1 || len(warnings) != 1 || !strings.Contains(warnings[0], `key "pages": flow have no HTML page; dropped`) {
+		if len(cfg.Board.TeamRoots) != 1 || len(warnings) != 0 {
 			t.Fatalf("after roots add: roots=%+v warnings=%v", cfg.Board.TeamRoots, warnings)
 		}
 	})
@@ -525,16 +525,16 @@ func TestTeamRootsAddMigratesRetiredPagesOnce(t *testing.T) {
 func TestTeamRootsAddCountsOnlyNewWarnings(t *testing.T) {
 	dir := t.TempDir()
 	path, temp := filepath.Join(dir, board.ConfigFile), filepath.Join(dir, ".board.json.tmp")
-	original := []byte(`{"pages":["projects","inbox"]}`)
+	original := []byte(`{"pages":["projects","next","inbox"]}`)
 	migrated, changed, err := board.MigrateRetiredPageConfigJSON(original)
 	if err != nil || !changed {
 		t.Fatalf("migrate: %s %v %v", migrated, changed, err)
 	}
 	before := board.ConfigWarnings(path, migrated)
 	if len(before) != 1 {
-		t.Fatalf("old file warnings = %v, want the dropped flow entry", before)
+		t.Fatalf("old file warnings = %v, want the dropped next entry", before)
 	}
-	candidate := []byte(`{"pages":["flow","inbox"],"title":""}`)
+	candidate := []byte(`{"pages":["flow","next","inbox"],"title":""}`)
 	extra := newTeamRootsWarnings(before, board.ConfigWarnings(temp, candidate), temp, path)
 	if len(extra) != 1 || !strings.Contains(extra[0], path+`: key "title"`) {
 		t.Fatalf("new warnings = %v, want only the title warning, named by the config path", extra)

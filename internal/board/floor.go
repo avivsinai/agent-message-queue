@@ -1200,7 +1200,7 @@ func summarizeStation(st Station, cards map[string]Card, cfg Config, now time.Ti
 	}
 	s.Wake = st.Wake.line("")
 	if st.Spend5h != nil {
-		s.Spend = clean(spendLine([]Usage{*st.Spend5h}, now, false))
+		s.Spend = clean(spendLine([]Usage{*st.Spend5h}, now))
 	}
 	s.May = clean(st.DialogMay)
 	return s

@@ -282,10 +282,11 @@ window.amqInbox.pending = function () { return holdPending; };
   await retryClick({target:{closest(){return {};}}});
   await new Promise(function(resolve){setTimeout(resolve, 0);});
   assert.strictEqual(fetches.length, before + 2, "a degraded overlay did not replace the old rows");
-  // The footer says the failure in plain words and points to Health for
-  // the source's reason.
+  // Review finding: the footer sent the owner to Health for the reason, but
+  // the open page keeps its old snapshot, so Health did not hold it. The
+  // footer gives the board's public reason itself, as main did.
   assert.strictEqual(liveFail.hidden, false, "the degraded state was not restored");
-  assert.strictEqual(liveFailText.textContent, "Could not load new data. The reason is on the Health page.", "the footer did not say the failure in plain words");
+  assert.strictEqual(liveFailText.textContent, "Could not load new data. owner state unavailable", "the footer did not give the reason the board published");
   before = fetches.length;
   nextModel.overlay_revision = "overlay-1";
   nextModel.sources = [];

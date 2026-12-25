@@ -101,7 +101,7 @@ type pageFloorSession struct {
 }
 
 type pageStation struct {
-	ID, Key, State, Word, Glyph, Why string
+	ID, Key, State, Glyph, Why string
 	// SetupNoteID links a Not measured plate face to the single Floor setup note
 	// while Why keeps the full reason inside its side sheet.
 	SetupNoteID string
@@ -280,7 +280,7 @@ func buildFloorPage(m Model, now time.Time, cards map[string]Card) pageFloor {
 		key := st.Session + "/" + st.Handle
 		ps := pageStation{
 			ID: stationPlateID(st.Session, st.Handle), Key: clean(key),
-			State: string(st.State), Word: st.State.Title(), Glyph: st.State.Glyph(), Why: clean(st.StateWhy),
+			State: string(st.State), Glyph: st.State.Glyph(), Why: clean(st.StateWhy),
 			Handle: clean(st.Handle), Session: clean(sessionLabel(st.Session)), Harness: pageHarnessLabel(st.Harness), OwnerSendSession: st.Session,
 			Now: sum.Now, NowStage: sum.NowStage, NowMore: sum.NowMore, Shared: sum.Shared,
 			Says: sum.Says, Status: sum.Status, HookLine: sum.HookLine, DoorbellLine: sum.DoorbellLine, OlderNotes: sum.Older, Inbox: sum.Inbox,
@@ -339,9 +339,17 @@ func buildFloorPage(m Model, now time.Time, cards map[string]Card) pageFloor {
 	return f
 }
 
-// projectFactsSourceNote says which figures count this project's agents
-// when the machine total is on the same page.
+// projectFactsSourceNote is the released source note of --view cost.
 func projectFactsSourceNote(localModels bool) string {
+	if localModels {
+		return "Lower seat costs use account facts and status lines; By model uses local history."
+	}
+	return "Without local-history totals, lower seat/model costs use account facts and status lines."
+}
+
+// pageProjectFactsNote says which figures count this project's agents when
+// the machine total is on the same page.
+func pageProjectFactsNote(localModels bool) string {
 	if localModels {
 		return "This project: By seat counts its agents; By model counts all usage on this machine."
 	}
@@ -375,7 +383,7 @@ func costViewPage(p *pageData, m Model) any {
 	cost.WindowNotice = notice
 	cost.Machine = buildMachineHistoryPage(m)
 	if window != "" && m.MachineHistory != nil && m.MachineHistory.Enabled && cost.HasUsage {
-		cost.ProjectSource = projectFactsSourceNote(cost.Machine.ShowTotals)
+		cost.ProjectSource = pageProjectFactsNote(cost.Machine.ShowTotals)
 	}
 	if notice != "" {
 		cost.Headline = ""
@@ -390,7 +398,7 @@ func costViewPage(p *pageData, m Model) any {
 				continue
 			}
 			// The page names the account without its key or home path.
-			text := accountPageName(a, m.Usage.Accounts) + ": other sessions (" + otherCount(a) + "): " + spendLine(a.Other, m.GeneratedAt, false)
+			text := accountPageName(a, m.Usage.Accounts) + ": other sessions (" + otherCount(a) + "): " + spendLine(a.Other, m.GeneratedAt)
 			if a.Detail != "" {
 				text += " · " + a.Detail
 			}

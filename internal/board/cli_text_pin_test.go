@@ -91,13 +91,36 @@ func cliTextPinFaces(t *testing.T) map[string]string {
 	m.GeneratedAt, m.PublishedAt = now, now
 
 	faces := map[string]string{}
-	for _, view := range []string{"floor", "cost"} {
+	for _, view := range []string{"floor", "cost", "home"} {
 		var out strings.Builder
 		if err := WriteViewText(&out, m, view); err != nil {
 			t.Fatal(err)
 		}
 		faces[view+" text"] = out.String()
 	}
+	// With machine history on, the cost text names where its figures come
+	// from. A seat with no prompt rows names its harness in the status turn
+	// note.
+	history := m
+	history.MachineHistory = &MachineHistory{Enabled: true}
+	var cost strings.Builder
+	if err := WriteViewText(&cost, history, "cost"); err != nil {
+		t.Fatal(err)
+	}
+	faces["history cost text"] = cost.String()
+	turns := m
+	unmeasured := *m.Usage
+	unmeasured.TurnCoverage = []string{"agy"}
+	turns.Usage = &unmeasured
+	status, err := boardViews.lookup("status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodedStatus, err := json.MarshalIndent(status.JSONFields(turns), "", " ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	faces["status json"] = string(encodedStatus)
 	var overview strings.Builder
 	if err := WriteText(&overview, m); err != nil {
 		t.Fatal(err)
@@ -151,6 +174,9 @@ func TestTerminalFacesKeepReleasedWords(t *testing.T) {
 		{face: "team text", line: "    builder · Coder · question-waiting: Is this run ready? · waits for you"},
 		{face: "team json", line: `    "lead_note": "no lead recorded",`},
 		{face: "team json", line: `    "lead_note": "2 leads: ambiguous",`},
+		{face: "home text", line: "  Is this run ready? (question, from builder in alpha, ", prefix: true},
+		{face: "history cost text", line: "Without local-history totals, lower seat/model costs use account facts and status lines."},
+		{face: "status json", line: `  "turns_note": "A mail alert delivered by a hook into a running turn starts no turn and is not counted. Not measured: sessions of no listed seat whose records hold no prompt rows (agy).",`, prefix: true},
 	} {
 		found := false
 		for _, line := range strings.Split(faces[row.face], "\n") {

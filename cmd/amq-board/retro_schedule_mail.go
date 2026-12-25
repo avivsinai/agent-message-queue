@@ -59,8 +59,9 @@ func (m retroScheduleCLIMailbox) SendRetro(ctx context.Context, label string) er
 	return err
 }
 
-// No board page shows the retro; the terminal command does.
-const retroMailBody = "Your weekly retro is ready. To see it, run amq-board retro in the project folder."
+// No board page shows the retro; the terminal command does. The schedule
+// measures seven days, and amq-board retro alone measures 14.
+const retroMailBody = "Your weekly retro is ready. To see it, run amq-board retro --since 7d in the project folder."
 
 const (
 	retroMailConfigWarning        = "Retro mail configuration was refused; keeping the last good retro_mail value."

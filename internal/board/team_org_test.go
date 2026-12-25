@@ -870,7 +870,7 @@ func TestTeamsNamesOpenTeamsWithoutAChart(t *testing.T) {
 	}
 	t.Run("no team", func(t *testing.T) {
 		teams := teamsHTML(t, t.TempDir(), nil)
-		if !strings.Contains(teams, `data-team-org-empty>No teams yet. Ask the coordinator to set one up.</p>`) || strings.Contains(teams, "No chart yet") {
+		if !strings.Contains(teams, `data-team-org-empty>No teams yet. Ask the coordinator to set one up. To start a team yourself, run the command in the repository. <button type="button" class="btn small copy" data-command="amq team new"`) || strings.Contains(teams, "No chart yet") {
 			t.Fatalf("Teams without any team = %s", teams)
 		}
 	})

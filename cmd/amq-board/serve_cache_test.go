@@ -55,7 +55,8 @@ func TestServeReloadErrorUsesFixedPublicReason(t *testing.T) {
 	if !strings.Contains(privateLogs.String(), private) {
 		t.Fatalf("private snapshot reload log lost the raw path: %q", privateLogs.String())
 	}
-	// The JSON faces keep the released reason; the page never shows it.
+	// The JSON faces keep the released reason. Health gives the same fixed
+	// reason under the board snapshot's Read details.
 	const want = "Published snapshot could not be reloaded"
 	modelJSON, err := json.Marshal(model)
 	if err != nil {
@@ -78,8 +79,9 @@ func TestServeReloadErrorUsesFixedPublicReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	row := `<th scope="row" class="status-team">Board snapshot</th><td><span class="health-state bad">failed</span>`
-	if strings.Contains(page.String(), want) || !strings.Contains(page.String(), row) {
-		t.Errorf("the page shows the JSON reload reason, or Health does not show the board snapshot as failed")
+	// Review finding: Health lost the reason a failed source gave.
+	if !strings.Contains(page.String(), "<p>Reason: "+want) || !strings.Contains(page.String(), row) || strings.Contains(page.String(), private) {
+		t.Errorf("Health does not show the board snapshot as failed with its fixed reason, or shows the private path")
 	}
 }
 

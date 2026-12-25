@@ -62,14 +62,11 @@ func TestRepeatedWatchFallbackPublishesOneSourceHealthFact(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Health names the watcher and its failure in plain words, never by its
-	// source key. The reason stays in the source fact and the text face.
-	for _, want := range []string{">File watcher</th>", "The board could not read this source."} {
+	// source key, and gives the reason under Read details, as main did.
+	for _, want := range []string{">File watcher</th>", "The board could not read this source.", "<p>Reason: repeated full passes: directory watch failed: permission denied</p>"} {
 		if !strings.Contains(html.String(), want) {
 			t.Errorf("Sources page lacks %q", want)
 		}
-	}
-	if strings.Contains(html.String(), "permission denied") {
-		t.Error("Sources page shows the reader's failure words")
 	}
 	if strings.Contains(html.String(), "board-watcher") {
 		t.Error("Sources page shows the source key board-watcher")

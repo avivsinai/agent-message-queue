@@ -545,8 +545,8 @@ func TestPageNamesAHarnessByItsProviderNameElseItsKey(t *testing.T) {
 	}
 }
 
-// A "Not on a team" card says its seat's state in the page's words: running,
-// idle, no signal, and the lower-case state name for the others.
+// A seat on no team says its state in the page's words in its List panel:
+// running, idle, no signal, and the lower-case state name for the others.
 func TestNotOnATeamCardsSayTheSeatStateInPageWords(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	states := map[string]StationState{
@@ -566,9 +566,9 @@ func TestNotOnATeamCardsSayTheSeatStateInPageWords(t *testing.T) {
 		"w-working": "running", "w-quiet": "idle", "w-stalled": "stalled",
 		"w-off": "off", "w-unmeasured": "no signal", "w-prompt": "waits on a prompt",
 	} {
-		want := `<article class="card team-other-seat" aria-label="` + handle + `"><h3>` + handle + `</h3><p>` + word + `</p>`
-		if !strings.Contains(page.String(), want) {
-			t.Errorf("Not on a team card lacks %q", want)
+		panel := sourceBlock(t, page.String(), `data-org-detail="/`+handle+`"`, "</aside>")
+		if want := `<span class="detail-key">State</span><span class="detail-value">` + word + `</span>`; !strings.Contains(panel, want) {
+			t.Errorf("%s panel lacks %q", handle, want)
 		}
 	}
 }
