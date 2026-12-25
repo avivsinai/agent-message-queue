@@ -32,7 +32,8 @@ func NextHistory(root string) (History, error) {
 	return h, err
 }
 
-// FenceSource rechecks the durable intent while holding control.lock.
+// FenceSource rechecks the durable intent while holding control.lock. It also
+// finishes a fence that ended while it waited for admitted operations.
 // A delayed caller cannot close a successor's gate after an abort.
 func FenceSource(m zapgate.Marker, tx string, expected zapgate.Gate) error {
 	if !ValidTx(tx) {
@@ -43,7 +44,9 @@ func FenceSource(m zapgate.Marker, tx string, expected zapgate.Gate) error {
 		if err != nil {
 			return err
 		}
-		if g != expected || g.State != zapgate.StateOpen || idx.pending != tx || s.begin.Role != Source || s.phase != "fenced" || s.generation != g.Generation {
+		open := g.State == zapgate.StateOpen && s.generation == g.Generation
+		closing := g.State == zapgate.StateClosing && g.Reason == zapgate.ReasonTransferFence && s.generation+1 == g.Generation
+		if g != expected || !open && !closing || idx.pending != tx || s.begin.Role != Source || s.phase != "fenced" {
 			return ErrConflict
 		}
 		return zapgate.FenceLocked(m, g)

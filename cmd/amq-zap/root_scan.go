@@ -27,7 +27,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/notificationattempt"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
-	remote "github.com/avivsinai/agent-message-queue/internal/remote/manifest"
+	"github.com/avivsinai/agent-message-queue/internal/remote/closedroot"
 	remotepi "github.com/avivsinai/agent-message-queue/internal/remote/pi"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -83,8 +83,6 @@ func unknownExtension(rel string) error {
 	}
 	layer, _, _ = strings.Cut(layer, "/")
 	switch {
-	case layer == "remote":
-		return fmt.Errorf("UNSUPPORTED_STATE: %q: AMQ Remote state belongs to this host and no command clears it; a project with AMQ Remote state cannot move yet", rel)
 	case root:
 		if slices.Contains([]string{"actiongate", "amq-team", "board", "chat-watch", "dispatch", "instructions", "permlearn", "teams", "thread-turn-cache"}, layer) {
 			return nil
@@ -93,6 +91,74 @@ func unknownExtension(rel string) error {
 		return nil
 	}
 	return unknown(rel)
+}
+
+// remoteState names a directory that AMQ Remote owns. Its records stay on this
+// host, so the walk ends there and inspectRemoteState checks them.
+func remoteState(rel string) bool {
+	p := strings.Split(localName(rel), "/")
+	return len(p) == 2 && p[0] == "extensions" && p[1] == "remote" ||
+		len(p) == 4 && p[0] == "agents" && p[2] == "extensions" && p[3] == "remote"
+}
+
+// inspectRemoteState reports whether AMQ Remote was used with any root of the
+// family, and refuses while its state there owes something.
+func inspectRemoteState(b *fsq.DeliveryRoot, roots []zapstate.Root) (bool, error) {
+	used := false
+	for _, r := range roots {
+		dir, session := b, strings.TrimPrefix(r.Key, "session/")
+		if r.Key == "base" {
+			session = ""
+		} else {
+			var err error
+			if dir, err = b.OpenDirectChild(session); err != nil {
+				return false, err
+			}
+			defer func() { _ = dir.Close() }()
+		}
+		here, err := closedroot.InspectClosedRoot(dir)
+		var refusal *closedroot.Refusal
+		if errors.As(err, &refusal) {
+			switch {
+			case refusal.Unsupported:
+				return false, fmt.Errorf("UNSUPPORTED_STATE: %q: %s", path.Join(session, refusal.Path), refusal.Reason)
+			case refusal.Path == "":
+				return false, fmt.Errorf("UNSETTLED_STATE: %s", refusal.Reason)
+			}
+			return false, &unsettledStep{path.Join(session, refusal.Path), refusal.Reason}
+		}
+		if err != nil {
+			return false, err
+		}
+		used = used || here
+	}
+	return used, nil
+}
+
+// oldRemoteName refuses mail, or its receipt, whose name holds a ':'. Older
+// versions of amq-remote named their answers so. It returns nil for any other
+// path. dir is the open folder that holds rel.
+func oldRemoteName(dir *fsq.DeliveryRoot, rel string) error {
+	name := localName(rel)
+	folder, file := path.Split(name)
+	p := strings.Split(folder, "/")
+	if !strings.Contains(file, ":") || len(p) < 4 || p[0] != "agents" {
+		return nil
+	}
+	queue := " --root " + hookfile.ShellQuote(strings.TrimSuffix(dir.Base(), filepath.FromSlash("/"+path.Dir(name))))
+	// A peer sees only the first 512 bytes, so the warning stands before the
+	// command that deletes.
+	step := "stop amq-remote; settle each open request of its thread, also to other seats: amq thread open --me " + p[1] + " --owed-to " + p[1] + " --max-age 0 --json" + queue +
+		"; amq thread settle --me " + p[1] + " --older-than 0 --thread THREAD with the same --root" +
+		"; wait a minute; this deletes the read history of all mailboxes there: amq cleanup --history-older-than 1m --yes with the same --root"
+	switch strings.Join(p[2:], "/") {
+	case "inbox/new/":
+		step = "read it with amq read --me " + p[1] + " --id " + hookfile.ShellQuote(strings.TrimSuffix(file, ".md")) + queue + "; run the command again"
+	case "inbox/cur/", "receipts/":
+	default:
+		return nil
+	}
+	return &unsettledStep{rel, "an older amq-remote gave this name, which cannot move; the amq-zap README has each case; " + step}
 }
 
 // Walk only pinned directories. No archive path is passed to this walker.
@@ -112,7 +178,7 @@ func walkSlot(dir *fsq.DeliveryRoot, prefix string, visit func(string, bool) err
 			continue
 		}
 		if !zapstate.Safe(name) || name == ".git" || item.Type()&os.ModeSymlink != 0 {
-			return unsupported(rel)
+			return cmp.Or(oldRemoteName(dir, rel), unsupported(rel))
 		}
 		info, err := dir.Lstat(name)
 		if err != nil {
@@ -134,7 +200,7 @@ func walkSlot(dir *fsq.DeliveryRoot, prefix string, visit func(string, bool) err
 		if err := visit(rel, info.IsDir()); err != nil {
 			return err
 		}
-		if info.IsDir() {
+		if info.IsDir() && !remoteState(rel) {
 			child, err := dir.OpenDirectChild(name)
 			if err != nil {
 				return err
@@ -310,6 +376,9 @@ func familyManifest(b *fsq.DeliveryRoot, m zapgate.Marker, empty bool) (*zapstat
 		manifest.Roots = append(manifest.Roots, *r)
 	}
 	slices.SortFunc(manifest.Roots, func(a, b zapstate.Root) int { return cmp.Compare(a.Key, b.Key) })
+	if _, err := inspectRemoteState(b, manifest.Roots); err != nil {
+		return nil, err
+	}
 	for i := range records {
 		if o := records[i].Origin; o != nil {
 			o.Host = roots[records[i].Root].Host
@@ -357,7 +426,7 @@ func queueDir(rel, name string, mail map[string]bool) error {
 	switch fsq.MailboxLeaf(strings.Join(p[2:], "/")) {
 	case "inbox", "outbox", "dlq", fsq.MailboxInboxTmp, fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent, fsq.MailboxDLQNew, fsq.MailboxDLQCur, fsq.MailboxDLQTmp, "acks", fsq.MailboxAckReceived, fsq.MailboxAckSent:
 		mail[p[1]] = true
-	case fsq.MailboxFollowUps, fsq.MailboxReceipts, fsq.MailboxReceiptsPending, fsq.MailboxDLQLocks, "remote-files", wakelock.DialogFileName, "extensions", "extensions/acp-host", "extensions/pi-bridge", "extensions/instructions":
+	case fsq.MailboxFollowUps, fsq.MailboxReceipts, fsq.MailboxReceiptsPending, fsq.MailboxDLQLocks, "remote-files", wakelock.DialogFileName, "extensions", "extensions/acp-host", "extensions/pi-bridge", "extensions/instructions", "extensions/remote":
 	default:
 		if len(p) == 3 && strings.HasPrefix(p[2], dialogDirTemp) && hostStateTemp(p[2]) {
 			return nil // The directory of dialogs that a killed writer did not install.
@@ -392,15 +461,6 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 		}
 		return true, nil
 	case "meta/reply.lock", "meta/zap-register.lock", "meta/zap-writers.lock", "meta/config.lock", "meta/removing.lock", "meta/launch/lease.lock", "meta/launch/lease.json", "meta/launch/native-adoption.lock", "extensions/board/writer.lock", "extensions/board/commit.lock", "extensions/board/evidence.lock":
-		return true, nil
-	case "extensions/remote/manifest.json":
-		data, err := readRecord(b, rel)
-		if err != nil {
-			return true, err
-		}
-		if _, err := remote.Decode(name, data); err != nil {
-			return true, unsupported(rel)
-		}
 		return true, nil
 	case "extensions/instructions/instruction-headers.json":
 		// Derived cache; rebuilt from outbox/sent on first read.
@@ -526,11 +586,11 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 		return true, nil
 	case ".wake.lock":
 		return true, wakePresent(rel, queueOption(b, rel, name))
-	case ".wake.prepared":
+	case ".wake.prepared", ".wake.repair-floor":
 		// This file without a lock does not prove that its wake ended. A new
 		// wake removes the lock of a wake that it cannot verify and does not
 		// stop it; that wake can run on until its next doorbell.
-		return true, &unsettledStep{rel, "a wake of this seat did not end cleanly and left no lock that proves its end; open the seat again, exit it, then run amq doctor" + queueOption(b, rel, name) + " --fix-wake-locks"}
+		return true, &unsettledStep{rel, "a wake of this seat did not end cleanly and left no lock that proves its end; if the project moved away from this computer, no seat can open here, so restart the computer and move this file out of the queue folder; if not, open the seat again, exit it, then run amq doctor" + queueOption(b, rel, name) + " --fix-wake-locks"}
 	case ".rules-change.lock", ".wake.lifecycle.lock", ".wake.dialog.lock", ".wake.log", ".wake.repair.log", ".presence.lock", "follow-ups/.lock", "receipts/" + fsq.NotificationJournal + ".lock":
 		return true, nil
 	case fsq.OwnerEvidenceCaptureLock, fsq.OwnerEvidenceCleanupLock, fsq.StandingOrderNoticeDeliveryLock:
@@ -571,7 +631,9 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 			}
 		}
 		return true, nil
-	case ".rules-change.json", ".wake.settings", ".wake.settings.applied", "presence.json", "identity.json", ".stop-hook-state.json":
+	case ".rules-change.json", ".wake.settings", ".wake.settings.applied", wakelock.TargetFileName, ".wake.state", "presence.json", "identity.json", ".stop-hook-state.json":
+		// The injector target and the state that repeats it say how to ring a
+		// seat of this host, not that a wake runs. A wake keeps both when it ends.
 		data, err := readRecord(b, rel)
 		if err != nil {
 			return true, err
@@ -640,7 +702,7 @@ func localRecord(b *fsq.DeliveryRoot, rel, name string) (bool, error) {
 	// ingested. The next owner send or handoff under the owner-evidence lock
 	// ingests it (ingestStagedCaptures).
 	if p[1] == "user" && strings.HasPrefix(leaf, "outbox/sent/.amq-capture-") && strings.HasSuffix(leaf, ".md") {
-		return true, &unsettledStep{rel, "staged capture; run amq send --me user before the move to ingest it"}
+		return true, &unsettledStep{rel, "staged capture; to ingest it, run amq send" + queueOption(b, rel, name) + " --me user --to user --allow-self --kind status --notify passive --body 'Ingest staged owner captures before the transfer.'"}
 	}
 	if strings.HasPrefix(leaf, "extensions/pi-bridge/") {
 		return true, nil

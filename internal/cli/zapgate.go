@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"slices"
 
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
@@ -18,16 +19,28 @@ func admitZapGate(root string) (*zapgate.Handle, error) {
 	return zapgate.Admit(root)
 }
 
+// checkWakeStart refuses a new wake for mail that no command can drain here:
+// a queue in recovery or one that moved to another computer.
+func checkWakeStart(root string) error {
+	return checkWakeGate(root, zapgate.ReasonRecovery, zapgate.ReasonSurrendered)
+}
+
 // Host-local wake state survives pauses and transfers. Reclaimed mail
 // has an unknown outcome and must never trigger another turn.
 func checkWakeRecovery(root string) error {
+	return checkWakeGate(root, zapgate.ReasonRecovery)
+}
+
+// checkWakeGate reports a closed gate only for the given reasons. A gate
+// that cannot be read is always an error.
+func checkWakeGate(root string, reasons ...string) error {
 	h, err := admitZapGate(root)
 	if err == nil {
 		h.Release()
 		return nil
 	}
 	var refusal *zapgate.Refusal
-	if errors.As(err, &refusal) && refusal.Reason != zapgate.ReasonRecovery {
+	if errors.As(err, &refusal) && !slices.Contains(reasons, refusal.Reason) {
 		return nil
 	}
 	return err

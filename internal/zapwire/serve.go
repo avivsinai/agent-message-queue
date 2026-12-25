@@ -23,6 +23,7 @@ type ServerConfig struct {
 	Unbound        bool // Refuse-only endpoint for a pinned probe without a root binding.
 	Versions       map[string]string
 	Root           string
+	Workspace      string // Project folder. A refusal names paths below it relative to it.
 	Slot           zaptx.Slot
 	History        zaptx.History
 	Peer           string
@@ -218,7 +219,7 @@ func serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig, 
 			}
 		case framePrepared:
 			if offerFailure != nil {
-				code, line := preparationRefusal(offerFailure, "OFFER_FAILED", "offered artifacts were not accepted")
+				code, line := preparationRefusal(offerFailure, cfg.Workspace, "OFFER_FAILED", "offered artifacts were not accepted")
 				return refusePreparation(code, line, offerFailure)
 			}
 			if cfg.Prepared == nil {
@@ -241,7 +242,7 @@ func serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig, 
 			}
 			answer, err := cfg.Prepared()
 			if err != nil {
-				code, line := preparationRefusal(err, "PREPARE_FAILED", "the receiver could not prepare the transfer")
+				code, line := preparationRefusal(err, cfg.Workspace, "PREPARE_FAILED", "cannot prepare the transfer")
 				return refusePreparation(code, line, err)
 			}
 			if answer.Tx != tx {
@@ -351,7 +352,7 @@ func servePull(ctx context.Context, conn *Conn, peer xferv3.Host, body []byte, c
 	}
 	hello, err := cfg.AuthorizePull(peer.String(), pull)
 	if err != nil {
-		code, line := pullRefusal(err)
+		code, line := pullRefusal(err, cfg.Workspace)
 		return refuseOrError(conn, code, line, err)
 	}
 	// The authorized Hello is authoritative: check it agrees with the pull

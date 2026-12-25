@@ -13,6 +13,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/sender"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 func submit(args []string, stdin io.Reader, probe ...*jsonProbe) (any, int, error) {
@@ -69,6 +70,14 @@ func submit(args []string, stdin io.Reader, probe ...*jsonProbe) (any, int, erro
 	if err != nil {
 		return nil, protocol.ExitUsage, err
 	}
+	// Held until the envelope settles. A move waits for this command, or the
+	// command refuses: a command that is written after the last check of the
+	// move would stay behind unsent.
+	admission, err := zapgate.Admit(c.root)
+	if err != nil {
+		return nil, protocol.ExitActionRequired, err
+	}
+	defer admission.Release()
 	target := pos[0]
 	// Resolve target+epoch. A live inspect is the default; --epoch supplies a
 	// previously-verified epoch for offline enqueue (the companion is not

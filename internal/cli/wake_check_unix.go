@@ -15,6 +15,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 type wakeCheckResult struct {
@@ -817,6 +818,9 @@ func classifyWakeCheckRestart(
 	diagnosticCommand := diagnosticRemedy.String()
 	diagnosticArgv := diagnosticRemedy.actionCommand()
 	retryCheckArgv := diagnosticArgv
+	if classifyClosedQueueWakeCheck(decision, inspection) {
+		return
+	}
 	if !inspection.Exists {
 		switch {
 		case decision.Start.Available && decision.Start.Mode != wakeInjectModeNone:
@@ -955,6 +959,45 @@ func classifyWakeCheckRestart(
 			legacyMessage: legacyMessage,
 		}
 	}
+}
+
+// surrenderedQueue reports a refusal because the queue moved to another
+// computer, where doctor --fix-wake-locks still works.
+func surrenderedQueue(err error) bool {
+	var refusal *zapgate.Refusal
+	return errors.As(err, &refusal) && refusal.Reason == zapgate.ReasonSurrendered
+}
+
+// classifyClosedQueueWakeCheck decides the action where the queue refuses each
+// new wake, such as after a move to another computer. It leaves a live, unclear
+// or owner-bound wake to the ordinary rules, which start no new wake.
+func classifyClosedQueueWakeCheck(decision *wakeCheckDecision, inspection wakeLockInspection) bool {
+	if inspection.Exists && (inspection.Status != wakeLockStale || decision.Wake.OwnerBound) {
+		return false
+	}
+	refusal := checkWakeStart(decision.Root)
+	if refusal == nil {
+		return false
+	}
+	reason := wakeReasonQueueClosed
+	decision.Start.Available = false
+	decision.Start.ReasonCode, decision.Start.Detail = &reason, wakeCheckOptionalString(refusal.Error())
+	decision.RestartCapability = wakeRestartUnavailable
+	decision.Action = wakeCheckActionDecision{
+		Kind:       wakeActionUnsupported,
+		Actor:      wakeActionActorNone,
+		ReasonCode: reason,
+		Message:    refusal.Error(),
+	}
+	if inspection.Exists && surrenderedQueue(refusal) && wakeLockStaleFromProcessExamination(inspection) {
+		fix := wakeDoctorStaleWakeRemedy(decision.Root)
+		decision.RestartCapability = wakeRestartAgentSafe
+		decision.Action.Kind = wakeActionManualStaleCleanup
+		decision.Action.Actor = wakeActionActorAgent
+		decision.Action.Command = fix.actionCommand()
+		decision.Action.Message = "no wake can start here, because the project moved to another computer; remove the proven-stale lock with " + fix.String()
+	}
+	return true
 }
 
 // classifyStaleWakeCheckRestart decides the action for a proven-stale wake

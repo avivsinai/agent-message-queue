@@ -14,17 +14,26 @@ import (
 func writersActive(base string) error {
 	children, _ := directChildRoots(base)
 	var names []string
+	remote := ""
 	seen := map[string]bool{}
-	probe := func(path, name string) {
-		active, err := ProbeWriterActive(path)
-		if err == nil && active && !seen[name] {
+	probe := func(path, name string) (held bool) {
+		if seen[name] {
+			return false
+		}
+		if active, err := ProbeWriterActive(path); err == nil && active {
 			names = append(names, name)
 			seen[name] = true
+			return true
 		}
+		return false
 	}
 	for _, root := range append([]string{base}, children...) {
 		probe(filepath.Join(root, "bridge", "up.pid"), "amq-bridge up")
 		probe(filepath.Join(root, "extensions", "chat-watch", "run.lock"), "amq-chatwatch")
+		// The endpoint owns its request store for as long as it runs.
+		if probe(filepath.Join(root, "extensions", "remote", "v1", "owner.lock"), "amq-remote") {
+			remote = root
+		}
 		agents, _ := os.ReadDir(filepath.Join(root, "agents"))
 		for _, a := range agents {
 			if a.IsDir() {
@@ -32,7 +41,7 @@ func writersActive(base string) error {
 			}
 		}
 	}
-	return &WritersActiveError{Root: base, Name: strings.Join(names, ", ")}
+	return &WritersActiveError{Root: base, Name: strings.Join(names, ", "), Remote: remote}
 }
 
 func ProbeWriterActive(path string) (bool, error) {
