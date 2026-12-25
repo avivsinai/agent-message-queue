@@ -170,6 +170,7 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 // identity record, no presence and no hook activity. A base-root seat with
 // any of those, or whose handle is in no named session, such as a
 // coordinator or a lead with its own mail, is a real seat and stays on Teams.
+// So does a mailbox that holds counted unread mail: the owner must see it.
 func baseCompatibilityMailboxes(m Model) map[teamOrgSeatKey]bool {
 	out := map[teamOrgSeatKey]bool{}
 	sessionHandles := map[string]bool{}
@@ -192,7 +193,7 @@ func baseCompatibilityMailboxes(m Model) map[teamOrgSeatKey]bool {
 		}
 	}
 	for _, station := range m.Stations {
-		if station.Session != "" || evidence[station.Handle] || !sessionHandles[station.Handle] {
+		if station.Session != "" || evidence[station.Handle] || !sessionHandles[station.Handle] || station.Counted && station.Unread > 0 {
 			continue
 		}
 		if station.Role == "" && station.StartedAt.IsZero() && !station.Wake.Live && station.HookActivity == nil {
