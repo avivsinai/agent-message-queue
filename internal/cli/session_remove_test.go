@@ -165,6 +165,11 @@ type sessionRemoveTestResult struct {
 		OpenerIDs []string `json:"opener_ids"`
 		MessageID string   `json:"message_id"`
 	} `json:"withdrawals"`
+	LateMail []struct {
+		ID   string `json:"id"`
+		From string `json:"from"`
+		To   string `json:"to"`
+	} `json:"late_mail"`
 }
 
 func decodeSessionRemoveResult(t *testing.T, raw string) sessionRemoveTestResult {
@@ -456,14 +461,13 @@ func TestSessionRemoveReportsDeliveryDuringArchive(t *testing.T) {
 	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
 	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
 	previous := beforeSessionRemoveArchive
+	late := map[string]string{}
 	beforeSessionRemoveArchive = func() {
 		for _, args := range [][]string{
 			{"--root", fixture.root, "--me", "alpha", "--to", "alpha", "--kind", "status", "--notify", "passive", "--body", "late seat note", "--allow-self", "--json"},
 			{"--root", fixture.root, "--me", "alpha", "--to", "user", "--kind", "question", "--body", "late owner question", "--json"},
 		} {
-			if _, err := captureEnvStdout(t, func() error { return runSend(args) }); err != nil {
-				t.Error(err)
-			}
+			late[runSendJSONForTest(t, args...)["id"].(string)] = args[5]
 		}
 	}
 	t.Cleanup(func() { beforeSessionRemoveArchive = previous })
@@ -480,6 +484,14 @@ func TestSessionRemoveReportsDeliveryDuringArchive(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), result.ArchivePath) || !strings.Contains(err.Error(), "2") || !strings.Contains(err.Error(), "1") {
 		t.Fatalf("late delivery remedy lacks counts or archive: %v", err)
+	}
+	if len(result.LateMail) != len(late) {
+		t.Fatalf("late mail = %+v, want %v", result.LateMail, late)
+	}
+	for _, mail := range result.LateMail {
+		if late[mail.ID] != mail.To || mail.From != "alpha" || !strings.Contains(err.Error(), mail.ID+" from alpha to "+mail.To) {
+			t.Fatalf("late mail %+v is not named in %v", mail, err)
+		}
 	}
 }
 

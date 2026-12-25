@@ -40,6 +40,14 @@ type sessionRemoveSeat struct {
 	OwnerConfirmed   bool   `json:"owner_confirmed,omitempty"`
 }
 
+type sessionRemoveMail struct {
+	ID   string `json:"id"`
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+func (m sessionRemoveMail) String() string { return m.ID + " from " + m.From + " to " + m.To }
+
 type sessionRemoveResult struct {
 	Schema           string                  `json:"schema"`
 	Session          string                  `json:"session"`
@@ -54,6 +62,7 @@ type sessionRemoveResult struct {
 	UserUnread       int                     `json:"user_unread"`
 	LateUnread       int                     `json:"late_unread,omitempty"`
 	LateOpenRequests int                     `json:"late_open_requests,omitempty"`
+	LateMail         []sessionRemoveMail     `json:"late_mail,omitempty"`
 	DeadLetters      int                     `json:"dead_letters"`
 	ArmedFollowUps   int                     `json:"armed_follow_ups"`
 	ExitCode         int                     `json:"exit_code"`
@@ -207,7 +216,8 @@ func runSessionRemoveAtBase(result *sessionRemoveResult, baseRoot *fsq.DeliveryR
 	if err := routeValidateRemovedSession(child.Base()); err != nil {
 		return err
 	}
-	result.UserUnread, err = sessionRemoveUnread(child.Base(), reservedHumanHandle, name)
+	userUnread, err := sessionRemoveUnread(child.Base(), reservedHumanHandle, name)
+	result.UserUnread = len(userUnread)
 	if err != nil {
 		return sessionRemoveRefuse(ExitActionRequired, "mailbox_unverified", "Read the user inbox before removal: %v", err)
 	}
@@ -256,8 +266,8 @@ func runSessionRemoveAtBase(result *sessionRemoveResult, baseRoot *fsq.DeliveryR
 		if err != nil {
 			return sessionRemoveRefuse(ExitActionRequired, "mailbox_unverified", "Recheck seat %s before archive: %v", handle, err)
 		}
-		if unread != 0 {
-			return sessionRemoveRefuse(ExitActionRequired, "seat_unread_mail", "Seat %s received %d messages during removal. Drain them as that seat, then retry; the queue is not archived.", handle, unread)
+		if len(unread) != 0 {
+			return sessionRemoveRefuse(ExitActionRequired, "seat_unread_mail", "Seat %s received %d messages during removal. Drain them as that seat, then retry; the queue is not archived.", handle, len(unread))
 		}
 	}
 	beforeSessionRemoveRecheck()
@@ -309,13 +319,13 @@ func runSessionRemoveAtBase(result *sessionRemoveResult, baseRoot *fsq.DeliveryR
 		return sessionRemoveRefuse(ExitActionRequired, "archive_recheck_failed", "List siblings after archiving session %q: %v", name, err)
 	}
 	requestRoots = append(requestRoots, thread.ScanRoot{Session: name, Root: result.ArchivePath})
-	lateUnread, lateOpen, err := scanSessionRemoveArchive(result.ArchivePath, name, result.UserUnread, requestRoots)
+	late, lateOpen, err := scanSessionRemoveArchive(result.ArchivePath, name, userUnread, requestRoots)
 	if err != nil {
 		return sessionRemoveRefuse(ExitActionRequired, "archive_recheck_failed", "Session %q is archived at %s, but its final activity scan failed: %v", name, result.ArchivePath, err)
 	}
-	result.LateUnread, result.LateOpenRequests = lateUnread, lateOpen
-	if lateUnread != 0 || lateOpen != 0 {
-		return sessionRemoveRefuse(ExitActionRequired, "late_delivery", "Session %q is archived at %s with %d new unread messages and %d open requests. Inspect the archive and settle or route that activity manually.", name, result.ArchivePath, lateUnread, lateOpen)
+	result.LateMail, result.LateUnread, result.LateOpenRequests = late, len(late), lateOpen
+	if len(late) != 0 || lateOpen != 0 {
+		return sessionRemoveRefuse(ExitActionRequired, "late_delivery", "Session %q is archived at %s with %d new unread messages %q and %d open requests. Inspect the archive and settle or route that activity manually.", name, result.ArchivePath, len(late), late, lateOpen)
 	}
 	result.Outcome = "removed"
 	return nil
@@ -435,8 +445,8 @@ func planSessionRemoveSeats(root, base, name string) ([]sessionRemoveSeat, error
 		if err != nil {
 			return nil, seatErr(sessionRemoveRefuse(ExitActionRequired, "mailbox_unverified", "Seat %s has unreadable inbox state: %v", handle, err), handle)
 		}
-		if unread != 0 {
-			return nil, seatErr(sessionRemoveRefuse(ExitActionRequired, "seat_unread_mail", "Seat %s has %d unread messages. Run amq drain --session %s --me %s, then run amq session remove %s again.", handle, unread, name, handle, name), handle)
+		if len(unread) != 0 {
+			return nil, seatErr(sessionRemoveRefuse(ExitActionRequired, "seat_unread_mail", "Seat %s has %d unread messages. Run amq drain --session %s --me %s, then run amq session remove %s again.", handle, len(unread), name, handle, name), handle)
 		}
 		target := sessionRemoveSeat{Handle: handle, WakeState: "none"}
 		var evidence sessionRemoveSeatEvidence
@@ -566,26 +576,27 @@ func sessionRemovePresenceLive(p *presence.Presence, now time.Time) bool {
 	return err != nil || now.Sub(observedAt) < boardcontract.DefaultLivenessWindow
 }
 
-func scanSessionRemoveArchive(root, name string, userUnreadBaseline int, requestRoots []thread.ScanRoot) (int, int, error) {
-	lateUnread := 0
+func scanSessionRemoveArchive(root, name string, before []sessionRemoveMail, requestRoots []thread.ScanRoot) ([]sessionRemoveMail, int, error) {
+	var late []sessionRemoveMail
 	for _, handle := range listSessionAgents(root) {
 		unread, err := sessionRemoveUnread(root, handle, name)
 		if err != nil {
-			return 0, 0, fmt.Errorf("read %s inbox: %w", handle, err)
+			return nil, 0, fmt.Errorf("read %s inbox: %w", handle, err)
 		}
-		if handle == reservedHumanHandle {
-			unread = max(0, unread-userUnreadBaseline)
+		for _, mail := range unread {
+			if !slices.Contains(before, mail) {
+				late = append(late, mail)
+			}
 		}
-		lateUnread += unread
 	}
 	_, reduced, err := thread.ScanObligations(requestRoots, time.Time{}, func(path string, err error) error {
 		return fmt.Errorf("read request evidence %s: %w", path, err)
 	})
 	if err != nil {
-		return 0, 0, err
+		return nil, 0, err
 	}
 	if len(reduced.Skipped)+len(reduced.Unresolved)+len(reduced.Ambiguous) != 0 {
-		return 0, 0, errors.New("archived request history is unreadable or ambiguous")
+		return nil, 0, errors.New("archived request history is unreadable or ambiguous")
 	}
 	lateOpen := reduced.Outbound[name]
 	for _, obligation := range reduced.Obligations {
@@ -593,23 +604,23 @@ func scanSessionRemoveArchive(root, name string, userUnreadBaseline int, request
 			lateOpen++
 		}
 	}
-	return lateUnread, lateOpen, nil
+	return late, lateOpen, nil
 }
 
-func sessionRemoveUnread(root, handle, name string) (int, error) {
+func sessionRemoveUnread(root, handle, name string) ([]sessionRemoveMail, error) {
 	dir := fsq.AgentInboxNew(root, handle)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	count := 0
+	var unread []sessionRemoveMail
 	for _, entry := range entries {
 		if !opsMessageEntry(entry) {
 			continue
 		}
 		header, err := format.ReadHeaderFile(filepath.Join(dir, entry.Name()))
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 		message := thread.EntryFromHeader(header)
 		message.Occurrences = []thread.Occurrence{{Session: name, Agent: handle, Dir: fsq.MailboxInboxNew}}
@@ -622,9 +633,9 @@ func sessionRemoveUnread(root, handle, name string) (int, error) {
 			header.Notify == format.NotifyPassive && header.Priority == format.PriorityLow && strings.TrimSuffix(entry.Name(), ".md") == header.ID {
 			continue
 		}
-		count++
+		unread = append(unread, sessionRemoveMail{ID: header.ID, From: header.From, To: handle})
 	}
-	return count, nil
+	return unread, nil
 }
 
 func withdrawSessionRemoveRequests(result *sessionRemoveResult, root, name string, plan sessionRemoveRequestPlan, roots []thread.ScanRoot) error {
