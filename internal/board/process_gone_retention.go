@@ -8,8 +8,9 @@ import (
 // retainProcessGoneObservation dates each continuous process_gone report at
 // its first board reading and returns the dates to keep, by exact seat, so
 // one session's evidence never moves to another. Only a doctor reading of the
-// seat without process_gone ends a report. A seat that doctor did not read,
-// or that a failed read left out, keeps its date.
+// seat with a known doorbell and no process_gone ends a report. A seat that
+// doctor did not read or could not decide, or that a failed read left out,
+// keeps its date.
 func retainProcessGoneObservation(since map[string]time.Time, next []RosterEntry, readFailed bool, observedAt time.Time) map[string]time.Time {
 	kept := make(map[string]time.Time, len(since))
 	if readFailed {
@@ -25,8 +26,7 @@ func retainProcessGoneObservation(since map[string]time.Time, next []RosterEntry
 				at = observedAt
 			}
 			seat.ProcessGoneAt, kept[key] = at, at
-		case seat.Counted || seat.CountError != "":
-			// Only a doctor row has a count or a count error.
+		case seat.Doorbell != nil && seat.Doorbell.State != "unknown":
 			delete(kept, key)
 		default:
 			if at, ok := since[key]; ok {

@@ -289,6 +289,7 @@ func TestStationProcessGoneObservationRetention(t *testing.T) {
 			commit := func(at time.Time, session string, gone bool, activity string) Snapshot {
 				t.Helper()
 				entry := RosterEntry{Session: session, Handle: "worker", ValidHandle: true, Counted: true}
+				entry.Doorbell = &SeatDoorbell{State: "ok"}
 				if gone {
 					entry.Doorbell = &SeatDoorbell{State: "not_running", ProcessGone: true}
 				}

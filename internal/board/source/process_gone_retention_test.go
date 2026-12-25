@@ -13,9 +13,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
-// PR #2934 review: one failed read cleared the first process_gone time. The
-// next process_gone reading then dated after the activity that proved a hand
-// restart, and the living seat showed Off.
+// PR #2934 review: one failed read, or one doctor reading that could not
+// decide, cleared the first process_gone time. The next process_gone reading
+// then dated after the activity that proved a hand restart, and the living
+// seat showed Off.
 func TestProcessGoneFirstSeenSurvivesAFailedRead(t *testing.T) {
 	first := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 	restartedAt := first.Add(50 * time.Second)
@@ -29,6 +30,12 @@ func TestProcessGoneFirstSeenSurvivesAFailedRead(t *testing.T) {
 		}},
 		{name: "session read failed", fail: func(c *source.AMQCapture) {
 			c.SessionErr = errors.New("session list timed out")
+		}},
+		{name: "doctor doorbell unknown", fail: func(c *source.AMQCapture) {
+			c.Doctor["s1"] = []byte(`{"ops":{"agents":[{"handle":"worker","unread_count":0,"dlq_count":0,"doorbell":{"state":"unknown","reason":"current coop-exec records are unreadable"}}]}}`)
+		}},
+		{name: "doctor doorbell absent", fail: func(c *source.AMQCapture) {
+			c.Doctor["s1"] = []byte(`{"ops":{"agents":[{"handle":"worker","unread_count":0,"dlq_count":0}]}}`)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
