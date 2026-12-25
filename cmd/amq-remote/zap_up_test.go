@@ -59,3 +59,25 @@ func TestUpForgetsRegistrationDuringPause(t *testing.T) {
 		t.Fatalf("registration left behind: %d, %v", len(file.Entries), err)
 	}
 }
+
+// Review: submit wrote an envelope into a queue that had moved, and that
+// envelope then refused the return of the project.
+func TestSubmitRefusesAClosedProject(t *testing.T) {
+	root := mkTestRoot(t)
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := zapgate.SlotAdd(root, t.TempDir(), "e", "i"); err != nil {
+		t.Fatal(err)
+	}
+	if err := zapgate.Pause(root); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut := cli(t, "", "submit", "fake", "--text", "x", "--epoch", "e_1", "--root", root)
+	if code != 6 || !strings.Contains(errOut, "ZAP_GATE_CLOSED") {
+		t.Fatalf("submit: exit %d, %s", code, errOut)
+	}
+	if _, err := os.Stat(filepath.Join(root, "extensions", "remote", "sender")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("submit wrote its spool: %v", err)
+	}
+}

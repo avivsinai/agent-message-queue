@@ -241,7 +241,7 @@ func serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig, 
 			}
 			answer, err := cfg.Prepared()
 			if err != nil {
-				code, line := preparationRefusal(err, "PREPARE_FAILED", "the receiver could not prepare the transfer")
+				code, line := preparationRefusal(err, "PREPARE_FAILED", "cannot prepare the transfer")
 				return refusePreparation(code, line, err)
 			}
 			if answer.Tx != tx {

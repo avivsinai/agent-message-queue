@@ -1005,8 +1005,10 @@ func (c *Carrier) resolveDestination(own *fsq.DeliveryRoot, origin map[string]st
 	if project == "" {
 		if !crossRoot(origin) {
 			// Same-root caller: a missing or unusable From is not a route
-			// error; an empty handle means no reply is owed.
-			if to == "" || fsq.ValidateHandle(to) != nil {
+			// error; an empty handle means no reply is owed. Mail that the
+			// endpoint's own handle sent, such as a handoff note, gets none
+			// either: the reply would come back as the next command.
+			if to == "" || to == c.me || fsq.ValidateHandle(to) != nil {
 				return own, "", noop, nil
 			}
 			return own, to, noop, nil

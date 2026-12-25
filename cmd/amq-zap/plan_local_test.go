@@ -40,6 +40,7 @@ func TestPlanInspectsOpenFamilyWithoutWrites(t *testing.T) {
 	mustOK(t, zapgate.SlotAdd(root, filepath.Join(dir, "control"), "demo", "local"))
 	put(t, filepath.Join(root, "meta", "display-aliases.json"), displayAliasBytes())
 	put(t, filepath.Join(root, "meta", "display-aliases.lock"), nil)
+	put(t, filepath.Join(root, "extensions", "remote", "refusals.json"), []byte("[]"))
 	before := tree(t, dir)
 	gate, marker, err := zapgate.Status(root)
 	mustOK(t, err)
@@ -47,6 +48,9 @@ func TestPlanInspectsOpenFamilyWithoutWrites(t *testing.T) {
 	mustOK(t, err)
 	report := planReport{Scope: scope, Source: gate, Peer: host}
 	mustOK(t, report.inspectQueue(marker))
+	if !report.RemoteStays {
+		t.Fatal("plan does not say that AMQ Remote stays on this computer")
+	}
 	mustOK(t, report.inspectGit(t.Context(), dir, marker.Control))
 	report.Scope.Repositories = []planRepository{{ID: "app", Worktrees: []string{"."}}}
 	// Review found that planning accepted the main checkout, which cannot move.

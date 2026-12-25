@@ -24,13 +24,6 @@ type rootResult struct {
 }
 
 func rootError(err error, jsonOut bool) int {
-	var active *zapgate.WritersActiveError
-	if errors.As(err, &active) && remoteWriterActive(active.Root) {
-		if active.Name != "" {
-			active.Name += ", "
-		}
-		active.Name += "amq-remote up"
-	}
 	code := 6
 	if errors.Is(err, zapgate.ErrNotFamilyBase) || errors.Is(err, zapgate.ErrMissingIdentity) {
 		code = 2
