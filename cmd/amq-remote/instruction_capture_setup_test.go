@@ -215,16 +215,17 @@ func TestInstructionCaptureSetupReportsPreviousBinding(t *testing.T) {
 
 func TestInstructionCaptureSetupValidatesRootBeforeCanonicalizing(t *testing.T) {
 	for _, row := range []struct {
-		name, root, want string
+		name, env, want string
+		args            []string
 	}{
-		{"empty", "", "--root or AM_ROOT is required"},
-		{"relative", "relative-root", "--root must be absolute"},
+		{"empty", "", "--root or AM_ROOT is required", []string{"--root", ""}},
+		{"relative AM_ROOT", "relative-root", "AM_ROOT must be absolute", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			base := t.TempDir()
 			t.Chdir(base)
-			t.Setenv("AM_ROOT", "")
-			out, code, err := runInstructionCaptureSetup([]string{"--root", row.root, "--seat", "lead", "--json"}, &jsonProbe{})
+			t.Setenv("AM_ROOT", row.env)
+			out, code, err := runInstructionCaptureSetup(append(row.args, "--seat", "lead", "--json"), &jsonProbe{})
 			if out != nil || code != protocol.ExitUsage || err == nil || !strings.Contains(err.Error(), row.want) {
 				t.Fatalf("out=%#v code=%d err=%v, want exit 2 with %q", out, code, err, row.want)
 			}

@@ -29,6 +29,7 @@ type remoteRefresh struct {
 	controller refreshController
 	quiet      func() (bool, string)
 	now        func() time.Time
+	argv       []string // the command line of the replacement
 
 	mu          sync.Mutex
 	observation *selfupgrade.Status
@@ -39,12 +40,14 @@ func newRemoteRefresh(controller refreshController, quiet func() (bool, string))
 	return &remoteRefresh{controller: controller, quiet: quiet, now: time.Now}
 }
 
-func newRemoteRefreshController(stateDir string, noSelfUpgrade bool) *remoteRefresh {
+func newRemoteRefreshController(stateDir string, argv []string, noSelfUpgrade bool) *remoteRefresh {
 	controller := selfupgrade.NewController(selfupgrade.Config{
 		ProcessKey: "remote", BinaryName: "amq-remote", RunningVersion: version,
 		StateDir: stateDir, NoSelfUpgrade: noSelfUpgrade,
 	})
-	return newRemoteRefresh(controller, nil)
+	refresh := newRemoteRefresh(controller, nil)
+	refresh.argv = argv
+	return refresh
 }
 
 // refreshStatus snapshots the bounded status for IPC; it never aliases the
@@ -136,14 +139,14 @@ func (r *remoteRefresh) replaceUp() error {
 	if r == nil || r.controller == nil {
 		return selfupgrade.ErrNoArmedAttempt
 	}
-	return r.controller.Replace(r.now(), os.Args, os.Environ())
+	return r.controller.Replace(r.now(), r.argv, os.Environ())
 }
 
 func (r *remoteRefresh) replaceStandalone() error {
 	if r == nil || r.controller == nil {
 		return selfupgrade.ErrNoArmedAttempt
 	}
-	return r.controller.Replace(r.now(), os.Args, os.Environ())
+	return r.controller.Replace(r.now(), r.argv, os.Environ())
 }
 
 func supervisedRemote() bool { return os.Getenv(envRemoteSupervised) == "1" }

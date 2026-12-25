@@ -18,11 +18,19 @@ try {
 
 // tokenGate, when set, holds the start token until it resolves.
 let tokenGate: Promise<void> | null = null;
+// spawnFails, when set, answers as Bun does when amq is not on the PATH: an
+// error event and a stdout without unref.
+let spawnFails = false;
+let tokenKills = 0;
 mock.method(childProcess, "spawn", (command: string, args: string[], options: { stdio?: unknown }) => {
 	assert.equal(command, "amq");
 	assert.deepEqual(args, ["coop", "parent-start", "--json"]);
 	assert.deepEqual(options.stdio, ["ignore", "pipe", "ignore"]);
-	const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), kill() {} });
+	const child = Object.assign(new EventEmitter(), { stdout: Object.assign(new EventEmitter(), spawnFails ? {} : { unref() {} }), kill() { tokenKills++; }, unref() {} });
+	if (spawnFails) {
+		queueMicrotask(() => child.emit("error", Object.assign(new Error("spawn amq ENOENT"), { code: "ENOENT" })));
+		return child as unknown as childProcess.ChildProcess;
+	}
 	void (tokenGate ?? Promise.resolve()).then(() => {
 		child.stdout.emit("data", Buffer.from(JSON.stringify("12345.000000000")));
 		child.emit("close", 0);
@@ -190,6 +198,17 @@ async function freshBridge(pid?: number): Promise<BridgeModule> {
 	}
 }
 
+// closeChat makes every read of ctx throw, as pi does once a chat has ended.
+// reads names each property that was read since then.
+function closeChat(ctx: object): { reads: string[]; reopen: () => void } {
+	const open = Object.getOwnPropertyDescriptors(ctx);
+	const reads: string[] = [];
+	for (const key of Object.keys(open)) {
+		Object.defineProperty(ctx, key, { configurable: true, get() { reads.push(key); throw new Error("the chat is closed"); } });
+	}
+	return { reads, reopen: () => void Object.defineProperties(ctx, open) };
+}
+
 type Tool = { name: string; sourceInfo?: { source: string; path: string } };
 const builtinTool = (name: string): Tool => ({ name, sourceInfo: { source: "builtin", path: `builtin:${name}` } });
 
@@ -215,7 +234,7 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 	// custom messages, which never touch sendUserMessage.
 	const customSent: { content: unknown; options: unknown }[] = [];
 	const execCalls: { command: string; args: string[]; options: unknown }[] = [];
-	const state = { idle: true, pending: false, idleChecks: 0, aborts: 0, lookups: 0, throwSend: false, editor: "", shutdowns: 0 };
+	const state = { idle: true, pending: false, idleChecks: 0, aborts: 0, lookups: 0, throwSend: false, editor: "", shutdowns: 0, exec: async () => ({ code: 0, stdout: "", stderr: "" }) };
 	const notices: string[] = [];
 	// armedAtSend records, for each sendUserMessage, whether a guard file of
 	// this process existed at that moment.
@@ -248,7 +267,7 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 		},
 		async exec(command: string, args: string[], options: unknown) {
 			execCalls.push({ command, args, options });
-			return { code: 0, stdout: "", stderr: "" };
+			return state.exec();
 		},
 		getAllTools() {
 			state.lookups++;
@@ -704,6 +723,106 @@ test("the startup trust prompt holds the wake doorbell until the session starts"
 	await h.done();
 });
 
+// Review of the restart in place: the live record of pi's own earlier image hid
+// the trust prompt of the new image from the wake and from the owner's remote
+// dialog. The trust prompt opens before the start token is read.
+test("the trust prompt after a restart in place holds the wake doorbell", async () => {
+	let release = () => {};
+	tokenGate = new Promise((r) => { release = r; });
+	const h = harness(undefined, undefined, await freshBridge());
+	tokenGate = null;
+	const store = remoteStore(h.root);
+	const marker = path.join(h.dir, "..", "..", ".wake.dialog");
+	fs.mkdirSync(h.dir, { recursive: true, mode: 0o700 });
+	fs.writeFileSync(path.join(h.dir, "bridge.liveness"), JSON.stringify({ protocol: "amq:pi-bridge:v1", live: true, at: new Date(performance.timeOrigin - 1000).toISOString(), pid: process.pid, process_start: "12345.000000000", session_generation: "earlier" }));
+	try {
+		await h.emit("project_trust", { cwd: "/work" });
+		assert.equal(fs.existsSync(marker), false, "the record can still be another pi's");
+		release();
+		await h.waitFor(() => fs.existsSync(marker));
+		assert.equal(JSON.parse(fs.readFileSync(marker, "utf8")).event, "project_trust");
+		assert.equal(fs.readdirSync(path.join(store.dialogs, "requests")).filter((name) => name.endsWith(".json")).length, 1);
+		await h.start();
+		assert.equal(fs.existsSync(marker), false);
+	} finally {
+		release();
+		store.done();
+		await h.done();
+	}
+});
+
+// Review of the restart in place: when /new or /reload ended the session before
+// the start token was read, the late trust hold stayed and held all mail.
+test("a trust prompt that is over when the start token is read holds nothing", async () => {
+	let release = () => {};
+	tokenGate = new Promise((r) => { release = r; });
+	const h = harness(undefined, undefined, await freshBridge());
+	tokenGate = null;
+	const store = remoteStore(h.root);
+	fs.mkdirSync(h.dir, { recursive: true, mode: 0o700 });
+	fs.writeFileSync(path.join(h.dir, "bridge.liveness"), JSON.stringify({ protocol: "amq:pi-bridge:v1", live: true, at: new Date(performance.timeOrigin - 1000).toISOString(), pid: process.pid, process_start: "12345.000000000", session_generation: "earlier" }));
+	try {
+		await h.emit("project_trust", { cwd: "/work" });
+		await h.start();
+		await h.emit("session_shutdown", { reason: "new" });
+		release();
+		await new Promise(setImmediate); // the start token is read
+		assert.equal(fs.existsSync(path.join(h.dir, "..", "..", ".wake.dialog")), false);
+		assert.equal(fs.existsSync(path.join(store.dialogs, "requests")), false, "no remote dialog");
+	} finally {
+		release();
+		store.done();
+		await h.done();
+	}
+});
+
+// Review of the restart in place: a pi built with Bun did not start when amq
+// was not on the PATH, because the failed command's stdout has no unref.
+test("pi without amq on the PATH starts and publishes no start token", async () => {
+	// pi ends on an unhandled rejection.
+	const rejections: unknown[] = [];
+	const onRejection = (reason: unknown) => void rejections.push(reason);
+	process.on("unhandledRejection", onRejection);
+	spawnFails = true;
+	try {
+		const h = harness(undefined, undefined, await freshBridge());
+		spawnFails = false;
+		await h.start();
+		const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
+		assert.equal(live.live, true);
+		assert.equal(live.process_start, undefined);
+		await h.done();
+		await new Promise(setImmediate);
+		assert.deepEqual(rejections, []);
+	} finally {
+		spawnFails = false;
+		process.off("unhandledRejection", onRejection);
+	}
+});
+
+// Review of the restart in place: a start token command that hangs stayed as an
+// orphan when pi ended first.
+test("pi stops a running start token command when it exits", async () => {
+	let release = () => {};
+	tokenGate = new Promise((r) => { release = r; });
+	const before = process.listeners("exit");
+	const h = harness(undefined, undefined, await freshBridge());
+	tokenGate = null;
+	const added = () => process.listeners("exit").filter((listener) => !before.includes(listener));
+	try {
+		const [stop] = added();
+		assert.ok(stop, "no exit listener while the command runs");
+		const kills = tokenKills;
+		stop(0);
+		assert.equal(tokenKills, kills + 1);
+		release();
+		await h.waitFor(() => added().length === 0);
+	} finally {
+		release();
+		await h.done();
+	}
+});
+
 // project_trust must not replace a Startup hold and let the wake type.
 test("project_trust leaves a Startup hold byte-identical", async () => {
 	const h = harness();
@@ -1002,6 +1121,278 @@ test("a bridge stays inactive while another generation's liveness is live, and t
 	}
 });
 
+// Field review of a pi that replaced its own process image: the new image took
+// its own earlier record for another live pi, so mail waited 60 s behind a false
+// notice. Another process with the same pid, as in another container, is still
+// a live owner. In a later review, pi blocked its event loop for seconds while
+// it opened a long chat, and the finished start token was discarded. In the last
+// review, a takeover of an idle pi reported no seat status, so the seat had none
+// until its next run.
+for (const [name, processStart, taken, blockMs] of [
+	["a pi that replaced its own process image takes its mailbox at the next beat", "12345.000000000", true, 0],
+	["a pi that opens a long chat after a restart in place takes its mailbox at the next beat", "12345.000000000", true, 1100],
+	["a pi stays inactive while another process with its pid serves the mailbox", "99999.000000000", false, 0],
+] as const) {
+	test(name, async () => {
+		// pi starts the session before the start token is read.
+		let release = () => {};
+		tokenGate = new Promise((r) => { release = r; });
+		const previous = process.env.AMQ_SEAT_STATUS;
+		process.env.AMQ_SEAT_STATUS = "1";
+		const h = harness(undefined, undefined, await freshBridge());
+		if (previous === undefined) delete process.env.AMQ_SEAT_STATUS;
+		else process.env.AMQ_SEAT_STATUS = previous;
+		tokenGate = null;
+		const live = path.join(h.dir, "bridge.liveness");
+		const earlier = JSON.stringify({ protocol: "amq:pi-bridge:v1", live: true, at: new Date(performance.timeOrigin - 1000).toISOString(), pid: process.pid, process_start: processStart, surface: "tui", session_generation: "earlier", bridge_revision: 13 });
+		fs.mkdirSync(h.dir, { recursive: true });
+		fs.writeFileSync(live, earlier);
+		await h.start();
+		// After a block, the event loop runs the timers that expired in it before
+		// it sees the output of a finished command.
+		setTimeout(release, blockMs);
+		if (blockMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, blockMs);
+		try {
+			for (let i = 0; i < 150 && h.generation() === "earlier" && h.notices.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+			assert.equal(h.generation() !== "earlier", taken);
+			assert.equal(h.notices.length, taken ? 0 : 1);
+			if (!taken) assert.match(h.notices[0], /another live pi bridge/);
+			await new Promise(setImmediate);
+			const reported = h.execCalls.map(({ args }) => [args[args.indexOf("--serving-generation") + 1], args.at(-1)]);
+			assert.deepEqual(reported, taken ? [[h.generation(), "idle"]] : []);
+		} finally {
+			await h.done();
+		}
+	});
+}
+
+// Review of the restart in place: a pi that quit before its takeover beat left
+// the record of its earlier image live, so the next pi on the mailbox waited for
+// a minute behind a false notice.
+test("a pi that quits before it takes its mailbox after a restart in place marks it offline", async () => {
+	const h = harness(undefined, undefined, await freshBridge());
+	const live = path.join(h.dir, "bridge.liveness");
+	fs.mkdirSync(h.dir, { recursive: true });
+	fs.writeFileSync(live, JSON.stringify({ protocol: "amq:pi-bridge:v1", live: true, at: new Date(performance.timeOrigin - 1000).toISOString(), pid: process.pid, process_start: "12345.000000000", session_generation: "earlier" }));
+	try {
+		await h.start();
+		await new Promise(setImmediate); // the start token is read
+		assert.equal(h.generation(), "earlier");
+		await h.emit("session_shutdown", { reason: "quit" });
+		assert.equal(JSON.parse(fs.readFileSync(live, "utf8")).live, false);
+	} finally {
+		await h.done();
+	}
+});
+
+// Review of the restart in place: a second restart before the takeover beat read
+// the chat that the host had closed, threw, and left the takeover beat running.
+test("a pi that restarts again before it takes its mailbox leaves the record and the closed chat alone", async () => {
+	const h = harness(undefined, undefined, await freshBridge());
+	const live = path.join(h.dir, "bridge.liveness");
+	const earlier = JSON.stringify({ protocol: "amq:pi-bridge:v1", live: true, at: new Date(performance.timeOrigin - 1000).toISOString(), pid: process.pid, process_start: "12345.000000000", session_generation: "earlier" });
+	fs.mkdirSync(h.dir, { recursive: true });
+	fs.writeFileSync(live, earlier);
+	let chat: ReturnType<typeof closeChat> | undefined;
+	try {
+		await h.start();
+		await new Promise(setImmediate); // the start token is read
+		chat = closeChat(h.ctx);
+		await h.emit("session_shutdown", { reason: "restart" });
+		chat.reopen();
+		await new Promise((r) => setTimeout(r, 2300)); // more than one beat
+		assert.equal(fs.readFileSync(live, "utf8"), earlier);
+	} finally {
+		chat?.reopen();
+		await h.done();
+	}
+});
+
+// Review of the restart in place: /new or /reload during the takeover's seat
+// status command ended pi, because the failed report read the closed chat.
+test("a seat status report that fails after its chat ended is dropped, and the next chat reports", async () => {
+	const previous = process.env.AMQ_SEAT_STATUS;
+	process.env.AMQ_SEAT_STATUS = "1";
+	const h = harness(undefined, undefined, await freshBridge());
+	fs.mkdirSync(h.dir, { recursive: true });
+	fs.writeFileSync(path.join(h.dir, "bridge.liveness"), JSON.stringify({ protocol: "amq:pi-bridge:v1", live: true, at: new Date(performance.timeOrigin - 1000).toISOString(), pid: process.pid, process_start: "12345.000000000", session_generation: "earlier" }));
+	let finish = (_: { code: number; stdout: string; stderr: string }) => {};
+	h.state.exec = () => new Promise((r) => { finish = r; });
+	let chat: ReturnType<typeof closeChat> | undefined;
+	try {
+		await h.start();
+		for (let i = 0; i < 150 && h.execCalls.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+		assert.equal(h.execCalls.length, 1); // the takeover reports idle
+		await h.emit("session_shutdown", { reason: "new" });
+		chat = closeChat(h.ctx);
+		finish({ code: 5, stdout: "", stderr: "refused" });
+		await new Promise(setImmediate);
+		chat.reopen();
+		assert.deepEqual(chat.reads, []);
+		h.state.exec = async () => ({ code: 0, stdout: "", stderr: "" });
+		await h.start();
+		assert.equal(h.execCalls.length, 2);
+	} finally {
+		chat?.reopen();
+		await h.done();
+		if (previous === undefined) delete process.env.AMQ_SEAT_STATUS;
+		else process.env.AMQ_SEAT_STATUS = previous;
+	}
+});
+
+// Seen live in the review of the restart in place: /new twice while another
+// extension's session_start handler was slow. pi then reported the start of the
+// first chat after its end; the bridge waited for the mailbox with the closed
+// chat, and pi ended when the mailbox was free.
+test("a chat that ended before its start is reported does not wait for the mailbox", async () => {
+	const h = harness();
+	const live = path.join(h.dir, "bridge.liveness");
+	const next = { protocol: "amq:pi-bridge:v1", live: true, at: new Date().toISOString(), pid: process.pid, session_generation: "next-chat" };
+	fs.mkdirSync(h.dir, { recursive: true });
+	fs.writeFileSync(live, JSON.stringify(next));
+	await h.emit("session_shutdown", { reason: "new" });
+	const chat = closeChat(h.ctx);
+	try {
+		await h.start();
+		assert.deepEqual(chat.reads.filter((key) => key !== "mode"), []);
+		fs.writeFileSync(live, JSON.stringify({ ...next, live: false }));
+		await new Promise((r) => setTimeout(r, 2300)); // more than one beat
+		assert.equal(h.generation(), "next-chat");
+	} finally {
+		chat.reopen();
+		await h.done();
+	}
+});
+
+// The same review: between the end of a chat and the moment pi closes it, the
+// late start took the mailbox, and the heartbeat then read the closed chat.
+test("a bridge whose chat closes without a session_shutdown gives the mailbox back", async () => {
+	const h = harness();
+	await h.emit("session_shutdown", { reason: "new" });
+	await h.start();
+	const chat = closeChat(h.ctx);
+	const read = () => JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8")).live;
+	try {
+		assert.equal(read(), true);
+		await h.waitFor(() => !read());
+		assert.equal(read(), false);
+	} finally {
+		chat.reopen();
+		await h.done();
+	}
+});
+
+// Review of the late callbacks: pi can report the end of a prompt after its chat
+// ended. The late end removed the hold of the next chat's trust prompt.
+test("a prompt end reported after its chat ended keeps the next chat's hold", async () => {
+	const h = harness();
+	const marker = path.join(h.dir, "..", "..", ".wake.dialog");
+	await h.start();
+	try {
+		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "confirm" });
+		await h.emit("session_shutdown", { reason: "new" });
+		const next = JSON.stringify({ schema: 1, event: "project_trust", harness: "pi", kind: "select" });
+		fs.writeFileSync(marker, next);
+		await h.emit("ui_prompt_end", { reason: "ui_prompt", kind: "confirm" });
+		assert.equal(fs.readFileSync(marker, "utf8"), next);
+	} finally {
+		await h.done();
+	}
+});
+
+// Review of the late callbacks: the start token was read after a conditional
+// shutdown had stopped the bridge, and the record said live again.
+test("a start token read after a conditional shutdown leaves the mailbox offline", async () => {
+	let release = () => {};
+	tokenGate = new Promise((r) => { release = r; });
+	const h = harness(undefined, undefined, await freshBridge());
+	tokenGate = null;
+	try {
+		await h.start();
+		h.write(REF, {
+			protocol: "amq:pi-bridge:v1", ref: REF, kind: "shutdown", bridge_revision: 11,
+			session_generation: h.generation(), created_at: new Date().toISOString(),
+			not_after: new Date(Date.now() + 60_000).toISOString(),
+		});
+		await h.waitFor(() => h.state.shutdowns === 1);
+		release();
+		await new Promise(setImmediate); // the start token is read
+		assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8")).live, false);
+	} finally {
+		release();
+		await h.done();
+	}
+});
+
+// Review of the restart in place: a prompt that started before the takeover beat
+// left the bridge without a run, so it refused every doorbell and sent no urgent
+// line until that run ended.
+test("a pi that takes its mailbox during a run queues the doorbell and sends the urgent line", async () => {
+	const previous = process.env.AMQ_SEAT_STATUS;
+	process.env.AMQ_SEAT_STATUS = "1";
+	let release = () => {};
+	tokenGate = new Promise((r) => { release = r; });
+	const h = harness(undefined, undefined, await freshBridge());
+	tokenGate = null;
+	fs.mkdirSync(h.dir, { recursive: true });
+	fs.writeFileSync(path.join(h.dir, "bridge.liveness"), JSON.stringify({ protocol: "amq:pi-bridge:v1", live: true, at: new Date(performance.timeOrigin - 1000).toISOString(), pid: process.pid, process_start: "12345.000000000", session_generation: "earlier" }));
+	try {
+		await h.start();
+		await startRun(h);
+		release();
+		for (let i = 0; i < 150 && h.generation() === "earlier"; i++) await new Promise((r) => setTimeout(r, 20));
+		const generation = h.generation();
+		assert.notEqual(generation, "earlier");
+		doorbell(h, "doorbell-1", { bridge_revision: 9 });
+		await h.waitFor(() => doorbellDecision(h, "doorbell-1") !== null);
+		assert.equal(doorbellDecision(h, "doorbell-1")?.decision, "claimed");
+		publishUrgentSteer(h, "a24a7f55f278dd49", generation);
+		await endStep(h);
+		assert.deepEqual(urgentLines(h), ["a24a7f55f278dd49"]);
+		await h.emit("agent_before_settle", { outcome: "completed" });
+		await settleRun(h);
+		const run = `${generation.slice(0, 8)}-r1`;
+		const rows = await h.activity((all) => all.some((row) => row.kind === "settled"));
+		assert.deepEqual(rows.filter((row) => row.kind !== "turn_end").map((row) => [row.kind, row.run, row.status]), [["run_start", run, undefined], ["settled", run, "completed"]]);
+		assert.deepEqual(h.execCalls.map((call) => call.args.at(-1)), ["running", "idle"]);
+	} finally {
+		release();
+		await h.done();
+		if (previous === undefined) delete process.env.AMQ_SEAT_STATUS;
+		else process.env.AMQ_SEAT_STATUS = previous;
+	}
+});
+
+// Field review of a host that restarts pi in place: a clean shutdown marked the
+// mailbox offline, so the wake typed into the restarting terminal, and without
+// a shutdown the bridge's timers read the closed chat and threw.
+test("the shutdown reason restart leaves the mailbox live and the closed chat unread, quit marks it offline", async () => {
+	const h = harness();
+	const live = path.join(h.dir, "bridge.liveness");
+	await h.start();
+	try {
+		const generation = h.generation();
+		await h.emit("session_shutdown", { reason: "restart" });
+		const left = fs.readFileSync(live, "utf8");
+		assert.deepEqual([JSON.parse(left).live, JSON.parse(left).session_generation], [true, generation]);
+		const chat = closeChat(h.ctx);
+		await new Promise((r) => setTimeout(r, 2300)); // more than one beat
+		chat.reopen();
+		assert.deepEqual(chat.reads, []);
+		assert.equal(fs.readFileSync(live, "utf8"), left);
+	} finally {
+		await h.done();
+	}
+	const quit = harness();
+	await quit.start();
+	try {
+		await quit.emit("session_shutdown", { reason: "quit" });
+		assert.equal(JSON.parse(fs.readFileSync(path.join(quit.dir, "bridge.liveness"), "utf8")).live, false);
+	} finally {
+		await quit.done();
+	}
+});
+
 // Review of the liveness ownership: a displaced bridge stayed inactive after the bridge that displaced it left.
 test("a displaced bridge waits and serves again once the other bridge leaves", async () => {
 	const h = harness();
@@ -1018,6 +1409,26 @@ test("a displaced bridge waits and serves again once the other bridge leaves", a
 		h.publish(REF, "remote task", h.generation());
 		await h.waitFor(() => h.hasReceipt(REF));
 		assert.equal(h.sent.length, 1);
+	} finally {
+		await h.done();
+	}
+});
+
+// Review of the restart in place: a displaced bridge that came back during a run
+// refused every doorbell until that run ended.
+test("a displaced bridge that serves again during a run queues the doorbell and sends the urgent line", async () => {
+	const h = harness();
+	await h.start();
+	try {
+		await startRun(h);
+		fs.writeFileSync(path.join(h.dir, "bridge.liveness"), JSON.stringify({ protocol: "amq:pi-bridge:v1", live: false, at: new Date().toISOString(), pid: 4242, session_generation: "other-generation" })); // the other bridge left at once
+		await h.waitFor(() => h.generation() !== "other-generation");
+		doorbell(h, "doorbell-1", { bridge_revision: 9 });
+		await h.waitFor(() => doorbellDecision(h, "doorbell-1") !== null);
+		assert.equal(doorbellDecision(h, "doorbell-1")?.decision, "claimed");
+		publishUrgentSteer(h, "a24a7f55f278dd49", h.generation());
+		await endStep(h);
+		assert.deepEqual(urgentLines(h), ["a24a7f55f278dd49"]);
 	} finally {
 		await h.done();
 	}
@@ -2296,6 +2707,9 @@ test("a gate dialog opened before the start token is read records the token", as
 		release();
 		await h.waitFor(() => fs.existsSync(gateFile));
 		assert.equal(JSON.parse(fs.readFileSync(gateFile, "utf8")).process_start, "12345.000000000");
+		// Review of the restart in place: the liveness record got the token only
+		// at the next beat, so a restart right after a reload waited 60 s.
+		assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8")).process_start, "12345.000000000");
 		fs.writeFileSync(
 			path.join(store.dialogs, "answers", file),
 			JSON.stringify({ id: request.id, option: 2, by: "buzz", at: new Date().toISOString() }),
@@ -3151,6 +3565,10 @@ test("the doorbell is claimed, shown once as the visible custom message, and acc
 	const h = harness();
 	await h.start();
 	try {
+		// Review of the doorbell scan: a file with the body null threw and
+		// stopped every doorbell whose name sorts after it.
+		fs.mkdirSync(path.join(h.dir, "doorbell"), { recursive: true });
+		fs.writeFileSync(path.join(h.dir, "doorbell", "attempt-0.json"), "null");
 		doorbell(h, "attempt-1");
 		await h.waitFor(() => doorbellDecision(h, "attempt-1") !== null);
 		assert.deepEqual(doorbellDecision(h, "attempt-1")?.decision, "claimed");
@@ -3565,6 +3983,10 @@ test("urgent mail gets its line where the step ends, and none when it is drained
 		doorbell(h, "doorbell-1", { bridge_revision: 9 });
 		await h.waitFor(() => h.customSent.length === 1);
 
+		// Review of the urgent request scan: a file with the body null threw and
+		// stopped every urgent line of the generation.
+		fs.mkdirSync(path.join(h.dir, "urgent-steer", generation), { recursive: true });
+		fs.writeFileSync(path.join(h.dir, "urgent-steer", generation, "0000000000000000.json"), "null");
 		ask("1111111111111111", "u-1");
 		await new Promise((resolve) => setTimeout(resolve, 300));
 		assert.deepEqual(steers(), [], "the tool still runs and can drain the mail");
@@ -3598,6 +4020,35 @@ test("urgent mail gets its line where the step ends, and none when it is drained
 		await endStep(h);
 		assert.deepEqual(steers(), [both, later]);
 	} finally {
+		await h.done();
+	}
+});
+
+// Review of the urgent request scan: every tool step read the finished requests
+// of a long session again.
+test("a finished urgent request is not read again at the next step", async () => {
+	const h = harness();
+	await h.start();
+	const realRead = nodeFs.readFileSync;
+	let reads = 0;
+	try {
+		await startRun(h);
+		doorbell(h, "doorbell-1", { bridge_revision: 9 });
+		await h.waitFor(() => h.customSent.length === 1);
+		const dir = publishUrgentSteer(h, "1111111111111111", h.generation(), "doorbell-1", ["u-1"]);
+		drainMail(h, "u-1");
+		nodeFs.readFileSync = ((file: fs.PathOrFileDescriptor, ...args: unknown[]) => {
+			if (file === path.join(dir, "1111111111111111.json")) reads++;
+			return (realRead as (...args: unknown[]) => unknown)(file, ...args);
+		}) as typeof nodeFs.readFileSync;
+		syncBuiltinESMExports();
+		await endStep(h);
+		await endStep(h);
+		assert.equal(reads, 1);
+		assert.deepEqual(urgentLines(h), []);
+	} finally {
+		nodeFs.readFileSync = realRead;
+		syncBuiltinESMExports();
 		await h.done();
 	}
 });

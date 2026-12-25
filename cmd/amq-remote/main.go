@@ -147,9 +147,13 @@ type common struct {
 // the error are printed in one mode, and whether the parse stopped at -h.
 func addCommon(fs *flag.FlagSet, probe ...*jsonProbe) *common {
 	c := &common{root: os.Getenv(sessionpin.EnvRoot)}
-	fs.Var(&rootValue{c: c}, "root", "AMQ root directory (default AM_ROOT)")
+	addRootFlag(fs, c)
 	addJSONFlag(fs, c, probe...)
 	return c
+}
+
+func addRootFlag(fs *flag.FlagSet, c *common) {
+	fs.Var(&rootValue{c: c}, "root", "AMQ root directory (default AM_ROOT)")
 }
 
 func addJSONFlag(fs *flag.FlagSet, c *common, probe ...*jsonProbe) {
@@ -166,7 +170,9 @@ func addJSONFlag(fs *flag.FlagSet, c *common, probe ...*jsonProbe) {
 	fs.Var(jv, "json", "emit JSON")
 }
 
-// rootValue is the --root flag; it records that the flag was given.
+// rootValue is the --root flag. It records that the flag was given and stores
+// the absolute path of its value, so no later step depends on the current
+// folder. An AM_ROOT value does not pass here and must be absolute itself.
 type rootValue struct{ c *common }
 
 func (v *rootValue) String() string {
@@ -177,6 +183,13 @@ func (v *rootValue) String() string {
 }
 
 func (v *rootValue) Set(s string) error {
+	if s != "" {
+		abs, err := filepath.Abs(s)
+		if err != nil {
+			return err
+		}
+		s = abs
+	}
 	v.c.root, v.c.rootSet = s, true
 	return nil
 }
@@ -264,7 +277,7 @@ func (c *common) stateDir() (string, error) {
 		return "", protocol.Refuse(protocol.CodeInvalid, "--root or AM_ROOT is required")
 	}
 	if !filepath.IsAbs(c.root) {
-		return "", protocol.Refuse(protocol.CodeInvalid, "--root must be absolute")
+		return "", protocol.Refuse(protocol.CodeInvalid, "AM_ROOT must be absolute")
 	}
 	return filepath.Join(c.root, stateDirName), nil
 }
