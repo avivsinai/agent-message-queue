@@ -26,6 +26,19 @@ type ReclaimEvidence struct {
 // WithReclaimControl pins and locks the control directory. The caller must
 // already hold the environment lock and keep this callback through commit.
 func WithReclaimControl(root string, fn func(*fsq.DeliveryRoot, zapgate.Gate) error) error {
+	return withReclaimControl(root, lock.Lock, fn)
+}
+
+// TryReclaimControl is WithReclaimControl for a caller that only reads. It
+// waits for the control lock until stopped reports true, and then returns
+// lock.ErrStopped. The caller does not need the environment lock.
+func TryReclaimControl(root string, stopped func() bool, fn func(*fsq.DeliveryRoot, zapgate.Gate) error) error {
+	return withReclaimControl(root, func(f *os.File) error {
+		return lock.LockUntil(f, stopped)
+	}, fn)
+}
+
+func withReclaimControl(root string, take func(*os.File) error, fn func(*fsq.DeliveryRoot, zapgate.Gate) error) error {
 	marker, g0, err := zapgate.ReadReclaimGate(root)
 	if err != nil {
 		return err
@@ -40,7 +53,7 @@ func WithReclaimControl(root string, fn func(*fsq.DeliveryRoot, zapgate.Gate) er
 		return ErrJournal
 	}
 	defer func() { _ = f.Close() }()
-	if err := lock.Lock(f); err != nil {
+	if err := take(f); err != nil {
 		return err
 	}
 	after, err := c.Lstat(zapgate.ControlLockName)
