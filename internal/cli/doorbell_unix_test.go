@@ -126,6 +126,7 @@ func TestManagedSeatProcessGone(t *testing.T) {
 		currentCoopExec    bool
 		unverifiedCoopExec bool
 		otherCoopExecRoot  bool
+		symlinkCoopExec    bool
 		want               bool
 		wantState          string
 		wantNil            bool
@@ -153,6 +154,28 @@ func TestManagedSeatProcessGone(t *testing.T) {
 		{name: "exited ticket process with live current coop exec under another root", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
 		}, currentCoopExec: true, otherCoopExecRoot: true, want: true},
+		// PR #2934 review: coop exec --root <symlink>, checked through the real path, is live.
+		{name: "exited ticket process with live coop exec through a symlinked root", mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
+		}, symlinkCoopExec: true, wantState: doorbellNoWake, want: false},
+		{name: "unverified coop exec does not hide a live one through a symlinked root", mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
+		}, currentCoopExec: true, unverifiedCoopExec: true, symlinkCoopExec: true, wantState: doorbellNoWake, want: false},
+		{name: "unreadable coop exec record through a symlinked root", mutate: func(ticket *launch.ExecutionTicket) {
+			ticket.TmuxPane.Exec = deadSeatHolderForTest(t)
+		}, symlinkCoopExec: true, afterWrite: func(t *testing.T, root *fsq.DeliveryRoot, ticket launch.ExecutionTicket) {
+			dir := filepath.Join(os.Getenv("HOME"), ".amq", "exec-records", "records")
+			names, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(names) != 1 {
+				t.Fatalf("exec records = %d, want one", len(names))
+			}
+			if err := os.WriteFile(filepath.Join(dir, names[0].Name()), []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, wantState: doorbellUnknown, forbidReasonPath: true},
 		{name: "terminal spawn failed without a process", mutate: func(ticket *launch.ExecutionTicket) {
 			ticket.State = launch.ExecutionSpawnAttempted
 			ticket.Reason = "spawn_failed"
@@ -265,11 +288,26 @@ func TestManagedSeatProcessGone(t *testing.T) {
 			if tc.mutate != nil {
 				tc.mutate(&ticket)
 			}
-			if tc.currentCoopExec {
+			publishCoopExec := func(holder launch.HolderIdentity, root, rootID string) {
+				t.Helper()
 				startUnix, err := launch.ProcessStartUnix(self)
 				if err != nil {
 					t.Fatal(err)
 				}
+				baseRoot := filepath.Dir(root)
+				baseRootID, err := fsq.StableTreeIdentity(baseRoot)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
+					Harness: ticket.Provider, Holder: holder, StartUnix: startUnix,
+					Root: root, BaseRoot: baseRoot, Session: "collab", Me: ticket.Handle,
+					RootID: rootID, BaseRootID: baseRootID,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.currentCoopExec {
 				markerHolder := self
 				if tc.unverifiedCoopExec {
 					markerHolder.BootID = "incomparable-boot-id"
@@ -281,23 +319,24 @@ func TestManagedSeatProcessGone(t *testing.T) {
 					if err := fsq.EnsureRootDirs(markerRoot); err != nil {
 						t.Fatal(err)
 					}
+					var err error
 					markerRootID, err = fsq.StableTreeIdentity(markerRoot)
 					if err != nil {
 						t.Fatal(err)
 					}
 				}
-				baseRoot := filepath.Dir(markerRoot)
-				baseRootID, err := fsq.StableTreeIdentity(baseRoot)
+				publishCoopExec(markerHolder, markerRoot, markerRootID)
+			}
+			if tc.symlinkCoopExec {
+				alias := filepath.Join(t.TempDir(), "alias")
+				if err := os.Symlink(ticket.SessionRoot, alias); err != nil {
+					t.Fatal(err)
+				}
+				aliasID, err := fsq.StableTreeIdentity(alias)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := harnessidentity.ExecPublish(harnessidentity.ExecRecord{
-					Harness: ticket.Provider, Holder: markerHolder, StartUnix: startUnix,
-					Root: markerRoot, BaseRoot: baseRoot, Session: "collab", Me: ticket.Handle,
-					RootID: markerRootID, BaseRootID: baseRootID,
-				}); err != nil {
-					t.Fatal(err)
-				}
+				publishCoopExec(self, alias, aliasID)
 			}
 			writeDoorbellTicket(t, pinned, ticket)
 			if tc.afterWrite != nil {

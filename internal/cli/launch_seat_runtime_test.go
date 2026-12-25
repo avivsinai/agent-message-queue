@@ -12,8 +12,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
-// A runtime check must find a live coop-exec record written through the
-// caller's symlinked session root when the ticket stores the canonical root.
+// A runtime check must find a live coop-exec record written through a
+// symlinked session root when the seat is read through the real root.
 func TestCheckSeatRuntimeSymlinkedSessionRoot(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	canonicalBase := t.TempDir()
@@ -63,7 +63,7 @@ func TestCheckSeatRuntimeSymlinkedSessionRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wake, err := checkSeatRuntime(ticket, launch.SeatLiveNeighbor, false, root)
+	wake, err := checkSeatRuntime(ticket, launch.SeatLiveNeighbor, false, canonicalRoot)
 	if err != nil || wake != "disabled" {
 		t.Fatalf("checkSeatRuntime = %q, %v; want disabled wake", wake, err)
 	}

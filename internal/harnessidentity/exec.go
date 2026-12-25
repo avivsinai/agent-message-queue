@@ -170,6 +170,45 @@ func ExecListCurrentFor(roots []ExecCurrentRoot) ([]ExecEntry, error) {
 	if err != nil || dir == "" {
 		return nil, err
 	}
+	var markers []string
+	for _, root := range roots {
+		for _, handle := range root.Handles {
+			markers = append(markers, currentMarkerKey(root.Root, root.RootID, handle), legacyCurrentMarkerKey(root.RootID, handle))
+		}
+	}
+	return execListCurrent(dir, markers, func(record ExecRecord) bool { return execMatchesCurrentRoot(record, roots) })
+}
+
+// ExecListCurrentSameTree reads every current marker and returns the current
+// records of handle whose root has the directory identity rootID under any
+// spelling. An unreadable marker or record is an error, as in
+// ExecListCurrentFor, because it can belong to handle.
+func ExecListCurrentSameTree(rootID, handle string) ([]ExecEntry, error) {
+	dir, err := openStoreDir(execLayout, false)
+	if err != nil || dir == "" {
+		return nil, err
+	}
+	names, err := os.ReadDir(filepath.Join(dir, "current"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, &ExecReadError{Kind: "marker", err: err}
+	}
+	markers := make([]string, 0, len(names))
+	for _, name := range names {
+		if key, ok := strings.CutSuffix(name.Name(), ".json"); ok {
+			markers = append(markers, key)
+		}
+	}
+	return execListCurrent(dir, markers, func(record ExecRecord) bool {
+		return record.Me == handle && fsq.SamePersistedTreeIdentity(record.RootID, rootID)
+	})
+}
+
+// execListCurrent reads the named current markers, then the records they
+// name that match, and keeps each record its own current marker still names.
+func execListCurrent(dir string, markers []string, match func(ExecRecord) bool) ([]ExecEntry, error) {
 	candidates := make(map[string]bool)
 	var readErr error
 	rememberError := func(kind string, err error) {
@@ -191,11 +230,8 @@ func ExecListCurrentFor(roots []ExecCurrentRoot) ([]ExecEntry, error) {
 		}
 		candidates[cur.Process] = true
 	}
-	for _, root := range roots {
-		for _, handle := range root.Handles {
-			readMarker(filepath.Join(dir, "current", currentMarkerKey(root.Root, root.RootID, handle)+".json"))
-			readMarker(filepath.Join(dir, "current", legacyCurrentMarkerKey(root.RootID, handle)+".json"))
-		}
+	for _, marker := range markers {
+		readMarker(filepath.Join(dir, "current", marker+".json"))
 	}
 	keys := make([]string, 0, len(candidates))
 	for key := range candidates {
@@ -211,7 +247,7 @@ func ExecListCurrentFor(roots []ExecCurrentRoot) ([]ExecEntry, error) {
 			}
 			continue
 		}
-		if !execMatchesCurrentRoot(entry.Record, roots) {
+		if !match(entry.Record) {
 			continue
 		}
 		var cur execCurrentRecord

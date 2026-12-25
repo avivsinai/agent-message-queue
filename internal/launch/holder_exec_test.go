@@ -64,8 +64,8 @@ func TestInspectManagedSeatExecHolderKeepsUnverifiedCoopProcessUnknown(t *testin
 	}
 }
 
-// A phone-link lookup must find a live coop-exec record written through the
-// symlinked AM_ROOT spelling when the ticket stores the canonical root.
+// A phone-link lookup must find a live coop-exec record written through a
+// symlinked AM_ROOT spelling when the seat is read through the real root.
 func TestLiveSeatHolderSymlinkedSessionRoot(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	canonicalBase := t.TempDir()
@@ -86,11 +86,11 @@ func TestLiveSeatHolderSymlinkedSessionRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := fsq.SnapshotDeliveryRoot(root)
+	id, err := fsq.SnapshotDeliveryRoot(canonicalRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dr, err := fsq.OpenDeliveryRoot(root, id)
+	dr, err := fsq.OpenDeliveryRoot(canonicalRoot, id)
 	if err != nil {
 		t.Fatal(err)
 	}

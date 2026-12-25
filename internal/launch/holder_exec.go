@@ -84,8 +84,9 @@ func defaultTmuxExecHolder(ticket ExecutionTicket, deliveryRootBase string) (Hol
 	return InspectCurrentCoopExecHolder(ticket, deliveryRootBase)
 }
 
-// InspectCurrentCoopExecHolder inspects the current coop-exec marker for the
-// ticket's handle and session root. It does not consult ticket-held processes.
+// InspectCurrentCoopExecHolder inspects the current coop-exec records of the
+// ticket's handle in its session root, under any spelling of that root. It
+// does not consult ticket-held processes.
 func InspectCurrentCoopExecHolder(ticket ExecutionTicket, deliveryRootBase string) (HolderIdentity, ManagedExecObservation) {
 	rootID := ticket.SessionIdentity
 	if rootID == "" {
@@ -100,17 +101,39 @@ func InspectCurrentCoopExecHolder(ticket ExecutionTicket, deliveryRootBase strin
 	if err != nil {
 		return HolderIdentity{}, ManagedExecObservation{Reason: "current coop-exec records are unreadable"}
 	}
+	if holder, observation := inspectCurrentExecEntries(entries); observation.State == ManagedExecLive {
+		return holder, observation
+	}
+	// A seat started through another spelling of its root, such as a
+	// symlink, has its current marker under that spelling. The same handle
+	// and directory identity is the same seat under any spelling.
+	entries, err = harnessidentity.ExecListCurrentSameTree(rootID, ticket.Handle)
+	if err != nil {
+		return HolderIdentity{}, ManagedExecObservation{Reason: "current coop-exec records are unreadable"}
+	}
+	if holder, observation := inspectCurrentExecEntries(entries); observation.State != ManagedExecNotRunning {
+		return holder, observation
+	}
+	return HolderIdentity{}, ManagedExecObservation{State: ManagedExecNotRunning, Reason: fmt.Sprintf("seat %s has no verified live exec identity", ticket.Handle)}
+}
+
+// inspectCurrentExecEntries returns the first live current holder. Without
+// one, it returns the first live but unverified holder as unknown, so such a
+// record never hides a live one. Not running means every record names an
+// ended process.
+func inspectCurrentExecEntries(entries []harnessidentity.ExecEntry) (HolderIdentity, ManagedExecObservation) {
+	holder, observation := HolderIdentity{}, ManagedExecObservation{State: ManagedExecNotRunning}
 	for _, entry := range entries {
 		if !entry.Current {
 			continue
 		}
-		rec := entry.Record
-		observation := inspectManagedExecHolder(rec.Holder)
-		if observation.State == ManagedExecNotRunning {
-			continue
+		current := inspectManagedExecHolder(entry.Record.Holder)
+		switch {
+		case current.State == ManagedExecLive:
+			return entry.Record.Holder, current
+		case current.State == ManagedExecUnknown && observation.State == ManagedExecNotRunning:
+			holder, observation = entry.Record.Holder, current
 		}
-		// A matching live but unverified process is unknown, not gone.
-		return rec.Holder, observation
 	}
-	return HolderIdentity{}, ManagedExecObservation{State: ManagedExecNotRunning, Reason: fmt.Sprintf("seat %s has no verified live exec identity", ticket.Handle)}
+	return holder, observation
 }
