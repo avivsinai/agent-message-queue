@@ -495,9 +495,10 @@ A request in the state `uncertain` can be released only while its Claude Code
 session is attached: `amq-remote requests release REF --yes`. For another
 harness, or when that session is gone, the project cannot move.
 
-An answer that AMQ Remote sent by mail to an agent has a `:` in its file name,
-and the move refuses that name. Clear it with `amq-remote` stopped. The refusal
-gives the queue and the mailbox: for `agents/HANDLE/...` the queue is `$root`,
+An answer that AMQ Remote 0.296.0 or older sent by mail to an agent has a `:` in
+its file name, and the move refuses that name. Newer versions use names that
+move, and the names of old mail do not change. Clear the old mail with
+`amq-remote` stopped. The refusal gives the queue and the mailbox: for `agents/HANDLE/...` the queue is `$root`,
 and for `SESSION/agents/HANDLE/...` it is `$root/SESSION`.
 
 ```sh
@@ -531,8 +532,8 @@ amq cleanup --root "$queue" --history-older-than DURATION --yes
 DURATION must be shorter than the time since you read the last answer, because
 reading writes a receipt with the same name. For example, wait two minutes and
 use `1m`. Then repeat the plan, and do the steps again for each queue and
-mailbox that it names. Do not start `amq-remote` again before the move, because
-it answers the settle mail with another such name.
+mailbox that it names. Do not start AMQ Remote 0.296.0 or older again before the
+move, because it answers the settle mail with another such name.
 
 AMQ Remote uses the mailboxes `buzz`, `amq-remote` and `remote`. Name those that
 exist in the scope. No agent reads a handoff there, so use

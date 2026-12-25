@@ -135,6 +135,30 @@ func inspectRemoteState(b *fsq.DeliveryRoot, roots []zapstate.Root) (bool, error
 	return used, nil
 }
 
+// oldRemoteName refuses mail, or its receipt, whose name holds a ':'. Older
+// versions of amq-remote named their answers so. It returns nil for any other
+// path. dir is the open folder that holds rel.
+func oldRemoteName(dir *fsq.DeliveryRoot, rel string) error {
+	name := localName(rel)
+	folder, file := path.Split(name)
+	p := strings.Split(folder, "/")
+	if !strings.Contains(file, ":") || len(p) < 4 || p[0] != "agents" {
+		return nil
+	}
+	queue := " --root " + hookfile.ShellQuote(strings.TrimSuffix(dir.Base(), filepath.FromSlash("/"+path.Dir(name))))
+	step := "stop amq-remote; run amq thread open --me " + p[1] + " --owed-by remote,amq-remote --max-age 0 --json" + queue +
+		"; for each thread that it shows, run amq thread settle --me " + p[1] + " --owed-by remote,amq-remote --older-than 0 --thread THREAD with the same --root" +
+		"; wait a minute; run amq cleanup --history-older-than 1m --yes with the same --root, which deletes the read history of all mailboxes there (--dry-run in place of --yes lists it)"
+	switch strings.Join(p[2:], "/") {
+	case "inbox/new/":
+		step = "read it with amq read --me " + p[1] + " --id " + hookfile.ShellQuote(strings.TrimSuffix(file, ".md")) + queue + "; run the command again"
+	case "inbox/cur/", "receipts/":
+	default:
+		return nil
+	}
+	return &unsettledStep{rel, "an older amq-remote gave this answer a name that cannot move; " + step}
+}
+
 // Walk only pinned directories. No archive path is passed to this walker.
 func walkSlot(dir *fsq.DeliveryRoot, prefix string, visit func(string, bool) error) error {
 	items, err := dir.ReadDir(".")
@@ -152,7 +176,7 @@ func walkSlot(dir *fsq.DeliveryRoot, prefix string, visit func(string, bool) err
 			continue
 		}
 		if !zapstate.Safe(name) || name == ".git" || item.Type()&os.ModeSymlink != 0 {
-			return unsupported(rel)
+			return cmp.Or(oldRemoteName(dir, rel), unsupported(rel))
 		}
 		info, err := dir.Lstat(name)
 		if err != nil {

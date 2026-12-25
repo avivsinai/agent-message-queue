@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -1157,7 +1158,7 @@ func (c *Carrier) replyWith(root *fsq.DeliveryRoot, origin map[string]string, su
 		if snap, ok := body.(protocol.Snapshot); ok {
 			// The id must be deterministic per (request_ref,
 			// revision) AND sort chronologically against ordinary AMQ message
-			// ids (<RFC3339>_pid<N>_<rand>). A bare "publish__" prefix sorts
+			// ids (<stamp>_pid<N>_<rand>). A bare "publish__" prefix sorts
 			// AFTER every dated message and would starve drain --limit 20,
 			// so the id is: stable timestamp first (from snap.ObservedAt, not
 			// time.Now — ObservedAt is identical on every retry of that
@@ -1168,10 +1169,9 @@ func (c *Carrier) replyWith(root *fsq.DeliveryRoot, origin map[string]string, su
 			if perr != nil {
 				observed = now
 			}
-			stamp := observed.UTC().Format("2006-01-02T15:04:05.000Z")
 			refDigest := requests.Digest([]byte(snap.RequestRef))
 			refDigest = strings.TrimPrefix(refDigest, "sha256:")[:8]
-			id = fmt.Sprintf("%s_publish_rev%d_%s", stamp, snap.Revision, refDigest)
+			id = replyID(observed, fmt.Sprintf("publish_rev%d_%s", snap.Revision, refDigest))
 			created = protocol.FormatTime(observed)
 		} else {
 			var err error
@@ -1249,7 +1249,6 @@ func (c *Carrier) replyWithRecovery(root *fsq.DeliveryRoot, origin map[string]st
 	if perr != nil {
 		recovered = now
 	}
-	stamp := recovered.UTC().Format("2006-01-02T15:04:05.000Z")
 	// Include the revision in the recovery reply ID so different
 	// revisions of the same command produce different filenames. Without
 	// this, a recovery that publishes the running snapshot and a later
@@ -1266,7 +1265,7 @@ func (c *Carrier) replyWithRecovery(root *fsq.DeliveryRoot, origin map[string]st
 	}
 	contentHash := sha256.Sum256(bodyBytes)
 	revSuffix := hex.EncodeToString(contentHash[:])[:12]
-	id := fmt.Sprintf("%s_reply_%s_%s", stamp, msgDigest, revSuffix)
+	id := replyID(recovered, fmt.Sprintf("reply_%s_%s", msgDigest, revSuffix))
 	created := recovered.UTC().Format(time.RFC3339Nano)
 	msg := format.Message{
 		Header: format.Header{
@@ -1318,27 +1317,72 @@ func refusalCode(r *protocol.Refusal) protocol.Code {
 	return r.Code
 }
 
+// replyID names a reply after its source and not after the send: a random id
+// would make a second mail when a send is repeated after a crash. The stamp is
+// the one that starts every message id. It holds no ':', which a file name
+// cannot hold on Windows and which a project move refuses.
+func replyID(at time.Time, tail string) string {
+	return at.UTC().Format(fsq.IDStampLayout) + "_" + tail
+}
+
+// legacyReplyID is the id that versions with a ':' in the stamp gave the reply
+// that is now named id. It is empty when no file can have that name.
+func legacyReplyID(id string) string {
+	at, ok := fsq.IDTime(id)
+	if !ok || runtime.GOOS == "windows" {
+		return ""
+	}
+	_, tail, _ := strings.Cut(id, "_")
+	return at.Format("2006-01-02T15:04:05.000Z") + "_" + tail
+}
+
+// legacyDelivery returns the path of the copy of reply id that an older
+// version delivered to the mailbox, or "". A reader moves mail from new to
+// cur, so new is checked first.
+func legacyDelivery(dest *fsq.DeliveryRoot, to, id string) (string, error) {
+	legacy := legacyReplyID(id)
+	if legacy == "" {
+		return "", nil
+	}
+	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur} {
+		relPath := filepath.Join(fsq.MailboxRootRelativePath(to, leaf), legacy+".md")
+		if _, err := dest.Lstat(relPath); err == nil {
+			return relPath, nil
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+	}
+	return "", nil
+}
+
 // finalizeDelivery is the one committed-delivery tail for every reply the
 // carrier sends: publish, inline, recovery. "Visible == published": a rename
 // that succeeded but whose directory fsync is unconfirmed is repaired in
 // place, never re-delivered, because the path is the message identity and
 // re-delivery after consumption can never be idempotent. Persistent failure
-// is reported through Warn and still counts as delivered.
+// is reported through Warn and still counts as delivered. A copy that an older
+// version delivered under its own name is that same published reply.
 func (c *Carrier) finalizeDelivery(dest *fsq.DeliveryRoot, to, id string, data []byte) error {
-	_, err := instruction.DeliverToInboxes(dest, []string{to}, id+".md", data)
-	var committed *fsq.CommittedDurabilityError
-	if err == nil || !errors.As(err, &committed) {
+	relPath, err := legacyDelivery(dest, to, id)
+	if err != nil {
 		return err
 	}
-	relPath := filepath.Join(fsq.MailboxRootRelativePath(to, fsq.MailboxInboxNew), id+".md")
-	newDir := filepath.Dir(relPath)
+	if relPath == "" {
+		_, err := instruction.DeliverToInboxes(dest, []string{to}, id+".md", data)
+		var committed *fsq.CommittedDurabilityError
+		if err == nil || !errors.As(err, &committed) {
+			return err
+		}
+		relPath = filepath.Join(fsq.MailboxRootRelativePath(to, fsq.MailboxInboxNew), id+".md")
+	}
+	var syncErr error
 	for attempt := 0; attempt < 3; attempt++ {
-		if syncErr := dest.SyncDir(newDir); syncErr == nil {
+		if syncErr = dest.SyncDir(filepath.Dir(relPath)); syncErr == nil {
 			return nil
 		}
 	}
 	if c.Warn != nil {
-		c.Warn(fmt.Errorf("%s: unconfirmed fsync for %s after 3 attempts: %w", to, relPath, committed))
+		c.Warn(fmt.Errorf("%s: unconfirmed fsync for %s after 3 attempts: %w", to, relPath, syncErr))
 	}
 	return nil
 }
@@ -1473,7 +1517,7 @@ func (c *Carrier) composeReply(origin map[string]string, to, subject string, bod
 		bodyBytes = []byte(refusal.Error())
 	}
 	contentHash := sha256.Sum256(bodyBytes)
-	id := fmt.Sprintf("%s_reply_%s_%s", created.UTC().Format("2006-01-02T15:04:05.000Z"), msgDigest, hex.EncodeToString(contentHash[:])[:12])
+	id := replyID(created, fmt.Sprintf("reply_%s_%s", msgDigest, hex.EncodeToString(contentHash[:])[:12]))
 	msg := format.Message{
 		Header: format.Header{
 			Schema:  format.CurrentSchema,
