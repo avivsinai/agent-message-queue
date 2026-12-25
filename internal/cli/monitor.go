@@ -34,10 +34,10 @@ func runMonitor(args []string) error {
 	sessionFlag := fs.String("session", "", "Target session under the resolved base root")
 	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
 
-	usage := usageWithFlags(fs, "amq monitor --me <agent> [--session <name>] [options]",
+	usage := usageWithFlags(fs, "amq monitor --me <agent> [--session <name>] [options]", withAgentRule(agentRuleReceive,
 		"Combined watch+drain: waits for messages, drains them, outputs structured payload.",
 		"Use --peek to watch without moving messages to cur (no ack).",
-		"Ideal for co-op mode background watchers in Claude Code or Codex.")
+		"Use it only in a shell with no live wake, wait hook, or attended seat.")...)
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
 	} else if handled {

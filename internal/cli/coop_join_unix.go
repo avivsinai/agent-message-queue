@@ -302,7 +302,7 @@ func runCoopJoin(args []string) error {
 	fs := flag.NewFlagSet("coop join", flag.ContinueOnError)
 	me := fs.String("me", "", "Agent handle for this session (default: the one it holds; else, in Claude Code, the name the user gave the session or claude, and in Codex, codex)")
 	session := fs.String("session", "", "Session name (default: the project's declared default session)")
-	usage := usageWithFlags(fs, "amq coop join [--me <handle>] [--session <name>]",
+	usage := usageWithFlags(fs, "amq coop join [--me <handle>] [--session <name>]", withAgentRule(agentRuleStart,
 		"Bind this Claude Code session or Codex thread to an agent handle. Run it",
 		"inside the session, through its shell tool. It is for a session that amq",
 		"coop exec did not start, such as a chat of the Claude Code or Codex desktop",
@@ -344,7 +344,7 @@ func runCoopJoin(args []string) error {
 		"It prints the unread count, the command that lists requests still owed an",
 		"answer (amq thread open --owed-by <handle>), and whether a hook wakes",
 		"the session for new mail",
-		"(see amq coop install-hooks). A Codex thread has no wake yet.")
+		"(see amq coop install-hooks). A Codex thread has no wake yet.")...)
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
 	} else if handled {

@@ -28,7 +28,7 @@ func runDrain(args []string) error {
 	sessionFlag := fs.String("session", "", "Target session under the resolved base root")
 	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
 
-	usage := usageWithFlags(fs, "amq drain --me <agent> [--session <name>] [options]",
+	usage := usageWithFlags(fs, "amq drain --me <agent> [--session <name>] [options]", withAgentRule(agentRuleReceive,
 		"Drains new messages: reads, moves to cur, emits receipts.",
 		"Designed for hook/script integration. Quiet when empty.",
 		"",
@@ -43,7 +43,7 @@ func runDrain(args []string) error {
 		"in full; each passive message prints as a digest with a preview of at most",
 		"160 characters and the amq read command for the original, which stays in",
 		"inbox/cur. It ends with the counts still unread. Every claimed message,",
-		"passive or not, gets its drained receipt.")
+		"passive or not, gets its drained receipt.")...)
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
 	} else if handled {

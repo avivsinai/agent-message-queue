@@ -87,7 +87,7 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 	// Cross-project flag
 	projectFlag := fs.String("project", "", "Target peer project name (delivers to a peer project's inbox)")
 
-	usage := usageWithFlags(fs, "amq send --me <agent> --to <recipients> [--project <name>] [--session <name>] [--from-session <name>] [options]",
+	usage := usageWithFlags(fs, "amq send --me <agent> --to <recipients> [--project <name>] [--session <name>] [--from-session <name>] [options]", withAgentRule(agentRuleSend,
 		"",
 		"After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.",
 		"A status without --notify is refused before delivery (exit 2); choose wake for action now, passive for a record.",
@@ -112,7 +112,7 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 		"Cross-project examples:",
 		"  amq send --to codex --project infra-lib --body \"hello from here\"",
 		"  amq send --to codex@infra-lib:collab --body \"inline syntax\"",
-	)
+	)...)
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
 	} else if handled {
