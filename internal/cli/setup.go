@@ -82,9 +82,9 @@ type setupState struct {
 	localData     []byte
 	amqrcData     []byte
 	gitignoreData []byte
-	// rosterPreview is the queue's config.json that the preview was computed
-	// from, nil when there was none.
-	rosterPreview     []byte
+	// rosterAtStart is the queue's config.json before setup looked for
+	// harnesses and asked its questions, nil when there was none.
+	rosterAtStart     []byte
 	baseConfig        config.Config
 	baseConfigData    []byte
 	unionConfigData   []byte
@@ -370,6 +370,12 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	if err != nil {
 		return setupState{}, err
 	}
+	// An agent that registers after this read is new to setup and is kept. The
+	// read therefore comes before the harness probes and the questions.
+	rosterAtStart, _, err := readOptionalRegular(filepath.Join(root, "meta", "config.json"))
+	if err != nil {
+		return setupState{}, err
+	}
 	dispatchLead := ""
 	if amqrcExists {
 		var selected amqrc
@@ -501,17 +507,17 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	}
 
 	handles := projectRosterHandles(projectConfig)
-	baseConfig, currentBaseData, currentAgents, err := setupBaseConfig(root, projectConfig, dispatchLead)
+	baseConfig, currentAgents, err := setupBaseConfig(rosterAtStart, projectConfig, dispatchLead)
 	if err != nil {
 		return setupState{}, err
 	}
-	baseConfigData, err := marshalSetupBaseConfig(baseConfig, currentBaseData)
+	baseConfigData, err := marshalSetupBaseConfig(baseConfig, rosterAtStart)
 	if err != nil {
 		return setupState{}, err
 	}
 	unionConfig := baseConfig
 	unionConfig.Agents = sortedUnion(currentAgents, handles)
-	unionConfigData, err := marshalSetupCompatibleConfig(unionConfig, currentBaseData)
+	unionConfigData, err := marshalSetupCompatibleConfig(unionConfig, rosterAtStart)
 	if err != nil {
 		return setupState{}, err
 	}
@@ -529,7 +535,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		projectRoot: options.projectRoot, queueRoot: root, projectConfig: projectConfig, roles: roles,
 		localConfig: localConfig, projectData: projectData, localData: localData,
 		amqrcData: amqrcData, gitignoreData: gitignoreData,
-		rosterPreview: currentBaseData, baseConfig: baseConfig,
+		rosterAtStart: rosterAtStart, baseConfig: baseConfig,
 		baseConfigData: baseConfigData, unionConfigData: unionConfigData,
 		needsProvision: needsProvision, sessionRootDirect: sessionRootDirect, available: availableLaunchers, explanations: explanations, noGitignore: options.noGitignore,
 	}
@@ -538,7 +544,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		provisionPath = filepath.Join(root, defaultSession)
 	}
 	state.addChange(needsProvision, provisionPath, "ensure queue and roster mailboxes")
-	state.addChange(!bytes.Equal(currentBaseData, unionConfigData), filepath.Join(root, "meta", "config.json"), "update compatible roster")
+	state.addChange(!bytes.Equal(rosterAtStart, unionConfigData), filepath.Join(root, "meta", "config.json"), "update compatible roster")
 	state.addChange(fileDiffers(setupConfigPath, projectData), setupConfigPath, "write project declaration")
 	state.addChange(!bytes.Equal(unionConfigData, baseConfigData), filepath.Join(root, "meta", "config.json"), "finalize roster")
 	state.addChange(fileDiffers(setupLocalConfigPath, localData), setupLocalConfigPath, "write local preferences")
@@ -1207,35 +1213,30 @@ func readOptionalRegular(path string) ([]byte, bool, error) {
 	return data, true, nil
 }
 
-func setupBaseConfig(root string, project launch.ProjectConfig, dispatchLead string) (config.Config, []byte, []string, error) {
-	path := filepath.Join(root, "meta", "config.json")
-	data, exists, err := readOptionalRegular(path)
-	if err != nil {
-		return config.Config{}, nil, nil, err
-	}
+func setupBaseConfig(data []byte, project launch.ProjectConfig, dispatchLead string) (config.Config, []string, error) {
 	peers, err := setupSendPeers(project, dispatchLead)
 	if err != nil {
-		return config.Config{}, nil, nil, err
+		return config.Config{}, nil, err
 	}
 	cfg := config.Config{Version: format.CurrentVersion, CreatedUTC: time.Now().UTC().Format(time.RFC3339), Agents: projectRosterHandles(project), SendPeers: peers}
 	var current []string
-	if exists {
+	if data != nil {
 		var existing struct {
 			CreatedUTC string   `json:"created_utc"`
 			Agents     []string `json:"agents"`
 		}
 		if err := json.Unmarshal(data, &existing); err != nil {
-			return config.Config{}, nil, nil, fmt.Errorf("parse existing config: %w", err)
+			return config.Config{}, nil, fmt.Errorf("parse existing config: %w", err)
 		}
 		for _, agent := range existing.Agents {
 			if err := fsq.ValidateHandle(agent); err != nil {
-				return config.Config{}, nil, nil, fmt.Errorf("invalid agent in existing config: %w", err)
+				return config.Config{}, nil, fmt.Errorf("invalid agent in existing config: %w", err)
 			}
 		}
 		cfg.CreatedUTC = existing.CreatedUTC
 		current = append([]string(nil), existing.Agents...)
 	}
-	return cfg, data, current, nil
+	return cfg, current, nil
 }
 
 func setupSendPeers(project launch.ProjectConfig, dispatchLead string) (config.SendPeers, error) {
@@ -1474,7 +1475,7 @@ func commitSetup(state setupState) ([]string, error) {
 		return nil
 	}
 	if setupRosterStepsPending(state) {
-		if state.rosterPreview == nil {
+		if state.rosterAtStart == nil {
 			// A first setup makes the queue root that holds the config lock.
 			if err := fsq.EnsureRootDirs(state.queueRoot); err != nil {
 				return written, fmt.Errorf("failed to create root directories: %w", err)
@@ -1574,7 +1575,9 @@ func provisionSetupMailboxes(state setupState) error {
 }
 
 // setupRosterStepsPending reports whether setup still has a mailbox, roster,
-// or declaration to write. A setup that already matches takes no lock.
+// or declaration to write. Without one, setup takes no config lock. A declared
+// order that is not the sorted order always has one: the compatible roster is
+// sorted and the final roster is not.
 func setupRosterStepsPending(state setupState) bool {
 	return state.needsProvision ||
 		!bytes.Equal(state.unionConfigData, state.baseConfigData) ||
@@ -1584,15 +1587,23 @@ func setupRosterStepsPending(state setupState) bool {
 
 // setupRosterAtCommit returns the compatible and the final config.json for the
 // roster that is on disk now, which the caller read under the config lock. An
-// agent that registered after the preview is kept in both. A change that the
+// agent that registered after setup started is kept in both. A change that the
 // confirmed preview contradicts is refused.
 func setupRosterAtCommit(state setupState, current []byte, exists bool) (union, final []byte, err error) {
-	if exists == (state.rosterPreview != nil) && bytes.Equal(current, state.rosterPreview) {
+	if exists == (state.rosterAtStart != nil) && bytes.Equal(current, state.rosterAtStart) {
 		return state.unionConfigData, state.baseConfigData, nil
 	}
+	declared := projectRosterHandles(state.projectConfig)
+	var added []string
 	refuse := func(reason string) error {
-		return ActionRequiredError("%s changed after the preview: %s; nothing was written, run amq setup again",
+		message := fmt.Sprintf("%s changed while setup ran: %s; nothing was written, run amq setup again",
 			filepath.Join(state.queueRoot, "meta", "config.json"), reason)
+		if len(added) > 0 {
+			// The next setup finds these agents at its start and drops them.
+			message += fmt.Sprintf("; first declare each agent that registered in the meantime, for example with --external, or that run removes it from the list: %s",
+				strings.Join(added, ", "))
+		}
+		return ActionRequiredError("%s", message)
 	}
 	if !exists {
 		return nil, nil, refuse("the file was removed")
@@ -1603,17 +1614,25 @@ func setupRosterAtCommit(state setupState, current []byte, exists bool) (union, 
 		Agents     []string `json:"agents"`
 		SendPeers  any      `json:"send_peers"`
 	}
-	// Without a file at the preview, a new roster that holds only agents is the
+	// Without a file at the start, a new roster that holds only agents is the
 	// one that a registration creates.
 	before, now := roster{Version: float64(state.baseConfig.Version)}, roster{}
-	if state.rosterPreview != nil {
+	if state.rosterAtStart != nil {
 		before.Version = nil
-		if err := json.Unmarshal(state.rosterPreview, &before); err != nil {
+		if err := json.Unmarshal(state.rosterAtStart, &before); err != nil {
 			return nil, nil, err
 		}
 	}
 	if err := json.Unmarshal(current, &now); err != nil {
 		return nil, nil, refuse("the file is not valid JSON")
+	}
+	for _, handle := range now.Agents {
+		if err := fsq.ValidateHandle(handle); err != nil {
+			return nil, nil, refuse(fmt.Sprintf("invalid agent: %v", err))
+		}
+		if !slices.Contains(before.Agents, handle) && !slices.Contains(declared, handle) && !slices.Contains(added, handle) {
+			added = append(added, handle)
+		}
 	}
 	if !reflect.DeepEqual(before.Version, now.Version) {
 		return nil, nil, refuse("version is different")
@@ -1621,7 +1640,6 @@ func setupRosterAtCommit(state setupState, current []byte, exists bool) (union, 
 	if !reflect.DeepEqual(before.SendPeers, now.SendPeers) {
 		return nil, nil, refuse("the send_peers rules are different")
 	}
-	declared := projectRosterHandles(state.projectConfig)
 	for _, handle := range before.Agents {
 		if slices.Contains(declared, handle) && !slices.Contains(now.Agents, handle) {
 			return nil, nil, refuse(fmt.Sprintf("agent %s was removed", handle))
@@ -1629,15 +1647,7 @@ func setupRosterAtCommit(state setupState, current []byte, exists bool) (union, 
 	}
 	cfg := state.baseConfig
 	cfg.CreatedUTC = now.CreatedUTC
-	cfg.Agents = slices.Clone(declared)
-	for _, handle := range now.Agents {
-		if err := fsq.ValidateHandle(handle); err != nil {
-			return nil, nil, refuse(fmt.Sprintf("invalid agent: %v", err))
-		}
-		if !slices.Contains(before.Agents, handle) && !slices.Contains(cfg.Agents, handle) {
-			cfg.Agents = append(cfg.Agents, handle)
-		}
-	}
+	cfg.Agents = append(slices.Clone(declared), added...)
 	if final, err = marshalSetupBaseConfig(cfg, current); err != nil {
 		return nil, nil, err
 	}
