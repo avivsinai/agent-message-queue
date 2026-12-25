@@ -612,7 +612,7 @@ test("an extension's own dialog takes the owner's Buzz answer", async () => {
 		assert.equal(request.prompt_id, undefined);
 		assert.match(unlinkedMarker.prompt_id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 		assert.notEqual(unlinkedMarker.prompt_id, request.prompt_id);
-		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
+		await h.emit("ui_prompt_end", { reason: "ui_prompt", kind: "select", title: "Choose theme" });
 		fs.writeFileSync(path.join(store.dialogs, "answers", file), JSON.stringify({ id: request.id, option: 2, by: "buzz", at: new Date().toISOString() }), { flag: "wx" });
 		assert.deepEqual(await answer, { by: "buzz", index: 1 });
 		const resolved = JSON.parse(fs.readFileSync(path.join(store.dialogs, "resolved", file), "utf8"));
@@ -639,11 +639,11 @@ test("an extension's own dialog takes the owner's Buzz answer", async () => {
 		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "select", title: "Choose theme" });
 		const unrelatedMarker = JSON.parse(fs.readFileSync(path.join(h.root, "agents", "pi-seat", ".wake.dialog"), "utf8"));
 		assert.notEqual(unrelatedMarker.prompt_id, sharedPromptId);
-		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
+		await h.emit("ui_prompt_end", { reason: "ui_prompt", kind: "select", title: "Choose theme" });
 		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "select", title: "Deploy?", prompt_id: sharedPromptId });
 		const linkedMarker = JSON.parse(fs.readFileSync(path.join(h.root, "agents", "pi-seat", ".wake.dialog"), "utf8"));
 		assert.equal(linkedMarker.prompt_id, sharedPromptId);
-		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
+		await h.emit("ui_prompt_end", { reason: "ui_prompt", kind: "select", title: "Deploy?" });
 		linkedAbort.abort();
 		assert.equal(await linked, undefined);
 	} finally {
@@ -671,33 +671,66 @@ test("an extension's own dialog answered in the terminal closes as terminal", as
 	await h.done();
 });
 
-// #1199 review: pi awaits each extension's handler separately, so the end
-// of prompt A can reach this extension after prompt B started; it must not
-// remove B's marker.
-test("a late end of one prompt keeps the next prompt's hold", async () => {
-	const h = harness();
-	await h.start();
-	const marker = path.join(h.dir, "..", "..", ".wake.dialog");
-	await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "confirm" });
-	await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "select" });
-	await h.emit("ui_prompt_end", { reason: "ui_prompt", kind: "confirm" });
-	assert.equal(fs.existsSync(marker), true);
-	await h.emit("ui_prompt_end", { reason: "ui_prompt", kind: "select" });
-	assert.equal(fs.existsSync(marker), false);
-	await h.done();
-});
-
-// #1199 review: pi 1.3.0 can deliver a prompt's end to this extension
-// before its start; the late start must not leave a hold nothing clears.
-test("an end delivered before its start leaves no hold", async () => {
-	const h = harness();
-	await h.start();
-	const marker = path.join(h.dir, "..", "..", ".wake.dialog");
-	await h.emit("ui_prompt_end", { reason: "ui_prompt", kind: "confirm" });
-	await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "confirm" });
-	assert.equal(fs.existsSync(marker), false);
-	await h.done();
-});
+// Each step names a chat, what pi reports for it, and after the colon every
+// question that is still on pi's screen, the newest last. The marker must hold
+// the newest one, and each open question has its own remote dialog. B is the
+// next chat; it runs another instance of the module, as after /reload. The
+// orders come from #1199 (one chat) and from the reviews and live runs of
+// agent-message-queue-clc3 and -wvaw (two chats). pi awaits every extension's
+// handlers, so it can report a start or an end late, also after the chat closed,
+// and an extension that kept ctx.ui can ask after its chat closed.
+const promptOrders: Record<string, string[]> = {
+	"one prompt ends after the next one started": ["A starts:", "A asks confirm: confirm", "A asks select: confirm select", "A answers confirm: select", "A answers select:"],
+	"an end comes before its start": ["A starts:", "A answers confirm:", "A asks confirm:", "A asks confirm: confirm", "A answers confirm:"],
+	"an end comes before its start while another prompt is open": ["A starts:", "A asks select: select", "A answers confirm: select", "A asks confirm: select", "A answers select:"],
+	"an end comes before its start and the chat closes between them": ["A starts:", "A answers confirm:", "A closes:", "A asks confirm:", "B starts:"],
+	"a closed chat's prompt starts and ends while the next chat asks for trust": ["A starts:", "A closes:", "B trust: trust", "A asks confirm: trust confirm", "A answers confirm: trust", "B starts:"],
+	"a closed chat's prompt ends while the next chat asks for trust": ["A starts:", "A asks confirm: confirm", "A closes: confirm", "B trust: trust", "A answers confirm: trust", "B starts:"],
+	"a closed chat asks while the next one starts, and again later": ["A starts:", "A closes:", "A asks confirm: confirm", "B starts: confirm", "A answers confirm:", "A asks input: input", "A answers input:"],
+	"the next chat's prompt ends before the closed chat's": ["A starts:", "A closes:", "B starts:", "A asks confirm: confirm", "B asks select: confirm select", "B answers select: confirm", "A answers confirm:"],
+	"pi takes a prompt off the screen with its chat": ["A starts:", "A asks confirm: confirm", "A closes: confirm", "B starts:", "B asks confirm: confirm", "A answers confirm: confirm", "B answers confirm:"],
+	"pi quits with a prompt open": ["A starts:", "A asks confirm: confirm", "A quits:"],
+};
+for (const [order, steps] of Object.entries(promptOrders)) {
+	test(`the doorbell is held for exactly the questions on the screen: ${order}`, async () => {
+		const a = harness();
+		const store = remoteStore(a.root);
+		const chats = { A: a, B: harness(undefined, a.root, await freshBridge()) };
+		const names = (sub: string) => {
+			const dir = path.join(store.dialogs, sub);
+			return fs.existsSync(dir) ? fs.readdirSync(dir).filter((name) => name.endsWith(".json")) : [];
+		};
+		const read = (file: string) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : null);
+		let closed: ReturnType<typeof closeChat> | undefined;
+		fs.mkdirSync(a.dir, { recursive: true });
+		try {
+			for (const step of steps) {
+				const [doing, open] = step.split(":").map((part) => part.trim());
+				const [who, verb, kind] = doing.split(" ");
+				const chat = chats[who as "A" | "B"];
+				if (verb === "starts") await chat.start();
+				else if (verb === "trust") await chat.emit("project_trust", { cwd: "/work" });
+				else if (verb === "asks") await chat.emit("ui_prompt_start", { reason: "ui_prompt", kind, title: `${kind}?` });
+				else if (verb === "answers") await chat.emit("ui_prompt_end", { reason: "ui_prompt", kind, title: `${kind}?` });
+				else await chat.emit("session_shutdown", { reason: verb === "quits" ? "quit" : "new" });
+				const questions = open ? open.split(" ") : [];
+				const marker = read(path.join(a.root, "agents", "pi-seat", ".wake.dialog"));
+				assert.equal(marker?.event === "project_trust" ? "trust" : marker?.kind, questions.at(-1), `marker after "${doing}"`);
+				const resolved = names("resolved");
+				const remote = names("requests").filter((name) => !resolved.includes(name)).map((name) => read(path.join(store.dialogs, "requests", name)).text);
+				assert.deepEqual(remote.sort(), questions.map((q) => (q === "trust" ? "Trust project folder? (select)" : `${q}? (${q})`)).sort(), `remote dialogs after "${doing}"`);
+				const live = read(path.join(a.dir, "bridge.liveness"));
+				if (live?.live) assert.deepEqual([live.open_prompts, marker?.session_generation ?? live.session_generation], [questions.length, live.session_generation]);
+				if (verb === "closes") closed = closeChat(chat.ctx);
+			}
+		} finally {
+			closed?.reopen();
+			await chats.B.done();
+			store.done();
+			await a.done();
+		}
+	});
+}
 
 // Bead agent-message-queue-vd4.6: pi's own "Trust project folder?" prompt
 // opens before the session starts; the marker holds the doorbell until the
@@ -1282,24 +1315,6 @@ test("a bridge whose chat closes without a session_shutdown gives the mailbox ba
 	}
 });
 
-// Review of the late callbacks: pi can report the end of a prompt after its chat
-// ended. The late end removed the hold of the next chat's trust prompt.
-test("a prompt end reported after its chat ended keeps the next chat's hold", async () => {
-	const h = harness();
-	const marker = path.join(h.dir, "..", "..", ".wake.dialog");
-	await h.start();
-	try {
-		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "confirm" });
-		await h.emit("session_shutdown", { reason: "new" });
-		const next = JSON.stringify({ schema: 1, event: "project_trust", harness: "pi", kind: "select" });
-		fs.writeFileSync(marker, next);
-		await h.emit("ui_prompt_end", { reason: "ui_prompt", kind: "confirm" });
-		assert.equal(fs.readFileSync(marker, "utf8"), next);
-	} finally {
-		await h.done();
-	}
-});
-
 // Review of the late callbacks: the start token was read after a conditional
 // shutdown had stopped the bridge, and the record said live again.
 test("a start token read after a conditional shutdown leaves the mailbox offline", async () => {
@@ -1449,8 +1464,8 @@ test("a prompt opened while serving closes its marker after the pi is displaced"
 		const before = fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8");
 		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "confirm", title: "Another prompt" });
 		assert.equal(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"), before);
-		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
-		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
+		await h.emit("ui_prompt_end", { reason: "ui_prompt", kind: "confirm", title: "Run it?" });
+		await h.emit("ui_prompt_end", { reason: "ui_prompt", kind: "confirm", title: "Another prompt" });
 		assert.equal(fs.existsSync(marker), false);
 		assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8")).session_generation, "other-generation");
 	} finally {
@@ -1486,7 +1501,7 @@ test("a displaced pi's prompt end leaves the serving pi's marker that replaced i
 		await h.waitFor(() => h.notices.length === 1);
 		const owners = `${JSON.stringify({ schema: 1, event: "ui_prompt", harness: "pi", kind: "select", opened_at: "2000-01-01T00:00:00Z" })}\n`;
 		fs.writeFileSync(marker, owners);
-		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
+		await h.emit("ui_prompt_end", { reason: "ui_prompt", kind: "confirm", title: "Run it?" });
 		assert.equal(fs.readFileSync(marker, "utf8"), owners);
 	} finally {
 		await h.done();
@@ -2623,7 +2638,7 @@ test("one-way gate accepts only the owner-verified Buzz answer", async () => {
 		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "select", title: "Theme" });
 		const uiMarker = JSON.parse(fs.readFileSync(wakeMarker, "utf8"));
 		assert.notEqual(uiMarker.prompt_id, request.prompt_id);
-		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
+		await h.emit("ui_prompt_end", { reason: "ui_prompt", kind: "select", title: "Theme" });
 		assert.equal(fs.existsSync(wakeMarker), false);
 		assert.equal(fs.existsSync(gateFile), true);
 		assert.deepEqual(h.gate.calls[0].args, ["--no-update-check", "gate", "check", "--json", "--root", h.root, "--owner-channel", "buzz"]);
@@ -2676,7 +2691,7 @@ test("one-way gate accepts only the owner-verified Buzz answer", async () => {
 		assert.deepEqual(await abortPending, { block: true, reason: "The owner did not approve this one-way action." });
 		assert.equal(fs.existsSync(abortGateFile), false);
 		assert.equal(fs.readFileSync(wakeMarker, "utf8"), beforeMarker);
-		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
+		await h.emit("ui_prompt_end", { reason: "ui_prompt", kind: "select", title: "Keep me" });
 		h.ctx.signal = undefined;
 	} finally {
 		store.done();

@@ -1108,8 +1108,10 @@ project resources, and extensions open prompts (`confirm`, `select`,
 `project_trust` event until the session starts, and `event` `ui_prompt`
 while pi waits on an extension prompt. The wake holds the doorbell with the
 same hold rules as above; a pi marker older than 10 minutes reads as
-closed. A session start or shutdown also removes
-the marker. The extension is the only writer of a pi agent's marker and
+closed. The marker names the newest open question and
+stays until the last one ends, also over a change of the chat; a question
+that pi closes together with its chat, and every question when pi quits,
+counts as ended. The extension is the only writer of a pi agent's marker and
 removes only a marker it wrote. The guard runs only when the AMQ pi
 extension is loaded; without it pi gets the plain doorbell. The marker
 carries its process, session generation and prompt ID. Fresh bridge liveness

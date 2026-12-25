@@ -75,10 +75,14 @@ it first. A stalled owner keeps the mailbox until then. A record that an
 earlier image of the same process wrote has no owner left: it is taken at the
 next heartbeat, without a notice (see [Restart in place](#restart-in-place)).
 Only the owner writes liveness, including `live: false` on shutdown. Only the
-owner opens the wake dialog marker or a Buzz dialog for the mailbox. A pi always closes a marker
-or dialog it opened itself, at prompt end and at every session boundary,
-even after it stopped serving, so it never holds the owner's doorbell; only
-the owner closes a marker it did not open.
+owner opens the wake dialog marker or a Buzz dialog for the mailbox. The
+marker and the dialogs follow the questions that are open on pi's screen, not
+the chat: a question that an extension asks after its chat ended holds the
+doorbell of the next chat until it is answered. A pi closes a marker or dialog
+it opened itself when the question ends, when pi takes the question off the
+screen with its chat, and when pi quits, even after it stopped serving, so it
+never holds the owner's doorbell; only the owner closes a marker it did not
+open.
 
 ## Protocol string
 
