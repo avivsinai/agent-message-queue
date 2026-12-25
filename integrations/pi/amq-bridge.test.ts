@@ -1321,6 +1321,67 @@ test("a prompt reported only after its chat ended keeps the next chat's hold", a
 	}
 });
 
+// Review of the late callbacks: an extension that kept ctx.ui asked a question
+// after /new. It got no hold, and the typed doorbell answered it.
+test("a question asked through the ui of an ended chat holds the wake doorbell", async () => {
+	const h = harness();
+	const marker = path.join(h.dir, "..", "..", ".wake.dialog");
+	await h.start();
+	await h.emit("session_shutdown", { reason: "new" });
+	const chat = closeChat(h.ctx);
+	try {
+		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "confirm" });
+		assert.equal(JSON.parse(fs.readFileSync(marker, "utf8")).event, "ui_prompt");
+		await h.emit("ui_prompt_end", { reason: "ui_prompt", kind: "confirm" });
+		assert.equal(fs.existsSync(marker), false);
+	} finally {
+		chat.reopen();
+		await h.done();
+	}
+});
+
+// The same review: an answered prompt whose start is reported after its end and
+// after its chat closed has no later end that could remove a hold.
+test("a prompt answered before its chat ended leaves no hold when its start is reported late", async () => {
+	const h = harness();
+	await h.start();
+	await h.emit("ui_prompt_end", { reason: "ui_prompt", kind: "confirm" });
+	await h.emit("session_shutdown", { reason: "new" });
+	const chat = closeChat(h.ctx);
+	try {
+		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "confirm" });
+		assert.equal(fs.existsSync(path.join(h.dir, "..", "..", ".wake.dialog")), false);
+	} finally {
+		chat.reopen();
+		await h.done();
+	}
+});
+
+// The same review: the late end of such a question showed the next chat's trust
+// prompt as answered in the owner's remote dialog while pi still asked it.
+test("a prompt of an ended chat leaves the next chat's remote dialog open", async () => {
+	const h = harness();
+	const store = remoteStore(h.root);
+	const next = harness(undefined, h.root);
+	const files = (sub: string) => fs.readdirSync(path.join(store.dialogs, sub)).filter((name) => name.endsWith(".json"));
+	await h.start();
+	await h.emit("session_shutdown", { reason: "new" });
+	await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "confirm", title: "Late?" });
+	const chat = closeChat(h.ctx);
+	try {
+		const [late] = files("requests");
+		await next.emit("project_trust", { cwd: "/work" });
+		assert.equal(files("requests").length, 2);
+		await h.emit("ui_prompt_end", { reason: "ui_prompt", kind: "confirm", title: "Late?" });
+		assert.deepEqual(files("resolved"), [late]);
+	} finally {
+		chat.reopen();
+		await next.done();
+		store.done();
+		await h.done();
+	}
+});
+
 // Review of the late callbacks: the start token was read after a conditional
 // shutdown had stopped the bridge, and the record said live again.
 test("a start token read after a conditional shutdown leaves the mailbox offline", async () => {

@@ -861,10 +861,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		bridge.openPrompts = () => openPrompts;
 		// A pi that takes over while its own prompt is open holds the
 		// doorbell for that prompt from now on.
-		if (openPrompts > 0 && !written && outerPrompt) {
-			openMarker(WAKE_DIALOG_PROMPT, outerPrompt.kind, outerPrompt.promptId);
-			if (ownDialogs === 0) openRemoteDialog(who(), outerPrompt.kind, outerPrompt.title, bridge.sessionId);
-		}
+		if (openPrompts > 0 && !written && outerPrompt) showPrompt(outerPrompt);
 		// pi is idle before agent_settled reports the end of the run.
 		const running = runOpen && !ctx.isIdle();
 		if (running) openRun(bridge);
@@ -1034,6 +1031,14 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// option-less copy is posted beside it: one open dialog takes the owner's
 	// typed reply.
 	let ownDialogs = 0;
+	// promptDialog is the last copy this registration opened for a prompt. The
+	// end of a prompt closes only that one: a prompt can outlast its chat, and
+	// the next chat can have opened its own dialog since.
+	let promptDialog: RemoteDialog | null = null;
+	const showPrompt = (p: NonNullable<typeof outerPrompt>) => {
+		openMarker(WAKE_DIALOG_PROMPT, p.kind, p.promptId);
+		if (ownDialogs === 0) promptDialog = openRemoteDialog(who(), p.kind, p.title, bridge?.sessionId ?? "");
+	};
 	// trustOpen reports whether pi may still ask its trust question: from
 	// project_trust until this registration's session starts. A session that
 	// ended does not open it again.
@@ -1053,24 +1058,24 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		return { trusted: "undecided" };
 	});
 	pi.on("ui_prompt_start", (event, ctx) => {
-		// Another extension's slow handler can delay this event until its chat has
-		// ended; the marker and the dialog then belong to the next chat.
-		if (chatEnded(ctx)) return;
 		if (++openPrompts !== 1) return;
 		const ev = event as { title?: string; prompt_id?: unknown };
 		outerPrompt = { kind: event.kind, title: ev.title ?? "", promptId: validPromptId(ev.prompt_id) };
-		if (serving()) {
-			openMarker(WAKE_DIALOG_PROMPT, outerPrompt.kind, outerPrompt.promptId);
-			if (ownDialogs === 0) openRemoteDialog(who(), outerPrompt.kind, outerPrompt.title, bridge?.sessionId ?? "");
-		}
+		// The chat of this prompt can have ended: pi reported the prompt late, or
+		// an extension that kept the chat's ui asks now. The second one is open on
+		// the screen, so it needs a hold too, but a hold that already stands can be
+		// the next chat's and stays.
+		if (chatEnded(ctx) && hasWakeDialog(who())) return;
+		if (serving()) showPrompt(outerPrompt);
 	});
-	pi.on("ui_prompt_end", () => {
+	pi.on("ui_prompt_end", (_event, ctx) => {
 		// Below zero is a prompt whose start is not reported yet, or a prompt of a
 		// chat that ended: the marker and the dialog can be the next chat's.
 		if (--openPrompts !== 0) return;
 		outerPrompt = null;
-		closeMarker();
-		closeRemoteDialog();
+		// A chat that ended closes only a marker it wrote.
+		if (written || !chatEnded(ctx)) closeMarker();
+		if (promptDialog === remoteDialog) closeRemoteDialog();
 	});
 
 	pi.on("agent_start", (_event, ctx) => reportSeatStatus("running", ctx));
@@ -1113,7 +1118,9 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	});
 
 	pi.on("session_shutdown", (event, ctx) => {
-		openPrompts = 0;
+		// An end that came before its start stays counted, so the late start opens
+		// nothing for a prompt that is already answered.
+		openPrompts = Math.min(openPrompts, 0);
 		outerPrompt = null;
 		closeMarker();
 		closeRemoteDialog();
@@ -3108,6 +3115,12 @@ function wakeAgentDir(id: AmqIdentity | undefined): string {
 	}
 }
 
+// hasWakeDialog reports whether a marker holds the doorbell of id's mailbox.
+function hasWakeDialog(id: AmqIdentity | undefined): boolean {
+	const dir = wakeAgentDir(id);
+	return dir !== "" && fs.existsSync(path.join(dir, WAKE_DIALOG));
+}
+
 // hasStartupWakeDialog protects the launch-owned hold from every Pi marker.
 function hasStartupWakeDialog(file: string): boolean {
 	try {
@@ -3182,7 +3195,8 @@ function closeWakeDialog(id: AmqIdentity | undefined, only = ""): void {
 // liveness rule also compares the holder's pid and process start token, which
 // Node cannot read portably, so only a binding whose root is gone counts as
 // ended here.
-let remoteDialog: { dir: string; id: string } | null = null;
+type RemoteDialog = { dir: string; id: string };
+let remoteDialog: RemoteDialog | null = null;
 
 function remoteStore(): string {
 	const file = process.env.AMQ_REMOTE_BINDING?.trim();
@@ -3222,12 +3236,12 @@ function remoteBinding(store: string, id: AmqIdentity | undefined): string {
 }
 
 // openRemoteDialog writes a request with no options, so Buzz shows the prompt
-// and says to answer in the terminal.
-function openRemoteDialog(identity: AmqIdentity | undefined, kind: string, title: string, session: string, requestKind = ""): void {
+// and says to answer in the terminal. It returns the dialog it opened, or null.
+function openRemoteDialog(identity: AmqIdentity | undefined, kind: string, title: string, session: string, requestKind = ""): RemoteDialog | null {
 	closeRemoteDialog();
 	const store = remoteStore();
 	const name = remoteBinding(store, identity);
-	if (!name) return;
+	if (!name) return null;
 	const dir = path.join(store, "dialogs", name);
 	const id = `d-${randomUUID().replace(/-/g, "")}`;
 	const text = `${title || "a prompt"} (${kind})`;
@@ -3241,6 +3255,7 @@ function openRemoteDialog(identity: AmqIdentity | undefined, kind: string, title
 	} catch {
 		// A dialog that cannot be shown leaves the prompt to the terminal.
 	}
+	return remoteDialog;
 }
 
 // closeRemoteDialog records that the terminal answered. The record is linked
