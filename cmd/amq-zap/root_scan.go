@@ -158,7 +158,30 @@ func oldRemoteName(dir *fsq.DeliveryRoot, rel string) error {
 	default:
 		return nil
 	}
-	return &unsettledStep{rel, "an older amq-remote gave this name, which cannot move; the amq-zap README has each case; " + step}
+	return &oldNameStep{&unsettledStep{rel, "an older amq-remote gave this name, which cannot move; the amq-zap README has each case; " + step}}
+}
+
+// oldNameStep is the refusal of oldRemoteName. Its cleanup can delete a request
+// that AMQ Remote needs to complete an answer, so remoteOwes goes before it.
+type oldNameStep struct{ *unsettledStep }
+
+func (e *oldNameStep) Unwrap() error { return e.unsettledStep }
+
+// remoteOwes refuses while AMQ Remote still owes something in the base root or
+// in a session. An answer in one session can come from another one.
+func remoteOwes(b *fsq.DeliveryRoot) error {
+	items, err := b.ReadDir(".")
+	if err != nil {
+		return err
+	}
+	roots := []zapstate.Root{{Key: "base"}}
+	for _, item := range items {
+		if name := item.Name(); item.IsDir() && zapstate.Session(name) && !fsq.BaseOwnsDirName(name) {
+			roots = append(roots, zapstate.Root{Key: "session/" + name})
+		}
+	}
+	_, err = inspectRemoteState(b, roots)
+	return err
 }
 
 // Walk only pinned directories. No archive path is passed to this walker.
@@ -363,6 +386,9 @@ func familyManifest(b *fsq.DeliveryRoot, m zapgate.Marker, empty bool) (*zapstat
 		records = append(records, e)
 		return nil
 	})
+	if old := (*oldNameStep)(nil); errors.As(err, &old) {
+		err = cmp.Or(remoteOwes(b), err)
+	}
 	if err != nil {
 		return nil, err
 	}

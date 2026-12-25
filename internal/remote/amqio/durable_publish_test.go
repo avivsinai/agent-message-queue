@@ -139,15 +139,15 @@ func TestPublishUnderCommittedFsyncFaultDeliversOnce(t *testing.T) {
 	}
 
 	// (d) No amplification: republish the same revision with the fault still
-	// on, as a restart before MarkPublished does. It resolves to the same
-	// deterministic filename and resolvePublishCollision returns nil, so
-	// exactly ONE file for the terminal revision exists.
+	// on, as a restart before MarkPublished does. It has the same
+	// deterministic filename, and finalizeDelivery finds that file and sends
+	// nothing, so exactly ONE file for the terminal revision exists.
 	if err := carrier.Publish(rec.Snapshot, rec.Origin); err != nil {
 		t.Fatalf("(d) republish: %v", err)
 	}
 	count = countFilesWithLabel(root, "codex", revLabel)
 	if count != 1 {
-		t.Fatalf("(d) after a republish with the fault on, expected 1 file for %s, got %d (deterministic id + resolvePublishCollision must make retries no-ops, no amplification)", revLabel, count)
+		t.Fatalf("(d) after a republish with the fault on, expected 1 file for %s, got %d (finalizeDelivery must find the copy by its deterministic name and send nothing, no amplification)", revLabel, count)
 	}
 
 	// (e) The deterministic id must sort chronologically against ordinary AMQ
