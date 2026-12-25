@@ -374,7 +374,13 @@ func doctorManagedDoorbellForTest(t *testing.T, root string) *managedDoorbell {
 // writes for the seat of ticket, with holder as its process.
 func publishCoopExecForTest(t *testing.T, ticket launch.ExecutionTicket, holder launch.HolderIdentity, root string) {
 	t.Helper()
-	startUnix, err := launch.ProcessStartUnix(holder)
+	// The start time of this process: a fake holder's start token has the
+	// Darwin shape, which the Linux reader does not parse.
+	self, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	startUnix, err := launch.ProcessStartUnix(self)
 	if err != nil {
 		t.Fatal(err)
 	}
