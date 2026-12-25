@@ -23,6 +23,7 @@ import (
 func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
+		first   string // the --root of a first setup; empty: the project is set up
 		atProbe bool
 		change  func(t *testing.T, root string)
 		refusal []string
@@ -111,6 +112,19 @@ func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 				t.Error(err)
 			}
 		}},
+		// Seen in live runs (agent-message-queue-wdrn): two first setups named
+		// different roots, and the one that ended last replaced .amqrc without a
+		// message, so the agents of the other one looked at an unused queue.
+		{name: "a first setup that chose another root is refused", first: "qa", refusal: []string{".amqrc changed while setup ran: it now selects root \"qb\"", "nothing was written", "omit --root", "run the same command again with --preview"}, change: func(t *testing.T, _ string) {
+			if err := runSetup([]string{"-y", "--root", "qb", "--agents", "claude,codex", "--default-session", "work", "--launcher-preference", "commands"}); err != nil {
+				t.Error(err)
+			}
+		}},
+		{name: "a first setup that chose the same root is not refused", first: "qa", want: []string{"claude", "codex"}, change: func(t *testing.T, _ string) {
+			if err := runSetup([]string{"-y", "--root", "qa", "--agents", "claude,codex", "--default-session", "work", "--launcher-preference", "commands"}); err != nil {
+				t.Error(err)
+			}
+		}},
 		{name: "the same declaration by another setup is not refused", want: []string{"claude", "codex"}, change: func(t *testing.T, _ string) {
 			if err := runSetup([]string{"-y", "--agents", "claude,codex"}); err != nil {
 				t.Error(err)
@@ -119,19 +133,23 @@ func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			project := setupProjectFixture(t, "claude", "codex")
-			if _, err := captureEnvStdout(t, func() error {
+			root := filepath.Join(project, defaultCoopRoot)
+			var args []string
+			if tc.first != "" {
+				root = filepath.Join(project, tc.first)
+				args = []string{"--root", tc.first}
+			} else if _, err := captureEnvStdout(t, func() error {
 				return runSetup([]string{"-y", "--agents", "claude", "--default-session", "work", "--launcher-preference", "commands"})
 			}); err != nil {
 				t.Fatal(err)
 			}
-			root := filepath.Join(project, defaultCoopRoot)
 			var before [32]byte
 			if tc.atProbe {
 				adapters := setupHarnessAdapters()
 				adapters[0] = setupProbeAdapter{setupFixtureAdapter{name: "claude"}, func() { tc.change(t, root) }}
 				setupHarnessAdapters = func() []launch.HarnessAdapter { return adapters }
 			}
-			err := runSetupAnswering(t, "claude,codex\nwork\ncommands\n", func() {
+			err := runSetupAnswering(t, args, "claude,codex\nwork\ncommands\n", func() {
 				if !tc.atProbe {
 					tc.change(t, root)
 				}
@@ -179,9 +197,9 @@ func (a setupProbeAdapter) Capabilities(ctx context.Context) launch.AdapterCapab
 	return a.setupFixtureAdapter.Capabilities(ctx)
 }
 
-// runSetupAnswering runs interactive setup with input, calls atPrompt while
+// runSetupAnswering runs interactive setup with args and input, calls atPrompt while
 // the last question is open, and then confirms.
-func runSetupAnswering(t *testing.T, input string, atPrompt func()) error {
+func runSetupAnswering(t *testing.T, args []string, input string, atPrompt func()) error {
 	t.Helper()
 	stdin, answers, err := os.Pipe()
 	if err != nil {
@@ -211,7 +229,7 @@ func runSetupAnswering(t *testing.T, input string, atPrompt func()) error {
 			}
 		}
 	}()
-	runErr := runSetup(nil)
+	runErr := runSetup(args)
 	os.Stdin, os.Stdout = oldStdin, oldStdout
 	_ = stdout.Close()
 	<-watched
