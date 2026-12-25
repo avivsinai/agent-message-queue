@@ -405,9 +405,9 @@ func planSessionRemoveSeats(root, base, name string) ([]sessionRemoveSeat, error
 	if scope.Err != nil || len(scope.Skipped) != 0 {
 		return nil, sessionRemoveRefuse(ExitActionRequired, "mailbox_unverified", "Inspect every mailbox in session %q before removal.", name)
 	}
-	rootID, _ := treeIdentityTokens(root, base)
-	entries, err := harnessidentity.ExecList()
-	if err != nil {
+	rootID, err := resolveTreeIdentityToken(root)
+	entries, listErr := harnessidentity.ExecList()
+	if err = errors.Join(err, listErr); err != nil {
 		return nil, sessionRemoveRefuse(ExitActionRequired, "runtime_unverified", "Read coop process identities for session %q: %v", name, err)
 	}
 	records := map[string][]harnessidentity.ExecRecord{}
@@ -472,21 +472,13 @@ func planSessionRemoveSeats(root, base, name string) ([]sessionRemoveSeat, error
 		default:
 			evidence.used, evidence.unverified, evidence.badEvidence = true, true, "pi_bridge_"+string(bridge.State)
 		}
-		if joined, ok, err := harnessidentity.ClaudeHolder(root, rootID, handle); err != nil {
-			evidence.unverified, evidence.badEvidence = true, "claude_join_unverified"
-		} else if ok {
-			evidence.used = true
-			if claudeSessionRuns(joined) {
-				evidence.live, evidence.liveEvidence = true, "claude_join"
-			}
-		}
-		if joined, ok, err := harnessidentity.CodexHolder(root, rootID, handle); err != nil {
-			evidence.unverified, evidence.badEvidence = true, "codex_join_unverified"
-		} else if ok {
-			evidence.used = true
-			if codexThreadRuns(joined) {
-				evidence.live, evidence.liveEvidence = true, "codex_join"
-			}
+		claude, claudeErr := harnessidentity.ClaudeHolders(rootID, handle)
+		codex, codexErr := harnessidentity.CodexHolders(rootID, handle)
+		evidence.used = evidence.used || len(claude)+len(codex) != 0
+		if live, err := sessionRemoveJoinRuns(claude, codex); claudeErr != nil || codexErr != nil || err != nil {
+			evidence.unverified, evidence.badEvidence = true, "join_unverified"
+		} else if live != "" {
+			evidence.live, evidence.liveEvidence = true, live
 		}
 		if evidence.exited && evidence.liveEvidence == "presence" {
 			evidence.live = false

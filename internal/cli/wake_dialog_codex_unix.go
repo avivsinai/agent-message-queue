@@ -208,7 +208,7 @@ func publishCodexLaunchThread(ownIdentity bool, thread, agentID, agentType strin
 	if !codexThreadMayBe(thread, id.Root, id.Me) {
 		return
 	}
-	cur, ok, err := harnessidentity.CodexHolderName(id.Root, id.RootID, id.Me)
+	cur, ok, err := harnessidentity.CodexHolder(id.Root, id.RootID, id.Me)
 	if err != nil || (ok && cur == thread) {
 		return
 	}

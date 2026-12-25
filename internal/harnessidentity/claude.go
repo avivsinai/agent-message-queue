@@ -3,11 +3,13 @@ package harnessidentity
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
@@ -183,21 +185,50 @@ func ClaudeRelease(claudeSession, configDir string) (out ClaudeRecord, freed boo
 	return out, freed, err
 }
 
-func ClaudeHolder(root, rootID, me string) (ClaudeRecord, bool, error) {
+// ClaudeHolder returns the session key that holds handle me in the root at root
+// with identity token rootID: the session the handle's holder marker names,
+// when that session's record is unreleased and still binds this handle. ok is
+// false when no session holds the handle.
+func ClaudeHolder(root, rootID, me string) (claudeSession string, ok bool, err error) {
 	dir, err := openStoreDir(claudeLayout, false)
 	if err != nil || dir == "" {
-		return ClaudeRecord{}, false, err
+		return "", false, err
 	}
 	holder, err := claudeHeldBy(dir, currentMarkerKey(root, rootID, me))
 	if err != nil || holder.ClaudeSession == "" {
-		return ClaudeRecord{}, false, err
+		return "", false, err
 	}
-	return holder, true, nil
+	return holder.ClaudeSession, true, nil
 }
 
-func ClaudeHolderName(root, rootID, me string) (string, bool, error) {
-	holder, ok, err := ClaudeHolder(root, rootID, me)
-	return holder.ClaudeSession, ok, err
+// ClaudeHolders returns the records of the sessions that hold handle me in the
+// tree rootID under any spelling of its path: records match by tree identity
+// and handle. A record that cannot be read is skipped, as ExecList skips one.
+func ClaudeHolders(rootID, me string) ([]ClaudeRecord, error) {
+	dir, err := openStoreDir(claudeLayout, false)
+	if err != nil || dir == "" {
+		return nil, err
+	}
+	names, err := os.ReadDir(filepath.Join(dir, "sessions"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	var out []ClaudeRecord
+	for _, name := range names {
+		var r ClaudeRecord
+		if _, err := readStrictJSON(filepath.Join(dir, "sessions", name.Name()), claudeLayout.maxBytes, ErrClaudeNone, &r); err != nil ||
+			r.check() != nil || r.Me != me || !fsq.SamePersistedTreeIdentity(r.RootID, rootID) {
+			continue
+		}
+		holder, err := claudeHeldBy(dir, currentMarkerKey(r.Root, r.RootID, r.Me))
+		if err != nil {
+			return nil, err
+		}
+		if holder.ClaudeSession == r.ClaudeSession {
+			out = append(out, holder)
+		}
+	}
+	return out, nil
 }
 
 // ClaudeLookup returns the identity bound to claudeSession under configDir. It

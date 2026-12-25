@@ -475,7 +475,7 @@ func TestCodexHooksPublishLiveThreadOncePerLaunch(t *testing.T) {
 	if err := runWakeDialog([]string{"--harness", "codex", "close"}, strings.NewReader(inStartup)); err != nil {
 		t.Fatal(err)
 	}
-	got, ok, err := harnessidentity.CodexHolderName(id.Root, id.RootID, id.Me)
+	got, ok, err := harnessidentity.CodexHolder(id.Root, id.RootID, id.Me)
 	if err != nil || !ok || got != threadStartup {
 		t.Fatalf("after Startup release: holder=(%q,%v,%v), want %q", got, ok, err, threadStartup)
 	}
@@ -486,7 +486,7 @@ func TestCodexHooksPublishLiveThreadOncePerLaunch(t *testing.T) {
 	if err := runCoopPromptCodex(strings.NewReader(inRefused), &buf); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok, err := harnessidentity.CodexHolderName(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadStartup {
+	if got, ok, err := harnessidentity.CodexHolder(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadStartup {
 		t.Fatalf("without exec record: holder=(%q,%v,%v), want %q", got, ok, err, threadStartup)
 	}
 
@@ -503,7 +503,7 @@ func TestCodexHooksPublishLiveThreadOncePerLaunch(t *testing.T) {
 	if err := runCoopPromptCodex(strings.NewReader(inPrompt), &buf); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok, err := harnessidentity.CodexHolderName(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadPrompt {
+	if got, ok, err := harnessidentity.CodexHolder(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadPrompt {
 		t.Fatalf("after codex-prompt: holder=(%q,%v,%v), want %q", got, ok, err, threadPrompt)
 	}
 	bindingsBefore, err := harnessidentity.CodexBindings()
@@ -528,7 +528,7 @@ func TestCodexHooksPublishLiveThreadOncePerLaunch(t *testing.T) {
 	if err := runCoopPromptCodex(strings.NewReader(inChild), &buf); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok, err := harnessidentity.CodexHolderName(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadPrompt {
+	if got, ok, err := harnessidentity.CodexHolder(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadPrompt {
 		t.Fatalf("after child thread prompt: holder=(%q,%v,%v), want %q", got, ok, err, threadPrompt)
 	}
 
@@ -574,7 +574,7 @@ func TestCodexHooksPublishLiveThreadOncePerLaunch(t *testing.T) {
 	if err != nil || activity.HookActivity == nil || activity.HookActivity.State != "idle" || activity.HookActivity.SessionID != codexSeatStatusFence(threadPrompt) {
 		t.Fatalf("main Stop after nested prompt: activity=%+v, err=%v", activity.HookActivity, err)
 	}
-	if got, ok, err := harnessidentity.CodexHolderName(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadPrompt {
+	if got, ok, err := harnessidentity.CodexHolder(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadPrompt {
 		t.Fatalf("after nested thread prompt: holder=(%q,%v,%v), want main thread %q", got, ok, err, threadPrompt)
 	}
 
@@ -595,7 +595,7 @@ func TestCodexHooksPublishLiveThreadOncePerLaunch(t *testing.T) {
 		t.Fatalf("adopted identity released Startup marker: %v", err)
 	}
 	publishCodexLaunchThread(false, threadAdopted, "", "", &self)
-	if got, ok, err := harnessidentity.CodexHolderName(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadPrompt {
+	if got, ok, err := harnessidentity.CodexHolder(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadPrompt {
 		t.Fatalf("adopted identity at Startup seam published: holder=(%q,%v,%v), want %q", got, ok, err, threadPrompt)
 	}
 
@@ -607,7 +607,7 @@ func TestCodexHooksPublishLiveThreadOncePerLaunch(t *testing.T) {
 	if err := runCoopPromptCodex(strings.NewReader(inRefused), &buf); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok, err := harnessidentity.CodexHolderName(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadPrompt {
+	if got, ok, err := harnessidentity.CodexHolder(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadPrompt {
 		t.Fatalf("without root token: holder=(%q,%v,%v), want %q", got, ok, err, threadPrompt)
 	}
 
@@ -623,7 +623,7 @@ func TestCodexHooksPublishLiveThreadOncePerLaunch(t *testing.T) {
 	if err := runCoopPromptCodex(strings.NewReader(inOlderNode), &buf); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok, err := harnessidentity.CodexHolderName(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadOlderNode {
+	if got, ok, err := harnessidentity.CodexHolder(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadOlderNode {
 		t.Fatalf("older Node prompt: holder=(%q,%v,%v), want %q", got, ok, err, threadOlderNode)
 	}
 
@@ -634,7 +634,7 @@ func TestCodexHooksPublishLiveThreadOncePerLaunch(t *testing.T) {
 	if err := runCoopPromptCodex(strings.NewReader(inNodejs), &buf); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok, err := harnessidentity.CodexHolderName(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadNodejs {
+	if got, ok, err := harnessidentity.CodexHolder(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadNodejs {
 		t.Fatalf("nodejs prompt: holder=(%q,%v,%v), want %q", got, ok, err, threadNodejs)
 	}
 
@@ -646,7 +646,7 @@ func TestCodexHooksPublishLiveThreadOncePerLaunch(t *testing.T) {
 	if err := runCoopPromptCodex(strings.NewReader(inVolta), &buf); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok, err := harnessidentity.CodexHolderName(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadVolta {
+	if got, ok, err := harnessidentity.CodexHolder(id.Root, id.RootID, id.Me); err != nil || !ok || got != threadVolta {
 		t.Fatalf("Volta prompt: holder=(%q,%v,%v), want %q", got, ok, err, threadVolta)
 	}
 }

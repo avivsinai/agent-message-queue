@@ -819,23 +819,40 @@ func TestSessionRemovePiWithoutWakeRefuses(t *testing.T) {
 }
 
 func TestSessionRemoveJoinedHarnessRefuses(t *testing.T) {
-	for _, harness := range []string{launch.ClaudeProvider, launch.CodexProvider} {
-		t.Run(harness, func(t *testing.T) {
+	for _, tc := range []struct {
+		harness string
+		linked  bool
+	}{
+		{harness: launch.ClaudeProvider}, {harness: launch.CodexProvider},
+		{harness: launch.ClaudeProvider, linked: true}, {harness: launch.CodexProvider, linked: true},
+	} {
+		harness := tc.harness
+		t.Run(fmt.Sprintf("%s linked=%v", harness, tc.linked), func(t *testing.T) {
 			fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
-			rootID, baseID := treeIdentityTokens(fixture.root, fixture.base)
+			base := fixture.base
+			if tc.linked {
+				// A join made through another spelling of the same base folder
+				// must still mark the seat live.
+				base = filepath.Join(t.TempDir(), "linked-base")
+				if err := os.Symlink(fixture.base, base); err != nil {
+					t.Fatal(err)
+				}
+			}
+			root := filepath.Join(base, "demo")
+			rootID, baseID := treeIdentityTokens(root, base)
 			home, err := os.UserHomeDir()
 			if err != nil {
 				t.Fatal(err)
 			}
 			if harness == launch.ClaudeProvider {
 				session := "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
-				identity := harnessidentity.Identity{Root: fixture.root, BaseRoot: fixture.base, Session: "demo", Me: "alpha", RootID: rootID, BaseRootID: baseID}
+				identity := harnessidentity.Identity{Root: root, BaseRoot: base, Session: "demo", Me: "alpha", RootID: rootID, BaseRootID: baseID}
 				if _, err := harnessidentity.ClaudeBind(harnessidentity.ClaudeRecord{ClaudeSession: session, ConfigDir: filepath.Join(home, ".claude"), Identity: identity}, func(harnessidentity.ClaudeRecord) bool { return true }); err != nil {
 					t.Fatal(err)
 				}
 				claudeSessionRecord(t, os.Getpid(), session)
 			} else {
-				record := harnessidentity.CodexRecord{Thread: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", CodexHome: filepath.Join(home, ".codex"), Root: fixture.root, BaseRoot: fixture.base, Session: "demo", Me: "alpha", RootID: rootID, BaseRootID: baseID}
+				record := harnessidentity.CodexRecord{Thread: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", CodexHome: filepath.Join(home, ".codex"), Root: root, BaseRoot: base, Session: "demo", Me: "alpha", RootID: rootID, BaseRootID: baseID}
 				if _, err := harnessidentity.CodexBind(record, func(harnessidentity.CodexRecord) bool { return true }); err != nil {
 					t.Fatal(err)
 				}

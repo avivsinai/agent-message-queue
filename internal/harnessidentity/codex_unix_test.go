@@ -104,7 +104,7 @@ func TestCodexReleaseUnbindsTheThreadAndEndsItsBinding(t *testing.T) {
 	if _, err := CodexLookup(rec.Thread, rec.CodexHome); !errors.Is(err, ErrCodexNone) {
 		t.Fatalf("CodexLookup after release = %v, want ErrCodexNone", err)
 	}
-	if _, held, err := CodexHolderName(root, rec.RootID, rec.Me); err != nil || held {
+	if _, held, err := CodexHolder(root, rec.RootID, rec.Me); err != nil || held {
 		t.Fatalf("CodexHolder after release held=%v err=%v, want none", held, err)
 	}
 	bindings, err := CodexBindings()
@@ -134,7 +134,7 @@ func TestCodexHolderWhoseRecordCannotBeReadKeepsHandle(t *testing.T) {
 	if _, err := CodexBind(rec("01a1166e-dd8e-77c0-bc3b-a4b7e24e91e2"), func(CodexRecord) bool { return false }); !errors.As(err, &unreadable) || unreadable.Path != path {
 		t.Fatalf("CodexBind over a holder whose record cannot be read = %v, want an error naming %s", err, path)
 	}
-	if _, _, err := CodexHolderName(root, a.RootID, a.Me); !errors.As(err, &unreadable) {
+	if _, _, err := CodexHolder(root, a.RootID, a.Me); !errors.As(err, &unreadable) {
 		t.Fatalf("CodexHolder = %v, want the unreadable record", err)
 	}
 }

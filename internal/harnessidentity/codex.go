@@ -258,21 +258,51 @@ func CodexRelease(thread, codexHome string) (out CodexRecord, freed bool, err er
 	return out, freed, nil
 }
 
-func CodexHolder(root, rootID, me string) (CodexRecord, bool, error) {
+// CodexHolder returns the thread that holds handle me in the root at root with
+// identity token rootID: the thread the handle's current marker names, when
+// that thread's record still binds it to this handle. ok is false when no
+// thread holds the handle.
+func CodexHolder(root, rootID, me string) (thread string, ok bool, err error) {
 	dir, err := openStoreDir(codexLayout, false)
 	if err != nil || dir == "" {
-		return CodexRecord{}, false, err
+		return "", false, err
 	}
 	holder, err := codexHeldBy(dir, CodexRecord{Root: root, RootID: rootID, Me: me})
 	if err != nil || holder.Thread == "" {
-		return CodexRecord{}, false, err
+		return "", false, err
 	}
-	return holder, true, nil
+	return holder.Thread, true, nil
 }
 
-func CodexHolderName(root, rootID, me string) (string, bool, error) {
-	holder, ok, err := CodexHolder(root, rootID, me)
-	return holder.Thread, ok, err
+// CodexHolders is ClaudeHolders for the Codex threads that hold handle me.
+func CodexHolders(rootID, me string) ([]CodexRecord, error) {
+	dir, err := openStoreDir(codexLayout, false)
+	if err != nil || dir == "" {
+		return nil, err
+	}
+	names, err := os.ReadDir(filepath.Join(dir, "threads"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	var out []CodexRecord
+	for _, name := range names {
+		thread, ok := strings.CutSuffix(name.Name(), ".json")
+		if !ok || !ValidCodexThread(thread) {
+			continue
+		}
+		r, err := readCodexThread(dir, thread)
+		if err != nil || r.Me != me || !fsq.SamePersistedTreeIdentity(r.RootID, rootID) {
+			continue
+		}
+		holder, err := codexHeldBy(dir, r)
+		if err != nil {
+			return nil, err
+		}
+		if holder.Thread == r.Thread {
+			out = append(out, holder)
+		}
+	}
+	return out, nil
 }
 
 // CodexLookup returns the identity recorded for thread under codexHome. It
