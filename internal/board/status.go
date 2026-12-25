@@ -206,7 +206,7 @@ func statusMissingDetail(code string) string {
 	case statusMissingTeamRoles:
 		return "This snapshot does not say which agents are team leads or coders."
 	case statusMissingLocalFacts:
-		return "Programs that run on this Mac are not part of the board snapshot."
+		return "Programs that run on this computer are not part of the board snapshot."
 	case statusMissingAskLink:
 		return "A question to you does not link to the team page of the agent that asked it."
 	default:
@@ -564,7 +564,7 @@ func statusSourceWords(row statusSource, disabled, absentTool, failed bool, unbo
 	case disabled:
 		return "off", "Turned off in the board settings."
 	case absentTool:
-		return "not set up", "Not set up on this Mac. Nothing failed."
+		return "not set up", "Not set up on this computer. Nothing failed."
 	case failed:
 		return "failed", "The board could not read this source."
 	case row.Partial:

@@ -1,7 +1,7 @@
 {{with .Data}}
 <section class="view view-status" id="{{$.Route}}" data-view="{{$.Route}}" aria-labelledby="heading-{{$.Route}}">
   <div class="status-head"><h1 id="heading-{{$.Route}}">{{$.Title}}</h1>{{if $.Generated}}<span class="status-updated">Updated <time datetime="{{$.Generated}}">{{$.Clock}}</time></span>{{end}}</div>
-  <p class="subline">Whether the board can read everything it needs, and what on this Mac needs a fix. Read from the published AMQ board.</p>
+  <p class="subline">Whether the board can read everything it needs, and what on this computer needs a fix. Read from the published AMQ board.</p>
   <div class="status-tiles">
     <div class="status-tile"><div class="status-tile-label">Sources read fully</div><div class="status-tile-value{{if ne .SourcesFull .SourcesTotal}} hot{{end}}">{{.SourcesFull}} of {{.SourcesTotal}}</div><div class="status-tile-note">{{if eq .SourcesFull .SourcesTotal}}The board reads every source.{{else}}{{.SourcesFull}} of {{.SourcesTotal}} sources are read in full.{{end}}</div></div>
     <div class="status-tile"><div class="status-tile-label">Problems</div><div class="status-tile-value{{if .ProblemCount}} hot{{end}}">{{.ProblemCount}}</div><div class="status-tile-note">{{.ProblemCount}} {{if eq .ProblemCount 1}}problem is{{else}}problems are{{end}} for the coordinator to fix.</div></div>
@@ -15,7 +15,7 @@
       {{else}}<p class="status-none">{{.Empty}}</p>{{end}}
     </section>
     <section aria-labelledby="health-mac">
-      <h2 class="status-h" id="health-mac">This Mac</h2>
+      <h2 class="status-h" id="health-mac">This computer</h2>
       {{range .Limits}}{{$limit := .}}{{range .Lines}}{{if .Reached}}<div class="status-machine"><span class="status-machine-what">Limit reached: {{$limit.Account}}<span class="status-machine-detail">{{.Text}}{{if $.HasView "usage"}} <a href="#usage" data-view-link="usage">See Usage</a>{{end}}</span></span><span class="status-machine-state bad">limit reached</span></div>{{end}}{{end}}{{end}}
       {{with .Board}}<div class="status-machine"><span class="status-machine-what">{{.Name}}<span class="status-machine-detail">{{.Detail}}</span></span><span class="status-machine-state{{if .Alert}} bad{{end}}">{{.State}}</span></div>{{end}}
       {{with .Wake}}<div class="status-machine"><span class="status-machine-what">{{.Name}}<span class="status-machine-detail">{{.Detail}}</span></span><span class="status-machine-state{{if .Alert}} bad{{else if .Partial}} warn{{end}}">{{.State}}</span></div>{{end}}

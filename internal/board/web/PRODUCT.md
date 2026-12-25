@@ -141,7 +141,7 @@ structured identity controls how source records are grouped.
   permission questions stay in Inbox → Waiting. Forget uses the existing
   `amq permissions forget` command and is unavailable for unresolved or
   non-rule rows.
-- Health shows Problems, Sources, and This Mac. Problems contain only the
+- Health shows Problems, Sources, and This computer. Problems contain only the
   status projection's lead problems. Partly read sources remain in Sources,
   and navigation needs-attention state continues to use the broader health
   projection. Source Read details give the public reason a failed or partly

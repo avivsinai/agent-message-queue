@@ -144,7 +144,7 @@ Inline disclosures reveal context in place. Source-quote line breaks and tabs ar
 - Flat surfaces, fine dividers, and restrained terracotta accents.
 - Native inline disclosures and visible keyboard focus.
 - HTML routes: Inbox, Teams, Rules, Health, and Usage.
-- Health is ordered Problems, Sources, This Mac. Rules separates standing
+- Health is ordered Problems, Sources, This computer. Rules separates standing
   rules, owner instructions, and applied Tool permissions. Usage retains its
   measurements without inferred totals.
 - Terracotta is reserved for actions, links, and navigation; rust marks blocking work and seats that need a look.

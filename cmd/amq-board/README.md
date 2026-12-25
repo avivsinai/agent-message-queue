@@ -211,7 +211,7 @@ Sync and serve log corrupt schedule state, claims and refused Retro settings.
 
 Rules includes applied rule-written Tool permissions and their existing Forget
 commands. Pending permission questions remain in Inbox. Health orders its
-sections as Problems, Sources, and This Mac. Only the status projection's lead
+sections as Problems, Sources, and This computer. Only the status projection's lead
 problems appear in Problems; partial source reads stay in Sources.
 
 The Teams page also shows a read-only chart from the same team records and
@@ -260,7 +260,7 @@ New team creates one AMQ session per team under the shared hub base:
 coders have independent harness and full-model choices. These seats are
 available on claude, codex, agy, and pi when the repository configures their
 catalogs. The launcher choice comes from the repository's managed
-launcher preference and must be usable on this Mac.
+launcher preference and must be usable on this computer.
 Roots with the same canonical folder count as one choice with their
 combined provider catalogs and managed launchers. Roots with different bases
 or one provider alias mapped to different models stay separate choices. A

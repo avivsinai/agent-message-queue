@@ -372,10 +372,14 @@ func TestStatusViewMatchesFacesAndLeavesMissingDataExplicit(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := html.String()
-	for _, text := range []string{"Problems the coordinator should fix", "Sources", "This Mac", "seat_silent_on_work", "The board read part of this source.", "1 of 3 live"} {
+	for _, text := range []string{"Problems the coordinator should fix", "Sources", "This computer", "seat_silent_on_work", "The board read part of this source.", "1 of 3 live"} {
 		if !strings.Contains(page, text) {
 			t.Errorf("Status HTML lacks %q", text)
 		}
+	}
+	// Review finding: Health said "this Mac" on every platform.
+	if strings.Contains(strings.ToLower(page), "this mac") {
+		t.Error("Status HTML says this Mac")
 	}
 	// A source read in part gives its reason under Read details. Its read
 	// scope stays in the text face, off the page.
