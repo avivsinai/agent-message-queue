@@ -9,6 +9,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func TestDeliverToInboxesReportsCommitInArchive(t *testing.T) {
@@ -59,5 +60,37 @@ func TestDeliverToInboxesReportsCommitInArchive(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(archive, "agents", "alpha", "inbox", "new", msg.Header.ID+".md")); err != nil {
 		t.Fatalf("committed archive message: %v", err)
+	}
+}
+
+func TestApplyReportsOwnerInboxCommitInArchive(t *testing.T) {
+	fixture, input := newLifecycleRecord(t, "complete the exact owner instruction\n")
+	archive := filepath.Join(filepath.Dir(fixture.path), "meta", "session-archive", filepath.Base(fixture.path), "20261225T000000.000000000Z")
+	if err := os.MkdirAll(filepath.Dir(archive), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The session moves into its archive right after the action is committed
+	// to the owner inbox, as a concurrent amq session remove can do.
+	moved := false
+	fixture.root.SetSyncDirFaultForTest(func(dir string) error {
+		if !moved && filepath.ToSlash(dir) == "agents/"+thread.HumanHandle+"/inbox/new" {
+			moved = true
+			return os.Rename(fixture.path, archive)
+		}
+		return nil
+	})
+	action := newTestAction(ActionPromote, "lead", input.EventID)
+	action.Kind = TypeInstruction
+	_, _, _, err := Apply(fixture.root, action)
+	committed, readErr := os.ReadDir(filepath.Join(archive, "agents", thread.HumanHandle, "inbox", "new"))
+	if readErr != nil || len(committed) != 1 {
+		t.Fatalf("owner inbox in archive = %v, %v", committed, readErr)
+	}
+	var archived *DeliveredToArchiveError
+	if !errors.As(err, &archived) || archived.MessageID+".md" != committed[0].Name() || archived.ArchivePath != archive {
+		t.Fatalf("lifecycle commit into archive = %#v, %v", archived, err)
+	}
+	if exitcode.GetExitCode(err) != exitcode.ExitActionRequired {
+		t.Fatalf("lifecycle commit into archive exit = %d", exitcode.GetExitCode(err))
 	}
 }
