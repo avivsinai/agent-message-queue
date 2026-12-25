@@ -4,7 +4,10 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -271,6 +274,87 @@ func TestReportExecutionOutcomes(t *testing.T) {
 			}
 			if test.wantCode != 0 && agent.ConversationDisposition != DispositionDegraded {
 				t.Fatalf("failure disposition = %q, want degraded", agent.ConversationDisposition)
+			}
+		})
+	}
+}
+
+// Field finding agent-message-queue-rtwv: when the program in a new pane ended
+// before it confirmed, the launch waited for the complete deadline and then
+// named no cause.
+func TestLaunchReportsEndedPaneProgram(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("tmux does not run on Windows")
+	}
+	for _, test := range []struct {
+		name   string
+		closed bool
+		want   string
+	}{
+		{name: "retained pane", want: "the program in pane %1 ended with exit status 3 before the launch was confirmed; last lines: claude: unknown option | token=***"},
+		{name: "closed pane", closed: true, want: "pane %1 is gone: its program ended, or the pane was closed, before the launch was confirmed; tmux kept no exit status or text"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			binary, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			backend := NewTmuxBackend(binary)
+			backend.getenv = func(string) string { return "" }
+			var session string
+			backend.run = func(_ context.Context, args ...string) (string, error) {
+				last := args[len(args)-1]
+				switch args[0] {
+				case "-V":
+					return "tmux 3.4", nil
+				case "has-session":
+					return "", tmuxTestExitError(1)
+				case "new-session":
+					session = args[slices.Index(args, "-s")+1]
+					return "$1|@1|%1", nil
+				case "display-message":
+					return "123|456", nil
+				case "capture-pane":
+					return "\x1b[31mclaude: unknown option\x1b[0m\ntoken=hunter2-hunter2\n\n\nPane is dead (status 3, Fri Dec 25 09:14:35 2026)\n", nil
+				case "list-panes":
+					switch {
+					case !strings.Contains(last, "pane_dead"):
+						return "$1|" + session + "|%1|claude", nil
+					case test.closed:
+						return "no server running on " + backend.socketPath() + "\n", tmuxTestExitError(1)
+					default:
+						return "123|456|%1|1|3|\n", nil
+					}
+				}
+				return "", nil
+			}
+			req := reconcileFixture(t, backend)
+			req.HostIdentity = backend.Detect().HostIdentity
+			req.AMQPath = binary
+			result, err := Reconcile(req)
+			if err != nil || result.Outcome != OutcomeCreated {
+				t.Fatalf("launch = %+v, %v", result, err)
+			}
+			before, err := LoadExecutionTicket(req.Root, "claude")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The context only ends the wait of a launch that does not see the pane.
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			ReportExecutionOutcomes(ctx, req.Root, &result, ExecutionOutcomeDeadline)
+			if ctx.Err() != nil {
+				t.Error("the launch waited although the program had ended")
+			}
+			agent := result.Agents[0]
+			if agent.Code != 6 || agent.Reason != "execution_unconfirmed" || result.AggregateCode != 6 || result.Reason != "execution_unconfirmed" {
+				t.Errorf("ended program changed the action-required result: %+v", result)
+			}
+			if agent.DebugDetail != test.want || result.Detail != "seat claude: "+test.want {
+				t.Errorf("cause = %q, detail = %q, want %q", agent.DebugDetail, result.Detail, test.want)
+			}
+			if after, err := LoadExecutionTicket(req.Root, "claude"); err != nil || !reflect.DeepEqual(after, before) {
+				t.Errorf("the launch changed the ticket: %+v, %v", after, err)
 			}
 		})
 	}

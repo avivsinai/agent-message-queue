@@ -1184,6 +1184,12 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		}
 	}
 	if create.Outcome == OutcomeCreated && candidate != nil && result.ExecutionReport != nil {
+		if observer, ok := backend.(BackendExitObserver); ok {
+			bound := *candidate
+			result.ExecutionReport.endedPrograms = func(ctx context.Context, resources []string) map[string]string {
+				return observer.endedPrograms(ctx, bound, resources)
+			}
+		}
 		for _, agent := range ticketAgents {
 			resource, count := findBoundResource(*candidate, agent.plan.Handle)
 			if count > 1 {

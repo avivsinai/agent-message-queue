@@ -986,6 +986,9 @@ func reportExecutionOutcomes(ctx context.Context, pending *executionOutcomeRepor
 		result.Outcome = ApplyOutcomeActionRequired
 		result.ReasonCode = applyReconcileReasonCode(*pending.result)
 		result.FailureDetail = pending.result.Reason
+		if pending.result.Detail != "" {
+			result.FailureDetail += ": " + pending.result.Detail
+		}
 	}
 }
 
