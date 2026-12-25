@@ -13,7 +13,8 @@ import (
 )
 
 // A runtime check must find a live coop-exec record written through a
-// symlinked session root when the seat is read through the real root.
+// symlinked session root, whether the seat is read through the real root or
+// through the caller's symlink.
 func TestCheckSeatRuntimeSymlinkedSessionRoot(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	canonicalBase := t.TempDir()
@@ -63,10 +64,23 @@ func TestCheckSeatRuntimeSymlinkedSessionRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wake, err := checkSeatRuntime(ticket, launch.SeatLiveNeighbor, false, canonicalRoot)
-	if err != nil || wake != "disabled" {
-		t.Fatalf("checkSeatRuntime = %q, %v; want disabled wake", wake, err)
+	check := func(t *testing.T, deliveryRootBase string) {
+		t.Helper()
+		wake, err := checkSeatRuntime(ticket, launch.SeatLiveNeighbor, false, deliveryRootBase)
+		if err != nil || wake != "disabled" {
+			t.Fatalf("checkSeatRuntime = %q, %v; want disabled wake", wake, err)
+		}
 	}
+	t.Run("read through the real root", func(t *testing.T) { check(t, canonicalRoot) })
+	// The caller's own spelling is read before every marker of the store, so
+	// a damaged marker of another seat does not hide this live seat.
+	t.Run("read through the caller's symlink beside a damaged marker", func(t *testing.T) {
+		damaged := filepath.Join(os.Getenv("HOME"), ".amq", "exec-records", "current", "00000000000000000000000000000000.json")
+		if err := os.WriteFile(damaged, []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		check(t, root)
+	})
 }
 
 // A live Codex neighbor blocked recovery of a dead Pi seat because it
