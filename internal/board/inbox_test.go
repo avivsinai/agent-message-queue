@@ -691,6 +691,56 @@ func TestInboxMessageCardsReadThePublishedStore(t *testing.T) {
 	}
 }
 
+// A served review card reads its request and its thread from the evidence:
+// a published snapshot keeps no bodies, so a card with a wrong body key
+// would show Approve with no request text.
+func TestInboxReviewCardReadsThePublishedStore(t *testing.T) {
+	store, project := acquisitionTestStore(t)
+	acquisition := Acquisition{ProjectID: project, Input: Input{Dir: store.BaseRoot}}
+	for i, entry := range []thread.Entry{
+		{ID: "review", Thread: "p2p/lead__user", From: "lead", To: []string{reservedHuman}, Kind: format.KindReviewRequest, Subject: "Review the retry change", Body: "The retry loop now stops after three tries. The backoff doubles each time."},
+		{ID: "note", Thread: "p2p/lead__user", From: "lead", To: []string{reservedHuman}, Kind: format.KindStatus, Subject: "Branch", Body: "The diff is on the branch."},
+	} {
+		entry.Created = requestNow.Add(time.Duration(i-2) * time.Hour).Format(time.RFC3339Nano)
+		raw, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		message := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", entry, evidenceDigest(raw))
+		message.Copies = []MessageCopy{{Root: store.BaseRoot, Agents: []string{"lead", reservedHuman}}}
+		acquisition.Messages = append(acquisition.Messages, message)
+		acquisition.Evidence = append(acquisition.Evidence, raw)
+	}
+	if err := store.Commit(t.Context(), acquisition); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.ReadView(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := state.ProjectFresh(DefaultConfig(), requestNow, "test", Freshness{})
+	if err := state.FillModel(t.Context(), &model, true); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := WriteHTML(&out, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	cards := regexp.MustCompile(`(?s)<article class="card owner-item" data-inbox-kind="review".*?</article>`).FindAllString(out.String(), -1)
+	if len(cards) != 1 {
+		t.Fatalf("review cards = %q, want one", cards)
+	}
+	// The request text sits above the folded thread, which repeats it. The
+	// summary shows only its first sentence.
+	head, thread, folded := strings.Cut(cards[0], `<details class="question-thread">`)
+	if !strings.Contains(head, "The backoff doubles each time.") {
+		t.Errorf("the review card shows no request text above Approve: %s", cards[0])
+	}
+	if !folded || !strings.Contains(thread, "The diff is on the branch.") {
+		t.Errorf("the review card's thread lacks its note: %s", cards[0])
+	}
+}
+
 // Mail in the base root is read too: the one Copy button drains the base
 // root next to the named sessions, and with only base-root mail it still
 // shows. The released mail rows keep no base-root command.
