@@ -75,10 +75,11 @@ const PROMPT_HELPER = path.join(path.dirname(fileURLToPath(import.meta.url)), "a
 const HEARTBEAT_MS = 2000;
 // OWNER_STALE_MS is how long a live liveness record keeps the mailbox for
 // its generation. One bridge serves a mailbox: another bridge starts only on
-// a record that is older, not live, or absent, and a request is closed
-// uncertain as an orphan only when its last event is older. It is far longer
-// than the adapter's 5-second staleness, so a stalled owner keeps its
-// mailbox and its running request. The wake's wakePiBridgeOwnerStale
+// a record that is older, not live, absent, or written by an earlier image of
+// its own process (fromEarlierImage), and a request is closed uncertain as an
+// orphan only when its last event is older. It is far longer than the
+// adapter's 5-second staleness, so a stalled owner keeps its mailbox and its
+// running request. The wake's wakePiBridgeOwnerStale
 // (internal/cli/wake_pi_bridge.go) must match it.
 const OWNER_STALE_MS = 60_000;
 // SHUTDOWN_FLUSH_MS bounds how long session_shutdown waits for queued
@@ -951,13 +952,14 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// serving reports whether this pi may hold the wake doorbell and show Buzz
 	// dialogs for its mailbox: only the owning bridge may, never a pi that
 	// another live bridge holds off. Before the session starts, a pi serves
-	// unless a fresh live record names another bridge.
+	// unless a fresh live record names another bridge; the record of an earlier
+	// image of this process names none.
 	const serving = (): boolean => {
 		if (bridge) return true;
 		if (waiting) return false;
 		const id = who();
 		const h = id ? holderOf(bridgeDir(id)) : null;
-		return !h || h.stale;
+		return !h || h.stale || h.replaced === true;
 	};
 
 	// The doorbell must never answer a pi prompt. pi counts nested
@@ -1015,10 +1017,16 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// typed reply.
 	let ownDialogs = 0;
 	pi.on("project_trust", () => {
-		if (serving()) {
+		const open = () => {
 			openMarker(WAKE_DIALOG_TRUST, "select");
 			openRemoteDialog(who(), "select", "Trust project folder?", "", "permission");
-		}
+		};
+		// After a restart in place, only the start token shows that the live
+		// record is this process's own; pi loads faster than the token is read.
+		if (serving()) open();
+		else void readProcessStart().then(() => {
+			if (!session && serving()) open();
+		});
 		return { trusted: "undecided" };
 	});
 	pi.on("ui_prompt_start", (event) => {
@@ -1751,7 +1759,7 @@ function scanDoorbell(pi: ExtensionAPI, b: Bridge): void {
 		} catch {
 			continue; // a partial or foreign file is never evidence
 		}
-		if (rec.protocol !== PROTOCOL || rec.op !== "doorbell" || rec.attempt !== attempt) continue;
+		if (rec?.protocol !== PROTOCOL || rec.op !== "doorbell" || rec.attempt !== attempt) continue;
 		// The request names the pi process it is for; a request whose target
 		// pid is not this process is never served.
 		if (rec.pid !== GUARD_PID) {
@@ -2438,8 +2446,12 @@ function linkNew(dir: string, file: string, body: string): void {
 // processStart is the native start token of this pi process. It does not
 // change while the process runs, so it is read once, when the extension
 // loads, without blocking pi. Until the read finishes, and when it fails,
-// it is undefined and liveness omits process_start. processStartRead
-// settles when the read finished, failed or timed out; it never rejects.
+// it is undefined and liveness omits process_start. The read may take
+// OWNER_STALE_MS: pi can block its event loop for seconds while it opens a long
+// chat, and a timer that expires in that time runs before the finished
+// command is seen. A later token decides nothing, because a record from before
+// the start is stale by then. processStartRead settles when the read finished,
+// failed or timed out; it never rejects.
 let processStart: string | undefined;
 let processStartDone = false;
 let processStartRead: Promise<void> | null = null;
@@ -2471,8 +2483,11 @@ function readProcessStart(): Promise<void> {
 		timer = setTimeout(() => {
 			child.kill();
 			done();
-		}, 1000);
+		}, OWNER_STALE_MS);
+		// A command that hangs must not hold the exit of a one-shot pi.
 		timer.unref();
+		child.unref();
+		(child.stdout as import("node:net").Socket | null)?.unref();
 		child.stdout?.on("data", (chunk: Buffer) => {
 			size += chunk.length;
 			if (size > 1024) {

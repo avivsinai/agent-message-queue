@@ -335,9 +335,9 @@ content.
 
 A revision 9 bridge can also publish `process_start`, the opaque native
 start token of its pid. It runs `amq coop parent-start --json` once, without
-waiting, when the extension loads, and stops the command after one second. A
-record written before the command finishes, or after it fails, omits the field, and the wake then checks only
-whether the pid is running. The heartbeat's pid, token when
+waiting, when the extension loads, and stops the command after `OWNER_STALE_MS`.
+A record written before the command finishes, or after it fails, omits the field,
+and the wake then checks only whether the pid is running. The heartbeat's pid, token when
 present, and generation identify one process. Another generation's ask
 supplies no identity for that heartbeat.
 
@@ -1113,11 +1113,14 @@ liveness record with `live: true`. The record gets old while its process still
 runs, so the wake holds the mail and types nothing. With every other reason,
 `quit` included, the bridge writes `live: false`.
 
-The bridge of the new image takes the mailbox at its first heartbeat, without a
-notice, when the record has its own `pid`, its own `process_start`, and an `at`
-before the start of the new image. This also works after an `execve` without a
-shutdown. When one side has no `process_start`, or another process has the same
-pid, the record counts as another live bridge's until it is older than
+The bridge of the new image takes the mailbox without a notice when the record
+has its own `pid`, its own `process_start`, and an `at` before the start of the
+new image. It does so at its first heartbeat after it has read its own
+`process_start`; work that blocks pi while it opens the chat delays the heartbeat
+but does not stop the read. This also works after an `execve` without a shutdown.
+When one side has no `process_start`, because `amq coop parent-start` failed or
+had not finished before the `execve`, or when another process has the same pid,
+the record counts as another live bridge's until it is older than
 `OWNER_STALE_MS`.
 
 The host must obey these rules:
@@ -1130,7 +1133,10 @@ The host must obey these rules:
 - Load the bridge in the new image. Without it, the wake holds the mail while
   the process runs.
 - After the reason `restart`, replace the image or end the process. When the
-  process ends, the wake ends with it.
+  process ends, the wake ends with it. The record then stays live, as after a
+  crash: a new pi on the mailbox shows the notice about another live bridge and
+  gets its mail through the typed doorbell until the record is older than
+  `OWNER_STALE_MS`.
 
 ## Capabilities
 
@@ -1161,9 +1167,8 @@ request and an advisory-only record under
 `extensions/pi-bridge/gate-dialogs/<prompt_id>.json` scoped to the live bridge
 process, generation, root, and handle. The bridge writes this record only
 after the `process_start` read (see [`bridge.liveness`](#bridgeliveness))
-finishes, so the record can appear up to one second after the dialog opens,
-and it omits
-`process_start` when the read failed. `doctor --ops` reads this record only
+finishes, so a dialog that opens in the first moments of pi can get its record
+later, and the record omits `process_start` when the read failed. `doctor --ops` reads this record only
 when the live bridge process and generation match, and it never touches
 `.wake.dialog` or holds wake delivery.
 

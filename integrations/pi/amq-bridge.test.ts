@@ -22,7 +22,7 @@ mock.method(childProcess, "spawn", (command: string, args: string[], options: { 
 	assert.equal(command, "amq");
 	assert.deepEqual(args, ["coop", "parent-start", "--json"]);
 	assert.deepEqual(options.stdio, ["ignore", "pipe", "ignore"]);
-	const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), kill() {} });
+	const child = Object.assign(new EventEmitter(), { stdout: Object.assign(new EventEmitter(), { unref() {} }), kill() {}, unref() {} });
 	void (tokenGate ?? Promise.resolve()).then(() => {
 		child.stdout.emit("data", Buffer.from(JSON.stringify("12345.000000000")));
 		child.emit("close", 0);
@@ -704,6 +704,34 @@ test("the startup trust prompt holds the wake doorbell until the session starts"
 	await h.done();
 });
 
+// Review of the restart in place: the live record of pi's own earlier image hid
+// the trust prompt of the new image from the wake and from the owner's remote
+// dialog. The trust prompt opens before the start token is read.
+test("the trust prompt after a restart in place holds the wake doorbell", async () => {
+	let release = () => {};
+	tokenGate = new Promise((r) => { release = r; });
+	const h = harness(undefined, undefined, await freshBridge());
+	tokenGate = null;
+	const store = remoteStore(h.root);
+	const marker = path.join(h.dir, "..", "..", ".wake.dialog");
+	fs.mkdirSync(h.dir, { recursive: true, mode: 0o700 });
+	fs.writeFileSync(path.join(h.dir, "bridge.liveness"), JSON.stringify({ protocol: "amq:pi-bridge:v1", live: true, at: new Date(performance.timeOrigin - 1000).toISOString(), pid: process.pid, process_start: "12345.000000000", session_generation: "earlier" }));
+	try {
+		await h.emit("project_trust", { cwd: "/work" });
+		assert.equal(fs.existsSync(marker), false, "the record can still be another pi's");
+		release();
+		await h.waitFor(() => fs.existsSync(marker));
+		assert.equal(JSON.parse(fs.readFileSync(marker, "utf8")).event, "project_trust");
+		assert.equal(fs.readdirSync(path.join(store.dialogs, "requests")).filter((name) => name.endsWith(".json")).length, 1);
+		await h.start();
+		assert.equal(fs.existsSync(marker), false);
+	} finally {
+		release();
+		store.done();
+		await h.done();
+	}
+});
+
 // project_trust must not replace a Startup hold and let the wake type.
 test("project_trust leaves a Startup hold byte-identical", async () => {
 	const h = harness();
@@ -1005,10 +1033,12 @@ test("a bridge stays inactive while another generation's liveness is live, and t
 // Field review of a pi that replaced its own process image: the new image took
 // its own earlier record for another live pi, so mail waited 60 s behind a false
 // notice. Another process with the same pid, as in another container, is still
-// a live owner.
-for (const [name, processStart, taken] of [
-	["a pi that replaced its own process image takes its mailbox at the next beat", "12345.000000000", true],
-	["a pi stays inactive while another process with its pid serves the mailbox", "99999.000000000", false],
+// a live owner. In a later review, pi blocked its event loop for seconds while
+// it opened a long chat, and the finished start token was discarded.
+for (const [name, processStart, taken, blockMs] of [
+	["a pi that replaced its own process image takes its mailbox at the next beat", "12345.000000000", true, 0],
+	["a pi that opens a long chat after a restart in place takes its mailbox at the next beat", "12345.000000000", true, 1100],
+	["a pi stays inactive while another process with its pid serves the mailbox", "99999.000000000", false, 0],
 ] as const) {
 	test(name, async () => {
 		// pi starts the session before the start token is read.
@@ -1021,7 +1051,10 @@ for (const [name, processStart, taken] of [
 		fs.mkdirSync(h.dir, { recursive: true });
 		fs.writeFileSync(live, earlier);
 		await h.start();
-		release();
+		// After a block, the event loop runs the timers that expired in it before
+		// it sees the output of a finished command.
+		setTimeout(release, blockMs);
+		if (blockMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, blockMs);
 		try {
 			for (let i = 0; i < 150 && h.generation() === "earlier" && h.notices.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
 			assert.equal(h.generation() !== "earlier", taken);
@@ -3216,6 +3249,10 @@ test("the doorbell is claimed, shown once as the visible custom message, and acc
 	const h = harness();
 	await h.start();
 	try {
+		// Review of the doorbell scan: a file with the body null threw and
+		// stopped every doorbell whose name sorts after it.
+		fs.mkdirSync(path.join(h.dir, "doorbell"), { recursive: true });
+		fs.writeFileSync(path.join(h.dir, "doorbell", "attempt-0.json"), "null");
 		doorbell(h, "attempt-1");
 		await h.waitFor(() => doorbellDecision(h, "attempt-1") !== null);
 		assert.deepEqual(doorbellDecision(h, "attempt-1")?.decision, "claimed");
