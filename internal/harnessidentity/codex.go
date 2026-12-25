@@ -258,7 +258,6 @@ func CodexRelease(thread, codexHome string) (out CodexRecord, freed bool, err er
 	return out, freed, nil
 }
 
-// CodexHolder returns the identity record that currently holds me.
 func CodexHolder(root, rootID, me string) (CodexRecord, bool, error) {
 	dir, err := openStoreDir(codexLayout, false)
 	if err != nil || dir == "" {

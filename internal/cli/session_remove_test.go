@@ -24,6 +24,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 type sessionRemoveTestFixture struct {
@@ -143,6 +144,7 @@ func callSessionRemove(args ...string) (string, error) {
 type sessionRemoveTestResult struct {
 	Schema           string `json:"schema"`
 	Outcome          string `json:"outcome"`
+	BlockedSeat      string `json:"blocked_seat"`
 	ArchivePath      string `json:"archive_path"`
 	TeamRecord       string `json:"team_record"`
 	UserUnread       int    `json:"user_unread"`
@@ -387,8 +389,8 @@ func TestSessionRemoveSeatStates(t *testing.T) {
 		}
 		out, err := callSessionRemove("demo", "--root", fixture.base, "--dry-run", "--json")
 		result := decodeSessionRemoveResult(t, out)
-		if GetExitCode(err) != ExitActionRequired || len(result.Seats) != 1 || result.Seats[0].State != "live" {
-			t.Fatalf("live seat = %+v, err %v", result.Seats, err)
+		if GetExitCode(err) != ExitActionRequired || len(result.Seats) != 1 || result.Seats[0].State != "live" || result.BlockedSeat != "alpha" {
+			t.Fatalf("live seat = %+v, blocked %q, err %v", result.Seats, result.BlockedSeat, err)
 		}
 	})
 	t.Run("unknown old presence", func(t *testing.T) {
@@ -473,6 +475,33 @@ func TestSessionRemoveReportsDeliveryDuringArchive(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), result.ArchivePath) || !strings.Contains(err.Error(), "2") || !strings.Contains(err.Error(), "1") {
 		t.Fatalf("late delivery remedy lacks counts or archive: %v", err)
+	}
+}
+
+func TestSessionRemovePausedGatePublishesNoWithdrawal(t *testing.T) {
+	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+	runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "user", "--kind", "question", "--body", "keep", "--json")
+	if err := zapgate.SlotAdd(fixture.base, t.TempDir(), "e", "i"); err != nil {
+		t.Fatal(err)
+	}
+	if err := zapgate.Pause(fixture.base); err != nil {
+		t.Fatal(err)
+	}
+	for _, dryRun := range []bool{true, false} {
+		args := []string{"--root", fixture.base, "--json"}
+		if dryRun {
+			args = append(args, "--dry-run")
+		}
+		args = append(args, "demo")
+		out, err := callSessionRemove(args...)
+		if err == nil || len(decodeSessionRemoveResult(t, out).Withdrawals) != 0 {
+			t.Fatalf("paused removal dry=%v = %v (%s)", dryRun, err, out)
+		}
+	}
+	entries, err := os.ReadDir(fsq.AgentInboxNew(fixture.root, "user"))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("paused removal changed owner inbox: entries=%d, %v", len(entries), err)
 	}
 }
 

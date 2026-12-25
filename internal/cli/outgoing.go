@@ -444,7 +444,7 @@ func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) 
 			return o, err
 		}
 		for _, r := range m.recipients {
-			if _, err := fsq.DeliverToExistingInbox(m.deliveryFS, r, filename, data); err != nil {
+			if _, err := instruction.DeliverToExistingInbox(m.deliveryFS, r, filename, data); err != nil {
 				var committed *fsq.CommittedDurabilityError
 				if !errors.As(err, &committed) && m.explainPeerDeliveryError != nil {
 					if explained := m.explainPeerDeliveryError(r); explained != nil {
@@ -468,7 +468,7 @@ func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) 
 				return o, err
 			}
 		}
-		if _, err := fsq.DeliverToInboxes(m.deliveryFS, m.recipients, filename, data); err != nil {
+		if _, err := instruction.DeliverToInboxes(m.deliveryFS, m.recipients, filename, data); err != nil {
 			var committed *fsq.CommittedDurabilityError
 			if errors.As(err, &committed) && len(storedPictures) > 0 {
 				keepPictures = true
@@ -514,7 +514,9 @@ func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) 
 		o.News, newsErr = armNews(m, id, now)
 	}
 	o.ClockErr = joinOutcomeErr(followUpErr, newsErr)
-
+	if err := instruction.CheckDelivery(m.sourceFS, id); err != nil {
+		return o, err
+	}
 	return o, resultErr
 }
 

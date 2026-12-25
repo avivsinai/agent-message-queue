@@ -1,6 +1,7 @@
 package zapgate
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,19 +16,8 @@ func writersActive(base string) error {
 	var names []string
 	seen := map[string]bool{}
 	probe := func(path, name string) {
-		if seen[name] {
-			return
-		}
-		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() {
-			return
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			return
-		}
-		defer func() { _ = f.Close() }()
-		if ok, err := lock.TryLockShared(f); err == nil && !ok {
+		active, err := ProbeWriterActive(path)
+		if err == nil && active && !seen[name] {
 			names = append(names, name)
 			seen[name] = true
 		}
@@ -43,4 +33,24 @@ func writersActive(base string) error {
 		}
 	}
 	return &WritersActiveError{Root: base, Name: strings.Join(names, ", ")}
+}
+
+func ProbeWriterActive(path string) (bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, os.ErrInvalid
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = file.Close() }()
+	available, err := lock.TryLockShared(file)
+	return !available, err
 }

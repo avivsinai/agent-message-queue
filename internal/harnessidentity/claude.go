@@ -183,7 +183,6 @@ func ClaudeRelease(claudeSession, configDir string) (out ClaudeRecord, freed boo
 	return out, freed, err
 }
 
-// ClaudeHolder returns the identity record that currently holds me.
 func ClaudeHolder(root, rootID, me string) (ClaudeRecord, bool, error) {
 	dir, err := openStoreDir(claudeLayout, false)
 	if err != nil || dir == "" {

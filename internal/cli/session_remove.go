@@ -19,15 +19,14 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
-	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 const sessionRemoveSchema = "amq/session-remove/v1"
 
-// Archive crash-point seams are nil-equivalent no-ops outside tests.
 var beforeSessionRemoveArchive = func() {}
 var afterSessionRemoveRename = func() {}
 var beforeSessionRemoveRecheck = func() {}
@@ -46,6 +45,7 @@ type sessionRemoveResult struct {
 	Session          string                  `json:"session"`
 	Outcome          string                  `json:"outcome"`
 	Reason           string                  `json:"reason,omitempty"`
+	BlockedSeat      string                  `json:"blocked_seat,omitempty"`
 	DryRun           bool                    `json:"dry_run"`
 	Seats            []sessionRemoveSeat     `json:"seats"`
 	Withdrawals      []threadSettleEntryJSON `json:"withdrawals"`
@@ -62,12 +62,12 @@ type sessionRemoveResult struct {
 }
 
 type sessionRemoveRefusal struct {
-	code   int
-	reason string
-	remedy string
+	code                 int
+	reason, remedy, seat string
 }
 
 func (e *sessionRemoveRefusal) Error() string { return e.remedy }
+func seatErr(err error, h string) error       { r := err.(*sessionRemoveRefusal); r.seat = h; return r }
 
 func sessionRemoveRefuse(code int, reason, format string, args ...any) error {
 	return &sessionRemoveRefusal{code: code, reason: reason, remedy: fmt.Sprintf(format, args...)}
@@ -97,7 +97,7 @@ func runSessionRemove(args []string) error {
 		return peelErr
 	}
 	if fs.NArg() != 0 || strings.TrimSpace(name) == "" {
-		return UsageError("amq session remove requires exactly one session name")
+		return UsageError("amq session remove requires exactly one session name; usage: amq session remove feature-x")
 	}
 	result := sessionRemoveResult{
 		Schema: sessionRemoveSchema, Session: name, Outcome: "action_required", DryRun: *dryRun,
@@ -108,6 +108,7 @@ func runSessionRemove(args []string) error {
 		var refusal *sessionRemoveRefusal
 		if errors.As(err, &refusal) {
 			result.ExitCode, result.Reason, result.Remedy = refusal.code, refusal.reason, refusal.remedy
+			result.BlockedSeat = refusal.seat
 		} else {
 			result.ExitCode = GetExitCode(err)
 			result.Reason = map[int]string{ExitUsage: "invalid_invocation", ExitNotFound: "session_not_found", ExitTimeout: "stop_timed_out", ExitContextMismatch: "context_mismatch", ExitActionRequired: "action_required"}[result.ExitCode]
@@ -204,9 +205,6 @@ func runSessionRemoveAtBase(result *sessionRemoveResult, baseRoot *fsq.DeliveryR
 	if err := routeValidateRemovedSession(child.Base()); err != nil {
 		return err
 	}
-	if err := sessionRemoveManagedLayoutGuard(child, name); err != nil {
-		return err
-	}
 	result.UserUnread, err = sessionRemoveUnread(child.Base(), reservedHumanHandle, name)
 	if err != nil {
 		return sessionRemoveRefuse(ExitActionRequired, "mailbox_unverified", "Read the user inbox before removal: %v", err)
@@ -221,10 +219,15 @@ func runSessionRemoveAtBase(result *sessionRemoveResult, baseRoot *fsq.DeliveryR
 	if err != nil {
 		return sessionRemoveRefuse(ExitActionRequired, "retained_state_unverified", "Count retained state for session %q: %v", name, err)
 	}
-	requestPlan, requestRoots, err := planSessionRemoveLifecycle(result, baseRoot, child, base, name, confirmExited)
+	requestPlan, requestRoots, err := planSessionRemoveLifecycle(result, child, base, name, confirmExited)
 	if err != nil {
 		return err
 	}
+	admission, err := admitZapGate(base)
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
 	result.ArchivePath = filepath.Join(base, "meta", "session-archive", name, time.Now().UTC().Format("20060102T150405.000000000Z"))
 	archiveParent, err := prepareSessionRemoveArchiveParent(baseRoot, child, name, result.DryRun)
 	if err != nil {
@@ -256,7 +259,7 @@ func runSessionRemoveAtBase(result *sessionRemoveResult, baseRoot *fsq.DeliveryR
 		}
 	}
 	beforeSessionRemoveRecheck()
-	requestPlan, _, err = planSessionRemoveLifecycle(result, baseRoot, child, base, name, confirmExited)
+	requestPlan, _, err = planSessionRemoveLifecycle(result, child, base, name, confirmExited)
 	if err != nil {
 		return err
 	}
@@ -266,11 +269,6 @@ func runSessionRemoveAtBase(result *sessionRemoveResult, baseRoot *fsq.DeliveryR
 	if err := child.VerifyBase(); err != nil {
 		return sessionRemoveRefuse(ExitActionRequired, "session_changed", "Session %q changed before archive: %v", name, err)
 	}
-	admission, err := admitZapGate(base)
-	if err != nil {
-		return err
-	}
-	defer admission.Release()
 	if archiveParent == nil {
 		return sessionRemoveRefuse(ExitActionRequired, "archive_parent_unavailable", "Session %q has no verified archive parent.", name)
 	}
@@ -304,7 +302,12 @@ func runSessionRemoveAtBase(result *sessionRemoveResult, baseRoot *fsq.DeliveryR
 		}
 		result.TeamRecord = "closed"
 	}
-	lateUnread, lateOpen, err := scanSessionRemoveArchive(result.ArchivePath, name, result.UserUnread)
+	requestRoots, err = canonicalSessionRoots(base)
+	if err != nil {
+		return sessionRemoveRefuse(ExitActionRequired, "archive_recheck_failed", "List siblings after archiving session %q: %v", name, err)
+	}
+	requestRoots = append(requestRoots, thread.ScanRoot{Session: name, Root: result.ArchivePath})
+	lateUnread, lateOpen, err := scanSessionRemoveArchive(result.ArchivePath, name, result.UserUnread, requestRoots)
 	if err != nil {
 		return sessionRemoveRefuse(ExitActionRequired, "archive_recheck_failed", "Session %q is archived at %s, but its final activity scan failed: %v", name, result.ArchivePath, err)
 	}
@@ -420,14 +423,14 @@ func planSessionRemoveSeats(root, base, name string) ([]sessionRemoveSeat, error
 		}
 		handle := agent.Handle
 		if len(agent.MailboxIssues) != 0 {
-			return nil, sessionRemoveRefuse(ExitActionRequired, "mailbox_unverified", "Seat %s has an unreadable mailbox. Inspect it, then retry.", handle)
+			return nil, seatErr(sessionRemoveRefuse(ExitActionRequired, "mailbox_unverified", "Seat %s has an unreadable mailbox. Inspect it, then retry.", handle), handle)
 		}
 		unread, err := sessionRemoveUnread(root, handle, name)
 		if err != nil {
-			return nil, sessionRemoveRefuse(ExitActionRequired, "mailbox_unverified", "Seat %s has unreadable inbox state: %v", handle, err)
+			return nil, seatErr(sessionRemoveRefuse(ExitActionRequired, "mailbox_unverified", "Seat %s has unreadable inbox state: %v", handle, err), handle)
 		}
 		if unread != 0 {
-			return nil, sessionRemoveRefuse(ExitActionRequired, "seat_unread_mail", "Seat %s has %d unread messages. Run amq drain --session %s --me %s, then run amq session remove %s again.", handle, unread, name, handle, name)
+			return nil, seatErr(sessionRemoveRefuse(ExitActionRequired, "seat_unread_mail", "Seat %s has %d unread messages. Run amq drain --session %s --me %s, then run amq session remove %s again.", handle, unread, name, handle, name), handle)
 		}
 		target := sessionRemoveSeat{Handle: handle, WakeState: "none"}
 		var evidence sessionRemoveSeatEvidence
@@ -538,11 +541,11 @@ func checkSessionRemoveSeatConfirmation(result *sessionRemoveResult, raw, name s
 	for i := range result.Seats {
 		seat := &result.Seats[i]
 		if seat.State == "live" {
-			return sessionRemoveRefuse(ExitActionRequired, "seat_live", "Seat %s is live (%s). Exit it in its terminal, then run amq session remove %s again.", seat.Handle, seat.Evidence, name)
+			return seatErr(sessionRemoveRefuse(ExitActionRequired, "seat_live", "Seat %s is live (%s). Exit it in its terminal, then run amq session remove %s again.", seat.Handle, seat.Evidence, name), seat.Handle)
 		}
 		if confirmed[seat.Handle] {
 			if seat.State != "unknown" {
-				return sessionRemoveRefuse(ExitActionRequired, "session_changed", "Seat %s is %s, not unknown; owner confirmation is no longer valid. Any published withdrawals stay. Retry amq session remove %s without it.", seat.Handle, seat.State, name)
+				return seatErr(sessionRemoveRefuse(ExitActionRequired, "session_changed", "Seat %s is %s, not unknown; owner confirmation is no longer valid. Any published withdrawals stay. Retry amq session remove %s without it.", seat.Handle, seat.State, name), seat.Handle)
 			}
 			seat.OwnerConfirmed = true
 		}
@@ -552,7 +555,7 @@ func checkSessionRemoveSeatConfirmation(result *sessionRemoveResult, raw, name s
 		}
 	}
 	if len(missing) != 0 && !result.DryRun {
-		return sessionRemoveRefuse(ExitActionRequired, "seat_exit_unconfirmed", "Seat exit is unproven. Confirm the named seats with: amq session remove %s --confirm-exited %s", name, strings.Join(missing, ","))
+		return seatErr(sessionRemoveRefuse(ExitActionRequired, "seat_exit_unconfirmed", "Seat exit is unproven. Confirm the named seats with: amq session remove %s --confirm-exited %s", name, strings.Join(missing, ",")), missing[0])
 	}
 	return nil
 }
@@ -561,15 +564,14 @@ func sessionRemovePresenceLive(p *presence.Presence, now time.Time) bool {
 	if p == nil || p.HookActivity == nil {
 		return false
 	}
-	activity := p.HookActivity
-	if activity.State != "running" && !activity.BackgroundActive {
+	if p.HookActivity.State != "running" && !p.HookActivity.BackgroundActive {
 		return false
 	}
-	observedAt, err := time.Parse(time.RFC3339Nano, activity.ObservedAt)
+	observedAt, err := time.Parse(time.RFC3339Nano, p.HookActivity.ObservedAt)
 	return err != nil || now.Sub(observedAt) < boardcontract.DefaultLivenessWindow
 }
 
-func scanSessionRemoveArchive(root, name string, userUnreadBaseline int) (int, int, error) {
+func scanSessionRemoveArchive(root, name string, userUnreadBaseline int, requestRoots []thread.ScanRoot) (int, int, error) {
 	lateUnread := 0
 	for _, handle := range listSessionAgents(root) {
 		unread, err := sessionRemoveUnread(root, handle, name)
@@ -577,14 +579,11 @@ func scanSessionRemoveArchive(root, name string, userUnreadBaseline int) (int, i
 			return 0, 0, fmt.Errorf("read %s inbox: %w", handle, err)
 		}
 		if handle == reservedHumanHandle {
-			unread -= userUnreadBaseline
-			if unread < 0 {
-				unread = 0
-			}
+			unread = max(0, unread-userUnreadBaseline)
 		}
 		lateUnread += unread
 	}
-	_, reduced, err := thread.ScanObligations([]thread.ScanRoot{{Session: name, Root: root}}, time.Time{}, func(path string, err error) error {
+	_, reduced, err := thread.ScanObligations(requestRoots, time.Time{}, func(path string, err error) error {
 		return fmt.Errorf("read request evidence %s: %w", path, err)
 	})
 	if err != nil {
@@ -593,14 +592,9 @@ func scanSessionRemoveArchive(root, name string, userUnreadBaseline int) (int, i
 	if len(reduced.Skipped)+len(reduced.Unresolved)+len(reduced.Ambiguous) != 0 {
 		return 0, 0, errors.New("archived request history is unreadable or ambiguous")
 	}
-	lateOpen := 0
+	lateOpen := reduced.Outbound[name]
 	for _, obligation := range reduced.Obligations {
 		if obligation.Open() {
-			lateOpen++
-		}
-	}
-	for _, routed := range reduced.OutboundOpeners {
-		if routed.Session == name {
 			lateOpen++
 		}
 	}
@@ -667,11 +661,14 @@ func withdrawSessionRemoveRequests(result *sessionRemoveResult, root, name strin
 	return nil
 }
 
-func planSessionRemoveLifecycle(result *sessionRemoveResult, baseRoot, child *fsq.DeliveryRoot, base, name, confirm string) (plan sessionRemoveRequestPlan, roots []thread.ScanRoot, err error) {
+func planSessionRemoveLifecycle(result *sessionRemoveResult, child *fsq.DeliveryRoot, base, name, confirm string) (plan sessionRemoveRequestPlan, roots []thread.ScanRoot, err error) {
+	if err = sessionRemoveManagedLayoutGuard(child, name); err != nil {
+		return
+	}
 	if err = checkSessionRemoveCompanions(child.Base(), name); err != nil {
 		return
 	}
-	if roots, err = sessionRemoveRequestRoots(baseRoot, child, name); err != nil {
+	if roots, err = canonicalSessionRoots(base); err != nil {
 		return
 	}
 	if plan, err = planSessionRemoveRequestsAcross(roots, name); err != nil {
@@ -704,29 +701,6 @@ func countSessionRemoveRetained(root *fsq.DeliveryRoot) (deadLetters, armed int,
 	return deadLetters, armed, nil
 }
 
-func sessionRemoveRequestRoots(baseRoot, child *fsq.DeliveryRoot, name string) ([]thread.ScanRoot, error) {
-	roots := []thread.ScanRoot{{Session: name, Root: child.Base()}}
-	entries, err := os.ReadDir(baseRoot.Base())
-	if err != nil {
-		return nil, sessionRemoveRefuse(ExitActionRequired, "siblings_unverified", "List sibling sessions for %q: %v", name, err)
-	}
-	for _, entry := range entries {
-		if entry.Name() == name || entry.Name() == "meta" || strings.HasPrefix(entry.Name(), ".") {
-			continue
-		}
-		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-			continue
-		}
-		sibling, err := baseRoot.OpenDirectChild(entry.Name())
-		if err != nil {
-			return nil, sessionRemoveRefuse(ExitActionRequired, "siblings_unverified", "Inspect sibling session %s: %v", entry.Name(), err)
-		}
-		roots = append(roots, thread.ScanRoot{Session: entry.Name(), Root: sibling.Base()})
-		_ = sibling.Close()
-	}
-	return roots, nil
-}
-
 func checkSessionRemoveCompanions(root, name string) error {
 	paths := []struct{ path, label string }{
 		{filepath.Join("extensions", "remote", "v1", "owner.lock"), "amq-remote"},
@@ -738,23 +712,11 @@ func checkSessionRemoveCompanions(root, name string) error {
 	}
 	for _, companion := range paths {
 		path := filepath.Join(root, companion.path)
-		info, err := os.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil || !info.Mode().IsRegular() {
-			return sessionRemoveRefuse(ExitActionRequired, "companion_unverified", "Inspect companion lock %s: %v", companion.path, err)
-		}
-		file, err := os.Open(path)
+		active, err := zapgate.ProbeWriterActive(path)
 		if err != nil {
-			return sessionRemoveRefuse(ExitActionRequired, "companion_unverified", "Open companion lock %s: %v", companion.path, err)
+			return sessionRemoveRefuse(ExitActionRequired, "companion_unverified", "Probe companion lock %s: %v", companion.path, err)
 		}
-		available, lockErr := lock.TryLockShared(file)
-		_ = file.Close()
-		if lockErr != nil {
-			return sessionRemoveRefuse(ExitActionRequired, "companion_unverified", "Probe companion lock %s: %v", companion.path, lockErr)
-		}
-		if !available {
+		if active {
 			return sessionRemoveRefuse(ExitActionRequired, "companion_live", "%s holds %s. Stop that companion (Ctrl-C or its service manager), then retry amq session remove %s.", companion.label, companion.path, name)
 		}
 	}
