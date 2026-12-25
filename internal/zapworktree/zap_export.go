@@ -834,8 +834,9 @@ func zapRefuseSecrets(ctx context.Context, repoRoot string, refs []string, entri
 }
 
 // remoteKeyPath matches the key files of AMQ Remote in any queue root: the
-// key of a shared session and the key files of a link.
-var remoteKeyPath = regexp.MustCompile(`(^|/)extensions/remote/(keys/[^/]+/body\.key|link/[^/]+/(device\.key|local_key\.json|consent_keys\.json))$`)
+// key of a shared session and the key files of a link, also under the staging
+// name that a killed writer leaves.
+var remoteKeyPath = regexp.MustCompile(`(^|/)extensions/remote/(keys/[^/]+/\.?body\.key|link/[^/]+/\.?(device\.key|local_key\.json|consent_keys\.json))(\.tmp-[^/]+)?$`)
 
 // zapRefuseSecretPath refuses one path that is exactly a 'bridge'
 // component followed by a terminal identity or host-id file, or a key file

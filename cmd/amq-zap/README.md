@@ -828,7 +828,9 @@ files, and only when the seal does not name them. The return keeps the
 parked files with the displaced copy.
 
 The sender prints the code and reason of a refused preparation, such as
-`PARKED_DIVERGED`, and shows `[path on the receiver]` instead of a path.
+`PARKED_DIVERGED`. The text after the code starts with
+`on the receiving computer:`, so run a command that it names there. It shows
+`[path on the receiver]` instead of a path.
 Only the rest of a folder name after `: ` or `; ` can still show. The output
 of a failed command is left out, and an error without a code arrives as
 `PREPARE_FAILED`. In a pull, the command that you run on the receiver prints

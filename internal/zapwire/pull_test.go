@@ -280,15 +280,17 @@ func TestPreparationRefusalNamesItsCauseToTheSender(t *testing.T) {
 		pull            error
 		tx, want        string
 	}{
-		{name: "coded cause without its path", prepared: errors.New(parked), want: "PARKED_DIVERGED: parked worktree [path on the receiver]: PLAN_MISMATCH: worktree content differs at [path on the receiver]"},
-		{name: "several lines", prepared: errors.New("IMPORT_FAILED: cannot fetch\nfatal: '/srv/x'\r\n\x1b[31mred"), want: "IMPORT_FAILED: cannot fetch fatal: '[path on the receiver]"},
-		{name: "long text", prepared: errors.New("IMPORT_FAILED: " + strings.Repeat("\u00e9", 40000)), want: "IMPORT_FAILED: " + strings.Repeat("\u00e9", 256) + "..."},
-		{name: "refused offer", offer: errors.New(`DIGEST_MISMATCH: artifact "root": got a, want b`), want: `DIGEST_MISMATCH: artifact "root": got a, want b; check that both computers run the same amq-zap release`},
-		{name: "command output", prepared: errors.New("REPAIR_REQUIRED: cannot inspect /srv/x: exit status 1: fatal: printed; text"), want: "REPAIR_REQUIRED: cannot inspect [path on the receiver]: exit status 1"},
-		{name: "output of a killed command", prepared: errors.New("IMPORT_FAILED: cannot fetch: signal: killed: printed text"), want: "IMPORT_FAILED: cannot fetch: signal: killed"},
-		{name: "output of a crashed command", prepared: errors.New("IMPORT_FAILED: cannot fetch: signal: aborted (core dumped): printed text"), want: "IMPORT_FAILED: cannot fetch: signal: aborted (core dumped)"},
-		{name: "output of a crashed Windows command", prepared: errors.New("IMPORT_FAILED: cannot fetch: exit status 0xc0000005: printed text"), want: "IMPORT_FAILED: cannot fetch: exit status 0xc0000005"},
-		{name: "uncoded cause", prepared: errors.New("open /home/ann/plan: denied"), want: "PREPARE_FAILED: the receiver could not prepare the transfer"},
+		{name: "coded cause without its path", prepared: errors.New(parked), want: "PARKED_DIVERGED: on the receiving computer: parked worktree [path on the receiver]: PLAN_MISMATCH: worktree content differs at [path on the receiver]"},
+		{name: "several lines", prepared: errors.New("IMPORT_FAILED: cannot fetch\nfatal: '/srv/x'\r\n\x1b[31mred"), want: "IMPORT_FAILED: on the receiving computer: cannot fetch fatal: [path on the receiver]"},
+		{name: "long text", prepared: errors.New("IMPORT_FAILED: " + strings.Repeat("\u00e9", 40000)), want: "IMPORT_FAILED: on the receiving computer: " + strings.Repeat("\u00e9", 256) + "..."},
+		{name: "refused offer", offer: errors.New(`DIGEST_MISMATCH: artifact "root": got a, want b`), want: `DIGEST_MISMATCH: on the receiving computer: artifact "root": got a, want b; check that both computers run the same amq-zap release`},
+		{name: "command output", prepared: errors.New("REPAIR_REQUIRED: cannot inspect /srv/x: exit status 1: fatal: printed; text"), want: "REPAIR_REQUIRED: on the receiving computer: cannot inspect [path on the receiver]: exit status 1"},
+		{name: "output of a killed command", prepared: errors.New("IMPORT_FAILED: cannot fetch: signal: killed: printed text"), want: "IMPORT_FAILED: on the receiving computer: cannot fetch: signal: killed"},
+		{name: "output of a crashed command", prepared: errors.New("IMPORT_FAILED: cannot fetch: signal: aborted (core dumped): printed text"), want: "IMPORT_FAILED: on the receiving computer: cannot fetch: signal: aborted (core dumped)"},
+		{name: "output of a crashed Windows command", prepared: errors.New("IMPORT_FAILED: cannot fetch: exit status 0xc0000005: printed text"), want: "IMPORT_FAILED: on the receiving computer: cannot fetch: exit status 0xc0000005"},
+		{name: "uncoded cause", prepared: errors.New("open /home/ann/plan: denied"), want: "PREPARE_FAILED: on the receiving computer: cannot prepare the transfer"},
+		// Review: the remedy did not say where to run it, and the path left an open quote.
+		{name: "command for this side", prepared: errors.New("UNSETTLED_STATE: agents/a/extensions/remote/replies/m1.json: this answer was not delivered; run amq-remote up --root '/home/ann/My Work/root'; when the answer is delivered, stop amq-remote"), want: "UNSETTLED_STATE: on the receiving computer: agents/a/extensions/remote/replies/m1.json: this answer was not delivered; run amq-remote up --root [path on the receiver]; when the answer is delivered, stop amq-remote"},
 		{name: "another transaction", tx: strings.Repeat("9", 32), want: "PROTO_MISMATCH: prepared transaction does not match hello"},
 		{name: "pull with an old writer", pull: errors.New("WRITERS_UNRESOLVED: pid 42 (amq-remote up) started before slot registration; let it finish or stop it, then try again"), want: "WRITERS_UNRESOLVED: on the source computer: pid 42 (amq-remote up) started before slot registration; let it finish or stop it, then try again"},
 		{name: "pull without a handoff", pull: errors.New("HANDOFF_MISSING: session/work:other: send a handoff with amq send --to other"), want: "HANDOFF_MISSING: on the source computer: session/work:other: send a handoff with amq send --to other"},

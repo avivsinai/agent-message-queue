@@ -76,10 +76,12 @@ func TestZapExportRefusesStagedBridgeIdentityOutsideAgentMail(t *testing.T) {
 // working files share this rule.
 func TestZapSecretPaths(t *testing.T) {
 	for path, secret := range map[string]bool{
-		".agent-mail/extensions/remote/keys/s/body.key":                 true,
-		".agent-mail/s1/extensions/remote/link/work/device.key":         true,
-		"extensions/remote/link/work/local_key.json":                    true,
-		"queues/q/extensions/remote/link/work/consent_keys.json":        true,
+		".agent-mail/extensions/remote/keys/s/body.key":          true,
+		".agent-mail/s1/extensions/remote/link/work/device.key":  true,
+		"extensions/remote/link/work/local_key.json":             true,
+		"queues/q/extensions/remote/link/work/consent_keys.json": true,
+		// Review: a writer that is killed leaves the key under this name.
+		".agent-mail/extensions/remote/link/work/.consent_keys.json.tmp-3141592653": true,
 		".agent-mail/bridge/identity":                                   true,
 		".agent-mail/s1/bridge/host-id":                                 true,
 		".agent-mail/extensions/remote/keys/s/body.pub":                 false,

@@ -147,12 +147,17 @@ func TestSettledStateDoesNotStopAMove(t *testing.T) {
 		"link/work/device.key", "link/work/local_key.json", "link/work/consent_keys.json", "link/work/consent_keys.json.lock", "link/work/grants.json",
 		"link/work/status.json", "link/work/events_cursor.json", "mailbox/mail/" + mailRef + ".outcome.json", "mailbox/mail/" + mailRef + ".lock",
 		".manifest.json.tmp-12", "keys/session-1/.body.key.tmp-3", "shares/session-1/buzz/outbox/.tmp-4",
+		// Seen after a merge: the staging name got a process id and a random part.
+		".manifest.json.tmp-1766620962143000000-4242-0123456789ab",
 	} {
 		put(t, root, "extensions/remote/"+name, "not a record", 0o600)
 	}
 	put(t, root, "extensions/remote/mailbox/mail/"+mailRef+".json", `{"acked":true}`, 0o600)
 	put(t, root, "extensions/remote/mailbox/mail/"+mailRef+"a.json", `{"undelivered":"refused"}`, 0o600)
 	put(t, root, "agents/builder/extensions/remote/replies/2026-12-24T07:49:18.535Z_reply_09ec4549_e7a7a4337517.json", `{"sent":true}`, 0o600)
+	// Review: 0.296 answered its own mail. A stop in the middle left this row,
+	// and no later start delivers it.
+	put(t, root, "agents/remote/extensions/remote/replies/m1.json", `{"to":"remote","sent":false}`, 0o600)
 	if used, err := inspect(t, root); !used || err != nil {
 		t.Fatalf("settled state: used %v, %v", used, err)
 	}

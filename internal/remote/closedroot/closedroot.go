@@ -96,9 +96,6 @@ var (
 	dirs = exact(`v1(/requests(/[^/]+)?)?|sender(/inflight)?|shares(/[^/]+(/buzz(/(ingress|outbox|receipts))?)?)?|` +
 		`keys(/[^/]+)?|activity(/[^/]+)?|link(/retired|/[a-z0-9][a-z0-9_-]{0,31})?|mailbox(/[^/]+)?`)
 	replies = exact(`replies/[^/.][^/]*\.json`)
-	// A writer that was killed before its rename leaves one of these.
-	tempName = regexp.MustCompile(`^\.(.+)\.tmp-[0-9]+$`)
-	newName  = regexp.MustCompile(`^\.tmp-[0-9]+$`)
 )
 
 func exact(pattern string) *regexp.Regexp { return regexp.MustCompile(`^(?:` + pattern + `)$`) }
@@ -182,9 +179,10 @@ func (s *scan) walk(base, dir string, classify func(string) kind, known *regexp.
 		}
 		s.used = true
 		k, unpublished := classify(name), false
-		if m := tempName.FindStringSubmatch(entry.Name()); k == unknown && m != nil {
-			k, unpublished = classify(path.Join(dir, m[1])), true
-		} else if k == unknown && newName.MatchString(entry.Name()) {
+		// A writer that was killed before its rename leaves a staging name.
+		if final, ok := stagedFor(entry.Name()); k == unknown && ok {
+			k, unpublished = classify(path.Join(dir, final)), true
+		} else if k == unknown && fsq.IsCreateNewTempName(entry.Name()) {
 			k, unpublished = settled, true
 		}
 		switch {
@@ -206,6 +204,15 @@ func (s *scan) walk(base, dir string, classify func(string) kind, known *regexp.
 	return nil
 }
 
+// stagedFor returns the final name of the staging name of an atomic write.
+func stagedFor(name string) (string, bool) {
+	cut := strings.LastIndex(name, ".tmp-")
+	if cut < 2 || !fsq.IsAtomicWriteTempName(name, name[1:cut]) {
+		return "", false
+	}
+	return name[1:cut], true
+}
+
 // owed returns what the record at rel still owes, or "". Each case decodes
 // only the field that its writer sets when the work is done.
 func (s *scan) owed(k kind, rel string) (string, error) {
@@ -225,6 +232,15 @@ func (s *scan) owed(k kind, rel string) (string, error) {
 	case output:
 		return s.done(rel, "accepted", "the relay did not accept this reply; "+s.run("if its session is not attached, attach the same session again; when the relay has the reply"))
 	case reply:
+		var r struct{ To string }
+		if err := s.decode(rel, &r); err != nil {
+			return "", err
+		}
+		// An answer to the mailbox of AMQ Remote itself has no reader. Older
+		// versions recorded such answers, and no version delivers them now.
+		if r.To != "" && r.To == strings.Split(rel, "/")[1] {
+			return "", nil
+		}
 		return s.done(rel, "sent", "this answer was not delivered; "+s.run("when the answer is delivered"))
 	case claim:
 		settlement := strings.TrimSuffix(rel, ".json") + ".settled.json"
@@ -319,13 +335,15 @@ func (s *scan) requests() error {
 		if r == nil {
 			return unreadable(rel)
 		}
+		// Each reason names the long ref once: another computer prints at most
+		// 512 bytes of a refusal, and the command must fit.
 		ref := protocol.EncodeRef(r.CreatorHost, r.TargetID, r.RequestID)
 		var reason string
 		switch {
 		case r.State == protocol.StateUncertain:
-			reason = "it is not known if request " + ref + " ran; run amq-remote up" + s.option + "; run amq-remote requests release " + ref + " --yes with the same --root (only a Claude Code session that is attached can do this); then stop amq-remote"
+			reason = "it is not known if this request ran; run amq-remote up" + s.option + "; run amq-remote requests release " + ref + " --yes with the same --root (only a Claude Code session that is attached can do this); then stop amq-remote"
 		case r.State == protocol.StateReceived || r.State == protocol.StateDispatching || r.State == protocol.StateRunning:
-			reason = "request " + ref + " is " + string(r.State) + "; run amq-remote up" + s.option + "; answer the request, or run amq-remote cancel " + ref + " with the same --root; then stop amq-remote"
+			reason = "this request is " + string(r.State) + "; run amq-remote up" + s.option + "; answer the request, or run amq-remote cancel " + ref + " with the same --root; then stop amq-remote"
 		case !r.State.Terminal():
 			return unreadable(rel)
 		case r.PublishedRevision < r.Revision || len(r.OwedOutcomes) > 0:
