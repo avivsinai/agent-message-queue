@@ -16,8 +16,9 @@ const (
 var (
 	codedCause = regexp.MustCompile(`^([A-Z][A-Z0-9_]{1,63}): (.+)$`)
 	// An unquoted path can contain spaces, so nothing in the text says where it
-	// ends. The match runs to the end of the piece between separators.
-	absolutePath = regexp.MustCompile(`(^|[^\pL\pN_./])(?:~?[/\\]|[A-Za-z]:[/\\]).*`)
+	// ends. The match runs to the end of the piece between separators, and the
+	// quote before a path goes with it.
+	absolutePath = regexp.MustCompile(`(^|[^\pL\pN_./])['"]?(?:~?[/\\]|[A-Za-z]:[/\\]).*`)
 	// What a failed command printed follows its exit state. Windows has
 	// hexadecimal states, and a signal can end with "(core dumped)".
 	commandOutput = regexp.MustCompile(`\b(exit status \S+|signal: [^:]+): .*`)
@@ -26,7 +27,8 @@ var (
 // preparationRefusal returns the code and the line the sender sees when this
 // receiver cannot prepare a transfer.
 func preparationRefusal(cause error, code, line string) (string, string) {
-	return causeRefusal(cause, "receiver", code, line)
+	code, line = causeRefusal(cause, "receiver", code, line)
+	return code, "on the receiving computer: " + line
 }
 
 // pullRefusal returns the code and the line the pulling peer sees when this

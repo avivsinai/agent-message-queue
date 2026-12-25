@@ -284,7 +284,9 @@ func inspectRetainedRequest(root *fsq.DeliveryRoot, dir, ref string) error {
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		return err
 	}
-	if envelope.Protocol != ProtocolV1 || envelope.Ref != ref || envelope.BridgeRevision <= 0 || !validRetainedRequestTimes(envelope.CreatedAt, envelope.NotAfter) {
+	// A delivery names no protocol; only a request with a kind does.
+	named := envelope.Protocol == ProtocolV1 || envelope.Protocol == "" && envelope.Kind == ""
+	if !named || envelope.Ref != ref || envelope.BridgeRevision <= 0 || !validRetainedRequestTimes(envelope.CreatedAt, envelope.NotAfter) {
 		return errors.New("request envelope is not supported")
 	}
 	shutdown := envelope.Kind == "shutdown"
