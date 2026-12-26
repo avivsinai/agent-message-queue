@@ -122,6 +122,31 @@ func dateExecRecordsForTest(t *testing.T, at time.Time) {
 	}
 }
 
+// addPeerProject provisions the project "peer" with session demo and seat bob,
+// and joins it to this project as peers. It returns the peer session root.
+func (f sessionRemoveTestFixture) addPeerProject(t *testing.T) string {
+	t.Helper()
+	peerBase := filepath.Join(t.TempDir(), "peer", ".agent-mail")
+	if err := provisionCoopBaseAndSession(peerBase, "demo", []string{"bob"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, config := range []struct{ dir, project, peer, base string }{
+		{filepath.Dir(f.base), "source", "peer", peerBase},
+		{filepath.Dir(peerBase), "peer", "source", f.base},
+	} {
+		data, err := json.Marshal(map[string]any{"root": ".agent-mail", "project": config.project, "peers": map[string]string{config.peer: config.base}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(config.dir, ".amqrc"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resetAmqrcCache()
+	t.Cleanup(resetAmqrcCache)
+	return filepath.Join(peerBase, "demo")
+}
+
 func (f sessionRemoveTestFixture) declareTeam(t *testing.T) {
 	t.Helper()
 	record, err := team.NewRecord(team.Record{
@@ -1426,25 +1451,7 @@ func TestSessionRemoveCrossProjectQuestionClosesInTheAskingSession(t *testing.T)
 		t.Run(closer, func(t *testing.T) {
 			fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
 			fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
-			peerBase := filepath.Join(t.TempDir(), "peer", ".agent-mail")
-			peerRoot := filepath.Join(peerBase, "demo")
-			if err := provisionCoopBaseAndSession(peerBase, "demo", []string{"bob"}); err != nil {
-				t.Fatal(err)
-			}
-			for _, config := range []struct{ dir, project, peer, base string }{
-				{filepath.Dir(fixture.base), "source", "peer", peerBase},
-				{filepath.Dir(peerBase), "peer", "source", fixture.base},
-			} {
-				data, err := json.Marshal(map[string]any{"root": ".agent-mail", "project": config.project, "peers": map[string]string{config.peer: config.base}})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(config.dir, ".amqrc"), data, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			resetAmqrcCache()
-			t.Cleanup(resetAmqrcCache)
+			peerRoot := fixture.addPeerProject(t)
 			// Review finding: a question to another project refused the removal
 			// for ever and named a reply that cannot help. Its receiver is
 			// outside the roots that removal scans, so only the answer or the
@@ -1475,6 +1482,51 @@ func TestSessionRemoveCrossProjectQuestionClosesInTheAskingSession(t *testing.T)
 			}
 			if out, err := callSessionRemove("--root", fixture.base, "--json", "demo"); err != nil {
 				t.Fatalf("removal after the %s: %v (%s)", closer, err, out)
+			}
+		})
+	}
+}
+
+func TestSessionRemoveLocalSeatWithTheRoutedHandleDoesNotCloseTheRequest(t *testing.T) {
+	for _, closer := range []string{"answer", "withdrawal"} {
+		t.Run(closer, func(t *testing.T) {
+			fixture := newSessionRemoveTestFixture(t, "demo", "alpha", "bob")
+			fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+			peerRoot := fixture.addPeerProject(t)
+			// The local seat bob is not the receiver bob of the other project:
+			// its answer to a follow-up, or a withdrawal sent to it, leaves the
+			// question to the other project open.
+			question := runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "bob", "--project", "peer", "--kind", "question", "--body", "wait", "--json")["id"].(string)
+			local := runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "bob", "--refs", question, "--kind", "question", "--body", "local", "--json")["id"].(string)
+			if closer == "withdrawal" {
+				runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "bob", "--refs", local, "--kind", "status", "--notify", "passive", "--labels", "withdrawn", "--body", "not needed", "--json")
+			} else if _, err := captureEnvStdout(t, func() error {
+				return runReply([]string{"--root", fixture.root, "--me", "bob", "--id", local, "--kind", "answer", "--body", "local answer", "--json"})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			drain := func(root, me string) {
+				if _, err := captureEnvStdout(t, func() error {
+					return runDrain([]string{"--root", root, "--me", me, "--json"})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			drain(fixture.root, "alpha")
+			drain(fixture.root, "bob")
+			out, err := callSessionRemove("--root", fixture.base, "--confirm-exited", "bob", "--json", "demo")
+			if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "cross_session_request") || !strings.Contains(err.Error(), question) {
+				t.Fatalf("removal after the local %s = %v (%s)", closer, err, out)
+			}
+			assertSessionRemoveRefusalUnchanged(t, fixture)
+			if _, err := captureEnvStdout(t, func() error {
+				return runReply([]string{"--root", peerRoot, "--me", "bob", "--id", question, "--kind", "answer", "--body", "done", "--json"})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			drain(fixture.root, "alpha")
+			if out, err := callSessionRemove("--root", fixture.base, "--confirm-exited", "bob", "--json", "demo"); err != nil {
+				t.Fatalf("removal after the answer from the other project: %v (%s)", err, out)
 			}
 		})
 	}

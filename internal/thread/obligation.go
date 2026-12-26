@@ -683,10 +683,12 @@ func (red *Reduction) open(rec *record) []*Obligation {
 
 // closeRouted applies the closer table to a reply in the chain of a routed
 // opener, whose recipients are outside the scan, as actOnParent does along a
-// lineage: the closing message is addressed to the other party. The
-// requester's closing message closes the recipients it is addressed to. A
-// routed recipient has no session or project in the scan, so a closing reply
-// from that handle to the requester closes it.
+// lineage: the closing message is addressed to the other party. A routed
+// recipient has no session or project in the scan, so it is matched by its
+// handle, and only through messages that did not reach that handle inside the
+// scan: a seat here with the same handle is another party. The requester's
+// closing message closes the routed recipients it is addressed to, and a
+// closing reply to the requester closes the routed recipient that sent it.
 func (red *Reduction) closeRouted(rec *record) {
 	parent, msg := rec.parent, rec.entry
 	if parent.routedAt == 0 {
@@ -699,9 +701,14 @@ func (red *Reduction) closeRouted(rec *record) {
 	requester := requesterOf(parent.entry)
 	switch {
 	case rec.sender == requester && closesObligation(parent.entry.Kind, false, msg):
-		parent.routed = slices.DeleteFunc(parent.routed, func(h string) bool { return slices.Contains(msg.To, h) })
+		parent.routed = slices.DeleteFunc(parent.routed, func(h string) bool {
+			_, reached := recipientOf(rec, h)
+			return slices.Contains(msg.To, h) && !reached
+		})
 	case slices.Contains(msg.To, requester.Handle) && closesObligation(parent.entry.Kind, true, msg):
-		parent.routed = slices.DeleteFunc(parent.routed, func(h string) bool { return h == rec.sender.Handle })
+		if _, reached := recipientOf(rec.parent, rec.sender.Handle); !reached {
+			parent.routed = slices.DeleteFunc(parent.routed, func(h string) bool { return h == rec.sender.Handle })
+		}
 	}
 	red.OutboundOpeners[parent.routedAt-1].Closed = len(parent.routed) == 0
 }
