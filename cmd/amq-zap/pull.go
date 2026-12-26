@@ -237,7 +237,7 @@ func configurePullSource(ctx context.Context, cfg *zapwire.ServerConfig, slot za
 		if h.Tx != src.hello.Tx || h.Tx == "" {
 			return zaptx.ErrConflict
 		}
-		err := sourceExchange(ctx, conn, slot, src.marker, src.plan, src.hello, nil)
+		err := src.exchange(ctx, conn, nil)
 		if errors.Is(err, errAbortPending) {
 			e, readErr := zaptx.ReadSourceEvidence(slot.Root, h.Tx)
 			if readErr != nil {

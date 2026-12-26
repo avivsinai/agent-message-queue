@@ -65,7 +65,7 @@ func pushTransfer(ctx context.Context, env, peer string, waivers map[zapstate.Ha
 		if !maps.Equal(ok.Versions, h.Versions) {
 			return errors.New("VERSION_MISMATCH: peer changed during transfer")
 		}
-		return sourceExchange(ctx, conn, slot, src.marker, src.plan, h, waivers)
+		return src.exchange(ctx, conn, waivers)
 	})
 	if err != nil {
 		// Reconnect only after the original transport has released its peer.
@@ -143,7 +143,8 @@ func (src preparedSource) begin() error {
 	})
 }
 
-func sourceExchange(ctx context.Context, conn zaptx.Peer, slot zapslot.Slot, m zapgate.Marker, p planReport, h zaptx.Hello, waivers map[zapstate.Handoff]bool) error {
+func (src preparedSource) exchange(ctx context.Context, conn zaptx.Peer, waivers map[zapstate.Handoff]bool) error {
+	slot, p, h := src.slot, src.plan, src.hello
 	abort := func(cause error) error {
 		if err := zaptx.Append(slot.Root, h.Tx, zaptx.Record{Phase: "aborting"}); err != nil {
 			return errors.Join(cause, err)
@@ -157,13 +158,16 @@ func sourceExchange(ctx context.Context, conn zaptx.Peer, slot zapslot.Slot, m z
 	if err := zaptx.Append(slot.Root, h.Tx, zaptx.Record{Phase: "fenced", Intent: intent}); err != nil {
 		return err
 	}
-	if err := zaptx.FenceSource(m, h.Tx, p.Source); err != nil {
+	if err := zaptx.FenceSource(src.marker, h.Tx, p.Source); err != nil {
 		return abort(err)
 	}
 	var seal sourceSeal
 	defer seal.close()
 	if err := seal.build(ctx, slot, p, h.Tx, waivers); err != nil {
-		return abort(err)
+		if src.pull {
+			return abort(namePullHandoff(err))
+		}
+		return abort(nameWaiver(err))
 	}
 	begin := zaptx.Begin{Env: h.Env, SrcSlot: h.SrcSlot, DstSlot: h.DstSlot, Role: h.Role, Peer: p.Peer, Epoch: h.Epoch, Predecessor: h.Predecessor, Nonce: h.Nonce}
 	prepared, err := seal.prepare(ctx, conn)

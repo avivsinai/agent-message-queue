@@ -60,9 +60,10 @@ also creates the `user` mailbox. A [plain roster](../../internal/zapstate/manife
 has only `version`, `agents` and `created_utc`. A policy or extra field
 blocks the transfer. If plan, push or pull refuses a seat or a session with
 `MEMBERSHIP`, the text names the entry to add to `seats` or `sessions` in
-`.amq/zap.json`, or to remove from it. If it refuses the environment or the
-root, `env` or `root` in that file differs from the registered slot. Declare an
-unused seat too: `amq cleanup` removes a mailbox, but its handle stays in the
+`.amq/zap.json`, or to remove from it. If it refuses a worktree, that folder
+is itself a queue: move the queue out of it. If it refuses the environment or
+the root, `env` or `root` in that file differs from the registered slot. Declare
+an unused seat too: `amq cleanup` removes a mailbox, but its handle stays in the
 roster. Keep the declared paths relative to the workspace.
 
 On B, set `repo_url` and `branch` to the Git origin and branch containing
@@ -1419,11 +1420,13 @@ shows the command again. Both computers need the same AMQ version for this;
 otherwise the peer refuses with `VERSION_MISMATCH`, or an older version with
 `NOT_AUTHORIZED`. If the peer does not show the transaction, there is nothing
 to cancel. The command also works after the queue moved with another computer,
-but only until a reclaim: `amq-zap reclaim` retires the transaction, recover then
-returns `SUPERSEDED`, and the old peer stays closed for this project. So run the
-command before a reclaim if the old peer can answer. If the slot is removed,
-names another computer or belongs to another queue, the command prints the
-commands that register the slot again.
+but only until a reclaim or a fork of this queue: `amq-zap reclaim` and
+`amq-zap fork` retire the transaction, recover then returns `SUPERSEDED`, and the
+old peer stays closed for this project. So run the command before a reclaim or a
+fork if the old peer can answer. If the slot is removed, names another computer
+or belongs to another queue, the command prints the commands that register the
+slot again. If a fork of another queue retired the slot name, this queue cannot
+be registered again on this computer, and the command refuses with `SUPERSEDED`.
 
 ## Recover from the local checkpoint
 

@@ -67,6 +67,10 @@ func confirmSettledAbort(ctx context.Context, root string, e zaptx.SourceEvidenc
 		return slotAddCommand(env, root, workspace, control, e.SlotPeer) + "; then: " + settledCommand(root, tx)
 	}
 	slot, err := zapslot.Load(env)
+	if errors.Is(err, zaptx.ErrSuperseded) {
+		// A fork of this queue also retires the transfer, so recover ends before this.
+		return fmt.Errorf("SUPERSEDED: a fork of another queue retired the name %s, so this queue cannot be registered again on this computer, and recover cannot end the transfer to %s", env, e.Begin.Peer)
+	}
 	if err != nil {
 		// A registered slot without its record needs that record, not a slot add.
 		if _, registered, indexErr := zapslot.ReadIndex(env); registered || indexErr != nil {
@@ -80,15 +84,15 @@ func confirmSettledAbort(ctx context.Context, root string, e zaptx.SourceEvidenc
 		if statusErr != nil {
 			return statusErr
 		}
-		state, free := "is not registered", ""
+		state, step := "is not registered", "run "
 		if err == nil {
-			state, free = "now belongs to the queue "+hookfile.ShellQuote(slot.Root), "amq-zap slot remove "+env+"; then: "
+			state, step = "now belongs to the queue "+hookfile.ShellQuote(slot.Root), zapslot.RemoveStep(slot)+"; then: "
 		}
-		return fmt.Errorf("UNSETTLED_STATE: the slot %s %s, and the transfer was to %s. To end it there, with the project folder as DIR, run %s%s",
-			env, state, e.Begin.Peer, free, register("DIR", m.Control))
+		return fmt.Errorf("UNSETTLED_STATE: the slot %s %s, and the transfer was to %s. To end it there, with the project folder as DIR, %s%s",
+			env, state, e.Begin.Peer, step, register("DIR", m.Control))
 	case slot.PeerHostID != e.SlotPeer:
-		return fmt.Errorf("UNSETTLED_STATE: the slot %s now names %s, but the transfer was to %s. To end it there, run amq-zap slot remove %s; then: %s",
-			env, slot.PeerHostID, e.Begin.Peer, env, register(hookfile.ShellQuote(slot.Workspace), slot.Control))
+		return fmt.Errorf("UNSETTLED_STATE: the slot %s now names %s, but the transfer was to %s. To end it there, %s; then: %s",
+			env, slot.PeerHostID, e.Begin.Peer, zapslot.RemoveStep(slot), register(hookfile.ShellQuote(slot.Workspace), slot.Control))
 	}
 	if err := reconnectSource(ctx, root, e, dial, func(ctx context.Context, conn zaptx.Peer) error { return conn.Abort(ctx, tx) }); err != nil {
 		return fmt.Errorf("UNSETTLED_STATE: %s did not confirm the end of the transfer: %w\n%s", e.Begin.Peer, err, settledStep(root, zaptx.SettledPush{Tx: tx, Peer: e.Begin.Peer}))
@@ -107,6 +111,9 @@ func nameAbort(root, tx string, cause error) error {
 	abort := "run amq-zap abort --root " + hookfile.ShellQuote(root) + " " + tx
 	if blocked := (*unsettledStep)(nil); errors.As(cause, &blocked) {
 		return &unsettledStep{blocked.rel, "the queue stays closed until the transfer ends, so to settle this, first " + abort + "; then: " + blocked.step}
+	}
+	if member := (*membershipError)(nil); errors.As(cause, &member) {
+		return fmt.Errorf("the transfer keeps the scope that it started with, so first %s; then: %w", abort, cause)
 	}
 	if strings.Contains(cause.Error(), "HANDOFF_MISSING: ") {
 		return fmt.Errorf("the queue stays closed until the transfer ends, so first %s; then: %w", abort, cause)
