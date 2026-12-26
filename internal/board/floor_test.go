@@ -527,6 +527,7 @@ func TestWhyNotMeasuredReadsEvidenceNotNames(t *testing.T) {
 		{"off", seat(), UsageOff, listed, "Usage reading is off."},
 		{"failed read", seat(), "", &UsageView{}, "The usage read failed in this snapshot."},
 		{"no usage at all", seat(), "", nil, "The usage read failed in this snapshot."},
+		{"the watch's first read runs", seat(), "", UnreadUsage(false), "The first usage read is not finished yet."},
 		{
 			"a: empty roster harness, ready record names pi, id listed with no rows", piReady, "", listed,
 			"Its session has no usage rows yet.",

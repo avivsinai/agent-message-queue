@@ -116,8 +116,16 @@ type pageLimitLine struct {
 	Reached   bool
 }
 
+// noUsageNote says why a face has no token usage to show.
+func noUsageNote(u *UsageView) string {
+	if u != nil && u.NotReadWhy != "" {
+		return u.NotReadWhy
+	}
+	return noTokenUsageNote
+}
+
 func buildCostPage(u *UsageView, now time.Time) pageCost {
-	p := pageCost{Window: windowName(usage.Window7d), Limits: accountLimitPages(u, now), NoUsage: noTokenUsageNote}
+	p := pageCost{Window: windowName(usage.Window7d), Limits: accountLimitPages(u, now), NoUsage: noUsageNote(u)}
 	if u != nil && len(u.Fleet) > 0 {
 		p.Quotas = quotaItems(u.Accounts, now)
 	}

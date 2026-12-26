@@ -1687,10 +1687,11 @@ func (s Store) commitStateFrom(ctx context.Context, a Acquisition, held Snapshot
 	// same facts as the pass before would otherwise never reach commit,
 	// and the held figure would survive LimitsStaleAfter. Once the hold
 	// expires, commit runs, mergePublishedUsage returns next, and the next
-	// pass is quiet again. A hold the acquisition itself carries has no newer
-	// read behind it, so its end changes nothing.
+	// pass is quiet again. A hold the acquisition itself carries, or one on
+	// figures newer than its own, has no newer read behind it, so its end
+	// changes nothing.
 	holdExpired := held.Usage != nil && !held.Usage.HeldSince.IsZero() &&
-		(a.Usage == nil || !a.Usage.HeldSince.Equal(held.Usage.HeldSince)) && a.Input.Now.Sub(held.Usage.HeldSince) > LimitsStaleAfter
+		(a.Usage == nil || !a.Usage.HeldSince.Equal(held.Usage.HeldSince) && !supersedes(held.Usage, a.Usage, a.Input.Now)) && a.Input.Now.Sub(held.Usage.HeldSince) > LimitsStaleAfter
 	unconfiguredBeads := held.hasUnconfiguredBeadsNamespaces(a.Input.Results)
 	lifecycleGained := HasInstructionLifecycleMessages(a.Messages) && !held.HasInstructionLifecycle(ctx)
 	if fresh != nil && !lifecycleGained && held.ProjectID == a.ProjectID && held.FactsDigest == digest && notifierSame && held.Input.Version == a.Input.Version && !holdExpired && !unconfiguredBeads {

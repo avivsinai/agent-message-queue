@@ -96,6 +96,9 @@ type UsageView struct {
 	// that was less complete holds it for at most LimitsStaleAfter; a
 	// watch whose reads fail or are late holds it until the next one.
 	HeldSince time.Time `json:"held_since,omitzero"`
+	// NotReadWhy is the plain reason why the view has no figures. It is set
+	// while the watch has had no usage read that ended well.
+	NotReadWhy string `json:"not_read_why,omitempty"`
 	// ListedIDs holds, per harness, the native session ids of the session
 	// files the read listed in its homes, whether or not any rows came
 	// back from them. Reason (a) compares a seat's ready record against
@@ -306,7 +309,7 @@ func publicUsageView(labelKey []byte, view *UsageView) *UsageView {
 	out := &UsageView{
 		Fleet: publicUsages(view.Fleet), TurnCoverage: append([]string(nil), view.TurnCoverage...),
 		FleetModels: publicModelUsages(view.FleetModels), PricesAsOf: view.PricesAsOf,
-		HeldSince: view.HeldSince,
+		HeldSince: view.HeldSince, NotReadWhy: view.NotReadWhy,
 	}
 	if view.Accounts != nil {
 		out.Accounts = make([]AccountUsage, 0, len(view.Accounts))
@@ -432,6 +435,18 @@ func (v UsageView) WithCurrent(convs []Conversation, stops map[string]usage.PiMo
 		v.HeldSince = heldSince
 	}
 	return &v
+}
+
+const usageReadFailed = "The usage read failed in this snapshot."
+
+// UnreadUsage is the view of a watch that has no figures yet: its first read
+// is not finished, or failed.
+func UnreadUsage(failed bool) *UsageView {
+	why := "The first usage read is not finished yet."
+	if failed {
+		why = usageReadFailed
+	}
+	return &UsageView{Accounts: []AccountUsage{}, FleetModels: []ModelUsage{}, NotReadWhy: why}
 }
 
 // ReadAt is the clock of the read that measured the view's spend, or zero

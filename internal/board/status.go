@@ -161,6 +161,7 @@ func statusFromModel(m Model, problems []Problem) StatusView {
 		v.TurnsUnavailable = "Usage is not in this board publication."
 		return v
 	}
+	v.TurnsUnavailable = m.Usage.NotReadWhy
 	v.LeadTurns = append(v.LeadTurns, m.Usage.SeatTurns...)
 	v.TurnCoverage = append(v.TurnCoverage, m.Usage.TurnCoverage...)
 	cost := pageCost{Window: longestWindow(m.Usage)}

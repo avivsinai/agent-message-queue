@@ -33,14 +33,19 @@ func watchWithUsage(t *testing.T, enabled bool, start transcriptStart) *syncRun 
 	return run
 }
 
+// The child here never ends its history part: a slow merge must not cost the
+// figures.
 func TestWatchPassPublishesTheTranscriptChildsFigures(t *testing.T) {
 	var starts atomic.Int32
-	run := watchWithUsage(t, true, func(_ context.Context, request transcriptRequest) (transcriptResult, error) {
+	run := watchWithUsage(t, true, func(ctx context.Context, request transcriptRequest, figures func(transcriptResult)) error {
 		starts.Add(1)
-		return transcriptResult{Program: version, Usage: &board.UsageView{
+		figures(transcriptResult{Usage: &board.UsageView{
 			Fleet: []board.Usage{{Window: boardusage.Window7d, WindowTo: request.Now, Fresh: 42}},
-		}}, nil
+		}})
+		<-ctx.Done()
+		return ctx.Err()
 	})
+	defer run.stopTranscripts()
 	if _, err := run.pass(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -58,9 +63,9 @@ func TestWatchPassPublishesTheTranscriptChildsFigures(t *testing.T) {
 }
 
 func TestWatchWithUsageOffStartsNoTranscriptChild(t *testing.T) {
-	run := watchWithUsage(t, false, func(context.Context, transcriptRequest) (transcriptResult, error) {
+	run := watchWithUsage(t, false, func(context.Context, transcriptRequest, func(transcriptResult)) error {
 		t.Error("usage is off, but a transcript child started")
-		return transcriptResult{}, nil
+		return nil
 	})
 	if _, err := run.pass(context.Background()); err != nil {
 		t.Fatal(err)
@@ -69,7 +74,8 @@ func TestWatchWithUsageOffStartsNoTranscriptChild(t *testing.T) {
 }
 
 // An automatic retry follows a model stop after two minutes, so a pass reads
-// the stop, and its end, from the session file and not from the last child.
+// the stop, and its end, from the session file and not from the last child,
+// also when no child has read any figures yet.
 func TestWatchPassSeesAModelStopWithoutANewTranscriptChild(t *testing.T) {
 	t.Parallel()
 	home, err := filepath.EvalSymlinks(t.TempDir())
@@ -92,9 +98,12 @@ func TestWatchPassSeesAModelStopWithoutANewTranscriptChild(t *testing.T) {
 	write(answer)
 
 	starts := 0
-	watch := newTranscriptWatch(board.Snapshot{}, func(context.Context, transcriptRequest) (transcriptResult, error) {
+	seen := make(chan struct{})
+	watch := newTranscriptWatch(board.Snapshot{}, func(_ context.Context, _ transcriptRequest, figures func(transcriptResult)) error {
 		starts++
-		return transcriptResult{Program: version, Usage: &board.UsageView{}}, nil
+		<-seen
+		figures(transcriptResult{Usage: &board.UsageView{}})
+		return nil
 	}, t.Logf)
 	conversations := []board.Conversation{{Session: "s1", Handle: "builder", Provider: boardusage.Pi, ID: "session", State: "ready", SessionFile: file}}
 	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
@@ -102,12 +111,18 @@ func TestWatchPassSeesAModelStopWithoutANewTranscriptChild(t *testing.T) {
 		return watch.usage(transcriptRequest{Now: now.Add(after), Roots: []string{"/work/demo"}, Conversations: conversations,
 			Config: boardusage.Config{SessionFiles: board.UsageSessionFiles(conversations)}})
 	}
-	pass(0)
+	stop := `{"type":"message","id":"e","timestamp":"2026-12-26T10:01:30Z","message":{"role":"assistant","model":"demo","content":[],"stopReason":"error","errorMessage":"502 bad gateway"}}`
+	write(stop)
+	if view := pass(0); len(view.ModelStops) != 1 || view.NotReadWhy != "The first usage read is not finished yet." {
+		t.Fatalf("view before the first figures = %+v, want the stop and the reason", view)
+	}
+	close(seen)
 	<-watch.read
+	write(answer)
 	if stops := pass(time.Minute).ModelStops; len(stops) != 0 {
 		t.Fatalf("a working seat has stops: %+v", stops)
 	}
-	write(`{"type":"message","id":"e","timestamp":"2026-12-26T10:01:30Z","message":{"role":"assistant","model":"demo","content":[],"stopReason":"error","errorMessage":"502 bad gateway"}}`)
+	write(stop)
 	if stops := pass(2 * time.Minute).ModelStops; len(stops) != 1 || stops[file].SessionID != "session" {
 		t.Fatalf("stops in the next pass = %+v, want the one of the session", stops)
 	}

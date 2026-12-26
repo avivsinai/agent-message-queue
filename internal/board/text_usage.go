@@ -33,7 +33,11 @@ func writeUsage(b *strings.Builder, m Model) {
 	if quota := quotaHeadline(u.Accounts, now); quota != "" {
 		fmt.Fprintf(b, "quota: %s\n", quota)
 	}
-	fmt.Fprintf(b, "usage: fleet %s\n", tokensOnly(u.Fleet))
+	if len(u.Fleet) == 0 && u.NotReadWhy != "" {
+		fmt.Fprintf(b, "usage: %s\n", u.NotReadWhy)
+	} else {
+		fmt.Fprintf(b, "usage: fleet %s\n", tokensOnly(u.Fleet))
+	}
 	if !legacyUsageFace(u) {
 		b.WriteString("fleet by account kind:\n")
 		for _, row := range u.FleetByKind {
