@@ -47,8 +47,9 @@ machine root, `~/.amq/remote/root`, or in `AM_ROOT`.
 `up`, `serve`, `service install`, `link add` and an `attach` that starts the
 endpoint need a queue at the root. A folder that does not exist, is empty, or
 has no `agents` folder is exit 6: nothing is made there, and the refusal names
-the folder and the `amq init` command that makes a queue in it. Only the
-machine root is made when it is missing.
+the folder and, where a queue can be made, the `amq init` command that makes
+it. A queue that lost its `agents` folder but still has `meta/config.json` is
+completed. Only the machine root is made when it is missing.
 
 ## Owner capture configuration
 

@@ -51,6 +51,27 @@ func TestLogSinkTimestampsAndRotates(t *testing.T) {
 	}
 }
 
+// Review of agent-message-queue-2v97: a service whose queue is gone fails at
+// each start, and its command prints that error around the sink, so the log
+// grew without a limit.
+func TestLogSinkRotatesALogThatOnlyFailedStartsWrote(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "up.log")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if err := f.Truncate(logMaxBytes + 1); err != nil {
+		t.Fatal(err)
+	}
+	_ = LogSink(path, f)
+	for name, want := range map[string]int64{path: 0, path + ".1": logMaxBytes} {
+		if info, err := os.Stat(name); err != nil || info.Size() != want {
+			t.Errorf("%s = %v, %v; want %d bytes", name, info, err, want)
+		}
+	}
+}
+
 // Review of the disk bounds: a service manager may open the log without
 // O_APPEND; the sink must still lock, timestamp and append at the end.
 func TestLogSinkWithoutAppendFlag(t *testing.T) {

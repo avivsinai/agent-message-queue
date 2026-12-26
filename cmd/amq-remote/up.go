@@ -184,6 +184,8 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 	if !filepath.IsAbs(c.root) {
 		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "up: AM_ROOT must be absolute")
 	}
+	// Before the first refusal: a login service repeats it every 10 s.
+	stderr = logSink(filepath.Join(c.root, stateDirName), stderr)
 	admission, err := zapgate.Admit(c.root)
 	if err != nil {
 		return protocol.ExitActionRequired, err
@@ -200,7 +202,6 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 		return 0, fmt.Errorf("canonicalize root %s: %w", c.root, err)
 	}
 	c.root = canonical
-	stderr = logSink(filepath.Join(c.root, stateDirName), stderr)
 	entryID := registry.EntryID(c.root, *me, "remote", c.root)
 
 	// Process-lifetime ownership before anything is spawned or written.

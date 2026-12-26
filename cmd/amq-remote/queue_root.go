@@ -9,6 +9,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // requireQueue refuses a root that holds no queue, before command writes
@@ -25,12 +26,13 @@ func requireQueue(command, root string) error {
 	if why == "" {
 		return nil
 	}
-	if !creatable {
-		return protocol.Refuse(protocol.CodeInvalid, "%s: no AMQ queue at %s: %s; nothing was made there. Correct the path in --root or AM_ROOT", command, root, why)
+	create := ""
+	if creatable {
+		create = ". To make a new queue there, name its agents: amq init --root " + shQuote(root) + " --agents claude,codex"
 	}
 	return protocol.Refuse(protocol.CodeInvalid,
-		"%s: no AMQ queue at %s: %s; nothing was made there. Correct the path in --root or AM_ROOT, or connect the disk that holds it. To make a new queue there, name its agents: amq init --root %s --agents claude,codex",
-		command, root, why, shQuote(root))
+		"%s: no AMQ queue at %s: %s; nothing was made there. Correct the path in --root or AM_ROOT, or connect the disk that holds it%s",
+		command, root, why, create)
 }
 
 // isMachineRoot reports whether root is the machine root, ~/.amq/remote/root.
@@ -40,12 +42,15 @@ func isMachineRoot(root string) bool {
 }
 
 // noQueue says why root holds no queue, or "" when it holds one, holds a
-// damaged one, or cannot be read. creatable is false when no queue can be made
-// at the path as it is.
+// damaged one, or cannot be read. creatable is false when amq init must not or
+// cannot make a queue at the path as it is.
 func noQueue(root string) (why string, creatable bool) {
 	info, err := os.Stat(root)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
+		if link := brokenLink(root); link != "" {
+			return "the link " + link + " leads to a folder that does not exist", false
+		}
 		return "the folder does not exist", true
 	case err != nil:
 		return "", false
@@ -62,18 +67,40 @@ func noQueue(root string) (why string, creatable bool) {
 	}
 	defer func() { _ = dir.Close() }()
 	layout, err := dir.ClassifyLayout()
-	if err != nil {
-		return "", false
-	}
 	switch layout {
+	case fsq.LayoutInitialized:
+		return "", false
 	case fsq.LayoutEmpty:
 		return "the folder is empty", true
-	case fsq.LayoutForeign:
-		// A roster without agents/ is a queue that lost a part.
-		if _, err := os.Lstat(filepath.Join(root, "meta", "config.json")); err == nil {
-			return "", false
-		}
-		return "the folder has no agents folder", true
 	}
-	return "", false
+	// A roster without agents/ is a queue that lost a part.
+	if _, err := os.Lstat(filepath.Join(root, "meta", "config.json")); err == nil {
+		return "", false
+	}
+	if err != nil {
+		if info, err := os.Stat(filepath.Join(root, "agents")); err == nil && !info.IsDir() {
+			return "agents in it is not a folder", false
+		}
+		return "", false
+	}
+	if _, err := os.Lstat(zapgate.BindingPath(root)); err == nil {
+		return "the queue that amq-zap moves there has not arrived", false
+	}
+	return "the folder has no agents folder", true
+}
+
+// brokenLink returns the symlink that keeps the missing path from being made:
+// path itself, or the nearest folder above it, when its target is missing.
+func brokenLink(path string) string {
+	for dir := path; ; dir = filepath.Dir(dir) {
+		if _, err := os.Lstat(dir); err == nil {
+			if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+				return dir
+			}
+			return ""
+		}
+		if dir == filepath.Dir(dir) {
+			return ""
+		}
+	}
 }

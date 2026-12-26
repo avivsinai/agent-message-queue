@@ -17,6 +17,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/pi"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/registry"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // mkQueue makes root an AMQ queue and returns it.
@@ -72,9 +73,23 @@ func TestARootWithoutAQueueIsRefusedAndStaysAsItIs(t *testing.T) {
 	processHolder = func(pid int) (launch.HolderIdentity, error) {
 		return launch.HolderIdentity{PID: pid, ProcessStart: "1"}, nil
 	}
+	folders := []struct {
+		name  string
+		init  bool   // amq init can make a queue there
+		holds string // the file in the folder
+	}{
+		{name: "missing", init: true},
+		{name: "empty", init: true},
+		// Review of the refusal: amq init cannot work behind a broken link,
+		// and must not run in a folder that amq-zap fills.
+		{name: "behind a broken link"},
+		{name: "waiting for a move"},
+		// Review of the refusal: serve wrote a roster there, then failed.
+		{name: "with a file named agents", holds: "agents"},
+	}
 	for name, command := range commands {
-		for _, folder := range []string{"missing", "empty"} {
-			t.Run(name+" "+folder, func(t *testing.T) {
+		for _, folder := range folders {
+			t.Run(name+" "+folder.name, func(t *testing.T) {
 				if name == "service install" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 					t.Skip("the login service is supported on macOS and Linux")
 				}
@@ -84,20 +99,36 @@ func TestARootWithoutAQueueIsRefusedAndStaysAsItIs(t *testing.T) {
 				t.Setenv("USERPROFILE", home)
 				t.Setenv("AM_ROOT", "")
 				root := filepath.Join(base, "typo", "queue")
-				made := root
-				if folder == "missing" {
+				made := filepath.Join(root, filepath.Dir(folder.holds))
+				switch folder.name {
+				case "missing":
 					made = filepath.Dir(root)
+				case "behind a broken link":
+					made = base
+					if err := os.Symlink(filepath.Join(base, "disk"), filepath.Dir(root)); err != nil {
+						t.Fatal(err)
+					}
 				}
 				for _, dir := range []string{home, made} {
 					if err := os.MkdirAll(dir, 0o700); err != nil {
 						t.Fatal(err)
 					}
 				}
+				if folder.holds != "" {
+					if err := os.WriteFile(filepath.Join(root, folder.holds), []byte("{}"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if folder.name == "waiting for a move" {
+					if err := zapgate.SlotAdd(root, t.TempDir(), "e", "i"); err != nil {
+						t.Fatal(err)
+					}
+				}
 				before := treeOf(t, base)
 				code, text := command(root)
 				if code != protocol.ExitActionRequired || !strings.Contains(text, "no AMQ queue at "+root) ||
-					!strings.Contains(text, "amq init --root "+shQuote(root)+" --agents ") {
-					t.Errorf("exit %d, %q; want exit %d that names the folder and the command that makes a queue", code, text, protocol.ExitActionRequired)
+					strings.Contains(text, "amq init --root "+shQuote(root)+" --agents ") != folder.init {
+					t.Errorf("exit %d, %q; want exit %d that names the folder, and amq init only where it works", code, text, protocol.ExitActionRequired)
 				}
 				if after := treeOf(t, base); !slices.Equal(after, before) {
 					t.Errorf("the refusal changed the folders: %v, before %v", after, before)
