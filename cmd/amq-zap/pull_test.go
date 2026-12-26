@@ -201,7 +201,7 @@ func TestPullMembershipRefusalNamesItsOwnSteps(t *testing.T) {
 		{`["work"]`, `["builder","buzz"]`, `HANDOFF_MISSING: on the source computer, in its project folder: session/work:buzz: send a handoff with amq send --root 'root/work' --me buzz --to buzz --allow-self --kind status --notify passive --labels zap-handoff --body 'Continue the saved work of this seat after the transfer.'`},
 		// Review of #2984: the refusal of an AMQ root in a worktree did not say
 		// what to settle there.
-		{`["work"]`, `["builder","buzz"]`, `MEMBERSHIP: on the source computer: worktree "tree" is an AMQ root, and a queue does not move as a worktree: remove "tree" from "worktrees" in .amq/zap.json and commit the file, or move the queue out of that worktree` + next},
+		{`["work"]`, `["builder","buzz"]`, `MEMBERSHIP: on the source computer: worktree "tree" is an AMQ root, and a queue does not move as a worktree: move the queue out of that worktree, or remove "tree" from "worktrees" in .amq/zap.json and commit the file` + next},
 	} {
 		if strings.Contains(tc.want, "is an AMQ root") {
 			put(t, config, []byte("{}"))

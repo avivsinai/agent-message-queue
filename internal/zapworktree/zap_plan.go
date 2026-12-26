@@ -42,7 +42,7 @@ func ZapCheckTransferSource(ctx context.Context, path, declared, repoID string) 
 		return zapRefuse("NOT_A_WORKTREE", "cannot verify linked checkout %s: %v", declared, err)
 	}
 	if zapIsAMQRoot(path) {
-		return zapRefuse("MEMBERSHIP", "worktree %q is an AMQ root, and a queue does not move as a worktree: remove %q from \"worktrees\" in .amq/zap.json and commit the file, or move the queue out of that worktree", declared, declared)
+		return zapRefuse("MEMBERSHIP", "worktree %q is an AMQ root, and a queue does not move as a worktree: move the queue out of that worktree, or remove %q from \"worktrees\" in .amq/zap.json and commit the file", declared, declared)
 	}
 	return nil
 }
