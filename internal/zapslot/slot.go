@@ -597,6 +597,10 @@ func resumeRegistration(s Slot, bound error) error {
 	if err := zapgate.VerifyBinding(s.Root, marker); err != nil {
 		return bindingRefusal(s.Root, marker, err)
 	}
+	// The other commands compare the path in the record with the binding.
+	if marker.RootPath != s.Root {
+		return refuse("the queue is registered as %s, not %s; %s", hookfile.ShellQuote(marker.RootPath), hookfile.ShellQuote(s.Root), boundStep(s, marker))
+	}
 	if _, _, err := zapgate.Status(s.Root); err != nil {
 		return refuse("%s", boundStep(s, marker))
 	}
