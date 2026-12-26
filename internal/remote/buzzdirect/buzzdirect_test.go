@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -214,13 +215,20 @@ func TestReactionsGroupAuthorsByEmoji(t *testing.T) {
 // EnsureProfile keeps what somebody chose in the agent's profile and adds only
 // what is missing. The first three rows are findings of the review of #2969:
 // a new profile dated in the second of the old one could lose, other fields
-// were lost, and the grant of a former owner stayed.
+// were lost, and the grant of a former owner stayed. The next three are
+// findings of the review of #2982: a large number was rounded, a number out of
+// the float range dropped every field, and escapes made a text of many & larger
+// than the frame bound.
 func TestEnsureProfileAddsOnlyWhatIsMissing(t *testing.T) {
 	grant := nostr.Tag{"auth", "owner", "", "sig"}
+	long := `{"about":"` + strings.Repeat("&", 10000) + `"`
 	for _, tc := range []struct{ name, stored, owner, want string }{
 		{"no name", `{"display_name":" "}`, "owner", `{"bot":true,"display_name":"AMQ Remote","name":"AMQ Remote"}`},
 		{"other fields", `{"about":"builds"}`, "owner", `{"about":"builds","bot":true,"display_name":"AMQ Remote","name":"AMQ Remote"}`},
 		{"former owner", `{"name":"Chosen"}`, "former", `{"bot":true,"name":"Chosen"}`},
+		{"large number", `{"id":12345678901234567890}`, "owner", `{"bot":true,"display_name":"AMQ Remote","id":12345678901234567890,"name":"AMQ Remote"}`},
+		{"number out of range", `{"far":1e400,"none":null}`, "owner", `{"bot":true,"display_name":"AMQ Remote","far":1e400,"name":"AMQ Remote","none":null}`},
+		{"long text", long + `}`, "owner", long + `,"bot":true,"display_name":"AMQ Remote","name":"AMQ Remote"}`},
 		{"complete", `{"name":"Chosen"}`, "owner", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

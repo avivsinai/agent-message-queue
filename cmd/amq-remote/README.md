@@ -576,7 +576,9 @@ The machine agent has a name in Buzz: when it connects and the relay has no
 profile that names it, it publishes one with the name `AMQ Remote (<first 8
 characters of the agent key>)` and the owner's grant. Each member of the
 community can read that name, so it does not hold the host name. A name that
-the agent key already has stays.
+the agent key already has stays. When the stored profile carries the grant of
+another owner, the agent also publishes it again with the grant of its owner
+and keeps the name and the other fields.
 
 The machine agent keeps a record of each channel write for three days after
 its outcome is known. A write with no known outcome stays until it is
