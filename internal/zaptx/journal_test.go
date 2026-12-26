@@ -77,11 +77,15 @@ func TestTransferJournal(t *testing.T) {
 		name, role string
 		steps      []Record
 		final      string
+		epoch      uint64
 	}{
-		{"source", Source, []Record{fenced, sealed, prepared, granted, acked}, "acked"},
-		{"destination", Destination, []Record{prepared, granted, active}, "active"},
-		{"abort", Source, []Record{fenced, sealed, prepared, aborted}, "aborted"},
-		{"abort first import", Destination, []Record{aborted}, "aborted"},
+		{"source", Source, []Record{fenced, sealed, prepared, granted, acked}, "acked", 1},
+		{"destination", Destination, []Record{prepared, granted, active}, "active", 1},
+		{"abort", Source, []Record{fenced, sealed, prepared, aborted}, "aborted", 1},
+		{"abort first import", Destination, []Record{aborted}, "aborted", 1},
+		// Review (agent-message-queue-nmjr): a replacement slot refused each push
+		// after a cancelled one.
+		{"abort first import after a reclaim", Destination, []Record{aborted}, "aborted", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			must := func(err error) {
@@ -94,15 +98,18 @@ func TestTransferJournal(t *testing.T) {
 			control := filepath.Join(t.TempDir(), "control")
 			local := b
 			local.Role = tc.role
+			if local.Epoch = tc.epoch; local.Epoch > 1 {
+				local.Predecessor = strings.Repeat("a", 64)
+			}
 			must(fsq.EnsureRootDirs(root))
 			must(zapgate.SlotAdd(root, control, local.Env, local.local()))
 			g, marker, err := zapgate.Status(root)
 			must(err)
 
 			authority := func(*fsq.DeliveryRoot) (Slot, History, error) {
-				return Slot{Env: local.Env, Local: local.local(), Remote: local.remote(), Peer: local.Peer, Role: local.Role}, History{GrantHash: local.Predecessor}, nil
+				return Slot{Env: local.Env, Local: local.local(), Remote: local.remote(), Peer: local.Peer, Role: local.Role}, History{Epoch: local.Epoch - 1, GrantHash: local.Predecessor}, nil
 			}
-			h := Hello{Proto: 1, Tx: tx, Env: b.Env, SrcSlot: b.SrcSlot, DstSlot: b.DstSlot, Role: opposite(local.Role), Epoch: b.Epoch, Predecessor: b.Predecessor, Nonce: b.Nonce}
+			h := Hello{Proto: 1, Tx: tx, Env: b.Env, SrcSlot: b.SrcSlot, DstSlot: b.DstSlot, Role: opposite(local.Role), Epoch: local.Epoch, Predecessor: local.Predecessor, Nonce: b.Nonce}
 			must(Start(root, local.Peer, h, authority))
 			checkLineage := func(want *SourceSeal) {
 				t.Helper()
@@ -217,6 +224,25 @@ func TestTransferJournal(t *testing.T) {
 					if restored.State != final.State || restored.Reason != final.Reason || restored.Generation <= final.Generation {
 						t.Fatal(restored)
 					}
+				}
+			}
+			if tc.final == "aborted" {
+				// Review (agent-message-queue-b250): a first push to another computer
+				// after a cancelled one made the complete history unreadable.
+				next := other
+				next.Nonce = strings.Repeat("6", 32)
+				slot := wireSlot
+				slot.Peer = "another"
+				history, err := AuthorizedHistory(root, slot.Peer, next, slot)
+				must(err)
+				must(Start(root, slot.Peer, next, func(*fsq.DeliveryRoot) (Slot, History, error) { return slot, history, nil }))
+				if tc.role == Destination {
+					h = next
+					checkLineage(nil)
+				}
+				for _, id := range []string{tx, next.Tx} {
+					_, err := Read(root, id)
+					must(err)
 				}
 			}
 		})

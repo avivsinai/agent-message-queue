@@ -1,6 +1,7 @@
 package zaptx
 
 import (
+	"cmp"
 	"errors"
 	"os"
 	"path/filepath"
@@ -117,6 +118,9 @@ type SourceEvidence struct {
 	// Unconfirmed marks a push that the owner settled here. The other computer
 	// can still be closed for it.
 	Unconfirmed bool
+	// SlotPeer is the computer that the slot must name now. It differs from the
+	// peer of a cancelled push when the queue moved with another computer since.
+	SlotPeer string
 }
 
 // ReadSourceEvidence returns one source transaction under control.lock. It is
@@ -129,6 +133,7 @@ func ReadSourceEvidence(root, tx string) (SourceEvidence, error) {
 		}
 		evidence = s.sourceEvidence(g)
 		evidence.Unconfirmed = idx.unconfirmed(s)
+		evidence.SlotPeer = cmp.Or(idx.peer, s.begin.Peer)
 		return nil
 	})
 	return evidence, err

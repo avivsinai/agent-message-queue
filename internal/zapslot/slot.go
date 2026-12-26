@@ -229,7 +229,7 @@ func List() ([]Slot, error) {
 			continue
 		}
 		if err != nil {
-			refusal := loadRefusal(env, err)
+			refusal := LoadRefusal(env, err)
 			// A recovery that ran during the first Load is complete now.
 			if s, err = Load(env); errors.Is(err, zaptx.ErrSuperseded) {
 				continue
@@ -392,8 +392,8 @@ func boundStep(s Slot, m zapgate.Marker) string {
 	}
 	if g, current, err := zapgate.Status(m.RootPath); err == nil {
 		history, err := zaptx.Observe(current, g)
-		if err == nil && history.LastPeer != "" && history.LastPeer != s.PeerHostID {
-			s.PeerHostID = history.LastPeer
+		if err == nil && history.Peer != "" && history.Peer != s.PeerHostID {
+			s.PeerHostID = history.Peer
 			return fmt.Sprintf("the peer stays %s, because the queue moved with that host; %s", s.PeerHostID, boundStep(s, m))
 		}
 	}
@@ -548,8 +548,8 @@ func unfinishedRecovery(root string) (command string, err error) {
 	return command, err
 }
 
-// loadRefusal adds the step to err, the reason that Load refused env.
-func loadRefusal(env string, err error) error {
+// LoadRefusal adds the step to err, the reason that Load refused env.
+func LoadRefusal(env string, err error) error {
 	entry, indexErr := readIndex(env)
 	switch {
 	case errors.Is(indexErr, os.ErrNotExist):
@@ -625,10 +625,10 @@ func resumeRegistration(s Slot, bound error) error {
 			if err != nil {
 				return fmt.Errorf("SLOT_INVALID: the slot record is missing and a transaction is in flight or its journal is unreadable: %w", err)
 			}
-			if history.LastPeer != "" && history.LastPeer != s.PeerHostID {
+			if history.Peer != "" && history.Peer != s.PeerHostID {
 				registered := s
-				registered.PeerHostID = history.LastPeer
-				return refuse("the queue moved with the host %s, not %s; run %s", history.LastPeer, s.PeerHostID, addCommand(registered))
+				registered.PeerHostID = history.Peer
+				return refuse("the queue moved with the host %s, not %s; run %s", history.Peer, s.PeerHostID, addCommand(registered))
 			}
 			// Recovery compares both identity tokens exactly, and a reboot can
 			// change the device number in the live token.
@@ -681,7 +681,7 @@ func Remove(env string) error {
 	return Lock(env, func() error {
 		s, err := Load(env)
 		if err != nil {
-			return loadRefusal(env, err)
+			return LoadRefusal(env, err)
 		}
 		return lock.WithExclusiveFileLock(filepath.Join(s.Control, zapgate.ControlLockName), func() error {
 			current, err := loadControl(s.Control)
