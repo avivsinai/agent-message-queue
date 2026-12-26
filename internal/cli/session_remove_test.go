@@ -1429,7 +1429,7 @@ func TestSessionRemoveCrossProjectQuestionClosesInTheAskingSession(t *testing.T)
 			fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
 			peerBase := filepath.Join(t.TempDir(), "peer", ".agent-mail")
 			peerRoot := filepath.Join(peerBase, "demo")
-			if err := fsq.EnsureAgentDirs(peerRoot, "bob"); err != nil {
+			if err := provisionCoopBaseAndSession(peerBase, "demo", []string{"bob"}); err != nil {
 				t.Fatal(err)
 			}
 			for _, config := range []struct{ dir, project, peer, base string }{
