@@ -8,8 +8,9 @@ the full `--json` output also read the saved usage history. Exact response rows 
 to settled-task seats and exclusive work windows. Unknown boundaries retain the
 relevant conversation. Ordinary Usage hour buckets are unchanged. Response-only
 cost reads do not build buckets, and their cache is keyed by its seat/window filter. Read paths never scan transcripts or
-create history state. The board never claims a process is running or has
-stopped; state words name evidence.
+create history state. The board never claims a process is running, and it
+claims a process has stopped only when doctor proves that the process of a
+managed seat has ended; state words name evidence.
 
 Throughout this guide, **fleet** means the agents working in one project,
 **seat** means one agent seat in that fleet, **role** is what a seat does
@@ -852,7 +853,9 @@ The state is the first that matches:
 - **Unknown** — the inbox was not counted, or wake-eligible mail waits with no
   observed activity.
 - **Off** — no wake is live and no fact of any kind (usage, mail, or the seat's
-  start) sits inside `liveness_window`, even when unread mail waits.
+  start) sits inside `liveness_window`, even when unread mail waits, or doctor
+  proves that the process of the managed seat has ended; this shows at once and
+  comes before limit, error and mail states.
 - **Not measured** — no usage record exists for the seat.
 - **Quiet** — the seat is measured and the newest usage record is older
   than `liveness_window`.
@@ -864,7 +867,8 @@ The state is the first that matches:
 Activity is the newest of: the seat's last sent message, its last read
 of mail, its newest usage record, and presence last seen when no wake
 is live. The plate names the fact it used. The board never claims a
-process is running or has stopped.
+process is running, and it claims a process has stopped only when doctor
+proves that the process of a managed seat has ended.
 
 Each seat shows the cards that name it (In progress first, then In
 review, Ready, Blocked), the spend line, and a context line: the prompt
@@ -1511,7 +1515,10 @@ The board never edits the template.
   every dark seat, so a simultaneous drop reads as a fleet event, not seat
   churn. Sessions never aggregate together. A quiet seat with recent
   evidence, a live wake, a parked doorbell, a fresh start, or an idle seat
-  with no work and no mail raises nothing. A seat already carrying a silence
+  with no work and no mail raises nothing. But a managed seat launched with a
+  wake that runs without one, also one restarted on purpose with
+  `coop exec --no-wake`, raises `seat_wake_dead` at once, because doctor
+  reports its doorbell as `no_wake`. A seat already carrying a silence
   or stall problem keeps that single notice with the wake-check remedy
   appended: silence guidance alone never says the seat cannot drain until
   its wake is restored. Model-error, limit and dialog seats keep their own

@@ -407,34 +407,11 @@ func (req LayoutCloseRequest) checkSeat(b BindingRecord, t LayoutCloseTarget, pl
 	if ticket.RecoveryAttempt != nil && ticket.RecoveryAttempt.FreshReplace {
 		return "seat_replace_unresolved", fmt.Errorf("unresolved seat replace for %s; resolve it with amq launch seat replace before closing", t.Handle)
 	}
-	layout := ticket.LaunchNonce
-	resource := t.Resource
-	if ticket.TmuxPane != nil {
-		layout = ticket.TmuxPane.LayoutNonce
-		resource = tmuxPaneResource(ticket.TmuxPane.Pane)
-	} else if ticket.SeatLayoutNonce != "" {
-		layout = ticket.SeatLayoutNonce
-		if ticket.SeatResource != "" {
-			resource = ticket.SeatResource
-		}
-	}
-	if ticket.GhosttySeat != nil {
-		layout = ticket.GhosttySeat.Layout
-		if ticket.GhosttySeat.Terminal != "" {
-			resource = ghosttyTerminalPrefix + ticket.GhosttySeat.Terminal
-		}
-	}
-	if ticket.RexSeat != nil {
-		layout = ticket.RexSeat.Layout
-		if ticket.RexSeat.Block != "" {
-			resource = rexBlockPrefix + ticket.RexSeat.Block
-		}
+	layout, resource := ticket.SeatLayout()
+	if resource == "" {
+		resource = t.Resource
 	}
 	if ticket.CmuxSeat != nil {
-		layout = ticket.CmuxSeat.Layout
-		if ticket.CmuxSeat.Surface != "" {
-			resource = cmuxSurfacePrefix + ticket.CmuxSeat.Surface
-		}
 		if wsID, _, wErr := parseCmuxWorkspaceResource(b); wErr == nil && ticket.CmuxSeat.Workspace != "" && ticket.CmuxSeat.Workspace != wsID {
 			return "ticket_unverified", fmt.Errorf("execution cmux workspace differs for %s", t.Handle)
 		}
