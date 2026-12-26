@@ -686,7 +686,8 @@ func (red *Reduction) open(rec *record) []*Obligation {
 // lineage: the closing message is addressed to the other party. A routed
 // recipient has no session or project in the scan, so it is matched by its
 // handle, and only through messages that did not reach that handle inside the
-// scan: a seat here with the same handle is another party. The requester's
+// scan and replies that were not sent from inside it: a seat here with the
+// same handle is another party. The requester's
 // closing message closes the routed recipients it is addressed to, and a
 // closing reply to the requester closes the routed recipient that sent it.
 func (red *Reduction) closeRouted(rec *record) {
@@ -706,7 +707,8 @@ func (red *Reduction) closeRouted(rec *record) {
 			return slices.Contains(msg.To, h) && !reached
 		})
 	case slices.Contains(msg.To, requester.Handle) && closesObligation(parent.entry.Kind, true, msg):
-		if _, reached := recipientOf(rec.parent, rec.sender.Handle); !reached {
+		sentHere := slices.ContainsFunc(msg.Occurrences, func(occ Occurrence) bool { return occ.Dir == fsq.MailboxOutboxSent })
+		if _, reached := recipientOf(rec.parent, rec.sender.Handle); !reached && !sentHere {
 			parent.routed = slices.DeleteFunc(parent.routed, func(h string) bool { return h == rec.sender.Handle })
 		}
 	}

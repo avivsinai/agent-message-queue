@@ -1742,22 +1742,28 @@ func TestSessionRemoveCrossProjectQuestionClosesInTheAskingSession(t *testing.T)
 }
 
 func TestSessionRemoveLocalSeatWithTheRoutedHandleDoesNotCloseTheRequest(t *testing.T) {
-	for _, closer := range []string{"answer", "withdrawal"} {
+	for _, closer := range []string{"answer", "withdrawal", "answer to the question itself"} {
 		t.Run(closer, func(t *testing.T) {
 			fixture := newSessionRemoveTestFixture(t, "demo", "alpha", "bob")
 			fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
 			peerRoot := fixture.addPeerProject(t)
 			// The local seat bob is not the receiver bob of the other project:
-			// its answer to a follow-up, or a withdrawal sent to it, leaves the
-			// question to the other project open.
+			// its answer to a follow-up or to the question itself, or a
+			// withdrawal sent to it, leaves the question to the other project open.
 			question := runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "bob", "--project", "peer", "--kind", "question", "--body", "wait", "--json")["id"].(string)
-			local := runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "bob", "--refs", question, "--kind", "question", "--body", "local", "--json")["id"].(string)
-			if closer == "withdrawal" {
+			switch closer {
+			case "answer to the question itself":
+				runSendJSONForTest(t, "--root", fixture.root, "--me", "bob", "--to", "alpha", "--refs", question, "--kind", "answer", "--body", "not mine", "--json")
+			case "withdrawal":
+				local := runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "bob", "--refs", question, "--kind", "question", "--body", "local", "--json")["id"].(string)
 				runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "bob", "--refs", local, "--kind", "status", "--notify", "passive", "--labels", "withdrawn", "--body", "not needed", "--json")
-			} else if _, err := captureEnvStdout(t, func() error {
-				return runReply([]string{"--root", fixture.root, "--me", "bob", "--id", local, "--kind", "answer", "--body", "local answer", "--json"})
-			}); err != nil {
-				t.Fatal(err)
+			default:
+				local := runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "bob", "--refs", question, "--kind", "question", "--body", "local", "--json")["id"].(string)
+				if _, err := captureEnvStdout(t, func() error {
+					return runReply([]string{"--root", fixture.root, "--me", "bob", "--id", local, "--kind", "answer", "--body", "local answer", "--json"})
+				}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			drain := func(root, me string) {
 				if _, err := captureEnvStdout(t, func() error {
