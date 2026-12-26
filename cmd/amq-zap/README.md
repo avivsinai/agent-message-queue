@@ -61,11 +61,10 @@ has only `version`, `agents` and `created_utc`. A policy or extra field
 blocks the transfer. If plan, push or pull refuses a seat or a session with
 `MEMBERSHIP`, the text names the entry to add to `seats` or `sessions` in
 `.amq/zap.json`, or to remove from it. If it refuses a worktree, that folder
-is itself a queue: move it out, or remove the worktree from `worktrees`. If
-it refuses the environment or the root, `env` or `root` in that file differs
-from the registered slot. Declare an unused seat too: `amq cleanup` removes a
-mailbox, but its handle stays in the roster. Keep the declared paths relative
-to the workspace.
+is itself a queue: move the queue out of it. If it refuses the environment or
+the root, `env` or `root` in that file differs from the registered slot. Declare
+an unused seat too: `amq cleanup` removes a mailbox, but its handle stays in the
+roster. Keep the declared paths relative to the workspace.
 
 On B, set `repo_url` and `branch` to the Git origin and branch containing
 the scope. Use a new full clone. Create an empty queue directory
