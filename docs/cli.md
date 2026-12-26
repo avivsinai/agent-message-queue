@@ -765,7 +765,9 @@ Usage:
 
 Combined watch+drain: waits for messages, drains them, outputs structured payload.
 Use --peek to watch without moving messages to cur (no ack).
-Ideal for co-op mode background watchers in Claude Code or Codex.
+Use --recover-max 5s to retry lost notifications after 500ms, 1s, 2s, 4s, then every 5s.
+Higher limits reduce idle scans but may delay delivery while notifications are unavailable.
+Omit the flag or use 0 to keep normal error handling. --poll forces fixed polling.
 
 Options:
   -ignore-session-pin
@@ -782,6 +784,8 @@ Options:
         Peek without moving messages to cur
   -poll
         Use polling fallback instead of fsnotify
+  -recover-max duration
+        Re-arm failed notifications with bounded backoff (500ms to 1m, 0 disables recovery)
   -root string
         Root directory for the queue (default ".agent-mail")
   -session string
