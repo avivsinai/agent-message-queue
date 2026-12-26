@@ -64,6 +64,64 @@ func TestDeliverToInboxesReportsCommitInArchive(t *testing.T) {
 	}
 }
 
+// A send that reached its first recipient before the second failed is still
+// reported as in the archive when its session moved there during the send.
+func TestDeliverToInboxesPartlyCommittedInArchiveIsReported(t *testing.T) {
+	base := t.TempDir()
+	rootPath := filepath.Join(base, "demo")
+	if err := fsq.EnsureRootDirs(rootPath); err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range []string{"alpha", "bravo"} {
+		if err := fsq.EnsureAgentDirs(rootPath, agent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := "2026-01-02T03-04-09.000Z_pid77_partial1"
+	// bravo already holds a message with this name, so its delivery fails
+	// after alpha's delivery committed.
+	if err := os.WriteFile(filepath.Join(rootPath, "agents", "bravo", "inbox", "new", id+".md"), []byte("earlier\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(rootPath, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	archive := filepath.Join(base, "meta", "session-archive", "demo", "20261226T000000.000000000Z")
+	if err := os.MkdirAll(filepath.Dir(archive), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	moved := false
+	root.SetSyncDirFaultForTest(func(string) error {
+		if !moved {
+			moved = true
+			return os.Rename(rootPath, archive)
+		}
+		return nil
+	})
+	msg := format.Message{Header: format.Header{Schema: format.CurrentSchema,
+		ID: id, From: "alpha", To: []string{"alpha", "bravo"},
+		Thread: "group/demo", Created: "2026-01-02T03:04:09Z", Kind: format.KindStatus,
+	}, Body: "partial\n"}
+	data, err := msg.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = DeliverToInboxes(root, []string{"alpha", "bravo"}, id+".md", data)
+	var archived *DeliveredToArchiveError
+	if !errors.As(err, &archived) || archived.ArchivePath != archive {
+		t.Fatalf("partial archive delivery error = %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(archive, "agents", "alpha", "inbox", "new", id+".md")); statErr != nil {
+		t.Fatalf("alpha's committed copy: %v (delivery error %v)", statErr, err)
+	}
+}
+
 // Review finding: PR #2944 review: a delivery that was refused before it
 // wrote anything was reported as "message is in archive".
 func TestDeliverToInboxesRefusedBeforeCommitIsNotInArchive(t *testing.T) {
