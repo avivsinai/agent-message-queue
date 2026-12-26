@@ -565,7 +565,13 @@ default, at most one year. To renew, run `amq-remote machine request` again
 enroll --grant FILE`. A running `serve` adopts a renewed grant for the same
 key, relay and owner with no restart.
 
-The machine agent keeps a record of each relay write for three days after
+The machine agent has a name in Buzz: when it connects and the relay has no
+profile that names it, it publishes one with the name `AMQ Remote (<first 8
+characters of the agent key>)` and the owner's grant. Each member of the
+community can read that name, so it does not hold the host name. A name that
+the agent key already has stays.
+
+The machine agent keeps a record of each channel write for three days after
 its outcome is known. A write with no known outcome stays until it is
 known; `amq-remote doctor` notes one that is older than a day.
 
