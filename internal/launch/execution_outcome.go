@@ -18,11 +18,15 @@ var executionOutcomePollInterval = 100 * time.Millisecond
 type ExecutionSeat struct {
 	Handle, Nonce, Layout, Resource string
 	settled, reread                 bool
+	// ended says how the program in the pane ended, once the backend proves it.
+	ended string
 }
 
 // ExecutionReport records the exact create/join set for post-lease reporting.
 type ExecutionReport struct {
 	Seats []ExecutionSeat
+	// endedPrograms is nil when the backend cannot observe an ended program.
+	endedPrograms func(ctx context.Context, resources []string) map[string]string
 }
 
 // ReportExecutionOutcomes reads the outcomes persisted by newly opened pane
@@ -53,9 +57,16 @@ func ReportExecutionOutcomes(ctx context.Context, root *fsq.DeliveryRoot, result
 				seat.reread = true
 				done = readExecutionOutcome(root, result, seat)
 			}
-			allDone = allDone && done
+			allDone = allDone && (done || seat.ended != "")
 		}
-		if allDone || !time.Now().Before(deadlineAt) {
+		if !time.Now().Before(deadlineAt) {
+			break
+		}
+		// A child can write its ticket and then end. While a ticket can still
+		// confirm its seat, the answer counts only after the next ticket read. A
+		// ticket that cannot confirm any more leaves only the cause to ask for.
+		observeEndedPrograms(ctx, result.ExecutionReport, *result, deadlineAt)
+		if allDone {
 			break
 		}
 		timer := time.NewTimer(executionOutcomePollInterval)
@@ -69,6 +80,31 @@ func ReportExecutionOutcomes(ctx context.Context, root *fsq.DeliveryRoot, result
 		}
 	}
 	markUnconfirmedExecutions(result, seats)
+}
+
+// observeEndedPrograms asks once per poll, for all open seats together. An
+// ended program stops the wait for its seat; it does not prove what ran.
+func observeEndedPrograms(ctx context.Context, report *ExecutionReport, result ReconcileResult, deadlineAt time.Time) {
+	if report.endedPrograms == nil || !time.Now().Before(deadlineAt) {
+		return
+	}
+	var open []string
+	for _, seat := range report.Seats {
+		if seat.ended == "" && !executionOutcomeSettled(result, seat) {
+			open = append(open, seat.Resource)
+		}
+	}
+	if len(open) == 0 {
+		return
+	}
+	ctx, cancel := context.WithDeadline(ctx, deadlineAt)
+	defer cancel()
+	ended := report.endedPrograms(ctx, open)
+	for i := range report.Seats {
+		if cause := ended[report.Seats[i].Resource]; cause != "" {
+			report.Seats[i].ended = cause
+		}
+	}
 }
 
 func executionOutcomeSettled(result ReconcileResult, seat ExecutionSeat) bool {
@@ -239,6 +275,7 @@ func executionTicketMatchesBinding(ticket ExecutionTicket, backend string, seat 
 }
 
 func markUnconfirmedExecutions(result *ReconcileResult, seats []ExecutionSeat) {
+	ended := false
 	for _, seat := range seats {
 		for i := range result.Agents {
 			agent := &result.Agents[i]
@@ -247,11 +284,25 @@ func markUnconfirmedExecutions(result *ReconcileResult, seats []ExecutionSeat) {
 			}
 			agent.Code, agent.Reason, agent.ConversationDisposition = 6, "execution_unconfirmed", DispositionDegraded
 			agent.DebugDetail = fmt.Sprintf("pane %s has not confirmed provider execution; inspect that pane", seat.Resource)
+			if seat.ended != "" {
+				agent.DebugDetail = seat.ended
+				ended = true
+			}
 		}
 	}
 	result.AggregateCode = aggregateReconcileCode(result.Agents)
 	if result.AggregateCode != 0 {
 		result.Reason = firstReconcileReason(result.Agents, result.AggregateCode)
+	}
+	if ended && result.Reason == "execution_unconfirmed" {
+		// Name each unconfirmed seat: another program can still be running.
+		var causes []string
+		for _, agent := range result.Agents {
+			if agent.Reason == "execution_unconfirmed" && agent.DebugDetail != "" {
+				causes = append(causes, "seat "+agent.Handle+": "+agent.DebugDetail)
+			}
+		}
+		result.Detail = strings.Join(causes, "; ")
 	}
 }
 

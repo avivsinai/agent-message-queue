@@ -106,6 +106,13 @@ exec /bin/sleep 60
 		waitForWorkerProcessesExit(t, f.rootDir)
 	}
 	t.Cleanup(stopServer)
+	// CI run 51739509182: the launch did not confirm the worker, and the log
+	// did not say why. This cleanup runs before the server stops.
+	t.Cleanup(func() {
+		if t.Failed() {
+			logBoardLaunchState(t, socketDir, f.rootDir, "worker")
+		}
+	})
 
 	identity, err := fsq.SnapshotDeliveryRoot(f.rootDir)
 	if err != nil {
@@ -382,6 +389,32 @@ func stopPrivateTmuxServer(t *testing.T, socketDir string) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// logBoardLaunchState prints what a failed launch left: the state and the text
+// of each pane on the private server, and the execution ticket of the seat.
+func logBoardLaunchState(t *testing.T, socketDir, rootDir, handle string) {
+	t.Helper()
+	tmux := func(args ...string) string {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		command := exec.CommandContext(ctx, "tmux", args...)
+		command.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=" + os.Getenv("PATH"), "TMUX_TMPDIR=" + socketDir}
+		out, err := command.CombinedOutput()
+		if err != nil {
+			return fmt.Sprintf("%s(%v)", out, err)
+		}
+		return string(out)
+	}
+	state := tmux("list-panes", "-a", "-F", "#{pane_id} pid=#{pane_pid} command=#{pane_current_command} dead=#{pane_dead} status=#{pane_dead_status} signal=#{pane_dead_signal}")
+	t.Logf("pane state:\n%s", state)
+	for _, line := range strings.Split(state, "\n") {
+		if pane, _, ok := strings.Cut(line, " "); ok && strings.HasPrefix(pane, "%") {
+			t.Logf("pane %s text:\n%s", pane, strings.TrimSpace(tmux("capture-pane", "-p", "-J", "-S", "-", "-t", pane)))
+		}
+	}
+	ticket, err := os.ReadFile(launch.ExecutionTicketPath(rootDir, handle))
+	t.Logf("execution ticket of %s (err=%v):\n%s", handle, err, ticket)
 }
 
 func boardNativeTmuxSocketPath(dir string) string {

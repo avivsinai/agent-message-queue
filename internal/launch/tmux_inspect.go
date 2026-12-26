@@ -5,7 +5,13 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 )
+
+// tmuxEndedPaneLines is how many of the last text lines of an ended pane a
+// launch result repeats. permlearn.Redact bounds each line.
+const tmuxEndedPaneLines = 5
 
 func tmuxResourceForAgent(resources []ResourceIdentity, handle string) *ResourceIdentity {
 	for i := range resources {
@@ -82,6 +88,79 @@ func (b *TmuxBackend) inspect(ctx context.Context, binding BindingRecord) (Inspe
 		return InspectResult{Status: InspectUnknown, Evidence: "tmux session identity differs from binding", ActionRequired: true}, nil
 	}
 	return InspectResult{Status: InspectPresent, Evidence: "tmux session nonce and resource inventory match"}, nil
+}
+
+// endedPrograms reads one inventory of the server. Two answers prove that a
+// pane is dead or gone: an inventory from the server generation of the binding,
+// or the tmux diagnostic that no server runs on this socket.
+func (b *TmuxBackend) endedPrograms(ctx context.Context, binding BindingRecord, resources []string) map[string]string {
+	epoch, started := parseTmuxEpoch(binding), tmuxServerStart(binding)
+	if !positiveTmuxNumber(epoch) || !positiveTmuxNumber(started) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, backendCommandTimeout)
+	defer cancel()
+	panes := map[string][]string{}
+	out, err := b.run(ctx, b.args("list-panes", "-a", "-F", tmuxFormat("pid", "start_time", "pane_id", "pane_dead", "pane_dead_status", "pane_dead_signal"))...)
+	if err != nil {
+		// tmux ends its server with the last pane.
+		if !tmuxNoServer(out, b.socketPath(), err) {
+			return nil
+		}
+	} else {
+		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+			f := strings.Split(line, tmuxFieldSeparator)
+			if len(f) != 6 || f[0] != epoch || f[1] != started || !tmuxPaneID(f[2]) {
+				return nil
+			}
+			panes[f[2]] = f[3:]
+		}
+	}
+	ended := map[string]string{}
+	for _, resource := range resources {
+		pane, ok := parseTmuxPaneResource(resource)
+		if !ok {
+			continue
+		}
+		state, present := panes[pane]
+		if !present {
+			ended[resource] = fmt.Sprintf("pane %s is gone: its program ended, or the pane was closed, before the launch was confirmed; tmux kept no exit status or text", pane)
+			continue
+		}
+		if state[0] != "1" {
+			continue
+		}
+		cause := "the program in pane " + pane + " ended"
+		if state[2] != "" {
+			cause += " by signal " + permlearn.Redact(state[2])
+		} else if state[1] != "" {
+			cause += " with exit status " + permlearn.Redact(state[1])
+		}
+		cause += " before the launch was confirmed"
+		if text := b.lastPaneText(ctx, pane); text != "" {
+			cause += "; last lines: " + text
+		}
+		ended[resource] = cause
+	}
+	return ended
+}
+
+// lastPaneText returns the last text lines of a dead pane on one line, or
+// nothing when they cannot be read. The history is part of the request: tmux
+// scrolls the screen by one line to write its own notice.
+func (b *TmuxBackend) lastPaneText(ctx context.Context, pane string) string {
+	out, err := b.run(ctx, b.args("capture-pane", "-p", "-J", "-S", fmt.Sprintf("-%d", tmuxEndedPaneLines), "-t", pane)...)
+	if err != nil {
+		return ""
+	}
+	var lines []string
+	for _, line := range strings.Split(out, "\n") {
+		// tmux writes "Pane is dead (status, time)" into the pane.
+		if line = strings.TrimSpace(permlearn.Redact(line)); line != "" && !strings.HasPrefix(line, "Pane is dead (") {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines[max(0, len(lines)-tmuxEndedPaneLines):], " | ")
 }
 
 func (b *TmuxBackend) validateBindingContext(binding BindingRecord) error {
