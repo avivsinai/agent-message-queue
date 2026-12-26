@@ -857,8 +857,11 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	const begin = (ctx: ExtensionContext, identity: AmqIdentity) => {
 		bridge = start(pi, ctx, options, identity, ownerNotice, displaced, scanShutdown);
 		if (!bridge) return;
-		// A pi that takes over while its own prompt is open holds the
-		// doorbell for that prompt from now on.
+		// This chat draws from now on, also the questions that are already open. A
+		// second session of the process that starts and waits never does.
+		const s = promptsOf(identity);
+		s.chat = { ctx, draw };
+		for (const p of s.asked) p.chat ??= ctx;
 		update();
 		// pi is idle before agent_settled reports the end of the run.
 		const running = runOpen && !ctx.isIdle();
@@ -914,9 +917,9 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		bridge = null;
 		serve(b.ctx, b.identity);
 	};
-	// session holds the identity resolved for the open session, none
-	// included; it is null outside a session.
-	let session: { identity: AmqIdentity | undefined } | null = null;
+	// session holds the start context of the open session and the identity
+	// resolved for it, none included; it is null outside a session.
+	let session: { ctx: ExtensionContext; identity: AmqIdentity | undefined } | null = null;
 	// who is the identity the wake marker and the Buzz dialog use: the
 	// session's once it started, else what the identity source gives
 	// without a session.
@@ -1004,8 +1007,8 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			// The next heartbeat publishes the count.
 		}
 	};
-	// update removes the questions that are over and draws the rest. The chat on
-	// the screen draws: its registration knows whether this process serves.
+	// update removes the questions that are over and draws the rest, through the
+	// chat that serves the mailbox while it is open.
 	const update = (over: (p: Prompt) => boolean = () => false) => {
 		const s = seatOf();
 		if (!s) return;
@@ -1061,11 +1064,8 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		stop(bridge, "restart");
 		bridge = null;
 		ownerNotice.shown = false;
-		session = { identity: resolveIdentity(options, ctx) };
+		session = { ctx, identity: resolveIdentity(options, ctx) };
 		if (session.identity) {
-			const s = promptsOf(session.identity);
-			s.chat = { ctx, draw };
-			for (const p of s.asked) p.chat ??= ctx;
 			restoreGuard(bridgeDir(session.identity));
 			serve(ctx, session.identity);
 		}
@@ -1087,9 +1087,9 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		// "restart", which pi itself has not
 		// (docs/pi-bridge-protocol.md, Restart in place).
 		const restarting = (event.reason as string) === "restart";
-		// The screen ends with the process, and pi reports no end for a question
-		// that is open then. Before the next chat, isOpen decides.
-		update(restarting || event.reason === "quit" ? () => true : ownTrust);
+		// pi reports no end for a question that is open at a quit. The questions of
+		// another live chat stay. Before the next chat, isOpen decides.
+		update(restarting || event.reason === "quit" ? (p) => p.by === pi || p.chat === session?.ctx : ownTrust);
 		// The record of this process's earlier image has no other owner: a pi
 		// that ends before the takeover beat takes the mailbox now, so the stop
 		// below marks it offline. Before a restart the record is right as it is.
@@ -3079,14 +3079,14 @@ function wakeAgentDir(id: AmqIdentity | undefined): string {
 
 // Prompt is a question that pi reported, or the end (ended) of one whose start
 // is not reported yet. by is the pi API object that heard it, chat the chat on
-// the screen then, or null between two chats until the next one starts.
+// the screen then, or null between two chats until the next one serves.
 type Prompt = {
 	by: object; chat: ExtensionContext | null; event: string; kind: string; title: string; ended: boolean;
 	promptId: string; openedAt: string; shown: boolean; remote: { dir: string; id: string } | null;
 };
 
 // Prompts holds the questions of one mailbox in this process, oldest first,
-// the last chat that started, and the marker bytes this process last wrote.
+// the last chat that served, and the marker bytes this process last wrote.
 type Prompts = { id: AmqIdentity; asked: Prompt[]; chat: { ctx: ExtensionContext; draw: (s: Prompts) => void } | null; written: string };
 
 // promptsOf is the one Prompts of a mailbox. The process holds it, because pi

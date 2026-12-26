@@ -674,11 +674,12 @@ test("an extension's own dialog answered in the terminal closes as terminal", as
 // Each step names a chat, what pi reports for it, and after the colon every
 // question that is still on pi's screen, the newest last. The marker must hold
 // the newest one, and each open question has its own remote dialog. B is the
-// next chat; it runs another instance of the module, as after /reload. The
-// orders come from #1199 (one chat) and from the reviews and live runs of
-// agent-message-queue-clc3 and -wvaw (two chats). pi awaits every extension's
-// handlers, so it can report a start or an end late, also after the chat closed,
-// and an extension that kept ctx.ui can ask after its chat closed.
+// next chat, or a second live one that waits because A serves; it runs another
+// instance of the module, as after /reload. The orders come from #1199 (one
+// chat) and from the reviews and live runs of agent-message-queue-clc3 and
+// -wvaw (two chats). pi awaits every extension's handlers, so it can report a
+// start or an end late, also after the chat closed, and an extension that kept
+// ctx.ui can ask after its chat closed.
 const promptOrders: Record<string, string[]> = {
 	"one prompt ends after the next one started": ["A starts:", "A asks confirm: confirm", "A asks select: confirm select", "A answers confirm: select", "A answers select:"],
 	"an end comes before its start": ["A starts:", "A answers confirm:", "A asks confirm:", "A asks confirm: confirm", "A answers confirm:"],
@@ -689,7 +690,9 @@ const promptOrders: Record<string, string[]> = {
 	"a closed chat asks while the next one starts, and again later": ["A starts:", "A closes:", "A asks confirm: confirm", "B starts: confirm", "A answers confirm:", "A asks input: input", "A answers input:"],
 	"the next chat's prompt ends before the closed chat's": ["A starts:", "A closes:", "B starts:", "A asks confirm: confirm", "B asks select: confirm select", "B answers select: confirm", "A answers confirm:"],
 	"pi takes a prompt off the screen with its chat": ["A starts:", "A asks confirm: confirm", "A closes: confirm", "B starts:", "B asks confirm: confirm", "A answers confirm: confirm", "B answers confirm:"],
-	"pi quits with a prompt open": ["A starts:", "A asks confirm: confirm", "A quits:"],
+	"pi quits with prompts of two chats open": ["A starts:", "A closes:", "B starts:", "A asks confirm: confirm", "B asks select: confirm select", "B quits:"],
+	"a second session of the process waits": ["A starts:", "B starts:", "A asks confirm: confirm", "A answers confirm:"],
+	"a second session of the process quits": ["A starts:", "A asks confirm: confirm", "B starts: confirm", "B quits: confirm", "A answers confirm:"],
 };
 for (const [order, steps] of Object.entries(promptOrders)) {
 	test(`the doorbell is held for exactly the questions on the screen: ${order}`, async () => {
