@@ -371,8 +371,8 @@ func planSessionRemoveRequestsAcross(roots []thread.ScanRoot, name string) (sess
 	if err != nil {
 		return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "requests_unverified", "Read requests for session %q: %v", name, err)
 	}
-	if err := sessionRemoveUndecidedHistory(scan, reduced, name); err != nil {
-		return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "requests_unverified", "Session %q has request history that cannot be decided: %v. AMQ cannot tell whether that message opens a request. When it needs no more work, move that file out of the queue, then run amq session remove %s again.", name, err, name)
+	if err := sessionRemoveUndecidedHistory(roots, scan, reduced, name); err != nil {
+		return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "requests_unverified", "Session %q has request history that cannot be decided: %v. Restore a missing message from the session archive, or move that file out of the queue when it needs no more work, then run amq session remove %s again.", name, err, name)
 	}
 	for _, routed := range reduced.OutboundOpeners {
 		if routed.Session == name && !routed.Closed {
@@ -639,7 +639,7 @@ func scanSessionRemoveArchive(root, name string, before []sessionRemoveMail, req
 	if err != nil {
 		return nil, 0, err
 	}
-	if err := sessionRemoveUndecidedHistory(scan, reduced, name); err != nil {
+	if err := sessionRemoveUndecidedHistory(requestRoots, scan, reduced, name); err != nil {
 		return nil, 0, err
 	}
 	lateOpen := 0
@@ -658,11 +658,11 @@ func scanSessionRemoveArchive(root, name string, before []sessionRemoveMail, req
 }
 
 // sessionRemoveUndecidedHistory names the first message whose effect on the
-// requests of session name cannot be decided: a header that cannot be read,
-// a lineage that reaches no root in a message that can open a request, or an
-// ambiguous effect. Only a message that session name holds a copy of, or whose
-// reply address names it, can concern the session.
-func sessionRemoveUndecidedHistory(scan thread.ScanResult, reduced *thread.Reduction, name string) error {
+// requests of session name cannot be decided: a header that cannot be
+// reduced, a lineage that reaches no root in a message that can open a
+// request, or an ambiguous effect. Only a message that session name holds a
+// copy of, or whose reply address names it, can concern the session.
+func sessionRemoveUndecidedHistory(roots []thread.ScanRoot, scan thread.ScanResult, reduced *thread.Reduction, name string) error {
 	if len(reduced.Skipped)+len(reduced.Unresolved)+len(reduced.Ambiguous) == 0 {
 		return nil
 	}
@@ -675,7 +675,11 @@ func sessionRemoveUndecidedHistory(scan thread.ScanResult, reduced *thread.Reduc
 		if e == nil {
 			return ""
 		}
-		return ", file " + e.Occurrences[max(0, slices.IndexFunc(e.Occurrences, func(o thread.Occurrence) bool { return o.Session == name }))].Path
+		o := e.Occurrences[max(0, slices.IndexFunc(e.Occurrences, func(o thread.Occurrence) bool { return o.Session == name }))]
+		if i := slices.IndexFunc(roots, func(r thread.ScanRoot) bool { return r.Session == o.Session }); i >= 0 {
+			return ", file " + o.Path + ". Inspect it with: amq thread open --root " + shellQuoteArg(roots[i].Root) + " --max-age 0"
+		}
+		return ", file " + o.Path
 	}
 	concerns := func(e *thread.Entry) bool {
 		_, session, _ := strings.Cut(e.ReplyTo, "@")
@@ -683,7 +687,7 @@ func sessionRemoveUndecidedHistory(scan thread.ScanResult, reduced *thread.Reduc
 	}
 	for _, s := range reduced.Skipped {
 		if e := byKey[s.Path]; e == nil || concerns(e) {
-			return fmt.Errorf("message file %s cannot be read: %s", s.Path, s.Error)
+			return fmt.Errorf("message file %s cannot be reduced: %s", s.Path, s.Error)
 		}
 	}
 	for _, u := range reduced.Unresolved {

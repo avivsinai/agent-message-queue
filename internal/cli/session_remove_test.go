@@ -1605,10 +1605,15 @@ func TestSessionRemoveNamesTheMissingReferenceOfItsRequest(t *testing.T) {
 	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
 	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "requests_unverified") ||
 		!strings.Contains(err.Error(), question) || !strings.Contains(err.Error(), `session "old"`) || !strings.Contains(err.Error(), missing) ||
-		!strings.Contains(err.Error(), filepath.Join(fixture.root, "agents", "alpha", "inbox", "cur", question+".md")) || !strings.Contains(err.Error(), "then run amq session remove demo again") {
+		!strings.Contains(err.Error(), filepath.Join(fixture.root, "agents", "alpha", "inbox", "cur", question+".md")) || !strings.Contains(err.Error(), "then run amq session remove demo again") ||
+		!strings.Contains(err.Error(), "Inspect it with: amq thread open --root "+shellQuoteArg(fixture.root)+" --max-age 0.") {
 		t.Fatalf("refusal for a lost lineage = %v (%s)", err, out)
 	}
 	assertSessionRemoveRefusalUnchanged(t, fixture)
+	inspect, err := captureEnvStdout(t, func() error { return runThreadOpen([]string{"--root", fixture.root, "--max-age", "0"}) })
+	if err != nil || !strings.Contains(inspect, "unresolved: "+question+" from carol refers to missing "+missing) {
+		t.Fatalf("printed inspect command = %v (%s)", err, inspect)
+	}
 }
 
 func TestSessionRemoveCrossProjectQuestionClosesInTheAskingSession(t *testing.T) {
