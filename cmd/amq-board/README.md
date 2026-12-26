@@ -61,13 +61,15 @@ each successful sync, including quiet watch passes. The service resolves the
 output path at installation. Pick a dedicated file in an existing directory.
 The writer replaces it atomically with a private file (0600 on Unix). Run the
 collector with access to that file. Directories, symlinks at the destination
-and special files are refused. `metrics` and `service install` check this
-before they do any work. A one-shot sync export failure returns a nonzero
-status even if sync already published. A watcher logs the error and retries
-on the next successful pass; a missing folder does not stop it.
+and special files are refused. `metrics --out` and
+`service install --metrics-out` check this before they do any work. A one-shot
+sync export failure returns a nonzero status even if sync already published. A
+watcher logs the error and retries on the next successful pass; a missing
+folder does not stop it.
 
-`service status` shows the installed metrics path. A plain reinstall keeps it.
-To stop the export, uninstall the service and install it without the option.
+`service status` shows the installed metrics path. A plain reinstall keeps it
+and prints a warning when the file cannot be written there. To stop the
+export, uninstall the service and install it without the option.
 
 The window ends at the last completed pass for this generation. It defaults
 to 14 days and accepts positive durations such as `12h` or `7d`. All series
@@ -93,7 +95,9 @@ are gauges. Even totals can decrease as requests leave the window.
 - `amq_model_unattributed_tasks` (JSON `model_unattributed_tasks`) counts tasks
   delivered in the window without a known model, for example before a seat was
   relaunched or by a seat that left the roster. When it is above 0, the ratio,
-  mean and cost rows of all models are left out and the task counts stay.
+  mean and cost rows of all models are left out and the task counts stay. A
+  task with an unclear event order, for example a review before its first
+  recorded delivery, is in no model count or ratio.
 
 Missing measurements are omitted. The only labels are the generated project
 ID, optional AMQ session, seat, model, verdict and normalized window duration.

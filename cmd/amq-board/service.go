@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -381,12 +382,19 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 		return exitActionRequired
 	}
 	if metricsOut == "" {
-		// Like the page unit, a plain reinstall keeps the installed export.
-		installed := before
-		if prior.file.Owned {
-			installed = prior.file
+		// Like the page unit, a plain reinstall keeps the installed export. The
+		// path in the unit of the current store wins over one of another store.
+		metricsOut = cmp.Or(installedMetricsOut(before), installedMetricsOut(prior.file))
+		if metricsOut != "" {
+			// The board must start without its export, so this is no refusal.
+			if _, err := validateMetricsOutPath(metricsOut); err != nil {
+				kept := fmt.Sprintf("the service keeps --metrics-out %s, but cannot write it now: %v", metricsOut, err)
+				if warning != "" {
+					kept = warning + "; " + kept
+				}
+				warning = kept
+			}
 		}
-		metricsOut = installedMetricsOut(installed)
 	}
 	configureWatch(&u, dir, exe, session, notify, observer, filepath.Join(store.Dir, "watch.log"))
 	if metricsOut != "" {
