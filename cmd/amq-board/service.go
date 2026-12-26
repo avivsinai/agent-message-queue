@@ -211,7 +211,7 @@ func service(args []string) int {
 	var metricsOut *string
 	var serve boardServeOption
 	if args[0] == "install" {
-		metricsOut = metricsPathFlag(flags, "metrics-out")
+		metricsOut = metricsPathFlag(flags, "metrics-out", validateMetricsOutPath)
 		session = sessionFlag(flags, "AMQ session for the service and its notices")
 		flags.StringVar(&notify, "notify", "", "send floor problems to these handles and override the digest recipient")
 		flags.StringVar(&observer, "as", "", "observer for floor notices and the daily digest")
@@ -380,6 +380,14 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitActionRequired
 	}
+	if metricsOut == "" {
+		// Like the page unit, a plain reinstall keeps the installed export.
+		installed := before
+		if prior.file.Owned {
+			installed = prior.file
+		}
+		metricsOut = installedMetricsOut(installed)
+	}
 	configureWatch(&u, dir, exe, session, notify, observer, filepath.Join(store.Dir, "watch.log"))
 	if metricsOut != "" {
 		u.Args = append(u.Args, "--metrics-out", metricsOut)
@@ -534,6 +542,7 @@ type serviceState struct {
 	Running              bool
 	Notify               string
 	As                   string
+	MetricsOut           string
 	StoreDigest          string
 	requestedStoreDigest string
 	otherStore           bool
@@ -584,6 +593,7 @@ func runServiceStatus(asJSON bool) int {
 			"service_path":  st.PathEnv,
 			"review_routes": routes,
 			"version":       st.Version, "notice": st.Notice, "session": st.Session, "running": st.Running, "notify": st.Notify, "as": st.As,
+			"metrics_out": st.MetricsOut,
 		}
 		if st.Serve.State != "missing" {
 			result["serve"] = map[string]any{
@@ -643,6 +653,9 @@ func runServiceStatus(asJSON bool) int {
 		fmt.Printf("Floor notices: --as %s --notify %s.\n", st.As, st.Notify)
 	} else if st.As != "" {
 		fmt.Printf("Observer: --as %s.\n", st.As)
+	}
+	if st.MetricsOut != "" {
+		fmt.Printf("Metrics: --metrics-out %s\n", st.MetricsOut)
 	}
 	printBoardServeStatus(st.Serve)
 	return 0
@@ -882,6 +895,16 @@ func installedBoardUnitInDirectory(dir, exclude string, serve bool) (boardInstal
 	return found, nil
 }
 
+// installedMetricsOut returns the metrics path of an installed watch unit.
+func installedMetricsOut(inst loginservice.Installed) string {
+	for i, arg := range inst.Args {
+		if arg == "--metrics-out" && i+1 < len(inst.Args) {
+			return inst.Args[i+1]
+		}
+	}
+	return ""
+}
+
 func inspectBoardService(runner board.Runner) (serviceState, error) {
 	dir, err := serviceProject()
 	if err != nil {
@@ -907,13 +930,10 @@ func inspectBoardService(runner board.Runner) (serviceState, error) {
 	st.Exe = inst.Exe
 	st.Version = boardBinaryVersion(runner, inst.Dir, st.Exe)
 	st.Running = u.Running() == nil
-	var metricsOut string
+	st.MetricsOut = installedMetricsOut(inst)
 	for i, arg := range inst.Args {
 		if arg == "--session" && i+1 < len(inst.Args) {
 			st.Session = inst.Args[i+1]
-		}
-		if arg == "--metrics-out" && i+1 < len(inst.Args) {
-			metricsOut = inst.Args[i+1]
 		}
 		if arg == "--notify" && i+1 < len(inst.Args) {
 			st.Notify = inst.Args[i+1]
@@ -935,8 +955,8 @@ func inspectBoardService(runner board.Runner) (serviceState, error) {
 		return st, nil
 	}
 	configureWatch(&u, st.Dir, exe, st.Session, st.Notify, st.As, st.LogPath)
-	if metricsOut != "" {
-		u.Args = append(u.Args, "--metrics-out", metricsOut)
+	if st.MetricsOut != "" {
+		u.Args = append(u.Args, "--metrics-out", st.MetricsOut)
 	}
 	u.PathEnv, u.HasPathEnv = inst.PathEnv, true
 	content, err := u.Content()

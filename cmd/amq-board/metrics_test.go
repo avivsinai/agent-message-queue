@@ -85,8 +85,84 @@ func TestMetricsWindowAndPrivacy(t *testing.T) {
 		msg.Copies = []board.MessageCopy{{Root: msg.Root, Session: msg.Session, Agents: []string{"lead", id}}}
 		s.Messages[id] = msg
 	}
-	if _, err := buildMetricsReport(s, board.DefaultConfig(), board.Freshness{}, now, "1h"); err == nil || !strings.Contains(err.Error(), "metrics exceed") {
-		t.Fatalf("expected refusal for excessive seat cardinality, got %v", err)
+	// Review finding: more than 256 seats stopped the complete export and named
+	// a flag that sync, watch and the service do not have.
+	report, err = buildMetricsReport(s, board.DefaultConfig(), board.Freshness{}, now, "1h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := renderPrometheusMetrics(report)
+	if len(report.Seats) != 0 || strings.Contains(text, "amq_seat_requests") || !strings.Contains(text, "amq_board_snapshot_stale") || !strings.Contains(report.omission(), "left out seats:") {
+		t.Fatalf("omission %q, seats %d, export %s", report.omission(), len(report.Seats), text)
+	}
+}
+
+// Review finding: a relaunch removed the tasks delivered before it without a
+// count, so a model with a failed first review showed a perfect first pass.
+func TestMetricsCountsTasksDeliveredBeforeRelaunch(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	launched := now.Add(-30 * time.Minute)
+	s := board.Snapshot{Generation: 1, PublishedAt: now, BaseRoot: t.TempDir(), HistoryBaseline: now.Add(-2 * time.Hour), Messages: map[string]board.Message{}}
+	s.Input.Results = []board.NamedResult{
+		{Name: "amq", Result: board.Result{Status: board.StatusOK, Roster: []board.RosterEntry{{Session: "one", Handle: "worker", Model: "model-a", StartedAt: launched}}}},
+		{Name: "amq-history", Result: board.Result{Status: board.StatusOK}},
+	}
+	add := func(id, from, kind string, at time.Time, context map[string]any) {
+		key := s.BaseRoot + "#" + id
+		s.Messages[key] = board.Message{Namespace: s.BaseRoot, Root: s.BaseRoot, Key: key, ID: id, Session: "one", From: from, Kind: kind, Created: at.Format(time.RFC3339Nano), Labels: []string{"task:" + id[1:]}, Context: context, EvidenceHash: id}
+	}
+	deliver := func(task, verdict string, at time.Time) {
+		add("d"+task, "worker", "handoff", at, map[string]any{"event": "delivered", "task": task, "sha": strings.Repeat("a", 40), "size": "S"})
+		add("r"+task, "lead", "review_response", at.Add(time.Minute), map[string]any{"event": "reviewed", "task": task, "verdict": verdict, "round": 1, "false_done": false, "findings": []any{}})
+	}
+	export := func() (metricsReport, string) {
+		t.Helper()
+		report, err := buildMetricsReport(s, board.DefaultConfig(), board.Freshness{}, now, "1h")
+		if err != nil || len(report.Models) != 1 || report.Models[0].DeliveredTasks != 1 {
+			t.Fatalf("models %+v, err %v", report.Models, err)
+		}
+		return report, renderPrometheusMetrics(report)
+	}
+	deliver("after", "pass", launched.Add(10*time.Minute))
+	if _, text := export(); !strings.Contains(text, `amq_model_unattributed_tasks{window="1h0m0s"} 0`) || !strings.Contains(text, `amq_model_first_pass_ratio{window="1h0m0s",model="model-a"} 1`) {
+		t.Fatalf("complete attribution: %s", text)
+	}
+	deliver("before", "fix", launched.Add(-10*time.Minute))
+	add("sbefore", "lead", "review_response", launched.Add(-5*time.Minute), map[string]any{"event": "reviewed", "task": "before", "verdict": "pass", "round": 2, "false_done": false, "findings": []any{}})
+	report, text := export()
+	if !strings.Contains(text, `amq_model_unattributed_tasks{window="1h0m0s"} 1`) || strings.Contains(text, "_ratio") || strings.Contains(text, "amq_model_mean_rework_rounds") {
+		t.Fatalf("relaunch: %s", text)
+	}
+	data, err := renderMetrics(report, "json")
+	if err != nil || !strings.Contains(string(data), `"model_unattributed_tasks": 1`) || strings.Contains(string(data), "first_pass_ratio") {
+		t.Fatalf("relaunch: %s %v", data, err)
+	}
+}
+
+// Review finding: sync checked the metrics folder with its flags, so a missing
+// folder ended the watcher with exit 2 and the board stopped.
+func TestSyncWatchPublishesWithoutMetricsFolder(t *testing.T) {
+	resetCollectorPercent(t)
+	run, loader := watchFixture(t)
+	missing := filepath.Join(run.dir, "missing", "board.prom")
+	t.Chdir(t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+	// The sync flags accept the path; startup then stops at the absent amq.
+	code := 0
+	_, stderr := captureTestOutput(t, func() {
+		code = runSyncWithContext(t.Context(), []string{"--watch", "--metrics-out", missing})
+	})
+	if code == exitUsage || strings.Contains(stderr, "metrics-out") {
+		t.Fatalf("sync exit %d, stderr %q", code, stderr)
+	}
+	var log strings.Builder
+	loader.Logf = func(format string, args ...any) { fmt.Fprintf(&log, format+"\n", args...) }
+	run.metricsOut = missing
+	before := run.held.Generation
+	state, err := run.pass(t.Context())
+	if err != nil || state.Generation == before || !strings.Contains(log.String(), "metrics export failed") {
+		t.Fatalf("generation %d after %d, err %v, log %q", state.Generation, before, err, log.String())
 	}
 }
 
@@ -107,12 +183,28 @@ func TestMetricsQualityAndVerdicts(t *testing.T) {
 	if err != nil || !json.Valid(data) || strings.Contains(string(data), "escape_ratio") || !strings.Contains(string(data), `"first_pass_ratio": 0`) {
 		t.Fatalf("%s %v", data, err)
 	}
+	// Review finding: the JSON export printed null without a reviewing seat.
+	for _, covered := range []board.RetroReviewReport{{}, {Seats: []board.RetroReviewSeat{}}} {
+		data, err := json.Marshal(metricsReviewsFromReport(covered))
+		if err != nil || !strings.Contains(string(data), `"seats":[]`) {
+			t.Errorf("reviews %s %v", data, err)
+		}
+	}
 	if got := promEscapeLabel("a\\b\"\nc"); got != `a\\b\"\nc` {
 		t.Errorf("escaped: %q", got)
 	}
 	for _, id := range []string{"", "/local/path", "name@example.invalid", "a\nb", strings.Repeat("a", 65), "41111111-2222-4333-8444-555555555555"} {
 		if safeMetricID(id) {
 			t.Errorf("accepted %q", id)
+		}
+	}
+	// Review finding: names with "/" or ":" had no rows and no message.
+	for id, want := range map[string]bool{
+		"provider/model-a": true, "gpt-5.5:high": true, "/local/path": false, "a/../b": false, "name@example.invalid": false,
+		"C:/local/path": false, "https://example.invalid/a": false, "provider/41111111-2222-4333-8444-555555555555": false,
+	} {
+		if safeMetricModel(id) != want {
+			t.Errorf("model %q accepted = %v, want %v", id, !want, want)
 		}
 	}
 }
