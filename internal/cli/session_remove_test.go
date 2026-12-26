@@ -107,6 +107,21 @@ func (f sessionRemoveTestFixture) publishSeatIdentityAt(t *testing.T, handle, pr
 	}
 }
 
+// dateExecRecordsForTest sets the file time of every exec record in the test
+// HOME, as a coarse file clock would date it.
+func dateExecRecordsForTest(t *testing.T, at time.Time) {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(os.Getenv("HOME"), ".amq", "exec-records", "records", "*.json"))
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("exec records = %v, %v", paths, err)
+	}
+	for _, path := range paths {
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func (f sessionRemoveTestFixture) declareTeam(t *testing.T) {
 	t.Helper()
 	record, err := team.NewRecord(team.Record{
@@ -380,8 +395,10 @@ func TestSessionRemoveSeatStates(t *testing.T) {
 		// coop exec writes identity.json just before the exec record. A coarse
 		// file clock can date the record up to 1 s before that identity.
 		fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
-		fixture.publishSeatIdentityAt(t, "alpha", launch.ClaudeProvider, time.Now().Add(500*time.Millisecond))
+		observed := time.Now()
+		fixture.publishSeatIdentityAt(t, "alpha", launch.ClaudeProvider, observed)
 		fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+		dateExecRecordsForTest(t, observed.Add(-500*time.Millisecond))
 		out, err := callSessionRemove("demo", "--root", fixture.base, "--dry-run", "--json")
 		result := decodeSessionRemoveResult(t, out)
 		if err != nil || len(result.Seats) != 1 || result.Seats[0].State != "exited" {
@@ -457,7 +474,9 @@ func TestSessionRemoveSeatStates(t *testing.T) {
 		}},
 		{name: "claude started again after exited claude", start: func(t *testing.T, f sessionRemoveTestFixture) {
 			f.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
-			f.publishSeatIdentityAt(t, "alpha", launch.ClaudeProvider, time.Now().Add(2*time.Second))
+			observed := time.Now()
+			f.publishSeatIdentityAt(t, "alpha", launch.ClaudeProvider, observed)
+			dateExecRecordsForTest(t, observed.Add(-2*time.Second))
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

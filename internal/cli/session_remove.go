@@ -484,8 +484,9 @@ func planSessionRemoveSeats(root, base, name string) ([]sessionRemoveSeat, error
 		// SHORTCUT: RecordedAt is the record's file time, which a coarse kernel
 		// clock or a filesystem with 1 s times can date before the identity
 		// written just ahead of it. So a same-harness exit and restart within 1 s
-		// of the record write reads as exited. A write time stored inside the
-		// exec record would remove this allowance.
+		// of the record write reads as exited; the harness check still catches
+		// another harness. A write time stored inside the exec record would
+		// remove this allowance.
 		identity, identityErr := agentidentity.Read(root, handle)
 		evidence.used = evidence.used || !errors.Is(identityErr, fs.ErrNotExist)
 		observed, observedErr := time.Parse(time.RFC3339Nano, identity.ObservedAt)
