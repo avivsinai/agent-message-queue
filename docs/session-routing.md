@@ -209,6 +209,16 @@ Its missing-session bootstrap is deprecated except for zero-configuration
 `collab`; scripts must use `session create` or `init --root`. Bare repositories
 cannot host implicit bootstrap, and `coop exec --no-init` keeps the refusal.
 
+An empty `drain` or `list --new` performs a shallow sibling-session scan and
+prints exact inspection commands. `doctor --ops` reports the same state as
+`sibling_backlog`. When the active session differs from the base queue,
+`doctor --ops` can also report `base_backlog`; JSON output includes the target,
+session, agent, pending count, and exact inspection command.
+
+Git worktree diagnostics remain in `doctor --ops`, not the send path. Relative
+and auto-detected roots belong to one worktree; deliberate sharing requires an
+absolute `.amqrc` root or `AMQ_GLOBAL_ROOT`.
+
 ## Removal
 
 `amq session remove <name>` archives a finished session from an unpinned
@@ -228,13 +238,3 @@ completed withdrawals.
 The result counts dead letters, armed follow-ups, user unread mail, and late
 activity. A sender whose pinned root moved into the archive gets a typed
 `DeliveredToArchiveError`, not a false delivery success.
-
-An empty `drain` or `list --new` performs a shallow sibling-session scan and
-prints exact inspection commands. `doctor --ops` reports the same state as
-`sibling_backlog`. When the active session differs from the base queue,
-`doctor --ops` can also report `base_backlog`; JSON output includes the target,
-session, agent, pending count, and exact inspection command.
-
-Git worktree diagnostics remain in `doctor --ops`, not the send path. Relative
-and auto-detected roots belong to one worktree; deliberate sharing requires an
-absolute `.amqrc` root or `AMQ_GLOBAL_ROOT`.
