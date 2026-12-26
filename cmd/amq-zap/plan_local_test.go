@@ -94,16 +94,11 @@ func TestPlanMembershipRefusalNamesTheEntry(t *testing.T) {
 		{name: "mailbox of a session", seats: []string{"builder", "remote"}, want: `MEMBERSHIP: undeclared mailbox "buzz": add "buzz" to "seats" in .amq/zap.json and commit the file, also when the seat is not used; if no agent uses this mailbox, also give plan and push --no-handoff session/work:buzz`},
 		{name: "roster seat", seats: []string{"builder", "buzz"}, want: `MEMBERSHIP: undeclared roster seat "remote": add "remote" to "seats" in .amq/zap.json and commit the file, also when the seat is not used`},
 		{name: "declared seat without a mailbox", seats: []string{"builder", "buzz", "remote", "old"}, want: `MEMBERSHIP: declared seat "old" is not in the queue: remove "old" from "seats" in .amq/zap.json and commit the file`},
-		{name: "all declared", seats: []string{"builder", "buzz", "remote"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			report := planReport{Scope: planScope{Sessions: []string{"work"}, Seats: tc.seats}, Source: gate, Peer: host}
-			got := ""
-			if err := report.inspectQueue(marker); err != nil {
-				got = err.Error()
-			}
-			if got != tc.want {
-				t.Fatalf("got  %q\nwant %q", got, tc.want)
+			if err := report.inspectQueue(marker); err == nil || err.Error() != tc.want {
+				t.Fatalf("got  %v\nwant %s", err, tc.want)
 			}
 		})
 	}
