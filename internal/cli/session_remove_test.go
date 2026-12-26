@@ -1423,7 +1423,7 @@ func TestSessionRemoveChecksSiblingRequests(t *testing.T) {
 }
 
 func TestSessionRemoveCrossProjectQuestionClosesInTheAskingSession(t *testing.T) {
-	for _, closer := range []string{"answer", "withdrawal"} {
+	for _, closer := range []string{"answer", "withdrawal", "answer to a nudge"} {
 		t.Run(closer, func(t *testing.T) {
 			fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
 			fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
@@ -1460,6 +1460,9 @@ func TestSessionRemoveCrossProjectQuestionClosesInTheAskingSession(t *testing.T)
 			if closer == "withdrawal" {
 				runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "bob", "--project", "peer", "--refs", id, "--kind", "status", "--notify", "passive", "--labels", "withdrawn", "--body", "not needed", "--json")
 			} else {
+				if closer == "answer to a nudge" {
+					id = runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "bob", "--project", "peer", "--refs", id, "--kind", "status", "--notify", "wake", "--body", "still open", "--json")["id"].(string)
+				}
 				if _, err := captureEnvStdout(t, func() error {
 					return runReply([]string{"--root", peerRoot, "--me", "bob", "--id", id, "--kind", "answer", "--body", "done", "--json"})
 				}); err != nil {

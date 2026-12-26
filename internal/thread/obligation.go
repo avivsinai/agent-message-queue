@@ -187,6 +187,7 @@ type record struct {
 	unresolved *Unresolved // set when the lineage reaches no root
 	routed     []string    // routed recipients without a closing reply
 	routedAt   int         // 1 + index in OutboundOpeners of a routed opener
+	routedVia  *record     // nearest routed opener of a reply's chain
 	classified bool
 	visiting   bool
 }
@@ -680,16 +681,21 @@ func (red *Reduction) open(rec *record) []*Obligation {
 	return opened
 }
 
-// closeRouted applies the closer table to a reply to a routed opener, whose
-// recipients are outside the scan, as actOnParent does: the closing message
-// is addressed to the other party. The requester's closing message closes the
-// recipients it is addressed to. A routed recipient has no session or project
-// in the scan, so a closing reply from that handle to the requester closes it.
+// closeRouted applies the closer table to a reply in the chain of a routed
+// opener, whose recipients are outside the scan, as actOnParent does along a
+// lineage: the closing message is addressed to the other party. The
+// requester's closing message closes the recipients it is addressed to. A
+// routed recipient has no session or project in the scan, so a closing reply
+// from that handle to the requester closes it.
 func (red *Reduction) closeRouted(rec *record) {
 	parent, msg := rec.parent, rec.entry
 	if parent.routedAt == 0 {
+		parent = parent.routedVia
+	}
+	if parent == nil {
 		return
 	}
+	rec.routedVia = parent
 	requester := requesterOf(parent.entry)
 	switch {
 	case rec.sender == requester && closesObligation(parent.entry.Kind, false, msg):
