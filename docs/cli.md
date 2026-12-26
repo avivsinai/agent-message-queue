@@ -169,7 +169,7 @@ Agent rules (the amq-cli skill has the full text):
     Use the first case that applies:
     AM_ME is set (amq coop exec or amq launch): run bare amq commands.
     Do not override --me, reconstruct the root, or run amq env --me.
-    Claude Code or Codex chat without AM_ME: run amq coop join once (add --me "<handle>" if named or taken; rejoin after /clear).
+    Claude Code or Codex chat without AM_ME, on macOS and Linux: run amq coop join once (add --me "<handle>" if named or taken; rejoin after /clear).
     Do not use amq env export here (shell exports do not persist across calls).
     Any other shell: export full context first:
     amq_context="$(amq env --me "<handle>" --export)" && eval "$amq_context" && amq drain --for-turn
@@ -1246,7 +1246,7 @@ Agent rules:
     Use the first case that applies:
     AM_ME is set (amq coop exec or amq launch): run bare amq commands.
     Do not override --me, reconstruct the root, or run amq env --me.
-    Claude Code or Codex chat without AM_ME: run amq coop join once (add --me "<handle>" if named or taken; rejoin after /clear).
+    Claude Code or Codex chat without AM_ME, on macOS and Linux: run amq coop join once (add --me "<handle>" if named or taken; rejoin after /clear).
     Do not use amq env export here (shell exports do not persist across calls).
     Any other shell: export full context first:
     amq_context="$(amq env --me "<handle>" --export)" && eval "$amq_context" && amq drain --for-turn
@@ -3065,7 +3065,7 @@ Agent rules:
     Use the first case that applies:
     AM_ME is set (amq coop exec or amq launch): run bare amq commands.
     Do not override --me, reconstruct the root, or run amq env --me.
-    Claude Code or Codex chat without AM_ME: run amq coop join once (add --me "<handle>" if named or taken; rejoin after /clear).
+    Claude Code or Codex chat without AM_ME, on macOS and Linux: run amq coop join once (add --me "<handle>" if named or taken; rejoin after /clear).
     Do not use amq env export here (shell exports do not persist across calls).
     Any other shell: export full context first:
     amq_context="$(amq env --me "<handle>" --export)" && eval "$amq_context" && amq drain --for-turn
