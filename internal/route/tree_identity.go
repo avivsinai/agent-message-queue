@@ -32,39 +32,32 @@ func (r TreeRelation) String() string {
 	}
 }
 
-type treeIdentity struct {
-	info  os.FileInfo
-	token string
-}
-
-func (w Walker) resolveTreeIdentity(path string) (treeIdentity, error) {
+// resolveTree returns the absolute path and the file information of the
+// existing directory that path names.
+func (w Walker) resolveTree(path string) (string, os.FileInfo, error) {
 	if strings.TrimSpace(path) == "" {
-		return treeIdentity{}, fmt.Errorf("empty tree path")
+		return "", nil, fmt.Errorf("empty tree path")
 	}
 	path = absPath(w.ResolveRoot(path))
 	info, err := os.Stat(path)
 	if err != nil {
-		return treeIdentity{}, err
+		return "", nil, err
 	}
 	if !info.IsDir() {
-		return treeIdentity{}, fmt.Errorf("tree path is not a directory: %s", path)
+		return "", nil, fmt.Errorf("tree path is not a directory: %s", path)
 	}
-	token, err := platformTreeIdentityToken(path, info)
-	if err != nil {
-		return treeIdentity{}, err
-	}
-	return treeIdentity{info: info, token: token}, nil
+	return path, info, nil
 }
 
 // TreeIdentityToken returns an opaque, versioned, platform-tagged
 // identity. Consumers must compare it through VerifyTreeIdentityToken and must
 // not parse or persist assumptions about its payload encoding.
 func (w Walker) TreeIdentityToken(path string) (string, error) {
-	identity, err := w.resolveTreeIdentity(path)
+	path, info, err := w.resolveTree(path)
 	if err != nil {
 		return "", err
 	}
-	return identity.token, nil
+	return platformTreeIdentityToken(path, info)
 }
 
 // TreeIdentityTokenInfo is the identity token of the directory info
@@ -73,19 +66,18 @@ func TreeIdentityTokenInfo(info os.FileInfo) (string, error) {
 	return platformTreeIdentityToken("", info)
 }
 
-// RelateTrees compares the physical identity of two directories.
+// RelateTrees compares the physical identity of two directories that exist
+// now. It also works where a directory has no identity token (Windows): Same
+// does not mean that TreeIdentityToken succeeds.
 func (w Walker) RelateTrees(a, b string) TreeRelation {
-	left, leftErr := w.resolveTreeIdentity(a)
-	right, rightErr := w.resolveTreeIdentity(b)
+	left, _, leftErr := w.resolveTree(a)
+	right, _, rightErr := w.resolveTree(b)
 	if leftErr != nil || rightErr != nil {
 		return TreeRelationUnknown
 	}
-	// Authority decisions must use the platform token, not os.SameFile's
+	// Authority decisions must use the platform identity, not os.SameFile's
 	// potentially lossy FileInfo comparison (notably on Windows/ReFS).
-	if left.token == right.token {
-		return TreeRelationSame
-	}
-	return TreeRelationDifferent
+	return platformRelateTrees(left, right)
 }
 
 // VerifyTreeIdentityToken compares path with a token from TreeIdentityToken.
@@ -120,9 +112,7 @@ func VerifyTreeIdentityInfo(info os.FileInfo, token string) TreeRelation {
 
 // SameTreeIdentity reports whether a and b name the same directory.
 func (w Walker) SameTreeIdentity(a, b string) bool {
-	left, le := w.resolveTreeIdentity(a)
-	right, re := w.resolveTreeIdentity(b)
-	return le == nil && re == nil && left.token == right.token
+	return w.RelateTrees(a, b) == TreeRelationSame
 }
 
 // ValidTreeIdentityToken reports whether token is a well-formed identity of
