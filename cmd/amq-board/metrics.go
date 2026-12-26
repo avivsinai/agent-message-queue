@@ -128,8 +128,9 @@ type metricsModel struct {
 }
 
 // metricsLeftOut counts the tasks delivered in the window that have no model row
-// although their model is not the reason. The fields are the complete list of
-// reasons; a task counts once. The refused name itself never leaves the board.
+// and that ModelUnattributedTasks does not count. The fields are the complete
+// list of reasons; a task counts once. The refused name itself never leaves the
+// board.
 type metricsLeftOut struct {
 	NameRefused  int `json:"name_refused"`
 	OrderUnclear int `json:"order_unclear"`

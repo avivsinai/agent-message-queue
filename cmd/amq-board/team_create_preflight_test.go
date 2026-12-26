@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -154,8 +155,10 @@ func TestTeamCreateRejectsWrongProjectRootBeforeReservation(t *testing.T) {
 	}{
 		{"another queue root", func(base string) map[string]string { return map[string]string{"root": base} }, errTeamProjectRootConflict},
 		// Found in the review of agent-message-queue-suiy: setup got a new text for
-		// this file, and the board then named a missing launcher.
-		{"no queue root", func(string) map[string]string { return map[string]string{} }, errTeamProjectRootMissing},
+		// this file, and the board then named a missing launcher. The review of #2978
+		// found that the first advice, to add the queue folder, was refused too, and
+		// that the refusal of setup came first and named the session as the root.
+		{"no queue root", func(string) map[string]string { return map[string]string{} }, "the selected project .amqrc names no queue root; choose another project root for this team, one that has no .amqrc"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, q, request, operations := realTeamRecoveryFixture(t)
@@ -169,7 +172,14 @@ func TestTeamCreateRejectsWrongProjectRootBeforeReservation(t *testing.T) {
 			if err := os.WriteFile(amqrc, declared, 0o600); err != nil {
 				t.Fatal(err)
 			}
+			var logs bytes.Buffer
+			previous := log.Writer()
+			log.SetOutput(&logs)
+			t.Cleanup(func() { log.SetOutput(previous) })
 			result := submitTeamCreate(t.Context(), f.store, f.env, f.state, q, operations, func(context.Context) bool { return true })
+			if strings.Contains(logs.String(), request.Name) {
+				t.Errorf("the refusal of setup names the new session as the root: %s", logs.String())
+			}
 			if result.Indeterminate || result.Reason != tc.refusal.Error() || result.LogCause != tc.refusal.Error() {
 				t.Fatalf("wrong project root refusal = %+v", result)
 			}
