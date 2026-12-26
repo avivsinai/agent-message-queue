@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/followup"
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -407,11 +408,15 @@ type sessionRemoveSeatEvidence struct {
 	exitEvidence, liveEvidence, badEvidence string
 }
 
-func (e *sessionRemoveSeatEvidence) process(holder launch.HolderIdentity, evidence string) {
+// process records a holder's state. An exited holder proves the seat exited
+// only when provesExit; otherwise the seat stays used without exit proof.
+func (e *sessionRemoveSeatEvidence) process(holder launch.HolderIdentity, evidence string, provesExit bool) {
 	e.used = true
 	switch state, _ := launch.InspectHolder(holder); state {
 	case launch.LeaseStale:
-		e.exited, e.exitEvidence = true, evidence
+		if provesExit {
+			e.exited, e.exitEvidence = true, evidence
+		}
 	case launch.LeaseValid:
 		e.live, e.liveEvidence = true, evidence
 	default:
@@ -436,10 +441,10 @@ func planSessionRemoveSeats(root, base, name string) ([]sessionRemoveSeat, error
 	if err != nil {
 		return nil, sessionRemoveRefuse(ExitActionRequired, "runtime_unverified", "Read coop process identities for session %q: %v. %s", name, err, sessionRemoveRecordRemedy)
 	}
-	records := map[string][]harnessidentity.ExecRecord{}
+	records := map[string][]harnessidentity.ExecEntry{}
 	for _, entry := range entries {
 		if fsq.SamePersistedTreeIdentity(rootID, entry.Record.RootID) {
-			records[entry.Record.Me] = append(records[entry.Record.Me], entry.Record)
+			records[entry.Record.Me] = append(records[entry.Record.Me], entry)
 		}
 	}
 	targets := []sessionRemoveSeat{}
@@ -463,14 +468,23 @@ func planSessionRemoveSeats(root, base, name string) ([]sessionRemoveSeat, error
 		if agent.PresenceErr != nil {
 			evidence.unverified, evidence.badEvidence = true, "presence_unreadable"
 		}
-		if agent.Presence != nil && agent.Presence.HookActivity != nil {
+		if agent.Presence != nil {
 			evidence.used = true
-			if sessionRemovePresenceLive(agent.Presence, time.Now()) {
+			if agent.Presence.HookActivity != nil && sessionRemovePresenceLive(agent.Presence, time.Now()) {
 				evidence.live, evidence.liveEvidence = true, "presence"
 			}
 		}
-		for _, record := range records[handle] {
-			evidence.process(record.Holder, "exec_record")
+		// Every coop exec writes identity.json before its exec record, and only
+		// Claude, Codex and agy write an exec record. A newer identity or another
+		// harness belongs to a later start, so the old record proves no exit.
+		identity, identityErr := agentidentity.Read(root, handle)
+		evidence.used = evidence.used || !errors.Is(identityErr, fs.ErrNotExist)
+		observed, observedErr := time.Parse(time.RFC3339Nano, identity.ObservedAt)
+		for _, entry := range records[handle] {
+			record := entry.Record
+			proves := errors.Is(identityErr, fs.ErrNotExist) ||
+				(identityErr == nil && observedErr == nil && identity.Harness == record.Harness && !observed.After(entry.RecordedAt))
+			evidence.process(record.Holder, "exec_record", proves)
 			if launch.RunsUnderProcess(record.Holder) {
 				return nil, sessionRemoveRefuse(ExitContextMismatch, "caller_in_target_session", "Run amq session remove from outside seat %s.", handle)
 			}
@@ -484,7 +498,7 @@ func planSessionRemoveSeats(root, base, name string) ([]sessionRemoveSeat, error
 		if wakeErr != nil {
 			evidence.unverified, evidence.badEvidence = true, "wake_unverified"
 		} else if hasWakeHolder {
-			evidence.process(wakeHolder, "wake_process")
+			evidence.process(wakeHolder, "wake_process", true)
 		} else if wake.Exists && wake.Status == wakeLockValid && !wakeLockStaleFromProcessExamination(wake) {
 			evidence.live, evidence.liveEvidence, target.WakeState = true, "wake", "live"
 		}
