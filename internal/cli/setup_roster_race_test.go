@@ -116,15 +116,20 @@ func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 		// Seen in live runs (agent-message-queue-wdrn): two first setups named
 		// different roots, and the one that ended last replaced .amqrc without a
 		// message, so the agents of the other one looked at an unused queue.
-		{name: "a first setup that chose another root is refused", first: "qa", refusal: []string{".amqrc changed while setup ran: it now selects root \"qb\"", "nothing was written", "omit --root", "run the same command again with --preview"}, change: func(t *testing.T, _ string) {
+		{name: "a first setup that chose another root is refused", first: "qa", refusal: []string{".amqrc changed while setup ran: it now selects root \"qb\"", "nothing was written; run the command again without --root or with --root \"qb\", and with --preview"}, change: func(t *testing.T, _ string) {
 			if err := runSetup([]string{"-y", "--root", "qb", "--agents", "claude,codex", "--default-session", "work", "--launcher-preference", "commands"}); err != nil {
 				t.Error(err)
 			}
 		}},
 		// Found in the review of the same change: the refusal named another root
 		// when only another field was new.
-		{name: "another field in .amqrc is refused without advice about the root", refusal: []string{".amqrc changed while setup ran: it selects the same root \".agent-mail\"", "nothing was written"}, absent: "omit --root", change: func(t *testing.T, _ string) {
+		{name: "another field in .amqrc is refused without advice about the root", refusal: []string{".amqrc changed while setup ran: it selects the same root \".agent-mail\" as this setup; nothing was written"}, absent: "without --root", change: func(t *testing.T, _ string) {
 			if err := os.WriteFile(".amqrc", []byte(`{"root":".agent-mail","project":"x"}`), 0o644); err != nil {
+				t.Error(err)
+			}
+		}},
+		{name: "an .amqrc that lost its root must be corrected first", refusal: []string{".amqrc changed while setup ran: ", ".amqrc names no queue root; ", "add `\"root\": \".agent-mail\",` (with the comma) directly after the first `{` of the file; nothing was written; correct the file first"}, absent: "--preview", change: func(t *testing.T, _ string) {
+			if err := os.WriteFile(".amqrc", []byte(`{"project":"x"}`), 0o644); err != nil {
 				t.Error(err)
 			}
 		}},
