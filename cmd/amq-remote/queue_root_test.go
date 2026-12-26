@@ -1,0 +1,155 @@
+package main
+
+import (
+	"bytes"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
+	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
+)
+
+// mkQueue makes root an AMQ queue and returns it.
+func mkQueue(t *testing.T, root string) string {
+	t.Helper()
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// Bead agent-message-queue-2v97: a mistyped --root made a new empty queue
+// there, and the endpoint ran on it and never got a message.
+func TestARootWithoutAQueueIsRefusedAndStaysAsItIs(t *testing.T) {
+	commands := map[string]func(root string) (int, string){
+		"up": func(root string) (int, string) {
+			sp := &fakeSpawner{procs: []fakeProc{{code: 0}}}
+			code, err := up([]string{"--root", root}, io.Discard, io.Discard, func(string) spawner { return sp })
+			if err == nil || protocol.RefusalCode(err) != protocol.CodeInvalid || sp.spawns != 0 {
+				return code, "no typed refusal"
+			}
+			return code, err.Error()
+		},
+		"serve": func(root string) (int, string) {
+			var stderr bytes.Buffer
+			code := run([]string{"serve", "--root", root}, strings.NewReader(""), io.Discard, &stderr)
+			return code, stderr.String()
+		},
+		"service install": func(root string) (int, string) {
+			var stderr bytes.Buffer
+			code := run([]string{"service", "install", "--root", root}, nil, io.Discard, &stderr)
+			return code, stderr.String()
+		},
+		"link add": func(root string) (int, string) {
+			var stderr bytes.Buffer
+			code := run([]string{"link", "add", "example", "https://link.example.test", "--code", "K7Q4-M2XD", "--root", root}, strings.NewReader(""), io.Discard, &stderr)
+			return code, stderr.String()
+		},
+	}
+	for name, command := range commands {
+		for _, folder := range []string{"missing", "empty"} {
+			t.Run(name+" "+folder, func(t *testing.T) {
+				if name == "service install" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+					t.Skip("the login service is supported on macOS and Linux")
+				}
+				base := t.TempDir()
+				home := filepath.Join(base, "home")
+				t.Setenv("HOME", home)
+				t.Setenv("USERPROFILE", home)
+				t.Setenv("AM_ROOT", "")
+				root := filepath.Join(base, "typo", "queue")
+				made := root
+				if folder == "missing" {
+					made = filepath.Dir(root)
+				}
+				for _, dir := range []string{home, made} {
+					if err := os.MkdirAll(dir, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				before := treeOf(t, base)
+				code, text := command(root)
+				if code != protocol.ExitActionRequired || !strings.Contains(text, "no AMQ queue at "+root) ||
+					!strings.Contains(text, "amq init --root "+shQuote(root)+" --agents ") {
+					t.Errorf("exit %d, %q; want exit %d that names the folder and the command that makes a queue", code, text, protocol.ExitActionRequired)
+				}
+				if after := treeOf(t, base); !slices.Equal(after, before) {
+					t.Errorf("the refusal changed the folders: %v, before %v", after, before)
+				}
+			})
+		}
+	}
+}
+
+// The first setup of a machine starts up on a machine root that holds only
+// the state folder that service install or attach made. A queue that lost its
+// agents folder is damaged, not missing, and up completes it.
+func TestUpMakesTheMachineRootAQueueAndCompletesADamagedOne(t *testing.T) {
+	for _, tc := range []struct{ name, holds string }{
+		{"machine root", filepath.Join(stateDirName, "manifest.json")},
+		{"damaged queue", filepath.Join("meta", "config.json")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			root := filepath.Join(home, "project-queue")
+			if tc.name == "machine root" {
+				var err error
+				if root, err = binding.MachineRoot(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			file := filepath.Join(root, tc.holds)
+			if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			sp := &fakeSpawner{procs: []fakeProc{{code: 0}}}
+			code, err := up([]string{"--root", root}, io.Discard, io.Discard, func(string) spawner { return sp })
+			if code != 0 || err != nil || sp.spawns != 1 {
+				t.Fatalf("up = %d, %v with %d spawns; want a supervised serve", code, err, sp.spawns)
+			}
+			if _, err := os.Stat(filepath.Join(root, "agents")); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// Bead agent-message-queue-2v97: on a new machine, service status prints "service install
+// --root <machine root>", and that command refused the missing folder.
+func TestServiceInstallMakesTheMachineRootThatStatusPrints(t *testing.T) {
+	home := canonicalTempDir(t)
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	printed, err := serviceRoot("", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := serviceRoot(printed, true); err != nil || got != printed {
+		t.Fatalf("service install --root %s = %q, %v", printed, got, err)
+	}
+}
+
+// treeOf lists every path below dir.
+func treeOf(t *testing.T, dir string) []string {
+	t.Helper()
+	var paths []string
+	if err := filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
+		paths = append(paths, path)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return paths
+}

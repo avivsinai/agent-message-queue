@@ -175,7 +175,7 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 	// root the same path resolves through its symlink (/private/tmp/...) and
 	// the persisted entry ID no longer matches its identity — a second up
 	// then hit "registry file is corrupt" instead of the ownership refusal.
-	// Create the root layout first and canonicalize ONCE; every identity
+	// Complete the root layout first and canonicalize ONCE; every identity
 	// derivation, the registry row, and the serve child all use the same
 	// resolved path afterwards.
 	if c.root == "" {
@@ -189,6 +189,9 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 		return protocol.ExitActionRequired, err
 	}
 	defer admission.Release()
+	if err := requireQueue("up", c.root); err != nil {
+		return protocol.ExitActionRequired, err
+	}
 	if err := fsq.EnsureRootDirs(c.root); err != nil {
 		return 0, fmt.Errorf("prepare root %s: %w", c.root, err)
 	}

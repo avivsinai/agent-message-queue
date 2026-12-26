@@ -1928,7 +1928,7 @@ func TestValidationFailuresExitActionRequired(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// The real serve error return is exit 6. Serve refuses before
 			// any startup side effect.
-			root := t.TempDir()
+			root := mkQueue(t, t.TempDir())
 			stateDir := filepath.Join(root, "extensions", "remote")
 			if err := os.MkdirAll(stateDir, 0700); err != nil {
 				t.Fatal(err)

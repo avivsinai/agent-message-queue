@@ -4,7 +4,6 @@ package main
 
 import (
 	"bytes"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,10 +19,7 @@ import (
 // refused ... is not respawned".
 func TestServeExitsActionRequiredWhenSocketPathExceedsSunPath(t *testing.T) {
 	base := t.TempDir()
-	root := filepath.Join(base, strings.Repeat("r", 200))
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	root := mkQueue(t, filepath.Join(base, strings.Repeat("r", 200)))
 	var out, errBuf bytes.Buffer
 	code := run([]string{"serve", "--root", root}, strings.NewReader(""), &out, &errBuf)
 	if code != protocol.ExitActionRequired {
