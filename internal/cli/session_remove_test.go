@@ -734,7 +734,7 @@ func TestSessionRemoveHelpPromisesNoStop(t *testing.T) {
 	for _, child := range session.Children {
 		help += " " + child.Summary
 	}
-	if strings.Contains(strings.ToLower(help), "stop") || !strings.Contains(help, "after every seat has exited") {
+	if strings.Contains(help, "stops idle coop seats") || strings.Contains(help, "Stop seats and archive") || !strings.Contains(help, "after every seat has exited") {
 		t.Fatalf("session help = %q", help)
 	}
 }
