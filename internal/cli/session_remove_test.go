@@ -1502,6 +1502,34 @@ func TestSessionRemoveIgnoresOpenRequestOfAnotherSession(t *testing.T) {
 	}
 }
 
+func TestSessionRemoveRefusesWhenASiblingMessageCannotBeRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file without read permission")
+	}
+	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+	other, err := provisionCoopSession(fixture.base, "other", []string{"bob", "carol"}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	configureSendTestRoot(t, other, "bob", "carol")
+	id := runSendJSONForTest(t, "--root", other, "--me", "bob", "--to", "carol", "--kind", "status", "--notify", "passive", "--body", "theirs", "--json")["id"].(string)
+	// A message of another session that cannot be read may name this session.
+	for _, path := range []string{
+		filepath.Join(other, "agents", "bob", "outbox", "sent", id+".md"),
+		filepath.Join(other, "agents", "carol", "inbox", "new", id+".md"),
+	} {
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+	}
+	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
+	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "requests_unverified") || !strings.Contains(err.Error(), id) {
+		t.Fatalf("removal beside an unreadable sibling message = %v (%s)", err, out)
+	}
+}
+
 // removedSessionWithReferencedMail provisions session old with carol and dave,
 // lets carol send dave a local status, calls send with carol and that status
 // ID while the status still exists, and then removes old. Messages sent by
