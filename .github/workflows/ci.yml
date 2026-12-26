@@ -119,6 +119,8 @@ jobs:
         run: go test ./internal/cli -run '^TestDrainInboxItemsConcurrentClaimsSingleWinner$' -count=50
       - name: Drain claim path
         run: go test ./internal/cli -run '^TestDrainInboxItems' -count=1
+      - name: Setup finds the folders of the project
+        run: go test ./internal/cli -run '^(TestSetupRootRefusesAnotherRootThanTheProjectSelects|TestSetupFindsAnExistingSessionOfTheDefaultRoot)$' -count=1
       - name: File lock serializes holders
         run: go test ./internal/lock -count=1
       - name: Windows launch API compatibility

@@ -21,6 +21,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
+	"github.com/avivsinai/agent-message-queue/internal/route"
 )
 
 func TestSetupHarnessAdaptersIncludesAgy(t *testing.T) {
@@ -166,6 +167,82 @@ func TestSetupReservedSessionNameNeedsSessionEvidence(t *testing.T) {
 		if setupExistingSessionRoot(filepath.Join(base, session), session) {
 			t.Fatalf("base-owned directory %q classified as a session", session)
 		}
+	}
+}
+
+// Seen in a live run of the review of #2961: with {} in .amqrc the preview
+// passed, and setup then failed and left agents, meta, and threads in the
+// project folder.
+func TestSetupRefusesAnAmqrcWithoutARoot(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, root  string // root is the --root flag; empty: omitted
+		advice, corrected string
+	}{
+		{name: "no field", file: `{}`,
+			advice: `make {"root": ".agent-mail"} its complete content`, corrected: `{"root": ".agent-mail"}`},
+		{name: "another field", file: `{"project":"x"}`, root: "qa",
+			advice: `add the line "root": "qa", directly after its first {`, corrected: `{"root": "qa","project":"x"}`},
+		{name: "an empty root", file: `{"root":"","project":"x"}`,
+			advice: `replace its empty "root" entry with "root": ".agent-mail"`, corrected: `{"root": ".agent-mail","project":"x"}`},
+		{name: "only spaces", file: `{"project":"x","root":"  "}`,
+			advice: `replace its empty "root" entry with "root": ".agent-mail"`, corrected: `{"project":"x","root": ".agent-mail"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := setupProjectFixture(t, "claude")
+			setup := func(mode string) (string, error) {
+				args := []string{mode, "--agents", "claude", "--default-session", "work", "--launcher-preference", "commands"}
+				if tc.root != "" {
+					args = append(args, "--root", tc.root)
+				}
+				return captureEnvStdout(t, func() error { return runSetup(args) })
+			}
+			writeSetupFile(t, ".amqrc", tc.file)
+			before := setupTreeDigest(t, project)
+			for _, mode := range []string{"--preview", "-y"} {
+				_, err := setup(mode)
+				if GetExitCode(err) != ExitActionRequired || !strings.HasSuffix(err.Error(), ".amqrc names no queue root; "+tc.advice) {
+					t.Fatalf("setup %s = %v, want a refusal that ends with %s", mode, err, tc.advice)
+				}
+			}
+			if setupTreeDigest(t, project) != before {
+				t.Fatal("refused setup changed the project")
+			}
+			writeSetupFile(t, ".amqrc", tc.corrected)
+			if _, err := setup("-y"); err != nil {
+				t.Fatalf("setup after the correction: %v", err)
+			}
+		})
+	}
+}
+
+// Found in the review of #2961: a folder has no identity token on Windows, and
+// setup read that as "another folder". It then ignored the .amqrc of the
+// project and replaced its root without a message. The Windows CI job runs this.
+func TestSetupRootRefusesAnotherRootThanTheProjectSelects(t *testing.T) {
+	project := t.TempDir()
+	t.Chdir(project)
+	writeSetupFile(t, ".amqrc", `{"root":"qa"}`)
+	for _, projectRootExplicit := range []bool{true, false} {
+		if root, _, _, err := setupRoot("qb", true, project, projectRootExplicit); err == nil || err.Error() != `.amqrc already selects root "qa"` {
+			t.Errorf("setupRoot(explicit project %t) = %q, %v; want a refusal of the other root", projectRootExplicit, root, err)
+		}
+	}
+	missing := filepath.Join(project, "missing")
+	if root, _, _, err := setupRoot("qb", true, missing, true); err == nil || !strings.Contains(err.Error(), missing) {
+		t.Errorf("setupRoot(missing project) = %q, %v; want a refusal that names %s", root, err, missing)
+	}
+}
+
+// Found in the review of #2961, with the same cause as the test before: on
+// Windows, setup made a second session folder in the one that --root names. The
+// Windows CI job runs this.
+func TestSetupFindsAnExistingSessionOfTheDefaultRoot(t *testing.T) {
+	root := filepath.Join(t.TempDir(), route.DefaultRootName, "team")
+	if err := os.MkdirAll(filepath.Join(root, "agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !setupExistingSessionRoot(root, "team") {
+		t.Fatalf("%s is not found as a session", root)
 	}
 }
 
