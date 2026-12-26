@@ -7,7 +7,7 @@ import (
 )
 
 func TestUpExplicitSelfKeepsOverrideAndDisablesRefresh(t *testing.T) {
-	root := t.TempDir()
+	root := mkQueue(t, t.TempDir())
 	sp := &fakeSpawner{procs: []fakeProc{{code: 0}}}
 	var stderr bytes.Buffer
 	var image string

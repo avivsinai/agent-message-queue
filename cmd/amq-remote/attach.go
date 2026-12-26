@@ -174,6 +174,9 @@ func attach(args []string, stdout, stderr io.Writer, probe ...*jsonProbe) (int, 
 	if isEndpointUnreachable(err) {
 		// No endpoint yet: record the target where startup reads it, then
 		// start a supervised endpoint and register again once it answers.
+		if err := requireQueue("attach", c.root); err != nil {
+			return protocol.ExitActionRequired, err
+		}
 		if _, err = persistAdapter(stateDir, manifest.Adapter{Kind: reg.Kind, Target: reg.Target, Config: reg.Config}); err == nil {
 			if err = startEndpoint(c.root, stateDir); err == nil {
 				session, err = awaitRegister(stateDir, reg)
