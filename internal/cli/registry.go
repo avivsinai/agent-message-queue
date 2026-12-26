@@ -230,11 +230,12 @@ func init() {
 		},
 		{
 			Name:        "session",
-			Summary:     "Create and list named AMQ sessions",
+			Summary:     "Create, list, and remove named AMQ sessions",
 			Description: "Named session lifecycle",
 			LongDescription: []string{
 				"session create provisions a canonical named session and its roster mailboxes.",
 				"session list reports canonical sessions and safe legacy roots.",
+				"session remove archives a finished session after every seat has exited: it withdraws local requests, moves the queue to the archive, and closes a declared team record.",
 			},
 			Examples: []string{
 				"amq session create feature-x",
@@ -244,6 +245,7 @@ func init() {
 			Children: []CommandInfo{
 				{Name: "create", Summary: "Create a named session and its roster mailboxes"},
 				{Name: "list", Summary: "List sessions under the base root"},
+				{Name: "remove", Summary: "Archive a finished session after every seat has exited"},
 			},
 		},
 		{Name: "who", Summary: "Show sessions and agents in current project", Handler: runWho},

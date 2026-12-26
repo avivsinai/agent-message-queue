@@ -480,6 +480,9 @@ func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) 
 		}
 		keepPictures = true
 	}
+	if err := instruction.CheckDelivery(m.deliveryFS, id); err != nil {
+		return o, err
+	}
 	if len(storedPictures) > 0 {
 		keepPictures = true
 		if err := picture.Publish(m.sourceFS, storedPictures); err != nil {
@@ -514,7 +517,6 @@ func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) 
 		o.News, newsErr = armNews(m, id, now)
 	}
 	o.ClockErr = joinOutcomeErr(followUpErr, newsErr)
-
 	return o, resultErr
 }
 

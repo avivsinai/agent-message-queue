@@ -75,6 +75,9 @@ func ownerProofWriterCases(replyIDs map[string]string) []ownerProofWriterCase {
 		{path: "team defaults", name: "team defaults as owner", run: func(_ *testing.T, _ string, _ instructionCLIInput) error {
 			return runTeam([]string{"defaults", "--reset"})
 		}},
+		{path: "session remove", name: "session remove as owner", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
+			return runSessionRemove([]string{"--root", root, "--me", "user", "collab"})
+		}},
 		{path: "team close", name: "team close as owner", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
 			return runTeamClose([]string{"--root", root, "--me", "user", "collab"})
 		}},
