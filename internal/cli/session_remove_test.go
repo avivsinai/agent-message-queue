@@ -1626,6 +1626,35 @@ func TestSessionRemoveNamesTheMissingReferenceOfItsRequest(t *testing.T) {
 	}
 }
 
+func TestSessionRemoveNamesTheLostLineageOfItsQuestionWithoutACopy(t *testing.T) {
+	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+	other, err := provisionCoopSession(fixture.base, "other", []string{"bob"}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	configureSendTestRoot(t, other, "bob")
+	var question string
+	fixture.removedSessionWithReferencedMail(t, func(old, local string) {
+		question = runSendJSONForTest(t, "--root", fixture.base, "--from-session", "demo", "--me", "alpha", "--session", "other", "--to", "bob", "--refs", local, "--kind", "question", "--notify", "passive", "--body", "wait", "--json")["id"].(string)
+	})
+	// History cleanup removes the copy of the question in this session. Its
+	// reply address still names this session.
+	if _, err := captureEnvStdout(t, func() error {
+		return runCleanup([]string{"--history-max-size", "1B", "--root", fixture.root, "--yes"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(fixture.root, "agents", "alpha", "outbox", "sent", question+".md")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("sent copy after cleanup: %v", err)
+	}
+	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
+	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "requests_unverified") || !strings.Contains(err.Error(), question) ||
+		!strings.Contains(err.Error(), "Inspect it with: amq thread open --root "+shellQuoteArg(other)+" --max-age 0.") {
+		t.Fatalf("refusal for a lost lineage without a copy here = %v (%s)", err, out)
+	}
+}
+
 func TestSessionRemoveCrossProjectQuestionClosesInTheAskingSession(t *testing.T) {
 	for _, closer := range []string{"answer", "withdrawal", "answer to a nudge"} {
 		t.Run(closer, func(t *testing.T) {
