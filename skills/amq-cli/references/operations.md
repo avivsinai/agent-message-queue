@@ -159,7 +159,9 @@ amq launch --session feature-x --resume-only
 approved `sha256:<hex>` digest matches. It is mutually exclusive with `-y`;
 `--preview` is also mutually exclusive with `-y`.
 If the project's `.amqrc` names no `root`, setup and its preview exit `6` without
-writes and give the line that corrects the file. Setup does not add it itself.
+writes and give the text that corrects the file. Setup does not add it itself.
+Without `--root` the text names `.agent-mail`: if the project already uses another
+queue folder, write that folder instead, or its mail is hidden.
 Setup removes each agent from the roster that `.amq/launch.json` does not
 declare. Read the `removes <handles>` part of an entry in `.preview.changes`
 before you apply, and declare an agent that must stay, for example with the

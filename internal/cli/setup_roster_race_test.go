@@ -128,7 +128,7 @@ func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 				t.Error(err)
 			}
 		}},
-		{name: "an .amqrc that lost its root must be corrected first", refusal: []string{".amqrc changed while setup ran: ", `.amqrc names no queue root; add the line "root": ".agent-mail", directly after its first {; nothing was written; correct the file first`}, absent: "--preview", change: func(t *testing.T, _ string) {
+		{name: "an .amqrc that lost its root must be corrected first", refusal: []string{".amqrc changed while setup ran: ", ".amqrc names no queue root; ", "add `\"root\": \".agent-mail\",` (with the comma) directly after the first `{` of the file; nothing was written; correct the file first"}, absent: "--preview", change: func(t *testing.T, _ string) {
 			if err := os.WriteFile(".amqrc", []byte(`{"project":"x"}`), 0o644); err != nil {
 				t.Error(err)
 			}

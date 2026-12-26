@@ -1202,7 +1202,8 @@ func sameSetupFolder(a, b string) (bool, error) {
 
 // setupNoRootRefusal refuses an .amqrc that names no queue root and gives the
 // text that corrects it. Setup does not write the root itself, because the file
-// can hold other fields that a person wrote.
+// can hold other fields that a person wrote. The refusal is one line, because
+// amq-board logs only the last line of a failed command.
 func setupNoRootRefusal(path string, fields map[string]json.RawMessage, root string) error {
 	if root = strings.TrimSpace(root); root == "" {
 		root = defaultCoopRoot
@@ -1211,17 +1212,30 @@ func setupNoRootRefusal(path string, fields map[string]json.RawMessage, root str
 	if err != nil {
 		return err
 	}
-	line := fmt.Sprintf(`"root": %s`, value)
+	entry := fmt.Sprintf(`"root": %s`, value)
+	var names []string
 	for name := range fields {
-		// A second root line would not help: the last one in the file counts.
 		if strings.EqualFold(name, "root") {
-			return ActionRequiredError("%s names no queue root; replace its empty %q entry with %s", path, name, line)
+			names = append(names, name)
 		}
 	}
-	if len(fields) == 0 {
-		return ActionRequiredError("%s names no queue root; make {%s} its complete content", path, line)
+	var advice string
+	switch {
+	case len(names) > 1:
+		advice = fmt.Sprintf("the file has %d root entries that differ only in upper and lower case; keep only one, as `%s`", len(names), entry)
+	case len(names) == 1:
+		// A second root entry would not help: the last one in the file counts.
+		advice = fmt.Sprintf("replace the empty %q entry with `%s`", names[0], entry)
+	case len(fields) == 0:
+		advice = fmt.Sprintf("make `{%s}` the complete content of the file", entry)
+	default:
+		advice = fmt.Sprintf("add `%s,` (with the comma) directly after the first `{` of the file", entry)
 	}
-	return ActionRequiredError("%s names no queue root; add the line %s, directly after its first {", path, line)
+	if root == defaultCoopRoot {
+		// The default would hide the mail of a project that uses another folder.
+		advice = fmt.Sprintf("the root must be the queue folder that this project already uses, and %s is only the default for a project that has none; %s", root, advice)
+	}
+	return ActionRequiredError("%s names no queue root; %s", path, advice)
 }
 
 func validateSetupConfigDirectory() error {

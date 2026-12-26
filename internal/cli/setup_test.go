@@ -173,19 +173,26 @@ func TestSetupReservedSessionNameNeedsSessionEvidence(t *testing.T) {
 // Seen in a live run of the review of #2961: with {} in .amqrc the preview
 // passed, and setup then failed and left agents, meta, and threads in the
 // project folder.
+//
+// The review of this change found the rest: the advice named .agent-mail also
+// for a project that used another queue folder, the comma read as punctuation of
+// the sentence, and with two root entries the text changed from run to run.
 func TestSetupRefusesAnAmqrcWithoutARoot(t *testing.T) {
+	const useOwnFolder = "the root must be the queue folder that this project already uses, and .agent-mail is only the default for a project that has none; "
 	for _, tc := range []struct {
 		name, file, root  string // root is the --root flag; empty: omitted
 		advice, corrected string
 	}{
 		{name: "no field", file: `{}`,
-			advice: `make {"root": ".agent-mail"} its complete content`, corrected: `{"root": ".agent-mail"}`},
+			advice: useOwnFolder + "make `{\"root\": \".agent-mail\"}` the complete content of the file", corrected: `{"root": ".agent-mail"}`},
 		{name: "another field", file: `{"project":"x"}`, root: "qa",
-			advice: `add the line "root": "qa", directly after its first {`, corrected: `{"root": "qa","project":"x"}`},
+			advice: "add `\"root\": \"qa\",` (with the comma) directly after the first `{` of the file", corrected: `{"root": "qa","project":"x"}`},
 		{name: "an empty root", file: `{"root":"","project":"x"}`,
-			advice: `replace its empty "root" entry with "root": ".agent-mail"`, corrected: `{"root": ".agent-mail","project":"x"}`},
+			advice: useOwnFolder + "replace the empty \"root\" entry with `\"root\": \".agent-mail\"`", corrected: `{"root": ".agent-mail","project":"x"}`},
 		{name: "only spaces", file: `{"project":"x","root":"  "}`,
-			advice: `replace its empty "root" entry with "root": ".agent-mail"`, corrected: `{"project":"x","root": ".agent-mail"}`},
+			advice: useOwnFolder + "replace the empty \"root\" entry with `\"root\": \".agent-mail\"`", corrected: `{"project":"x","root": ".agent-mail"}`},
+		{name: "two entries", file: `{"Root":"x","root":""}`, root: "qa",
+			advice: "the file has 2 root entries that differ only in upper and lower case; keep only one, as `\"root\": \"qa\"`", corrected: `{"root": "qa"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			project := setupProjectFixture(t, "claude")
