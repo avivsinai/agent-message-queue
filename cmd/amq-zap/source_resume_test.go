@@ -168,7 +168,7 @@ func TestResumeSourceAfterCrash(t *testing.T) {
 // Review of agent-message-queue-1frk: after the owner settled a push without the
 // other computer, no command ended it there when that computer came back.
 func TestSettledPushEndsWhenOtherComputerReturns(t *testing.T) {
-	for _, point := range []string{"begin", "prepared"} {
+	for _, point := range []string{"begin", "prepared", "moved"} {
 		t.Run(point, func(t *testing.T) {
 			ctx, home := t.Context(), t.TempDir()
 			t.Setenv("HOME", home)
@@ -179,8 +179,11 @@ func TestSettledPushEndsWhenOtherComputerReturns(t *testing.T) {
 			src := resumeFixture(t, dst, "sealed")
 			tx, root := src.hello.Tx, src.slot.Root
 			dials := 0
-			back := func(ctx context.Context, _, _ string, run func(context.Context, zaptx.Peer) error) error {
+			back := func(ctx context.Context, _, peer string, run func(context.Context, zaptx.Peer) error) error {
 				dials++
+				if peer != "" && peer != src.slot.PeerHostID {
+					t.Fatalf("dialed %s", peer)
+				}
 				d := newDestination(ctx, dst)
 				d.withPreparer(&fakePreparer{control: dst.Control})
 				defer func() { _ = d.Close() }()
@@ -189,13 +192,13 @@ func TestSettledPushEndsWhenOtherComputerReturns(t *testing.T) {
 			gone := func(context.Context, string, string, func(context.Context, zaptx.Peer) error) error { return io.EOF }
 			mustOK(t, back(ctx, "", "", func(_ context.Context, p zaptx.Peer) error {
 				stop := "sealed" // The destination stays at begin.
-				if point == "prepared" {
+				if point != "begin" {
 					stop = "prepared"
 				}
 				stopSourceAt(t, stop, src, p.(resumePeer))
 				return nil
 			}))
-			if v, err := zaptx.Read(dst.Root, tx); err != nil || v.Phase != point || v.Gate != zapgate.StateClosed {
+			if v, err := zaptx.Read(dst.Root, tx); err != nil || (v.Phase == "begin") != (point == "begin") || v.Gate != zapgate.StateClosed {
 				t.Fatalf("destination %+v: %v", v, err)
 			}
 			if err := abortSourceDial(ctx, root, tx, gone); !errors.Is(err, io.EOF) {
@@ -242,10 +245,34 @@ func TestSettledPushEndsWhenOtherComputerReturns(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), " --peer "+src.slot.PeerHostID+"; then: amq-zap recover ") {
 				t.Fatalf("recover with another computer in the slot: %v", err)
 			}
-			_, printed, _ := strings.Cut(err.Error(), "To end it there, run ")
-			for _, command := range strings.Split(strings.ReplaceAll(printed, "'", ""), "; then: ")[:2] {
-				if code := run(strings.Fields(command)[1:]); code != 0 {
-					t.Fatalf("%s: exit %d", command, code)
+			if point == "moved" {
+				// The queue moves to that computer. It then stays in the slot, and the
+				// first one still waits.
+				recordGrant(t, other, true)
+				if code, text := runPrinted(t, "status", "--root", root); code != 0 || !strings.Contains(text, "the project is now on hostc.") || !strings.HasSuffix(text, want+"\n") {
+					t.Fatalf("status after the move: exit %d, %s", code, text)
+				}
+				settled, _, err = zapgate.Status(root)
+				mustOK(t, err)
+			} else {
+				_, printed, _ := strings.Cut(err.Error(), "To end it there, run ")
+				commands := strings.Split(strings.ReplaceAll(printed, "'", ""), "; then: ")
+				if code := run(strings.Fields(commands[0])[1:]); code != 0 {
+					t.Fatalf("%s: exit %d", commands[0], code)
+				}
+				// Review of agent-message-queue-4mm3: without a slot, recover named only
+				// itself.
+				_, err = recoverSourceDial(ctx, root, tx, back)
+				if err == nil {
+					t.Fatal("recover without a slot")
+				}
+				_, printed, _ = strings.Cut(err.Error(), " is not registered, and the transfer was to "+src.slot.PeerHostID+". To end it there, with the project folder as DIR, run ")
+				add, _, _ := strings.Cut(strings.ReplaceAll(printed, "'", ""), "; then: amq-zap recover ")
+				if add != strings.ReplaceAll(commands[1], other.Workspace, "DIR") {
+					t.Fatalf("recover without a slot: %v", err)
+				}
+				if code := run(strings.Fields(commands[1])[1:]); code != 0 {
+					t.Fatalf("%s: exit %d", commands[1], code)
 				}
 			}
 

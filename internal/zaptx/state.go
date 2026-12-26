@@ -136,6 +136,11 @@ func (s *state) settledLocally() bool {
 	return s.phase == "aborted" && s.begin.Role == Source && s.records[0].PullHello == "" && s.records[len(s.records)-1].Reason == reasonSettledLocally
 }
 
+// cancelled reports whether this computer has the durable end of a transfer that
+// never got a grant. Such a transfer binds nothing: it does not fix the peer and
+// it is no history of the slot. A stopped or uncertain transfer is not cancelled.
+func (s *state) cancelled() bool { return s.phase == "aborted" }
+
 func (s *state) terminal() bool {
 	return s.phase == "acked" || s.phase == "aborted" || s.phase == "active" || s.phase == "superseded"
 }

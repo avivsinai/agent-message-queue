@@ -55,6 +55,12 @@ func TestReviewReclaimRejectsInvalidLineage(t *testing.T) {
 			}
 			if tc.peerB != "peer-a" {
 				if err := WithReclaimControl(root, func(c *fsq.DeliveryRoot, g zapgate.Gate) error {
+					// A cancelled transfer binds no peer, so the first one is acknowledged.
+					begin := Begin{Env: "demo", SrcSlot: "a", DstSlot: "b", Peer: "peer-a", Role: Source, Epoch: 1, Predecessor: strings.Repeat("0", 64), Nonce: old}
+					p := Prepared{Tx: old, Digest: strings.Repeat("d", 64), Nonce: strings.Repeat("3", 32)}
+					if err := writeReviewRecords(c, old, 0, []Record{{Phase: "begin", Begin: &begin}, {Phase: "fenced"}, {Phase: "sealed", Digest: p.Digest}, {Phase: "prepared", Digest: p.Digest, Nonce: p.Nonce}, {Phase: "granted", GrantHash: GrantDigest(old, begin, p)}, {Phase: "acked"}}); err != nil {
+						return err
+					}
 					return rewriteReviewJournal(c, current, func(e *entry) {
 						if e.Begin != nil {
 							e.Begin.Peer = tc.peerB

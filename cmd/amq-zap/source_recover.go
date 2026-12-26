@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
 	"github.com/avivsinai/agent-message-queue/internal/zapwire"
@@ -61,13 +63,27 @@ func recoverSourceDial(ctx context.Context, root, tx string, dial sourceDial) (z
 // confirmSettledAbort ends a push on a computer that came back after the owner
 // settled the push here. The queue here is released and stays so.
 func confirmSettledAbort(ctx context.Context, root string, e zaptx.SourceEvidence, dial sourceDial) error {
-	tx := e.View.Tx
-	if slot, err := zapslot.Load(e.Begin.Env); err == nil && slot.Root == root && slot.PeerHostID != e.Begin.Peer {
-		return fmt.Errorf("UNSETTLED_STATE: the slot %s now names %s, but the transfer was to %s. To end it there, run amq-zap slot remove %s; then: amq-zap slot add %s --root %s --workspace %s --control %s --peer %s; then: %s",
-			slot.Env, slot.PeerHostID, e.Begin.Peer, slot.Env, slot.Env, hookfile.ShellQuote(root), hookfile.ShellQuote(slot.Workspace), hookfile.ShellQuote(slot.Control), e.Begin.Peer, settledCommand(root, tx))
+	tx, env := e.View.Tx, e.Begin.Env
+	register := func(workspace, control string) string {
+		return fmt.Sprintf("amq-zap slot add %s --root %s --workspace %s --control %s --peer %s; then: %s",
+			env, hookfile.ShellQuote(root), workspace, hookfile.ShellQuote(control), e.SlotPeer, settledCommand(root, tx))
+	}
+	slot, err := zapslot.Load(env)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		// The workspace went with the slot record. The queue keeps its control folder.
+		_, m, err := zapgate.Status(root)
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("UNSETTLED_STATE: the slot %s is not registered, and the transfer was to %s. To end it there, with the project folder as DIR, run %s",
+			env, e.Begin.Peer, register("DIR", m.Control))
+	case err == nil && slot.Root == root && slot.PeerHostID != e.SlotPeer:
+		return fmt.Errorf("UNSETTLED_STATE: the slot %s now names %s, but the transfer was to %s. To end it there, run amq-zap slot remove %s; then: %s",
+			env, slot.PeerHostID, e.Begin.Peer, env, register(hookfile.ShellQuote(slot.Workspace), slot.Control))
 	}
 	if err := reconnectSource(ctx, root, e, dial, func(ctx context.Context, conn zaptx.Peer) error { return conn.Abort(ctx, tx) }); err != nil {
-		return fmt.Errorf("UNSETTLED_STATE: %s did not confirm the end of the transfer: %w\n%s", e.Begin.Peer, err, settledStep(root, e.Begin.Peer, tx))
+		return fmt.Errorf("UNSETTLED_STATE: %s did not confirm the end of the transfer: %w\n%s", e.Begin.Peer, err, settledStep(root, zaptx.SettledPush{Tx: tx, Peer: e.Begin.Peer}))
 	}
 	return zaptx.ConfirmLocalAbort(root, tx)
 }
@@ -120,11 +136,11 @@ func reconnectSource(ctx context.Context, root string, e zaptx.SourceEvidence, d
 	if err != nil {
 		return err
 	}
-	if slot.Root != root || slot.PeerHostID != e.Begin.Peer || slot.Incarnation != e.Begin.SrcSlot {
+	if slot.Root != root || slot.PeerHostID != e.SlotPeer || slot.Incarnation != e.Begin.SrcSlot {
 		return zaptx.ErrUnauthorized
 	}
 	h := sourceHello(e)
-	return dial(ctx, root, slot.PeerHostID, func(ctx context.Context, conn zaptx.Peer) error {
+	return dial(ctx, root, e.Begin.Peer, func(ctx context.Context, conn zaptx.Peer) error {
 		ok, err := conn.Hello(ctx, h)
 		if err != nil {
 			return err

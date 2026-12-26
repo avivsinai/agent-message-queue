@@ -274,6 +274,9 @@ func TestSlotRemoveThenAdd(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
+		// Review of agent-message-queue-b250: slot add accepted another peer after a
+		// reclaim, and the next push to it made the history unreadable.
+		{name: "other peer", change: func(_ *testing.T, s *Slot) { s.PeerHostID = "hostc" }, want: "run amq-zap slot add project-a --root '"},
 		{name: "other control", change: func(t *testing.T, s *Slot) { s.Control = tempDir(t) }, want: "run amq-zap slot add project-a --root '"},
 		{name: "other name", change: func(_ *testing.T, s *Slot) { s.Env = "project-b" }, want: "run amq-zap slot add project-a --root '"},
 		// Another name was no step here: the binding of this queue keeps its name.

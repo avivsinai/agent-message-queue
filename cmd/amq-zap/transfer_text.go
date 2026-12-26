@@ -84,8 +84,8 @@ type queueMove struct {
 	Next   string `json:"next,omitempty"`
 	NextOn string `json:"next_on,omitempty"` // Empty means this computer.
 	First  string `json:"first,omitempty"`   // Before Next, on this computer.
-	// Settled is a push that the owner ended only on this computer. Next ends it
-	// on the other computer, when that one is back.
+	// Settled is the newest push that the owner ended only on this computer.
+	// Without To, Next ends it on the other computer, when that one is back.
 	Settled string `json:"settled_transfer,omitempty"`
 	text    string
 }
@@ -95,13 +95,26 @@ func findQueueMove(m zapgate.Marker, g zapgate.Gate) *queueMove {
 	if errors.Is(err, zaptx.ErrBusy) {
 		return findOpenTransfer(m, g, seen.Pending)
 	}
-	if err == nil && seen.Settled != "" {
-		return &queueMove{Settled: seen.Settled, Next: settledCommand(m.RootPath, seen.Settled), text: settledStep(m.RootPath, seen.SettledPeer, seen.Settled)}
-	}
-	if err != nil || !seen.Surrendered || seen.LastPeer == "" {
+	if err != nil {
 		return nil
 	}
-	moved := &queueMove{To: seen.LastPeer}
+	moved := &queueMove{}
+	if len(seen.Settled) > 0 {
+		moved.Settled = seen.Settled[0].Tx
+		moved.Next = settledCommand(m.RootPath, moved.Settled)
+		var steps []string
+		for _, push := range seen.Settled {
+			steps = append(steps, settledStep(m.RootPath, push))
+		}
+		moved.text = strings.Join(steps, "\n")
+	}
+	if !seen.Surrendered || seen.LastPeer == "" {
+		if moved.Settled == "" {
+			return nil
+		}
+		return moved
+	}
+	moved.To, moved.Next = seen.LastPeer, ""
 	_, err = bridge.LoadDialConfig(m.RootPath, moved.To)
 	if err == nil {
 		moved.Next = transferCommand("pull", m.Env, "--from", moved.To, nil)
@@ -141,21 +154,21 @@ func settledCommand(root, tx string) string {
 }
 
 // settledStep says how a push that the owner settled here ends on the other
-// computer. Without that computer there is nothing left to do. A computer that
-// never got the transfer does not need it either, and an empty replacement slot
-// must stay without history.
-func settledStep(root, peer, tx string) string {
-	return "Transfer " + tx + " is settled only on this computer. When " + peer + " is back and its status shows this transfer, run " + settledCommand(root, tx)
+// computer. Without that computer there is nothing left to do, and a computer that
+// never got the transfer does not need it either.
+func settledStep(root string, push zaptx.SettledPush) string {
+	return "Transfer " + push.Tx + " is settled only on this computer. When " + push.Peer + " is back and its status shows this transfer, run " + settledCommand(root, push.Tx)
 }
 
 // nameSettled adds that step to the refusal of a computer that still holds a
 // transfer.
 func nameSettled(root, peer string, seen zaptx.Observation, cause error) error {
 	var refusal *zapwire.Refusal
-	if seen.Settled == "" || seen.SettledPeer != peer || !errors.As(cause, &refusal) || refusal.Code != "UNSETTLED_STATE" {
+	i := slices.IndexFunc(seen.Settled, func(push zaptx.SettledPush) bool { return push.Peer == peer })
+	if i < 0 || !errors.As(cause, &refusal) || refusal.Code != "UNSETTLED_STATE" {
 		return cause
 	}
-	return fmt.Errorf("%w\n%s", cause, settledStep(root, peer, seen.Settled))
+	return fmt.Errorf("%w\n%s", cause, settledStep(root, seen.Settled[i]))
 }
 
 func resumeCommand(root string) string {
@@ -179,7 +192,7 @@ func recoveryCommand(root string, g zapgate.Gate, view zaptx.View) string {
 }
 
 func (m *queueMove) String() string {
-	if m.Settled != "" {
+	if m.Settled != "" && m.To == "" {
 		return m.text
 	}
 	text, purpose := "As far as this computer knows, the project is now on "+m.To+".", " To bring it back,"
@@ -200,6 +213,9 @@ func (m *queueMove) String() string {
 		text += purpose + " run this on " + m.NextOn + ": " + m.Next
 	case m.Next != "":
 		text += purpose + " run " + m.Next
+	}
+	if m.text != "" {
+		text += "\n" + m.text
 	}
 	return text
 }

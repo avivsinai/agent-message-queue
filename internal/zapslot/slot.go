@@ -392,8 +392,8 @@ func boundStep(s Slot, m zapgate.Marker) string {
 	}
 	if g, current, err := zapgate.Status(m.RootPath); err == nil {
 		history, err := zaptx.Observe(current, g)
-		if err == nil && history.LastPeer != "" && history.LastPeer != s.PeerHostID {
-			s.PeerHostID = history.LastPeer
+		if err == nil && history.Peer != "" && history.Peer != s.PeerHostID {
+			s.PeerHostID = history.Peer
 			return fmt.Sprintf("the peer stays %s, because the queue moved with that host; %s", s.PeerHostID, boundStep(s, m))
 		}
 	}
@@ -625,10 +625,10 @@ func resumeRegistration(s Slot, bound error) error {
 			if err != nil {
 				return fmt.Errorf("SLOT_INVALID: the slot record is missing and a transaction is in flight or its journal is unreadable: %w", err)
 			}
-			if history.LastPeer != "" && history.LastPeer != s.PeerHostID {
+			if history.Peer != "" && history.Peer != s.PeerHostID {
 				registered := s
-				registered.PeerHostID = history.LastPeer
-				return refuse("the queue moved with the host %s, not %s; run %s", history.LastPeer, s.PeerHostID, addCommand(registered))
+				registered.PeerHostID = history.Peer
+				return refuse("the queue moved with the host %s, not %s; run %s", history.Peer, s.PeerHostID, addCommand(registered))
 			}
 			// Recovery compares both identity tokens exactly, and a reboot can
 			// change the device number in the live token.
