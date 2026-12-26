@@ -44,5 +44,8 @@ func runLocalAbort(root, tx string, jsonOut bool) int {
 		return rootError(err, false)
 	}
 	fmt.Printf("Settled abort %s locally without peer acknowledgement.\n", tx)
+	if !evidence.Pull {
+		fmt.Println(settledStep(root, b.Peer, tx))
+	}
 	return 0
 }

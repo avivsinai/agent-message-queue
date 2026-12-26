@@ -1363,6 +1363,9 @@ see [Return an environment](#return-an-environment).
   An acknowledged source finishes only its local gate change. Destination
   recovery replays the recorded activation and may install files and worktrees
   and open the destination gate.
+- If the other computer paused its queue before the transfer closed it, `recover`
+  and `abort` refuse with `QUEUE_PAUSED` and name the `amq-zap resume` command
+  for that computer. After it, run the same command again.
 - A source still at `begin` or an older fence without recorded scope requires
   `abort`. The destination keeps partial staging until activation or abort. Inspect the
   transaction with `status` before deciding whether to abort.
@@ -1393,7 +1396,15 @@ a peer acknowledgement. It reopens only this transfer’s fence and cannot
 cancel a grant.
 If the push ended while it waited for a running AMQ command, that command
 must end first. Until then the settlement refuses with `WRITERS_ACTIVE`.
-The old peer may still be fenced. Resolve its reservation before reuse.
+The old peer may still be fenced. If it comes back and `amq-zap status` there
+shows the transaction, run `amq-zap recover --root R TX` on this computer again.
+It asks the peer to cancel the same transaction, records the confirmation and
+leaves this queue open. Until then the peer refuses the next push, and `status`
+shows the command again. Both computers need the same AMQ version for this;
+otherwise the peer refuses with `VERSION_MISMATCH`, or an older version with
+`NOT_AUTHORIZED`. If the peer does not show the transaction, do not run the
+command: the cancelled transaction would be history, and after a reclaim a
+replacement slot must have none.
 
 ## Recover from the local checkpoint
 

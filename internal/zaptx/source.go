@@ -114,17 +114,21 @@ type SourceEvidence struct {
 	Begin      Begin
 	Prepared   Prepared
 	Grant      Grant
+	// Unconfirmed marks a push that the owner settled here. The other computer
+	// can still be closed for it.
+	Unconfirmed bool
 }
 
 // ReadSourceEvidence returns one source transaction under control.lock. It is
 // recovery evidence, not permission to start a different transaction.
 func ReadSourceEvidence(root, tx string) (SourceEvidence, error) {
 	var evidence SourceEvidence
-	err := withTransaction(root, tx, func(s state, g zapgate.Gate) error {
+	err := withTransaction(root, tx, func(s state, g zapgate.Gate, idx index) error {
 		if s.begin.Role != Source {
 			return ErrUnauthorized
 		}
 		evidence = s.sourceEvidence(g)
+		evidence.Unconfirmed = idx.unconfirmed(s)
 		return nil
 	})
 	return evidence, err

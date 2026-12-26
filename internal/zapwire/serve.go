@@ -173,6 +173,10 @@ func serve(ctx context.Context, conn *Conn, peer xferv3.Host, cfg ServerConfig, 
 				return conn.Refuse("NOT_SUPPORTED", "this amq-zap does not accept transfers yet")
 			}
 			if err := cfg.AuthorizeHello(peer.String(), hello); err != nil {
+				var refusal *Refusal
+				if errors.As(err, &refusal) {
+					return conn.Refuse(refusal.Code, refusal.Line)
+				}
 				code := "NOT_AUTHORIZED"
 				if errors.Is(err, zaptx.ErrSuperseded) {
 					code = "SUPERSEDED"

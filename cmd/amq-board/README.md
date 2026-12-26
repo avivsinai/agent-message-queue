@@ -40,6 +40,61 @@ amq-board retro --owner-audit-batch --json
 amq-board query <reviewer-capacity|stale-settled> --root DIR [options]  # read-only JSON queries (schema amq/board-query/v1) for amq
 ```
 
+## Export metrics
+
+`amq-board metrics` reads one published snapshot. It performs no sync, calls
+no model and reads no live team declarations, raw messages or usage journals.
+Use the default Prometheus text format for a collector or select JSON for
+a script. The JSON schema is `amq/board-metrics/v1`.
+
+```sh
+amq-board metrics
+amq-board metrics --since 7d --format json
+amq-board metrics --format prom --out board.prom
+amq-board sync --metrics-out board.prom
+amq-board sync --watch --metrics-out board.prom
+amq-board service install --metrics-out board.prom
+```
+
+The last three examples are alternative ways to export Prometheus text after
+each successful sync, including quiet watch passes. The service resolves the
+output path at installation. Pick a dedicated file in an existing directory.
+The writer replaces it atomically with a private file (0600 on Unix). Run the
+collector with access to that file. Directories, symlinks at the destination
+and special files are refused. A one-shot export failure returns a nonzero
+status even if sync already published. A watcher logs the error and retries
+on the next successful pass.
+
+The window ends at the last completed pass for this generation. It defaults
+to 14 days and accepts positive durations such as `12h` or `7d`. All series
+are gauges. Even totals can decrease as requests leave the window.
+
+- `amq_board_snapshot_age_seconds` and `amq_board_snapshot_stale` describe
+  freshness **at export time**. Monitor file age separately to catch a stopped
+  writer. `amq_board_floor_problems` counts snapshot-only problems when fresh.
+  `amq_board_owner_waiting` and `amq_board_owner_oldest_wait_seconds` use
+  measured owner waits. The oldest wait is absent when nobody is waiting.
+- `amq_seat_requests`, `amq_seat_open_requests`, `amq_seat_rework_rounds_total`,
+  `amq_seat_rework_rounds_max`, `amq_seat_followups_total`,
+  `amq_seat_first_reply_median_seconds` and `amq_seat_done_median_seconds`
+  describe observed requests by responsible seat. `amq_seat_review_verdicts`
+  counts deduplicated review cycles by reviewer and verdict (`pass`, `fix`,
+  `takeover`).
+- `amq_model_delivered_tasks`, `amq_model_first_pass_ratio`,
+  `amq_model_mean_rework_rounds`, `amq_model_takeover_ratio` and
+  `amq_model_escape_ratio` use published roster declarations and available
+  model observations. Review and model series require covered history.
+  `amq_model_cost_per_accepted_usd` requires complete pricing. Current
+  snapshots omit the separate usage rows needed to calculate it.
+
+Missing measurements are omitted. The only labels are the generated project
+ID, optional AMQ session, seat, model, verdict and normalized window duration.
+Use public aliases for seats, sessions and models. Human request rows, paths,
+email addresses, UUIDs and identifiers outside the 64-character ASCII name
+policy are excluded. Message text and task identifiers never become labels.
+If seats, reviewing seats or models exceed 256 rows in one export, shorten
+`--since`. The exporter refuses oversized sets before replacing the file.
+
 ## Passkey setup
 
 `amq-board passkey register` prepares public credential metadata for signed

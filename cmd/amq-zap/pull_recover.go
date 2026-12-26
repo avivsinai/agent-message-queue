@@ -31,7 +31,7 @@ func settlePullSource(ctx context.Context, conn *zapwire.Conn, root string, e za
 		return err
 	}
 	if e.View.Phase != "aborted" {
-		if err := zaptx.Append(root, tx, zaptx.Record{Phase: "aborted", Reason: "peer confirmed"}); err != nil {
+		if err := zaptx.Append(root, tx, zaptx.Record{Phase: "aborted", Reason: zaptx.ReasonPeerConfirmed}); err != nil {
 			return err
 		}
 	}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
+	"github.com/avivsinai/agent-message-queue/internal/remote/amqio"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
@@ -241,10 +242,11 @@ func (s *scan) owed(k kind, rel string) (string, error) {
 		// The rule also accepts an answer for a caller in another session or
 		// project whose handle is equal to the handle of the endpoint, because
 		// the row does not name the project.
-		if r.To != "" && r.To == strings.Split(rel, "/")[1] {
+		handle := strings.Split(rel, "/")[1]
+		if r.To != "" && r.To == handle {
 			return "", nil
 		}
-		return s.done(rel, "sent", "this answer was not delivered; "+s.run("when the answer is delivered"))
+		return s.done(rel, "sent", "this answer was not delivered; "+s.runAs(handle, "when the answer is delivered"))
 	case claim:
 		settlement := strings.TrimSuffix(rel, ".json") + ".settled.json"
 		if _, err := s.root.Lstat(settlement); errors.Is(err, os.ErrNotExist) {
@@ -299,8 +301,17 @@ func (s *scan) decode(rel string, v any) error {
 	return json.Unmarshal(data, v)
 }
 
-func (s *scan) run(when string) string {
-	return "run amq-remote up" + s.option + "; " + when + ", stop amq-remote"
+func (s *scan) run(when string) string { return s.runAs(amqio.DefaultHandle, when) }
+
+// runAs is the step for a record of the endpoint that serves handle. The
+// handle goes before the path: a computer that does not know the path cuts the
+// command there.
+func (s *scan) runAs(handle, when string) string {
+	me := ""
+	if handle != amqio.DefaultHandle && fsq.ValidateHandle(handle) == nil {
+		me = " --me " + handle
+	}
+	return "run amq-remote up" + me + s.option + "; " + when + ", stop amq-remote"
 }
 
 // requests refuses a request that is open, or whose last state did not reach

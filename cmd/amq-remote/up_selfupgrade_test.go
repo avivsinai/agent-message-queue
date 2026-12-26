@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +69,7 @@ func TestUpRefreshHandoffBudget(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			controller := selfupgrade.NewController(selfupgrade.Config{ProcessKey: "remote", RunningVersion: "1.0.0", Locator: locator, StateDir: stateDir})
 			refresh := newRemoteRefresh(controller, nil)
+			refresh.argv = os.Args
 			refresh.now = func() time.Time { return time.Unix(1_700_000_001, 0) }
 			cfg := upConfig{maxRestarts: tc.maxRestarts, backoffBase: time.Nanosecond, backoffMax: time.Nanosecond, serveArgs: []string{"serve"}, refresh: refresh}
 			sp := &fakeSpawner{procs: []fakeProc{{code: upRefreshExitCode}, {code: upRefreshExitCode}}}
@@ -104,5 +107,25 @@ func TestUpRefreshHandoffBudget(t *testing.T) {
 				t.Fatalf("diagnostics = %q; want ordinary handoffs=%d no-budget=%d", stderr.String(), wantOrdinaryHandoffs, wantNoBudget)
 			}
 		})
+	}
+}
+
+// The project folder can get another name while up runs, so the release that
+// replaces up must not resolve a typed relative root again.
+func TestReplacementGetsTheAbsoluteRoot(t *testing.T) {
+	t.Chdir(t.TempDir())
+	fs := flag.NewFlagSet("up", flag.ContinueOnError)
+	c := addCommon(fs)
+	defineServeFlags(fs, "remote")
+	if err := fs.Parse([]string{"--root", "q/s1", "--me", "bot", "--fake=false"}); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{os.Args[0], "up", "--fake=false", "--me=bot", "--root", filepath.Join(dir, "q", "s1")}
+	if got := replacementArgs(fs, c.root); !slices.Equal(got, want) {
+		t.Fatalf("replacement args = %q, want %q", got, want)
 	}
 }

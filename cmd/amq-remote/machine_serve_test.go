@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -239,11 +240,31 @@ func (f *enrolledAgent) answerGroupState(filters []nostr.Filter) {
 
 // With one enrolled machine credential, serve runs the machine agent on the
 // relay the grant names: its status says serving with the relay
-// authenticated, and a session that attaches gets its channel created by
-// the agent key.
+// authenticated, a session that attaches gets its channel created by the
+// agent key, and the agent has a name in Buzz that carries the owner's grant
+// and does not show the host (seen live 2026-12-25: machine agents had no
+// profile, bead agent-message-queue-3d1y).
 func TestServeRunsTheEnrolledMachineAgent(t *testing.T) {
 	f := enrolledMachine(t)
-	f.serveAndBind(t, "alpha", false)
+	ms, log, _ := f.serveAndBind(t, "alpha", false)
+	var profile nostr.Event
+	await(t, ms, "the agent's profile at the relay", func() bool {
+		i := slices.IndexFunc(f.relay.Events(), func(evt nostr.Event) bool { return evt.Kind == 0 })
+		if i >= 0 {
+			profile = f.relay.Events()[i]
+		}
+		return i >= 0
+	}, log)
+	name := "AMQ Remote (" + f.agent[:8] + ")"
+	if want := fmt.Sprintf(`{"bot":true,"display_name":%q,"name":%q}`, name, name); profile.Content != want {
+		t.Fatalf("profile content %s; want %s", profile.Content, want)
+	}
+	if host := binding.Machine(); host != "" && strings.Contains(profile.Content, host) {
+		t.Fatalf("the public profile shows the host name: %s", profile.Content)
+	}
+	if grant := profile.Tags.Find("auth"); profile.PubKey.Hex() != f.agent || len(grant) < 2 || grant[1] != f.owner.Public().Hex() {
+		t.Fatalf("profile by %s with grant %v; want the agent key and the owner's grant", profile.PubKey.Hex(), grant)
+	}
 }
 
 // A machine off its relay's network reported a missing self key when the

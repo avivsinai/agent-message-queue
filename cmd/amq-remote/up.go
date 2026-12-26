@@ -182,7 +182,7 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "up: --root or AM_ROOT is required")
 	}
 	if !filepath.IsAbs(c.root) {
-		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "up: --root must be absolute")
+		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "up: AM_ROOT must be absolute")
 	}
 	admission, err := zapgate.Admit(c.root)
 	if err != nil {
@@ -288,7 +288,7 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 		if argv0 == "" {
 			argv0 = image
 		}
-		refresh = newRemoteRefreshController(filepath.Join(c.root, stateDirName), *sf.noSelfUpgrade)
+		refresh = newRemoteRefreshController(filepath.Join(c.root, stateDirName), replacementArgs(fs, c.root), *sf.noSelfUpgrade)
 	}
 	sp := newSpawner(image)
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -570,6 +570,22 @@ func runUpLoop(ctx context.Context, cfg upConfig, sp spawner, stderr io.Writer) 
 		case <-time.After(delay):
 		}
 	}
+}
+
+// replacementArgs is the command line of this up or serve for the release that
+// replaces its image: the flags that were given, with their parsed values. The
+// root is the path that this process serves, because the folder that a typed
+// relative path started from can have another name by then.
+func replacementArgs(fs *flag.FlagSet, root string) []string {
+	args := []string{os.Args[0], fs.Name()}
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "root" {
+			args = append(args, "--root", root)
+			return
+		}
+		args = append(args, "--"+f.Name+"="+f.Value.String())
+	})
+	return args
 }
 
 // buildServeArgs constructs the args to pass to serve, forwarding --root and
