@@ -118,7 +118,7 @@ func runSessionRemove(args []string) error {
 			result.BlockedSeat = refusal.seat
 		} else {
 			result.ExitCode = GetExitCode(err)
-			result.Reason = map[int]string{ExitUsage: "invalid_invocation", ExitNotFound: "session_not_found", ExitTimeout: "stop_timed_out", ExitContextMismatch: "context_mismatch", ExitActionRequired: "action_required"}[result.ExitCode]
+			result.Reason = map[int]string{ExitUsage: "invalid_invocation", ExitNotFound: "session_not_found", ExitContextMismatch: "context_mismatch", ExitActionRequired: "action_required"}[result.ExitCode]
 			if result.Reason == "" {
 				result.Reason = "local_error"
 			}
