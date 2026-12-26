@@ -35,12 +35,13 @@ func runMonitor(args []string) error {
 	sessionFlag := fs.String("session", "", "Target session under the resolved base root")
 	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
 
-	usage := usageWithFlags(fs, "amq monitor --me <agent> [--session <name>] [options]",
+	usage := usageWithFlags(fs, "amq monitor --me <agent> [--session <name>] [options]", withAgentRule(agentRuleReceive,
 		"Combined watch+drain: waits for messages, drains them, outputs structured payload.",
 		"Use --peek to watch without moving messages to cur (no ack).",
 		"Use --recover-max 5s to retry lost notifications after 500ms, 1s, 2s, 4s, then every 5s.",
 		"Higher limits reduce idle scans but may delay delivery while notifications are unavailable.",
-		"Omit the flag or use 0 to keep normal error handling. --poll forces fixed polling.")
+		"Omit the flag or use 0 to keep normal error handling. --poll forces fixed polling.",
+		"Use it only in a shell with no live injecting wake, wait hook, or attended seat.")...)
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
 	} else if handled {

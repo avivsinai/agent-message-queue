@@ -16,7 +16,7 @@ Use the `amq` CLI for all queue operations; **never edit Maildir files directly*
 Use the first case that applies:
 
 1. **`AM_ME` is set** (`amq coop exec` or `amq launch`): run bare `amq` commands. Do not override `--me`, reconstruct the root, or run `amq env --me`.
-2. **Claude Code or Codex chat without `AM_ME`**: run `amq coop join` once (add `--me "<handle>"` if named or taken; rejoin after `/clear`). Do not use `amq env` export here (shell exports do not persist across calls). Follow hook-install advice from its output.
+2. **Claude Code or Codex chat without `AM_ME`, on macOS and Linux**: run `amq coop join` once (add `--me "<handle>"` if named or taken; rejoin after `/clear`). Do not use `amq env` export here (shell exports do not persist across calls). Follow hook-install advice from its output.
 3. **Any other shell**: export full context first:
    ```bash
    amq_context="$(amq env --me "<handle>" --export)" && eval "$amq_context" && amq drain --for-turn
@@ -26,13 +26,13 @@ Use the first case that applies:
 ## Receive under a live wake
 
 - When a live injecting wake, wait hook, or attended seat is active (`amq wake check --me <handle> --json`), run `amq drain --for-turn` on each doorbell (and once early in any running turn) and act on actionable mail. When it reports remaining actionable mail, run it again; passive leftovers alone need no drain or turn.
-- **Never run `amq monitor`, sleep-poll, or a blocking user-prompt tool under a live wake, wait hook, or attended seat.** A blocking wait stalls the turn while doorbells queue behind it. End the turn when work finishes; do not start or hold a turn for passive mail.
+- **Never run `amq monitor`, sleep-poll, or a blocking user-prompt tool under a live injecting wake, wait hook, or attended seat.** A blocking wait stalls the turn while doorbells queue behind it. End the turn when work finishes; do not start or hold a turn for passive mail.
 - Without an injecting wake or wait hook, see [references/operations.md](references/operations.md) and [docs/wake-operations.md](https://github.com/avivsinai/agent-message-queue/blob/main/docs/wake-operations.md).
 
 ## Send useful handoffs
 
 - A request (`todo`, `question`, `review_request`) must state the wanted outcome, done check, scope boundary, expected time, and output location.
-- Send actionable work with `--notify wake`, routine FYIs with `--notify passive`, and availability with `amq presence set`. Send no pure acknowledgements ("started", "got it") — silence is normal. Automated callers own deduplication; AMQ threads correlate but do not deduplicate.
+- Send actionable work with `--notify wake`, routine FYIs with `--notify passive`, and availability with `amq presence set`. Send no pure acknowledgements ("started", "got it"). Silence is normal. Automated callers own deduplication; AMQ threads correlate but do not deduplicate.
 - Reply to `todo` defaults to `--kind status` (`--kind todo` opens a new request). Ask: "Will the receiver do something now? yes: wake, no: passive." Use `--notify passive` for progress and other status records. A non-urgent `reply --labels done` becomes passive; any other status without an explicit `--notify` is refused (exit 2), so always pass `--notify wake` or `--notify passive`. Close completed `todo` with `--kind status --labels done --notify wake` when the result releases the next actor, cancel honestly with `--kind decision --labels withdrawn` (follow each drained item's `Close with:` recipe). Close independent requests separately; the last `--refs` entry is the direct reply target.
 - A hand-written `done` reply is passive by default. When it hands finished work to someone who must act now, such as a reviewer, add `--notify wake`; the drain's `Close with:` recipe already adds it for a `done` completion.
 - The requester can send a `decision` reply labelled `settled-through` to close its requests to that same owner in that thread through that opener; preview bulk settlement with `amq thread settle --older-than <dur> --dry-run` before sending markers.
