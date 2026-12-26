@@ -2,6 +2,7 @@ package presence
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -23,6 +24,38 @@ func TestReadTreatsCutPresenceAsAbsent(t *testing.T) {
 		if _, err := Read(root, "alice"); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("Read(cut file) error=%v, want absence", err)
 		}
+	}
+}
+
+func TestSetStatusMissingMailboxDoesNotRecreateIt(t *testing.T) {
+	for _, pinned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pinned=%v", pinned), func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "removed")
+			if err := fsq.EnsureRootDirs(root); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			if pinned {
+				identity, snapshotErr := fsq.SnapshotDeliveryRoot(root)
+				if snapshotErr != nil {
+					t.Fatal(snapshotErr)
+				}
+				deliveryRoot, openErr := fsq.OpenDeliveryRoot(root, identity)
+				if openErr != nil {
+					t.Fatal(openErr)
+				}
+				defer func() { _ = deliveryRoot.Close() }()
+				_, err = SetStatusDeliveryRoot(deliveryRoot, "alice", "active", "")
+			} else {
+				_, err = SetStatus(root, "alice", "active", "")
+			}
+			if !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("missing mailbox error = %v", err)
+			}
+			if _, statErr := os.Stat(fsq.AgentBase(root, "alice")); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("missing mailbox was recreated: %v", statErr)
+			}
+		})
 	}
 }
 
@@ -76,6 +109,9 @@ func TestPresenceWriteRead(t *testing.T) {
 // writer, changing the age of the separate manual presence record.
 func TestHookActivityPreservesManualPresence(t *testing.T) {
 	root := t.TempDir()
+	if err := fsq.EnsureAgentDirs(root, "worker"); err != nil {
+		t.Fatal(err)
+	}
 	before, err := SetStatus(root, "worker", "busy", "handed off")
 	if err != nil {
 		t.Fatal(err)
@@ -98,6 +134,9 @@ func TestHookActivityPreservesManualPresence(t *testing.T) {
 
 func TestHookRunningReplaceClearsFinished(t *testing.T) {
 	root := t.TempDir()
+	if err := fsq.EnsureAgentDirs(root, "worker"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := SetStatus(root, "worker", "finished", "handed off"); err != nil {
 		t.Fatal(err)
 	}

@@ -114,6 +114,7 @@ options not repeated here.
 - [amq receipts wait](#amq-receipts-wait)
 - [amq session create](#amq-session-create)
 - [amq session list](#amq-session-list)
+- [amq session remove](#amq-session-remove)
 - [amq route explain](#amq-route-explain)
 - [amq route peers](#amq-route-peers)
 - [amq launch seat add](#amq-launch-seat-add)
@@ -156,7 +157,7 @@ Commands:
   coop         Co-op mode setup (init, exec, join, hooks)
   swarm        Claude Code Agent Teams integration (join, tasks, bridge)
   receipts     Message delivery receipts
-  session      Create and list named AMQ sessions
+  session      Create, list, and remove named AMQ sessions
   who          Show sessions and agents in current project
   route        Explain canonical routing
   doctor       Verify installation and configuration
@@ -1281,10 +1282,12 @@ amq session - Named session lifecycle
 
 session create provisions a canonical named session and its roster mailboxes.
 session list reports canonical sessions and safe legacy roots.
+session remove stops idle coop seats, withdraws local requests, archives the queue, and closes a declared team record.
 
 Subcommands:
   create  Create a named session and its roster mailboxes
   list    List sessions under the base root
+  remove  Stop seats and archive a finished coop session
 
 Examples:
   amq session create feature-x
@@ -3487,6 +3490,31 @@ Canonical sessions are listed normally. Safe legacy roots are marked legacy_name
 --json adds conversations[] per session: {handle, provider, id, state, source}, the harness sessions that exact AMQ records tie to an agent. source is launch (managed launch record), codex-thread (the Codex thread coop exec created), exec-pid (the Claude Code process coop exec became, joined with Claude's sessions/<pid>.json), or remote (an amq-remote binding of that process). state is ready, revoked (a later coop exec replaced it; listed for 7 days), or uncertain. Nothing is inferred from a cwd.
 
 Options:
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+```
+
+## amq session remove
+
+```text
+$ amq session remove --help
+Usage:
+  amq session remove <name> [--dry-run] [--confirm-exited HANDLES] [--json]
+
+Withdraw local requests, archive a finished coop session, and close its declared team record.
+Run from an unpinned owner terminal. Every live seat must be exited in its terminal first. Managed layouts use amq launch close. No mail is deleted.
+
+Options:
+  -confirm-exited string
+        Comma-separated unknown seats the owner confirms exited (no 'all')
+  -dry-run
+        Inspect without withdrawing requests or archiving
   -json
         Emit JSON output
   -me string

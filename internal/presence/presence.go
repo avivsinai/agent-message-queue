@@ -193,6 +193,9 @@ func updated(handle string, data []byte, readErr error, change func(*Presence)) 
 
 // SetStatus records the agent's own status and note.
 func SetStatus(root, handle, status, note string) (Presence, error) {
+	if _, err := os.Stat(fsq.AgentBase(root, handle)); err != nil {
+		return Presence{}, err
+	}
 	return Update(root, handle, statusChange(status, note))
 }
 
@@ -274,6 +277,9 @@ func setHookActivity(root, handle, state, sessionID string, background *bool, re
 
 // SetStatusDeliveryRoot is SetStatus through a pinned root capability.
 func SetStatusDeliveryRoot(root *fsq.DeliveryRoot, handle, status, note string) (Presence, error) {
+	if _, err := root.Stat(fsq.AgentBase("", handle)); err != nil {
+		return Presence{}, err
+	}
 	return updateDeliveryRoot(root, handle, statusChange(status, note))
 }
 

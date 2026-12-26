@@ -12,6 +12,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -47,7 +48,7 @@ func drainInboxItemsWithClaimHook(
 		items, err = drainInboxItemsPinned(batch, root, me, includeBody, limit, validator, afterClaim)
 		return err
 	})
-	return items, err
+	return items, auditInboxBatch(deliveryRoot, items, err)
 }
 
 // drainInboxItemsPinned first delivers due follow-up notices, so this batch
@@ -66,6 +67,20 @@ func drainInboxItemsPinned(
 	repairErr := receipt.RepairPending(deliveryRoot, me)
 	items, err := claimInboxItemsPinned(deliveryRoot, root, me, includeBody, limit, validator, afterClaim)
 	return items, joinOutcomeErr(err, repairErr)
+}
+
+// auditInboxBatch reports a batch whose root moved into a session archive; a
+// pinned batch root does not check its path. Other root changes pass.
+func auditInboxBatch(root *fsq.DeliveryRoot, items []inboxItem, err error) error {
+	ids := make([]string, len(items))
+	for i, item := range items {
+		ids[i] = item.ID
+	}
+	var archived *instruction.DeliveredToArchiveError
+	if auditErr := instruction.CheckDelivery(root, strings.Join(ids, ",")); errors.As(auditErr, &archived) {
+		return joinOutcomeErr(err, auditErr)
+	}
+	return err
 }
 
 // joinOutcomeErr adds a later failure without wrapping a lone primary error,
@@ -315,7 +330,7 @@ func collectInboxItems(
 		items, err = collectInboxItemsPinned(batch, me, includeBody, limit, validator, revalidateContext)
 		return err
 	})
-	return items, err
+	return items, auditInboxBatch(deliveryRoot, items, err)
 }
 
 func collectInboxItemsPinned(

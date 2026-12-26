@@ -37,6 +37,7 @@ type threadSettleResult struct {
 	OlderThanSeconds int64                   `json:"older_than_seconds"`
 	Settled          []threadSettleEntryJSON `json:"settled"`
 	Kept             int                     `json:"kept"`
+	Failed           []threadSettleEntryJSON `json:"-"`
 }
 
 type threadSettleEntryJSON struct {
@@ -52,6 +53,15 @@ type threadSettleEntryJSON struct {
 // decision per (thread, owner) named by SettledThrough, closing its own open
 // requests to that owner in that thread that are at least --older-than old.
 func runThreadSettle(args []string) error {
+	return runThreadSettleWithOptions(args, threadSettleOptions{})
+}
+
+type threadSettleOptions struct {
+	scanAll bool
+	collect *threadSettleResult
+}
+
+func runThreadSettleWithOptions(args []string, options threadSettleOptions) error {
 	fs := flag.NewFlagSet("thread settle", flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	staleResolvedFlag := fs.Bool("stale-resolved", false, "Close requests whose bound tracker work is already done or merged")
@@ -80,6 +90,9 @@ func runThreadSettle(args []string) error {
 		return err
 	} else if handled {
 		return nil
+	}
+	if options.collect != nil {
+		common.JSON = true
 	}
 	if *jsonSchemaFlag != 0 && !common.JSON {
 		return UsageError("--json-schema requires --json")
@@ -217,8 +230,13 @@ func runThreadSettle(args []string) error {
 	// another project or session with the same handle is someone else.
 	mine := thread.Participant{Session: scanRoots[0].Session, Handle: requesterHandle}
 	now := time.Now().UTC()
-	// Settle within the default window used by thread open.
-	scan, red, err := thread.ScanObligations(scanRoots, now.Add(-thread.DefaultObligationMaxAge), func(path string, _ error) error { return nil })
+	// Settle within the default window used by thread open unless an internal
+	// lifecycle caller explicitly requests all history.
+	cutoff := now.Add(-thread.DefaultObligationMaxAge)
+	if options.scanAll {
+		cutoff = time.Time{}
+	}
+	scan, red, err := thread.ScanObligations(scanRoots, cutoff, func(path string, _ error) error { return nil })
 	if err != nil {
 		return err
 	}
@@ -376,6 +394,13 @@ func runThreadSettle(args []string) error {
 		to := participantLabel(participant{Session: g.OwnerSession, Handle: g.OwnerHandle})
 		text := fmt.Sprintf("settled %d %s to %s in %s through %s (%q) as %%s",
 			len(g.Openers), pluralRequest(len(g.Openers)), to, anc.Opener.Thread, anc.Opener.ID, anc.Opener.Subject)
+		entry := threadSettleEntryJSON{
+			Thread:    g.Thread,
+			OwedBy:    &reportParticipant{Project: g.OwnerProject, Session: g.OwnerSession, Handle: g.OwnerHandle},
+			Through:   obligationJSON(anc, time.Now()),
+			Count:     len(g.Openers),
+			OpenerIDs: openerIDs,
+		}
 		if result.DryRun {
 			if !common.JSON {
 				if *allRequestersFlag {
@@ -386,14 +411,7 @@ func runThreadSettle(args []string) error {
 					_ = writeStdout("would settle %d %s to %s in %s through %s (%q)\n", len(g.Openers), pluralRequest(len(g.Openers)), to, anc.Opener.Thread, anc.Opener.ID, anc.Opener.Subject)
 				}
 			}
-			result.Settled = append(result.Settled, threadSettleEntryJSON{
-				Thread:    g.Thread,
-				OwedBy:    &reportParticipant{Project: g.OwnerProject, Session: g.OwnerSession, Handle: g.OwnerHandle},
-				Through:   obligationJSON(anc, time.Now()),
-				Count:     len(g.Openers),
-				OpenerIDs: openerIDs,
-				MessageID: "",
-			})
+			result.Settled = append(result.Settled, entry)
 			continue
 		}
 		msgID := ""
@@ -424,7 +442,7 @@ func runThreadSettle(args []string) error {
 		if ownerWithdrawal {
 			beforeThreadSettleReplyLock()
 			err = thread.WithObligationReplyLock(deliveryFS, anc.Opener.ID, func() error {
-				closedID, checkErr := threadSettleClosedOpener(root, g.Openers)
+				closedID, checkErr := threadSettleClosedOpener(root, g.Openers, options.scanAll)
 				if checkErr != nil {
 					return checkErr
 				}
@@ -438,20 +456,16 @@ func runThreadSettle(args []string) error {
 		}
 
 		if err != nil {
+			result.Failed = append(result.Failed, entry)
 			_ = writeStderr("settle %s: %v\n", strings.TrimSuffix(text, " as %s"), err)
 			if firstErr == nil {
 				firstErr = err
 			}
 			continue
 		}
-		result.Settled = append(result.Settled, threadSettleEntryJSON{
-			Thread:    g.Thread,
-			OwedBy:    &reportParticipant{Project: g.OwnerProject, Session: g.OwnerSession, Handle: g.OwnerHandle},
-			Through:   obligationJSON(anc, time.Now()),
-			Count:     len(g.Openers),
-			OpenerIDs: openerIDs,
-			MessageID: msgID,
-		})
+		entry.MessageID = msgID
+		entry.Through = obligationJSON(anc, time.Now())
+		result.Settled = append(result.Settled, entry)
 		if !common.JSON {
 			if *allRequestersFlag {
 				for _, ob := range g.Openers {
@@ -468,6 +482,10 @@ func runThreadSettle(args []string) error {
 		}
 	}
 	if common.JSON {
+		if options.collect != nil {
+			*options.collect = result
+			return firstErr
+		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(result); err != nil {
@@ -490,9 +508,13 @@ var beforeThreadSettleReplyLock = func() {}
 
 // threadSettleClosedOpener re-reads one withdrawal group in a single scan
 // under the reply lock. A missing record fails closed before any marker.
-func threadSettleClosedOpener(root string, anchors []*thread.Obligation) (string, error) {
+func threadSettleClosedOpener(root string, anchors []*thread.Obligation, scanAll bool) (string, error) {
 	now := time.Now().UTC()
-	_, reduced, err := thread.ScanObligations([]thread.ScanRoot{threadOpenScanRoot(root)}, now.Add(-thread.DefaultObligationMaxAge), func(path string, _ error) error { return nil })
+	cutoff := now.Add(-thread.DefaultObligationMaxAge)
+	if scanAll {
+		cutoff = time.Time{}
+	}
+	_, reduced, err := thread.ScanObligations([]thread.ScanRoot{threadOpenScanRoot(root)}, cutoff, func(path string, _ error) error { return nil })
 	if err != nil {
 		return "", err
 	}

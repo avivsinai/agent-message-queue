@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
 	"github.com/avivsinai/agent-message-queue/internal/passkey"
 	"github.com/avivsinai/agent-message-queue/internal/picture"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -89,7 +90,7 @@ const DialogWaitDefault = 3 * time.Minute
 
 // DefaultConfig is the configuration when no file sets one.
 func DefaultConfig() Config {
-	return Config{TeamRoots: []TeamRepository{}, LivenessWindow: 30 * time.Minute, StaleAfter: 36 * time.Hour, ReadyGrace: 15 * time.Minute, ShippedWindow: 7 * 24 * time.Hour, DialogWait: DialogWaitDefault, DecidedWindow: 24 * time.Hour, AnswerHold: 15 * time.Second, OwnerAudit: OwnerAuditSettings{MaxFindings: 5}}
+	return Config{TeamRoots: []TeamRepository{}, LivenessWindow: boardcontract.DefaultLivenessWindow, StaleAfter: 36 * time.Hour, ReadyGrace: 15 * time.Minute, ShippedWindow: 7 * 24 * time.Hour, DialogWait: DialogWaitDefault, DecidedWindow: 24 * time.Hour, AnswerHold: 15 * time.Second, OwnerAudit: OwnerAuditSettings{MaxFindings: 5}}
 }
 
 // NamedResult is one source's read, in source order.

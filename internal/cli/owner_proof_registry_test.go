@@ -44,6 +44,7 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 			"permissions reset",
 			"reply",
 			"send",
+			"session remove",
 			"team close",
 			"team declare",
 			"team defaults",

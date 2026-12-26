@@ -181,6 +181,20 @@ func outputDrainItems(jsonOutput bool, me string, includeBody bool, items []inbo
 	return nil
 }
 
+// closeReplyCommand is the amq reply command that closes request id of
+// openerKind with its completion recipe; route holds the flags before --id.
+func closeReplyCommand(route, id, openerKind string) string {
+	kind, labels := thread.ClosingReply(openerKind)
+	command := "amq reply" + route + " --id " + shellQuoteArg(id) + " --kind " + kind
+	if len(labels) > 0 {
+		command += " --labels " + strings.Join(labels, ",")
+	}
+	if notify := thread.CompletionNotify(labels); notify != "" {
+		command += " --notify " + notify
+	}
+	return command + " --body @<file>"
+}
+
 // writeDrainItemText prints one drained message as plain drain shows it.
 func writeDrainItemText(item inboxItem, includeBody bool) error {
 	if item.ParseError != "" {
@@ -223,16 +237,8 @@ func writeDrainItemText(item inboxItem, includeBody bool) error {
 			return err
 		}
 	}
-	if recipe := item.Completion; recipe != nil {
-		labels := ""
-		if len(recipe.Labels) > 0 {
-			labels = " --labels " + strings.Join(recipe.Labels, ",")
-		}
-		notify := thread.CompletionNotify(recipe.Labels)
-		if notify != "" {
-			notify = " --notify " + notify
-		}
-		if err := writeStdout("  Close with: amq reply --id %s --kind %s%s%s --body @<file>\n", shellQuoteArg(item.ID), recipe.Kind, labels, notify); err != nil {
+	if item.Completion != nil {
+		if err := writeStdout("  Close with: %s\n", closeReplyCommand("", item.ID, item.Kind)); err != nil {
 			return err
 		}
 	}

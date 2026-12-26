@@ -2,12 +2,43 @@ package instruction
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
+
+type DeliveredToArchiveError struct{ MessageID, ArchivePath string }
+
+func (e *DeliveredToArchiveError) Error() string {
+	return "message " + e.MessageID + " is in archive " + e.ArchivePath
+}
+
+func CheckDelivery(root *fsq.DeliveryRoot, messageID string) error {
+	if verifyErr := root.VerifyBase(); verifyErr != nil {
+		parent := filepath.Join(filepath.Dir(root.Base()), "meta", "session-archive", filepath.Base(root.Base()))
+		entries, _ := os.ReadDir(parent)
+		for _, entry := range entries {
+			if info, err := entry.Info(); err == nil && os.SameFile(root.FileInfo(), info) {
+				return exitcode.WithExitCode(exitcode.ExitActionRequired, &DeliveredToArchiveError{MessageID: messageID, ArchivePath: filepath.Join(parent, entry.Name())})
+			}
+		}
+		return verifyErr
+	}
+	return nil
+}
+
+func auditDelivery(root *fsq.DeliveryRoot, filename string, err error) error {
+	if archiveErr := CheckDelivery(root, strings.TrimSuffix(filename, ".md")); archiveErr != nil {
+		return archiveErr
+	}
+	return err
+}
 
 // WithOwnerEvidenceReferenceLock serializes a write that can make owner input
 // live through a reference. Ordinary messages without evidence refs stay
@@ -44,7 +75,7 @@ func DeliverToInbox(root *fsq.DeliveryRoot, agent, filename string, data []byte)
 		path, err = fsq.DeliverToInbox(root, agent, filename, data)
 		return err
 	})
-	return path, err
+	return path, auditDelivery(root, filename, err)
 }
 
 // DeliverToInboxes is fsq.DeliverToInboxes plus owner-evidence reference locking.
@@ -53,7 +84,7 @@ func DeliverToInboxes(root *fsq.DeliveryRoot, recipients []string, filename stri
 		paths, err = fsq.DeliverToInboxes(root, recipients, filename, data)
 		return err
 	})
-	return paths, err
+	return paths, auditDelivery(root, filename, err)
 }
 
 // DeliverToExistingInbox is fsq.DeliverToExistingInbox plus reference locking.
@@ -62,5 +93,5 @@ func DeliverToExistingInbox(root *fsq.DeliveryRoot, agent, filename string, data
 		path, err = fsq.DeliverToExistingInbox(root, agent, filename, data)
 		return err
 	})
-	return path, err
+	return path, auditDelivery(root, filename, err)
 }

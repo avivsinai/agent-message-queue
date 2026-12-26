@@ -6,6 +6,9 @@ import "time"
 // query responses. Callers require this exact value and refuse mismatches.
 const QuerySchemaV1 = "amq/board-query/v1"
 
+// DefaultLivenessWindow is how long observed seat activity counts as live.
+const DefaultLivenessWindow = 30 * time.Minute
+
 // Station states checked by reviewer capacity selection.
 const (
 	StationDialog     = "waits_on_dialog"

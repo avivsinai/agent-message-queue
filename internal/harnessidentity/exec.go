@@ -94,7 +94,13 @@ func ExecPublish(r ExecRecord) error {
 
 // ExecList returns every valid record in the store. It never creates the store;
 // a missing store lists nothing, and a damaged record is skipped.
-func ExecList() ([]ExecEntry, error) {
+func ExecList() ([]ExecEntry, error) { return execList(false) }
+
+// ExecListStrict is ExecList that fails on a damaged record, for a caller
+// that must not miss a process the record may name.
+func ExecListStrict() ([]ExecEntry, error) { return execList(true) }
+
+func execList(strict bool) ([]ExecEntry, error) {
 	dir, err := openStoreDir(execLayout, false)
 	if err != nil || dir == "" {
 		return nil, err
@@ -114,6 +120,9 @@ func ExecList() ([]ExecEntry, error) {
 		}
 		entry, err := readExecEntryStrict(dir, key)
 		if err != nil {
+			if strict && !errors.Is(err, os.ErrNotExist) {
+				return nil, fmt.Errorf("an exec record cannot be read: %w", err)
+			}
 			continue
 		}
 		var cur execCurrentRecord
@@ -212,15 +221,16 @@ func execMatchesCurrentRoot(record ExecRecord, roots []ExecCurrentRoot) bool {
 
 func readExecEntryStrict(dir, key string) (ExecEntry, error) {
 	var r ExecRecord
-	info, err := readStrictJSON(filepath.Join(dir, "records", key+".json"), execLayout.maxBytes, nil, &r)
+	path := filepath.Join(dir, "records", key+".json")
+	info, err := readStrictJSON(path, execLayout.maxBytes, nil, &r)
 	if err != nil {
 		return ExecEntry{}, err
 	}
 	if err := r.check(); err != nil {
-		return ExecEntry{}, err
+		return ExecEntry{}, fmt.Errorf("%s: %w", path, err)
 	}
 	if execProcessKey(r) != key {
-		return ExecEntry{}, fmt.Errorf("exec record does not match its process key")
+		return ExecEntry{}, fmt.Errorf("exec record %s does not match its process key", path)
 	}
 	return ExecEntry{Record: r, RecordedAt: info.ModTime()}, nil
 }
