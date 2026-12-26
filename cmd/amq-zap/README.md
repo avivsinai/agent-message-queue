@@ -1409,9 +1409,12 @@ leaves this queue open. Until then the peer refuses the next push, and `status`
 shows the command again. Both computers need the same AMQ version for this;
 otherwise the peer refuses with `VERSION_MISMATCH`, or an older version with
 `NOT_AUTHORIZED`. If the peer does not show the transaction, there is nothing
-to cancel. The command also works after the queue moved with another computer.
-If the slot is removed or names another computer, it prints the commands that
-register the slot again.
+to cancel. The command also works after the queue moved with another computer,
+but only until a reclaim: `amq-zap reclaim` retires the transaction, recover then
+returns `SUPERSEDED`, and the old peer stays closed for this project. So run the
+command before a reclaim if the old peer can answer. If the slot is removed,
+names another computer or belongs to another queue, the command prints the
+commands that register the slot again.
 
 ## Recover from the local checkpoint
 

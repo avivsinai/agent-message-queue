@@ -153,6 +153,12 @@ func settledCommand(root, tx string) string {
 	return "amq-zap recover --root " + hookfile.ShellQuote(root) + " " + tx
 }
 
+// slotAddCommand registers a slot again. The workspace is quoted or a placeholder.
+func slotAddCommand(env, root, workspace, control, peer string) string {
+	return fmt.Sprintf("amq-zap slot add %s --root %s --workspace %s --control %s --peer %s",
+		env, hookfile.ShellQuote(root), workspace, hookfile.ShellQuote(control), peer)
+}
+
 // settledStep says how a push that the owner settled here ends on the other
 // computer. Without that computer there is nothing left to do, and a computer that
 // never got the transfer does not need it either.

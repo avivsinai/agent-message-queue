@@ -229,7 +229,7 @@ func List() ([]Slot, error) {
 			continue
 		}
 		if err != nil {
-			refusal := loadRefusal(env, err)
+			refusal := LoadRefusal(env, err)
 			// A recovery that ran during the first Load is complete now.
 			if s, err = Load(env); errors.Is(err, zaptx.ErrSuperseded) {
 				continue
@@ -548,8 +548,8 @@ func unfinishedRecovery(root string) (command string, err error) {
 	return command, err
 }
 
-// loadRefusal adds the step to err, the reason that Load refused env.
-func loadRefusal(env string, err error) error {
+// LoadRefusal adds the step to err, the reason that Load refused env.
+func LoadRefusal(env string, err error) error {
 	entry, indexErr := readIndex(env)
 	switch {
 	case errors.Is(indexErr, os.ErrNotExist):
@@ -681,7 +681,7 @@ func Remove(env string) error {
 	return Lock(env, func() error {
 		s, err := Load(env)
 		if err != nil {
-			return loadRefusal(env, err)
+			return LoadRefusal(env, err)
 		}
 		return lock.WithExclusiveFileLock(filepath.Join(s.Control, zapgate.ControlLockName), func() error {
 			current, err := loadControl(s.Control)

@@ -266,14 +266,32 @@ func TestSettledPushEndsWhenOtherComputerReturns(t *testing.T) {
 				if err == nil {
 					t.Fatal("recover without a slot")
 				}
-				_, printed, _ = strings.Cut(err.Error(), " is not registered, and the transfer was to "+src.slot.PeerHostID+". To end it there, with the project folder as DIR, run ")
+				unregistered := err.Error()
+				// Review of agent-message-queue-b250: with another queue under the name,
+				// recover blamed the first computer and named only itself.
+				taken := destinationSlot(t)
+				mustOK(t, zapslot.Add(taken))
+				_, err = recoverSourceDial(ctx, root, tx, back)
+				if err == nil || err.Error() != strings.NewReplacer(" is not registered,", " now belongs to the queue "+hookfile.ShellQuote(taken.Root)+",", " as DIR, run ", " as DIR, run "+commands[0]+"; then: ").Replace(unregistered) {
+					t.Fatalf("recover with another queue under the name: %v", err)
+				}
+				mustOK(t, zapslot.Remove(taken.Env))
+				_, printed, _ = strings.Cut(unregistered, " is not registered, and the transfer was to "+src.slot.PeerHostID+". To end it there, with the project folder as DIR, run ")
 				add, _, _ := strings.Cut(strings.ReplaceAll(printed, "'", ""), "; then: amq-zap recover ")
 				if add != strings.ReplaceAll(commands[1], other.Workspace, "DIR") {
-					t.Fatalf("recover without a slot: %v", err)
+					t.Fatalf("recover without a slot: %s", unregistered)
 				}
 				if code := run(strings.Fields(commands[1])[1:]); code != 0 {
 					t.Fatalf("%s: exit %d", commands[1], code)
 				}
+				// Review of agent-message-queue-b250: without its record, a registered
+				// slot was called not registered.
+				record := filepath.Join(src.slot.Control, zapslot.SlotFilename)
+				mustOK(t, os.Rename(record, record+".lost"))
+				if _, err := recoverSourceDial(ctx, root, tx, back); err == nil || !strings.Contains(err.Error(), hookfile.ShellQuote(record)+" is missing; ") {
+					t.Fatalf("recover without the slot record: %v", err)
+				}
+				mustOK(t, os.Rename(record+".lost", record))
 			}
 
 			// The second recovery has nothing left to do and needs no peer.

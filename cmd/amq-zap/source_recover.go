@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
@@ -65,20 +64,29 @@ func recoverSourceDial(ctx context.Context, root, tx string, dial sourceDial) (z
 func confirmSettledAbort(ctx context.Context, root string, e zaptx.SourceEvidence, dial sourceDial) error {
 	tx, env := e.View.Tx, e.Begin.Env
 	register := func(workspace, control string) string {
-		return fmt.Sprintf("amq-zap slot add %s --root %s --workspace %s --control %s --peer %s; then: %s",
-			env, hookfile.ShellQuote(root), workspace, hookfile.ShellQuote(control), e.SlotPeer, settledCommand(root, tx))
+		return slotAddCommand(env, root, workspace, control, e.SlotPeer) + "; then: " + settledCommand(root, tx)
 	}
 	slot, err := zapslot.Load(env)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		// The workspace went with the slot record. The queue keeps its control folder.
-		_, m, err := zapgate.Status(root)
-		if err != nil {
-			return err
+	if err != nil {
+		// A registered slot without its record needs that record, not a slot add.
+		if _, registered, indexErr := zapslot.ReadIndex(env); registered || indexErr != nil {
+			return zapslot.LoadRefusal(env, err)
 		}
-		return fmt.Errorf("UNSETTLED_STATE: the slot %s is not registered, and the transfer was to %s. To end it there, with the project folder as DIR, run %s",
-			env, e.Begin.Peer, register("DIR", m.Control))
-	case err == nil && slot.Root == root && slot.PeerHostID != e.SlotPeer:
+	}
+	switch {
+	case err != nil || slot.Root != root:
+		// The workspace went with the slot record. The queue keeps its control folder.
+		_, m, statusErr := zapgate.Status(root)
+		if statusErr != nil {
+			return statusErr
+		}
+		state, free := "is not registered", ""
+		if err == nil {
+			state, free = "now belongs to the queue "+hookfile.ShellQuote(slot.Root), "amq-zap slot remove "+env+"; then: "
+		}
+		return fmt.Errorf("UNSETTLED_STATE: the slot %s %s, and the transfer was to %s. To end it there, with the project folder as DIR, run %s%s",
+			env, state, e.Begin.Peer, free, register("DIR", m.Control))
+	case slot.PeerHostID != e.SlotPeer:
 		return fmt.Errorf("UNSETTLED_STATE: the slot %s now names %s, but the transfer was to %s. To end it there, run amq-zap slot remove %s; then: %s",
 			env, slot.PeerHostID, e.Begin.Peer, env, register(hookfile.ShellQuote(slot.Workspace), slot.Control))
 	}
