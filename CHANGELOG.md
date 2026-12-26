@@ -8,6 +8,25 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.298.0](https://github.com/avivsinai/agent-message-queue/compare/v0.297.0...v0.298.0) (2026-12-26)
+
+
+### Features
+
+* **cli:** show the agent rules in amq --help and command help ([#2965](https://github.com/avivsinai/agent-message-queue/issues/2965)) ([b19e712](https://github.com/avivsinai/agent-message-queue/commit/b19e71202847436a73206975cf7df278574b5f8e))
+* **monitor:** recover filesystem notifications with bounded backoff ([#2973](https://github.com/avivsinai/agent-message-queue/issues/2973)) ([0b82680](https://github.com/avivsinai/agent-message-queue/commit/0b82680f5d477b1e3d13f7dd1b1f2671819a994a))
+
+
+### Bug Fixes
+
+* **board:** count tasks without a model and keep the watcher running ([#2974](https://github.com/avivsinai/agent-message-queue/issues/2974)) ([74167e0](https://github.com/avivsinai/agent-message-queue/commit/74167e0fbbc99b7aaee53af4ae9b9ab9b490df91))
+* **launch:** report at once that the program in a new pane ended ([#2960](https://github.com/avivsinai/agent-message-queue/issues/2960)) ([a3da367](https://github.com/avivsinai/agent-message-queue/commit/a3da36740a1fede1875482c6cf7344d8ec9848c1))
+* **monitor:** deliver messages sooner after a file-watch error ([#2977](https://github.com/avivsinai/agent-message-queue/issues/2977)) ([5c4ea9a](https://github.com/avivsinai/agent-message-queue/commit/5c4ea9a45a0b478ed37b0b8188a4fb2829cfa3ea))
+* **pi:** hold the doorbell while any question is open ([#2964](https://github.com/avivsinai/agent-message-queue/issues/2964)) ([df74754](https://github.com/avivsinai/agent-message-queue/commit/df747548b4c485512e0f64af6e40e8faaaaa409c))
+* **remote:** refuse a folder that is not a queue ([#2975](https://github.com/avivsinai/agent-message-queue/issues/2975)) ([c5194e2](https://github.com/avivsinai/agent-message-queue/commit/c5194e26d90ad38f597277815906ee6c4186ffee))
+* **setup:** refuse a first setup when another one chose the queue folder ([#2961](https://github.com/avivsinai/agent-message-queue/issues/2961)) ([2623b19](https://github.com/avivsinai/agent-message-queue/commit/2623b19c3ef64914aa4e4857e5fd6d200bb3f835))
+* **zap:** let a first move start while another session asks for permission ([#2971](https://github.com/avivsinai/agent-message-queue/issues/2971)) ([d05c0d8](https://github.com/avivsinai/agent-message-queue/commit/d05c0d880a11b6c34d81f346991f77c65e923cd7))
+
 ## [0.297.0](https://github.com/avivsinai/agent-message-queue/compare/v0.296.0...v0.297.0) (2026-12-26)
 
 
