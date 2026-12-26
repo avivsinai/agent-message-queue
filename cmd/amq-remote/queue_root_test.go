@@ -159,6 +159,24 @@ func TestARootWithoutAQueueIsRefusedAndStaysAsItIs(t *testing.T) {
 	}
 }
 
+// Review of agent-message-queue-ikhd: with a slash at the end of AM_ROOT, the
+// refusal did not see the folder that waits and advised amq init below it.
+func TestASlashAfterTheSessionPathDoesNotHideTheFolderThatWaits(t *testing.T) {
+	home, waits := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	if err := zapgate.SlotAdd(waits, t.TempDir(), "e", "i"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AM_ROOT", filepath.Join(waits, "s1")+string(filepath.Separator))
+	var stderr bytes.Buffer
+	code := run([]string{"serve"}, strings.NewReader(""), io.Discard, &stderr)
+	if text := stderr.String(); code != protocol.ExitActionRequired ||
+		!strings.Contains(text, "the queue that amq-zap moves there has not arrived") || strings.Contains(text, "amq init") {
+		t.Errorf("exit %d, %q; want exit %d that says the queue has not arrived, without amq init", code, text, protocol.ExitActionRequired)
+	}
+}
+
 // The first setup of a machine starts up on a machine root that holds only
 // the state folder that service install or attach made. A queue that lost its
 // agents folder is damaged, not missing, and up completes it.

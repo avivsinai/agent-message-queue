@@ -55,7 +55,8 @@ func isMachineRoot(root string) bool {
 // folder must stay as it is until the queue arrives. The error is the one of
 // the admission gate: the binding is unreadable or belongs to another folder.
 func awaitsQueue(root string) (bool, error) {
-	parent := filepath.Dir(root)
+	// AM_ROOT can end in a slash; Dir alone then returns the same folder.
+	parent := filepath.Dir(filepath.Clean(root))
 	if physical, err := filepath.EvalSymlinks(root); err == nil {
 		parent = filepath.Dir(physical)
 	}

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 )
 
 // TestSlotLifecycle: SlotAdd stamps the base and its direct children;
@@ -87,6 +89,21 @@ func TestSlotLifecycle(t *testing.T) {
 		t.Fatalf("Admit unregistered: %v", err)
 	}
 	h.Release()
+}
+
+// Review of agent-message-queue-ikhd: the refusal named no file, also when the
+// damaged file is in the folder above the path that the user gave.
+func TestAnUnreadableBindingFileIsNamed(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "meta"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(BindingPath(root), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadMarker(root); err == nil || !strings.Contains(err.Error(), hookfile.ShellQuote(BindingPath(root))) {
+		t.Fatalf("LoadMarker = %v, want an error that names %s", err, BindingPath(root))
+	}
 }
 
 // TestBindingCopied: a copied root's marker path mismatches.

@@ -123,7 +123,7 @@ func LoadMarker(root string) (m Marker, present bool, err error) {
 		return Marker{}, false, err
 	}
 	if err := json.Unmarshal(data, &m); err != nil {
-		return Marker{}, false, fmt.Errorf("zapgate: unreadable marker: %w", err)
+		return Marker{}, false, fmt.Errorf("zapgate: unreadable binding file %s: %w", hookfile.ShellQuote(BindingPath(root)), err)
 	}
 	return m, true, nil
 }
