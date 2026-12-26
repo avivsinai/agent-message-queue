@@ -8,6 +8,49 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.297.0](https://github.com/avivsinai/agent-message-queue/compare/v0.296.0...v0.297.0) (2026-12-26)
+
+
+### Features
+
+* **board:** confirm trust when a model change asks for it ([#2936](https://github.com/avivsinai/agent-message-queue/issues/2936)) ([ad96180](https://github.com/avivsinai/agent-message-queue/commit/ad9618064e0968a4645dd5d6586e2b464df236eb))
+* **board:** export published fleet metrics for monitoring ([#2968](https://github.com/avivsinai/agent-message-queue/issues/2968)) ([1749632](https://github.com/avivsinai/agent-message-queue/commit/17496321871f3d3981d38fb8872b7c3275e95efd)), closes [#2966](https://github.com/avivsinai/agent-message-queue/issues/2966)
+* **pi:** deliver every urgent mail of a long turn at the next tool step ([#2940](https://github.com/avivsinai/agent-message-queue/issues/2940)) ([8805b33](https://github.com/avivsinai/agent-message-queue/commit/8805b33b4aba033686e23c686f098aaa334ad0a6))
+* **zap:** move a project that used AMQ Remote ([#2941](https://github.com/avivsinai/agent-message-queue/issues/2941)) ([64e4869](https://github.com/avivsinai/agent-message-queue/commit/64e486928e09c5011baa6d9e28113d478243471c))
+
+
+### Bug Fixes
+
+* **board:** show a seat as off as soon as its process is proven gone ([#2934](https://github.com/avivsinai/agent-message-queue/issues/2934)) ([f8c80a4](https://github.com/avivsinai/agent-message-queue/commit/f8c80a42afbcf08b337d74ab2cb5055b668fbe15))
+* **doctor:** offer no fix for a wake lock that is already removed ([#2952](https://github.com/avivsinai/agent-message-queue/issues/2952)) ([b52e464](https://github.com/avivsinai/agent-message-queue/commit/b52e464f6ce53fbb69e448b15c7730245d1466e5))
+* **fsq:** give each atomic write its own temporary name ([#2942](https://github.com/avivsinai/agent-message-queue/issues/2942)) ([e470d50](https://github.com/avivsinai/agent-message-queue/commit/e470d50491885a7eab11e4e03d9818a2b708a8eb))
+* **pi:** recognise the same chat after a restart in place ([#2950](https://github.com/avivsinai/agent-message-queue/issues/2950)) ([6a6f50f](https://github.com/avivsinai/agent-message-queue/commit/6a6f50fa04bff659b9c1b37f7b196926866e1095))
+* **remote:** accept the queue path that a refused move prints ([#2963](https://github.com/avivsinai/agent-message-queue/issues/2963)) ([35e330f](https://github.com/avivsinai/agent-message-queue/commit/35e330fe99b6b6f1f155ea1373765f2d43383310))
+* **remote:** the machine agent has a name in Buzz ([#2969](https://github.com/avivsinai/agent-message-queue/issues/2969)) ([140d74e](https://github.com/avivsinai/agent-message-queue/commit/140d74e1a706762d3eaa1f58c129d4d097827570))
+* **remote:** use message names that a project move accepts ([#2956](https://github.com/avivsinai/agent-message-queue/issues/2956)) ([880924d](https://github.com/avivsinai/agent-message-queue/commit/880924d143d11793aa152d4bd9c0e1fa5c5b50f6))
+* **setup:** keep an agent that registers during setup or launch ([#2949](https://github.com/avivsinai/agent-message-queue/issues/2949)) ([8daf864](https://github.com/avivsinai/agent-message-queue/commit/8daf8642125c01fc188d74a1c783bc90c048eedd))
+* **setup:** name each agent that setup removes ([#2954](https://github.com/avivsinai/agent-message-queue/issues/2954)) ([841cc0f](https://github.com/avivsinai/agent-message-queue/commit/841cc0f92a455b8dc3a01e25a6ad4b491a3faf01))
+* **setup:** refuse when another setup changed the declaration ([#2958](https://github.com/avivsinai/agent-message-queue/issues/2958)) ([fd39da7](https://github.com/avivsinai/agent-message-queue/commit/fd39da721672e5a123a15ed429797dfbde0c29c7))
+* **test:** remove the scratch home after every test run ([#2939](https://github.com/avivsinai/agent-message-queue/issues/2939)) ([4218b1b](https://github.com/avivsinai/agent-message-queue/commit/4218b1be0d40d2077621d53dc46b44e19ac67491))
+* **wake:** ask for the urgent line without the retry delay ([#2951](https://github.com/avivsinai/agent-message-queue/issues/2951)) ([d2a0309](https://github.com/avivsinai/agent-message-queue/commit/d2a0309a8016b9eec82e787908c4a03ec75c7cf4))
+* **zap:** end a stopped move when the other computer comes back ([#2962](https://github.com/avivsinai/agent-message-queue/issues/2962)) ([29114fb](https://github.com/avivsinai/agent-message-queue/commit/29114fbdd17ba7d74f2553a8b209c1a91c8b2766))
+* **zap:** let each slot command end and name the real cause ([#2953](https://github.com/avivsinai/agent-message-queue/issues/2953)) ([b7986ed](https://github.com/avivsinai/agent-message-queue/commit/b7986ed5933d6f7ad33cbc609bbfb4a79b2c9ff5))
+* **zap:** make one command enough after a crash or a removed slot ([#2943](https://github.com/avivsinai/agent-message-queue/issues/2943)) ([841dbfd](https://github.com/avivsinai/agent-message-queue/commit/841dbfd59a1466a457e02609da3ce0c6c3ec2721))
+* **zap:** name a command that works after a stopped move ([#2957](https://github.com/avivsinai/agent-message-queue/issues/2957)) ([9aaf11e](https://github.com/avivsinai/agent-message-queue/commit/9aaf11efa2dab794eb69fb58c2bfec78efefe53f))
+* **zap:** name a working command on the computer that needs it ([#2955](https://github.com/avivsinai/agent-message-queue/issues/2955)) ([3a5c0e9](https://github.com/avivsinai/agent-message-queue/commit/3a5c0e9c44d626479dc333e308dc6fef2b3a76fb))
+* **zap:** name the start step before an old answer is cleaned up ([#2959](https://github.com/avivsinai/agent-message-queue/issues/2959)) ([dfb9cb0](https://github.com/avivsinai/agent-message-queue/commit/dfb9cb0a68b4665fb6ef52a1aaa641cab3ae0585))
+
+
+### Performance Improvements
+
+* **board:** lower the watcher's memory peaks ([#2930](https://github.com/avivsinai/agent-message-queue/issues/2930)) ([35d3333](https://github.com/avivsinai/agent-message-queue/commit/35d33339c13f43aa96171d8fe471c52cc08b77d3))
+* **board:** read one changed session file without a full history rebuild ([#2937](https://github.com/avivsinai/agent-message-queue/issues/2937)) ([5b6cacb](https://github.com/avivsinai/agent-message-queue/commit/5b6cacb787a76ed9a813946dd3a6c8054b6ec140))
+
+
+### Dependencies
+
+* bump golang.org/x/crypto from 0.61.0 to 0.62.0 ([#2946](https://github.com/avivsinai/agent-message-queue/issues/2946)) ([d7a1f67](https://github.com/avivsinai/agent-message-queue/commit/d7a1f67c0f5aeb6b440ae12f01697d4c8414780a))
+
 ## [0.296.0](https://github.com/avivsinai/agent-message-queue/compare/v0.295.0...v0.296.0) (2026-12-24)
 
 
