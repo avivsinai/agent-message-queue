@@ -44,6 +44,32 @@ func TestDrainAllowsPinnedSessionRoot(t *testing.T) {
 	}
 }
 
+// Derived from the code (agent-message-queue-36ky): on Windows, the queue of the
+// current folder never matched the pinned one, so list warned and drain refused
+// in the project itself. The Windows CI job runs this.
+func TestPinnedSessionReadsItsMailInItsOwnProject(t *testing.T) {
+	parent := t.TempDir()
+	root := sessionRoot(t, parent, "session1", "alice")
+	deliverGuardMessage(t, root, "alice", "owned")
+	t.Chdir(parent)
+	t.Setenv("AM_ROOT", root)
+	t.Setenv("AM_BASE_ROOT", filepath.Join(parent, ".agent-mail"))
+	t.Setenv("AM_SESSION", "session1")
+
+	_, stderr, err := captureEnvOutput(t, func() error {
+		return runList([]string{"--me", "alice", "--new"})
+	})
+	if err != nil || strings.Contains(stderr, "conflicts with initialized repo-local root") {
+		t.Fatalf("list = %v, stderr %q; want no conflict with its own queue", err, stderr)
+	}
+	if err := runDrain([]string{"--me", "alice"}); err != nil {
+		t.Fatalf("drain in the pinned project: %v", err)
+	}
+	if got := inboxCount(t, root, "alice"); got != 0 {
+		t.Fatalf("message count = %d after drain, want 0", got)
+	}
+}
+
 func TestDrainAllowsExplicitSessionRouting(t *testing.T) {
 	parent := t.TempDir()
 	authorizedParent := filepath.Join(parent, "authorized")

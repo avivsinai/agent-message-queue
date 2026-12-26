@@ -512,7 +512,7 @@ func linkResumedPhones(rows []resumeRow) {
 				before[agent.Handle] = true
 			}
 		}
-		launch.ReportExecutionOutcomes(context.Background(), dr, &p.result, max(0, time.Until(deadline)))
+		launch.ReportExecutionStarts(context.Background(), dr, &p.result, max(0, time.Until(deadline)))
 		links := linkLaunchPhone(&p.result, dr, p.cfg)
 		_ = dr.Close()
 		for _, agent := range p.result.Agents {

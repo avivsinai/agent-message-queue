@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
-	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	internallaunch "github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
@@ -137,7 +136,7 @@ func (e teamProjectRootRefusal) Error() string { return string(e) }
 
 const (
 	errTeamProjectRootConflict teamProjectRootRefusal = "the selected project .amqrc selects a different queue root"
-	errTeamProjectRootMissing  teamProjectRootRefusal = "the selected project .amqrc names no queue root; add the queue folder that this project uses, or choose another project root for this team"
+	errTeamProjectRootMissing  teamProjectRootRefusal = "the selected project .amqrc names no queue root; choose another project root for this team, one that has no .amqrc"
 )
 
 type teamDeclarationConflict struct{ name string }
@@ -887,7 +886,7 @@ func teamSetupPreflight(ctx context.Context, env board.Env, plan teamCreatePlan)
 }
 
 // teamProjectRootMissing reports whether the project has its own .amqrc and that
-// file names no queue root. Setup requires an action also for other causes.
+// file names no queue root.
 func teamProjectRootMissing(projectRoot string) bool {
 	raw, err := os.ReadFile(filepath.Join(projectRoot, ".amqrc"))
 	if err != nil {
@@ -898,15 +897,17 @@ func teamProjectRootMissing(projectRoot string) bool {
 }
 
 func prepareTeamSetup(ctx context.Context, env board.Env, plan teamCreatePlan) (teamSetupPreviewResult, string, error) {
+	// Setup refuses this file too, but its advice is for a project that chooses
+	// its queue: it would name the session folder of the new team as the root.
+	if teamProjectRootMissing(plan.Repository.ProjectRoot) {
+		return teamSetupPreviewResult{}, "", errTeamProjectRootMissing
+	}
 	args := append(teamSetupArgs(plan), "--preview")
 	raw, runErr := env.Run.Run(ctx, plan.Repository.ProjectRoot, args)
 	var result teamSetupResult
 	if runErr != nil {
 		if strings.Contains(runErr.Error(), ".amqrc already selects root") {
 			return teamSetupPreviewResult{}, "", errTeamProjectRootConflict
-		}
-		if exitcode.GetExitCode(runErr) == exitcode.ExitActionRequired && teamProjectRootMissing(plan.Repository.ProjectRoot) {
-			return teamSetupPreviewResult{}, "", errTeamProjectRootMissing
 		}
 		return teamSetupPreviewResult{}, "", fmt.Errorf("team setup preflight failed: %w", runErr)
 	}

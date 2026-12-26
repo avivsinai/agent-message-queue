@@ -20,6 +20,19 @@ func platformTreeIdentityToken(path string, info os.FileInfo) (string, error) {
 	return fsq.StableTreeIdentity(path)
 }
 
+// platformRelateTrees compares two existing directories by their tokens.
+func platformRelateTrees(a, b string) TreeRelation {
+	left, leftErr := fsq.StableTreeIdentity(a)
+	right, rightErr := fsq.StableTreeIdentity(b)
+	if leftErr != nil || rightErr != nil {
+		return TreeRelationUnknown
+	}
+	if left == right {
+		return TreeRelationSame
+	}
+	return TreeRelationDifferent
+}
+
 func validPlatformTreeIdentityToken(token string) bool {
 	parts := strings.Split(token, ":")
 	if len(parts) != 4 || parts[0] != "v1" || parts[1] != treeIdentityPlatform {

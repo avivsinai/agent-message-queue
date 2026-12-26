@@ -129,6 +129,9 @@ jobs:
         run: go test ./launchapi -run '^TestWindowsCompatibilityAdvertisesOnlyCallableLaunchSurface$' -count=1
       - name: Native Windows Codex and Claude adapters
         run: go test ./internal/keepalive/adapter -run '^(TestWindows|TestClaudePrint|TestCodexQueue)' -count=1
+      # Setup, the mailbox commands and doctor compare two paths of one folder.
+      - name: The same folder under two paths
+        run: go test ./internal/route ./internal/cli -run '^(TestTreeRelationUsesPhysicalIdentity|TestSetupWithoutAnAmqrcUsesTheGitRepository|TestSetupWithoutProjectRootFlagResolvesParentWorktreeTop|TestPinnedSessionReadsItsMailInItsOwnProject|TestRootLocalAmqrcCanDeclareLegitimateCustomBase|TestSend_CrossSessionStampsReplyTo|TestDoctorAcceptsTheRootAsItsOwnBaseRoot)$' -count=1 -v
 
   # Darwin test leg. Linux + a windows claim job run elsewhere; this gates the
   # defect class where a test passes on Linux but fails on macOS (e.g. macOS

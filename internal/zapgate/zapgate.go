@@ -110,16 +110,20 @@ func BindingPath(root string) string {
 func FamilyBase(root string) (string, error) { return zapfence.FamilyBase(root) }
 
 // LoadMarker reads meta/zap-binding. present is false when no marker exists.
+// A root that is not a folder is an error, never a root without a marker.
 func LoadMarker(root string) (m Marker, present bool, err error) {
 	data, err := os.ReadFile(BindingPath(root))
 	if err != nil {
+		if info, statErr := os.Stat(root); statErr == nil && !info.IsDir() {
+			return Marker{}, false, fmt.Errorf("zapgate: %s is not a folder, so it cannot hold a queue; correct the path", hookfile.ShellQuote(root))
+		}
 		if os.IsNotExist(err) {
 			return Marker{}, false, nil
 		}
 		return Marker{}, false, err
 	}
 	if err := json.Unmarshal(data, &m); err != nil {
-		return Marker{}, false, fmt.Errorf("zapgate: unreadable marker: %w", err)
+		return Marker{}, false, fmt.Errorf("zapgate: unreadable binding file %s: %w", hookfile.ShellQuote(BindingPath(root)), err)
 	}
 	return m, true, nil
 }
@@ -134,14 +138,15 @@ func canonical(path string) (string, error) {
 }
 
 // VerifyBinding checks the marker's canonical path and tree identity token
-// against the live root. Returns *BindingCopiedError on mismatch.
+// against the live root. Returns *BindingCopiedError on mismatch. Another
+// spelling of the registered folder is no copy.
 func VerifyBinding(root string, m Marker) error {
 	resolved, err := canonical(root)
 	if err != nil {
 		return err
 	}
 	// Path match first: a same-filesystem mv reads as a copy.
-	if resolved != m.RootPath {
+	if resolved != m.RootPath && !sameFolder(resolved, m.RootPath) {
 		return &BindingCopiedError{Root: root}
 	}
 	// Then compare the persisted tree identity token.
@@ -151,6 +156,40 @@ func VerifyBinding(root string, m Marker) error {
 	}
 	if !fsq.SamePersistedTreeIdentity(m.RootToken, live) {
 		return &BindingCopiedError{Root: root}
+	}
+	return nil
+}
+
+// sameFolder reports whether the registered path still names the folder at
+// resolved, as another upper or lower case spelling can do on a volume that
+// ignores case. A link at the registered path is no proof: it can lead to a
+// folder that moved.
+func sameFolder(resolved, registered string) bool {
+	if physical, err := canonical(registered); err != nil || physical != registered {
+		return false
+	}
+	a, err := os.Stat(resolved)
+	if err != nil {
+		return false
+	}
+	b, err := os.Stat(registered)
+	return err == nil && os.SameFile(a, b)
+}
+
+// verifyAdmission is VerifyBinding for a writer. State outside the queue, such
+// as the lifetime lock and the registry entry of amq-remote up, is named after
+// the path text, so a second spelling of the folder would make a second one.
+func verifyAdmission(base string, m Marker) error {
+	if err := VerifyBinding(base, m); err != nil {
+		return err
+	}
+	resolved, err := canonical(base)
+	if err != nil {
+		return err
+	}
+	if resolved != m.RootPath {
+		return fmt.Errorf("BINDING_PATH: %s is the queue folder that is registered as %s; run the command again with the registered path",
+			hookfile.ShellQuote(base), hookfile.ShellQuote(m.RootPath))
 	}
 	return nil
 }
@@ -226,15 +265,12 @@ func admit(root string, admits func(Gate) bool) (_ *Handle, admissionErr error) 
 	}
 	m, present, err := LoadMarker(base)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return &Handle{root: root}, nil
-		}
-		return nil, fmt.Errorf("zapgate: stat binding: %w", err)
+		return nil, err
 	}
 	if !present {
 		return &Handle{root: root}, nil
 	}
-	if err := VerifyBinding(base, m); err != nil {
+	if err := verifyAdmission(base, m); err != nil {
 		return nil, err
 	}
 	return admitWithMarker(root, base, m, admits)
@@ -852,7 +888,7 @@ func AcquireWriterLease(root string) (_ *WriterLease, admissionErr error) {
 		// Unregistered: the lease is held but no gate check is needed.
 		return &WriterLease{file: f, root: root}, nil
 	}
-	if err := VerifyBinding(base, m); err != nil {
+	if err := verifyAdmission(base, m); err != nil {
 		_ = lock.Unlock(f)
 		_ = f.Close()
 		return nil, err
@@ -909,7 +945,7 @@ func AdmitAll(roots ...string) (_ []*Handle, admissionErr error) {
 		if present {
 			// Verify binding BEFORE dedup: a copied root in the same env
 			// must not skip the BINDING_COPIED check.
-			if err := VerifyBinding(base, m); err != nil {
+			if err := verifyAdmission(base, m); err != nil {
 				return nil, err
 			}
 			env = m.Env
@@ -981,6 +1017,7 @@ func withLockedFamily(root string, transfer bool, run func(*fsq.DeliveryRoot, *f
 	if err != nil {
 		return err
 	}
+	base = m.RootPath // An export records this path.
 	control, err := canonical(m.Control)
 	if err != nil || control != m.Control {
 		return fmt.Errorf("UNSUPPORTED_STATE: keep the physical control and queue directories separate")

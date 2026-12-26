@@ -1155,7 +1155,7 @@ func setupRoot(requested string, explicit bool, projectRoot string, projectRootE
 				return "", nil, false, &launch.ConfigAuthorityConflictError{Path: ".amqrc", Field: "default_session"}
 			}
 			if strings.TrimSpace(result.Config.Root) == "" {
-				return "", nil, false, setupNoRootRefusal(result.Path, fields, requested)
+				return "", nil, false, setupNoRootRefusal(result.Path, raw, fields, requested, explicit)
 			}
 			if explicit && requested != result.Config.Root {
 				return "", nil, false, fmt.Errorf(".amqrc already selects root %q", result.Config.Root)
@@ -1204,8 +1204,17 @@ func sameSetupFolder(a, b string) (bool, error) {
 // text that corrects it. Setup does not write the root itself, because the file
 // can hold other fields that a person wrote. The refusal is one line, because
 // amq-board logs only the last line of a failed command.
-func setupNoRootRefusal(path string, fields map[string]json.RawMessage, root string) error {
-	if root = strings.TrimSpace(root); root == "" {
+func setupNoRootRefusal(path string, raw []byte, fields map[string]json.RawMessage, requested string, explicit bool) error {
+	names, values, err := setupRootEntries(raw)
+	if err != nil {
+		return err
+	}
+	// The one value in the file is the queue folder that the project uses, so it
+	// comes before --root and the default.
+	root, fromFile := strings.TrimSpace(requested), len(values) == 1
+	if fromFile {
+		root = values[0]
+	} else if root == "" {
 		root = defaultCoopRoot
 	}
 	value, err := json.Marshal(root)
@@ -1213,16 +1222,10 @@ func setupNoRootRefusal(path string, fields map[string]json.RawMessage, root str
 		return err
 	}
 	entry := fmt.Sprintf(`"root": %s`, value)
-	var names []string
-	for name := range fields {
-		if strings.EqualFold(name, "root") {
-			names = append(names, name)
-		}
-	}
 	var advice string
 	switch {
 	case len(names) > 1:
-		advice = fmt.Sprintf("the file has %d root entries that differ only in upper and lower case; keep only one, as `%s`", len(names), entry)
+		advice = fmt.Sprintf("the file has %d root entries, and upper and lower case make no difference; keep only one, as `%s`", len(names), entry)
 	case len(names) == 1:
 		// A second root entry would not help: the last one in the file counts.
 		advice = fmt.Sprintf("replace the empty %q entry with `%s`", names[0], entry)
@@ -1231,11 +1234,45 @@ func setupNoRootRefusal(path string, fields map[string]json.RawMessage, root str
 	default:
 		advice = fmt.Sprintf("add `%s,` (with the comma) directly after the first `{` of the file", entry)
 	}
-	if root == defaultCoopRoot {
+	switch {
+	case fromFile && explicit && root != requested:
+		advice += "; then run setup without --root, because the file already selects a queue folder"
+	case !fromFile && root == defaultCoopRoot:
 		// The default would hide the mail of a project that uses another folder.
 		advice = fmt.Sprintf("the root must be the queue folder that this project already uses, and %s is only the default for a project that has none; %s", root, advice)
 	}
 	return ActionRequiredError("%s names no queue root; %s", path, advice)
+}
+
+// setupRootEntries returns the name of each root entry in an .amqrc, in the
+// order of the file, and each different value that is not blank. A decoded map
+// shows only the last of two entries with the same name.
+func setupRootEntries(raw []byte) (names, values []string, err error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if _, err := decoder.Token(); err != nil {
+		return nil, nil, err
+	}
+	for decoder.More() {
+		name, err := decoder.Token()
+		if err != nil {
+			return nil, nil, err
+		}
+		var field json.RawMessage
+		if err := decoder.Decode(&field); err != nil {
+			return nil, nil, err
+		}
+		if key, ok := name.(string); ok && strings.EqualFold(key, "root") {
+			names = append(names, key)
+			var value string
+			if err := json.Unmarshal(field, &value); err != nil {
+				return nil, nil, err
+			}
+			if strings.TrimSpace(value) != "" && !slices.Contains(values, value) {
+				values = append(values, value)
+			}
+		}
+	}
+	return names, values, nil
 }
 
 func validateSetupConfigDirectory() error {

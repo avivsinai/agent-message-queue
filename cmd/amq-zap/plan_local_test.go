@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
+	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zapstate"
 )
 
@@ -109,6 +111,17 @@ func TestPlanMembershipRefusalNamesTheEntry(t *testing.T) {
 			}
 		})
 	}
+	// Review of #2984: the second check, after a push closed the queue, lost the
+	// option for an unused mailbox.
+	t.Run("mailbox that arrived before a push closed the queue", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		src := resumeFixture(t, zapslot.Slot{Incarnation: strings.Repeat("b", 32)}, "fenced")
+		mustOK(t, os.MkdirAll(filepath.Join(src.slot.Root, "agents", "buzz", "inbox", "new"), 0700))
+		err := src.exchange(t.Context(), nil, nil)
+		if !errors.Is(err, errAbortPending) || !strings.Contains(err.Error(), "; if no agent uses this mailbox, also give plan and push --no-handoff buzz\n") {
+			t.Fatalf("push: %v", err)
+		}
+	})
 }
 
 func TestPlanScopeDestinationAllowsFreshTargets(t *testing.T) {

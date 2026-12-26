@@ -182,6 +182,7 @@ func TestSetupRefusesAnAmqrcWithoutARoot(t *testing.T) {
 	for _, tc := range []struct {
 		name, file, root  string // root is the --root flag; empty: omitted
 		advice, corrected string
+		withoutRoot       bool // the advice says to leave out --root
 	}{
 		{name: "no field", file: `{}`,
 			advice: useOwnFolder + "make `{\"root\": \".agent-mail\"}` the complete content of the file", corrected: `{"root": ".agent-mail"}`},
@@ -191,8 +192,14 @@ func TestSetupRefusesAnAmqrcWithoutARoot(t *testing.T) {
 			advice: useOwnFolder + "replace the empty \"root\" entry with `\"root\": \".agent-mail\"`", corrected: `{"root": ".agent-mail","project":"x"}`},
 		{name: "only spaces", file: `{"project":"x","root":"  "}`,
 			advice: useOwnFolder + "replace the empty \"root\" entry with `\"root\": \".agent-mail\"`", corrected: `{"project":"x","root": ".agent-mail"}`},
-		{name: "two entries", file: `{"Root":"x","root":""}`, root: "qa",
-			advice: "the file has 2 root entries that differ only in upper and lower case; keep only one, as `\"root\": \"qa\"`", corrected: `{"root": "qa"}`},
+		{name: "two entries", file: `{"Root":"","root":""}`, root: "qa",
+			advice: "the file has 2 root entries, and upper and lower case make no difference; keep only one, as `\"root\": \"qa\"`", corrected: `{"root": "qa"}`},
+		// Found in the review of #2978: the text offered .agent-mail or --root, and
+		// not the queue folder in the file.
+		{name: "two entries, one with a value", file: `{"Root":"x","root":""}`,
+			advice: "the file has 2 root entries, and upper and lower case make no difference; keep only one, as `\"root\": \"x\"`", corrected: `{"root": "x"}`},
+		{name: "two entries with one name", file: `{"root":"x","root":""}`, root: "qa", withoutRoot: true,
+			advice: "the file has 2 root entries, and upper and lower case make no difference; keep only one, as `\"root\": \"x\"`; then run setup without --root, because the file already selects a queue folder", corrected: `{"root": "x"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			project := setupProjectFixture(t, "claude")
@@ -215,6 +222,9 @@ func TestSetupRefusesAnAmqrcWithoutARoot(t *testing.T) {
 				t.Fatal("refused setup changed the project")
 			}
 			writeSetupFile(t, ".amqrc", tc.corrected)
+			if tc.withoutRoot {
+				tc.root = ""
+			}
 			if _, err := setup("-y"); err != nil {
 				t.Fatalf("setup after the correction: %v", err)
 			}

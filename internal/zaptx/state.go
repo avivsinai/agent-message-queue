@@ -22,7 +22,7 @@ var (
 	ErrConflict   = errors.New("TX_CONFLICT: transaction evidence does not match")
 	ErrBusy       = errors.New("TX_IN_FLIGHT: finish the outstanding transaction first")
 	ErrJournal    = errors.New("UNSETTLED_STATE: inspect the transfer journal before recovery")
-	ErrSuperseded = errors.New("SUPERSEDED: the owning incarnation was retired by reclaim")
+	ErrSuperseded = errors.New("SUPERSEDED: the owning incarnation was retired by a reclaim or a fork")
 )
 
 // Reasons of a source abort.

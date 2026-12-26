@@ -7,6 +7,9 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 const treeIdentityPlatform = "windows"
@@ -15,6 +18,64 @@ func platformTreeIdentityToken(path string, _ os.FileInfo) (string, error) {
 	return "", fmt.Errorf("Windows identity pinning is out of scope")
 }
 
+// windowsTreeID is FILE_ID_INFO, which x/sys/windows does not declare.
+type windowsTreeID struct {
+	volume uint64
+	id     [16]byte
+}
+
+// platformRelateTrees compares the volume and the file ID of two existing
+// directories. Both stay open until both are read, so that neither ID can pass
+// to another directory in between.
+func platformRelateTrees(a, b string) TreeRelation {
+	left, leftErr := openWindowsTree(a)
+	if leftErr != nil {
+		return TreeRelationUnknown
+	}
+	defer func() { _ = windows.CloseHandle(left) }()
+	right, rightErr := openWindowsTree(b)
+	if rightErr != nil {
+		return TreeRelationUnknown
+	}
+	defer func() { _ = windows.CloseHandle(right) }()
+	leftID, leftErr := readWindowsTreeID(left)
+	rightID, rightErr := readWindowsTreeID(right)
+	if leftErr != nil || rightErr != nil {
+		return TreeRelationUnknown
+	}
+	if leftID == rightID {
+		return TreeRelationSame
+	}
+	return TreeRelationDifferent
+}
+
+// openWindowsTree opens the directory itself and follows links, as os.Stat
+// does. It asks for attributes only and shares everything, so it needs no right
+// to list the directory and does not stop another process that renames it.
+func openWindowsTree(path string) (windows.Handle, error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return windows.InvalidHandle, err
+	}
+	return windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+}
+
+func readWindowsTreeID(handle windows.Handle) (windowsTreeID, error) {
+	var tree windowsTreeID
+	if err := windows.GetFileInformationByHandleEx(handle, windows.FileIdInfo,
+		(*byte)(unsafe.Pointer(&tree)), uint32(unsafe.Sizeof(tree))); err != nil {
+		return windowsTreeID{}, err
+	}
+	if invalidWindowsIdentity(tree.volume, tree.id) {
+		return windowsTreeID{}, fmt.Errorf("the file system reports no usable directory identity")
+	}
+	return tree, nil
+}
+
+// invalidWindowsIdentity reports values that a file system returns when it has
+// no identity. They prove nothing about a directory.
 func invalidWindowsIdentity(volume uint64, id [16]byte) bool {
 	if volume == 0 || volume == ^uint64(0) {
 		return true

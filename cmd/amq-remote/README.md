@@ -48,7 +48,9 @@ machine root, `~/.amq/remote/root`, or in `AM_ROOT`.
 endpoint need a queue at the root. A folder that does not exist, is empty, or
 has no `agents` folder is exit 6: nothing is made there, and the refusal names
 the folder and, where a queue can be made, the `amq init` command that makes
-it. A queue that lost its `agents` folder but still has `meta/config.json` is
+it. A folder that waits for a queue from `amq-zap`, and a session path below
+it, get no such command: they must stay as they are until the queue arrives.
+A queue that lost its `agents` folder but still has `meta/config.json` is
 completed. Only the machine root is made when it is missing.
 
 ## Owner capture configuration
@@ -576,7 +578,9 @@ The machine agent has a name in Buzz: when it connects and the relay has no
 profile that names it, it publishes one with the name `AMQ Remote (<first 8
 characters of the agent key>)` and the owner's grant. Each member of the
 community can read that name, so it does not hold the host name. A name that
-the agent key already has stays.
+the agent key already has stays. When the stored profile carries the grant of
+another owner, the agent also publishes it again with the grant of its owner
+and keeps the name and the other fields.
 
 The machine agent keeps a record of each channel write for three days after
 its outcome is known. A write with no known outcome stays until it is

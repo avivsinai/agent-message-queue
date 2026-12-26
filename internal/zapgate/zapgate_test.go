@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 )
 
 // TestSlotLifecycle: SlotAdd stamps the base and its direct children;
@@ -89,31 +91,71 @@ func TestSlotLifecycle(t *testing.T) {
 	h.Release()
 }
 
-// TestBindingCopied: a copied root's marker path mismatches.
+// Review of agent-message-queue-ikhd: the refusal named no file, also when the
+// damaged file is in the folder above the path that the user gave.
+func TestAnUnreadableBindingFileIsNamed(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "meta"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(BindingPath(root), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadMarker(root); err == nil || !strings.Contains(err.Error(), hookfile.ShellQuote(BindingPath(root))) {
+		t.Fatalf("LoadMarker = %v, want an error that names %s", err, BindingPath(root))
+	}
+}
+
+// Only a copy of a registered folder gets the refusal that names the binding
+// file to delete.
 func TestBindingCopied(t *testing.T) {
-	base := t.TempDir()
-	control := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(base, "meta"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := SlotAdd(base, control, "env-1", "inc-1"); err != nil {
-		t.Fatal(err)
-	}
-	// Copy the root by reading + recreating the marker in a fresh directory.
-	copyDir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(copyDir, "meta"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(BindingPath(base))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(BindingPath(copyDir), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var copied *BindingCopiedError
-	if _, err := Admit(copyDir); !errors.As(err, &copied) {
-		t.Fatalf("Admit copied = %v, want *BindingCopiedError", err)
+	for _, tc := range []struct {
+		name   string
+		other  func(t *testing.T, base string) string
+		copied bool
+	}{
+		{name: "copy", copied: true, other: func(t *testing.T, base string) string {
+			root := t.TempDir()
+			if err := os.Mkdir(filepath.Join(root, "meta"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(BindingPath(base))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(BindingPath(root), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return root
+		}},
+		// Review of agent-message-queue-ikhd: this counted as a copy, and the
+		// user deleted the only binding file of the queue.
+		{name: "other spelling", other: func(t *testing.T, base string) string {
+			root := filepath.Join(filepath.Dir(base), "QUEUE")
+			if _, err := os.Stat(root); err != nil {
+				t.Skip("this file system does not ignore case")
+			}
+			return root
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := filepath.Join(t.TempDir(), "queue")
+			if err := os.Mkdir(base, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := SlotAdd(base, t.TempDir(), "env-1", "inc-1"); err != nil {
+				t.Fatal(err)
+			}
+			root := tc.other(t, base)
+			var copied *BindingCopiedError
+			if _, _, err := Status(root); errors.As(err, &copied) != tc.copied || !tc.copied && err != nil {
+				t.Errorf("Status = %v, want a copy: %v", err, tc.copied)
+			}
+			// A write must use the registered path: AMQ names state by it.
+			if _, err := Admit(root); err == nil || errors.As(err, &copied) != tc.copied || !tc.copied && !strings.Contains(err.Error(), "/queue'; run the command again") {
+				t.Errorf("Admit = %v, want a copy: %v", err, tc.copied)
+			}
+		})
 	}
 }
 
