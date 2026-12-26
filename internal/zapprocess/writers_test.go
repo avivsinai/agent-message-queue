@@ -49,6 +49,9 @@ func TestCheckWriters(t *testing.T) {
 		{name: "board server excluded", process: process{pid: 50, executable: "amq-board", args: []string{"serve"}, started: before, startKnown: true}},
 		{name: "board one shot refused", process: process{pid: 51, executable: "amq-board", args: []string{"sync"}, started: before, startKnown: true}, wantErr: true},
 		{name: "pre-lease remote refused", process: process{pid: 52, executable: "amq-remote", args: []string{"serve"}, started: before, startKnown: true}, wantErr: true},
+		// A permission question open in any session stopped the first plan (agent-message-queue-q1a3).
+		{name: "permission question excluded", process: process{pid: 52, executable: "amq-remote", args: []string{"claude", "permission-hook"}, started: before, startKnown: true}},
+		{name: "launch says where to answer", process: process{pid: 52, executable: "amq", args: []string{"launch", "--root", "private-path"}, started: before, startKnown: true}, want: "WRITERS_UNRESOLVED: pid 52 (amq launch) started before slot registration; if it waits for an answer in its terminal, answer it there; let it finish, then try again", wantErr: true},
 		{name: "pre-lease bridge refused", process: process{pid: 53, executable: "amq-bridge", args: []string{"up"}, started: before, startKnown: true}, wantErr: true},
 		{name: "companion refused", process: process{pid: 54, executable: "amq-acp", args: []string{"serve"}, started: before, startKnown: true}, wantErr: true},
 		{name: "non AMQ ignored", process: process{pid: 55, executable: "not-amq", args: []string{"send"}, started: before, startKnown: true}},

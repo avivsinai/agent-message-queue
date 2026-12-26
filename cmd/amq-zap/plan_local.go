@@ -82,7 +82,11 @@ func (p *planReport) inspectQueue(m zapgate.Marker) error {
 		for _, handle := range r.Mailboxes {
 			seen[handle] = true
 			if !slices.Contains(p.Scope.Seats, handle) {
-				return fmt.Errorf("MEMBERSHIP: undeclared mailbox %q", handle)
+				waiver := handle
+				if r.Key != "base" {
+					waiver = r.Key + ":" + handle
+				}
+				return fmt.Errorf("%w; if no agent uses this mailbox, also give plan and push --no-handoff %s", undeclaredSeat("mailbox", handle), waiver)
 			}
 		}
 	}
@@ -108,14 +112,22 @@ func (p *planReport) inspectQueue(m zapgate.Marker) error {
 		for _, handle := range cfg.Agents {
 			seen[handle] = true
 			if !slices.Contains(p.Scope.Seats, handle) {
-				return fmt.Errorf("MEMBERSHIP: undeclared roster seat %q", handle)
+				return undeclaredSeat("roster seat", handle)
 			}
 		}
 	}
-	if len(seen) != len(p.Scope.Seats) {
-		return fmt.Errorf("MEMBERSHIP: declared seats differ from the slot")
+	for _, handle := range p.Scope.Seats {
+		if !seen[handle] {
+			return fmt.Errorf("MEMBERSHIP: declared seat %q is not in the queue: remove %q from \"seats\" in .amq/zap.json and commit the file", handle, handle)
+		}
 	}
 	return nil
+}
+
+// undeclaredSeat asks for the declaration also when the seat is unused:
+// amq cleanup removes a mailbox and leaves its handle in the roster.
+func undeclaredSeat(kind, handle string) error {
+	return fmt.Errorf("MEMBERSHIP: undeclared %s %q: add %q to \"seats\" in .amq/zap.json and commit the file, also when the seat is not used", kind, handle, handle)
 }
 
 func (repo planRepository) paths(ctx context.Context, dir, control string) ([]string, error) {
