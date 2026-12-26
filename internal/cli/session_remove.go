@@ -372,7 +372,7 @@ func planSessionRemoveRequestsAcross(roots []thread.ScanRoot, name string) (sess
 		return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "requests_unverified", "Read requests for session %q: %v", name, err)
 	}
 	if err := sessionRemoveUndecidedHistory(scan, reduced, name); err != nil {
-		return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "requests_unverified", "Session %q has request history that cannot be decided: %v. Resolve it before removal.", name, err)
+		return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "requests_unverified", "Session %q has request history that cannot be decided: %v. AMQ cannot tell whether that message opens a request. When it needs no more work, move that file out of the queue, then run amq session remove %s again.", name, err, name)
 	}
 	for _, routed := range reduced.OutboundOpeners {
 		if routed.Session == name && !routed.Closed {
@@ -671,23 +671,29 @@ func sessionRemoveUndecidedHistory(scan thread.ScanResult, reduced *thread.Reduc
 		e := &scan.Entries[i]
 		byKey[e.ID], byKey[e.Occurrences[0].Path] = e, e
 	}
+	file := func(e *thread.Entry) string { // its copy in session name, else its first copy
+		if e == nil {
+			return ""
+		}
+		return ", file " + e.Occurrences[max(0, slices.IndexFunc(e.Occurrences, func(o thread.Occurrence) bool { return o.Session == name }))].Path
+	}
 	concerns := func(e *thread.Entry) bool {
 		_, session, _ := strings.Cut(e.ReplyTo, "@")
 		return e.ReplyProject == "" && session == name || slices.ContainsFunc(e.Occurrences, func(o thread.Occurrence) bool { return o.Session == name })
 	}
 	for _, s := range reduced.Skipped {
 		if e := byKey[s.Path]; e == nil || concerns(e) {
-			return fmt.Errorf("message %s cannot be read: %s", s.Path, s.Error)
+			return fmt.Errorf("message file %s cannot be read: %s", s.Path, s.Error)
 		}
 	}
 	for _, u := range reduced.Unresolved {
 		if e := byKey[u.ID]; e == nil || concerns(e) && thread.OpensObligation(e.Kind, e.Labels) {
-			return fmt.Errorf("message %s in session %q refers to %s (%s)", u.ID, u.Session, u.MissingRef, u.Reason)
+			return fmt.Errorf("message %s in session %q refers to %s (%s)%s", u.ID, u.Session, u.MissingRef, u.Reason, file(e))
 		}
 	}
 	for _, a := range reduced.Ambiguous {
 		if e := byKey[a.ID]; e == nil || concerns(e) {
-			return fmt.Errorf("message %s in session %q has an ambiguous effect: %s", a.ID, a.Session, a.Reason)
+			return fmt.Errorf("message %s in session %q has an ambiguous effect: %s%s", a.ID, a.Session, a.Reason, file(e))
 		}
 	}
 	return nil
