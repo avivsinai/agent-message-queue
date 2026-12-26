@@ -81,7 +81,8 @@ the chat: a question that an extension asks after its chat ended holds the
 doorbell of the next chat until it is answered. A prompt whose start pi reports
 only after its chat ended counts the same way; if pi already took it off the
 screen, the hold stays until the next change of the chat, or until the wake
-reads the marker as closed after 10 minutes. A pi closes a marker or dialog
+reads the marker as closed 10 minutes after the last change of a question,
+because each change writes the marker again. A pi closes a marker or dialog
 it opened itself when the question ends, when pi takes the question off the
 screen with its chat, and when pi quits, even after it stopped serving, so it
 never holds the owner's doorbell; only the owner closes a marker it did not
@@ -903,12 +904,16 @@ It never interrupts a turn, kills the process, or bypasses a refusal.
 ## Extension processing rules
 
 The extension polls `requests/` often enough that a receipt lands well inside
-the adapter's 2-second receipt wait. It lists the directory only when the
-directory changed, and at least every 5 minutes, so an idle poll does not grow
-with the retained requests. Discovery parses each newly listed request once
-and retains only unresolved shutdown refs for the shutdown check; it does not
-reread other retained requests on an idle poll. For each ordinary request with
-neither a receipt nor a terminal event, in publication order, it:
+the adapter's 2-second receipt wait. It lists `requests/`, `cancels/` and
+`doorbell/` only when the directory changed or a doorbell in it is still
+undecided, and at least every 5 minutes, so an idle poll does not grow with
+the retained files. Each poll checks inode, modification time and size of
+`bridge.liveness` and reads the record only when they changed, so another
+bridge that takes the mailbox is seen at the next poll. Discovery parses each
+newly listed request once and retains only unresolved shutdown refs for the
+shutdown check; it does not reread other retained requests on an idle poll. For
+each ordinary request with neither a receipt nor a terminal event, in
+publication order, it:
 
 1. validates the shape: `ref` matches the file name, `text` is non-empty,
    `deliver_as` is `followUp`, and `not_after` parses. A failure is a `refused`
