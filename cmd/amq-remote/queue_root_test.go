@@ -36,8 +36,8 @@ func TestARootWithoutAQueueIsRefusedAndStaysAsItIs(t *testing.T) {
 		"up": func(root string) (int, string) {
 			sp := &fakeSpawner{procs: []fakeProc{{code: 0}}}
 			code, err := up([]string{"--root", root}, io.Discard, io.Discard, func(string) spawner { return sp })
-			if err == nil || protocol.RefusalCode(err) != protocol.CodeInvalid || sp.spawns != 0 {
-				return code, "no typed refusal"
+			if err == nil || sp.spawns != 0 {
+				return code, "no refusal"
 			}
 			return code, err.Error()
 		},
@@ -77,6 +77,7 @@ func TestARootWithoutAQueueIsRefusedAndStaysAsItIs(t *testing.T) {
 		name  string
 		init  bool   // amq init can make a queue there
 		holds string // the file in the folder
+		want  string // the reason, when it is not the missing queue
 	}{
 		{name: "missing", init: true},
 		{name: "empty", init: true},
@@ -86,6 +87,12 @@ func TestARootWithoutAQueueIsRefusedAndStaysAsItIs(t *testing.T) {
 		{name: "waiting for a move"},
 		// Review of the refusal: serve wrote a roster there, then failed.
 		{name: "with a file named agents", holds: "agents"},
+		// Bead agent-message-queue-ikhd: amq init made a queue inside the
+		// folder that waits, up gave a raw file error for a file, and serve
+		// told the owner of a copy to wait for a queue.
+		{name: "session of a folder that waits", want: "the queue that amq-zap moves there has not arrived"},
+		{name: "a file", want: "is not a folder"},
+		{name: "copy of a folder that waits", holds: "meta/" + zapgate.MarkerName, want: "BINDING_COPIED: "},
 	}
 	for name, command := range commands {
 		for _, folder := range folders {
@@ -101,7 +108,7 @@ func TestARootWithoutAQueueIsRefusedAndStaysAsItIs(t *testing.T) {
 				root := filepath.Join(base, "typo", "queue")
 				made := filepath.Join(root, filepath.Dir(folder.holds))
 				switch folder.name {
-				case "missing":
+				case "missing", "session of a folder that waits", "a file":
 					made = filepath.Dir(root)
 				case "behind a broken link":
 					made = base
@@ -114,21 +121,35 @@ func TestARootWithoutAQueueIsRefusedAndStaysAsItIs(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if folder.holds != "" {
-					if err := os.WriteFile(filepath.Join(root, folder.holds), []byte("{}"), 0o600); err != nil {
+				holds := []byte("{}")
+				waits := map[string]string{
+					"waiting for a move":             root,
+					"session of a folder that waits": filepath.Dir(root),
+					"copy of a folder that waits":    t.TempDir(),
+				}[folder.name]
+				if waits != "" {
+					if err := zapgate.SlotAdd(waits, t.TempDir(), "e", "i"); err != nil {
+						t.Fatal(err)
+					}
+					var err error
+					if holds, err = os.ReadFile(zapgate.BindingPath(waits)); err != nil {
 						t.Fatal(err)
 					}
 				}
-				if folder.name == "waiting for a move" {
-					if err := zapgate.SlotAdd(root, t.TempDir(), "e", "i"); err != nil {
+				if folder.holds != "" || folder.name == "a file" {
+					if err := os.WriteFile(filepath.Join(root, folder.holds), holds, 0o600); err != nil {
 						t.Fatal(err)
 					}
+				}
+				want := folder.want
+				if want == "" {
+					want = "invalid: " + name + ": no AMQ queue at " + root
 				}
 				before := treeOf(t, base)
 				code, text := command(root)
-				if code != protocol.ExitActionRequired || !strings.Contains(text, "no AMQ queue at "+root) ||
+				if code != protocol.ExitActionRequired || !strings.Contains(text, want) ||
 					strings.Contains(text, "amq init --root "+shQuote(root)+" --agents ") != folder.init {
-					t.Errorf("exit %d, %q; want exit %d that names the folder, and amq init only where it works", code, text, protocol.ExitActionRequired)
+					t.Errorf("exit %d, %q; want exit %d with %q, and amq init only where it works", code, text, protocol.ExitActionRequired, want)
 				}
 				if after := treeOf(t, base); !slices.Equal(after, before) {
 					t.Errorf("the refusal changed the folders: %v, before %v", after, before)

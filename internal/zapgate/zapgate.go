@@ -110,9 +110,13 @@ func BindingPath(root string) string {
 func FamilyBase(root string) (string, error) { return zapfence.FamilyBase(root) }
 
 // LoadMarker reads meta/zap-binding. present is false when no marker exists.
+// A root that is not a folder is an error, never a root without a marker.
 func LoadMarker(root string) (m Marker, present bool, err error) {
 	data, err := os.ReadFile(BindingPath(root))
 	if err != nil {
+		if info, statErr := os.Stat(root); statErr == nil && !info.IsDir() {
+			return Marker{}, false, fmt.Errorf("zapgate: %s is not a folder, so it cannot hold a queue; correct the path", hookfile.ShellQuote(root))
+		}
 		if os.IsNotExist(err) {
 			return Marker{}, false, nil
 		}
@@ -226,10 +230,7 @@ func admit(root string, admits func(Gate) bool) (_ *Handle, admissionErr error) 
 	}
 	m, present, err := LoadMarker(base)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return &Handle{root: root}, nil
-		}
-		return nil, fmt.Errorf("zapgate: stat binding: %w", err)
+		return nil, err
 	}
 	if !present {
 		return &Handle{root: root}, nil

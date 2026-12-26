@@ -26,6 +26,15 @@ func requireQueue(command, root string) error {
 	if why == "" {
 		return nil
 	}
+	if creatable {
+		waits, err := awaitsQueue(root)
+		if err != nil {
+			return err
+		}
+		if waits {
+			why, creatable = "the queue that amq-zap moves there has not arrived", false
+		}
+	}
 	create := ""
 	if creatable {
 		create = ". To make a new queue there, name its agents: amq init --root " + shQuote(root) + " --agents claude,codex"
@@ -41,9 +50,37 @@ func isMachineRoot(root string) bool {
 	return err == nil && sameRoot(root, m)
 }
 
+// awaitsQueue reports whether root, or the folder above it when root is the
+// path of a session, waits for the queue that amq-zap moves there. Such a
+// folder must stay as it is until the queue arrives. The error is the one of
+// the admission gate: the binding is unreadable or belongs to another folder.
+func awaitsQueue(root string) (bool, error) {
+	parent := filepath.Dir(root)
+	if physical, err := filepath.EvalSymlinks(root); err == nil {
+		parent = filepath.Dir(physical)
+	}
+	for _, dir := range []string{root, parent} {
+		if _, err := os.Lstat(zapgate.BindingPath(dir)); err != nil {
+			continue
+		}
+		marker, bound, err := zapgate.LoadMarker(dir)
+		if err == nil && bound {
+			err = zapgate.VerifyBinding(dir, marker)
+		}
+		if err != nil {
+			return false, err
+		}
+		// The binding stays after the queue arrived.
+		if why, _ := noQueue(dir); why != "" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // noQueue says why root holds no queue, or "" when it holds one, holds a
-// damaged one, or cannot be read. creatable is false when amq init must not or
-// cannot make a queue at the path as it is.
+// damaged one, or cannot be read. creatable is false when amq init cannot make
+// a queue at the path as it is.
 func noQueue(root string) (why string, creatable bool) {
 	info, err := os.Stat(root)
 	switch {
@@ -82,9 +119,6 @@ func noQueue(root string) (why string, creatable bool) {
 			return "agents in it is not a folder", false
 		}
 		return "", false
-	}
-	if _, err := os.Lstat(zapgate.BindingPath(root)); err == nil {
-		return "the queue that amq-zap moves there has not arrived", false
 	}
 	return "the folder has no agents folder", true
 }
