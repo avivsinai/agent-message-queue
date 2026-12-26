@@ -41,7 +41,7 @@ func runMonitor(args []string) error {
 		"Use --recover-max 5s to retry lost notifications after 500ms, 1s, 2s, 4s, then every 5s.",
 		"Higher limits reduce idle scans but may delay delivery while notifications are unavailable.",
 		"Omit the flag or use 0 to keep normal error handling. --poll forces fixed polling.",
-		"Use it only in a shell with no live injecting wake, wait hook, or attended seat.")...)
+		"Use amq monitor only in a shell with no live injecting wake, wait hook, or attended seat.")...)
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
 	} else if handled {
@@ -310,16 +310,26 @@ func monitorWithFsnotifyProbe(
 	recoverMax time.Duration,
 	subscribe func(string) (monitorSubscription, error),
 ) (string, error) {
+	// Only the start checks the deadline here: a scan must follow each delay,
+	// also when the deadline ends together with it.
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	// look checks the identity again before it scans the inbox once.
+	look := func() (bool, error) {
+		if err := revalidateContext(); err != nil {
+			return false, err
+		}
+		return hasMessages()
+	}
 	delay := monitorTick
 	for {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
 		if err := revalidateContext(); err != nil {
 			return "", err
 		}
 		watcher, err := subscribe(inboxNewDisplay)
 		if err == nil {
+			subscribed := time.Now()
 			event, waitErr := waitForMonitorEvents(ctx, inboxNewDisplay, hasMessages, revalidateContext, watcher)
 			var failure monitorWatchError
 			if !errors.As(waitErr, &failure) {
@@ -328,16 +338,18 @@ func monitorWithFsnotifyProbe(
 			if recoverMax == 0 {
 				return "", failure.error
 			}
+			// A subscription that outlived the longest delay was healthy, so
+			// this failure starts a new backoff.
+			if time.Since(subscribed) >= recoverMax {
+				delay = monitorTick
+			}
 		} else if recoverMax == 0 {
 			return monitorWithPollingProbe(ctx, hasMessages, revalidateContext)
 		}
 
 		// Cover events lost before the failure. After the delay the next
 		// subscription also scans, even if notifications are still unavailable.
-		if err := revalidateContext(); err != nil {
-			return "", err
-		}
-		found, err := hasMessages()
+		found, err := look()
 		if err != nil {
 			return "", err
 		}
@@ -345,6 +357,18 @@ func monitorWithFsnotifyProbe(
 			return "existing", nil
 		}
 		if err := waitMonitorRetry(ctx, delay, revalidateContext); err != nil {
+			if !errors.Is(err, context.DeadlineExceeded) {
+				return "", err
+			}
+			// Nothing watched the inbox during the delay, so look once more
+			// before the timeout.
+			found, lookErr := look()
+			if lookErr != nil {
+				return "", lookErr
+			}
+			if found {
+				return "existing", nil
+			}
 			return "", err
 		}
 		delay = min(2*delay, recoverMax)
@@ -352,7 +376,7 @@ func monitorWithFsnotifyProbe(
 }
 
 // Preserve the identity-check cadence while backing off expensive inbox
-// scans and subscription attempts. The original deadline always wins.
+// scans and subscription attempts. The original deadline ends the delay.
 func waitMonitorRetry(ctx context.Context, delay time.Duration, validate func() error) error {
 	deadline := time.Now().Add(delay)
 	for {
