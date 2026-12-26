@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -97,23 +98,109 @@ func TestMetricsWindowAndPrivacy(t *testing.T) {
 	}
 }
 
+// metricsTaskSnapshot publishes one session whose seats were launched with the
+// named models, and no tasks.
+func metricsTaskSnapshot(t *testing.T, now, launched time.Time, models map[string]string) board.Snapshot {
+	t.Helper()
+	s := board.Snapshot{Generation: 1, PublishedAt: now, BaseRoot: t.TempDir(), HistoryBaseline: now.Add(-2 * time.Hour), Messages: map[string]board.Message{}}
+	var roster []board.RosterEntry
+	for seat, model := range models {
+		roster = append(roster, board.RosterEntry{Session: "one", Handle: seat, Model: model, StartedAt: launched})
+	}
+	s.Input.Results = []board.NamedResult{
+		{Name: "amq", Result: board.Result{Status: board.StatusOK, Roster: roster}},
+		{Name: "amq-history", Result: board.Result{Status: board.StatusOK}},
+	}
+	return s
+}
+
+func addMetricsDelivery(s board.Snapshot, task, seat string, at time.Time) {
+	addMetricsEvent(s, "delivered-"+seat+"-"+task, seat, "handoff", at, map[string]any{"event": "delivered", "task": task, "sha": strings.Repeat("a", 40), "size": "S"})
+}
+
+func addMetricsReview(s board.Snapshot, task, verdict string, round int, at time.Time) {
+	addMetricsEvent(s, fmt.Sprintf("reviewed-%d-%s", round, task), "lead", "review_response", at, map[string]any{"event": "reviewed", "task": task, "verdict": verdict, "round": round, "false_done": false, "findings": []any{}})
+}
+
+func addMetricsEvent(s board.Snapshot, id, from, kind string, at time.Time, context map[string]any) {
+	key := s.BaseRoot + "#" + id
+	s.Messages[key] = board.Message{Namespace: s.BaseRoot, Root: s.BaseRoot, Key: key, ID: id, Session: "one", From: from, Kind: kind, Created: at.Format(time.RFC3339Nano), Context: context, EvidenceHash: id}
+}
+
+// Review finding: a task whose model name is refused, and a task with an
+// unclear event order, had no row and no count. The second one also hid a
+// failed first review, so the first pass ratio of its model said 1.
+func TestMetricsCountsTasksWithoutModelRow(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	launched := now.Add(-50 * time.Minute)
+	var s board.Snapshot
+	check := func(refused, unclear int, ratios ...string) {
+		t.Helper()
+		report, err := buildMetricsReport(s, board.DefaultConfig(), board.Freshness{}, now, "1h")
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := renderMetrics(report, "json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := renderPrometheusMetrics(report)
+		for _, want := range []string{
+			fmt.Sprintf(`amq_model_left_out_tasks{window="1h0m0s",reason="name_refused"} %d`, refused),
+			fmt.Sprintf(`amq_model_left_out_tasks{window="1h0m0s",reason="order_unclear"} %d`, unclear),
+			`amq_model_unattributed_tasks{window="1h0m0s"} 0`,
+			`amq_model_delivered_tasks{window="1h0m0s",model="model-a"} 1`,
+			`amq_model_delivered_tasks{window="1h0m0s",model="model-b"} 1`,
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("missing %q in %s", want, text)
+			}
+		}
+		for _, model := range []string{"model-a", "model-b"} {
+			want := slices.Contains(ratios, model)
+			if got := strings.Contains(text, `amq_model_first_pass_ratio{window="1h0m0s",model="`+model+`"} 1`); got != want {
+				t.Errorf("%s ratio present = %v, want %v", model, got, want)
+			}
+		}
+		if got := *report.ModelLeftOutTasks; got != (metricsLeftOut{NameRefused: refused, OrderUnclear: unclear}) || !strings.Contains(string(data), fmt.Sprintf(`"order_unclear": %d`, unclear)) {
+			t.Errorf("JSON count %+v in %s", got, data)
+		}
+		if strings.Contains(text+string(data)+report.omission(), "refused@name") {
+			t.Errorf("the refused name is in the export: %s %s", text, data)
+		}
+	}
+	for _, unclear := range []struct {
+		seats  []string // that deliver the task at one time, after its first review
+		ratios []string
+	}{
+		{seats: []string{"one"}, ratios: []string{"model-b"}},
+		{seats: []string{"one", "two"}},
+		{seats: []string{"four"}}, // no known model: the task can belong to each model
+	} {
+		s = metricsTaskSnapshot(t, now, launched, map[string]string{"one": "model-a", "two": "model-b", "three": "refused@name", "four": ""})
+		for task, seat := range map[string]string{"a": "one", "b": "two", "c": "three"} {
+			addMetricsDelivery(s, task, seat, launched.Add(time.Minute))
+			addMetricsReview(s, task, "pass", 1, launched.Add(2*time.Minute))
+		}
+		check(1, 0, "model-a", "model-b")
+		addMetricsReview(s, "d", "fix", 1, launched.Add(3*time.Minute))
+		for _, seat := range unclear.seats {
+			addMetricsDelivery(s, "d", seat, launched.Add(4*time.Minute))
+		}
+		addMetricsReview(s, "d", "pass", 2, launched.Add(5*time.Minute))
+		check(1, 1, unclear.ratios...)
+	}
+}
+
 // Review finding: a relaunch removed the tasks delivered before it without a
 // count, so a model with a failed first review showed a perfect first pass.
 func TestMetricsCountsTasksDeliveredBeforeRelaunch(t *testing.T) {
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	launched := now.Add(-30 * time.Minute)
-	s := board.Snapshot{Generation: 1, PublishedAt: now, BaseRoot: t.TempDir(), HistoryBaseline: now.Add(-2 * time.Hour), Messages: map[string]board.Message{}}
-	s.Input.Results = []board.NamedResult{
-		{Name: "amq", Result: board.Result{Status: board.StatusOK, Roster: []board.RosterEntry{{Session: "one", Handle: "worker", Model: "model-a", StartedAt: launched}}}},
-		{Name: "amq-history", Result: board.Result{Status: board.StatusOK}},
-	}
-	add := func(id, from, kind string, at time.Time, context map[string]any) {
-		key := s.BaseRoot + "#" + id
-		s.Messages[key] = board.Message{Namespace: s.BaseRoot, Root: s.BaseRoot, Key: key, ID: id, Session: "one", From: from, Kind: kind, Created: at.Format(time.RFC3339Nano), Labels: []string{"task:" + id[1:]}, Context: context, EvidenceHash: id}
-	}
+	s := metricsTaskSnapshot(t, now, launched, map[string]string{"worker": "model-a"})
 	deliver := func(task, verdict string, at time.Time) {
-		add("d"+task, "worker", "handoff", at, map[string]any{"event": "delivered", "task": task, "sha": strings.Repeat("a", 40), "size": "S"})
-		add("r"+task, "lead", "review_response", at.Add(time.Minute), map[string]any{"event": "reviewed", "task": task, "verdict": verdict, "round": 1, "false_done": false, "findings": []any{}})
+		addMetricsDelivery(s, task, "worker", at)
+		addMetricsReview(s, task, verdict, 1, at.Add(time.Minute))
 	}
 	export := func() (metricsReport, string) {
 		t.Helper()
@@ -128,7 +215,7 @@ func TestMetricsCountsTasksDeliveredBeforeRelaunch(t *testing.T) {
 		t.Fatalf("complete attribution: %s", text)
 	}
 	deliver("before", "fix", launched.Add(-10*time.Minute))
-	add("sbefore", "lead", "review_response", launched.Add(-5*time.Minute), map[string]any{"event": "reviewed", "task": "before", "verdict": "pass", "round": 2, "false_done": false, "findings": []any{}})
+	addMetricsReview(s, "before", "pass", 2, launched.Add(-5*time.Minute))
 	report, text := export()
 	if !strings.Contains(text, `amq_model_unattributed_tasks{window="1h0m0s"} 1`) || strings.Contains(text, "_ratio") || strings.Contains(text, "amq_model_mean_rework_rounds") {
 		t.Fatalf("relaunch: %s", text)

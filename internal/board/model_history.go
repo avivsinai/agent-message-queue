@@ -76,9 +76,19 @@ type ModelTask struct {
 	// session-local without exposing checkout paths in public JSON.
 	key                modelTaskKey
 	seatRoot, leadRoot string
+	// unclear is set when an unclear event order removed the recorded delivery
+	// and its model from the public fields.
+	unclear *modelUnclearDelivery
 	// fix and takeover retain any review cycle, not only the final verdict,
 	// for aggregation. They are internal evidence, not additional JSON fields.
 	fix, takeover bool
+}
+
+// modelUnclearDelivery keeps the first recorded delivery of a task whose event
+// order is unclear, so that a report can say what its model rows lack.
+type modelUnclearDelivery struct {
+	at     time.Time
+	models []string // of each seat that delivered at that time; "" when unknown
 }
 
 func modelTaskSettled(task ModelTask) bool {

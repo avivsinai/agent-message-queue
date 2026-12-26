@@ -69,8 +69,14 @@ watcher logs the error and retries on the next successful pass; a missing
 folder does not stop it.
 
 `service status` shows the installed metrics path. A plain reinstall keeps it
-and prints a warning when the file cannot be written there. To stop the
-export, uninstall the service and install it without the option.
+and prints a warning when the folder is missing or the target is not a normal
+file. It does not check write permission. To stop the export, run
+`amq-board service uninstall` until it prints
+`No login service for this project.`, then install without the option. This also
+removes the page service; add `--serve` to install it again. One uninstall is
+not sufficient when the directory also has a service for another board store:
+each run removes one of them, and an install takes the path from the one that
+stays.
 
 The window ends at the last completed pass for this generation. It defaults
 to 14 days and accepts positive durations such as `12h` or `7d`. All series
@@ -96,21 +102,31 @@ are gauges. Even totals can decrease as requests leave the window.
 - `amq_model_unattributed_tasks` (JSON `model_unattributed_tasks`) counts tasks
   delivered in the window without a known model, for example before a seat was
   relaunched or by a seat that left the roster. When it is above 0, the ratio,
-  mean and cost rows of all models are left out and the task counts stay. A
-  task with an unclear event order, for example a review before its first
-  recorded delivery, is in no model count or ratio.
+  mean and cost rows of all models are left out and the task counts stay.
+- `amq_model_left_out_tasks` (JSON `model_left_out_tasks`) counts other tasks
+  delivered in the window that are in no model row. The `reason` label has two
+  values:
+  - `name_refused`: the export refuses the model name as a label.
+    `amq-board models` shows the name. The rows of other models stay correct.
+  - `order_unclear`: the order of the events of the task is unclear, for example
+    a review before its first recorded delivery. That can hide a failed first
+    review. The ratio, mean and cost rows of the model of the first recorded
+    delivery are left out (of both models when two seats delivered at the same
+    time), or of all models when that model is not known. A review without a
+    recorded delivery in its own session is not counted.
 
 Missing measurements are omitted. The only labels are the generated project
-ID, optional AMQ session, seat, model, verdict and normalized window duration.
-Use public aliases for seats, sessions and models. Human request rows, paths,
-email addresses, UUIDs and identifiers outside the 64-character ASCII name
-policy are excluded. Model names may also contain `/` and `:`, as in
+ID, optional AMQ session, seat, model, verdict, reason and normalized window
+duration. Use public aliases for seats, sessions and models. Human request rows,
+paths, email addresses, UUIDs and identifiers outside the 64-character ASCII
+name policy are excluded. Model names may also contain `/` and `:`, as in
 `provider/model-a`, but not an absolute path, a URL or `..`. Message text and
 task identifiers never become labels.
 
 A dimension with more than 256 rows is left out and the rest is written. The
 dimensions are `seats`, `reviews` (reviewing seats) and `models`. The log and
-the JSON field `omitted` name the ones that were left out.
+the JSON field `omitted` name the ones that were left out. The tasks of left-out
+`models` rows do not add to `amq_model_left_out_tasks`.
 
 ## Passkey setup
 
