@@ -37,7 +37,7 @@ func runMonitor(args []string) error {
 	usage := usageWithFlags(fs, "amq monitor --me <agent> [--session <name>] [options]", withAgentRule(agentRuleReceive,
 		"Combined watch+drain: waits for messages, drains them, outputs structured payload.",
 		"Use --peek to watch without moving messages to cur (no ack).",
-		"Use it only in a shell with no live wake, wait hook, or attended seat.")...)
+		"Use it only in a shell with no live injecting wake, wait hook, or attended seat.")...)
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
 	} else if handled {

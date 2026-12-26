@@ -28,7 +28,7 @@ var (
 	agentRuleReceive = agentRule{"Receive under a live wake", []string{
 		"When a live injecting wake, wait hook, or attended seat is active (amq wake check --me <handle> --json), run amq drain --for-turn on each doorbell (and once early in any running turn) and act on actionable mail.",
 		"When it reports remaining actionable mail, run it again; passive leftovers alone need no drain or turn.",
-		"Never run amq monitor, sleep-poll, or a blocking user-prompt tool under a live wake, wait hook, or attended seat.",
+		"Never run amq monitor, sleep-poll, or a blocking user-prompt tool under a live injecting wake, wait hook, or attended seat.",
 		"End the turn when work finishes; do not start or hold a turn for passive mail.",
 	}}
 	agentRuleSend = agentRule{"Send useful handoffs", []string{

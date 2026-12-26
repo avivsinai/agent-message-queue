@@ -66,7 +66,7 @@ func TestHelpShowsAgentRules(t *testing.T) {
 	}{
 		{"amq", printUsageRegistry, agentRules, []string{agentRuleCLIOnly}},
 		{"amq drain", help(runDrain), []agentRule{agentRuleReceive}, nil},
-		{"amq monitor", help(runMonitor), []agentRule{agentRuleReceive}, []string{"Use it only in a shell with no live wake"}},
+		{"amq monitor", help(runMonitor), []agentRule{agentRuleReceive}, []string{"Use it only in a shell with no live injecting wake"}},
 		{"amq send", help(runSend), []agentRule{agentRuleSend}, nil},
 		{"amq reply", help(runReply), []agentRule{agentRuleSend}, nil},
 		{"amq env", help(runEnv), []agentRule{agentRuleStart}, nil},
