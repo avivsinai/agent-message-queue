@@ -361,14 +361,14 @@ func sessionRemoveManagedLayoutGuard(root *fsq.DeliveryRoot, name string) error 
 }
 
 func planSessionRemoveRequestsAcross(roots []thread.ScanRoot, name string) (sessionRemoveRequestPlan, error) {
-	_, reduced, err := thread.ScanObligations(roots, time.Time{}, func(path string, err error) error {
+	scan, reduced, err := thread.ScanObligations(roots, time.Time{}, func(path string, err error) error {
 		return fmt.Errorf("read request evidence %s: %w", path, err)
 	})
 	if err != nil {
 		return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "requests_unverified", "Read requests for session %q: %v", name, err)
 	}
-	if len(reduced.Skipped)+len(reduced.Unresolved)+len(reduced.Ambiguous) != 0 {
-		return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "requests_unverified", "Session %q has unreadable or ambiguous request history; resolve it before removal.", name)
+	if err := sessionRemoveUndecidedHistory(scan, reduced, name); err != nil {
+		return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "requests_unverified", "Session %q has request history that cannot be decided: %v. Resolve it before removal.", name, err)
 	}
 	for _, routed := range reduced.OutboundOpeners {
 		if routed.Session == name && !routed.Closed {
@@ -629,14 +629,14 @@ func scanSessionRemoveArchive(root, name string, before []sessionRemoveMail, req
 			}
 		}
 	}
-	_, reduced, err := thread.ScanObligations(requestRoots, time.Time{}, func(path string, err error) error {
+	scan, reduced, err := thread.ScanObligations(requestRoots, time.Time{}, func(path string, err error) error {
 		return fmt.Errorf("read request evidence %s: %w", path, err)
 	})
 	if err != nil {
 		return nil, 0, err
 	}
-	if len(reduced.Skipped)+len(reduced.Unresolved)+len(reduced.Ambiguous) != 0 {
-		return nil, 0, errors.New("archived request history is unreadable or ambiguous")
+	if err := sessionRemoveUndecidedHistory(scan, reduced, name); err != nil {
+		return nil, 0, err
 	}
 	lateOpen := 0
 	for _, routed := range reduced.OutboundOpeners {
@@ -651,6 +651,42 @@ func scanSessionRemoveArchive(root, name string, before []sessionRemoveMail, req
 		}
 	}
 	return late, lateOpen, nil
+}
+
+// sessionRemoveUndecidedHistory names the first message whose effect on the
+// requests of session name cannot be decided: a header that cannot be read,
+// a lineage that reaches no root in a message that can open a request, or an
+// ambiguous effect. Only a message that session name holds a copy of, or whose
+// reply address names it, can concern the session.
+func sessionRemoveUndecidedHistory(scan thread.ScanResult, reduced *thread.Reduction, name string) error {
+	if len(reduced.Skipped)+len(reduced.Unresolved)+len(reduced.Ambiguous) == 0 {
+		return nil
+	}
+	byKey := make(map[string]*thread.Entry, 2*len(scan.Entries)) // message ID and first path
+	for i := range scan.Entries {
+		e := &scan.Entries[i]
+		byKey[e.ID], byKey[e.Occurrences[0].Path] = e, e
+	}
+	concerns := func(e *thread.Entry) bool {
+		_, session, _ := strings.Cut(e.ReplyTo, "@")
+		return e.ReplyProject == "" && session == name || slices.ContainsFunc(e.Occurrences, func(o thread.Occurrence) bool { return o.Session == name })
+	}
+	for _, s := range reduced.Skipped {
+		if e := byKey[s.Path]; e == nil || concerns(e) {
+			return fmt.Errorf("message %s cannot be read: %s", s.Path, s.Error)
+		}
+	}
+	for _, u := range reduced.Unresolved {
+		if e := byKey[u.ID]; e == nil || concerns(e) && thread.OpensObligation(e.Kind, e.Labels) {
+			return fmt.Errorf("message %s in session %q refers to %s (%s)", u.ID, u.Session, u.MissingRef, u.Reason)
+		}
+	}
+	for _, a := range reduced.Ambiguous {
+		if e := byKey[a.ID]; e == nil || concerns(e) {
+			return fmt.Errorf("message %s in session %q has an ambiguous effect: %s", a.ID, a.Session, a.Reason)
+		}
+	}
+	return nil
 }
 
 func sessionRemoveUnread(root, handle, name string) ([]sessionRemoveMail, error) {

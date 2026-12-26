@@ -1464,6 +1464,86 @@ func TestSessionRemoveIgnoresOpenRequestOfAnotherSession(t *testing.T) {
 	}
 }
 
+// removedSessionWithReferencedMail provisions session old with carol and dave,
+// lets carol send dave a local status, calls send with carol and that status
+// ID while the status still exists, and then removes old. Messages sent by
+// send that refer to the status then have a missing reference.
+func (f sessionRemoveTestFixture) removedSessionWithReferencedMail(t *testing.T, send func(old, local string)) {
+	t.Helper()
+	old, err := provisionCoopSession(f.base, "old", []string{"carol", "dave"}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	configureSendTestRoot(t, old, "carol", "dave")
+	local := runSendJSONForTest(t, "--root", old, "--me", "carol", "--to", "dave", "--kind", "status", "--notify", "passive", "--body", "local", "--json")["id"].(string)
+	send(old, local)
+	for _, me := range []string{"carol", "dave"} {
+		if _, err := captureEnvStdout(t, func() error { return runDrain([]string{"--root", old, "--me", me, "--json"}) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := callSessionRemove("--root", f.base, "--confirm-exited", "carol,dave", "--json", "old"); err != nil {
+		t.Fatalf("remove session old: %v (%s)", err, out)
+	}
+}
+
+func TestSessionRemoveIgnoresMissingReferencesThatChangeNoRequest(t *testing.T) {
+	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+	other, err := provisionCoopSession(fixture.base, "other", []string{"bob"}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	configureSendTestRoot(t, other, "bob")
+	// Review finding: PR #2944 review point 6: one missing reference in any
+	// session blocked every removal. Here an answered question in session
+	// other and a status in this session refer to a message of a removed
+	// session; neither can change a request of this session.
+	fixture.removedSessionWithReferencedMail(t, func(old, local string) {
+		question := runSendJSONForTest(t, "--root", fixture.base, "--from-session", "old", "--me", "carol", "--session", "other", "--to", "bob", "--refs", local, "--kind", "question", "--body", "wait", "--json")["id"].(string)
+		if _, err := captureEnvStdout(t, func() error {
+			return runReply([]string{"--root", other, "--me", "bob", "--id", question, "--kind", "answer", "--body", "done", "--json"})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		runSendJSONForTest(t, "--root", fixture.base, "--from-session", "old", "--me", "carol", "--session", "demo", "--to", "alpha", "--refs", local, "--kind", "status", "--notify", "passive", "--body", "context", "--json")
+		for _, target := range []struct{ root, me string }{{other, "bob"}, {fixture.root, "alpha"}} {
+			if _, err := captureEnvStdout(t, func() error { return runDrain([]string{"--root", target.root, "--me", target.me, "--json"}) }); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if out, err := callSessionRemove("--root", fixture.base, "--json", "demo"); err != nil || decodeSessionRemoveResult(t, out).Outcome != "removed" {
+		t.Fatalf("removal beside missing references = %v (%s)", err, out)
+	}
+}
+
+func TestSessionRemoveNamesTheMissingReferenceOfItsRequest(t *testing.T) {
+	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+	var question, missing string
+	fixture.removedSessionWithReferencedMail(t, func(old, local string) {
+		missing = local
+		question = runSendJSONForTest(t, "--root", fixture.base, "--from-session", "old", "--me", "carol", "--session", "demo", "--to", "alpha", "--refs", local, "--kind", "question", "--body", "wait", "--json")["id"].(string)
+		if _, err := captureEnvStdout(t, func() error {
+			return runReply([]string{"--root", fixture.root, "--me", "alpha", "--id", question, "--kind", "answer", "--body", "done", "--json"})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := captureEnvStdout(t, func() error { return runDrain([]string{"--root", fixture.root, "--me", "alpha", "--json"}) }); err != nil {
+			t.Fatal(err)
+		}
+	})
+	// Review finding: PR #2944 review point 6: the refusal named no message.
+	// A question to this session whose lineage is lost can be an open request.
+	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
+	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "requests_unverified") ||
+		!strings.Contains(err.Error(), question) || !strings.Contains(err.Error(), `session "old"`) || !strings.Contains(err.Error(), missing) {
+		t.Fatalf("refusal for a lost lineage = %v (%s)", err, out)
+	}
+	assertSessionRemoveRefusalUnchanged(t, fixture)
+}
+
 func TestSessionRemoveCrossProjectQuestionClosesInTheAskingSession(t *testing.T) {
 	for _, closer := range []string{"answer", "withdrawal", "answer to a nudge"} {
 		t.Run(closer, func(t *testing.T) {
