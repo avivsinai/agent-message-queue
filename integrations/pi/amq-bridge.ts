@@ -1012,20 +1012,22 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	const update = (over: (p: Prompt) => boolean = () => false) => {
 		const s = seatOf();
 		if (!s) return;
-		for (const p of s.asked) if (over(p) || !isOpen(p)) closeRemoteDialog(p);
-		s.asked = s.asked.filter((p) => !over(p));
+		const rest = s.asked.filter((p) => !over(p));
+		for (const { q } of s.asked) if (!rest.some((p) => p.q === q && isOpen(p))) closeRemoteDialog(q);
+		s.asked = rest;
 		(s.chat && !chatEnded(s.chat.ctx) ? s.chat.draw : draw)(s);
 	};
-	const ownTrust = (p: Prompt) => p.by === pi && p.event === WAKE_DIALOG_TRUST;
 	// heard takes the start or the end of a question. pi awaits each extension's
 	// handlers, so the two come in any order: the second one removes the first.
-	const heard = (event: string, q: { kind: string; title?: string; prompt_id?: unknown }, ctx: ExtensionContext | null, ended = false) => {
+	// Two registrations can hear one question; they share its Question.
+	const heard = (event: string, { kind, title = "", prompt_id }: { kind: string; title?: string; prompt_id?: unknown }, ctx: ExtensionContext | null, ended = false) => {
 		const s = seatOf();
-		const title = q.title ?? "";
-		const other = s?.asked.find((p) => p.by === pi && p.event === event && p.kind === q.kind && p.title === title && p.ended !== ended);
+		const same = s?.asked.filter(({ q }) => q.event === event && q.kind === kind && q.title === title) ?? [];
+		const other = same.find((p) => p.by === pi && p.ended !== ended);
 		if (other) return update((p) => p === other);
 		const chat = ctx && ([ctx, s?.chat?.ctx].find((c) => c && !chatEnded(c)) ?? null);
-		s?.asked.push({ by: pi, event, kind: q.kind, title, ended, chat, promptId: validPromptId(q.prompt_id) || randomUUID(), openedAt: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"), shown: false, remote: null });
+		const q = same.find((p) => p.by !== pi && isOpen(p))?.q ?? { event, kind, title, promptId: validPromptId(prompt_id) || randomUUID(), openedAt: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"), shown: false, remote: null };
+		s?.asked.push({ by: pi, chat, ended, q });
 		update();
 	};
 	// The same prompt is shown in Buzz as a dialog with no options: pi
@@ -1056,10 +1058,12 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	});
 
 	pi.on("session_start", (_event, ctx) => {
-		update(ownTrust);
 		// Another extension's slow handler can delay this event until its chat has
 		// ended; the mailbox then belongs to the next chat.
 		if (chatEnded(ctx)) return;
+		// pi starts a chat only after the trust answer, also with another
+		// registration than the one that heard the question.
+		update(({ q }) => q.event === WAKE_DIALOG_TRUST);
 		stopWaiting();
 		stop(bridge, "restart");
 		bridge = null;
@@ -1088,8 +1092,9 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		// (docs/pi-bridge-protocol.md, Restart in place).
 		const restarting = (event.reason as string) === "restart";
 		// pi reports no end for a question that is open at a quit. The questions of
-		// another live chat stay. Before the next chat, isOpen decides.
-		update(restarting || event.reason === "quit" ? (p) => p.by === pi || p.chat === session?.ctx : ownTrust);
+		// another live chat stay until the process exits, which a restart does not
+		// report. Before the next chat, isOpen decides.
+		update((p) => restarting || (event.reason === "quit" && (p.by === pi || p.chat === session?.ctx)));
 		// The record of this process's earlier image has no other owner: a pi
 		// that ends before the takeover beat takes the mailbox now, so the stop
 		// below marks it offline. Before a restart the record is right as it is.
@@ -1396,7 +1401,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			});
 		}
 		// An option-less copy that this registration opened before this dialog.
-		for (const p of seatOf()?.asked ?? []) if (p.by === pi) closeRemoteDialog(p);
+		for (const p of seatOf()?.asked ?? []) if (p.by === pi) closeRemoteDialog(p.q);
 		return new Promise((resolve) => {
 			let timer: ReturnType<typeof setTimeout> | null = null;
 			let wait = POLL_MS;
@@ -1583,7 +1588,7 @@ function shutdownRefusal(b: Bridge, ref: string, req: Record<string, unknown>): 
 	let editor = "";
 	try { editor = b.ctx.ui.getEditorText(); } catch { return refuse("dirty_editor", "the editor draft could not be read"); }
 	if (editor.trim() !== "") return refuse("dirty_editor", "the editor contains a draft");
-	if (openPrompts(b.identity).length > 0) return refuse("dialog_open", "an extension prompt is open");
+	if (openPrompts(b.identity).length > 0) return refuse("dialog_open", "a question is open on the screen");
 	return null;
 }
 
@@ -3077,13 +3082,16 @@ function wakeAgentDir(id: AmqIdentity | undefined): string {
 	}
 }
 
+// Question is one question as the marker and the remote dialog show it.
+type Question = {
+	event: string; kind: string; title: string; promptId: string; openedAt: string;
+	shown: boolean; remote: { dir: string; id: string } | null;
+};
+
 // Prompt is a question that pi reported, or the end (ended) of one whose start
 // is not reported yet. by is the pi API object that heard it, chat the chat on
 // the screen then, or null between two chats until the next one serves.
-type Prompt = {
-	by: object; chat: ExtensionContext | null; event: string; kind: string; title: string; ended: boolean;
-	promptId: string; openedAt: string; shown: boolean; remote: { dir: string; id: string } | null;
-};
+type Prompt = { by: object; chat: ExtensionContext | null; ended: boolean; q: Question };
 
 // Prompts holds the questions of one mailbox in this process, oldest first,
 // the last chat that served, and the marker bytes this process last wrote.
@@ -3092,10 +3100,23 @@ type Prompts = { id: AmqIdentity; asked: Prompt[]; chat: { ctx: ExtensionContext
 // promptsOf is the one Prompts of a mailbox. The process holds it, because pi
 // evaluates this module again on /reload. A change of the types needs a new key.
 function promptsOf(id: AmqIdentity): Prompts {
-	const all = ((globalThis as Record<symbol, unknown>)[Symbol.for("amq.pi-bridge.prompts.v1")] ??= new Map()) as Map<string, Prompts>;
+	const held = globalThis as { [k: symbol]: Map<string, Prompts> | undefined };
+	const all = (held[Symbol.for("amq.pi-bridge.prompts.v1")] ??= endedAtExit(new Map()));
 	const key = path.join(id.root, "agents", id.handle);
 	if (!all.has(key)) all.set(key, { id, asked: [], chat: null, written: "" });
 	return all.get(key) as Prompts;
+}
+
+// endedAtExit ends the questions that are still open when the process exits:
+// pi reports no end for them, and their chat may get no session_shutdown.
+function endedAtExit(all: Map<string, Prompts>): Map<string, Prompts> {
+	process.once("exit", () => {
+		for (const s of all.values()) {
+			for (const p of s.asked) closeRemoteDialog(p.q);
+			if (s.written) closeWakeDialog(s.id, s.written);
+		}
+	});
+	return all;
 }
 
 // isOpen reports whether a question is on the screen. pi takes the questions of
@@ -3104,8 +3125,8 @@ function isOpen(p: Prompt): boolean {
 	return !p.ended && !(p.chat && chatEnded(p.chat));
 }
 
-function openPrompts(id: AmqIdentity): Prompt[] {
-	return promptsOf(id).asked.filter(isOpen);
+function openPrompts(id: AmqIdentity): Question[] {
+	return [...new Set(promptsOf(id).asked.filter(isOpen).map((p) => p.q))];
 }
 
 // hasStartupWakeDialog protects the launch-owned hold from every Pi marker.
@@ -3121,7 +3142,7 @@ function hasStartupWakeDialog(file: string): boolean {
 // openWakeDialog installs the marker by an exclusive temp file and a rename,
 // without fsync: the marker is advisory, and the prompt is rendering. It
 // returns the bytes it installed, or "" when it installed none.
-function openWakeDialog(id: AmqIdentity, p: Prompt, owner: Bridge | null): string {
+function openWakeDialog(id: AmqIdentity, p: Question, owner: Bridge | null): string {
 	const dir = wakeAgentDir(id);
 	if (!dir) return "";
 	const marker = {
@@ -3221,7 +3242,7 @@ function remoteBinding(store: string, id: AmqIdentity | undefined): string {
 
 // openRemoteDialog writes a request with no options, so Buzz shows the prompt
 // and says to answer in the terminal.
-function openRemoteDialog(identity: AmqIdentity, p: Prompt, session: string): void {
+function openRemoteDialog(identity: AmqIdentity, p: Question, session: string): void {
 	const store = remoteStore();
 	const name = remoteBinding(store, identity);
 	if (!name) return;
@@ -3242,7 +3263,7 @@ function openRemoteDialog(identity: AmqIdentity, p: Prompt, session: string): vo
 
 // closeRemoteDialog records that the terminal answered. The record is linked
 // into place whole and never replaces an earlier resolution.
-function closeRemoteDialog(p: Prompt): void {
+function closeRemoteDialog(p: Question): void {
 	const open = p.remote;
 	p.remote = null;
 	if (!open) return;

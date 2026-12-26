@@ -337,8 +337,9 @@ verify the path fail-closed before reading it.
 
 Revision 12 publishes `open_prompts`, the number of questions of this mailbox
 that are open in the pi process: extension prompts, also those that an
-extension asked after its chat ended, and pi's trust question. It identifies
-prompt markers for doctor diagnosis, not wake delivery. Revision 13 publishes `prompt_state_dir`, exactly the root's
+extension asked after its chat ended, and pi's trust question. A question that
+two loads of the extension report counts once, with one Buzz dialog. The count
+identifies prompt markers for doctor diagnosis, not wake delivery. Revision 13 publishes `prompt_state_dir`, exactly the root's
 `extensions/remote` directory, and `prompt_target`, the adapter target. With
 `session_generation` and `session_id`, these fields identify the endpoint used
 for the opt-in owner-input capture consent channel; they never carry prompt

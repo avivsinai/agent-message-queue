@@ -691,6 +691,8 @@ const promptOrders: Record<string, string[]> = {
 	"the next chat's prompt ends before the closed chat's": ["A starts:", "A closes:", "B starts:", "A asks confirm: confirm", "B asks select: confirm select", "B answers select: confirm", "A answers confirm:"],
 	"pi takes a prompt off the screen with its chat": ["A starts:", "A asks confirm: confirm", "A closes: confirm", "B starts:", "B asks confirm: confirm", "A answers confirm: confirm", "B answers confirm:"],
 	"pi quits with prompts of two chats open": ["A starts:", "A closes:", "B starts:", "A asks confirm: confirm", "B asks select: confirm select", "B quits:"],
+	"the trust question goes to another load of the extension than the chat": ["B trust: trust", "A starts:", "A asks confirm: confirm", "A answers confirm:"],
+	"two loads of the extension hear the same questions": ["A trust: trust", "B trust: trust", "A starts:", "A asks confirm: confirm", "B asks confirm: confirm", "A answers confirm: confirm", "B answers confirm:"],
 	"a second session of the process waits": ["A starts:", "B starts:", "A asks confirm: confirm", "A answers confirm:"],
 	"a second session of the process quits": ["A starts:", "A asks confirm: confirm", "B starts: confirm", "B quits: confirm", "A answers confirm:"],
 };
@@ -734,6 +736,32 @@ for (const [order, steps] of Object.entries(promptOrders)) {
 		}
 	});
 }
+
+// Review of agent-message-queue-wvaw: pi quit while a second session of its
+// process had a question open. Only the exit of the process ends that question.
+test("a question that is open when the process exits leaves no hold and no remote dialog", () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "amq-pi-bridge-"));
+	const store = remoteStore(root);
+	const marker = path.join(root, "agents", "pi-seat", ".wake.dialog");
+	fs.mkdirSync(path.dirname(marker), { recursive: true });
+	const script = `
+		const { default: bridge } = await import(${JSON.stringify(new URL("./amq-bridge.ts", import.meta.url).href)});
+		const on = {};
+		bridge(new Proxy({}, { get: (_, name) => (name === "on" ? (event, handler) => { on[event] = handler; } : () => {}) }));
+		on.ui_prompt_start({ kind: "confirm", title: "Deploy?" }, { mode: "tui" });
+		console.log((await import("node:fs")).existsSync(${JSON.stringify(marker)}));`;
+	try {
+		const run = childProcess.spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env: { ...process.env, AM_ROOT: root, AM_ME: "pi-seat" } });
+		assert.deepEqual([run.status, run.stdout], [0, "true\n"], run.stderr);
+		assert.equal(fs.existsSync(marker), false);
+		const dialogs = (sub: string) => fs.readdirSync(path.join(store.dialogs, sub));
+		assert.equal(dialogs("requests").length, 1);
+		assert.deepEqual(dialogs("resolved"), dialogs("requests"));
+	} finally {
+		store.done();
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
 
 // Bead agent-message-queue-vd4.6: pi's own "Trust project folder?" prompt
 // opens before the session starts; the marker holds the doorbell until the
