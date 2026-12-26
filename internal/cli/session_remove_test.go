@@ -1468,6 +1468,9 @@ func TestSessionRemoveCrossProjectQuestionClosesInTheAskingSession(t *testing.T)
 			} else {
 				if closer == "answer to a nudge" {
 					id = runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "bob", "--project", "peer", "--refs", id, "--kind", "status", "--notify", "wake", "--body", "still open", "--json")["id"].(string)
+					if out, err := callSessionRemove("--root", fixture.base, "--json", "demo"); GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "cross_session_request") {
+						t.Fatalf("removal after the nudge alone = %v (%s)", err, out)
+					}
 				}
 				if _, err := captureEnvStdout(t, func() error {
 					return runReply([]string{"--root", peerRoot, "--me", "bob", "--id", id, "--kind", "answer", "--body", "done", "--json"})
