@@ -119,7 +119,7 @@ jobs:
         run: go test ./internal/cli -run '^TestDrainInboxItemsConcurrentClaimsSingleWinner$' -count=50
       - name: Drain claim path
         run: go test ./internal/cli -run '^TestDrainInboxItems' -count=1
-      - name: Session removal refuses on native Windows
+      - name: Native Windows session remove refusal
         run: go test ./internal/cli -run '^TestSessionRemoveRefusesNativeWindows$' -count=1
       - name: File lock serializes holders
         run: go test ./internal/lock -count=1
