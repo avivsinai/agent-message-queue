@@ -2107,12 +2107,12 @@ func TestSessionRemoveReportsUserUnread(t *testing.T) {
 	if err != nil || !strings.Contains(out, "user unread 1") || !strings.Contains(out, "; would withdraw 1 requests in 1 groups;") {
 		t.Fatalf("text user unread = %v (%s)", err, out)
 	}
-	out, err = callSessionRemove("--root", fixture.base, "--json", "demo")
-	if err != nil {
-		t.Fatalf("JSON user unread: %v (%s)", err, out)
+	out, err = callSessionRemove("--root", fixture.base, "--dry-run", "--json", "demo")
+	if err != nil || decodeSessionRemoveResult(t, out).UserUnread != 1 {
+		t.Fatalf("JSON user unread = %v (%s)", err, out)
 	}
-	result := decodeSessionRemoveResult(t, out)
-	if result.Outcome != "removed" || result.UserUnread != 1 {
-		t.Fatalf("JSON user unread result = %+v", result)
+	out, err = callSessionRemove("--root", fixture.base, "demo")
+	if err != nil || !strings.Contains(out, `Removed session "demo"`) || !strings.Contains(out, "; withdrew 1 requests in 1 groups; user unread 1;") {
+		t.Fatalf("text removal = %v (%s)", err, out)
 	}
 }
