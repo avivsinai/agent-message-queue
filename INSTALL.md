@@ -354,8 +354,10 @@ identify it.
 
 Native Windows CI (`windows-claim-test`) verifies one subset: exclusive drain
 claim (`internal/fsq` claim tests and `internal/cli` drain claim), the callable
-Windows launch surface (`launchapi`), and the Windows Codex and Claude
-keepalive adapters (`internal/keepalive/adapter`). The rest of `go test ./...`
+Windows launch surface (`launchapi`), the Windows Codex and Claude
+keepalive adapters (`internal/keepalive/adapter`), and the commands that must
+recognize one folder under two paths (`setup`, `list`, `drain`, `send`, and
+`doctor --base-root`). The rest of `go test ./...`
 is not run there; the broader suite has known failures
 ([#891](https://github.com/avivsinai/agent-message-queue/issues/891)).
 `amq wake`, `coop exec`, `coop join`, and terminal supervision are not native
