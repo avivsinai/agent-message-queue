@@ -323,6 +323,12 @@ func topLevelUsageLines() []string {
 	lines = append(lines, commandTableLines(commands)...)
 	lines = append(lines,
 		"",
+		"Agent rules (the amq-cli skill has the full text):",
+		"  "+agentRuleCLIOnly,
+	)
+	lines = append(lines, agentRuleLines(agentRules...)...)
+	lines = append(lines,
+		"",
 		"Global options:",
 	)
 	lines = append(lines, usageGlobalOptions...)
