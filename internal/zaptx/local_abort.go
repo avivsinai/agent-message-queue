@@ -1,9 +1,11 @@
 package zaptx
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
@@ -13,6 +15,7 @@ import (
 // LocalAbort binds an owner decision to one pre-grant source and its peer.
 type LocalAbort struct {
 	Tx      string
+	Pull    bool // The peer started this transfer.
 	Begin   Begin
 	Gate    zapgate.Gate
 	Control string
@@ -41,7 +44,7 @@ func localAbort(c *fsq.DeliveryRoot, g zapgate.Gate, s state, idx index) (LocalA
 			return LocalAbort{}, ErrConflict
 		}
 	}
-	return LocalAbort{Tx: s.tx, Begin: s.begin, Gate: g, Control: c.Base()}, nil
+	return LocalAbort{Tx: s.tx, Pull: s.records[0].PullHello != "", Begin: s.begin, Gate: g, Control: c.Base()}, nil
 }
 
 // InspectLocalAbort reads the evidence before prompting, without holding a
@@ -75,7 +78,7 @@ func admittedEnded(root string) error {
 
 // SettleLocalAbort records a local decision, never a peer acknowledgement.
 func SettleLocalAbort(root string, want LocalAbort) error {
-	err := appendStep(root, want.Tx, Record{Phase: "aborted", Reason: "owner settled locally"}, func(c *fsq.DeliveryRoot, s state, g zapgate.Gate, idx index) error {
+	err := appendStep(root, want.Tx, Record{Phase: "aborted", Reason: reasonSettledLocally}, func(c *fsq.DeliveryRoot, s state, g zapgate.Gate, idx index) error {
 		current, err := localAbort(c, g, s, idx)
 		if err != nil {
 			return err
@@ -92,4 +95,43 @@ func SettleLocalAbort(root string, want LocalAbort) error {
 		return err
 	}
 	return FinishSource(root, want.Tx)
+}
+
+// unconfirmed reports whether the other computer can still hold this locally
+// settled push. A later grant proves that it ended the push.
+func (idx index) unconfirmed(s state) bool {
+	return s.settledLocally() && s.begin.Epoch == idx.epoch+1
+}
+
+// ConfirmLocalAbort records that the peer ended a push that the owner settled
+// here before. The settlement already released the queue, so the record keeps
+// the generation of the settlement and has no gate effect.
+func ConfirmLocalAbort(root, tx string) error {
+	if !ValidTx(tx) {
+		return ErrConflict
+	}
+	return withControl(root, func(c *fsq.DeliveryRoot, g zapgate.Gate) error {
+		s, _, err := scan(c, g, tx)
+		if err != nil {
+			return err
+		}
+		if s.phase == "aborted" && s.begin.Role == Source && s.records[len(s.records)-1].Reason == ReasonPeerConfirmed {
+			return nil // Another recovery recorded it first.
+		}
+		if !s.settledLocally() {
+			return ErrConflict
+		}
+		r := Record{Phase: "aborted", Reason: ReasonPeerConfirmed, At: time.Now().UTC()}
+		if err := s.advance(r); err != nil {
+			return err
+		}
+		raw, err := json.Marshal(entry{Tx: tx, Generation: s.generation, Record: r})
+		if err != nil {
+			return err
+		}
+		if _, err := c.AppendLedgerLine("tx", tx+".jsonl", append(raw, '\n')); err != nil {
+			return err
+		}
+		return c.SyncDirChain("tx")
+	})
 }
