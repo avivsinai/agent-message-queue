@@ -130,7 +130,7 @@ func fakeTeamNewBrowserCommittedApply(preview teamNewBrowserPreview, calls *int)
 		}
 		return launchapi.ApplyResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
 			Outcome: "applied", Disposition: launchapi.MutationDispositionCommittedV1, SubjectDigest: request.SubjectDigest,
-			Backend: preview.Launcher, BindingGeneration: "generation", Roster: launchapi.RosterDriftV1{Desired: handles, Present: handles}}, nil
+			Backend: preview.Launcher, BindingGeneration: "generation", Roster: teamTestRoster(handles, handles)}, nil
 	}
 }
 
@@ -319,7 +319,7 @@ func TestTeamNewBrowserSavedIndeterminateReturnsWithoutPrepareAfterRestart(t *te
 		return launchapi.PrepareResultV1{}, launchapi.PrepareDetails{}, errors.New("Prepare must not run for an uncertain saved action")
 	}}
 	replayed := startTeamNewBrowser(t, restarted, fixture, preview)
-	if !replayed.Indeterminate || replayed.ActionID != preview.ActionID || !strings.Contains(replayed.Reason, "inspect") || !replayed.Replayed || applyCalls != 1 {
+	if !replayed.Indeterminate || replayed.ActionID != preview.ActionID || !strings.Contains(replayed.Reason, "amq session remove ") || !replayed.Replayed || applyCalls != 1 {
 		t.Fatalf("uncertain restart replay = %+v, first = %+v, Apply calls = %d", replayed, first, applyCalls)
 	}
 }
