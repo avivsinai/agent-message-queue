@@ -22,6 +22,7 @@ var (
 		"Do not use amq env export here (shell exports do not persist across calls).",
 		"Any other shell: export full context first:",
 		`amq_context="$(amq env --me "<handle>" --export)" && eval "$amq_context" && amq drain --for-turn`,
+		"Add --session <name> for a named session.",
 		"Route deliberately with --session or --project; never point a participating command at another queue via raw --root.",
 	}}
 	agentRuleReceive = agentRule{"Receive under a live wake", []string{

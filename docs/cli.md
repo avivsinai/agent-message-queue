@@ -173,6 +173,7 @@ Agent rules (the amq-cli skill has the full text):
     Do not use amq env export here (shell exports do not persist across calls).
     Any other shell: export full context first:
     amq_context="$(amq env --me "<handle>" --export)" && eval "$amq_context" && amq drain --for-turn
+    Add --session <name> for a named session.
     Route deliberately with --session or --project; never point a participating command at another queue via raw --root.
   Receive under a live wake:
     When a live injecting wake, wait hook, or attended seat is active (amq wake check --me <handle> --json), run amq drain --for-turn on each doorbell (and once early in any running turn) and act on actionable mail.
@@ -1249,6 +1250,7 @@ Agent rules:
     Do not use amq env export here (shell exports do not persist across calls).
     Any other shell: export full context first:
     amq_context="$(amq env --me "<handle>" --export)" && eval "$amq_context" && amq drain --for-turn
+    Add --session <name> for a named session.
     Route deliberately with --session or --project; never point a participating command at another queue via raw --root.
 
 Options:
@@ -3067,6 +3069,7 @@ Agent rules:
     Do not use amq env export here (shell exports do not persist across calls).
     Any other shell: export full context first:
     amq_context="$(amq env --me "<handle>" --export)" && eval "$amq_context" && amq drain --for-turn
+    Add --session <name> for a named session.
     Route deliberately with --session or --project; never point a participating command at another queue via raw --root.
 
 Options:

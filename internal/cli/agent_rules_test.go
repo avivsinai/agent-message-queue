@@ -45,7 +45,13 @@ func TestAgentRulesMatchSkill(t *testing.T) {
 func TestHelpShowsAgentRules(t *testing.T) {
 	// Each group keeps the rules an agent with only the binary needs.
 	essentials := map[string][]string{
-		agentRuleStart.title:   {"run bare amq commands", "run amq coop join once", `amq env --me "<handle>" --export`},
+		agentRuleStart.title: {
+			"run bare amq commands", "run amq coop join once", `amq env --me "<handle>" --export`,
+			// Review finding: PR #2965 review. A shell whose amq env line has no
+			// --session sends to the base queue, so a seat in a named session
+			// never gets the message.
+			"Add --session <name> for a named session.",
+		},
 		agentRuleReceive.title: {"run amq drain --for-turn on each doorbell", "Never run amq monitor, sleep-poll"},
 		agentRuleSend.title:    {"must state the wanted outcome", "--notify wake", "Send no pure acknowledgements", "Reply to todo defaults to --kind status"},
 	}
