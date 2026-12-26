@@ -3,6 +3,9 @@ package cli
 import (
 	"os"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 )
 
 // A missing or unreadable session stays distinguishable from an empty queue.
@@ -30,6 +33,8 @@ func writeDoctorFacts() error {
 		return err
 	}
 	now := time.Now()
+	// One coop-exec scan serves every seat of every root in this run.
+	scan := new(harnessidentity.ExecCurrentScan)
 	rows := make(map[string]doctorFactsRow, len(roots)+1)
 	read := func(root string, baseQueue bool) {
 		scope := inventoryDeliveryRoot(root, opsDeclarationBase(root))
@@ -40,9 +45,17 @@ func writeDoctorFacts() error {
 		if baseQueue && len(scope.Agents) == 0 {
 			return
 		}
+		// A root that cannot be pinned reports no doorbell, as in doctor --ops.
+		identity, err := fsq.SnapshotDeliveryRoot(root)
+		var deliveryRoot *fsq.DeliveryRoot
+		if err == nil {
+			if deliveryRoot, err = fsq.OpenDeliveryRoot(root, identity); err == nil {
+				defer func() { _ = deliveryRoot.Close() }()
+			}
+		}
 		facts := doctorFacts{OperatorGate: checkOperatorGate(root, now)}
 		for _, row := range opsAgentRows(root, scope) {
-			agent, _ := readOpsAgentFacts(root, row, now)
+			agent, _ := readOpsAgentFacts(root, deliveryRoot, row, now, scan)
 			facts.Agents = append(facts.Agents, agent)
 		}
 		rows[root] = doctorFactsRow{Ops: &facts}

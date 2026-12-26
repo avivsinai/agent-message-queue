@@ -1368,7 +1368,7 @@ Options:
   -base-root string
         Config-authority root for an explicit session --root
   -facts
-        With --all-sessions --json, report mailbox, activity, wake and operator gate facts by queue path
+        With --all-sessions --json, report mailbox, activity, wake, managed-seat doorbell and operator gate facts by queue path
   -fix-mailboxes
         Create missing required directories for configured mailboxes
   -fix-wake-locks

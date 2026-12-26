@@ -25,6 +25,12 @@ var (
 	ErrSuperseded = errors.New("SUPERSEDED: the owning incarnation was retired by reclaim")
 )
 
+// Reasons of a source abort.
+const (
+	reasonSettledLocally = "owner settled locally"
+	ReasonPeerConfirmed  = "peer confirmed"
+)
+
 // Begin binds the authenticated remote peer and both incarnations. Role
 // always describes the local slot, even on a pull initiated by the receiver.
 type Begin struct {
@@ -124,6 +130,12 @@ func (s *state) closingFence(g zapgate.Gate) bool {
 	return s.fence != 0 && g.Generation == s.fence && g.State == zapgate.StateClosing && g.Reason == zapgate.ReasonTransferFence
 }
 
+// settledLocally reports whether the owner ended this push here and the other
+// computer has not confirmed it yet. The caller of a pull settles its own side.
+func (s *state) settledLocally() bool {
+	return s.phase == "aborted" && s.begin.Role == Source && s.records[0].PullHello == "" && s.records[len(s.records)-1].Reason == reasonSettledLocally
+}
+
 func (s *state) terminal() bool {
 	return s.phase == "acked" || s.phase == "aborted" || s.phase == "active" || s.phase == "superseded"
 }
@@ -209,7 +221,9 @@ func (s *state) advance(r Record) error {
 			return ErrConflict
 		}
 	case "aborted":
-		if s.phase == "" || s.phase == "granted" || s.terminal() || !label(r.Reason) {
+		// A computer that comes back can still confirm a local settlement.
+		confirmed := s.settledLocally() && r.Reason == ReasonPeerConfirmed
+		if s.phase == "" || s.phase == "granted" || s.terminal() && !confirmed || !label(r.Reason) {
 			return ErrConflict
 		}
 		expected.Reason = r.Reason
@@ -293,7 +307,7 @@ func (s state) localView(g zapgate.Gate) View {
 			v.Next = "none"
 			return v
 		}
-		if s.phase == "begin" && (g == *s.prior || g.State == zapgate.StateClosing && g.Reason == zapgate.ReasonTransferFence) {
+		if s.phase == "begin" && (g == *s.prior || s.openDestination(g) || g.State == zapgate.StateClosing && g.Reason == zapgate.ReasonTransferFence) {
 			v.Next = "fence"
 			return v
 		}
