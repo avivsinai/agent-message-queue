@@ -2,6 +2,7 @@ package instruction
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -33,7 +34,14 @@ func CheckDelivery(root *fsq.DeliveryRoot, messageID string) error {
 	return nil
 }
 
+// auditDelivery reports a committed delivery whose root moved into the
+// archive. An error before any commit is returned unchanged.
 func auditDelivery(root *fsq.DeliveryRoot, filename string, err error) error {
+	var committed *fsq.CommittedDurabilityError
+	var partial *fsq.PartialDeliveryError
+	if err != nil && !errors.As(err, &committed) && (!errors.As(err, &partial) || len(partial.Delivered) == 0) {
+		return err
+	}
 	if archiveErr := CheckDelivery(root, strings.TrimSuffix(filename, ".md")); archiveErr != nil {
 		return archiveErr
 	}
