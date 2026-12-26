@@ -85,10 +85,9 @@ reads the marker as closed 10 minutes after the last change of a question,
 because each change writes the marker again. A pi closes a marker or dialog
 it opened itself when the question ends, when pi takes the question off the
 screen with its chat, and when pi quits, even after it stopped serving; only
-the owner closes a marker it did not open. A signal that ends pi while it still
-asks the trust question, or `SIGKILL` during any question, leaves the marker,
-which holds the doorbell until the next pi serves the mailbox, or until the
-wake reads the marker as closed after 10 minutes.
+the owner closes a marker it did not open. When a signal ends pi while it still
+asks the trust question, the marker holds the doorbell until the next start of
+pi, or until the wake reads it as closed after 10 minutes.
 
 ## Protocol string
 
