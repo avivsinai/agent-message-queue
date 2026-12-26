@@ -600,12 +600,13 @@ func teamIndeterminate(result board.AnswerResult, store board.Store, request boa
 
 // teamUnconfirmedReason names the way out of a saved step without a confirmed
 // outcome. Before the mission step the lead has no task yet, so a person can
-// end the team and start again.
+// end the team and start again. Only the same name works again: the declaration
+// of the team stays in its repository.
 func teamUnconfirmedReason(state, session string) string {
 	reason := "a prior team mutation did not have a confirmed outcome; "
 	switch state {
 	case teamSessionCreating, teamSetupApplying, teamLaunchApplying:
-		return reason + fmt.Sprintf("to start again, exit each agent of session %[1]s in its terminal, run amq launch close --session %[1]s --stop, then amq session remove %[1]s, then amq team new", session)
+		return reason + fmt.Sprintf("to start again, exit each agent of session %[1]s in its terminal, then run in the project of the base queue: amq launch close --session %[1]s --stop, amq session remove %[1]s, and the same amq team new command with --name %[1]s", session)
 	}
 	return reason + "inspect its exact records before retrying"
 }
