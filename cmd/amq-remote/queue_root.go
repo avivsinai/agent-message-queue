@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
@@ -50,33 +51,38 @@ func isMachineRoot(root string) bool {
 	return err == nil && sameRoot(root, m)
 }
 
-// awaitsQueue reports whether root, or the folder above it when root is the
-// path of a session, waits for the queue that amq-zap moves there. Such a
-// folder must stay as it is until the queue arrives. The error is the one of
-// the admission gate: the binding is unreadable or belongs to another folder.
+// awaitsQueue reports whether root, or the nearest folder above it that amq-zap
+// registered, waits for the queue that amq-zap moves there. Such a folder must
+// stay as it is until the queue arrives. The error is the one of the admission
+// gate: the binding is unreadable or belongs to another folder.
 func awaitsQueue(root string) (bool, error) {
-	// AM_ROOT can end in a slash; Dir alone then returns the same folder.
-	parent := filepath.Dir(filepath.Clean(root))
-	if physical, err := filepath.EvalSymlinks(root); err == nil {
-		parent = filepath.Dir(physical)
-	}
-	for _, dir := range []string{root, parent} {
-		if _, err := os.Lstat(zapgate.BindingPath(dir)); err != nil {
-			continue
-		}
+	for dir := filepath.Clean(root); ; {
 		marker, bound, err := zapgate.LoadMarker(dir)
-		if err == nil && bound {
-			err = zapgate.VerifyBinding(dir, marker)
-		}
-		if err != nil {
+		if err != nil && !errors.Is(err, syscall.ENOTDIR) {
 			return false, err
 		}
-		// The binding stays after the queue arrived.
-		if why, _ := noQueue(dir); why != "" {
-			return true, nil
+		if bound {
+			if err := zapgate.VerifyBinding(dir, marker); err != nil {
+				return false, err
+			}
+			// The binding stays after the queue arrived.
+			why, _ := noQueue(dir)
+			return why != "", nil
 		}
+		// A queue without a binding waits for nothing.
+		if _, err := os.Lstat(filepath.Join(dir, "meta", "config.json")); err == nil {
+			return false, nil
+		}
+		// The folder above a link is the one above its target.
+		if physical, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = physical
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false, nil
+		}
+		dir = parent
 	}
-	return false, nil
 }
 
 // noQueue says why root holds no queue, or "" when it holds one, holds a

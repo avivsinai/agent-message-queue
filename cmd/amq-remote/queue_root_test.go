@@ -93,6 +93,11 @@ func TestARootWithoutAQueueIsRefusedAndStaysAsItIs(t *testing.T) {
 		{name: "session of a folder that waits", want: "the queue that amq-zap moves there has not arrived"},
 		{name: "a file", want: "is not a folder"},
 		{name: "copy of a folder that waits", holds: "meta/" + zapgate.MarkerName, want: "BINDING_COPIED: "},
+		// Bead agent-message-queue-7qtp: only the folder directly above was
+		// checked, and a binding that cannot be read counted as no binding.
+		{name: "two levels below a folder that waits", want: "the queue that amq-zap moves there has not arrived"},
+		{name: "below a queue in a folder that waits", init: true},
+		{name: "two levels below an unreadable binding", want: filepath.Join("meta", zapgate.MarkerName) + ": "},
 	}
 	for name, command := range commands {
 		for _, folder := range folders {
@@ -110,6 +115,19 @@ func TestARootWithoutAQueueIsRefusedAndStaysAsItIs(t *testing.T) {
 				switch folder.name {
 				case "missing", "session of a folder that waits", "a file":
 					made = filepath.Dir(root)
+				case "two levels below a folder that waits":
+					made = base
+				case "below a queue in a folder that waits":
+					made = mkQueue(t, filepath.Dir(root))
+					if err := os.WriteFile(filepath.Join(made, "meta", "config.json"), []byte("{}"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				case "two levels below an unreadable binding":
+					made = base
+					// A link to itself: also the administrator cannot read it.
+					if err := os.Symlink("meta", filepath.Join(base, "meta")); err != nil {
+						t.Fatal(err)
+					}
 				case "behind a broken link":
 					made = base
 					if err := os.Symlink(filepath.Join(base, "disk"), filepath.Dir(root)); err != nil {
@@ -123,9 +141,11 @@ func TestARootWithoutAQueueIsRefusedAndStaysAsItIs(t *testing.T) {
 				}
 				holds := []byte("{}")
 				waits := map[string]string{
-					"waiting for a move":             root,
-					"session of a folder that waits": filepath.Dir(root),
-					"copy of a folder that waits":    t.TempDir(),
+					"waiting for a move":                   root,
+					"session of a folder that waits":       filepath.Dir(root),
+					"two levels below a folder that waits": base,
+					"below a queue in a folder that waits": base,
+					"copy of a folder that waits":          t.TempDir(),
 				}[folder.name]
 				if waits != "" {
 					if err := zapgate.SlotAdd(waits, t.TempDir(), "e", "i"); err != nil {
