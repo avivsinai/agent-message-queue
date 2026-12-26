@@ -276,6 +276,15 @@ func TestSlotRemoveThenAdd(t *testing.T) {
 		}},
 		{name: "other control", change: func(t *testing.T, s *Slot) { s.Control = tempDir(t) }, want: "run amq-zap slot add project-a --root '"},
 		{name: "other name", change: func(_ *testing.T, s *Slot) { s.Env = "project-b" }, want: "run amq-zap slot add project-a --root '"},
+		// Review of agent-message-queue-ikhd: the refusal called the queue folder
+		// a copy and told the user to delete its only binding file.
+		{name: "other spelling of the root", change: func(t *testing.T, s *Slot) {
+			upper := filepath.Join(filepath.Dir(s.Root), "ROOT")
+			if _, err := os.Stat(upper); err != nil {
+				t.Skip("this file system does not ignore case")
+			}
+			s.Root = upper
+		}, want: "/root', not '"},
 		// Another name was no step here: the binding of this queue keeps its name.
 		{name: "name taken", change: func(t *testing.T, s *Slot) {
 			other := newSlot(t)
