@@ -484,7 +484,7 @@ func TestSessionRemoveSeatStates(t *testing.T) {
 		name  string
 		start func(*testing.T, sessionRemoveTestFixture)
 	}{
-		{name: "pi seat whose wake ended", start: func(t *testing.T, f sessionRemoveTestFixture) {
+		{name: "seat with only presence.json", start: func(t *testing.T, f sessionRemoveTestFixture) {
 			if err := presence.Touch(f.root, "alpha"); err != nil {
 				t.Fatal(err)
 			}
