@@ -275,7 +275,8 @@ the enrolled machine agent credential (see
 `~/.amq/acp.settings` at the start of each machine-agent turn, `amq-acp` reads
 `~/.amq/acp.settings` at the start of each turn, and `amq-board serve` and
 `amq-board sync --watch` reload `~/.amq/board.json` and `.amq/board.json` on
-each refresh. `amq-bridge up` re-reads each peer's dial record before every dial attempt
+each refresh. A running watcher reads its metrics path (`--metrics-out`) only
+at its start. `amq-bridge up` re-reads each peer's dial record before every dial attempt
 (`argv`, remote root and binary, `PATH`, `interval`, `timeout`, and whether it
 still exists) and dials what it reads then: a new or changed record applies on
 the next attempt, a cleared record stops dialing, and a refused read dials

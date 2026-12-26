@@ -62,9 +62,15 @@ each successful sync, including quiet watch passes. The service resolves the
 output path at installation. Pick a dedicated file in an existing directory.
 The writer replaces it atomically with a private file (0600 on Unix). Run the
 collector with access to that file. Directories, symlinks at the destination
-and special files are refused. A one-shot export failure returns a nonzero
-status even if sync already published. A watcher logs the error and retries
-on the next successful pass.
+and special files are refused. `metrics --out` and
+`service install --metrics-out` check this before they do any work. A one-shot
+sync export failure returns a nonzero status even if sync already published. A
+watcher logs the error and retries on the next successful pass; a missing
+folder does not stop it.
+
+`service status` shows the installed metrics path. A plain reinstall keeps it
+and prints a warning when the file cannot be written there. To stop the
+export, uninstall the service and install it without the option.
 
 The window ends at the last completed pass for this generation. It defaults
 to 14 days and accepts positive durations such as `12h` or `7d`. All series
@@ -87,14 +93,24 @@ are gauges. Even totals can decrease as requests leave the window.
   model observations. Review and model series require covered history.
   `amq_model_cost_per_accepted_usd` requires complete pricing. Current
   snapshots omit the separate usage rows needed to calculate it.
+- `amq_model_unattributed_tasks` (JSON `model_unattributed_tasks`) counts tasks
+  delivered in the window without a known model, for example before a seat was
+  relaunched or by a seat that left the roster. When it is above 0, the ratio,
+  mean and cost rows of all models are left out and the task counts stay. A
+  task with an unclear event order, for example a review before its first
+  recorded delivery, is in no model count or ratio.
 
 Missing measurements are omitted. The only labels are the generated project
 ID, optional AMQ session, seat, model, verdict and normalized window duration.
 Use public aliases for seats, sessions and models. Human request rows, paths,
 email addresses, UUIDs and identifiers outside the 64-character ASCII name
-policy are excluded. Message text and task identifiers never become labels.
-If seats, reviewing seats or models exceed 256 rows in one export, shorten
-`--since`. The exporter refuses oversized sets before replacing the file.
+policy are excluded. Model names may also contain `/` and `:`, as in
+`provider/model-a`, but not an absolute path, a URL or `..`. Message text and
+task identifiers never become labels.
+
+A dimension with more than 256 rows is left out and the rest is written. The
+dimensions are `seats`, `reviews` (reviewing seats) and `models`. The log and
+the JSON field `omitted` name the ones that were left out.
 
 ## Passkey setup
 
