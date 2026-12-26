@@ -276,6 +276,8 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 		document = board.NewOwnerAuditQuestion(document.Batch)
 		context, _ := json.Marshal(document.Context)
 		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--subject", document.Subject, "--labels", board.OwnerAuditLabel, "--body", document.QuestionText, "--thread", "publish", "--context", string(context), "--json"}
+	} else if scenario == "review_request" {
+		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "review_request", "--body", "Please review the login fix.", "--thread", "publish", "--json"}
 	} else {
 		decisionContext := `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`
 		if scenario == "permlearn" {
@@ -551,6 +553,43 @@ func (f *answerFixture) answers(t *testing.T) []thread.Entry {
 	return slices.DeleteFunc(entries, func(e thread.Entry) bool { return e.Kind != "answer" })
 }
 
+// The page's Acknowledge button writes the same passive status reply as the
+// card's acknowledgement command and keeps the question open, without
+// turning it into an answer.
+func TestOwnerAcknowledgeUsesExistingPassiveStatusReply(t *testing.T) {
+	t.Parallel()
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	w := f.serve(f.request(`{"action":"answer","item":"$ITEM","disposition":"acknowledge","text":"Acknowledged."}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("acknowledge status = %d, want %d: %s", w.Code, http.StatusOK, w.Body.String())
+	}
+	if got := len(f.answers(t)); got != 0 {
+		t.Fatalf("acknowledge delivered %d answers, want none", got)
+	}
+	raw := f.run("thread", "--root", f.rootDir, "--id", "publish", "--agents", "asker", "--include-body", "--json")
+	var entries []thread.Entry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		t.Fatal(err)
+	}
+	var acknowledgements []thread.Entry
+	for _, entry := range entries {
+		if entry.Kind == format.KindStatus && entry.From == thread.HumanHandle && slices.Equal(entry.Refs, []string{f.opener}) {
+			acknowledgements = append(acknowledgements, entry)
+		}
+	}
+	if len(acknowledgements) != 1 {
+		t.Fatalf("acknowledgements = %d, want 1: %s", len(acknowledgements), raw)
+	}
+	ack := acknowledgements[0]
+	if strings.TrimSpace(ack.Body) != "Acknowledged." || ack.Notify != format.NotifyPassive || len(ack.Labels) != 0 {
+		t.Fatalf("acknowledgement differs from the existing command: %+v", ack)
+	}
+	open := f.run("thread", "open", "--root", filepath.Join(f.store.BaseRoot, "owner"), "--max-age", "0", "--json")
+	if !bytes.Contains(open, []byte(f.opener)) {
+		t.Fatalf("acknowledgement settled the open question: %s", open)
+	}
+}
+
 func TestOwnerMessageRefusesAmbiguousPublicKey(t *testing.T) {
 	t.Parallel()
 	base := t.TempDir()
@@ -733,6 +772,25 @@ func TestOwnerAnswerAllowsOwnerActor(t *testing.T) {
 	}
 	if got := len(f.answers(t)); got != 1 {
 		t.Fatalf("owner actor delivered %d answers, want 1", got)
+	}
+}
+
+// A board.json the last release accepted may name the removed Work and New
+// team pages. It still loads with no warning, so a page answer goes out.
+func TestOwnerAnswerAcceptsBoardConfigFromTheLastRelease(t *testing.T) {
+	t.Parallel()
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	dir := filepath.Join(f.model.Dir, ".amq")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"pages":["newteam","inbox","flow","projects"],"landing_view":"flow"}`
+	if err := os.WriteFile(filepath.Join(dir, board.ConfigFile), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := f.serve(f.request(`{"action":"answer","item":"$ITEM","option":"Later"}`))
+	if w.Code != http.StatusOK || len(f.answers(t)) != 1 {
+		t.Fatalf("answer with a last-release board.json: HTTP %d: %s", w.Code, w.Body.String())
 	}
 }
 
@@ -1257,16 +1315,46 @@ func testOwnerAnswerRefusalsLeaveMailAlone(t *testing.T) {
 			text := strings.Repeat("é", (64<<10)/2+1)
 			w := f.serve(f.request(`{"action":"answer","item":"$ITEM","text":"` + text + `"}`))
 			var result board.AnswerResult
-			want := fmt.Sprintf("the answer is %d bytes; the limit is 64 KiB (65536 bytes)", len(text))
+			// The page shows the reason, so it is plain words with no byte count.
+			want := "the answer is over the length limit"
 			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 400 || result.Reason != want {
 				t.Fatalf("overlong answer: HTTP %d, reason %q, want %q", w.Code, result.Reason, want)
 			}
 			page := httptest.NewRecorder()
 			f.handler.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "http://"+actionHost+"/read/", nil))
-			if !strings.Contains(page.Body.String(), "Free text is limited to 64 KiB (65536 bytes).") {
-				t.Fatal("the answer form does not show the server's byte limit")
+			if strings.Contains(page.Body.String(), "65536") || strings.Contains(page.Body.String(), "KiB") {
+				t.Fatal("the answer form shows a byte count")
 			}
 		})
+		// A question or review answered after the snapshot names the closed
+		// outcome, so the page does not tell the owner to answer it again in a
+		// terminal.
+		for _, tc := range []struct {
+			name, scenario, option, reason string
+			replies                        func(*testing.T, *answerFixture) []thread.Entry
+		}{
+			{"already answered", "", "Later", "this question was already answered", func(t *testing.T, f *answerFixture) []thread.Entry { return f.answers(t) }},
+			{"review already answered", "review_request", "Approve", "this review was already answered", reviewReplies},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				g := newAnswerFixtureMode(t, exe, "", false, false, tc.scenario)
+				state, err := g.store.ReadContext(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				q := board.AnswerRequest{Action: "answer", Item: state.ProjectFresh(board.DefaultConfig(), time.Now(), "test", g.store.Freshness()).PublicMessageKey(g.key), Option: tc.option}
+				always := func(context.Context) bool { return true }
+				if first := submitAnswer(t.Context(), g.store, g.env, state, q, always); first.ID == "" {
+					t.Fatalf("first answer failed: %+v", first)
+				}
+				if again := submitAnswer(t.Context(), g.store, g.env, state, q, always); again.ID != "" || again.Outcome != "closed" || again.Reason != tc.reason {
+					t.Fatalf("second answer = %+v, want the closed outcome", again)
+				}
+				if got := len(tc.replies(t, g)); got != 1 {
+					t.Fatalf("two answers delivered %d replies, want 1", got)
+				}
+			})
+		}
 		t.Run("stale publication", func(t *testing.T) {
 			dir := filepath.Join(f.model.Dir, ".amq")
 			if err := os.MkdirAll(dir, 0700); err != nil {
@@ -1359,6 +1447,10 @@ func TestOwnerAnswerOneWayRefusesUnsignedRequests(t *testing.T) {
 	}
 	if response := f.serve(f.request(`{"action":"answer","item":"$ITEM","text":"Later"}`)); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "require a passkey") || len(f.answers(t)) != 0 {
 		t.Fatalf("free-text one-way answer: HTTP %d body=%q", response.Code, response.Body.String())
+	}
+	// Acknowledge does not bypass the free-text passkey gate.
+	if response := f.serve(f.request(`{"action":"answer","item":"$ITEM","disposition":"acknowledge","text":"Acknowledged."}`)); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "require a passkey") {
+		t.Fatalf("unsigned one-way acknowledgement: HTTP %d body=%q", response.Code, response.Body.String())
 	}
 }
 

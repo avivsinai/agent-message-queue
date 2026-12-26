@@ -2,521 +2,802 @@ package board
 
 import (
 	"os"
-	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
-func TestTeamOrgCanvasInputAndPublication(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Fatal("Node.js is required to exercise the chart canvas")
+// fakeDOMJS parses the server-rendered Teams section into a small DOM, so
+// the page scripts run against the real template markup. It supports the
+// selectors the scripts use: tag, class, attribute and descendant parts.
+const fakeDOMJS = `
+const VOID = new Set(["input", "br", "img", "meta", "link", "hr", "path", "source", "col", "area", "wbr"]);
+function decode(text) { return text.replace(/&#34;|&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"); }
+let documentRef = null;
+class El {
+  constructor(tag, attrs) { this.tag = tag; this.attrs = attrs; this.children = []; this.parentElement = null; this.style = {}; this.listeners = []; this.scrollTop = 0; this.scrollHeight = 0; this.clientHeight = 0; }
+  get id() { return this.attrs.id || ""; }
+  get className() { return this.attrs.class || ""; }
+  get hidden() { return this.attrs.hidden !== undefined; }
+  set hidden(on) { if (on) this.attrs.hidden = ""; else delete this.attrs.hidden; }
+  get classList() {
+    const el = this, list = () => el.className.split(/\s+/).filter(Boolean);
+    return {
+      contains(name) { return list().includes(name); },
+      add(name) { if (!list().includes(name)) el.attrs.class = list().concat(name).join(" "); },
+      remove(name) { el.attrs.class = list().filter(x => x !== name).join(" "); },
+      toggle(name, on) { if (on === undefined) on = !list().includes(name); if (on) this.add(name); else this.remove(name); return on; },
+    };
+  }
+  get dataset() {
+    const el = this, attr = key => "data-" + key.replace(/[A-Z]/g, c => "-" + c.toLowerCase());
+    return new Proxy({}, {
+      get(_, key) { return el.attrs[attr(key)]; },
+      set(_, key, value) { el.attrs[attr(key)] = String(value); return true; },
+    });
+  }
+  getAttribute(name) { return this.attrs[name] === undefined ? null : this.attrs[name]; }
+  setAttribute(name, value) { this.attrs[name] = String(value); }
+  removeAttribute(name) { delete this.attrs[name]; }
+  hasAttribute(name) { return this.attrs[name] !== undefined; }
+  append(node) { node.parentElement = this; this.children.push(node); }
+  get textContent() { return this.children.map(c => c.textContent).join(""); }
+  set textContent(value) { this.children = []; this.append(new Text(String(value))); }
+  get offsetParent() { return this.parentElement; }
+  get offsetLeft() { return this.classList.contains("org-node") ? 300 : 0; }
+  get offsetTop() { return this.classList.contains("org-node") ? 200 : 0; }
+  get offsetWidth() {
+    if (this.classList.contains("org-stage")) { const chart = this.querySelector(".org-chart"); return parseFloat(chart.style.width) || 0; }
+    return 200;
+  }
+  get offsetHeight() { return this.classList.contains("org-stage") ? 500 : 80; }
+  get clientWidth() { return this.size ? this.size[0] : 0; }
+  get clientHeight() { return this.size ? this.size[1] : this.clientHeightValue || 0; }
+  set clientHeight(v) { this.clientHeightValue = v; }
+  getBoundingClientRect() { return {left: 0, top: 0}; }
+  setPointerCapture() {}
+  focus() { documentRef.activeElement = this; }
+  addEventListener(type, fn, opts) { this.listeners.push({type, fn, capture: opts === true || !!(opts && opts.capture), passive: !!(opts && opts.passive)}); }
+  descendants() { const out = []; const walk = n => n.children.forEach(c => { if (c instanceof El) { out.push(c); walk(c); } }); walk(this); return out; }
+  querySelectorAll(selector) { return this.descendants().filter(el => matches(el, selector)); }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+  closest(selector) { for (let el = this; el instanceof El; el = el.parentElement) { if (matches(el, selector)) return el; } return null; }
+}
+class Text { constructor(text) { this.text = text; this.parentElement = null; } get textContent() { return this.text; } }
+function compound(el, part) {
+  const tag = /^[a-z0-9]+/.exec(part);
+  if (tag && el.tag !== tag[0]) return false;
+  for (const m of part.replace(/\[[^\]]*\]/g, "").matchAll(/\.([\w-]+)/g)) if (!el.classList.contains(m[1])) return false;
+  for (const m of part.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)) {
+    if (el.attrs[m[1]] === undefined) return false;
+    if (m[2] !== undefined && el.attrs[m[1]] !== m[2]) return false;
+  }
+  return true;
+}
+function matches(el, selector) {
+  return selector.split(",").some(one => {
+    const parts = one.trim().split(/\s+(?![^\[]*\])/);
+    if (!compound(el, parts[parts.length - 1])) return false;
+    let at = el.parentElement;
+    for (let i = parts.length - 2; i >= 0; i--) {
+      while (at instanceof El && !compound(at, parts[i])) at = at.parentElement;
+      if (!(at instanceof El)) return false;
+      at = at.parentElement;
+    }
+    return true;
+  });
+}
+function parse(html) {
+  const root = new El("#root", {}), stack = [root];
+  const re = /<!--[\s\S]*?-->|<\/([a-zA-Z0-9]+)\s*>|<([a-zA-Z0-9]+)((?:\s+[^\s=>\/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>|([^<]+)/g;
+  let m;
+  while ((m = re.exec(html))) {
+    if (m[1]) {
+      const tag = m[1].toLowerCase();
+      for (let i = stack.length - 1; i > 0; i--) if (stack[i].tag === tag) { stack.length = i; break; }
+    } else if (m[2]) {
+      const attrs = {};
+      for (const a of m[3].matchAll(/([^\s=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) attrs[a[1]] = decode(a[2] ?? a[3] ?? a[4] ?? "");
+      const el = new El(m[2].toLowerCase(), attrs);
+      stack[stack.length - 1].append(el);
+      if (!VOID.has(el.tag) && !m[4]) stack.push(el);
+    } else if (m[5]) {
+      stack[stack.length - 1].append(new Text(decode(m[5])));
+    }
+  }
+  return root.children.find(c => c instanceof El);
+}
+function event(type, props) {
+  return Object.assign({type, button: 0, pointerId: 1, clientX: 0, clientY: 0, deltaY: 0, deltaMode: 0, key: "", metaKey: false, ctrlKey: false, altKey: false,
+    defaultPrevented: false, stopped: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }}, props || {});
+}
+function dispatch(target, type, props) {
+  const e = event(type, props); e.target = target;
+  const path = []; for (let el = target; el instanceof El; el = el.parentElement) path.unshift(el);
+  for (const el of path) { for (const l of el.listeners) if (l.type === type && l.capture && !e.stopped) l.fn(e); if (e.stopped) return e; }
+  for (const el of path.slice().reverse()) { for (const l of el.listeners) if (l.type === type && !l.capture && !e.stopped) l.fn(e); if (e.stopped) return e; }
+  for (const l of documentRef.listeners) if (l.type === type && !e.stopped) l.fn(e);
+  return e;
+}
+`
+
+// teamOrgScriptPage renders the Teams view for the script tests and returns
+// its section and the embedded model JSON. The teams come from team records,
+// the roster, the seat states and an owner question through fillTeam, and the
+// chart from buildTeamOrg, as on a served page. Given messages join the
+// queue's messages before fillTeam reads the team conversations.
+func teamOrgScriptPage(t *testing.T, messages []Message, token string) (string, string) {
+	t.Helper()
+	root := t.TempDir()
+	writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
+	writeTeamRecordAt(t, root, "beta", "", "2026-12-01T09:00:00Z")
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	seat := func(session, handle, role string) RosterAgent {
+		return RosterAgent{RosterEntry: RosterEntry{Session: session, Handle: handle, Role: role}}
 	}
+	m := Model{
+		Dir: "/fixture/project", BaseRoot: root, GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(), labelKey: testLabelKey,
+		Roster: []RosterSession{
+			{Session: "base", Agents: []RosterAgent{seat("base", "hub", "coordinator")}},
+			{Session: "alpha", Agents: []RosterAgent{seat("alpha", "alpha-lead", "lead"), seat("alpha", "alpha-adviser", "consultant"), seat("alpha", "alpha-1", "coder"), seat("alpha", "alpha-2", "coder")}},
+			{Session: "beta", Agents: []RosterAgent{seat("beta", "beta-lead", "lead")}},
+		},
+		Stations: []Station{
+			{Session: "base", Handle: "hub", State: StationWorking},
+			{Session: "alpha", Handle: "alpha-lead", State: StationQuiet},
+			{Session: "alpha", Handle: "alpha-adviser", State: StationOff},
+			{Session: "alpha", Handle: "alpha-1", State: StationWorking},
+			{Session: "alpha", Handle: "alpha-2", State: StationWorking},
+			{Session: "beta", Handle: "beta-lead", State: StationOff},
+		},
+		Asks: []Ask{{Key: "q1", Kind: "question", Human: true, Subject: "Pick a path", From: Participant{Session: "alpha", Handle: "alpha-2"}, Opened: now}},
+	}
+	m.Inbox.Items = []OwnerItem{{ID: "q1", Kind: "question", Title: "Pick a path"}}
+	snapshot := Snapshot{BaseRoot: root, Messages: map[string]Message{
+		"q1": {Key: "q1", ID: "q1", Session: "alpha", From: "alpha-2", To: []string{"user"}, Kind: "question", Subject: "Pick a path", Created: now.Format(time.RFC3339)},
+	}}
+	for _, message := range messages {
+		snapshot.Messages[message.Key] = message
+	}
+	snapshot.fillTeam(&m)
+	org := m.TeamPage.Org
+	if org == nil {
+		t.Fatal("fixture built no team chart")
+	}
+	m.TeamPage.ListRows, m.TeamPage.ListFilters = buildTeamListRows(m, org, m.FlowCards())
+	var page strings.Builder
+	var err error
+	if token == "" {
+		err = WriteHTML(&page, m, "")
+	} else {
+		err = writeLiveHTML(&page, m, token, "")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := page.String()
+	start := strings.Index(html, `<section class="view view-team"`)
+	if start < 0 {
+		t.Fatal("Teams section is missing")
+	}
+	depth, end := 0, -1
+	for at := start; at < len(html) && end < 0; at++ {
+		switch {
+		case strings.HasPrefix(html[at:], "<section"):
+			depth++
+		case strings.HasPrefix(html[at:], "</section>"):
+			depth--
+			if depth == 0 {
+				end = at + len("</section>")
+			}
+		}
+	}
+	if end < 0 {
+		t.Fatal("Teams section does not close")
+	}
+	model := regexp.MustCompile(`(?s)<script type="application/json" id="model">(.*?)</script>`).FindStringSubmatch(html)
+	if len(model) != 2 {
+		t.Fatal("embedded model is missing")
+	}
+	return html[start:end], model[1]
+}
+
+func runTeamScript(t *testing.T, harness string, values map[string]string) {
+	t.Helper()
+	for key, value := range values {
+		harness = strings.ReplaceAll(harness, key, strconv.Quote(value))
+	}
+	runPageScript(t, fakeDOMJS+harness, "")
+}
+
+func TestTeamOrgScriptDrivesTheServerChart(t *testing.T) {
 	js, err := os.ReadFile("web/team_org.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	css, err := os.ReadFile("web/team_org.css")
+	section, model := teamOrgScriptPage(t, nil, "")
+	harness := `
+const vm = require("vm"), assert = require("assert");
+function load(html) {
+  const view = parse(html);
+  view.querySelector("[data-team-org-frame]").size = [800, 600];
+  return view;
+}
+function boot() {
+  const store = {};
+  const document = {listeners: [], activeElement: null, addEventListener(type, fn) { this.listeners.push({type, fn}); }};
+  documentRef = document;
+  // page.js shares this board's storage key as window.amqPage.storageKey.
+  const window = {amqPage: {storageKey: "amq-board-ui:" + JSON.parse(MODEL).dir}, listeners: [],
+    addEventListener(type, fn) { this.listeners.push({type, fn}); },
+    sessionStorage: {getItem(k) { return store[k] === undefined ? null : store[k]; }, setItem(k, v) { store[k] = String(v); }}};
+  // Each frame's size observer; resize() reports a new size to all of them.
+  const observers = [];
+  class ResizeObserver { constructor(fn) { this.fn = fn; } observe() { observers.push(this); } }
+  const context = {document, window, ResizeObserver, WeakSet, Math, JSON, Number, Array, String};
+  vm.createContext(context);
+  vm.runInContext(SCRIPT, context);
+  return {render: window.amqRenderTeamOrg, store, document, window, resize() { observers.forEach(o => o.fn([])); }};
+}
+let app = boot();
+let view = load(HTML);
+const frame = () => view.querySelector("[data-team-org-frame]");
+const stage = () => view.querySelector("[data-team-org-stage]");
+const level = () => view.querySelector("[data-team-org-percent]").textContent;
+const transform = () => stage().style.transform;
+const node = key => view.querySelector('[data-team-org-frame] [data-org-open="' + key + '"]');
+const panel = key => view.querySelector('[data-org-detail="' + key + '"]');
+const openPanels = () => view.querySelectorAll("[data-org-detail]").filter(p => !p.hidden).map(p => p.getAttribute("data-org-detail"));
+const modeKey = "amq-board-ui:" + JSON.parse(MODEL).dir + ":team-chart";
+const at = (x, y, k) => "translate(" + x + "px, " + y + "px) scale(" + k + ")";
+// The stage is 768 x 500 px in this DOM; a view keeps the chart inside the
+// frame with a 24 px margin, or, when it is larger, its edges 24 px inside.
+const yLow = k => 600 - 500 * k - 24;
+
+// The server width reaches the layer, and the first render fits the chart.
+app.render(view);
+assert.strictEqual(view.querySelector(".org-chart").style.width, "768px", "two teams with consultants are 2 x 380 + 8 px wide");
+assert.deepStrictEqual(view.querySelectorAll(".org-col").map(c => c.style.flexBasis), ["380px", "380px"], "columns lost the shared width");
+const fitK = (800 - 48) / 768;
+assert.strictEqual(transform(), "translate(24px, 24px) scale(" + fitK + ")", "the first render did not fit the chart");
+assert.strictEqual(level(), "98%");
+
+// Buttons zoom around the frame centre and stop at 50% and 200%. A chart
+// taller than the frame keeps its bottom edge 24 px inside it.
+dispatch(view.querySelector('[data-team-org-zoom="in"]'), "click");
+const zoomK = fitK * 1.25;
+assert.strictEqual(transform(), at(-70, yLow(zoomK), zoomK), "zoom in did not keep the centre within the chart's bounds");
+assert.strictEqual(level(), "122%");
+for (let i = 0; i < 9; i++) dispatch(view.querySelector('[data-team-org-zoom="in"]'), "click");
+assert.strictEqual(level(), "200%", "zoom went past 200%");
+for (let i = 0; i < 20; i++) dispatch(view.querySelector('[data-team-org-zoom="out"]'), "click");
+assert.strictEqual(level(), "50%", "zoom went below 50%");
+dispatch(view.querySelector("[data-team-org-fit]"), "click");
+assert.strictEqual(level(), "98%", "Fit did not fit");
+
+// Keys on the focused frame: arrows pan 60 px, + zooms, 0 fits; a modifier key stays with the browser.
+// A chart that fills the frame's width cannot be panned off its 24 px margin.
+dispatch(frame(), "keydown", {key: "ArrowLeft"});
+assert.strictEqual(transform(), at(24, 24, fitK), "a pan moved a chart that fits past its margin");
+let e = dispatch(frame(), "keydown", {key: "+", ctrlKey: true});
+assert.ok(!e.defaultPrevented, "Control + took the browser zoom key");
+assert.strictEqual(level(), "98%");
+e = dispatch(frame(), "keydown", {key: "+"});
+assert.ok(e.defaultPrevented);
+assert.strictEqual(level(), "122%", "+ did not zoom in");
+dispatch(frame(), "keydown", {key: "ArrowLeft"});
+assert.strictEqual(transform(), at(-10, yLow(zoomK), zoomK), "ArrowLeft did not pan right by 60 px");
+dispatch(frame(), "keydown", {key: "ArrowLeft"});
+assert.strictEqual(transform(), at(24, yLow(zoomK), zoomK), "a pan took the chart's left edge past the 24 px margin");
+dispatch(frame(), "keydown", {key: "0"});
+assert.strictEqual(transform(), at(24, 24, fitK), "0 did not fit");
+
+// A fitted chart refits when its frame narrows to a phone width; a chart
+// the reader moved keeps its view through a resize. Fit may show the whole
+// chart down to 50%.
+frame().size = [390, 600];
+app.resize();
+assert.strictEqual(transform(), at(3, 24, 0.5), "a narrower window did not refit the fitted chart");
+dispatch(frame(), "keydown", {key: "+"});
+dispatch(frame(), "keydown", {key: "ArrowLeft"});
+const moved = transform();
+frame().size = [800, 600];
+app.resize();
+assert.strictEqual(transform(), moved, "a resize undid the reader's pan");
+dispatch(frame(), "keydown", {key: "0"});
+assert.strictEqual(transform(), at(24, 24, fitK), "0 did not fit");
+
+// A plain wheel scrolls the page and leaves the chart alone. Control or
+// Command with the wheel, which is also how Chrome sends a trackpad pinch,
+// zooms around the pointer.
+e = dispatch(frame(), "wheel", {deltaY: -20, clientX: 24, clientY: 24});
+assert.ok(!e.defaultPrevented, "a plain wheel did not scroll the page");
+assert.strictEqual(transform(), at(24, 24, fitK), "a plain wheel zoomed the chart");
+e = dispatch(frame(), "wheel", {deltaY: -20, clientX: 24, clientY: 24, ctrlKey: true});
+assert.ok(e.defaultPrevented, "Control with the wheel also scrolled the page");
+assert.strictEqual(transform(), at(24, 24, fitK * Math.exp(0.2)), "Control with the wheel did not zoom around the pointer");
+dispatch(frame(), "keydown", {key: "0"});
+e = dispatch(frame(), "wheel", {deltaY: -20, clientX: 24, clientY: 24, metaKey: true});
+assert.strictEqual(transform(), at(24, 24, fitK * Math.exp(0.2)), "Command with the wheel did not zoom");
+dispatch(frame(), "keydown", {key: "0"});
+
+// Safari sends a trackpad pinch as gesture events: the scale counts from the gesture's start.
+e = dispatch(frame(), "gesturestart", {scale: 1, clientX: 24, clientY: 24});
+assert.ok(e.defaultPrevented, "a Safari pinch also zoomed the whole page");
+dispatch(frame(), "gesturechange", {scale: 1.2, clientX: 24, clientY: 24});
+e = dispatch(frame(), "gesturechange", {scale: 1.5, clientX: 24, clientY: 24});
+assert.ok(e.defaultPrevented);
+assert.strictEqual(transform(), at(24, 24, fitK * 1.5), "a Safari pinch did not zoom by its scale around the fingers");
+assert.ok(dispatch(frame(), "gestureend", {scale: 1.5}).defaultPrevented);
+dispatch(frame(), "keydown", {key: "0"});
+
+// A drag pans only after 4 px, and its closing click does not open a node.
+const coder = node("alpha/alpha-2");
+dispatch(coder, "pointerdown", {clientX: 100, clientY: 100});
+dispatch(coder, "pointermove", {clientX: 102, clientY: 101});
+assert.strictEqual(transform(), at(24, 24, fitK), "a 3 px move panned");
+dispatch(coder, "pointermove", {clientX: 150, clientY: 130});
+assert.ok(frame().classList.contains("dragging"));
+assert.strictEqual(transform(), at(24, 54, fitK), "the drag did not pan with the pointer");
+dispatch(coder, "pointerup", {clientX: 150, clientY: 130});
+assert.ok(!frame().classList.contains("dragging"));
+dispatch(coder, "click");
+assert.deepStrictEqual(openPanels(), [], "the click that ended a drag opened a node");
+dispatch(frame(), "keydown", {key: "0"});
+
+// A press released outside the frame, before the drag starts, ends it: a
+// later pointer move with no button down does not pan the chart.
+dispatch(coder, "pointerdown", {clientX: 100, clientY: 100});
+app.window.listeners.filter(l => l.type === "pointerup").forEach(l => l.fn(event("pointerup", {pointerId: 1, clientX: 900, clientY: 100})));
+dispatch(frame(), "pointermove", {clientX: 100, clientY: 160});
+assert.strictEqual(transform(), at(24, 24, fitK), "a press released outside the frame kept dragging the chart");
+// A drag whose pointer capture is lost ends too, and lets the next click through.
+dispatch(coder, "pointerdown", {clientX: 100, clientY: 100});
+dispatch(coder, "pointermove", {clientX: 100, clientY: 130});
+assert.ok(frame().classList.contains("dragging"));
+dispatch(frame(), "lostpointercapture", {pointerId: 1});
+assert.ok(!frame().classList.contains("dragging"), "a lost pointer capture left the chart dragging");
+const afterDrag = transform();
+dispatch(frame(), "pointermove", {clientX: 100, clientY: 160});
+assert.strictEqual(transform(), afterDrag, "a lost pointer capture kept dragging the chart");
+dispatch(coder, "click");
+assert.deepStrictEqual(openPanels(), ["alpha/alpha-2"], "the click after a lost capture was swallowed");
+dispatch(coder, "click");
+dispatch(frame(), "keydown", {key: "0"});
+
+// Focus on a seat at a small zoom brings the chart back to 75%, so the seat can be read.
+for (let i = 0; i < 5; i++) dispatch(view.querySelector('[data-team-org-zoom="out"]'), "click");
+assert.strictEqual(level(), "50%");
+dispatch(coder, "focusin");
+assert.strictEqual(level(), "75%", "focus on a seat did not zoom back to 75%");
+dispatch(frame(), "keydown", {key: "0"});
+
+// A click opens that seat's details beside the chart and moves focus to Close.
+dispatch(coder, "pointerdown", {clientX: 10, clientY: 10});
+dispatch(coder, "pointerup", {clientX: 10, clientY: 10});
+dispatch(coder, "click");
+assert.deepStrictEqual(openPanels(), ["alpha/alpha-2"]);
+assert.ok(view.querySelector("[data-team-org-body]").classList.contains("with-detail"));
+assert.strictEqual(coder.getAttribute("aria-expanded"), "true");
+assert.ok(coder.classList.contains("picked"));
+assert.strictEqual(app.document.activeElement, panel("alpha/alpha-2").querySelector("[data-org-close]"), "focus did not move to Close");
+assert.ok(panel("alpha/alpha-2").textContent.includes("Pick a path"), "the details lost the waiting question");
+dispatch(node("beta/beta-lead"), "click");
+assert.deepStrictEqual(openPanels(), ["beta/beta-lead"], "a second node left two panels open");
+assert.strictEqual(coder.getAttribute("aria-expanded"), "false");
+dispatch(node("beta/beta-lead"), "click");
+assert.deepStrictEqual(openPanels(), [], "a second click on the open node did not close it");
+assert.ok(!view.querySelector("[data-team-org-body]").classList.contains("with-detail"));
+
+// The waits pill opens the first seat that waits; Close returns focus to its node.
+dispatch(view.querySelector(".waits-pill"), "click");
+assert.deepStrictEqual(openPanels(), ["alpha/alpha-2"], "the waits pill did not open the waiting seat");
+dispatch(panel("alpha/alpha-2").querySelector("[data-org-close]"), "click");
+assert.deepStrictEqual(openPanels(), []);
+assert.strictEqual(app.document.activeElement, coder, "Close did not return focus to the node");
+
+// Escape closes the details and gives focus back to the seat that opened them.
+dispatch(coder, "click");
+e = dispatch(panel("alpha/alpha-2").querySelector("[data-org-close]"), "keydown", {key: "Escape"});
+assert.ok(e.defaultPrevented);
+assert.deepStrictEqual(openPanels(), [], "Escape did not close the details");
+assert.strictEqual(app.document.activeElement, coder, "Escape did not return focus to the seat");
+// A message box with typed words keeps the details open on Escape; an empty one does not.
+dispatch(coder, "click");
+const draft = new El("textarea", {"data-owner-send-text": ""});
+draft.value = "Please rebase first";
+panel("alpha/alpha-2").append(draft);
+dispatch(draft, "keydown", {key: "Escape"});
+assert.deepStrictEqual(openPanels(), ["alpha/alpha-2"], "Escape dropped a typed message");
+draft.value = "  ";
+dispatch(draft, "keydown", {key: "Escape"});
+assert.deepStrictEqual(openPanels(), [], "Escape in an empty message box did not close the details");
+
+// A live update replaces the section: the view, the open details and one set of listeners stay.
+dispatch(coder, "click");
+dispatch(frame(), "keydown", {key: "+"});
+const before = transform();
+view = load(HTML);
+app.render(view);
+app.render(view);
+assert.strictEqual(transform(), before, "a live update reset the chart view");
+assert.deepStrictEqual(openPanels(), ["alpha/alpha-2"], "a live update closed the details");
+assert.strictEqual(node("alpha/alpha-2").getAttribute("aria-expanded"), "true");
+for (const type of ["wheel", "keydown", "pointerdown", "click", "gesturechange", "lostpointercapture"]) {
+  assert.strictEqual(frame().listeners.filter(l => l.type === type).length, 1, "a repeated render bound " + type + " twice");
+}
+// The focused seat is the view's anchor: when an update moves it in the
+// chart, say a team before it was added, the view follows it, so it stays
+// at the same place on the screen.
+app.document.activeElement = node("alpha/alpha-2");
+dispatch(frame(), "keydown", {key: "ArrowUp"});
+const anchored = transform();
+view = load(HTML);
+// The seat's centre was 300 + 100 px from the chart's left; now it is 350 + 100 px.
+Object.defineProperty(node("alpha/alpha-2"), "offsetLeft", {value: 350});
+app.render(view);
+assert.strictEqual(transform(), anchored.replace("translate(-70px", "translate(" + ((-70 + 400 * zoomK) - 450 * zoomK) + "px"), "a live update did not keep the anchor seat in place");
+dispatch(frame(), "keydown", {key: "0"});
+app.document.activeElement = null;
+// A window resize can move the seats in the chart: the resize measures the
+// seat centres again and takes the anchor from them, so a later live update
+// leaves the view where it is, with no pan or zoom in between.
+view = load(HTML);
+app.render(view);
+app.document.activeElement = node("alpha/alpha-2");
+dispatch(frame(), "keydown", {key: "+"});
+Object.defineProperty(node("alpha/alpha-2"), "offsetLeft", {value: 350});
+app.resize();
+const resized = transform();
+view = load(HTML);
+Object.defineProperty(node("alpha/alpha-2"), "offsetLeft", {value: 350});
+app.render(view);
+assert.strictEqual(transform(), resized, "a resize kept the seat centres from before the window changed size");
+dispatch(frame(), "keydown", {key: "0"});
+app.document.activeElement = null;
+
+// List swaps the frame for the table and keeps its mode and filter across updates; Show the chart returns.
+dispatch(view.querySelector('.tool-btn[data-team-org-mode="list"]'), "click");
+assert.ok(frame().hidden && !view.querySelector("[data-team-list]").hidden, "List did not swap the chart for the table");
+assert.strictEqual(view.querySelector('.tool-btn[data-team-org-mode="list"]').getAttribute("aria-pressed"), "true");
+assert.strictEqual(app.store[modeKey], "list", "List mode was not saved");
+const shown = () => view.querySelectorAll("[data-team-list-row]").filter(r => !r.hidden).map(r => r.querySelector("[data-org-open]").textContent);
+assert.deepStrictEqual(shown(), ["hub", "alpha-lead", "alpha-adviser", "alpha-1", "alpha-2", "beta-lead"]);
+dispatch(view.querySelector('.chip[data-team-list-filter="you"]'), "click");
+assert.deepStrictEqual(shown(), ["alpha-2"], "Waiting on you shows other seats");
+assert.strictEqual(view.querySelector('.chip[data-team-list-filter="you"]').getAttribute("aria-pressed"), "true");
+dispatch(view.querySelector('[data-team-list] [data-org-open="alpha/alpha-2"]'), "click");
+assert.deepStrictEqual(openPanels(), [], "the list row did not toggle the open details");
+view = load(HTML);
+app.render(view);
+assert.ok(frame().hidden, "a live update left List mode");
+assert.deepStrictEqual(shown(), ["alpha-2"], "a live update dropped the list filter");
+dispatch(view.querySelector('[data-team-list] [data-team-org-mode="canvas"]'), "click");
+assert.ok(!frame().hidden && view.querySelector("[data-team-list]").hidden, "Show the chart did not return");
+assert.strictEqual(app.document.activeElement, view.querySelector('.tool-btn[data-team-org-mode="list"]'), "focus did not return to List");
+
+// A saved mode comes back on load; a hidden chart is fitted only once it shows.
+app = boot();
+app.store[modeKey] = "list";
+view = load(HTML);
+app.render(view);
+assert.ok(frame().hidden, "the saved List mode did not come back");
+app.store[modeKey] = "canvas";
+app = boot();
+app.store[modeKey] = "canvas";
+view = load(HTML);
+view.querySelector("[data-team-org-page]").hidden = true;
+app.render(view);
+assert.strictEqual(transform(), undefined, "a hidden chart was fitted at size zero");
+view.querySelector("[data-team-org-page]").hidden = false;
+app.render(view);
+assert.strictEqual(level(), "98%", "the chart was not fitted once it showed");
+
+// On a phone the first view fits the chart's width but stays readable at 75%.
+app = boot();
+app.store[modeKey] = "canvas";
+view = parse(HTML);
+view.querySelector("[data-team-org-frame]").size = [390, 600];
+app.render(view);
+assert.strictEqual(transform(), at((390 - 768 * 0.75) / 2, 24, 0.75), "the first view went below 75% on a narrow frame");
+`
+	runTeamScript(t, harness, map[string]string{"SCRIPT": string(js), "HTML": section, "MODEL": model})
+}
+
+// On a screen 600 px wide or less the Teams page opens the List, since the
+// chart does not fit; a wider screen opens the chart. The toggle still
+// switches, and a saved choice wins over the screen width.
+func TestTeamOrgScriptOpensTheListOnANarrowScreen(t *testing.T) {
+	js, err := os.ReadFile("web/team_org.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, rule := range []string{".team-org.is-canvas .team-org-leads { grid-column: 1; }", ".team-org.is-canvas .team-org-consultants { grid-column: 2; }", "grid-template-columns: 1fr; gap: 10px;", "@media screen and (min-width: 601px)", "height: clamp(420px,65vh,760px)", "overflow: clip", "touch-action: none", "background: var(--surface)", "@media screen and (max-width: 600px)", "@media print", "transform: none !important"} {
-		if !strings.Contains(string(css), rule) {
-			t.Fatalf("chart canvas CSS lacks %q", rule)
+	section, model := teamOrgScriptPage(t, nil, "")
+	harness := `
+const vm = require("vm"), assert = require("assert");
+function boot(width) {
+  const store = {};
+  const document = {listeners: [], activeElement: null, addEventListener(type, fn) { this.listeners.push({type, fn}); }};
+  documentRef = document;
+  const window = {innerWidth: width, amqPage: {storageKey: "amq-board-ui:" + JSON.parse(MODEL).dir}, listeners: [],
+    addEventListener(type, fn) { this.listeners.push({type, fn}); },
+    sessionStorage: {getItem(k) { return store[k] === undefined ? null : store[k]; }, setItem(k, v) { store[k] = String(v); }}};
+  class ResizeObserver { observe() {} }
+  const context = {document, window, ResizeObserver, WeakSet, Math, JSON, Number, Array, String};
+  vm.createContext(context);
+  vm.runInContext(SCRIPT, context);
+  return {render: window.amqRenderTeamOrg, store};
+}
+function open(width, saved) {
+  const app = boot(width);
+  if (saved) app.store["amq-board-ui:" + JSON.parse(MODEL).dir + ":team-chart"] = saved;
+  const view = parse(HTML);
+  view.querySelector("[data-team-org-frame]").size = [width, 600];
+  app.render(view);
+  return view;
+}
+const listShown = view => view.querySelector("[data-team-org-frame]").hidden && !view.querySelector("[data-team-list]").hidden;
+
+let view = open(390);
+assert.ok(listShown(view), "a 390 px screen opened the chart");
+assert.strictEqual(view.querySelector('.tool-btn[data-team-org-mode="list"]').getAttribute("aria-pressed"), "true");
+dispatch(view.querySelector('[data-team-list] [data-team-org-mode="canvas"]'), "click");
+assert.ok(!view.querySelector("[data-team-org-frame]").hidden && view.querySelector("[data-team-list]").hidden, "Show the chart did not open the chart on a narrow screen");
+dispatch(view.querySelector('.tool-btn[data-team-org-mode="list"]'), "click");
+assert.ok(listShown(view), "List did not come back");
+
+assert.ok(listShown(open(600)), "a 600 px screen opened the chart");
+assert.ok(!listShown(open(601)), "a 601 px screen opened the List");
+assert.ok(!listShown(open(1440)), "a wide screen opened the List");
+assert.ok(!listShown(open(390, "canvas")), "the saved chart choice lost to the screen width");
+assert.ok(listShown(open(1440, "list")), "the saved List choice lost to the screen width");
+`
+	runTeamScript(t, harness, map[string]string{"SCRIPT": string(js), "HTML": section, "MODEL": model})
+}
+
+// Review finding: when the waits pill opened the details of a seat on no
+// team, Escape closed them and the keyboard focus was lost, since the chart
+// has no node for that seat. Focus now goes back to the pill.
+func TestTeamOrgScriptReturnsFocusToThePillForASeatOnNoTeam(t *testing.T) {
+	js, err := os.ReadFile("web/team_org.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	section := teamsHTML(t, noTeamAsksModel(t, time.Minute, nil))
+	harness := `
+const vm = require("vm"), assert = require("assert");
+const document = {listeners: [], activeElement: null, addEventListener(type, fn) { this.listeners.push({type, fn}); }};
+documentRef = document;
+const window = {amqPage: {storageKey: "amq-board-ui:fixture"}, listeners: [], addEventListener(type, fn) { this.listeners.push({type, fn}); },
+  sessionStorage: {getItem() { return null; }, setItem() {}}};
+class ResizeObserver { observe() {} }
+vm.runInContext(SCRIPT, vm.createContext({document, window, ResizeObserver, WeakSet, Math, JSON, Number, Array, String}));
+const view = parse(HTML);
+view.querySelector("[data-team-org-frame]").size = [1200, 600];
+window.amqRenderTeamOrg(view);
+const pill = view.querySelector(".waits-pill"), key = pill.getAttribute("data-org-open");
+const panel = view.querySelector('[data-org-detail="' + key + '"]');
+assert.ok(panel && !view.querySelector('[data-team-org-frame] [data-org-open="' + key + '"]'), "fixture: the pill must open a seat that has no node in the chart");
+for (const close of [
+  () => dispatch(panel.querySelector("[data-org-close]"), "keydown", {key: "Escape"}),
+  () => dispatch(panel.querySelector("[data-org-close]"), "click"),
+]) {
+  dispatch(pill, "click");
+  assert.ok(!panel.hidden, "the pill did not open the details");
+  document.activeElement = null;
+  close();
+  assert.ok(panel.hidden, "the details did not close");
+  assert.strictEqual(document.activeElement, pill, "focus did not go back to the waits pill");
+}
+`
+	runTeamScript(t, harness, map[string]string{"SCRIPT": string(js), "HTML": section})
+}
+
+func TestTeamScriptRoutesTeamsAndKeepsReadingState(t *testing.T) {
+	js, err := os.ReadFile("web/team.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A long coder update to its lead: the alpha lead is recorded, so its
+	// coders get the Change control on the live page.
+	long := Message{Key: "long-1", ID: "long-1", Session: "alpha", From: "alpha-1", To: []string{"alpha-lead"}, Thread: teamDirectThread("alpha-lead", "alpha-1"),
+		Kind: "status", Subject: "Coding update", Body: strings.Repeat("coding update\n", 12), Created: "2026-12-03T11:01:00Z"}
+	section, _ := teamOrgScriptPage(t, []Message{long}, "fixture-write-authority")
+	harness := `
+const vm = require("vm"), assert = require("assert");
+// Sidebar links lie outside the Teams view: page.js marks them, the team script never does.
+const links = ["#teams", "#team%2falpha", "#team/beta"].map(href => new El("a", {href, "data-view-link": "teams"}));
+links[0].setAttribute("aria-current", "page");
+let view = parse(HTML), renders = [];
+const document = {readyState: "complete", listeners: [], activeElement: null, addEventListener(type, fn) { this.listeners.push({type, fn}); },
+  getElementById(id) { return view.querySelectorAll("[id]").find(el => el.id === id) || null; },
+  querySelector(s) { return s === 'section[data-view="teams"]' ? view : null; },
+  querySelectorAll(s) { return s === '[data-view-link="teams"]' ? links : []; }};
+documentRef = document;
+const window = {location: {hash: "#teams"}, amqRenderTeamOrg(v) { renders.push(v); }};
+vm.createContext({document, window});
+vm.runInContext(SCRIPT, vm.createContext({document, window}));
+const restore = () => window.amqRestoreTeamChat(view);
+const article = name => document.getElementById("team/" + name);
+const page = () => view.querySelector("[data-team-org-page]");
+const missing = () => view.querySelector("[data-team-missing]");
+const current = () => links.filter(l => l.getAttribute("aria-current") === "page").map(l => l.getAttribute("href"));
+
+// #teams shows the chart page only.
+assert.ok(!page().hidden && article("alpha").hidden && article("beta").hidden && missing().hidden, "#teams did not show only the chart");
+assert.deepStrictEqual(current(), ["#teams"]);
+assert.strictEqual(renders.at(-1), view, "the chart was not rendered for the view");
+
+// A team address shows that team only, literal or encoded.
+window.location.hash = "#team/beta"; restore();
+assert.ok(page().hidden && article("alpha").hidden && !article("beta").hidden && missing().hidden, "#team/beta did not show only beta");
+assert.deepStrictEqual(current(), ["#teams"], "the team script changed a sidebar link");
+window.location.hash = "#team%2falpha"; restore();
+assert.ok(!article("alpha").hidden && article("beta").hidden, "the encoded address did not select alpha");
+view.hidden = true; restore();
+assert.deepStrictEqual(current(), ["#teams"], "the team script changed a sidebar link");
+view.hidden = false;
+
+// An unknown or invalid name says so under its own heading.
+window.location.hash = "#team/missing"; restore();
+assert.ok(page().hidden && article("alpha").hidden && !missing().hidden);
+assert.strictEqual(missing().querySelector("h1").textContent, "missing");
+// A closed team leaves the sidebar and the chart, so the words say why the name is not found.
+assert.strictEqual(missing().querySelector("[data-team-empty]").textContent, "No open team has this name. A closed team leaves the sidebar and the team chart.");
+window.location.hash = "#team/Bad!"; restore();
+assert.strictEqual(missing().querySelector("h1").textContent, "Team");
+assert.strictEqual(missing().querySelector("[data-team-empty]").textContent, "This is not a team name.");
+
+// The chat opens at its newest message, and a reader above the end stays there after an update.
+window.location.hash = "#team/alpha";
+let pane = view.querySelector('[data-team-chat="team/alpha"]');
+Object.assign(pane, {scrollHeight: 1000, clientHeight: 100});
+restore();
+assert.strictEqual(pane.scrollTop, 1000, "the chat did not open at its newest message");
+pane.scrollTop = 300;
+pane.listeners.find(l => l.type === "scroll").fn();
+
+// Show all and Change open in place and stay open after a live update.
+const more = () => view.querySelector("[data-team-more]");
+const text = () => document.getElementById(more().getAttribute("aria-controls"));
+assert.ok(text().classList.contains("clamped"));
+dispatch(more(), "click");
+assert.ok(!text().classList.contains("clamped") && more().getAttribute("aria-expanded") === "true" && more().textContent === "Show less", "Show all did not open the message");
+const change = () => view.querySelector("[data-team-change]");
+const changePanel = () => document.getElementById(change().getAttribute("aria-controls"));
+assert.ok(changePanel().hidden, "Change controls start open");
+dispatch(change(), "click");
+assert.ok(!changePanel().hidden && change().getAttribute("aria-expanded") === "true", "Change did not open the seat controls");
+assert.ok(changePanel().querySelector("[data-model-change-open]"), "Change does not hold the model change control");
+
+view = parse(HTML);
+pane = view.querySelector('[data-team-chat="team/alpha"]');
+Object.assign(pane, {scrollHeight: 1200, clientHeight: 100});
+restore();
+assert.strictEqual(pane.scrollTop, 300, "an update moved a reader who was above the end");
+assert.ok(!text().classList.contains("clamped") && more().textContent === "Show less", "an update closed Show all");
+assert.ok(!changePanel().hidden && change().getAttribute("aria-expanded") === "true", "an update closed Change");
+dispatch(more(), "click");
+assert.ok(text().classList.contains("clamped") && more().textContent === "Show all", "Show less did not clamp the message");
+`
+	runTeamScript(t, harness, map[string]string{"SCRIPT": string(js), "HTML": section})
+}
+
+// Review finding: in List view the legend under the list still said "Drag
+// to move the chart" and showed the path to who waits for you, though the
+// List shows no chart. List mode hides the chart frame (the script test
+// above checks that), and the rule below hides those lines with it.
+func TestTeamListHidesTheChartLegendLines(t *testing.T) {
+	section, _ := teamOrgScriptPage(t, nil, "")
+	main := sourceBlock(t, section, `<div class="org-main">`, `<aside`)
+	frame, legend := strings.Index(main, `<div class="org-frame"`), strings.Index(main, `<div class="org-legend"`)
+	if frame < 0 || legend < frame {
+		t.Fatalf("the legend does not follow the chart frame: frame at %d, legend at %d", frame, legend)
+	}
+	for _, line := range []string{
+		`<span class="legend-item legend-chart"><span class="legend-path" aria-hidden="true"></span>path to who waits for you</span>`,
+		`<span class="legend-item legend-chart"><span class="legend-edge" aria-hidden="true"></span>consultant: works beside its team lead</span>`,
+		`<span class="org-hint" id="org-hint">Drag to move the chart.`,
+	} {
+		if !strings.Contains(main[legend:], line) {
+			t.Errorf("the legend lacks the chart line %q", line)
+		}
+	}
+	for _, selector := range []string{".org-frame[hidden] ~ .org-legend .legend-chart", ".org-frame[hidden] ~ .org-legend .org-hint"} {
+		if got := cssRuleDeclarations(assetText(t, "team_org.css"), selector); got["display"] != "none" {
+			t.Errorf("%s sets %v, want display none in List view", selector, got)
+		}
+	}
+}
+
+func TestTeamOrgCSSKeepsReferenceRulesAndReadableWaits(t *testing.T) {
+	for name, css := range map[string]string{"team_org.css": assetText(t, "team_org.css"), "team.css": assetText(t, "team.css")} {
+		// A cut-off @media block would swallow every later page rule.
+		if strings.Count(css, "{") != strings.Count(css, "}") {
+			t.Errorf("web/%s has unbalanced braces: %d open, %d close", name, strings.Count(css, "{"), strings.Count(css, "}"))
+		}
+	}
+	for _, rule := range []string{
+		".org-frame { position: relative; height: clamp(380px, calc(100vh - 260px), 880px); overflow: hidden; overflow: clip;",
+		"touch-action: none; user-select: none;",
+		".org-body.with-detail { grid-template-columns: minmax(0, 1fr) 340px; }",
+		"@media (max-width: 860px) {\n  .org-body.with-detail { grid-template-columns: minmax(0, 1fr); }",
+		"@media (prefers-reduced-motion: no-preference) {\n  .org-node .org-chip.s-waits, .lead-card .org-chip.s-waits { animation: org-ping 1.8s ease-out infinite; }\n  .org-stage.glide { transition: transform 180ms ease-out; }",
+		".org-chip.s-waits { background: var(--wait); color: #FFFFFF; }",
+		// The shared print rule hides every button, and every seat is one: print shows the seats and the whole stage.
+		"@media print {\n  .org-frame { height: auto; overflow: visible; border: 0; }\n  .org-stage { position: static; transform: none !important; }",
+		".org-stage .org-node, .org-stage .lead-card { display: flex !important; }",
+	} {
+		if !strings.Contains(assetText(t, "team_org.css"), rule) {
+			t.Errorf("web/team_org.css lacks the reference rule %q", rule)
+		}
+	}
+	// The waits pill and chip copy the reference white-on-wait colours; they stay readable (WCAG AA) if the wait token changes.
+	waitToken := regexp.MustCompile(`--wait:\s*(#[0-9A-Fa-f]{6})`).FindStringSubmatch(pageCSS)
+	if len(waitToken) != 2 || !strings.Contains(assetText(t, "team_org.css"), "background: var(--wait); color: #FFFFFF; font-size: 14px; font-weight: 600; }") {
+		t.Fatal("the white-on-wait pill or the wait token is missing")
+	}
+	if got := boardTestContrast(t, "#FFFFFF", waitToken[1]); got < 4.5 {
+		t.Fatalf("waits pill contrast = %.2f, want at least 4.5", got)
+	}
+	for _, script := range []string{"web/team_org.js", "web/team.js"} {
+		raw, err := os.ReadFile(script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, forbidden := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "setAttribute(\"style\"", "createElementNS", "matchMedia", "fetch(", "setInterval", "setTimeout"} {
+			if strings.Contains(string(raw), forbidden) {
+				t.Errorf("%s contains forbidden %q", script, forbidden)
+			}
 		}
 	}
 	template, err := os.ReadFile("web/views/team.html")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(template), "style=") || !strings.Contains(string(template), `id="team-org-canvas"`) {
-		t.Fatal("chart canvas mount lost its stable id or gained inline style")
+	if strings.Contains(string(template), "style=") {
+		t.Error("the Teams template gained an inline style, which the page CSP refuses")
 	}
-	if !strings.Contains(string(template), `<div class="team-org-controls" role="group" aria-label="Team chart controls">`) {
-		t.Fatal("chart controls lost their named group role")
+}
+
+func TestTeamOrgChartMarksThePathToEverySeatThatWaits(t *testing.T) {
+	org := &TeamOrgPage{Root: &TeamOrgNode{Handle: "hub", State: "working"}, Teams: []TeamOrgTeam{
+		{Session: "a", Name: "a", Leads: []TeamOrgNode{{Session: "a", Handle: "a-lead", State: "quiet"}}},
+		{Session: "b", Name: "b", Leads: []TeamOrgNode{{Session: "b", Handle: "b-lead", State: "off"}}},
+		{Session: "c", Name: "c", Leads: []TeamOrgNode{{Session: "c", Handle: "c-lead", State: "stalled"}}, Coders: []TeamOrgNode{
+			{Session: "c", Handle: "c-1", State: "working"}, {Session: "c", Handle: "c-2", State: "waits"}, {Session: "c", Handle: "c-3", State: "unknown"},
+		}},
+	}}
+	chart := buildTeamOrgChart(org)
+	if chart.Summary != "7 agents in 3 teams. 1 waits for you, 2 running, 1 idle, 1 needs a look, 1 off, 1 no signal." {
+		t.Fatalf("summary = %q", chart.Summary)
 	}
-	harness := `
-const vm = require("vm");
-function style() {
-  const values = {};
-  return {values, transform:"", willChange:"", width:"", height:"",
-    setProperty(name, value) { values[name] = String(value); },
-    removeProperty(name) { delete values[name]; if (name === "transform") this.transform = ""; if (name === "will-change") this.willChange = ""; }};
-}
-function classes(node) { return node.className.split(/\s+/).filter(Boolean); }
-class FakeElement {
-  constructor(tag) { this.tag = tag; this.className = ""; this.attrs = {}; this.children = []; this._text = ""; this.style = style(); this.listeners = {}; this.parentElement = null; this.offsetParent = null; this.id = ""; }
-  get classList() { const node = this; return {contains(name) { return classes(node).includes(name); }, add(name) { if (!classes(node).includes(name)) node.className += " " + name; }, remove(name) { node.className = classes(node).filter(x => x !== name).join(" "); }, toggle(name, on) { on ? this.add(name) : this.remove(name); }}; }
-  set textContent(value) { this._text = String(value); this.children = []; }
-  get textContent() { return this._text + this.children.map(text).join(""); }
-  setAttribute(name, value) { this.attrs[name] = String(value); if (name === "id") this.id = String(value); }
-  getAttribute(name) { return this.attrs[name]; }
-  hasAttribute(name) { return this.attrs[name] !== undefined; }
-  removeAttribute(name) { delete this.attrs[name]; }
-  append(...nodes) { nodes.forEach(node => { if (node.tag) { node.parentElement = this; node.offsetParent = this; } this.children.push(node); }); }
-  appendChild(node) { if (node.parentElement) node.parentElement.children = node.parentElement.children.filter(child => child !== node); node.parentElement = this; node.offsetParent = this; this.children.push(node); return node; }
-  insertBefore(node, before) { if (node.parentElement) node.parentElement.children = node.parentElement.children.filter(child => child !== node); node.parentElement = this; node.offsetParent = this; const index = before ? this.children.indexOf(before) : -1; if (index < 0) this.children.push(node); else this.children.splice(index, 0, node); return node; }
-  get nextSibling() { if (!this.parentElement) return null; const siblings = this.parentElement.children, index = siblings.indexOf(this); return siblings[index + 1] || null; }
-  contains(node) { for (let p = node; p; p = p.parentElement) if (p === this) return true; return false; }
-  matches(selector) {
-    if (selector.includes(",")) return selector.split(",").some(part => this.matches(part.trim()));
-    if (selector.startsWith(".")) return this.classList.contains(selector.slice(1));
-    const match = selector.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
-    if (match) return this.attrs[match[1]] !== undefined && (match[2] === undefined || this.attrs[match[1]] === match[2]);
-    return this.tag === selector;
-  }
-  closest(selector) { for (let node = this; node; node = node.parentElement) if (node.matches(selector)) return node; return null; }
-  querySelectorAll(selector) {
-    if (selector.includes(" > ")) {
-      const parts = selector.split(" > ");
-      let nodes = this.querySelectorAll(parts[0]);
-      for (let i = 1; i < parts.length; i++) nodes = nodes.flatMap(parent => parent.children.filter(child => child.tag && child.matches(parts[i])));
-      return nodes;
-    }
-    const result = [];
-    this.children.forEach(child => { if (!child.tag) return; if (child.matches(selector)) result.push(child); result.push(...child.querySelectorAll(selector)); });
-    return result;
-  }
-  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
-  addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); }
-  dispatchEvent(event) {
-    event.target ||= this;
-    for (let node = this; node && !event.stopped; node = node.parentElement) (node.listeners[event.type] || []).forEach(listener => listener(event));
-    return !event.defaultPrevented;
-  }
-  setPointerCapture(id) { this.captured = id; }
-  getBoundingClientRect() { return {left:0, top:0, width:this.clientWidth || 0, height:this.clientHeight || 0}; }
-  focus() { document.activeElement = this; this.dispatchEvent({type:"focusin", target:this}); }
-  get clientWidth() { if (hiddenView) return 0; if (this.attrs["data-team-org-frame"] !== undefined) { const width = this._clientWidth || (panelWidthProbe && current.workspace.classList.contains("is-panel-open") ? 600 : 1000); if (panelWidthProbe) frameWidths.push(width); return width; } return this.offsetWidth; }
-  set clientWidth(value) { this._clientWidth = value; }
-  get clientHeight() { if (hiddenView) return 0; return this.attrs["data-team-org-frame"] !== undefined ? 600 : this.offsetHeight; }
-  get offsetWidth() {
-    if (hiddenView) return 0;
-    if (this.classList.contains("team-org-root")) return 260;
-    const team = this.closest(".team-org-team");
-    if (this.classList.contains("team-org-team")) return Number((this.style.values["--team-width"] || "260px").slice(0, -2));
-    if (this.classList.contains("team-org-node")) {
-      if (!team) return 260;
-      const columns = Number(team.style.values["--columns"] || 1), width = Number(team.style.values["--team-width"].slice(0, -2));
-      return (width - (columns - 1) * 10) / columns;
-    }
-    return team ? Number(team.style.values["--team-width"].slice(0, -2)) : 260;
-  }
-  get offsetHeight() {
-    if (hiddenView) return 0;
-    if (this.classList.contains("team-org-node")) return 42 + Math.floor(this.textContent.length / 55) * 12;
-    if (this.classList.contains("team-org-role")) return 0;
-    if (this.classList.contains("team-org-name")) return 24;
-    if (this.classList.contains("read-error")) return 36;
-    const children = this.children.filter(child => child.tag);
-    if (!children.length) return this._text ? 24 : 0;
-    if (this.tag === "ul" && this.parentElement && (this.parentElement.classList.contains("team-org-coders") || this.parentElement.classList.contains("team-org-others"))) {
-      const columns = 1;
-      let height = 0;
-      for (let i = 0; i < children.length; i += columns) height += Math.max(...children.slice(i, i + columns).map(child => child.offsetHeight)) + 10;
-      return Math.max(0, height - 10);
-    }
-    return children.reduce((sum, child) => sum + child.offsetHeight, 0) + Math.max(0, children.length - 1) * 12;
-  }
-  get offsetLeft() {
-    if (hiddenView) return 0;
-    if (this.classList.contains("team-org-root") || this.classList.contains("team-org-team")) return 0;
-    if (this.tag !== "li" || !this.parentElement || this.parentElement.tag !== "ul") return 0;
-    const group = this.parentElement.parentElement;
-    if (group && group.classList.contains("team-org-consultants")) return 260;
-    if (!group || (!group.classList.contains("team-org-coders") && !group.classList.contains("team-org-others"))) return 0;
-    const columns = 1, index = this.parentElement.children.indexOf(this);
-    return (index % columns) * (this.children[0].offsetWidth + 10);
-  }
-  get offsetTop() {
-    if (hiddenView) return 0;
-    if (this.classList.contains("team-org-root") || this.classList.contains("team-org-team")) return 0;
-    if (this.classList.contains("team-org-node")) return 0;
-    if (this.tag === "ul") {
-      if (this.parentElement.classList.contains("team-org-team")) return 24;
-      if (this.parentElement.classList.contains("team-org-root")) return 0;
-      return 0;
-    }
-    if (this.tag === "li" && this.parentElement && this.parentElement.tag === "ul") {
-      const group = this.parentElement.parentElement, index = this.parentElement.children.indexOf(this);
-      if (group && group.classList.contains("team-org-consultants")) return 0;
-      let top = 0;
-      if (group && (group.classList.contains("team-org-coders") || group.classList.contains("team-org-others"))) {
-        const team = this.closest(".team-org-team"), columns = Number(team.style.values["--columns"] || 1);
-        for (let i = 0; i < index; i += columns) top += Math.max(...this.parentElement.children.slice(i, i + columns).map(child => child.offsetHeight)) + 10;
-        return top;
-      }
-      for (let i = 0; i < index; i++) top += this.parentElement.children[i].offsetHeight + 12;
-      return top;
-    }
-    return 0;
-  }
-}
-function text(node) { return node.nodeType === 3 ? node.value : node.textContent; }
-function element(tag) { return new FakeElement(tag); }
-function attr(name, value) { const node = element("div"); node.setAttribute(name, value); return node; }
-function makeView() {
-  const view = element("div"), container = element("section"); view.className = "view"; container.className = "team-org";
-  const summary = element("p"); summary.setAttribute("data-team-org-summary", ""); container.append(summary);
-  ["canvas", "list"].forEach(mode => { const button = element("button"); button.setAttribute("data-team-org-mode", mode); container.append(button); });
-  ["out", "in"].forEach(zoom => { const button = element("button"); button.setAttribute("data-team-org-zoom", zoom); container.append(button); });
-  container.append(attr("data-team-org-fit", ""));
-  const percent = element("span"); percent.setAttribute("data-team-org-percent", ""); container.append(percent);
-  const frame = attr("data-team-org-frame", ""); frame.id = "team-org-canvas"; const stage = attr("data-team-org-stage", ""), edges = attr("data-team-org-edges", ""), tree = element("ul");
-  tree.setAttribute("data-team-org-tree", ""); stage.append(edges, tree); frame.append(stage); container.append(frame);
-  const list = attr("data-team-list", ""); list.hidden = true;
-  const listFilters = ["all", "look"].map(kind => { const button = element("button"); button.setAttribute("data-team-list-filter", kind); list.append(button); return button; });
-  const listEmpty = attr("data-team-list-empty", ""); listEmpty.hidden = true; list.append(listEmpty);
-  const listTable = attr("data-team-list-table", ""); list.append(listTable);
-  const listRows = [["working", "lead-a"], ["look you", "coder-0"]].map(entry => {
-    const row = element("tr"); row.setAttribute("data-team-list-row", ""); row.setAttribute("data-team-list-groups", entry[0]); row.setAttribute("data-team-org-open", ""); row.setAttribute("data-team-session", "session-0"); row.setAttribute("data-team-handle", entry[1]);
-    const button = element("button"); button.setAttribute("data-team-list-open", ""); button.setAttribute("data-team-org-open", ""); button.setAttribute("data-team-session", "session-0"); button.setAttribute("data-team-handle", entry[1]); button.setAttribute("aria-expanded", "false"); row.append(button); listTable.append(row); return row;
-  });
-  container.append(list);
-  const legend = attr("data-team-org-legend", ""); container.append(legend);
-  const workspace = attr("data-team-workspace", ""); workspace.append(container);
-  const panel = attr("data-team-detail", ""); panel.hidden = true;
-  const panelBar = element("div"); panelBar.className = "team-detail-bar"; panel.append(panelBar);
-  const panelBody = attr("data-team-detail-body", ""); panel.append(panelBody);
-  const home = attr("data-team-article-home", ""), article = element("article"); article.className = "team-session"; article.id = "team/session-0"; article.dataset = {}; article.dataset.teamSession = "session-0"; article.dataset.teamName = "session-0"; article.hidden = false;
-  const agent = element("div"); agent.className = "team-agent"; agent.setAttribute("data-team-agent", "lead-a"); article.append(agent);
-  const coderAgent = element("div"); coderAgent.className = "team-agent"; coderAgent.setAttribute("data-team-agent", "coder-0"); article.append(coderAgent);
-  const composer = element("textarea"); composer.setAttribute("data-owner-send-text", ""); composer.value = ""; article.append(composer);
-  const coordinator = element("section"); coordinator.id = "team-coordinator"; coordinator.className = "team-coordinator-detail"; coordinator.setAttribute("data-team-coordinator", ""); coordinator.hidden = false;
-  const otherArticle = element("article"); otherArticle.className = "team-session"; otherArticle.id = "team/session-5"; otherArticle.dataset = {teamSession:"session-5", teamName:"session-5"}; otherArticle.hidden = true;
-  const otherLeadAgent = element("div"); otherLeadAgent.className = "team-agent"; otherLeadAgent.setAttribute("data-team-agent", "lead-e"); otherArticle.append(otherLeadAgent);
-  const index = element("nav"), indexLink = element("a"), otherIndexLink = element("a"); index.className = "team-index"; indexLink.setAttribute("href", "#team%2fsession-0"); otherIndexLink.setAttribute("href", "#team%2fsession-5"); index.append(indexLink, otherIndexLink);
-  home.append(article, otherArticle); view.append(index, workspace, panel, coordinator, home);
-  return {view, container, frame, stage, edges, tree, percent, workspace, panel, panelBody, get close() { return panel.querySelector("[data-team-detail-close]"); }, home, article, otherArticle, otherLeadAgent, indexLink, otherIndexLink, agent, coderAgent, composer, coordinator, list, listFilters, listRows, listEmpty, listTable};
-}
-function seat(session, handle, waiting = 0) { return {session, handle, model:"fake-model", state:waiting ? "waits" : "working", state_word:waiting ? "waits for you" : "running", waiting_count:waiting}; }
-function makeModel() {
-  const teams = [];
-  for (let t = 0; t < 6; t++) {
-    const session = "session-" + t;
-    teams.push({session, name:session, lead_note:t === 0 ? "" : t === 1 || t === 2 ? "2 leads: ambiguous" : "No guide declared", leads:t === 0 ? [seat(session, "lead-a")] : t === 1 ? [seat(session, "lead-b"), seat(session, "lead-c")] : t === 2 ? [seat(session, "lead-d")] : [], consultants:t === 0 ? [seat(session, "helper-a", 2)] : [], coders:Array.from({length:20}, (_,i) => seat(session, "coder-" + i))});
-  }
-  return {dir:"fake-directory", team_org:{root:seat("root", "owner-agent"), teams}};
-}
-let hiddenView = false, phone = false, listDesktop = false, panelWidthProbe = false, frameWidths = [];
-const encoded = {textContent:""};
-const storage = {}, frames = [], windowListeners = {};
-const document = {activeElement:null, createElement:element, createTextNode(value) { return {nodeType:3,value:String(value)}; }, getElementById(id) { if (id === "model") return encoded; if (current && current.coordinator && current.coordinator.id === id) return current.coordinator; if (current && current.article && current.article.id === id) return current.article; if (current && current.otherArticle && current.otherArticle.id === id) return current.otherArticle; return current ? current.view.querySelectorAll("[data-team-org-node]").find(node => node.id === id) || null : null; }};
-const window = {location:{hash:""}, sessionStorage:{getItem(key) { return storage[key] || null; }, setItem(key, value) { storage[key] = String(value); }},
-  getComputedStyle(node) { return {overflow:!phone && node === current.frame && current.container.classList.contains("is-canvas") ? "clip" : "visible", display:listDesktop && node === current.list ? "block" : "none"}; },
-  requestAnimationFrame(callback) { frames.push(callback); return frames.length; }, cancelAnimationFrame(id) { frames[id - 1] = null; },
-  addEventListener(type, listener) { (windowListeners[type] ||= []).push(listener); }};
-const context = {window, document, console};
-vm.createContext(context);
-vm.runInContext(SCRIPT, context);
-let model = makeModel(), current = makeView();
-encoded.textContent = JSON.stringify(model);
-function render() { context.window.amqRenderTeamOrg(current.view, "session-0"); }
-function flushFrames() { const pending = frames.splice(0); pending.forEach(callback => callback && callback()); }
-function event(type, properties = {}) { return Object.assign({type, defaultPrevented:false, stopped:false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }}, properties); }
-function transform() { const match = current.stage.style.transform.match(/translate\(([-\d.]+)px,([-\d.]+)px\) scale\(([\d.]+)\)/); if (!match) throw new Error("missing transform: " + current.stage.style.transform); return {dx:Number(match[1]), dy:Number(match[2]), k:Number(match[3])}; }
-function click(target, properties = {}) { const e = event("click", properties); target.dispatchEvent(e); return e; }
-function wheel(properties = {}) { const e = event("wheel", Object.assign({deltaY:0, deltaMode:0, clientX:300, clientY:200}, properties)); current.frame.dispatchEvent(e); return e; }
-function point(node) {
-  let x = 0, y = 0, top = null;
-  for (let part = node; part && part !== current.tree; part = part.offsetParent) { x += part.offsetLeft || 0; y += part.offsetTop || 0; if (part.classList.contains("team-org-root") || part.classList.contains("team-org-team")) top = part; }
-  if (top) { x += Number(top.style.values["--x"].slice(0, -2)); y += Number(top.style.values["--y"].slice(0, -2)); }
-  const view = transform(); return {x:(x + node.offsetWidth / 2) * view.k + view.dx, y:(y + node.offsetHeight / 2) * view.k + view.dy};
-}
-function worldPoint(node) { const p = point(node), v = transform(); return {x:(p.x - v.dx) / v.k, y:(p.y - v.dy) / v.k}; }
-function assert(ok, message) { if (!ok) throw new Error(message); }
-function clamp2(k) { return Math.max(0.5, Math.min(2, k)); }
-hiddenView = true; render(); hiddenView = false; render();
-{ const v = transform(); assert(v.dx === 24 && v.dy === 24 && v.k === 0.75, "T2 a hidden first render moved the first visible view: " + JSON.stringify(v)); }
-render();
-assert(current.container.classList.contains("is-canvas") && current.coordinator.hidden, "default Canvas did not hide the server-visible coordinator section");
-// #2682 part 3 review: the base session is a team, not the coordinator.
-{ const savedModel = model, savedHash = window.location.hash;
-  model = makeModel(); const base = model.team_org.teams[0]; base.session = ""; base.name = "base";
-  base.leads.concat(base.consultants, base.coders).forEach(face => { face.session = ""; });
-  current = makeView(); current.article.id = "team/base"; current.article.dataset.teamSession = ""; window.location.hash = "#team/base"; encoded.textContent = JSON.stringify(model); render();
-  const baseLead = current.tree.querySelector(".team-org-leads").querySelector("[data-team-org-open]"); click(baseLead);
-  assert(window.location.hash === "#team/base" && current.panelBody.children.includes(current.article) && !current.panelBody.children.includes(current.coordinator), "base lead opened the coordinator or an invalid #team/ route");
-  const baseCoder = current.tree.querySelector(".team-org-coders").querySelector("[data-team-org-open]"); click(baseCoder); (windowListeners.resize || []).forEach(listener => listener());
-  assert(current.panelBody.children.includes(current.article) && baseCoder.getAttribute("aria-expanded") === "true", "base coder lost selection on resize");
-  model = savedModel; current = makeView(); window.location.hash = savedHash; encoded.textContent = JSON.stringify(model); render(); }
-assert(document.activeElement !== current.article, "initial render moved focus without a click");
-assert(current.tree.querySelectorAll("[data-team-org-node]").length === 126, "one DOM lost seats or notes");
-assert(current.tree.querySelector(".team-org-root").querySelector("[data-team-org-node]").id === "team-org-root-owner-agent", "stable card id missing");
-assert(current.tree.textContent.includes("No guide declared"), "lead note left the single tree");
-assert(!current.tree.querySelectorAll("[data-team-org-session]")[0].querySelector(".team-org-name") && current.tree.querySelectorAll("[data-team-org-session]")[1].querySelector(".team-org-name"), "single-lead team kept a duplicate name header");
-const leadCard = current.tree.querySelector(".team-org-leads").querySelector("[data-team-org-node]");
-// #2682 part 3 review: selection moves the original server-rendered article, never a clone.
-const leadOpen = leadCard.querySelector("[data-team-org-open]");
-assert(leadOpen && leadOpen.tag === "button" && leadOpen.textContent === "" && leadCard.querySelector(".team-org-card-text").textContent.includes("lead-a"), "JavaScript did not separate the lead panel button from its text");
-(windowListeners.resize || []).forEach(listener => listener());
-assert(leadOpen.getAttribute("aria-expanded") === "true", "route-open panel lost its lead card on the next sync");
-click(current.close); assert(document.activeElement === leadOpen, "route-open Close did not return focus to the lead card");
-click(leadOpen);
-assert(current.panelBody.children.includes(current.article) && !current.home.children.includes(current.article) && current.article.id === "team/session-0", "lead selection did not move the original article");
-click(current.close);
-assert(current.home.children.includes(current.article) && current.panel.hidden && document.activeElement === leadOpen, "Close did not restore the article and focus");
-click(leadOpen);
-const listMode = current.container.querySelector('[data-team-org-mode="list"]'), canvasMode = current.container.querySelector('[data-team-org-mode="canvas"]');
-listMode.focus(); click(listMode);
-assert(leadOpen.hidden && leadOpen.getAttribute("aria-expanded") == null && !leadOpen.disabled && current.home.children.includes(current.article), "List still exposed a card button: " + JSON.stringify({attrs:leadOpen.attrs, hidden:leadOpen.hidden}));
-click(leadOpen); assert(current.home.children.includes(current.article) && current.panel.hidden, "List card click moved the article into the panel");
-click(current.indexLink); assert(current.home.children.includes(current.article) && current.panel.hidden, "List index click moved the article into the panel");
-canvasMode.focus(); click(canvasMode);
-assert(document.activeElement === canvasMode && document.activeElement !== current.article && !leadOpen.hidden && leadOpen.getAttribute("aria-expanded") === "true", "List to Canvas did not restore native card semantics and focus");
-click(current.close);
-const coderOpen = current.tree.querySelector(".team-org-coders").querySelector("[data-team-org-open]"), beforeCoderHash = window.location.hash;
-click(coderOpen);
-assert(window.location.hash === beforeCoderHash && current.coderAgent.classList.contains("is-selected") && !current.agent.classList.contains("is-selected"), "coder selection changed the URL or missed its Agents row");
-// #2682 part 3 review: Escape must not destroy a non-empty composer draft.
-current.composer.value = "draft"; current.composer.focus(); current.composer.dispatchEvent(event("keydown", {key:"Escape"}));
-assert(current.panelBody.children.includes(current.article) && current.composer.value === "draft", "Escape discarded a non-empty composer");
-current.close.focus(); current.close.dispatchEvent(event("keydown", {key:"Escape"}));
-assert(current.home.children.includes(current.article) && current.composer.value === "draft" && document.activeElement === coderOpen, "Escape outside the composer was blocked or discarded its draft");
-click(coderOpen); current.composer.value = ""; current.composer.focus(); current.composer.dispatchEvent(event("keydown", {key:"Escape"}));
-assert(current.home.children.includes(current.article) && document.activeElement === coderOpen, "empty-composer Escape did not close and restore focus");
-// #2682 part 3 review: another team's seat must not replace the URL's selected team.
-const otherCoder = current.tree.querySelectorAll("[data-team-org-open]").find(node => node.getAttribute("data-team-session") === "session-5" && node.getAttribute("data-team-handle") === "coder-0");
-click(otherCoder); (windowListeners.resize || []).forEach(listener => listener());
-assert(window.location.hash === "#team/session-0" && current.panelBody.children.includes(current.otherArticle) && otherCoder.getAttribute("aria-expanded") === "true", "resize dropped another team's coder selection");
-click(current.close);
-assert(!current.article.hidden && current.otherArticle.hidden, "Close left another team visible instead of the URL's team");
-click(current.indexLink);
-assert(current.panelBody.children.includes(current.article), "the current team index link did not reopen after Close");
-click(current.close);
-window.location.hash = "#view-team"; current.view.dataset = {teamSelected:"team/session-0"};
-click(otherCoder); (windowListeners.resize || []).forEach(listener => listener());
-assert(current.panelBody.children.includes(current.otherArticle) && otherCoder.getAttribute("aria-expanded") === "true", "#view-team resize replaced the selected coder with the route lead");
-click(current.close); window.location.hash = "#team/session-0";
-model.team_org.teams[5].leads = [seat("session-5", "lead-e")]; model.team_org.teams[5].lead_note = ""; encoded.textContent = JSON.stringify(model); render();
-click(current.otherIndexLink); window.location.hash = "#team/session-5"; current.view.dataset = {teamSelected:"team/session-5"}; current.article.hidden = true; current.otherArticle.hidden = false; render();
-assert(current.otherLeadAgent.classList.contains("is-selected") && current.otherLeadAgent.getAttribute("aria-current") === "true" && !current.agent.classList.contains("is-selected") && current.agent.getAttribute("aria-current") == null, "index route did not move Agents selection to the new lead");
-click(current.close); window.location.hash = "#team/session-0"; current.view.dataset = {teamSelected:"team/session-0"}; current.article.hidden = false; current.otherArticle.hidden = true; render();
-const coordinatorOpen = current.tree.querySelector(".team-org-root").querySelector("[data-team-org-open]"); click(coordinatorOpen);
-assert(current.panelBody.children.includes(current.coordinator) && current.article.hidden, "coordinator selection did not use its server-rendered section");
-(windowListeners.resize || []).forEach(listener => listener());
-assert(current.panelBody.children.includes(current.coordinator), "resize replaced the coordinator with the team lead");
-click(current.container.querySelector('[data-team-org-mode="list"]')); assert(!current.coordinator.hidden && current.coordinator.parentElement !== current.panelBody, "List cannot reach the coordinator section"); click(current.container.querySelector('[data-team-org-mode="canvas"]'));
-assert(current.panelBody.children.includes(current.coordinator), "List and Canvas lost the coordinator selection");
-click(current.close);
-assert(current.coordinator.hidden && !current.panelBody.children.includes(current.coordinator) && !current.article.hidden, "coordinator Close did not restore its section and the selected team article");
-click(coordinatorOpen); click(current.indexLink);
-assert(current.panelBody.children.includes(current.article) && current.tree.querySelector(".team-org-leads").querySelector("[data-team-org-open]").getAttribute("aria-expanded") === "true" && current.coordinator.hidden, "same-team index did not replace the coordinator with the lead panel");
-click(current.close);
-assert(leadCard.textContent.includes("session-0") && leadCard.textContent.includes("lead-a"), "lead card lost its team name or handle");
-assert(leadCard.querySelector(".team-org-prompt") && leadCard.textContent.includes("prompt state not reported"), "card prompt fallback is missing");
-const consultantCard = current.tree.querySelector(".team-org-consultants").querySelector("[data-team-org-node]"), leadCenter = worldPoint(leadCard), consultantCenter = worldPoint(consultantCard), waitY = (leadCenter.y + consultantCenter.y) / 2;
-assert(current.edges.children.some(edge => edge.classList.contains("team-org-edge-h") && edge.getAttribute("data-team-org-waits") === "true" && Math.abs(parseFloat(edge.style.values["--y"]) - waitY) < 0.001 && parseFloat(edge.style.values["--w"]) > 0), "lead-to-consultant wait connector collapsed: " + JSON.stringify({waitY, edges:current.edges.children.map(edge => edge.style.values)}));
-// #2682 cards review: a single unambiguous lead is the coordinator's target; ambiguous teams use the team top.
-assert(current.edges.children.some(edge => edge.classList.contains("team-org-edge-v") && parseFloat(edge.style.values["--x"]) === leadCenter.x && Math.abs(parseFloat(edge.style.values["--y"]) + parseFloat(edge.style.values["--h"]) - leadCenter.y) < 0.001), "coordinator edge missed the single lead's centre");
-const ambiguousTeam = current.tree.querySelectorAll("[data-team-org-session]")[1], teamX = Number(ambiguousTeam.style.values["--x"].slice(0, -2)), teamY = Number(ambiguousTeam.style.values["--y"].slice(0, -2)), hubX = teamX + Number(ambiguousTeam.style.values["--team-width"].slice(0, -2)) / 2;
-assert(current.edges.children.some(edge => edge.classList.contains("team-org-edge-v") && parseFloat(edge.style.values["--x"]) === hubX && Math.abs(parseFloat(edge.style.values["--y"]) + parseFloat(edge.style.values["--h"]) - teamY) < 0.001), "an ambiguous team used its first lead as the command hub");
-const notedTeam = current.tree.querySelectorAll("[data-team-org-session]")[2], notedLead = notedTeam.querySelector(".team-org-leads").querySelector("[data-team-org-node]");
-assert(notedTeam.querySelector(".team-org-name") && !notedLead.querySelector(".team-org-lead-team"), "an ambiguous lead note lost the separate team name or named the lead card");
-const notedX = Number(notedTeam.style.values["--x"].slice(0, -2)), notedY = Number(notedTeam.style.values["--y"].slice(0, -2)), notedHubX = notedX + Number(notedTeam.style.values["--team-width"].slice(0, -2)) / 2;
-assert(current.edges.children.some(edge => edge.classList.contains("team-org-edge-v") && parseFloat(edge.style.values["--x"]) === notedHubX && Math.abs(parseFloat(edge.style.values["--y"]) + parseFloat(edge.style.values["--h"]) - notedY) < 0.001), "a lead-note team used its only lead as the command hub");
-assert(transform().k >= 0.75, "initial fit is unreadable");
-const layoutBefore = JSON.stringify(current.tree.querySelectorAll("[data-team-org-session]").map(node => node.style.values));
-const edgeCount = current.edges.children.length;
-render();
-assert(JSON.stringify(current.tree.querySelectorAll("[data-team-org-session]").map(node => node.style.values)) === layoutBefore && current.edges.children.length === edgeCount, "layout changed on identical render");
-assert((current.frame.listeners.wheel || []).length === 1 && (current.container.listeners.click || []).length === 1, "render duplicated listeners");
-const longHandle = "long-" + "x".repeat(160), oldHeight = current.stage.style.height;
-model.team_org.teams.forEach(team => { team.coders[0].handle = longHandle; });
-encoded.textContent = JSON.stringify(model); render();
-assert(Number(current.stage.style.height.slice(0, -2)) > Number(oldHeight.slice(0, -2)), "wrapped card did not change measured layout: " + oldHeight + " -> " + current.stage.style.height);
-const beforePlain = current.stage.style.transform, plain = wheel({deltaY:100});
-assert(!plain.defaultPrevented && current.stage.style.transform === beforePlain && frames.length === 0, "plain wheel did not scroll the page");
-const beforeZoom = transform(), modified = wheel({deltaY:-10, ctrlKey:true});
-assert(modified.defaultPrevented, "modified wheel was not captured"); flushFrames();
-const afterZoom = transform(), worldX = (300 - beforeZoom.dx) / beforeZoom.k, worldY = (200 - beforeZoom.dy) / beforeZoom.k;
-assert(Math.abs(worldX * afterZoom.k + afterZoom.dx - 300) < 0.001 && Math.abs(worldY * afterZoom.k + afterZoom.dy - 200) < 0.001, "zoom moved the pointer anchor");
-wheel({deltaY:-10000, metaKey:true}); flushFrames(); assert(transform().k === 2, "zoom maximum is not 2");
-wheel({deltaY:10000, ctrlKey:true}); flushFrames(); assert(transform().k === 0.5, "zoom minimum is not 0.5");
-click(current.container.querySelector("[data-team-org-fit]")); assert(transform().k >= 0.5 && current.percent.textContent !== "", "Fit did not update the view");
-const card = current.tree.querySelector('[data-session="session-5"]');
-const beforeKeys = transform();
-const leftKey = event("keydown", {key:"ArrowLeft"}); current.frame.dispatchEvent(leftKey);
-assert(leftKey.defaultPrevented && transform().dx === beforeKeys.dx + 48, "focused-frame ArrowLeft did not pan");
-const rightKey = event("keydown", {key:"ArrowRight"}); current.frame.dispatchEvent(rightKey);
-assert(rightKey.defaultPrevented && transform().dx === beforeKeys.dx, "focused-frame ArrowRight did not pan back");
-const upKey = event("keydown", {key:"ArrowUp"}); current.frame.dispatchEvent(upKey);
-assert(upKey.defaultPrevented && transform().dy === beforeKeys.dy + 48, "focused-frame ArrowUp did not pan");
-const downKey = event("keydown", {key:"ArrowDown"}); current.frame.dispatchEvent(downKey);
-assert(downKey.defaultPrevented && transform().dy === beforeKeys.dy, "focused-frame ArrowDown did not pan back");
-const plusKey = event("keydown", {key:"+"}); current.frame.dispatchEvent(plusKey);
-assert(plusKey.defaultPrevented && transform().k === beforeKeys.k * 1.25, "focused-frame + did not zoom");
-const minusKey = event("keydown", {key:"-"}); current.frame.dispatchEvent(minusKey);
-assert(minusKey.defaultPrevented && transform().k === beforeKeys.k, "focused-frame - did not zoom back");
-const zeroKey = event("keydown", {key:"0"}); current.frame.dispatchEvent(zeroKey);
-assert(zeroKey.defaultPrevented && transform().k === 0.5, "focused-frame 0 did not fit");
-["0", "=", "-", "ArrowLeft"].forEach(key => ["ctrlKey", "metaKey", "altKey"].forEach(modifier => {
-  const before = current.stage.style.transform, e = event("keydown", {key, [modifier]:true}); current.frame.dispatchEvent(e);
-  assert(!e.defaultPrevented && current.stage.style.transform === before, "focused frame took the browser shortcut " + modifier + "+" + key); }));
-{ const fitTransform = current.stage.style.transform, fitK = transform().k; current.frame.dispatchEvent(event("keydown", {key:"="}));
-  assert(transform().k === fitK * 1.25, "= did not zoom"); current.frame.dispatchEvent(event("keydown", {key:"ArrowLeft"})); current.frame.dispatchEvent(event("keydown", {key:"0"}));
-  assert(current.stage.style.transform === fitTransform, "0 did not return to Fit"); }
-const beforeCardKey = current.stage.style.transform, cardKey = event("keydown", {key:"ArrowLeft"}); card.dispatchEvent(cardKey);
-assert(!cardKey.defaultPrevented && current.stage.style.transform === beforeCardKey, "a card arrow key was captured by the frame");
-card.dispatchEvent(event("pointerdown", {button:0, pointerId:1, clientX:300, clientY:200}));
-card.dispatchEvent(event("pointermove", {pointerId:1, buttons:1, clientX:303, clientY:200}));
-card.dispatchEvent(event("pointerup", {pointerId:1, clientX:303, clientY:200}));
-const click3 = click(card); assert(!click3.defaultPrevented, "3 px click was swallowed: " + JSON.stringify(click3.target.attrs));
-assert(current.frame.captured === undefined, "T1 a click captured the pointer, so the browser sends its click to the frame, not the link");
-card.dispatchEvent(event("pointerdown", {button:0, pointerId:2, clientX:300, clientY:200}));
-card.dispatchEvent(event("pointermove", {pointerId:2, buttons:1, clientX:305, clientY:200}));
-card.dispatchEvent(event("pointerup", {pointerId:2, clientX:305, clientY:200}));
-assert(click(card).defaultPrevented, "5 px drag-end click was not swallowed");
-assert(current.frame.captured === 2, "T1 a drag did not capture the pointer");
-// #2682 part 3 review: the card button itself remains a drag and pinch surface.
-const gestureButton = card.querySelector("[data-team-org-open]"), beforeButtonDrag = transform().dx;
-gestureButton.dispatchEvent(event("pointerdown", {button:0, pointerId:20, clientX:300, clientY:200}));
-gestureButton.dispatchEvent(event("pointermove", {pointerId:20, buttons:1, clientX:320, clientY:200}));
-gestureButton.dispatchEvent(event("pointerup", {pointerId:20, clientX:320, clientY:200}));
-assert(transform().dx !== beforeButtonDrag && click(gestureButton).defaultPrevented, "a drag from the card button did not pan");
-card.dispatchEvent(event("pointerdown", {button:0, pointerId:3, clientX:300, clientY:200}));
-card.dispatchEvent(event("pointermove", {pointerId:3, buttons:1, clientX:306, clientY:200}));
-card.dispatchEvent(event("pointercancel", {pointerId:3, clientX:306, clientY:200}));
-assert(!current.frame.classList.contains("is-dragging") && !current.stage.style.willChange, "pointer cancellation left gesture state");
-assert(!click(card).defaultPrevented, "pointer cancellation armed click suppression");
-current.frame.captured = undefined;
-const beforeOutsideRelease = current.stage.style.transform;
-card.dispatchEvent(event("pointerdown", {button:0, pointerId:5, clientX:300, clientY:200}));
-(windowListeners.pointerup || []).forEach(listener => listener(event("pointerup", {pointerId:5, clientX:500, clientY:300})));
-card.dispatchEvent(event("pointermove", {pointerId:5, buttons:1, clientX:320, clientY:200}));
-assert(current.stage.style.transform === beforeOutsideRelease && current.frame.captured === undefined, "a release outside the frame left the next hover panning");
-const pinchStart = transform(), pinchWorldX = (450 - pinchStart.dx) / pinchStart.k, pinchWorldY = (300 - pinchStart.dy) / pinchStart.k;
-card.dispatchEvent(event("pointerdown", {button:0, pointerId:11, pointerType:"touch", clientX:400, clientY:300}));
-card.dispatchEvent(event("pointerdown", {button:0, pointerId:12, pointerType:"touch", clientX:500, clientY:300}));
-const pinchMove = event("pointermove", {pointerId:12, pointerType:"touch", buttons:1, clientX:540, clientY:300}); card.dispatchEvent(pinchMove);
-const pinched = transform();
-assert(pinchMove.defaultPrevented && Math.abs(pinched.k - Math.min(2, pinchStart.k * 1.4)) < 0.001, "two-touch pinch did not zoom");
-assert(Math.abs(pinchWorldX * pinched.k + pinched.dx - 470) < 0.001 && Math.abs(pinchWorldY * pinched.k + pinched.dy - 300) < 0.001, "pinch moved its midpoint anchor: " + JSON.stringify({pinched, pinchWorldX, pinchWorldY}));
-card.dispatchEvent(event("pointerup", {pointerId:11, pointerType:"touch", clientX:400, clientY:300}));
-card.dispatchEvent(event("pointerup", {pointerId:12, pointerType:"touch", clientX:540, clientY:300}));
-current.frame.captured = undefined;
-card.dispatchEvent(event("pointerdown", {button:0, pointerId:4, clientX:300, clientY:200}));
-card.dispatchEvent(event("pointermove", {pointerId:4, buttons:1, clientX:9000, clientY:9000}));
-card.dispatchEvent(event("pointerup", {pointerId:4, clientX:9000, clientY:9000}));
-{ const v = transform(); assert(v.dx === 24 && v.dy === 24, "a positive drag did not stop at the upper frame bounds: " + JSON.stringify(v)); }
-{ const pinchStart = transform();
-card.dispatchEvent(event("pointerdown", {button:0, pointerId:15, pointerType:"touch", clientX:400, clientY:300}));
-card.dispatchEvent(event("pointerdown", {button:0, pointerId:16, pointerType:"touch", clientX:500, clientY:300}));
-card.dispatchEvent(event("pointermove", {pointerId:16, pointerType:"touch", buttons:1, clientX:540, clientY:300}));
-card.dispatchEvent(event("lostpointercapture", {pointerId:15, pointerType:"touch"}));
-card.dispatchEvent(event("pointermove", {pointerId:16, pointerType:"touch", buttons:1, clientX:600, clientY:300}));
-assert(Math.abs(transform().k - clamp2(pinchStart.k * 2)) < 0.001, "pinch did not stay relative to its start, or a card's implicit capture loss ended it");
-card.dispatchEvent(event("pointermove", {pointerId:16, pointerType:"touch", buttons:1, clientX:5000, clientY:300})); assert(transform().k === 2, "pinch maximum is not 2");
-card.dispatchEvent(event("pointermove", {pointerId:16, pointerType:"touch", buttons:1, clientX:400.5, clientY:300})); assert(transform().k === 0.5, "pinch minimum is not 0.5");
-card.dispatchEvent(event("pointerup", {pointerId:15, pointerType:"touch"}));
-card.dispatchEvent(event("pointerup", {pointerId:16, pointerType:"touch"}));
-assert(click(card).defaultPrevented, "a click after a pinch opened a card");
-card.dispatchEvent(event("pointerdown", {button:0, pointerId:13, pointerType:"touch", clientX:400, clientY:300}));
-card.dispatchEvent(event("pointerdown", {button:0, pointerId:14, pointerType:"touch", clientX:500, clientY:300}));
-card.dispatchEvent(event("pointerup", {pointerId:13, pointerType:"touch"})); card.dispatchEvent(event("pointerup", {pointerId:14, pointerType:"touch"}));
-card.dispatchEvent(event("keydown", {key:"Enter"})); assert(!click(card, {detail:0}).defaultPrevented, "a pinch swallowed the next keyboard activation");
-{ const g0 = transform(), gx = (400 - g0.dx) / g0.k, gs = event("gesturestart", {scale:1, clientX:400, clientY:300}); current.frame.dispatchEvent(gs);
-  const gc = event("gesturechange", {scale:1.2, clientX:400, clientY:300}); current.frame.dispatchEvent(gc); const g1 = transform();
-  assert(gs.defaultPrevented && gc.defaultPrevented && Math.abs(g1.k - clamp2(g0.k * 1.2)) < 0.001 && Math.abs(gx * g1.k + g1.dx - 400) < 0.001, "Safari gesture did not zoom at its point");
-  current.frame.dispatchEvent(event("gesturechange", {scale:100, clientX:400, clientY:300})); assert(transform().k === 2, "Safari gesture maximum is not 2");
-  current.frame.dispatchEvent(event("gestureend", {scale:100})); } }
-click(current.container.querySelector('[data-team-org-mode="list"]'));
-assert(!current.container.classList.contains("is-canvas") && storage["amq-board-ui:fake-directory:team-chart"] === "list" && !current.stage.style.transform, "List did not restore the nested list or persist only mode");
-{ const listKey = event("keydown", {key:"ArrowLeft"}); current.frame.dispatchEvent(listKey); assert(!listKey.defaultPrevented, "List mode captured a frame key"); }
-click(current.container.querySelector('[data-team-org-mode="canvas"]'));
-assert(current.container.classList.contains("is-canvas") && storage["amq-board-ui:fake-directory:team-chart"] === "canvas", "Canvas did not resume");
-click(current.container.querySelector("[data-team-org-fit]"));
-const focusCard = current.tree.querySelectorAll('[data-session="session-5"]')[19], beforeFocusK = transform().k;
-focusCard.focus();
-assert(transform().k >= Math.max(0.75, beforeFocusK), "focus reveal did not restore readable zoom");
-const focusedPoint = point(focusCard);
-assert(focusedPoint.x >= 0 && focusedPoint.x <= 1000 && focusedPoint.y >= 0 && focusedPoint.y <= 600, "focused card stayed off screen");
-model.team_org.teams.unshift({session:"session-new", name:"session-new", coders:[seat("session-new", "coder-new")]});
-encoded.textContent = JSON.stringify(model);
-const replacement = makeView(); current = replacement; render();
-const restored = current.tree.querySelectorAll('[data-session="session-5"]')[19], restoredPoint = point(restored);
-assert(Math.abs(restoredPoint.x - focusedPoint.x) < 0.001 && Math.abs(restoredPoint.y - focusedPoint.y) < 0.001, "publication moved the focused anchor");
-assert((current.frame.listeners.wheel || []).length === 1, "replacement frame bound duplicate input");
-const beforeResize = transform().k; current.frame.clientWidth = 700;
-(windowListeners.resize || []).forEach(listener => listener()); assert(transform().k === beforeResize, "resize unexpectedly refit the canvas");
-click(current.container.querySelector("[data-team-org-fit]"));
-{ const fitView = current.stage.style.transform; const again = makeView(); current = again; render();
-  assert(current.stage.style.transform === fitView, "T5 a publication undid Fit: " + fitView + " -> " + current.stage.style.transform); }
-model.team_org.root = null; encoded.textContent = JSON.stringify(model); render();
-const withoutRoot = current.tree.querySelectorAll("[data-team-org-session]");
-{ phone = true; const narrow = makeView(); current = narrow; render(); phone = false;
-  (windowListeners.resize || []).forEach(listener => listener());
-  const teams = current.tree.querySelectorAll("[data-team-org-session]");
-  assert(teams[1].style.values["--x"] !== undefined && teams[0].style.values["--x"] !== teams[1].style.values["--x"] && current.stage.style.transform, "T3 widening from phone width left the chart without a layout"); }
-assert(withoutRoot[0].style.values["--x"] !== withoutRoot[1].style.values["--x"], "teams overlap without a coordinator");
-model.team_org.teams[1].leads = [{session:"session-0",handle:"team",team_name:"session-0",model:"pi",state:"working",state_word:"running",waiting_count:0},{session:"session-0",handle:"lead-b",model:"pi",state:"working",state_word:"running",waiting_count:0}];
-encoded.textContent = JSON.stringify(model); render();
-const ambiguousName = current.tree.querySelectorAll(".team-org-name-toggle").find(node => node.getAttribute("data-team-session") === "session-0"), ambiguousHash = window.location.hash;
-assert(ambiguousName && ambiguousName.getAttribute("aria-label") === "Open session-0 team details" && ambiguousName.parentElement.textContent === "session-0", "two leads did not expose the team-name panel button beside its text");
-const openIDs = current.tree.querySelectorAll("[data-team-org-open]").map(node => node.id);
-assert(new Set(openIDs).size === openIDs.length, "a seat named team collides with the team-name button id");
-click(ambiguousName);
-assert(window.location.hash === ambiguousHash && current.panelBody.children.includes(current.article) && !current.agent.classList.contains("is-selected") && !current.coderAgent.classList.contains("is-selected"), "two-lead name did not open a neutral team panel without changing the URL");
-click(current.close);
-model.team_org.teams[1].leads = model.team_org.teams[1].leads.slice(0,1); encoded.textContent = JSON.stringify(model); render();
-// #2682 review: a lead hash change replaces its clicked card synchronously.
-window.location.hash = "#team/session-0"; current.view.dataset = {teamSelected:"team/session-0"}; current.article.hidden = false; current.otherArticle.hidden = true; render();
-const detachedLead = current.tree.querySelectorAll("[data-team-org-open]").find(node => node.getAttribute("data-team-session") === "session-5" && node.hasAttribute("data-team-org-lead"));
-window.amqRestoreTeamChat = function () { current.view.dataset = {teamSelected:"team/session-5"}; current.article.hidden = true; current.otherArticle.hidden = false; render(); };
-click(detachedLead);
-const freshLeadAfterHash = current.tree.querySelectorAll("[data-team-org-open]").find(node => node.getAttribute("data-team-session") === "session-5" && node.hasAttribute("data-team-org-lead"));
-assert(freshLeadAfterHash !== detachedLead && freshLeadAfterHash.getAttribute("aria-expanded") === "true" && detachedLead.getAttribute("aria-expanded") === "false", "lead click retained the detached card after publication");
-current.close.focus(); current.close.dispatchEvent(event("keydown", {key:"Escape"}));
-assert(document.activeElement === freshLeadAfterHash, "Escape returned focus to the detached lead card");
-delete window.amqRestoreTeamChat; window.location.hash = "#team/session-0"; current.view.dataset = {teamSelected:"team/session-0"}; current.article.hidden = false; current.otherArticle.hidden = true; render();
-// #2682 part 3 review and #2652: an applied update reselects the fresh article and card.
-const updateLead = current.tree.querySelector(".team-org-leads").querySelector("[data-team-org-open]"); click(updateLead);
-const oldPanelArticle = current.article, panelReplacement = makeView(); current = panelReplacement; render();
-const freshLead = current.tree.querySelector(".team-org-leads").querySelector("[data-team-org-open]");
-assert(current.article !== oldPanelArticle && current.panelBody.children.includes(current.article) && freshLead.id === updateLead.id && freshLead.getAttribute("aria-expanded") === "true", "update did not reselect the fresh panel article");
-click(current.close);
-// #2698 review coverage: a short chart retains its dynamic upper pan bound.
-model = makeModel(); model.team_org.teams = model.team_org.teams.slice(0, 1); model.team_org.teams[0].coders = model.team_org.teams[0].coders.slice(0, 3);
-encoded.textContent = JSON.stringify(model); current = makeView(); render(); click(current.container.querySelector("[data-team-org-fit]"));
-wheel({deltaY:10000, ctrlKey:true}); flushFrames();
-const shortCard = current.tree.querySelector(".team-org-coders").querySelector("[data-team-org-node]");
-shortCard.dispatchEvent(event("pointerdown", {button:0, pointerId:21, clientX:300, clientY:200}));
-shortCard.dispatchEvent(event("pointermove", {pointerId:21, buttons:1, clientX:9000, clientY:9000}));
-shortCard.dispatchEvent(event("pointerup", {pointerId:21, clientX:9000, clientY:9000}));
-{ const v = transform(), h = Number(current.stage.style.height.slice(0, -2)); assert(Math.abs(v.dy - (600 - 24 - h * v.k)) < 0.001, "a short chart missed its upper pan bound: " + JSON.stringify(v) + " height=" + h); }
-// #2682 review: measure the actual frame used by the first panel-aware fit.
-current = makeView(); current.view.dataset = {teamSelected:"team/session-5"}; current.article.hidden = true; current.otherArticle.hidden = false; window.location.hash = "#view-team"; model = makeModel(); encoded.textContent = JSON.stringify(model);
-frameWidths = []; panelWidthProbe = true; render(); panelWidthProbe = false;
-assert(frameWidths.at(-1) === 600, "first fit did not measure the narrowed 600px frame: " + JSON.stringify(frameWidths));
-// Teams List review: rows open the original server panel and filters hide only nonmatching rows.
-listDesktop = true; current = makeView(); current.view.dataset = {teamSelected:"team/session-0"}; current.article.hidden = false; current.otherArticle.hidden = true; window.location.hash = "#team/session-0"; render();
-click(current.container.querySelector('[data-team-org-mode="list"]'));
-assert(current.container.classList.contains("is-list") && !current.list.hidden, "List mode did not reveal its server table");
-click(current.listRows[0]);
-assert(current.panelBody.children.includes(current.article) && !current.home.children.includes(current.article), "List row did not move the original article into the panel");
-current.panel.scrollTop = 100;
-click(current.listFilters[1]);
-assert(current.listRows[0].hidden && !current.listRows[1].hidden && current.listFilters[1].getAttribute("aria-pressed") === "true", "Needs a look filter did not select its rows");
-click(current.listRows[1]);
-assert(current.panelBody.children.includes(current.article) && current.coderAgent.getAttribute("aria-current") === "true", "filtered coder row did not select the original coder in the same panel");
-assert(current.panel.scrollTop === 100, "selecting another seat in the same panel reset scrollTop");
-// Review finding: List opener state and Close focus stay on the visible List button.
-const listCoderButton = current.listRows[1].querySelector("[data-team-list-open]");
-assert(listCoderButton.getAttribute("aria-expanded") === "true", "List row left its visible button collapsed");
-click(current.close);
-assert(document.activeElement === listCoderButton, "Close returned focus to the hidden Canvas button");
-click(current.container.querySelector('[data-team-org-mode="canvas"]'));
-assert(current.list.hidden, "Canvas mode left the flat List visible");
-click(current.tree.querySelector(".team-org-leads").querySelector("[data-team-org-open]"));
-current.panel.scrollTop = 100;
-click(current.tree.querySelector(".team-org-root").querySelector("[data-team-org-open]"));
-assert(current.panelBody.children.includes(current.coordinator) && current.panel.scrollTop === 0, "opening a different panel kept the old scrollTop: " + current.panel.scrollTop);
-`
-	harness = strings.Replace(harness, "SCRIPT", strconv.Quote(string(js)), 1)
-	cmd := exec.Command(node, "-")
-	cmd.Stdin = strings.NewReader(harness)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("chart canvas DOM: %v\n%s", err, out)
+	if !chart.RootHot || len(chart.Waiting) != 1 || chart.Waiting[0].Key() != "c/c-2" || chart.Width != 3*220+8 || chart.Column != 220 {
+		t.Fatalf("chart = %+v", chart)
+	}
+	// Three columns: the coordinator's stub lands on the middle column, and the path runs right to column c.
+	want := [][3]string{
+		{"bar-half none", "bar-mid", "bar-half"},
+		{"bar-half", "bar-mid hot-top", "bar-half hot"},
+		{"bar-half hot", "bar-mid hot-top hot", "bar-half none"},
+	}
+	for i, col := range chart.Columns {
+		if got := [3]string{col.LeftBar, col.MidBar, col.RightBar}; got != want[i] {
+			t.Errorf("column %d bar = %v, want %v", i, got, want[i])
+		}
+	}
+	wantRows := [][2]string{{"wire-up hot-up", "wire-down hot"}, {"wire-up hot-up hot-tick", "wire-down"}, {"wire-up", "wire-down none"}}
+	for i, row := range chart.Columns[2].Rows {
+		if got := [2]string{row.Up, row.Down}; got != wantRows[i] {
+			t.Errorf("coder %d wire = %v, want %v", i, got, wantRows[i])
+		}
+	}
+	if head := chart.Columns[2].Head; head == nil || head.Chip() != "look" || chart.Columns[2].Rows[0].Label != "coder" {
+		t.Errorf("column c head or coder label = %+v", chart.Columns[2])
+	}
+	if len(chart.Details) != 7 || chart.Details[0].Kicker != "Head of the fleet" || chart.Details[6].Kicker != "Coder in c" {
+		t.Errorf("details = %d, first %q, last %q", len(chart.Details), chart.Details[0].Kicker, chart.Details[len(chart.Details)-1].Kicker)
 	}
 }

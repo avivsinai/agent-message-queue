@@ -181,11 +181,9 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 		id := p.send(t, "s1", "lead", "worker", "todo", "work", "Owner withdrawal")
 		p.send(t, "s2", "lead", "worker", "todo", "work", "Wrong session withdrawal")
 		ask := openWorkAsk{Key: "/base#" + id, Owner: Participant{Session: "s1", Handle: "worker"}, Thread: "work", Requester: "lead", root: filepath.Join(p.base, "s1")}
-		text := ownerWithdrawalAction(ask.Key, Station{Session: "s1", Handle: "worker"}, []openWorkAsk{ask})
-		command := strings.TrimPrefix(text, "; withdraw (owner): ")
-		command = strings.TrimSuffix(command, " ("+projectFolderHint+")")
-		if command == text || command == "" {
-			t.Fatalf("withdrawal command = %q", text)
+		text, command := ownerWithdrawalAction(ask.Key, Station{Session: "s1", Handle: "worker"}, []openWorkAsk{ask})
+		if command == "" || text != "; withdraw (owner): "+command+" ("+projectFolderHint+")" {
+			t.Fatalf("withdrawal text = %q, command = %q", text, command)
 		}
 		out, err := p.runPrinted(t, command, "s2", "")
 		if err != nil {
@@ -443,6 +441,33 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 		}
 		if !json.Valid([]byte(strings.TrimSpace(string(out)))) {
 			t.Fatalf("wake check did not print JSON: %s", out)
+		}
+	})
+
+	t.Run("base root drain and wake check", func(t *testing.T) {
+		t.Parallel()
+		p := newPublicExecProject(t, exe, "s1")
+		p.send(t, "", "lead", "user", "todo", "owner-mail", "Base root mail")
+		p.send(t, "s1", "lead", "user", "todo", "owner-mail", "Session mail")
+		drain, ok := ReadOwnerMail(p.base, "", 1)
+		if !ok {
+			t.Fatal("base-root drain action is unavailable")
+		}
+		out, err := p.runPrinted(t, drain.Command, "s1", "")
+		if err != nil || !strings.Contains(string(out), "Base root mail") || strings.Contains(string(out), "Session mail") {
+			t.Fatalf("base-root drain command: %v\n%s", err, out)
+		}
+		wake, ok := WakeCheck(p.base, "", "worker")
+		if !ok {
+			t.Fatal("base-root wake-check action is unavailable")
+		}
+		out, err = p.runPrinted(t, wake.Command, "s1", "")
+		var exit *exec.ExitError
+		if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 6) {
+			t.Fatalf("base-root wake check: %v\n%s", err, out)
+		}
+		if !json.Valid([]byte(strings.TrimSpace(string(out)))) {
+			t.Fatalf("base-root wake check did not print JSON: %s", out)
 		}
 	})
 }

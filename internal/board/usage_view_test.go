@@ -63,15 +63,33 @@ func TestFleetCountsTheTrailingWindows(t *testing.T) {
 // rejection on Oct 30, after which the account spent ~3M fresh tokens. The
 // sentence names the report and the work since it (slice x36b.11 copy).
 func TestLimitTheAccountSpentAfterReadsAsPast(t *testing.T) {
-	m, now := liveBoardUsage(t)
+	m, _ := liveBoardUsage(t)
 	const want = "A 7 d limit was reported 3 d ago. The account has worked since."
 	var b strings.Builder
 	writeUsage(&b, m)
 	if !strings.Contains(b.String(), want) || !strings.Contains(b.String(), m.Usage.Accounts[0].Key) {
 		t.Errorf("limits text lacks %q:\n%s", want, b.String())
 	}
-	if chip := usageLine(m.Roster[0].Agents[0], now); !strings.HasSuffix(chip, want) {
-		t.Errorf("chip = %q, want it to end %q", chip, want)
+}
+
+// The 5 h cache-read share truncates to one decimal instead of rounding up:
+// only a zero fresh count prints 100.0 (field observation 2026-11-25: 99.96%
+// rounded to 100.0 would overstate the share). A window with no cache reads,
+// such as a pi seat's, has no share.
+func TestCacheReadShareTruncates(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		use  Usage
+		want string
+	}{
+		{"Claude lead", Usage{CacheRead: 38630586, Fresh: 1394337}, "96.5%"},
+		{"near-total share", Usage{CacheRead: 9996, Fresh: 4}, "99.9%"},
+		{"no fresh tokens", Usage{CacheRead: 1000}, "100.0%"},
+		{"no cache reads", Usage{Fresh: 87182}, ""},
+	} {
+		if got, ok := cacheReadShare(test.use); got != test.want || ok != (test.want != "") {
+			t.Errorf("%s: cacheReadShare = %q, %t; want %q", test.name, got, ok, test.want)
+		}
 	}
 }
 
@@ -179,48 +197,9 @@ func TestLimitFactSentenceKeepsTheReachedCasesApart(t *testing.T) {
 	}
 }
 
-// Each seat shows one context line: the latest response's prompt size with
-// its age, and the 5 h cache-read share when the window holds cache reads
-// (pi records none). Origin: Field observation, 2026-11-25: a seat's latest
-// response carried an 888K-token context and the board showed only window
-// sums. Measured facts, not advice; no threshold. The text face renders it
-// as its own indented line under the seat's usage line, the HTML face as
-// its own paragraph in the Usage details.
-func TestSeatShowsContextSizeAndCacheReadShare(t *testing.T) {
-	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
-	row := func(agent RosterAgent, want string) {
-		t.Helper()
-		if got := contextLine(agent, now); got != want {
-			t.Errorf("contextLine = %q, want %q", got, want)
-		}
-	}
-	// A Claude lead: the newest response carried 887,765 prompt tokens,
-	// 99.7% of them cache reads, one hour ago.
-	lead := RosterAgent{Usage: []Usage{
-		{Window: usage.Window5h, In: 1294337, CacheRead: 38630586, Fresh: 1394337, LastContextTokens: 887765, LastAt: now.Add(-time.Hour)},
-		{Window: usage.Window7d, LastContextTokens: 887765, LastAt: now.Add(-time.Hour)},
-	}}
-	row(lead, "context 887.8K at 1 h ago · cache reads 96.5% of 5 h")
-	// A pi seat records no cache reads: the context shows, the share does not.
-	row(RosterAgent{Usage: []Usage{{Window: usage.Window5h, In: 86359, Fresh: 87182, LastContextTokens: 86359, LastAt: now.Add(-2 * time.Minute)}}},
-		"context 86.4K at 2 min ago")
-	// A near-total share truncates to one decimal instead of rounding up:
-	// only a genuinely zero fresh count prints 100.0 (field observation
-	// 2026-11-25: 99.96% rounded to 100.0 would overstate the share).
-	row(RosterAgent{Usage: []Usage{{Window: usage.Window5h, CacheRead: 9996, Fresh: 4, LastContextTokens: 887765, LastAt: now.Add(-time.Hour)}}},
-		"context 887.8K at 1 h ago · cache reads 99.9% of 5 h")
-	// Zero fresh with cache reads is genuinely 100.0.
-	row(RosterAgent{Usage: []Usage{{Window: usage.Window5h, CacheRead: 1000, Fresh: 0, LastContextTokens: 887765, LastAt: now.Add(-time.Hour)}}},
-		"context 887.8K at 1 h ago · cache reads 100.0% of 5 h")
-	// No counted response (no mapped session, or a pure output turn): no line.
-	row(RosterAgent{}, "")
-	row(RosterAgent{Usage: []Usage{{Window: usage.Window5h, LastContextTokens: 0, LastAt: now.Add(-time.Hour)}}}, "")
-
-}
-
-// The HTML seat renders the context line as its own paragraph inside the
-// Usage details, after the spend line — not appended to it.
-func TestHTMLSeatContextIsItsOwnParagraph(t *testing.T) {
+// The seat usage section is not on the Teams page: no page prints a seat's
+// spend or context line. Per-seat use is on Usage.
+func TestHTMLPageShowsNoSeatUsageDump(t *testing.T) {
 	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	m := Build(Input{Results: []NamedResult{{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, Feeds: []Column{ColumnWaiting}}}}, Config: DefaultConfig(), Now: now})
 	m.Roster = []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "w", ValidHandle: true},
@@ -229,10 +208,11 @@ func TestHTMLSeatContextIsItsOwnParagraph(t *testing.T) {
 	if err := WriteHTML(&page, m, "amq-board --html"); err != nil {
 		t.Fatal(err)
 	}
-	html := page.String()
-	const spend = "5 h 1.4M fresh, 38.6M cached"
-	if !strings.Contains(html, "<p>"+spend+"</p><p>context 887.8K at 1 h ago · cache reads 96.5% of 5 h</p>") {
-		t.Errorf("the context line is not its own paragraph after the spend line:\n%s", html)
+	html := withoutEmbeddedAssets(page.String())
+	for _, dump := range []string{"5 h 1.4M fresh, 38.6M cached", "context 887.8K", "Seat usage", "Recent presence"} {
+		if strings.Contains(html, dump) {
+			t.Errorf("the page still prints the seat usage dump %q", dump)
+		}
 	}
 }
 
@@ -587,7 +567,7 @@ func TestCostPageShowsTheTurnsTable(t *testing.T) {
 	if row.Share != "25.0%" {
 		t.Fatalf("share = %q, want 25.0%% (0.2 of the seat's 0.8)", row.Share)
 	}
-	if !strings.Contains(p.TurnsNote, "pi") || !strings.Contains(p.TurnsNote, "no prompt rows") {
+	if !strings.Contains(p.TurnsNote, "(Pi)") || !strings.Contains(p.TurnsNote, "no prompt rows") {
 		t.Fatalf("note = %q, want pi named as not measured", p.TurnsNote)
 	}
 
@@ -606,7 +586,7 @@ func TestCostPageShowsTheTurnsTable(t *testing.T) {
 	}}
 	view.TurnCoverage = []string{usage.Claude}
 	p = buildCostPage(view, now)
-	if len(p.Turns) != 1 || !strings.Contains(p.TurnsNote, "Claude Code") {
+	if len(p.Turns) != 1 || !strings.Contains(p.TurnsNote, "(Claude)") {
 		t.Fatalf("a mixed seat lost its row or its note: %+v / %q", p.Turns, p.TurnsNote)
 	}
 }
@@ -901,14 +881,24 @@ func TestPerSeatCacheWriteTTLSplitAcrossFaces(t *testing.T) {
 	}
 	html := htmlBuf.String()
 	for _, want := range []string{
-		"Cache writes (5m / 1h)",
-		"5m 1.0M ($2.00 &#43; 600.0K not priced) · 1h 600.0K ($4.80)",
+		// The seat row names each figure next to its value.
+		"cache writes (5m / 1h) 5m 1.0M ($2.00 &#43; 600.0K not priced) · 1h 600.0K ($4.80)",
 		"unknown TTL 250.0K",
 		"5m 200.0K (not priced)",
 		"1h 600.0K ($4.80 list price) · unknown TTL 400.0K",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("HTML missing %q", want)
+		}
+	}
+}
+
+// Every page names a provider by its proper name, never by its key. The
+// terminal faces keep their released labels (TestTerminalFacesKeepReleasedWords).
+func TestProviderNamesAreProperNames(t *testing.T) {
+	for key, want := range map[string]string{"claude": "Claude", "codex": "Codex", "cursor": "Cursor", "grok": "Grok", "pi": "Pi", "agy": "Gemini"} {
+		if got := pageHarnessLabel(key); got != want {
+			t.Errorf("pageHarnessLabel(%q) = %q, want %q", key, got, want)
 		}
 	}
 }

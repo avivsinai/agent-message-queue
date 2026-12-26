@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -94,6 +96,8 @@ func TestFullJSONWithEvidenceUsesPublicMessageKeys(t *testing.T) {
 }
 
 // CI run 48974768887: parallel runner load delayed a completed command's pipe copy beyond exec.WaitDelay. Run this process-level command test outside the parallel set.
+var copyCommandAttr = regexp.MustCompile(`data-command="([^"]*)"`)
+
 func TestRequestsPageExactThreadCommandExecutes(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires a POSIX shell")
@@ -103,29 +107,15 @@ func TestRequestsPageExactThreadCommandExecutes(t *testing.T) {
 	if err := board.WriteHTML(&page, f.model, "test"); err != nil {
 		t.Fatal(err)
 	}
+	// The page shows no command; each copy button carries one.
 	var commands []string
-	for _, line := range strings.Split(page.String(), "\n") {
-		i := strings.Index(line, "amq thread --id ")
-		if i < 0 {
-			continue
+	for _, match := range copyCommandAttr.FindAllStringSubmatch(page.String(), -1) {
+		if command := html.UnescapeString(match[1]); strings.Contains(command, "amq thread --id ") && !slices.Contains(commands, command) {
+			commands = append(commands, command)
 		}
-		tag := strings.LastIndex(line[:i], "<textarea")
-		if tag < 0 {
-			continue
-		}
-		start := strings.Index(line[tag:i], ">")
-		if start < 0 {
-			t.Fatal("unterminated command textarea")
-		}
-		start += tag + 1
-		end := strings.Index(line[start:], "</textarea>")
-		if end < 0 {
-			t.Fatal("unterminated command textarea body")
-		}
-		commands = append(commands, html.UnescapeString(line[start:start+end]))
 	}
 	if len(commands) == 0 {
-		t.Fatal("Requests page printed no exact-thread command")
+		t.Fatal("Requests page has no Copy button for the exact-thread command")
 	}
 	tools := t.TempDir()
 	if err := os.Symlink(amqTestExe, filepath.Join(tools, "amq")); err != nil {

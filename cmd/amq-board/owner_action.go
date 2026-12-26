@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
-	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	teamlayer "github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -111,14 +109,6 @@ func allowlistedOwnerArgv(argv []string) bool {
 		return len(argv) == 11 && argv[2] == "resolve" && argv[3] != "" && !strings.HasPrefix(argv[3], "-") &&
 			argv[4] == "--expected" && argv[5] != "" && argv[6] == "--state" &&
 			(argv[7] == "done" || argv[7] == "withdrawn") && argv[8] == "--me" && argv[9] == thread.HumanHandle && argv[10] == "--json"
-	case "dispatch":
-		if len(argv) < 5 {
-			return false
-		}
-		switch argv[2] {
-		case "assign", "move", "finish":
-			return argv[3] != "" && !strings.HasPrefix(argv[3], "-")
-		}
 	}
 	return false
 }
@@ -384,21 +374,6 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 	return uncertainAt(plan.root, plan.thread, outcome.result.Reason)
 }
 
-type dispatchCommandResult struct {
-	Item         string `json:"task_ref"`
-	Thread       string `json:"thread"`
-	Tracker      string `json:"tracker"`
-	Opener       string `json:"opener_id"`
-	Settlement   string `json:"settle_id"`
-	Notice       string `json:"notice_id"`
-	BusClosed    bool   `json:"bus_closed"`
-	BusCommitted bool   `json:"bus_committed"`
-	FailedLeg    string `json:"failed_leg"`
-	Error        string `json:"error"`
-	TrackerError string `json:"tracker_error"`
-	Assignee     string `json:"assignee"`
-}
-
 func teamSendRecordOpen(records teamlayer.ListResult, session string) bool {
 	// The typed team record is independent closure authority. A Team view
 	// projection must not reopen a closed or unreadable record.
@@ -422,179 +397,4 @@ func teamSendBinding(model *board.Model, session, handle string) bool {
 		}
 	}
 	return false
-}
-
-func submitOwnerDispatch(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
-	return runOwnerAction(ctx, store, env, state, q, ownerDispatchSpec(), versionMatches)
-}
-
-func ownerDispatchSpec() ownerActionSpec {
-	return ownerActionSpec{
-		validate: func(q board.AnswerRequest) string {
-			if !board.ValidateDispatchRequest(q) {
-				return "invalid owner dispatch request"
-			}
-			if q.Handle == thread.HumanHandle {
-				return "the reserved user handle cannot be a dispatch assignee"
-			}
-			return ""
-		},
-		checkThread: func(_ board.Store, q board.AnswerRequest, _ board.OwnerActionRecord) string {
-			return board.DispatchThreadID(q.Item)
-		},
-		replay: func(_ board.AnswerRequest, record board.OwnerActionRecord) (board.AnswerResult, bool) {
-			switch record.State {
-			case board.OwnerActionDone:
-				if !record.Terminal || !record.Result.OK || record.Result.Item == "" {
-					return board.AnswerResult{}, false
-				}
-				res := record.Result
-				res.Replayed = true
-				return res, true
-			case board.OwnerActionRefused:
-				if !record.Terminal || record.Result.OK || record.Result.Reason == "" {
-					return board.AnswerResult{}, false
-				}
-				res := record.Result
-				res.Replayed = true
-				return res, true
-			default:
-				return board.AnswerResult{}, false
-			}
-		},
-		indeterminateText: "dispatch state is indeterminate; inspect the thread before retrying",
-		expiredText:       "action id is older than the retention window; inspect the thread before retrying",
-		plan: func(store board.Store, q board.AnswerRequest, _ board.Model) (ownerActionPlan, string) {
-			// Legacy requests can replay a saved result. A new mutation must name its opener.
-			if (q.Action == board.ActionDispatchMove || q.Action == board.ActionDispatchFinish) && q.Expect == "" {
-				return ownerActionPlan{}, "refresh the board to select the current assignment"
-			}
-			plan := ownerActionPlan{
-				session: q.Session,
-				root:    filepath.Join(store.BaseRoot, q.Session),
-				thread:  board.DispatchThreadID(q.Item),
-			}
-			switch q.Action {
-			case board.ActionDispatchAssign, board.ActionDispatchReopen:
-				plan.argv = []string{"amq", "dispatch", "assign", q.Item, "--me", thread.HumanHandle, "--to", q.Handle}
-				if q.Action == board.ActionDispatchReopen {
-					plan.argv = append(plan.argv, "--reopen")
-				}
-				if q.Text != "" {
-					plan.argv = append(plan.argv, "--body", "-")
-					plan.stdin = q.Text
-				}
-				plan.argv = append(plan.argv, "--json")
-			case board.ActionDispatchMove:
-				plan.argv = []string{"amq", "dispatch", "move", q.Item, "--me", thread.HumanHandle, "--to", q.Handle, "--reason", q.Reason, "--expect", q.Expect, "--json"}
-			case board.ActionDispatchFinish:
-				plan.argv = []string{"amq", "dispatch", "finish", q.Item, "--me", thread.HumanHandle, "--expect", q.Expect}
-				if q.PR != "" {
-					plan.argv = append(plan.argv, "--pr", q.PR)
-				} else if q.Disposition != "" {
-					plan.argv = append(plan.argv, "--disposition", q.Disposition, "--reason", q.Reason)
-				}
-				plan.argv = append(plan.argv, "--json")
-			default:
-				return ownerActionPlan{}, "unknown dispatch action"
-			}
-			return plan, ""
-		},
-		interpret: interpretDispatchOutcome,
-	}
-}
-
-func interpretDispatchOutcome(q board.AnswerRequest, plan ownerActionPlan, raw []byte, cmdErr error) ownerActionOutcome {
-	var report dispatchCommandResult
-	decodeErr := json.Unmarshal(raw, &report)
-	validReport := decodeErr == nil && report.Item == q.Item && report.Thread == plan.thread
-
-	if cmdErr == nil && validReport && report.Error == "" && report.FailedLeg == "" && dispatchSuccessMatches(q, report) {
-		id := report.Opener
-		if q.Action == board.ActionDispatchFinish && report.Settlement != "" {
-			id = report.Settlement
-		}
-		return ownerActionOutcome{
-			result: board.AnswerResult{
-				ActionID:  q.ActionID,
-				OK:        true,
-				ID:        id,
-				Item:      report.Item,
-				Thread:    report.Thread,
-				Assignee:  report.Assignee,
-				Recipient: report.Assignee,
-				Tracker:   report.Tracker,
-				BusClosed: report.BusClosed,
-			},
-			state:    board.OwnerActionDone,
-			terminal: true,
-			commit:   true,
-		}
-	}
-
-	verbatim := dispatchErrorMessage(report, validReport, cmdErr)
-	if cmdErr != nil && dispatchProvenPreCommitRefusal(report, validReport, raw, cmdErr) {
-		if verbatim == "" {
-			verbatim = "dispatch refused"
-		}
-		return ownerActionOutcome{
-			result: board.AnswerResult{
-				ActionID: q.ActionID,
-				Item:     q.Item,
-				Thread:   plan.thread,
-				Reason:   verbatim,
-			},
-			state:    board.OwnerActionRefused,
-			terminal: true,
-			commit:   true,
-		}
-	}
-
-	reason := "dispatch state is indeterminate; inspect the thread before retrying"
-	if verbatim != "" {
-		reason = verbatim
-	}
-	return ownerActionOutcome{
-		result: board.AnswerResult{
-			ActionID:      q.ActionID,
-			Item:          q.Item,
-			Thread:        plan.thread,
-			Reason:        reason,
-			Indeterminate: true,
-		},
-	}
-}
-
-func dispatchSuccessMatches(q board.AnswerRequest, report dispatchCommandResult) bool {
-	switch q.Action {
-	case board.ActionDispatchAssign, board.ActionDispatchReopen:
-		return report.Assignee == q.Handle && report.Opener != ""
-	case board.ActionDispatchMove:
-		return report.Assignee == q.Handle && report.Opener != "" && report.Settlement != ""
-	case board.ActionDispatchFinish:
-		return report.BusClosed || report.Notice != ""
-	default:
-		return false
-	}
-}
-
-func dispatchProvenPreCommitRefusal(report dispatchCommandResult, validReport bool, raw []byte, cmdErr error) bool {
-	if validReport {
-		return !report.BusCommitted && report.Opener == "" && report.Settlement == "" && report.Notice == "" && report.FailedLeg == ""
-	}
-	if len(bytes.TrimSpace(raw)) != 0 {
-		return false
-	}
-	code := exitcode.GetExitCode(cmdErr)
-	return slices.Contains([]int{exitcode.ExitUsage, exitcode.ExitNotFound, exitcode.ExitContextMismatch}, code)
-}
-
-func dispatchErrorMessage(report dispatchCommandResult, validReport bool, cmdErr error) string {
-	if validReport && strings.TrimSpace(report.Error) != "" {
-		return strings.TrimSpace(report.Error)
-	}
-	if cmdErr != nil {
-		return strings.TrimSpace(strings.TrimPrefix(cmdErr.Error(), "amq: "))
-	}
-	return ""
 }

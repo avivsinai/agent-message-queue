@@ -155,7 +155,15 @@ func newTaskRecoverySweep(t *testing.T) privacySweep {
 func newPrivacySweep(t *testing.T) privacySweep {
 	t.Helper()
 	bin := buildPrivacyBoard(t.Context())
-	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) {
+		// Full Inbox question bodies do not expose a local project path or
+		// the path in a picture reference. The first sentence names no
+		// folder: a summary is that sentence cut at 120 runes, so a folder
+		// in it shows whole on a short temporary path and is cut away on a
+		// long one, and the sweep would differ by operating system.
+		body := privacyQuestionLead + "\nInspect " + f.projectDir + "/private/report.go\n[image: agents/asker/remote-files/evidence.png]"
+		f.run("send", "--root", filepath.Join(filepath.Dir(f.rootDir), "owner"), "--me", "asker", "--to", "user", "--kind", "question", "--body", body, "--thread", "privacy-question", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`)
+	})
 	f.env = f.store.LabelEnv(f.env)
 	if err := os.WriteFile(filepath.Join(f.projectDir, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -517,6 +525,48 @@ const (
 	privacyFollowPlanPaths       = "plan-paths"
 )
 
+// privacySenderText names the JSON fields that carry a message body as its
+// sender wrote it. The released JSON keeps those bytes as sent, with only
+// pictures redacted, so a project folder the sender typed is the sender's
+// text and not a harness identifier. The page shows the folder label instead.
+var privacySenderText = map[string]bool{
+	"$.requests.recent[].message.body":  true,
+	"$.requests.older[].message.body":   true,
+	"$.requests.undated[].message.body": true,
+}
+
+// privacyQuestionLead is the first sentence of the sweep's owner question.
+const privacyQuestionLead = "Read the report below."
+
+// expectRequestBodyAsSent checks that the JSON face keeps a request body's
+// bytes as its sender wrote them, project folder included, and that its
+// summary starts with the first sentence on every operating system.
+func expectRequestBodyAsSent(t *testing.T, sweep privacySweep, out []byte) {
+	t.Helper()
+	type request struct {
+		Summary string
+		Message struct{ Body string }
+	}
+	var document struct {
+		Requests struct{ Recent, Older, Undated []request }
+	}
+	if err := json.Unmarshal(out, &document); err != nil {
+		t.Fatal(err)
+	}
+	want := privacyQuestionLead + "\nInspect " + sweep.dir + "/private/report.go"
+	for _, requests := range [][]request{document.Requests.Recent, document.Requests.Older, document.Requests.Undated} {
+		for _, request := range requests {
+			if strings.HasPrefix(request.Message.Body, want) {
+				if !strings.HasPrefix(request.Summary, privacyQuestionLead) {
+					t.Errorf("question summary = %q, want it to start with %q", request.Summary, privacyQuestionLead)
+				}
+				return
+			}
+		}
+	}
+	t.Errorf("no request body keeps the sender's text %q: %.400s", want, out)
+}
+
 type knownPrivacyLeak struct {
 	face, field, class, followUp string
 }
@@ -527,7 +577,7 @@ func expectPrivacyProjectHeader(t *testing.T, sweep privacySweep, output []byte)
 	if label == "" || strings.Contains(label, string(filepath.Separator)) {
 		t.Fatalf("public project label = %q", label)
 	}
-	if got := strings.Count(string(output), `<strong>AMQ board</strong><span>`+label+`</span>`); got == 0 {
+	if got := strings.Count(string(output), `<span class="project-name">AMQ board</span><span class="kit-name">`+label+`</span>`); got == 0 {
 		t.Fatalf("public project header is missing label %q", label)
 	}
 }
@@ -656,6 +706,9 @@ func (p privacySweep) checkExcept(t *testing.T, label string, output []byte, pub
 			fields = []string{"unparsed"}
 		}
 		for _, field := range fields {
+			if class == "project-dir" && privacySenderText[field] {
+				continue
+			}
 			leak := knownPrivacyLeak{face: face, field: field, class: class, followUp: privacyLeakFollowUp(face, field, class)}
 			if slices.Contains(knownPrivacyLeaks, leak) {
 				p.knownMu.Lock()
@@ -973,10 +1026,17 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 				if tc.name == "root/pane-json" {
 					expected = "in_flight"
 				}
-				if tc.name == "root/html" || tc.name == "floor/text" || tc.name == "floor/json" {
+				if tc.name == "floor/text" || tc.name == "floor/json" {
 					expectPublicContent(t, "native-ID worktree reason", out, "No copy command: the folder name is a private session ID. Run `git worktree list` in the project folder.", false)
 				}
+				if tc.name == "root/json" {
+					expectRequestBodyAsSent(t, sweep, out)
+				}
 				if tc.name == "root/html" {
+					// The page names the project folder in a message body by its label.
+					expectPublicContent(t, "message body folder label", out, "Inspect "+board.ProjectLabel("", sweep.dir)+"/private/report.go", false)
+					// The page shows no command: the list command is copied, never shown.
+					expectPublicContent(t, "native-ID worktree note", out, "The board cannot write its remove command. List the worktrees in the project folder to find it.", false)
 					expectPrivacyProjectHeader(t, sweep, out)
 				}
 				if tc.name == "floor/text" || tc.name == "floor/json" {
@@ -1028,10 +1088,14 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 	t.Run("served routes", func(t *testing.T) {
 		submitted := make(chan board.AnswerRequest, 1)
 		live := board.Live{
-			Load:  func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
-			Build: func(context.Context, board.FileConfig) board.Model { return sweep.model },
-			Now:   time.Now, Logf: func(string, ...any) {}, Ctx: t.Context(), WriteToken: "privacy-write-token",
-			RetroRun: func(context.Context) (bool, error) { return true, nil },
+			Load: func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
+			Build: func(context.Context, board.FileConfig) board.Model {
+				model := sweep.model
+				model.Config.TeamRoots = []board.TeamRepository{{Name: "privacy", ProjectRoot: sweep.dir, Harness: "claude",
+					Models: map[string]string{"safe": "safe-model"}, LauncherPreference: []string{"tmux"}}}
+				return model
+			},
+			Now: time.Now, Logf: func(string, ...any) {}, Ctx: t.Context(), WriteToken: "privacy-write-token",
 			Submit: func(_ context.Context, request board.AnswerRequest) board.AnswerResult {
 				submitted <- request
 				return board.AnswerResult{OK: true, ID: "privacy-response"}
@@ -1056,9 +1120,6 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 					// event must not expose a review from another source.
 					requestPath = "review?event=missing&session=source"
 					status = http.StatusNotFound
-				case "retro/run":
-					method, status = http.MethodPost, http.StatusOK
-					body = strings.NewReader(`{}`)
 				case "actions":
 					method, status = http.MethodPost, http.StatusOK
 					body = strings.NewReader(`{"action":"send.handle","action_id":"A-12345678-abcdefabcdef","session":"owner","kind":"todo","handle":"worker","text":"safe response"}`)
@@ -1093,6 +1154,9 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 					if want := board.ProjectLabel("", sweep.dir); document.Project != want {
 						t.Fatalf("model project = %q, want %q", document.Project, want)
 					}
+				}
+				if route == "model.json" {
+					expectRequestBodyAsSent(t, sweep, out.Body.Bytes())
 				}
 				if route == "actions" {
 					select {

@@ -1,7 +1,6 @@
 package board
 
 import (
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -14,17 +13,7 @@ func TestDialogDenyRequiresConfirmationAndClearsFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal("Node.js is required to exercise the dialog-answer click handler")
 	}
-	raw, err := os.ReadFile("web/page.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	source := string(raw)
-	start := strings.Index(source, "  var inbox = document.getElementById(\"inbox\");")
-	end := strings.Index(source[start:], "\n  var liveNode =")
-	if start < 0 || end < 0 {
-		t.Fatal("dialog script block not found")
-	}
-	block := "var restoreReplacedInbox = function () {};\n" + source[start:start+end]
+	block := assetText(t, "inbox.js") + "\nwindow.amqInbox.start(page);\n"
 	harness := `
 const vm = require("vm");
 const requests = [], clicks = [];
@@ -40,10 +29,11 @@ const button = {dataset:{dialogDeny:"2",dialogChoice:"Deny"}, disabled:false, te
 const inbox = {dataset:{writeToken:"t"}, querySelectorAll(){return [];}};
 const content = {addEventListener(name, fn){if(name === "click") clicks.push(fn);}, querySelectorAll(){return [row];}};
 let failed = true;
-const context = {writeToken:"t", confirmedAt:Date.now(), freshnessWindow:60, navigator:{onLine:true}, say(){},
-  validActionId(){return true;}, newActionId(){return "A-01234567-abcdef012345";},
-  document:{getElementById(s){return s === "inbox" ? inbox : s === "content" ? content : null;}},
-  window:{setInterval(){}},
+const page = {token(){return "t";}, confirmedAt:Date.now(), say(){}, fresh(){return Date.now() - this.confirmedAt <= 60000;},
+  validActionId(){return true;}, newActionId(){return "A-01234567-abcdef012345";}};
+const context = {page, navigator:{onLine:true},
+  document:{body:{dataset:{answerHoldMs:"0"}}, addEventListener(){}, getElementById(s){return s === "inbox" ? inbox : s === "content" ? content : null;}},
+  window:{setInterval(){}, addEventListener(){}},
   async fetch(url, init){requests.push({url, init}); if(failed) return {status:500, ok:false, json:async()=>({})}; return {status:200, ok:true, json:async()=>({id:dialogID, ok:true})};}};
 context.globalThis = context;
 vm.createContext(context);
@@ -51,23 +41,25 @@ vm.createContext(context);
 (async function(){
   const answer = clicks.find(function(fn){return fn.toString().includes("dialog.answer") && fn.toString().includes("dialogDeny");});
   if (!answer) throw new Error("dialog denial click listener not found");
-  await answer({target:button});
+  // With no hold time the answer sends at once; let its reply settle.
+  async function click(target) { await answer({target}); for (let i = 0; i < 8; i++) await Promise.resolve(); }
+  await click(button);
   if (requests.length !== 0 || row.dataset.dialogConfirm !== "2") throw new Error("first click did not only arm confirmation");
-  await answer({target:button});
+  await click(button);
   if (requests.length !== 1) throw new Error("second click did not send");
   const payload = JSON.parse(requests[0].init.body);
   if (payload.action !== "dialog.answer" || payload.item !== "agent-dialog/" + dialogID || payload.expect !== "sha256:digest" || payload.option !== "2") throw new Error("wrong denial payload: " + JSON.stringify(payload));
   if (row.dataset.dialogConfirm !== undefined || row.dataset.delivery !== "unconfirmed" || button.textContent !== "Deny") throw new Error("failure did not clear confirmation and restore the label");
-  await answer({target:button});
+  await click(button);
   if (requests.length !== 1 || row.dataset.dialogConfirm !== "2") throw new Error("first retry click sent a request");
   failed = false;
-  await answer({target:button});
+  await click(button);
   if (requests.length !== 2 || row.dataset.delivery !== "sent" || !options.hidden || result.textContent !== "Answer recorded: Deny.") throw new Error("accepted denial did not close its controls and show its label");
   const ordinary = {dataset:{dialogOption:"1",dialogChoice:"Postgres"}, disabled:false, textContent:"Choose Postgres", setAttribute(){}, removeAttribute(){},
     closest(s){return s.includes("data-dialog-option") ? this : s === "[data-dialog-item]" ? row : null;}};
   delete row.dataset.delivery;
-  context.confirmedAt = 0;
-  await answer({target:ordinary});
+  page.confirmedAt = 0;
+  await click(ordinary);
   if (ordinary.textContent !== "Choose Postgres" || requests.length !== 2) throw new Error("stale question click changed its label or sent a request");
 })().catch(function(err){console.error(err);process.exit(1);});
 `
@@ -83,33 +75,23 @@ func TestDialogSignedAllowUsesSignoffWithoutClientHold(t *testing.T) {
 	if err != nil {
 		t.Skip("node is unavailable")
 	}
-	page, err := os.ReadFile("web/page.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	source := string(page)
-	start := strings.Index(source, `content.addEventListener("click", async function (event) {
-      var button = event.target.closest("[data-dialog-option],`)
-	end := strings.Index(source[start:], "\n    content.addEventListener(\"click\", async function (event) {\n      var button = event.target.closest(\"[data-option],")
-	if start < 0 || end < 0 {
-		t.Fatal("dialog click block not found")
-	}
+	block := pageScriptBlock(t, `content.addEventListener("click", async function (event) {
+      var button = event.target.closest("[data-dialog-option],`, "\n    content.addEventListener(\"click\", async function (event) {\n      var button = event.target.closest(\"[data-option],")
 	harness := `const assert = require("assert");
 var click, signoffCalls = 0, holds = 0, fetches = 0, answerText = "";
 var row = {dataset:{dialogItem:"agent-dialog/d-1",dialogDigest:"sha256:dialog"}, querySelectorAll(){return [{hidden:false}];}};
 var button = {dataset:{dialogOption:"1",dialogChoice:"Allow once",dialogSignoff:"true"}, disabled:false, textContent:"Allow once",
   closest(selector){if (selector === "[data-dialog-item]") return row; return button;}, setAttribute(){}, removeAttribute(){}};
 var content = {addEventListener(name, fn){if (name === "click") click = fn;}};
-var confirmedAt = Date.now(), freshnessWindow = 60, writeToken = "token";
 Object.defineProperty(globalThis, "navigator", {value:{onLine:true}, configurable:true});
-var window = {amqInboxKeys:{holdThenSend(){holds++;}}};
+function holdThenSend() { holds++; }
 var document = {body:{dataset:{answerHoldMs:"15000"}}};
 function disable() {}
 function stale() { return false; }
 function result(target, text) { assert.strictEqual(target, row); answerText = text; }
 function fetch() { fetches++; throw new Error("ordinary dialog POST reached"); }
-async function signoff(target, payload) { signoffCalls++; assert.strictEqual(target, row); assert.strictEqual(payload.option, "1"); assert.strictEqual(payload.expect, "sha256:dialog"); return {response:{ok:true,status:200},reply:{id:"d-1",ok:true,replayed:true}}; }
-` + source[start:start+end] + `
+var page = {token(){return "token";}, async signoff(target, payload) { signoffCalls++; assert.strictEqual(target, row); assert.strictEqual(payload.option, "1"); assert.strictEqual(payload.expect, "sha256:dialog"); return {response:{ok:true,status:200},reply:{id:"d-1",ok:true,replayed:true}}; }};
+` + block + `
 (async function () {
   await click({target:button});
   assert.strictEqual(signoffCalls, 1);
@@ -132,21 +114,7 @@ func TestDialogUndoHoldPostsClickTimeDigestAfterRefresh(t *testing.T) {
 	if err != nil {
 		t.Fatal("Node.js is required to exercise the dialog undo hold")
 	}
-	raw, err := os.ReadFile("web/page.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys, err := os.ReadFile("web/inbox_keys.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	source := string(raw)
-	start := strings.Index(source, "  var inbox = document.getElementById(\"inbox\");")
-	end := strings.Index(source[start:], "\n  var liveNode =")
-	if start < 0 || end < 0 {
-		t.Fatal("dialog script block not found")
-	}
-	block := string(keys) + "\nvar restoreReplacedInbox = function () {};\n" + source[start:start+end]
+	block := assetText(t, "inbox.js") + "\nwindow.amqInbox.start(page);\n"
 	harness := `
 const vm = require("vm");
 const requests = [], listeners = {click:[], keydown:[], focusin:[]}, timers = new Map();
@@ -167,9 +135,10 @@ function element(tag) { return {tag:tag, dataset:{}, children:[], classList:{tog
   closest(s){if (tag === "button" && s === "[data-undo-answer]") return this; if (tag === "button" && s === "[data-dialog-item]") return row; return null;}}; }
 const inbox = {dataset:{writeToken:"t"}, querySelectorAll(){return [];}, contains(target){return target === row;}};
 const content = {addEventListener(name, fn){if (listeners[name]) listeners[name].push(fn);}, querySelectorAll(){return [row];}};
-const context = {writeToken:"t", confirmedAt:Date.now(), freshnessWindow:60, navigator:{onLine:true}, say(){},
-  validActionId(){return true;}, newActionId(){return "A-01234567-abcdef012345";}, Event:function(type){this.type = type;},
-  document:{body:{dataset:{answerHoldMs:"15000"}}, getElementById(s){return s === "inbox" ? inbox : s === "content" ? content : null;},
+const page = {token(){return "t";}, say(){}, fresh(){return true;},
+  validActionId(){return true;}, newActionId(){return "A-01234567-abcdef012345";}};
+const context = {page, navigator:{onLine:true}, Event:function(type){this.type = type;},
+  document:{body:{dataset:{answerHoldMs:"15000"}}, addEventListener(){}, getElementById(s){return s === "inbox" ? inbox : s === "content" ? content : null;},
     createElement:element, createTextNode(text){return {textContent:text};}},
   window:{setInterval(){}, addEventListener(){}, dispatchEvent(){}, setTimeout(fn){const id = nextTimer++; timers.set(id, fn); return id;}, clearTimeout(id){timers.delete(id);}},
   async fetch(url, init){requests.push({url, init}); return {status:200, ok:true, json:async()=>({id:dialogID, ok:true})};}};

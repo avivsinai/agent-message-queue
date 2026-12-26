@@ -19,13 +19,13 @@ func TestConfiguredCutoffAndCostLimitOwnership(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ObligationMaxAge = "90m"
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	// The owner removed the Mail tab, which showed the cutoff. The page now
+	// shows it where an open question passed it: the older obligations line.
 	question := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "owner", now.Add(-3*time.Hour))
-	answer := requestMessage("answer", "answer", "p2p/lead__user", reservedHuman, []string{"lead"}, "owner", now.Add(-2*time.Hour), "ask")
-	state := requestSnapshot(question, answer)
-	state.Input.Results[0].Result.AMQ.Gates = []Gate{{Session: "keep-open", OldestAgeSeconds: (75 * time.Minute).Seconds()}, {Session: "folded", OldestAgeSeconds: (91 * time.Minute).Seconds()}}
+	state := requestSnapshot(question)
 	html := renderClarityPage(t, state.Project(cfg, now, "audit"))
-	if !strings.Contains(html, `(1 h 30 min)`) || !strings.Contains(html, `keep-open`) {
-		t.Error("the 90m cutoff still separates 75m and folds 91m")
+	if !strings.Contains(html, `open before the 1 h 30 min obligation window`) {
+		t.Error("the page rounds the configured 90m cutoff")
 	}
 
 	const limit = "spend cap 17.04 of 63.91 used"
@@ -38,7 +38,7 @@ func TestConfiguredCutoffAndCostLimitOwnership(t *testing.T) {
 			Detail: "Fixture account coverage note",
 		}},
 	}})
-	if strings.Count(cost, limit) != 1 || !strings.Contains(cost, `<p>`+limit+`</p>`) {
+	if strings.Count(cost, limit) != 1 || !strings.Contains(cost, `<div class="usage-limit-text">`+limit+`</div>`) {
 		t.Error("the same account limit must print only in the Limits table")
 	}
 	if !strings.Contains(cost, "other sessions (1):") || !strings.Contains(cost, "Fixture account coverage note") {
@@ -122,14 +122,14 @@ func TestHealthProblemCapSeverityAndFloorText(t *testing.T) {
 
 		// Health caps the top list at 5 and puts the rest in one closed disclosure.
 		html := renderClarityPage(t, m)
-		floor := html[before(html, `<section class="view view-status"`):before(html, `<section class="view" id="rules"`)]
-		topStart := before(floor, `<ul class="floor-problems status-problems"`)
+		floor := viewHTML(t, html, `<section class="view view-status"`)
+		topStart := before(floor, `<ul class="health-problems status-problems"`)
 		topEnd := topStart + before(floor[topStart:], `</ul>`)
 		topList := floor[topStart:topEnd]
-		if got := strings.Count(topList, `<li class="problem `); got != 5 {
+		if got := strings.Count(topList, `<li class="status-row problem `); got != 5 {
 			t.Fatalf("top Health problem list has %d rows, want 5:\n%s", got, topList)
 		}
-		moreStart := before(floor, `<details class="floor-problems-more">`)
+		moreStart := before(floor, `<details class="health-more">`)
 		if moreStart < 0 {
 			t.Fatalf("missing closed more-problems disclosure:\n%s", floor)
 		}
@@ -141,7 +141,7 @@ func TestHealthProblemCapSeverityAndFloorText(t *testing.T) {
 		if !strings.Contains(moreBlock, `<summary>3 more problems</summary>`) {
 			t.Fatalf("disclosure summary mismatch:\n%s", moreBlock)
 		}
-		if got := strings.Count(moreBlock, `<li class="problem `); got != 3 {
+		if got := strings.Count(moreBlock, `<li class="status-row problem `); got != 3 {
 			t.Fatalf("more-problems disclosure has %d rows, want 3:\n%s", got, moreBlock)
 		}
 		// Order across top 5 and disclosure matches Check's severity order.
@@ -186,8 +186,8 @@ func TestHealthProblemCapSeverityAndFloorText(t *testing.T) {
 			}},
 		}
 		html := renderClarityPage(t, m)
-		floor := html[before(html, `<section class="view view-status"`):before(html, `<section class="view" id="rules"`)]
-		rowStart := before(floor, `<li class="problem problem-source_failed">`)
+		floor := viewHTML(t, html, `<section class="view view-status"`)
+		rowStart := before(floor, `<li class="status-row problem problem-source_failed">`)
 		if rowStart < 0 {
 			t.Fatalf("missing source_failed problem row")
 		}
@@ -199,14 +199,19 @@ func TestHealthProblemCapSeverityAndFloorText(t *testing.T) {
 		}
 		face := row[:detailStart]
 		details := row[detailStart:]
-		if !strings.Contains(face, `<span class="problem-kind">Source failed</span> GitHub could not be read, 12 min ago`) {
+		if !strings.Contains(face, `<b class="problem-kind">Source failed</b> GitHub could not be read, 12 min ago`) {
 			t.Fatalf("source_failed plain row mismatch: %s", face)
 		}
 		if strings.Contains(face, rawErr) || strings.Contains(face, observed.Format(time.RFC3339)) {
 			t.Fatalf("raw command or timestamp leaked onto plain row face: %s", face)
 		}
-		if !strings.Contains(details, rawErr) || !strings.Contains(details, observed.Format(time.RFC3339)) {
-			t.Fatalf("Details disclosure missing raw command or timestamp: %s", details)
+		// The check time is readable on every part of the page, never an ISO
+		// stamp. The reader's raw error stays in the text face, off the page.
+		if strings.Contains(details, rawErr) || !strings.Contains(details, "Checked "+clockWords(observed)+".") {
+			t.Fatalf("Details disclosure shows the raw error or lacks the readable check time: %s", details)
+		}
+		if strings.Contains(details, observed.Format(time.RFC3339)) {
+			t.Fatalf("Details disclosure shows an ISO time stamp: %s", details)
 		}
 	})
 

@@ -97,7 +97,7 @@ func TestServeMachineHistoryTracksPublicationFailureAndRecovery(t *testing.T) {
 		t.Fatalf("stopped publication discarded valid totals: %+v", stale)
 	}
 	page = readHistoryHTML(t, testHTTP)
-	for _, wanted := range []string{"Usage 21 min old, STALE.", "History publication is overdue. No attempt arrived within twice the publication cadence."} {
+	for _, wanted := range []string{"Usage 21 min old, STALE.", "The usage history is late: no update came within twice the usual time."} {
 		if !strings.Contains(page, wanted) {
 			t.Errorf("stopped publication page lacks %q", wanted)
 		}
@@ -114,13 +114,14 @@ func TestServeMachineHistoryTracksPublicationFailureAndRecovery(t *testing.T) {
 		t.Fatalf("failed publication discarded valid totals: %+v", failed)
 	}
 	page = readHistoryHTML(t, testHTTP)
-	cause := strings.Index(page, "History document write failed (history_write).")
+	cause := strings.Index(page, "The newest usage history update failed: the history could not be saved.")
 	disclosure := strings.Index(page, "<summary>History status</summary>")
 	if cause < 0 || disclosure < 0 || cause < disclosure {
 		t.Fatal("publication cause is not inside the closed History status section")
 	}
-	if !strings.Contains(page, "Errors: history_write.") || strings.Contains(page, "Errors: .") {
-		t.Fatal("publication failure did not expose its normalized code")
+	// The page names the normalized cause in plain words, never the raw code.
+	if !strings.Contains(page, "Cause: the history could not be saved.") || strings.Contains(page, "history_write") {
+		t.Fatal("publication failure did not expose its normalized cause")
 	}
 	testHTTP.advance(2 * time.Second)
 	journal.HistoryPublish = &edge.HistoryPublishAttempt{At: *testHTTP.clock}

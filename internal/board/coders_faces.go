@@ -3,6 +3,7 @@ package board
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -65,8 +66,8 @@ type CoderModelRequest struct {
 	Reason      string    `json:"reason,omitempty"`
 	Thread      string    `json:"thread"`
 	RequestedAt time.Time `json:"requested_at"`
-	// CheckThread can contain a local root. It is for internal repair only;
-	// every public face shows the independent AMQ thread name instead.
+	// CheckThread is the read-only thread command the page's Copy button
+	// holds. It names the project by its identity token, never by a path.
 	CheckThread string `json:"-"`
 	// askedTrustDigest is the digest a refusal asked the owner to confirm.
 	askedTrustDigest string
@@ -427,6 +428,64 @@ func reportedCoderModels(reported []ModelUsage) []string {
 	}
 	sort.Strings(ids)
 	return ids
+}
+
+// pageModelChoice is one option of the model-change list: the declared alias
+// it sends and its name in plain words.
+type pageModelChoice struct{ Alias, Label string }
+
+// PageChoices lists the declared models the seat can change to. When two
+// declared aliases read the same in plain words, as opus and opus[1m] do,
+// each name adds what sets it apart, such as "(1M context)" or "(Bedrock)".
+// Names that still read the same add every part that sets them apart, such
+// as the Bedrock region or the release date, and then the alias itself.
+func (row CoderRow) PageChoices() []pageModelChoice {
+	labels := make([]string, len(row.DeclaredModels))
+	for i, model := range row.DeclaredModels {
+		labels[i] = plainModelName(model.Alias)
+	}
+	first := func(alias string) string {
+		if variants := modelVariants(alias); len(variants) > 0 {
+			return variants[0]
+		}
+		return ""
+	}
+	every := func(alias string) string { return strings.Join(modelVariants(alias), ", ") }
+	for _, apart := range []func(alias string) string{first, every, modelLabelText} {
+		count := map[string]int{}
+		for _, label := range labels {
+			count[label]++
+		}
+		for i, model := range row.DeclaredModels {
+			if extra := apart(model.Alias); count[labels[i]] > 1 && extra != "" {
+				labels[i] = plainModelName(model.Alias) + " (" + extra + ")"
+			}
+		}
+	}
+	var choices []pageModelChoice
+	for i, model := range row.DeclaredModels {
+		if model.Alias != row.ModelAlias {
+			choices = append(choices, pageModelChoice{Alias: model.Alias, Label: model.pageChoice(labels[i])})
+		}
+	}
+	return choices
+}
+
+// pageChoice names a declared model in the model-change list in plain words:
+// the alias label, then the plain name of each other model its team reported
+// under it. The option value stays the alias.
+func (model CoderModel) pageChoice(label string) string {
+	own := plainModelName(model.Alias)
+	var reported []string
+	for _, id := range model.ModelIDs {
+		if name := plainModelName(id); name != own && name != label && !slices.Contains(reported, name) {
+			reported = append(reported, name)
+		}
+	}
+	if len(reported) == 0 {
+		return label
+	}
+	return label + " · " + strings.Join(reported, ", ")
 }
 
 func linkCoders(view *CodersView, canView func(string) bool) {

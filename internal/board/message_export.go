@@ -14,6 +14,29 @@ func (s Snapshot) FillInbox(inbox *Inbox, bounded bool) error {
 	if s.evidence == nil {
 		return nil
 	}
+	if !bounded {
+		fillBodies := func(items []OwnerItem) {
+			for i := range items {
+				item := &items[i]
+				if item.bodyKey != "" {
+					item.Body, item.BodyCut = ownerQuestionBody(s.verifiedMessage(item.bodyKey).Body)
+				}
+				for j := range item.Thread {
+					if key := item.Thread[j].key; key != "" {
+						item.Thread[j].Body, item.Thread[j].BodyCut = ownerQuestionBody(s.verifiedMessage(key).Body)
+					}
+				}
+			}
+		}
+		fillBodies(inbox.Items)
+		if inbox.Older != nil {
+			fillBodies(inbox.Older.Owner)
+		}
+		for i := range inbox.messages {
+			message := &inbox.messages[i]
+			message.Body, message.BodyCut = ownerQuestionBody(s.verifiedMessage(message.bodyKey).Body)
+		}
+	}
 	for i := range inbox.Answered {
 		row := &inbox.Answered[i]
 		if row.settledInChat {
@@ -112,6 +135,21 @@ func modelMessageKeys(m Model) []string {
 		for _, row := range rows {
 			add(row.Message.Key)
 		}
+	}
+	addOwnerBodies := func(items []OwnerItem) {
+		for _, item := range items {
+			add(item.bodyKey)
+			for _, message := range item.Thread {
+				add(message.key)
+			}
+		}
+	}
+	addOwnerBodies(m.Inbox.Items)
+	if m.Inbox.Older != nil {
+		addOwnerBodies(m.Inbox.Older.Owner)
+	}
+	for _, message := range m.Inbox.messages {
+		add(message.bodyKey)
 	}
 	for _, row := range m.Inbox.Decided {
 		add(row.replyKey)

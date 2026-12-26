@@ -81,17 +81,17 @@ func TestLoadConfigRefusals(t *testing.T) {
 		{"empty page set is refused", `{"liveness_window":"5m","pages":[]}`, oneBadKeyChecks("pages")},
 		{"CLI-only page is refused", `{"liveness_window":"5m","pages":["next"]}`, oneBadKeyChecks("pages")},
 		{"CLI-only landing is refused", `{"liveness_window":"5m","landing_view":"next"}`, oneBadKeyChecks("landing_view")},
-		{"landing must be listed", `{"liveness_window":"5m","pages":["inbox"],"landing_view":"flow"}`, oneBadKeyChecks("landing_view")},
+		{"landing must be listed", `{"liveness_window":"5m","pages":["inbox"],"landing_view":"orders"}`, oneBadKeyChecks("landing_view")},
 		{"navigation layout is ignored", `{"liveness_window":"5m","nav_layout":"rail"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
 			if len(warnings) != 0 {
 				t.Fatalf("retired nav_layout warned: %v", warnings)
 			}
 		}},
-		{"valid page selection", `{"pages":["flow","orders","inbox"],"landing_view":"flow","nav_layout":"sidebar"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
+		{"valid page selection", `{"pages":["team","orders","inbox"],"landing_view":"team","nav_layout":"sidebar"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
 			if len(warnings) != 0 {
 				t.Fatalf("valid page settings warned: %v", warnings)
 			}
-			if strings.Join(cfg.Board.Pages, ",") != "flow,orders,inbox" || cfg.Board.LandingView != "flow" {
+			if strings.Join(cfg.Board.Pages, ",") != "team,orders,inbox" || cfg.Board.LandingView != "team" {
 				t.Fatalf("page settings = %+v", cfg.Board)
 			}
 		}},
@@ -185,22 +185,29 @@ func TestLoadConfigTeamRootsAreUserOwned(t *testing.T) {
 	if root.Name != "example" || root.ProjectRoot != "/srv/example" || root.Models["sonnet"] != "claude-sonnet-example" {
 		t.Fatalf("parsed team root = %+v", root)
 	}
-	if newTeam(cfg.Board.TeamRoots, nil).Repositories[0].LeadModel != "claude-opus-5-5" {
-		t.Fatal("Claude lead model must remain the configured default")
-	}
-	if _, ok := newTeamRepositoryByName(cfg.Board.TeamRoots, "project"); ok {
-		t.Fatal("project config replaced the user repository registry")
-	}
 }
 
 // Review finding: every amq-board call repeated the retired-page migration warning.
 func TestLoadConfigMapsRetiredPages(t *testing.T) {
+	// Retired IDs map in silence. So do the removed Work and New team pages
+	// (flow, newteam, and projects, roadmap and history that map to flow):
+	// the reader skips them. Only another view with no HTML page gets one
+	// drop warning that names it as written.
 	for _, test := range []struct {
-		name, body, pages, landing string
-		mail                       bool
+		name, body, pages, landing, dropped string
+		mail                                bool
 	}{
-		{name: "main example", body: `{"pages":["home","decisions","inbox","coders","floor","projects","roadmap","history","models","sources"],"landing_view":"home","retro_mail":true}`, pages: "inbox,team,flow,cost,status", landing: "inbox", mail: true},
+		{name: "main example", body: `{"pages":["home","decisions","inbox","coders","floor","projects","roadmap","history","models","sources"],"landing_view":"home","retro_mail":true}`, pages: "inbox,team,cost,status", landing: "inbox", mail: true},
 		{name: "owner instructions", body: `{"pages":["inbox","instructions","orders"],"landing_view":"instructions"}`, pages: "inbox,orders", landing: "orders"},
+		// Review finding: a board.json the last release accepted, with the
+		// Work and New team pages, gave a warning, and every owner answer
+		// was refused.
+		{name: "removed Work and New team pages", body: `{"pages":["newteam","inbox","flow","roadmap","orders"],"landing_view":"flow"}`, pages: "inbox,orders"},
+		{name: "only removed pages", body: `{"pages":["projects","newteam"],"landing_view":"newteam"}`},
+		{name: "landing view projects", body: `{"pages":["inbox","orders"],"landing_view":"projects"}`, pages: "inbox,orders"},
+		{name: "landing view roadmap", body: `{"pages":["inbox","orders"],"landing_view":"roadmap"}`, pages: "inbox,orders"},
+		{name: "landing view history", body: `{"pages":["inbox","orders"],"landing_view":"history"}`, pages: "inbox,orders"},
+		{name: "removed page beside another view with no HTML page", body: `{"pages":["flow","next","inbox"]}`, pages: "inbox", dropped: "next"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "board.json")
@@ -208,11 +215,60 @@ func TestLoadConfigMapsRetiredPages(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg, warnings := LoadConfig(path, "")
-			if len(warnings) != 0 {
+			want := 0
+			if test.dropped != "" {
+				want = 1
+			}
+			if len(warnings) != want || (want == 1 && !strings.Contains(warnings[0], test.dropped+" have no HTML page; dropped")) {
 				t.Fatalf("migration warnings = %v", warnings)
 			}
 			if strings.Join(cfg.Board.Pages, ",") != test.pages || cfg.Board.LandingView != test.landing || cfg.Board.RetroMail != test.mail {
 				t.Fatalf("migrated config = %+v", cfg.Board)
+			}
+		})
+	}
+}
+
+// A pages entry with no HTML page, such as next, is dropped with one warning
+// that names the entries as the user wrote them; the rest of the selection
+// still applies.
+func TestLoadConfigDropsCLIOnlyPages(t *testing.T) {
+	for _, test := range []struct{ name, body, pages, dropped string }{
+		{"one CLI view", `{"pages":["next","orders","inbox"]}`, "orders,inbox", "next"},
+		{"CLI view beside a retired ID", `{"pages":["inbox","next","coders"]}`, "inbox,team", "next"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "board.json")
+			if err := os.WriteFile(path, []byte(test.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, warnings := LoadConfig(path, "")
+			if strings.Join(cfg.Board.Pages, ",") != test.pages {
+				t.Fatalf("pages = %v, want %s", cfg.Board.Pages, test.pages)
+			}
+			if len(warnings) != 1 || !strings.Contains(warnings[0], `key "pages": `+test.dropped+" have no HTML page; dropped") {
+				t.Fatalf("warnings = %v, want one drop warning for %s", warnings, test.dropped)
+			}
+		})
+	}
+}
+
+// The pages error counts entries in the list the user wrote, not in the list
+// left after the drop.
+func TestLoadConfigPagesErrorNamesTheWrittenEntry(t *testing.T) {
+	for _, test := range []struct{ name, body, want string }{
+		{"repeat after a dropped entry", `{"pages":["flow","inbox","inbox"]}`, `entry 2 repeats view "inbox"`},
+		{"unknown after a retired entry", `{"pages":["projects","inbox","bogus"]}`, `entry 2: `},
+		{"only views with no HTML page", `{"pages":["flow","next"]}`, `entry 1: view "next" has no HTML page`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "board.json")
+			if err := os.WriteFile(path, []byte(test.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, warnings := LoadConfig(path, "")
+			if len(warnings) != 1 || !strings.Contains(warnings[0], `key "pages": `+test.want) || cfg.Board.Pages != nil {
+				t.Fatalf("pages = %v, warnings = %v, want one refusal with %q", cfg.Board.Pages, warnings, test.want)
 			}
 		})
 	}
@@ -224,7 +280,7 @@ func TestProjectPagesCannotOrphanUserLanding(t *testing.T) {
 	dir := t.TempDir()
 	userPath := filepath.Join(dir, "user.json")
 	projectPath := filepath.Join(dir, "project.json")
-	if err := os.WriteFile(userPath, []byte(`{"pages":["flow"],"landing_view":"flow"}`), 0o600); err != nil {
+	if err := os.WriteFile(userPath, []byte(`{"pages":["team"],"landing_view":"team"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(projectPath, []byte(`{"pages":["inbox"]}`), 0o600); err != nil {
@@ -234,7 +290,7 @@ func TestProjectPagesCannotOrphanUserLanding(t *testing.T) {
 	if len(warnings) != 1 || !strings.Contains(warnings[0], projectPath) || !strings.Contains(warnings[0], `"pages"`) {
 		t.Fatalf("project pages warning = %v", warnings)
 	}
-	if strings.Join(cfg.Board.Pages, ",") != "flow" || cfg.Board.LandingView != "flow" {
+	if strings.Join(cfg.Board.Pages, ",") != "team" || cfg.Board.LandingView != "team" {
 		t.Fatalf("user selection was not preserved: %+v", cfg.Board)
 	}
 }
@@ -254,7 +310,7 @@ func TestInvalidProjectLandingKeepsUserSelection(t *testing.T) {
 			dir := t.TempDir()
 			userPath := filepath.Join(dir, "user.json")
 			projectPath := filepath.Join(dir, "project.json")
-			if err := os.WriteFile(userPath, []byte(`{"pages":["flow"],"landing_view":"flow"}`), 0o600); err != nil {
+			if err := os.WriteFile(userPath, []byte(`{"pages":["orders"],"landing_view":"orders"}`), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.WriteFile(projectPath, []byte(tc.project), 0o600); err != nil {
@@ -269,7 +325,7 @@ func TestInvalidProjectLandingKeepsUserSelection(t *testing.T) {
 					t.Errorf("warnings = %v, want key %s", warnings, key)
 				}
 			}
-			if strings.Join(cfg.Board.Pages, ",") != "flow" || cfg.Board.LandingView != "flow" {
+			if strings.Join(cfg.Board.Pages, ",") != "orders" || cfg.Board.LandingView != "orders" {
 				t.Fatalf("user selection was not preserved: %+v", cfg.Board)
 			}
 		})

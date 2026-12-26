@@ -13,12 +13,13 @@ const (
 	retroScheduleMailTimeout = 30 * time.Second
 )
 
+// retroScheduleResult records one run. It keeps no retro document: no page
+// reads one, and amq-board retro computes its own. Older state files that
+// still hold a "view" load, and the view is ignored.
 type retroScheduleResult struct {
-	Slot   *time.Time     `json:"slot,omitempty"`
-	RanAt  time.Time      `json:"ran_at"`
-	Manual bool           `json:"manual,omitempty"`
-	View   *retroDocument `json:"view,omitempty"`
-	Error  string         `json:"error,omitempty"`
+	Slot  *time.Time `json:"slot,omitempty"`
+	RanAt time.Time  `json:"ran_at"`
+	Error string     `json:"error,omitempty"`
 }
 
 type retroScheduleCompute func(context.Context, time.Time) (retroDocument, error)
@@ -38,31 +39,28 @@ type retroScheduler struct {
 	config  *retroScheduleConfigState
 }
 
+// retroScheduleDue is the latest scheduled slot to run now: one is due and
+// the last failure is older than the retry delay.
+func retroScheduleDue(state retroScheduleState, now time.Time, zone *time.Location) (time.Time, bool) {
+	if state.LastFailure != nil && !state.LastFailure.After(now) && now.Before(state.LastFailure.Add(retroScheduleRetryDelay)) {
+		return time.Time{}, false
+	}
+	return retroDueSlot(state.LastSlot, now, zone)
+}
+
 // Sync computes only the latest due scheduled slot. Views call store.Load
 // directly; this method is for the sync/serve loop only.
 func (s *retroScheduler) Sync(ctx context.Context, now time.Time, zone *time.Location) (retroScheduleState, bool, error) {
-	return s.run(ctx, now, zone, false)
-}
-
-// RunNow uses the same claim but never sends mail or moves the schedule anchor.
-func (s *retroScheduler) RunNow(ctx context.Context, now time.Time, zone *time.Location) (retroScheduleState, bool, error) {
-	return s.run(ctx, now, zone, true)
-}
-
-func (s *retroScheduler) run(ctx context.Context, now time.Time, zone *time.Location, manual bool) (retroScheduleState, bool, error) {
 	s.config.load()
 	if zone == nil {
 		zone = time.Local
 	}
-	if !manual {
-		preview, err := s.store.Load()
-		if err != nil {
-			return retroScheduleState{}, false, err
-		}
-		throttled := preview.LastFailure != nil && !preview.LastFailure.After(now) && now.Before(preview.LastFailure.Add(retroScheduleRetryDelay))
-		if _, due := retroDueSlot(preview.LastSlot, now, zone); !due || throttled {
-			return preview, false, nil
-		}
+	preview, err := s.store.Load()
+	if err != nil {
+		return retroScheduleState{}, false, err
+	}
+	if _, due := retroScheduleDue(preview, now, zone); !due {
+		return preview, false, nil
 	}
 	claim, acquired, err := s.store.acquire(now)
 	if err != nil || !acquired {
@@ -76,49 +74,26 @@ func (s *retroScheduler) run(ctx context.Context, now time.Time, zone *time.Loca
 	release := func() (retroScheduleState, bool, error) {
 		return state, false, s.store.release(claim)
 	}
-	var slot time.Time
-	if !manual {
-		if state.LastFailure != nil && !state.LastFailure.After(now) && now.Before(state.LastFailure.Add(retroScheduleRetryDelay)) {
-			return release()
-		}
-		var due bool
-		slot, due = retroDueSlot(state.LastSlot, now, zone)
-		if !due {
-			return release()
-		}
+	// Another process may have run the slot while this one waited for the claim.
+	slot, due := retroScheduleDue(state, now, zone)
+	if !due {
+		return release()
 	}
-	var result retroScheduleResult
-	if !manual {
-		utc := slot.UTC()
-		result.Slot = &utc
-	}
-	result.RanAt = now.UTC()
-	result.Manual = manual
+	utc := slot.UTC()
+	result := retroScheduleResult{Slot: &utc, RanAt: now.UTC()}
 	if s.compute == nil {
 		err = errors.New("retro schedule compute is not configured")
 	} else {
-		var view retroDocument
-		view, err = s.compute(ctx, now)
-		if err == nil {
-			result.View = &view
-		}
+		// The run computes the retro once, so a retro that cannot be built
+		// fails the slot and retries instead of mailing.
+		_, err = s.compute(ctx, now)
 	}
 	lastSlot := state.LastSlot
 	fail := func(runErr error) (retroScheduleState, bool, error) {
 		failure := now.UTC()
 		state.LastSlot = lastSlot
-		if !manual {
-			state.LastFailure = &failure
-		}
+		state.LastFailure = &failure
 		result.Error = runErr.Error()
-		if result.View == nil && state.Result != nil && state.Result.View != nil {
-			// View and its run metadata describe the last good result. Error
-			// describes this failed attempt.
-			result.View = state.Result.View
-			result.RanAt = state.Result.RanAt
-			result.Manual = state.Result.Manual
-			result.Slot = state.Result.Slot
-		}
 		state.Result = &result
 		if completeErr := s.store.complete(claim, state, nil); completeErr != nil {
 			return state, true, errors.Join(runErr, completeErr)
@@ -128,30 +103,24 @@ func (s *retroScheduler) run(ctx context.Context, now time.Time, zone *time.Loca
 	if err != nil {
 		return fail(err)
 	}
-	if !manual {
-		state.LastFailure = nil
-		utc := slot.UTC()
-		state.LastSlot = &utc
-	}
+	state.LastFailure = nil
+	state.LastSlot = &utc
 	state.Result = &result
-	var mail func() error
-	if !manual {
-		mail = func() error {
-			if !s.config.retroMail {
-				return nil
-			}
-			if s.mail == nil {
-				return errors.New("retro schedule mailbox is not configured")
-			}
-			mailCtx, cancel := context.WithTimeout(ctx, retroScheduleMailTimeout)
-			defer cancel()
-			label := retroScheduleSlotLabel(slot)
-			sent, err := s.mail.HasSlot(mailCtx, label)
-			if err != nil || sent {
-				return err
-			}
-			return s.mail.SendRetro(mailCtx, label)
+	mail := func() error {
+		if !s.config.retroMail {
+			return nil
 		}
+		if s.mail == nil {
+			return errors.New("retro schedule mailbox is not configured")
+		}
+		mailCtx, cancel := context.WithTimeout(ctx, retroScheduleMailTimeout)
+		defer cancel()
+		label := retroScheduleSlotLabel(slot)
+		sent, err := s.mail.HasSlot(mailCtx, label)
+		if err != nil || sent {
+			return err
+		}
+		return s.mail.SendRetro(mailCtx, label)
 	}
 	if err := s.store.complete(claim, state, mail); err != nil {
 		return fail(err)

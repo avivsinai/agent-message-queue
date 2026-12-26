@@ -2,6 +2,7 @@ package board
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -9,17 +10,21 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	facts "github.com/avivsinai/agent-message-queue/usage"
 )
 
 const noTokenUsageNote = "No token usage is recorded in this snapshot."
 
 // pageCost is the Cost view: the fleet's list-price sentence, the spend per
 // model and per seat over the longest window, and each account's limits.
-// Every figure is the text view's wording of the published usage view.
+// Figures use the text view's wording of the published usage view; account
+// names and unknown limits use page words (pageUnknownLimit).
 type pageCost struct {
-	Outcomes      modelsPage
-	Headline      string
-	Quotas        []quotaItem
+	Outcomes modelsPage
+	Headline string
+	// Prices is the page's one prices sentence; the page shows it when
+	// the machine total does not carry its own.
+	Prices        string
 	FleetTokens   string
 	Kinds         []pageCostKind
 	Notes         []string
@@ -86,28 +91,14 @@ type pageCostRow struct {
 	Other                            bool
 }
 
-// pageCostLimit holds the account label, its declaration key and its limit readings.
-// ProviderHeading opens a group at the first account of each provider.
+// pageCostLimit is one account in the total card: its page name, plan and
+// state, and its limit readings.
 type pageCostLimit struct {
-	ProviderHeading string
-	Plan            string
-	Account         string
-	Key             string
-	Inactive        bool
-	Lines           []pageLimitLine
-}
-
-// KeyParts preserves the exact copyable key while exposing safe line breaks.
-func (a pageCostLimit) KeyParts() []string {
-	var parts []string
-	start := 0
-	for i, r := range a.Key {
-		if i > start && (r == '@' || r == '/' || r == '#') {
-			parts = append(parts, a.Key[start:i])
-			start = i
-		}
-	}
-	return append(parts, a.Key[start:])
+	Plan     string
+	Account  string
+	State    string
+	Inactive bool
+	Lines    []pageLimitLine
 }
 
 type pageLimitLine struct {
@@ -118,9 +109,6 @@ type pageLimitLine struct {
 
 func buildCostPage(u *UsageView, now time.Time) pageCost {
 	p := pageCost{Window: windowName(usage.Window7d), Limits: accountLimitPages(u, now), NoUsage: noTokenUsageNote}
-	if u != nil && len(u.Fleet) > 0 {
-		p.Quotas = quotaItems(u.Accounts, now)
-	}
 	if splitsUsageKinds(u) && len(u.Fleet) > 0 {
 		p.FleetTokens = tokensOnly(u.Fleet)
 		p.Kinds = fleetKindRows(u.FleetByKind)
@@ -138,12 +126,7 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 	p.Window = clean(windowName(longest.Window))
 	accounts := faceAccounts(u.Accounts)
 	partial := slices.ContainsFunc(u.Fleet, func(w Usage) bool { return w.Partial })
-	if u.PricesAsOf != "" {
-		p.Notes = append(p.Notes, "Prices as of "+clean(u.PricesAsOf)+".")
-	}
-	if len(p.Kinds) == 0 {
-		p.Notes = append(p.Notes, "A subscription is not billed this way.")
-	}
+	p.Prices = pricesSentence(u.PricesAsOf, now)
 
 	if partial {
 		// One muted note names the lower bounds for every figure marked
@@ -155,7 +138,7 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 				continue
 			}
 			seen[a.Harness] = true
-			names = append(names, harnessLabel(a.Harness))
+			names = append(names, pageHarnessLabel(a.Harness))
 		}
 		note := "this snapshot did not read every session file"
 		if len(names) > 0 {
@@ -174,7 +157,7 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		if !ok {
 			continue
 		}
-		row := pageCostRow{Name: clean(modelName(mu.Model)), Harness: harnessLabel(mu.Harness), Fresh: si(w.Fresh), Cached: si(w.CacheRead), Output: si(w.Out)}
+		row := pageCostRow{Name: clean(modelName(mu.Model)), Harness: pageHarnessLabel(mu.Harness), Fresh: si(w.Fresh), Cached: si(w.CacheRead), Output: si(w.Out)}
 		if mu.kind != "" || splitsUsageKinds(u) {
 			row.Harness += " · " + kindPhrase(mu.kind)
 			if mu.kind == usage.KindMetered {
@@ -216,11 +199,11 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 			}
 			s := index[indexKey]
 			if s == nil {
-				s = &seat{key: key, kind: a.Kind, account: a.Key}
+				s = &seat{key: key, kind: a.Kind, account: accountPageName(a, accounts)}
 				index[indexKey] = s
 				seats = append(seats, s)
 			}
-			if h := harnessLabel(a.Harness); !containsString(s.harnesses, h) {
+			if h := pageHarnessLabel(a.Harness); !containsString(s.harnesses, h) {
 				s.harnesses = append(s.harnesses, h)
 			}
 			s.usage = sumUsage(s.usage, wk.Usage)
@@ -274,7 +257,7 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		w, _ := windowOf(a.Other, longest.Window)
 		// The harness word stays in the row: accounts of different harnesses
 		// are otherwise indistinguishable lines of "N sessions".
-		row := pageCostRow{Name: "Other sessions", Meta: harnessLabel(a.Harness) + " · " + strconv.Itoa(a.OtherSessions) + " session" + plural(a.OtherSessions), Cost: costRowForKind(a.Kind, w, true), CacheWrites: clean(cacheWriteSplitText(w, a.Kind)), OrMore: w.Partial && w.CostUSD != nil && (!usesListPrice(a.Kind) || !hasRecordedCost(w)), Other: true}
+		row := pageCostRow{Name: "Other sessions", Meta: pageHarnessLabel(a.Harness) + " · " + pluralize(a.OtherSessions, "session"), Cost: costRowForKind(a.Kind, w, true), CacheWrites: clean(cacheWriteSplitText(w, a.Kind)), OrMore: w.Partial && w.CostUSD != nil && (!usesListPrice(a.Kind) || !hasRecordedCost(w)), Other: true}
 		if a.Kind == usage.KindInternal {
 			row.Cost = "tokens only"
 			row.Cost5h = "tokens only"
@@ -282,7 +265,7 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 			row.OrMore5h = false
 		}
 		if splitsUsageKinds(u) {
-			row.Meta += " · " + kindPhrase(a.Kind) + " · " + a.Key
+			row.Meta += " · " + kindPhrase(a.Kind) + " · " + accountPageName(a, accounts)
 		}
 		if a.Unattributed {
 			row.Name = a.Provider + " unattributed sessions"
@@ -311,61 +294,207 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 	}
 	p.SeatsEmpty = "No spend is recorded for a seat in this snapshot."
 
-	buildTurnsTable(&p, u)
+	buildTurnsTable(&p, u, pageHarnessLabel)
 	return p
 }
 
-// setShares gives each priced row its part of the rows' priced total, as a
-// percent with one decimal; a priced row of a zero total has 0.0%. Only an
-// unpriced row has no share.
+// accountPageName names an account on a page without a path or a raw key:
+// its label, or its provider's name. Another account of the same provider
+// adds the home folder's name or the short account id, to tell them apart.
+func accountPageName(a AccountUsage, accounts []AccountUsage) string {
+	if a.Label != "" {
+		return accountDisplayName(a)
+	}
+	provider := accountProvider(a)
+	name := providerLabel(provider)
+	for _, other := range accounts {
+		if other.Key == a.Key || other.Label != "" || accountProvider(other) != provider || other.Unattributed != a.Unattributed {
+			continue
+		}
+		if tell := accountTell(a); tell != "" {
+			name += " " + tell
+		}
+		break
+	}
+	if a.Unattributed {
+		name += " · unattributed"
+	}
+	return clean(name)
+}
+
+// homeName is a home folder's name without its leading dots: "~/.claude-work"
+// is "claude-work"; a root has none.
+func homeName(home string) string {
+	if base := strings.TrimLeft(filepath.Base(filepath.Clean(home)), "."); base != "/" {
+		return base
+	}
+	return ""
+}
+
+// accountTell is what tells an account apart from another of its provider:
+// "· <home folder name>" for an account keyed by its home, "#<id>" for one
+// keyed by a short account id.
+func accountTell(a AccountUsage) string {
+	home, byHome := accountHome(a)
+	if byHome {
+		// A home outside the user's folder has an opaque public alias
+		// ("container:…"), which is no name to show.
+		if base := homeName(home); base != "" && !strings.HasPrefix(home, "container:") {
+			return "· " + base
+		}
+		return ""
+	}
+	if home != "" {
+		return "#" + home[:min(len(home), 8)]
+	}
+	return ""
+}
+
+// accountHome returns the home folder an account key names, as
+// accountDisplayName reads it, or the key's account id when the key names
+// no folder.
+func accountHome(a AccountUsage) (string, bool) {
+	key := strings.TrimSuffix(a.Key, "#unattributed")
+	if _, home, byHome := strings.Cut(key, "@"); byHome {
+		return home, true
+	}
+	_, id, _ := strings.Cut(key, ":")
+	return id, strings.ContainsAny(id, "/~")
+}
+
+// vendorNames are the page names of the provider keys that name a vendor
+// (usage.ProviderForHarness); every other provider key is a harness key.
+var vendorNames = map[string]string{"anthropic": "Anthropic", "openai": "OpenAI"}
+
+// providerLabel names a provider on a page: a vendor by its name, a
+// harness as HarnessLabel names it, never a lowercase key.
+func providerLabel(provider string) string {
+	if name, ok := vendorNames[provider]; ok {
+		return name
+	}
+	if name := pageHarnessLabel(provider); name != "" {
+		return sentenceCase(name)
+	}
+	return ""
+}
+
+// pageBucket names a limit's bucket on a page: a bucket led by its harness
+// key ("claude", "claude_opus") is led by the harness's name instead.
+func pageBucket(bucket, harness string) string {
+	first, _, _ := strings.Cut(bucket, " ")
+	if end := strings.IndexAny(first, "-_/"); end >= 0 {
+		first = first[:end]
+	}
+	if name := pageHarnessLabel(harness); first != "" && strings.EqualFold(first, harness) {
+		return name + bucket[len(first):]
+	}
+	return bucket
+}
+
+// accountPageState says on a page whether an account is the login in use,
+// and when its limits were last read.
+func accountPageState(a AccountUsage, now time.Time) string {
+	if a.Unattributed {
+		return ""
+	}
+	state := "not in use"
+	if activeAccount(a) {
+		state = "in use"
+	}
+	if read := limitsReadAgo(a, now); read != "" {
+		state += ", " + read
+	}
+	return state
+}
+
+// pageUnknownLimit says why a limit is unknown in plain words. The
+// collectors' reasons (publicSavedLimitReason lists them) stay in the text
+// and JSON faces.
+func pageUnknownLimit(reason, harness string) string {
+	name := pageHarnessLabel(harness)
+	if name == "" {
+		name = "This program"
+	}
+	switch {
+	case strings.Contains(reason, "status line relay off"):
+		return name + " does not send its plan use to the board yet."
+	case strings.Contains(reason, "records no plan limits"):
+		return name + " does not report plan limits."
+	case reason == usage.SessionFormatUnknown, strings.Contains(reason, "this version does not read them"):
+		return "This " + name + " version is not supported yet, so its limits are not known."
+	case strings.HasPrefix(reason, "plan facts not read ("), strings.HasPrefix(reason, "last app-server read failed ("):
+		return name + " plan limits could not be read."
+	case strings.HasPrefix(reason, "credit balance not reported"):
+		return "Credit balance not reported."
+	case strings.HasPrefix(reason, "spend cap not reported"):
+		return "Spend cap not reported."
+	case strings.Contains(reason, "windows not reported"):
+		return name + " did not report its 5 h and weekly limits."
+	}
+	return name + " has not reported its plan limits yet."
+}
+
 func accountLimitPages(u *UsageView, now time.Time) []pageCostLimit {
 	if u == nil {
 		return nil
 	}
 	var limits []pageCostLimit
-	provider := ""
 	for _, a := range orderedAccounts(u.Accounts) {
-		name := accountProvider(a)
 		pl := pageCostLimit{
-			Account:  clean(accountDisplayName(a) + accountState(a, now)),
-			Key:      clean(a.Key),
+			Account:  accountPageName(a, u.Accounts),
+			State:    accountPageState(a, now),
 			Plan:     clean(a.Plan),
 			Inactive: !activeAccount(a) && !a.Unattributed,
-		}
-		if name != provider {
-			pl.ProviderHeading = clean(name)
-			provider = name
 		}
 		if a.Unattributed {
 			pl.Lines = append(pl.Lines, pageLimitLine{Text: unmarkedSessions})
 		} else {
-			const noReading = "No pre-limit quota reading (terminal status line not wired)"
+			// A Claude account with no status line reading says so once.
+			noReading := ""
+			if a.Harness == usage.Claude {
+				noReading = usage.ClaudeRelayOff
+			}
 			if len(a.Limits) == 0 {
-				pl.Lines = append(pl.Lines, pageLimitLine{Text: limitsLine(nil, now, a.Harness)})
+				pl.Lines = append(pl.Lines, pageLimitLine{Text: pageUnknownLimit(noReading, a.Harness)})
 			}
 			for _, l := range a.Limits {
-				text := strings.TrimSuffix(limitsLine([]usage.Limit{l}, now, a.Harness), " · "+noReading)
-				line := pageLimitLine{Text: clean(text), Reached: l.Kind == "reached" && !l.Past}
+				var text string
+				if l.Kind == "unknown" {
+					text = pageUnknownLimit(l.Reason, a.Harness)
+				} else {
+					text = clean(limitSentence(l, pageBucket(l.Bucket, a.Harness), a.Harness, now))
+					if l.Source == appServer && l.Status == string(facts.StatusStale) {
+						text += " · stale"
+					}
+				}
+				line := pageLimitLine{Text: text, Reached: l.Kind == "reached" && !l.Past}
 				if (l.Kind == "window" || l.Kind == "cap" || l.Kind == "credits") && capFresh(&l, now) {
 					line.Remaining = remainingQuota(&l)
+				}
+				// The meter draws what is left; the line names that figure once.
+				if r := line.Remaining; r != nil && !strings.Contains(line.Text, r.Label()) {
+					line.Text += " · " + r.Label()
 				}
 				pl.Lines = append(pl.Lines, line)
 			}
 			if a.Harness == usage.Claude && len(a.Limits) > 0 && !hasClaudeStatusline(a.Limits) {
-				pl.Lines = append(pl.Lines, pageLimitLine{Text: noReading})
+				pl.Lines = append(pl.Lines, pageLimitLine{Text: pageUnknownLimit(noReading, a.Harness)})
 			}
 		}
 		if l := accountCostFigure(a); l != "" {
 			pl.Lines = append(pl.Lines, pageLimitLine{Text: l})
 		}
 		if !a.Unattributed && a.Kind == usage.KindUnknown {
-			pl.Lines = append(pl.Lines, pageLimitLine{Text: "Set usage.accounts[" + clean(a.Key) + "] to declare its billing kind."})
+			pl.Lines = append(pl.Lines, pageLimitLine{Text: "Its billing kind is not set. To set it, add usage.accounts[" + clean(a.Key) + "] to the board settings."})
 		}
 		limits = append(limits, pl)
 	}
 	return limits
 }
 
+// setShares gives each priced row its part of the rows' priced total, as a
+// percent with one decimal; a priced row of a zero total has 0.0%. Only an
+// unpriced row has no share.
 func setShares(rows []pageCostRow, us []Usage) {
 	us = append([]Usage(nil), us...)
 	for i := range us {
@@ -429,11 +558,19 @@ func fleetWindowPhrase(w string) string {
 	return clean(windowName(w))
 }
 
-// harnessLabel names a harness as the Floor does, or by its key when the
-// Floor prints no label for it.
-func harnessLabel(h string) string {
+// HarnessLabel names a harness as the terminal Floor does, or by its key
+// when the Floor prints no label for it. The team new preview uses it too.
+func HarnessLabel(h string) string {
 	if name := harnessName(h); name != "" {
 		return clean(name)
+	}
+	return clean(h)
+}
+
+// pageHarnessLabel is HarnessLabel in a page's words.
+func pageHarnessLabel(h string) string {
+	if name, ok := providerNames[h]; ok {
+		return name
 	}
 	return clean(h)
 }
@@ -738,7 +875,9 @@ func buildTurnRow(u *UsageView, st SeatTurns, totals map[string]float64) pageTur
 	return row
 }
 
-func buildTurnsTable(p *pageCost, u *UsageView) {
+// buildTurnsTable names harnesses in its note with harness: the page uses
+// its own words, and the status JSON and text keep the released names.
+func buildTurnsTable(p *pageCost, u *UsageView, harness func(string) string) {
 	if len(u.Fleet) == 0 || len(u.SeatTurns) == 0 && len(u.TurnCoverage) == 0 {
 		return
 	}
@@ -785,7 +924,7 @@ func buildTurnsTable(p *pageCost, u *UsageView) {
 	if len(u.TurnCoverage) > 0 {
 		var names []string
 		for _, h := range u.TurnCoverage {
-			names = append(names, harnessLabel(h))
+			names = append(names, harness(h))
 		}
 		note = append(note, "Not measured: sessions of no listed seat whose records hold no prompt rows ("+strings.Join(names, ", ")+").")
 	}

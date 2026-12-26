@@ -17,7 +17,7 @@ func TestMachineHistoryHealthyPublicationWithinCadence(t *testing.T) {
 		t.Fatalf("healthy idle publication = %+v", history)
 	}
 	html := renderedMachineHistory(t, model)
-	for _, unwanted := range []string{"STALE", "The newest history publication failed", "History publication is overdue", "Errors: ."} {
+	for _, unwanted := range []string{"STALE", "The newest usage history update failed", "The usage history is late", "Cause: ."} {
 		if strings.Contains(html, unwanted) {
 			t.Fatalf("healthy idle publication shows %q", unwanted)
 		}
@@ -61,9 +61,11 @@ func TestMachineHistoryPublicationReachesHTMLAndText(t *testing.T) {
 		t.Fatalf("text publication age = %q", text.String())
 	}
 	html := renderedMachineHistory(t, model)
+	// The page says the cause in plain words and its times as "Dec 9, 11:39", never ISO.
 	if !strings.Contains(html, "Usage 21 min old, STALE.") || !strings.Contains(html, "$3.50") ||
-		!strings.Contains(html, "History publication is overdue. No attempt arrived within twice the publication cadence. Last publication attempt: 2026-12-09T11:39:00Z.") ||
-		strings.Contains(html, "The newest history publication failed.") || strings.Contains(html, "Errors: .") {
+		!strings.Contains(html, "The usage history is late: no update came within twice the usual time.") ||
+		!strings.Contains(html, "Last update attempt: "+now.Add(-21*time.Minute).Local().Format("Jan 2, 15:04")+".") || strings.Contains(html, "T11:39:00Z") ||
+		strings.Contains(html, "The newest usage history update failed.") || strings.Contains(html, "Cause: .") {
 		t.Fatal("HTML did not keep verified data beside the exact overdue age and cause")
 	}
 	model = WithMachineHistoryPublication(model, now.Add(-10*time.Second), "history_write")
@@ -73,8 +75,9 @@ func TestMachineHistoryPublicationReachesHTMLAndText(t *testing.T) {
 	}
 	html = renderedMachineHistory(t, model)
 	if !strings.Contains(html, "Usage 60 s old, STALE.") || strings.Contains(html, "Usage 10 s old") ||
-		!strings.Contains(html, "History document write failed (history_write). The last verified history is shown when available. Last publication attempt: 2026-12-09T11:59:50Z.") ||
-		!strings.Contains(html, "Errors: history_write.") || strings.Contains(html, "History publication is overdue.") {
+		!strings.Contains(html, "The newest usage history update failed: the history could not be saved.") ||
+		!strings.Contains(html, "Last update attempt: "+now.Add(-10*time.Second).Local().Format("Jan 2, 15:04")+".") ||
+		!strings.Contains(html, "Cause: the history could not be saved.") || strings.Contains(html, "history_write") || strings.Contains(html, "The usage history is late") {
 		t.Fatalf("write failure must show source-data age, its attempt time and its exact cause: history=%+v page=%+v", history, buildMachineHistoryPage(model))
 	}
 	oldDocument := document
@@ -105,7 +108,7 @@ func TestMachineHistoryPublicationReachesHTMLAndText(t *testing.T) {
 	withoutCache := WithMachineHistoryStatus(Model{labelKey: testLabelKey, GeneratedAt: now, UsageState: "ready"}, true, true)
 	withoutCache = WithMachineHistoryPublication(withoutCache, now.Add(-3*time.Minute), "history_write")
 	html = renderedMachineHistory(t, withoutCache)
-	if !strings.Contains(html, `id="history-status"`) || !strings.Contains(html, "History document write failed (history_write).") {
+	if !strings.Contains(html, `id="history-status"`) || !strings.Contains(html, "The newest usage history update failed: the history could not be saved.") {
 		t.Fatal("a write failure without retained data must still expose its cause")
 	}
 	if strings.Contains(html, "$0.00") || strings.Contains(html, "0 tokens") {
@@ -119,7 +122,7 @@ func TestMachineHistoryUnsavedShowsNoUsageAge(t *testing.T) {
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	model := WithMachineHistoryPublication(Model{labelKey: testLabelKey, GeneratedAt: now}, now.Add(-30*time.Minute), "")
 	page := buildMachineHistoryPage(model)
-	if page.Age != "" || page.PublicationAttempt != "Last publication attempt: 2026-12-09T11:30:00Z." {
-		t.Fatalf("page age = %q, attempt = %q", page.Age, page.PublicationAttempt)
+	if attempt := "Last update attempt: " + pageTime(now.Add(-30*time.Minute)) + "."; page.Age != "" || page.Source != attempt {
+		t.Fatalf("page age = %q, source = %q, want no age and %q", page.Age, page.Source, attempt)
 	}
 }

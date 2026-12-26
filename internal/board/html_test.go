@@ -3,7 +3,10 @@ package board
 import (
 	"encoding/json"
 	"html"
+	"io/fs"
+	"path"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -180,64 +183,68 @@ func TestHTMLCardShowsSummaryAndPrefixChip(t *testing.T) {
 			m.Flow = append(m.Flow, StageView{ID: StageBlocked, Title: StageBlocked.Title(), CardIDs: []string{c.ID}})
 		}
 	}
+	// The web board has no Work page; the flow text view is the card face.
+	// It shows the summary and not a reason that only restates the state.
+	text := flowText(t, m)
+	if !strings.Contains(text, "      Coverage notes name only the sources that missed records.\n") {
+		t.Error("the Flow card does not show its summary")
+	}
+	if strings.Contains(text, "bead blocked") {
+		t.Error("the Flow card restates its state instead of showing its summary")
+	}
+	// The Inbox row is the web face that keeps the prefix chip.
+	m.Inbox.Items = []OwnerItem{{ID: "ask-1", Kind: "question", Title: "fix(board): coverage notes name real gaps", Since: now}}
 	var page strings.Builder
 	if err := WriteHTML(&page, m, "amq-board --html"); err != nil {
 		t.Fatal(err)
 	}
-	html := page.String()
-	if !strings.Contains(html, `<span class="card-summary">Coverage notes name only the sources that missed records.</span>`) {
-		t.Error("the Flow card does not show its summary")
-	}
-	if !strings.Contains(html, `<span class="cc">fix(board)</span> Coverage notes name real gaps`) {
+	if !strings.Contains(page.String(), `<span class="cc">fix(board)</span> Coverage notes name real gaps`) {
 		t.Error("the title prefix is not a chip before the title")
-	}
-	// The card sheet shows the summary in place of a reason that only
-	// restates the state.
-	if !strings.Contains(html, `<p class="item-summary">Coverage notes name only the sources that missed records.</p>`) || strings.Contains(html, `<p class="item-reason">bead blocked</p>`) {
-		t.Error("the card sheet does not replace the restated reason with its summary")
 	}
 }
 
-// Every view names its coverage gaps in one compact disclosure whose body
-// links to Sources. It says "Nothing for you to do" only when the board knows
-// no owner step exists, offers a step it detects (a command as a copyable
-// field), and otherwise says neither.
-func TestHTMLCoverageNamesTheGaps(t *testing.T) {
+// Health names each source the board did not read in full. A source row
+// offers a step the board detects (a command the owner copies but never
+// sees), says "Nothing for you to do" only when it knows no step exists, and
+// otherwise says neither.
+func TestHealthSourceRowsOfferOwnerSteps(t *testing.T) {
 	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
-	sources := `<p><a href="#health" data-view-link="health">Health</a> says why.</p></div></details>`
-	bindStep := func(home, list string) string {
+	bindCommand := func(home, list string) string {
 		homeRef := publicClaudeBindingRef(testLabelKey, claudeHomeRefSource, home)
-		listRef := claudeBindingRef(claudeTasksSource, list)
-		command := projectCommand("", "", "", []string{"amq-board", "bind-claude-list", "--home", homeRef, "--list", listRef})
-		return `<label class="cmd-label">Bind Claude task list ` + listRef + ` in ` + homeRef + ` (` + projectFolderHint + `)<textarea readonly rows="2" spellcheck="false">` + html.EscapeString(command) + `</textarea>`
+		return projectCommand("", "", "", []string{"amq-board", "bind-claude-list", "--home", homeRef, "--list", claudeBindingRef(claudeTasksSource, list)})
 	}
+	const nothing = "<p>Nothing for you to do.</p>"
 	rows := []struct {
-		name   string
-		result Result
-		want   string
+		name          string
+		result        Result
+		command, want string
 	}{
-		{"beads", Result{Status: StatusOK, Coverage: Coverage{Unresolved: 238, Detail: "238 mentioned bead ids over the lookup cap"}},
-			`<span class="gap"><span class="gap-name">beads</span> partly read</span></summary><div class="coverage-body"><div class="coverage-gap"><p><span class="gap-name">beads</span> partly read: 238 mentioned bead ids over the lookup cap.</p></div><p>Nothing for you to do.</p>` + sources},
+		{"beads", Result{Status: StatusOK, Coverage: Coverage{Unresolved: 238, Detail: "238 mentioned bead ids over the lookup cap"}}, "", nothing},
 		{"claude-tasks", Result{Status: StatusOK, UnboundClaudeLists: []ClaudeUnboundList{{Home: "/h/.claude", List: "team-a"}}, Coverage: Coverage{Unresolved: 1, Detail: UnboundClaudeListGap(testLabelKey, "/h/.claude", "team-a")}},
-			bindStep("/h/.claude", "team-a")},
+			bindCommand("/h/.claude", "team-a"), ""},
 		// Opaque fields keep a home containing the old text separator from
 		// corrupting the copy-ready command.
 		{"claude-tasks", Result{Status: StatusOK, UnboundClaudeLists: []ClaudeUnboundList{{Home: "/h in alias", List: "team-a"}}, Coverage: Coverage{Unresolved: 1, Detail: UnboundClaudeListGap(testLabelKey, "/h in alias", "team-a")}},
-			bindStep("/h in alias", "team-a")},
-		{"codex-goals", Result{Status: StatusUnavailable, Detail: SQLite3Missing},
-			`<p><span class="gap-name">codex-goals</span> unavailable.</p><p>Install sqlite3.</p></div>` + sources},
-		{"github", Result{Status: StatusDegraded, Detail: "gh api graphql failed: HTTP 401"},
-			`<p><span class="gap-name">github</span> read failed.</p></div>` + sources},
+			bindCommand("/h in alias", "team-a"), ""},
+		{"codex-goals", Result{Status: StatusUnavailable, Detail: SQLite3Missing}, "", "<p>Install sqlite3.</p>"},
+		{"github", Result{Status: StatusDegraded, Detail: "gh api graphql failed: HTTP 401"}, "", ""},
 	}
 	for _, row := range rows {
 		row.result.ObservedAt = now
-		m := withTestLabelKeyModel(Build(Input{Results: []NamedResult{{Name: row.name, Result: row.result}}, Config: DefaultConfig(), Now: now}))
-		var page strings.Builder
-		if err := WriteHTML(&page, m, "amq-board --html"); err != nil {
-			t.Fatal(err)
+		m := Build(Input{Results: []NamedResult{{Name: row.name, Result: row.result}}, Config: DefaultConfig(), Now: now})
+		m.Config.Pages = []string{"status"}
+		sources, _, _ := strings.Cut(viewHTML(t, renderClarityPage(t, m), `<table class="status-table health-sources">`), "</table>")
+		if hasCopy := strings.Contains(sources, "Copy command"); hasCopy != (row.command != "") {
+			t.Errorf("%s: copy step shown = %v, want %v", row.name, hasCopy, row.command != "")
 		}
-		if !strings.Contains(page.String(), row.want) {
-			t.Errorf("%s: the coverage disclosure lacks %s", row.name, row.want)
+		if row.command != "" && (!strings.Contains(sources, `data-command="`+html.EscapeString(row.command)+`"`) || strings.Contains(sources, ">"+html.EscapeString(row.command)+"<")) {
+			t.Errorf("%s: the row does not copy, or shows, %s", row.name, row.command)
+		}
+		if row.want != "" && !strings.Contains(sources, row.want) {
+			t.Errorf("%s: the Health source row lacks %s", row.name, row.want)
+		}
+		if row.want != nothing && strings.Contains(sources, nothing) {
+			t.Errorf("%s: says there is nothing to do while the board cannot know", row.name)
 		}
 	}
 }
@@ -261,9 +268,10 @@ func TestHTMLInboxDecisionCopiesOneAnswerPerOption(t *testing.T) {
 	html := page.String()
 	for _, want := range []string{
 		`aria-label="Inbox, 1 waiting"`,
-		"1 item waits on you, 1 blocks work.",
-		`<dt>Log <span class="recommended">Recommended</span></dt>`,
-		"<li>No dependency</li>", "<li>Needs a lock</li>",
+		// The card carries the blocking mark; the page has no count headline.
+		`<span class="mark mark-flag" aria-hidden="true"></span>Blocks work</span>`,
+		`<span class="option-head">B · Log <span class="recommended">recommended</span></span>`,
+		`<span class="pros-cons-item">No dependency</span>`, `<span class="pros-cons-item">Needs a lock</span>`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("Inbox view lacks %q", want)
@@ -298,12 +306,22 @@ func TestHTMLCostListsEachModelWithCostAndShare(t *testing.T) {
 	if !strings.Contains(html, "List-price equivalent: $4.00 in the last 5 h, $300.00 in 7 d.") {
 		t.Error("Cost view lacks the fleet sentence")
 	}
-	large, small := strings.Index(html, `data-label="Model"><span class="cell-name">demo-large</span>`), strings.Index(html, `data-label="Model"><span class="cell-name">demo-small</span>`)
+	large, small := strings.Index(html, `data-usage-model>
+        <div>
+          <div class="usage-row-label">demo-large</div>`), strings.Index(html, `data-usage-model>
+        <div>
+          <div class="usage-row-label">demo-small</div>`)
 	if large < 0 || small < 0 || large > small {
 		t.Errorf("model rows missing or out of the usage view's order: large %d, small %d", large, small)
 	}
 	if !strings.Contains(html, "$225.00") || !strings.Contains(html, "75.0%") || !strings.Contains(html, "25.0%") {
 		t.Error("model rows lack their cost or share")
+	}
+	// Each model row draws its share as a bar of that width.
+	for _, bar := range []string{`<rect class="usage-fill" width="75.0%"`, `<rect class="usage-fill" width="25.0%"`} {
+		if !strings.Contains(html, bar) {
+			t.Errorf("model rows lack the share bar %q", bar)
+		}
 	}
 }
 
@@ -347,7 +365,7 @@ func TestHTMLCostEmptyUsageNote(t *testing.T) {
 			model: func(t *testing.T) Model {
 				return WithMachineHistoryStatus(Model{GeneratedAt: time.Now(), UsageState: "ready"}, true, false)
 			},
-			note: `<p class="request-note">No token usage is recorded in this snapshot.</p>`,
+			note: `<p class="note">No token usage is recorded in this snapshot.</p>`,
 			want: 1,
 		},
 	} {
@@ -364,5 +382,78 @@ func TestHTMLCostEmptyUsageNote(t *testing.T) {
 				t.Fatalf("empty-usage sentence count = %d, want %d", got, test.want)
 			}
 		})
+	}
+}
+
+// Every style and script file under web/ is listed in pageAssets, and every
+// listed name has a file, so a page's files cannot be left out of the page
+// or listed without being there.
+func TestPageAssetsListEveryWebFile(t *testing.T) {
+	files, err := fs.Glob(webAssets, "web/*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, file := range files {
+		name := strings.TrimSuffix(strings.TrimSuffix(path.Base(file), ".css"), ".js")
+		if !slices.Contains(pageAssets, name) {
+			t.Errorf("%s is embedded but not listed in pageAssets", file)
+		}
+		found[name] = true
+	}
+	for _, name := range pageAssets {
+		if !found[name] {
+			t.Errorf("pageAssets lists %s, which has no web/%s.css or web/%s.js", name, name, name)
+		}
+	}
+}
+
+// assetText returns one embedded page file, such as "team.css".
+func assetText(t *testing.T, name string) string {
+	t.Helper()
+	data, err := webAssets.ReadFile("web/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// The page ships no task catalogue: no page has a task-attach field, and the
+// page must not grow with history. The catalogue stays in --json and
+// model.json only.
+func TestPageShipsNoTaskCatalogue(t *testing.T) {
+	now := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
+	bead, _ := Bead("demo-c7d")
+	alias := "beads:/work/.beads:demo-c7d"
+	fact := Item{Ref: bead, Source: "beads", Title: "Catalogue only task title", State: StateActive, Structural: true, Owner: Owner{Kind: OwnerAgent, Handle: "worker"}}
+	s := Snapshot{
+		Generation: 1, PublishedAt: now, labelKey: testLabelKey,
+		Input:    Input{Dir: "/work", Known: map[string]string{"demo-c7d": "in_progress"}, Results: []NamedResult{{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now}}}},
+		Tasks:    map[string]Task{"task-1": {ID: "task-1", Title: "Catalogue only task title", Authority: alias, Aliases: []string{alias}}},
+		Facts:    map[string]AliasFact{alias: {Alias: alias, Fact: fact, ObservedAt: now}},
+		Messages: map[string]Message{},
+	}
+	m := s.Project(DefaultConfig(), now, "test")
+	if len(m.Catalogue) == 0 {
+		t.Fatal("fixture has no task catalogue to leave out")
+	}
+	var page strings.Builder
+	if err := WriteHTML(&page, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := page.String()
+	const open = `<script type="application/json" id="model">`
+	start := strings.Index(html, open)
+	if start < 0 {
+		t.Fatal("no embedded model")
+	}
+	embedded := html[start+len(open) : start+strings.Index(html[start:], "</script>")]
+	for _, unwanted := range []string{`"catalogue"`, `"redirects"`, "Catalogue only task title", "demo-c7d"} {
+		if strings.Contains(embedded, unwanted) {
+			t.Errorf("embedded page model carries %q: %s", unwanted, embedded)
+		}
+	}
+	if strings.Contains(html, `id="board-tasks"`) || strings.Contains(html, "<datalist") {
+		t.Error("page ships the task-attach list")
 	}
 }

@@ -89,18 +89,18 @@ type teamNewPreview struct {
 	Prepared    launchapi.PrepareResultV1 `json:"-"`
 	Expected    teamNewExpectedTrust      `json:"-"`
 
-	trustConfirmation         bool
-	confirmedTrust            bool
-	prepareDetailed           teamNewDetailedPrepareFunc
-	browserConfirmationDigest string
-	afterCommit               func()
-	afterUndo                 func()
+	trustConfirmation bool
+	confirmedTrust    bool
+	prepareDetailed   teamNewDetailedPrepareFunc
+	afterCommit       func()
+	afterUndo         func()
 }
 
 type teamNewSeatPreview struct {
 	Type               string   `json:"type"`
 	Handle             string   `json:"handle"`
 	Harness            string   `json:"harness"`
+	Provider           string   `json:"provider"`
 	Model              string   `json:"model"`
 	Executable         string   `json:"executable"`
 	Argv               []string `json:"argv"`
@@ -115,11 +115,15 @@ type teamNewSeatPreview struct {
 	BypassArgs         []string `json:"bypass_args,omitempty"`
 }
 
+// teamNewRootsAddHint says which placeholders to replace: run as shown, the
+// command adds a placeholder path or a name that may already exist.
 func teamNewRootsAddHint(path string) string {
+	replace := "my-repo with a short name"
 	if path == "" {
 		path = "/absolute/path/to/repo"
+		replace = path + " with your code folder and " + replace
 	}
-	return fmt.Sprintf("amq-board team roots add %s --name my-repo --harness claude --launcher tmux --model opus=claude-opus-5-5 --default-coder opus", path)
+	return fmt.Sprintf("amq-board team roots add %s --name my-repo --harness claude --launcher tmux --model opus=claude-opus-5-5 --default-coder opus (replace %s)", path, replace)
 }
 
 func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (board.TeamRepository, error) {
@@ -397,7 +401,7 @@ func teamNewTrustFacts(plan teamCreatePlan, request board.TeamCreateRequest, pre
 		}
 		slices.Sort(keys)
 		seat := teamNewSeatPreview{Type: allocation.Seat.Type, Handle: agent.Handle, Harness: allocation.Seat.Harness,
-			Model: allocation.Seat.Model, Executable: executable, Argv: slices.Clone(participant.Command.Argv),
+			Provider: board.HarnessLabel(allocation.Seat.Harness), Model: allocation.Seat.Model, Executable: executable, Argv: slices.Clone(participant.Command.Argv),
 			Cwd: participant.Command.Cwd, EnvOverlayKeys: keys, ExecutableIdentity: string(detail.Executable.Identity),
 			Wrapper: wrapper, WrapperIdentity: wrapperIdentity, ApprovalReviewer: detail.ApprovalReviewer,
 			TerminalOnlyReason: detail.TerminalOnlyReason, BypassArgs: slices.Clone(detail.BypassArgs)}

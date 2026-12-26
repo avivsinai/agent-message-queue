@@ -16,6 +16,12 @@ import (
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
+// reloadFailedDetail is the released public reason of a failed snapshot
+// reload in model.json and pane.json. The page does not show it: Health says
+// the board snapshot could not be read, and the footer says "Could not load
+// new data".
+const reloadFailedDetail = "Published snapshot could not be reloaded"
+
 // serveSnapshot retains the current rendered model and small read caches.
 // Each changed generation, owner revision or clock bucket reads the published
 // facts on demand; those facts are released when the projection returns.
@@ -47,17 +53,10 @@ type serveSnapshot struct {
 	historyUnavailable   bool
 	historyProblem       string
 
-	retroDir    string
-	retro       *retroScheduler
-	retroRunner retroScheduleRunner
-}
-
-func (c *serveSnapshot) copyRetroConfig(scheduler *retroScheduler) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.retro != nil {
-		*scheduler.config = *c.retro.config
-	}
+	retroDir     string
+	retro        *retroScheduler
+	retroRunner  retroScheduleRunner
+	retroWarning string
 }
 
 type historyViewStamp struct {
@@ -295,7 +294,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		model.UnrecordedRead = false
 		model.Unrecorded = nil
 		model.OverlayRevision = ownerOverlayRevision(ownerRevision, true)
-		model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: board.PublicCommandDetail("Published snapshot could not be reloaded", err)})
+		model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: board.PublicCommandDetail(reloadFailedDetail, err)})
 		return model
 	} else if probeErr != nil {
 		logSnapshotProbe(logf, probeErr)
@@ -356,18 +355,12 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		log.Printf("amq-board: retro schedule: %q", retroErr.Error())
 		logf("%s", board.PublicCommandDetail("Retro schedule did not run", retroErr))
 	}
-	page, loadErr := loadRetroSchedulePage(*c.store)
-	if retroErr != nil {
-		page.Error = board.PublicCommandDetail("Retro schedule did not run", retroErr)
-	} else if loadErr != nil {
-		page.Error = board.PublicCommandDetail("Retro schedule state could not be read", loadErr)
-	}
-	c.retro.applyConfigWarning(page)
-	model.Retro = page
-	model.RetroRunEnabled = true
-	if loadErr != nil {
-		log.Printf("amq-board: retro schedule state: %q", loadErr.Error())
-		logf("%s", board.PublicCommandDetail("Retro schedule state could not be read", loadErr))
+	// No page shows Retro, so serve logs each changed configuration warning, as sync does.
+	if warning := c.retro.configWarning(); warning != c.retroWarning {
+		if warning != "" {
+			logf("%s", warning)
+		}
+		c.retroWarning = warning
 	}
 	model.OverlayRevision = ownerOverlayRevision(ownerRevision, ownerStateDegraded)
 	if ownerStateDegraded {
@@ -383,7 +376,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		// retain its error bytes once the publication recovers; force the
 		// next request to reload instead of serving the degraded page.
 		c.generation = 0
-		model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: board.PublicCommandDetail("Published snapshot could not be reloaded", err)})
+		model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: board.PublicCommandDetail(reloadFailedDetail, err)})
 	} else {
 		c.cfg = cfg.Board
 		c.fresh, c.ownerRevision = fresh, ownerRevision

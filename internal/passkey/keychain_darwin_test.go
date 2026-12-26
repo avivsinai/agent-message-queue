@@ -110,6 +110,28 @@ func TestKeychainErrorClassesHideRawText(t *testing.T) {
 	}
 }
 
+// ReadStatus reads through the real Keychain store: the security tool's exit
+// 44 is a missing passkey, any other exit or output that does not decode is
+// unreadable metadata. The tool's raw text never reaches the status.
+func TestReadStatusThroughTheKeychainStore(t *testing.T) {
+	unreadable := Status{State: "unavailable", Detail: "Passkey metadata is unavailable."}
+	for _, tc := range []struct {
+		name, script string
+		want         Status
+	}{
+		{name: "missing item", script: "printf 'raw tool text' >&2; exit 44", want: Status{State: "unregistered", Detail: "No passkey is registered."}},
+		{name: "refused read", script: "printf 'raw tool text' >&2; exit 1", want: unreadable},
+		{name: "output that does not decode", script: "printf 'raw tool text'", want: unreadable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := keychainStore{account: "board-signoff-test", security: fakeSecurity(t, tc.script)}
+			if got := ReadStatus(context.Background(), store); got != tc.want {
+				t.Fatalf("status = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestKeychainDecodeErrorHidesRawText(t *testing.T) {
 	store := keychainStore{account: "board-signoff-test", security: fakeSecurity(t, "printf 'raw decode text'")}
 	if _, err := store.Load(context.Background()); !errors.Is(err, ErrDecodeFailed) || strings.Contains(err.Error(), "raw decode text") {

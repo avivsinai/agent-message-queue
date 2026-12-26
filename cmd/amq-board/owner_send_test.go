@@ -319,6 +319,22 @@ func TestOwnerSendGuardRefusals(t *testing.T) {
 			t.Fatalf("bad config did not refuse: %+v", result)
 		}
 	})
+	// Review finding: a board.json the last release accepted names the
+	// removed Work and New team pages. It is still valid, so the owner's
+	// message goes out.
+	t.Run("board config from the last release", func(t *testing.T) {
+		dir := f.model.Dir + "/.amq"
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		body := `{"pages":["newteam","inbox","flow","projects"],"landing_view":"flow"}`
+		if err := os.WriteFile(dir+"/"+board.ConfigFile, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if w := f.serve(f.request(ownerSendBody("A-0123456789ac", "Sent"))); w.Code != http.StatusOK || len(ownerSends(t, f)) != 1 {
+			t.Fatalf("last release config: HTTP %d: %s", w.Code, w.Body.String())
+		}
+	})
 }
 
 func TestOwnerSendReservedHumanDoesNotReserve(t *testing.T) {
@@ -726,7 +742,7 @@ func TestOwnerSendRequestRefusals(t *testing.T) {
 		}
 		before := len(ownerSends(t, f))
 		result := postOwnerSend(f, ownerSendBody("A-fedcba987654", strings.Repeat("a", 64<<10+1)))
-		if !strings.Contains(result.Reason, "the message is 65537 bytes; the limit is 64 KiB") || len(ownerSends(t, f)) != before {
+		if result.Reason != "the message is over the length limit" || len(ownerSends(t, f)) != before {
 			t.Fatalf("overlong text did not get the specific refusal: %+v", result)
 		}
 	})

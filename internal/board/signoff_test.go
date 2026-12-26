@@ -72,7 +72,7 @@ type signoffIssued struct {
 // signoffBody writes the browser's lowercase JSON fields.
 func signoffBody(wire signoffWire) []byte {
 	fields := map[string]string{"action": wire.Action, "item": wire.Item, "option": wire.Option}
-	for key, value := range map[string]string{"text": wire.Text, "expect": wire.Expect, "action_id": wire.ActionID, "payload": wire.Payload, "nonce": wire.Nonce, "credential_id": wire.CredentialID,
+	for key, value := range map[string]string{"text": wire.Text, "expect": wire.Expect, "nonce": wire.Nonce, "credential_id": wire.CredentialID,
 		"client_data_json": wire.ClientData, "authenticator_data": wire.Authenticator, "signature": wire.Signature} {
 		if value != "" {
 			fields[key] = value
@@ -581,7 +581,7 @@ func TestSignoffFreeTextUsesTheAnswerLimit(t *testing.T) {
 		t.Fatalf("text under the page limit: HTTP %d body=%q submissions=%d", response.Code, response.Body.String(), f.count())
 	}
 	response := signoffPOST(f.live, "signoff/challenge", signoffWire{Action: "answer", Item: "item", Text: strings.Repeat("a", 70*1024)}, "localhost:1234", "http://localhost:1234", "write-token")
-	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "the limit is 64 KiB") {
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "the answer is over the length limit") {
 		t.Fatalf("70 KB text: HTTP %d body=%q", response.Code, response.Body.String())
 	}
 }

@@ -10,14 +10,6 @@ import (
 	"time"
 )
 
-func newTeamTestRepositories() []TeamRepository {
-	return []TeamRepository{{
-		Name: "example", ProjectRoot: "/srv/example-private", Base: "refs/remotes/origin/HEAD",
-		Harness: "claude", Models: map[string]string{"sonnet": "claude-sonnet-example", "haiku": "claude-haiku-example"},
-		DefaultCoders: []string{"sonnet"}, LauncherPreference: []string{"ghostty", "commands"},
-	}}
-}
-
 func TestTeamRepositoryCatalogCannotInvalidateLegacyRoot(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -59,96 +51,33 @@ func TestTeamRepositoryAgyRootLoads(t *testing.T) {
 	if len(warnings) != 0 || len(cfg.Board.TeamRoots) != 1 || cfg.Board.TeamRoots[0].Harness != "agy" {
 		t.Fatalf("agy root = %+v, warnings = %v", cfg.Board.TeamRoots, warnings)
 	}
-	// PR #2816 review: an agy-only root disappeared from the form and its
-	// initialization stopped the rest of the page script.
-	view := newTeam(cfg.Board.TeamRoots, nil)
-	if !view.Available || len(view.Repositories) != 1 || view.Repositories[0].Harness != "agy" {
-		t.Fatalf("schema-2 form does not offer its agy root: %+v", view)
-	}
-}
-
-func TestNewTeamProjectionOffersEveryConfiguredProvider(t *testing.T) {
-	repository := newTeamTestRepositories()[0]
-	repository.HarnessModels = map[string]map[string]string{
-		"codex": {"gpt": "gpt-5.5"},
-		"agy":   {"pro": "gemini-3-pro"},
-		"pi":    {"gpt": "openai/gpt-5.5:high"},
-	}
-	agy := TeamRepository{Name: "agy-root", ProjectRoot: "/srv/agy", Harness: "agy",
-		Models: map[string]string{"pro": "gemini-3-pro"}, LauncherPreference: []string{"tmux", "commands"}}
-	for index, root := range []TeamRepository{repository, agy} {
-		validated, err := ValidateSchema2TeamRepository(root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if index == 0 {
-			repository = validated
-		} else {
-			agy = validated
-		}
-	}
-	view := newTeam([]TeamRepository{repository, agy}, nil)
-	if !view.Available || len(view.Repositories) != 2 {
-		t.Fatalf("form repositories = %+v", view)
-	}
-	if strings.Join(view.SeatTypes, ",") != "lead,coder" || view.MaxCoders != TeamCreateMaxFollowers {
-		t.Fatalf("form seat contract = %+v", view)
-	}
-	if got := view.Repositories[0]; len(got.Harnesses) != 4 || got.Harnesses[0].Harness != "agy" ||
-		len(got.Launchers) != 1 || got.Launchers[0] != "ghostty" {
-		t.Fatalf("form catalogs or launchers = %+v", got)
-	}
-	if got := view.Repositories[1]; len(got.Harnesses) != 1 || got.Harnesses[0].Harness != "agy" || got.Harnesses[0].Models[0].ID != "gemini-3-pro" {
-		t.Fatalf("agy form root = %+v", got)
-	}
-	encoded, err := json.Marshal(view)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(encoded), "agy-root") {
-		t.Fatalf("agy root is missing from the form projection: %s", encoded)
-	}
-	cfg := DefaultConfig()
-	cfg.TeamRoots = []TeamRepository{repository, agy}
-	var text strings.Builder
-	writeNewTeam(&text, Model{Config: cfg})
-	for _, want := range []string{
-		"Repository example", "Launchers: ghostty.", "claude models:", "codex models:", "agy models:", "pi models:",
-		"Repository agy-root", "Launchers: tmux.", "Check and start", "Start this team",
-	} {
-		if !strings.Contains(text.String(), want) {
-			t.Errorf("text face is missing %q:\n%s", want, text.String())
-		}
-	}
 }
 
 // Review finding: same-folder roots hid every provider except the first root.
-func TestNewTeamProjectionMergesSameFolderProviders(t *testing.T) {
-	view := newTeam([]TeamRepository{
+func TestMergeNewTeamRepositoriesJoinsSameFolderProviders(t *testing.T) {
+	merged := MergeNewTeamRepositories([]TeamRepository{
 		{Name: "products", ProjectRoot: "/srv/products", Harness: "claude", Models: map[string]string{"opus": "claude-opus-5-5"},
 			DefaultCoders: []string{"opus"}, LauncherPreference: []string{"ghostty", "commands"}},
 		{Name: "products-codex", ProjectRoot: "/srv/products", Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"},
 			LauncherPreference: []string{"tmux", "commands"}},
-	}, nil)
-	if len(view.Repositories) != 1 {
-		t.Fatalf("same-folder repositories = %+v", view.Repositories)
+	})
+	if len(merged) != 1 {
+		t.Fatalf("same-folder repositories = %+v", merged)
 	}
-	got := view.Repositories[0]
-	if got.Name != "products" || got.Harness != "claude" || len(got.Harnesses) != 2 ||
-		got.Harnesses[0].Harness != "claude" || got.Harnesses[1].Harness != "codex" ||
-		got.Harnesses[1].Models[0].ID != "gpt-5.5" {
+	got := merged[0]
+	if got.Name != "products" || got.Harness != "claude" || got.Models["opus"] != "claude-opus-5-5" || got.HarnessModels["codex"]["gpt"] != "gpt-5.5" {
 		t.Fatalf("merged providers = %+v", got)
 	}
-	if strings.Join(got.Launchers, ",") != "ghostty,tmux" {
-		t.Fatalf("merged launcher order = %v", got.Launchers)
+	if strings.Join(got.LauncherPreference, ",") != "ghostty,tmux,commands" {
+		t.Fatalf("merged launcher order = %v", got.LauncherPreference)
 	}
-	if len(got.DefaultCoders) != 1 || got.DefaultCoders[0] != "opus" {
+	if strings.Join(got.DefaultCoders, ",") != "opus" {
 		t.Fatalf("primary default coders changed: %v", got.DefaultCoders)
 	}
 }
 
 // Review finding: the view and roots writer disagreed on symlinked path identity.
-func TestNewTeamProjectionMatchesRootsAddPathIdentity(t *testing.T) {
+func TestMergeNewTeamRepositoriesMatchesRootsAddPathIdentity(t *testing.T) {
 	parent := t.TempDir()
 	projectRoot := filepath.Join(parent, "products")
 	if err := os.Mkdir(projectRoot, 0o700); err != nil {
@@ -164,141 +93,78 @@ func TestNewTeamProjectionMatchesRootsAddPathIdentity(t *testing.T) {
 			{Name: "products-codex", ProjectRoot: second, Harness: "codex", Models: map[string]string{"gpt": "gpt-5.5"}},
 		}
 	}
-	view := newTeam(roots(filepath.Join(linkedParent, "products")), nil)
-	if len(view.Repositories) != 1 || len(view.Repositories[0].Harnesses) != 2 {
-		t.Fatalf("symlinked-parent repositories = %+v", view.Repositories)
+	if merged := MergeNewTeamRepositories(roots(filepath.Join(linkedParent, "products"))); len(merged) != 1 || len(merged[0].HarnessModels) != 1 {
+		t.Fatalf("symlinked-parent repositories = %+v", merged)
 	}
 	linkedLeaf := filepath.Join(t.TempDir(), "linked-leaf")
 	if err := os.Symlink(projectRoot, linkedLeaf); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	view = newTeam(roots(linkedLeaf), nil)
-	if len(view.Repositories) != 2 {
-		t.Fatalf("symlinked-leaf repositories = %+v", view.Repositories)
+	if merged := MergeNewTeamRepositories(roots(linkedLeaf)); len(merged) != 2 {
+		t.Fatalf("symlinked-leaf repositories = %+v", merged)
 	}
 }
 
-// A root without a managed launcher keeps an empty launcher list and explains
-// why that root cannot start a team.
-func TestNewTeamProjectionRootWithoutLauncher(t *testing.T) {
-	repository := newTeamTestRepositories()[0]
-	repository.LauncherPreference = nil
-	validated, err := ValidateSchema2TeamRepository(repository)
-	if err != nil {
-		t.Fatal(err)
+// Scripts read `amq-board --view newteam` as text and JSON, so the view
+// stays a CLI-only view with the same choices, and it never shows a path.
+func TestNewTeamCLIFacesKeepChoicesWithoutPaths(t *testing.T) {
+	repository := TeamRepository{
+		Name: "example", ProjectRoot: "/srv/example-private", Base: "refs/remotes/origin/HEAD",
+		Harness: "claude", Models: map[string]string{"sonnet": "claude-sonnet-example", "haiku": "claude-haiku-example"},
+		DefaultCoders: []string{"sonnet"}, LauncherPreference: []string{"ghostty", "commands"},
+		HarnessModels: map[string]map[string]string{"codex": {"gpt": "gpt-5.5"}, "pi": {"gpt": "openai/gpt-5.5:high"}},
 	}
-	view := newTeam([]TeamRepository{validated}, nil)
-	if len(view.Repositories) != 1 {
-		t.Fatalf("form repositories = %+v", view.Repositories)
-	}
-	got := view.Repositories[0]
-	if got.Launchers == nil || len(got.Launchers) != 0 || !strings.Contains(got.Reason, "managed launcher") {
-		t.Fatalf("root without launcher = %+v", got)
-	}
-	raw, err := json.Marshal(got)
-	if err != nil || !strings.Contains(string(raw), `"launchers":[]`) {
-		t.Fatalf("empty launchers JSON = %s, %v", raw, err)
-	}
-	cfg := DefaultConfig()
-	cfg.TeamRoots = []TeamRepository{validated}
-	var text strings.Builder
-	writeNewTeam(&text, Model{Config: cfg})
-	if !strings.Contains(text.String(), "Launchers: No managed launcher is configured for this repository.") {
-		t.Fatalf("text face omitted the launcher reason: %s", text.String())
-	}
-}
-
-func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.TeamRoots = newTeamTestRepositories()
-	model := Model{Config: cfg}
-	view := newTeam(cfg.TeamRoots, nil)
-	if !view.Available || len(view.Repositories) != 1 || view.Repositories[0].LeadModel != "" {
-		t.Fatalf("New team projection = %+v", view)
-	}
-	models := view.Repositories[0].Harnesses[0].Models
-	if len(models) != 2 || models[0].Alias != "haiku" || models[1].ID != "claude-sonnet-example" {
-		t.Fatalf("model choices not deterministic: %+v", models)
-	}
-	if len(view.Repositories[0].DefaultCoderRows) != 1 || view.Repositories[0].DefaultCoderRows[0].Number != 1 {
-		t.Fatal("configured coder number did not start at one")
-	}
-
-	var page strings.Builder
-	if err := writeLiveHTML(&page, model, "test-authority", ""); err != nil {
-		t.Fatal(err)
-	}
-	html := page.String()
-	start, end := strings.Index(html, `id="new-team"`), strings.Index(html, `id="inbox"`)
-	if start < 0 || end <= start {
-		t.Fatal("New team view is missing from the registered page")
-	}
-	section := html[start:end]
-	for _, unwanted := range []string{"<form", "/srv/example-private"} {
-		if strings.Contains(section, unwanted) {
-			t.Fatalf("New team leaked authority or used a native form: %q", unwanted)
+	bare := TeamRepository{Name: "bare", ProjectRoot: "/srv/bare-private", Harness: "codex",
+		Models: map[string]string{"gpt": "gpt-5.5"}}
+	for index, root := range []TeamRepository{repository, bare} {
+		validated, err := ValidateSchema2TeamRepository(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if index == 0 {
+			repository = validated
+		} else {
+			bare = validated
 		}
 	}
-	at := -1
-	for _, want := range []string{"New team", ">Team name<", ">What should the team do?<", ">Code folder<", "Recent and detected", "Choose another folder", "<legend>Who is on the team</legend>", "Add a coder", "Check and start", "<button type=\"button\" class=\"btn newteam-cancel\""} {
-		next := strings.Index(section, want)
-		if next <= at {
-			t.Fatalf("New team section order is wrong near %q", want)
-		}
-		at = next
-	}
-	for _, want := range []string{"Your words go to the lead as its first message.", "data-folder-browser", "data-folder-recent", "data-folder-root-command", "Coder 1", "Model of coder 1", "claude-sonnet-example", "No coordinator is published.", "0 / 4000 characters", "the lead has your ask. It stays on Requests until the lead closes it.", "The provider does not support this launch."} {
-		if !strings.Contains(section+pageJS, want) {
-			t.Errorf("New team is missing %q", want)
-		}
-	}
-
 	spec, err := boardViews.lookup("newteam")
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || spec.nav != cliOnly {
+		t.Fatalf("newteam view = %+v, %v; want a CLI-only view", spec, err)
 	}
+	cfg := DefaultConfig()
+	cfg.TeamRoots = []TeamRepository{repository, bare}
+	model := Model{Config: cfg}
+	var text strings.Builder
+	spec.text(&text, model)
 	fields, err := json.Marshal(spec.JSONFields(model))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var text strings.Builder
-	writeNewTeam(&text, model)
-	for name, raw := range map[string]string{"json": string(fields), "text": text.String(), "page-model": html} {
-		if strings.Contains(raw, "/srv/example-private") {
-			t.Fatalf("%s exposed a repository path", name)
+	for _, want := range []string{
+		"\n== New team ==\n", "Repository example · harness claude · lead model: choose one · base refs/remotes/origin/HEAD\n",
+		"  Launchers: ghostty.\n", "  claude models:\n    haiku: claude-haiku-example\n", "  codex models:\n", "  pi models:\n",
+		"  Default coders: sonnet.\n", "Repository bare · harness codex",
+		"  Launchers: No managed launcher is configured for this repository.\n", "  Default coders: not recorded.\n",
+		"No coordinator is published; the lead brief has no upward relay command.\n",
+	} {
+		if !strings.Contains(text.String(), want) {
+			t.Errorf("newteam text lacks %q:\n%s", want, text.String())
 		}
 	}
-	// An unavailable default requires a model choice instead of an empty text field.
-	if !strings.Contains(text.String(), "haiku: claude-haiku-example") || !strings.Contains(text.String(), "lead model: choose one") ||
-		!strings.Contains(string(fields), `"lead_model":""`) || !strings.Contains(string(fields), `"mission_max_characters":4000`) {
-		t.Fatalf("text/JSON faces disagree: %s / %s", text.String(), fields)
+	for _, want := range []string{`"lead_model":""`, `"mission_max_characters":4000`, `"launchers":[]`, `"default_coders":[]`, `"seat_types":["lead","coder"]`} {
+		if !strings.Contains(string(fields), want) {
+			t.Errorf("newteam JSON lacks %s: %s", want, fields)
+		}
 	}
-}
-
-func TestNewTeamLeadsPrimaryNavigationWithoutChangingLanding(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.TeamRoots = newTeamTestRepositories()
-	var out strings.Builder
-	if err := writeLiveHTML(&out, Model{Config: cfg}, "", ""); err != nil {
-		t.Fatal(err)
+	for name, face := range map[string]string{"text": text.String(), "json": string(fields)} {
+		if strings.Contains(face, "-private") {
+			t.Errorf("newteam %s shows a repository path: %s", name, face)
+		}
 	}
-	html := out.String()
-	newTeamLink := strings.Index(html, `data-view-link="new-team"`)
-	inboxLink := strings.Index(html, `data-view-link="inbox"`)
-	if newTeamLink < 0 || inboxLink < newTeamLink || strings.Count(html, `data-view-link="new-team"`) != 1 {
-		t.Fatal("New team is not the first and only primary navigation link")
-	}
-	if !strings.Contains(html, `data-default-view="inbox"`) {
-		t.Fatal("New team changed the landing view")
-	}
-}
-
-func TestNewTeamEmptyDefaultsAreArrays(t *testing.T) {
-	repository := newTeamTestRepositories()[0]
-	repository.DefaultCoders = nil
-	encoded, err := json.Marshal(newTeam([]TeamRepository{repository}, nil))
-	if err != nil || !strings.Contains(string(encoded), `"default_coders":[]`) {
-		t.Fatalf("empty default coders = %s, %v", encoded, err)
+	text.Reset()
+	spec.text(&text, Model{Config: DefaultConfig()})
+	if !strings.Contains(text.String(), "No repositories are configured. Add one: amq-board team roots add") {
+		t.Errorf("newteam text without roots = %q", text.String())
 	}
 }
 

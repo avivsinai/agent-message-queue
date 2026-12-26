@@ -33,7 +33,7 @@ func TestTurnTotalSeparatesKindsAndKeepsOwnerBounds(t *testing.T) {
 		t.Errorf("text total = %s", text.String())
 	}
 	other := page.Seats[len(page.Seats)-1]
-	if !strings.Contains(other.Meta, "openai:meter") || !strings.Contains(other.Meta, "metered") {
+	if !strings.Contains(other.Meta, "OpenAI #meter") || !strings.Contains(other.Meta, "metered") {
 		t.Errorf("unattributed row not labeled: %+v", other)
 	}
 }

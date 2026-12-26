@@ -4,14 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/team"
@@ -228,50 +225,6 @@ func TestTeamConsultantPreviewAndRecordUseCanonicalOrder(t *testing.T) {
 	resumed, err := decodeTeamCreatePlan(rawPlan, request, fixture.store)
 	if err != nil || len(resumed.Fleet.Consultants) != 1 {
 		t.Fatalf("saved consultant plan = %+v, %v", resumed.Fleet, err)
-	}
-}
-
-func TestTeamNewBrowserConsultantRefused(t *testing.T) {
-	fixture, _, request := newTeamNewBrowserFixture(t)
-	request.Seats = slices.Insert(request.Seats, 1, board.TeamCreateSeat{Type: "consultant", Harness: "pi", Model: "openai/gpt-5.5:high"})
-	rawRequest, err := json.Marshal(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const want = "the New team form cannot add consultants; use amq team new --consultant"
-	authority := &teamNewBrowserAuthority{}
-	_, result := previewTeamNewBrowser(t, authority, fixture, request)
-	if result.Reason != want {
-		t.Fatalf("browser Preview reason = %q, want %q", result.Reason, want)
-	}
-	preview := teamNewBrowserPreview{ActionID: fixture.answer.ActionID, PreviewedAt: fixture.env.Now().Format(time.RFC3339Nano),
-		ConfirmationDigest: strings.Repeat("a", 64), Request: string(rawRequest)}
-	started := startTeamNewBrowserRequest(t, authority, fixture, preview, string(rawRequest))
-	if started.Reason != want {
-		t.Fatalf("browser Start reason = %q, want %q", started.Reason, want)
-	}
-	_, err = authority.signoffDigest(t.Context(), fixture.store, fixture.env, teamNewBrowserStartQuery(t, preview, string(rawRequest)), "credential")
-	if err == nil || err.Error() != want {
-		t.Fatalf("browser sign-off error = %v, want %q", err, want)
-	}
-	body, err := json.Marshal(map[string]string{"action": board.ActionTeamCreatePreview, "payload": string(rawRequest)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	const host = "127.0.0.1:8080"
-	httpRequest := httptest.NewRequest(http.MethodPost, "http://"+host+"/read/actions", bytes.NewReader(body))
-	httpRequest.Header.Set("Origin", "http://"+host)
-	httpRequest.Header.Set("Content-Type", "application/json")
-	httpRequest.Header.Set("X-AMQ-Write-Token", "fixture-write")
-	response := httptest.NewRecorder()
-	live := board.Live{WriteToken: "fixture-write", Submit: ownerAnswer(t.Context(), fixture.store, fixture.env)}
-	live.Handler("read", host).ServeHTTP(response, httpRequest)
-	var posted board.AnswerResult
-	if err := json.Unmarshal(response.Body.Bytes(), &posted); err != nil {
-		t.Fatal(err)
-	}
-	if response.Code != http.StatusConflict || posted.Reason != want || posted.ID != "" {
-		t.Fatalf("consultant Preview POST = %d, %+v", response.Code, posted)
 	}
 }
 

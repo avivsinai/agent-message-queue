@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -270,5 +271,52 @@ func TestModelChangeRequestVisibilityAndJournalFailure(t *testing.T) {
 	}
 	if strings.Contains(blocked.String(), `class="coders-change-form"`) || !strings.Contains(blocked.String(), "Model requests not read") {
 		t.Fatal("corrupt journal hid the read failure or enabled new requests")
+	}
+}
+
+// The model-change status line names the requested model in plain words and
+// shows no thread id. The owner reads the thread through a Copy button, as in
+// the Inbox.
+func TestModelChangeStatusLineSaysThePlainModelAndShowsNoThreadID(t *testing.T) {
+	model, messages := codersFixture(t)
+	root := t.TempDir()
+	snapshot := Snapshot{BaseRoot: root, Messages: messages}
+	const modelID = "claude-opus-4-5-20251101"
+	request := AnswerRequest{Action: ActionChangeModel, ActionID: ownerSendStoreActionID("abcdef012345"), Session: "alpha", Handle: "coder-one", Kind: "question", Model: modelID, CurrentModel: "fast"}
+	store := Store{BaseRoot: root, Dir: root + "/extensions/board"}
+	if _, replay, err := store.ReserveOwnerSend(request, "lead-alpha"); err != nil || replay {
+		t.Fatalf("reserve: %v %v", replay, err)
+	}
+	thread := ownerRecipientThread("lead-alpha")
+	if err := store.CompleteOwnerSend(request, AnswerResult{ID: "message-1", Recipient: "lead-alpha", Thread: thread, ActionID: request.ActionID}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot.prepareCoders(&model)
+	snapshot.fillTeam(&model)
+	var page strings.Builder
+	if err := writeLiveHTML(&page, model, "fixture-authority", ""); err != nil {
+		t.Fatal(err)
+	}
+	html := page.String()
+	start := strings.Index(html, `data-model-request-state="requested"`)
+	end := strings.Index(html[max(start, 0):], "</div>")
+	if start < 0 || end < 0 {
+		t.Fatal("the page has no status line for the sent model request")
+	}
+	status := html[start : start+end]
+	if !strings.Contains(status, ">Requested Opus 4.5 from lead-alpha</span>") {
+		t.Errorf("status line does not name the model in plain words: %s", status)
+	}
+	text := regexp.MustCompile(`<[^>]*>`).ReplaceAllString(status, " ")
+	for _, raw := range []string{modelID, "claude-", thread, request.ActionID} {
+		if strings.Contains(text, raw) {
+			t.Errorf("status line shows %q: %s", raw, text)
+		}
+	}
+	if strings.Contains(status, `class="cmd"`) {
+		t.Errorf("status line shows command text: %s", status)
+	}
+	if !regexp.MustCompile(`data-command="[^"]*` + regexp.QuoteMeta(thread) + `[^"]*" data-project-folder>Copy thread command</button>`).MatchString(status) {
+		t.Errorf("status line has no Copy button for the thread: %s", status)
 	}
 }

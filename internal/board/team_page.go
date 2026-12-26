@@ -1,9 +1,11 @@
 package board
 
 import (
+	"cmp"
 	"fmt"
 	"html/template"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,35 +16,55 @@ import (
 
 var teamPageFuncs = template.FuncMap{
 	"teamTime":       teamViewTime,
-	"teamFacts":      teamSessionFacts,
+	"teamFacts":      teamPageFacts,
 	"teamCoderCount": teamCoderCount,
 	"teamState":      teamSessionState,
-	"teamRole":       teamRoleLine,
-	"teamAskLine":    teamAskLine,
-	"teamAgentState": teamAgentStateWord,
+	"teamRole":       teamPageRoleLine,
+	"teamAskLine":    func(questions []TeamOwnerQuestion) string { return teamAskLine(questions, false) },
+	"teamAgentState": teamAgentPageWord,
+	"teamSeatWord":   func(state string) string { return pageSeatWord(state, teamStationWord(StationState(state))) },
 	"canRemoveCoder": teamCanRemoveCoder,
-	"teamMessages":   func(count int) string { return teamCountLabel(count, "message") },
-	"teamThreads":    func(count int) string { return teamCountLabel(count, "AMQ thread") },
+	"teamMessages":   func(count int) string { return pluralize(count, "message") },
+	"teamThreads":    func(count int) string { return pluralize(count, "AMQ thread") },
 	"teamTimeline":   func(conversation TeamConversation) []TeamTimelineEntry { return conversation.events },
+	"teamOrgChart":   buildTeamOrgChart,
+	"orgChip":        teamOrgChip,
+	"ownerSendForm":  newOwnerSendForm,
+}
+
+// ownerSendForm is what the owner's message form to one base-root seat
+// needs: the seat and the page's text limit.
+type ownerSendForm struct {
+	Handle, Session, Limit string
+	MaxBytes               int
+}
+
+func newOwnerSendForm(handle, session string, maxBytes int, limit string) ownerSendForm {
+	return ownerSendForm{Handle: handle, Session: session, Limit: limit, MaxBytes: maxBytes}
 }
 
 // TeamViewPage presents declared session facts. Its machine face keeps raw
 // roles, models, safe paths, states, and timestamps; display-only labels,
 // glyphs, and the duplicate header-seat pointer stay out of that projection.
 type TeamViewPage struct {
-	Org                   *TeamOrgPage            `json:"org,omitempty"`
-	Sessions              []TeamSessionPage       `json:"sessions"`
-	RecordReadError       bool                    `json:"record_read_error,omitempty"`
-	ModelRequestReadError bool                    `json:"model_request_read_error,omitempty"`
-	ExecStoreReadError    string                  `json:"exec_store_read_error,omitempty"`
-	OwnerSeats            []pageStation           `json:"-"`
-	UsageRoster           []pageSession           `json:"-"`
-	RemovableWorktrees    []pageRemovableWorktree `json:"-"`
-	ListRows              []TeamListRow           `json:"-"`
-	ListFilters           []TeamListFilter        `json:"-"`
-	recordsPresent        bool
-	coordinatorLabels     map[teamOrgSeatKey]string
-	coopExecSeats         map[usagefacts.RosterKey]bool
+	Org                   *TeamOrgPage      `json:"org,omitempty"`
+	Sessions              []TeamSessionPage `json:"sessions"`
+	RecordReadError       bool              `json:"record_read_error,omitempty"`
+	ModelRequestReadError bool              `json:"model_request_read_error,omitempty"`
+	ExecStoreReadError    string            `json:"exec_store_read_error,omitempty"`
+	OwnerSeats            []pageStation     `json:"-"`
+	// NoChart lists the open teams the page shows that have no chart: no
+	// team record, launch ticket or live coop process admits them.
+	NoChart            []TeamSessionPage       `json:"-"`
+	RemovableWorktrees []pageRemovableWorktree `json:"-"`
+	ListRows           []TeamListRow           `json:"-"`
+	ListFilters        []TeamListFilter        `json:"-"`
+	recordsPresent     bool
+	coordinatorLabels  map[teamOrgSeatKey]teamAgentFace
+	// ownerWaiting and ownerReviews are what waits for the owner from every
+	// seat; the List gives them to the seats on no team.
+	ownerWaiting, ownerReviews []TeamOwnerQuestion
+	coopExecSeats              map[usagefacts.RosterKey]bool
 }
 
 type TeamSessionPage struct {
@@ -64,7 +86,10 @@ type TeamSessionPage struct {
 	OwnerSendSession string `json:"owner_send_session,omitempty"`
 	OwnerSendHandle  string `json:"owner_send_handle,omitempty"`
 
-	Closed            bool `json:"closed,omitempty"`
+	Closed bool `json:"closed,omitempty"`
+	// pageRepo is the repo the page names: the record's repo, else the
+	// project folder. Repo keeps the released value for the CLI and JSON.
+	pageRepo          string
 	rosterOnly        bool
 	launchUnreadable  bool
 	recordReadNote    string
@@ -91,6 +116,23 @@ type teamAgentFace struct {
 	ModelChange   *CoderRow              `json:"-"`
 
 	modelDisplay string
+	// pageModel is the model in the page's plain words.
+	pageModel string
+	// reviews are the seat's review requests that wait for the owner. The
+	// page counts them with Waiting; the JSON and text do not.
+	reviews []TeamOwnerQuestion
+}
+
+// PageAsks is everything the seat waits on the owner for, as the page counts
+// it: the questions, then the review requests.
+func (agent teamAgentFace) PageAsks() []TeamOwnerQuestion {
+	return append(slices.Clip(agent.Waiting), agent.reviews...)
+}
+
+// PageMission is the mission the page shows: Mission, else the first
+// message to a seat of a team with no single lead.
+func (page TeamSessionPage) PageMission() *TeamQuote {
+	return cmp.Or(page.Mission, page.Conversation.pageMission)
 }
 
 func teamSessionID(session string) string {
@@ -135,6 +177,17 @@ func teamAgentFaces(seats []TeamSeat, now time.Time, freshFor time.Duration) []t
 }
 
 func teamSessionFacts(session TeamSessionPage) string {
+	return teamFactsLine(session, session.Repo, "team lead ")
+}
+
+// teamPageFacts is the team's facts line on the page. It names the project
+// folder of a team without a readable record, and the team lead as "Team
+// lead: <handle>", so the role and the handle do not run together.
+func teamPageFacts(session TeamSessionPage) string {
+	return teamFactsLine(session, session.pageRepo, "Team lead: ")
+}
+
+func teamFactsLine(session TeamSessionPage, repo, leadLabel string) string {
 	created := ""
 	if session.Created != "" {
 		if at, err := time.Parse(time.RFC3339Nano, session.Created); err == nil {
@@ -142,28 +195,21 @@ func teamSessionFacts(session TeamSessionPage) string {
 		}
 	}
 	facts := make([]string, 0, 4)
-	if session.Repo != "" {
-		facts = append(facts, "Repo "+session.Repo)
+	if repo != "" {
+		facts = append(facts, "Repo "+repo)
 	}
 	if session.Conversation.LeadStatus == "recorded" {
-		facts = append(facts, "team lead "+session.Conversation.Lead)
+		facts = append(facts, leadLabel+session.Conversation.Lead)
 	} else if session.Conversation.LeadCount == 0 {
 		facts = append(facts, "no team lead declared")
 	} else if session.Conversation.LeadCount > 1 {
 		facts = append(facts, "ambiguous team lead")
 	}
-	facts = append(facts, teamCountLabel(teamCoderCount(session.Agents), "coder"))
+	facts = append(facts, pluralize(teamCoderCount(session.Agents), "coder"))
 	if created != "" && !session.RecordReadError && !session.Closed {
 		facts = append(facts, "open since "+created)
 	}
 	return strings.Join(facts, " · ")
-}
-
-func teamCountLabel(count int, word string) string {
-	if count == 1 {
-		return fmt.Sprintf("%d %s", count, word)
-	}
-	return fmt.Sprintf("%d %ss", count, word)
 }
 
 func teamViewTime(value string) string {
@@ -175,11 +221,18 @@ func teamViewTime(value string) string {
 }
 
 func teamSessionState(session TeamSessionPage) teamAgentFace {
-	if session.Conversation.WaitingForOwner {
+	if session.Conversation.WaitingForOwner || len(session.Conversation.reviews) > 0 {
 		return teamAgentFace{State: "waits", StateWord: "waits for you", Glyph: "●"}
 	}
 	for _, question := range session.Conversation.Questions {
 		if question.Waiting {
+			return teamAgentFace{State: "waits", StateWord: "waits for you", Glyph: "●"}
+		}
+	}
+	// The page gives a seat with no declared role its own asks, which the
+	// conversation does not hold.
+	for _, agent := range session.Agents {
+		if len(agent.PageAsks()) > 0 {
 			return teamAgentFace{State: "waits", StateWord: "waits for you", Glyph: "●"}
 		}
 	}
@@ -207,6 +260,24 @@ func teamAgentStateWord(agent teamAgentFace) string {
 	return agent.StateWord
 }
 
+// pageSeatWord is the page's word for a seat state. A seat the board has no
+// report from (not measured, unknown, or a state the page does not know) is
+// "no signal" on the chip, summary, list and details alike. The CLI text and
+// JSON keep their released words.
+func pageSeatWord(state, word string) string {
+	if teamOrgChip(state) == "unknown" {
+		return "no signal"
+	}
+	return word
+}
+
+func teamAgentPageWord(agent teamAgentFace) string {
+	if len(agent.PageAsks()) > 0 {
+		return "waits for you"
+	}
+	return pageSeatWord(agent.State, agent.StateWord)
+}
+
 func teamRoleLine(agent teamAgentFace) string {
 	label := agent.modelDisplay
 	if label == "" && agent.Model != "" {
@@ -227,11 +298,25 @@ func teamRoleLine(agent teamAgentFace) string {
 	return agent.RoleLabel + " · " + label
 }
 
-func teamAskLine(questions []TeamOwnerQuestion) string {
+// teamPageRoleLine is the agent's role and model on the page, in plain words.
+func teamPageRoleLine(agent teamAgentFace) string {
+	if agent.pageModel == "" {
+		return agent.RoleLabel
+	}
+	return agent.RoleLabel + " · " + agent.pageModel
+}
+
+// teamAskLine names the first question that waits and how many more wait.
+// The terminal view adds the question's message id. The page shows only the
+// title: a message id means nothing to the owner there.
+func teamAskLine(questions []TeamOwnerQuestion, withID bool) string {
 	if len(questions) == 0 {
 		return ""
 	}
-	line := questions[0].ID + ": " + questions[0].Title
+	line := questions[0].Title
+	if withID {
+		line = questions[0].ID + ": " + line
+	}
 	if len(questions) > 1 {
 		line += fmt.Sprintf(" (and %d more)", len(questions)-1)
 	}
@@ -297,7 +382,7 @@ func writeTeam(b *strings.Builder, view TeamViewPage) {
 		b.WriteString("  Agents\n")
 		for _, agent := range session.Agents {
 			parts := []string{clean(agent.Handle), teamRoleLine(agent)}
-			if line := teamAskLine(agent.Waiting); line != "" {
+			if line := teamAskLine(agent.Waiting, true); line != "" {
 				parts = append(parts, line)
 			}
 			if agent.State == string(StationUnknown) && agent.Why != "" {
@@ -309,7 +394,7 @@ func writeTeam(b *strings.Builder, view TeamViewPage) {
 		if len(session.Conversation.Messages) == 0 {
 			b.WriteString("  No messages yet for this team.\n")
 		} else {
-			fmt.Fprintf(b, "  Conversation: %s from %s, oldest first\n", teamCountLabel(len(session.Conversation.Messages), "message"), teamCountLabel(len(session.Conversation.Threads), "AMQ thread"))
+			fmt.Fprintf(b, "  Conversation: %s from %s, oldest first\n", pluralize(len(session.Conversation.Messages), "message"), pluralize(len(session.Conversation.Threads), "AMQ thread"))
 		}
 
 		if session.Conversation.QuestionsCut {

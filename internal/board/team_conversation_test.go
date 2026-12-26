@@ -65,6 +65,10 @@ func TestTeamConversationSelectsDeclaredDirectMessages(t *testing.T) {
 	if got.Mission == nil || got.Mission.Text != "Mission instructions" || got.MissionCut || got.MissionLabel() != "The first message from the lead," {
 		t.Fatalf("derived mission = %+v, label = %q", got.Mission, got.MissionLabel())
 	}
+	// The page names the sender in the owner's words; the terminal keeps "the lead".
+	if got.PageMissionLabel() != "The first message from the coordinator," {
+		t.Fatalf("page mission label = %q", got.PageMissionLabel())
+	}
 	if got.Lead != "captain" || got.Coordinator != "hub" || got.LeadStatus != "recorded" || got.CoordinatorStatus != "recorded" {
 		t.Fatalf("declared identities = %+v", got)
 	}

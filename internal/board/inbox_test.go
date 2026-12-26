@@ -2,7 +2,9 @@ package board
 
 import (
 	"encoding/json"
+	stdhtml "html"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 // A question to the owner that carries context.decision is one Inbox item
@@ -118,7 +121,7 @@ func TestInboxQuestionShowsTriage(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`<span>about 5 min</span>`,
+		` · about 5 min</span>`,
 		`<strong>Look for:</strong> Check &lt;price&gt; &amp; &#34;contrast&#34;.`,
 		`<a href="https://example.com/preview?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">Open &lt;preview&gt;</a> (example.com)`,
 	} {
@@ -427,11 +430,11 @@ func TestInboxExpiredQuestionFoldsNoTask(t *testing.T) {
 	}
 }
 
-// The page executes with every new Inbox row kind present: old mail rows,
+// The page executes with every Inbox row kind present: a plain message card,
 // a flagged pull request row and a decision row with no options render in
-// one page. Seen in review round two of agent-message-queue-x36b.10: the
-// old-mail row template read a field the struct lacked and amq-board --html
-// exited 1 with no file written; no test executed the new markup.
+// one page. A row template that reads a field the struct lacks makes
+// amq-board --html exit 1 with no file written, so every row kind executes
+// here.
 func TestPageRendersEveryInboxRowKind(t *testing.T) {
 	now := requestNow
 	s, _ := inboxQuestionSnapshot(now, "", Owner{Kind: OwnerNone})
@@ -440,22 +443,416 @@ func TestPageRendersEveryInboxRowKind(t *testing.T) {
 		Reason:   Reason{Field: "review", Text: "waits on your review", Since: now.Add(-15 * time.Hour)},
 		Evidence: []Evidence{{Field: "type", Value: ForgePullRequest, Text: "PR #1664"}, {Field: FieldSummary, Text: "one-line fix"}, {Field: "url", URL: "https://github.com/acme/app/pull/1664"}}}
 	s.Input.Results = append(s.Input.Results, NamedResult{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{pr}}})
+	plain := requestMessage("plain-update", "status", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", now.Add(-time.Minute))
+	s.Messages[plain.Key] = plain
 	s.Input.Results[0].Result.AMQ.Gates = []Gate{
 		{Session: "s1", OpenCount: 2, OldestAgeSeconds: 100},
 		{Session: "s2", OpenCount: 3, OldestAgeSeconds: 127 * 24 * 3600},
 		{Session: "s3", OpenCount: 1, OldestAgeSeconds: 130 * 24 * 3600},
 	}
 	m := s.Project(DefaultConfig(), now, "test")
-	if m.Inbox.OldMail == nil {
-		t.Fatal("fixture has no old mail")
+	if m.Inbox.OldMail == nil || len(m.Inbox.messages) != 1 {
+		t.Fatalf("fixture has old mail %v and %d plain messages, want both", m.Inbox.OldMail != nil, len(m.Inbox.messages))
 	}
 	var b strings.Builder
 	if err := WriteHTML(&b, m, ""); err != nil {
 		t.Fatalf("WriteHTML: %v", err)
 	}
-	if !strings.Contains(b.String(), "older unread") {
-		t.Error("the old-mail disclosure is not on the page")
+	if !strings.Contains(b.String(), `data-inbox-kind="message"`) {
+		t.Error("the plain message card is not on the page")
 	}
+}
+
+// The owner removed the Inbox Mail tab: every question card was also an
+// unread mail message, so the tab listed the same items again. A question
+// shows once, as its card. A plain message to the owner does not disappear:
+// it is one read-only card with its subject and text. Read mail (older than
+// the unread count) and the owner's own messages stay off the page.
+func TestInboxShowsAPlainMessageOnceAndAQuestionOnce(t *testing.T) {
+	now := requestNow
+	s := requestSnapshot(
+		requestMessage("read-update", "status", "p2p/lead__user", "lead", []string{reservedHuman}, "collab", now.Add(-4*time.Hour)),
+		requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "collab", now.Add(-3*time.Hour)),
+		requestMessage("update", "status", "p2p/lead__user", "lead", []string{reservedHuman}, "collab", now.Add(-2*time.Hour)),
+		requestMessage("own-note", "status", "p2p/lead__user", reservedHuman, []string{"lead"}, "collab", now.Add(-time.Hour)),
+	)
+	s.Input.Results[0].Result.AMQ.Gates = []Gate{{Session: "collab", OpenCount: 2, OldestAgeSeconds: (3 * time.Hour).Seconds()}}
+	m := s.Project(DefaultConfig(), now, "test")
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := withoutEmbeddedAssets(out.String())
+	if n := strings.Count(html, "subject ask"); n != 1 {
+		t.Errorf("the question shows %d times, want once", n)
+	}
+	cards := regexp.MustCompile(`(?s)<article class="card owner-item owner-message".*?</article>`).FindAllString(html, -1)
+	if len(cards) != 1 || !strings.Contains(cards[0], "subject update") || !strings.Contains(cards[0], "body update") || !strings.Contains(cards[0], "from lead") {
+		t.Fatalf("plain message cards = %q, want one card with the subject, text and sender", cards)
+	}
+	if strings.Contains(cards[0], "<button") || strings.Contains(cards[0], "data-command") || strings.Contains(cards[0], "amq ") {
+		t.Errorf("the plain message card has a control or a command: %s", cards[0])
+	}
+	for _, gone := range []string{"subject read-update", "subject own-note", `data-inbox-tab="mail"`} {
+		if strings.Contains(html, gone) {
+			t.Errorf("page shows %q", gone)
+		}
+	}
+	// A plain message asks nothing: it is not waiting work.
+	if !strings.Contains(html, `aria-label="Inbox, 1 waiting"`) || !strings.Contains(html, `data-inbox-filter="message" aria-pressed="false">Messages 1</button>`) {
+		t.Error("the Inbox count or the Messages chip is wrong")
+	}
+}
+
+// The board cannot read mail for the owner. Under the plain message cards,
+// once and not per card, one line says to read them in the terminal and one
+// Copy button copies the read command without showing it. The command reads
+// every session that has a card. With no message card there is no line and
+// no button.
+func TestInboxMessageCardsShareOneReadLine(t *testing.T) {
+	now := requestNow
+	const line = "Read these messages in your terminal."
+	page := func(s Snapshot) string {
+		t.Helper()
+		var out strings.Builder
+		if err := WriteHTML(&out, s.Project(DefaultConfig(), now, "test"), ""); err != nil {
+			t.Fatal(err)
+		}
+		return withoutEmbeddedAssets(out.String())
+	}
+	s := requestSnapshot(
+		requestMessage("update", "status", "p2p/lead__user", "lead", []string{reservedHuman}, "collab", now.Add(-2*time.Hour)),
+		requestMessage("note", "status", "p2p/lead__user", "lead", []string{reservedHuman}, "collab", now.Add(-time.Hour)),
+		requestMessage("other", "status", "p2p/lead__user", "lead", []string{reservedHuman}, "review", now.Add(-30*time.Minute)),
+	)
+	s.BaseRoot = "/base"
+	s.Input.Results[0].Result.AMQ.Gates = []Gate{
+		{Session: "collab", OpenCount: 2, OldestAgeSeconds: (2 * time.Hour).Seconds()},
+		{Session: "review", OpenCount: 1, OldestAgeSeconds: (30 * time.Minute).Seconds()},
+	}
+	html := page(s)
+	cards := regexp.MustCompile(`(?s)<article class="card owner-item owner-message".*?</article>`).FindAllStringIndex(html, -1)
+	if len(cards) != 3 {
+		t.Fatalf("message cards = %d, want 3", len(cards))
+	}
+	if n := strings.Count(html, line); n != 1 {
+		t.Fatalf("the read line shows %d times, want once", n)
+	}
+	if at := strings.Index(html, line); at < cards[len(cards)-1][1] {
+		t.Error("the read line is not under the message cards")
+	}
+	buttons := regexp.MustCompile(`<button type="button" class="btn copy" data-command="([^"]*)" data-project-folder>Copy read command</button>`).FindAllStringSubmatch(html, -1)
+	if len(buttons) != 1 {
+		t.Fatalf("read buttons = %d, want one", len(buttons))
+	}
+	command := stdhtml.UnescapeString(buttons[0][1])
+	for _, want := range []string{"--session collab", "--session review", "amq drain --me user --limit 2 --include-body", "amq drain --me user --limit 1 --include-body"} {
+		if !strings.Contains(command, want) {
+			t.Errorf("read command %q lacks %q", command, want)
+		}
+	}
+	visible := regexp.MustCompile(`(?s)<[^>]*>`).ReplaceAllString(html, " ")
+	if strings.Contains(visible, "amq drain") || strings.Contains(visible, "amq env") {
+		t.Error("the read command is visible on the page")
+	}
+
+	none := requestSnapshot(requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "collab", now.Add(-time.Hour)))
+	none.BaseRoot = "/base"
+	none.Input.Results[0].Result.AMQ.Gates = []Gate{{Session: "collab", OpenCount: 1, OldestAgeSeconds: time.Hour.Seconds()}}
+	if html := page(none); strings.Contains(html, line) || strings.Contains(html, "Copy read command") || strings.Contains(html, "data-owner-messages-read") {
+		t.Error("a page with no message card shows the read line")
+	}
+
+	// Unread mail with no card, a decision or the owner's own note that amq
+	// thread settle writes, is counted on the read line, and its session is
+	// in the read command.
+	decision := requestMessage("decided", format.KindDecision, "p2p/lead__user", "lead", []string{reservedHuman}, "review", now.Add(-40*time.Minute))
+	settled := requestMessage("settled", format.KindDecision, "p2p/lead__user", reservedHuman, []string{reservedHuman}, "review", now.Add(-20*time.Minute))
+	// Review finding: a question, review or task that the owner had not read
+	// was never counted, also when it was closed or answered and so had no
+	// card. A task that arrived done then gave "Nothing waits on you" and no
+	// read command.
+	finished := requestMessage("finished", format.KindTodo, "p2p/lead__user", "lead", []string{reservedHuman}, "review", now.Add(-40*time.Minute))
+	finished.Labels = []string{"done"}
+	asked := requestMessage("asked", format.KindQuestion, "p2p/lead__user", "lead", []string{reservedHuman}, "review", now.Add(-50*time.Minute))
+	answer := requestMessage("answer", format.KindAnswer, asked.Thread, reservedHuman, []string{"lead"}, "review", now.Add(-45*time.Minute), asked.ID)
+	for _, row := range []struct {
+		name     string
+		messages []Message
+		gates    []Gate
+		note     string
+	}{
+		{"with cards", []Message{requestMessage("update", "status", "p2p/lead__user", "lead", []string{reservedHuman}, "collab", now.Add(-time.Hour)), decision, settled},
+			[]Gate{{Session: "collab", OpenCount: 1, OldestAgeSeconds: time.Hour.Seconds()}, {Session: "review", OpenCount: 2, OldestAgeSeconds: time.Hour.Seconds()}},
+			"Read these messages in your terminal, and 2 more unread messages."},
+		{"no card", []Message{decision}, []Gate{{Session: "review", OpenCount: 1, OldestAgeSeconds: time.Hour.Seconds()}},
+			"1 unread message for you. Read it in your terminal."},
+		{"closed task", []Message{finished}, []Gate{{Session: "review", OpenCount: 1, OldestAgeSeconds: time.Hour.Seconds()}},
+			"1 unread message for you. Read it in your terminal."},
+		{"answered question still unread", []Message{asked, answer}, []Gate{{Session: "review", OpenCount: 1, OldestAgeSeconds: time.Hour.Seconds()}},
+			"1 unread message for you. Read it in your terminal."},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := requestSnapshot(row.messages...)
+			s.BaseRoot = "/base"
+			s.Input.Results[0].Result.AMQ.Gates = row.gates
+			html := page(s)
+			if !strings.Contains(html, `<p class="note">`+row.note+`</p>`) {
+				t.Errorf("the read line does not say %q", row.note)
+			}
+			buttons := regexp.MustCompile(`data-command="([^"]*)" data-project-folder>Copy read command</button>`).FindAllStringSubmatch(html, -1)
+			if len(buttons) != 1 || !strings.Contains(stdhtml.UnescapeString(buttons[0][1]), "--session review") {
+				t.Errorf("read buttons = %q, want one that reads the review session", buttons)
+			}
+			if strings.Contains(html, "subject decided") || strings.Contains(html, "subject settled") {
+				t.Error("a decision got a message card")
+			}
+		})
+	}
+}
+
+// A question's thread in the JSON views: the Inbox view reads each body from
+// the evidence, and the views that read no bodies leave the field out
+// instead of printing an empty text.
+func TestOwnerThreadBodyIsFilledOrLeftOut(t *testing.T) {
+	store, project := acquisitionTestStore(t)
+	acquisition := Acquisition{ProjectID: project, Input: Input{Dir: store.BaseRoot}}
+	for i, entry := range []thread.Entry{
+		{ID: "ask", Thread: "p2p/lead__user", From: "lead", To: []string{reservedHuman}, Kind: format.KindQuestion, Subject: "Which path?", Body: "Which path should we take?"},
+		{ID: "note", Thread: "p2p/lead__user", From: "lead", To: []string{reservedHuman}, Kind: format.KindStatus, Subject: "More", Body: "The old path is slow."},
+	} {
+		entry.Created = requestNow.Add(time.Duration(i-2) * time.Hour).Format(time.RFC3339Nano)
+		raw, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		message := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", entry, evidenceDigest(raw))
+		message.Copies = []MessageCopy{{Root: store.BaseRoot, Agents: []string{"lead", reservedHuman}}}
+		acquisition.Messages = append(acquisition.Messages, message)
+		acquisition.Evidence = append(acquisition.Evidence, raw)
+	}
+	if err := store.Commit(t.Context(), acquisition); err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range []string{"inbox", "home", "status"} {
+		t.Run(view, func(t *testing.T) {
+			state, err := store.ReadView(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			model := state.ProjectFresh(DefaultConfig(), requestNow, "test", Freshness{})
+			spec, err := SelectView(t.Context(), view, state, &model, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(spec.JSONFields(model))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(raw), `"thread":[`) {
+				t.Fatalf("the %s view has no question thread: %s", view, raw)
+			}
+			if strings.Contains(string(raw), `"body":""`) {
+				t.Errorf("the %s view prints an empty body: %s", view, raw)
+			}
+			if view == "inbox" && !strings.Contains(string(raw), "The old path is slow.") {
+				t.Errorf("the Inbox view lacks the thread body: %s", raw)
+			}
+		})
+	}
+}
+
+// A published snapshot keeps no message bodies: a message card reads its
+// text from the evidence, as a question card does. A project folder in the
+// subject or the text shows by its label.
+func TestInboxMessageCardsReadThePublishedStore(t *testing.T) {
+	store, project := acquisitionTestStore(t)
+	note := thread.Entry{ID: "note", Thread: "p2p/lead__user", From: "lead", To: []string{reservedHuman}, Kind: format.KindStatus,
+		Subject: "Report in " + store.BaseRoot + "/out", Body: "See " + store.BaseRoot + "/out/report.md for the numbers.", Created: requestNow.Add(-time.Hour).Format(time.RFC3339Nano)}
+	raw, err := json.Marshal(note)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", note, evidenceDigest(raw))
+	message.Copies = []MessageCopy{{Root: store.BaseRoot, Agents: []string{"lead", reservedHuman}}}
+	gates := []Gate{{Session: "", OpenCount: 1, OldestAgeSeconds: time.Hour.Seconds()}}
+	acquisition := Acquisition{ProjectID: project, Messages: []Message{message}, Evidence: [][]byte{raw},
+		Input: Input{Dir: store.BaseRoot, Results: []NamedResult{{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: requestNow, AMQ: &AMQContext{Gates: gates}}}}}}
+	if err := store.Commit(t.Context(), acquisition); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.ReadView(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := state.ProjectFresh(DefaultConfig(), requestNow, "test", Freshness{})
+	if err := state.FillModel(t.Context(), &model, true); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := WriteHTML(&out, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	cards := regexp.MustCompile(`(?s)<article class="card owner-item owner-message".*?</article>`).FindAllString(out.String(), -1)
+	label := projectLabel(model.Project, store.BaseRoot)
+	if len(cards) != 1 || !strings.Contains(cards[0], "See "+label+"/out/report.md for the numbers.") || !strings.Contains(cards[0], "Report in "+label+"/out") {
+		t.Fatalf("message cards = %q, want one card with the text and subject under the label %q", cards, label)
+	}
+	if strings.Contains(cards[0], store.BaseRoot) {
+		t.Errorf("the message card shows the project folder: %s", cards[0])
+	}
+}
+
+// A served review card reads its request and its thread from the evidence:
+// a published snapshot keeps no bodies, so a card with a wrong body key
+// would show Approve with no request text.
+func TestInboxReviewCardReadsThePublishedStore(t *testing.T) {
+	store, project := acquisitionTestStore(t)
+	acquisition := Acquisition{ProjectID: project, Input: Input{Dir: store.BaseRoot}}
+	for i, entry := range []thread.Entry{
+		{ID: "review", Thread: "p2p/lead__user", From: "lead", To: []string{reservedHuman}, Kind: format.KindReviewRequest, Subject: "Review the retry change", Body: "The retry loop now stops after three tries. The backoff doubles each time."},
+		{ID: "note", Thread: "p2p/lead__user", From: "lead", To: []string{reservedHuman}, Kind: format.KindStatus, Subject: "Branch", Body: "The diff is on the branch."},
+	} {
+		entry.Created = requestNow.Add(time.Duration(i-2) * time.Hour).Format(time.RFC3339Nano)
+		raw, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		message := MessageFromEntry(store.BaseRoot, store.BaseRoot, "", entry, evidenceDigest(raw))
+		message.Copies = []MessageCopy{{Root: store.BaseRoot, Agents: []string{"lead", reservedHuman}}}
+		acquisition.Messages = append(acquisition.Messages, message)
+		acquisition.Evidence = append(acquisition.Evidence, raw)
+	}
+	if err := store.Commit(t.Context(), acquisition); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.ReadView(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := state.ProjectFresh(DefaultConfig(), requestNow, "test", Freshness{})
+	if err := state.FillModel(t.Context(), &model, true); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := WriteHTML(&out, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	cards := regexp.MustCompile(`(?s)<article class="card owner-item" data-inbox-kind="review".*?</article>`).FindAllString(out.String(), -1)
+	if len(cards) != 1 {
+		t.Fatalf("review cards = %q, want one", cards)
+	}
+	// The request text sits above the folded thread, which repeats it. The
+	// summary shows only its first sentence.
+	head, thread, folded := strings.Cut(cards[0], `<details class="question-thread">`)
+	if !strings.Contains(head, "The backoff doubles each time.") {
+		t.Errorf("the review card shows no request text above Approve: %s", cards[0])
+	}
+	if !folded || !strings.Contains(thread, "The diff is on the branch.") {
+		t.Errorf("the review card's thread lacks its note: %s", cards[0])
+	}
+}
+
+// Mail in the base root is read too: the one Copy button drains the base
+// root next to the named sessions, and with only base-root mail it still
+// shows. The released mail rows keep no base-root command.
+func TestInboxReadLineCoversBaseRootMail(t *testing.T) {
+	now := requestNow
+	base := requestMessage("base", "status", "p2p/lead__user", "lead", []string{reservedHuman}, "", now.Add(-time.Hour))
+	base.Root, base.Copies[0].Root = "/base", "/base"
+	for _, row := range []struct {
+		name     string
+		messages []Message
+		gates    []Gate
+		sessions []string
+	}{
+		{"mixed", []Message{base, requestMessage("update", "status", "p2p/lead__user", "lead", []string{reservedHuman}, "collab", now.Add(-2*time.Hour))},
+			[]Gate{{Session: "", OpenCount: 1, OldestAgeSeconds: time.Hour.Seconds()}, {Session: "collab", OpenCount: 1, OldestAgeSeconds: (2 * time.Hour).Seconds()}},
+			[]string{"", "collab"}},
+		{"base root only", []Message{base}, []Gate{{Session: "", OpenCount: 1, OldestAgeSeconds: time.Hour.Seconds()}}, []string{""}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := requestSnapshot(row.messages...)
+			s.BaseRoot = "/base"
+			s.Input.Results[0].Result.AMQ.Gates = row.gates
+			m := s.Project(DefaultConfig(), now, "test")
+			for _, mail := range m.Inbox.Mail {
+				if mail.Session == "" && mail.Read != nil {
+					t.Fatalf("the released base-root mail row gained a command: %+v", mail.Read)
+				}
+			}
+			var out strings.Builder
+			if err := WriteHTML(&out, m, ""); err != nil {
+				t.Fatal(err)
+			}
+			html := withoutEmbeddedAssets(out.String())
+			buttons := regexp.MustCompile(`<button type="button" class="btn copy" data-command="([^"]*)" data-project-folder>Copy read command</button>`).FindAllStringSubmatch(html, -1)
+			if len(buttons) != 1 {
+				t.Fatalf("read buttons = %d, want one", len(buttons))
+			}
+			command := stdhtml.UnescapeString(buttons[0][1])
+			var sessions []string
+			for _, env := range regexp.MustCompile(`amq env (?:--session (\S+) )?--me user --shell sh`).FindAllStringSubmatch(command, -1) {
+				sessions = append(sessions, env[1])
+			}
+			if !slices.Equal(sessions, row.sessions) || strings.Count(command, "amq drain --me user --limit 1 --include-body") != len(row.sessions) {
+				t.Fatalf("read command drains %q, want %q: %s", sessions, row.sessions, command)
+			}
+			visible := regexp.MustCompile(`(?s)<[^>]*>`).ReplaceAllString(html, " ")
+			if strings.Contains(visible, "amq drain") || strings.Contains(visible, "amq env") {
+				t.Error("the read command is visible on the page")
+			}
+		})
+	}
+}
+
+// The read line belongs to the message cards: a kind chip that hides every
+// message card hides the line, and the Messages chip shows it again.
+func TestInboxReadLineFollowsTheMessageCards(t *testing.T) {
+	now := requestNow
+	s := requestSnapshot(
+		requestMessage("update", "status", "p2p/lead__user", "lead", []string{reservedHuman}, "collab", now.Add(-2*time.Hour)),
+		requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "collab", now.Add(-time.Hour)),
+	)
+	s.BaseRoot = "/base"
+	s.Input.Results[0].Result.AMQ.Gates = []Gate{{Session: "collab", OpenCount: 2, OldestAgeSeconds: (2 * time.Hour).Seconds()}}
+	var out strings.Builder
+	if err := WriteHTML(&out, s.Project(DefaultConfig(), now, "test"), ""); err != nil {
+		t.Fatal(err)
+	}
+	runServedPage(t, out.String(), `
+  const view = document.getElementById("inbox");
+  const read = view.querySelector("[data-owner-messages-read]");
+  const kindChip = kind => view.querySelectorAll("[data-inbox-filter]").find(c => c.dataset.inboxFilter === kind);
+  go("#inbox");
+  assert.ok(read && !read.hidden, "the read line is hidden with every card shown");
+  fire("click", kindChip("question"));
+  assert.ok(read.hidden, "the read line shows with every message card hidden");
+  fire("click", kindChip("message"));
+  assert.ok(!read.hidden, "the Messages chip did not show the read line");
+`)
+
+	// Unread mail with no card keeps the line under All, though no message
+	// card shows.
+	only := requestSnapshot(
+		requestMessage("decided", format.KindDecision, "p2p/lead__user", "lead", []string{reservedHuman}, "collab", now.Add(-2*time.Hour)),
+		requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "collab", now.Add(-time.Hour)),
+	)
+	only.BaseRoot = "/base"
+	only.Input.Results[0].Result.AMQ.Gates = []Gate{{Session: "collab", OpenCount: 2, OldestAgeSeconds: (2 * time.Hour).Seconds()}}
+	out.Reset()
+	if err := WriteHTML(&out, only.Project(DefaultConfig(), now, "test"), ""); err != nil {
+		t.Fatal(err)
+	}
+	runServedPage(t, out.String(), `
+  const view = document.getElementById("inbox");
+  const read = view.querySelector("[data-owner-messages-read]");
+  const kindChip = kind => view.querySelectorAll("[data-inbox-filter]").find(c => c.dataset.inboxFilter === kind);
+  go("#inbox");
+  assert.ok(read && !read.hidden, "unread mail with no card hid the read line");
+  fire("click", kindChip("question"));
+  assert.ok(read.hidden, "the Questions chip kept the read line");
+`)
 }
 
 // Mail for you splits at the obligation age: newer mail is one row per
@@ -476,10 +873,6 @@ func TestInboxMailSplitsAtObligationAge(t *testing.T) {
 	}
 	if in.OldMail == nil || in.OldMail.Sessions != 2 || in.OldMail.Unread != 33 {
 		t.Fatalf("old mail = %+v, want 2 sessions, 33 unread", in.OldMail)
-	}
-	page := buildInboxPage(in, now)
-	if page.OldMail == nil || page.OldMail.Oldest == "" || page.MaxAge == "" {
-		t.Fatalf("page old mail = %+v max age %q", page.OldMail, page.MaxAge)
 	}
 	var text strings.Builder
 	if err := WriteText(&text, m); err != nil {
@@ -519,10 +912,6 @@ func TestInboxMailSplitUsesTheObligationRuleUnits(t *testing.T) {
 	}
 	if len(in.OldMail.Rows) != 1 || in.OldMail.Rows[0].Session != "s2" || in.OldMail.Rows[0].Read == nil {
 		t.Fatalf("old mail rows = %+v, want s2 with its read command", in.OldMail.Rows)
-	}
-	page := buildInboxPage(in, requestNow)
-	if page.OldMail == nil || len(page.OldMail.Rows) != 1 || page.OldMail.Rows[0].Read == nil {
-		t.Fatalf("page old mail rows = %+v, want s2 with its read command", page.OldMail)
 	}
 	cfg.ObligationMaxAge = "0"
 	s = requestSnapshot()
@@ -644,6 +1033,58 @@ func TestInboxOneWayDoorPage(t *testing.T) {
 	html2 := page2.String()
 	if !strings.Contains(html2, "One-way door") || strings.Count(html2, "not valid") < 1 {
 		t.Errorf("the combined page lost the mark or the not-valid line")
+	}
+}
+
+// A one-way card has no Acknowledge, since the sign-off path refuses it; a
+// two-way card keeps it.
+func TestInboxAcknowledgeOnlyOnTwoWayCards(t *testing.T) {
+	render := func(door string) string {
+		ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
+		if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Go"},{"label":"Not yet"}],"door":"`+door+`","blocking":true}}`), &ask.Context); err != nil {
+			t.Fatal(err)
+		}
+		m := requestSnapshot(ask).Project(DefaultConfig(), requestNow, "test")
+		var page strings.Builder
+		if err := writeLiveHTML(&page, m, "write-token", ""); err != nil {
+			t.Fatal(err)
+		}
+		return withoutEmbeddedAssets(page.String())
+	}
+	if page := render("one-way"); strings.Contains(page, "data-acknowledge") || !strings.Contains(page, `data-one-way="true"`) {
+		t.Error("a one-way card offers Acknowledge")
+	}
+	if page := render("two-way"); !strings.Contains(page, "data-acknowledge") || strings.Contains(page, `data-one-way="true"`) {
+		t.Error("a two-way card lost Acknowledge or took the sign-off path")
+	}
+}
+
+// A bead labelled door:two-way is not marked "One-way door", and its answers
+// do not take the one-way sign-off path.
+func TestInboxTwoWayBeadIsNotMarkedOneWay(t *testing.T) {
+	s := requestSnapshot()
+	s.BaseRoot = "/base"
+	s.Input.Known = map[string]string{"demo-7": "open"}
+	s.Input.Results = append(s.Input.Results, NamedResult{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: requestNow, Namespace: "/work/.beads"}})
+	ref, _ := Bead("demo-7")
+	alias := "beads:/work/.beads:demo-7"
+	fact := Item{Source: "beads", Namespace: "/work/.beads", Ref: ref, Title: "The owner renames the default", State: StateNeedsHuman, Structural: true,
+		Owner:     Owner{Kind: OwnerHuman, Display: "you"},
+		Reason:    Reason{Field: "labels", Text: "this task is yours to do", Since: requestNow.Add(-time.Hour)},
+		BeadCards: &BeadCards{Human: true, Door: DoorTwoWay, PlainLine: "Rename the default; it can be renamed back."},
+	}
+	s.Tasks["task-human"] = Task{ID: "task-human", Title: fact.Title, Authority: alias, Aliases: []string{alias}}
+	s.Facts[alias] = AliasFact{Alias: alias, Fact: fact, ObservedAt: requestNow}
+	m := s.Project(DefaultConfig(), requestNow, "test")
+	if len(m.Inbox.Items) != 1 || m.Inbox.Items[0].Door != DoorTwoWay {
+		t.Fatalf("inbox items = %+v, want the two-way bead row", m.Inbox.Items)
+	}
+	var page strings.Builder
+	if err := writeLiveHTML(&page, m, "write-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	if html := withoutEmbeddedAssets(page.String()); strings.Contains(html, "One-way door") || strings.Contains(html, `data-one-way="true"`) || strings.Contains(html, `data-door=`) {
+		t.Error("a two-way bead is marked as a one-way door")
 	}
 }
 

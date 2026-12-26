@@ -46,12 +46,12 @@ const (
 	teamComplete        = "complete"
 	teamRefused         = "refused"
 
-	// Existing declarations are bounded before parsing; no browser field
+	// Existing declarations are bounded before parsing; no request field
 	// controls their path or size.
 	teamDeclarationMaxBytes = 1 << 20
 
-	// Browser schema-2 creation stays gated. The terminal supplies expected
-	// trust facts; browser schema-2 enablement needs its own trust preview.
+	// Schema-2 creation stays gated: only amq team new supplies the expected
+	// trust facts of its exact preview.
 	teamCreateSchema2Writer = false
 )
 
@@ -425,7 +425,7 @@ func teamRepository(roots []board.TeamRepository, name string) (board.TeamReposi
 }
 
 func teamCreateAdmissionPlan(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, cfg board.FileConfig,
-	request board.TeamCreateRequest, repository board.TeamRepository, browser bool,
+	request board.TeamCreateRequest, repository board.TeamRepository, boardAction bool,
 	resolve func(context.Context, board.Env, boardSelection) (board.Store, board.Env, error)) (teamCreatePlan, board.Env, error) {
 	coordinator, _, err := board.PublishedCoordinator(state, cfg.Board, env.Now(), version, store.Freshness())
 	if err != nil {
@@ -441,7 +441,9 @@ func teamCreateAdmissionPlan(ctx context.Context, store board.Store, env board.E
 		return teamCreatePlan{}, pinned, err
 	}
 	if err := team.CheckLaunchAllowed(store.BaseRoot, request.Name); err != nil {
-		if browser {
+		// An owner action sent to the board gets the refusal in words; the
+		// terminal command keeps the launch check's own error.
+		if boardAction {
 			return teamCreatePlan{}, pinned, errors.New(declaredLaunchBrowserRefusal(request.Name))
 		}
 		return teamCreatePlan{}, pinned, err

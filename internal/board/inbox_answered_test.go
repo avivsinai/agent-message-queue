@@ -60,10 +60,13 @@ func TestInboxKeepsOwnerAnswersAndTheirReadReceipt(t *testing.T) {
 	if err := WriteHTML(&page, m, ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Answered (last 12h)", "Take the second option", "read by lead", "2026-11-01T11:00:00Z"} {
+	for _, want := range []string{"Answered (last 12h)", "Take the second option", "read by lead", "2026-11-01T11:00:00Z", ">Copy read exact thread</button>"} {
 		if !strings.Contains(page.String(), want) {
 			t.Errorf("page lacks %q", want)
 		}
+	}
+	if strings.Contains(page.String(), "Copy Read") {
+		t.Error("the answered row's Copy button repeats a capital Read")
 	}
 	var text strings.Builder
 	if err := WriteText(&text, m); err != nil {

@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
+	"unsafe"
 
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
@@ -266,6 +268,55 @@ func nativeDialogMarkerFaces(marked map[string]bool) map[string]func() ([]byte, 
 	return out
 }
 
+// nativePageOnlyMarkerFaces marks the page-only fields that the main fixture
+// leaves empty: the mission of a team with two leads and the read command
+// that drains the owner's base-root mail. Both come from the production
+// builders; only their strings are marked.
+func nativePageOnlyMarkerFaces(t *testing.T, marked map[string]bool) map[string]func() ([]byte, error) {
+	t.Helper()
+	now := requestNow
+	seat := func(handle, role string) RosterAgent {
+		return RosterAgent{RosterEntry: RosterEntry{Session: "duo", Handle: handle, Role: role}}
+	}
+	mission := Message{Key: "m1", ID: "m1", Session: "duo", From: "hub", To: []string{"duo-b"}, Thread: teamDirectThread("hub", "duo-b"),
+		Body: "Port the queue.", Created: now.Add(-time.Hour).Format(time.RFC3339)}
+	base := requestMessage("base", "status", "p2p/lead__user", "lead", []string{reservedHuman}, "", now.Add(-time.Hour))
+	base.Root, base.Copies[0].Root = "/base", "/base"
+	s := requestSnapshot(base, mission)
+	s.BaseRoot = "/base"
+	s.Input.Results[0].Result.AMQ.Gates = []Gate{{Session: "", OpenCount: 1, OldestAgeSeconds: time.Hour.Seconds()}}
+	m := s.Project(DefaultConfig(), now, "fixture")
+	m.GeneratedAt, m.PublishedAt = now, now
+	m.Roster = []RosterSession{{Session: "", Agents: []RosterAgent{{RosterEntry: RosterEntry{Handle: "hub", Role: "coordinator"}}}},
+		{Session: "duo", Agents: []RosterAgent{seat("duo-a", "lead"), seat("duo-b", "lead"), seat("duo-1", "coder")}}}
+	s.fillTeam(&m)
+	missions := 0
+	for i := range m.TeamPage.Sessions {
+		if quote := m.TeamPage.Sessions[i].Conversation.pageMission; quote != nil {
+			marked := markNativeStrings(reflect.ValueOf(quote).Elem(), "TeamConversation.pageMission", marked, true).Interface().(TeamQuote)
+			m.TeamPage.Sessions[i].Conversation.pageMission = &marked
+			missions++
+		}
+	}
+	reads := 0
+	for i := range m.Inbox.Mail {
+		if read := m.Inbox.Mail[i].pageRead; read != nil {
+			marked := markNativeStrings(reflect.ValueOf(read).Elem(), "OwnerMail.pageRead", marked, true).Interface().(Action)
+			m.Inbox.Mail[i].pageRead = &marked
+			reads++
+		}
+	}
+	if missions != 1 || reads != 1 {
+		t.Fatalf("page-only fixture built %d missions and %d read commands, want one each", missions, reads)
+	}
+	faces := nativeFaceRenderers(m)
+	out := make(map[string]func() ([]byte, error), len(faces))
+	for name, render := range faces {
+		out["page-only/"+name] = render
+	}
+	return out
+}
+
 func nativeCoderRemovalMarkerFaces(marked map[string]bool) map[string]func() ([]byte, error) {
 	_ = markNativeStrings(reflect.ValueOf(OwnerModelChange{}), "CoderRemovalJournal", marked)
 	_ = markNativeStrings(reflect.ValueOf(OwnerModelReplacement{}), "ModelReplacementJournal", marked)
@@ -279,9 +330,11 @@ func nativeCoderRemovalMarkerFaces(marked map[string]bool) map[string]func() ([]
 
 // markNativeStrings clones every reachable value while planting a unique
 // marker in strings, string slices and string map keys. A future exported
-// string field is marked without editing the fixture. Binary and time values
-// remain bytes rather than being treated as identifiers. With keepEmpty,
-// redacted empty strings stay empty so their visibility is tested correctly.
+// string field is marked without editing the fixture. Unexported page-only
+// fields (pageFrom, pageRepo, pageModel ...) hold the words only the page
+// shows, so they are marked too. Binary and time values remain bytes rather
+// than being treated as identifiers. With keepEmpty, redacted empty strings
+// stay empty so their visibility is tested correctly.
 func markNativeStrings(value reflect.Value, path string, marked map[string]bool, keepEmpty ...bool) reflect.Value {
 	switch value.Kind() {
 	case reflect.Pointer:
@@ -305,11 +358,14 @@ func markNativeStrings(value reflect.Value, path string, marked map[string]bool,
 		out := reflect.New(value.Type()).Elem()
 		out.Set(value)
 		for i := range value.NumField() {
-			field := out.Field(i)
+			field, name := out.Field(i), value.Type().Field(i).Name
 			if !field.CanSet() {
-				continue
+				if !pageOnlyField(name) {
+					continue
+				}
+				field = reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem()
 			}
-			field.Set(markNativeStrings(field, path+"."+value.Type().Field(i).Name, marked, keepEmpty...))
+			field.Set(markNativeStrings(field, path+"."+name, marked, keepEmpty...))
 		}
 		return out
 	case reflect.String:
@@ -362,6 +418,12 @@ func markNativeStrings(value reflect.Value, path string, marked map[string]bool,
 	}
 }
 
+// pageOnlyField reports an unexported field that holds the page's own words,
+// named page followed by a capital letter.
+func pageOnlyField(name string) bool {
+	return len(name) > len("page") && strings.HasPrefix(name, "page") && unicode.IsUpper(rune(name[len("page")]))
+}
+
 func nativeCoderServedFaces(t *testing.T, model Model) map[string]func() ([]byte, error) {
 	t.Helper()
 	const token, host = "fixture-route-token", "board.fixture:4444"
@@ -369,7 +431,7 @@ func nativeCoderServedFaces(t *testing.T, model Model) map[string]func() ([]byte
 	if err := writeLiveHTML(&html, model, token, ""); err != nil {
 		t.Fatalf("render live model HTML: %v", err)
 	}
-	if !strings.Contains(html.String(), "Answer arrives in thread") {
+	if !strings.Contains(html.String(), ">Copy thread command</button>") {
 		t.Fatal("served HTML fixture does not contain the model-request thread")
 	}
 	pane, err := PaneJSON(model)
@@ -654,6 +716,14 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	prepareNativeTeam(t, snapshot, &teamModel)
 	teamModel.TeamPage.ExecStoreReadError = "record"
 	model.TeamPage = markNativeStrings(reflect.ValueOf(&teamModel.TeamPage).Elem(), "Snapshot.TeamPage", marked, true).Interface().(TeamViewPage)
+	// The page says "no signal" for a seat state it does not know, so a
+	// marker in the lead's State would hide the lead's state word. The lead
+	// keeps a known state; that state only picks the chip's class.
+	for _, session := range model.TeamPage.Sessions {
+		if session.LeadSession != nil {
+			session.LeadSession.State = string(StationWorking)
+		}
+	}
 	model.Coders = markNativeStrings(reflect.ValueOf(teamModel.Coders), "Snapshot.Coders", marked, true).Interface().(*CodersView)
 	approvals := fixtureToolApprovalSet()
 	markedApprovals := markNativeStrings(reflect.ValueOf(approvals).Elem(), "Snapshot.ToolApprovals", marked, true).Interface().(ToolApprovals)
@@ -679,6 +749,13 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 		Permission: &ownerPermission, Options: []OwnerOption{{Label: "Remember", Effect: ownerOptionEffect + nativeMarkerSuffix}}})
 	const worktreeLabel = "Snapshot.RemovableWorktrees[0].Label"
 	marked[worktreeLabel] = true
+	// Full question and thread text pass the same public privacy
+	// classification as the existing Inbox fields.
+	for _, path := range []string{"OwnerItem.Body", "OwnerItem.Thread[0].ID", "OwnerItem.Thread[0].From", "OwnerItem.Thread[0].Kind", "OwnerItem.Thread[0].Created", "OwnerItem.Thread[0].Body"} {
+		marked[path] = true
+	}
+	model.Inbox.Items[0].Body = "OwnerItem.Body" + nativeMarkerSuffix
+	model.Inbox.Items[0].Thread = []OwnerThreadMessage{{ID: "OwnerItem.Thread[0].ID" + nativeMarkerSuffix, From: "OwnerItem.Thread[0].From" + nativeMarkerSuffix, Kind: "OwnerItem.Thread[0].Kind" + nativeMarkerSuffix, Created: "OwnerItem.Thread[0].Created" + nativeMarkerSuffix, Body: "OwnerItem.Thread[0].Body" + nativeMarkerSuffix}}
 	model.RemovableWorktrees = []RemovableWorktree{{Label: worktreeLabel + nativeMarkerSuffix}}
 	faces := nativeFaceRenderers(model, markedSnapshot)
 	for name, render := range nativeCoderServedFaces(t, model) {
@@ -707,6 +784,9 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 		faces[name] = render
 	}
 	for name, render := range nativeCoderRemovalMarkerFaces(marked) {
+		faces[name] = render
+	}
+	for name, render := range nativePageOnlyMarkerFaces(t, marked) {
 		faces[name] = render
 	}
 	for name, render := range faces {

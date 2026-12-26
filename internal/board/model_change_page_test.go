@@ -23,16 +23,17 @@ func TestModelChangeScriptRefusalStartsNewAttempt(t *testing.T) {
 	}
 	source := string(js)
 	helperStart := strings.Index(source, "function validActionId(")
-	helperEnd := strings.Index(source, "  var orders =")
-	if helperStart < 0 || helperEnd < helperStart {
+	start := strings.Index(source, "  if (writeAuthority) {")
+	if helperStart < 0 || start < helperStart {
 		t.Fatal("shared owner-action helpers not found")
 	}
-	helpers := source[helperStart:helperEnd]
-	start := strings.Index(source, "if (writeAuthority) {")
-	if start < 0 {
-		t.Fatal("owner-action script start not found")
+	freshStart := strings.Index(source, "  function fresh() {")
+	freshEnd := strings.Index(source[max(freshStart, 0):], "\n  }\n")
+	if freshStart < 0 || freshEnd < 0 {
+		t.Fatal("freshness check not found")
 	}
-	end := strings.Index(source[start:], "\n  var inbox =")
+	helpers := source[freshStart:freshStart+freshEnd+5] + source[helperStart:start]
+	end := strings.Index(source[start:], "\n  afterPageScripts(")
 	if end < 0 {
 		t.Fatal("owner-action script block not found")
 	}
@@ -47,7 +48,7 @@ const vm = require("vm");
 const requests = [], submissions = [], clicks = [], store = new Map();
 let mode = "refused", randomByte = 0;
 const digest = "b".repeat(64);
-const target = {value:"fast", disabled:false};
+const target = {value:"fast", disabled:false, selectedIndex:0, options:[{text:"Opus 4.5 \u00b7 Sonnet 4.5"}]};
 const button = {disabled:false, setAttribute(){}, removeAttribute(){}};
 const output = {hidden:true, textContent:"", classList:{toggle(){}}};
 const retry = {hidden:true, closest(s){return s === "[data-model-change-retry]" ? retry : s === "[data-model-change-area]" ? cell : null;}};
@@ -68,7 +69,7 @@ target.focus = function(){};
 const context = {writeAuthority:{dataset:{writeToken:"t"}}, writeToken:"t", storageKey:"test", confirmedAt:24*60*60*1000, freshnessWindow:60,
   TextEncoder, Date:{now(){return 24*60*60*1000;}}, say(){},
   crypto:{getRandomValues(values){randomByte++; values.fill(randomByte); return values;}},
-  document:{getElementById(id){return id === "panel" ? panel : null;}, createElement(tag){if (tag !== "span") throw new Error("unexpected " + tag); return {};},
+  document:{getElementById(id){return id === "panel" ? panel : id.endsWith("--toggle") ? open : null;}, createElement(tag){if (tag !== "span") throw new Error("unexpected " + tag); return {};},
     querySelector(s){return s === "[data-write-token]" ? context.writeAuthority : null;},
     querySelectorAll(s){return s === "form[data-model-change]" ? [form] : [];},
     addEventListener(name, fn){if(name === "submit") submissions.push(fn); if(name === "click") clicks.push(fn);}},
@@ -76,6 +77,7 @@ const context = {writeAuthority:{dataset:{writeToken:"t"}}, writeToken:"t", stor
   async fetch(url, init){
     requests.push({url, init});
     if (mode === "lost") throw new Error("lost connection");
+    if (mode === "sent") return {ok:true, json:async()=>({id:"msg-7f3a", recipient:"lead"})};
     if (mode === "trust") return {ok:false, json:async()=>({reason:"The launch settings need your confirmation.", payload:{trust_digest:"sha256:" + digest, trust_plan:"private prompt <b>\n\nlast\n"}})};
     if (mode === "unknown") return {ok:false, json:async()=>({indeterminate:true, reason:"Inspect replacement journal jr-1 before retrying."})};
     return {ok:false, json:async()=>({reason:"This seat is busy. Wait, then retry."})};
@@ -137,6 +139,18 @@ vm.createContext(context);
   target.value = "slow";
   await confirm({target:confirmButton});
   if (!trustBox.hidden || requests.length !== 9) throw new Error("the confirmation of one model was used for another model");
+  mode = "sent";
+  await submit({target:form, preventDefault(){}});
+  if (output.textContent !== "Replaced with Opus 4.5 for lead. The saved conversation resumed; reported model IDs confirm the running model.") {
+    throw new Error("a sent change does not name the model in plain words, or shows a message id: " + output.textContent);
+  }
+  // Review finding: an out-of-date page said "Update the published board",
+  // but the page has no such control. A reload keeps the chosen model.
+  context.confirmedAt = 0;
+  const sentCount = requests.length;
+  await submit({target:form, preventDefault(){}});
+  if (requests.length !== sentCount || output.textContent !== "Reload the page first. The page keeps your chosen model.") throw new Error("a change on an out-of-date page says " + JSON.stringify(output.textContent));
+  if (JSON.parse(store.get("test:model:source/coder")).target !== target.value) throw new Error("the chosen model is not kept for the reload");
 })().catch(function(err){console.error(err);process.exit(1);});
 `
 	cmd := exec.Command(node, "-")

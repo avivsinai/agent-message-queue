@@ -58,7 +58,8 @@ func TestCoderRemovalScriptUsesFixedPayloadAndSavedAttempt(t *testing.T) {
 	}
 	source := string(js)
 	helperStart := strings.Index(source, "function validActionId(")
-	helperEnd := strings.Index(source, "  var orders =")
+	// The helpers end where the owner-action listeners start.
+	helperEnd := helperStart + strings.Index(source[helperStart:], "\n  if (writeAuthority) {")
 	if helperStart < 0 || helperEnd < helperStart {
 		t.Fatal("shared owner-action helpers not found")
 	}
@@ -67,7 +68,7 @@ func TestCoderRemovalScriptUsesFixedPayloadAndSavedAttempt(t *testing.T) {
 	if start < 0 {
 		t.Fatal("owner-action script start not found")
 	}
-	end := strings.Index(source[start:], "\n  var inbox =")
+	end := strings.Index(source[start:], "\n  // The Inbox answer controls start once")
 	if end < 0 {
 		t.Fatal("owner-action script block not found")
 	}
@@ -104,7 +105,7 @@ const context = {writeAuthority:{}, writeToken:"t", storageKey:"test", confirmed
   }};
 context.globalThis = context;
 vm.createContext(context);
-` + "vm.runInContext(" + strconv.Quote(helpers+block) + ", context);\n" + `
+` + "vm.runInContext(" + strconv.Quote(freshScript(t)+helpers+block) + ", context);\n" + `
 (async function(){
   if (button.dataset.actionId !== id) throw new Error("saved action id was not restored");
   await clicks[clicks.length - 1]({target:button, preventDefault(){}});
@@ -129,6 +130,10 @@ vm.createContext(context);
   await clicks[clicks.length - 1]({target:retry, preventDefault(){}});
   if (button.dataset.actionId || store.has(key)) throw new Error("Ask again did not clear the saved id");
   if (!retry.hidden || !output.hidden || requests.length !== 3) throw new Error("Ask again did not reset only the browser state");
+  // Review finding: an out-of-date page said "Update the published board",
+  // but the page has no such control.
+  await clicks[clicks.length - 1]({target:button, preventDefault(){}});
+  if (requests.length !== 3 || output.textContent !== "Reload the page before asking the team lead.") throw new Error("a new request on an out-of-date page says " + JSON.stringify(output.textContent));
 })().catch(function(err){console.error(err);process.exit(1);});
 `
 	cmd := exec.Command(node, "-")

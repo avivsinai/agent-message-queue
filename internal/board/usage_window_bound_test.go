@@ -43,7 +43,7 @@ func TestTurnTruncationIsPublicAndVisible(t *testing.T) {
 		t.Fatal("truncated turn cost was not marked partial")
 	}
 	page := &pageCost{}
-	buildTurnsTable(page, view)
+	buildTurnsTable(page, view, pageHarnessLabel)
 	if !strings.Contains(page.TurnsNote, "3 prompts over the 10000-prompt session cap") || !strings.Contains(page.TurnsNote, "shares and medians are omitted") {
 		t.Fatalf("turns note = %q, want named cap and imprecise figures", page.TurnsNote)
 	}
