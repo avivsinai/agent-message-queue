@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -18,10 +19,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/route"
 	"golang.org/x/term"
 )
@@ -29,6 +32,7 @@ import (
 const (
 	setupConfigPath      = ".amq/launch.json"
 	setupLocalConfigPath = ".amq/launch.local.json"
+	setupAmqrcPath       = ".amqrc"
 )
 
 type setupChange struct {
@@ -86,6 +90,9 @@ type setupState struct {
 	// there was none, and canonicalAtStart is its canonical form.
 	declarationAtStart []byte
 	canonicalAtStart   []byte
+	// amqrcAtStart is the project's .amqrc before setup asked its questions,
+	// nil when there was none.
+	amqrcAtStart []byte
 	// rosterAtStart is the queue's config.json before setup looked for
 	// harnesses and asked its questions, nil when there was none.
 	rosterAtStart     []byte
@@ -370,9 +377,15 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		}
 	}
 
+	// This read comes before setupRoot, so a file that appears between the two
+	// is a change. setupRoot names the cause of a file that cannot be used.
+	amqrcAtStart, _, amqrcErr := readOptionalRegular(setupAmqrcPath)
 	root, amqrcData, amqrcExists, err := setupRoot(options.root, options.rootExplicit, options.projectRoot, options.projectRootExplicit)
 	if err != nil {
 		return setupState{}, err
+	}
+	if amqrcErr != nil {
+		return setupState{}, amqrcErr
 	}
 	// An agent that registers after this read is new to setup and is kept. The
 	// read therefore comes before the harness probes and the questions.
@@ -542,6 +555,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		localConfig: localConfig, projectData: projectData, localData: localData,
 		amqrcData: amqrcData, gitignoreData: gitignoreData,
 		declarationAtStart: existingProjectData, canonicalAtStart: existingCanonical,
+		amqrcAtStart:  amqrcAtStart,
 		rosterAtStart: rosterAtStart, baseConfig: baseConfig,
 		baseConfigData: baseConfigData, unionConfigData: unionConfigData,
 		needsProvision: needsProvision, sessionRootDirect: sessionRootDirect, available: availableLaunchers, explanations: explanations, noGitignore: options.noGitignore,
@@ -558,7 +572,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		setupRemovalAction("finalize roster", currentAgents, handles))
 	state.addChange(fileDiffers(setupLocalConfigPath, localData), setupLocalConfigPath, "write local preferences")
 	state.addChange(gitignoreChanged, ".gitignore", "append AMQ ignore entries")
-	state.addChange(!amqrcExists, ".amqrc", "activate project root discovery")
+	state.addChange(!amqrcExists, setupAmqrcPath, "activate project root discovery")
 	return state, nil
 }
 
@@ -1485,7 +1499,83 @@ func fileDiffers(path string, desired []byte) bool {
 // SHORTCUT: setup does not take dispatch locks; a concurrent land can merge
 // before a new rule refuses finish. Add per-item dispatch locking if setup and
 // landing must be atomic.
-func commitSetup(state setupState) ([]string, error) {
+func commitSetup(state setupState) (written []string, err error) {
+	if !setupStepsPending(state) {
+		return []string{}, nil
+	}
+	err = withSetupProjectLock(state.projectRoot, func() error {
+		written, err = commitSetupLocked(state)
+		return err
+	})
+	return written, err
+}
+
+// setupStepsPending reports whether setup still has a file to write. Without
+// one, setup takes no project lock and makes no lock file.
+func setupStepsPending(state setupState) bool {
+	return setupRosterStepsPending(state) ||
+		fileDiffers(setupLocalConfigPath, state.localData) ||
+		!state.noGitignore && len(state.gitignoreData) > 0 && fileDiffers(".gitignore", state.gitignoreData) ||
+		fileDiffers(setupAmqrcPath, state.amqrcData)
+}
+
+// withSetupProjectLock runs fn under the lock that every setup of the project
+// takes, also when the setups name different queue roots.
+//
+// Where the lock file cannot be opened, for example in a sandbox that permits
+// writes only in the project, fn runs without the lock and setup says so. Every
+// later failure, in the wait or in fn, is returned: fn never runs twice.
+//
+// Lock order: this lock comes before the config lock of a queue root.
+func withSetupProjectLock(projectRoot string, fn func() error) error {
+	file, err := openSetupProjectLock(projectRoot)
+	if err != nil {
+		cause := strings.TrimSuffix(err.Error(), "; refusing")
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) {
+			cause = pathErr.Err.Error()
+		}
+		_ = writeStderr("warning: setup cannot open its lock below ~/.amq/setup-locks (%s) and continues without it; do not run another setup of this project at the same time\n", cause)
+		return fn()
+	}
+	defer func() { _ = file.Close() }()
+	if err := lock.Lock(file); err != nil {
+		return fmt.Errorf("acquire lock: %w", err)
+	}
+	defer func() { _ = lock.Unlock(file) }()
+	return fn()
+}
+
+// openSetupProjectLock opens the lock file of the project in the user's AMQ
+// home and makes it when it is missing. It does not take the lock.
+func openSetupProjectLock(projectRoot string) (*os.File, error) {
+	// The identity of the folder is the same for each path to it. Where there is
+	// none (Windows), the resolved path is.
+	key, err := resolveTreeIdentityToken(projectRoot)
+	if err != nil {
+		if key, err = filepath.EvalSymlinks(projectRoot); err != nil {
+			return nil, err
+		}
+	}
+	home, err := amqhome.EnsureDir()
+	if err != nil {
+		return nil, err
+	}
+	const dir = "setup-locks"
+	// A project that is or holds the home folder has the locks below it, so
+	// their folder hides itself from git.
+	if _, err := setupWriteAtomicIfChanged(home, filepath.Join(dir, ".gitignore"), []byte("*\n"), 0o600); err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256([]byte(key))
+	return os.OpenFile(filepath.Join(home, dir, hex.EncodeToString(sum[:])+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+}
+
+// commitSetupLocked writes the setup. The caller holds the project lock.
+func commitSetupLocked(state setupState) ([]string, error) {
+	if err := setupAmqrcAtCommit(state); err != nil {
+		return []string{}, err
+	}
 	written := make([]string, 0, len(state.changes))
 	step := func(name string) error {
 		written = append(written, name)
@@ -1497,7 +1587,7 @@ func commitSetup(state setupState) ([]string, error) {
 	if setupRosterStepsPending(state) {
 		if state.rosterAtStart == nil {
 			// A first setup makes the queue root that holds the config lock, so
-			// it needs a check of its own before that write.
+			// the declaration needs a check of its own before that write.
 			if _, err := setupDeclarationAtCommit(state); err != nil {
 				return written, err
 			}
@@ -1574,7 +1664,7 @@ func commitSetup(state setupState) ([]string, error) {
 			}
 		}
 	}
-	if changed, err := setupWriteAtomicIfChanged(".", ".amqrc", state.amqrcData, 0o644); err != nil {
+	if changed, err := setupWriteAtomicIfChanged(".", setupAmqrcPath, state.amqrcData, 0o644); err != nil {
 		return written, err
 	} else if changed {
 		if err := step("amqrc"); err != nil {
@@ -1637,6 +1727,38 @@ func setupUnreadableRefusal(path, reason string) error {
 
 func setupChangedError(path, reason, next string) error {
 	return ActionRequiredError("%s changed while setup ran: %s; nothing was written; %s", path, reason, next)
+}
+
+// setupAmqrcAtCommit refuses when .amqrc is neither as setup first read it nor
+// what this setup writes: another setup, command, or edit then chose the queue
+// root or another field, and writing the older content would undo that choice.
+func setupAmqrcAtCommit(state setupState) error {
+	current, exists, err := readOptionalRegular(setupAmqrcPath)
+	if err != nil {
+		return setupUnreadableRefusal(setupAmqrcPath, err.Error())
+	}
+	if exists == (state.amqrcAtStart != nil) && bytes.Equal(current, state.amqrcAtStart) ||
+		exists && bytes.Equal(current, state.amqrcData) {
+		return nil
+	}
+	if !exists {
+		return setupChangedRefusal(setupAmqrcPath, fmt.Sprintf("the file was removed, and without it setup and --preview need --root %q to keep that root", state.queueRoot))
+	}
+	// --preview reads the file in the same way and fails for the same cause.
+	if _, _, _, err := setupRoot(state.queueRoot, false, state.projectRoot, true); err != nil {
+		return setupUnreadableRefusal(setupAmqrcPath, err.Error())
+	}
+	var selected amqrc
+	if err := json.Unmarshal(current, &selected); err != nil {
+		return setupUnreadableRefusal(setupAmqrcPath, err.Error())
+	}
+	switch selected.Root {
+	case "":
+		return setupChangedError(setupAmqrcPath, "it now selects no root", "name the root in the file before you run setup again")
+	case state.queueRoot:
+		return setupChangedRefusal(setupAmqrcPath, fmt.Sprintf("it selects the same root %q as this setup", selected.Root))
+	}
+	return setupChangedRefusal(setupAmqrcPath, fmt.Sprintf("it now selects root %q, and setup and --preview refuse another --root, so omit --root or give that one", selected.Root))
 }
 
 // setupDeclarationAtCommit returns the bytes to write to .amq/launch.json, or
@@ -1747,9 +1869,9 @@ func setupRosterAtCommit(state setupState, current []byte, exists bool) (union, 
 // Invariant: running session writers hold the launch lease from their
 // original-bytes compare through the write and join.
 // SHORTCUT: setup compares the declaration again under the config lock, but it
-// takes no launch lease, so a session writer, or a first setup that has another
-// queue root and so another config lock, can still write between that compare
-// and the write; add the same lease if setup needs that guarantee.
+// takes no launch lease, so a session writer, or a setup that runs without the
+// project lock, can still write between that compare and the write; add the
+// same lease if setup needs that guarantee.
 func setupWriteAtomicIfChanged(root, rel string, data []byte, mode os.FileMode) (bool, error) {
 	current, exists, err := readOptionalRegular(filepath.Join(root, rel))
 	if err != nil {

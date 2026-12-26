@@ -166,10 +166,15 @@ file). That list replaces the declared one.
 An agent that registers while setup runs stays. For a roster change that setup
 cannot merge, for example to `send_peers`, it exits `6` without writes. It does
 the same when another setup or an edit changes what `.amq/launch.json` declares
-while setup runs, unless the file then declares what this setup writes. Run the
+while setup runs, unless the file then declares what this setup writes, and when
+`.amqrc` changes, for example because another first setup chose a different
+`--root`. Then omit `--root`, or give the root that `.amqrc` now selects. Run the
 same command again with `--preview` in place of `-y` or `--apply <digest>` to
 see which agents it would remove now. If the refusal says to correct the file
 first, do that; `--preview` fails until then.
+Setups with the same `HOME` wait for each other while they write one project. If
+setup warns on stderr that it continues without its lock below `~/.amq`, for
+example in a sandbox, do not run another setup of that project at the same time.
 
 `--agents` takes adapter names (`claude,codex`) or `handle=adapter` pairs
 (`reviewer=claude,codex`). The handle names the agent and its mailbox; the

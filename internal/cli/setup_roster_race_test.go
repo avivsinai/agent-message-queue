@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -23,6 +24,7 @@ import (
 func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
+		first   string // the --root of a first setup; empty: the project is set up
 		atProbe bool
 		change  func(t *testing.T, root string)
 		refusal []string
@@ -111,6 +113,26 @@ func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 				t.Error(err)
 			}
 		}},
+		// Seen in live runs (agent-message-queue-wdrn): two first setups named
+		// different roots, and the one that ended last replaced .amqrc without a
+		// message, so the agents of the other one looked at an unused queue.
+		{name: "a first setup that chose another root is refused", first: "qa", refusal: []string{".amqrc changed while setup ran: it now selects root \"qb\"", "nothing was written", "omit --root", "run the same command again with --preview"}, change: func(t *testing.T, _ string) {
+			if err := runSetup([]string{"-y", "--root", "qb", "--agents", "claude,codex", "--default-session", "work", "--launcher-preference", "commands"}); err != nil {
+				t.Error(err)
+			}
+		}},
+		// Found in the review of the same change: the refusal named another root
+		// when only another field was new.
+		{name: "another field in .amqrc is refused without advice about the root", refusal: []string{".amqrc changed while setup ran: it selects the same root \".agent-mail\"", "nothing was written"}, absent: "omit --root", change: func(t *testing.T, _ string) {
+			if err := os.WriteFile(".amqrc", []byte(`{"root":".agent-mail","project":"x"}`), 0o644); err != nil {
+				t.Error(err)
+			}
+		}},
+		{name: "a first setup that chose the same root is not refused", first: "qa", want: []string{"claude", "codex"}, change: func(t *testing.T, _ string) {
+			if err := runSetup([]string{"-y", "--root", "qa", "--agents", "claude,codex", "--default-session", "work", "--launcher-preference", "commands"}); err != nil {
+				t.Error(err)
+			}
+		}},
 		{name: "the same declaration by another setup is not refused", want: []string{"claude", "codex"}, change: func(t *testing.T, _ string) {
 			if err := runSetup([]string{"-y", "--agents", "claude,codex"}); err != nil {
 				t.Error(err)
@@ -119,19 +141,23 @@ func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			project := setupProjectFixture(t, "claude", "codex")
-			if _, err := captureEnvStdout(t, func() error {
+			root := filepath.Join(project, defaultCoopRoot)
+			var args []string
+			if tc.first != "" {
+				root = filepath.Join(project, tc.first)
+				args = []string{"--root", tc.first}
+			} else if _, err := captureEnvStdout(t, func() error {
 				return runSetup([]string{"-y", "--agents", "claude", "--default-session", "work", "--launcher-preference", "commands"})
 			}); err != nil {
 				t.Fatal(err)
 			}
-			root := filepath.Join(project, defaultCoopRoot)
 			var before [32]byte
 			if tc.atProbe {
 				adapters := setupHarnessAdapters()
 				adapters[0] = setupProbeAdapter{setupFixtureAdapter{name: "claude"}, func() { tc.change(t, root) }}
 				setupHarnessAdapters = func() []launch.HarnessAdapter { return adapters }
 			}
-			err := runSetupAnswering(t, "claude,codex\nwork\ncommands\n", func() {
+			err := runSetupAnswering(t, args, "claude,codex\nwork\ncommands\n", func() {
 				if !tc.atProbe {
 					tc.change(t, root)
 				}
@@ -168,6 +194,59 @@ func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 	}
 }
 
+// Found in the review of agent-message-queue-wdrn: in a sandbox that permits
+// writes only in the project, setup failed because it could not make its lock. A
+// file in the place of the lock folder stops that write for each user and system.
+func TestSetupContinuesWithoutALockItCannotMake(t *testing.T) {
+	project := setupProjectFixture(t, "claude", "codex")
+	home := filepath.Join(os.Getenv("HOME"), ".amq")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "setup-locks"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err := captureEnvOutput(t, func() error {
+		return runSetup([]string{"-y", "--json", "--agents", "claude,codex", "--default-session", defaultSessionName, "--launcher-preference", "commands"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertCompleteSetup(t, project, "claude", "codex")
+	var result setupResult
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil || result.Status != "configured" {
+		t.Fatalf("stdout = %s, %v, want the setup result", stdout, err)
+	}
+	if strings.Count(stderr, "\n") != 1 || !strings.Contains(stderr, "continues without it; do not run another setup") {
+		t.Fatalf("stderr = %q, want one line that says setup has no lock", stderr)
+	}
+}
+
+// Found in the review of agent-message-queue-wdrn: in a project that is the home
+// folder, git status listed the lock file of setup.
+func TestSetupLockStaysOutOfGitStatusInAHomeProject(t *testing.T) {
+	project := setupProjectFixture(t, "claude")
+	t.Setenv("HOME", project)
+	if _, err := captureEnvStdout(t, func() error {
+		return runSetup([]string{"-y", "--no-gitignore", "--agents", "claude", "--default-session", "work", "--launcher-preference", "commands"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if locks, err := filepath.Glob(filepath.Join(project, ".amq", "setup-locks", "*.lock")); err != nil || len(locks) != 1 {
+		t.Fatalf("lock files = %v, %v, want one", locks, err)
+	}
+	if output, err := exec.Command("git", "init", "--quiet", project).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, output)
+	}
+	status, err := exec.Command("git", "-C", project, "status", "--porcelain", "--untracked-files=all").CombinedOutput()
+	if err != nil {
+		t.Fatalf("git status: %v\n%s", err, status)
+	}
+	if !strings.Contains(string(status), ".amq/launch.json") || strings.Contains(string(status), "setup-locks") {
+		t.Fatalf("git status = %s, want the declaration and no setup lock", status)
+	}
+}
+
 // setupProbeAdapter calls probed when setup asks the harness for its version.
 type setupProbeAdapter struct {
 	setupFixtureAdapter
@@ -179,9 +258,9 @@ func (a setupProbeAdapter) Capabilities(ctx context.Context) launch.AdapterCapab
 	return a.setupFixtureAdapter.Capabilities(ctx)
 }
 
-// runSetupAnswering runs interactive setup with input, calls atPrompt while
+// runSetupAnswering runs interactive setup with args and input, calls atPrompt while
 // the last question is open, and then confirms.
-func runSetupAnswering(t *testing.T, input string, atPrompt func()) error {
+func runSetupAnswering(t *testing.T, args []string, input string, atPrompt func()) error {
 	t.Helper()
 	stdin, answers, err := os.Pipe()
 	if err != nil {
@@ -211,7 +290,7 @@ func runSetupAnswering(t *testing.T, input string, atPrompt func()) error {
 			}
 		}
 	}()
-	runErr := runSetup(nil)
+	runErr := runSetup(args)
 	os.Stdin, os.Stdout = oldStdin, oldStdout
 	_ = stdout.Close()
 	<-watched
