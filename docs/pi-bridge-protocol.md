@@ -75,10 +75,17 @@ it first. A stalled owner keeps the mailbox until then. A record that an
 earlier image of the same process wrote has no owner left: it is taken at the
 next heartbeat, without a notice (see [Restart in place](#restart-in-place)).
 Only the owner writes liveness, including `live: false` on shutdown. Only the
-owner opens the wake dialog marker or a Buzz dialog for the mailbox. A pi always closes a marker
-or dialog it opened itself, at prompt end and at every session boundary,
-even after it stopped serving, so it never holds the owner's doorbell; only
-the owner closes a marker it did not open.
+owner opens the wake dialog marker or a Buzz dialog for the mailbox. The
+marker and the dialogs follow the questions that are open on pi's screen, not
+the chat: a question that an extension asks after its chat ended holds the
+doorbell of the next chat until it is answered. A prompt whose start pi reports
+only after its chat ended counts the same way; if pi already took it off the
+screen, the hold stays until the next change of the chat, or until the wake
+reads the marker as closed after 10 minutes. A pi closes a marker or dialog
+it opened itself when the question ends, when pi takes the question off the
+screen with its chat, and when pi quits, even after it stopped serving, so it
+never holds the owner's doorbell; only the owner closes a marker it did not
+open.
 
 ## Protocol string
 
@@ -328,9 +335,10 @@ file, omitted when unavailable (for example an in-memory session); readers
 verify the path fail-closed before reading it.
 
 
-Revision 12 publishes `open_prompts`, the number of extension prompts
-currently open. It identifies prompt markers for doctor diagnosis, not wake
-delivery. Revision 13 publishes `prompt_state_dir`, exactly the root's
+Revision 12 publishes `open_prompts`, the number of questions of this mailbox
+that are open in the pi process: extension prompts, also those that an
+extension asked after its chat ended, and pi's trust question. It identifies
+prompt markers for doctor diagnosis, not wake delivery. Revision 13 publishes `prompt_state_dir`, exactly the root's
 `extensions/remote` directory, and `prompt_target`, the adapter target. With
 `session_generation` and `session_id`, these fields identify the endpoint used
 for the opt-in owner-input capture consent channel; they never carry prompt
@@ -875,12 +883,12 @@ arrives after that deadline is refused `expired` and never calls shutdown.
 
 The extension checks the request shape, revision, exact session generation,
 and deadline, then refuses without calling `ctx.shutdown()` when the session
-is busy, the editor contains text, an extension prompt is open, or the mode is
+is busy, the editor contains text, `open_prompts` is above zero, or the mode is
 not the ordinary pi TUI. Its refusal event carries reason `busy`,
 `dirty_editor`, `dialog_open`, `generation`, `unsupported`, `invalid`, or
-`revision`. "No dialog open" covers only bridge-observable extension prompts
-(`ctx.ui` select/confirm/input/editor); built-in pi selectors hold no session
-work and are not refusal reasons.
+`revision`. "No dialog open" covers only the questions that `open_prompts`
+counts, so the open question can come from an earlier chat; built-in pi
+selectors hold no session work and are not refusal reasons.
 
 For an admitted request the extension rereads the request and rechecks every
 precondition, appends and fsyncs one `completed` event carrying
