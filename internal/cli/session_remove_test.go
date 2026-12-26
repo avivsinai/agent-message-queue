@@ -1655,6 +1655,48 @@ func TestSessionRemoveNamesTheLostLineageOfItsQuestionWithoutACopy(t *testing.T)
 	}
 }
 
+func TestSessionRemoveAmbiguousEffectRefusesOnlyInTheSession(t *testing.T) {
+	for _, tc := range []struct {
+		name, session string
+		seats         []string
+		refuses       bool
+	}{
+		{name: "another session", session: "other", seats: []string{"alpha"}},
+		{name: "this session", session: "demo", seats: []string{"bob", "carol"}, refuses: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newSessionRemoveTestFixture(t, "demo", tc.seats...)
+			for _, handle := range tc.seats {
+				fixture.publishExitedSeat(t, handle, launch.ClaudeProvider)
+			}
+			root := fixture.root
+			if tc.session != "demo" {
+				var err error
+				if root, err = provisionCoopSession(fixture.base, tc.session, []string{"bob", "carol"}, "", ""); err != nil {
+					t.Fatal(err)
+				}
+				configureSendTestRoot(t, root, "bob", "carol")
+			}
+			// Two todos on one thread, then a done status without refs: the
+			// status can close either todo.
+			for _, body := range []string{"first", "second"} {
+				runSendJSONForTest(t, "--root", root, "--me", "bob", "--to", "carol", "--kind", "todo", "--notify", "passive", "--body", body, "--json")
+			}
+			done := runSendJSONForTest(t, "--root", root, "--me", "carol", "--to", "bob", "--kind", "status", "--labels", "done", "--notify", "passive", "--body", "done", "--json")["id"].(string)
+			for _, me := range []string{"bob", "carol"} {
+				if _, err := captureEnvStdout(t, func() error { return runDrain([]string{"--root", root, "--me", me, "--json"}) }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
+			refused := GetExitCode(err) == ExitActionRequired && strings.Contains(out, "requests_unverified") && strings.Contains(err.Error(), done+` in session "`+tc.session+`" has an ambiguous effect`)
+			if refused != tc.refuses || !tc.refuses && (err != nil || decodeSessionRemoveResult(t, out).Outcome != "removed") {
+				t.Fatalf("removal with an ambiguous message in session %s = %v (%s)", tc.session, err, out)
+			}
+		})
+	}
+}
+
 func TestSessionRemoveCrossProjectQuestionClosesInTheAskingSession(t *testing.T) {
 	for _, closer := range []string{"answer", "withdrawal", "answer to a nudge"} {
 		t.Run(closer, func(t *testing.T) {
