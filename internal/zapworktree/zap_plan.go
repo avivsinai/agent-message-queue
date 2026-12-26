@@ -26,6 +26,7 @@ func VerifyZapScope(ctx context.Context, dir string, data []byte) error {
 
 // ZapCheckTransferSource requires a linked checkout with a matching Git
 // backlink. A separate Git directory alone does not make a checkout movable.
+// It names an AMQ root by its declared path, which also the other host can read.
 func ZapCheckTransferSource(ctx context.Context, path, declared, repoID string) error {
 	admin, err := workspace.WorktreeGitIdentity(ctx, path)
 	if err != nil {
@@ -39,6 +40,9 @@ func ZapCheckTransferSource(ctx context.Context, path, declared, repoID string) 
 	}
 	if err := workspace.VerifyLinkedWorktreeIdentity(path, admin); err != nil {
 		return zapRefuse("NOT_A_WORKTREE", "cannot verify linked checkout %s: %v", declared, err)
+	}
+	if zapIsAMQRoot(path) {
+		return zapRefuse("MEMBERSHIP", "worktree %q is an AMQ root, and a queue does not move as a worktree: remove %q from \"worktrees\" in .amq/zap.json and commit the file, or move the queue out of that worktree", declared, declared)
 	}
 	return nil
 }

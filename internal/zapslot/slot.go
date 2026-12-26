@@ -362,21 +362,28 @@ func nameTaken(s Slot, entry indexEntry) error {
 // nameHolder describes the slot that holds env and the step that frees the
 // name. The slot is empty when its records cannot be loaded.
 func nameHolder(env string, entry indexEntry) (held Slot, owner, free string) {
-	free = "run amq-zap slot remove " + env
 	held, err := Load(env)
 	if err != nil {
 		step, cause := loadFault(env, entry.Control, err)
+		free = removeCommand(env)
 		if errors.Is(cause, errUnfinished) {
 			free = "run the command again" // The recovery can retire the name.
 		}
 		return Slot{}, fmt.Sprintf("the control folder %s, whose slot cannot be loaded (%v)", hookfile.ShellQuote(entry.Control), cause),
 			step + ", then " + free
 	}
-	root := hookfile.ShellQuote(held.Root)
-	if g, _, err := zapgate.Status(held.Root); err == nil && g.State != zapgate.StateOpen {
-		free = "open that queue (amq-zap status --root " + root + " shows its state), then " + free
+	return held, "the queue " + hookfile.ShellQuote(held.Root), RemoveStep(held)
+}
+
+func removeCommand(env string) string { return "run amq-zap slot remove " + env }
+
+// RemoveStep names the step that frees the name of a registered slot. Remove
+// refuses a queue that is not open.
+func RemoveStep(s Slot) string {
+	if g, _, err := zapgate.Status(s.Root); err == nil && g.State != zapgate.StateOpen {
+		return "open that queue (amq-zap status --root " + hookfile.ShellQuote(s.Root) + " shows its state), then " + removeCommand(s.Env)
 	}
-	return held, "the queue " + root, free
+	return removeCommand(s.Env)
 }
 
 // boundStep names the step for a queue that has a binding. The binding stays
