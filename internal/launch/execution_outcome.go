@@ -129,23 +129,24 @@ func lookAgain(seats []ExecutionSeat, now time.Time) {
 	}
 }
 
-// finishSecondLooks waits for the last second look, which can come after the
-// deadline of the launch. A canceled launch looks at once.
+// finishSecondLooks waits for each open second look at its own time, which can
+// come after the deadline of the launch. A canceled launch looks at once.
 func finishSecondLooks(ctx context.Context, result *ReconcileResult, seats []ExecutionSeat) {
-	var last time.Time
-	for _, seat := range seats {
-		if seat.secondLookAt.After(last) {
-			last = seat.secondLookAt
+	for {
+		var next time.Time
+		for _, seat := range seats {
+			if !seat.secondLookAt.IsZero() && (next.IsZero() || seat.secondLookAt.Before(next)) {
+				next = seat.secondLookAt
+			}
 		}
-	}
-	if !last.IsZero() {
-		timer := time.NewTimer(time.Until(last))
-		defer timer.Stop()
+		if next.IsZero() {
+			break
+		}
 		select {
 		case <-ctx.Done():
-		case <-timer.C:
+		case <-time.After(time.Until(next)):
 		}
-		lookAgain(seats, last)
+		lookAgain(seats, next)
 	}
 	if slices.ContainsFunc(seats, func(seat ExecutionSeat) bool { return seat.endedEarly && seat.ended == "" }) {
 		observeEndedPrograms(ctx, result.ExecutionReport, *result, time.Now().Add(backendCommandTimeout))
@@ -358,7 +359,7 @@ func markUnconfirmedExecutions(result *ReconcileResult, seats []ExecutionSeat) {
 			agent.Code, agent.Reason, agent.ConversationDisposition = 6, "execution_unconfirmed", DispositionDegraded
 			agent.DebugDetail = fmt.Sprintf("pane %s has not confirmed provider execution; inspect that pane", seat.Resource)
 			if seat.endedEarly {
-				agent.DebugDetail = fmt.Sprintf("the program in pane %s ended right after its start; inspect that pane", seat.Resource)
+				agent.DebugDetail = fmt.Sprintf("the program in pane %s ended right after its start; inspect that pane", strings.TrimPrefix(seat.Resource, "tmux:v1:pane:"))
 				ended = true
 			}
 			if seat.ended != "" {

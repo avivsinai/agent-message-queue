@@ -480,8 +480,11 @@ func TestLaunchNamesCauseWhenStartedProviderEnded(t *testing.T) {
 
 // Field finding agent-message-queue-nsdb: launch saw the provider run once and
 // reported a success, although the provider ended with an error a moment later.
+// Review findings on that fix: the second look at a seat waited for the last
+// seat, and the text without a cause named no pane that tmux knows.
 func TestLaunchReportsProgramThatEndsRightAfterItsStart(t *testing.T) {
-	programs := []fakeProgram{
+	// The program of pi ended later than one second after its start.
+	mixed := []fakeProgram{
 		{handle: "claude", starts: 2 * time.Second},
 		{handle: "codex", ends: 300 * time.Millisecond},
 		{handle: "pi", ends: 1500 * time.Millisecond},
@@ -489,25 +492,39 @@ func TestLaunchReportsProgramThatEndsRightAfterItsStart(t *testing.T) {
 	const cause = "the program in pane %2 ended with exit status 3"
 	for _, test := range []struct {
 		name     string
-		observed bool
+		programs []fakeProgram
+		observe  func(context.Context, []string) map[string]string
 		codes    []int
 		detail   string
 		longest  time.Duration
 	}{
-		// The program of pi ended later than one second after its start.
-		{name: "backend sees the end", observed: true, codes: []int{0, 6, 0}, detail: "seat codex: " + cause, longest: 3 * time.Second},
-		{name: "backend cannot see the end", codes: []int{0, 0, 0}, longest: 2 * time.Second},
+		{
+			name: "backend sees the end", programs: mixed, codes: []int{0, 6, 0}, detail: "seat codex: " + cause, longest: 3 * time.Second,
+			observe: func(_ context.Context, resources []string) map[string]string {
+				if slices.Contains(resources, "tmux:v1:pane:%2") {
+					return map[string]string{"tmux:v1:pane:%2": cause}
+				}
+				return nil
+			},
+		},
+		{
+			name: "backend knows no cause", programs: mixed, codes: []int{0, 6, 0}, longest: 3 * time.Second,
+			detail:  "seat codex: the program in pane %2 ended right after its start; inspect that pane",
+			observe: func(context.Context, []string) map[string]string { return nil },
+		},
+		{name: "backend cannot see the end", programs: mixed, codes: []int{0, 0, 0}, longest: 2 * time.Second},
+		{
+			name: "each seat has its own second", codes: []int{0, 0}, longest: 1900 * time.Millisecond,
+			programs: []fakeProgram{
+				{handle: "claude", ends: 1500 * time.Millisecond},
+				{handle: "codex", starts: 900 * time.Millisecond},
+			},
+			observe: func(context.Context, []string) map[string]string { return nil },
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			root, result := startedPrograms(t, programs)
-			if test.observed {
-				result.ExecutionReport.endedPrograms = func(_ context.Context, resources []string) map[string]string {
-					if slices.Contains(resources, "tmux:v1:pane:%2") {
-						return map[string]string{"tmux:v1:pane:%2": cause}
-					}
-					return nil
-				}
-			}
+			root, result := startedPrograms(t, test.programs)
+			result.ExecutionReport.endedPrograms = test.observe
 			var took time.Duration
 			synctest.Test(t, func(t *testing.T) {
 				start := time.Now()
