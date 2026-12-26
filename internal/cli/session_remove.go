@@ -371,8 +371,8 @@ func planSessionRemoveRequestsAcross(roots []thread.ScanRoot, name string) (sess
 		return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "requests_unverified", "Session %q has unreadable or ambiguous request history; resolve it before removal.", name)
 	}
 	for _, routed := range reduced.OutboundOpeners {
-		if routed.Session == name {
-			return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "cross_session_request", "Session %q has cross-session request %s. Its receiver closes it with: %s", name, routed.ID, closeReplyCommand("", routed.ID, routed.Kind))
+		if routed.Session == name && !routed.Closed {
+			return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "cross_session_request", "Session %q has request %s to a receiver in another project or in a removed session. AMQ cannot read there whether it is closed. Removal works after its answer arrives in session %s.", name, routed.ID, name)
 		}
 	}
 	owners := map[string]bool{}
@@ -629,7 +629,12 @@ func scanSessionRemoveArchive(root, name string, before []sessionRemoveMail, req
 	if len(reduced.Skipped)+len(reduced.Unresolved)+len(reduced.Ambiguous) != 0 {
 		return nil, 0, errors.New("archived request history is unreadable or ambiguous")
 	}
-	lateOpen := reduced.Outbound[name]
+	lateOpen := 0
+	for _, routed := range reduced.OutboundOpeners {
+		if routed.Session == name && !routed.Closed {
+			lateOpen++
+		}
+	}
 	for _, obligation := range reduced.Obligations {
 		if obligation.Open() {
 			lateOpen++

@@ -1348,31 +1348,84 @@ func TestSessionRemoveChecksSiblingRequests(t *testing.T) {
 	}
 }
 
-func TestSessionRemoveCrossProjectQuestionPrintsAnswerReply(t *testing.T) {
+func TestSessionRemoveCrossProjectQuestionClosesWithItsAnswer(t *testing.T) {
 	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
 	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
 	peerBase := filepath.Join(t.TempDir(), "peer", ".agent-mail")
-	if err := fsq.EnsureAgentDirs(filepath.Join(peerBase, "demo"), "bob"); err != nil {
+	peerRoot := filepath.Join(peerBase, "demo")
+	if err := fsq.EnsureAgentDirs(peerRoot, "bob"); err != nil {
 		t.Fatal(err)
 	}
-	data, err := json.Marshal(map[string]any{"root": ".agent-mail", "project": "source", "peers": map[string]string{"peer": peerBase}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(filepath.Dir(fixture.base), ".amqrc"), data, 0o600); err != nil {
-		t.Fatal(err)
+	for _, config := range []struct {
+		dir     string
+		project string
+		peer    string
+		base    string
+	}{{filepath.Dir(fixture.base), "source", "peer", peerBase}, {filepath.Dir(peerBase), "peer", "source", fixture.base}} {
+		data, err := json.Marshal(map[string]any{"root": ".agent-mail", "project": config.project, "peers": map[string]string{config.peer: config.base}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(config.dir, ".amqrc"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	resetAmqrcCache()
 	t.Cleanup(resetAmqrcCache)
-	// The receiver of this question is in another project, outside the roots
-	// that removal scans, so the refusal prints the reply its receiver sends.
+	// Review finding: a question to another project refused the removal for
+	// ever and named a reply that cannot help. Its receiver is outside the
+	// roots that removal scans, so only the answer in this session closes it.
 	question := runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "bob", "--project", "peer", "--kind", "question", "--body", "wait", "--json")
 	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
 	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "cross_session_request") ||
-		!strings.Contains(err.Error(), "closes it with: amq reply --id "+shellQuoteArg(question["id"].(string))+" --kind answer --body @<file>") {
+		!strings.Contains(err.Error(), "AMQ cannot read there whether it is closed") || strings.Contains(err.Error(), "amq reply") {
 		t.Fatalf("cross-project request refusal = %v (%s)", err, out)
 	}
 	assertSessionRemoveRefusalUnchanged(t, fixture)
+	if _, err := captureEnvStdout(t, func() error {
+		return runReply([]string{"--root", peerRoot, "--me", "bob", "--id", question["id"].(string), "--kind", "answer", "--body", "done", "--json"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := captureEnvStdout(t, func() error {
+		return runDrain([]string{"--root", fixture.root, "--me", "alpha", "--json"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := callSessionRemove("--root", fixture.base, "--json", "demo"); err != nil {
+		t.Fatalf("removal after the cross-project answer: %v (%s)", err, out)
+	}
+}
+
+func TestSessionRemoveAnsweredQuestionToRemovedSibling(t *testing.T) {
+	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+	other := filepath.Join(fixture.base, "other")
+	if _, err := provisionCoopSession(fixture.base, "other", []string{"bob"}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	configureSendTestRoot(t, other, "bob")
+	// Review finding: after the answered sibling was removed, the question
+	// refused the removal of the asking session for ever.
+	id := runSendJSONForTest(t, "--root", fixture.base, "--from-session", "demo", "--me", "alpha", "--session", "other", "--to", "bob", "--kind", "question", "--body", "wait", "--json")["id"].(string)
+	if _, err := captureEnvStdout(t, func() error {
+		return runReply([]string{"--root", other, "--me", "bob", "--id", id, "--kind", "answer", "--body", "done", "--json"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []struct{ root, me string }{{fixture.root, "alpha"}, {other, "bob"}} {
+		if _, err := captureEnvStdout(t, func() error {
+			return runDrain([]string{"--root", target.root, "--me", target.me, "--json"})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := callSessionRemove("--root", fixture.base, "--confirm-exited", "bob", "--json", "other"); err != nil {
+		t.Fatalf("remove the answered sibling: %v (%s)", err, out)
+	}
+	if out, err := callSessionRemove("--root", fixture.base, "--json", "demo"); err != nil {
+		t.Fatalf("removal after the sibling was removed: %v (%s)", err, out)
+	}
 }
 
 func TestSessionRemoveRefusesOpenDispatch(t *testing.T) {

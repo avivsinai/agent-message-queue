@@ -147,7 +147,9 @@ type Ambiguous struct {
 type RoutedOpener struct {
 	ID      string `json:"id"`
 	Session string `json:"session"`
-	Kind    string `json:"-"` // for the closing reply; not in thread open output
+	// Closed is set when the scanned mail holds the requester's own closing
+	// message, or a closing reply to the requester from each routed recipient.
+	Closed bool `json:"-"`
 }
 
 // Reduction is the result of ReduceObligations: every obligation in opener
@@ -183,6 +185,8 @@ type record struct {
 	ready      bool        // lineage is settled
 	waiters    []*record   // messages whose acting waits for this lineage
 	unresolved *Unresolved // set when the lineage reaches no root
+	routed     []string    // routed recipients without a closing reply
+	routedAt   int         // 1 + index in OutboundOpeners of a routed opener
 	classified bool
 	visiting   bool
 }
@@ -416,6 +420,7 @@ func (red *Reduction) classifyLineage(rec *record) *Unresolved {
 // close, then acknowledge, for the owner or the requester addressed to the
 // other party; a message from the owner to someone else acknowledges.
 func (red *Reduction) actOnParent(rec *record) {
+	red.closeRouted(rec)
 	msg := rec.entry
 	var acted []*Obligation
 	for _, ob := range rec.parent.lineage {
@@ -640,11 +645,11 @@ func (red *Reduction) open(rec *record) []*Obligation {
 	msg := rec.entry
 	opened := []*Obligation{}
 	requester := requesterOf(msg)
-	routed := false
+	var routed []string
 	for _, handle := range rec.opens {
 		owner, ok := recipientOf(rec, handle)
 		if !ok {
-			routed = true
+			routed = append(routed, handle)
 			continue
 		}
 		if owner == requester {
@@ -667,11 +672,34 @@ func (red *Reduction) open(rec *record) []*Obligation {
 		red.byThread[msg.Thread] = append(red.byThread[msg.Thread], ob)
 	}
 	red.supersedeReviews(rec, opened)
-	if routed {
+	if len(routed) != 0 {
 		red.Outbound[rec.sender.Session]++
-		red.OutboundOpeners = append(red.OutboundOpeners, RoutedOpener{ID: msg.ID, Session: rec.sender.Session, Kind: msg.Kind})
+		rec.routed, rec.routedAt = routed, len(red.OutboundOpeners)+1
+		red.OutboundOpeners = append(red.OutboundOpeners, RoutedOpener{ID: msg.ID, Session: rec.sender.Session})
 	}
 	return opened
+}
+
+// closeRouted applies the closer table to a reply to a routed opener, whose
+// recipients are outside the scan. The requester's own closing message to a
+// recipient closes it. A routed recipient has no session or project in the
+// scan, so a closing reply from that handle to the requester closes it.
+func (red *Reduction) closeRouted(rec *record) {
+	parent, msg := rec.parent, rec.entry
+	if parent.routedAt == 0 {
+		return
+	}
+	requester := requesterOf(parent.entry)
+	switch {
+	case rec.sender == requester:
+		toRecipient := slices.ContainsFunc(msg.To, func(h string) bool { return slices.Contains(parent.entry.To, h) })
+		if toRecipient && closesObligation(parent.entry.Kind, false, msg) {
+			parent.routed = nil
+		}
+	case slices.Contains(parent.routed, rec.sender.Handle) && slices.Contains(msg.To, requester.Handle) && closesObligation(parent.entry.Kind, true, msg):
+		parent.routed = slices.DeleteFunc(parent.routed, func(h string) bool { return h == rec.sender.Handle })
+	}
+	red.OutboundOpeners[parent.routedAt-1].Closed = len(parent.routed) == 0
 }
 
 // ReviewTaskRef returns the canonical ref carried by a review hand-off for
