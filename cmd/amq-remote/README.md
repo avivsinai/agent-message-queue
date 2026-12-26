@@ -48,8 +48,8 @@ machine root, `~/.amq/remote/root`, or in `AM_ROOT`.
 endpoint need a queue at the root. A folder that does not exist, is empty, or
 has no `agents` folder is exit 6: nothing is made there, and the refusal names
 the folder and, where a queue can be made, the `amq init` command that makes
-it. A folder that waits for a queue from `amq-zap`, and a session path below
-it, get no such command: they must stay as they are until the queue arrives.
+it. A folder that waits for a queue from `amq-zap`, and each path below it, get
+no such command: they must stay as they are until the queue arrives.
 A queue that lost its `agents` folder but still has `meta/config.json` is
 completed. Only the machine root is made when it is missing.
 

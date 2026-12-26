@@ -394,12 +394,14 @@ func Pause(root string) error {
 	}
 	// Gate transitions run under C/control.lock.
 	return lock.WithExclusiveFileLock(filepath.Join(m.Control, ControlLockName), func() error {
-		return pauseLocked(base, m)
+		return pauseLocked(m)
 	})
 }
 
-// pauseLocked is the body of Pause, called under C/control.lock.
-func pauseLocked(base string, m Marker) error {
+// pauseLocked is the body of Pause, called under C/control.lock. Its refusals
+// name the registered path: amq-remote does not know its login service by a
+// path in another upper or lower case.
+func pauseLocked(m Marker) error {
 	if err := requireNoStage(m); err != nil {
 		return err
 	}
@@ -409,12 +411,12 @@ func pauseLocked(base string, m Marker) error {
 	}
 	// Never overwrite a non-manual-pause reason.
 	if g.State != StateOpen && g.Reason != ReasonManualPause {
-		return &Refusal{Root: base, State: g.State, Reason: g.Reason, Remedy: "pause only closes an open or manual-pause gate"}
+		return &Refusal{Root: m.RootPath, State: g.State, Reason: g.Reason, Remedy: "pause only closes an open or manual-pause gate"}
 	}
 	if g.State == StateClosed && g.Reason == ReasonManualPause {
 		return nil // idempotent
 	}
-	return closeAdmission(base, m, g, ReasonManualPause)
+	return closeAdmission(m.RootPath, m, g, ReasonManualPause)
 }
 
 // FenceLocked drains admitted operations while the transaction owns
