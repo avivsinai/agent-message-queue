@@ -149,14 +149,14 @@ func TestMetricsCountsTasksWithoutModelRow(t *testing.T) {
 			fmt.Sprintf(`amq_model_left_out_tasks{window="1h0m0s",reason="name_refused"} %d`, refused),
 			fmt.Sprintf(`amq_model_left_out_tasks{window="1h0m0s",reason="order_unclear"} %d`, unclear),
 			`amq_model_unattributed_tasks{window="1h0m0s"} 0`,
-			`amq_model_delivered_tasks{window="1h0m0s",model="model-a"} 1`,
+			`amq_model_delivered_tasks{window="1h0m0s",model="claude-sonnet-5"} 1`,
 			`amq_model_delivered_tasks{window="1h0m0s",model="model-b"} 1`,
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("missing %q in %s", want, text)
 			}
 		}
-		for _, model := range []string{"model-a", "model-b"} {
+		for _, model := range []string{"claude-sonnet-5", "model-b"} {
 			want := slices.Contains(ratios, model)
 			if got := strings.Contains(text, `amq_model_first_pass_ratio{window="1h0m0s",model="`+model+`"} 1`); got != want {
 				t.Errorf("%s ratio present = %v, want %v", model, got, want)
@@ -176,13 +176,15 @@ func TestMetricsCountsTasksWithoutModelRow(t *testing.T) {
 		{seats: []string{"one"}, ratios: []string{"model-b"}},
 		{seats: []string{"one", "two"}},
 		{seats: []string{"four"}}, // no known model: the task can belong to each model
+		// Found in the review of #2985: an alias did not hide the ratio of its model.
+		{seats: []string{"five"}, ratios: []string{"model-b"}},
 	} {
-		s = metricsTaskSnapshot(t, now, launched, map[string]string{"one": "model-a", "two": "model-b", "three": "refused@name", "four": ""})
+		s = metricsTaskSnapshot(t, now, launched, map[string]string{"one": "claude-sonnet-5", "two": "model-b", "three": "refused@name", "four": "", "five": "sonnet"})
 		for task, seat := range map[string]string{"a": "one", "b": "two", "c": "three"} {
 			addMetricsDelivery(s, task, seat, launched.Add(time.Minute))
 			addMetricsReview(s, task, "pass", 1, launched.Add(2*time.Minute))
 		}
-		check(1, 0, "model-a", "model-b")
+		check(1, 0, "claude-sonnet-5", "model-b")
 		addMetricsReview(s, "d", "fix", 1, launched.Add(3*time.Minute))
 		for _, seat := range unclear.seats {
 			addMetricsDelivery(s, "d", seat, launched.Add(4*time.Minute))

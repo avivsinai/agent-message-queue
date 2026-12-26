@@ -44,9 +44,18 @@ type ModelUnclearOrder struct {
 
 // Hides reports whether a counted task can belong to model: a failed first
 // review of that task is then missing in the rates of the model. A counted task
-// without a known model can belong to each model.
+// without a known model can belong to each model, and a task with an alias (such
+// as sonnet) to each full model name of that family.
 func (u ModelUnclearOrder) Hides(model string) bool {
-	return u.models[""] || u.models[NormalizeModelID(model)]
+	if u.models[""] {
+		return true
+	}
+	for hidden := range u.models {
+		if SameModel(hidden, model) {
+			return true
+		}
+	}
+	return false
 }
 
 type ModelsWindow struct {
