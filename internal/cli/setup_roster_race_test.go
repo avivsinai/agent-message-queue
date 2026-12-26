@@ -194,6 +194,34 @@ func TestSetupMergesTheRosterChangedWhileItAsks(t *testing.T) {
 	}
 }
 
+// Found in the review of agent-message-queue-wdrn: in a sandbox that permits
+// writes only in the project, setup failed because it could not make its lock. A
+// file in the place of the lock folder stops that write for each user and system.
+func TestSetupContinuesWithoutALockItCannotMake(t *testing.T) {
+	project := setupProjectFixture(t, "claude", "codex")
+	home := filepath.Join(os.Getenv("HOME"), ".amq")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "setup-locks"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err := captureEnvOutput(t, func() error {
+		return runSetup([]string{"-y", "--json", "--agents", "claude,codex", "--default-session", defaultSessionName, "--launcher-preference", "commands"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertCompleteSetup(t, project, "claude", "codex")
+	var result setupResult
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil || result.Status != "configured" {
+		t.Fatalf("stdout = %s, %v, want the setup result", stdout, err)
+	}
+	if strings.Count(stderr, "\n") != 1 || !strings.Contains(stderr, "continues without it; do not run another setup") {
+		t.Fatalf("stderr = %q, want one line that says setup has no lock", stderr)
+	}
+}
+
 // Found in the review of agent-message-queue-wdrn: in a project that is the home
 // folder, git status listed the lock file of setup.
 func TestSetupLockStaysOutOfGitStatusInAHomeProject(t *testing.T) {

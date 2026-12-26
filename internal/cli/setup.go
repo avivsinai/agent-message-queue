@@ -1522,28 +1522,53 @@ func setupStepsPending(state setupState) bool {
 // withSetupProjectLock runs fn under the lock that every setup of the project
 // takes, also when the setups name different queue roots.
 //
+// Where the lock file cannot be opened, for example in a sandbox that permits
+// writes only in the project, fn runs without the lock and setup says so. Every
+// later failure, in the wait or in fn, is returned: fn never runs twice.
+//
 // Lock order: this lock comes before the config lock of a queue root.
 func withSetupProjectLock(projectRoot string, fn func() error) error {
+	file, err := openSetupProjectLock(projectRoot)
+	if err != nil {
+		cause := strings.TrimSuffix(err.Error(), "; refusing")
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) {
+			cause = pathErr.Err.Error()
+		}
+		_ = writeStderr("warning: setup cannot open its lock below ~/.amq/setup-locks (%s) and continues without it; do not run another setup of this project at the same time\n", cause)
+		return fn()
+	}
+	defer func() { _ = file.Close() }()
+	if err := lock.Lock(file); err != nil {
+		return fmt.Errorf("acquire lock: %w", err)
+	}
+	defer func() { _ = lock.Unlock(file) }()
+	return fn()
+}
+
+// openSetupProjectLock opens the lock file of the project in the user's AMQ
+// home and makes it when it is missing. It does not take the lock.
+func openSetupProjectLock(projectRoot string) (*os.File, error) {
 	// The identity of the folder is the same for each path to it. Where there is
 	// none (Windows), the resolved path is.
 	key, err := resolveTreeIdentityToken(projectRoot)
 	if err != nil {
 		if key, err = filepath.EvalSymlinks(projectRoot); err != nil {
-			return fmt.Errorf("lock project setup: %w", err)
+			return nil, err
 		}
 	}
-	const dir = "setup-locks"
 	home, err := amqhome.EnsureDir()
-	if err == nil {
-		// A project that is or holds the home folder has the locks below it, so
-		// their folder hides itself from git.
-		_, err = setupWriteAtomicIfChanged(home, filepath.Join(dir, ".gitignore"), []byte("*\n"), 0o600)
-	}
 	if err != nil {
-		return fmt.Errorf("lock project setup: %w; the project is not changed; setup keeps its lock in ~/.amq/%s, so ~/.amq must be a folder that you can write to, not a symlink", err, dir)
+		return nil, err
+	}
+	const dir = "setup-locks"
+	// A project that is or holds the home folder has the locks below it, so
+	// their folder hides itself from git.
+	if _, err := setupWriteAtomicIfChanged(home, filepath.Join(dir, ".gitignore"), []byte("*\n"), 0o600); err != nil {
+		return nil, err
 	}
 	sum := sha256.Sum256([]byte(key))
-	return lock.WithExclusiveFileLock(filepath.Join(home, dir, hex.EncodeToString(sum[:])+".lock"), fn)
+	return os.OpenFile(filepath.Join(home, dir, hex.EncodeToString(sum[:])+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
 }
 
 // commitSetupLocked writes the setup. The caller holds the project lock.
@@ -1731,7 +1756,7 @@ func setupAmqrcAtCommit(state setupState) error {
 	case "":
 		return setupChangedError(setupAmqrcPath, "it now selects no root", "name the root in the file before you run setup again")
 	case state.queueRoot:
-		return setupChangedRefusal(setupAmqrcPath, fmt.Sprintf("it selects the same root %q as this setup, but its other content is different", selected.Root))
+		return setupChangedRefusal(setupAmqrcPath, fmt.Sprintf("it selects the same root %q as this setup", selected.Root))
 	}
 	return setupChangedRefusal(setupAmqrcPath, fmt.Sprintf("it now selects root %q, and setup and --preview refuse another --root, so omit --root or give that one", selected.Root))
 }
@@ -1844,8 +1869,9 @@ func setupRosterAtCommit(state setupState, current []byte, exists bool) (union, 
 // Invariant: running session writers hold the launch lease from their
 // original-bytes compare through the write and join.
 // SHORTCUT: setup compares the declaration again under the config lock, but it
-// takes no launch lease, so a session writer can still write between that
-// compare and the write; add the same lease if setup needs that guarantee.
+// takes no launch lease, so a session writer, or a setup that runs without the
+// project lock, can still write between that compare and the write; add the
+// same lease if setup needs that guarantee.
 func setupWriteAtomicIfChanged(root, rel string, data []byte, mode os.FileMode) (bool, error) {
 	current, exists, err := readOptionalRegular(filepath.Join(root, rel))
 	if err != nil {

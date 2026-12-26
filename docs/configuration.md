@@ -15,9 +15,10 @@ root: a root on shared storage meets each host's own user scope.
 
 `~/.amq/setup-locks/` holds one empty lock file for each project folder that
 `amq setup` wrote, and a `.gitignore` that hides the folder from git. The lock
-makes two setups of one project by one user wait for each other, also when they
-name different queue roots. A setup that has something to write fails without
-changes to the project when `~/.amq` is a symlink or is not writable.
+makes setups of one project with the same `HOME` wait for each other, also when
+they name different queue roots. When setup cannot make or open the lock, for
+example in a sandbox that permits writes only in the project, it prints a
+warning and continues without the lock.
 
 A launch seat's role resolves from the project's `.amq/roles/` first, then
 from `~/.amq/roles/`; see [Roles](launch-api.md#roles).
