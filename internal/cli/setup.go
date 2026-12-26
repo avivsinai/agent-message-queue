@@ -1125,7 +1125,11 @@ func resolveSetupProjectRoot(value, originalCWD string) (string, error) {
 func setupRoot(requested string, explicit bool, projectRoot string, projectRootExplicit bool) (string, []byte, bool, error) {
 	result, err := findAndLoadAmqrc()
 	if err == nil {
-		if !sameTreeIdentity(result.Dir, projectRoot) {
+		own, compareErr := sameSetupFolder(result.Dir, projectRoot)
+		if compareErr != nil {
+			return "", nil, false, fmt.Errorf("cannot tell whether %s belongs to this project: %w", result.Path, compareErr)
+		}
+		if !own {
 			if projectRootExplicit {
 				// Explicit beats inferred: an explicit --project-root (or a
 				// cwd that owns .amq/launch.json) suppresses upward base
@@ -1150,6 +1154,9 @@ func setupRoot(requested string, explicit bool, projectRoot string, projectRootE
 			if _, conflict := fields["default_session"]; conflict {
 				return "", nil, false, &launch.ConfigAuthorityConflictError{Path: ".amqrc", Field: "default_session"}
 			}
+			if strings.TrimSpace(result.Config.Root) == "" {
+				return "", nil, false, setupNoRootRefusal(result.Path, fields, requested)
+			}
 			if explicit && requested != result.Config.Root {
 				return "", nil, false, fmt.Errorf(".amqrc already selects root %q", result.Config.Root)
 			}
@@ -1164,6 +1171,71 @@ func setupRoot(requested string, explicit bool, projectRoot string, projectRootE
 		return "", nil, false, UsageError("--root must not be blank")
 	}
 	return requested, nil, false, nil
+}
+
+// sameSetupFolder reports whether two paths name the same existing folder. It
+// proves no ownership. Where the system has no identity token (Windows), the
+// file information answers. A folder that cannot be compared is an error and
+// not "different", because setup then replaces the .amqrc that it found.
+func sameSetupFolder(a, b string) (bool, error) {
+	switch relateTrees(a, b) {
+	case TreeRelationSame:
+		return true, nil
+	case TreeRelationDifferent:
+		return false, nil
+	}
+	var folders [2]os.FileInfo
+	for i, path := range []string{a, b} {
+		info, err := os.Stat(path)
+		if err != nil {
+			return false, err
+		}
+		// SameFile is also false for a folder whose identity it cannot read. Such
+		// a folder is not the same as itself.
+		if !os.SameFile(info, info) {
+			return false, fmt.Errorf("cannot read the identity of folder %s", path)
+		}
+		folders[i] = info
+	}
+	return os.SameFile(folders[0], folders[1]), nil
+}
+
+// setupNoRootRefusal refuses an .amqrc that names no queue root and gives the
+// text that corrects it. Setup does not write the root itself, because the file
+// can hold other fields that a person wrote. The refusal is one line, because
+// amq-board logs only the last line of a failed command.
+func setupNoRootRefusal(path string, fields map[string]json.RawMessage, root string) error {
+	if root = strings.TrimSpace(root); root == "" {
+		root = defaultCoopRoot
+	}
+	value, err := json.Marshal(root)
+	if err != nil {
+		return err
+	}
+	entry := fmt.Sprintf(`"root": %s`, value)
+	var names []string
+	for name := range fields {
+		if strings.EqualFold(name, "root") {
+			names = append(names, name)
+		}
+	}
+	var advice string
+	switch {
+	case len(names) > 1:
+		advice = fmt.Sprintf("the file has %d root entries that differ only in upper and lower case; keep only one, as `%s`", len(names), entry)
+	case len(names) == 1:
+		// A second root entry would not help: the last one in the file counts.
+		advice = fmt.Sprintf("replace the empty %q entry with `%s`", names[0], entry)
+	case len(fields) == 0:
+		advice = fmt.Sprintf("make `{%s}` the complete content of the file", entry)
+	default:
+		advice = fmt.Sprintf("add `%s,` (with the comma) directly after the first `{` of the file", entry)
+	}
+	if root == defaultCoopRoot {
+		// The default would hide the mail of a project that uses another folder.
+		advice = fmt.Sprintf("the root must be the queue folder that this project already uses, and %s is only the default for a project that has none; %s", root, advice)
+	}
+	return ActionRequiredError("%s names no queue root; %s", path, advice)
 }
 
 func validateSetupConfigDirectory() error {
@@ -1402,7 +1474,9 @@ func setupExistingSessionRoot(root, session string) bool {
 	}
 	parent := filepath.Dir(resolved)
 	defaultParent := filepath.Join(filepath.Dir(parent), route.DefaultRootName)
-	persistentBase := sameTreeIdentity(parent, defaultParent)
+	// A parent that cannot be compared, for example because no default root
+	// exists, is not the default root.
+	persistentBase, _ := sameSetupFolder(parent, defaultParent)
 	if !persistentBase {
 		result, err := routeWalker().FindAmqrcForRoot(resolved)
 		if err == nil && result.Config.Root != "" {
@@ -1540,7 +1614,7 @@ func withSetupProjectLock(projectRoot string, fn func() error) error {
 	}
 	defer func() { _ = file.Close() }()
 	if err := lock.Lock(file); err != nil {
-		return fmt.Errorf("acquire lock: %w", err)
+		return fmt.Errorf("wait for the setup lock %s: %w; the project is not changed", file.Name(), err)
 	}
 	defer func() { _ = lock.Unlock(file) }()
 	return fn()
@@ -1712,11 +1786,14 @@ func setupRosterStepsPending(state setupState) bool {
 		fileDiffers(setupConfigPath, state.projectData)
 }
 
+// setupPreviewAgain ends the advice to run setup again. --preview takes no typed
+// answers and refuses -y and --apply.
+const setupPreviewAgain = "with --preview in place of -y or --apply <digest>, or interactively and read the preview before you confirm; the preview names each agent that setup would remove; to keep one, declare it, for example in the complete --external list (with --fleet: in the external list of the fleet file), because that list replaces the declared one"
+
 // setupChangedRefusal refuses to write because the file at path is not the one
 // that the confirmed preview was made from.
 func setupChangedRefusal(path, reason string) error {
-	// --preview takes no typed answers and refuses -y and --apply.
-	return setupChangedError(path, reason, "run the same command again with --preview in place of -y or --apply <digest>, or interactively and read the preview before you confirm; the preview names each agent that setup would remove; to keep one, declare it, for example in the complete --external list (with --fleet: in the external list of the fleet file), because that list replaces the declared one")
+	return setupChangedError(path, reason, "run the same command again "+setupPreviewAgain)
 }
 
 // setupUnreadableRefusal is setupChangedRefusal for a file that setup cannot
@@ -1752,13 +1829,11 @@ func setupAmqrcAtCommit(state setupState) error {
 	if err := json.Unmarshal(current, &selected); err != nil {
 		return setupUnreadableRefusal(setupAmqrcPath, err.Error())
 	}
-	switch selected.Root {
-	case "":
-		return setupChangedError(setupAmqrcPath, "it now selects no root", "name the root in the file before you run setup again")
-	case state.queueRoot:
+	if selected.Root == state.queueRoot {
 		return setupChangedRefusal(setupAmqrcPath, fmt.Sprintf("it selects the same root %q as this setup", selected.Root))
 	}
-	return setupChangedRefusal(setupAmqrcPath, fmt.Sprintf("it now selects root %q, and setup and --preview refuse another --root, so omit --root or give that one", selected.Root))
+	return setupChangedError(setupAmqrcPath, fmt.Sprintf("it now selects root %q, and setup and --preview refuse another --root", selected.Root),
+		fmt.Sprintf("run the command again without --root or with --root %q, and %s", selected.Root, setupPreviewAgain))
 }
 
 // setupDeclarationAtCommit returns the bytes to write to .amq/launch.json, or

@@ -123,7 +123,9 @@ the extension writes `<AM_ROOT>/agents/<handle>/.wake.dialog`, and the AMQ
 wake holds its doorbell instead of typing into pi. It removes the marker
 when no question is open any more: the session started after the trust answer,
 pi stopped waiting on the prompt, pi closed the prompt together with its chat,
-or pi quit. A prompt that an extension opens after its chat ended also holds
+or pi quit. When a signal ends pi while it still asks the trust question, the
+marker goes away at the next start of pi, or the wake reads it as closed after
+10 minutes. A prompt that an extension opens after its chat ended also holds
 the doorbell. The guard runs only when this extension is loaded.
 
 The marker records the owning process, session generation and a prompt ID.

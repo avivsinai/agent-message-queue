@@ -58,10 +58,12 @@ child session name and the union of all roster handles and mailboxes in
 the base and child sessions. [Initialization](../../internal/cli/init.go)
 also creates the `user` mailbox. A [plain roster](../../internal/zapstate/manifest.go)
 has only `version`, `agents` and `created_utc`. A policy or extra field
-blocks the transfer. A `MEMBERSHIP` refusal names the seat to add to `seats`
-or to remove from it. Declare an unused seat too: `amq cleanup` removes a
-mailbox, but its handle stays in the roster. Keep the declared paths relative
-to the workspace.
+blocks the transfer. If plan, push or pull refuses a seat or a session with
+`MEMBERSHIP`, the text names the entry to add to `seats` or `sessions` in
+`.amq/zap.json`, or to remove from it. If it refuses the environment or the
+root, `env` or `root` in that file differs from the registered slot. Declare an
+unused seat too: `amq cleanup` removes a mailbox, but its handle stays in the
+roster. Keep the declared paths relative to the workspace.
 
 On B, set `repo_url` and `branch` to the Git origin and branch containing
 the scope. Use a new full clone. Create an empty queue directory
@@ -419,7 +421,9 @@ amq-zap plan demo --to hostb
 [Plan](plan.go) probes the pinned peer without creating a transaction,
 exporting data or pausing the queue. For an explicit exception, repeat
 `--no-handoff SEAT` for base mailboxes or `--no-handoff session/NAME:SEAT`
-for child mailboxes on both plan and push. Pull accepts no waivers.
+for child mailboxes on both plan and push. Pull accepts no waivers: for a
+mailbox that no agent uses, send the handoff with the command that the refused
+pull prints.
 
 To inspect the facts needed for one worker without selecting a family for
 transfer, use a seat preview:
@@ -1391,6 +1395,12 @@ Status JSON retains `read_only: true`. Successful abort and recovery return
 the resulting transaction view. An uncertain outcome exits nonzero without
 reopening source admission.
 
+A transaction that ended as `aborted` before a grant binds nothing. If the
+queue has not moved with a computer yet, the next push can go to another one:
+run `amq-zap slot remove ENV`, then `amq-zap slot add` with the new `--peer`.
+After the first grant the peer stays the same. A transaction that is stopped or
+uncertain also keeps its peer until it ends.
+
 ### Settle a pending abort when the peer is permanently gone
 
 Try `amq-zap recover --root R TX` first. If the peer will never answer,
@@ -1407,9 +1417,13 @@ It asks the peer to cancel the same transaction, records the confirmation and
 leaves this queue open. Until then the peer refuses the next push, and `status`
 shows the command again. Both computers need the same AMQ version for this;
 otherwise the peer refuses with `VERSION_MISMATCH`, or an older version with
-`NOT_AUTHORIZED`. If the peer does not show the transaction, do not run the
-command: the cancelled transaction would be history, and after a reclaim a
-replacement slot must have none.
+`NOT_AUTHORIZED`. If the peer does not show the transaction, there is nothing
+to cancel. The command also works after the queue moved with another computer,
+but only until a reclaim: `amq-zap reclaim` retires the transaction, recover then
+returns `SUPERSEDED`, and the old peer stays closed for this project. So run the
+command before a reclaim if the old peer can answer. If the slot is removed,
+names another computer or belongs to another queue, the command prints the
+commands that register the slot again.
 
 ## Recover from the local checkpoint
 
@@ -1436,7 +1450,8 @@ the confirmations.
   new incarnation and keeps the old history read-only. A late recovery
   of a retired transaction returns `SUPERSEDED` without sending a grant.
   After discharge, push to a new, empty slot on the pinned peer. The
-  replacement slot must have no transaction history. The first push uses
+  replacement slot must have no transaction history. Cancelled transactions do
+  not count. The first push uses
   the retired grant as its predecessor and advances the epoch by one.
   If you cannot confirm retirement, decline the prompt. The command
   changes nothing and prints the fork command.

@@ -173,9 +173,10 @@ func (p *Port) Working(ctx context.Context, channel string) error {
 
 // EnsureProfile publishes the agent's profile, named name and with the
 // owner's grant as its NIP-OA tag, unless the relay already has a profile
-// that names the agent: a name somebody chose stays. Every member of the
-// relay can read name. The profile has no outbox record, since a repeat
-// replaces it. On an error the caller calls again.
+// that names the agent and carries no grant of another owner. A name and
+// the other fields that somebody chose stay. Every member of the relay can
+// read name. The profile has no outbox record, since a repeat replaces it.
+// On an error the caller calls again.
 func (p *Port) EnsureProfile(ctx context.Context, name string, grant nostr.Tag) error {
 	agent, err := nostr.PubKeyFromHex(p.id.Agent)
 	if err != nil {
@@ -186,24 +187,24 @@ func (p *Port) EnsureProfile(ctx context.Context, name string, grant nostr.Tag) 
 		return err
 	}
 	at := p.now()
-	if len(stored) > 0 {
-		cur := stored[0]
-		for _, evt := range stored[1:] {
-			if newer(evt, cur) {
-				cur = evt
-			}
+	var cur nostr.Event // the zero event when the relay has none
+	for i, evt := range stored {
+		if i == 0 || newer(evt, cur) {
+			cur = evt
 		}
-		if buzzwire.Named(cur) {
+	}
+	if len(stored) > 0 {
+		if buzzwire.Named(cur) && !buzzwire.OtherOwner(cur, grant) {
 			return nil
 		}
-		// A replaceable event replaces only an older one.
-		if last := time.Unix(int64(cur.CreatedAt), 0); !at.After(last) {
-			at = last.Add(time.Second)
+		// A replaceable event replaces only one of an earlier second.
+		if last := int64(cur.CreatedAt); at.Unix() <= last {
+			at = time.Unix(last+1, 0)
 		}
 	}
 	p.inFlightWrites.Add(1)
 	defer p.inFlightWrites.Add(-1)
-	evt, err := buzzwire.Profile(name, grant, at)
+	evt, err := buzzwire.Profile(cur.Content, name, grant, at)
 	if err != nil {
 		return err
 	}

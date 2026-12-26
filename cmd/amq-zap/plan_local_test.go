@@ -71,7 +71,8 @@ func TestPlanInspectsOpenFamilyWithoutWrites(t *testing.T) {
 }
 
 // A plan refused the buzz mailbox that AMQ Remote made, and the text did not
-// say what to change (agent-message-queue-q1a3).
+// say what to change (agent-message-queue-q1a3). Review of that change found that
+// a refused session was not named.
 func TestPlanMembershipRefusalNamesTheEntry(t *testing.T) {
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	mustOK(t, err)
@@ -87,17 +88,23 @@ func TestPlanMembershipRefusalNamesTheEntry(t *testing.T) {
 	gate, marker, err := zapgate.Status(root)
 	mustOK(t, err)
 	for _, tc := range []struct {
-		name  string
-		seats []string
-		want  string
+		name     string
+		sessions []string
+		seats    []string
+		want     string
 	}{
+		{name: "session", sessions: []string{}, want: `MEMBERSHIP: undeclared session "work": add "work" to "sessions" in .amq/zap.json and commit the file, also when the session is not used`},
+		{name: "declared session without a queue", sessions: []string{"work", "old"}, want: `MEMBERSHIP: declared session "old" is not in the queue: remove "old" from "sessions" in .amq/zap.json and commit the file`},
 		{name: "mailbox of a session", seats: []string{"builder", "remote"}, want: `MEMBERSHIP: undeclared mailbox "buzz": add "buzz" to "seats" in .amq/zap.json and commit the file, also when the seat is not used; if no agent uses this mailbox, also give plan and push --no-handoff session/work:buzz`},
 		{name: "roster seat", seats: []string{"builder", "buzz"}, want: `MEMBERSHIP: undeclared roster seat "remote": add "remote" to "seats" in .amq/zap.json and commit the file, also when the seat is not used`},
 		{name: "declared seat without a mailbox", seats: []string{"builder", "buzz", "remote", "old"}, want: `MEMBERSHIP: declared seat "old" is not in the queue: remove "old" from "seats" in .amq/zap.json and commit the file`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			report := planReport{Scope: planScope{Sessions: []string{"work"}, Seats: tc.seats}, Source: gate, Peer: host}
-			if err := report.inspectQueue(marker); err == nil || err.Error() != tc.want {
+			if tc.sessions == nil {
+				tc.sessions = []string{"work"}
+			}
+			report := planReport{Scope: planScope{Sessions: tc.sessions, Seats: tc.seats}, Source: gate, Peer: host}
+			if err := nameWaiver(report.inspectQueue(marker)); err == nil || err.Error() != tc.want {
 				t.Fatalf("got  %v\nwant %s", err, tc.want)
 			}
 		})

@@ -115,7 +115,8 @@ type metricsReviews struct {
 // metricsModel is one model's quality in the window. Nil rates and cost mean
 // unavailable; those metrics are omitted. Every rate is unavailable while a
 // delivered task in the window has no model, because each denominator could
-// miss that task.
+// miss that task. A task with an unclear event order does the same to the rates
+// of its own model.
 type metricsModel struct {
 	Model              string   `json:"model"`
 	DeliveredTasks     int      `json:"delivered_tasks"`
@@ -126,9 +127,18 @@ type metricsModel struct {
 	CostPerAcceptedUSD *float64 `json:"cost_per_accepted_usd,omitempty"`
 }
 
+// metricsLeftOut counts the tasks delivered in the window that have no model row
+// although their model is not the reason. The fields are the complete list of
+// reasons; a task counts once. The refused name itself never leaves the board.
+type metricsLeftOut struct {
+	NameRefused  int `json:"name_refused"`
+	OrderUnclear int `json:"order_unclear"`
+}
+
 // metricsReport is the complete machine-readable metrics export shared by the
-// CLI and the sync export hook. A nil ModelUnattributedTasks means the window
-// is not covered. Omitted names each dimension left out by maxMetricsRows.
+// CLI and the sync export hook. A nil ModelUnattributedTasks or
+// ModelLeftOutTasks means the window is not covered. Omitted names each
+// dimension left out by maxMetricsRows.
 type metricsReport struct {
 	Schema      string             `json:"schema"`
 	GeneratedAt time.Time          `json:"generated_at"`
@@ -140,8 +150,9 @@ type metricsReport struct {
 	Reviews     *metricsReviews    `json:"reviews,omitempty"`
 	Models      []metricsModel     `json:"models"`
 
-	ModelUnattributedTasks *int     `json:"model_unattributed_tasks,omitempty"`
-	Omitted                []string `json:"omitted,omitempty"`
+	ModelUnattributedTasks *int            `json:"model_unattributed_tasks,omitempty"`
+	ModelLeftOutTasks      *metricsLeftOut `json:"model_left_out_tasks,omitempty"`
+	Omitted                []string        `json:"omitted,omitempty"`
 }
 
 // omission describes the dimensions left out, or is empty when all are present.
@@ -258,12 +269,15 @@ func buildMetricsReport(state board.Snapshot, cfg board.Config, fresh board.Fres
 			unattributed = models.Unattributed.DeliveredTasks
 		}
 		report.ModelUnattributedTasks = &unattributed
+		leftOut := metricsLeftOut{OrderUnclear: models.UnclearOrder.DeliveredTasks}
+		report.ModelLeftOutTasks = &leftOut
 		for _, quality := range models.Models {
 			if !safeMetricModel(quality.Model) {
+				leftOut.NameRefused += quality.Tasks.Delivered
 				continue
 			}
 			row := metricsModel{Model: quality.Model, DeliveredTasks: quality.Tasks.Delivered}
-			if unattributed > 0 {
+			if unattributed > 0 || models.UnclearOrder.Hides(quality.Model) {
 				report.Models = append(report.Models, row)
 				continue
 			}
@@ -350,7 +364,7 @@ func renderMetrics(report metricsReport, format string) ([]byte, error) {
 
 // renderPrometheusMetrics writes the Prometheus text exposition. Unknown
 // values (nil pointers, NaN, Inf) are omitted. Labels are
-// limited to the safe whitelist: project, session, seat, model, verdict and window.
+// limited to the safe whitelist: project, session, seat, model, verdict, reason and window.
 func renderPrometheusMetrics(report metricsReport) string {
 	var b strings.Builder
 	var families []*promFamily
@@ -427,6 +441,15 @@ func renderPrometheusMetrics(report metricsReport) string {
 	unattributed := newPromFamily("amq_model_unattributed_tasks", "Tasks delivered in the window without a known model; model ratios are omitted when above 0.")
 	if report.ModelUnattributedTasks != nil {
 		unattributed.add(windowLabels, float64(*report.ModelUnattributedTasks))
+	}
+	leftOut := newPromFamily("amq_model_left_out_tasks", "Tasks delivered in the window that are in no model row, by reason=name_refused|order_unclear.")
+	if report.ModelLeftOutTasks != nil {
+		for _, reason := range []struct {
+			name  string
+			value int
+		}{{"name_refused", report.ModelLeftOutTasks.NameRefused}, {"order_unclear", report.ModelLeftOutTasks.OrderUnclear}} {
+			leftOut.add(append(append([]promLabel{}, windowLabels...), promLabel{Name: "reason", Value: reason.name}), float64(reason.value))
+		}
 	}
 	modelDelivered := newPromFamily("amq_model_delivered_tasks", "Tasks delivered by this model in the window.")
 	modelFirstPass := newPromFamily("amq_model_first_pass_ratio", "Share of settled tasks that passed first; omitted when unavailable.")

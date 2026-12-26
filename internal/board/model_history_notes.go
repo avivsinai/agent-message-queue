@@ -21,6 +21,21 @@ func (s Snapshot) attachModelHistoryReport(m *Model, now time.Time) {
 func (h *ModelHistory) completeModelReport(events []modelEvent) {
 	h.Report.Models = aggregateModelQuality(*h)
 	h.Report.Notes, h.Report.Unattributed = modelHistoryDiagnostics(*h, events)
+	h.Report.UnclearOrder = modelUnclearOrder(*h)
+}
+
+func modelUnclearOrder(history ModelHistory) ModelUnclearOrder {
+	unclear := ModelUnclearOrder{models: map[string]bool{}}
+	for _, task := range history.Tasks {
+		if task.unclear == nil || !modelTimeInWindow(task.unclear.at, history.Report.Window) {
+			continue
+		}
+		unclear.DeliveredTasks++
+		for _, model := range task.unclear.models {
+			unclear.models[NormalizeModelID(model)] = true
+		}
+	}
+	return unclear
 }
 
 func modelHistoryDiagnostics(history ModelHistory, events []modelEvent) ([]string, *ModelUnattributed) {

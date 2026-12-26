@@ -158,6 +158,10 @@ amq launch --session feature-x --resume-only
 `--apply` recomputes the preview and exits `6` without writes unless the
 approved `sha256:<hex>` digest matches. It is mutually exclusive with `-y`;
 `--preview` is also mutually exclusive with `-y`.
+If the project's `.amqrc` names no `root`, setup and its preview exit `6` without
+writes and give the text that corrects the file. Setup does not add it itself.
+Without `--root` the text names `.agent-mail`: if the project already uses another
+queue folder, write that folder instead, or its mail is hidden.
 Setup removes each agent from the roster that `.amq/launch.json` does not
 declare. Read the `removes <handles>` part of an entry in `.preview.changes`
 before you apply, and declare an agent that must stay, for example with the
@@ -168,10 +172,10 @@ cannot merge, for example to `send_peers`, it exits `6` without writes. It does
 the same when another setup or an edit changes what `.amq/launch.json` declares
 while setup runs, unless the file then declares what this setup writes, and when
 `.amqrc` changes, for example because another first setup chose a different
-`--root`. Then omit `--root`, or give the root that `.amqrc` now selects. Run the
-same command again with `--preview` in place of `-y` or `--apply <digest>` to
-see which agents it would remove now. If the refusal says to correct the file
-first, do that; `--preview` fails until then.
+`--root`. Run the same command again with `--preview` in place of `-y` or
+`--apply <digest>` to see which agents it would remove now. If `.amqrc` now
+selects another root, omit `--root` in that command, or give that root. If the
+refusal says to correct the file first, do that; `--preview` fails until then.
 Setups with the same `HOME` wait for each other while they write one project. If
 setup warns on stderr that it continues without its lock below `~/.amq`, for
 example in a sandbox, do not run another setup of that project at the same time.
