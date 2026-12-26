@@ -1282,12 +1282,12 @@ amq session - Named session lifecycle
 
 session create provisions a canonical named session and its roster mailboxes.
 session list reports canonical sessions and safe legacy roots.
-session remove stops idle coop seats, withdraws local requests, archives the queue, and closes a declared team record.
+session remove archives a finished session after every seat has exited: it withdraws local requests, moves the queue to the archive, and closes a declared team record.
 
 Subcommands:
   create  Create a named session and its roster mailboxes
   list    List sessions under the base root
-  remove  Stop seats and archive a finished coop session
+  remove  Archive a finished session after every seat has exited
 
 Examples:
   amq session create feature-x

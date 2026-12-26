@@ -665,6 +665,19 @@ func TestSessionRemoveMissingNameShowsExample(t *testing.T) {
 	}
 }
 
+func TestSessionRemoveHelpPromisesNoStop(t *testing.T) {
+	// Review finding: the help said that removal stops seats, but it never
+	// stops a harness.
+	session := findCommand("session")
+	help := strings.Join(session.LongDescription, " ")
+	for _, child := range session.Children {
+		help += " " + child.Summary
+	}
+	if strings.Contains(strings.ToLower(help), "stop") || !strings.Contains(help, "after every seat has exited") {
+		t.Fatalf("session help = %q", help)
+	}
+}
+
 func TestSessionRemoveRefusesUnsafeState(t *testing.T) {
 	t.Run("unread seat mail", func(t *testing.T) {
 		fixture := newSessionRemoveTestFixture(t, "demo", "alpha", "beta")
