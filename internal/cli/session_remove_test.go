@@ -1079,6 +1079,44 @@ func TestSendIntoSessionMovedToArchiveReportsArchive(t *testing.T) {
 	}
 }
 
+func TestSendFromSessionMovedToArchiveReportsDelivery(t *testing.T) {
+	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+	other := filepath.Join(fixture.base, "other")
+	if _, err := provisionCoopSession(fixture.base, "other", []string{"bob"}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	configureSendTestRoot(t, other, "bob")
+	archive := filepath.Join(fixture.base, "meta", "session-archive", "other", "20261226T000000.000000000Z")
+	if err := os.MkdirAll(filepath.Dir(archive), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Review finding: PR #2944 review point 7: when the session of the sender
+	// moved to its archive during a send, the send said that the message was
+	// in the archive, though it was in the live inbox of the receiver.
+	inbox := filepath.Join("demo", "agents", "alpha", "inbox", "new")
+	moved := false
+	restore := fsq.SetPackageSyncDirFaultForTest(func(dir string) error {
+		if entries, _ := os.ReadDir(dir); !moved && strings.HasSuffix(dir, inbox) && len(entries) != 0 {
+			moved = true
+			return os.Rename(other, archive)
+		}
+		return nil
+	})
+	defer restore()
+	out, err := captureEnvStdout(t, func() error {
+		return runSend([]string{"--root", fixture.base, "--from-session", "other", "--me", "bob", "--session", "demo", "--to", "alpha", "--kind", "status", "--notify", "passive", "--body", "delivered", "--json"})
+	})
+	var sent struct {
+		ID string `json:"id"`
+	}
+	if err != nil || !moved || json.Unmarshal([]byte(out), &sent) != nil {
+		t.Fatalf("send from a session moved to its archive = %v, moved %v (%s)", err, moved, out)
+	}
+	if _, err := os.Stat(filepath.Join(fixture.root, "agents", "alpha", "inbox", "new", sent.ID+".md")); err != nil {
+		t.Fatalf("message is not in the live inbox: %v", err)
+	}
+}
+
 func TestSessionRemovePiWithoutWakeRefuses(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

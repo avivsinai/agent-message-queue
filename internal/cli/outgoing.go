@@ -517,9 +517,6 @@ func sendOutgoingLocked(m outgoingMessage) (o outgoingOutcome, resultErr error) 
 		o.News, newsErr = armNews(m, id, now)
 	}
 	o.ClockErr = joinOutcomeErr(followUpErr, newsErr)
-	if err := instruction.CheckDelivery(m.sourceFS, id); err != nil {
-		return o, err
-	}
 	return o, resultErr
 }
 
