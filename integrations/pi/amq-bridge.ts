@@ -86,10 +86,10 @@ const OWNER_STALE_MS = 60_000;
 // activity records.
 const SHUTDOWN_FLUSH_MS = 1000;
 const POLL_MS = 200; // the adapter waits 2 s for a receipt after it publishes a request
-// A poll lists requests/ only when the directory changed, and in any case
-// every RECONCILE_MS. A listing within COARSE_MTIME_MS of the directory's
-// mtime is repeated, because a coarse mtime cannot show a change made later
-// in the same tick.
+// A poll lists a directory only when it changed, and in any case every
+// RECONCILE_MS. A listing within COARSE_MTIME_MS of the directory's mtime is
+// repeated, because a coarse mtime cannot show a change made later in the
+// same tick.
 const RECONCILE_MS = 5 * 60 * 1000;
 const COARSE_MTIME_MS = 2000;
 const START_GRACE_MS = 5000; // an idle pi that has not started a follow-up by then dropped it
@@ -207,17 +207,16 @@ type Bridge = {
 	// pending holds each listed ref not handled yet, with its request's
 	// mtime; it is the work a poll examines.
 	pending: Map<string, number>;
-	// listedMtime and listedAt are requests/'s mtime and the time of the
-	// last listing.
-	listedMtime: number;
-	listedAt: number;
+	// listed holds, for each directory that the poll reads, its mtime at the
+	// last listing and the time of that listing.
+	listed: Record<"requests" | "cancels" | "doorbell", { mtime: number; at: number }>;
+	// record is what the last liveness record that this bridge read or wrote
+	// names, and the stamp of its file.
+	record: { stamp: string; generation: unknown; pid: unknown } | null;
 	// cancelsOpen holds the refs of cancel files not applied yet; cancelsDone
-	// the refs of cancel files that need no more work. cancelListedMtime and
-	// cancelListedAt are cancels/'s mtime and the time of the last listing.
+	// the refs of cancel files that need no more work.
 	cancelsOpen: Set<string>;
 	cancelsDone: Set<string>;
-	cancelListedMtime: number;
-	cancelListedAt: number;
 	// refusals holds a refusal decided for a ref whose append failed. The
 	// ref is never examined again; only this same refusal is retried.
 	refusals: Map<string, EventFields>;
@@ -1526,12 +1525,10 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		handled: new Set(),
 		shutdowns: new Set(),
 		pending: new Map(),
-		listedMtime: -1,
-		listedAt: 0,
+		listed: { requests: { mtime: -1, at: 0 }, cancels: { mtime: -1, at: 0 }, doorbell: { mtime: -1, at: 0 } },
+		record: null,
 		cancelsOpen: new Set(),
 		cancelsDone: new Set(),
-		cancelListedMtime: -1,
-		cancelListedAt: 0,
 		refusals: new Map(),
 		inflight: null,
 		orphans: null,
@@ -1662,15 +1659,24 @@ function fromEarlierImage(rec: { pid?: unknown; process_start?: unknown; at?: un
 	return processStart !== undefined && rec.process_start === processStart;
 }
 
-// livenessOf is the generation and pid the liveness record names, or null
-// when it cannot be read.
-function livenessOf(dir: string): { generation: unknown; pid: unknown } | null {
+// livenessOf is what the liveness record names, or null when it cannot be
+// read. It reads the file only when its stamp is not that of b.record. The
+// stamp is taken before the read, so a record that lands between is read next.
+function livenessOf(b: Bridge): Bridge["record"] {
+	const file = path.join(b.dir, "bridge.liveness");
 	try {
-		const rec = JSON.parse(fs.readFileSync(path.join(dir, "bridge.liveness"), "utf8"));
-		return { generation: rec?.session_generation, pid: rec?.pid };
+		const stamp = stampOf(file);
+		if (b.record?.stamp === stamp) return b.record;
+		const rec = JSON.parse(fs.readFileSync(file, "utf8"));
+		return (b.record = { stamp, generation: rec?.session_generation, pid: rec?.pid });
 	} catch {
 		return null;
 	}
+}
+
+function stampOf(file: string): string {
+	const { ino, mtimeNs, size } = fs.statSync(file, { bigint: true });
+	return `${ino}:${mtimeNs}:${size}`;
 }
 
 // owns reports whether the liveness record still names this bridge's
@@ -1687,7 +1693,7 @@ function owns(b: Bridge): boolean {
 		stop(b, "the chat ended");
 		return false;
 	}
-	const rec = livenessOf(b.dir);
+	const rec = livenessOf(b);
 	if (!rec || rec.generation === b.generation) return true;
 	retire(b);
 	if (!b.ownerNotice.shown) {
@@ -1719,7 +1725,7 @@ function stop(b: Bridge | null, reason: string, restarting = false): void {
 	}
 	if (restarting) return;
 	// Only the owner marks the mailbox offline.
-	const rec = livenessOf(b.dir);
+	const rec = livenessOf(b);
 	if (!rec || rec.generation === b.generation) writeLiveness(b, false);
 }
 
@@ -1763,20 +1769,20 @@ function scanDoorbell(pi: ExtensionAPI, b: Bridge): void {
 		publishDoorbellResult(b.dir, dropped, { accepted: false, reason: "pi is idle and never started the queued doorbell" });
 		if (wasQueued && owns(b)) writeLiveness(b, true);
 	}
-	let names: string[];
-	try {
-		names = fs.readdirSync(dir);
-	} catch {
-		return;
-	}
+	const names = changedNames(b, "doorbell");
+	if (!names) return;
 	if (b.doorbell.done.size > DOORBELL_DONE_MAX) b.doorbell.done.clear();
-	for (const name of names.sort()) {
-		if (!name.endsWith(".json") || name.endsWith(".decision.json") || name.endsWith(".result.json") || name.endsWith(".cohort.json") || name.endsWith(".turn.json")) continue;
-		const attempt = name.slice(0, -5);
-		if (!DOORBELL_ATTEMPT.test(attempt) || b.doorbell.claimed.has(attempt) || b.doorbell.done.has(attempt)) continue;
+	// The pattern has no dot, so it leaves out the other files of an attempt.
+	const attempts = names.sort().flatMap((name) => (name.endsWith(".json") && DOORBELL_ATTEMPT.test(name.slice(0, -5)) ? [name.slice(0, -5)] : []));
+	const decided = (attempt: string) => b.doorbell.claimed.has(attempt) || b.doorbell.done.has(attempt);
+	// An attempt that this pass does not decide makes the next poll list again.
+	const { mtime } = b.listed.doorbell;
+	b.listed.doorbell.mtime = -1;
+	for (const attempt of attempts) {
+		if (decided(attempt)) continue;
 		let rec: { protocol?: unknown; op?: unknown; attempt?: unknown; generation?: unknown; pid?: unknown; deadline?: unknown; bridge_revision?: unknown };
 		try {
-			rec = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
+			rec = JSON.parse(fs.readFileSync(path.join(dir, `${attempt}.json`), "utf8"));
 		} catch {
 			continue; // a partial or foreign file is never evidence
 		}
@@ -1851,6 +1857,7 @@ function scanDoorbell(pi: ExtensionAPI, b: Bridge): void {
 			if (owns(b)) writeLiveness(b, true);
 		}
 	}
+	if (attempts.every(decided)) b.listed.doorbell.mtime = mtime;
 }
 
 // readDoorbellDecision returns the decision file's body, or null when it is
@@ -2059,27 +2066,33 @@ function writeDoorbellTurn(b: Bridge, attempt: string, phase: string, durable = 
 	}
 }
 
-// discover adds the requests listed in requests/ that are not handled yet
-// to b.pending. requests/ retains every request, so it is listed only when
-// it changed (see RECONCILE_MS): an idle poll's cost does not grow with the
-// history.
+// changedNames lists the poll directory sub when it changed since its last
+// listing (see RECONCILE_MS), so an idle poll's cost does not grow with the
+// files that stay there. It returns null when it did not change, and undefined
+// when it cannot be read.
+function changedNames(b: Bridge, sub: keyof Bridge["listed"]): string[] | null | undefined {
+	const dir = path.join(b.dir, sub);
+	const last = b.listed[sub];
+	const at = Date.now();
+	try {
+		const mtime = fs.statSync(dir).mtimeMs;
+		if (mtime === last.mtime && last.at - mtime > COARSE_MTIME_MS && at - last.at < RECONCILE_MS) return null;
+		const names = fs.readdirSync(dir);
+		b.listed[sub] = { mtime, at };
+		return names;
+	} catch {
+		return undefined;
+	}
+}
+
+// discover adds the requests that are not handled yet to b.pending.
 function discover(b: Bridge): void {
 	const reqDir = path.join(b.dir, "requests");
-	const now = Date.now();
-	let names: string[];
-	let mtime: number;
-	try {
-		mtime = fs.statSync(reqDir).mtimeMs;
-		if (mtime === b.listedMtime && b.listedAt - mtime > COARSE_MTIME_MS && now - b.listedAt < RECONCILE_MS) return;
-		names = fs.readdirSync(reqDir);
-	} catch {
-		return;
-	}
 	// The first listing finds only receipts that orphan recovery listed at
 	// start; a later one can find a receipt another generation wrote since.
-	const later = b.listedMtime !== -1;
-	b.listedMtime = mtime;
-	b.listedAt = now;
+	const later = b.listed.requests.at > 0;
+	const names = changedNames(b, "requests");
+	if (!names) return;
 	const listed = new Set<string>();
 	for (const name of names) {
 		const m = REQUEST_FILE.exec(name);
@@ -2122,30 +2135,13 @@ function discover(b: Bridge): void {
 // turn; any other request is left alone. A cancel that is not applied yet
 // stays open and is tried again on the next poll.
 function applyCancels(b: Bridge): void {
-	const dir = path.join(b.dir, "cancels");
-	const now = Date.now();
-	let names: string[];
-	let mtime: number;
-	try {
-		mtime = fs.statSync(dir).mtimeMs;
-		const unchanged = mtime === b.cancelListedMtime && b.cancelListedAt - mtime > COARSE_MTIME_MS && now - b.cancelListedAt < RECONCILE_MS;
-		if (unchanged && b.cancelsOpen.size === 0) return;
-		names = unchanged ? [] : fs.readdirSync(dir);
-	} catch {
-		return;
+	const names = changedNames(b, "cancels");
+	if (names === undefined) return;
+	if (names) {
+		const listed = new Set(names.flatMap((name) => REQUEST_FILE.exec(name)?.[1] ?? []));
+		for (const ref of listed) if (!b.cancelsDone.has(ref)) b.cancelsOpen.add(ref);
+		for (const ref of b.cancelsDone) if (!listed.has(ref)) b.cancelsDone.delete(ref);
 	}
-	if (names.length > 0 || b.cancelListedMtime !== mtime) {
-		b.cancelListedMtime = mtime;
-		b.cancelListedAt = now;
-	}
-	const listed = new Set<string>();
-	for (const name of names) {
-		const m = REQUEST_FILE.exec(name);
-		if (!m) continue;
-		listed.add(m[1]);
-		if (!b.cancelsDone.has(m[1])) b.cancelsOpen.add(m[1]);
-	}
-	if (names.length > 0) for (const ref of b.cancelsDone) if (!listed.has(ref)) b.cancelsDone.delete(ref);
 	for (const ref of [...b.cancelsOpen]) {
 		if (cancelApplied(b, ref)) {
 			b.cancelsOpen.delete(ref);
@@ -2570,7 +2566,10 @@ function writeLiveness(b: Bridge, live: boolean): void {
 	});
 	try {
 		const tmp = writeTemp(b.dir, body, false);
+		// After the rename the path can already name another bridge's record.
+		const stamp = stampOf(tmp);
 		fs.renameSync(tmp, path.join(b.dir, "bridge.liveness"));
+		b.record = { stamp, generation: b.generation, pid: process.pid };
 	} catch {
 		// The next heartbeat retries; a missed beat reads as stale, never live.
 	}

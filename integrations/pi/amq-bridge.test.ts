@@ -1650,29 +1650,52 @@ test("a settle before the request starts does not complete it with local output"
 });
 
 // agent-message-queue-yyuq: an idle poll reread every retained request.
-test("an idle bridge does not reread retained finished requests", { timeout: 5000 }, async () => {
+// agent-message-queue-3hpg: it also read the liveness record and listed doorbell/.
+test("an idle bridge reads and lists nothing, and sees each change at the next poll", async (t) => {
+	t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
 	const h = harness();
-	fs.mkdirSync(path.join(h.dir, "requests"), { recursive: true });
-	fs.mkdirSync(path.join(h.dir, "events"), { recursive: true });
-	for (const ref of [REF, OTHER, ORPHAN]) {
+	const past = new Date(Date.now() - 60_000);
+	for (const sub of ["requests", "events", "cancels", "doorbell"]) fs.mkdirSync(path.join(h.dir, sub), { recursive: true });
+	for (const ref of [OTHER, ORPHAN]) {
 		h.write(ref, { ref });
 		fs.writeFileSync(path.join(h.dir, "events", `${ref}.jsonl`), '{"event":"completed"}\n');
 	}
-	const realRead = nodeFs.readFileSync;
-	let requestReads = 0;
-	const requestDir = `${path.join(h.dir, "requests")}${path.sep}`;
-	nodeFs.readFileSync = ((file: fs.PathOrFileDescriptor, ...args: unknown[]) => {
-		if (typeof file === "string" && file.startsWith(requestDir) && file.endsWith(".json")) requestReads++;
-		return (realRead as (...args: unknown[]) => unknown)(file, ...args);
-	}) as typeof nodeFs.readFileSync;
+	// A changed directory is listed again for 2 s; these changed long ago.
+	for (const sub of ["requests", "cancels", "doorbell"]) fs.utimesSync(path.join(h.dir, sub), past, past);
+	const calls: string[] = [];
+	const real = { readFileSync: nodeFs.readFileSync, readdirSync: nodeFs.readdirSync };
+	for (const op of ["readFileSync", "readdirSync"] as const) {
+		nodeFs[op] = ((file: unknown, ...args: unknown[]) => {
+			if (typeof file === "string" && file.startsWith(h.dir)) calls.push(`${op} ${path.relative(h.dir, file)}`);
+			return (real[op] as (...args: unknown[]) => unknown)(file, ...args);
+		}) as never;
+	}
 	syncBuiltinESMExports();
 	try {
 		await h.start();
-		const afterFirstScan = requestReads;
-		await new Promise((resolve) => setTimeout(resolve, 450));
-		assert.equal(requestReads, afterFirstScan);
+		assert.ok(calls.includes("readdirSync doorbell"), "the first poll lists");
+		calls.length = 0;
+		t.mock.timers.tick(5000); // 25 polls and 2 beats
+		assert.deepEqual(calls, []);
+
+		doorbell(h, "attempt-idle");
+		t.mock.timers.tick(200);
+		assert.equal(doorbellDecision(h, "attempt-idle")?.decision, "claimed");
+		h.publish(REF, "remote task", h.generation());
+		t.mock.timers.tick(200);
+		assert.ok(h.hasReceipt(REF));
+		h.cancel(REF);
+		await h.emit("message_start", userMessage("remote task"));
+		t.mock.timers.tick(200);
+		assert.equal(h.state.aborts, 1);
+
+		const live = path.join(h.dir, "bridge.liveness");
+		fs.writeFileSync(`${live}.tmp`, JSON.stringify({ protocol: "amq:pi-bridge:v1", live: true, pid: 4242, session_generation: "other-generation" }));
+		fs.renameSync(`${live}.tmp`, live);
+		t.mock.timers.tick(200);
+		assert.match(h.notices.at(-1) ?? "", /another pi bridge \(pid 4242\) took over/);
 	} finally {
-		nodeFs.readFileSync = realRead;
+		Object.assign(nodeFs, real);
 		syncBuiltinESMExports();
 		await h.done();
 	}
