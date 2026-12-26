@@ -3,16 +3,19 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
+	"github.com/fsnotify/fsnotify"
 )
 
 func TestMonitor_ExistingMessages(t *testing.T) {
@@ -302,7 +305,7 @@ func TestMonitorWaitRejectsReplacementRootWhileIdle(t *testing.T) {
 				if poll {
 					_, watchErr = monitorWithPollingProbe(ctx, hasMessages, revalidate)
 				} else {
-					_, watchErr = monitorWithFsnotifyProbe(ctx, deliveryRoot.DisplayPath(inboxNew), hasMessages, revalidate)
+					_, watchErr = monitorWithFsnotifyProbe(ctx, deliveryRoot.DisplayPath(inboxNew), hasMessages, revalidate, 0, subscribeMonitor)
 				}
 				errCh <- watchErr
 			}()
@@ -333,4 +336,69 @@ func TestMonitorWaitRejectsReplacementRootWhileIdle(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMonitorRecoveryBoundsIdleScans(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		var attempts []time.Duration
+		start := time.Now()
+		scans := 0
+		_, err := monitorWithFsnotifyProbe(ctx, "inbox", func() (bool, error) { scans++; return false, nil }, func() error { return nil }, 2*time.Second, func(string) (monitorSubscription, error) {
+			attempts = append(attempts, time.Since(start))
+			return monitorSubscription{}, os.ErrInvalid
+		})
+		want := []time.Duration{0, 500 * time.Millisecond, 1500 * time.Millisecond, 3500 * time.Millisecond, 5500 * time.Millisecond, 7500 * time.Millisecond}
+		if !errors.Is(err, context.DeadlineExceeded) || scans != len(want) || len(attempts) != len(want) || time.Since(start) != 8*time.Second {
+			t.Fatalf("attempts %v scans %d err %v", attempts, scans, err)
+		}
+		for i, d := range want {
+			if attempts[i] != d {
+				t.Fatalf("attempts %v want %v", attempts, want)
+			}
+		}
+	})
+}
+
+func TestMonitorRecoveryRestoresNotifications(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		opened, closed, scans := 0, 0, 0
+		subscribe := func(string) (monitorSubscription, error) {
+			if opened != closed {
+				t.Fatal("previous watcher still open")
+			}
+			opened++
+			events := make(chan fsnotify.Event, 1)
+			failures := make(chan error, 1)
+			if opened == 1 {
+				failures <- fsnotify.ErrEventOverflow
+			} else {
+				events <- fsnotify.Event{Name: "inbox/item", Op: fsnotify.Create}
+			}
+			return monitorSubscription{events, failures, func() error { closed++; return nil }}, nil
+		}
+		event, err := monitorWithFsnotifyProbe(ctx, "inbox", func() (bool, error) { scans++; return scans == 4, nil }, func() error { return nil }, time.Second, subscribe)
+		if err != nil || event != "new_message" || opened != 2 || closed != 2 {
+			t.Fatalf("event %q opened %d closed %d err %v", event, opened, closed, err)
+		}
+	})
+}
+
+func TestMonitorRecoveryStopsOnContextChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		attempts := 0
+		_, err := monitorWithFsnotifyProbe(t.Context(), "inbox", func() (bool, error) { return false, nil }, func() error {
+			if time.Since(start) >= time.Second {
+				return os.ErrPermission
+			}
+			return nil
+		}, time.Minute, func(string) (monitorSubscription, error) { attempts++; return monitorSubscription{}, os.ErrPermission })
+		if !errors.Is(err, os.ErrPermission) || attempts != 2 || time.Since(start) != time.Second {
+			t.Fatalf("attempts %d elapsed %s err %v", attempts, time.Since(start), err)
+		}
+	})
 }
