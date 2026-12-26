@@ -3,6 +3,7 @@ package launch
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -10,6 +11,10 @@ import (
 )
 
 const ExecutionOutcomeDeadline = 30 * time.Second
+
+// secondLookDelay is how long after its first sight launch looks once more at a
+// started program.
+const secondLookDelay = time.Second
 
 var executionOutcomePollInterval = 100 * time.Millisecond
 
@@ -20,6 +25,11 @@ type ExecutionSeat struct {
 	settled, reread                 bool
 	// ended says how the program in the pane ended, once the backend proves it.
 	ended string
+	// program is the process that was seen to run the provider. A set
+	// secondLookAt means that launch must look at it once more.
+	program      HolderIdentity
+	secondLookAt time.Time
+	endedEarly   bool
 }
 
 // ExecutionReport records the exact create/join set for post-lease reporting.
@@ -33,7 +43,22 @@ type ExecutionReport struct {
 // children. Reconcile has released its lease before this runs; reporting never
 // changes a ticket, binding, journal, or pane. Recovered tmux panes already
 // wait for acknowledgement in their recovery path and omit ExecutionReport.
+//
+// When the backend can observe an ended program, each started program gets a
+// second look secondLookDelay after its first sight. The delays of the seats
+// overlap, so they add at most one secondLookDelay to a launch.
 func ReportExecutionOutcomes(ctx context.Context, root *fsq.DeliveryRoot, result *ReconcileResult, deadline time.Duration) {
+	awaitExecutionOutcomes(ctx, root, result, deadline, true)
+}
+
+// ReportExecutionStarts is ReportExecutionOutcomes without the second look. It
+// is for a caller that reports many sessions one after the other, where the
+// delays would add up.
+func ReportExecutionStarts(ctx context.Context, root *fsq.DeliveryRoot, result *ReconcileResult, deadline time.Duration) {
+	awaitExecutionOutcomes(ctx, root, result, deadline, false)
+}
+
+func awaitExecutionOutcomes(ctx context.Context, root *fsq.DeliveryRoot, result *ReconcileResult, deadline time.Duration, secondLook bool) {
 	if result == nil || result.Outcome != OutcomeCreated || result.ExecutionReport == nil || root == nil {
 		return
 	}
@@ -44,8 +69,10 @@ func ReportExecutionOutcomes(ctx context.Context, root *fsq.DeliveryRoot, result
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	secondLook = secondLook && result.ExecutionReport.endedPrograms != nil
 	deadlineAt := time.Now().Add(deadline)
 	for {
+		lookAgain(seats, time.Now())
 		allDone := true
 		for i := range seats {
 			seat := &seats[i]
@@ -56,6 +83,9 @@ func ReportExecutionOutcomes(ctx context.Context, root *fsq.DeliveryRoot, result
 			if done && !seat.settled && !seat.reread {
 				seat.reread = true
 				done = readExecutionOutcome(root, result, seat)
+			}
+			if secondLook && seat.program.PID != 0 && seat.settled {
+				seat.secondLookAt = time.Now().Add(secondLookDelay)
 			}
 			allDone = allDone && (done || seat.ended != "")
 		}
@@ -79,7 +109,48 @@ func ReportExecutionOutcomes(ctx context.Context, root *fsq.DeliveryRoot, result
 		case <-timer.C:
 		}
 	}
+	finishSecondLooks(ctx, result, seats)
 	markUnconfirmedExecutions(result, seats)
+}
+
+// lookAgain takes the second look at each program whose time has come. Only
+// proof that the process ended withdraws its start: a process that cannot be
+// inspected any more stays started.
+func lookAgain(seats []ExecutionSeat, now time.Time) {
+	for i := range seats {
+		seat := &seats[i]
+		if seat.secondLookAt.IsZero() || now.Before(seat.secondLookAt) {
+			continue
+		}
+		seat.secondLookAt = time.Time{}
+		if state, _ := InspectHolder(seat.program); state == LeaseStale {
+			seat.settled, seat.endedEarly = false, true
+		}
+	}
+}
+
+// finishSecondLooks waits for each open second look at its own time, which can
+// come after the deadline of the launch. A canceled launch looks at once.
+func finishSecondLooks(ctx context.Context, result *ReconcileResult, seats []ExecutionSeat) {
+	for {
+		var next time.Time
+		for _, seat := range seats {
+			if !seat.secondLookAt.IsZero() && (next.IsZero() || seat.secondLookAt.Before(next)) {
+				next = seat.secondLookAt
+			}
+		}
+		if next.IsZero() {
+			break
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Until(next)):
+		}
+		lookAgain(seats, next)
+	}
+	if slices.ContainsFunc(seats, func(seat ExecutionSeat) bool { return seat.endedEarly && seat.ended == "" }) {
+		observeEndedPrograms(ctx, result.ExecutionReport, *result, time.Now().Add(backendCommandTimeout))
+	}
 }
 
 // observeEndedPrograms asks once per poll, for all open seats together. An
@@ -143,6 +214,7 @@ func readExecutionOutcome(root *fsq.DeliveryRoot, result *ReconcileResult, seat 
 		case ticket.State == ExecutionAcknowledged:
 			seat.settled = providerExecConfirmed(ticket)
 			if seat.settled {
+				seat.program = *ticket.ExecutionProcess
 				return true
 			}
 			// A terminal process mismatch or an old ticket cannot become proof by
@@ -151,12 +223,14 @@ func readExecutionOutcome(root *fsq.DeliveryRoot, result *ReconcileResult, seat 
 		case ticket.State == ExecutionSpawnAttempted && ticket.Mode == AdapterModeMint:
 			seat.settled = providerExecConfirmed(ticket)
 			if seat.settled {
+				seat.program = *ticket.ExecutionProcess
 				return true
 			}
 			return executionProofCannotSettle(ticket)
 		case ticket.State == ExecutionSpawnAttempted && ticket.Mode == AdapterModeCapture && !ticket.PreSpawnAcquire:
 			seat.settled = captureProviderExecConfirmed(ticket)
 			if seat.settled {
+				seat.program = *ticket.ProviderProcess
 				return true
 			}
 			return captureExecutionProofCannotSettle(ticket)
@@ -284,6 +358,10 @@ func markUnconfirmedExecutions(result *ReconcileResult, seats []ExecutionSeat) {
 			}
 			agent.Code, agent.Reason, agent.ConversationDisposition = 6, "execution_unconfirmed", DispositionDegraded
 			agent.DebugDetail = fmt.Sprintf("pane %s has not confirmed provider execution; inspect that pane", seat.Resource)
+			if seat.endedEarly {
+				agent.DebugDetail = fmt.Sprintf("the program in pane %s ended right after its start; inspect that pane", strings.TrimPrefix(seat.Resource, "tmux:v1:pane:"))
+				ended = true
+			}
 			if seat.ended != "" {
 				agent.DebugDetail = seat.ended
 				ended = true
