@@ -460,7 +460,6 @@ func TestSessionRemoveSeatStates(t *testing.T) {
 		start func(*testing.T, sessionRemoveTestFixture)
 	}{
 		{name: "pi seat whose wake ended", start: func(t *testing.T, f sessionRemoveTestFixture) {
-			f.publishSeatIdentity(t, "alpha", "pi")
 			if err := presence.Touch(f.root, "alpha"); err != nil {
 				t.Fatal(err)
 			}
