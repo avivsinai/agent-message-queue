@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -71,22 +72,25 @@ func (p *planReport) inspectQueue(m zapgate.Marker) error {
 	if p.RemoteStays, err = inspectRemoteState(base, manifest.Roots); err != nil {
 		return err
 	}
-	if len(manifest.Roots) != 1+len(p.Scope.Sessions) {
-		return fmt.Errorf("MEMBERSHIP: declared child sessions differ from the slot")
+	present := make(map[string]bool)
+	for _, r := range manifest.Roots {
+		session, child := strings.CutPrefix(r.Key, "session/")
+		present[session] = child
+		if child && !slices.Contains(p.Scope.Sessions, session) {
+			return &membershipError{kind: "session", name: session}
+		}
+	}
+	for _, session := range p.Scope.Sessions {
+		if !present[session] {
+			return &membershipError{kind: "session", name: session, gone: true}
+		}
 	}
 	seen := make(map[string]bool)
 	for _, r := range manifest.Roots {
-		if r.Key != "base" && !slices.Contains(p.Scope.Sessions, strings.TrimPrefix(r.Key, "session/")) {
-			return fmt.Errorf("MEMBERSHIP: undeclared root %q", r.Key)
-		}
 		for _, handle := range r.Mailboxes {
 			seen[handle] = true
 			if !slices.Contains(p.Scope.Seats, handle) {
-				waiver := handle
-				if r.Key != "base" {
-					waiver = r.Key + ":" + handle
-				}
-				return fmt.Errorf("%w; if no agent uses this mailbox, also give plan and push --no-handoff %s", undeclaredSeat("mailbox", handle), waiver)
+				return &membershipError{kind: "mailbox", name: handle, root: r.Key}
 			}
 		}
 	}
@@ -112,22 +116,51 @@ func (p *planReport) inspectQueue(m zapgate.Marker) error {
 		for _, handle := range cfg.Agents {
 			seen[handle] = true
 			if !slices.Contains(p.Scope.Seats, handle) {
-				return undeclaredSeat("roster seat", handle)
+				return &membershipError{kind: "roster seat", name: handle}
 			}
 		}
 	}
 	for _, handle := range p.Scope.Seats {
 		if !seen[handle] {
-			return fmt.Errorf("MEMBERSHIP: declared seat %q is not in the queue: remove %q from \"seats\" in .amq/zap.json and commit the file", handle, handle)
+			return &membershipError{kind: "seat", name: handle, gone: true}
 		}
 	}
 	return nil
 }
 
-// undeclaredSeat asks for the declaration also when the seat is unused:
-// amq cleanup removes a mailbox and leaves its handle in the roster.
-func undeclaredSeat(kind, handle string) error {
-	return fmt.Errorf("MEMBERSHIP: undeclared %s %q: add %q to \"seats\" in .amq/zap.json and commit the file, also when the seat is not used", kind, handle, handle)
+// membershipError is one difference between the queue and the committed scope.
+// Its text names only the entry to change, which is the same for each command.
+// The command that ran adds what it does with a mailbox that no agent uses.
+type membershipError struct {
+	kind, name string // A mailbox, a roster seat, a declared seat or a session.
+	root       string // The queue of a mailbox: base or session/NAME.
+	gone       bool   // Declared, but not in the queue.
+}
+
+func (e *membershipError) Error() string {
+	list, unit := "seats", "seat"
+	if e.kind == "session" {
+		list, unit = "sessions", "session"
+	}
+	if e.gone {
+		return fmt.Sprintf("MEMBERSHIP: declared %s %q is not in the queue: remove %q from %q in .amq/zap.json and commit the file", unit, e.name, e.name, list)
+	}
+	// An unused seat too: amq cleanup removes a mailbox and leaves its handle in
+	// the roster.
+	return fmt.Sprintf("MEMBERSHIP: undeclared %s %q: add %q to %q in .amq/zap.json and commit the file, also when the %s is not used", e.kind, e.name, e.name, list, unit)
+}
+
+// nameWaiver adds the option of plan and push for a mailbox that no agent uses.
+func nameWaiver(err error) error {
+	var member *membershipError
+	if !errors.As(err, &member) || member.kind != "mailbox" {
+		return err
+	}
+	mailbox := member.name
+	if member.root != "base" {
+		mailbox = member.root + ":" + mailbox
+	}
+	return fmt.Errorf("%w; if no agent uses this mailbox, also give plan and push --no-handoff %s", err, mailbox)
 }
 
 func (repo planRepository) paths(ctx context.Context, dir, control string) ([]string, error) {

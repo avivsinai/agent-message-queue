@@ -58,10 +58,12 @@ child session name and the union of all roster handles and mailboxes in
 the base and child sessions. [Initialization](../../internal/cli/init.go)
 also creates the `user` mailbox. A [plain roster](../../internal/zapstate/manifest.go)
 has only `version`, `agents` and `created_utc`. A policy or extra field
-blocks the transfer. A `MEMBERSHIP` refusal names the seat to add to `seats`
-or to remove from it. Declare an unused seat too: `amq cleanup` removes a
-mailbox, but its handle stays in the roster. Keep the declared paths relative
-to the workspace.
+blocks the transfer. If plan, push or pull refuses a seat or a session with
+`MEMBERSHIP`, the text names the entry to add to `seats` or `sessions` in
+`.amq/zap.json`, or to remove from it. If it refuses the environment or the
+root, `env` or `root` in that file differs from the registered slot. Declare an
+unused seat too: `amq cleanup` removes a mailbox, but its handle stays in the
+roster. Keep the declared paths relative to the workspace.
 
 On B, set `repo_url` and `branch` to the Git origin and branch containing
 the scope. Use a new full clone. Create an empty queue directory
@@ -419,7 +421,9 @@ amq-zap plan demo --to hostb
 [Plan](plan.go) probes the pinned peer without creating a transaction,
 exporting data or pausing the queue. For an explicit exception, repeat
 `--no-handoff SEAT` for base mailboxes or `--no-handoff session/NAME:SEAT`
-for child mailboxes on both plan and push. Pull accepts no waivers.
+for child mailboxes on both plan and push. Pull accepts no waivers: for a
+mailbox that no agent uses, send the handoff with the command that the refused
+pull prints.
 
 To inspect the facts needed for one worker without selecting a family for
 transfer, use a seat preview:

@@ -81,7 +81,7 @@ func planTransfer(ctx context.Context, env, peer string, waivers map[zapstate.Ha
 	}
 	if push == nil {
 		if err := p.inspectLocal(ctx, slot, m, waivers); err != nil {
-			return p, err
+			return p, nameWaiver(err)
 		}
 	}
 	probe := zaptx.Probe{Proto: 1, Env: env, SrcSlot: slot.Incarnation, TrackerRemote: p.Scope.Tracker.Remote}
@@ -115,7 +115,7 @@ func planTransfer(ctx context.Context, env, peer string, waivers map[zapstate.Ha
 			return p, err
 		}
 		if err := p.inspectLocal(ctx, slot, m, waivers); err != nil {
-			return p, err
+			return p, nameWaiver(err)
 		}
 	}
 	return p, nil
