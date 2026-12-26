@@ -2071,7 +2071,9 @@ func TestSessionRemoveReportsUserUnread(t *testing.T) {
 	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
 	runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "user", "--kind", "question", "--body", "unread", "--json")
 	out, err := callSessionRemove("--root", fixture.base, "--dry-run", "demo")
-	if err != nil || !strings.Contains(out, "user unread 1") {
+	// Review finding: PR #2944 review: a dry run said that it withdrew the
+	// requests, but it withdraws nothing.
+	if err != nil || !strings.Contains(out, "user unread 1") || !strings.Contains(out, "; would withdraw 1 requests in 1 groups;") {
 		t.Fatalf("text user unread = %v (%s)", err, out)
 	}
 	out, err = callSessionRemove("--root", fixture.base, "--json", "demo")

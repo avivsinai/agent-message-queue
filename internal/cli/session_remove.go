@@ -155,16 +155,16 @@ func runSessionRemove(args []string) error {
 			neverStarted++
 		}
 	}
-	verb := "Removed"
+	verb, withdrew := "Removed", "withdrew"
 	if result.DryRun {
-		verb = "Would remove"
+		verb, withdrew = "Would remove", "would withdraw"
 	}
 	requestCount := 0
 	for _, withdrawal := range result.Withdrawals {
 		requestCount += withdrawal.Count
 	}
-	return writeStdout("%s session %q: %d exited, %d never started, %d owner-confirmed, %d need confirmation [%s]; withdrew %d requests in %d groups; user unread %d; dead letters %d; armed follow-ups %d; archive %s; team record %s.\n",
-		verb, name, exited, neverStarted, confirmed, len(need), strings.Join(need, ","), requestCount, len(result.Withdrawals), result.UserUnread, result.DeadLetters, result.ArmedFollowUps, result.ArchivePath, result.TeamRecord)
+	return writeStdout("%s session %q: %d exited, %d never started, %d owner-confirmed, %d need confirmation [%s]; %s %d requests in %d groups; user unread %d; dead letters %d; armed follow-ups %d; archive %s; team record %s.\n",
+		verb, name, exited, neverStarted, confirmed, len(need), strings.Join(need, ","), withdrew, requestCount, len(result.Withdrawals), result.UserUnread, result.DeadLetters, result.ArmedFollowUps, result.ArchivePath, result.TeamRecord)
 }
 
 func runSessionRemoveOperation(result *sessionRemoveResult, common *commonFlags, name, confirmExited string) error {
