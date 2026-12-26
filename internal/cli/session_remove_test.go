@@ -1387,52 +1387,59 @@ func TestSessionRemoveChecksSiblingRequests(t *testing.T) {
 	}
 }
 
-func TestSessionRemoveCrossProjectQuestionClosesWithItsAnswer(t *testing.T) {
-	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
-	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
-	peerBase := filepath.Join(t.TempDir(), "peer", ".agent-mail")
-	peerRoot := filepath.Join(peerBase, "demo")
-	if err := fsq.EnsureAgentDirs(peerRoot, "bob"); err != nil {
-		t.Fatal(err)
-	}
-	for _, config := range []struct {
-		dir     string
-		project string
-		peer    string
-		base    string
-	}{{filepath.Dir(fixture.base), "source", "peer", peerBase}, {filepath.Dir(peerBase), "peer", "source", fixture.base}} {
-		data, err := json.Marshal(map[string]any{"root": ".agent-mail", "project": config.project, "peers": map[string]string{config.peer: config.base}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(config.dir, ".amqrc"), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	resetAmqrcCache()
-	t.Cleanup(resetAmqrcCache)
-	// Review finding: a question to another project refused the removal for
-	// ever and named a reply that cannot help. Its receiver is outside the
-	// roots that removal scans, so only the answer in this session closes it.
-	question := runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "bob", "--project", "peer", "--kind", "question", "--body", "wait", "--json")
-	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
-	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "cross_session_request") ||
-		!strings.Contains(err.Error(), "AMQ cannot read there whether it is closed") || strings.Contains(err.Error(), "amq reply") {
-		t.Fatalf("cross-project request refusal = %v (%s)", err, out)
-	}
-	assertSessionRemoveRefusalUnchanged(t, fixture)
-	if _, err := captureEnvStdout(t, func() error {
-		return runReply([]string{"--root", peerRoot, "--me", "bob", "--id", question["id"].(string), "--kind", "answer", "--body", "done", "--json"})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := captureEnvStdout(t, func() error {
-		return runDrain([]string{"--root", fixture.root, "--me", "alpha", "--json"})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := callSessionRemove("--root", fixture.base, "--json", "demo"); err != nil {
-		t.Fatalf("removal after the cross-project answer: %v (%s)", err, out)
+func TestSessionRemoveCrossProjectQuestionClosesInTheAskingSession(t *testing.T) {
+	for _, closer := range []string{"answer", "withdrawal"} {
+		t.Run(closer, func(t *testing.T) {
+			fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+			fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+			peerBase := filepath.Join(t.TempDir(), "peer", ".agent-mail")
+			peerRoot := filepath.Join(peerBase, "demo")
+			if err := fsq.EnsureAgentDirs(peerRoot, "bob"); err != nil {
+				t.Fatal(err)
+			}
+			for _, config := range []struct{ dir, project, peer, base string }{
+				{filepath.Dir(fixture.base), "source", "peer", peerBase},
+				{filepath.Dir(peerBase), "peer", "source", fixture.base},
+			} {
+				data, err := json.Marshal(map[string]any{"root": ".agent-mail", "project": config.project, "peers": map[string]string{config.peer: config.base}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(config.dir, ".amqrc"), data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			resetAmqrcCache()
+			t.Cleanup(resetAmqrcCache)
+			// Review finding: a question to another project refused the removal
+			// for ever and named a reply that cannot help. Its receiver is
+			// outside the roots that removal scans, so only the answer or the
+			// withdrawal in this session closes it.
+			id := runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "bob", "--project", "peer", "--kind", "question", "--body", "wait", "--json")["id"].(string)
+			out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
+			if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "cross_session_request") ||
+				!strings.Contains(err.Error(), "AMQ cannot read there whether it is closed") || strings.Contains(err.Error(), "amq reply") {
+				t.Fatalf("cross-project request refusal = %v (%s)", err, out)
+			}
+			assertSessionRemoveRefusalUnchanged(t, fixture)
+			if closer == "withdrawal" {
+				runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "bob", "--project", "peer", "--refs", id, "--kind", "status", "--notify", "passive", "--labels", "withdrawn", "--body", "not needed", "--json")
+			} else {
+				if _, err := captureEnvStdout(t, func() error {
+					return runReply([]string{"--root", peerRoot, "--me", "bob", "--id", id, "--kind", "answer", "--body", "done", "--json"})
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := captureEnvStdout(t, func() error {
+					return runDrain([]string{"--root", fixture.root, "--me", "alpha", "--json"})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if out, err := callSessionRemove("--root", fixture.base, "--json", "demo"); err != nil {
+				t.Fatalf("removal after the %s: %v (%s)", closer, err, out)
+			}
+		})
 	}
 }
 
