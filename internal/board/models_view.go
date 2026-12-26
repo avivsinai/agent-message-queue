@@ -22,6 +22,8 @@ type ModelsReport struct {
 	QualityChange *QualityChangeEvaluation `json:"quality_change,omitempty"`
 	Unattributed  *ModelUnattributed       `json:"unattributed,omitempty"`
 	Notes         []string                 `json:"notes,omitempty"`
+	// UnclearOrder stays outside the report JSON; Notes describe it there.
+	UnclearOrder ModelUnclearOrder `json:"-"`
 }
 
 // ModelUnattributed counts parsed delivered tasks without usable worker
@@ -30,6 +32,21 @@ type ModelsReport struct {
 type ModelUnattributed struct {
 	DeliveredTasks int            `json:"delivered_tasks"`
 	Reasons        map[string]int `json:"reasons"`
+}
+
+// ModelUnclearOrder counts tasks that are in no model row because the order of
+// their events is unclear. Only a task with a recorded delivery counts, and the
+// first one must be in the report window.
+type ModelUnclearOrder struct {
+	DeliveredTasks int
+	models         map[string]bool
+}
+
+// Hides reports whether a counted task can belong to model: a failed first
+// review of that task is then missing in the rates of the model. A counted task
+// without a known model can belong to each model.
+func (u ModelUnclearOrder) Hides(model string) bool {
+	return u.models[""] || u.models[NormalizeModelID(model)]
 }
 
 type ModelsWindow struct {
