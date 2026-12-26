@@ -494,17 +494,20 @@ func planSessionRemoveSeats(root, base, name string) ([]sessionRemoveSeat, error
 			}
 		}
 		wake := inspectWakeLock(root, handle)
+		wakeLive := wake.Exists && wake.Status == wakeLockValid && !wakeLockStaleFromProcessExamination(wake)
 		if wake.Exists {
-			evidence.used = true
-			target.WakeState = "stale"
+			evidence.used, target.WakeState = true, "stale"
+		}
+		if wakeLive {
+			target.WakeState = "live"
 		}
 		wakeHolder, hasWakeHolder, wakeErr := sessionRemoveWakeHolder(wake)
 		if wakeErr != nil {
 			evidence.unverified, evidence.badEvidence = true, "wake_unverified"
 		} else if hasWakeHolder {
 			evidence.process(wakeHolder, "wake_process", true)
-		} else if wake.Exists && wake.Status == wakeLockValid && !wakeLockStaleFromProcessExamination(wake) {
-			evidence.live, evidence.liveEvidence, target.WakeState = true, "wake", "live"
+		} else if wakeLive {
+			evidence.live, evidence.liveEvidence = true, "wake"
 		}
 		bridge := inspectWakePiBridgeLiveness(root, handle, time.Now())
 		switch bridge.State {

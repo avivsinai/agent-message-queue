@@ -392,6 +392,32 @@ func TestSessionRemoveSeatStates(t *testing.T) {
 			t.Fatalf("live seat = %+v, blocked %q, err %v", result.Seats, result.BlockedSeat, err)
 		}
 	})
+	t.Run("live wake with a process owner", func(t *testing.T) {
+		// Review finding: a running wake whose lock names a process owner
+		// reported wake_state stale.
+		fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+		holder, exit := startCloseStopSeat(t)
+		defer exit()
+		sessionID, err := getWakeProcessSID(holder.PID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner := wakeOwner{PID: holder.PID, ProcessStart: holder.ProcessStart, BootID: holder.BootID, SessionID: sessionID}
+		const wakePID = 61616
+		writeOwnerBoundWakeForTest(t, fixture.root, "alpha", "0123456789abcdef0123456789abcdef", owner, wakePID)
+		stubInspectWakeProcess(t, func(pid int) wakeProcessInfo {
+			if pid != wakePID {
+				return wakeProcessInfo{PID: pid}
+			}
+			return wakeProcessInfo{PID: pid, Running: true, StartToken: "1700000000.000000002", BootID: owner.BootID,
+				Executable: "/opt/homebrew/bin/amq", Args: []string{"/opt/homebrew/bin/amq", "wake", "--root", fixture.root, "--me", "alpha"}}
+		})
+		out, err := callSessionRemove("demo", "--root", fixture.base, "--dry-run", "--json")
+		result := decodeSessionRemoveResult(t, out)
+		if GetExitCode(err) != ExitActionRequired || len(result.Seats) != 1 || result.Seats[0].State != "live" || result.Seats[0].WakeState != "live" {
+			t.Fatalf("live wake seat = %+v, err %v", result.Seats, err)
+		}
+	})
 	// Review finding: a seat that ran Pi, Grok or another command without an
 	// exec record, or that runs another harness after an older Claude record,
 	// read never_started or exited and was archived while it ran.
