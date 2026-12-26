@@ -1446,6 +1446,24 @@ func TestSessionRemoveChecksSiblingRequests(t *testing.T) {
 	}
 }
 
+func TestSessionRemoveIgnoresOpenRequestOfAnotherSession(t *testing.T) {
+	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+	other, err := provisionCoopSession(fixture.base, "other", []string{"bob", "carol"}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	configureSendTestRoot(t, other, "bob", "carol")
+	// Review finding: PR #2944 review point 5: the scan after the archive
+	// counted the open request of another session as late activity, so a
+	// good removal ended with exit 6 late_delivery.
+	runSendJSONForTest(t, "--root", other, "--me", "bob", "--to", "carol", "--kind", "todo", "--body", "their work", "--json")
+	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
+	if err != nil || decodeSessionRemoveResult(t, out).Outcome != "removed" {
+		t.Fatalf("removal beside another session's open request = %v (%s)", err, out)
+	}
+}
+
 func TestSessionRemoveCrossProjectQuestionClosesInTheAskingSession(t *testing.T) {
 	for _, closer := range []string{"answer", "withdrawal", "answer to a nudge"} {
 		t.Run(closer, func(t *testing.T) {

@@ -644,8 +644,9 @@ func scanSessionRemoveArchive(root, name string, before []sessionRemoveMail, req
 			lateOpen++
 		}
 	}
+	local := func(p thread.Participant) bool { return p.Project == "" && p.Session == name }
 	for _, obligation := range reduced.Obligations {
-		if obligation.Open() {
+		if obligation.Open() && (local(obligation.Requester) || local(obligation.Owner)) {
 			lateOpen++
 		}
 	}
