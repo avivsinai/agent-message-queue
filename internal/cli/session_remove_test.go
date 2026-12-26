@@ -88,6 +88,11 @@ func (f sessionRemoveTestFixture) publishExitedSeat(t *testing.T, handle, provid
 
 func (f sessionRemoveTestFixture) publishSeatIdentity(t *testing.T, handle, provider string) {
 	t.Helper()
+	f.publishSeatIdentityAt(t, handle, provider, time.Now())
+}
+
+func (f sessionRemoveTestFixture) publishSeatIdentityAt(t *testing.T, handle, provider string, observed time.Time) {
+	t.Helper()
 	identity, err := fsq.SnapshotDeliveryRoot(f.root)
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +102,7 @@ func (f sessionRemoveTestFixture) publishSeatIdentity(t *testing.T, handle, prov
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
-	if err := agentidentity.Publish(root, agentidentity.New(handle, provider, "", time.Now())); err != nil {
+	if err := agentidentity.Publish(root, agentidentity.New(handle, provider, "", observed)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -371,6 +376,18 @@ func TestSessionRemoveSeatStates(t *testing.T) {
 			t.Fatalf("exited seat = %+v", result.Seats)
 		}
 	})
+	t.Run("exited after the normal launch order", func(t *testing.T) {
+		// coop exec writes identity.json just before the exec record. A coarse
+		// file clock can date the record up to 1 s before that identity.
+		fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+		fixture.publishSeatIdentityAt(t, "alpha", launch.ClaudeProvider, time.Now().Add(500*time.Millisecond))
+		fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+		out, err := callSessionRemove("demo", "--root", fixture.base, "--dry-run", "--json")
+		result := decodeSessionRemoveResult(t, out)
+		if err != nil || len(result.Seats) != 1 || result.Seats[0].State != "exited" {
+			t.Fatalf("exited seat after a normal launch = %+v, err %v", result.Seats, err)
+		}
+	})
 	t.Run("live", func(t *testing.T) {
 		fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
 		holder, exit := startCloseStopSeat(t)
@@ -440,8 +457,7 @@ func TestSessionRemoveSeatStates(t *testing.T) {
 		}},
 		{name: "claude started again after exited claude", start: func(t *testing.T, f sessionRemoveTestFixture) {
 			f.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
-			time.Sleep(10 * time.Millisecond)
-			f.publishSeatIdentity(t, "alpha", launch.ClaudeProvider)
+			f.publishSeatIdentityAt(t, "alpha", launch.ClaudeProvider, time.Now().Add(2*time.Second))
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
