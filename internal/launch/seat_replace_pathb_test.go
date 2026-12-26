@@ -382,6 +382,16 @@ func TestReplaceSeatPathBVanishedTmuxPaneAndRotatesRevision(t *testing.T) {
 	if coderRes, count := findBoundResource(updatedBinding, "coder"); count != 1 || coderRes.OpaqueID != "tmux:v1:pane:%31" {
 		t.Fatalf("coder bound resource = %+v (count=%d), want tmux:v1:pane:%%31", coderRes, count)
 	}
+	// The replaced ticket nonce is neither the layout nor the new revision;
+	// only the recorded layout ties the seat to its binding.
+	replaced, err := LoadExecutionTicket(f.req.Root, "coder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if layout, resource := replaced.SeatLayout(); layout != updatedBinding.LaunchNonce || resource != "tmux:v1:pane:%31" ||
+		replaced.LaunchNonce == updatedBinding.LaunchNonce || replaced.LaunchNonce == updatedBinding.Revision {
+		t.Fatalf("replaced ticket nonce %s layout %s resource %s, binding %+v", replaced.LaunchNonce, layout, resource, updatedBinding)
+	}
 
 	// Sibling "lead" conversation, ticket, and pane were never touched.
 	leadAfterConv, err := LoadConversation(f.req.Root, "lead")

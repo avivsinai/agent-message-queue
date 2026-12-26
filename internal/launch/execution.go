@@ -2230,6 +2230,39 @@ func (t ExecutionTicket) SeatProcessState() (LeaseState, string) {
 	return result, why
 }
 
+// SeatLayout returns the launch nonce of the layout that the seat runs in, to
+// compare with BindingRecord.LaunchNonce, and the terminal resource the seat
+// recorded, or "" when it recorded none. Launch recovery and seat replace give
+// the ticket its own nonce, so the ticket nonce counts only when the seat
+// recorded no layout.
+func (t ExecutionTicket) SeatLayout() (layout, resource string) {
+	layout = t.LaunchNonce
+	if t.TmuxPane != nil {
+		layout, resource = t.TmuxPane.LayoutNonce, tmuxPaneResource(t.TmuxPane.Pane)
+	} else if t.SeatLayoutNonce != "" {
+		layout, resource = t.SeatLayoutNonce, t.SeatResource
+	}
+	if t.GhosttySeat != nil {
+		layout = t.GhosttySeat.Layout
+		if t.GhosttySeat.Terminal != "" {
+			resource = ghosttyTerminalPrefix + t.GhosttySeat.Terminal
+		}
+	}
+	if t.RexSeat != nil {
+		layout = t.RexSeat.Layout
+		if t.RexSeat.Block != "" {
+			resource = rexBlockPrefix + t.RexSeat.Block
+		}
+	}
+	if t.CmuxSeat != nil {
+		layout = t.CmuxSeat.Layout
+		if t.CmuxSeat.Surface != "" {
+			resource = cmuxSurfacePrefix + t.CmuxSeat.Surface
+		}
+	}
+	return layout, resource
+}
+
 // SeatExecHolder is the process that execs the provider in this managed terminal.
 func (t ExecutionTicket) SeatExecHolder() *HolderIdentity {
 	if seat := t.seatExecution(); seat != nil {

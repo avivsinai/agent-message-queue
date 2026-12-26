@@ -469,7 +469,10 @@ func TestSyncWatchReturnsOnContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan int, 1)
-	go func() { done <- runSyncWithContext(ctx, []string{"--watch", "--no-self-upgrade"}) }()
+	out := filepath.Join(bin, "watch.prom")
+	go func() {
+		done <- runSyncWithContext(ctx, []string{"--watch", "--no-self-upgrade", "--metrics-out", out})
+	}()
 	published := false
 	deadline := time.NewTimer(30 * time.Second)
 	defer deadline.Stop()
@@ -480,14 +483,15 @@ func TestSyncWatchReturnsOnContextCancel(t *testing.T) {
 		case <-ticker.C:
 			state, err := f.store.ReadContext(t.Context())
 			if err == nil && (state.Generation != before.Generation || state.PublishedAt.After(before.PublishedAt)) {
-				published = true
+				data, readErr := os.ReadFile(out)
+				published = readErr == nil && bytes.Contains(data, []byte("amq_board_snapshot_stale")) && bytes.Contains(data, []byte(state.ProjectID))
 			}
 		case code := <-done:
 			t.Fatalf("watch exited before cancellation: %d", code)
 		case <-deadline.C:
 			cancel()
 			<-done
-			t.Fatal("watch did not publish within 30 seconds")
+			t.Fatal("watch did not publish snapshot and metrics within 30 seconds")
 		}
 	}
 	cancel()

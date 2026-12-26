@@ -283,7 +283,7 @@ func runServe(args []string, stdout, stderr io.Writer) serveRunResult {
 	ep.SetDialogsOpen(dialog.OpenRequestIDs)           // the run-start dialog baseline (R1)
 	ep.SetLinkDialogs(&linkDialogSource{links: links}) // link-published dialogs (R3–R5)
 	links.start(ctx, ep, mfSnap)
-	refresh := newRemoteRefreshController(stateDir, *sf.noSelfUpgrade)
+	refresh := newRemoteRefreshController(stateDir, replacementArgs(fs, c.root), *sf.noSelfUpgrade)
 	refresh.quiet = func() (bool, string) { return serveBusy(ep, links, machines, drainer) }
 	refresh.refreshStatus()
 	server.SetSelfUpgrade(refresh.ipcStatus)

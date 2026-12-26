@@ -122,14 +122,33 @@ func (group *retroReviewAggregate) add(cycle retroReviewCycle) {
 // verdicts stay with that cycle. Earlier deliveries supply exact candidates.
 func (s Snapshot) RetroReviewReport(since, until time.Time) (RetroReviewReport, error) {
 	history, err := s.ModelHistory(since, until)
-	report := RetroReviewReport{Window: history.Report.Window, Seats: []RetroReviewSeat{}}
 	if err != nil {
-		report.Seats = nil
-		return report, err
+		return RetroReviewReport{Window: history.Report.Window}, err
 	}
+	return history.reviewReport(since, until), nil
+}
+
+// PublishedMetricsHistory shares one event reduction across review verdicts and
+// quality. Unlike the interactive views it never consults live team records,
+// the delivery index or a separate usage history.
+func (s Snapshot) PublishedMetricsHistory(since, until time.Time, cfg Config) (RetroView, RetroReviewReport, ModelsReport, error) {
+	s = s.publicPictureView()
+	retro := s.retroRange(since, until, until, cfg)
+	h, err := s.modelHistoryEvents(since, until)
+	if err != nil {
+		return retro, RetroReviewReport{}, ModelsReport{}, err
+	}
+	h.Tasks, h.Findings, h.reviewCycles = s.projectAttributedEvents(h.events, h.Report.Window, h.Report.Window.Covered, s.publishedAttribution())
+	h.attachModelTaskCosts(s)
+	h.completeModelReport(h.events)
+	return retro, h.reviewReport(since, until), h.Report, s.EvidenceError()
+}
+
+func (history ModelHistory) reviewReport(since, until time.Time) RetroReviewReport {
+	report := RetroReviewReport{Window: history.Report.Window, Seats: []RetroReviewSeat{}}
 	if !history.Report.Window.Covered {
 		report.Seats = nil
-		return report, nil
+		return report
 	}
 	groups := map[usage.RosterKey]*retroReviewAggregate{}
 	for _, cycle := range history.reviewCycles {
@@ -191,7 +210,7 @@ func (s Snapshot) RetroReviewReport(since, until time.Time) (RetroReviewReport, 
 		group.row.Commits = len(group.commits)
 		report.Seats = append(report.Seats, group.row)
 	}
-	return report, nil
+	return report
 }
 
 // WriteRetroReviewText renders the opt-in report without changing default

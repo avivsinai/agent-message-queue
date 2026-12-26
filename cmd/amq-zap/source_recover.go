@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
@@ -31,6 +32,11 @@ func recoverSourceDial(ctx context.Context, root, tx string, dial sourceDial) (z
 		if err := zaptx.FinishSource(root, tx); err != nil {
 			return zaptx.View{}, err
 		}
+		if e.Unconfirmed {
+			if err := confirmSettledAbort(ctx, root, e, dial); err != nil {
+				return zaptx.View{}, err
+			}
+		}
 		return zaptx.Read(root, tx)
 	case "aborting":
 		if err := abortSourceDial(ctx, root, tx, dial); err != nil {
@@ -47,9 +53,41 @@ func recoverSourceDial(ctx context.Context, root, tx string, dial sourceDial) (z
 		return resumePreGrant(ctx, conn, root, e)
 	})
 	if err != nil {
-		return zaptx.View{}, fmt.Errorf("recover source %s: %w", tx, err)
+		return zaptx.View{}, fmt.Errorf("recover source %s: %w", tx, nameAbort(root, tx, err))
 	}
 	return zaptx.Read(root, tx)
+}
+
+// confirmSettledAbort ends a push on a computer that came back after the owner
+// settled the push here. The queue here is released and stays so.
+func confirmSettledAbort(ctx context.Context, root string, e zaptx.SourceEvidence, dial sourceDial) error {
+	tx := e.View.Tx
+	if slot, err := zapslot.Load(e.Begin.Env); err == nil && slot.Root == root && slot.PeerHostID != e.Begin.Peer {
+		return fmt.Errorf("UNSETTLED_STATE: the slot %s now names %s, but the transfer was to %s. To end it there, run amq-zap slot remove %s; then: amq-zap slot add %s --root %s --workspace %s --control %s --peer %s; then: %s",
+			slot.Env, slot.PeerHostID, e.Begin.Peer, slot.Env, slot.Env, hookfile.ShellQuote(root), hookfile.ShellQuote(slot.Workspace), hookfile.ShellQuote(slot.Control), e.Begin.Peer, settledCommand(root, tx))
+	}
+	if err := reconnectSource(ctx, root, e, dial, func(ctx context.Context, conn zaptx.Peer) error { return conn.Abort(ctx, tx) }); err != nil {
+		return fmt.Errorf("UNSETTLED_STATE: %s did not confirm the end of the transfer: %w\n%s", e.Begin.Peer, err, settledStep(root, e.Begin.Peer, tx))
+	}
+	return zaptx.ConfirmLocalAbort(root, tx)
+}
+
+// nameAbort adds the command that cancels a transfer which recover could not
+// finish. The fence refuses most commands that settle this queue, so the abort
+// comes before a step that names one.
+func nameAbort(root, tx string, cause error) error {
+	view, err := zaptx.Read(root, tx)
+	if err != nil || !view.CanAbort() {
+		return cause
+	}
+	abort := "run amq-zap abort --root " + hookfile.ShellQuote(root) + " " + tx
+	if blocked := (*unsettledStep)(nil); errors.As(cause, &blocked) {
+		return &unsettledStep{blocked.rel, "the queue stays closed until the transfer ends, so to settle this, first " + abort + "; then: " + blocked.step}
+	}
+	if strings.Contains(cause.Error(), "HANDOFF_MISSING: ") {
+		return fmt.Errorf("the queue stays closed until the transfer ends, so first %s; then: %w", abort, cause)
+	}
+	return fmt.Errorf("%w\nTo cancel the transfer, %s", cause, abort)
 }
 
 func resumeGrantedSource(ctx context.Context, conn zaptx.Peer, root string, e zaptx.SourceEvidence) error {
@@ -120,7 +158,7 @@ func abortSourceDial(ctx context.Context, root, tx string, dial sourceDial) erro
 		}
 		return err
 	}
-	if err := zaptx.Append(root, tx, zaptx.Record{Phase: "aborted", Reason: "peer confirmed"}); err != nil {
+	if err := zaptx.Append(root, tx, zaptx.Record{Phase: "aborted", Reason: zaptx.ReasonPeerConfirmed}); err != nil {
 		return err
 	}
 	return zaptx.FinishSource(root, tx)

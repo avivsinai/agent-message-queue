@@ -172,12 +172,23 @@ func TestBoardServiceInstallReportsDigestRouteResolutionAndConfigWarnings(t *tes
 	}
 	writeConfig("25:00")
 	code := 0
-	_, stderr := captureTestOutput(t, func() { code = runServiceInstall("sample", nil, "floor", nil, false) })
+	_, stderr := captureTestOutput(t, func() { code = runServiceInstall("sample", nil, "floor", nil, false, "") })
 	if code != 0 || !strings.Contains(stderr, `daily_digest "25:00" is not a host-local HH:MM time`) {
 		t.Fatalf("invalid config install exit = %d, stderr = %q", code, stderr)
 	}
 	writeConfig("06:30")
-	stdout, stderr := captureTestOutput(t, func() { code = runServiceInstall("sample", nil, "floor", nil, true) })
+	stdout, stderr := captureTestOutput(t, func() {
+		code = service([]string{"install", "--session", "sample", "--as", "floor", "--json", "--metrics-out", "board metrics.prom"})
+	})
+	watchUnit := boardServiceUnit(storeDigest(store.Dir))
+	watchPath, pathErr := watchUnit.Path()
+	if pathErr != nil {
+		t.Fatal(pathErr)
+	}
+	installed, installErr := watchUnit.Installed(watchPath)
+	if installErr != nil || !slices.Contains(installed.Args, "--metrics-out") || !slices.Contains(installed.Args, filepath.Join(project, "board metrics.prom")) {
+		t.Fatalf("watch args %q, err %v, stderr %s", installed.Args, installErr, stderr)
+	}
 	var result struct {
 		Installed   bool `json:"installed"`
 		DailyDigest struct {
@@ -187,7 +198,7 @@ func TestBoardServiceInstallReportsDigestRouteResolutionAndConfigWarnings(t *tes
 	if err := json.Unmarshal([]byte(stdout), &result); err != nil || code != 0 || !result.Installed || !strings.Contains(result.DailyDigest.Error, "published coordinator route is unavailable") {
 		t.Fatalf("unresolved JSON install = %+v, exit = %d, stdout = %s, stderr = %s, err = %v", result, code, stdout, stderr, err)
 	}
-	stdout, stderr = captureTestOutput(t, func() { code = runServiceInstall("sample", nil, "floor", nil, false) })
+	stdout, stderr = captureTestOutput(t, func() { code = runServiceInstall("sample", nil, "floor", nil, false, "") })
 	if code != 0 || !strings.Contains(stdout, "Daily digest route is unresolved: published coordinator route is unavailable:") {
 		t.Fatalf("unresolved text install exit = %d, stdout = %s, stderr = %s", code, stdout, stderr)
 	}
@@ -219,7 +230,7 @@ fi
 	if err := os.WriteFile(filepath.Join(project, managerName), []byte(managerScript), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	stdout, stderr = captureTestOutput(t, func() { code = runServiceInstall("sample", nil, "floor", nil, false) })
+	stdout, stderr = captureTestOutput(t, func() { code = runServiceInstall("sample", nil, "floor", nil, false, "") })
 	rawCalls, err := os.ReadFile(managerLog)
 	if code != 0 || err != nil || !strings.Contains(string(rawCalls), wantCall) {
 		t.Fatalf("production manager install exit = %d, calls = %s, stdout = %s, stderr = %s, err = %v", code, rawCalls, stdout, stderr, err)
@@ -549,7 +560,7 @@ func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
 	}
 	install := func(serve bool) {
 		t.Helper()
-		if code := runServiceInstall("sample", nil, "", &serve, false); code != 0 {
+		if code := runServiceInstall("sample", nil, "", &serve, false, ""); code != 0 {
 			t.Fatalf("install --serve=%v exited %d", serve, code)
 		}
 	}
@@ -607,7 +618,7 @@ func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
 					loaded, allowStop = true, true
 				}
 				serviceChoice := true
-				if code := runServiceInstall("sample", nil, "", &serviceChoice, false); code == 0 {
+				if code := runServiceInstall("sample", nil, "", &serviceChoice, false, ""); code == 0 {
 					t.Fatal("install accepted a directory at the page log path")
 				}
 				installed, err := serveUnit.Installed(servePath)
@@ -683,7 +694,7 @@ func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
 		}()
 		defer func() { <-unlocked }()
 		withServe := true
-		if code := runServiceInstall("sample", nil, "", &withServe, false); code != 0 {
+		if code := runServiceInstall("sample", nil, "", &withServe, false, ""); code != 0 {
 			t.Fatalf("install after delayed publication read exited %d", code)
 		}
 	})
@@ -696,7 +707,7 @@ func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
 	if err != nil || info.Mode().Perm() != wantLogMode {
 		t.Fatalf("serve.log mode = %v, want %v, error %v", info.Mode(), wantLogMode, err)
 	}
-	if code := runServiceInstall("sample", nil, "", nil, false); code != 0 {
+	if code := runServiceInstall("sample", nil, "", nil, false, ""); code != 0 {
 		t.Fatalf("plain reinstall exited %d", code)
 	}
 	assertServe(true)
@@ -705,7 +716,7 @@ func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	exe = movedExe
-	if code := runServiceInstall("sample", nil, "", nil, false); code != 0 {
+	if code := runServiceInstall("sample", nil, "", nil, false, ""); code != 0 {
 		t.Fatalf("plain reinstall after executable move exited %d", code)
 	}
 	assertServe(true)
@@ -731,7 +742,7 @@ func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
 	allowStop = true
 	install(false)
 	assertServe(false)
-	if code := runServiceInstall("sample", nil, "", nil, false); code != 0 {
+	if code := runServiceInstall("sample", nil, "", nil, false, ""); code != 0 {
 		t.Fatalf("plain reinstall without a page unit exited %d", code)
 	}
 	assertServe(false)

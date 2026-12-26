@@ -262,11 +262,11 @@ func TestCheckManagedSeatRuntimeDefaultTmuxTicket(t *testing.T) {
 	}
 
 	// SeatExited passes when wake is absent and no live exec identity exists.
-	if _, err := checkManagedSeatRuntime(ticket, launch.SeatExited); err != nil {
+	if _, err := checkManagedSeatRuntime(ticket, launch.SeatExited, ticket.SessionRoot); err != nil {
 		t.Fatalf("default tmux SeatExited without wake/exec = %v, want nil", err)
 	}
 	// SeatReplacement fails closed without a verified live exec identity.
-	if _, err := checkManagedSeatRuntime(ticket, launch.SeatReplacement); err == nil {
+	if _, err := checkManagedSeatRuntime(ticket, launch.SeatReplacement, ticket.SessionRoot); err == nil {
 		t.Fatal("default tmux SeatReplacement succeeded without exec identity")
 	}
 
@@ -287,7 +287,7 @@ func TestCheckManagedSeatRuntimeDefaultTmuxTicket(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Live exec identity blocks SeatExited even before wake starts.
-	if _, err := checkManagedSeatRuntime(ticket, launch.SeatExited); err == nil {
+	if _, err := checkManagedSeatRuntime(ticket, launch.SeatExited, ticket.SessionRoot); err == nil {
 		t.Fatal("default tmux SeatExited succeeded while exec identity is live")
 	}
 
@@ -310,7 +310,7 @@ func TestCheckManagedSeatRuntimeDefaultTmuxTicket(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if wake, err := checkManagedSeatRuntime(ticket, launch.SeatReplacement); err != nil || wake == "" {
+	if wake, err := checkManagedSeatRuntime(ticket, launch.SeatReplacement, ticket.SessionRoot); err != nil || wake == "" {
 		t.Fatalf("default tmux SeatReplacement with matching exec/wake/session = %q, %v", wake, err)
 	}
 
@@ -318,17 +318,17 @@ func TestCheckManagedSeatRuntimeDefaultTmuxTicket(t *testing.T) {
 	freshTicket := ticket
 	freshTicket.Mode = launch.AdapterModeCapture
 	freshTicket.ConversationID = ""
-	if wake, err := checkManagedSeatRuntime(freshTicket, launch.SeatReplacement); err != nil || wake == "" {
+	if wake, err := checkManagedSeatRuntime(freshTicket, launch.SeatReplacement, freshTicket.SessionRoot); err != nil || wake == "" {
 		t.Fatalf("default tmux fresh SeatReplacement with matching exec/wake = %q, %v", wake, err)
 	}
 
 	// Mismatched wake owner must be refused even on default tmux tickets.
 	lock.ResumeOwner.PID++
 	writeWakeLockForTest(t, root, lock.Agent, lock)
-	if _, err := checkManagedSeatRuntime(ticket, launch.SeatReplacement); err == nil {
+	if _, err := checkManagedSeatRuntime(ticket, launch.SeatReplacement, ticket.SessionRoot); err == nil {
 		t.Fatal("default tmux SeatReplacement accepted wake owned by a different exec")
 	}
-	if _, err := checkManagedSeatRuntime(freshTicket, launch.SeatReplacement); err == nil {
+	if _, err := checkManagedSeatRuntime(freshTicket, launch.SeatReplacement, freshTicket.SessionRoot); err == nil {
 		t.Fatal("default tmux fresh SeatReplacement accepted wake owned by a different exec")
 	}
 }
@@ -349,7 +349,7 @@ func TestExitedPiSeatRequiresBridgeBeforeRecovery(t *testing.T) {
 	t.Cleanup(func() { cliVersion = previous })
 	requireRefusal := func() {
 		t.Helper()
-		_, err := checkManagedSeatRuntime(ticket, launch.SeatExited)
+		_, err := checkManagedSeatRuntime(ticket, launch.SeatExited, ticket.SessionRoot)
 		if err == nil || !strings.Contains(err.Error(), "AMQ Pi bridge") ||
 			!strings.Contains(err.Error(), "pi install git:github.com/avivsinai/agent-message-queue@v0.270.0") {
 			t.Fatalf("exited Pi seat without a bridge report: %v", err)
@@ -365,7 +365,7 @@ func TestExitedPiSeatRequiresBridgeBeforeRecovery(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "bridge.liveness"), []byte(report), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := checkManagedSeatRuntime(ticket, launch.SeatExited); err != nil {
+	if _, err := checkManagedSeatRuntime(ticket, launch.SeatExited, ticket.SessionRoot); err != nil {
 		t.Fatalf("exited Pi seat with a shutdown report: %v", err)
 	}
 }
@@ -385,19 +385,19 @@ func TestCheckFreshSeatRuntimeRexCodex(t *testing.T) {
 		SessionRoot: root,
 		State:       launch.ExecutionAcknowledged,
 	}
-	if _, err := checkManagedSeatRuntime(exitedTicket, launch.SeatExited); err != nil {
+	if _, err := checkManagedSeatRuntime(exitedTicket, launch.SeatExited, exitedTicket.SessionRoot); err != nil {
 		t.Fatalf("checkManagedSeatRuntime exited Codex on Rex with no wake: %v", err)
 	}
-	if _, err := checkFreshSeatRuntime(exitedTicket, launch.SeatExited); err != nil {
+	if _, err := checkFreshSeatRuntime(exitedTicket, launch.SeatExited, exitedTicket.SessionRoot); err != nil {
 		t.Fatalf("checkFreshSeatRuntime exited Codex on Rex with no wake: %v", err)
 	}
 	// Saved-conversation resume (checkManagedSeatRuntime SeatReplacement) still refuses Codex.
-	if _, err := checkManagedSeatRuntime(exitedTicket, launch.SeatReplacement); err == nil {
+	if _, err := checkManagedSeatRuntime(exitedTicket, launch.SeatReplacement, exitedTicket.SessionRoot); err == nil {
 		t.Fatal("checkManagedSeatRuntime SeatReplacement unexpectedly allowed non-ResumeProven Codex on Rex")
 	}
 	// Fresh seat replacement with wake disabled and live holder passes checkFreshSeatRuntime
 	// without requiring ResumeProven, while still refusing missing holders.
-	if _, err := checkFreshSeatRuntime(exitedTicket, launch.SeatReplacement); err == nil {
+	if _, err := checkFreshSeatRuntime(exitedTicket, launch.SeatReplacement, exitedTicket.SessionRoot); err == nil {
 		t.Fatal("checkFreshSeatRuntime SeatReplacement unexpectedly allowed missing exec holder")
 	}
 	self, err := launch.HolderOf(os.Getpid())
@@ -409,10 +409,10 @@ func TestCheckFreshSeatRuntimeRexCodex(t *testing.T) {
 	liveCodex.RecoverExitedSeat = true
 	liveCodex.TmuxPane = &launch.TmuxSeatProcess{Exec: self}
 	liveCodex.Execution = &launch.PrepareExecutionOptions{WakeMode: "disabled"}
-	if wake, err := checkFreshSeatRuntime(liveCodex, launch.SeatReplacement); err != nil || wake != "disabled" {
+	if wake, err := checkFreshSeatRuntime(liveCodex, launch.SeatReplacement, liveCodex.SessionRoot); err != nil || wake != "disabled" {
 		t.Fatalf("checkFreshSeatRuntime live Codex wake-disabled = %q, %v", wake, err)
 	}
-	if _, err := checkManagedSeatRuntime(liveCodex, launch.SeatReplacement); err == nil {
+	if _, err := checkManagedSeatRuntime(liveCodex, launch.SeatReplacement, liveCodex.SessionRoot); err == nil {
 		t.Fatal("checkManagedSeatRuntime SeatReplacement unexpectedly allowed non-ResumeProven Codex")
 	}
 }

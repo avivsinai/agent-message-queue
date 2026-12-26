@@ -7,6 +7,7 @@
 package buzzwire
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -21,6 +22,7 @@ import (
 
 // Event kinds a machine agent publishes or reads.
 const (
+	KindProfile       nostr.Kind = 0
 	KindMessage       nostr.Kind = 9
 	KindAddMember     nostr.Kind = 9000
 	KindEditMetadata  nostr.Kind = 9002
@@ -33,8 +35,9 @@ const (
 )
 
 // Publishable reports whether kind is in the set a machine agent publishes
-// through its outbox: 9, 9000, 9002, 9007 and 40003. The only other kind it
-// sends is the typing pulse (Typing), which has no outbox record.
+// through its outbox: 9, 9000, 9002, 9007 and 40003. The only other kinds
+// it sends are the typing pulse (Typing) and its profile (Profile), which
+// have no outbox record.
 func Publishable(kind nostr.Kind) bool {
 	switch kind {
 	case KindMessage, KindAddMember, KindEditMetadata, KindCreateChannel, KindEdit:
@@ -118,6 +121,27 @@ func Typing(channel string, at time.Time) (nostr.Event, error) {
 		return nostr.Event{}, err
 	}
 	return event(KindTyping, nostr.Tags{{"h", channel}}, "", at), nil
+}
+
+// Profile returns the agent's kind 0 profile named name. grant is the
+// owner's NIP-OA tag for the agent key; Buzz Desktop names the owner of an
+// agent from it.
+func Profile(name string, grant nostr.Tag, at time.Time) (nostr.Event, error) {
+	content, err := json.Marshal(map[string]any{"name": name, "display_name": name, "bot": true})
+	if err != nil {
+		return nostr.Event{}, err
+	}
+	return event(KindProfile, nostr.Tags{grant}, string(content), at), nil
+}
+
+// Named reports whether the kind 0 event evt gives its author a name.
+func Named(evt nostr.Event) bool {
+	var profile struct {
+		Name        string `json:"name"`
+		DisplayName string `json:"display_name"`
+	}
+	return json.Unmarshal([]byte(evt.Content), &profile) == nil &&
+		strings.TrimSpace(profile.Name+profile.DisplayName) != ""
 }
 
 // Message returns the kind 9 message in channel. A non-empty replyTo adds

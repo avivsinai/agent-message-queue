@@ -8,8 +8,9 @@ the full `--json` output also read the saved usage history. Exact response rows 
 to settled-task seats and exclusive work windows. Unknown boundaries retain the
 relevant conversation. Ordinary Usage hour buckets are unchanged. Response-only
 cost reads do not build buckets, and their cache is keyed by its seat/window filter. Read paths never scan transcripts or
-create history state. The board never claims a process is running or has
-stopped; state words name evidence.
+create history state. The board never claims a process is running, and it
+claims a process has stopped only when doctor proves that the process of a
+managed seat has ended; state words name evidence.
 
 Throughout this guide, **fleet** means the agents working in one project,
 **seat** means one agent seat in that fleet, **role** is what a seat does
@@ -39,6 +40,61 @@ amq-board retro --gate owner-audit --json
 amq-board retro --owner-audit-batch --json
 amq-board query <reviewer-capacity|stale-settled> --root DIR [options]  # read-only JSON queries (schema amq/board-query/v1) for amq
 ```
+
+## Export metrics
+
+`amq-board metrics` reads one published snapshot. It performs no sync, calls
+no model and reads no live team declarations, raw messages or usage journals.
+Use the default Prometheus text format for a collector or select JSON for
+a script. The JSON schema is `amq/board-metrics/v1`.
+
+```sh
+amq-board metrics
+amq-board metrics --since 7d --format json
+amq-board metrics --format prom --out board.prom
+amq-board sync --metrics-out board.prom
+amq-board sync --watch --metrics-out board.prom
+amq-board service install --metrics-out board.prom
+```
+
+The last three examples are alternative ways to export Prometheus text after
+each successful sync, including quiet watch passes. The service resolves the
+output path at installation. Pick a dedicated file in an existing directory.
+The writer replaces it atomically with a private file (0600 on Unix). Run the
+collector with access to that file. Directories, symlinks at the destination
+and special files are refused. A one-shot export failure returns a nonzero
+status even if sync already published. A watcher logs the error and retries
+on the next successful pass.
+
+The window ends at the last completed pass for this generation. It defaults
+to 14 days and accepts positive durations such as `12h` or `7d`. All series
+are gauges. Even totals can decrease as requests leave the window.
+
+- `amq_board_snapshot_age_seconds` and `amq_board_snapshot_stale` describe
+  freshness **at export time**. Monitor file age separately to catch a stopped
+  writer. `amq_board_floor_problems` counts snapshot-only problems when fresh.
+  `amq_board_owner_waiting` and `amq_board_owner_oldest_wait_seconds` use
+  measured owner waits. The oldest wait is absent when nobody is waiting.
+- `amq_seat_requests`, `amq_seat_open_requests`, `amq_seat_rework_rounds_total`,
+  `amq_seat_rework_rounds_max`, `amq_seat_followups_total`,
+  `amq_seat_first_reply_median_seconds` and `amq_seat_done_median_seconds`
+  describe observed requests by responsible seat. `amq_seat_review_verdicts`
+  counts deduplicated review cycles by reviewer and verdict (`pass`, `fix`,
+  `takeover`).
+- `amq_model_delivered_tasks`, `amq_model_first_pass_ratio`,
+  `amq_model_mean_rework_rounds`, `amq_model_takeover_ratio` and
+  `amq_model_escape_ratio` use published roster declarations and available
+  model observations. Review and model series require covered history.
+  `amq_model_cost_per_accepted_usd` requires complete pricing. Current
+  snapshots omit the separate usage rows needed to calculate it.
+
+Missing measurements are omitted. The only labels are the generated project
+ID, optional AMQ session, seat, model, verdict and normalized window duration.
+Use public aliases for seats, sessions and models. Human request rows, paths,
+email addresses, UUIDs and identifiers outside the 64-character ASCII name
+policy are excluded. Message text and task identifiers never become labels.
+If seats, reviewing seats or models exceed 256 rows in one export, shorten
+`--since`. The exporter refuses oversized sets before replacing the file.
 
 ## Passkey setup
 
@@ -797,7 +853,9 @@ The state is the first that matches:
 - **Unknown** — the inbox was not counted, or wake-eligible mail waits with no
   observed activity.
 - **Off** — no wake is live and no fact of any kind (usage, mail, or the seat's
-  start) sits inside `liveness_window`, even when unread mail waits.
+  start) sits inside `liveness_window`, even when unread mail waits, or doctor
+  proves that the process of the managed seat has ended; this shows at once and
+  comes before limit, error and mail states.
 - **Not measured** — no usage record exists for the seat.
 - **Quiet** — the seat is measured and the newest usage record is older
   than `liveness_window`.
@@ -809,7 +867,8 @@ The state is the first that matches:
 Activity is the newest of: the seat's last sent message, its last read
 of mail, its newest usage record, and presence last seen when no wake
 is live. The plate names the fact it used. The board never claims a
-process is running or has stopped.
+process is running, and it claims a process has stopped only when doctor
+proves that the process of a managed seat has ended.
 
 Each seat shows the cards that name it (In progress first, then In
 review, Ready, Blocked), the spend line, and a context line: the prompt
@@ -1456,7 +1515,10 @@ The board never edits the template.
   every dark seat, so a simultaneous drop reads as a fleet event, not seat
   churn. Sessions never aggregate together. A quiet seat with recent
   evidence, a live wake, a parked doorbell, a fresh start, or an idle seat
-  with no work and no mail raises nothing. A seat already carrying a silence
+  with no work and no mail raises nothing. But a managed seat launched with a
+  wake that runs without one, also one restarted on purpose with
+  `coop exec --no-wake`, raises `seat_wake_dead` at once, because doctor
+  reports its doorbell as `no_wake`. A seat already carrying a silence
   or stall problem keeps that single notice with the wake-check remedy
   appended: silence guidance alone never says the seat cannot drain until
   its wake is restored. Model-error, limit and dialog seats keep their own

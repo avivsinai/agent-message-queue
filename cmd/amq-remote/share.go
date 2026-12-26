@@ -104,7 +104,8 @@ func validateKeyDirSymlinks(root, dir string) error {
 func share(args []string, stdout, stderr io.Writer) (int, error) {
 	fs := flag.NewFlagSet("share", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	root := fs.String("root", os.Getenv(sessionpin.EnvRoot), "AMQ root directory (default AM_ROOT)")
+	c := &common{root: os.Getenv(sessionpin.EnvRoot)}
+	addRootFlag(fs, c)
 	session := fs.String("session", "", "shared session id (required)")
 	renew := fs.Bool("renew", false, "re-print preimages for a fresh attestation window (all kinds)")
 	days := fs.Int("days", 0, "attestation window in days (default 30; 1..90; on renew, an explicit --days that cannot exceed the current bounds is REFUSED, not silently bumped)")
@@ -140,11 +141,11 @@ func share(args []string, stdout, stderr io.Writer) (int, error) {
 			daysSet = true
 		}
 	})
-	if *root == "" {
+	if c.root == "" {
 		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "--root or AM_ROOT is required")
 	}
-	if !filepath.IsAbs(*root) {
-		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "--root must be absolute")
+	if !filepath.IsAbs(c.root) {
+		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "AM_ROOT must be absolute")
 	}
 	if daysSet && *days == 0 {
 		// An EXPLICIT --days 0 is out of range, never silently promoted to
@@ -180,11 +181,11 @@ func share(args []string, stdout, stderr io.Writer) (int, error) {
 	}
 	bind := relayBinding{target: *target, relayURL: *relayURL, dmChannel: *dmChannel, nativeSession: *nativeSession, minEvidence: *minEvidence, presence: *presence}
 
-	keyDir, err := shareKeyDir(*root, *session)
+	keyDir, err := shareKeyDir(c.root, *session)
 	if err != nil {
 		return protocol.ExitUsage, err
 	}
-	if err := validateKeyDirSymlinks(*root, keyDir); err != nil {
+	if err := validateKeyDirSymlinks(c.root, keyDir); err != nil {
 		return protocol.ExitActionRequired, err
 	}
 
@@ -219,7 +220,7 @@ func share(args []string, stdout, stderr io.Writer) (int, error) {
 			return protocol.ExitActionRequired, l.Err
 		}
 		if *bundle == "" && *tagFile == "" && *target != "" {
-			return previewRelayShare(*root, *session, bind, st, stdout)
+			return previewRelayShare(c.root, *session, bind, st, stdout)
 		}
 		if loadErr != nil && !errors.Is(loadErr, os.ErrNotExist) {
 			// A body.key that is not a body key is refused by the real run
@@ -229,7 +230,7 @@ func share(args []string, stdout, stderr io.Writer) (int, error) {
 		if *bundle != "" || *tagFile != "" {
 			// A missing key leaves k nil: the key a real run mints matches
 			// no owner tag.
-			return previewEnrollment(*root, *session, bind, keyDir, *bundle, *tagFile, k, st, stdout)
+			return previewEnrollment(c.root, *session, bind, keyDir, *bundle, *tagFile, k, st, stdout)
 		}
 		if loadErr != nil {
 			say(stdout, "dry-run: no body key at %s — a real run would mint one", keyPath)
@@ -288,7 +289,7 @@ func share(args []string, stdout, stderr io.Writer) (int, error) {
 	// Binding an already enrolled session writes the manifest and does not
 	// mint a key. A missing enrollment refuses before any file is created.
 	if *bundle == "" && *tagFile == "" && *target != "" {
-		return writeRelayShare(*root, *session, bind, keyDir)
+		return writeRelayShare(c.root, *session, bind, keyDir)
 	}
 
 	// Load-or-mint the body keypair. Mint is refused if a key already
@@ -310,7 +311,7 @@ func share(args []string, stdout, stderr io.Writer) (int, error) {
 			return code, err
 		}
 		if *target != "" {
-			return bindBundle(*root, *session, bind, keyDir, tags, pending)
+			return bindBundle(c.root, *session, bind, keyDir, tags, pending)
 		}
 		if err := publishBundle(*session, keyDir, tags, pending); err != nil {
 			return protocol.ExitActionRequired, err
@@ -321,7 +322,7 @@ func share(args []string, stdout, stderr io.Writer) (int, error) {
 		return enrollTag(*session, keyDir, *tagFile, k, st, false)
 	}
 
-	return mintOrRenewShare(*root, *session, keyDir, k, st, *days, daysSet, *renew, enable, stdout, stderr)
+	return mintOrRenewShare(c.root, *session, keyDir, k, st, *days, daysSet, *renew, enable, stdout, stderr)
 }
 
 // previewEnrollment is the --dry-run of --bundle and --tag-file: the same

@@ -96,8 +96,6 @@ func serviceRoot(flagRoot string, create bool) (string, error) {
 		root, err = binding.EnsureMachineRoot()
 	case root == "":
 		root, err = binding.MachineRoot()
-	case !filepath.IsAbs(root):
-		return "", protocol.Refuse(protocol.CodeInvalid, "--root must be absolute")
 	}
 	if err != nil {
 		return "", err

@@ -67,9 +67,26 @@ func TestExplicitLaunchRecoversRetainedSeats(t *testing.T) {
 			if f.result.Outcome != wantOutcome || f.focused != (wantOutcome == OutcomeAttached) {
 				t.Fatalf("focused %v, result %+v", f.focused, f.result)
 			}
+			binding, err := LoadBinding(f.req.Root)
+			if err != nil {
+				t.Fatal(err)
+			}
 			for _, row := range f.result.Agents {
-				if slices.Contains(tc.dead, row.Handle) && (row.RecoveredPane == "" || row.ResumedID == "") {
+				if !slices.Contains(tc.dead, row.Handle) {
+					continue
+				}
+				if row.RecoveredPane == "" || row.ResumedID == "" {
 					t.Fatalf("missing recovery: %+v", row)
+				}
+				// A recovered ticket has its own nonce; only the recorded layout
+				// ties the seat to its binding.
+				ticket, err := LoadExecutionTicket(f.req.Root, row.Handle)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if layout, resource := ticket.SeatLayout(); layout != binding.LaunchNonce || resource != tmuxPaneResource(row.RecoveredPane) ||
+					ticket.LaunchNonce == binding.LaunchNonce || ticket.LaunchNonce == binding.EffectiveGeneration() {
+					t.Fatalf("recovered ticket nonce %s layout %s resource %s, binding %+v", ticket.LaunchNonce, layout, resource, binding)
 				}
 			}
 		})

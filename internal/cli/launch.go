@@ -564,7 +564,10 @@ func sessionLaunchRequest(projectRoot, session string, deliveryRoot *fsq.Deliver
 	request := launch.ReconcileRequest{
 		ProjectRoot: projectRoot, Session: session, AMQPath: launchAMQPath(), Root: deliveryRoot,
 		Config: cfg, Preferences: local.LauncherPreference,
-		Placement: projectPlacement(cfg), Backends: launchBackends(), Adapters: adapters, CheckSeatRuntime: checkManagedSeatRuntime,
+		Placement: projectPlacement(cfg), Backends: launchBackends(), Adapters: adapters,
+		CheckSeatRuntime: func(ticket launch.ExecutionTicket, state launch.SeatRuntimeState) (string, error) {
+			return checkManagedSeatRuntime(ticket, state, deliveryRoot.Base())
+		},
 		CheckReplacementExecutable: refuseNodeLaunchedCodex,
 		TrustStore:                 trust,
 		TrustDeclaration:           true,

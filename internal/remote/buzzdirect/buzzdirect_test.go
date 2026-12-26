@@ -35,6 +35,7 @@ type fixture struct {
 	out      *outbox.Outbox
 	live     *buzzdirect.Conn
 	relayKey nostr.SecretKey
+	agentKey nostr.SecretKey
 	agent    string
 }
 
@@ -70,7 +71,7 @@ func setup(t *testing.T) *fixture {
 	}
 	relayKey := nostr.Generate()
 	var live buzzdirect.Conn = conn
-	f := &fixture{relay: lr, out: out, live: &live, relayKey: relayKey, agent: body.PublicKeyHex()}
+	f := &fixture{relay: lr, out: out, live: &live, relayKey: relayKey, agentKey: body.Secret(), agent: body.PublicKeyHex()}
 	f.port, err = buzzdirect.New(buzzdirect.Config{
 		Identity:    buzzop.Identity{Agent: body.PublicKeyHex(), RelaySelf: relayKey.Public().Hex()},
 		Secret:      body.Secret(),
@@ -204,5 +205,27 @@ func TestReactionsGroupAuthorsByEmoji(t *testing.T) {
 	want := []buzzop.Reaction{{Emoji: "👍", PubKeys: []string{a.Public().Hex(), b.Public().Hex()}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("reactions = %+v, want %+v", got, want)
+	}
+}
+
+// EnsureProfile names an agent whose profile has no name, also when that
+// profile is dated later than now, and leaves a name that is there.
+func TestEnsureProfileNamesOnlyANamelessAgent(t *testing.T) {
+	f := setup(t)
+	nameless := nostr.Event{Kind: 0, Content: `{"display_name":" "}`, CreatedAt: nostr.Now() + 60}
+	if err := nameless.Sign(f.agentKey); err != nil {
+		t.Fatal(err)
+	}
+	f.relay.Inject(nameless)
+	grant := nostr.Tag{"auth", "owner", "", "sig"}
+	for range 2 {
+		if err := f.port.EnsureProfile(context.Background(), "AMQ Remote", grant); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sent := f.relay.Attempts()
+	if len(sent) != 1 || sent[0].Kind != 0 || sent[0].CreatedAt <= nameless.CreatedAt ||
+		sent[0].Content != `{"bot":true,"display_name":"AMQ Remote","name":"AMQ Remote"}` {
+		t.Fatalf("published %v; want one newer profile with the agent's name", sent)
 	}
 }

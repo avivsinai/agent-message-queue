@@ -294,7 +294,7 @@ func TestCodexRecoveryRefusesChangedProof(t *testing.T) {
 		t.Setenv("CODEX_HOME", newCodexRecoveryHome(t))
 		closed.Backend, closed.Profile = launch.LauncherTMux, launch.TmuxProfile().Identity()
 		closed.RecoverExitedSeat = false
-		_, err := checkManagedSeatRuntime(closed, launch.SeatExited)
+		_, err := checkManagedSeatRuntime(closed, launch.SeatExited, closed.SessionRoot)
 		var mismatch *harnessidentity.CodexHomeMismatchError
 		if !errors.As(err, &mismatch) || !strings.Contains(err.Error(), "run amq launch with CODEX_HOME="+home) {
 			t.Fatalf("changed CODEX_HOME error = %v, want typed mismatch and the recorded-home launch instruction", err)

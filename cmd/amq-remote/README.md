@@ -39,8 +39,9 @@ Adapter declarations are `<root>/extensions/remote/manifest.json` unless
 `--manifest` points somewhere else.
 
 `--root` is required for every command that opens that directory, except the
-link commands. It defaults to `AM_ROOT` and must be absolute. A missing or
-relative root is exit 2. A link command without `--root` finds its link in the
+link commands. It defaults to `AM_ROOT`. A relative `--root` starts at the
+current folder; every record holds the absolute path. A missing root or a
+relative `AM_ROOT` is exit 2. A link command without `--root` finds its link in the
 machine root, `~/.amq/remote/root`, or in `AM_ROOT`.
 
 ## Owner capture configuration
@@ -564,7 +565,13 @@ default, at most one year. To renew, run `amq-remote machine request` again
 enroll --grant FILE`. A running `serve` adopts a renewed grant for the same
 key, relay and owner with no restart.
 
-The machine agent keeps a record of each relay write for three days after
+The machine agent has a name in Buzz: when it connects and the relay has no
+profile that names it, it publishes one with the name `AMQ Remote (<first 8
+characters of the agent key>)` and the owner's grant. Each member of the
+community can read that name, so it does not hold the host name. A name that
+the agent key already has stays.
+
+The machine agent keeps a record of each channel write for three days after
 its outcome is known. A write with no known outcome stays until it is
 known; `amq-remote doctor` notes one that is older than a day.
 
@@ -1217,7 +1224,7 @@ in `internal/remote/protocol` returns those codes. It does not return 5.
 
 ## Doctor
 
-`amq-remote doctor --root <absolute-root>` checks every link between the
+`amq-remote doctor --root ROOT` checks every link between the
 owner and the sessions of this machine; without `--root` or `AM_ROOT` it
 checks the machine root. It runs these checks with or without an endpoint
 state directory:

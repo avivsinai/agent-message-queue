@@ -116,10 +116,14 @@ func TestDoctorWakeRepairOnSurrenderedQueue(t *testing.T) {
 			}
 			if reason == zapgate.ReasonTransferFence {
 				// Review of agent-message-queue-e4g4: wake check named this refused repair.
+				// Review of agent-message-queue-1frk: without a lock, as for alice, it
+				// named a new wake, which the transfer refuses.
 				stubWakeCheckRuntime(t, true, "dev")
-				check := renderWakeCheckV1(inspectWakeCheckDecision(root, "bob"))
-				if strings.Contains(check.NextAction, "amq doctor") || !strings.Contains(check.NextAction, "amq-zap status --root") || check.RestartCapability != wakeRestartUnavailable {
-					t.Fatalf("wake check during a transfer: %s, %s", check.RestartCapability, check.NextAction)
+				for _, seat := range []string{"alice", "bob"} {
+					check := renderWakeCheckV1(inspectWakeCheckDecision(root, seat))
+					if strings.Contains(check.NextAction, "amq doctor") || strings.Contains(check.NextAction, "amq wake") || !strings.Contains(check.NextAction, "amq-zap status --root") || check.RestartCapability != wakeRestartUnavailable {
+						t.Fatalf("wake check of %s during a transfer: %s, %s", seat, check.RestartCapability, check.NextAction)
+					}
 				}
 			}
 		})

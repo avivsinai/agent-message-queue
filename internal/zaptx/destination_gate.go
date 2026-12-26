@@ -19,12 +19,27 @@ func validPrior(g zapgate.Gate) bool {
 		g.State == zapgate.StateClosed && g.Reason == zapgate.ReasonSurrendered)
 }
 
+// openDestination reports the open gate that a first import found. Before its
+// fence closes, the owner can pause and resume that queue, which only adds
+// generations: no other transfer starts while this one is pending.
+func (s state) openDestination(g zapgate.Gate) bool {
+	prior := *s.prior
+	if g.State != zapgate.StateOpen || g.Generation < prior.Generation {
+		return false
+	}
+	prior.Generation = g.Generation
+	return prior == g
+}
+
 func (s state) destinationGate(g zapgate.Gate) bool {
 	prior := *s.prior
-	if g == prior {
+	if g == prior || s.openDestination(g) {
 		return true
 	}
 	prior.Generation++
+	if prior.State == zapgate.StateOpen && g.Generation > prior.Generation {
+		prior.Generation = g.Generation
+	}
 	prior.Reason = zapgate.ReasonTransferFence
 	prior.State = g.State
 	return (g.State == zapgate.StateClosing || g.State == zapgate.StateClosed) && prior == g

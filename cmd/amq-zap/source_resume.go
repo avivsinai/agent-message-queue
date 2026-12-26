@@ -5,10 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
+	"errors"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zapstate"
@@ -43,7 +42,7 @@ func resumePreGrant(ctx context.Context, conn zaptx.Peer, root string, e zaptx.S
 	defer seal.close()
 	if e.View.Phase == "fenced" {
 		if e.Intent == nil {
-			return errSourcePreGrantRecovery(root, tx)
+			return errors.New("UNSETTLED_STATE: an older amq-zap did not record the scope of this transfer")
 		}
 		scope, err := loadPlanScope(ctx, slot.Workspace, slot.Env, root)
 		if err != nil {
@@ -69,8 +68,7 @@ func resumePreGrant(ctx context.Context, conn zaptx.Peer, root string, e zaptx.S
 		}
 		p.Source.Generation = e.Generation
 		if err := seal.build(ctx, slot, p, tx, waivers); err != nil {
-			// The fence also refuses most commands that settle this queue.
-			return fmt.Errorf("%w\nThe queue stays closed until the transfer ends, so a command named here can refuse. To cancel the transfer first, run amq-zap abort --root %s %s", err, hookfile.ShellQuote(root), tx)
+			return err
 		}
 	} else if err := seal.reopen(slot, e); err != nil {
 		return err

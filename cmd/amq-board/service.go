@@ -208,8 +208,10 @@ func service(args []string) int {
 	asJSON := flags.Bool("json", false, "print the result as JSON")
 	var session *string
 	var notify, observer string
+	var metricsOut *string
 	var serve boardServeOption
 	if args[0] == "install" {
+		metricsOut = metricsPathFlag(flags, "metrics-out")
 		session = sessionFlag(flags, "AMQ session for the service and its notices")
 		flags.StringVar(&notify, "notify", "", "send floor problems to these handles and override the digest recipient")
 		flags.StringVar(&observer, "as", "", "observer for floor notices and the daily digest")
@@ -232,7 +234,7 @@ func service(args []string) int {
 			fmt.Fprintln(os.Stderr, flags.Name()+":", err)
 			return exitUsage
 		}
-		return runServiceInstall(*session, recipients, observer, serve.choice(), *asJSON)
+		return runServiceInstall(*session, recipients, observer, serve.choice(), *asJSON, *metricsOut)
 	case "status":
 		return runServiceStatus(*asJSON)
 	case "restart":
@@ -242,7 +244,7 @@ func service(args []string) int {
 	}
 }
 
-const boardServiceUsage = `usage: amq-board service install [--session <name>] [--as <observer> [--notify <handles>]] [--serve[=<bool>]] [--json]
+const boardServiceUsage = `usage: amq-board service install [--metrics-out FILE] [--session <name>] [--as <observer> [--notify <handles>]] [--serve[=<bool>]] [--json]
        amq-board service status [--json]
        amq-board service restart [--json]
        amq-board service uninstall [--json]
@@ -303,7 +305,7 @@ func servicePreflightEnv(dir, path string) (board.Env, error) {
 	return board.Env{}, fmt.Errorf("amq is missing from the service PATH %s; install amq in a directory on that PATH", path)
 }
 
-func runServiceInstall(session string, recipients []string, observer string, serveChoice *bool, asJSON bool) int {
+func runServiceInstall(session string, recipients []string, observer string, serveChoice *bool, asJSON bool, metricsOut string) int {
 	withServe := serveChoice != nil && *serveChoice
 	notify := strings.Join(recipients, ",")
 	dir, err := serviceProject()
@@ -379,6 +381,9 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 		return exitActionRequired
 	}
 	configureWatch(&u, dir, exe, session, notify, observer, filepath.Join(store.Dir, "watch.log"))
+	if metricsOut != "" {
+		u.Args = append(u.Args, "--metrics-out", metricsOut)
+	}
 	u.PathEnv, u.HasPathEnv = pathEnv, true
 	content, err := u.Content()
 	if err != nil {
@@ -902,10 +907,13 @@ func inspectBoardService(runner board.Runner) (serviceState, error) {
 	st.Exe = inst.Exe
 	st.Version = boardBinaryVersion(runner, inst.Dir, st.Exe)
 	st.Running = u.Running() == nil
-	// The notify handles from the unit's args.
+	var metricsOut string
 	for i, arg := range inst.Args {
 		if arg == "--session" && i+1 < len(inst.Args) {
 			st.Session = inst.Args[i+1]
+		}
+		if arg == "--metrics-out" && i+1 < len(inst.Args) {
+			metricsOut = inst.Args[i+1]
 		}
 		if arg == "--notify" && i+1 < len(inst.Args) {
 			st.Notify = inst.Args[i+1]
@@ -927,6 +935,9 @@ func inspectBoardService(runner board.Runner) (serviceState, error) {
 		return st, nil
 	}
 	configureWatch(&u, st.Dir, exe, st.Session, st.Notify, st.As, st.LogPath)
+	if metricsOut != "" {
+		u.Args = append(u.Args, "--metrics-out", metricsOut)
+	}
 	u.PathEnv, u.HasPathEnv = inst.PathEnv, true
 	content, err := u.Content()
 	if err != nil {

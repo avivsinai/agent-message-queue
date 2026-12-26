@@ -6,11 +6,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
@@ -18,6 +20,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zapstate"
 	"github.com/avivsinai/agent-message-queue/internal/zaptx"
+	"github.com/avivsinai/agent-message-queue/internal/zapwire"
 )
 
 // Drive the destination handler with an isolated slot index on each hello.
@@ -42,7 +45,8 @@ func (p resumePeer) Grant(_ context.Context, g zaptx.Grant) error     { return p
 func (p resumePeer) Activated(context.Context) (zaptx.Activated, error) {
 	return p.d.Activated(zaptx.Activated{Tx: p.d.tx, Epoch: p.d.begin.Epoch})
 }
-func (p resumePeer) Ack(_ context.Context, tx string) error { return p.d.Ack(tx) }
+func (p resumePeer) Ack(_ context.Context, tx string) error   { return p.d.Ack(tx) }
+func (p resumePeer) Abort(_ context.Context, tx string) error { return p.d.Abort(tx) }
 
 func resumeFixture(t *testing.T, dst zapslot.Slot, point string) preparedSource {
 	if point != "closing" && point != "fenced" && point != "seal-partial" {
@@ -113,18 +117,30 @@ func TestResumeSourceAfterCrash(t *testing.T) {
 				}
 				t.Setenv("HOME", sourceHome)
 			}
+			// Review of agent-message-queue-1frk: without the other computer,
+			// recover named no next step.
+			_, err := recoverSourceDial(ctx, root, tx, func(context.Context, string, string, func(context.Context, zaptx.Peer) error) error { return io.EOF })
+			if !errors.Is(err, io.EOF) || !strings.HasSuffix(err.Error(), " run amq-zap abort --root "+hookfile.ShellQuote(root)+" "+tx) {
+				t.Fatalf("recover without the other computer: %v", err)
+			}
 			if point == "fenced" {
-				// Review of agent-message-queue-1frk: recover named only the wake
-				// repair, which refuses until the transfer ends.
+				// Review of agent-message-queue-1frk: recover named the wake repair
+				// first, which refuses until the transfer ends.
 				lock := filepath.Join(root, "agents", "builder", ".wake.lock")
 				put(t, lock, []byte("x"))
-				_, err := recoverSourceDial(ctx, root, tx, func(ctx context.Context, _, _ string, run func(context.Context, zaptx.Peer) error) error {
+				_, err = recoverSourceDial(ctx, root, tx, func(ctx context.Context, _, _ string, run func(context.Context, zaptx.Peer) error) error {
 					return run(ctx, connect())
 				})
-				if err == nil || !strings.Contains(err.Error(), "--fix-wake-locks") || !strings.HasSuffix(err.Error(), " run amq-zap abort --root "+hookfile.ShellQuote(root)+" "+tx) {
+				if err == nil || !strings.Contains(err.Error(), " run amq-zap abort --root "+hookfile.ShellQuote(root)+" "+tx+"; then: ") || !strings.HasSuffix(err.Error(), " --fix-wake-locks") {
 					t.Fatalf("recover beside a crashed wake: %v", err)
 				}
 				mustOK(t, os.Remove(lock))
+				// Review of the same correction: recover named amq send first, which
+				// the closed queue refuses.
+				_, missing := selectHandoffs(nil, []zapstate.Handoff{{Root: "base", Seat: "builder"}}, time.Time{}, false, nil, root)
+				if err := nameAbort(root, tx, missing); !strings.HasSuffix(err.Error(), " run amq-zap abort --root "+hookfile.ShellQuote(root)+" "+tx+"; then: "+missing.Error()) {
+					t.Fatalf("recover without a handoff: %v", err)
+				}
 			}
 			v, err := recoverSourceDial(ctx, root, tx, func(ctx context.Context, _, _ string, run func(context.Context, zaptx.Peer) error) error {
 				return run(ctx, connect())
@@ -144,6 +160,115 @@ func TestResumeSourceAfterCrash(t *testing.T) {
 				if _, err := os.Stat(filepath.Join(dst.Control, "receive-"+tx+".partial-1")); !os.IsNotExist(err) {
 					t.Fatalf("partial staging survived activation: %v", err)
 				}
+			}
+		})
+	}
+}
+
+// Review of agent-message-queue-1frk: after the owner settled a push without the
+// other computer, no command ended it there when that computer came back.
+func TestSettledPushEndsWhenOtherComputerReturns(t *testing.T) {
+	for _, point := range []string{"begin", "prepared"} {
+		t.Run(point, func(t *testing.T) {
+			ctx, home := t.Context(), t.TempDir()
+			t.Setenv("HOME", home)
+			dst := destinationSlot(t)
+			dst.PeerHostID = "source"
+			mustOK(t, zapslot.Add(dst))
+			t.Setenv("HOME", t.TempDir())
+			src := resumeFixture(t, dst, "sealed")
+			tx, root := src.hello.Tx, src.slot.Root
+			dials := 0
+			back := func(ctx context.Context, _, _ string, run func(context.Context, zaptx.Peer) error) error {
+				dials++
+				d := newDestination(ctx, dst)
+				d.withPreparer(&fakePreparer{control: dst.Control})
+				defer func() { _ = d.Close() }()
+				return run(ctx, resumePeer{t: t, home: home, d: d})
+			}
+			gone := func(context.Context, string, string, func(context.Context, zaptx.Peer) error) error { return io.EOF }
+			mustOK(t, back(ctx, "", "", func(_ context.Context, p zaptx.Peer) error {
+				stop := "sealed" // The destination stays at begin.
+				if point == "prepared" {
+					stop = "prepared"
+				}
+				stopSourceAt(t, stop, src, p.(resumePeer))
+				return nil
+			}))
+			if v, err := zaptx.Read(dst.Root, tx); err != nil || v.Phase != point || v.Gate != zapgate.StateClosed {
+				t.Fatalf("destination %+v: %v", v, err)
+			}
+			if err := abortSourceDial(ctx, root, tx, gone); !errors.Is(err, io.EOF) {
+				t.Fatalf("abort without the other computer: %v", err)
+			}
+			evidence, err := zaptx.InspectLocalAbort(root, tx)
+			mustOK(t, err)
+			mustOK(t, zaptx.SettleLocalAbort(root, evidence))
+			settled, _, err := zapgate.Status(root)
+			mustOK(t, err)
+
+			// Review: with another version, the refusal did not name the cause.
+			if err := back(ctx, "", "", func(ctx context.Context, p zaptx.Peer) error {
+				older := src.hello
+				older.Versions = zapwire.LocalVersions("0.0.1")
+				_, err := p.Hello(ctx, older)
+				return err
+			}); err == nil || !strings.HasPrefix(err.Error(), "VERSION_MISMATCH: ") {
+				t.Fatalf("hello of another version: %v", err)
+			}
+			want := " When " + src.slot.PeerHostID + " is back and its status shows this transfer, run amq-zap recover --root " + hookfile.ShellQuote(root) + " " + tx
+			if code, text := runPrinted(t, "status", "--root", root); code != 0 || !strings.HasSuffix(text, want+"\n") {
+				t.Fatalf("status after the settlement: exit %d, %s", code, text)
+			}
+			seen, err := zaptx.Observe(src.marker, settled)
+			mustOK(t, err)
+			refusal := &zapwire.Refusal{Code: "UNSETTLED_STATE", Line: "local transfer journal is unsettled"}
+			if err := nameSettled(root, src.slot.PeerHostID, seen, refusal); !strings.HasSuffix(err.Error(), want) {
+				t.Fatalf("refusal of the next push: %v", err)
+			}
+			if _, err := recoverSourceDial(ctx, root, tx, gone); !errors.Is(err, io.EOF) || !strings.HasSuffix(err.Error(), want) {
+				t.Fatalf("recover before the return: %v", err)
+			}
+			// Review: with another computer in the slot, status named that one and
+			// recover named only itself.
+			other := src.slot
+			other.PeerHostID = "hostc"
+			mustOK(t, zapslot.Remove(other.Env))
+			mustOK(t, zapslot.Add(other))
+			if code, text := runPrinted(t, "status", "--root", root); code != 0 || !strings.HasSuffix(text, want+"\n") {
+				t.Fatalf("status with another computer in the slot: exit %d, %s", code, text)
+			}
+			_, err = recoverSourceDial(ctx, root, tx, back)
+			if err == nil || !strings.Contains(err.Error(), " --peer "+src.slot.PeerHostID+"; then: amq-zap recover ") {
+				t.Fatalf("recover with another computer in the slot: %v", err)
+			}
+			_, printed, _ := strings.Cut(err.Error(), "To end it there, run ")
+			for _, command := range strings.Split(strings.ReplaceAll(printed, "'", ""), "; then: ")[:2] {
+				if code := run(strings.Fields(command)[1:]); code != 0 {
+					t.Fatalf("%s: exit %d", command, code)
+				}
+			}
+
+			// The second recovery has nothing left to do and needs no peer.
+			dials = 0
+			for range 2 {
+				_, err = recoverSourceDial(ctx, root, tx, back)
+				mustOK(t, err)
+			}
+			after, _, err := zapgate.Status(root)
+			mustOK(t, err)
+			if after != settled || dials != 1 {
+				t.Fatalf("source gate %+v, want %+v; dials %d", after, settled, dials)
+			}
+			if v, err := zaptx.Read(dst.Root, tx); err != nil || v.Phase != "aborted" || v.Next != "none" || v.Gate != zapgate.StateOpen {
+				t.Fatalf("destination after the recovery %+v: %v", v, err)
+			}
+			for _, r := range []string{root, dst.Root} {
+				_, err := zaptx.NextHistory(r)
+				mustOK(t, err)
+			}
+			if code, text := runPrinted(t, "status", "--root", root); code != 0 || strings.Contains(text, tx) {
+				t.Fatalf("status after the recovery: exit %d, %s", code, text)
 			}
 		})
 	}

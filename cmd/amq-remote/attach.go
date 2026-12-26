@@ -110,7 +110,7 @@ func attach(args []string, stdout, stderr io.Writer, probe ...*jsonProbe) (int, 
 			return protocol.ExitUsage, err
 		}
 	} else if c.root != "" && !filepath.IsAbs(c.root) {
-		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "--root must be absolute")
+		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "AM_ROOT must be absolute")
 	}
 	cand, err := findSelf(c.root, stateDir)
 	if err != nil {
@@ -403,7 +403,7 @@ func bindMailbox(root, handle, name string, stderr io.Writer, fromHook bool, tra
 		return b, "", false, errors.New("this session is not an AMQ participant (AM_ROOT and AM_ME are unset); join AMQ, or use attach --self --native")
 	}
 	if !filepath.IsAbs(root) {
-		return b, "", false, protocol.Refuse(protocol.CodeInvalid, "--root must be absolute")
+		return b, "", false, protocol.Refuse(protocol.CodeInvalid, "AM_ROOT must be absolute")
 	}
 	if fi, err := os.Stat(root); err != nil || !fi.IsDir() {
 		return b, "", false, fmt.Errorf("AMQ root %s is not a directory", root)

@@ -28,11 +28,15 @@ type modelAttributionContext struct {
 	conflicting map[usage.RosterKey]bool
 }
 
-func (s Snapshot) newModelAttributionContext() modelAttributionContext {
+func (s Snapshot) publishedAttribution() modelAttributionContext {
 	started, conflicting := seatStartTimes(s.Input.Results)
-	ctx := modelAttributionContext{
+	return modelAttributionContext{
 		mapping: UsageMapping(s.nativeConversations()), started: started, conflicting: conflicting,
 	}
+}
+
+func (s Snapshot) newModelAttributionContext() modelAttributionContext {
+	ctx := s.publishedAttribution()
 	if s.BaseRoot != "" {
 		ctx.listing, ctx.readErr = team.ReadAll(s.BaseRoot)
 	}

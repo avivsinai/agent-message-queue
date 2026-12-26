@@ -450,6 +450,10 @@ type machineRun struct {
 	held     sync.RWMutex
 	stopping atomic.Bool
 
+	// profileSaid is the last profile failure said; only onConnect, which
+	// runs on one connection at a time, touches it.
+	profileSaid string
+
 	// in is the inbound loop's state. The loop runs on one connection at a
 	// time, and only it touches in.
 	// Only the inbound goroutine writes handed. The lock is a short
@@ -573,8 +577,9 @@ func (run *machineRun) config() (relay.Config, error) {
 
 // onConnect serves one authenticated connection: the port and the engine
 // use it until it ends, posts of unknown outcome are sent again at once and
-// every machineReplayEvery, and the inbound loop hands the owner's messages
-// to the engine. It returns once the inbound loop has.
+// every machineReplayEvery, the agent gets its name in Buzz, and the inbound
+// loop hands the owner's messages to the engine. It returns once the inbound
+// loop has.
 func (run *machineRun) onConnect(ctx context.Context, conn *relay.Conn) {
 	run.conn.Store(conn)
 	defer run.conn.CompareAndSwap(conn, nil)
@@ -586,14 +591,54 @@ func (run *machineRun) onConnect(ctx context.Context, conn *relay.Conn) {
 	defer func() { <-looped }()
 	t := time.NewTicker(machineReplayEvery)
 	defer t.Stop()
+	named := false
 	for {
 		run.replay(ctx)
+		if !named {
+			named = run.ensureProfile(ctx, conn)
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		}
 	}
+}
+
+// publicMachineName is the name of agent in its Buzz profile. Every member of
+// the relay can read it, so it names the key and never the host, which can
+// hold a person's name; the owner sees the host in the channel marker.
+func publicMachineName(agent string) string {
+	return "AMQ Remote (" + agent[:min(8, len(agent))] + ")"
+}
+
+// ensureProfile makes sure that the relay has a profile that names the agent
+// and reports whether it has. A failure never stops the agent: it is said
+// when its words change and conn still stands, and the next replay tick or
+// connection tries again.
+func (run *machineRun) ensureProfile(ctx context.Context, conn *relay.Conn) bool {
+	port := run.port.p.Load()
+	if port == nil {
+		return false
+	}
+	cfg, err := run.config()
+	if err == nil {
+		err = port.EnsureProfile(ctx, publicMachineName(run.id.Agent), cfg.AuthTag)
+	}
+	if err == nil {
+		run.profileSaid = ""
+		return true
+	}
+	select {
+	case <-ctx.Done():
+	case <-conn.Done():
+	default:
+		if err.Error() != run.profileSaid {
+			run.profileSaid = err.Error()
+			say(run.stderr, "machine agent: its name in Buzz is not published yet: %v", err)
+		}
+	}
+	return false
 }
 
 // replay sends again, with the same event, each channel message (kind 9)
