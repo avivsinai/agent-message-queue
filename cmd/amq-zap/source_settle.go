@@ -55,6 +55,9 @@ func (p *planReport) settleReceipts(slot zapslot.Slot) error {
 	}
 	for _, session := range scope.Sessions {
 		child, err := base.OpenDirectChild(session)
+		if isNotExist(err) {
+			continue // The scan of the queue refuses this session and names it.
+		}
 		if err != nil {
 			return err
 		}
