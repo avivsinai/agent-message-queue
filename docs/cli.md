@@ -163,6 +163,31 @@ Commands:
   shell-setup  Output shell aliases (amc/amx/amg/amy)
   completion   Generate shell completions (bash, zsh, fish)
 
+Agent rules (the amq-cli skill has the full text):
+  Use the amq CLI for all queue operations; never edit Maildir files directly.
+  Start in the right context:
+    Use the first case that applies:
+    AM_ME is set (amq coop exec or amq launch): run bare amq commands.
+    Do not override --me, reconstruct the root, or run amq env --me.
+    Claude Code or Codex chat without AM_ME, on macOS and Linux: run amq coop join once (add --me "<handle>" if named or taken; rejoin after /clear).
+    Do not use amq env export here (shell exports do not persist across calls).
+    Any other shell: export full context first:
+    amq_context="$(amq env --me "<handle>" --export)" && eval "$amq_context" && amq drain --for-turn
+    Add --session <name> for a named session.
+    Route deliberately with --session or --project; never point a participating command at another queue via raw --root.
+  Receive under a live wake:
+    When a live injecting wake, wait hook, or attended seat is active (amq wake check --me <handle> --json), run amq drain --for-turn on each doorbell (and once early in any running turn) and act on actionable mail.
+    When it reports remaining actionable mail, run it again; passive leftovers alone need no drain or turn.
+    Never run amq monitor, sleep-poll, or a blocking user-prompt tool under a live injecting wake, wait hook, or attended seat.
+    End the turn when work finishes; do not start or hold a turn for passive mail.
+  Send useful handoffs:
+    A request (todo, question, review_request) must state the wanted outcome, done check, scope boundary, expected time, and output location.
+    Send actionable work with --notify wake, routine FYIs with --notify passive, and availability with amq presence set.
+    Send no pure acknowledgements ("started", "got it"). Silence is normal.
+    Reply to todo defaults to --kind status (--kind todo opens a new request).
+    Will the receiver do something now? yes: wake, no: passive.
+    A non-urgent reply --labels done becomes passive; any other status without an explicit --notify is refused (exit 2), so always pass --notify wake or --notify passive.
+
 Global options:
   --no-update-check  Disable update check
 
@@ -339,7 +364,6 @@ Usage:
 
 
 After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.
-A status without --notify is refused before delivery (exit 2); choose wake for action now, passive for a record.
 With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.
 Use host/agent for one pinned cross-host recipient; delivery is queued for the next exchange.
 Host recipients do not support --project, --session, --wait-for, --follow-up or --news-within.
@@ -361,6 +385,15 @@ require owner questions to carry options, pros and cons, a recommendation and wh
 Cross-project examples:
   amq send --to codex --project infra-lib --body "hello from here"
   amq send --to codex@infra-lib:collab --body "inline syntax"
+
+Agent rules:
+  Send useful handoffs:
+    A request (todo, question, review_request) must state the wanted outcome, done check, scope boundary, expected time, and output location.
+    Send actionable work with --notify wake, routine FYIs with --notify passive, and availability with amq presence set.
+    Send no pure acknowledgements ("started", "got it"). Silence is normal.
+    Reply to todo defaults to --kind status (--kind todo opens a new request).
+    Will the receiver do something now? yes: wake, no: passive.
+    A non-urgent reply --labels done becomes passive; any other status without an explicit --notify is refused (exit 2), so always pass --notify wake or --notify passive.
 
 Options:
   -allow-empty
@@ -735,6 +768,13 @@ in full; each passive message prints as a digest with a preview of at most
 inbox/cur. It ends with the counts still unread. Every claimed message,
 passive or not, gets its drained receipt.
 
+Agent rules:
+  Receive under a live wake:
+    When a live injecting wake, wait hook, or attended seat is active (amq wake check --me <handle> --json), run amq drain --for-turn on each doorbell (and once early in any running turn) and act on actionable mail.
+    When it reports remaining actionable mail, run it again; passive leftovers alone need no drain or turn.
+    Never run amq monitor, sleep-poll, or a blocking user-prompt tool under a live injecting wake, wait hook, or attended seat.
+    End the turn when work finishes; do not start or hold a turn for passive mail.
+
 Options:
   -for-turn
         Receive for an agent turn: urgent, then other wake-eligible, then passive mail, ordered before --limit; full bodies, a compact digest for passive mail, the remaining counts, and clocks for up to five requests owed
@@ -768,6 +808,14 @@ Use --peek to watch without moving messages to cur (no ack).
 Use --recover-max 5s to retry lost notifications after 500ms, 1s, 2s, 4s, then every 5s.
 Higher limits reduce idle scans but may delay delivery while notifications are unavailable.
 Omit the flag or use 0 to keep normal error handling. --poll forces fixed polling.
+Use it only in a shell with no live injecting wake, wait hook, or attended seat.
+
+Agent rules:
+  Receive under a live wake:
+    When a live injecting wake, wait hook, or attended seat is active (amq wake check --me <handle> --json), run amq drain --for-turn on each doorbell (and once early in any running turn) and act on actionable mail.
+    When it reports remaining actionable mail, run it again; passive leftovers alone need no drain or turn.
+    Never run amq monitor, sleep-poll, or a blocking user-prompt tool under a live injecting wake, wait hook, or attended seat.
+    End the turn when work finishes; do not start or hold a turn for passive mail.
 
 Options:
   -ignore-session-pin
@@ -806,7 +854,6 @@ Usage:
 Reply to a message with automatic thread/refs handling.
 After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.
 An effective status without --notify is refused before delivery (exit 2), including a status inferred from the original message.
-Will the receiver do something now? yes: wake, no: passive. A non-urgent reply --labels done becomes passive; other status replies are refused without an explicit choice.
 With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.
 Finds the original message, sets to/thread/refs automatically.
 Cross-session replies are routed via reply_to header.
@@ -820,6 +867,15 @@ matches more than one stored message, the command fails with a general error (ex
 paths; a missing message exits 3 and names the searched root and handle.
 Use --wait-for drained to block until the recipient ingests the reply,
 mirroring amq send --wait-for.
+
+Agent rules:
+  Send useful handoffs:
+    A request (todo, question, review_request) must state the wanted outcome, done check, scope boundary, expected time, and output location.
+    Send actionable work with --notify wake, routine FYIs with --notify passive, and availability with amq presence set.
+    Send no pure acknowledgements ("started", "got it"). Silence is normal.
+    Reply to todo defaults to --kind status (--kind todo opens a new request).
+    Will the receiver do something now? yes: wake, no: passive.
+    A non-urgent reply --labels done becomes passive; any other status without an explicit --notify is refused (exit 2), so always pass --notify wake or --notify passive.
 
 Options:
   -allow-empty
@@ -1189,6 +1245,18 @@ Examples:
   amq_context="$(amq env --session feature-x --me claude)" && eval "$amq_context"
   amq env --json                                # Machine-readable output
   amq env --session-name                         # Print session name (for statusline)
+
+Agent rules:
+  Start in the right context:
+    Use the first case that applies:
+    AM_ME is set (amq coop exec or amq launch): run bare amq commands.
+    Do not override --me, reconstruct the root, or run amq env --me.
+    Claude Code or Codex chat without AM_ME, on macOS and Linux: run amq coop join once (add --me "<handle>" if named or taken; rejoin after /clear).
+    Do not use amq env export here (shell exports do not persist across calls).
+    Any other shell: export full context first:
+    amq_context="$(amq env --me "<handle>" --export)" && eval "$amq_context" && amq drain --for-turn
+    Add --session <name> for a named session.
+    Route deliberately with --session or --project; never point a participating command at another queue via raw --root.
 
 Options:
   -export
@@ -2996,6 +3064,18 @@ It prints the unread count, the command that lists requests still owed an
 answer (amq thread open --owed-by <handle>), and whether a hook wakes
 the session for new mail
 (see amq coop install-hooks). A Codex thread has no wake yet.
+
+Agent rules:
+  Start in the right context:
+    Use the first case that applies:
+    AM_ME is set (amq coop exec or amq launch): run bare amq commands.
+    Do not override --me, reconstruct the root, or run amq env --me.
+    Claude Code or Codex chat without AM_ME, on macOS and Linux: run amq coop join once (add --me "<handle>" if named or taken; rejoin after /clear).
+    Do not use amq env export here (shell exports do not persist across calls).
+    Any other shell: export full context first:
+    amq_context="$(amq env --me "<handle>" --export)" && eval "$amq_context" && amq drain --for-turn
+    Add --session <name> for a named session.
+    Route deliberately with --session or --project; never point a participating command at another queue via raw --root.
 
 Options:
   -me string

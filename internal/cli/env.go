@@ -53,7 +53,7 @@ func runEnv(args []string) error {
 	exportFlag := fs.Bool("export", false, "Also print a note confirming the resolved terminal pin")
 	sessionNameFlag := fs.Bool("session-name", false, "Print current session name (for statusline integration)")
 
-	usage := usageWithFlags(fs, "amq env [options]",
+	usage := usageWithFlags(fs, "amq env [options]", withAgentRule(agentRuleStart,
 		"Outputs shell commands that replace the complete AMQ root/session context.",
 		"",
 		"Configuration precedence (highest to lowest):",
@@ -73,7 +73,7 @@ func runEnv(args []string) error {
 		"  amq_context=\"$(amq env --session feature-x --me claude)\" && eval \"$amq_context\"",
 		"  amq env --json                                # Machine-readable output",
 		"  amq env --session-name                         # Print session name (for statusline)",
-	)
+	)...)
 
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
