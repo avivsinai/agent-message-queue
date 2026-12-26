@@ -215,9 +215,10 @@ func TestSetupRefusesAnAmqrcWithoutARoot(t *testing.T) {
 	}
 }
 
-// Found in the review of #2961: a folder has no identity token on Windows, and
-// setup read that as "another folder". It then ignored the .amqrc of the
-// project and replaced its root without a message. The Windows CI job runs this.
+// Derived from the code (agent-message-queue-suiy): a folder has no identity
+// token on Windows, and setup read that as "another folder". It then ignored the
+// .amqrc of the project and replaced its root without a message. The Windows CI
+// job runs this.
 func TestSetupRootRefusesAnotherRootThanTheProjectSelects(t *testing.T) {
 	project := t.TempDir()
 	t.Chdir(project)
@@ -233,9 +234,9 @@ func TestSetupRootRefusesAnotherRootThanTheProjectSelects(t *testing.T) {
 	}
 }
 
-// Found in the review of #2961, with the same cause as the test before: on
-// Windows, setup made a second session folder in the one that --root names. The
-// Windows CI job runs this.
+// Derived from the code (agent-message-queue-suiy), with the same cause: on
+// Windows, a first setup made a second session folder in the one that --root
+// names. The Windows CI job runs this.
 func TestSetupFindsAnExistingSessionOfTheDefaultRoot(t *testing.T) {
 	root := filepath.Join(t.TempDir(), route.DefaultRootName, "team")
 	if err := os.MkdirAll(filepath.Join(root, "agents"), 0o700); err != nil {
