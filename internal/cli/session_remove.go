@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -167,6 +168,9 @@ func runSessionRemove(args []string) error {
 }
 
 func runSessionRemoveOperation(result *sessionRemoveResult, common *commonFlags, name, confirmExited string) error {
+	if runtime.GOOS == "windows" {
+		return sessionRemoveRefuse(ExitUsage, "unsupported_platform", "amq session remove is not supported on native Windows. Run it in WSL.")
+	}
 	if err := validateSessionName(name); err != nil {
 		return UsageError("invalid session: %v", err)
 	}

@@ -215,7 +215,9 @@ cannot host implicit bootstrap, and `coop exec --no-init` keeps the refusal.
 owner terminal. Every live or unverifiable seat refuses removal. A seat is
 `never_started`, `exited`, or `unknown`; `unknown` needs the owner to repeat
 `--confirm-exited <handles>` after inspecting the evidence. Dry-run writes
-nothing and marks `need_confirmation`.
+nothing and marks `need_confirmation`. Removal is not supported on native
+Windows, because the seat checks need the tree identity of the session; run it
+in WSL.
 
 Removal withdraws local requests before the rename. Open dispatch work and
 open sibling requests must be settled first, and session companions must be
