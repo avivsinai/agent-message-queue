@@ -372,7 +372,7 @@ func planSessionRemoveRequestsAcross(roots []thread.ScanRoot, name string) (sess
 		return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "requests_unverified", "Read requests for session %q: %v", name, err)
 	}
 	if err := sessionRemoveUndecidedHistory(roots, scan, reduced, name); err != nil {
-		return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "requests_unverified", "Session %q has request history that cannot be decided: %v. Restore a missing message from the session archive, or move that file out of the queue when it needs no more work, then run amq session remove %s again.", name, err, name)
+		return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "requests_unverified", "Session %q has request history that cannot be decided: %v. Restore the missing message when a session archive holds it, or move that file out of the queue when it needs no more work, then run amq session remove %s again.", name, err, name)
 	}
 	for _, routed := range reduced.OutboundOpeners {
 		if routed.Session == name && !routed.Closed {
