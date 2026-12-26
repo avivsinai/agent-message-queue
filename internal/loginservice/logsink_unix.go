@@ -45,7 +45,14 @@ func LogSink(path string, w io.Writer) io.Writer {
 		_ = af.Close()
 		return w
 	}
-	return &logWriter{f: af, lk: lk, path: path, max: logMaxBytes, now: time.Now, bol: true}
+	l := &logWriter{f: af, lk: lk, path: path, max: logMaxBytes, now: time.Now, bol: true}
+	// A command prints its last error to w itself, so a service that fails at
+	// each start grows the log without one Write here.
+	if lock.Lock(lk) == nil {
+		_ = l.rotate(0)
+		_ = lock.Unlock(lk)
+	}
+	return l
 }
 
 // logWriter writes into the log file through a handle it opened itself, so

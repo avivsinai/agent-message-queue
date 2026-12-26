@@ -175,7 +175,7 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 	// root the same path resolves through its symlink (/private/tmp/...) and
 	// the persisted entry ID no longer matches its identity — a second up
 	// then hit "registry file is corrupt" instead of the ownership refusal.
-	// Create the root layout first and canonicalize ONCE; every identity
+	// Complete the root layout first and canonicalize ONCE; every identity
 	// derivation, the registry row, and the serve child all use the same
 	// resolved path afterwards.
 	if c.root == "" {
@@ -184,11 +184,16 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 	if !filepath.IsAbs(c.root) {
 		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "up: AM_ROOT must be absolute")
 	}
+	// Before the first refusal: a login service repeats it every 10 s.
+	stderr = logSink(filepath.Join(c.root, stateDirName), stderr)
 	admission, err := zapgate.Admit(c.root)
 	if err != nil {
 		return protocol.ExitActionRequired, err
 	}
 	defer admission.Release()
+	if err := requireQueue("up", c.root); err != nil {
+		return protocol.ExitActionRequired, err
+	}
 	if err := fsq.EnsureRootDirs(c.root); err != nil {
 		return 0, fmt.Errorf("prepare root %s: %w", c.root, err)
 	}
@@ -197,7 +202,6 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 		return 0, fmt.Errorf("canonicalize root %s: %w", c.root, err)
 	}
 	c.root = canonical
-	stderr = logSink(filepath.Join(c.root, stateDirName), stderr)
 	entryID := registry.EntryID(c.root, *me, "remote", c.root)
 
 	// Process-lifetime ownership before anything is spawned or written.

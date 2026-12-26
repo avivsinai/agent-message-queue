@@ -139,6 +139,11 @@ func runServe(args []string, stdout, stderr io.Writer) serveRunResult {
 		code, err := discoverAndPrint(c.root, stateDir, manifestFile, *codexSocket, stdout, stderr)
 		return serveStop(code, err)
 	}
+	// Before the writer lease, which makes folders in the root. Exit 6 also
+	// ends `up`, whose queue can disappear while it supervises.
+	if err := requireQueue("serve", c.root); err != nil {
+		return serveStop(protocol.ExitActionRequired, err)
+	}
 	stdout = logSink(stateDir, stdout)
 	stderr = logSink(stateDir, stderr)
 	// Writer lease: hold LOCK_SH on zap-writers.lock for the process lifetime.

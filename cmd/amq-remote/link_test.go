@@ -264,7 +264,7 @@ func TestLinkKeysAddAcceptsTheTypedKey(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	root := t.TempDir()
+	root := mkQueue(t, t.TempDir())
 	fp1, _ := linkio.Fingerprint(first)
 	if _, code, err := linkAdd([]string{"--root", root, "example", srv.URL, "--code", "K7Q4-M2XD"}, strings.NewReader(fp1+"\n"), io.Discard, &jsonProbe{}); err != nil || code != 0 {
 		t.Fatalf("link add = %d, %v", code, err)
@@ -292,7 +292,7 @@ func TestLinkKeysAddAcceptsTheTypedKey(t *testing.T) {
 func TestLinkRefusesAnOlderRunningEndpoint(t *testing.T) {
 	t.Setenv("HOME", t.TempDir()) // link add checks the machine root and AM_ROOT for the name
 	t.Setenv("AM_ROOT", "")
-	root := testenv.ShortSocketDir(t, "aro")
+	root := mkQueue(t, testenv.ShortSocketDir(t, "aro"))
 	stateDir := filepath.Join(root, stateDirName)
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -381,7 +381,7 @@ func TestLinkKeysAddKeepsAKeyDroppedDuringRedeem(t *testing.T) {
 		RPID: "sign.example.test", Origin: "https://sign.example.test"}
 	second := first
 	second.CredentialID, second.Alg = "D43a3-F7BSF-ClsPWPzcqx", -8
-	root := t.TempDir()
+	root := mkQueue(t, t.TempDir())
 	stateDir := filepath.Join(root, stateDirName)
 	dropDuringRedeem := false
 	redeem := func(ck linkio.ConsentKey) http.HandlerFunc {

@@ -44,6 +44,13 @@ current folder; every record holds the absolute path. A missing root or a
 relative `AM_ROOT` is exit 2. A link command without `--root` finds its link in the
 machine root, `~/.amq/remote/root`, or in `AM_ROOT`.
 
+`up`, `serve`, `service install`, `link add` and an `attach` that starts the
+endpoint need a queue at the root. A folder that does not exist, is empty, or
+has no `agents` folder is exit 6: nothing is made there, and the refusal names
+the folder and, where a queue can be made, the `amq init` command that makes
+it. A queue that lost its `agents` folder but still has `meta/config.json` is
+completed. Only the machine root is made when it is missing.
+
 ## Owner capture configuration
 
 For each native prompt, `serve` and `up` select the one enabled configuration
@@ -765,7 +772,10 @@ Homebrew upgrade keeps it working; otherwise install warns which binary the
 service runs. A temporary build (`go run`) is refused. The service restarts
 `up` only when `up` fails, and `up` keeps its single-instance lock: a manual
 `up` for the same root while the service runs exits 6, and while a manual `up`
-runs, the service retries every 10 s and takes over when it stops.
+runs, the service retries every 10 s and takes over when it stops. When the
+service's queue is gone, for example on a disk that is not connected, `up`
+exits 6 and makes no queue there; the service retries every 10 s and serves the
+queue when it is back.
 
 Install preserves the installing command's `PATH`, with the installed binary's
 directory first and duplicates removed. Reinstalling refreshes it. Entries
