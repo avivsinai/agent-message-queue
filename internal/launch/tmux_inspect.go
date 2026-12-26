@@ -3,6 +3,7 @@ package launch
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -93,7 +94,7 @@ func (b *TmuxBackend) inspect(ctx context.Context, binding BindingRecord) (Inspe
 // endedPrograms reads one inventory of the server. Two answers prove that a
 // pane is dead or gone: an inventory from the server generation of the binding,
 // or the tmux diagnostic that no server runs on this socket.
-func (b *TmuxBackend) endedPrograms(ctx context.Context, binding BindingRecord, resources []string) map[string]string {
+func (b *TmuxBackend) endedPrograms(ctx context.Context, binding BindingRecord, resources []string) map[string]programEnd {
 	epoch, started := parseTmuxEpoch(binding), tmuxServerStart(binding)
 	if !positiveTmuxNumber(epoch) || !positiveTmuxNumber(started) {
 		return nil
@@ -116,7 +117,7 @@ func (b *TmuxBackend) endedPrograms(ctx context.Context, binding BindingRecord, 
 			panes[f[2]] = f[3:]
 		}
 	}
-	ended := map[string]string{}
+	ended := map[string]programEnd{}
 	for _, resource := range resources {
 		pane, ok := parseTmuxPaneResource(resource)
 		if !ok {
@@ -124,7 +125,7 @@ func (b *TmuxBackend) endedPrograms(ctx context.Context, binding BindingRecord, 
 		}
 		state, present := panes[pane]
 		if !present {
-			ended[resource] = fmt.Sprintf("pane %s is gone: its program ended, or the pane was closed, before the launch was confirmed; tmux kept no exit status or text", pane)
+			ended[resource] = programEnd{cause: fmt.Sprintf("pane %s is gone: its program ended, or the pane was closed; tmux kept no exit status or text", pane)}
 			continue
 		}
 		if state[0] != "1" {
@@ -136,13 +137,43 @@ func (b *TmuxBackend) endedPrograms(ctx context.Context, binding BindingRecord, 
 		} else if state[1] != "" {
 			cause += " with exit status " + permlearn.Redact(state[1])
 		}
-		cause += " before the launch was confirmed"
 		if text := b.lastPaneText(ctx, pane); text != "" {
 			cause += "; last lines: " + text
 		}
-		ended[resource] = cause
+		ended[resource] = programEnd{cause: cause, paneOpen: true}
 	}
 	return ended
+}
+
+// restartEndedSeats names the command that starts ended seats again, and what to
+// do before it. Next to a living seat only a replacement works, and it refuses
+// a dead pane that only the tmux options of the user keep open. Without a living
+// seat, or in a layout placed inside a session of the user, the layout is closed
+// and launched again.
+func restartEndedSeats(request ReconcileRequest, binding BindingRecord, ended map[string]programEnd) (advice, command string) {
+	handles, living := slices.Sorted(maps.Keys(ended)), false
+	for _, handle := range tmuxPersistedPaneHandles(binding) {
+		_, dead := ended[handle]
+		living = living || !dead
+	}
+	advice = "correct the cause"
+	if _, _, err := parseTmuxSessionResource(binding); !living || err != nil {
+		if living {
+			advice += ", end the other agents of the session"
+		}
+		return advice, "cd " + shellQuote(request.ProjectRoot) + " && " +
+			commandLine("", nil, []string{"amq", "launch", "close", "--session", request.Session}) + " && " +
+			commandLine("", nil, []string{"amq", "launch", "--session", request.Session, "--launcher", LauncherTMux})
+	}
+	var steps []string
+	for _, handle := range handles {
+		resource, _ := findBoundResource(binding, handle)
+		if pane, ok := parseTmuxPaneResource(resource.OpaqueID); ok && ended[handle].paneOpen && !request.Config.RecoverExitedSeats {
+			steps = append(steps, "tmux -S "+tmuxRemedyArg(strings.TrimPrefix(binding.InstanceIdentity, "tmux-socket:"))+" kill-pane -t "+pane)
+		}
+		steps = append(steps, seatReplaceRecoveryRemedy(request.Session, handle))
+	}
+	return advice, strings.Join(steps, " && ")
 }
 
 // lastPaneText returns the last text lines of a dead pane on one line, or

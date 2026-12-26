@@ -1186,8 +1186,11 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if create.Outcome == OutcomeCreated && candidate != nil && result.ExecutionReport != nil {
 		if observer, ok := backend.(BackendExitObserver); ok {
 			bound := *candidate
-			result.ExecutionReport.endedPrograms = func(ctx context.Context, resources []string) map[string]string {
+			result.ExecutionReport.endedPrograms = func(ctx context.Context, resources []string) map[string]programEnd {
 				return observer.endedPrograms(ctx, bound, resources)
+			}
+			result.ExecutionReport.restartEnded = func(ended map[string]programEnd) (string, string) {
+				return restartEndedSeats(request, bound, ended)
 			}
 		}
 		for _, agent := range ticketAgents {
@@ -2350,6 +2353,10 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 			return selected, backend, detect, false, nil
 		}
 		if binding.Backend == selected && binding.Profile == detect.Profile.Identity() {
+			if refuseEndedSeats(*request, backend, planned, binding, result) {
+				*outcomeReported = true
+				return selected, backend, detect, false, nil
+			}
 			if !attachSafe {
 				result.Outcome, result.Reason = OutcomeActionRequired, "binding_present_without_resumable_conversation"
 				var handles []string

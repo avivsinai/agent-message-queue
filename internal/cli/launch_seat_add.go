@@ -161,10 +161,14 @@ func writeLaunchSeatAddText(result launchSeatAddResult) error {
 		if result.DeclarationWritten {
 			commitNote = " Commit .amq/launch.json before retrying."
 		}
-		if result.RetryCommand == "" {
-			return writeStdout("Declaration written: %s.%s %s: %s.%s\n", written, commitNote, result.Reason, result.Remedy, note)
+		text := fmt.Sprintf("Declaration written: %s.%s %s: %s.%s\n", written, commitNote, result.Reason, result.Remedy, note)
+		if result.Detail != "" {
+			text += "Detail: " + sanitizeForTTY(result.Detail) + "\n"
 		}
-		return writeStdout("Declaration written: %s.%s %s: %s.%s\nRetry: %s\n", written, commitNote, result.Reason, result.Remedy, note, result.RetryCommand)
+		if result.RetryCommand != "" {
+			text += "Retry: " + result.RetryCommand + "\n"
+		}
+		return writeStdout("%s", text)
 	}
 	if result.DryRun {
 		return writeStdout("Would add %s to %s. Declaration written: no. Digest: %s.%s\n", result.Handle, result.Session, result.DeclarationDigest, note)
@@ -397,6 +401,8 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		result.ActionRequired = result.ExitCode == ExitActionRequired
 		return result, err
 	}
+	admission.Release()
+	launch.ReportExecutionOutcomes(request.Context, pinned, &launched, launch.ExecutionOutcomeDeadline)
 	result.applyLaunchOutcome(launched)
 	if alreadyPresent && result.ExitCode == 0 && launched.Outcome == launch.OutcomeAttached {
 		result.Outcome = string(launch.OutcomeNoAction)
@@ -414,13 +420,10 @@ func (result *launchSeatAddResult) applyLaunchOutcome(launched launch.ReconcileR
 	result.Remedy = launched.Remedy
 	result.Detail = launched.Detail
 	result.Evidence = launched.Evidence
-	if result.Reason == "" {
-		for _, agent := range launched.Agents {
-			if agent.Code != 0 && agent.Reason != "" {
-				result.Reason = agent.Reason
-				result.Detail = agent.DebugDetail
-				break
-			}
+	for _, agent := range launched.Agents {
+		if agent.Code != 0 && agent.Reason != "" && (result.Reason == "" || result.Reason == agent.Reason && result.Detail == "") {
+			result.Reason, result.Detail = agent.Reason, agent.DebugDetail
+			break
 		}
 	}
 	if result.Reason == "" && launched.AggregateCode != 0 {
@@ -434,6 +437,18 @@ func (result *launchSeatAddResult) applyLaunchOutcome(launched launch.ReconcileR
 	}
 	result.ExitCode = launched.AggregateCode
 	result.ActionRequired = launched.AggregateCode == ExitActionRequired
+	if launched.Outcome != launch.OutcomeCreated || result.ExitCode == 0 {
+		return
+	}
+	// The pane was opened, but its program is not known to run.
+	result.Outcome = "error"
+	if result.ActionRequired {
+		result.Outcome = "action_required"
+	}
+	if advice, command := launched.ExecutionReport.RestartEnded(); command != "" {
+		result.Remedy = result.Handle + " stays declared in " + setupConfigPath + " and keeps its mailbox; " + advice + ", then run the retry command"
+		result.RetryCommand = command
+	}
 }
 
 func seatAddPreviewFailure(preview launch.ReconcileResult, handle string) string {

@@ -5,8 +5,10 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +28,8 @@ type rebootFixtureBackend struct {
 	missing         []launch.GhosttySeatEvidence
 	focused         int
 	afterCreate     func(launch.CreateRequest)
+	// joinLost returns the layout of a join without the joined seats.
+	joinLost bool
 }
 
 func (*rebootFixtureBackend) Detect() launch.DetectResult {
@@ -54,13 +58,20 @@ func (b *rebootFixtureBackend) Create(r launch.CreateRequest) (launch.CreateResu
 	b.conversationIDs = append(b.conversationIDs, r.Plan.Agents[0].ConversationID)
 	d := b.Detect()
 	nonce := r.Plan.Agents[0].LaunchNonce
+	resources := []launch.ResourceIdentity{{OpaqueID: "tmux:v1:pane:%1", Agent: "claude"}}
 	if r.JoinBinding != nil {
 		nonce = r.JoinBinding.LaunchNonce
+		resources = slices.Clone(r.JoinBinding.Resources.Resources)
+	}
+	if r.JoinBinding != nil && !b.joinLost {
+		for _, agent := range r.Plan.Agents {
+			resources = append(resources, launch.ResourceIdentity{OpaqueID: fmt.Sprintf("tmux:v1:pane:%%%d", len(resources)+1), Agent: agent.Handle})
+		}
 	}
 	return launch.CreateResult{Outcome: launch.OutcomeCreated, Profile: d.Profile.Identity(), Binding: launch.BindingRecord{
 		Version: launch.BindingVersion, Backend: launch.LauncherTMux, LaunchNonce: nonce,
 		Profile: d.Profile.Identity(), HostIdentity: d.HostIdentity, InstanceIdentity: d.InstanceIdentity,
-		Resources: launch.ResourceIdentitySet{Version: launch.ResourceSetVersion, Resources: []launch.ResourceIdentity{{OpaqueID: "tmux:v1:pane:%1", Agent: "claude"}}},
+		Resources: launch.ResourceIdentitySet{Version: launch.ResourceSetVersion, Resources: resources},
 	}}, nil
 }
 

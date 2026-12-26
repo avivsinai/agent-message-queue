@@ -296,8 +296,8 @@ func TestLaunchReportsEndedPaneProgram(t *testing.T) {
 		closed bool
 		want   string
 	}{
-		{name: "retained pane", want: "the program in pane %1 ended with exit status 3 before the launch was confirmed; last lines: claude: unknown option | token=***"},
-		{name: "closed pane", closed: true, want: "pane %1 is gone: its program ended, or the pane was closed, before the launch was confirmed; tmux kept no exit status or text"},
+		{name: "retained pane", want: "the program in pane %1 ended with exit status 3; last lines: claude: unknown option | token=***"},
+		{name: "closed pane", closed: true, want: "pane %1 is gone: its program ended, or the pane was closed; tmux kept no exit status or text"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			binary, err := os.Executable()
@@ -358,8 +358,94 @@ func TestLaunchReportsEndedPaneProgram(t *testing.T) {
 			if agent.DebugDetail != test.want || result.Detail != "seat claude: "+test.want {
 				t.Errorf("cause = %q, detail = %q, want %q", agent.DebugDetail, result.Detail, test.want)
 			}
+			// Seat add prints this command.
+			want := "cd " + shellQuote(req.ProjectRoot) + " && amq launch close --session collab && amq launch --session collab --launcher tmux"
+			if advice, command := result.ExecutionReport.RestartEnded(); advice == "" || command != want {
+				t.Errorf("restart = %q, %q, want command %q", advice, command, want)
+			}
 			if after, err := LoadExecutionTicket(req.Root, "claude"); err != nil || !reflect.DeepEqual(after, before) {
 				t.Errorf("the launch changed the ticket: %+v, %v", after, err)
+			}
+		})
+	}
+}
+
+type endedProgramBackend struct {
+	*reconcileBackend
+	ended map[string]programEnd
+}
+
+func (b endedProgramBackend) endedPrograms(context.Context, BindingRecord, []string) map[string]programEnd {
+	return b.ended
+}
+
+// Review finding of PR 2979: a second launch attached to a pane that tmux kept
+// after its program ended, and called the seat resumed.
+func TestLaunchDoesNotAttachToEndedProgram(t *testing.T) {
+	const cause = "the program in pane %2 ended with exit status 3"
+	for _, test := range []struct {
+		name  string
+		ended []string
+		want  func(project string) string
+	}{
+		{name: "beside a living seat", ended: []string{"%2"}, want: func(string) string {
+			return "tmux -S instance:test kill-pane -t %2 && amq launch seat replace --session collab --handle codex"
+		}},
+		{name: "no living seat", ended: []string{"%1", "%2"}, want: func(project string) string {
+			return "cd " + shellQuote(project) + " && amq launch close --session collab && amq launch --session collab --launcher tmux"
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			backend := endedProgramBackend{&reconcileBackend{name: LauncherTMux, inspect: InspectPresent}, map[string]programEnd{}}
+			for _, pane := range test.ended {
+				backend.ended[tmuxPaneResource(pane)] = programEnd{cause: cause, paneOpen: true}
+			}
+			req := reconcileFixture(t, backend)
+			req.Config.Agents = append(req.Config.Agents, ProjectAgentConfig{Handle: "codex", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: ResumeEnabled})
+			req.OnLive = map[string]string{"claude": OnLiveKeep, "codex": OnLiveKeep}
+			for _, handle := range []string{"claude", "codex"} {
+				writeReconcileConversation(t, req, ConversationRecord{
+					Version: ConversationVersion, Handle: handle, State: CaptureReady,
+					Identity: ConversationIdentity{Provider: "claude", ID: testConversationID}, LaunchNonce: testLaunchNonce,
+					ExecutionEvidence: reconcileExecutionEvidence(backend.reconcileBackend, testLaunchNonce),
+				})
+			}
+			lease, err := AcquireLease(req.Root, testLaunchNonce)
+			if err != nil {
+				t.Fatal(err)
+			}
+			detected := backend.Detect()
+			if err := WriteBinding(req.Root, lease, BindingRecord{
+				Version: BindingVersion, Backend: LauncherTMux, HostIdentity: detected.HostIdentity, InstanceIdentity: detected.InstanceIdentity,
+				Profile: detected.Profile.Identity(), LaunchNonce: testLaunchNonce,
+				Resources: ResourceIdentitySet{Version: ResourceSetVersion, Resources: []ResourceIdentity{
+					{OpaqueID: tmuxSessionResource("$1", "team")},
+					{OpaqueID: tmuxPaneResource("%1"), Agent: "claude"}, {OpaqueID: tmuxPaneResource("%2"), Agent: "codex"},
+				}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := lease.Release(); err != nil {
+				t.Fatal(err)
+			}
+			result, err := Reconcile(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.AggregateCode != 6 || result.Outcome != OutcomeActionRequired || !strings.Contains(result.Detail, "seat codex: "+cause) || backend.focuses+backend.creates+backend.closes != 0 {
+				t.Errorf("launch = %+v, focuses=%d creates=%d closes=%d", result, backend.focuses, backend.creates, backend.closes)
+			}
+			if want := "correct the cause, then run " + test.want(req.ProjectRoot); result.Remedy != want {
+				t.Errorf("remedy = %q, want %q", result.Remedy, want)
+			}
+			for i, agent := range result.Agents {
+				code, decision := 0, SeatKept
+				if slices.Contains(test.ended, fmt.Sprintf("%%%d", i+1)) {
+					code, decision = 6, SeatRefused
+				}
+				if agent.Code != code || len(result.Seats) != 2 || result.Seats[i].Decision != decision {
+					t.Errorf("seat %s = %+v in %+v, want code %d and %s", agent.Handle, agent, result.Seats, code, decision)
+				}
 			}
 		})
 	}
@@ -374,8 +460,8 @@ func TestLaunchNamesEachUnconfirmedSeatWhenOneProgramEnded(t *testing.T) {
 		Agents: []AgentReconcileResult{{Handle: "claude"}, {Handle: "codex"}},
 		ExecutionReport: &ExecutionReport{
 			Seats: []ExecutionSeat{{Handle: "claude", Resource: "tmux:v1:pane:%1"}, {Handle: "codex", Resource: "tmux:v1:pane:%2"}},
-			endedPrograms: func(context.Context, []string) map[string]string {
-				return map[string]string{"tmux:v1:pane:%2": "the program in pane %2 ended"}
+			endedPrograms: func(context.Context, []string) map[string]programEnd {
+				return map[string]programEnd{"tmux:v1:pane:%2": {cause: "the program in pane %2 ended"}}
 			},
 		},
 	}
@@ -463,9 +549,9 @@ func TestLaunchNamesCauseWhenStartedProviderEnded(t *testing.T) {
 	root, result := startedPrograms(t, []fakeProgram{{handle: "claude"}, {handle: "codex", ends: -1}})
 	const cause = "the program in pane %2 ended with exit status 2"
 	var asked [][]string
-	result.ExecutionReport.endedPrograms = func(_ context.Context, resources []string) map[string]string {
+	result.ExecutionReport.endedPrograms = func(_ context.Context, resources []string) map[string]programEnd {
 		asked = append(asked, resources)
-		return map[string]string{"tmux:v1:pane:%2": cause}
+		return map[string]programEnd{"tmux:v1:pane:%2": {cause: cause}}
 	}
 	synctest.Test(t, func(t *testing.T) {
 		ReportExecutionOutcomes(t.Context(), root, &result, 2*time.Second)
@@ -493,16 +579,16 @@ func TestLaunchReportsProgramThatEndsRightAfterItsStart(t *testing.T) {
 	for _, test := range []struct {
 		name     string
 		programs []fakeProgram
-		observe  func(context.Context, []string) map[string]string
+		observe  func(context.Context, []string) map[string]programEnd
 		codes    []int
 		detail   string
 		longest  time.Duration
 	}{
 		{
 			name: "backend sees the end", programs: mixed, codes: []int{0, 6, 0}, detail: "seat codex: " + cause, longest: 3 * time.Second,
-			observe: func(_ context.Context, resources []string) map[string]string {
+			observe: func(_ context.Context, resources []string) map[string]programEnd {
 				if slices.Contains(resources, "tmux:v1:pane:%2") {
-					return map[string]string{"tmux:v1:pane:%2": cause}
+					return map[string]programEnd{"tmux:v1:pane:%2": {cause: cause}}
 				}
 				return nil
 			},
@@ -510,7 +596,7 @@ func TestLaunchReportsProgramThatEndsRightAfterItsStart(t *testing.T) {
 		{
 			name: "backend knows no cause", programs: mixed, codes: []int{0, 6, 0}, longest: 3 * time.Second,
 			detail:  "seat codex: the program in pane %2 ended right after its start; inspect that pane",
-			observe: func(context.Context, []string) map[string]string { return nil },
+			observe: func(context.Context, []string) map[string]programEnd { return nil },
 		},
 		{name: "backend cannot see the end", programs: mixed, codes: []int{0, 0, 0}, longest: 2 * time.Second},
 		{
@@ -519,7 +605,7 @@ func TestLaunchReportsProgramThatEndsRightAfterItsStart(t *testing.T) {
 				{handle: "claude", ends: 1500 * time.Millisecond},
 				{handle: "codex", starts: 900 * time.Millisecond},
 			},
-			observe: func(context.Context, []string) map[string]string { return nil },
+			observe: func(context.Context, []string) map[string]programEnd { return nil },
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

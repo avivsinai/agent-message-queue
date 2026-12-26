@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/config"
@@ -55,6 +56,17 @@ func prepareSeatAddCLI(t *testing.T) (string, string) {
 	}
 	prepareRebootSession(t, project, "collab", "current")
 	sessionRoot := filepath.Join(project, defaultCoopRoot, "collab")
+	holder, err := launch.HolderOf(os.Getpid())
+	if err != nil {
+		t.Skip("no process identity on this platform")
+	}
+	// The program of an added seat is this test, so AMQ must be another file.
+	amq := filepath.Join(t.TempDir(), "amq")
+	if err := os.WriteFile(amq, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	launchAMQPath = func() string { return amq }
+	reportSeatAddProgram(t, backend, sessionRoot, func(ticket *launch.ExecutionTicket) { confirmExecTicket(ticket, holder) })
 	configPath := filepath.Join(sessionRoot, "meta", "config.json")
 	if _, err := os.Stat(configPath); errors.Is(err, os.ErrNotExist) {
 		if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
@@ -65,6 +77,59 @@ func prepareSeatAddCLI(t *testing.T) (string, string) {
 		}
 	}
 	return project, filepath.Join(project, setupConfigPath)
+}
+
+// reportSeatAddProgram makes each added seat report through its ticket.
+func reportSeatAddProgram(t *testing.T, backend *rebootFixtureBackend, sessionRoot string, edit func(*launch.ExecutionTicket)) {
+	t.Helper()
+	var children sync.WaitGroup
+	t.Cleanup(children.Wait)
+	backend.afterCreate = func(r launch.CreateRequest) {
+		for _, agent := range r.Plan.Agents {
+			children.Go(func() {
+				identity, err := fsq.SnapshotDeliveryRoot(sessionRoot)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				root, err := fsq.OpenDeliveryRoot(sessionRoot, identity)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer func() { _ = root.Close() }()
+				if err := editTicketAfterLeaseRelease(root, agent.Handle, agent.LaunchNonce, edit); err != nil {
+					t.Errorf("report of %s: %v", agent.Handle, err)
+				}
+			})
+		}
+	}
+}
+
+// Review finding of PR 2979: seat add said "Added" with exit 0 although the
+// program of the new seat did not run.
+func TestLaunchSeatAddReportsProgramThatDoesNotRun(t *testing.T) {
+	project, declaration := prepareSeatAddCLI(t)
+	backend := launchBackends()[launch.LauncherTMux].(*rebootFixtureBackend)
+	reportSeatAddProgram(t, backend, filepath.Join(project, defaultCoopRoot, "collab"), func(ticket *launch.ExecutionTicket) {
+		ticket.State, ticket.Reason = launch.ExecutionSpawnAttempted, "spawn_failed"
+	})
+	launchIsTerminal = func() bool { return true }
+	launchInput = func() *bufio.Reader { return bufio.NewReader(strings.NewReader("y\n")) }
+	stdout, _, err := captureEnvOutput(t, func() error {
+		return runLaunch([]string{"seat", "add", "--session", "collab", "--handle", "worker", "--adapter", "claude"})
+	})
+	if GetExitCode(err) != ExitActionRequired || strings.Contains(stdout, "Added worker") {
+		t.Fatalf("seat add = %v, want exit 6 without success text\n%s", err, stdout)
+	}
+	for _, want := range []string{"Declaration written: yes.", "execution_unconfirmed", "Detail: pane tmux:v1:pane:%2 reported that the provider could not execute", "Retry: "} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("output does not contain %q\n%s", want, stdout)
+		}
+	}
+	if data, readErr := os.ReadFile(declaration); readErr != nil || !strings.Contains(string(data), `"worker"`) {
+		t.Errorf("declaration lost the seat: %s, %v", data, readErr)
+	}
 }
 
 // an empty aggregate reason must fall back to the failed seat's reason.
@@ -792,7 +857,11 @@ func TestLaunchSeatAddPrintedRetryUsesCurrentGeneration(t *testing.T) {
 		return nil
 	}
 	t.Cleanup(func() { seatAddReconcileCrashHook = nil })
+	backend := launchBackends()[launch.LauncherTMux].(*rebootFixtureBackend)
+	report := backend.afterCreate
+	backend.afterCreate, backend.joinLost = nil, true
 	first, firstErr := executeLaunchSeatAdd(options)
+	backend.afterCreate, backend.joinLost = report, false
 	if firstErr == nil || !first.DeclarationWritten || first.RetryCommand == "" {
 		t.Fatalf("binding crash = %+v, error=%v", first, firstErr)
 	}

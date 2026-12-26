@@ -24,7 +24,7 @@ type ExecutionSeat struct {
 	Handle, Nonce, Layout, Resource string
 	settled, reread                 bool
 	// ended says how the program in the pane ended, once the backend proves it.
-	ended string
+	ended programEnd
 	// program is the process that was seen to run the provider. A set
 	// secondLookAt means that launch must look at it once more.
 	program      HolderIdentity
@@ -32,11 +32,38 @@ type ExecutionSeat struct {
 	endedEarly   bool
 }
 
+// programEnd is the proof of a backend that the program in a pane ended.
+type programEnd struct {
+	cause string
+	// paneOpen is set when the terminal still shows the dead pane.
+	paneOpen bool
+}
+
 // ExecutionReport records the exact create/join set for post-lease reporting.
 type ExecutionReport struct {
 	Seats []ExecutionSeat
 	// endedPrograms is nil when the backend cannot observe an ended program.
-	endedPrograms func(ctx context.Context, resources []string) map[string]string
+	endedPrograms func(ctx context.Context, resources []string) map[string]programEnd
+	restartEnded  func(ended map[string]programEnd) (advice, command string)
+}
+
+// RestartEnded names the command that starts the seats again whose program
+// ended in this run, and what to do before it. Both are empty when the backend
+// proved no end.
+func (r *ExecutionReport) RestartEnded() (advice, command string) {
+	if r == nil || r.restartEnded == nil {
+		return "", ""
+	}
+	ended := map[string]programEnd{}
+	for _, seat := range r.Seats {
+		if seat.ended.cause != "" {
+			ended[seat.Handle] = seat.ended
+		}
+	}
+	if len(ended) == 0 {
+		return "", ""
+	}
+	return r.restartEnded(ended)
 }
 
 // ReportExecutionOutcomes reads the outcomes persisted by newly opened pane
@@ -87,7 +114,7 @@ func awaitExecutionOutcomes(ctx context.Context, root *fsq.DeliveryRoot, result 
 			if secondLook && seat.program.PID != 0 && seat.settled {
 				seat.secondLookAt = time.Now().Add(secondLookDelay)
 			}
-			allDone = allDone && (done || seat.ended != "")
+			allDone = allDone && (done || seat.ended.cause != "")
 		}
 		if !time.Now().Before(deadlineAt) {
 			break
@@ -148,7 +175,7 @@ func finishSecondLooks(ctx context.Context, result *ReconcileResult, seats []Exe
 		}
 		lookAgain(seats, next)
 	}
-	if slices.ContainsFunc(seats, func(seat ExecutionSeat) bool { return seat.endedEarly && seat.ended == "" }) {
+	if slices.ContainsFunc(seats, func(seat ExecutionSeat) bool { return seat.endedEarly && seat.ended.cause == "" }) {
 		observeEndedPrograms(ctx, result.ExecutionReport, *result, time.Now().Add(backendCommandTimeout))
 	}
 }
@@ -161,7 +188,7 @@ func observeEndedPrograms(ctx context.Context, report *ExecutionReport, result R
 	}
 	var open []string
 	for _, seat := range report.Seats {
-		if seat.ended == "" && !executionOutcomeSettled(result, seat) {
+		if seat.ended.cause == "" && !executionOutcomeSettled(result, seat) {
 			open = append(open, seat.Resource)
 		}
 	}
@@ -172,8 +199,8 @@ func observeEndedPrograms(ctx context.Context, report *ExecutionReport, result R
 	defer cancel()
 	ended := report.endedPrograms(ctx, open)
 	for i := range report.Seats {
-		if cause := ended[report.Seats[i].Resource]; cause != "" {
-			report.Seats[i].ended = cause
+		if end := ended[report.Seats[i].Resource]; end.cause != "" {
+			report.Seats[i].ended = end
 		}
 	}
 }
@@ -362,8 +389,8 @@ func markUnconfirmedExecutions(result *ReconcileResult, seats []ExecutionSeat) {
 				agent.DebugDetail = fmt.Sprintf("the program in pane %s ended right after its start; inspect that pane", strings.TrimPrefix(seat.Resource, "tmux:v1:pane:"))
 				ended = true
 			}
-			if seat.ended != "" {
-				agent.DebugDetail = seat.ended
+			if seat.ended.cause != "" {
+				agent.DebugDetail = seat.ended.cause
 				ended = true
 			}
 		}
@@ -382,6 +409,50 @@ func markUnconfirmedExecutions(result *ReconcileResult, seats []ExecutionSeat) {
 		}
 		result.Detail = strings.Join(causes, "; ")
 	}
+}
+
+// refuseEndedSeats refuses to attach to a layout that still shows the pane of
+// an ended program. It reports the cause and changes no pane.
+func refuseEndedSeats(request ReconcileRequest, backend Backend, planned []plannedAgent, binding BindingRecord, result *ReconcileResult) bool {
+	observer, ok := backend.(BackendExitObserver)
+	if !ok {
+		return false
+	}
+	var seats []ExecutionSeat
+	var resources []string
+	for _, agent := range planned {
+		handle := result.Agents[agent.index].Handle
+		if resource, count := findBoundResource(binding, handle); count == 1 {
+			seats = append(seats, ExecutionSeat{Handle: handle, Resource: resource.OpaqueID})
+			resources = append(resources, resource.OpaqueID)
+		}
+	}
+	ctx := request.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ends := observer.endedPrograms(ctx, binding, resources)
+	ended := map[string]programEnd{}
+	for i := range seats {
+		seats[i].ended = ends[seats[i].Resource]
+		seats[i].settled = seats[i].ended.cause == ""
+		if !seats[i].settled {
+			ended[seats[i].Handle] = seats[i].ended
+		}
+	}
+	if len(ended) == 0 {
+		return false
+	}
+	markUnconfirmedExecutions(result, seats)
+	for i := range result.Seats {
+		if _, dead := ended[result.Seats[i].Handle]; dead {
+			result.Seats[i] = SeatDisposition{Handle: result.Seats[i].Handle, Decision: SeatRefused, ReasonCode: "execution_unconfirmed"}
+		}
+	}
+	result.Backend, result.Outcome, result.AggregateCode = binding.Backend, OutcomeActionRequired, 6
+	advice, command := restartEndedSeats(request, binding, ended)
+	result.Remedy = advice + ", then run " + command
+	return true
 }
 
 func stampExecutionOutcomeObservations(observations []PrepareObservation, reconciled ReconcileResult) {

@@ -4,6 +4,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -477,6 +478,39 @@ func TestLaunchPhoneDetachWins(t *testing.T) {
 	}
 }
 
+// editTicketAfterLeaseRelease writes what a pane child reports, once the parent
+// launch released its lease.
+func editTicketAfterLeaseRelease(dr *fsq.DeliveryRoot, handle, nonce string, edit func(*launch.ExecutionTicket)) error {
+	deadline := time.Now().Add(5 * time.Second)
+	lease, err := launch.AcquireLease(dr, nonce)
+	for err != nil && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+		lease, err = launch.AcquireLease(dr, nonce)
+	}
+	if err != nil {
+		return err
+	}
+	if err := lease.LockHandles(handle); err != nil {
+		return errors.Join(err, lease.Release())
+	}
+	ticket, err := launch.LoadExecutionTicket(dr, handle)
+	if err != nil {
+		return errors.Join(err, lease.Release())
+	}
+	edit(&ticket)
+	return errors.Join(launch.WriteExecutionTicket(dr, lease, ticket), lease.Release())
+}
+
+func confirmExecTicket(ticket *launch.ExecutionTicket, holder launch.HolderIdentity) {
+	ticket.State, ticket.Reason, ticket.ExecutionProcess = launch.ExecutionAcknowledged, "child_spawn_acknowledged", &holder
+	if ticket.LauncherExecutableIdentity == "" {
+		ticket.LauncherExecutableIdentity = "launcher-identity"
+	}
+	if ticket.ProviderExecutableIdentity == "" {
+		ticket.ProviderExecutableIdentity = "provider-identity"
+	}
+}
+
 func publishExecHolderAfterLeaseRelease(t *testing.T, root, handle, nonce string, holder launch.HolderIdentity) {
 	t.Helper()
 	done := make(chan error, 1)
@@ -502,45 +536,7 @@ func publishExecHolderAfterLeaseRelease(t *testing.T, root, handle, nonce string
 			return
 		}
 		defer func() { _ = dr.Close() }()
-		deadline := time.Now().Add(5 * time.Second)
-		var lease *launch.Lease
-		for {
-			lease, err = launch.AcquireLease(dr, nonce)
-			if err == nil {
-				break
-			}
-			if !time.Now().Before(deadline) {
-				done <- err
-				return
-			}
-			time.Sleep(15 * time.Millisecond)
-		}
-		if err := lease.LockHandles(handle); err != nil {
-			_ = lease.Release()
-			done <- err
-			return
-		}
-		ticket, err := launch.LoadExecutionTicket(dr, handle)
-		if err != nil {
-			_ = lease.Release()
-			done <- err
-			return
-		}
-		ticket.State = launch.ExecutionAcknowledged
-		ticket.Reason = "child_spawn_acknowledged"
-		ticket.ExecutionProcess = &holder
-		if ticket.LauncherExecutableIdentity == "" {
-			ticket.LauncherExecutableIdentity = "launcher-identity"
-		}
-		if ticket.ProviderExecutableIdentity == "" {
-			ticket.ProviderExecutableIdentity = "provider-identity"
-		}
-		if err := launch.WriteExecutionTicket(dr, lease, ticket); err != nil {
-			_ = lease.Release()
-			done <- err
-			return
-		}
-		if err := lease.Release(); err != nil {
+		if err := editTicketAfterLeaseRelease(dr, handle, nonce, func(ticket *launch.ExecutionTicket) { confirmExecTicket(ticket, holder) }); err != nil {
 			done <- err
 			return
 		}
