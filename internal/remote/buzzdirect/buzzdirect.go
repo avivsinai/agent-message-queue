@@ -171,6 +171,54 @@ func (p *Port) Working(ctx context.Context, channel string) error {
 	return conn.Publish(ctx, evt)
 }
 
+// EnsureProfile publishes the agent's profile, named name and with the
+// owner's grant as its NIP-OA tag, unless the relay already has a profile
+// that names the agent: a name somebody chose stays. Every member of the
+// relay can read name. The profile has no outbox record, since a repeat
+// replaces it. On an error the caller calls again.
+func (p *Port) EnsureProfile(ctx context.Context, name string, grant nostr.Tag) error {
+	agent, err := nostr.PubKeyFromHex(p.id.Agent)
+	if err != nil {
+		return fmt.Errorf("agent key: %w", err)
+	}
+	stored, err := p.read(ctx, nostr.Filter{Kinds: []nostr.Kind{buzzwire.KindProfile}, Authors: []nostr.PubKey{agent}})
+	if err != nil {
+		return err
+	}
+	at := p.now()
+	if len(stored) > 0 {
+		cur := stored[0]
+		for _, evt := range stored[1:] {
+			if newer(evt, cur) {
+				cur = evt
+			}
+		}
+		if buzzwire.Named(cur) {
+			return nil
+		}
+		// A replaceable event replaces only an older one.
+		if last := time.Unix(int64(cur.CreatedAt), 0); !at.After(last) {
+			at = last.Add(time.Second)
+		}
+	}
+	p.inFlightWrites.Add(1)
+	defer p.inFlightWrites.Add(-1)
+	evt, err := buzzwire.Profile(name, grant, at)
+	if err != nil {
+		return err
+	}
+	if err := relay.Sign(&evt, p.secret); err != nil {
+		return err
+	}
+	conn := p.live()
+	if conn == nil {
+		return buzzop.ErrNoConnection
+	}
+	ctx, cancel := context.WithTimeout(ctx, p.readTimeout)
+	defer cancel()
+	return conn.Publish(ctx, evt)
+}
+
 // Replay sends the stored event of key again, with the same event id. A
 // key with no record is NotSent.
 func (p *Port) Replay(ctx context.Context, key buzzop.Key) buzzop.Result {

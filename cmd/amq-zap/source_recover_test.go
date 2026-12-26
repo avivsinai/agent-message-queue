@@ -309,10 +309,51 @@ func TestStoppedPushOnPausedQueueNamesResumeFirst(t *testing.T) {
 		if !strings.HasSuffix(text, want) {
 			t.Fatalf("status of the paused source of a pull: %s", text)
 		}
-		// Before the files arrive, the destination of a push names no step.
-		view = zaptx.View{Role: zaptx.Destination, Phase: "begin", Tx: view.Tx}
-		if move := findOpenTransfer(src.marker, zapgate.Gate{State: zapgate.StateClosed, Reason: zapgate.ReasonManualPause}, view); move.First != "" || move.Next != "" {
-			t.Fatalf("status of the paused destination of a push: %+v", move)
+	})
+	// Review of agent-message-queue-1frk: after a pause of the other computer
+	// before its fence, also when that pause had ended, no command ended the push.
+	t.Run("other computer before its fence", func(t *testing.T) {
+		ctx, home := t.Context(), t.TempDir()
+		t.Setenv("HOME", home)
+		dst := destinationSlot(t)
+		dst.PeerHostID = "source"
+		mustOK(t, zapslot.Add(dst))
+		t.Setenv("HOME", t.TempDir())
+		src := resumeFixture(t, dst, "sealed")
+		dial := func(ctx context.Context, _, _ string, run func(context.Context, zaptx.Peer) error) error {
+			d := newDestination(ctx, dst)
+			d.withPreparer(&fakePreparer{control: dst.Control})
+			defer func() { _ = d.Close() }()
+			return run(ctx, resumePeer{t: t, home: home, d: d})
+		}
+		writer, err := zapgate.AcquireWriterLease(dst.Root)
+		mustOK(t, err)
+		if err := dial(ctx, "", "", func(ctx context.Context, p zaptx.Peer) error {
+			_, err := p.Hello(ctx, src.hello)
+			return err
+		}); err == nil {
+			t.Fatal("the fence closed during a write")
+		}
+		writer.Release()
+		mustOK(t, zapgate.Pause(dst.Root))
+
+		resume := " run amq-zap resume --root " + hookfile.ShellQuote(dst.Root)
+		view := zaptx.View{Role: zaptx.Destination, Phase: "begin", Tx: src.hello.Tx}
+		gate, marker, err := zapgate.Status(dst.Root)
+		mustOK(t, err)
+		if text := findOpenTransfer(marker, gate, view).String(); !strings.Contains(text, resume+" here. Then the status") {
+			t.Fatalf("status of the paused destination: %s", text)
+		}
+		if err := abortSourceDial(ctx, src.slot.Root, src.hello.Tx, dial); err == nil || !strings.Contains(err.Error(), "run this there: amq-zap resume --root ") {
+			t.Fatalf("abort during the pause: %v", err)
+		}
+		mustOK(t, zapgate.Resume(dst.Root))
+		if v, err := zaptx.Read(dst.Root, src.hello.Tx); err != nil || v.Next != "fence" {
+			t.Fatalf("destination after the pause %+v: %v", v, err)
+		}
+		mustOK(t, abortSourceDial(ctx, src.slot.Root, src.hello.Tx, dial))
+		if v, err := zaptx.Read(dst.Root, src.hello.Tx); err != nil || v.Phase != "aborted" || v.Next != "none" || v.Gate != zapgate.StateOpen {
+			t.Fatalf("destination after the abort %+v: %v", v, err)
 		}
 	})
 }

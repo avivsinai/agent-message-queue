@@ -1,0 +1,531 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+)
+
+// metricsSchema names the JSON contract of a metrics export document.
+const metricsSchema = "amq/board-metrics/v1"
+
+const defaultMetricsWindow = "14d"
+
+// Refuse an unexpectedly large dimension rather than publish a misleading
+// subset or evict the last good textfile with an unbounded label set.
+const maxMetricsRows = 256
+
+type metricsOptions struct {
+	help   bool
+	since  string
+	format string
+	out    string
+}
+
+func parseMetricsOptions(args []string) (metricsOptions, int) {
+	opts := metricsOptions{since: defaultMetricsWindow, format: "prom"}
+	flags := flag.NewFlagSet("amq-board metrics", flag.ContinueOnError)
+	flags.StringVar(&opts.since, "since", opts.since, "measure request and model history in this duration")
+	flags.StringVar(&opts.format, "format", opts.format, "output format: prom or json")
+	out := metricsPathFlag(flags, "out")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			opts.help = true
+			return opts, 0
+		}
+		return opts, exitUsage
+	}
+	opts.out = *out
+	if flags.NArg() != 0 {
+		fmt.Fprintf(os.Stderr, "amq-board metrics: unexpected arguments: %s\n", strings.Join(flags.Args(), " "))
+		return opts, exitUsage
+	}
+	if opts.format != "prom" && opts.format != "json" {
+		fmt.Fprintf(os.Stderr, "amq-board metrics: --format must be prom or json, got %q\n", opts.format)
+		return opts, exitUsage
+	}
+	period, err := board.ParseDuration(opts.since)
+	if err != nil || period <= 0 {
+		fmt.Fprintf(os.Stderr, "amq-board metrics: --since needs a positive duration, got %q\n", opts.since)
+		return opts, exitUsage
+	}
+	return opts, 0
+}
+
+// metricsWindow bounds the measured request and model history.
+type metricsWindow struct {
+	Duration string    `json:"duration"`
+	Since    time.Time `json:"since"`
+	Until    time.Time `json:"until"`
+}
+
+// metricsBoardHealth is the published snapshot's own health. A nil owner wait
+// means the amq-history source did not measure it; the metric is then omitted,
+// never faked as zero.
+type metricsBoardHealth struct {
+	SnapshotAgeSeconds  float64  `json:"snapshot_age_seconds"`
+	SnapshotStale       bool     `json:"snapshot_stale"`
+	FloorProblems       *int     `json:"floor_problems,omitempty"`
+	OwnerWaiting        *int     `json:"owner_waiting,omitempty"`
+	OwnerOldestWaitSecs *float64 `json:"owner_oldest_wait_seconds,omitempty"`
+}
+
+// metricsSeat is one seat's request history. Nil medians mean no reply or
+// completion was measured in the window; the metrics are then omitted.
+type metricsSeat struct {
+	Session           string   `json:"session,omitempty"`
+	Seat              string   `json:"seat"`
+	Requests          int      `json:"requests"`
+	Open              int      `json:"open_requests"`
+	ReworkRoundsTotal int      `json:"rework_rounds_total"`
+	ReworkRoundsMax   int      `json:"rework_rounds_max"`
+	FollowupsTotal    int      `json:"followups_total"`
+	FirstReplyMedian  *float64 `json:"first_reply_median_seconds,omitempty"`
+	DoneMedian        *float64 `json:"done_median_seconds,omitempty"`
+}
+
+// metricsReviewSeat counts one seat's typed review verdicts. Covered is false
+// when history coverage is unknown; verdict metrics are then omitted.
+type metricsReviewSeat struct {
+	Session  string `json:"session,omitempty"`
+	Seat     string `json:"seat"`
+	Pass     int    `json:"pass"`
+	Fix      int    `json:"fix"`
+	Takeover int    `json:"takeover"`
+}
+
+type metricsReviews struct {
+	Covered bool                `json:"covered"`
+	Seats   []metricsReviewSeat `json:"seats"`
+}
+
+// metricsModel is one model's quality in the window. Nil rates and cost mean
+// unavailable; those metrics are omitted.
+type metricsModel struct {
+	Model              string   `json:"model"`
+	DeliveredTasks     int      `json:"delivered_tasks"`
+	FirstPassRatio     *float64 `json:"first_pass_ratio,omitempty"`
+	MeanReworkRounds   *float64 `json:"mean_rework_rounds,omitempty"`
+	TakeoverRatio      *float64 `json:"takeover_ratio,omitempty"`
+	EscapeRatio        *float64 `json:"escape_ratio,omitempty"`
+	CostPerAcceptedUSD *float64 `json:"cost_per_accepted_usd,omitempty"`
+}
+
+// metricsReport is the complete machine-readable metrics export shared by the
+// CLI and the sync export hook.
+type metricsReport struct {
+	Schema      string             `json:"schema"`
+	GeneratedAt time.Time          `json:"generated_at"`
+	PublishedAt time.Time          `json:"published_at"`
+	Project     string             `json:"project,omitempty"`
+	Window      metricsWindow      `json:"window"`
+	Board       metricsBoardHealth `json:"board"`
+	Seats       []metricsSeat      `json:"seats"`
+	Reviews     *metricsReviews    `json:"reviews,omitempty"`
+	Models      []metricsModel     `json:"models"`
+}
+
+func runMetrics(args []string) int {
+	opts, code := parseMetricsOptions(args)
+	if code != 0 || opts.help {
+		return code
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	state, _, cfg, fresh, err := readPublishedSnapshot(ctx)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "amq-board metrics:", err)
+		return exitcode.GetExitCode(err)
+	}
+	if err := exportMetrics(state, cfg.Board, fresh, time.Now(), opts); err != nil {
+		fmt.Fprintln(os.Stderr, "amq-board metrics:", err)
+		return exitGeneral
+	}
+	return 0
+}
+
+func exportMetrics(state board.Snapshot, cfg board.Config, fresh board.Freshness, now time.Time, opts metricsOptions) error {
+	report, err := buildMetricsReport(state, cfg, fresh, now, opts.since)
+	if err != nil {
+		return err
+	}
+	data, err := renderMetrics(report, opts.format)
+	if err != nil {
+		return err
+	}
+	if opts.out != "" {
+		return writeMetricsFile(opts.out, data)
+	}
+	_, err = os.Stdout.Write(data)
+	return err
+}
+
+// buildMetricsReport projects the published snapshot into the metrics export.
+// It reads no source and starts no inference: every number comes from the
+// published report paths (retro, review report, model history) or the floor
+// check. now is the caller's clock; observed is the snapshot's completed pass.
+func buildMetricsReport(state board.Snapshot, cfg board.Config, fresh board.Freshness, now time.Time, since string) (metricsReport, error) {
+	period, err := board.ParseDuration(since)
+	if err != nil || period <= 0 {
+		return metricsReport{}, errors.New("invalid metrics window")
+	}
+	observed := state.SourceObservedAt(fresh)
+	if observed.IsZero() {
+		return metricsReport{}, errors.New("no published snapshot")
+	}
+	report := metricsReport{Schema: metricsSchema, GeneratedAt: now.UTC(), PublishedAt: state.PublishedAt.UTC(),
+		Window: metricsWindow{Duration: period.String(), Since: observed.Add(-period).UTC(), Until: observed.UTC()},
+		Seats:  []metricsSeat{}, Models: []metricsModel{}}
+	if projectIDPattern.MatchString(state.ProjectID) {
+		report.Project = state.ProjectID
+	}
+	model := state.ProjectCheck(cfg, now, fresh)
+	report.Board = metricsBoardHealth{SnapshotAgeSeconds: max(0, now.Sub(observed).Seconds()), SnapshotStale: model.Stale}
+	if problems, e := board.Check(model, cfg, now); e == nil {
+		n := len(problems)
+		report.Board.FloorProblems = &n
+	}
+	if err := state.EvidenceError(); err != nil {
+		return metricsReport{}, err
+	}
+	retro, reviews, models, err := state.PublishedMetricsHistory(report.Window.Since, observed, cfg)
+	if err != nil {
+		return metricsReport{}, err
+	}
+	if wait := retro.OwnerWait; wait != nil && !wait.LowerBound {
+		report.Board.OwnerWaiting = &wait.WaitingNow
+		if wait.WaitingNow > 0 {
+			report.Board.OwnerOldestWaitSecs = knownMetric(&wait.OldestNowSeconds)
+		}
+	}
+	for _, seat := range retro.Seats {
+		if seat.Human || !validMetricSeat(seat.Session, seat.Handle) {
+			continue
+		}
+		row := metricsSeat{
+			Session: seat.Session, Seat: seat.Handle,
+			Requests:          seat.Requests,
+			Open:              seat.Open,
+			ReworkRoundsTotal: seat.Rounds,
+			ReworkRoundsMax:   seat.RoundsMax,
+			FollowupsTotal:    seat.FollowUps,
+		}
+		if seat.Replied > 0 {
+			row.FirstReplyMedian = knownMetric(&seat.FirstReplyMedian)
+		}
+		if seat.Closed > 0 {
+			row.DoneMedian = knownMetric(&seat.DoneMedian)
+		}
+		report.Seats = append(report.Seats, row)
+	}
+	report.Reviews = metricsReviewsFromReport(reviews)
+	if models.Window.Covered {
+		for _, quality := range models.Models {
+			if !safeMetricID(quality.Model) {
+				continue
+			}
+			row := metricsModel{Model: quality.Model, DeliveredTasks: quality.Tasks.Delivered}
+			row.FirstPassRatio = knownMetric(quality.Rates.FirstPass)
+			row.MeanReworkRounds = knownMetric(quality.Rates.ReworkRoundsMean)
+			row.TakeoverRatio = knownMetric(quality.Rates.Takeover)
+			row.EscapeRatio = knownMetric(quality.Rates.Escape)
+			if quality.CostPerAccepted.Status == "ok" {
+				row.CostPerAcceptedUSD = knownMetric(quality.CostPerAccepted.USD)
+			}
+			report.Models = append(report.Models, row)
+		}
+	}
+	if len(report.Seats) > maxMetricsRows || len(report.Reviews.Seats) > maxMetricsRows || len(report.Models) > maxMetricsRows {
+		return metricsReport{}, fmt.Errorf("metrics exceed %d rows in one dimension; shorten --since", maxMetricsRows)
+	}
+	return report, nil
+}
+
+func metricsReviewsFromReport(reviews board.RetroReviewReport) *metricsReviews {
+	if reviews.Seats == nil {
+		// History coverage is unknown; verdict metrics stay omitted.
+		return &metricsReviews{Covered: false}
+	}
+	converted := &metricsReviews{Covered: true}
+	for _, seat := range reviews.Seats {
+		if !validMetricSeat(seat.Session, seat.Handle) {
+			continue
+		}
+		converted.Seats = append(converted.Seats, metricsReviewSeat{
+			Session: seat.Session, Seat: seat.Handle, Pass: seat.Go, Fix: seat.ChangesRequested, Takeover: seat.Hold,
+		})
+	}
+	return converted
+}
+
+// knownMetric keeps a measured value and refuses NaN or Inf.
+func knownMetric(rate *float64) *float64 {
+	if rate == nil || math.IsNaN(*rate) || math.IsInf(*rate, 0) {
+		return nil
+	}
+	known := *rate
+	return &known
+}
+
+// Reject private identifiers and paths rather than rewriting labels and
+// accidentally merging unrelated series. Project IDs are generated by Store.
+var (
+	projectIDPattern = regexp.MustCompile(`^project-[a-f0-9]{32}$`)
+	metricIDPattern  = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}$`)
+	nativeIDPattern  = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{24,}`)
+)
+
+func safeMetricID(id string) bool {
+	return metricIDPattern.MatchString(id) && !nativeIDPattern.MatchString(id)
+}
+
+func validMetricSeat(session, seat string) bool {
+	return safeMetricID(seat) && fsq.ValidateHandle(seat) == nil && (session == "" || safeMetricID(session))
+}
+
+func renderMetrics(report metricsReport, format string) ([]byte, error) {
+	switch format {
+	case "json":
+		data, err := json.MarshalIndent(report, "", "  ")
+		if err != nil {
+			return nil, err
+		}
+		return append(data, '\n'), nil
+	default:
+		return []byte(renderPrometheusMetrics(report)), nil
+	}
+}
+
+// renderPrometheusMetrics writes the Prometheus text exposition. Unknown
+// values (nil pointers, NaN, Inf) are omitted. Labels are
+// limited to the safe whitelist: project, session, seat, model, verdict and window.
+func renderPrometheusMetrics(report metricsReport) string {
+	var b strings.Builder
+	var families []*promFamily
+	newPromFamily := func(name, help string) *promFamily {
+		f := &promFamily{name: name, help: help}
+		families = append(families, f)
+		return f
+	}
+	boardLabels := []promLabel{}
+	if report.Project != "" {
+		boardLabels = append(boardLabels, promLabel{Name: "project", Value: report.Project})
+	}
+	age := newPromFamily("amq_board_snapshot_age_seconds", "Age of the published board snapshot in seconds.")
+	age.add(boardLabels, report.Board.SnapshotAgeSeconds)
+	stale := newPromFamily("amq_board_snapshot_stale", "1 when the published snapshot is older than the liveness window.")
+	if report.Board.SnapshotStale {
+		stale.add(boardLabels, 1)
+	} else {
+		stale.add(boardLabels, 0)
+	}
+	problems := newPromFamily("amq_board_floor_problems", "Floor problems projected from the published snapshot.")
+	if report.Board.FloorProblems != nil {
+		problems.add(boardLabels, float64(*report.Board.FloorProblems))
+	}
+	waiting := newPromFamily("amq_board_owner_waiting", "Owner requests waiting on the owner; omitted when amq-history did not measure them.")
+	if report.Board.OwnerWaiting != nil {
+		waiting.add(boardLabels, float64(*report.Board.OwnerWaiting))
+	}
+	oldest := newPromFamily("amq_board_owner_oldest_wait_seconds", "Seconds the oldest waiting owner request has waited; omitted when amq-history did not measure it.")
+	if report.Board.OwnerOldestWaitSecs != nil {
+		oldest.add(boardLabels, *report.Board.OwnerOldestWaitSecs)
+	}
+	windowLabels := append(boardLabels, promLabel{"window", report.Window.Duration})
+	seatLabels := func(session, seat string) []promLabel {
+		labels := append([]promLabel{}, windowLabels...)
+		if session != "" {
+			labels = append(labels, promLabel{"session", session})
+		}
+		return append(labels, promLabel{"seat", seat})
+	}
+	requests := newPromFamily("amq_seat_requests", "Requests owned by this seat in the window.")
+	open := newPromFamily("amq_seat_open_requests", "Open requests owned by this seat in the window.")
+	rounds := newPromFamily("amq_seat_rework_rounds_total", "Rework rounds recorded for this seat's requests in the window.")
+	roundsMax := newPromFamily("amq_seat_rework_rounds_max", "Maximum rework rounds on one request of this seat in the window.")
+	followups := newPromFamily("amq_seat_followups_total", "Follow-up notices for this seat's requests in the window.")
+	firstReply := newPromFamily("amq_seat_first_reply_median_seconds", "Median seconds to first reply for this seat in the window; omitted when no reply was measured.")
+	done := newPromFamily("amq_seat_done_median_seconds", "Median seconds to done for this seat in the window; omitted when no completion was measured.")
+	for _, seat := range report.Seats {
+		labels := seatLabels(seat.Session, seat.Seat)
+		requests.add(labels, float64(seat.Requests))
+		open.add(labels, float64(seat.Open))
+		rounds.add(labels, float64(seat.ReworkRoundsTotal))
+		roundsMax.add(labels, float64(seat.ReworkRoundsMax))
+		followups.add(labels, float64(seat.FollowupsTotal))
+		if seat.FirstReplyMedian != nil {
+			firstReply.add(labels, *seat.FirstReplyMedian)
+		}
+		if seat.DoneMedian != nil {
+			done.add(labels, *seat.DoneMedian)
+		}
+	}
+	verdicts := newPromFamily("amq_seat_review_verdicts", "Typed review verdicts per seat: verdict=pass|fix|takeover.")
+	if report.Reviews != nil && report.Reviews.Covered {
+		for _, seat := range report.Reviews.Seats {
+			for _, verdict := range []struct {
+				name  string
+				value int
+			}{{"pass", seat.Pass}, {"fix", seat.Fix}, {"takeover", seat.Takeover}} {
+				labels := append(seatLabels(seat.Session, seat.Seat), promLabel{Name: "verdict", Value: verdict.name})
+				verdicts.add(labels, float64(verdict.value))
+			}
+		}
+	}
+	modelDelivered := newPromFamily("amq_model_delivered_tasks", "Tasks delivered by this model in the window.")
+	modelFirstPass := newPromFamily("amq_model_first_pass_ratio", "Share of settled tasks that passed first; omitted when unavailable.")
+	modelRework := newPromFamily("amq_model_mean_rework_rounds", "Mean rework rounds per settled task; omitted when unavailable.")
+	modelTakeover := newPromFamily("amq_model_takeover_ratio", "Share of settled tasks taken over; omitted when unavailable.")
+	modelEscape := newPromFamily("amq_model_escape_ratio", "Share of settled tasks that escaped; omitted when unavailable.")
+	modelCost := newPromFamily("amq_model_cost_per_accepted_usd", "USD cost per accepted task; omitted when usage history did not price it.")
+	for _, model := range report.Models {
+		labels := append(append([]promLabel{}, windowLabels...), promLabel{Name: "model", Value: model.Model})
+		modelDelivered.add(labels, float64(model.DeliveredTasks))
+		if model.FirstPassRatio != nil {
+			modelFirstPass.add(labels, *model.FirstPassRatio)
+		}
+		if model.MeanReworkRounds != nil {
+			modelRework.add(labels, *model.MeanReworkRounds)
+		}
+		if model.TakeoverRatio != nil {
+			modelTakeover.add(labels, *model.TakeoverRatio)
+		}
+		if model.EscapeRatio != nil {
+			modelEscape.add(labels, *model.EscapeRatio)
+		}
+		if model.CostPerAcceptedUSD != nil {
+			modelCost.add(labels, *model.CostPerAcceptedUSD)
+		}
+	}
+	for _, family := range families {
+		family.render(&b)
+	}
+	return b.String()
+}
+
+type promLabel struct {
+	Name  string
+	Value string
+}
+
+// promFamily collects the samples of one metric family and renders its HELP
+// and TYPE header once, ahead of the family's samples. A family with no known
+// sample renders nothing: an unavailable metric stays absent.
+type promFamily struct {
+	name, help string
+	samples    []promSample
+}
+
+type promSample struct {
+	labels []promLabel
+	value  float64
+}
+
+func (f *promFamily) add(labels []promLabel, value float64) {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return
+	}
+	f.samples = append(f.samples, promSample{labels: labels, value: value})
+}
+
+func (f *promFamily) render(b *strings.Builder) {
+	if len(f.samples) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "# HELP %s %s\n# TYPE %s gauge\n", f.name, f.help, f.name)
+	for _, sample := range f.samples {
+		if len(sample.labels) == 0 {
+			fmt.Fprintf(b, "%s %s\n", f.name, promFloat(sample.value))
+			continue
+		}
+		parts := make([]string, 0, len(sample.labels))
+		for _, label := range sample.labels {
+			parts = append(parts, label.Name+"=\""+promEscapeLabel(label.Value)+"\"")
+		}
+		fmt.Fprintf(b, "%s{%s} %s\n", f.name, strings.Join(parts, ","), promFloat(sample.value))
+	}
+}
+
+func promFloat(value float64) string {
+	return strconv.FormatFloat(value, 'g', -1, 64)
+}
+
+// promEscapeLabel escapes a label value the way the exposition format requires:
+// backslash, double quote and newline.
+func promEscapeLabel(value string) string {
+	var b strings.Builder
+	for _, r := range value {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\n':
+			b.WriteString(`\n`)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// Resolve service paths during installation so a login restart cannot
+// reinterpret a relative file name in a different working directory.
+func metricsPathFlag(flags *flag.FlagSet, name string) *string {
+	var out string
+	flags.Func(name, "write metrics atomically to FILE", func(path string) error {
+		abs, err := validateMetricsOutPath(path)
+		if err == nil {
+			out = abs
+		}
+		return err
+	})
+	return &out
+}
+
+func validateMetricsOutPath(path string) (string, error) {
+	if strings.TrimSpace(path) == "" || strings.ContainsAny(path, "\r\n\x00") || os.IsPathSeparator(path[len(path)-1]) || filepath.Base(path) == "." || filepath.Base(path) == ".." {
+		return "", errors.New("metrics output requires a file path")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	parent, err := os.Stat(filepath.Dir(abs))
+	if err != nil {
+		return "", err
+	}
+	if !parent.IsDir() {
+		return "", errors.New("metrics parent is not a directory")
+	}
+	info, err := os.Lstat(abs)
+	if err == nil && !info.Mode().IsRegular() {
+		return "", errors.New("metrics output must be a regular file")
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	return abs, nil
+}
+
+func writeMetricsFile(path string, data []byte) error {
+	abs, err := validateMetricsOutPath(path)
+	if err != nil {
+		return err
+	}
+	_, err = fsq.WriteFileAtomicFollowLinks(filepath.Dir(abs), filepath.Base(abs), data, 0o600)
+	return err
+}

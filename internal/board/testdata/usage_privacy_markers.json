@@ -6,6 +6,7 @@
     "Inbox.AwayUntil",
     "DecidedRecord.Away",
     "Snapshot.AwayPeriods",
+    "SeatDoorbell.ProcessGone",
     "TeamSessionPage.Closed"
   ],
   "paths": {

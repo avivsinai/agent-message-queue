@@ -65,24 +65,6 @@ func coopExecAdmission(baseRoot, baseRootInput string, roster []RosterSession, r
 	if baseRoot == "" {
 		return sessions, seats, storeUnreadable
 	}
-	baseSpellings := []string{baseRoot}
-	addBaseSpelling := func(path string) {
-		if path == "" {
-			return
-		}
-		for _, existing := range baseSpellings {
-			if existing == path {
-				return
-			}
-		}
-		baseSpellings = append(baseSpellings, path)
-	}
-	addBaseSpelling(baseRootInput)
-	if resolved, err := filepath.EvalSymlinks(baseRoot); err == nil {
-		if absolute, err := filepath.Abs(resolved); err == nil {
-			addBaseSpelling(absolute)
-		}
-	}
 	baseID, err := fsq.StableTreeIdentity(baseRoot)
 	if err != nil {
 		return sessions, seats, storeUnreadable
@@ -114,9 +96,11 @@ func coopExecAdmission(baseRoot, baseRootInput string, roster []RosterSession, r
 			continue
 		}
 		roots = append(roots, rosterRoot{session: group.Session, path: rootPath, id: rootID, handles: handles})
-		for _, spelling := range baseSpellings {
-			selectors = append(selectors, harnessidentity.ExecCurrentRoot{Root: filepath.Join(spelling, group.Session), RootID: rootID, Handles: names})
+		inputRoot := ""
+		if baseRootInput != "" {
+			inputRoot = filepath.Join(baseRootInput, group.Session)
 		}
+		selectors = append(selectors, harnessidentity.ExecCurrentRootSelectors(rootPath, rootID, names, inputRoot)...)
 	}
 	entries, err := read(selectors)
 	if err != nil {

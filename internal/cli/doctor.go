@@ -15,6 +15,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harnessidentity"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
 	"github.com/avivsinai/agent-message-queue/internal/semver"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
@@ -56,7 +57,7 @@ func runDoctor(args []string) error {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	jsonFlag := fs.Bool("json", false, "Output as JSON")
 	jsonSchemaFlag := addJSONSchemaFlag(fs)
-	factsFlag := fs.Bool("facts", false, "With --all-sessions --json, report mailbox, activity, wake and operator gate facts by queue path")
+	factsFlag := fs.Bool("facts", false, "With --all-sessions --json, report mailbox, activity, wake, managed-seat doorbell and operator gate facts by queue path")
 	allSessionsFlag := fs.Bool("all-sessions", false, "Include canonical sessions and the base queue in the facts view")
 	opsFlag := fs.Bool("ops", false, "Include runtime operational checks")
 	fixWakeLocksFlag := fs.Bool("fix-wake-locks", false, "Remove stale wake lock files (implies --ops)")
@@ -196,6 +197,9 @@ func runDoctor(args []string) error {
 		defer admission.Release()
 	}
 
+	// One coop-exec scan serves every seat of this run.
+	scan := new(harnessidentity.ExecCurrentScan)
+
 	// Check 5: Mailbox permissions
 	var doctorDeliveryRoot *fsq.DeliveryRoot
 	if root != "" {
@@ -223,7 +227,7 @@ func runDoctor(args []string) error {
 				}
 			}
 			if doctorDeliveryRoot != nil {
-				if doorbell := inspectManagedSeatDoorbell(doctorDeliveryRoot, mailbox.Handle); doorbell != nil && doorbell.State == doorbellNoWake {
+				if doorbell := inspectManagedSeatDoorbell(doctorDeliveryRoot, mailbox.Handle, scan); doorbell != nil && doorbell.State == doorbellNoWake {
 					result.Checks = append(result.Checks, doctorCheck{
 						Name:    "Doorbell",
 						Status:  "warn",
@@ -301,7 +305,7 @@ func runDoctor(args []string) error {
 		if !rootExplicit {
 			source = amqrcSource
 		}
-		result.Ops = runOpsChecksWithDeliveryRoot(root, string(source), fixWakeLocks, *jsonSchemaFlag, doctorDeliveryRoot, baseRoot)
+		result.Ops = runOpsChecksWithDeliveryRoot(root, string(source), fixWakeLocks, *jsonSchemaFlag, doctorDeliveryRoot, scan, baseRoot)
 	}
 
 	// Plain and ops consume the same guarded roots. Ops is the sole writer,

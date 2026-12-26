@@ -845,6 +845,8 @@ func (p privacySweep) commandSpec(name, child string) (privacyCommandSpec, bool)
 		common.stdin = fmt.Sprintf(`{"session_id":%q,"transcript_path":%q,"cwd":%q,"model":{"id":"privacy-model","display_name":"Privacy Model"}}`, p.markers["native-session"], p.markers["home"]+"/status.jsonl", p.markers["home"])
 	case "retro":
 		common.expected, common.json, common.jsonOutput, common.allowEmpty = "requests", true, "requests", false
+	case "metrics":
+		common.expected, common.json, common.jsonOutput, common.allowEmpty = "amq_board_snapshot_stale", true, metricsSchema, false
 	case "models":
 		common.expected, common.json, common.jsonOutput, common.allowEmpty = "Window:", true, "window", false
 	case "team":
@@ -1207,7 +1209,11 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 					t.Log("skip --json and --html: this command does not advertise those output formats")
 					return
 				}
-				args = append(args, "--json")
+				if name == "metrics" {
+					args = append(args, "--format", "json")
+				} else {
+					args = append(args, "--json")
+				}
 				out, code = sweep.runInput(t, spec.stdin, args...)
 				if !slices.Contains(spec.exit, code) {
 					t.Fatalf("%v exited %d, want %v: %s", args, code, spec.exit, out)

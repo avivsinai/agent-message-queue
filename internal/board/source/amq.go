@@ -79,7 +79,7 @@ func (a AMQ) Read(ctx context.Context, env board.Env) board.Result {
 	c.SessionList, c.SessionErr = env.Run.Run(ctx, env.Dir, []string{"amq", "session", "list", "--json"})
 	if c.SessionErr == nil {
 		c.Who, c.WhoErr = env.Run.Run(ctx, env.Dir, []string{"amq", "who", "--json"})
-		if sessions, err := parseSessionList(c.SessionList); err == nil {
+		if sessions, _, err := parseSessionList(c.SessionList); err == nil {
 			readDoctorFacts(ctx, env, sessions, &c)
 			a.readClosePreviews(ctx, env, sessions, &c)
 		}
@@ -248,12 +248,13 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 		res.ReadFailed = true
 		return res
 	}
-	sessions, err := parseSessionList(c.SessionList)
+	sessions, skipped, err := parseSessionList(c.SessionList)
 	if err != nil {
 		fail("session list unreadable")
 		res.ReadFailed = true
 		return res
 	}
+	res.AMQ.SkippedSessions = skipped
 	for i := range sessions {
 		s := &sessions[i]
 		var invalid int
@@ -593,7 +594,9 @@ type sessionRow struct {
 	droppedSessionFiles []string
 }
 
-func parseSessionList(data []byte) ([]sessionRow, error) {
+// parseSessionList returns the listed sessions and the names that session
+// list skipped, such as a session directory it could not read.
+func parseSessionList(data []byte) ([]sessionRow, []string, error) {
 	var out struct {
 		Sessions []struct {
 			Name          string                   `json:"name"`
@@ -614,9 +617,12 @@ func parseSessionList(data []byte) ([]sessionRow, error) {
 			Path   string   `json:"path"`
 			Agents []string `json:"agents"`
 		} `json:"base"`
+		Skipped []struct {
+			Name string `json:"name"`
+		} `json:"skipped"`
 	}
 	if err := json.Unmarshal(data, &out); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var sessions []sessionRow
 	for _, s := range out.Sessions {
@@ -646,7 +652,11 @@ func parseSessionList(data []byte) ([]sessionRow, error) {
 	if out.Base != nil && out.Base.Path != "" && len(out.Base.Agents) > 0 {
 		sessions = append(sessions, sessionRow{SessionInfo: board.SessionInfo{Name: "", Path: out.Base.Path}, agents: out.Base.Agents})
 	}
-	return sessions, nil
+	skipped := make([]string, 0, len(out.Skipped))
+	for _, s := range out.Skipped {
+		skipped = append(skipped, s.Name)
+	}
+	return sessions, skipped, nil
 }
 
 type whoAgent struct {
