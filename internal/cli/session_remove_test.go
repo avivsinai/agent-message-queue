@@ -560,6 +560,21 @@ func TestSessionRemoveDryRunMarksUnknownSeatsAfterALiveSeat(t *testing.T) {
 	}
 }
 
+func TestSessionRemoveDryRunMarksUnknownSeatsAfterAStaleConfirmation(t *testing.T) {
+	fixture := newSessionRemoveTestFixture(t, "demo", "alpha", "beta")
+	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+	fixture.publishSeatIdentity(t, "beta", "pi")
+	// Review finding: PR #2944 review: the check stopped at the first seat
+	// whose confirmation was no longer valid, so a later unknown seat had no
+	// need_confirmation in a dry run.
+	out, err := callSessionRemove("demo", "--root", fixture.base, "--confirm-exited", "alpha", "--dry-run", "--json")
+	result := decodeSessionRemoveResult(t, out)
+	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, `"session_changed"`) || result.BlockedSeat != "alpha" || len(result.Seats) != 2 ||
+		result.Seats[1].Handle != "beta" || result.Seats[1].State != "unknown" || !result.Seats[1].NeedConfirmation {
+		t.Fatalf("dry run with a stale confirmation and an unknown seat = %v (%s)", err, out)
+	}
+}
+
 func TestSessionRemoveConfirmExited(t *testing.T) {
 	fixture := newSessionRemoveTestFixture(t, "demo", "alpha", "beta")
 	for _, handle := range []string{"alpha", "beta"} {
