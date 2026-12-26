@@ -574,15 +574,25 @@ func TestSessionRemoveConfirmExited(t *testing.T) {
 func TestSessionRemoveReportsDeliveryDuringArchive(t *testing.T) {
 	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
 	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+	other, err := provisionCoopSession(fixture.base, "other", []string{"bob"}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	configureSendTestRoot(t, other, "bob")
 	previous := beforeSessionRemoveArchive
 	late := map[string]string{}
 	beforeSessionRemoveArchive = func() {
 		for _, args := range [][]string{
 			{"--root", fixture.root, "--me", "alpha", "--to", "alpha", "--kind", "status", "--notify", "passive", "--body", "late seat note", "--allow-self", "--json"},
 			{"--root", fixture.root, "--me", "alpha", "--to", "user", "--kind", "question", "--body", "late owner question", "--json"},
+			// A late request between this session and another one counts
+			// from either side: here this session owes it.
+			{"--root", fixture.base, "--me", "bob", "--to", "alpha", "--from-session", "other", "--session", "demo", "--kind", "todo", "--notify", "passive", "--body", "late todo from another session", "--json"},
 		} {
-			late[runSendJSONForTest(t, args...)["id"].(string)] = args[5]
+			late[runSendJSONForTest(t, args...)["id"].(string)] = args[3] + " to " + args[5]
 		}
+		// Here this session asked it. Its copy is in the other session.
+		runSendJSONForTest(t, "--root", fixture.base, "--me", "alpha", "--from-session", "demo", "--session", "other", "--to", "bob", "--kind", "question", "--notify", "passive", "--body", "late question to another session", "--json")
 	}
 	t.Cleanup(func() { beforeSessionRemoveArchive = previous })
 	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
@@ -590,20 +600,20 @@ func TestSessionRemoveReportsDeliveryDuringArchive(t *testing.T) {
 		t.Fatalf("late delivery = %v (%s)", err, out)
 	}
 	result := decodeSessionRemoveResult(t, out)
-	if result.Outcome != "archived" || result.ArchivePath == "" || result.LateUnread != 2 || result.LateOpenRequests != 1 {
+	if result.Outcome != "archived" || result.ArchivePath == "" || result.LateUnread != 3 || result.LateOpenRequests != 3 {
 		t.Fatalf("late delivery result = %+v", result)
 	}
 	if _, err := os.Stat(result.ArchivePath); err != nil {
 		t.Fatalf("archive was not preserved: %v", err)
 	}
-	if !strings.Contains(err.Error(), result.ArchivePath) || !strings.Contains(err.Error(), "2") || !strings.Contains(err.Error(), "1") {
+	if !strings.Contains(err.Error(), result.ArchivePath) || !strings.Contains(err.Error(), "3 open requests") {
 		t.Fatalf("late delivery remedy lacks counts or archive: %v", err)
 	}
 	if len(result.LateMail) != len(late) {
 		t.Fatalf("late mail = %+v, want %v", result.LateMail, late)
 	}
 	for _, mail := range result.LateMail {
-		if late[mail.ID] != mail.To || mail.From != "alpha" || !strings.Contains(err.Error(), mail.ID+" from alpha to "+mail.To) {
+		if late[mail.ID] != mail.From+" to "+mail.To || !strings.Contains(err.Error(), mail.ID+" from "+late[mail.ID]) {
 			t.Fatalf("late mail %+v is not named in %v", mail, err)
 		}
 	}
