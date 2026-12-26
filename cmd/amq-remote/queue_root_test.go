@@ -12,8 +12,11 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
+	"github.com/avivsinai/agent-message-queue/internal/remote/pi"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
+	"github.com/avivsinai/agent-message-queue/internal/remote/registry"
 )
 
 // mkQueue makes root an AMQ queue and returns it.
@@ -52,6 +55,22 @@ func TestARootWithoutAQueueIsRefusedAndStaysAsItIs(t *testing.T) {
 			code := run([]string{"link", "add", "example", "https://link.example.test", "--code", "K7Q4-M2XD", "--root", root}, strings.NewReader(""), io.Discard, &stderr)
 			return code, stderr.String()
 		},
+		"attach": func(root string) (int, string) {
+			code, err := attach([]string{"--self", "--native", "--root", root}, io.Discard, io.Discard)
+			if err == nil {
+				return code, "no refusal"
+			}
+			return code, err.Error()
+		},
+	}
+	savedFind, savedCwd, savedHolder := findSelf, processCwd, processHolder
+	t.Cleanup(func() { findSelf, processCwd, processHolder = savedFind, savedCwd, savedHolder })
+	findSelf = func(string, string) (registry.Candidate, error) {
+		return registry.Candidate{Kind: "pi", Target: "pi:s1", NativeSession: "pi:s1", PID: 7, Config: pi.Config("s1", "")}, nil
+	}
+	processCwd = func(int) (string, error) { return "/work/pi-proj", nil }
+	processHolder = func(pid int) (launch.HolderIdentity, error) {
+		return launch.HolderIdentity{PID: pid, ProcessStart: "1"}, nil
 	}
 	for name, command := range commands {
 		for _, folder := range []string{"missing", "empty"} {
