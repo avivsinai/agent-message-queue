@@ -70,6 +70,40 @@ func TestPlanInspectsOpenFamilyWithoutWrites(t *testing.T) {
 	}
 }
 
+// A plan refused the buzz mailbox that AMQ Remote made, and the text did not
+// say what to change (agent-message-queue-q1a3).
+func TestPlanMembershipRefusalNamesTheEntry(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	mustOK(t, err)
+	root := filepath.Join(dir, "root")
+	mustOK(t, fsq.EnsureRootDirs(root))
+	mustOK(t, fsq.EnsureAgentDirs(root, "builder"))
+	put(t, filepath.Join(root, "meta", "config.json"), []byte(`{"version":1,"created_utc":"2026-12-01T00:00:00Z","agents":["builder","remote"]}`))
+	child := filepath.Join(root, "work")
+	mustOK(t, fsq.EnsureRootDirs(child))
+	mustOK(t, fsq.EnsureAgentDirs(child, "buzz"))
+	host := planPeer(t, root)
+	mustOK(t, zapgate.SlotAdd(root, filepath.Join(dir, "control"), "demo", "local"))
+	gate, marker, err := zapgate.Status(root)
+	mustOK(t, err)
+	for _, tc := range []struct {
+		name  string
+		seats []string
+		want  string
+	}{
+		{name: "mailbox of a session", seats: []string{"builder", "remote"}, want: `MEMBERSHIP: undeclared mailbox "buzz": add "buzz" to "seats" in .amq/zap.json and commit the file, also when the seat is not used; if no agent uses this mailbox, also give plan and push --no-handoff session/work:buzz`},
+		{name: "roster seat", seats: []string{"builder", "buzz"}, want: `MEMBERSHIP: undeclared roster seat "remote": add "remote" to "seats" in .amq/zap.json and commit the file, also when the seat is not used`},
+		{name: "declared seat without a mailbox", seats: []string{"builder", "buzz", "remote", "old"}, want: `MEMBERSHIP: declared seat "old" is not in the queue: remove "old" from "seats" in .amq/zap.json and commit the file`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := planReport{Scope: planScope{Sessions: []string{"work"}, Seats: tc.seats}, Source: gate, Peer: host}
+			if err := report.inspectQueue(marker); err == nil || err.Error() != tc.want {
+				t.Fatalf("got  %v\nwant %s", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestPlanScopeDestinationAllowsFreshTargets(t *testing.T) {
 	dir := t.TempDir()
 	root := filepath.Join(dir, "root")

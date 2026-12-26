@@ -58,7 +58,10 @@ child session name and the union of all roster handles and mailboxes in
 the base and child sessions. [Initialization](../../internal/cli/init.go)
 also creates the `user` mailbox. A [plain roster](../../internal/zapstate/manifest.go)
 has only `version`, `agents` and `created_utc`. A policy or extra field
-blocks the transfer. Keep the declared paths relative to the workspace.
+blocks the transfer. A `MEMBERSHIP` refusal names the seat to add to `seats`
+or to remove from it. Declare an unused seat too: `amq cleanup` removes a
+mailbox, but its handle stays in the roster. Keep the declared paths relative
+to the workspace.
 
 On B, set `repo_url` and `branch` to the Git origin and branch containing
 the scope. Use a new full clone. Create an empty queue directory
@@ -454,7 +457,9 @@ the login service does not run this queue, end the `amq-remote up` process.
 If you see `WRITERS_UNRESOLVED`, check the reported PID and command. A process
 started in the registration second or a service whose identity or lease
 cannot be verified can trigger this check. The check runs until the slot
-closes its gate for its first transfer. Wait for it to finish or arrange
+closes its gate for its first transfer. An open permission question in a
+Claude session does not trigger it. An `amq launch` can wait for an answer in
+its terminal, so answer it there. Wait for the process to finish or arrange
 a safe stop with its owner before repeating the plan. Do not stop a shared
 service without coordinating with its users. A process that has ended and
 only waits for its parent to collect it does not trigger this check.
