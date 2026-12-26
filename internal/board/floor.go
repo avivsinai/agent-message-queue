@@ -799,6 +799,9 @@ func harnessNotMeasuredWhy(a RosterAgent, u *UsageView) string {
 	if !anyListed {
 		return ""
 	}
+	if at := u.ReadAt(); !idListed && !at.IsZero() && a.StartedAt.After(at) {
+		return "It started after the last usage read."
+	}
 	if a.HasReadyRecord {
 		// Reason (a): a ready record once mapped a native session file to
 		// this seat. Any read home listing that id with no usage rows means

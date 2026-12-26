@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"testing"
 	"time"
 
@@ -44,10 +43,9 @@ func TestLoginLimitObservationsStayWithTheirOwner(t *testing.T) {
 			t.Errorf("newer rate-limit report did not replace the reached value: %+v", reached)
 		}
 
-		// Staff gate: checkpointed per-file evidence does not grow with
-		// the number of repeated observations of the same owner.
+		// Staff gate: per-file evidence does not grow with the number of
+		// repeated observations of the same owner.
 		home = t.TempDir()
-		path := filepath.Join(home, "sessions/2026/10/22/rollout-clear.jsonl")
 		lines := []string{header("clear", "A")}
 		row := func(at time.Time, rates string) string {
 			return fmt.Sprintf(`{"timestamp":%q,"type":"event_msg","payload":{"type":"token_count","rate_limits":%s}}`, at.Format(time.RFC3339), rates)
@@ -55,41 +53,16 @@ func TestLoginLimitObservationsStayWithTheirOwner(t *testing.T) {
 		for i := 0; i < 1000; i++ {
 			lines = append(lines, row(testNow.Add(time.Duration(i-2001)*time.Second), `{"credits":{"balance":"7"}}`))
 		}
-		writeFile(t, path, lines...)
-		var reader Reader
-		cfg := Config{Homes: map[string][]string{Codex: {home}}}
-		initial := reader.Read(cfg, testNow, demoRoots, nil)
-		old := reader.codex[path]
-		// Retained allocation must be bounded too, not just visible length:
-		// slicing or truncating a 3000-element backing array is not enough.
-		if old.next == 0 || initial.Accounts[0].LimitObservations == nil || len(old.facts.limitObservations) != 3 || cap(old.facts.limitObservations) > 4 {
-			t.Fatalf("checkpoint did not bound retained per-file observations: len=%d cap=%d next=%d prefix=%d", len(old.facts.limitObservations), cap(old.facts.limitObservations), old.next, old.prefixBytes)
-		}
-		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := fmt.Fprintln(f, row(testNow.Add(-time.Second), `{"credits":{"balance":"7"},"rate_limit_reached_type":"primary"}`)); err != nil {
-			t.Fatal(err)
-		}
-		if err := f.Close(); err != nil {
-			t.Fatal(err)
-		}
-		warm := reader.Read(cfg, testNow, demoRoots, nil)
-		fresh := Read(cfg, testNow, demoRoots, nil)
-		if !reflect.DeepEqual(warm, fresh) {
-			t.Fatalf("appended checkpoint evidence differs from fresh read: warm=%+v fresh=%+v", warm, fresh)
-		}
-		var balance, hasAppendedReached bool
-		for _, observation := range warm.Accounts[0].LimitObservations {
+		lines = append(lines, row(testNow.Add(-time.Second), `{"credits":{"balance":"7"},"rate_limit_reached_type":"primary"}`))
+		writeFile(t, filepath.Join(home, "sessions/2026/10/22/rollout-clear.jsonl"), lines...)
+		bounded := Read(Config{Homes: map[string][]string{Codex: {home}}}, testNow, demoRoots, nil).Accounts[0].LimitObservations
+		var balance, reachedLast bool
+		for _, observation := range bounded {
 			balance = balance || observation.Limit.Kind == "credits" && observation.Limit.Balance == "7"
-			hasAppendedReached = hasAppendedReached || observation.Limit.Kind == "reached" && observation.Limit.Name == "primary"
+			reachedLast = reachedLast || observation.Limit.Kind == "reached" && observation.Limit.Name == "primary"
 		}
-		if !balance || !hasAppendedReached {
-			t.Fatalf("warm read lost appended credit or reached evidence: %+v", warm.Accounts[0].LimitObservations)
-		}
-		if next := reader.codex[path]; len(next.facts.limitObservations) > 3 || next.prefixBytes < old.next {
-			t.Errorf("checkpointed observations grew or suffix reuse failed: %d -> %d, prefix %d -> %d", len(old.facts.limitObservations), len(next.facts.limitObservations), old.next, next.prefixBytes)
+		if !balance || !reachedLast || len(bounded) > 3 {
+			t.Fatalf("%d observations, want at most 3 with the credit and the reached evidence: %+v", len(bounded), bounded)
 		}
 		for _, tc := range []struct {
 			remote  string
@@ -197,16 +170,9 @@ func TestRecordedFileKeepsContainingHomeAcrossHomeOrder(t *testing.T) {
 		`{"type":"session","version":3,"id":"supplemental","cwd":"/work/demo"}`,
 		`{"type":"message","id":"response","timestamp":"2026-10-22T11:58:00Z","message":{"role":"assistant","provider":"gateway","model":"m","usage":{"input":100}}}`)
 	want := AccountKey(Pi, "", home2, "")
-	reader := &Reader{claude: map[string]transcript[claudeFile]{}, codex: map[string]transcript[codexFile]{}, pi: map[string]transcript[piFileRead]{}}
 	for _, order := range [][]string{{home1, home2}, {home2, home1}} {
 		cfg := Config{Homes: map[string][]string{Pi: order}, SessionFiles: map[string][]string{Pi: {recorded}}, BudgetWall: time.Second}
-		clock := func() time.Time { return time.Now().Add(2 * time.Second) }
-		cold := read(cfg, testNow, demoRoots, nil, clock)
-		warm := readWithCheckpoints(cfg, testNow, demoRoots, nil, clock, reader)
-		frozen := readWithCheckpoints(cfg, testNow, demoRoots, nil, clock, reader)
-		if !reflect.DeepEqual(warm, cold) || !reflect.DeepEqual(frozen, cold) {
-			t.Fatalf("cold/warm/frozen differ:\ncold %#v\nwarm %#v\nfrozen %#v", cold, warm, frozen)
-		}
+		cold := Read(cfg, testNow, demoRoots, nil)
 		count := 0
 		for _, acct := range cold.Accounts {
 			for _, session := range acct.Sessions {

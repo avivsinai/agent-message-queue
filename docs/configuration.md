@@ -275,8 +275,10 @@ the enrolled machine agent credential (see
 `~/.amq/acp.settings` at the start of each machine-agent turn, `amq-acp` reads
 `~/.amq/acp.settings` at the start of each turn, and `amq-board serve` and
 `amq-board sync --watch` reload `~/.amq/board.json` and `.amq/board.json` on
-each refresh. A running watcher reads its metrics path (`--metrics-out`) only
-at its start. `amq-bridge up` re-reads each peer's dial record before every dial attempt
+each refresh. The watch gives its usage settings to each transcript child, so
+a changed setting reaches the usage figures with the next child, within five
+minutes on a busy board. A running watcher reads its metrics path
+(`--metrics-out`) only at its start. `amq-bridge up` re-reads each peer's dial record before every dial attempt
 (`argv`, remote root and binary, `PATH`, `interval`, `timeout`, and whether it
 still exists) and dials what it reads then: a new or changed record applies on
 the next attempt, a cleared record stops dialing, and a refused read dials
@@ -442,11 +444,15 @@ remote snapshot. Transcript history lives under `history-v1/`:
   is no total on-disk cap or automatic eviction. Per-file and per-index limits
   are not retention limits. Disabling usage collection stops new work; the
   explicit reset below is how an operator discards this retained history.
-- A one-shot sync does not collect history. After facts publish, the watch
-  event scheduler checks that usage collection is enabled, then makes one
-  history pass with the caller's deadline before waiting. Partial work is
-  retained for the next pass.
-- Watch validates and atomically publishes `view.json` from the deduplicated
+- A one-shot sync does not collect history. While usage collection is
+  enabled, the watch's short-lived transcript child makes one history pass
+  after its usage read, at most every five minutes. Partial work is retained
+  for the next pass.
+- `merge.state` (mode `0600`, capped at 64 MiB) lets the next child merge only
+  what changed. It is a cache: a missing, damaged or older-format file, or one
+  that does not describe the present `view.json`, costs one full merge and
+  changes no figure.
+- The child validates and atomically publishes `view.json` from the deduplicated
   history and current effective list prices. Serving retains the pinned
   history store after its first successful open, then reads this bounded,
   machine-local document after publication and retains its last valid copy

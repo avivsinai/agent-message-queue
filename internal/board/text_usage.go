@@ -51,7 +51,7 @@ func writeUsage(b *strings.Builder, m Model) {
 		fmt.Fprintln(b, "  No dollar total across account kinds; estimates are not billed.")
 	}
 	if !u.HeldSince.IsZero() {
-		fmt.Fprintf(b, "figures from the last complete read at %s; the newest read was partial\n", u.HeldSince.Local().Format("15:04"))
+		fmt.Fprintf(b, "figures from the last complete read at %s; no newer complete read\n", u.HeldSince.Local().Format("15:04"))
 	}
 	if len(u.Accounts) == 0 {
 		return

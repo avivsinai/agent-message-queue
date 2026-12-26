@@ -193,10 +193,10 @@ func boardStoreStateDir(projectBaseRoot string) string {
 // and is rate-limited both by Check's own disk writes and by the
 // controller's held/refusal caching. The watch's safe point is this exact
 // moment: the just-finished pass released every store/evidence/notify lock,
-// no subprocess is alive, no in-flight queue action is owned by us, and no
-// source read has unfinished business. The normal stop for the watch is
-// nothing: there is no acceptance window to close and no handler is left
-// running — ctx cancellation via Replace covers the common exec path.
+// no in-flight queue action is owned by us, and no source read has
+// unfinished business. The normal stop for the watch ends a running
+// transcript child: there is no acceptance window to close and no handler is
+// left running.
 //
 // On Ready: Arm (the durable attempt that bounds one drain per candidate),
 // then Replace with the running os.Args and env. A returned Replace logs
@@ -218,6 +218,7 @@ func (s *eventScheduler) maybeRefresh(now time.Time) {
 	if !ready {
 		return
 	}
+	s.run.stopTranscripts()
 	env := os.Environ()
 	if err := s.refresh.replaceWithArmedAttempt(dec, os.Args, env); err != nil {
 		if s.log != nil {

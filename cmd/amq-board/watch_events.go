@@ -23,13 +23,12 @@ import (
 )
 
 const (
-	watchDebounce      = 5 * time.Second
-	watchEventGap      = time.Minute
-	watchSlowPass      = boardusage.HistoryPublishInterval
-	watchFloorGap      = time.Minute
-	watchRetryGap      = time.Minute
-	refreshRequestDir  = "refresh-requests"
-	watchMemoryRelease = 5 * time.Minute
+	watchDebounce     = 5 * time.Second
+	watchEventGap     = time.Minute
+	watchSlowPass     = boardusage.HistoryPublishInterval
+	watchFloorGap     = time.Minute
+	watchRetryGap     = time.Minute
+	refreshRequestDir = "refresh-requests"
 )
 
 type watchDirectories struct {
@@ -276,7 +275,6 @@ func (t watchTiming) next() time.Time {
 type eventScheduler struct {
 	run          *syncRun
 	acquire      func(context.Context) (board.Snapshot, error)
-	history      func(context.Context)
 	floor        *floorNotifier
 	popups       *questionPopup
 	log          func(string, ...any)
@@ -602,7 +600,10 @@ func (s *eventScheduler) reopenValidated() error {
 	return nil
 }
 
-func (s *eventScheduler) close() { s.closeWatch() }
+func (s *eventScheduler) close() {
+	s.closeWatch()
+	s.run.stopTranscripts()
+}
 
 // Start acquires immediately. Subsequent work follows a queue change, a
 // reader request, a ten-minute floor, or a watch-failure recovery.
@@ -630,15 +631,6 @@ func (s *eventScheduler) waitUntil(now time.Time) time.Time {
 		}
 	}
 	return wait
-}
-
-// Busy passes release at most once per interval; an idle floor pass always does.
-func releaseWatchMemory(now, last time.Time, busy bool, release func()) time.Time {
-	if !busy || last.IsZero() || now.Sub(last) >= watchMemoryRelease {
-		release()
-		return now
-	}
-	return last
 }
 
 func (s *eventScheduler) await(ctx context.Context) int {
@@ -679,10 +671,6 @@ func (s *eventScheduler) await(ctx context.Context) int {
 		// Wall time includes system sleep even on clocks whose monotonic time pauses.
 		return !lastFloor.IsZero() && now.UTC().Sub(lastFloor.UTC()) >= 3*interval
 	}
-	lastRelease := time.Time{}
-	releaseMemory := func(now time.Time, busy bool) {
-		lastRelease = releaseWatchMemory(now, lastRelease, busy, debug.FreeOSMemory)
-	}
 	var lastErr string
 	for {
 		now := s.now()
@@ -692,8 +680,7 @@ func (s *eventScheduler) await(ctx context.Context) int {
 			if s.floor != nil {
 				s.floor.passWithReadiness(ctx, s.run.held, nil, false, !s.timing.pending && !acquire)
 				lastFloor, interval = s.now(), watchFloorGap
-				// No history pass follows an idle floor pass, so nothing else promptly returns its dead heap to the system.
-				releaseMemory(s.now(), false)
+				debug.FreeOSMemory()
 			}
 			s.nextFloor = now.Add(watchFloorGap)
 		}
@@ -735,13 +722,9 @@ func (s *eventScheduler) await(ctx context.Context) int {
 				// compares to the old state and requests the next acquisition.
 				s.mailboxFacts = beforePass
 			}
-			if s.history != nil && ctx.Err() == nil {
-				// Publish facts first. History runs once, bounded, before the wait.
-				// This synchronous history-only call can delay the next rebuild
-				// by its 15-second deadline. Facts are already published.
-				s.history(ctx)
-			}
-			releaseMemory(s.now(), true)
+			// The wait to the next pass is long against the pass itself, so its
+			// dead heap goes back to the system now.
+			debug.FreeOSMemory()
 			s.nextPass, s.nextFloor = s.now().Add(watchSlowPass), s.now().Add(watchFloorGap)
 			if afterGap {
 				// Retry sources before the next floor evaluation after a gap.
@@ -766,6 +749,10 @@ func (s *eventScheduler) await(ctx context.Context) int {
 		wait := s.waitUntil(s.now())
 		tick, stop := pause(wait.Sub(s.now()))
 		select {
+		case <-s.run.transcriptsRead():
+			// One ordinary pass publishes what the child read.
+			stop()
+			s.timing.changed(s.now(), false)
 		case <-ctx.Done():
 			stop()
 			return 0
@@ -822,47 +809,10 @@ func (s *eventScheduler) await(ctx context.Context) int {
 	}
 }
 
-// historyCancellationOnly ignores only cancellation itself. A joined error
-// can also carry a real history recovery failure that the owner must see.
-func historyCancellationOnly(err error) bool {
-	if err == nil {
-		return true
-	}
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		parts := joined.Unwrap()
-		if len(parts) == 0 {
-			return errors.Is(err, context.Canceled)
-		}
-		for _, part := range parts {
-			if !historyCancellationOnly(part) {
-				return false
-			}
-		}
-		return true
-	}
-	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
-		cause := wrapped.Unwrap()
-		if cause == nil {
-			return errors.Is(err, context.Canceled)
-		}
-		return historyCancellationOnly(cause)
-	}
-	return errors.Is(err, context.Canceled)
-}
-
 func startEventScheduler(run *syncRun, floor *floorNotifier, log func(string, ...any), now func() time.Time) *eventScheduler {
 	scheduler := &eventScheduler{run: run, floor: floor, log: log, now: now}
 	if run != nil {
 		scheduler.popups = newQuestionPopup(run, log)
-	}
-	if run != nil && run.limits != nil && run.loader != nil {
-		scheduler.history = func(ctx context.Context) {
-			if settings := run.loader.ReloadConfig().Usage; settings.Enabled {
-				if err := run.limits.collectHistory(ctx, settings.Config); err != nil && !historyCancellationOnly(err) {
-					scheduler.report("amq-board: history pass: %v\n", err)
-				}
-			}
-		}
 	}
 	return scheduler
 }

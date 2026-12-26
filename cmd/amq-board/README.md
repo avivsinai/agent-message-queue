@@ -1296,8 +1296,8 @@ Reported kinds are subscription limits, metered dollars, internal tokens,
 and unknown tokens with a labeled estimate. The combined fleet never shows
 one dollar total across kinds; subscription figures explicitly say
 `Estimated list-price equivalent · not billed`. When a new read is less
-complete than the last full read briefly retained for its spend, the Cost
-face names the last complete reading time instead of mixing the two reads.
+complete than the last full read, or the watch's reads fail or are late, the
+Cost face keeps the last complete figures and names their reading time.
 
 Accounts group under their provider. Current logins list first with their
 active harness home; after a login switch the retained account reads
@@ -1316,10 +1316,17 @@ a structural login identity is labeled unattributed instead of being merged
 into the current login, and never alone raises an active-account near-cap
 alert.
 
-The usage watch keeps per-file usage checkpoints in memory (with no user
-setting) and reads only appended lines while the file identity, header and last
-complete line match; otherwise it rereads the transcript within the usage
-window.
+`sync --watch` reads transcripts in a short-lived child process, so their
+memory goes back to the system after each read. It starts one with a pass when
+the last start is at least five minutes ago, runs one at a time, and publishes
+the figures when the child ends. A usage figure on a busy board is therefore
+up to five minutes old plus the time of one read; on an idle board the
+ten-minute pass starts the next read. A read that fails or takes longer than
+four minutes leaves the last figures, writes one log line, and is tried again
+at the next interval. The child ends with its watch. Its budget is at least
+one minute and 4 GiB, or `usage.budget` when that is larger. Model stops of Pi
+seats are not part of this: each pass reads them from the new end of the
+session files. One-shot `amq-board sync` reads transcripts itself.
 
 ## Status
 

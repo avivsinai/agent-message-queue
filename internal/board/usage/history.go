@@ -208,9 +208,8 @@ func (m *HistoryMerger) Commit(revision uint64) bool {
 }
 
 // ReleaseBuckets drops the merged buckets and responses, the merger's result
-// cache, and an armed selection that holds a previous view. A caller that
-// keeps the merger between passes calls it at the end of every pass: the
-// published view holds the buckets.
+// cache, and an armed selection that holds a previous view, so the next merge
+// is a full one.
 func (m *HistoryMerger) ReleaseBuckets() {
 	if m == nil {
 		return

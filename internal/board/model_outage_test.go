@@ -27,7 +27,7 @@ type outageFloor struct {
 	mail   time.Time
 	seats  []string
 	rows   map[string]string
-	reader *usage.Reader
+	stops  usage.PiStops
 	plan   NotifyPlan
 	runner *noticeRunner
 }
@@ -39,7 +39,7 @@ func newOutageFloor(t *testing.T, seats ...string) *outageFloor {
 		t.Fatal(err)
 	}
 	start := time.Date(2026, time.December, 15, 21, 40, 0, 0, time.UTC)
-	f := &outageFloor{t: t, home: home, start: start, now: start, mail: start, seats: seats, rows: map[string]string{}, reader: new(usage.Reader)}
+	f := &outageFloor{t: t, home: home, start: start, now: start, mail: start, seats: seats, rows: map[string]string{}}
 	f.plan, f.runner = noticeTestPlan(t, noticeStore(t))
 	f.plan.Recipients = []string{"lead"}
 	f.plan.Now = func() time.Time { return f.now }
@@ -90,7 +90,9 @@ func (f *outageFloor) model() Model {
 			PresenceSource: "notifier_live", UnreadCount: 1, EligibleCount: 1, OldestUnreadAt: f.mail, OldestEligibleUnreadAt: f.mail}})
 	}
 	mapping := UsageMapping(convs)
-	report := f.reader.Read(usage.Config{Homes: map[string][]string{usage.Pi: {f.home}}, SessionFiles: UsageSessionFiles(convs)}, f.now, []string{"/work/demo"}, mapping)
+	files := UsageSessionFiles(convs)
+	report := usage.Read(usage.Config{Homes: map[string][]string{usage.Pi: {f.home}}, SessionFiles: files}, f.now, []string{"/work/demo"}, mapping)
+	report.PiModelStops = f.stops.Read(files[usage.Pi], []string{"/work/demo"})
 	m := WithUsage(Model{Generation: 1, PublishedAt: f.now, GeneratedAt: f.now, Conversations: convs,
 		Roster: []RosterSession{{Session: "s1", Agents: agents}}}, report, mapping)
 	buildFloor(&m, f.now, DefaultConfig(), f.now, "")

@@ -47,7 +47,7 @@ func TestWriteCheckBoundsPlainTextAndKeepsJSONDrillDown(t *testing.T) {
 		AMQ:    &board.AMQContext{Project: "proj", Sessions: []board.SessionInfo{{Name: "s1", Path: "/base/s1"}}},
 		Roster: []board.RosterEntry{{Session: "s1", Handle: "builder", Harness: usagefacts.Pi, ValidHandle: true, Counted: true, LastReadAt: old}},
 	}}}}
-	snapshot.Usage = &board.UsageView{Accounts: []board.AccountUsage{{
+	snapshot.Usage = &board.UsageView{Fleet: []board.Usage{{WindowTo: now}}, Accounts: []board.AccountUsage{{
 		Harness: usagefacts.Pi, Listed: true,
 		Workers: []board.WorkerUsage{{Session: "s1", Handle: "builder", Usage: []board.Usage{{Window: usagefacts.Window5h, AsOf: old}}}},
 	}}}

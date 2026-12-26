@@ -92,9 +92,9 @@ type UsageView struct {
 	// PricesAsOf dates the price table behind every list-price figure.
 	PricesAsOf string `json:"prices_as_of,omitempty"`
 	// HeldSince is set while the published spend is from an earlier
-	// complete read because the newest read was less complete; it is the
-	// time that read was last confirmed, and the figure is held no longer
-	// than LimitsStaleAfter after it.
+	// complete read, and is the time that read was last confirmed. A read
+	// that was less complete holds it for at most LimitsStaleAfter; a
+	// watch whose reads fail or are late holds it until the next one.
 	HeldSince time.Time `json:"held_since,omitzero"`
 	// ListedIDs holds, per harness, the native session ids of the session
 	// files the read listed in its homes, whether or not any rows came
@@ -405,6 +405,44 @@ func UsageSessionFiles(convs []Conversation) map[string][]string {
 	return out
 }
 
+// readyModelStops keeps the stops of the ready Pi conversations, each by the
+// session file its conversation records.
+func readyModelStops(convs []Conversation, stops map[string]usage.PiModelStop) map[string]usage.PiModelStop {
+	var out map[string]usage.PiModelStop
+	for _, c := range convs {
+		stop, ok := stops[c.SessionFile]
+		if !ok || c.State != "ready" || c.Provider != usage.Pi || stop.SessionID != c.ID {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]usage.PiModelStop)
+		}
+		out[c.SessionFile] = stop
+	}
+	return out
+}
+
+// WithCurrent returns the view as one pass publishes it: stops are the model
+// stops that pass read, and observations the native evidence of the read
+// that made the view. A set heldSince marks figures no newer read replaced.
+func (v UsageView) WithCurrent(convs []Conversation, stops map[string]usage.PiModelStop, observations []usage.ModelObservation, heldSince time.Time) *UsageView {
+	v.ModelStops = readyModelStops(convs, stops)
+	v.modelObservations = observations
+	if v.HeldSince.IsZero() {
+		v.HeldSince = heldSince
+	}
+	return &v
+}
+
+// ReadAt is the clock of the read that measured the view's spend, or zero
+// for a view that has no fleet figure.
+func (v *UsageView) ReadAt() time.Time {
+	if v == nil || len(v.Fleet) == 0 {
+		return time.Time{}
+	}
+	return v.Fleet[0].WindowTo
+}
+
 // WithUsage adds the usage report to the model: per account limits, per
 // worker spend through mapping, the rest as the account's other sessions,
 // and the fleet total. Accounts align their windows to their own resets, so
@@ -420,16 +458,7 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 func WithUsageModelObservations(m Model, r usage.Report, mapping usage.Mapping, observations []usage.ModelObservation) Model {
 	view := &UsageView{Accounts: []AccountUsage{}, FleetModels: []ModelUsage{}, PricesAsOf: r.PricesAsOf,
 		modelObservations: slices.Clone(observations)}
-	for _, c := range m.Conversations {
-		stop, ok := r.PiModelStops[c.SessionFile]
-		if !ok || c.State != "ready" || c.Provider != usage.Pi || stop.SessionID != c.ID {
-			continue
-		}
-		if view.ModelStops == nil {
-			view.ModelStops = make(map[string]usage.PiModelStop)
-		}
-		view.ModelStops[c.SessionFile] = stop
-	}
+	view.ModelStops = readyModelStops(m.Conversations, r.PiModelStops)
 	trailing := trailingWindows(r.Now)
 	fleetModels := modelSums{}
 	// Fleet is the per-kind sums summed over every account. Each kind's

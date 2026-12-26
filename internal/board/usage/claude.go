@@ -3,14 +3,12 @@ package usage
 import (
 	"bytes"
 	"cmp"
-	"crypto/sha256"
 	"encoding/json"
 	"maps"
 	"os"
 	"slices"
 	"strings"
 	"time"
-	"unsafe"
 
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
@@ -394,22 +392,10 @@ func (r claudeRow) event() event {
 }
 
 type claudeFile struct {
-	header  [sha256.Size]byte
 	rows    []claudeRow
 	owners  map[string]sessionIdentity
 	outcome readOutcome
 	skipped int
-}
-
-func (f claudeFile) cacheBytes() int64 {
-	n := int64(cap(f.rows)) * int64(unsafe.Sizeof(claudeRow{}))
-	for _, r := range f.rows {
-		n += int64(len(r.message) + len(r.request))
-		if r.extra != nil {
-			n += int64(unsafe.Sizeof(claudeRowExtra{})) + int64(len(r.extra.unknown))
-		}
-	}
-	return n
 }
 
 // The status-line timeline belongs to one native file. A copy can
@@ -430,7 +416,7 @@ func (a *sessionAttribution) observeClaudeRow(path string, row claudeRow) {
 	a.marks = append(a.marks, IdentityMark{At: row.time(), RemoteKey: row.remoteKey, OrgKey: row.orgKey})
 }
 
-func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b *budget, cache map[string]transcript[claudeFile]) {
+func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b *budget) {
 	acct.LimitObservations = []LimitObservation{}
 	type claudeRejectionObservation struct {
 		provider, remote string
@@ -469,8 +455,8 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 			break
 		}
 		fl := &files[i]
-		data := loadTranscript(cache, fl.path, since, eligible, b, fl.open, func(f *os.File, previous *transcript[claudeFile]) transcript[claudeFile] {
-			return readClaudeFile(f, since, eligible, b, previous, cache != nil)
+		data := loadTranscript(fl.open, func(f *os.File) transcript[claudeFile] {
+			return readClaudeFile(f, since, eligible, b)
 		})
 		file := data.facts
 		acct.Skipped += file.skipped
@@ -641,42 +627,29 @@ func resolveSubagentIdentities(originals []Session, attrs sessionAttributions) {
 	}
 }
 
-func readClaudeFile(f *os.File, since time.Time, eligible Eligible, b *budget, previous *transcript[claudeFile], caching bool) transcript[claudeFile] {
-	data := transcript[claudeFile]{window: readWindow{since: since}}
+func readClaudeFile(f *os.File, since time.Time, eligible Eligible, b *budget) transcript[claudeFile] {
+	data := transcript[claudeFile]{}
 	info, err := f.Stat()
 	if err != nil {
 		return data
 	}
 	cwd, found, err := headField(f, b, func(line []byte) (string, bool) {
 		cwd, ok := claudeCwd(line)
-		if ok && caching {
-			data.facts.header = sha256.Sum256(line)
-		}
 		return cwd, ok
 	})
 	if err != nil || !found {
 		return data
 	}
-	data.cwd, data.inProject = cwd, eligible(cwd)
+	data.inProject = eligible(cwd)
 	if !data.inProject {
-		data.cacheable = true
 		data.facts.outcome = readDone
 		return data
 	}
-	data.start = seekWindow(f, info.Size(), since, b, &data.window)
-	off := data.start
+	data.start = seekWindow(f, info.Size(), since, b)
 	file := &data.facts
-	if previous != nil && previous.facts.header == file.header {
-		off = data.resumeFrom(f, previous, b)
-		file.rows = slices.Clip(file.rows)
-	}
-	file.owners = maps.Clone(file.owners)
-	if file.owners == nil {
-		file.owners = make(map[string]sessionIdentity)
-	}
+	file.owners = make(map[string]sessionIdentity)
 	var intern stringInterner
-	before := b.bytes
-	end := scan(f, off, claudeScanKeys, b, &file.skipped, func(raw []byte) bool {
+	end := scan(f, data.start, claudeScanKeys, b, &file.skipped, func(raw []byte) bool {
 		fact, ok := parseClaudeFact(raw, since)
 		if ok {
 			id := intern.intern(fact.id)
@@ -705,9 +678,6 @@ func readClaudeFile(f *os.File, since time.Time, eligible Eligible, b *budget, p
 				row.extra = &claudeRowExtra{unknown: intern.intern(fact.unknown), reached: fact.reached}
 			}
 			file.rows = append(file.rows, row)
-			if !fact.at.IsZero() {
-				data.window.include(fact.at)
-			}
 			if fact.unknown != "" {
 				file.outcome = readUnverified
 			}
@@ -721,8 +691,6 @@ func readClaudeFile(f *os.File, since time.Time, eligible Eligible, b *budget, p
 			file.outcome = readDone
 		}
 	}
-	data.finish(f, end, caching)
-	data.prefixBytes = before - b.bytes + off - data.start
 	return data
 }
 

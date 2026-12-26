@@ -17,9 +17,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
-// historyPublisher tracks only compact metadata and the SHA-256 digest of the
-// last verified view.json bytes so watch does not retain full HistoryBucket
-// slices between periodic publishes.
+// historyPublisher runs one history pass. Its fields describe the view the
+// last pass published: the digest of the view.json bytes and what the next
+// merge needs to stay incremental. restore and save carry them between
+// processes.
 type historyPublisher struct {
 	hasLast       bool
 	lastRawHash   [32]byte
@@ -140,8 +141,11 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	if len(cfg.Homes) == 0 {
 		return nil
 	}
-	req := limitsRequest(cfg, serveLimitsDeadline)
+	req := limitsRequest(cfg, transcriptHistoryDeadline/2)
 	req.Claude, req.Codex = collect.Claude{}, collect.Codex{}
+	// The attempt is dated some seconds after its child started; the slack
+	// keeps every child due.
+	req.Interval = transcriptInterval - time.Minute
 	collect.Run(ctx, req, fx)
 	if err := ctx.Err(); err != nil {
 		var previousErr error
@@ -171,13 +175,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 			release()
 		}
 	}()
-	// Every pass ends here: the published view holds the merged buckets, so a
-	// merger kept for the next pass never also holds them.
-	defer func() {
-		if p.merger != nil {
-			p.merger.ReleaseBuckets()
-		}
-	}()
+	p.restore(store)
 
 	at := fx.Clock().UTC()
 	var viewBytes []byte
@@ -333,6 +331,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 			// hash of the decoded bytes.
 			p.setLast(existingRawHash, priceHash, next)
 			p.commitMerger(next.Merge.Stats.Revision)
+			p.save(store)
 		}
 		attemptErr := recordHistoryPublishAttempt(store, journal, journalErr, at, nil)
 		return errors.Join(previousErr, attemptErr)
@@ -406,6 +405,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	if writeErr == nil && mergeErr == nil && priceErr == nil && !next.Merge.Stats.Pending {
 		p.setLast(writtenHash, priceHash, next)
 		p.commitMerger(next.Merge.Stats.Revision)
+		p.save(store)
 	}
 	return errors.Join(writeErr, attemptErr, previousErr)
 }

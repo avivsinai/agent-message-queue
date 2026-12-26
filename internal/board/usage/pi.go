@@ -6,11 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
-	"unsafe"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 )
@@ -225,7 +223,7 @@ func modelErrorDetail(message string) string {
 
 const piNoLimits = "limit unknown (pi records no plan limits)"
 
-func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *budget, cache map[string]transcript[piFileRead], stops map[string]PiModelStop) {
+func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *budget, stops map[string]PiModelStop) {
 	since := now.Add(-span)
 	sessions := map[string]*Session{}
 	entries := &piEntries{files: map[string]*piFile{}, index: map[piEntry]int{}, attrs: sessionAttributions{}}
@@ -235,8 +233,8 @@ func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *bu
 			break
 		}
 		fl := &files[i]
-		data := loadTranscript(cache, fl.path, since, eligible, b, fl.open, func(f *os.File, previous *transcript[piFileRead]) transcript[piFileRead] {
-			return readPiSession(f, since, eligible, b, previous, cache != nil)
+		data := loadTranscript(fl.open, func(f *os.File) transcript[piFileRead] {
+			return readPiSession(f, since, eligible, b)
 		})
 		read := data.facts
 		acct.Skipped += read.skipped
@@ -244,16 +242,7 @@ func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *bu
 		case readDone:
 			acct.Read++
 			for _, path := range fl.recordedPaths {
-				stop := PiModelStop{SessionID: read.id, Completed: read.completed, Model: read.finalModel, At: read.finalAt}
-				if read.modelError != "" {
-					class := classifyPiModelError(read.modelError, read.modelErrorReason)
-					stop.Detail = modelErrorDetail(read.modelError)
-					stop.Class = class.Class
-					stop.Retry = class.Class == "connection"
-					stop.InFlight = read.inFlight
-				}
-				// Only a connection failure outlives the start of a new turn.
-				if read.modelError != "" && (stop.Retry || !stop.InFlight) || stop.Completed {
+				if stop, ok := read.stop(read.id); ok {
 					stops[path] = stop
 				}
 			}
@@ -389,21 +378,44 @@ func (e *piEntries) owner(c *piOccurrence) string {
 	return ""
 }
 
-type piFileRead struct {
-	id, unknown      string
+// piTurnEnd is how the last turn of a session ended.
+type piTurnEnd struct {
 	modelError       string
 	modelErrorReason string
 	finalModel       string
 	finalAt          time.Time
 	completed        bool
 	inFlight         bool
+	skipped          int // the lines too long to read
 	stopSkipped      int // the skipped lines before the last message row
-	file             *piFile
-	outcome          readOutcome
-	skipped          int
-	prompts          []prompt
-	counts           []piFileCount
-	provider         string
+}
+
+// stop is the model stop the last turn left, when it left one.
+func (r piTurnEnd) stop(sessionID string) (PiModelStop, bool) {
+	if r.skipped != r.stopSkipped {
+		// A line that was not read can hold the answer that ended the stop.
+		r.modelError, r.completed = "", false
+	}
+	stop := PiModelStop{SessionID: sessionID, Completed: r.completed, Model: r.finalModel, At: r.finalAt}
+	if r.modelError != "" {
+		class := classifyPiModelError(r.modelError, r.modelErrorReason)
+		stop.Detail = modelErrorDetail(r.modelError)
+		stop.Class = class.Class
+		stop.Retry = class.Class == "connection"
+		stop.InFlight = r.inFlight
+	}
+	// Only a connection failure outlives the start of a new turn.
+	return stop, r.modelError != "" && (stop.Retry || !stop.InFlight) || stop.Completed
+}
+
+type piFileRead struct {
+	piTurnEnd
+	id, unknown string
+	file        *piFile
+	outcome     readOutcome
+	prompts     []prompt
+	counts      []piFileCount
+	provider    string
 }
 
 type piFileCount struct {
@@ -442,14 +454,6 @@ func (c piFileCount) toEvent() (event, sessionIdentity) {
 	}, sessionIdentity{provider: c.provider}
 }
 
-func (r piFileRead) cacheBytes() int64 {
-	n := int64(cap(r.counts))*int64(unsafe.Sizeof(piFileCount{})) + int64(cap(r.prompts))*int64(unsafe.Sizeof(prompt{}))
-	for _, c := range r.counts {
-		n += int64(len(c.id))
-	}
-	return n
-}
-
 func parsePiUsage(raw []byte, since time.Time, provider string) (string, piCount, bool) {
 	var l piLine
 	if json.Unmarshal(raw, &l) != nil || l.Type != "message" || l.Message.Role != "assistant" || l.Message.Usage == nil || l.Timestamp.Before(since) {
@@ -475,10 +479,10 @@ func parsePiUsage(raw []byte, since time.Time, provider string) (string, piCount
 	return l.ID, piCount{identity: sessionIdentity{provider: piProvider(provider)}, ev: event{at: l.Timestamp, model: l.Message.Model, Counts: c}}, true
 }
 
-// observeTurn keeps how the last turn ended. Only message rows change it: the
+// observe keeps how the last turn ended. Only message rows change it: the
 // harness also appends bookkeeping rows after a failed turn. A user row opens
 // a turn, so it leaves an earlier failure unresolved until an answer arrives.
-func (r *piFileRead) observeTurn(raw []byte) {
+func (r *piTurnEnd) observe(raw []byte) {
 	var row struct {
 		Type      string
 		Timestamp string
@@ -506,28 +510,23 @@ func (r *piFileRead) observeTurn(raw []byte) {
 	r.stopSkipped = r.skipped
 }
 
-func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, previous *transcript[piFileRead], caching bool) transcript[piFileRead] {
-	data := transcript[piFileRead]{window: readWindow{since: since}}
-	r := b.header(f)
-	line, _ := readLine(r, b)
-	var h piHeader
-	if line == nil || json.Unmarshal(line, &h) != nil || h.Type != "session" || h.ID == "" || h.Cwd == "" {
+func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget) transcript[piFileRead] {
+	data := transcript[piFileRead]{}
+	h, ok := readPiHeader(f, b)
+	if !ok {
 		return data
 	}
-	data.cwd, data.inProject = h.Cwd, eligible(h.Cwd)
+	data.inProject = eligible(h.Cwd)
 	read := &data.facts
 	if !data.inProject {
-		data.cacheable = true
 		read.outcome = readDone
 		return data
 	}
-	read.id, read.finalAt = h.ID, time.Time{}
-	read.completed = false
+	read.id = h.ID
 	if string(h.Version) != strconv.Itoa(piFormat) {
 		// An unsupported or non-integer version reports a fixed diagnostic.
 		read.unknown = "pi session version is not verified"
 		read.outcome = readUnverified
-		data.cacheable = true
 		return data
 	}
 	info, err := f.Stat()
@@ -538,18 +537,11 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 	if h.ParentSession != "" {
 		file.parent = filepath.Clean(h.ParentSession)
 	}
-	data.start = seekWindow(f, info.Size(), since, b, &data.window)
-	off := data.start
-	if previous != nil && previous.cwd == h.Cwd && previous.facts.id == h.ID &&
-		previous.facts.file.parent == file.parent {
-		off = data.resumeFrom(f, previous, b)
-		read.counts, read.prompts = slices.Clip(read.counts), slices.Clip(read.prompts)
-	}
+	data.start = seekWindow(f, info.Size(), since, b)
 	read.file = file
 	var intern stringInterner
-	before := b.bytes
-	end := scan(f, off, piScanKeys, b, &read.skipped, func(raw []byte) bool {
-		read.observeTurn(raw)
+	end := scan(f, data.start, piScanKeys, b, &read.skipped, func(raw []byte) bool {
+		read.observe(raw)
 		if bytes.Contains(raw, []byte(`"model_change"`)) {
 			var change struct {
 				Type     string
@@ -563,7 +555,6 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 		if bytes.Contains(raw, piUserKey) {
 			if p, ok := parsePiPrompt(raw, since); ok {
 				read.prompts = append(read.prompts, p)
-				data.window.include(p.at)
 			}
 			return true
 		}
@@ -587,13 +578,8 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 			}
 		}
 		read.counts = append(read.counts, fc)
-		data.window.include(c.ev.at)
 		return true
 	})
-	if read.skipped != read.stopSkipped {
-		// A line that was not read can hold the answer that ended the stop.
-		read.modelError, read.completed = "", false
-	}
 	read.counts = shrinkSlice(read.counts)
 	read.prompts = shrinkSlice(read.prompts)
 	file.complete = end.done
@@ -601,7 +587,5 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 	if end.done {
 		read.outcome = readDone
 	}
-	data.finish(f, end, caching)
-	data.prefixBytes = before - b.bytes + off - data.start
 	return data
 }

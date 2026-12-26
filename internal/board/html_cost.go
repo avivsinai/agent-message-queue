@@ -131,7 +131,7 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		return p
 	}
 	if !u.HeldSince.IsZero() {
-		p.Notes = append(p.Notes, "Figures from the last complete read at "+u.HeldSince.Local().Format("15:04")+"; the newest read was partial.")
+		p.Notes = append(p.Notes, "Figures from the last complete read at "+u.HeldSince.Local().Format("15:04")+"; no newer complete read.")
 	}
 	p.HasUsage = true
 	longest := u.Fleet[len(u.Fleet)-1]

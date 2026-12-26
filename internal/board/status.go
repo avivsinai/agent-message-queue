@@ -167,7 +167,7 @@ func statusFromModel(m Model, problems []Problem) StatusView {
 	buildTurnsTable(&cost, m.Usage)
 	v.TurnsNote = cost.TurnsNote
 	if !m.Usage.HeldSince.IsZero() {
-		v.TurnsNote = strings.TrimSpace("Figures from the last complete read; the newest read was partial. " + v.TurnsNote)
+		v.TurnsNote = strings.TrimSpace("Figures from the last complete read; no newer complete read. " + v.TurnsNote)
 	}
 	return v
 }
