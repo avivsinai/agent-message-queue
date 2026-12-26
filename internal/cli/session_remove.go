@@ -393,7 +393,11 @@ func planSessionRemoveRequestsAcross(roots []thread.ScanRoot, name string) (sess
 		if localRequester && localOwner {
 			item, ok, parseErr := format.ParseTaskRef(obligation.Opener.Context)
 			if parseErr == nil && ok && obligation.Opener.ContextError == "" && obligation.Opener.Thread == format.DispatchThreadID(item) {
-				return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "open_dispatch", "Finish dispatch %s with: amq dispatch finish %s --me %s --disposition withdrawn --reason 'session %s removed'", item, item, obligation.Requester.Handle, name)
+				route := ""
+				if i := slices.IndexFunc(roots, func(r thread.ScanRoot) bool { return r.Session == name }); i >= 0 {
+					route = " --root " + shellQuoteArg(roots[i].Root)
+				}
+				return sessionRemoveRequestPlan{}, sessionRemoveRefuse(ExitActionRequired, "open_dispatch", "Finish dispatch %s with: amq dispatch finish %s%s --me %s --disposition withdrawn --reason 'session %s removed'", item, item, route, obligation.Requester.Handle, name)
 			}
 			owners[obligation.Owner.Handle] = true
 			plan.count++

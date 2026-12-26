@@ -1377,13 +1377,62 @@ func TestSessionRemoveCrossProjectQuestionPrintsAnswerReply(t *testing.T) {
 
 func TestSessionRemoveRefusesOpenDispatch(t *testing.T) {
 	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
-	runSendJSONForTest(t, "--root", fixture.root, "--me", "user", "--to", "alpha", "--kind", "todo",
-		"--thread", format.DispatchThreadID("work-1"), "--context", `{"task_ref":"work-1"}`, "--body", "work", "--json")
+	dispatchResult(t, fixture.root, dispatchTool, "assign", "work-1", "--me", "user", "--to", "alpha", "--body", "Build", "--tracker", "none")
 	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
-	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "open_dispatch") || !strings.Contains(out, "amq dispatch finish work-1 --me user") {
+	remedy := decodeSessionRemoveResult(t, out).Remedy
+	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "open_dispatch") || !strings.Contains(remedy, "amq dispatch finish work-1 --root ") {
 		t.Fatalf("dispatch refusal = %v (%s)", err, out)
 	}
 	assertSessionRemoveRefusalUnchanged(t, fixture)
+	// Review finding: the printed finish command named no root, so it failed
+	// from the owner terminal with "no retained assignment".
+	_, command, _ := strings.Cut(remedy, "with: ")
+	args := splitShellWordsForTest(t, command)
+	if len(args) < 3 || args[0] != "amq" || args[1] != "dispatch" {
+		t.Fatalf("printed command = %q", command)
+	}
+	if _, err := captureEnvStdout(t, func() error { return runDispatch(args[2:]) }); err != nil {
+		t.Fatalf("printed command %q: %v", command, err)
+	}
+	if _, err := captureEnvStdout(t, func() error {
+		return runDrain([]string{"--root", fixture.root, "--me", "alpha", "--json"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := callSessionRemove("--root", fixture.base, "--confirm-exited", "alpha", "--json", "demo"); err != nil {
+		t.Fatalf("removal after the printed finish: %v (%s)", err, out)
+	}
+}
+
+// splitShellWordsForTest splits a printed command line whose arguments are
+// plain words or single-quoted words without embedded quotes.
+func splitShellWordsForTest(t *testing.T, line string) []string {
+	t.Helper()
+	var words []string
+	var word strings.Builder
+	inWord, quoted := false, false
+	for _, r := range line {
+		switch {
+		case r == '\'':
+			quoted, inWord = !quoted, true
+		case r == ' ' && !quoted:
+			if inWord {
+				words = append(words, word.String())
+			}
+			word.Reset()
+			inWord = false
+		default:
+			word.WriteRune(r)
+			inWord = true
+		}
+	}
+	if quoted {
+		t.Fatalf("unterminated quote in %q", line)
+	}
+	if inWord {
+		words = append(words, word.String())
+	}
+	return words
 }
 
 func TestSessionRemoveRealProcessRefusalThenRetry(t *testing.T) {
