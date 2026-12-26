@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -99,10 +100,69 @@ func matchCaptureConfig(root *fsq.DeliveryRoot, req ipc.PromptRequest, warn func
 	return selected, matched, nil
 }
 
+// openConfiguredSeatRoot opens root for one seat and reads the seat's capture
+// settings. The settings and every saved record name the root in the spelling
+// the owner configured, so a root reached through a symlink opens in that
+// spelling once it proves to be the same directory. An error keeps the settings
+// that ReadCaptureConfig could decode.
+func openConfiguredSeatRoot(root, seat string) (*fsq.DeliveryRoot, instruction.CaptureConfig, error) {
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		return nil, instruction.CaptureConfig{}, err
+	}
+	deliveryRoot, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		return nil, instruction.CaptureConfig{}, err
+	}
+	cfg, err := instruction.ReadCaptureConfig(deliveryRoot, seat)
+	if recorded := cfg.RootNamespace; err != nil && filepath.IsAbs(recorded) && filepath.Clean(recorded) != deliveryRoot.Base() {
+		if configured, openErr := fsq.OpenDeliveryRoot(recorded, identity); openErr == nil {
+			_ = deliveryRoot.Close()
+			deliveryRoot = configured
+			cfg, err = instruction.ReadCaptureConfig(deliveryRoot, seat)
+		}
+	}
+	if err != nil {
+		_ = deliveryRoot.Close()
+		return nil, cfg, err
+	}
+	return deliveryRoot, cfg, nil
+}
+
+func readSeatCaptureConfig(root, seat string) (instruction.CaptureConfig, error) {
+	deliveryRoot, cfg, err := openConfiguredSeatRoot(root, seat)
+	if err == nil {
+		_ = deliveryRoot.Close()
+	}
+	return cfg, err
+}
+
+// captureBindingMismatch names the first setting of cfg that does not match
+// the terminal of req.
+func captureBindingMismatch(cfg instruction.CaptureConfig, req ipc.PromptRequest) error {
+	switch {
+	case !cfg.Enabled || cfg.Harness != requestHarness(req):
+		return fmt.Errorf("%s capture is not enabled for this seat", requestHarness(req))
+	case cfg.NativeSession != req.NativeSession:
+		return errors.New("configured conversation differs from submitted conversation")
+	case cfg.TargetID != req.TargetID:
+		return fmt.Errorf("configured target %q differs from %q", cfg.TargetID, req.TargetID)
+	case cfg.Instance != req.Instance:
+		return fmt.Errorf("configured instance %q differs from %q", cfg.Instance, req.Instance)
+	}
+	return nil
+}
+
 // captureOwnerPrompt observes the same prompt report as grant handoff. It
 // never changes its reply, and it requires the live bound terminal as well as
 // the operator's enabled capture configuration before writing owner evidence.
 func captureOwnerPrompt(verify func(core.PromptReport) bool, root string, stderr io.Writer, optionalWarnings ...*captureWarningSet) func(ipc.PromptRequest) ipc.PromptReply {
+	return captureOwnerPromptForSeat(verify, "", root, stderr, optionalWarnings...)
+}
+
+// captureOwnerPromptForSeat reads only expectedSeat's settings when it is set,
+// and then gives a reason when they do not match the terminal.
+func captureOwnerPromptForSeat(verify func(core.PromptReport) bool, expectedSeat, root string, stderr io.Writer, optionalWarnings ...*captureWarningSet) func(ipc.PromptRequest) ipc.PromptReply {
 	if stderr == nil {
 		stderr = io.Discard
 	}
@@ -125,31 +185,47 @@ func captureOwnerPrompt(verify func(core.PromptReport) bool, root string, stderr
 			warn(errors.New("refusing an invalid observation time"))
 			return ipc.PromptReply{CaptureStatus: "refused"}
 		}
-		identity, err := fsq.SnapshotDeliveryRoot(root)
-		if err != nil {
-			warn(err)
-			return ipc.PromptReply{CaptureStatus: "refused"}
-		}
-		deliveryRoot, err := fsq.OpenDeliveryRoot(root, identity)
-		if err != nil {
-			warn(err)
-			return ipc.PromptReply{CaptureStatus: "refused"}
-		}
-		defer func() { _ = deliveryRoot.Close() }()
-		cfg, matched, err := matchCaptureConfig(deliveryRoot, req, func(seat string, err error) {
-			if err == nil {
-				warnings.clear("settings:" + seat)
-				return
+		var deliveryRoot *fsq.DeliveryRoot
+		var cfg instruction.CaptureConfig
+		if expectedSeat != "" {
+			deliveryRoot, cfg, err = openConfiguredSeatRoot(root, expectedSeat)
+			if err != nil {
+				warn(err)
+				return ipc.PromptReply{CaptureStatus: "refused"}
 			}
-			warnings.emit(stderr, "settings:"+seat, err.Error(), "owner-input capture settings for %s: %v\n", seat, err)
-		}, warnings.retainSettings)
-		if err != nil {
-			warnings.emit(stderr, captureMatchWarningKey(req), err.Error(), "owner-input capture %s: %v\n", req.EventID, err)
-			return ipc.PromptReply{CaptureStatus: "refused"}
-		}
-		warnings.clear(captureMatchWarningKey(req))
-		if !matched {
-			return ipc.PromptReply{CaptureStatus: "refused"}
+			defer func() { _ = deliveryRoot.Close() }()
+			if err := captureBindingMismatch(cfg, req); err != nil {
+				warn(err)
+				return ipc.PromptReply{CaptureStatus: "refused"}
+			}
+		} else {
+			identity, err := fsq.SnapshotDeliveryRoot(root)
+			if err != nil {
+				warn(err)
+				return ipc.PromptReply{CaptureStatus: "refused"}
+			}
+			deliveryRoot, err = fsq.OpenDeliveryRoot(root, identity)
+			if err != nil {
+				warn(err)
+				return ipc.PromptReply{CaptureStatus: "refused"}
+			}
+			defer func() { _ = deliveryRoot.Close() }()
+			var matched bool
+			cfg, matched, err = matchCaptureConfig(deliveryRoot, req, func(seat string, err error) {
+				if err == nil {
+					warnings.clear("settings:" + seat)
+					return
+				}
+				warnings.emit(stderr, "settings:"+seat, err.Error(), "owner-input capture settings for %s: %v\n", seat, err)
+			}, warnings.retainSettings)
+			if err != nil {
+				warnings.emit(stderr, captureMatchWarningKey(req), err.Error(), "owner-input capture %s: %v\n", req.EventID, err)
+				return ipc.PromptReply{CaptureStatus: "refused"}
+			}
+			warnings.clear(captureMatchWarningKey(req))
+			if !matched {
+				return ipc.PromptReply{CaptureStatus: "refused"}
+			}
 		}
 		report := promptReport(req)
 		if !verify(report) {

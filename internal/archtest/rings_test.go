@@ -29,7 +29,7 @@ var layerMembers = map[string]string{
 		internal/keepalive/app internal/keepalive/hookinstall internal/keepalive/launchd
 		internal/keepalive/registry internal/keepalive/supervisor internal/launch internal/launch/adoption
 		internal/loginservice internal/notificationattempt internal/passkey internal/picture internal/relay internal/relayurl internal/remote/activity
-		internal/remote/amqio internal/remote/binding internal/remote/bodykey
+		internal/remote/agy internal/remote/amqio internal/remote/binding internal/remote/bodykey
 		internal/remote/buzzdirect internal/remote/buzzevent internal/remote/buzzio
 		internal/remote/buzzop internal/remote/buzzwire internal/remote/claude internal/remote/closedroot internal/remote/codex
 		internal/remote/core internal/remote/dialog internal/remote/ipc internal/remote/jcs

@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -122,6 +123,9 @@ func runInstructionConfigure(args []string) error {
 		}
 	}
 	cfg.Enabled = *enable
+	if cfg.Enabled && cfg.Harness == "agy" && runtime.GOOS != "darwin" {
+		return UsageError("agy owner-input capture requires macOS")
+	}
 	if cfg.Enabled {
 		conflict, err := enabledCaptureConflict(root, cfg)
 		if err != nil {

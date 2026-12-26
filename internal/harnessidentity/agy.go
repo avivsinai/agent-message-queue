@@ -477,3 +477,34 @@ func readAgyCurrentBinding(dir, root, rootID, handle string, out *agyCurrentBind
 	}
 	return nil
 }
+
+// CurrentBinding reads only the marker and record for one exact root, handle,
+// and conversation. A different current conversation is a non-match; malformed
+// selected evidence remains an error rather than a capture miss.
+func CurrentBinding(root, rootID, me, conversationID string) (AgyBindingRecord, bool, error) {
+	root = resolvedPath(root)
+	dir, err := openStoreDir(agyLayout, false)
+	if err != nil || dir == "" {
+		return AgyBindingRecord{}, false, err
+	}
+	var current agyCurrentBinding
+	if err := readAgyCurrentBinding(dir, root, rootID, me, &current); errors.Is(err, os.ErrNotExist) || errors.Is(err, errAgyNone) {
+		return AgyBindingRecord{}, false, nil
+	} else if err != nil {
+		return AgyBindingRecord{}, false, err
+	}
+	if current.ConversationID != conversationID {
+		return AgyBindingRecord{}, false, nil
+	}
+	record, _, err := readAgyConversationRecord(dir, conversationID)
+	if errors.Is(err, errAgyNone) {
+		return AgyBindingRecord{}, false, nil
+	}
+	if err != nil {
+		return AgyBindingRecord{}, false, err
+	}
+	if resolvedPath(record.Root) != root || record.Me != me {
+		return AgyBindingRecord{}, false, nil
+	}
+	return record, true, nil
+}

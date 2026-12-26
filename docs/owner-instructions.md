@@ -20,9 +20,12 @@ Keep these facts separate:
   JSON always returns `permission_to_execute: "not_granted"`.
 
 A reserved `user` sender, an agent quotation, a receipt, or a status reply is
-not native owner-channel proof. Native provenance is channel evidence, not a
-per-approval signature. It uses the same trust model as local AMQ hooks and
-queue files; a hostile process with the same OS-user access is out of scope.
+not native owner-channel proof. Native provenance is channel evidence against
+accidental mislabeling: AMQ-injected text, agent quotations, harness-generated
+submits, the wrong seat or conversation, and stale bindings. It is not proof
+against the agent itself. For Claude Code, Pi, and agy, a tool or another
+process with the same OS-user access is outside the provenance boundary, and
+capture never grants execution permission.
 A legacy owner `todo` or `decision` may be a meaningful record while its
 provenance remains `missing_provenance`.
 
@@ -118,8 +121,75 @@ asserting the reserved `user` identity.
 
 Pi observed TUI input uses the same opt-in capture channel. Only the verified live TUI (`surface=tui` and `has_ui=true`) is a terminal; this identifies a surface, not physical typing or original editor bytes. The bridge starts one fixed, installed sidecar helper, never a `PATH` lookup, with only the root, native session, originating target, and bridge generation in argv. That helper sends a metadata-only probe on its exact-binding connection, then writes `ready` on stdout only after consent. The bridge keeps exact words in its process until it receives `ready` and rechecks the same live generation and native session; only then does it write them to the helper’s private stdin. The helper opens and consents that same connection before its first stdin read. Teardown, displacement, or session shutdown cancels the helper before any later write. The receiver revalidates the exact binding and waits within the existing capture bound for committed evidence readback. Capture errors and timeouts never change or delay the input delivered to Pi. A post-submit write, readback, transport failure, or timeout has an unknown outcome, not a claim that nothing saved. Extension input is not captured as observed TUI input.
 
-This release reads Codex evidence and capture settings for rollback
-compatibility but captures no Codex input. The future Codex writer has a
+Agy capture supports macOS only; installation and `amq instruction configure
+--enable` refuse other platforms. The agy service controls plugin-loading
+flags, so the plugin may not load on every account. Do not set those service
+flags yourself. The explicit install command writes `~/.gemini/config/plugins/amq-owner` inside
+agy's configuration folder. It uses the Agent Plugins 1.1.0 manifest and
+`hooks.json` form, never a repository plugin. Its `UserPromptSubmit` handler
+runs `./amq-owner-hook` from the plugin root. The wrapper requires POSIX
+`/bin/sh` and executes the stable `amq-remote` by absolute path. Install it and
+enable the exact conversation binding:
+
+```sh
+amq-remote agy install-prompt-hook
+amq instruction configure --root /path/to/queue --me user --seat SEAT \
+  --harness agy --native-session CONVERSATION_UUID --target-id agy:SEAT \
+  --instance wake-owner --enable --json
+```
+
+The conversation must first have an AMQ record as the seat's current one. Only
+an `amq` command that agy itself runs in its launched seat writes that record;
+neither `amq coop exec`, the hook, nor `amq instruction configure` does. In the
+seat, ask agy to run `amq who --json` once, and again after agy starts another
+conversation. The command needs write access to `~/.amq`. When agy's tool
+sandbox denies that access, the command still succeeds, but AMQ records nothing
+and gives no notice. If agy asks to run the command outside its sandbox, you
+decide. AMQ changes no agy sandbox or permission setting. The record is a file
+in `~/.amq/agy-conversations/current/`; its `conversation_id` is the
+`CONVERSATION_UUID` for the command above.
+
+The receiver accepts only a `UserPromptSubmit` whose direct parent is the
+seat's live AMQ wake owner and whose conversation is that seat's current,
+certain agy binding. It checks both again before capture. A child `agy-stream`,
+a stale conversation, an unmanaged process, or another seat records nothing.
+OSC relay mode (`AGY_CLI_OSC7501=on`) is unsupported for owner capture. Use a
+direct launch without that setting.
+The receiver has a four-second local capture budget. In a session that is not
+an AMQ seat, or in a seat without enabled agy capture, it writes nothing. In a
+seat with enabled agy capture it writes one reason line, without the prompt, on
+stderr when the owner's words are not saved. When the binding is proved, AMQ's
+own wake and injection lines are skipped with no line. A capture settings file
+that cannot be read or decoded also gets a reason line. A queue root that no
+longer exists has no settings, so its seat gets no line. When the four seconds
+end before the hook has read the seat's settings, it cannot know that capture
+is enabled and gives no line.
+
+`amq coop exec` starts agy also when it cannot write its launch record in
+`~/.amq`; it then prints a warning. Without that record AMQ saves nothing until
+you start agy again in the seat. It gives a reason for each prompt when the
+seat's live wake belongs to this agy, and no line in a launch without a wake.
+
+Another `amq coop exec` launch of the same handle replaces the seat's current
+agy process, also when that launch has already ended. The first process then
+saves nothing and gives a reason for each prompt until you start agy again in
+the seat.
+
+Every prompt keeps stdout empty and exits 0. In agy 1.6.3, background and
+subagent results did not fire this hook. Text injected by another terminal
+program is indistinguishable from owner typing to this hook; AMQ refuses only its own recognized wake and
+injection lines. A queued prompt is captured once when agy submits it; a
+continuation after a Stop hook is not captured. Doctor reports that agy's
+service controls plugin loading and shows an enabled conversation that is not
+the seat's current one. It cannot check a seat for which AMQ has never recorded
+a conversation. Portable hooks treat empty stdout as no opinion;
+`{}` is not a valid no-op
+response. Remove only AMQ's plugin with
+`amq-remote agy uninstall-prompt-hook`. Run that uninstall step **before**
+downgrading to an older `amq-remote` without the `agy` subcommand.
+
+AMQ reads Codex evidence and capture settings for rollback compatibility but
+captures no Codex input. The future Codex writer has a
 temporary remote-client limit: owner typing in a thread bound to the phone
 channel will not be captured; detaching makes terminal input eligible for that
 writer. A later hook that proves turn origin can narrow the refusal to remote
@@ -290,9 +360,9 @@ canonical-ID-only: move future work to a new base root and start numbering
 there. Numbering the old root requires a separate sidecar format or retention
 change, not a partial backfill.
 
-Backfill reads Claude and Pi capture records through the same record path.
-Claude and Pi owner input is captured. Codex and agy owner input is not
-captured.
+Backfill reads Claude, Pi, and agy capture records through the same record
+path. Claude, Pi, and agy owner input can be captured. Codex owner input is not
+captured: configure a Claude, Pi, or supported macOS agy binding first.
 
 Writer use requires a release that contains the display-alias reader. Hosts
 that run `amq-zap` on a numbered root need that reader release or newer.
