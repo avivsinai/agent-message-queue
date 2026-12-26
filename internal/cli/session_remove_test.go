@@ -558,6 +558,11 @@ func TestSessionRemoveDryRunMarksUnknownSeatsAfterALiveSeat(t *testing.T) {
 		result.Seats[1].Handle != "beta" || result.Seats[1].State != "unknown" || !result.Seats[1].NeedConfirmation {
 		t.Fatalf("dry run with a live and an unknown seat = %v (%s)", err, out)
 	}
+	// A real removal refuses for the live seat before the unconfirmed one.
+	out, err = callSessionRemove("demo", "--root", fixture.base, "--json")
+	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, `"seat_live"`) || decodeSessionRemoveResult(t, out).BlockedSeat != "alpha" {
+		t.Fatalf("removal with a live and an unknown seat = %v (%s)", err, out)
+	}
 }
 
 func TestSessionRemoveDryRunMarksUnknownSeatsAfterAStaleConfirmation(t *testing.T) {
