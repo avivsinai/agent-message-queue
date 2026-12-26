@@ -50,6 +50,14 @@ type BackendRestartAdopter interface {
 	sameLayoutAfterRestart(request ReconcileRequest, binding BindingRecord, instance string) (BindingRecord, string, bool)
 }
 
+// BackendExitObserver is implemented by a backend that can prove that the
+// program in a terminal of binding ended. It changes nothing. The answer maps
+// a resource ID to one line that names the cause. A resource whose program is
+// running, or whose state cannot be read, is absent from the answer.
+type BackendExitObserver interface {
+	endedPrograms(ctx context.Context, binding BindingRecord, resources []string) map[string]string
+}
+
 type seatRecovery struct {
 	request    ReconcileRequest
 	lease      *Lease
