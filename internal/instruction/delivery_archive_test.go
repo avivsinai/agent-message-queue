@@ -78,11 +78,6 @@ func TestDeliverToInboxesPartlyCommittedInArchiveIsReported(t *testing.T) {
 		}
 	}
 	id := "2026-01-02T03-04-09.000Z_pid77_partial1"
-	// bravo already holds a message with this name, so its delivery fails
-	// after alpha's delivery committed.
-	if err := os.WriteFile(filepath.Join(rootPath, "agents", "bravo", "inbox", "new", id+".md"), []byte("earlier\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	identity, err := fsq.SnapshotDeliveryRoot(rootPath)
 	if err != nil {
 		t.Fatal(err)
@@ -92,6 +87,24 @@ func TestDeliverToInboxesPartlyCommittedInArchiveIsReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
+	msg := format.Message{Header: format.Header{Schema: format.CurrentSchema,
+		ID: id, From: "alpha", To: []string{"alpha", "bravo"},
+		Thread: "group/demo", Created: "2026-01-02T03:04:09Z", Kind: format.KindStatus,
+	}, Body: "earlier\n"}
+	earlier, err := msg.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg.Body = "partial\n"
+	data, err := msg.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// bravo already holds an earlier copy with this ID, the same size and
+	// another body, so its delivery fails after alpha's delivery committed.
+	if _, err := fsq.DeliverToInbox(root, "bravo", id+".md", earlier); err != nil || len(earlier) != len(data) {
+		t.Fatalf("earlier copy for bravo: %v (%d bytes, want %d)", err, len(earlier), len(data))
+	}
 	archive := filepath.Join(base, "meta", "session-archive", "demo", "20261226T000000.000000000Z")
 	if err := os.MkdirAll(filepath.Dir(archive), 0o700); err != nil {
 		t.Fatal(err)
@@ -104,14 +117,6 @@ func TestDeliverToInboxesPartlyCommittedInArchiveIsReported(t *testing.T) {
 		}
 		return nil
 	})
-	msg := format.Message{Header: format.Header{Schema: format.CurrentSchema,
-		ID: id, From: "alpha", To: []string{"alpha", "bravo"},
-		Thread: "group/demo", Created: "2026-01-02T03:04:09Z", Kind: format.KindStatus,
-	}, Body: "partial\n"}
-	data, err := msg.Marshal()
-	if err != nil {
-		t.Fatal(err)
-	}
 	_, err = DeliverToInboxes(root, []string{"alpha", "bravo"}, id+".md", data)
 	var archived *DeliveredToArchiveError
 	if !errors.As(err, &archived) || archived.ArchivePath != archive {
