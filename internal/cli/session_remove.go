@@ -590,10 +590,14 @@ func checkSessionRemoveSeatConfirmation(result *sessionRemoveResult, raw, name s
 		}
 	}
 	missing := []string{}
+	var live *sessionRemoveSeat // refused after every unknown seat is marked
 	for i := range result.Seats {
 		seat := &result.Seats[i]
 		if seat.State == "live" {
-			return seatErr(sessionRemoveRefuse(ExitActionRequired, "seat_live", "Seat %s is live (%s). Exit it in its terminal, then run amq session remove %s again.", seat.Handle, seat.Evidence, name), seat.Handle)
+			if live == nil {
+				live = seat
+			}
+			continue
 		}
 		if confirmed[seat.Handle] {
 			if seat.State != "unknown" {
@@ -605,6 +609,9 @@ func checkSessionRemoveSeatConfirmation(result *sessionRemoveResult, raw, name s
 			seat.NeedConfirmation = true
 			missing = append(missing, seat.Handle)
 		}
+	}
+	if live != nil {
+		return seatErr(sessionRemoveRefuse(ExitActionRequired, "seat_live", "Seat %s is live (%s). Exit it in its terminal, then run amq session remove %s again.", live.Handle, live.Evidence, name), live.Handle)
 	}
 	if len(missing) != 0 && !result.DryRun {
 		return seatErr(sessionRemoveRefuse(ExitActionRequired, "seat_exit_unconfirmed", "Seat exit is unproven. Confirm the named seats with: amq session remove %s --confirm-exited %s", name, strings.Join(missing, ",")), missing[0])

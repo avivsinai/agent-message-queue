@@ -544,6 +544,22 @@ func TestSessionRemoveSeatStates(t *testing.T) {
 	})
 }
 
+func TestSessionRemoveDryRunMarksUnknownSeatsAfterALiveSeat(t *testing.T) {
+	fixture := newSessionRemoveTestFixture(t, "demo", "alpha", "beta")
+	if _, err := presence.SetHookActivity(fixture.root, "alpha", "running", "session", nil, true); err != nil {
+		t.Fatal(err)
+	}
+	fixture.publishSeatIdentity(t, "beta", "pi")
+	// Review finding: PR #2944 review: the check stopped at the first live
+	// seat, so a later unknown seat had no need_confirmation in a dry run.
+	out, err := callSessionRemove("demo", "--root", fixture.base, "--dry-run", "--json")
+	result := decodeSessionRemoveResult(t, out)
+	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, `"seat_live"`) || result.BlockedSeat != "alpha" || len(result.Seats) != 2 ||
+		result.Seats[1].Handle != "beta" || result.Seats[1].State != "unknown" || !result.Seats[1].NeedConfirmation {
+		t.Fatalf("dry run with a live and an unknown seat = %v (%s)", err, out)
+	}
+}
+
 func TestSessionRemoveConfirmExited(t *testing.T) {
 	fixture := newSessionRemoveTestFixture(t, "demo", "alpha", "beta")
 	for _, handle := range []string{"alpha", "beta"} {
