@@ -28,6 +28,7 @@ func runMonitor(args []string) error {
 	common := addCommonFlags(fs)
 	timeoutFlag := fs.Duration("timeout", 60*time.Second, "Max time to wait for messages (0 = wait forever)")
 	pollFlag := fs.Bool("poll", false, "Use polling fallback instead of fsnotify")
+	recoverMax := fs.Duration("recover-max", 0, "Re-arm failed notifications with bounded backoff (500ms to 1m, 0 disables recovery)")
 	includeBodyFlag := fs.Bool("include-body", false, "Include message body in output")
 	limitFlag := fs.Int("limit", 20, "Max messages to drain (0 = no limit)")
 	peekFlag := fs.Bool("peek", false, "Peek without moving messages to cur")
@@ -37,7 +38,9 @@ func runMonitor(args []string) error {
 	usage := usageWithFlags(fs, "amq monitor --me <agent> [--session <name>] [options]",
 		"Combined watch+drain: waits for messages, drains them, outputs structured payload.",
 		"Use --peek to watch without moving messages to cur (no ack).",
-		"Ideal for co-op mode background watchers in Claude Code or Codex.")
+		"Use --recover-max 5s to retry lost notifications after 500ms, 1s, 2s, 4s, then every 5s.",
+		"Higher limits reduce idle scans but may delay delivery while notifications are unavailable.",
+		"Omit the flag or use 0 to keep normal error handling. --poll forces fixed polling.")
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
 	} else if handled {
@@ -48,6 +51,9 @@ func runMonitor(args []string) error {
 	}
 	if *timeoutFlag < 0 {
 		return UsageError("--timeout must be >= 0")
+	}
+	if *recoverMax != 0 && (*recoverMax < monitorTick || *recoverMax > time.Minute || *pollFlag) {
+		return UsageError("--recover-max requires 500ms to 1m without --poll, or 0 to disable")
 	}
 	if *limitFlag < 0 {
 		return UsageError("--limit must be >= 0")
@@ -149,7 +155,7 @@ func runMonitor(args []string) error {
 	if *pollFlag {
 		watchEvent, watchErr = monitorWithPollingDeliveryRoot(ctx, deliveryRoot, inboxNew, revalidateContext)
 	} else {
-		watchEvent, watchErr = monitorWithFsnotifyDeliveryRoot(ctx, deliveryRoot, inboxNew, revalidateContext)
+		watchEvent, watchErr = monitorWithFsnotifyDeliveryRoot(ctx, deliveryRoot, inboxNew, revalidateContext, *recoverMax)
 	}
 	if err := revalidateContext(); err != nil {
 		return err
@@ -259,18 +265,40 @@ func monitorInboxItems(
 	return drainInboxItems(deliveryRoot, root, me, includeBody, limit, validator)
 }
 
+const monitorTick = 500 * time.Millisecond
+
+type monitorSubscription struct {
+	events <-chan fsnotify.Event
+	errors <-chan error
+	close  func() error
+}
+
+// Only notification transport failures are recoverable. Never retry a failed
+// identity check or directory read, even when it returns the same OS error.
+type monitorWatchError struct{ error }
+
+func subscribeMonitor(path string) (monitorSubscription, error) {
+	w, err := fsnotify.NewWatcher()
+	if err != nil {
+		return monitorSubscription{}, err
+	}
+	if err := w.Add(path); err != nil {
+		_ = w.Close()
+		return monitorSubscription{}, err
+	}
+	return monitorSubscription{events: w.Events, errors: w.Errors, close: w.Close}, nil
+}
+
 func monitorWithFsnotifyDeliveryRoot(
 	ctx context.Context,
 	root *fsq.DeliveryRoot,
 	inboxNew string,
 	revalidateContext func() error,
+	recoverMax time.Duration,
 ) (string, error) {
-	return monitorWithFsnotifyProbe(
-		ctx,
-		root.DisplayPath(inboxNew),
+	return monitorWithFsnotifyProbe(ctx, root.DisplayPath(inboxNew),
 		func() (bool, error) { return hasMessageFilesDeliveryRoot(root, inboxNew) },
-		revalidateContext,
-	)
+		revalidateContext, recoverMax, subscribeMonitor)
 }
 
 func monitorWithFsnotifyProbe(
@@ -278,20 +306,71 @@ func monitorWithFsnotifyProbe(
 	inboxNewDisplay string,
 	hasMessages func() (bool, error),
 	revalidateContext func() error,
+	recoverMax time.Duration,
+	subscribe func(string) (monitorSubscription, error),
 ) (string, error) {
-	if err := revalidateContext(); err != nil {
-		return "", err
-	}
-	watcher, err := fsnotify.NewWatcher()
-	if err != nil {
-		return monitorWithPollingProbe(ctx, hasMessages, revalidateContext)
-	}
-	defer func() { _ = watcher.Close() }()
+	delay := monitorTick
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if err := revalidateContext(); err != nil {
+			return "", err
+		}
+		watcher, err := subscribe(inboxNewDisplay)
+		if err == nil {
+			event, waitErr := waitForMonitorEvents(ctx, inboxNewDisplay, hasMessages, revalidateContext, watcher)
+			var failure monitorWatchError
+			if !errors.As(waitErr, &failure) {
+				return event, waitErr
+			}
+			if recoverMax == 0 {
+				return "", failure.error
+			}
+		} else if recoverMax == 0 {
+			return monitorWithPollingProbe(ctx, hasMessages, revalidateContext)
+		}
 
-	if err := watcher.Add(inboxNewDisplay); err != nil {
-		return monitorWithPollingProbe(ctx, hasMessages, revalidateContext)
+		// Cover events lost before the failure. After the delay the next
+		// subscription also scans, even if notifications are still unavailable.
+		if err := revalidateContext(); err != nil {
+			return "", err
+		}
+		found, err := hasMessages()
+		if err != nil {
+			return "", err
+		}
+		if found {
+			return "existing", nil
+		}
+		if err := waitMonitorRetry(ctx, delay, revalidateContext); err != nil {
+			return "", err
+		}
+		delay = min(2*delay, recoverMax)
 	}
+}
 
+// Preserve the identity-check cadence while backing off expensive inbox
+// scans and subscription attempts. The original deadline always wins.
+func waitMonitorRetry(ctx context.Context, delay time.Duration, validate func() error) error {
+	deadline := time.Now().Add(delay)
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(min(monitorTick, time.Until(deadline))):
+			if !time.Now().Before(deadline) {
+				return nil
+			}
+			if err := validate(); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func waitForMonitorEvents(ctx context.Context, inboxNewDisplay string, hasMessages func() (bool, error), revalidateContext func() error, watcher monitorSubscription) (string, error) {
+	defer func() { _ = watcher.close() }()
 	// Check for existing messages AFTER setting up watcher to avoid race condition
 	// (messages arriving between drain and watcher setup would be missed otherwise)
 	if err := revalidateContext(); err != nil {
@@ -305,7 +384,7 @@ func monitorWithFsnotifyProbe(
 		return "existing", nil
 	}
 
-	contextTicker := time.NewTicker(500 * time.Millisecond)
+	contextTicker := time.NewTicker(monitorTick)
 	defer contextTicker.Stop()
 
 	for {
@@ -316,9 +395,9 @@ func monitorWithFsnotifyProbe(
 			if err := revalidateContext(); err != nil {
 				return "", err
 			}
-		case event, ok := <-watcher.Events:
+		case event, ok := <-watcher.events:
 			if !ok {
-				return "", errors.New("watcher closed")
+				return "", monitorWatchError{errors.New("watcher closed")}
 			}
 			if err := revalidateContext(); err != nil {
 				return "", err
@@ -343,14 +422,14 @@ func monitorWithFsnotifyProbe(
 				}
 				return "new_message", nil
 			}
-		case err, ok := <-watcher.Errors:
+		case err, ok := <-watcher.errors:
 			if !ok {
-				return "", errors.New("watcher closed")
+				return "", monitorWatchError{errors.New("watcher closed")}
 			}
 			if contextErr := revalidateContext(); contextErr != nil {
 				return "", contextErr
 			}
-			return "", err
+			return "", monitorWatchError{err}
 		}
 	}
 }
@@ -385,7 +464,7 @@ func monitorWithPollingProbe(
 		return "existing", nil
 	}
 
-	ticker := time.NewTicker(500 * time.Millisecond)
+	ticker := time.NewTicker(monitorTick)
 	defer ticker.Stop()
 
 	for {
