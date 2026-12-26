@@ -502,6 +502,19 @@ func TestSessionRemoveSeatStates(t *testing.T) {
 			f.publishSeatIdentityAt(t, "alpha", launch.ClaudeProvider, observed)
 			dateExecRecordsForTest(t, observed.Add(-2*time.Second))
 		}},
+		{name: "seat started again after its wake was killed", start: func(t *testing.T, f sessionRemoveTestFixture) {
+			// Review finding: PR #2944 review: a wake lock left by a killed
+			// wake proved an exit while a newer seat ran without a wake.
+			holder, exit := startCloseStopSeat(t)
+			sessionID, err := getWakeProcessSID(holder.PID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner := wakeOwner{PID: holder.PID, ProcessStart: holder.ProcessStart, BootID: holder.BootID, SessionID: sessionID}
+			writeOwnerBoundWakeForTest(t, f.root, "alpha", "0123456789abcdef0123456789abcdef", owner, 61616)
+			exit()
+			f.publishSeatIdentity(t, "alpha", "pi")
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newSessionRemoveTestFixture(t, "demo", "alpha")

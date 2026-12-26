@@ -515,7 +515,7 @@ func planSessionRemoveSeats(root, base, name string) ([]sessionRemoveSeat, error
 		if wakeErr != nil {
 			evidence.unverified, evidence.badEvidence = true, "wake_unverified"
 		} else if hasWakeHolder {
-			evidence.process(wakeHolder, "wake_process", true)
+			evidence.process(wakeHolder, "wake_process", errors.Is(identityErr, fs.ErrNotExist))
 		} else if wakeLive {
 			evidence.live, evidence.liveEvidence = true, "wake"
 		}
