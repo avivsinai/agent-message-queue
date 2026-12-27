@@ -15,6 +15,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/roster"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -164,9 +165,10 @@ type agent struct {
 type inventory []struct {
 	Scope  string `json:"scope"`
 	Agents []struct {
-		Handle string `json:"handle"`
-		Kind   string `json:"kind"`
-		Active bool   `json:"active"`
+		Handle       string        `json:"handle"`
+		Kind         string        `json:"kind"`
+		Active       bool          `json:"active"`
+		Registration roster.Status `json:"registration_status"`
 	} `json:"agents"`
 }
 
@@ -185,7 +187,8 @@ func (a *amqCLI) inventory(ctx context.Context, me string) (inventory, error) {
 	return scopes, nil
 }
 
-// who lists the agents of the base queue.
+// who lists the agents of the base queue that send accepts. A mailbox of an
+// unregistered name, such as one that a misspelled name made, is not an agent.
 func (a *amqCLI) who(ctx context.Context, me, project string) ([]agent, error) {
 	scopes, err := a.inventory(ctx, me)
 	if err != nil {
@@ -197,6 +200,9 @@ func (a *amqCLI) who(ctx context.Context, me, project string) ([]agent, error) {
 			continue
 		}
 		for _, row := range scope.Agents {
+			if row.Registration == roster.Unregistered {
+				continue
+			}
 			state := "inactive"
 			switch {
 			case row.Kind == "human":
@@ -253,8 +259,8 @@ type page struct {
 	// limit is the page size that was used. It is smaller than the wanted one
 	// when the messages are large.
 	limit int
-	// skipped says that amq left out a message and warned about it.
-	skipped bool
+	// warning is what amq wrote when it left out a message.
+	warning string
 }
 
 // list reads one page of the waiting mail and claims nothing.
@@ -287,7 +293,11 @@ func (a *amqCLI) list(ctx context.Context, me string, offset, limit int, withTex
 		if out.code != 0 {
 			return page{}, out.failure("list")
 		}
-		result := page{limit: limit, skipped: out.stderr != ""}
+		result := page{limit: limit}
+		// For an empty mailbox amq can also write a note about other queues.
+		if strings.Contains("\n"+out.stderr, "\nwarning: ") {
+			result.warning = out.stderr
+		}
 		if err := json.Unmarshal(out.stdout, &result.items); err != nil {
 			return page{}, fmt.Errorf("amq list: %w", err)
 		}
@@ -351,7 +361,7 @@ type delivery struct {
 // queuedForExchange is the bridge state of a message that waits on this machine.
 const queuedForExchange = "queued_for_exchange"
 
-const uncertainDelivery = refusal("It is not certain that the message was sent. The door does not send it again by itself. Ask the receiver before you repeat it.")
+const uncertainDelivery = refusal("It is not certain that the message was sent. The door does not send it again by itself. Ask the receiver before you repeat it: a repeated call can send it a second time.")
 
 // deliver runs one sending command. inReplyTo is empty for a new message.
 func (a *amqCLI) deliver(ctx context.Context, text, inReplyTo string, args ...string) (delivery, error) {
@@ -367,6 +377,8 @@ func (a *amqCLI) deliver(ctx context.Context, text, inReplyTo string, args ...st
 	case exitcode.ExitUsage, exitcode.ExitNotFound:
 		// amq refuses these before it writes anything.
 		return delivery{}, fmt.Errorf("%w (%w)", refusal("amq refused the message, and nothing was sent. Check the receiver with who, and the kind and text."), out.failure(args[0]))
+	case exitcode.ExitContextMismatch, exitcode.ExitActionRequired:
+		return delivery{}, fmt.Errorf("%w (%w)", refusal("amq refused the message, and nothing was sent. Try again later. If amq still refuses, the operator must look at the queue."), out.failure(args[0]))
 	default:
 		return delivery{}, fmt.Errorf("%w (%w)", uncertainDelivery, out.failure(args[0]))
 	}
@@ -391,11 +403,21 @@ func (a *amqCLI) deliver(ctx context.Context, text, inReplyTo string, args ...st
 }
 
 func (a *amqCLI) send(ctx context.Context, me string, in sendInput) (delivery, error) {
-	args := []string{"send", "--root", a.config().Root, "--me", me, "--to", in.To, "--kind", in.Kind, "--notify", in.Notify}
+	args := []string{"send", "--strict", "--root", a.config().Root, "--me", me, "--to", in.To, "--kind", in.Kind, "--notify", in.Notify}
 	if in.Subject != "" {
 		args = append(args, "--subject", in.Subject)
 	}
-	return a.deliver(ctx, in.Text, "", append(args, "--body", "-", "--json")...)
+	sent, err := a.deliver(ctx, in.Text, "", append(args, "--body", "-", "--json")...)
+	if !errors.Is(err, uncertainDelivery) || strings.ContainsAny(in.To, "/@") {
+		return sent, err
+	}
+	// amq gives an unknown name the same exit code as a failed delivery. With
+	// --strict it never delivers to a name that who does not list.
+	agents, whoErr := a.who(ctx, me, "")
+	if whoErr != nil || slices.ContainsFunc(agents, func(row agent) bool { return row.Agent == in.To }) {
+		return sent, err
+	}
+	return delivery{}, refusal("No agent has this name, and nothing was sent. Use who to see the names.")
 }
 
 func (a *amqCLI) reply(ctx context.Context, me string, to item, text string, progress bool) (delivery, error) {

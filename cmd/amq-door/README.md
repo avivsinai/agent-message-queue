@@ -78,9 +78,9 @@ record is damaged, or when `add` stops after `amq` made the mailbox, a later
 
 | Tool | Input | Effect |
 | --- | --- | --- |
-| `who` | none | Lists the agents of the local project with agent, project and state. |
-| `send` | `to`, `kind`, `notify`, `text`, optional `subject` | Sends one new message to one agent. `HOST/AGENT` names an agent on a paired machine. `amq` also accepts a name that no agent uses yet, so take a local name from `who`. |
-| `read` | optional `offset` | Shows up to 20 waiting messages with their text. It changes nothing. `next_offset` is present when more can wait. Start at 0 again after `reply` or `done`. |
+| `who` | none | Lists the agents of the local project with agent, project and state. A mailbox that no roster names and no agent ran under is not an agent. |
+| `send` | `to`, `kind`, `notify`, `text`, optional `subject` | Sends one new message to one agent. `HOST/AGENT` names an agent on a paired machine. A local name that `who` does not list is refused, and nothing is sent. |
+| `read` | optional `offset` | Shows up to 20 waiting messages with their text. It changes nothing. `next_offset` is present when more can wait. Start at 0 again after `reply` or `done`. When nothing can be shown but `amq` left out a message that it cannot read, the tool says so, and the log names the message. |
 | `reply` | `id`, `text`, optional `progress` | Sends the final answer and closes the message. With `progress: true` it sends an update and the message stays. |
 | `done` | `id` | Closes one message that needs no answer. It refuses an open request, and a message that `amq thread open` reports as ambiguous, unresolved or skipped. `reply` closes those. |
 

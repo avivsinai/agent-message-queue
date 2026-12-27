@@ -75,7 +75,7 @@ func (d *door) mcpServer() *mcp.Server {
 	addTool(d, s, "who", "List the agents that you can write to.", true, d.who)
 	addTool(d, s, "send", "Send one new message to one agent. To answer a waiting message use reply.", false, d.send)
 	addTool(d, s, "read", "Show the waiting messages with their text, 20 at a time. It changes nothing.", true, d.read)
-	addTool(d, s, "reply", "Answer one waiting message. The final reply closes it. After a success, a repeated call gives the first result again.", false, d.reply)
+	addTool(d, s, "reply", "Answer one waiting message. The final reply closes it. After a success, a repeated call gives the first result again. After an uncertain result, a repeated call can send a second time.", false, d.reply)
 	addTool(d, s, "done", "Close one waiting message that needs no answer. An open request needs reply.", false, d.done)
 	return s
 }
@@ -179,6 +179,9 @@ func (d *door) read(ctx context.Context, l login, in readInput) (readOutput, err
 	if err != nil {
 		return readOutput{}, err
 	}
+	if len(p.items) == 0 && p.warning != "" {
+		return readOutput{}, fmt.Errorf("%w (amq list: %.300q)", refusal("No message can be shown here, but amq left out at least one waiting message that it cannot read. The operator must look at the mailbox."), p.warning)
+	}
 	out := readOutput{Messages: []message{}}
 	for _, it := range p.items {
 		if it.Body == nil {
@@ -186,7 +189,7 @@ func (d *door) read(ctx context.Context, l login, in readInput) (readOutput, err
 		}
 		out.Messages = append(out.Messages, message{ID: it.ID, From: it.From, Kind: it.Kind, Subject: it.Subject, Time: it.Created, Text: *it.Body})
 	}
-	if len(p.items) == p.limit || len(p.items) > 0 && p.skipped {
+	if len(p.items) == p.limit || p.warning != "" {
 		out.NextOffset = in.Offset + p.limit
 	}
 	return out, nil

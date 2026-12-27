@@ -171,3 +171,49 @@ func TestWebhookFailureHidesTheAddress(t *testing.T) {
 		t.Fatalf("error = %v, want a failure without the address", err)
 	}
 }
+
+// Review findings: a name that no roster has was reported as delivered, and
+// two certain refusals were reported as uncertain.
+func TestSendSaysWhenNothingWasSent(t *testing.T) {
+	for _, tc := range []struct {
+		to   string
+		code int
+		want string
+	}{
+		{"nobody", 1, "Use who"},
+		{"typo", 1, "Use who"},
+		{"alice", 1, "not certain"},
+		{"alice", 5, "nothing was sent"},
+		{"alice", 6, "nothing was sent"},
+	} {
+		amq := &amqCLI{config: func() *config { return &config{Root: "/queue"} }, run: func(_ context.Context, _ string, _ int, args ...string) (output, error) {
+			if args[0] == "who" {
+				return output{stdout: []byte(`[{"scope":"base","agents":[{"handle":"alice","registration_status":"declared"},{"handle":"typo","registration_status":"unregistered"}]}]`)}, nil
+			}
+			if tc.code == 1 && !slices.Contains(args, "--strict") {
+				return output{stdout: []byte(`{"id":"s1"}`)}, nil
+			}
+			return output{code: tc.code}, nil
+		}}
+		_, err := amq.send(t.Context(), "writer", sendInput{To: tc.to, Kind: "status", Notify: "wake", Text: "x"})
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("send to %s with exit %d = %v, want %q", tc.to, tc.code, err, tc.want)
+		}
+	}
+}
+
+// Review finding: a page without its damaged message looked like an empty
+// mailbox. The note that amq writes for an empty mailbox is no damage.
+func TestReadReportsADamagedMessage(t *testing.T) {
+	stderr := "note: 1 pending for \"writer\" in sibling session \"s1\"\n"
+	d := &door{amq: &amqCLI{config: func() *config { return &config{} }, run: func(context.Context, string, int, ...string) (output, error) {
+		return output{stdout: []byte("[]"), stderr: stderr}, nil
+	}}}
+	if _, err := d.read(t.Context(), login{name: "writer"}, readInput{}); err != nil {
+		t.Fatalf("read of an empty mailbox = %v", err)
+	}
+	stderr = "warning: skipping corrupt message m1.md: missing frontmatter start\n"
+	if out, err := d.read(t.Context(), login{name: "writer"}, readInput{}); err == nil {
+		t.Fatalf("read = %+v, want a refusal", out)
+	}
+}
