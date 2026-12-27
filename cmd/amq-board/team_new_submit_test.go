@@ -541,7 +541,16 @@ func TestTeamNewEnterRefusesOnlyAChangedCoordinatorRoute(t *testing.T) {
 	fixture := newTeamNewCommandFixture(t, "claude", "claude")
 	hubStore := enterHubQueueForTest(t)
 	// The refusals write nothing, so the rows share one hub; the row that
-	// creates the team runs last.
+	// creates the team runs last. sessionRoot is set by the first submit.
+	sessionRoot := ""
+	leftState := func() string {
+		for _, path := range []string{sessionRoot, filepath.Join(fixture.project, ".amqrc"), filepath.Join(fixture.project, ".amq", "launch.json")} {
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				return path
+			}
+		}
+		return ""
+	}
 	for _, test := range []struct {
 		name, session, role, refusal string
 		applies                      int
@@ -551,15 +560,20 @@ func TestTeamNewEnterRefusesOnlyAChangedCoordinatorRoute(t *testing.T) {
 		{name: "unchanged", session: "office", role: "coordinator", applies: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			// Regression: on wrong code a refused row wrote the session, and
+			// the next rows then failed for that state, not for their own case.
+			if path := leftState(); path != "" {
+				t.Fatalf("earlier row left state: %s", path)
+			}
 			publishHubCoordinatorSeat(t, hubStore, "office", "coordinator")
 			hooks := quietTeamNewHooks(t)
 			hooks.confirm = func(*teamNewInput, io.Writer) (bool, error) {
 				publishHubCoordinatorSeat(t, hubStore, test.session, test.role)
 				return true, nil
 			}
-			applyCalls, sessionRoot := 0, ""
+			applyCalls, actionID, actionStore := 0, "", board.Store{}
 			hooks.submit = func(ctx context.Context, store board.Store, env board.Env, preview teamNewPreview, q board.AnswerRequest) board.AnswerResult {
-				sessionRoot = preview.Plan.SessionRoot
+				sessionRoot, actionID, actionStore = preview.Plan.SessionRoot, q.ActionID, store
 				return submitTeamNewActionWithApply(ctx, store, env, preview, q, fakeTeamNewCommittedApply(preview.Plan, &applyCalls))
 			}
 			var stdout bytes.Buffer
@@ -571,13 +585,15 @@ func TestTeamNewEnterRefusesOnlyAChangedCoordinatorRoute(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), test.refusal) || applyCalls != 0 || sessionRoot == "" {
+			if err == nil || !strings.Contains(err.Error(), test.refusal) || applyCalls != 0 || actionID == "" {
 				t.Fatalf("err = %v, apply calls = %d, output = %q", err, applyCalls, stdout.String())
 			}
-			for _, path := range []string{sessionRoot, filepath.Join(fixture.project, ".amqrc"), filepath.Join(fixture.project, ".amq", "launch.json")} {
-				if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-					t.Fatalf("refused creation wrote %s: %v", path, err)
-				}
+			if path := leftState(); path != "" {
+				t.Fatalf("refused creation wrote %s", path)
+			}
+			// Regression: the check must run before the action is reserved.
+			if _, found, err := actionStore.ReadOwnerAction(actionID); err != nil || found {
+				t.Fatalf("refused creation reserved action %s: found %v, err %v", actionID, found, err)
 			}
 		})
 	}
