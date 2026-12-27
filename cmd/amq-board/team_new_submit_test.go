@@ -516,16 +516,7 @@ func TestTeamNewPreviewFromHubFolderNamesThePublishedCoordinator(t *testing.T) {
 		{"coord", "\nNo coordinator is published; the lead brief has no upward relay command.\n"},
 	} {
 		t.Run(test.role, func(t *testing.T) {
-			hub, err := filepath.EvalSymlinks(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			host, err := boardHostIDReadOnly(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			publishHubCoordinatorSeat(t, newTeamTestQueue(t, filepath.Join(hub, ".agent-mail"), host), test.role)
-			t.Chdir(hub)
+			publishHubCoordinatorSeat(t, enterHubQueueForTest(t), test.role)
 			var output bytes.Buffer
 			options := teamNewOptions{dryRun: true, repo: "alpha", coders: -1, mission: teamNewDefaultMission}
 			if err := runTeamNewWithHooks(options, strings.NewReader(""), &output, resolveTeamNewPreviewContext, quietTeamNewHooks(t)); err != nil {
@@ -536,6 +527,47 @@ func TestTeamNewPreviewFromHubFolderNamesThePublishedCoordinator(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The preview showed a coordinator, but Enter planned again from the live
+// roster, and the trust facts did not cover the route. A coordinator that
+// quit while the owner read the preview gave a team with no upward relay.
+func TestTeamNewEnterRefusesAChangedCoordinatorRoute(t *testing.T) {
+	newTeamNewCommandFixture(t, "claude", "claude")
+	hubStore := enterHubQueueForTest(t)
+	publishHubCoordinatorSeat(t, hubStore, "coordinator")
+	hooks := quietTeamNewHooks(t)
+	hooks.confirm = func(*teamNewInput, io.Writer) (bool, error) {
+		publishHubCoordinatorSeat(t, hubStore, "coord")
+		return true, nil
+	}
+	applyCalls := 0
+	hooks.submit = func(ctx context.Context, store board.Store, env board.Env, preview teamNewPreview, q board.AnswerRequest) board.AnswerResult {
+		return submitTeamNewActionWithApply(ctx, store, env, preview, q, fakeTeamNewCommittedApply(preview.Plan, &applyCalls))
+	}
+	var stdout bytes.Buffer
+	options := teamNewOptions{repo: "alpha", coders: -1, mission: teamNewDefaultMission}
+	err := runTeamNewWithHooks(options, strings.NewReader("\n"), &stdout, resolveTeamNewPreviewContext, hooks)
+	if err == nil || !strings.Contains(err.Error(), "coordinator route changed") || applyCalls != 0 {
+		t.Fatalf("err = %v, apply calls = %d, output = %q", err, applyCalls, stdout.String())
+	}
+}
+
+// enterHubQueueForTest makes a hub folder with its own queue and board store,
+// selects that queue for the fake amq, and enters the folder.
+func enterHubQueueForTest(t *testing.T) board.Store {
+	t.Helper()
+	hub, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := boardHostIDReadOnly(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := newTeamTestQueue(t, filepath.Join(hub, ".agent-mail"), host)
+	t.Chdir(hub)
+	return store
 }
 
 // publishHubCoordinatorSeat publishes the launched seat "coordinator" of the

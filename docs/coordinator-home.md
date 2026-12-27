@@ -132,7 +132,9 @@ The line `No coordinator is published; the lead brief has no upward relay
 command.` means that this hub queue has no coordinator in its published
 roster: the role name is wrong, the board has not seen the launch yet, or the
 command runs in the wrong folder. Fix that first. A stale board refuses with
-`update first: the published view is stale`; run `amq-board sync`.
+`update first: the published view is stale`; run `amq-board sync`. If the
+route changes after the preview, creation stops with `coordinator route
+changed` before launch.
 
 ## How work flows
 

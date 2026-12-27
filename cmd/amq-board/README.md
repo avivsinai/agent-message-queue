@@ -398,7 +398,9 @@ configured Git worktree, prints one schema-2 launch preview, and asks for Enter
 once before creation. `--dry-run` stops without writes and `--plan` prints the
 preview as JSON. Scripted creation uses `--yes --trust sha256:<TrustToken>`.
 The token covers the versioned trust question, plan, executable, wrapper,
-reviewer, and terminal-only trust facts. The question binds the session,
+reviewer, terminal-only trust facts, and the coordinator route. When the route
+changes after the preview, creation stops with `coordinator route changed`
+before launch. The question binds the session,
 project, and required-action choices, not the internal subject digest whose
 session identity exists only after session create. `--mission -` requires that
 form because interactive confirmation owns stdin. After confirmation, Ctrl-C
