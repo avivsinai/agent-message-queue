@@ -957,6 +957,9 @@ func TestUnprovenOutstandingAttemptDoesNotOfferSeatReplace(t *testing.T) {
 func TestRecoveryWithoutSavedConversationNamesReplacement(t *testing.T) {
 	f := newRetainedFleet(t, []string{"first"}, "")
 	f.agents[0].write = true
+	if err := WriteConversation(f.req.Root, f.lease, ConversationRecord{Version: ConversationVersion, Handle: "first", State: CapturePending, LaunchNonce: testLaunchNonce}); err != nil {
+		t.Fatal(err)
+	}
 	for _, pane := range f.panes {
 		pane.epoch = "456"
 	}

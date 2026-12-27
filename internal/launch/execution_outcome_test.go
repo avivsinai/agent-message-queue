@@ -390,6 +390,7 @@ func TestLaunchDoesNotAttachToEndedProgram(t *testing.T) {
 		name    string
 		ended   []string
 		stale   bool
+		fresh   bool
 		recover bool
 		want    func(project string) string
 	}{
@@ -407,6 +408,14 @@ func TestLaunchDoesNotAttachToEndedProgram(t *testing.T) {
 		{name: "no saved conversation and no living seat", ended: []string{"%1", "%2"}, stale: true, want: func(project string) string {
 			return "correct the cause; claude starts with its saved conversation; codex has no saved conversation and starts a new one; then run " + closeAndLaunch(project) + " --allow-fresh-fallback"
 		}},
+		// Review finding: a fresh resume policy hid the saved conversation, because
+		// the text came from the launch plan.
+		{name: "fresh policy beside a living seat", ended: []string{"%2"}, fresh: true, want: func(string) string {
+			return "correct the cause; codex cannot keep its saved conversation next to a running agent and starts a new one; then run tmux -S instance:test kill-pane -t %2 && amq launch seat replace --session collab --handle codex"
+		}},
+		{name: "fresh policy and no living seat", ended: []string{"%1", "%2"}, fresh: true, want: func(project string) string {
+			return "correct the cause; claude starts with its saved conversation; codex starts a new conversation, because its resume_policy is fresh; then run " + closeAndLaunch(project)
+		}},
 		// Finding agent-message-queue-ty7i: the preview named a command, and the
 		// launch only "missing bound pane or saved conversation".
 		{name: "no saved conversation with recovery on", ended: []string{"%2"}, stale: true, recover: true, want: func(string) string {
@@ -422,6 +431,9 @@ func TestLaunchDoesNotAttachToEndedProgram(t *testing.T) {
 			req.Config.Agents = append(req.Config.Agents, ProjectAgentConfig{Handle: "codex", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: ResumeEnabled})
 			req.OnLive = map[string]string{"claude": OnLiveKeep, "codex": OnLiveKeep}
 			req.Config.RecoverExitedSeats = test.recover
+			if test.fresh {
+				req.Config.Agents[1].ResumePolicy = ResumeFresh
+			}
 			for _, handle := range []string{"claude", "codex"} {
 				if test.stale && handle == "codex" {
 					writeReconcileConversation(t, req, ConversationRecord{Version: ConversationVersion, Handle: handle, State: CaptureStale, Reason: "test", LaunchNonce: testLaunchNonce})

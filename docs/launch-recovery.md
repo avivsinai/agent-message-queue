@@ -243,6 +243,8 @@ the bound pane is dead, or when the exact tmux server of the binding no longer
 has the pane. `amq launch`, its `--dry-run`, and `--on-live keep` then do not
 attach. They return exit 6 with the cause for each ended seat, leave the
 terminal as it is, and name one command that starts the ended seats again.
+`--on-live keep` still adds a newly declared seat when each dead pane is open:
+the new seat starts, and the result reports the ended seat in the same way.
 With `recover_exited_seats`, the launch starts the seat again in its retained
 pane instead, when AMQ recorded a conversation ID for that seat. It keeps this
 ID, also when the provider saved no conversation under it.
@@ -256,6 +258,15 @@ ID, also when the provider saved no conversation under it.
   which resume every seat. It has `--allow-fresh-fallback` when an ended seat
   has no saved conversation.
 - The text says which seats keep their conversation and which start a new one.
+  It uses the check of `amq launch seat replace --keep-conversation`, so a
+  `resume_policy` of `fresh` does not hide a saved conversation. When AMQ cannot
+  run this check, the text does not say that no conversation is saved.
+- When a seat replacement was interrupted, the refusals of `amq launch` and
+  `amq launch close` name its exact rerun, with `--keep-conversation` when the
+  replacement was started with it.
+- A window of the user in the tmux session of the layout keeps that session open
+  after the last seat ended. `amq launch close` then leaves the session, and the
+  `amq launch` after it refuses because a session with this name exists.
 - A layout inside a tmux session of the user cannot replace a seat. Next to a
   living seat the text says to end the other agents first.
 

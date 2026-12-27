@@ -243,6 +243,27 @@ func (r *SeatReplaceResult) setBindingGenerations(b BindingRecord) {
 	r.Generation = b.EffectiveGeneration()
 }
 
+// command names the rerun of this replacement, with the intent that it stores.
+func (r SeatReplaceRequest) command() string {
+	return seatReplaceCommand(r.Session, r.Handle, r.KeepConversation)
+}
+
+// command names the rerun that settles this stored operation.
+func (op SeatOpIntent) command(session string) string {
+	if op.Operation == SeatOpReplace {
+		return seatReplaceCommand(session, op.Handle, op.KeepConversation)
+	}
+	return commandLine("", nil, []string{"amq", "launch", "seat", op.Operation, "--session", session, "--handle", op.Handle})
+}
+
+// unresolvedReplaceRemedy names the rerun that settles the replacement which the
+// ticket of handle stores.
+func unresolvedReplaceRemedy(root *fsq.DeliveryRoot, session, handle string) string {
+	ticket, err := LoadExecutionTicket(root, handle)
+	keep := err == nil && ticket.RecoveryAttempt != nil && ticket.RecoveryAttempt.KeepConversation
+	return "unresolved seat replace for " + handle + "; rerun " + seatReplaceCommand(session, handle, keep)
+}
+
 // unresolvedFreshSeatReplace scans all bound handles in binding (sorted) and
 // returns the first handle != ignoreHandle with an unresolved FreshReplace
 // TmuxSeatAttempt.
@@ -427,10 +448,14 @@ func reportReplacementEnd(req SeatReplaceRequest, r SeatReplaceResult) SeatRepla
 		return r
 	}
 	result := ReconcileResult{Backend: binding.Backend, Outcome: OutcomeCreated, Agents: []AgentReconcileResult{{Handle: req.Handle}}, ExecutionReport: &ExecutionReport{
-		Seats: []ExecutionSeat{{Handle: req.Handle, Nonce: r.SeatGeneration, Layout: binding.LaunchNonce, Resource: r.Target.Resource, saved: req.KeepConversation}},
+		Seats: []ExecutionSeat{{Handle: req.Handle, Nonce: r.SeatGeneration, Layout: binding.LaunchNonce, Resource: r.Target.Resource}},
 	}}
 	req.admission().Release()
-	result.ExecutionReport.observeWith(observer, ReconcileRequest{Root: req.Root, ProjectRoot: req.ProjectRoot, Session: req.Session, Config: req.Config}, binding, nil)
+	result.ExecutionReport.observeWith(observer, ReconcileRequest{
+		Context: req.Context, Root: req.Root, ProjectRoot: req.ProjectRoot, Session: req.Session, AMQPath: req.AMQPath,
+		Config: req.Config, Adapters: req.Adapters, ExecutionOptions: req.ExecutionOptions, CallerContext: req.CallerContext,
+		TrustAuthorityDigest: req.TrustAuthorityDigest, AllowExternalCwd: req.AllowExternalCwd,
+	}, binding, nil)
 	ReportExecutionOutcomes(req.Context, req.Root, &result, backendHealthTimeout)
 	if result.Restart != nil {
 		r.refuse(ended, result.Detail+"; "+result.Restart.Advice+" run "+result.Restart.Command)
@@ -658,7 +683,7 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		r.refuse("ticket_unverified", uErr.Error())
 		return r
 	} else if other != "" {
-		r.refuse("seat_replace_unresolved", fmt.Sprintf("unresolved seat replace for %s; rerun amq launch seat replace --session %s --handle %s", other, req.Session, other))
+		r.refuse("seat_replace_unresolved", unresolvedReplaceRemedy(req.Root, req.Session, other))
 		return r
 	}
 
@@ -1121,7 +1146,7 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 			r.refuse("seat_state_changed", stateChanged.Error())
 			return r
 		}
-		r.refuse("seat_replace_indeterminate", fmt.Sprintf("tmux did not confirm respawn of pane %s: %v; rerun amq launch seat replace --session %s --handle %s --dry-run", paneID, err, req.Session, req.Handle))
+		r.refuse("seat_replace_indeterminate", fmt.Sprintf("tmux did not confirm respawn of pane %s: %v; rerun %s --dry-run", paneID, err, req.command()))
 		return r
 	}
 	if err := callCrashHook(req.CrashHook, "seat_respawned"); err != nil {
@@ -1180,8 +1205,8 @@ func finishFreshSeatReplacement(req SeatReplaceRequest, tmuxBackend *TmuxBackend
 		}
 		if timing.doSleep(ctx, healthPoll) != nil {
 			r.refuse("seat_replace_unconfirmed",
-				fmt.Sprintf("replacement in pane %s did not acknowledge within %s; rerun amq launch seat replace --session %s --handle %s",
-					paneID, healthTimeout, req.Session, req.Handle))
+				fmt.Sprintf("replacement in pane %s did not acknowledge within %s; rerun %s",
+					paneID, healthTimeout, req.command()))
 			return r
 		}
 	}
@@ -1376,7 +1401,7 @@ func convergeExistingFreshAttempt(req SeatReplaceRequest, tmuxBackend *TmuxBacke
 			r.refuse("seat_rollback_conflict", err.Error())
 			return r
 		}
-		r.refuse("seat_op_aborted_clean", "previous seat replace attempt never executed and snapshots were restored cleanly; rerun amq launch seat replace")
+		r.refuse("seat_op_aborted_clean", "previous seat replace attempt never executed and snapshots were restored cleanly; rerun "+req.command())
 		return r
 	}
 
@@ -2689,6 +2714,7 @@ func buildSeatReplaceFreshPlan(req SeatReplaceRequest, cfg ProjectConfig, amqPat
 		CallerContext:               req.CallerContext,
 		TrustAuthorityDigest:        req.TrustAuthorityDigest,
 		AllowExternalCwd:            req.AllowExternalCwd,
+		DryRun:                      req.DryRun,
 	}
 	var res ReconcileResult
 	planned, err := buildReconcilePlan(reconcileReq, seatNonce, &res)

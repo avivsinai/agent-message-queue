@@ -380,8 +380,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			result.AggregateCode = 6
 			result.Outcome = OutcomeActionRequired
 			result.Reason = "seat_replace_unresolved"
-			result.Remedy = fmt.Sprintf("unresolved seat %s for %s; rerun amq launch seat %s --session %s --handle %s",
-				journal.SeatOp.Operation, journal.SeatOp.Handle, journal.SeatOp.Operation, request.Session, journal.SeatOp.Handle)
+			result.Remedy = fmt.Sprintf("unresolved seat %s for %s; rerun %s", journal.SeatOp.Operation, journal.SeatOp.Handle, journal.SeatOp.command(request.Session))
 			return result, nil
 		}
 		if intent := journal.seatIntent(); intent != nil {
@@ -700,7 +699,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			result.AggregateCode = 6
 			result.Outcome = OutcomeActionRequired
 			result.Reason = "seat_replace_unresolved"
-			result.Remedy = fmt.Sprintf("unresolved seat replace for %s; rerun amq launch seat replace --session %s --handle %s", pendingHandle, request.Session, pendingHandle)
+			result.Remedy = unresolvedReplaceRemedy(request.Root, request.Session, pendingHandle)
 			return result, nil
 		}
 	}
@@ -1198,16 +1197,21 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		if observer, ok := backend.(BackendExitObserver); ok {
 			result.ExecutionReport.observeWith(observer, request, *candidate, planned)
 		}
-		for i := range ticketAgents {
-			agent := &ticketAgents[i]
+		for _, agent := range ticketAgents {
 			resource, count := findBoundResource(*candidate, agent.plan.Handle)
 			if count > 1 {
 				return result, fmt.Errorf("created seat %s has %d bound pane resources", agent.plan.Handle, count)
 			}
 			result.ExecutionReport.Seats = append(result.ExecutionReport.Seats, ExecutionSeat{
 				Handle: agent.plan.Handle, Nonce: agent.plan.LaunchNonce, Layout: candidate.LaunchNonce, Resource: resource.OpaqueID,
-				saved: agent.resumesSavedConversation(), plan: agent,
 			})
+		}
+		if joinBinding != nil {
+			// A kept seat whose program ended does not run: the report names its
+			// cause and its command.
+			ended := endedBoundSeats(request, backend, *joinBinding, result.Agents)
+			refuseSeatRows(&result, ended)
+			result.ExecutionReport.Seats = append(result.ExecutionReport.Seats, ended...)
 		}
 	}
 	for i := range planned {

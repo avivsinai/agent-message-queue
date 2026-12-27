@@ -203,8 +203,7 @@ func unfinishedLaunchError(root *fsq.DeliveryRoot) error {
 	}
 	if present && journal.SeatOp != nil {
 		op := journal.SeatOp
-		return fmt.Errorf("a seat %s for %s did not finish; run amq launch seat %s --session %s --handle %s, then close again",
-			op.Operation, op.Handle, op.Operation, journal.Session, op.Handle)
+		return fmt.Errorf("a seat %s for %s did not finish; run %s, then close again", op.Operation, op.Handle, op.command(journal.Session))
 	}
 	if intent := journal.seatIntent(); present && intent != nil {
 		_, remedy := intent.unfinished(journal, root)
@@ -425,7 +424,7 @@ func (req LayoutCloseRequest) checkSeat(b BindingRecord, t LayoutCloseTarget, pl
 		return "ticket_unverified", fmt.Errorf("inspect the execution identity for %s", t.Handle)
 	}
 	if ticket.RecoveryAttempt != nil && ticket.RecoveryAttempt.FreshReplace {
-		return "seat_replace_unresolved", fmt.Errorf("unresolved seat replace for %s; resolve it with amq launch seat replace before closing", t.Handle)
+		return "seat_replace_unresolved", errors.New(unresolvedReplaceRemedy(req.Root, req.Session, t.Handle) + ", then close again")
 	}
 	layout, resource := ticket.SeatLayout()
 	if resource == "" {

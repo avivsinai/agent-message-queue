@@ -69,7 +69,8 @@ func (b *TmuxBackend) inspect(ctx context.Context, binding BindingRecord) (Inspe
 	}
 	resources, err := b.liveResources(ctx, name)
 	if err != nil {
-		return InspectResult{}, err
+		// A window of the user keeps the bound session open after its last agent.
+		return InspectResult{Status: InspectUnknown, Evidence: err.Error(), ActionRequired: true, tmuxPanesDiffer: true}, nil
 	}
 	want := withoutTmuxEpoch(binding.Resources.Resources)
 	if len(resources) != len(want) {
@@ -165,7 +166,7 @@ func restartEndedSeats(request ReconcileRequest, binding BindingRecord, ended []
 	_, _, placed := parseTmuxSessionResource(binding)
 	advice := "correct the cause"
 	var steps []string
-	replaceable, lost := true, false
+	replaceable, lost, fallback := true, false, false
 	for _, seat := range ended {
 		retained := request.Config.RecoverExitedSeats
 		if ticket, err := LoadExecutionTicket(request.Root, seat.Handle); err == nil {
@@ -178,16 +179,18 @@ func restartEndedSeats(request ReconcileRequest, binding BindingRecord, ended []
 		if ok && seat.ended.paneOpen && !retained {
 			steps = append(steps, "tmux -S "+tmuxRemedyArg(strings.TrimPrefix(binding.InstanceIdentity, "tmux-socket:"))+" kill-pane -t "+pane)
 		}
-		replace := seatReplaceRecoveryRemedy(request.Session, seat.Handle)
-		keep := seat.keepsConversation(request)
-		if keep {
-			replace += " --keep-conversation"
-		}
-		steps = append(steps, replace)
-		lost = lost || seat.saved && !keep
+		saved, keep, known := seat.conversation(request)
+		steps = append(steps, seatReplaceCommand(request.Session, seat.Handle, keep))
+		lost = lost || !keep && (saved || !known)
+		fallback = fallback || !saved
+		declared, _ := findDeclaredAgent(request.Config, seat.Handle)
 		switch {
-		case !seat.saved:
+		case known && !saved:
 			advice += "; " + seat.Handle + " has no saved conversation and starts a new one"
+		case !living && (declared.ResumePolicy == ResumeFresh || declared.ResumePolicy == ResumeDisabled):
+			advice += "; " + seat.Handle + " starts a new conversation, because its resume_policy is " + string(declared.ResumePolicy)
+		case !living && !known:
+			advice += "; " + seat.Handle + " starts a new conversation if AMQ cannot resume the saved one"
 		case keep || !living:
 			advice += "; " + seat.Handle + " starts with its saved conversation"
 		default:
@@ -200,7 +203,7 @@ func restartEndedSeats(request ReconcileRequest, binding BindingRecord, ended []
 	if living && replaceable {
 		return SeatRestart{Advice: advice + "; then", Command: strings.Join(steps, " && "), Handles: handles}
 	}
-	if slices.ContainsFunc(ended, func(seat ExecutionSeat) bool { return !seat.saved }) {
+	if fallback {
 		closeFirst += " --allow-fresh-fallback"
 	}
 	if living {

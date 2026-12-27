@@ -489,8 +489,8 @@ func TestReplaceSeatReportsProgramThatEndsAtOnce(t *testing.T) {
 		result.Reason = reason
 		got := reportReplacementEnd(f.req, result)
 		if got.ExitCode != 6 || got.Reason != "seat_replace_exited_after_ack" || got.Remedy == nil ||
-			!strings.Contains(*got.Remedy, "pane %31 is gone") || !strings.HasSuffix(*got.Remedy, "run amq launch seat replace --session collab --handle coder") {
-			t.Errorf("result after %s = %+v", reason, got)
+			!strings.Contains(*got.Remedy, "pane %31 is gone") || !strings.HasSuffix(*got.Remedy, "run amq launch seat replace --session collab --handle coder --keep-conversation") {
+			t.Errorf("result after %s = %+v remedy=%s", reason, got, seatRemedy(got))
 		}
 	}
 }
@@ -534,6 +534,12 @@ func TestLaunchNamesReplacementThatKeepsConversationOfEndedSeat(t *testing.T) {
 		}
 	}
 	f.req.KeepConversation = true
+	// Review finding: after an interruption, launch and close named the command
+	// without --keep-conversation, and that command refused.
+	checkInterruptedKeepRemedies(t, f.req, launch, preview, "seat_pathb_staged")
+	if result := ReplaceSeat(f.req); result.Reason != "seat_op_aborted_clean" {
+		t.Fatalf("rerun after the interruption = %+v remedy=%s", result, seatRemedy(result))
+	}
 	if result := ReplaceSeat(f.req); result.ExitCode != 0 || result.Outcome != "replaced" {
 		t.Fatalf("replacement = %+v remedy=%s", result, seatRemedy(result))
 	}
@@ -542,11 +548,81 @@ func TestLaunchNamesReplacementThatKeepsConversationOfEndedSeat(t *testing.T) {
 	}
 }
 
+// Review finding: a window of the user kept the tmux session open after the last
+// agent, and launch stopped on that window without a cause or a command.
+func TestLaunchNamesEndedSeatsBesideWindowOfUser(t *testing.T) {
+	f := newPathBSeatFixture(t, false)
+	user := *f.panes["%10"]
+	user.pane, user.handle = "%9", ""
+	delete(f.panes, "%10")
+	f.panes["%9"] = &user
+	run := f.backend.run
+	f.backend.run = func(ctx context.Context, args ...string) (string, error) {
+		if slices.Contains(args, "list-windows") {
+			return strings.Join([]string{"$1", "trial", "@9", ""}, tmuxFieldSeparator), nil
+		}
+		return run(ctx, args...)
+	}
+	result, err := Reconcile(ReconcileRequest{
+		ProjectRoot: f.req.ProjectRoot, Session: f.req.Session, AMQPath: f.req.AMQPath, Root: f.req.Root, Config: f.req.Config,
+		Launcher: LauncherTMux, Adapters: f.req.Adapters, Backends: f.req.Backends, TrustStore: f.req.TrustStore, HostIdentity: f.req.HostIdentity,
+		ConfirmTrust: func(Plan, string) (bool, error) { return true, nil },
+	})
+	if err != nil || result.Restart == nil || !slices.Equal(result.Restart.Handles, []string{"lead", "coder"}) {
+		t.Fatalf("launch = %+v, %v, want the end of both seats", result, err)
+	}
+}
+
+// checkInterruptedKeepRemedies stops a replacement at stage, and wants its exact
+// rerun from launch, from the preview and from close.
+func checkInterruptedKeepRemedies(t *testing.T, req SeatReplaceRequest, launch, preview ReconcileRequest, stage string) {
+	t.Helper()
+	req.CrashHook = func(reached string) error {
+		if reached == stage {
+			return errors.New("interrupted")
+		}
+		return nil
+	}
+	if result := ReplaceSeat(req); result.ExitCode != 6 || seatRemedy(result) != "interrupted" {
+		t.Fatalf("interrupted replacement = %+v remedy=%s", result, seatRemedy(result))
+	}
+	remedies := map[string]string{"close": seatRemedy(SeatReplaceResult{Remedy: CloseLayout(LayoutCloseRequest{
+		Root: req.Root, Session: req.Session, DryRun: true, Backends: req.Backends,
+		CheckRuntime: func(*fsq.DeliveryRoot, []LayoutCloseTarget) (string, string, error) { return "", "", nil },
+	}).Remedy})}
+	for name, request := range map[string]ReconcileRequest{"launch": launch, "preview": preview} {
+		result, err := Reconcile(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		remedies[name] = result.Remedy
+	}
+	for name, remedy := range remedies {
+		if !strings.Contains(remedy, "run amq launch seat replace --session collab --handle coder --keep-conversation") {
+			t.Errorf("remedy of %s = %q, want the exact rerun", name, remedy)
+		}
+	}
+}
+
 // Finding agent-message-queue-ty7i: with two ended seats, each replacement
-// refused because of the missing pane of the other one.
+// refused because of the missing pane of the other one. Review finding: so did
+// the rerun that rolls back an interrupted replacement.
 func TestReplaceSeatIgnoresSiblingWhosePaneIsGone(t *testing.T) {
 	f := newPathBSeatFixture(t, false)
 	delete(f.panes, "%10")
+	interrupted := f.req
+	interrupted.CrashHook = func(stage string) error {
+		if stage == "seat_pathb_staged" {
+			return errors.New("interrupted")
+		}
+		return nil
+	}
+	if result := ReplaceSeat(interrupted); result.ExitCode != 6 {
+		t.Fatalf("interrupted replacement = %+v", result)
+	}
+	if result := ReplaceSeat(f.req); result.Reason != "seat_op_aborted_clean" {
+		t.Fatalf("rerun after the interruption = %+v remedy=%s", result, seatRemedy(result))
+	}
 	if result := ReplaceSeat(f.req); result.ExitCode != 0 || result.Outcome != "replaced" {
 		t.Fatalf("replacement = %+v remedy=%s", result, seatRemedy(result))
 	}

@@ -154,8 +154,14 @@ func (b *TmuxBackend) inspectServerPanesForIntent(ctx context.Context, binding B
 			inv.unexpected = append(inv.unexpected, v.pane)
 		}
 	}
-	if len(seenSiblings) != len(siblings) {
-		return inv, fmt.Errorf("tmux server inventory omitted one or more surviving baseline sibling panes in session %s", sessionName)
+	for pane, sibling := range siblings {
+		if seenSiblings[pane] {
+			continue
+		}
+		// A pane that is gone from this tmux server ended with its program.
+		if present, err := b.verifyPaneAbsentGlobally(ctx, binding, pane); err != nil || present {
+			return inv, fmt.Errorf("tmux server inventory omitted the pane %s of %s in session %s", pane, sibling, sessionName)
+		}
 	}
 	return inv, nil
 }
@@ -543,7 +549,7 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 	cmd := agentCommand(CreateRequest{AMQPath: reloadedAMQ, Root: req.Root}, targetPlanned.plan)
 	_, newPaneID, createErr := tmuxBackend.createReplacementWindow(req.Context, binding, sessionID, sessionName, targetPlanned.plan, replacementTitle, seatNonce, cmd, reloadedCfg.RecoverExitedSeats, req.CrashHook)
 	if createErr != nil {
-		r.refuse("seat_replace_indeterminate", fmt.Sprintf("tmux did not confirm replacement window creation for %s: %v; rerun amq launch seat replace --session %s --handle %s --dry-run", req.Handle, createErr, req.Session, req.Handle))
+		r.refuse("seat_replace_indeterminate", fmt.Sprintf("tmux did not confirm replacement window creation for %s: %v; rerun %s --dry-run", req.Handle, createErr, req.command()))
 		return r
 	}
 	if err := callCrashHook(req.CrashHook, "seat_pathb_window_created"); err != nil {
@@ -644,16 +650,16 @@ func finishPathBSeatReplacement(req SeatReplaceRequest, tmuxBackend *TmuxBackend
 			} else if pErr != nil {
 				if moved, absErr := tmuxBackend.verifyPaneAbsentGlobally(ctx, op.Baseline, newPaneID); absErr == nil && !moved {
 					r.refuse("seat_replace_exited_unconfirmed",
-						fmt.Sprintf("replacement pane %s vanished before acknowledgement (ticket=%s); rerun amq launch seat replace --session %s --handle %s to settle absent",
-							newPaneID, ticket.State, req.Session, op.Handle))
+						fmt.Sprintf("replacement pane %s vanished before acknowledgement (ticket=%s); rerun %s to settle absent",
+							newPaneID, ticket.State, req.command()))
 					return r
 				}
 			}
 		}
 		if sleepContext(ctx, backendHealthPoll) != nil {
 			r.refuse("seat_replace_unconfirmed",
-				fmt.Sprintf("replacement in pane %s did not acknowledge within %s; rerun amq launch seat replace --session %s --handle %s",
-					newPaneID, timeout, req.Session, op.Handle))
+				fmt.Sprintf("replacement in pane %s did not acknowledge within %s; rerun %s",
+					newPaneID, timeout, req.command()))
 			return r
 		}
 	}
@@ -1224,7 +1230,7 @@ func rollbackPathBIntent(req SeatReplaceRequest, tmuxBackend *TmuxBackend, journ
 		r.refuse("journal_clear_failed", err.Error())
 		return r
 	}
-	r.refuse("seat_op_aborted_clean", "previous seat replace attempt created no replacement window and snapshots were restored cleanly; rerun amq launch seat replace")
+	r.refuse("seat_op_aborted_clean", "previous seat replace attempt created no replacement window and snapshots were restored cleanly; rerun "+req.command())
 	return r
 }
 

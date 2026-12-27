@@ -280,6 +280,10 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 	result.DeclarationDigest = preview.SemanticDigest
 	reason := seatAddPreviewFailure(preview, options.handle)
 	bound := slices.ContainsFunc(binding.Resources.Resources, func(resource launch.ResourceIdentity) bool { return resource.Agent == options.handle })
+	if !bound && preview.Outcome == launch.OutcomeWouldCreate && seatAddOtherSeatEnded(preview, options.handle) {
+		// The end of another seat in a kept pane does not stop this add.
+		reason = ""
+	}
 	unavailable := false
 	if reason == "" && !bound {
 		reason = seatAddUnavailable(preview, options.handle)
@@ -431,6 +435,15 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 }
 
 func (result *launchSeatAddResult) applyLaunchOutcome(launched launch.ReconcileResult) {
+	if launched.Outcome == launch.OutcomeCreated && seatAddOtherSeatEnded(launched, result.Handle) {
+		// The end of another seat does not count for the seat that was added.
+		launched.Restart = nil
+		if !slices.ContainsFunc(launched.Agents, func(agent launch.AgentReconcileResult) bool {
+			return agent.Handle == result.Handle && agent.Code != 0
+		}) {
+			launched.Agents, launched.AggregateCode, launched.Reason, launched.Remedy, launched.Detail = nil, 0, "", "", ""
+		}
+	}
 	result.Backend = launched.Backend
 	result.Outcome = string(launched.Outcome)
 	result.Reason = launched.Reason

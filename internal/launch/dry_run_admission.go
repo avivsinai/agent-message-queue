@@ -53,7 +53,7 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 			return
 		} else if pendingHandle != "" {
 			refuse("seat_replace_unresolved")
-			result.Remedy = fmt.Sprintf("unresolved seat replace for %s; rerun amq launch seat replace --session %s --handle %s", pendingHandle, request.Session, pendingHandle)
+			result.Remedy = unresolvedReplaceRemedy(request.Root, request.Session, pendingHandle)
 			return
 		}
 	}
@@ -212,10 +212,11 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 				return
 			}
 			if join {
+				refuseEndedLayout(request, backend, planned, binding, layout, result)
 				result.Outcome = OutcomeWouldCreate
 				return
 			}
-			if ended := endedBoundSeats(request, backend, planned, binding, result.Agents); len(ended) > 0 {
+			if ended := endedBoundSeats(request, backend, binding, result.Agents); len(ended) > 0 {
 				if recoversInPlace(request, binding, planned, ended) {
 					result.Outcome = OutcomeWouldRecover
 				} else {

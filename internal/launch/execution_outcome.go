@@ -2,7 +2,9 @@ package launch
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -23,12 +25,8 @@ var executionOutcomePollInterval = 100 * time.Millisecond
 type ExecutionSeat struct {
 	Handle, Nonce, Layout, Resource string
 	settled, reread                 bool
-	// saved is set when the program was to resume a saved conversation, and
-	// notExecuted when its ticket says that the provider never ran.
-	saved, notExecuted bool
-	// plan resumes the saved conversation. A replacement that resumed it leaves
-	// plan empty: the command proved the plan before it started the program.
-	plan *plannedAgent
+	// notExecuted is set when its ticket says that the provider never ran.
+	notExecuted bool
 	// ended says how the program in the pane ended, once the backend proves it.
 	ended programEnd
 	// program is the process that was seen to run the provider. A set
@@ -453,23 +451,38 @@ func (a plannedAgent) resumesSavedConversation() bool {
 	return true
 }
 
-// keepsConversation reports whether amq launch seat replace --keep-conversation
-// can work for the ended seat. The first rule is the one of that command. With
-// recover_exited_seats it also waits for proof of the resumed conversation.
-func (s ExecutionSeat) keepsConversation(request ReconcileRequest) bool {
-	if !s.saved {
-		return false
+// conversation asks the check of amq launch seat replace --keep-conversation
+// about the ended seat, whatever the launch itself planned. saved reports that
+// the provider kept a conversation, and keep that the replacement can resume it.
+// known is false when the check cannot plan the resume. With
+// recover_exited_seats, keep also needs proof of the resumed conversation.
+func (s ExecutionSeat) conversation(request ReconcileRequest) (saved, keep, known bool) {
+	record, err := LoadConversation(request.Root, s.Handle)
+	if errors.Is(err, os.ErrNotExist) || err == nil && record.State != CaptureReady {
+		return false, false, true
+	}
+	amq, err := resolveLaunchAMQExecutable(request.AMQPath, request.ProjectRoot)
+	if err != nil {
+		return false, false, false
+	}
+	replace := SeatReplaceRequest{
+		Context: request.Context, Root: request.Root, ProjectRoot: request.ProjectRoot, Session: request.Session, AMQPath: request.AMQPath,
+		Handle: s.Handle, Config: request.Config, Adapters: request.Adapters, ExecutionOptions: request.ExecutionOptions,
+		CallerContext: request.CallerContext, TrustAuthorityDigest: request.TrustAuthorityDigest, AllowExternalCwd: request.AllowExternalCwd,
+		DryRun: true, KeepConversation: true, keepConversationAllowDeclaredModel: true,
+	}
+	_, target, _, _, _, err := buildSeatReplaceFreshPlan(replace, request.Config, amq, record.LaunchNonce)
+	if err != nil {
+		return false, false, false
+	}
+	if !target.resumesSavedConversation() {
+		return false, false, true
 	}
 	ticket, err := LoadExecutionTicket(request.Root, s.Handle)
 	if err != nil || request.Config.RecoverExitedSeats && !ResumeProofSupported(ticket) {
-		return false
+		return true, false, true
 	}
-	if s.plan == nil {
-		return ticket.State == ExecutionAcknowledged
-	}
-	return validateKeepConversationPreflight(&SeatReplaceRequest{
-		Root: request.Root, Handle: s.Handle, Config: request.Config, KeepConversation: true, keepConversationAllowDeclaredModel: true,
-	}, ticket, *s.plan) == nil
+	return true, validateKeepConversationPreflight(&replace, ticket, target) == nil, true
 }
 
 // recoversInPlace reports whether a launch with recover_exited_seats can start
@@ -489,27 +502,21 @@ func recoversInPlace(request ReconcileRequest, binding BindingRecord, planned []
 
 // endedBoundSeats returns the bound seats with the proof that their program
 // ended, or nothing when no program ended. A seat without a saved conversation
-// is not in planned and still counts. A seat with another refusal does not: a
-// new start would refuse in the same way.
-func endedBoundSeats(request ReconcileRequest, backend Backend, planned []plannedAgent, binding BindingRecord, rows []AgentReconcileResult) []ExecutionSeat {
+// still counts. A seat with another refusal does not: a new start would refuse in
+// the same way.
+func endedBoundSeats(request ReconcileRequest, backend Backend, binding BindingRecord, rows []AgentReconcileResult) []ExecutionSeat {
 	observer, ok := backend.(BackendExitObserver)
 	if !ok {
 		return nil
 	}
 	var seats []ExecutionSeat
 	var resources []string
-	for i, row := range rows {
+	for _, row := range rows {
 		resource, count := findBoundResource(binding, row.Handle)
 		if count != 1 || row.Code != 0 && row.Reason != ReasonStaleConversation && row.Reason != ReasonNoSavedConversation {
 			continue
 		}
-		seat := ExecutionSeat{Handle: row.Handle, Resource: resource.OpaqueID}
-		for p := range planned {
-			if planned[p].index == i {
-				seat.plan, seat.saved = &planned[p], planned[p].resumesSavedConversation()
-			}
-		}
-		seats = append(seats, seat)
+		seats = append(seats, ExecutionSeat{Handle: row.Handle, Resource: resource.OpaqueID})
 		resources = append(resources, resource.OpaqueID)
 	}
 	ends := observer.endedPrograms(request.Context, binding, resources)
@@ -526,7 +533,7 @@ func refuseEndedLayout(request ReconcileRequest, backend Backend, planned []plan
 	if inspection.Status != InspectPresent && (inspection.Status != InspectUnknown || !inspection.tmuxPanesDiffer) {
 		return false
 	}
-	ended := endedBoundSeats(request, backend, planned, binding, result.Agents)
+	ended := endedBoundSeats(request, backend, binding, result.Agents)
 	if len(ended) == 0 || inspection.Status == InspectUnknown && hasRecoveryAttempt(request, ended) {
 		return false
 	}
@@ -576,14 +583,19 @@ func refuseEndedSeats(request ReconcileRequest, planned []plannedAgent, ended []
 		}
 	}
 	markUnconfirmedExecutions(result, ended)
+	refuseSeatRows(result, ended)
+	result.Backend, result.Outcome, result.AggregateCode = binding.Backend, OutcomeActionRequired, 6
+	restart := restartEndedSeats(request, binding, ended, recoversInPlace(request, binding, planned, ended))
+	result.Restart, result.Remedy = &restart, restart.remedy()
+}
+
+// refuseSeatRows marks the row of each ended seat: it is not kept.
+func refuseSeatRows(result *ReconcileResult, ended []ExecutionSeat) {
 	for i, seat := range result.Seats {
 		if slices.ContainsFunc(ended, func(dead ExecutionSeat) bool { return dead.Handle == seat.Handle }) {
 			result.Seats[i] = SeatDisposition{Handle: seat.Handle, Decision: SeatRefused, ReasonCode: "execution_unconfirmed"}
 		}
 	}
-	result.Backend, result.Outcome, result.AggregateCode = binding.Backend, OutcomeActionRequired, 6
-	restart := restartEndedSeats(request, binding, ended, recoversInPlace(request, binding, planned, ended))
-	result.Restart, result.Remedy = &restart, restart.remedy()
 }
 
 // unknownTmuxRemedy says what to look at when tmux does not prove which seats

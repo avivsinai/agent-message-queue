@@ -183,7 +183,7 @@ func RemoveSeat(req SeatRemoveRequest) SeatReplaceResult {
 		r.refuse("ticket_unverified", err.Error())
 		return r
 	} else if pendingHandle != "" {
-		r.refuse("seat_replace_unresolved", fmt.Sprintf("unresolved seat replace for %s; rerun amq launch seat replace --session %s --handle %s", pendingHandle, req.Session, pendingHandle))
+		r.refuse("seat_replace_unresolved", unresolvedReplaceRemedy(req.Root, req.Session, pendingHandle))
 		return r
 	}
 

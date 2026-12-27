@@ -161,6 +161,14 @@ func TestSeatAddGivesRestartOfDeclaredSeatAsRetryCommand(t *testing.T) {
 			t.Errorf("another seat ended for %s = %t, want %t", test.handle, got, test.otherEnded)
 		}
 	}
+	// Review finding: the added seat runs, and only the kept worker ended.
+	launched.Outcome = launch.OutcomeCreated
+	launched.Agents = []launch.AgentReconcileResult{{Handle: "worker", Code: ExitActionRequired}, {Handle: "lead"}}
+	result := newLaunchSeatAddResult(launchSeatAddOptions{handle: "lead"})
+	result.applyLaunchOutcome(launched)
+	if result.ExitCode != 0 || result.Remedy != "" || result.RetryCommand != "" {
+		t.Errorf("result of the added seat = %+v", result)
+	}
 }
 
 // Review finding: seat add said "Added" with exit 0 for a provider that this

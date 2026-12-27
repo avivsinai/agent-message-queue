@@ -1322,8 +1322,10 @@ program does not run, or ends at once, the command returns `action_required`
 seat stays declared and keeps its mailbox. If tmux proves the end,
 `retry_command` names the command that starts the seat again (see
 [managed launch recovery](launch-recovery.md#interrupted-creation)).
-A new seat is not added while another seat of the session is ended: the result
-names the command for that seat, and the add is run again after it.
+A new seat is added also when another seat ended in a pane that is still open;
+the result does not name that ended seat. When the pane of an ended seat is
+gone, the add refuses before it writes the declaration: the result names the
+command for the ended seat, and the add is run again after it.
 If no end is proved, the result names no command. A provider that this machine
 cannot start is refused with its reason before anything is written.
 Retrying the seat add after a failed join does not duplicate the entry or roll back launch
