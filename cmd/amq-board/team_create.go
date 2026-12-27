@@ -1025,8 +1025,8 @@ func teamReplacedDeclaration(project string, preview teamSetupPreviewResult) (ma
 func teamProjectRootConflict(plan teamCreatePlan) teamProjectRootRefusal {
 	project, base := plan.Repository.ProjectRoot, filepath.Dir(plan.SessionRoot)
 	file, err := teamProjectAmqrc(project)
-	selected := file.QueueRoot()
-	if err != nil || selected == "" || !team.SameFolder(filepath.Dir(selected), base) {
+	selected := filepath.Clean(file.QueueRoot())
+	if err != nil || file.Config.Root == "" || !team.SameFolder(filepath.Dir(selected), base) {
 		return errTeamProjectRootConflict
 	}
 	name := filepath.Base(selected)

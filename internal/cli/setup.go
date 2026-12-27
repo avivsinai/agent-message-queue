@@ -1189,6 +1189,7 @@ func endedTeamRoot(fields map[string]json.RawMessage, selected, requested, proje
 	if len(fields) != 1 || !filepath.IsAbs(requested) {
 		return false
 	}
+	selected = filepath.Clean(selected) // a slash at its end names the same folder
 	bases := []string{filepath.Dir(selected), filepath.Dir(requested)}
 	if same, err := sameSetupFolder(bases[0], bases[1]); err != nil || !same {
 		return false
