@@ -93,7 +93,9 @@ func runUp(args []string) error {
 		}
 		logf := func(format string, args ...any) { fmt.Fprintf(os.Stderr, format+"\n", args...) }
 		ctrl := newUpController(*root, version, *noSelfUpgrade)
-		driver := &upRefreshDriver{ctrl: ctrl, argv: os.Args, env: os.Environ(), now: time.Now, logf: logf}
+		// Only persistent options cross an upgrade. A lost ledger needs fresh consent.
+		argv := []string{os.Args[0], "up", "--root", *root, "--interval", interval.String()}
+		driver := &upRefreshDriver{ctrl: ctrl, argv: argv, env: os.Environ(), now: time.Now, logf: logf}
 		return startUpWatch(context.Background(), *root, *interval, driver)
 	})
 }
