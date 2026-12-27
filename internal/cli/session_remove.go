@@ -900,7 +900,12 @@ func recoverSessionRemove(result *sessionRemoveResult, baseRoot *fsq.DeliveryRoo
 	if declarationErr == nil {
 		result.TeamRecord = declaration.State
 	}
-	if !result.DryRun && declaration.State == "open" {
+	if declaration.State != "open" {
+		return nil
+	}
+	if result.DryRun {
+		result.TeamRecord = "would_close"
+	} else {
 		if _, err := team.CloseRemovedRecord(base, name); err != nil {
 			return sessionRemoveRefuse(ExitActionRequired, "team_record_close_failed", "Session %q is archived at %s. %s (%v)", name, result.ArchivePath, closeTeamRecordRemedy(declaration), err)
 		}

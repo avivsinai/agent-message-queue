@@ -178,7 +178,8 @@ func openLaunchCloseSession(session, explicitRoot string) (*fsq.DeliveryRoot, er
 	if base == "" {
 		return nil, NotFoundError("the current project has no queue root")
 	}
-	base = absPath(resolveRoot(base))
+	// The project of a launched team selects the session folder itself.
+	base = absPath(baseRootOf(resolveRoot(base)))
 	target := filepath.Join(base, session)
 	if explicitRoot != "" {
 		actual, realBase := canonicalDiagnosticPath(explicitRoot), canonicalDiagnosticPath(base)

@@ -240,7 +240,9 @@ open, because its layout can be resumed.
 The declaration of an ended team does not block its project. The next `amq team
 new` there replaces `.amq/launch.json` and the `.amqrc` root that selects the
 removed session, and the preview says so before the trust step. A declaration
-without a closed team record is never replaced.
+without a closed team record of this project is never replaced; the refusal
+names the commands or the files that free the project. An `.amqrc` that also has
+other fields is kept, and the refusal names the change that its root needs.
 
 The result counts dead letters, armed follow-ups, user unread mail, and late
 activity. A sender whose pinned root moved into the archive gets a typed

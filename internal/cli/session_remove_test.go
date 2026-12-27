@@ -974,7 +974,11 @@ func TestSessionRemoveRecoversRenameBeforeDeclarationClose(t *testing.T) {
 			if err != nil || len(entries) != 1 {
 				t.Fatalf("crash archive = %+v, %v", entries, err)
 			}
-			out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
+			out, err := callSessionRemove("--root", fixture.base, "--json", "--dry-run", "demo")
+			if planned := decodeSessionRemoveResult(t, out); err != nil || planned.TeamRecord != "would_close" {
+				t.Fatalf("recovery dry run = %+v, %v", planned, err)
+			}
+			out, err = callSessionRemove("--root", fixture.base, "--json", "demo")
 			if err != nil {
 				t.Fatalf("recover archived session: %v (%s)", err, out)
 			}

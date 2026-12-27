@@ -145,7 +145,25 @@ const (
 type teamDeclarationConflict struct{ name string }
 
 func (e teamDeclarationConflict) Error() string {
-	return fmt.Sprintf("this repository root already declares team %[1]s; choose another project root for this team (for example a lead worktree) in board config team.roots, or end that team first: amq launch close --session %[1]s --stop, then amq session remove %[1]s", e.name)
+	return fmt.Sprintf("this repository root already declares team %s; choose another project root for this team (for example a lead worktree) in board config team.roots", e.name)
+}
+
+// refusal adds the way that frees the project. To end the declared team does
+// that only when its Team record names this project: without such a record the
+// declaration stays, and a person must remove it.
+func (e teamDeclarationConflict) refusal(base, project string) error {
+	record, err := team.ReadRecord(base, e.name)
+	if err == nil && record.InProject(project) {
+		return fmt.Errorf("%w, or end that team first: %s", e, team.EndSteps(base, e.name))
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w; the Team record of %s cannot be read", e, e.name)
+	}
+	steps := ""
+	if _, statErr := os.Lstat(filepath.Join(base, e.name)); err != nil && statErr == nil {
+		steps = "end its session (" + team.EndSteps(base, e.name) + "), then "
+	}
+	return fmt.Errorf("%w. No Team record says that this declaration belongs to an ended team of this project, so it is kept. If you do not need it, %sremove .amq/launch.json, and .amqrc if its root names %s", e, steps, e.name)
 }
 
 func teamFleet(request board.TeamCreateRequest, repository board.TeamRepository) (internallaunch.ProjectConfig, []byte, error) {
@@ -366,6 +384,8 @@ func makeTeamCreatePlan(request board.TeamCreateRequest, repository board.TeamRe
 	if errors.As(err, &conflict) {
 		if ended, endedErr := team.EndedInProject(store.BaseRoot, conflict.name, repository.ProjectRoot); endedErr == nil && ended {
 			replaces, err = conflict.name, nil
+		} else {
+			err = conflict.refusal(store.BaseRoot, repository.ProjectRoot)
 		}
 	}
 	if err != nil {
@@ -743,6 +763,10 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 		result.Reason = err.Error()
 		return result
 	}
+	if plan.ReplacesTeam != "" && operations.expectedTrust == nil && !operations.confirmedTrust {
+		result.Reason = "this project still declares the ended team " + plan.ReplacesTeam + "; its replacement needs a preview: run amq team new"
+		return result
+	}
 	if operations.prepare == nil || operations.apply == nil {
 		result.Reason = "the managed launch API is unavailable"
 		return result
@@ -921,6 +945,22 @@ func teamSetupPreflight(ctx context.Context, env board.Env, plan teamCreatePlan)
 	return launcher, err
 }
 
+// teamProjectRootConflict explains why setup keeps the queue root of the
+// project. Setup replaces the root of an ended team only in a file without
+// other fields, so here a person must change it.
+func teamProjectRootConflict(plan teamCreatePlan) teamProjectRootRefusal {
+	raw, err := os.ReadFile(filepath.Join(plan.Repository.ProjectRoot, ".amqrc"))
+	var selected route.Amqrc
+	if err != nil || json.Unmarshal(raw, &selected) != nil || filepath.Dir(selected.Root) != filepath.Dir(plan.SessionRoot) {
+		return errTeamProjectRootConflict
+	}
+	name := filepath.Base(selected.Root)
+	if ended, err := team.EndedInProject(filepath.Dir(plan.SessionRoot), name, plan.Repository.ProjectRoot); err != nil || !ended {
+		return errTeamProjectRootConflict
+	}
+	return teamProjectRootRefusal(fmt.Sprintf("the selected project .amqrc still names the folder of the ended team %[1]s, and it is kept because it has other fields; at the end of its \"root\", change %[1]s to %[2]s, or choose another project root for this team", name, plan.Request.Name))
+}
+
 // teamProjectRootMissing reports whether the project has its own .amqrc and that
 // file names no queue root.
 func teamProjectRootMissing(projectRoot string) bool {
@@ -943,7 +983,7 @@ func prepareTeamSetup(ctx context.Context, env board.Env, plan teamCreatePlan) (
 	var result teamSetupResult
 	if runErr != nil {
 		if strings.Contains(runErr.Error(), ".amqrc already selects root") {
-			return teamSetupPreviewResult{}, "", errTeamProjectRootConflict
+			return teamSetupPreviewResult{}, "", teamProjectRootConflict(plan)
 		}
 		return teamSetupPreviewResult{}, "", fmt.Errorf("team setup preflight failed: %w", runErr)
 	}

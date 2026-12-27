@@ -93,11 +93,13 @@ launched record names the two steps that end the team: `amq launch close
 calls it, after the archive rename; the removal refuses while a managed layout
 or a launch journal exists, so no launch can resume the team. `amq launch close`
 alone keeps the record open, because the layout can be resumed.
-The name of an ended team stays reserved: a launch, a reopen, and a new team
-with that name are refused. `EndedInProject` reports that a record is closed,
-names the project, and has no session folder. Only then may `amq team new`
-replace the declaration that the ended team left in the project, and `amq
-setup` the root that its `.amqrc` selects.
+When the session folder is already gone, close names only the removal.
+The name of an ended team stays reserved: a launch and a new team with that name
+are refused, and `amq team open` refuses an ended launched team. A declared team
+opens again only after its session is created again. `EndedInProject` reports
+that a record is closed, names the project, and has no session folder. Only then
+may `amq team new` replace the declaration that the ended team left in the
+project, and `amq setup` the root that its `.amqrc` selects.
 `OpenDeclaredRecord` reopens a closed declaration through the same creation
 lock, child lease, binding and recovery checks, reservation, and declaration
 fact path as declaration. It changes only state and closure time under the

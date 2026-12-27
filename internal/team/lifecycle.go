@@ -224,11 +224,11 @@ func closeRecord(rootPath, session string, removed bool) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
-	if record.Origin != OriginDeclared && !removed {
-		return Record{}, fmt.Errorf("this team was launched; to end it, run amq launch close --session %[1]s --stop, then amq session remove %[1]s", session)
-	}
 	if record.State == "closed" {
 		return record, nil
+	}
+	if record.Origin != OriginDeclared && !removed {
+		return Record{}, fmt.Errorf("this team was launched; to end it, run %s", EndSteps(rootPath, session))
 	}
 	record.State = "closed"
 	record.ClosedUTC = modelHistoryClock().UTC().Format(time.RFC3339)
@@ -248,6 +248,17 @@ func launchedOpenError(record Record) error {
 	return fmt.Errorf("this team was launched; use amq launch --session %s --resume-only", record.Session)
 }
 
+// EndSteps names the commands that end the team of a session. A session folder
+// that is gone has no layout to close: only the removal is left, and it closes
+// the record.
+func EndSteps(rootPath, session string) string {
+	remove := "amq session remove " + session
+	if _, err := os.Lstat(filepath.Join(rootPath, session)); errors.Is(err, fs.ErrNotExist) {
+		return remove
+	}
+	return "amq launch close --session " + session + " --stop, then " + remove
+}
+
 // EndedInProject reports whether name is an ended team of this project: its
 // record in this base root is closed and names the project, and its session
 // folder is gone. Only then may a new team replace what the ended team
@@ -260,7 +271,7 @@ func EndedInProject(rootPath, name, project string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if record.State != "closed" || !sameProject(record.Repo, project) {
+	if record.State != "closed" || !record.InProject(project) {
 		return false, nil
 	}
 	_, err = os.Lstat(filepath.Join(rootPath, record.Session))
@@ -270,11 +281,12 @@ func EndedInProject(rootPath, name, project string) (bool, error) {
 	return false, err
 }
 
-func sameProject(a, b string) bool {
-	left, err := os.Stat(a)
+// InProject reports whether the record names the project folder.
+func (r Record) InProject(project string) bool {
+	left, err := os.Stat(r.Repo)
 	if err != nil {
 		return false
 	}
-	right, err := os.Stat(b)
+	right, err := os.Stat(project)
 	return err == nil && os.SameFile(left, right)
 }

@@ -362,6 +362,9 @@ func TestCloseRemovedRecordEndsLaunchedTeam(t *testing.T) {
 	if again, err := CloseRemovedRecord(root, "alpha"); err != nil || !recordsEqual(again, closed) {
 		t.Fatalf("second close = %+v, %v", again, err)
 	}
+	if again, err := CloseDeclaredRecord(root, "alpha"); err != nil || !recordsEqual(again, closed) {
+		t.Fatalf("team close of an ended team = %+v, %v", again, err)
+	}
 	want := EndedError("alpha").Error()
 	if err := CheckLaunchAllowed(root, "alpha"); err == nil || err.Error() != want {
 		t.Fatalf("launch of an ended team = %v, want %q", err, want)
@@ -381,7 +384,7 @@ func TestCloseRefusesLaunchedRecordWithoutWriting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CloseDeclaredRecord(root, "alpha"); err == nil || err.Error() != "this team was launched; to end it, run amq launch close --session alpha --stop, then amq session remove alpha" {
+	if _, err := CloseDeclaredRecord(root, "alpha"); err == nil || err.Error() != "this team was launched; to end it, run amq session remove alpha" {
 		t.Fatalf("launched-record close error = %v", err)
 	}
 	after, err := os.ReadFile(path)

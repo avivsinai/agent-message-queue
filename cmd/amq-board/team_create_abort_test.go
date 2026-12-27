@@ -61,6 +61,12 @@ func TestTeamCreateReplacesTheDeclarationOfAnEndedTeam(t *testing.T) {
 			if err := os.WriteFile(amqrc, mustTeamProofJSON(t, map[string]string{"root": filepath.Join(f.base, "old-team")}), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			unseen := newTeamTestOperations(t, f.base, abort, new(int))
+			unseen.confirmedTrust = false
+			refused := submitTeamCreate(t.Context(), f.store, f.env, f.state, q, unseen, func(context.Context) bool { return true })
+			if !strings.Contains(refused.Reason, "its replacement needs a preview") {
+				t.Fatalf("replacement without a preview = %+v", refused)
+			}
 			run := func() board.AnswerResult {
 				return submitTeamCreate(t.Context(), f.store, f.env, f.state, q, newTeamTestOperations(t, f.base, abort, new(int)), func(context.Context) bool { return true })
 			}

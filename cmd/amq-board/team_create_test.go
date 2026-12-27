@@ -1159,18 +1159,42 @@ func TestTeamCreateRejectsMalformedRequiredActions(t *testing.T) {
 // agent-message-queue-lo9s: only the declaration of an ended team of this
 // project may be replaced.
 func TestTeamCreateRefusesDifferentDeclarationBeforeMutation(t *testing.T) {
-	for _, tc := range []struct{ name, state string }{
-		{"no record", ""}, {"open record", "open"}, {"ended team of another project", "closed"},
+	const (
+		remove = "amq session remove another-team"
+		end    = "amq launch close --session another-team --stop, then " + remove
+		files  = "remove .amq/launch.json, and .amqrc if its root names another-team"
+	)
+	for _, tc := range []struct {
+		name, state string
+		foreign     bool // the record names another project
+		session     bool // the session folder exists
+		want        string
+	}{
+		{"no record", "", false, false, "If you do not need it, " + files},
+		{"no record with a session", "", false, true, "end its session (" + end + "), then " + files},
+		{"open record", "open", false, true, ", or end that team first: " + end},
+		{"open record of a removed session", "open", false, false, ", or end that team first: " + remove},
+		{"open team of another project", "open", true, true, "If you do not need it, " + files},
+		{"ended team of another project", "closed", true, false, "If you do not need it, " + files},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newTeamCreateTestEnvWithMode(t, "")
+			project := f.project
+			if tc.foreign {
+				project = t.TempDir()
+			}
 			if tc.state != "" {
-				writeTeamRecordForTest(t, f.base, t.TempDir(), "another-team", tc.state)
+				writeTeamRecordForTest(t, f.base, project, "another-team", tc.state)
+			}
+			if tc.session {
+				if err := os.Mkdir(filepath.Join(f.base, "another-team"), 0o700); err != nil {
+					t.Fatal(err)
+				}
 			}
 			raw := writeTeamDeclarationForTest(t, f.project, "another-team")
 			result := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, newTeamTestOperations(t, f.base, false, &f.applyCall), func(context.Context) bool { return true })
 			if result.Indeterminate || !strings.Contains(result.Reason, "already declares team another-team") ||
-				!strings.Contains(result.Reason, "amq launch close --session another-team --stop, then amq session remove another-team") {
+				!strings.HasSuffix(result.Reason, tc.want) {
 				t.Fatalf("declaration refusal = %+v", result)
 			}
 			if after, err := os.ReadFile(filepath.Join(f.project, ".amq", "launch.json")); err != nil || !bytes.Equal(raw, after) {

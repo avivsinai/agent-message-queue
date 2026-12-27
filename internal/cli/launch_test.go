@@ -278,6 +278,27 @@ func TestLaunchCloseAcceptsSymlinkedNamedSessionRoot(t *testing.T) {
 	_ = pinned.Close()
 }
 
+// Review of agent-message-queue-lo9s: the .amqrc of a launched team selects its
+// session folder, and launch close then looked for the session below itself.
+func TestLaunchCloseFromProjectThatSelectsItsSession(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	root := filepath.Join(project, defaultCoopRoot, "collab")
+	selected, err := json.Marshal(map[string]string{"root": root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, ".amqrc"), selected, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, explicit := range []string{"", root} {
+		pinned, err := openLaunchCloseSession("collab", explicit)
+		if err != nil {
+			t.Fatalf("session of the project with --root %q: %v", explicit, err)
+		}
+		_ = pinned.Close()
+	}
+}
+
 func TestLaunchCloseFromSymlinkPreservesEnvSessionPin(t *testing.T) {
 	project, _ := launchCLIFixture(t, "collab")
 	alias := filepath.Join(t.TempDir(), "project-alias")
