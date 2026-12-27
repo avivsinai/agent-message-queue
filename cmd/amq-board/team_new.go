@@ -65,6 +65,9 @@ type teamNewExpectedTrust struct {
 	TrustActions         []teamNewTrustAction `json:"trust_actions"`
 	Seats                []teamNewSeatTrust   `json:"seats"`
 	ReplacesTeam         string               `json:"replaces_team,omitempty"`
+
+	// Coordinator is the upward relay route that the lead brief carries.
+	Coordinator board.TeamCoordinator `json:"coordinator"`
 }
 
 func teamNewTrustToken(expected teamNewExpectedTrust) (string, error) {
@@ -358,7 +361,7 @@ func teamNewTrustFacts(plan teamCreatePlan, request board.TeamCreateRequest, pre
 	detailed launchapi.PrepareDetails) (teamNewExpectedTrust, []teamNewSeatPreview, error) {
 	expected := teamNewExpectedTrust{PlanDigest: prepared.PlanDigest, Launcher: plan.Launcher,
 		TrustQuestionVersion: 1, TrustSession: plan.Request.Name, TrustProjectRoot: plan.Repository.ProjectRoot,
-		TrustActions: []teamNewTrustAction{}, Seats: []teamNewSeatTrust{}, ReplacesTeam: plan.ReplacesTeam}
+		TrustActions: []teamNewTrustAction{}, Seats: []teamNewSeatTrust{}, ReplacesTeam: plan.ReplacesTeam, Coordinator: plan.Coordinator}
 	for _, action := range prepared.RequiredActions {
 		allowed := make([]string, 0, len(action.AllowedDecisions))
 		for _, decision := range action.AllowedDecisions {
@@ -475,8 +478,9 @@ func checkTeamNewTrust(expected teamNewExpectedTrust, plan teamCreatePlan, prepa
 }
 
 func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
-	if _, err := fmt.Fprintf(writer, "Action: %s\nTeam: %s\nRepository: %s (%s)\nMission: %s\nLauncher: %s\nOutcome: %s\nPlan digest: %s\n",
-		preview.ActionID, preview.Request.Name, preview.Request.Repository, preview.ProjectRoot, preview.Request.Mission, preview.Launcher, preview.Outcome, preview.PlanDigest); err != nil {
+	if _, err := fmt.Fprintf(writer, "Action: %s\nTeam: %s\nRepository: %s (%s)\nMission: %s\nLauncher: %s\nOutcome: %s\nPlan digest: %s\n%s\n",
+		preview.ActionID, preview.Request.Name, preview.Request.Repository, preview.ProjectRoot, preview.Request.Mission, preview.Launcher, preview.Outcome, preview.PlanDigest,
+		board.CoordinatorLine(preview.Plan.Coordinator)); err != nil {
 		return err
 	}
 	if preview.Replaces != "" {

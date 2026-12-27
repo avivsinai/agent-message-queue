@@ -303,3 +303,21 @@ func TestTeamSessionOwnerRouteSelection(t *testing.T) {
 		t.Fatalf("team help = %q, error=%v", output, err)
 	}
 }
+
+// The guide link in amq team --help names a file in this repository, so a
+// moved or renamed guide breaks the build, not the reader.
+func TestTeamHelpLinksAnExistingGuide(t *testing.T) {
+	stdout, _ := captureOutput(t, func() error { return runTeam([]string{"--help"}) })
+	_, link, found := strings.Cut(stdout, "Guide: https://github.com/avivsinai/agent-message-queue/blob/main/")
+	if !found {
+		t.Fatalf("amq team --help names no guide:\n%s", stdout)
+	}
+	path, _, _ := strings.Cut(link, "\n")
+	root, err := cliTestRepoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(path))); err != nil {
+		t.Fatalf("amq team --help links %s: %v", path, err)
+	}
+}
