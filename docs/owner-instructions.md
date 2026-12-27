@@ -644,11 +644,12 @@ whose `verification.state` is not `verified_terminal`, and
 match their digest, or a capture stored under the physical path of a queue
 that the seat reaches through a symlink.
 
-`unattributed` counts the owner records in the queue that name no seat. These
-are the records with an error and no readable capture, for example a capture
-type that a newer release writes, an import with an invalid proof, or an owner
-message whose lifecycle cannot be read, and the readable captures with an
-empty source seat. They may belong to any seat, so the command gives only
+`unattributed` counts the owner records in the queue that name no valid
+agent seat. These are the records with an error and no readable capture, for
+example a capture type that a newer release writes, an import with an invalid
+proof, or an owner message whose lifecycle cannot be read, and the readable
+captures whose source seat is empty, is not a valid agent handle, or is the
+owner handle. They may belong to any seat, so the command gives only
 their number, never their ID or words, and still lists this seat's readable
 captures. The owner terminal sees them with `amq instruction list --json`.
 When any file in the owner history of the queue cannot be scanned, the

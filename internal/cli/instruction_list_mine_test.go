@@ -245,8 +245,12 @@ func TestInstructionListMineCountsARecordWithNoSeat(t *testing.T) {
 	for _, edit := range []struct{ name, from, to string }{
 		{"capture of a newer unknown type", `"type": "terminal_prompt"`, `"type": "terminal_prompt_v9"`},
 		// Review finding: PR #3008 review: a readable capture with an empty
-		// source.seat was neither listed nor counted.
+		// source.seat was neither listed nor counted. A seat that is not a
+		// valid agent handle names no seat either.
 		{"readable capture with an empty seat", `"seat": "peer"`, `"seat": ""`},
+		{"readable capture with an uppercase seat", `"seat": "peer"`, `"seat": "Lead"`},
+		{"readable capture with an invalid seat", `"seat": "peer"`, `"seat": "no such seat!"`},
+		{"readable capture with the owner seat", `"seat": "peer"`, `"seat": "` + thread.HumanHandle + `"`},
 	} {
 		t.Run(edit.name, func(t *testing.T) {
 			q := newMineQueue(t)

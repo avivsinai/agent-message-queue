@@ -1744,7 +1744,7 @@ amq instruction list --mine --json runs in a pinned agent seat. It lists only th
 seat in its own queue, with their lifecycle and alias, so the seat can promote them. It takes no
 --me, --root, --session, --ignore-session-pin, --state, --include-deviations or --strict. It prints
 {"records": [...], "unattributed": N, "permission_to_execute": "not_granted"}. Each row adds
-verification, the source check that promote applies. N counts owner records that name no seat,
+verification, the source check that promote applies. N counts owner records that name no valid seat,
 with no ID or words. The owner terminal sees them with amq instruction list --json.
 
 Options:
