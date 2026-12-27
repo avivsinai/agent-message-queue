@@ -316,6 +316,7 @@ type sourceOptions struct {
 func acquireBoard(ctx context.Context, env board.Env, cfg board.FileConfig, opt sourceOptions) board.Acquisition {
 	gh := source.GitHub{
 		Repos:                    cfg.GitHubRepos,
+		ReposRefused:             cfg.ReadFailed || slices.Contains(cfg.RejectedKeys, "forges"),
 		Humans:                   cfg.GitHubLogins,
 		Identities:               cfg.GitHubIdentities,
 		ReadyToMergeWaitsOnHuman: cfg.ReadyToMergeWaitsH,

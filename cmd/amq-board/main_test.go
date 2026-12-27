@@ -764,7 +764,7 @@ func TestCancelledProviderDoesNotWaitForItsChildren(t *testing.T) {
 type noGit struct{}
 
 func (noGit) Run(context.Context, string, []string) ([]byte, error) {
-	return nil, errors.New("not a git repository")
+	return nil, errors.New("git: fatal: not a git repository (or any of the parent directories): .git")
 }
 
 func (noGit) RunLimited(context.Context, string, []string, int) ([]byte, error) {
@@ -824,6 +824,44 @@ func TestBoardReadsUsageSettings(t *testing.T) {
 	}
 	if !partial {
 		t.Errorf("a 1 byte budget read the whole listed home: %+v", u.Accounts)
+	}
+}
+
+// A project that sets no GitHub repository is not set up. Review of bead
+// agent-message-queue-olnb found the same answer for a setting that the board
+// refuses, so the owner of that setting read that nothing failed.
+func TestBoardReportsARefusedGitHubRepositorySetting(t *testing.T) {
+	for _, test := range []struct {
+		name, project string
+		absent        bool
+	}{
+		{name: "nothing set", project: `{}`, absent: true},
+		{name: "entry is a URL", project: `{"forges":{"github":{"repos":["https://github.com/acme/app"]}}}`},
+		{name: "not a list", project: `{"forges":{"github":{"repos":"acme/app"}}}`},
+		{name: "file is not JSON", project: `{"forges":`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home, dir := t.TempDir(), t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+			t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+			for folder, body := range map[string]string{home: `{"usage":{"enabled":false}}`, dir: test.project} {
+				if err := os.Mkdir(filepath.Join(folder, ".amq"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(folder, ".amq", "board.json"), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg, _ := loadConfigFiles(dir, home)
+			env := board.Env{Dir: dir, Now: time.Now, Run: noGit{}, LabelKey: testLabelKey, LookPath: func(string) (string, error) { return "", os.ErrNotExist }}
+			for _, got := range acquireBoard(t.Context(), env, cfg, sourceOptions{}).Input.Results {
+				if got.Name == "github" && (got.Result.Status != board.StatusUnavailable || got.Result.HomeAbsent != test.absent) {
+					t.Fatalf("GitHub source = %+v, want unavailable with absent %v", got.Result, test.absent)
+				}
+			}
+		})
 	}
 }
 

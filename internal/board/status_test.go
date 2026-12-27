@@ -575,6 +575,12 @@ func TestStatusOptionalAbsentToolIsNotAnAlert(t *testing.T) {
 	if !statusForModel(m).CoverageIncomplete || statusAbsentTool(m.Sources[1]) || !statusViewPage(&pageData{}, m).(statusPage).Sources[1].Alert {
 		t.Fatalf("legacy English detail is still deciding absence: %+v", m.Sources[1])
 	}
+	// Review of bead agent-message-queue-olnb: a source that failed had no dot
+	// on Health when no other source was read in part.
+	m.Sources[1].Partial = false
+	if !healthNeedsLook(m, StatusView{}) {
+		t.Fatalf("a failed source puts no dot on Health: %+v", m.Sources[1])
+	}
 }
 
 func TestStatusCoverageUsesTextReadRules(t *testing.T) {

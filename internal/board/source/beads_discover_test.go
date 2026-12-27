@@ -56,12 +56,13 @@ func discoverEnv(run board.Runner) board.Env {
 // A project without beads is not set up: nothing failed. bd gives the same
 // answer when a home that the project names is broken, and review of bead
 // agent-message-queue-olnb found that hidden below the project's top folder
-// and in a linked worktree.
+// and in a linked worktree, and a submodule blamed for its outer project's home.
 func TestBeadsDiscoverWithoutBeadsHomeIsUnavailable(t *testing.T) {
 	t.Setenv("BEADS_DIR", "")
 	for _, test := range []struct {
 		name, dir, broken string
 		noBD, noGit       bool
+		submodule         bool // main/sub is a submodule of main
 		absent            bool
 	}{
 		{name: "no beads", dir: "main", absent: true},
@@ -73,12 +74,21 @@ func TestBeadsDiscoverWithoutBeadsHomeIsUnavailable(t *testing.T) {
 		{name: "broken home of a linked worktree", dir: "linked", broken: "main"},
 		{name: "bd state in the user's home folder", dir: "main/sub", broken: ".", noGit: true, absent: true},
 		{name: "home of an unrelated folder above", dir: "main/sub", broken: ".", absent: true},
+		{name: "broken home of the project around a submodule", dir: "main/sub", broken: "main", submodule: true, absent: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
 			t.Setenv("HOME", root)
 			t.Setenv("USERPROFILE", root)
-			for _, dir := range []string{"main/.git", "main/sub", "linked"} {
+			dirs, listed := []string{"main/sub", "linked"}, []string{filepath.Join(root, "main"), filepath.Join(root, "linked")}
+			if !test.noGit {
+				dirs = append(dirs, "main/.git", "linked/.git")
+			}
+			if test.submodule {
+				dirs = append(dirs, "main/sub/.git")
+				listed = []string{filepath.Join(root, "main/.git/modules/sub")}
+			}
+			for _, dir := range dirs {
 				if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
 					t.Fatal(err)
 				}
@@ -93,7 +103,7 @@ func TestBeadsDiscoverWithoutBeadsHomeIsUnavailable(t *testing.T) {
 				err: fmt.Errorf("exit 1"),
 			}
 			if !test.noGit {
-				run.git = []string{filepath.Join(root, "main"), filepath.Join(root, "linked")}
+				run.git = listed
 			}
 			env := discoverEnv(run)
 			env.Dir = filepath.Join(root, test.dir)

@@ -57,9 +57,10 @@ func (Beads) Discover(env board.Env) (bool, board.Result) {
 // namesBeadsHome says whether BEADS_DIR or a .beads entry names a home for the
 // project. bd gives the same no-database answer when that home is broken, such
 // as a redirect to a folder that is gone, and that is a failure. It looks where
-// bd looks: from the project folder up to the root of its worktree, or outside
-// Git up to the user's home folder, then in the main checkout. A git command
-// that fails leaves the answer open, so it is not "no home".
+// bd looks: from the project folder up to the first folder with a .git entry,
+// the root of a worktree or of a submodule, or outside Git up to the user's
+// home folder, then in the main checkout. A git command that fails leaves the
+// answer open, so it is not "no home".
 func namesBeadsHome(ctx context.Context, env board.Env) bool {
 	if os.Getenv("BEADS_DIR") != "" {
 		return true
@@ -80,13 +81,9 @@ func namesBeadsHome(ctx context.Context, env board.Env) bool {
 	}
 	home, _ := os.UserHomeDir()
 	home = resolve(home)
-	roots := map[string]bool{}
-	for _, path := range worktrees {
-		roots[resolve(path)] = true
-	}
 	dir := resolve(env.Dir)
 	dirs := []string{dir}
-	for parent := filepath.Dir(dir); !roots[dir] && dir != home && parent != dir; parent = filepath.Dir(dir) {
+	for parent := filepath.Dir(dir); !exists(dir, ".git") && dir != home && parent != dir; parent = filepath.Dir(dir) {
 		dir = parent
 		dirs = append(dirs, dir)
 	}

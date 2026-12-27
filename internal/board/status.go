@@ -326,6 +326,11 @@ func statusAbsentTool(src SourceView) bool {
 	return src.HomeAbsent && src.Status == StatusUnavailable && !src.ReadFailed
 }
 
+// statusSourceAlert says that a source the project uses failed or is degraded.
+func statusSourceAlert(src SourceView) bool {
+	return !statusAbsentTool(src) && (src.Status == StatusDegraded || src.Status == StatusUnavailable || src.ReadFailed)
+}
+
 func statusViewPage(page *pageData, m Model) any {
 	var v StatusView
 	if page != nil && page.healthStatus != nil {
@@ -407,7 +412,7 @@ func statusViewPage(page *pageData, m Model) any {
 		if src.Status == StatusOK && !src.Partial && !src.ReadFailed {
 			p.SourcesFull++
 		}
-		alert := !absentTool && (src.Status == StatusDegraded || src.Status == StatusUnavailable || src.ReadFailed)
+		alert := statusSourceAlert(src)
 		sourceWords := sourceGap(src)
 		gap := ""
 		if sourceReadIncomplete(src, m.Config, m.GeneratedAt) {

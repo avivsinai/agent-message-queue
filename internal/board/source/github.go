@@ -37,6 +37,7 @@ const maxBodyBytes = 4096
 // because each gh call that reads the token can prompt the keychain.
 type GitHub struct {
 	Repos                    []string          // configured owner/repo, added to the origin remote
+	ReposRefused             bool              // the setting was refused or not readable: empty Repos is not "none set"
 	Humans                   []string          // GitHub logins of the owner
 	Identities               map[string]string // login -> AMQ handle
 	ReadyToMergeWaitsOnHuman bool
@@ -80,16 +81,17 @@ func (g GitHub) RepoSet(ctx context.Context, env board.Env) []string {
 }
 
 // repositorySet also says whether the project names no GitHub repository at
-// all. A git command that failed, and an origin on a GitHub host that the
-// board refuses, such as one that holds credentials, are not that.
+// all. A git command that failed, a refused setting, and an origin on a GitHub
+// host that the board refuses, such as one that holds credentials, are not that.
 func (g GitHub) repositorySet(ctx context.Context, env board.Env) (_ []string, _ map[string]string, absent bool) {
 	repos := append([]string(nil), g.Repos...)
 	roots := map[string]string{}
+	noneSet := len(g.Repos) == 0 && !g.ReposRefused
 	out, err := env.Run.Run(ctx, env.Dir, []string{"git", "remote", "get-url", "origin"})
 	if err != nil {
-		absent = len(g.Repos) == 0 && ctx.Err() == nil && (exitcode.GetExitCode(err) == gitNoSuchRemote || OutsideGit(err))
+		absent = noneSet && ctx.Err() == nil && (exitcode.GetExitCode(err) == gitNoSuchRemote || OutsideGit(err))
 	} else {
-		absent = len(g.Repos) == 0 && !strings.Contains(strings.ToLower(string(out)), "github")
+		absent = noneSet && !strings.Contains(strings.ToLower(string(out)), "github")
 		if repo, ok := GitHubRemoteRepo(strings.TrimSpace(string(out))); ok {
 			repo = strings.ToLower(repo)
 			repos = append(repos, repo)
