@@ -730,6 +730,29 @@ func TestTeamLeadRelayUsesLiteralStdin(t *testing.T) {
 	}
 }
 
+// The coordinator home guide gives the owner a message that adds the relay
+// rule to a lead created without one. It must match the rule of a new brief.
+func TestCoordinatorHomeGuideQuotesTheBriefRelayRule(t *testing.T) {
+	guide, err := os.ReadFile(filepath.Join(amqBoardTestPackageDir(), "..", "..", "docs", "coordinator-home.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, block, found := strings.Cut(string(guide), "<<'RULE'\n")
+	block, _, closed := strings.Cut(block, "\nRULE\n")
+	if !found || !closed {
+		t.Fatal("the guide has no RULE message")
+	}
+	brief, err := teamLeadBrief(board.TeamCreateRequest{Mission: "Read."}, board.TeamCoordinator{Handle: "coordinator", Session: "office"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rule, _ := strings.Cut(brief, "Team operating rule:\n")
+	rule, _, _ = strings.Cut(rule, "\n\n")
+	if want := "Team operating rule:\n" + rule; block != want {
+		t.Fatalf("guide rule:\n%s\nbrief rule:\n%s", block, want)
+	}
+}
+
 func TestTeamCreateCoordinatorRouting(t *testing.T) {
 	roster := []board.RosterSession{{Session: "operations", Agents: []board.RosterAgent{
 		{RosterEntry: board.RosterEntry{Session: "operations", Handle: "dispatch", Role: "coordinator", ValidHandle: true}},

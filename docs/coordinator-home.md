@@ -26,9 +26,9 @@ Some steps run only in the owner's own terminal, outside every agent session:
 | `amq team new`, also with `--dry-run` | It needs owner proof, then Enter or `--yes --trust sha256:<TrustToken>`. |
 | `amq send --me user` | Only the owner sends as the owner handle `user`. |
 
-In an agent session, the owner-proof commands refuse with `owner-proof writes
-require an unpinned owner terminal outside an agent session`. So the
-coordinator can pass work only to teams that exist.
+In an agent session or a launched seat, such as the coordinator, the
+owner-proof commands refuse, and the refusal names an `unpinned owner
+terminal`. So the coordinator can pass work only to teams that exist.
 
 ## Layout
 

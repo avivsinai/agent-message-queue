@@ -532,24 +532,39 @@ func TestTeamNewPreviewFromHubFolderNamesThePublishedCoordinator(t *testing.T) {
 // The preview showed a coordinator, but Enter planned again from the live
 // roster, and the trust facts did not cover the route. A coordinator that
 // quit while the owner read the preview gave a team with no upward relay.
-func TestTeamNewEnterRefusesAChangedCoordinatorRoute(t *testing.T) {
-	newTeamNewCommandFixture(t, "claude", "claude")
-	hubStore := enterHubQueueForTest(t)
-	publishHubCoordinatorSeat(t, hubStore, "coordinator")
-	hooks := quietTeamNewHooks(t)
-	hooks.confirm = func(*teamNewInput, io.Writer) (bool, error) {
-		publishHubCoordinatorSeat(t, hubStore, "coord")
-		return true, nil
-	}
-	applyCalls := 0
-	hooks.submit = func(ctx context.Context, store board.Store, env board.Env, preview teamNewPreview, q board.AnswerRequest) board.AnswerResult {
-		return submitTeamNewActionWithApply(ctx, store, env, preview, q, fakeTeamNewCommittedApply(preview.Plan, &applyCalls))
-	}
-	var stdout bytes.Buffer
-	options := teamNewOptions{repo: "alpha", coders: -1, mission: teamNewDefaultMission}
-	err := runTeamNewWithHooks(options, strings.NewReader("\n"), &stdout, resolveTeamNewPreviewContext, hooks)
-	if err == nil || !strings.Contains(err.Error(), "coordinator route changed") || applyCalls != 0 {
-		t.Fatalf("err = %v, apply calls = %d, output = %q", err, applyCalls, stdout.String())
+// The same coordinator, published again, does not stop creation.
+func TestTeamNewEnterRefusesOnlyAChangedCoordinatorRoute(t *testing.T) {
+	for _, test := range []struct {
+		role, refusal string
+		applies       int
+	}{
+		{role: "coord", refusal: "coordinator route changed"},
+		{role: "coordinator", applies: 1},
+	} {
+		t.Run(test.role, func(t *testing.T) {
+			newTeamNewCommandFixture(t, "claude", "claude")
+			hubStore := enterHubQueueForTest(t)
+			publishHubCoordinatorSeat(t, hubStore, "coordinator")
+			hooks := quietTeamNewHooks(t)
+			hooks.confirm = func(*teamNewInput, io.Writer) (bool, error) {
+				publishHubCoordinatorSeat(t, hubStore, test.role)
+				return true, nil
+			}
+			applyCalls := 0
+			hooks.submit = func(ctx context.Context, store board.Store, env board.Env, preview teamNewPreview, q board.AnswerRequest) board.AnswerResult {
+				return submitTeamNewActionWithApply(ctx, store, env, preview, q, fakeTeamNewCommittedApply(preview.Plan, &applyCalls))
+			}
+			var stdout bytes.Buffer
+			options := teamNewOptions{repo: "alpha", coders: -1, mission: teamNewDefaultMission}
+			err := runTeamNewWithHooks(options, strings.NewReader("\n"), &stdout, resolveTeamNewPreviewContext, hooks)
+			failed := err != nil
+			if test.refusal != "" {
+				failed = err == nil || !strings.Contains(err.Error(), test.refusal)
+			}
+			if failed || applyCalls != test.applies {
+				t.Fatalf("err = %v, apply calls = %d, output = %q", err, applyCalls, stdout.String())
+			}
+		})
 	}
 }
 
