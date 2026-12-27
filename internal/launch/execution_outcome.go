@@ -461,17 +461,7 @@ func (s ExecutionSeat) conversation(request ReconcileRequest) (saved, keep, know
 	if errors.Is(err, os.ErrNotExist) || err == nil && record.State != CaptureReady {
 		return false, false, true
 	}
-	amq, err := resolveLaunchAMQExecutable(request.AMQPath, request.ProjectRoot)
-	if err != nil {
-		return false, false, false
-	}
-	replace := SeatReplaceRequest{
-		Context: request.Context, Root: request.Root, ProjectRoot: request.ProjectRoot, Session: request.Session, AMQPath: request.AMQPath,
-		Handle: s.Handle, Config: request.Config, Adapters: request.Adapters, ExecutionOptions: request.ExecutionOptions,
-		CallerContext: request.CallerContext, TrustAuthorityDigest: request.TrustAuthorityDigest, AllowExternalCwd: request.AllowExternalCwd,
-		DryRun: true, KeepConversation: true, keepConversationAllowDeclaredModel: true,
-	}
-	_, target, _, _, _, err := buildSeatReplaceFreshPlan(replace, request.Config, amq, record.LaunchNonce)
+	replace, target, err := s.planReplacement(request, true)
 	if err != nil {
 		return false, false, false
 	}
@@ -483,6 +473,27 @@ func (s ExecutionSeat) conversation(request ReconcileRequest) (saved, keep, know
 		return true, false, true
 	}
 	return true, validateKeepConversationPreflight(&replace, ticket, target) == nil, true
+}
+
+// planReplacement plans amq launch seat replace of the seat as that command does.
+// The plan holds each declared agent, so one that cannot start here fails it.
+func (s ExecutionSeat) planReplacement(request ReconcileRequest, keep bool) (SeatReplaceRequest, plannedAgent, error) {
+	replace := SeatReplaceRequest{
+		Context: request.Context, Root: request.Root, ProjectRoot: request.ProjectRoot, Session: request.Session, AMQPath: request.AMQPath,
+		Handle: s.Handle, Config: request.Config, Adapters: request.Adapters, ExecutionOptions: request.ExecutionOptions,
+		CallerContext: request.CallerContext, TrustAuthorityDigest: request.TrustAuthorityDigest, AllowExternalCwd: request.AllowExternalCwd,
+		DryRun: true, KeepConversation: keep, keepConversationAllowDeclaredModel: keep,
+	}
+	amq, err := resolveLaunchAMQExecutable(request.AMQPath, request.ProjectRoot)
+	if err != nil {
+		return replace, plannedAgent{}, err
+	}
+	nonce, err := generateNonce()
+	if err != nil {
+		return replace, plannedAgent{}, err
+	}
+	_, target, _, _, _, err := buildSeatReplaceFreshPlan(replace, request.Config, amq, nonce)
+	return replace, target, err
 }
 
 // recoversInPlace reports whether a launch with recover_exited_seats can start

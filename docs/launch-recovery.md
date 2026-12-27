@@ -253,7 +253,7 @@ ID, also when the provider saved no conversation under it.
   `--keep-conversation` when the seat has a saved conversation that this option
   can resume. A `tmux kill-pane` comes first when only the tmux options of the
   user keep the dead pane open. With more than one ended seat the command
-  replaces each of them.
+  replaces each of them. `cursor-agent` cannot keep its conversation this way.
 - Without a living seat the command is `amq launch close` and `amq launch`,
   which resume every seat. It has `--allow-fresh-fallback` when an ended seat
   has no saved conversation.
@@ -265,8 +265,9 @@ ID, also when the provider saved no conversation under it.
   `amq launch close` name its exact rerun, with `--keep-conversation` when the
   replacement was started with it.
 - When the program of a tmux replacement did not start, that rerun settles the
-  seat, or names `--abandon-failed` while the dead pane is still open. Both
-  leave a conversation that the replacement kept as it was, and both name the
+  seat, or names `--abandon-failed` while the dead pane is still open or when
+  the ticket records that the provider could not execute. Both leave a
+  conversation that the replacement kept as it was, and both name the
   `amq launch` that starts the seat again. That launch follows `resume_policy`:
   with `fresh` it starts a new conversation. When the settlement refuses with
   `wake_active_or_unverified`, `amq wake check` names the step for a stale lock
@@ -274,8 +275,10 @@ ID, also when the provider saved no conversation under it.
 - A window of the user in the tmux session of the layout keeps that session open
   after the last seat ended. `amq launch close` then leaves the session, and the
   `amq launch` after it refuses because a session with this name exists.
-- A layout inside a tmux session of the user cannot replace a seat. Next to a
-  living seat the text says to end the other agents first.
+- A layout inside a tmux session of the user cannot replace a seat. A seat
+  replacement also refuses while a declared agent cannot start, for example
+  because it is not installed. Next to a living seat the text then says to end
+  the other agents first.
 
 When the end cannot be proved, for example because another tmux server answers
 or a pane moved to another session, the launch refuses with `inspect_unknown`

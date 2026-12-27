@@ -151,7 +151,8 @@ func (b *TmuxBackend) endedPrograms(ctx context.Context, binding BindingRecord, 
 // only the tmux options of the user keep open. Without a living seat it closes
 // the layout and launches again. inPlace says that a launch can recover each
 // ended seat in its own pane; it is named only when a replacement would lose a
-// saved conversation.
+// saved conversation. Next to a living seat, a seat that no replacement can start
+// needs the end of the other agents first.
 func restartEndedSeats(request ReconcileRequest, binding BindingRecord, ended []ExecutionSeat, inPlace bool) SeatRestart {
 	project := "cd " + shellQuote(request.ProjectRoot) + " && "
 	launch := commandLine("", nil, []string{"amq", "launch", "--session", request.Session, "--launcher", LauncherTMux})
@@ -165,9 +166,9 @@ func restartEndedSeats(request ReconcileRequest, binding BindingRecord, ended []
 		living = living || !slices.Contains(handles, handle)
 	}
 	_, _, placed := parseTmuxSessionResource(binding)
-	advice := "correct the cause"
+	advice, endOthers := "correct the cause", ""
 	var steps []string
-	replaceable, lost, fallback := true, false, false
+	lost, fallback := false, false
 	for _, seat := range ended {
 		retained := request.Config.RecoverExitedSeats
 		if ticket, err := LoadExecutionTicket(request.Root, seat.Handle); err == nil {
@@ -176,11 +177,18 @@ func restartEndedSeats(request ReconcileRequest, binding BindingRecord, ended []
 		pane, ok := parseTmuxPaneResource(seat.Resource)
 		// Only a pane that AMQ retained can be filled again in a layout that is
 		// placed inside a session of the user.
-		replaceable = replaceable && (placed == nil || seat.ended.paneOpen && retained)
+		if placed != nil && (!seat.ended.paneOpen || !retained) {
+			endOthers = "this layout is inside a tmux session of yours"
+		}
 		if ok && seat.ended.paneOpen && !retained {
 			steps = append(steps, "tmux -S "+tmuxRemedyArg(strings.TrimPrefix(binding.InstanceIdentity, "tmux-socket:"))+" kill-pane -t "+pane)
 		}
 		saved, keep, known := seat.conversation(request)
+		if living && !keep && endOthers == "" {
+			if _, _, err := seat.planReplacement(request, false); err != nil {
+				endOthers = "amq launch seat replace cannot plan each declared agent"
+			}
+		}
 		steps = append(steps, seatReplaceCommand(request.Session, seat.Handle, keep))
 		lost = lost || !keep && (saved || !known)
 		fallback = fallback || !saved
@@ -201,14 +209,14 @@ func restartEndedSeats(request ReconcileRequest, binding BindingRecord, ended []
 	if living && lost && inPlace {
 		return SeatRestart{Advice: "correct the cause; " + strings.Join(handles, ", ") + " starts with the saved conversation; then", Command: project + launch, Handles: handles}
 	}
-	if living && replaceable {
+	if living && endOthers == "" {
 		return SeatRestart{Advice: advice + "; then", Command: strings.Join(steps, " && "), Handles: handles}
 	}
 	if fallback {
 		closeFirst += " --allow-fresh-fallback"
 	}
 	if living {
-		advice = "correct the cause and end the other agents of the session, because this layout is inside a tmux session of yours"
+		advice = "correct the cause and end the other agents of the session, because " + endOthers
 	}
 	return SeatRestart{Advice: advice + "; then", Command: closeFirst, Handles: handles}
 }

@@ -314,6 +314,9 @@ func TestKeepConversationPreflightChecksInitialInputForCodexAndGrok(t *testing.T
 		{name: "fresh codex daemon changed initial_input", provider: CodexProvider, daemon: true, oldInput: inputA, newInput: inputB, wantErr: "prompt/initial_input changed"},
 		{name: "fresh grok unchanged initial_input", provider: GrokProvider, oldInput: inputA, newInput: inputA},
 		{name: "fresh grok added initial_input", provider: GrokProvider, oldInput: nil, newInput: inputA, wantErr: "prompt/initial_input changed"},
+		// Review finding of agent-message-queue-ty7i: the replacement resumed Cursor
+		// and then waited for a confirmation that Cursor never gives.
+		{name: "cursor cannot confirm a resumed start", provider: CursorProvider, wantErr: "a resumed cursor-agent seat cannot confirm its start"},
 	}
 
 	for _, tc := range cases {
@@ -361,6 +364,13 @@ func TestKeepConversationPreflightChecksInitialInputForCodexAndGrok(t *testing.T
 						next, err = adapter.PlanResume(ResumeRequest{PlanRequest: newReq, Conversation: ConversationIdentity{Provider: CodexProvider, ID: convID}})
 					}
 				}
+			case CursorProvider:
+				adapter := NewCursorAdapter(provider)
+				providerVersion = cursorCaptureVersion
+				prev, err = adapter.PlanFresh(oldReq)
+				if err == nil {
+					next, err = adapter.PlanResume(ResumeRequest{PlanRequest: newReq, Conversation: ConversationIdentity{Provider: CursorProvider, ID: convID}})
+				}
 			case GrokProvider:
 				adapter := NewGrokAdapter(provider)
 				providerVersion = grokBuildVersion
@@ -393,7 +403,7 @@ func TestKeepConversationPreflightChecksInitialInputForCodexAndGrok(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.daemon {
+			if prev.PreSpawnAcquire {
 				ticket.ConversationID = recordConvID
 				ticket.EvidenceRefs = []string{evidenceRef}
 			}

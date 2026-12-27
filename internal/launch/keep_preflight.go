@@ -65,6 +65,9 @@ func validateKeepConversationPreflight(req *SeatReplaceRequest, ticket Execution
 	if current.Adapter != ticket.Provider {
 		return fmt.Errorf("keep_conversation_requires_model_only: adapter is not a model-only field")
 	}
+	if !resumeConfirmsStart(ticket.Provider, target.plan) {
+		return fmt.Errorf("a resumed %s seat cannot confirm its start; run amq launch seat replace without --keep-conversation to start a fresh conversation", ticket.Provider)
+	}
 	if target.plan.Cwd != ticket.Cwd {
 		return fmt.Errorf("keep_conversation_requires_model_only: cwd changed")
 	}
@@ -110,6 +113,13 @@ func validateKeepConversationPreflight(req *SeatReplaceRequest, ticket Execution
 		return fmt.Errorf("resume plan must contain a dynamic saved identity carrier")
 	}
 	return nil
+}
+
+// resumeConfirmsStart reports whether a seat that resumes plan can prove its
+// start to a replacement. A capture seat that acquires no identity before its
+// start is never acknowledged, except agy; embedded Codex proves its process.
+func resumeConfirmsStart(provider string, plan AgentPlan) bool {
+	return plan.AdapterMode != AdapterModeCapture || plan.PreSpawnAcquire || provider == AgyProvider || provider == CodexProvider
 }
 
 func keepConversationEnvironmentMatches(ticket ExecutionTicket, plan AgentPlan) bool {

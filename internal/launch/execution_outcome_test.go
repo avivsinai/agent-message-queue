@@ -390,6 +390,7 @@ func TestLaunchDoesNotAttachToEndedProgram(t *testing.T) {
 		name    string
 		ended   []string
 		stale   bool
+		missing bool
 		fresh   bool
 		recover bool
 		want    func(project string) string
@@ -421,6 +422,11 @@ func TestLaunchDoesNotAttachToEndedProgram(t *testing.T) {
 		{name: "no saved conversation with recovery on", ended: []string{"%2"}, stale: true, recover: true, want: func(string) string {
 			return "correct the cause; codex has no saved conversation and starts a new one; then run amq launch seat replace --session collab --handle codex"
 		}},
+		// Review finding: the replacement plans each declared agent, so it always
+		// refused beside one that is not installed.
+		{name: "beside an agent that is not installed", ended: []string{"%2"}, missing: true, want: func(project string) string {
+			return "correct the cause and end the other agents of the session, because amq launch seat replace cannot plan each declared agent; then run " + closeAndLaunch(project) + " --allow-fresh-fallback"
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			backend := endedProgramBackend{&reconcileBackend{name: LauncherTMux, inspect: InspectPresent}, map[string]programEnd{}}
@@ -430,6 +436,10 @@ func TestLaunchDoesNotAttachToEndedProgram(t *testing.T) {
 			req := reconcileFixture(t, backend)
 			req.Config.Agents = append(req.Config.Agents, ProjectAgentConfig{Handle: "codex", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: ResumeEnabled})
 			req.OnLive = map[string]string{"claude": OnLiveKeep, "codex": OnLiveKeep}
+			if test.missing {
+				req.Config.Agents = append(req.Config.Agents, ProjectAgentConfig{Handle: "grok", Adapter: GrokProvider, Command: []string{GrokProvider}, ResumePolicy: ResumeEnabled})
+				req.Adapters[GrokProvider] = reconcileAdapter{name: GrokProvider, mode: AdapterModeMint, reason: "executable_not_found"}
+			}
 			req.Config.RecoverExitedSeats = test.recover
 			if test.fresh {
 				req.Config.Agents[1].ResumePolicy = ResumeFresh
@@ -483,7 +493,7 @@ func TestLaunchDoesNotAttachToEndedProgram(t *testing.T) {
 			if want := test.want(req.ProjectRoot); result.Remedy != want {
 				t.Errorf("remedy = %q, want %q", result.Remedy, want)
 			}
-			for i, agent := range result.Agents {
+			for i, agent := range result.Agents[:2] {
 				code, decision := 0, SeatKept
 				if slices.Contains(test.ended, fmt.Sprintf("%%%d", i+1)) {
 					code, decision = 6, SeatRefused
