@@ -5,15 +5,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
@@ -498,6 +502,73 @@ func TestTeamNewDocumentedClaudeDefaults(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "alpha-2") {
 		t.Fatalf("documented defaults output = %q", output.String())
+	}
+}
+
+// The owner runs amq team new from a hub folder, outside every repository,
+// and selects the repository with --repo. Before Enter, the preview names the
+// published coordinator that the lead brief relays to. A seat whose role is
+// not exactly "coordinator" is no coordinator, and the preview says so.
+func TestTeamNewPreviewFromHubFolderNamesThePublishedCoordinator(t *testing.T) {
+	newTeamNewCommandFixture(t, "claude", "claude")
+	for _, test := range []struct{ role, want string }{
+		{"coordinator", "\nCoordinator: coordinator in session office; qualifying direct owner messages are relayed upward.\n"},
+		{"coord", "\nNo coordinator is published; the lead brief has no upward relay command.\n"},
+	} {
+		t.Run(test.role, func(t *testing.T) {
+			hub, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			host, err := boardHostIDReadOnly(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			publishHubCoordinatorSeat(t, newTeamTestQueue(t, filepath.Join(hub, ".agent-mail"), host), test.role)
+			t.Chdir(hub)
+			var output bytes.Buffer
+			options := teamNewOptions{dryRun: true, repo: "alpha", coders: -1, mission: teamNewDefaultMission}
+			if err := runTeamNewWithHooks(options, strings.NewReader(""), &output, resolveTeamNewPreviewContext, quietTeamNewHooks(t)); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(output.String(), test.want) {
+				t.Fatalf("preview = %q; want %q", output.String(), test.want)
+			}
+		})
+	}
+}
+
+// publishHubCoordinatorSeat publishes the launched seat "coordinator" of the
+// hub session "office" with role, through the AMQ source reader and the board
+// store, as amq-board sync does.
+func publishHubCoordinatorSeat(t *testing.T, store board.Store, role string) {
+	t.Helper()
+	now := time.Now()
+	identity := agentidentity.New("coordinator", "claude", "", now)
+	identity.Launch = &agentidentity.LaunchFacts{Role: role}
+	env := boardContext{Root: store.BaseRoot, RootID: store.BaseRootID, BaseRoot: store.BaseRoot, BaseRootID: store.BaseRootID, Project: "hub", Me: "user"}
+	session := mustTeamProofJSON(t, filepath.Join(store.BaseRoot, "office"))
+	result := source.BuildAMQ(source.AMQCapture{
+		Env:         mustTeamProofJSON(t, env),
+		SessionList: fmt.Appendf(nil, `{"sessions":[{"name":"office","path":%s,"kind":"canonical","agents":["coordinator","user"]}]}`, session),
+		Who:         fmt.Appendf(nil, `[{"name":"office","agents":[{"handle":"coordinator","active":true,"presence_source":"notifier_live","identity":%s}]}]`, mustTeamProofJSON(t, identity)),
+		Doctor:      map[string][]byte{"office": []byte(`{"ops":{"agents":[{"handle":"coordinator","unread_count":0,"presence_status":"active","presence_source":"notifier_live"}]}}`)},
+		ThreadOpen:  []byte(`{"schema":"amq/thread-open/v1","items":[]}`),
+		ObservedAt:  now,
+	})
+	read := slices.ContainsFunc(result.Roster, func(entry board.RosterEntry) bool {
+		return entry.Session == "office" && entry.Handle == "coordinator" && entry.Role == role
+	})
+	if result.Status != board.StatusOK || !read {
+		t.Fatalf("hub seat did not read: %+v", result)
+	}
+	initial, err := store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := []board.NamedResult{{Name: "amq", Result: result}, {Name: "amq-history", Result: board.Result{Status: board.StatusOK, ObservedAt: now}}}
+	if _, err := store.CommitState(t.Context(), board.Acquisition{ProjectID: initial.ProjectID, Input: board.Input{Now: now, Results: results}}); err != nil {
+		t.Fatal(err)
 	}
 }
 

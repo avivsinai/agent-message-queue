@@ -341,29 +341,10 @@ func newTeamCreateTestEnvWithProbe(t *testing.T, mode string, probe bool) teamCr
 	if err := os.MkdirAll(project, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := fsq.EnsureRootDirs(base); err != nil {
-		t.Fatal(err)
-	}
-	if err := config.WriteConfig(filepath.Join(base, "meta", "config.json"), config.Config{Version: 1, CreatedUTC: "2026-01-01T00:00:00Z", Agents: []string{"user"}}, false); err != nil {
-		t.Fatal(err)
-	}
-	identity, err := fsq.StableTreeIdentity(base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := board.NewStore(base, identity, "host-test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Init(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	store.BaseRootID = identity
+	store := newTeamTestQueue(t, base, "host-test")
 	t.Setenv("AMQ_TEST_TEAM_CONTROL", "1")
-	t.Setenv("AMQ_TEST_TEAM_BASE", base)
 	t.Setenv("AMQ_TEST_TEAM_PROJECT", project)
 	t.Setenv("AMQ_TEST_TEAM_EVIDENCE", evidence)
-	t.Setenv("AMQ_TEST_TEAM_BASE_ID", store.BaseRootID)
 	sendFailure := ""
 	if mode == "send-failure" {
 		sendFailure = "1"
@@ -419,6 +400,33 @@ func newTeamCreateTestEnvWithProbe(t *testing.T, mode string, probe bool) teamCr
 		}
 	}
 	return teamCreateTestEnv{store: store, env: env, state: state, request: request, answer: answer, plan: plan, base: base, project: project, evidence: evidence}
+}
+
+// newTeamTestQueue makes a queue root at base with its board store for host,
+// and selects that queue for the fake amq.
+func newTeamTestQueue(t *testing.T, base, host string) board.Store {
+	t.Helper()
+	if err := fsq.EnsureRootDirs(base); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteConfig(filepath.Join(base, "meta", "config.json"), config.Config{Version: 1, CreatedUTC: "2026-01-01T00:00:00Z", Agents: []string{"user"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(base, identity, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	store.BaseRootID = identity
+	t.Setenv("AMQ_TEST_TEAM_BASE", base)
+	t.Setenv("AMQ_TEST_TEAM_BASE_ID", identity)
+	return store
 }
 
 // fakeAMQProbeDeadline bounds the fixture's fake AMQ probe. t.Context() has

@@ -1687,7 +1687,7 @@ func teamLeadBrief(request board.TeamCreateRequest, coordinator board.TeamCoordi
 	if len(consultantHandles) != 0 {
 		brief += "Consultants: " + strings.Join(consultantHandles, ", ") + ". Send them design questions over AMQ. Do not assign implementation work or file edits. Treat their answers as advice, not approvals.\n\n"
 	}
-	if coordinator.Handle != "" && coordinator.Session != "" {
+	if coordinator.Routed() {
 		target := "--session " + coordinator.Session
 		brief += "Team operating rule:\n"
 		brief += "When the owner writes directly to you with an instruction, decision, approval, or standing order, relay his exact words upward to your coordinator.\n"
