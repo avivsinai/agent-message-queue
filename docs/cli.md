@@ -345,6 +345,9 @@ Subcommands:
 $ amq team --help
 amq team - Record existing and managed teams
 
+Teams in several repositories can share one coordinator: run amq team new --repo NAME from one hub folder.
+Guide: https://github.com/avivsinai/agent-message-queue/blob/main/docs/coordinator-home.md
+
 Subcommands:
   new       Preview and create a team with per-seat harnesses
   defaults  Save or reset owner team defaults
@@ -1614,6 +1617,7 @@ lead-only, or --coders 0 would remove every coder.
 facts. Repeat --consultant to replace saved consultant rows in flag order;
 --consultant none clears them. --mission - requires --yes --trust.
 Windows is unsupported: https://github.com/avivsinai/agent-message-queue/issues/891.
+For one coordinator over many repositories, see the guide in amq team --help.
 Resume fills the default mission; a custom mission must be given again.
 ```
 

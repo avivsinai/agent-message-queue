@@ -360,6 +360,8 @@ or one provider alias mapped to different models stay separate choices. A
 root joins the first compatible choice in file order. When a folder has
 several separate choices, `amq team new` requires `--repo <name>`; a saved
 action resumes its original repository.
+[Coordinator home](../../docs/coordinator-home.md) sets up one coordinator
+for teams in many repositories.
 
 It is available from `amq team new` when user-owned
 `~/.amq/board.json` configures `team.roots`. A project-file `team.roots` is
@@ -500,7 +502,9 @@ Only a direct owner instruction, decision, approval, or standing order is
 relayed, with the owner's exact words. Questions, status checks, and chat are
 not forwarded. When unsure, forward. Keep passive delivery unless the owner
 requires immediate action. With no published coordinator, the brief contains
-no relay command. More than one published coordinator
+no relay command. Before Enter, the `amq team new` preview prints this route
+as its `Coordinator:` line, or says that no coordinator is published. More
+than one published coordinator
 refuses Start before action reservation. A coordinator without a named session
 also refuses instead of emitting an unproven route. The brief includes all seven
 points of the engineering quality bar and the complete optional
