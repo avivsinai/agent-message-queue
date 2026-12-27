@@ -57,8 +57,8 @@ func (Beads) Discover(env board.Env) (bool, board.Result) {
 // namesBeadsHome says whether BEADS_DIR or a .beads entry names a home for the
 // project. bd gives the same no-database answer when that home is broken, such
 // as a redirect to a folder that is gone, and that is a failure. It looks where
-// bd looks: from the project folder up to the root of its worktree, or through
-// every parent folder outside Git, then in the main checkout. A git command
+// bd looks: from the project folder up to the root of its worktree, or outside
+// Git up to the user's home folder, then in the main checkout. A git command
 // that fails leaves the answer open, so it is not "no home".
 func namesBeadsHome(ctx context.Context, env board.Env) bool {
 	if os.Getenv("BEADS_DIR") != "" {
@@ -74,6 +74,10 @@ func namesBeadsHome(ctx context.Context, env board.Env) bool {
 		}
 		return path
 	}
+	exists := func(path ...string) bool {
+		_, err := os.Lstat(filepath.Join(path...))
+		return !errors.Is(err, fs.ErrNotExist)
+	}
 	home, _ := os.UserHomeDir()
 	home = resolve(home)
 	roots := map[string]bool{}
@@ -82,9 +86,7 @@ func namesBeadsHome(ctx context.Context, env board.Env) bool {
 	}
 	dir := resolve(env.Dir)
 	dirs := []string{dir}
-	// bd keeps its own state in ~/.beads, so the user's home folder above a
-	// project names no home for it.
-	for parent := filepath.Dir(dir); !roots[dir] && parent != dir && parent != home; parent = filepath.Dir(dir) {
+	for parent := filepath.Dir(dir); !roots[dir] && dir != home && parent != dir; parent = filepath.Dir(dir) {
 		dir = parent
 		dirs = append(dirs, dir)
 	}
@@ -92,13 +94,16 @@ func namesBeadsHome(ctx context.Context, env board.Env) bool {
 		main := resolve(worktrees[0])
 		dirs = append(dirs, main)
 		// A bare repository has no .git entry. Its home can lie beside it.
-		if _, err := os.Lstat(filepath.Join(main, ".git")); errors.Is(err, fs.ErrNotExist) {
+		if !exists(main, ".git") {
 			dirs = append(dirs, filepath.Dir(main))
 		}
 	}
 	return slices.ContainsFunc(dirs, func(dir string) bool {
-		_, err := os.Lstat(filepath.Join(dir, ".beads"))
-		return !errors.Is(err, fs.ErrNotExist)
+		if dir == home {
+			// bd also keeps its own state in ~/.beads, which is no home.
+			return exists(dir, ".beads", "metadata.json") || exists(dir, ".beads", "redirect")
+		}
+		return exists(dir, ".beads")
 	})
 }
 

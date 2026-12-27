@@ -71,10 +71,13 @@ func TestBeadsDiscoverWithoutBeadsHomeIsUnavailable(t *testing.T) {
 		{name: "broken home above a subfolder", dir: "main/sub", broken: "main"},
 		{name: "broken home above a subfolder outside git", dir: "main/sub", broken: "main", noGit: true},
 		{name: "broken home of a linked worktree", dir: "linked", broken: "main"},
+		{name: "bd state in the user's home folder", dir: "main/sub", broken: ".", noGit: true, absent: true},
 		{name: "home of an unrelated folder above", dir: "main/sub", broken: ".", absent: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
+			t.Setenv("HOME", root)
+			t.Setenv("USERPROFILE", root)
 			for _, dir := range []string{"main/.git", "main/sub", "linked"} {
 				if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
 					t.Fatal(err)
