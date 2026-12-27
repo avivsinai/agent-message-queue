@@ -143,12 +143,20 @@ func runInstructionList(args []string) error {
 	includeDeviationsFlag := fs.Bool("include-deviations", false, "With --state open, retain deviated records for the owner board")
 	sessionFlag := fs.String("session", "", "Owner session under the resolved base root")
 	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
+	mineFlag := fs.Bool("mine", false, "From a pinned agent seat: list only the owner words captured in this seat")
 	usage := usageWithFlags(fs, "amq instruction list [--state open] [--include-deviations] --json [options]",
 		"List owner records and their lifecycle. --state open selects promoted or imported open records.",
 		"--include-deviations retains deviated records for the owner board.",
 		"Per-record errors use error_code and do not hide other records. No inbox message is claimed or moved.",
 		"Display aliases come from the base-root index; canonical records remain visible without it.",
-		"The open filter reuses only settled device, inode and ctime identities; recent or replaced files are always read.")
+		"The open filter reuses only settled device, inode and ctime identities; recent or replaced files are always read.",
+		"",
+		"amq instruction list --mine --json runs in a pinned agent seat. It lists only the captures of this",
+		"seat in its own queue, with their lifecycle and alias, so the seat can promote them. It takes no",
+		"--me, --root, --session, --ignore-session-pin, --state, --include-deviations or --strict. It prints",
+		"{\"records\": [...], \"unattributed\": N, \"permission_to_execute\": \"not_granted\"}. Each row adds",
+		"verification, the source check that promote applies. N counts owner records that name no valid seat,",
+		"with no ID or words. The owner terminal sees them with amq instruction list --json.")
 	handled, err := parseFlagsAllowPositionals(fs, args, usage)
 	if err != nil || handled {
 		return err
@@ -158,6 +166,9 @@ func runInstructionList(args []string) error {
 	}
 	if !common.JSON {
 		return UsageError("instruction list requires --json")
+	}
+	if *mineFlag {
+		return listMyCaptures(fs, common)
 	}
 	if *stateFlag != "" && *stateFlag != instruction.StateOpen {
 		return UsageError("instruction list --state supports only open")
@@ -296,4 +307,57 @@ func runInstructionShow(args []string) error {
 		return ActionRequiredError("owner verification is %s, not verified_terminal", result.Verification.State)
 	}
 	return nil
+}
+
+// listMyCaptures lists the captures whose source seat is this pinned seat, in
+// its own queue, and leaves out the captures of other seats. A record that
+// names no valid agent seat, one with an error and no readable capture or a
+// capture whose source seat is not a valid agent handle, is counted and never
+// shown: it may belong to any seat, and an unknown future capture type must
+// not block this seat's list.
+func listMyCaptures(fs *flag.FlagSet, common *commonFlags) error {
+	for _, name := range []string{"me", "root", "session", "ignore-session-pin", "state", "include-deviations", "strict"} {
+		if flagWasVisited(fs, name) {
+			return UsageError("instruction list --mine takes no --%s: it reads only this pinned seat's queue", name)
+		}
+	}
+	seat, err := pinnedSeat("instruction list --mine", "agent seat")
+	if err != nil {
+		return err
+	}
+	root, err := openConfigAuthority(seat.Root, seat.RootID)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	projections, err := instruction.ProjectAll(root)
+	if err != nil {
+		return ActionRequiredError("instruction list --mine: the owner history of this queue cannot be read; the owner terminal sees the cause with amq instruction list --json")
+	}
+	// Each row carries the source check that promote applies, so a capture
+	// that promote refuses says why.
+	type row struct {
+		instruction.Projection
+		Verification instruction.Verification `json:"verification"`
+	}
+	display := loadInstructionDisplay(seat.Root, common)
+	mine, unattributed := []row{}, 0
+	for _, projection := range projections {
+		switch capture := projection.Record.Capture; {
+		case capture == nil:
+			if projection.ErrorCode != "" {
+				unattributed++
+			}
+		case capture.Source.Seat == seat.Me:
+			display.apply(&projection.Record)
+			mine = append(mine, row{projection, projection.Record.Verify()})
+		case fsq.ValidateHandle(capture.Source.Seat) != nil || capture.Source.Seat == thread.HumanHandle:
+			unattributed++
+		}
+	}
+	return writeJSON(os.Stdout, struct {
+		Records      []row  `json:"records"`
+		Unattributed int    `json:"unattributed"`
+		Permission   string `json:"permission_to_execute"`
+	}{mine, unattributed, "not_granted"})
 }

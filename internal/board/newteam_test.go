@@ -161,6 +161,12 @@ func TestNewTeamCLIFacesKeepChoicesWithoutPaths(t *testing.T) {
 			t.Errorf("newteam %s shows a repository path: %s", name, face)
 		}
 	}
+	model.Roster = []RosterSession{{Session: "office", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "office", Handle: "coordinator", Role: "coordinator", ValidHandle: true}}}}}
+	text.Reset()
+	spec.text(&text, model)
+	if want := "Coordinator: coordinator in session office; qualifying direct owner messages are relayed upward.\n"; !strings.Contains(text.String(), want) {
+		t.Errorf("newteam text with a published coordinator lacks %q:\n%s", want, text.String())
+	}
 	text.Reset()
 	spec.text(&text, Model{Config: DefaultConfig()})
 	if !strings.Contains(text.String(), "No repositories are configured. Add one: amq-board team roots add") {

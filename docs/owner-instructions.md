@@ -618,6 +618,44 @@ An ordinary owner answer has `missing_provenance` for native terminal
 verification. Reading it leaves mail and receipts in place and returns
 `permission_to_execute: "not_granted"`.
 
+## List the words captured at your seat
+
+Run `amq instruction list --mine --json` from a pinned agent seat. The command
+uses only its pinned queue, base, and handle. It refuses `--me`, `--root`,
+`--session`, `--ignore-session-pin`, `--state`, `--include-deviations`, and
+`--strict`. A pinned owner terminal,
+an unpinned shell, and a pin that does not match its queue are refused. The output is one object:
+
+```json
+{"records": [...], "unattributed": 0, "permission_to_execute": "not_granted"}
+```
+
+`records` holds each capture in that queue whose source seat is this seat,
+with its lifecycle and display alias, in the same row shape as
+`amq instruction list --json`. Use the listed `message_id` to promote the
+capture. Captures of other seats are not listed. A capture that was staged
+while a cleanup ran is listed only after the next capture, lifecycle change,
+or cleanup takes it in.
+
+Each row also has `verification`, the source check that `promote` applies, in
+the shape that `amq instruction answer` returns. `promote` refuses a capture
+whose `verification.state` is not `verified_terminal`, and
+`verification.reason` says why. Examples are a capture whose words no longer
+match their digest, or a capture stored under the physical path of a queue
+that the seat reaches through a symlink.
+
+`unattributed` counts the owner records in the queue that name no valid
+agent seat. These are the records with an error and no readable capture, for
+example a capture type that a newer release writes, an import with an invalid
+proof, or an owner message whose lifecycle cannot be read, and the readable
+captures whose source seat is empty, is not a valid agent handle, or is the
+owner handle. They may belong to any seat, so the command gives only
+their number, never their ID or words, and still lists this seat's readable
+captures. The owner terminal sees them with `amq instruction list --json`.
+When any file in the owner history of the queue cannot be scanned, the
+command lists nothing and exits with code 6. Reading leaves mail and receipts
+in place.
+
 ## Promote and resolve
 
 Mutations require an explicit actor through `--me` or `AM_ME`. Owner changes use
@@ -814,6 +852,10 @@ and a typed `error_code` (`not_found`, `not_record`, `unauthorized`,
 whole-history scan failure returns the function error. `ProjectAll` uses
 original instruction IDs, not lifecycle action IDs. Ordinary owner messages with these reserved context keys can only be
 written through the instruction command.
+
+`context.owner_relay` is reserved for owner relays. `amq send`, `amq reply`,
+`amq-bridge put` and `amq-bridge enqueue` refuse it in any letter case. No
+command writes or checks a relay yet.
 
 ## Shared evidence commits
 

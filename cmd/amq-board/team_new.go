@@ -65,6 +65,9 @@ type teamNewExpectedTrust struct {
 	TrustActions         []teamNewTrustAction `json:"trust_actions"`
 	Seats                []teamNewSeatTrust   `json:"seats"`
 	ReplacesTeam         string               `json:"replaces_team,omitempty"`
+
+	// Coordinator is the upward relay route that the lead brief carries.
+	Coordinator board.TeamCoordinator `json:"coordinator"`
 }
 
 func teamNewTrustToken(expected teamNewExpectedTrust) (string, error) {
@@ -128,6 +131,56 @@ func teamNewRootsAddHint(path string) string {
 	return fmt.Sprintf("amq-board team roots add %s --name my-repo --harness claude --launcher tmux --model opus=claude-opus-5-5 --default-coder opus (replace %s)", path, replace)
 }
 
+// teamNewSetup holds the missing setup steps that one team new run found, in
+// the order of its checks, so the owner can fix them all before the next run,
+// and the error that stopped the run after them, if any.
+type teamNewSetup struct {
+	steps []error
+	stop  error
+}
+
+func (s teamNewSetup) Error() string {
+	if len(s.steps) == 1 && s.stop == nil {
+		return s.steps[0].Error()
+	}
+	header := fmt.Sprintf("team new needs %d setup steps; fix each one, then run it again:", len(s.steps))
+	if len(s.steps) == 1 {
+		header = "team new needs 1 setup step; fix it, then run it again:"
+	}
+	lines := []string{header}
+	for i, step := range s.steps {
+		lines = append(lines, fmt.Sprintf("  %d. %v", i+1, step))
+	}
+	if s.stop != nil {
+		lines = append(lines, "Then the run stopped: "+s.stop.Error())
+	}
+	return strings.Join(lines, "\n")
+}
+
+// Unwrap gives the error that stopped the run, else the first step, for the
+// exit code. A stop keeps its own code: it is not a setup step, and the
+// steps alone would hide it. Steps keep the code of the first one, where a
+// run used to stop.
+func (s teamNewSetup) Unwrap() error {
+	if s.stop != nil {
+		return s.stop
+	}
+	return s.steps[0]
+}
+
+// with returns err as the error that stopped the run after the steps found
+// so far; with no steps it is err alone.
+func (s teamNewSetup) with(err error) error {
+	if len(s.steps) == 0 {
+		return err
+	}
+	s.stop = err
+	return s
+}
+
+// teamNewRepository returns the configured repository of the folder. When the
+// Git worktree is not configured, it returns a setup step and a stand-in
+// repository with the worktree path and name, so later checks still run.
 func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (board.TeamRepository, error) {
 	merged := board.MergeNewTeamRepositories(roots)
 	if selected != "" {
@@ -165,25 +218,42 @@ func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (boar
 		}
 		return board.TeamRepository{}, exitcode.UsageError("multiple repositories match this folder (%s); select one with --repo <name>", strings.Join(names, ", "))
 	}
-	return board.TeamRepository{}, exitcode.UsageError("Git worktree %s is not configured for team new; add it with %s", top, teamNewRootsAddHint(top))
+	// The stand-in has the harness that the printed roots add command sets.
+	return board.TeamRepository{Name: filepath.Base(top), ProjectRoot: top, Harness: launch.ClaudeProvider},
+		teamNewSetup{steps: []error{exitcode.UsageError("Git worktree %s is not configured for team new; add it with %s", top, teamNewRootsAddHint(top))}}
 }
 
 func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults bool, repository board.TeamRepository) (board.TeamCreateRequest, error) {
 	if options.coders < -1 {
 		return board.TeamCreateRequest{}, exitcode.UsageError("--coders cannot be negative")
 	}
-	if !haveDefaults && options.lead == "" {
-		return board.TeamCreateRequest{}, exitcode.UsageError("no team defaults are saved; pass --lead or run amq team defaults first")
-	}
+	// A missing lead or coder model is a setup step: the checks go on, and
+	// the request returns every such step together, and with them any later
+	// error, which stops the run.
+	var missing []error
+	seats := []board.TeamCreateSeat{{Type: "lead"}}
 	lead := options.lead
-	if lead == "" {
+	if lead == "" && haveDefaults {
 		lead = defaults.Seats[0].Harness + ":" + defaults.Seats[0].Model
 	}
-	leadHarness, leadModel, err := parseTeamHarnessModel(lead, launch.ClaudeProvider)
-	if err != nil {
-		return board.TeamCreateRequest{}, exitcode.UsageError("invalid --lead: %v", err)
+	if lead == "" {
+		switch {
+		case options.yes:
+			missing = append(missing, exitcode.UsageError("--yes without saved defaults requires --lead or amq-board team defaults"))
+		case options.dryRun || options.plan:
+			missing = append(missing, exitcode.UsageError("no team defaults are saved; pass --lead or run amq team defaults first"))
+		default:
+			// An interactive run asks for the defaults once nothing else is
+			// missing.
+			missing = append(missing, exitcode.UsageError("no team defaults are saved; fix the other steps and team new asks for them, or pass --lead"))
+		}
+	} else {
+		leadHarness, leadModel, err := parseTeamHarnessModel(lead, launch.ClaudeProvider)
+		if err != nil {
+			return board.TeamCreateRequest{}, exitcode.UsageError("invalid --lead: %v", err)
+		}
+		seats[0].Harness, seats[0].Model = leadHarness, leadModel
 	}
-	seats := []board.TeamCreateSeat{{Type: "lead", Harness: leadHarness, Model: leadModel}}
 	var coderSeats, consultantSeats []board.TeamCreateSeat
 	if haveDefaults {
 		for _, seat := range defaults.Seats[1:] {
@@ -193,7 +263,7 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 			case "consultant":
 				consultantSeats = append(consultantSeats, seat)
 			default:
-				return board.TeamCreateRequest{}, exitcode.UsageError("invalid saved follower type %q", seat.Type)
+				return board.TeamCreateRequest{}, teamNewSetup{steps: missing}.with(exitcode.UsageError("invalid saved follower type %q", seat.Type))
 			}
 		}
 	}
@@ -202,12 +272,12 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 			consultantSeats = nil
 		} else {
 			if slices.Contains(options.consultants, "none") {
-				return board.TeamCreateRequest{}, exitcode.UsageError("invalid --consultant: none cannot be combined with another consultant")
+				return board.TeamCreateRequest{}, teamNewSetup{steps: missing}.with(exitcode.UsageError("invalid --consultant: none cannot be combined with another consultant"))
 			}
 			var err error
 			consultantSeats, err = parseTeamConsultants(options.consultants)
 			if err != nil {
-				return board.TeamCreateRequest{}, exitcode.UsageError("invalid --consultant: %v", err)
+				return board.TeamCreateRequest{}, teamNewSetup{steps: missing}.with(exitcode.UsageError("invalid --consultant: %v", err))
 			}
 		}
 	}
@@ -217,7 +287,7 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 			template = coderSeats[0]
 			for _, seat := range coderSeats[1:] {
 				if seat != template && (options.harness == "" || options.coderModel == "") {
-					return board.TeamCreateRequest{}, exitcode.UsageError("mixed coder defaults; pass --harness and --coder-model, or save new defaults with amq team defaults")
+					return board.TeamCreateRequest{}, teamNewSetup{steps: missing}.with(exitcode.UsageError("mixed coder defaults; pass --harness and --coder-model, or save new defaults with amq team defaults"))
 				}
 			}
 		}
@@ -226,7 +296,8 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 			coderSeats[i] = template
 		}
 	}
-	if len(coderSeats) == 0 && (options.harness != "" || options.coderModel != "") {
+	// With no lead, the defaults questions supply the coders.
+	if len(missing) == 0 && len(coderSeats) == 0 && (options.harness != "" || options.coderModel != "") {
 		return board.TeamCreateRequest{}, exitcode.UsageError("--harness and --coder-model require at least one coder seat; pass --coders greater than 0")
 	}
 	for i := range coderSeats {
@@ -237,8 +308,12 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 			coderSeats[i].Model = options.coderModel
 		}
 		if coderSeats[i].Harness == "" || coderSeats[i].Model == "" {
-			return board.TeamCreateRequest{}, exitcode.UsageError("coder harness and full model are required; pass --harness and --coder-model or save defaults")
+			missing = append(missing, exitcode.UsageError("coder harness and full model are required; pass --harness and --coder-model or save defaults"))
+			break
 		}
+	}
+	if len(missing) != 0 {
+		return board.TeamCreateRequest{}, teamNewSetup{steps: missing}
 	}
 	seats = append(seats, consultantSeats...)
 	seats = append(seats, coderSeats...)
@@ -263,6 +338,7 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 	}
 	name := options.name
 	if name == "" {
+		var err error
 		name, err = board.NormalizeTeamName(repository.Name)
 		if err != nil {
 			return board.TeamCreateRequest{}, exitcode.UsageError("%v; pass --name", err)
@@ -358,7 +434,7 @@ func teamNewTrustFacts(plan teamCreatePlan, request board.TeamCreateRequest, pre
 	detailed launchapi.PrepareDetails) (teamNewExpectedTrust, []teamNewSeatPreview, error) {
 	expected := teamNewExpectedTrust{PlanDigest: prepared.PlanDigest, Launcher: plan.Launcher,
 		TrustQuestionVersion: 1, TrustSession: plan.Request.Name, TrustProjectRoot: plan.Repository.ProjectRoot,
-		TrustActions: []teamNewTrustAction{}, Seats: []teamNewSeatTrust{}, ReplacesTeam: plan.ReplacesTeam}
+		TrustActions: []teamNewTrustAction{}, Seats: []teamNewSeatTrust{}, ReplacesTeam: plan.ReplacesTeam, Coordinator: plan.Coordinator}
 	for _, action := range prepared.RequiredActions {
 		allowed := make([]string, 0, len(action.AllowedDecisions))
 		for _, decision := range action.AllowedDecisions {
@@ -475,8 +551,9 @@ func checkTeamNewTrust(expected teamNewExpectedTrust, plan teamCreatePlan, prepa
 }
 
 func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
-	if _, err := fmt.Fprintf(writer, "Action: %s\nTeam: %s\nRepository: %s (%s)\nMission: %s\nLauncher: %s\nOutcome: %s\nPlan digest: %s\n",
-		preview.ActionID, preview.Request.Name, preview.Request.Repository, preview.ProjectRoot, preview.Request.Mission, preview.Launcher, preview.Outcome, preview.PlanDigest); err != nil {
+	if _, err := fmt.Fprintf(writer, "Action: %s\nTeam: %s\nRepository: %s (%s)\nMission: %s\nLauncher: %s\nOutcome: %s\nPlan digest: %s\n%s\n",
+		preview.ActionID, preview.Request.Name, preview.Request.Repository, preview.ProjectRoot, preview.Request.Mission, preview.Launcher, preview.Outcome, preview.PlanDigest,
+		board.CoordinatorLine(preview.Plan.Coordinator)); err != nil {
 		return err
 	}
 	if preview.Replaces != "" {

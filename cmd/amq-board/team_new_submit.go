@@ -58,6 +58,21 @@ func defaultTeamNewHooks() teamNewHooks {
 		protect: protectTeamNewSignals, now: time.Now, saveDefaults: writeTeamDefaults}
 }
 
+// teamNewResolve checks the amq sibling, then finds the queue root and reads
+// the board through it.
+func teamNewResolve(cwd string, resolve func(context.Context, string, string) (board.Store, board.Env, board.Snapshot, error)) (board.Store, board.Env, board.Snapshot, error) {
+	amqExecutable, err := teamNewSiblingExecutable("amq")
+	if err != nil {
+		return board.Store{}, board.Env{}, board.Snapshot{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := validateTeamNewSiblingVersion(ctx, amqExecutable); err != nil {
+		return board.Store{}, board.Env{}, board.Snapshot{}, err
+	}
+	return resolve(ctx, cwd, amqExecutable)
+}
+
 func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writer,
 	resolve func(context.Context, string, string) (board.Store, board.Env, board.Snapshot, error), hooks teamNewHooks) error {
 	if options.dryRun && options.yes || options.plan && options.yes {
@@ -101,10 +116,14 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	if cfg.ReadFailed {
 		return exitcode.ActionRequiredError("board configuration could not be read: %s", strings.Join(warnings, "; "))
 	}
+	// Missing setup steps do not stop the run: it lists every step that the
+	// checks before the preview find. Any other error stops after them.
+	var setup teamNewSetup
+	var stop error
 	var repository board.TeamRepository
 	if options.actionID == "" {
 		repository, err = teamNewRepository(cwd, options.repo, cfg.Board.TeamRoots)
-		if err != nil {
+		if err != nil && !errors.As(err, &setup) {
 			return err
 		}
 	}
@@ -112,10 +131,13 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	if options.mission == "-" {
 		mission, err := io.ReadAll(io.LimitReader(input.reader, 1<<20))
 		if err != nil {
-			return err
+			return setup.with(err)
 		}
 		options.mission = string(mission)
 	}
+	// The queue root and the board need only cwd. They are checked before the
+	// defaults questions, so a refusal never throws away the answers.
+	store, env, state, resolveErr := teamNewResolve(cwd, resolve)
 	var request board.TeamCreateRequest
 	var defaults teamDefaults
 	var defaultsPath string
@@ -123,41 +145,50 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	if options.actionID == "" {
 		defaultsPath, err = teamDefaultsPath()
 		if err != nil {
-			return err
+			return setup.with(err)
 		}
 		var haveDefaults bool
 		defaults, haveDefaults, err = readTeamDefaults(defaultsPath)
 		if err != nil {
-			return err
+			return setup.with(err)
 		}
-		if options.yes && !haveDefaults && options.lead == "" {
-			return exitcode.UsageError("--yes without saved defaults requires --lead or amq-board team defaults")
-		}
-		if !haveDefaults && options.lead == "" && !options.dryRun && !options.plan {
+		// The questions run only when no step was found: else the run would
+		// refuse after them.
+		if !haveDefaults && options.lead == "" && !options.yes && !options.dryRun && !options.plan && len(setup.steps) == 0 && resolveErr == nil {
 			defaults, err = hooks.questions(input, stdout, cfg.Board.TeamRoots, repository)
 			if err != nil {
 				return err
 			}
 			haveDefaults, saveDefaults = true, true
+			// The answers can take a while: read the board again for the preview.
+			store, env, state, resolveErr = teamNewResolve(cwd, resolve)
 		}
 		request, err = teamNewRequest(options, defaults, haveDefaults, repository)
-		if err != nil {
+		var missing teamNewSetup
+		if errors.As(err, &missing) {
+			setup.steps, stop = append(setup.steps, missing.steps...), missing.stop
+		} else if err != nil && len(setup.steps) == 0 {
+			// Only the repository step comes before this one. Other request
+			// errors can come from its stand-in; they show once it is fixed.
 			return err
 		}
 	}
-	amqExecutable, err := teamNewSiblingExecutable("amq")
-	if err != nil {
-		return err
+	// A missing board is a setup step after the request steps, in the order
+	// in which a run used to stop. A request error or another root or board
+	// error stops the run after the steps.
+	if errors.Is(resolveErr, board.ErrBoardDirectoryMissing) {
+		setup.steps = append(setup.steps, resolveErr)
+	} else if stop == nil {
+		stop = resolveErr
+	}
+	if stop != nil {
+		return setup.with(stop)
+	}
+	if len(setup.steps) != 0 {
+		return setup
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	if err := validateTeamNewSiblingVersion(ctx, amqExecutable); err != nil {
-		return err
-	}
-	store, env, state, err := resolve(ctx, cwd, amqExecutable)
-	if err != nil {
-		return err
-	}
 	var preview teamNewPreview
 	if options.actionID == "" {
 		actionID, err := newBoardActionID(env.Now())

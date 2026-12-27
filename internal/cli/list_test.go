@@ -22,8 +22,13 @@ func TestRunListPagination(t *testing.T) {
 		t.Fatalf("EnsureAgentDirs: %v", err)
 	}
 
-	// Create 5 messages with distinct timestamps
+	// Create 5 messages with distinct timestamps and bodies. A bridged message
+	// keeps its ID in the header and has another stored name.
 	for i := 0; i < 5; i++ {
+		name := "msg-" + string(rune('a'+i)) + ".md"
+		if i == 2 {
+			name = "xfer-host-1.md"
+		}
 		msg := format.Message{
 			Header: format.Header{
 				Schema:  1,
@@ -34,13 +39,13 @@ func TestRunListPagination(t *testing.T) {
 				Subject: "Test " + string(rune('A'+i)),
 				Created: "2025-12-24T10:00:0" + string(rune('0'+i)) + "Z",
 			},
-			Body: "body",
+			Body: "body " + string(rune('A'+i)),
 		}
 		data, err := msg.Marshal()
 		if err != nil {
 			t.Fatalf("marshal msg %d: %v", i, err)
 		}
-		if _, err := deliverToInboxForTest(t, root, "alice", "msg-"+string(rune('a'+i))+".md", data); err != nil {
+		if _, err := deliverToInboxForTest(t, root, "alice", name, data); err != nil {
 			t.Fatalf("deliver msg %d: %v", i, err)
 		}
 	}
@@ -94,11 +99,35 @@ func TestRunListPagination(t *testing.T) {
 			t.Errorf("expected 0 items, got %d", len(items))
 		}
 	})
+
+	t.Run("include body shows the page and claims nothing", func(t *testing.T) {
+		for range 2 {
+			items := runListJSON(t, root, "alice", 2, 2, "--include-body")
+			if len(items) != 2 || items[0].ID != "msg-c" || items[1].ID != "msg-d" {
+				t.Fatalf("page = %+v, want msg-c and msg-d", items)
+			}
+			for i, want := range []string{"body C\n", "body D\n"} {
+				if items[i].Body == nil || *items[i].Body != want {
+					t.Errorf("%s body = %v, want %q", items[i].ID, items[i].Body, want)
+				}
+			}
+		}
+		items := runListJSON(t, root, "alice", 0, 0)
+		if len(items) != 5 {
+			t.Errorf("%d messages stay new, want 5", len(items))
+		}
+		for _, item := range items {
+			if item.Body != nil {
+				t.Errorf("%s has a body without --include-body", item.ID)
+			}
+		}
+	})
 }
 
-func runListJSON(t *testing.T, root, agent string, limit, offset int) []listItem {
+func runListJSON(t *testing.T, root, agent string, limit, offset int, extra ...string) []listItem {
 	t.Helper()
 	args := []string{"--root", root, "--me", agent, "--json", "--new"}
+	args = append(args, extra...)
 	if limit > 0 {
 		args = append(args, "--limit", strconv.Itoa(limit))
 	}
