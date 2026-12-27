@@ -1408,14 +1408,16 @@ argument and agy reasoning effort may differ. Codex also permits its normal
 `-c model_reasoning_effort=...` argument. Config, permission, wrapper,
 executable, cwd, environment, prompt, initial input, and all other arguments
 must remain identical. `--keep-conversation` is incompatible with
-`--abandon-failed`. Any missing, pending, invalid, or provider-mismatched saved
-identity, unclassifiable old argv, or non-model change requires action and does
-not write trust, wake state, terminal state, tickets, journals, or
-conversations. Legacy execution tickets written before `declared_inputs` was
-recorded remain readable for ordinary operations, but `--keep-conversation`
-refuses them when the provider supports both `initial_input` and `resume_input`
-(or for resumed Grok tickets) because equality of the unrecorded prompt cannot
-be established. Without this opt-in flag, replacement retains the fresh mint,
+`--abandon-failed`, which also settles a failed replacement that was started
+with `--keep-conversation` and leaves its saved conversation unchanged. Any
+missing, pending, invalid, or provider-mismatched saved identity,
+unclassifiable old argv, or non-model change requires action and does not
+write trust, wake state, terminal state, tickets, journals, or conversations.
+Legacy execution tickets written before `declared_inputs` was recorded remain
+readable for ordinary operations, but `--keep-conversation` refuses them when
+the provider supports both `initial_input` and `resume_input` (or for resumed
+Grok tickets) because equality of the unrecorded prompt cannot be established.
+Without this opt-in flag, replacement retains the fresh mint,
 `CapturePending`, and evidence-promotion behavior.
 
 ## CLI

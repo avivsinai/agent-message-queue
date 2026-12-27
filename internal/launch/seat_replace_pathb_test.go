@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -468,31 +469,53 @@ func TestReplaceSeatPathBVanishedTmuxPaneAndRotatesRevision(t *testing.T) {
 
 // Review finding: a replacement whose program ended right after its start was
 // reported as replaced, and one that ended earlier was refused without a cause.
+//
+// Review finding: the command sends no Context, and the report of the end gave
+// that nil Context to the version probe of the provider, which panicked.
 func TestReplaceSeatReportsProgramThatEndsAtOnce(t *testing.T) {
 	f := newPathBSeatFixture(t, false)
-	result := ReplaceSeat(f.req)
-	if result.Reason != "replaced" {
-		t.Fatalf("replacement = %+v", result)
-	}
+	f.req.Adapters[ClaudeProvider] = contextProbeClaude{seatReplaceClaudeAdapter{NewClaudeAdapter(ClaudeProvider)}}
+	f.req.Context = nil
 	inspect := inspectProcess
-	inspectProcess = func(pid int) processInfo {
-		if pid == f.siblingPID {
-			return processInfo{PID: pid}
-		}
-		return inspect(pid)
-	}
 	t.Cleanup(func() { inspectProcess = inspect })
-	f.mu.Lock()
-	delete(f.panes, "%31")
-	f.mu.Unlock()
-	for _, reason := range []string{"replaced", "seat_replace_exited_after_ack"} {
-		result.Reason = reason
-		got := reportReplacementEnd(f.req, result)
+	check := f.req.CheckSeatRuntime
+	f.req.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
+		id, err := check(ticket, state)
+		if state == SeatReplacement && err == nil {
+			f.ackWG.Wait()
+			inspectProcess = func(pid int) processInfo {
+				if pid == f.siblingPID {
+					return processInfo{PID: pid}
+				}
+				return inspect(pid)
+			}
+			f.mu.Lock()
+			delete(f.panes, "%31")
+			f.mu.Unlock()
+		}
+		return id, err
+	}
+	result := ReplaceSeat(f.req)
+	for _, reason := range []string{result.Reason, "replaced", "seat_replace_exited_after_ack"} {
+		got := result
+		if reason != result.Reason {
+			f.req.Context = context.Background()
+			got.Reason = reason
+			got = reportReplacementEnd(f.req, got)
+		}
 		if got.ExitCode != 6 || got.Reason != "seat_replace_exited_after_ack" || got.Remedy == nil ||
 			!strings.Contains(*got.Remedy, "pane %31 is gone") || !strings.HasSuffix(*got.Remedy, "run amq launch seat replace --session collab --handle coder --keep-conversation") {
 			t.Errorf("result after %s = %+v remedy=%s", reason, got, seatRemedy(got))
 		}
 	}
+}
+
+// contextProbeClaude uses the Context as the version probe of a provider does.
+type contextProbeClaude struct{ seatReplaceClaudeAdapter }
+
+func (a contextProbeClaude) Capabilities(ctx context.Context) AdapterCapabilities {
+	exec.CommandContext(ctx, ClaudeProvider, "--version")
+	return a.seatReplaceClaudeAdapter.Capabilities(ctx)
 }
 
 // Finding agent-message-queue-ty7i: next to a living seat, no command started an
@@ -985,13 +1008,26 @@ func TestReplaceSeatPathBCrashRecoveryMatrix(t *testing.T) {
 	})
 
 	t.Run("vanished_pending_replacement_settles_absent_and_failed_replacement_can_be_abandoned", func(t *testing.T) {
-		for _, abandoned := range []bool{false, true} {
-			name := "default-settle-absent"
-			if abandoned {
-				name = "abandon-failed"
-			}
-			t.Run(name, func(t *testing.T) {
-				f := newPathBSeatFixture(t, abandoned)
+		// Review finding: a replacement that keeps the conversation was never
+		// settled or abandoned, and a pane that only the tmux configuration of
+		// the user retains was never closed.
+		for _, tc := range []struct {
+			name                     string
+			recover, abandoned, keep bool
+		}{
+			{name: "default-settle-absent"},
+			{name: "abandon-failed", recover: true, abandoned: true},
+			{name: "keep-settle-absent", keep: true},
+			{name: "keep-abandon-failed-in-pane-retained-by-user", abandoned: true, keep: true},
+		} {
+			abandoned := tc.abandoned
+			t.Run(tc.name, func(t *testing.T) {
+				f := newPathBSeatFixture(t, tc.recover)
+				if tc.keep {
+					f.req.Adapters[ClaudeProvider] = keepConversationTestMintTicket(t, f.req.Root, "coder")
+					f.req.ConfirmTrust = func(Plan, string) (bool, error) { return true, nil }
+					f.req.KeepConversation = true
+				}
 				priorConv, err := LoadConversation(f.req.Root, "coder")
 				if err != nil {
 					t.Fatal(err)
@@ -1061,6 +1097,8 @@ func TestReplaceSeatPathBCrashRecoveryMatrix(t *testing.T) {
 				dry.AbandonFailed = abandoned
 				wantDry := "would_settle_absent"
 				if abandoned {
+					// The command line refuses --keep-conversation here.
+					dry.KeepConversation = false
 					wantDry = "would_abandon_failed"
 				}
 				if res := ReplaceSeat(dry); res.ExitCode != 0 || res.Outcome != wantDry {
@@ -1068,14 +1106,15 @@ func TestReplaceSeatPathBCrashRecoveryMatrix(t *testing.T) {
 				}
 
 				applyReq := f.req
-				applyReq.AbandonFailed = abandoned
+				applyReq.AbandonFailed, applyReq.KeepConversation = abandoned, dry.KeepConversation
 				res := ReplaceSeat(applyReq)
+				const restart = "to start coder again, run amq launch --session collab --launcher tmux --on-live keep"
 				if abandoned {
-					if res.ExitCode != 0 || res.Outcome != "abandoned_failed" {
-						t.Fatalf("--abandon-failed = %+v, want abandoned_failed", res)
+					if res.ExitCode != 0 || res.Outcome != "abandoned_failed" || res.Warning != restart {
+						t.Fatalf("--abandon-failed = %+v remedy=%s, want abandoned_failed", res, seatRemedy(res))
 					}
-				} else if res.ExitCode != 6 || res.Reason != "seat_replace_settled_absent" {
-					t.Fatalf("default settle = %+v, want seat_replace_settled_absent", res)
+				} else if res.ExitCode != 6 || res.Reason != "seat_replace_settled_absent" || !strings.HasSuffix(seatRemedy(res), "; "+restart) {
+					t.Fatalf("default settle = %+v remedy=%s, want seat_replace_settled_absent", res, seatRemedy(res))
 				}
 				if _, present, err := loadOptionalJournal(f.req.Root); err != nil || present {
 					t.Fatalf("journal still present after Path B settle: present=%t err=%v", present, err)

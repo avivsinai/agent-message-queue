@@ -248,6 +248,15 @@ func (r SeatReplaceRequest) command() string {
 	return seatReplaceCommand(r.Session, r.Handle, r.KeepConversation)
 }
 
+// matchesStoredIntent compares the request with the --keep-conversation of the
+// stored replacement. Abandonment has no intent of its own and takes the stored one.
+func (r *SeatReplaceRequest) matchesStoredIntent(keep bool) bool {
+	if r.AbandonFailed {
+		r.KeepConversation = keep
+	}
+	return r.KeepConversation == keep
+}
+
 // command names the rerun that settles this stored operation.
 func (op SeatOpIntent) command(session string) string {
 	if op.Operation == SeatOpReplace {
@@ -429,6 +438,9 @@ func (r SeatReplaceRequest) admission() *zapgate.Handle {
 //
 // A replacement whose program ends at once is reported with its cause.
 func ReplaceSeat(req SeatReplaceRequest) SeatReplaceResult {
+	if req.Context == nil {
+		req.Context = context.Background()
+	}
 	return reportReplacementEnd(req, replaceSeatOrRollBack(req))
 }
 
@@ -500,9 +512,6 @@ func replaceSeatOrRollBack(req SeatReplaceRequest) SeatReplaceResult {
 }
 
 func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
-	if req.Context == nil {
-		req.Context = context.Background()
-	}
 	r = newSeatReplaceResult(req)
 	if req.Model != "" && req.ModelEdit == nil && req.Root != nil {
 		edit, updated, err := PlanModelDeclaration(req.DeclarationPath, req.Handle, req.Model, req.Config, true)
@@ -560,8 +569,8 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		return r
 	}
 	if hasJournal {
-		if journal.SeatOp != nil && journal.SeatOp.Operation == SeatOpReplace && journal.SeatOp.Handle == req.Handle && journal.SeatOp.KeepConversation != req.KeepConversation {
-			r.refuse("keep_conversation_intent_mismatch", "the stored replacement intent and --keep-conversation must match")
+		if journal.SeatOp != nil && journal.SeatOp.Operation == SeatOpReplace && journal.SeatOp.Handle == req.Handle && !req.matchesStoredIntent(journal.SeatOp.KeepConversation) {
+			r.refuse("keep_conversation_intent_mismatch", "the stored replacement intent and --keep-conversation must match; run "+seatReplaceCommand(req.Session, req.Handle, !req.KeepConversation))
 			return r
 		}
 		if journal.SeatOp == nil || journal.SeatOp.Operation != SeatOpReplace || journal.SeatOp.Handle != req.Handle {
@@ -694,8 +703,8 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		return r
 	}
 	if hasPriorTicket && priorTicket.RecoveryAttempt != nil && priorTicket.RecoveryAttempt.FreshReplace {
-		if priorTicket.RecoveryAttempt.KeepConversation != req.KeepConversation {
-			r.refuse("keep_conversation_intent_mismatch", "the stored replacement intent and --keep-conversation must match")
+		if !req.matchesStoredIntent(priorTicket.RecoveryAttempt.KeepConversation) {
+			r.refuse("keep_conversation_intent_mismatch", "the stored replacement intent and --keep-conversation must match; run "+seatReplaceCommand(req.Session, req.Handle, !req.KeepConversation))
 			return r
 		}
 		return convergeExistingFreshAttempt(req, tmuxBackend, binding, paneID, priorTicket, r)
@@ -1346,7 +1355,7 @@ func convergeExistingFreshAttempt(req SeatReplaceRequest, tmuxBackend *TmuxBacke
 	// Case 1: Crash after WriteBinding published expectedPublished and before clearing RecoveryAttempt.
 	if isPublished {
 		if req.AbandonFailed {
-			r.refuse("seat_replace_progressed_evidence", "replacement binding is already published; rerun without --abandon-failed to finalize")
+			r.refuse("seat_replace_progressed_evidence", "replacement binding is already published; run "+req.command()+" to finalize")
 			return r
 		}
 		if view.generation != ticket.LaunchNonce || !executionProviderReadyForState(ticket, view.dead) {
@@ -1380,7 +1389,7 @@ func convergeExistingFreshAttempt(req SeatReplaceRequest, tmuxBackend *TmuxBacke
 	// Case 2: Crash before respawnRetained executed (pane still dead at PreviousGeneration & ExitedAt).
 	if view.dead && view.generation == attempt.PreviousGeneration && view.deadTime == attempt.ExitedAt {
 		if req.AbandonFailed {
-			r.refuse("no_failed_replace_to_abandon", "prior attempt never executed; run amq launch seat replace without --abandon-failed to roll back cleanly")
+			r.refuse("no_failed_replace_to_abandon", "prior attempt never executed; run "+req.command()+" to roll back cleanly")
 			return r
 		}
 		if req.DryRun {
@@ -1443,7 +1452,7 @@ func convergeExistingFreshAttempt(req SeatReplaceRequest, tmuxBackend *TmuxBacke
 	if view.dead && view.generation == ticket.LaunchNonce {
 		if executionProviderExitedProven(ticket) && ticket.LaunchNonce == r.SeatGeneration {
 			if req.AbandonFailed {
-				r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its conversation; rerun without --abandon-failed to finalize")
+				r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its conversation; run "+req.command()+" to finalize")
 				return r
 			}
 			if req.DryRun {
@@ -1502,6 +1511,16 @@ func seatTicketAbandonable(ticket ExecutionTicket, seatNonce string) bool {
 	return stagedSeatTicketPending(ticket, seatNonce) || FailedSeatTicketAbandonable(ticket, seatNonce)
 }
 
+// replacementUnprogressed reports that conv holds nothing of the replacement
+// seatNonce. A replacement that keeps the conversation stages no record, so conv
+// is then still the prior one.
+func replacementUnprogressed(conv ConversationRecord, seatNonce string, keep bool, prior *ConversationRecord) bool {
+	if keep {
+		return prior != nil && reflect.DeepEqual(conv, *prior)
+	}
+	return conv.State == CapturePending && conv.LaunchNonce == seatNonce
+}
+
 func executeAbandonFailed(req SeatReplaceRequest, tmuxBackend *TmuxBackend, baseline BindingRecord, paneID string, liveDeadView *tmuxSeatView, ticket ExecutionTicket, disposition string, r SeatReplaceResult) SeatReplaceResult {
 	attempt := ticket.RecoveryAttempt
 	// Joint unprogressed admissibility check: NEVER discard progressed provider evidence.
@@ -1518,7 +1537,7 @@ func executeAbandonFailed(req SeatReplaceRequest, tmuxBackend *TmuxBackend, base
 		r.refuse("conversation_unreadable", convErr.Error())
 		return r
 	}
-	if !hasConv || conv.State != CapturePending || conv.LaunchNonce != ticket.LaunchNonce {
+	if !hasConv || !replacementUnprogressed(conv, ticket.LaunchNonce, attempt.KeepConversation, attempt.PriorConversation) {
 		reason := "seat_replace_unfinished"
 		if req.AbandonFailed {
 			reason = "seat_replace_progressed_evidence"
@@ -1880,7 +1899,7 @@ func resumeSettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJournal, r
 	var stopPlan StopSeatPlan
 	var stopTargets []LayoutCloseTarget
 	paneStillPresent := false
-	if view, vErr := tmuxBackend.seatView(req.Context, paneID); vErr == nil {
+	if view, vErr := tmuxBackend.paneInspection(req.Context, paneID); vErr == nil {
 		paneStillPresent = true
 		if !view.dead || view.pane != paneID || view.layout != op.Baseline.LaunchNonce ||
 			view.handle != op.Handle || view.generation != op.SeatNonce ||
@@ -2008,7 +2027,7 @@ func applySettlingAbsentSteps(req SeatReplaceRequest, tmuxBackend *TmuxBackend, 
 	paneID, _ := parseTmuxPaneResource(targetRes)
 
 	// Step 2: Close ONLY the positively verified vacant dead target pane if still present.
-	if view, vErr := tmuxBackend.seatView(req.Context, paneID); vErr == nil {
+	if view, vErr := tmuxBackend.paneInspection(req.Context, paneID); vErr == nil {
 		if !view.dead || view.pane != paneID || view.layout != op.Baseline.LaunchNonce ||
 			view.handle != op.Handle || view.generation != op.SeatNonce ||
 			strconv.Itoa(view.serverPID) != parseTmuxEpoch(op.Baseline) {
@@ -2118,10 +2137,21 @@ func applySettlingAbsentSteps(req SeatReplaceRequest, tmuxBackend *TmuxBackend, 
 		r.ExitCode = 0
 		r.ActionRequired = false
 		r.Remedy = nil
+		r.Warning = settledSeatRestart(req.Session, op)
 		return r
 	}
-	r.refuse("seat_replace_settled_absent", fmt.Sprintf("target pane %s vanished before progress; prior conversation restored and binding settled", paneID))
+	r.refuse("seat_replace_settled_absent", fmt.Sprintf("target pane %s vanished before progress; prior conversation restored and binding settled; %s", paneID, settledSeatRestart(req.Session, op)))
 	return r
+}
+
+// settledSeatRestart names the launch that opens a settled tmux seat again. The
+// settlement took the seat out of the binding, so a replacement refuses it.
+func settledSeatRestart(session string, op *SeatOpIntent) string {
+	command := []string{"amq", "launch", "--session", session, "--launcher", LauncherTMux}
+	if !op.Settlement.BindingAbsent {
+		command = append(command, "--on-live", OnLiveKeep)
+	}
+	return "to start " + op.Handle + " again, run " + commandLine("", nil, command)
 }
 
 // recordSettlingAbsentAbandonConsent upgrades an ordinary settling_absent

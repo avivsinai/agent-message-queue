@@ -1080,7 +1080,7 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 	// Row 1: Crash after WriteBinding published CandidateBinding and before ClearJournal.
 	if isPublished {
 		if req.AbandonFailed {
-			r.refuse("seat_replace_progressed_evidence", "replacement binding is already published; rerun without --abandon-failed to finalize")
+			r.refuse("seat_replace_progressed_evidence", "replacement binding is already published; run "+req.command()+" to finalize")
 			return r
 		}
 		newTermID, err := parseGhosttyTerminalResource(op.NewResource)
@@ -1152,7 +1152,7 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 	preDispatchInPane := op.Phase == SeatOpPhaseMutated && op.NewResource == op.OldResource && !op.Dispatched
 	if op.Phase == SeatOpPhaseIntent || preDispatchInPane {
 		if req.AbandonFailed && op.Phase == SeatOpPhaseIntent {
-			r.refuse("no_failed_replace_to_abandon", "intent journal has no confirmed replacement terminal; rerun without --abandon-failed to inspect or roll back")
+			r.refuse("no_failed_replace_to_abandon", "intent journal has no confirmed replacement terminal; run "+req.command()+" to inspect or roll back")
 			return r
 		}
 		oldLive, oldErr := ghosttyBackend.countLiveTerminals(req.Context, []string{oldTermID})
@@ -1197,7 +1197,7 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 			return enterGhosttySettlingAbsentFromMutated(req, ghosttyBackend, journal, disposition, stopPlan, stopTargets, r)
 		}
 		if req.AbandonFailed {
-			r.refuse("no_failed_replace_to_abandon", "in-pane seat replace never dispatched keys; rerun without --abandon-failed to roll back cleanly")
+			r.refuse("no_failed_replace_to_abandon", "in-pane seat replace never dispatched keys; run "+req.command()+" to roll back cleanly")
 			return r
 		}
 		zeroEffect := !op.Dispatched && ((hasWin && sameStringSet(liveTerms, boundTerms)) ||
@@ -1366,7 +1366,7 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 	}
 	if executionProviderReadyForState(curTicket, exitedAfterAck) {
 		if req.AbandonFailed {
-			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its new conversation; rerun without --abandon-failed to finalize")
+			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its new conversation; run "+req.command()+" to finalize")
 			return r
 		}
 		if req.DryRun {

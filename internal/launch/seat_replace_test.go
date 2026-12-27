@@ -424,15 +424,19 @@ func (f *seatReplaceFixture) runTmux(_ context.Context, args ...string) (string,
 				return "", errors.New("can't find pane: " + pane)
 			}
 			format := args[len(args)-1]
+			dead := "0"
+			if v.dead {
+				dead = "1"
+			}
+			fields := []string{
+				v.session, v.window, v.pane, v.handle, v.layout, v.generation,
+				strconv.Itoa(v.serverPID), strconv.Itoa(v.panePID), dead, v.deadTime,
+			}
 			if strings.Contains(format, "remain-on-exit") {
-				dead := "0"
-				if v.dead {
-					dead = "1"
-				}
-				return strings.Join([]string{
-					v.session, v.window, v.pane, v.handle, v.layout, v.generation,
-					strconv.Itoa(v.serverPID), strconv.Itoa(v.panePID), dead, v.deadTime, "on", v.epoch, "1",
-				}, tmuxFieldSeparator) + "\n", nil
+				return strings.Join(append(fields, "on", v.epoch, "1"), tmuxFieldSeparator) + "\n", nil
+			}
+			if strings.Contains(format, tmuxSeatGenerationOption) {
+				return strings.Join(append(fields, v.epoch), tmuxFieldSeparator) + "\n", nil
 			}
 			return strings.Join([]string{v.pane, v.handle, v.layout, strconv.Itoa(v.serverPID)}, tmuxFieldSeparator) + "\n", nil
 		case "list-panes":

@@ -894,7 +894,7 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 	// Row 1: Crash after WriteBinding published CandidateBinding and before ClearJournal.
 	if isPublished {
 		if req.AbandonFailed {
-			r.refuse("seat_replace_progressed_evidence", "replacement binding is already published; rerun without --abandon-failed to finalize")
+			r.refuse("seat_replace_progressed_evidence", "replacement binding is already published; run "+req.command()+" to finalize")
 			return r
 		}
 		newPaneID, ok := parseTmuxPaneResource(op.NewResource)
@@ -991,7 +991,7 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 				return r
 			}
 			if req.AbandonFailed {
-				r.refuse("no_failed_replace_to_abandon", "prior attempt created no replacement window; run amq launch seat replace without --abandon-failed to roll back cleanly")
+				r.refuse("no_failed_replace_to_abandon", "prior attempt created no replacement window; run "+req.command()+" to roll back cleanly")
 				return r
 			}
 			if err := verifyPathBIntentRollbackAdmissible(req.Root, op); err != nil {
@@ -1098,7 +1098,7 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 	}
 	if hasTicket && ticket.LaunchNonce == op.SeatNonce && executionProviderExitedProven(ticket) {
 		if req.AbandonFailed {
-			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its conversation; rerun without --abandon-failed to finalize")
+			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its conversation; run "+req.command()+" to finalize")
 			return r
 		}
 		if deadView != nil {
@@ -1126,7 +1126,7 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 
 	if deadView != nil && !req.AbandonFailed {
 		remedy := fmt.Sprintf("replacement pane %s exited unconfirmed", newPaneID)
-		if hasTicket && ticket.LaunchNonce == op.SeatNonce && FailedSeatTicketAbandonable(ticket, op.SeatNonce) {
+		if hasTicket && seatTicketAbandonable(ticket, op.SeatNonce) {
 			remedy += fmt.Sprintf("; inspect pane %s and run amq launch seat replace --session %s --handle %s --abandon-failed to settle target only (siblings stay untouched)", newPaneID, req.Session, op.Handle)
 		} else {
 			remedy += "; inspect preserved evidence and conversation before reconciling"
@@ -1286,7 +1286,7 @@ func settleFailedPathBSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, jou
 		r.refuse("conversation_unreadable", convErr.Error())
 		return r
 	}
-	if !hasConv || conv.State != CapturePending || conv.LaunchNonce != op.SeatNonce {
+	if !hasConv || !replacementUnprogressed(conv, op.SeatNonce, op.KeepConversation, op.PriorConversation) {
 		reason := "seat_replace_unfinished"
 		if req.AbandonFailed {
 			reason = "seat_replace_progressed_evidence"

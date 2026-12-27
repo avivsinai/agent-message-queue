@@ -264,6 +264,12 @@ ID, also when the provider saved no conversation under it.
 - When a seat replacement was interrupted, the refusals of `amq launch` and
   `amq launch close` name its exact rerun, with `--keep-conversation` when the
   replacement was started with it.
+- When the program of a tmux replacement did not start, that rerun settles the
+  seat, or names `--abandon-failed` while the dead pane is still open. Both
+  leave a conversation that the replacement kept as it was, and both name the
+  `amq launch` that starts the seat again. When the settlement refuses with
+  `wake_active_or_unverified`, `amq wake check` names the step for a stale lock
+  of the replacement's wake.
 - A window of the user in the tmux session of the layout keeps that session open
   after the last seat ended. `amq launch close` then leaves the session, and the
   `amq launch` after it refuses because a session with this name exists.

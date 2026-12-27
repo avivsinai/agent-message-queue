@@ -1111,7 +1111,7 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 	// Row 1: Crash after WriteBinding published CandidateBinding and before ClearJournal.
 	if isPublished {
 		if req.AbandonFailed {
-			r.refuse("seat_replace_progressed_evidence", "replacement binding is already published; rerun without --abandon-failed to finalize")
+			r.refuse("seat_replace_progressed_evidence", "replacement binding is already published; run "+req.command()+" to finalize")
 			return r
 		}
 		newBlockID, ok := parseRexBlockResource(op.NewResource)
@@ -1175,7 +1175,7 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 	// Row 2: Crash after Phase: "intent".
 	if op.Phase == SeatOpPhaseIntent {
 		if req.AbandonFailed {
-			r.refuse("no_failed_replace_to_abandon", "intent journal has no confirmed replacement pane; rerun without --abandon-failed to inspect or roll back")
+			r.refuse("no_failed_replace_to_abandon", "intent journal has no confirmed replacement pane; run "+req.command()+" to inspect or roll back")
 			return r
 		}
 		// Zero backend effect is proven ONLY when:
@@ -1359,7 +1359,7 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 	// newBlockID exited inside bound tab.
 	if executionProviderExitedProven(curTicket) {
 		if req.AbandonFailed {
-			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its new conversation; rerun without --abandon-failed to finalize")
+			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its new conversation; run "+req.command()+" to finalize")
 			return r
 		}
 		if req.DryRun {
