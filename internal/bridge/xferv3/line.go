@@ -86,7 +86,11 @@ func (l Line) Digest() [sha256.Size]byte {
 }
 
 func (l Line) Fingerprint() string {
-	sum := l.Digest()
+	return Fingerprint(l.Digest())
+}
+
+// Fingerprint is the human comparison form of a full pairing digest.
+func Fingerprint(sum [sha256.Size]byte) string {
 	text := strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:]))
 	if len(text) < FingerprintLen {
 		return text

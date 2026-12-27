@@ -74,7 +74,7 @@ func WithPairingContext(ctx context.Context, root string, host Host, fn func(Pai
 	}); err != nil {
 		return err
 	}
-	return withPairingWrite(ctx, root, host, func() error {
+	return WithPairingWriteContext(ctx, root, host, func() error {
 		p, err := readPairing(root, host)
 		if err != nil {
 			return err
@@ -86,7 +86,12 @@ func WithPairingContext(ctx context.Context, root string, host Host, fn func(Pai
 // WithPairingRead runs read, which reads both files of a pairing, while no
 // writer is between them. It creates no file. Read can run two times.
 func WithPairingRead(root string, host Host, read func() error) error {
-	return withPairingRead(context.Background(), root, host, true, read)
+	return WithPairingReadContext(context.Background(), root, host, read)
+}
+
+// WithPairingReadContext bounds the wait for a read that must not create a lock.
+func WithPairingReadContext(ctx context.Context, root string, host Host, read func() error) error {
+	return withPairingRead(ctx, root, host, true, read)
 }
 
 // WithPinnedPairing reads a pair once under the lock that enrollment
@@ -144,10 +149,11 @@ func withPairingRead(ctx context.Context, root string, host Host, allowMissingLo
 // files one atomic change, so a crash between them leaves a half or mixed
 // pairing.
 func WithPairingWrite(root string, host Host, write func() error) error {
-	return withPairingWrite(context.Background(), root, host, write)
+	return WithPairingWriteContext(context.Background(), root, host, write)
 }
 
-func withPairingWrite(ctx context.Context, root string, host Host, write func() error) error {
+// WithPairingWriteContext bounds the wait for the same writer lock.
+func WithPairingWriteContext(ctx context.Context, root string, host Host, write func() error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

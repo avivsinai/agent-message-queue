@@ -138,7 +138,7 @@ func runPeerPair(args []string) error {
 		return fmt.Errorf("remote peer %s already pins this host with a different identity or allow list; on the remote host first run: %s", localHost, remoteRemedy)
 	}
 
-	flushStdinInput()
+	_ = flushStdinInput()
 	fmt.Print("Pin both hosts? [y/N] ")
 	answer, err := bufio.NewReader(os.Stdin).ReadString('\n')
 	if err != nil {

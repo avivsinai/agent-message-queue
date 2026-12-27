@@ -33,6 +33,8 @@ func runBridge(args []string) error {
 		return exitError{code: 2}
 	}
 	switch args[0] {
+	case "link":
+		return runRetainedCommand("link", func() error { return runLink(args[1:]) })
 	case "identity":
 		return runRetainedCommand("identity", func() error { return runIdentity(args[1:]) })
 	case "trust":
@@ -62,7 +64,7 @@ func runBridge(args []string) error {
 		return exitError{code: 2}
 	case "help", "-h", "--help":
 		fmt.Println(commandsList())
-		fmt.Println("Use dial link or dial unlink to configure a peer. Use up --link or sync --link to select the link companion.")
+		fmt.Println("Use link setup for interactive pairing. Use dial link or dial unlink to configure a peer. Use up --link or sync --link to select the link companion.")
 		return nil
 	case "-v", "-V", "--version", "version":
 		fmt.Println(version)
@@ -81,7 +83,7 @@ type exitError struct{ code int }
 func (e exitError) Error() string { return fmt.Sprintf("exit %d", e.code) }
 
 func commandsList() string {
-	return "identity, trust, apply-file, listen, sync, dial, enqueue, put, peer, up, status, discard"
+	return "identity, link, trust, apply-file, listen, sync, dial, enqueue, put, peer, up, status, discard"
 }
 
 func runRetainedCommand(name string, run func() error) error {

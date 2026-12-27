@@ -6,12 +6,8 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
-	"net/url"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -21,10 +17,9 @@ import (
 )
 
 const (
-	settingsName = "link.json"
-	maxSettings  = 64 << 10
-	maxDirect    = 4
-	maxListen    = 4
+	settingsName = linkipc.SettingsName
+	maxSettings  = linkipc.MaxSettings
+	maxDirect    = linkipc.MaxDirect
 )
 
 // errMalformed marks a trusted file with invalid content, for which the last
@@ -52,18 +47,7 @@ type relayRoute struct {
 	raw string
 }
 
-type memberFile struct {
-	Version int      `json:"version"`
-	Listen  []string `json:"listen,omitempty"`
-	Relay   *struct {
-		URL     string `json:"url"`
-		TLSName string `json:"tls_name"`
-		Peer    string `json:"peer"`
-		CAFile  string `json:"ca_file,omitempty"`
-	} `json:"relay,omitempty"`
-	RelayOnly bool                `json:"relay_only,omitempty"`
-	Direct    map[string][]string `json:"direct,omitempty"`
-}
+type memberFile linkipc.Routes
 
 func loadMember() (*member, error) {
 	data, err := linkipc.ReadPrivate(settingsName, maxSettings)
@@ -89,16 +73,10 @@ func loadMember() (*member, error) {
 }
 
 func (f memberFile) member() (*member, error) {
-	if f.Version != 1 {
-		return nil, fmt.Errorf("version is %d, want 1", f.Version)
+	if err := linkipc.Routes(f).Validate(); err != nil {
+		return nil, err
 	}
 	m := &member{relayOnly: f.RelayOnly, direct: map[peer.ID][]string{}}
-	if f.RelayOnly && (f.Relay == nil || len(f.Listen) > 0 || len(f.Direct) > 0) {
-		return nil, errors.New("relay_only needs a relay and no listen or direct addresses")
-	}
-	if len(f.Listen) > maxListen {
-		return nil, fmt.Errorf("at most %d listen addresses", maxListen)
-	}
 	for _, text := range f.Listen {
 		addr, err := listenAddr(text)
 		if err != nil {
@@ -107,44 +85,22 @@ func (f memberFile) member() (*member, error) {
 		m.listen = append(m.listen, addr)
 	}
 	for text, addrs := range f.Direct {
-		id, err := parsePeer(text)
+		id, err := peer.Decode(text)
 		if err != nil {
-			return nil, fmt.Errorf("direct %q: %w", text, err)
-		}
-		if len(addrs) < 1 || len(addrs) > maxDirect {
-			return nil, fmt.Errorf("direct %s needs 1 to %d addresses", id, maxDirect)
-		}
-		for _, addr := range addrs {
-			if _, _, err := splitHostPort(addr); err != nil {
-				return nil, fmt.Errorf("direct %s: %w", id, err)
-			}
+			return nil, err
 		}
 		m.direct[id] = addrs
 	}
 	if f.Relay == nil {
 		return m, nil
 	}
-	id, err := parsePeer(f.Relay.Peer)
+	id, err := peer.Decode(f.Relay.Peer)
 	if err != nil {
-		return nil, fmt.Errorf("relay: %w", err)
+		return nil, err
 	}
-	if _, ok := m.direct[id]; ok {
-		return nil, errors.New("the relay cannot also be a direct peer")
-	}
-	at, err := url.Parse(f.Relay.URL)
-	if err != nil || at.Scheme != "wss" || at.User != nil || at.RawQuery != "" || at.Fragment != "" || strings.Trim(at.Path, "/") != "" {
-		return nil, errors.New("relay url must be wss://host or wss://host:port")
-	}
-	port := at.Port()
-	if port == "" {
-		port = "443"
-	}
-	host, _, err := splitHostPort(net.JoinHostPort(at.Hostname(), port))
+	host, port, err := f.Relay.Endpoint()
 	if err != nil {
-		return nil, fmt.Errorf("relay url: %w", err)
-	}
-	if !hostName(f.Relay.TLSName) {
-		return nil, errors.New("relay tls_name must be a host name")
+		return nil, err
 	}
 	kind := "dns"
 	if ip, err := netip.ParseAddr(host); err == nil {
@@ -155,20 +111,12 @@ func (f memberFile) member() (*member, error) {
 		return nil, fmt.Errorf("relay url: %w", err)
 	}
 	m.relay = &relayRoute{id: id, addr: addr, name: f.Relay.TLSName, raw: fmt.Sprintf("%q", *f.Relay)}
-	if ca := f.Relay.CAFile; ca != "" {
-		if ca != filepath.Base(ca) {
-			return nil, errors.New("relay ca_file must be a file name in the link directory")
-		}
-		data, err := linkipc.ReadPrivate(ca, maxSettings)
-		if err != nil {
-			return nil, fmt.Errorf("relay ca_file: %w", err)
-		}
-		m.relay.roots = x509.NewCertPool()
-		if !m.relay.roots.AppendCertsFromPEM(data) {
-			return nil, errors.New("relay ca_file has no certificate")
-		}
-		m.relay.raw += string(data)
+	roots, raw, err := f.Relay.Roots()
+	if err != nil {
+		return nil, err
 	}
+	m.relay.roots = roots
+	m.relay.raw += string(raw)
 	return m, nil
 }
 
@@ -179,29 +127,6 @@ func parsePeer(text string) (peer.ID, error) {
 	return peer.Decode(text)
 }
 
-func splitHostPort(text string) (host, port string, err error) {
-	host, port, err = net.SplitHostPort(text)
-	if err != nil {
-		return "", "", fmt.Errorf("%q must be host:port", text)
-	}
-	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
-		return "", "", fmt.Errorf("%q needs a port from 1 to 65535", text)
-	}
-	if ip, err := netip.ParseAddr(host); err == nil && ip.Zone() == "" {
-		return host, port, nil
-	}
-	if !hostName(host) {
-		return "", "", fmt.Errorf("%q needs a host name or an IP address", text)
-	}
-	return host, port, nil
-}
-
-func hostName(s string) bool {
-	return len(s) >= 1 && len(s) <= 253 && !strings.ContainsFunc(s, func(r rune) bool {
-		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '.'
-	})
-}
-
 func ipKind(ip netip.Addr) string {
 	if ip.Is4() {
 		return "ip4"
@@ -210,9 +135,9 @@ func ipKind(ip netip.Addr) string {
 }
 
 func listenAddr(text string) (ma.Multiaddr, error) {
-	at, err := netip.ParseAddrPort(text)
-	if err != nil || at.Port() == 0 || at.Addr().Zone() != "" {
-		return nil, fmt.Errorf("listen %q must be an IP address and a port", text)
+	at, err := linkipc.ListenEndpoint(text)
+	if err != nil {
+		return nil, err
 	}
 	return ma.NewMultiaddr(fmt.Sprintf("/%s/%s/tcp/%d", ipKind(at.Addr()), at.Addr(), at.Port()))
 }

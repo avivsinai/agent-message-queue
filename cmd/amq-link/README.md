@@ -9,7 +9,8 @@ host in both cases.
 It moves opaque bytes. It opens no queue, loads no AMQ bridge key, chooses no
 recipient, and starts no program. Messages stay signed and checked by the
 [bridge protocol](../../docs/adr-bridge-protocol.md) inside the exchange.
-No other AMQ program needs it or starts it, and SSH dials work without it.
+SSH dials work without it. Interactive bridge setup can run the local
+identity command. Only the operator starts the companion service.
 
 Install the `amq-link_*_{linux,darwin}_{amd64,arm64}.tar.gz` release asset; see
 [companion binaries](../../INSTALL.md#companion-binaries). No package manager
@@ -17,6 +18,9 @@ carries it, and `amq upgrade --all` does not replace it. On other systems it
 builds, and each command refuses to run.
 
 ## Set up a member
+
+For a paired mail route, use [amq-bridge link setup](../amq-bridge/README.md#pair-two-computers)
+on both computers. The instructions below describe the manual settings.
 
 Each user of each host runs one companion, which keeps everything in
 `~/.amq/link/`. The directory has mode `0700` and belongs to the user. Each file

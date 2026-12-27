@@ -11,10 +11,10 @@ import (
 // flushStdinInput discards type-ahead terminal input so the y/N prompt reads
 // only an answer typed after the fingerprints were shown. Best effort: a
 // non-terminal stdin is left untouched.
-func flushStdinInput() {
+func flushStdinInput() error {
 	if !pairStdinIsTerminal() {
-		return
+		return nil
 	}
 	// TIOCFLUSH with FREAD discards pending input only, not output.
-	_ = unix.IoctlSetPointerInt(int(os.Stdin.Fd()), unix.TIOCFLUSH, 1 /* FREAD */)
+	return unix.IoctlSetPointerInt(int(os.Stdin.Fd()), unix.TIOCFLUSH, 1 /* FREAD */)
 }

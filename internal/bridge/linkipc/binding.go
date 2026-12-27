@@ -286,7 +286,7 @@ type Grant struct {
 // nothing. warn receives each later problem once.
 func OpenRegistry(warn func(error)) (*Registry, error) {
 	r := &Registry{warn: warn, table: &Table{}, grants: map[*Grant]struct{}{}}
-	table, err := readBindings()
+	table, err := ReadBindings()
 	if err != nil {
 		return nil, err
 	}
@@ -298,7 +298,8 @@ func OpenRegistry(warn func(error)) (*Registry, error) {
 // bindings stay in force for it. Any other failure binds nothing.
 var errMalformed = errors.New("malformed")
 
-func readBindings() (*Table, error) {
+// ReadBindings reads a single validated version without creating any files.
+func ReadBindings() (*Table, error) {
 	data, err := ReadPrivate(bindingsName, maxBindings)
 	if err != nil {
 		return nil, fmt.Errorf("link bindings: %w", err)
@@ -318,7 +319,7 @@ func readBindings() (*Table, error) {
 func (r *Registry) Reload() {
 	r.loading.Lock()
 	defer r.loading.Unlock()
-	table, err := readBindings()
+	table, err := ReadBindings()
 	problem := ""
 	if err != nil {
 		problem = err.Error()

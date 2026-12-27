@@ -94,9 +94,10 @@ func (r Root) VerifyRoot() error {
 	return nil
 }
 
+// ScopeName joins the local scope and the agreed public project.
 // Both the project label and the optional session are single components.
 // The slash cannot occur inside either of them.
-func (r Root) scopeName(project string) (string, error) {
+func (r Root) ScopeName(project string) (string, error) {
 	if !xferv3.ValidWhoLabel(project) || project == "." || project == ".." {
 		return "", errors.New("link needs a public project name without path separators")
 	}
@@ -111,7 +112,7 @@ func (r Root) scopeName(project string) (string, error) {
 
 func (r Root) Project(b linkipc.Binding) (string, error) {
 	project, _, _ := strings.Cut(b.Scope, "/")
-	expected, err := r.scopeName(project)
+	expected, err := r.ScopeName(project)
 	if err != nil {
 		return "", err
 	}
@@ -127,12 +128,12 @@ func (r Root) Project(b linkipc.Binding) (string, error) {
 func (r Root) Configure(ctx context.Context, host xferv3.Host, project, peer string, enable bool) error {
 	b := linkipc.Binding{Host: host.String(), Root: r.Path, RootID: r.ID, Peer: peer}
 	if !enable {
-		return r.edit(ctx, b, false)
+		return r.edit(ctx, b, false, nil)
 	}
 	if err := linkipc.CheckPeerID(peer); err != nil {
 		return err
 	}
-	scope, err := r.scopeName(project)
+	scope, err := r.ScopeName(project)
 	if err != nil {
 		return err
 	}
@@ -157,11 +158,22 @@ func (r Root) Configure(ctx context.Context, host xferv3.Host, project, peer str
 	}
 	return xferv3.WithPairingContext(ctx, r.Path, host, func(p xferv3.Pairing) error {
 		b.Pairing = hex.EncodeToString(p.Digest[:])
-		return r.edit(ctx, b, true)
+		return r.edit(ctx, b, true, nil)
 	})
 }
 
-func (r Root) edit(ctx context.Context, b linkipc.Binding, enable bool) error {
+// Enroll publishes the route and binding of one approved setup. The caller
+// holds writer admission and the pairing lock. After validating the binding
+// under the map lock, prepare rechecks the approved plan and stores the pin.
+// A nil route leaves the companion's network policy alone.
+func (r Root) Enroll(ctx context.Context, b linkipc.Binding, prepare func() ([]byte, error)) error {
+	if b.Root != r.Path || b.RootID != r.ID || prepare == nil {
+		return errors.New("invalid link enrollment")
+	}
+	return r.edit(ctx, b, true, prepare)
+}
+
+func (r Root) edit(ctx context.Context, b linkipc.Binding, enable bool, prepare func() ([]byte, error)) error {
 	dir, err := linkipc.Dir()
 	if err != nil {
 		return err
@@ -190,10 +202,22 @@ func (r Root) edit(ctx context.Context, b linkipc.Binding, enable bool) error {
 			return err
 		}
 		name, body, err := linkipc.EditServices(b, enable)
-		if err != nil || body == nil {
+		if err != nil {
 			return err
 		}
-		_, err = fsq.WriteStateFile(dir, name, body, 0600)
-		return err
+		var files []fsq.StateFile
+		if prepare != nil {
+			routes, err := prepare()
+			if err != nil {
+				return err
+			}
+			if routes != nil {
+				files = append(files, fsq.StateFile{Name: linkipc.SettingsName, Data: routes, Perm: 0600})
+			}
+		}
+		if body != nil {
+			files = append(files, fsq.StateFile{Name: name, Data: body, Perm: 0600})
+		}
+		return fsq.WriteStateFiles(dir, files)
 	})
 }

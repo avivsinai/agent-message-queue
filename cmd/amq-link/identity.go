@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	identityName = "identity.pem"
+	identityName = linkipc.IdentityName
 	identityType = "PRIVATE KEY"
 	maxIdentity  = 4 << 10
 )
