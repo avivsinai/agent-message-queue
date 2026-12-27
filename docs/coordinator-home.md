@@ -25,6 +25,7 @@ Some steps run only in the owner's own terminal, outside every agent session:
 | `amq-board team roots add` | It writes owner configuration and needs owner proof. |
 | `amq team new`, also with `--dry-run` | It needs owner proof, then Enter or `--yes --trust sha256:<TrustToken>`. |
 | `amq send --me user` | Only the owner sends as the owner handle `user`. |
+| `amq session remove` | It needs owner proof. |
 
 In an agent session or a launched seat, such as the coordinator, the
 owner-proof commands refuse, and the refusal names an `unpinned owner
@@ -40,8 +41,11 @@ terminal`. So the coordinator can pass work only to teams that exist.
   .agent-mail/                 hub queue
     office/                    coordinator session
     <team>/                    one session per team, made by amq team new
-<repository>/.amqrc            root=<hub queue>/<team>, session_name=<team>
+<repository>/.amqrc            {"root": "<hub queue>/<team>"}
 ```
+
+AMQ resolves the session name `<team>` from that root. The repository
+`.amqrc` does not store it.
 
 A dedicated hub folder is recommended, not required:
 
@@ -54,8 +58,9 @@ A dedicated hub folder is recommended, not required:
   hub queue, and `amq team new` refuses a team for that repository root. Give
   that team another project root in `team.roots`, for example a lead worktree.
 
-The hub folder does not need to be a Git repository. `amq setup` and
-`amq launch` make no Git call for it, and the coordinator seat has no worktree.
+The hub folder does not need to be a Git repository. You run `amq setup` and
+`amq launch` there, and neither command requires Git for the hub folder. The
+coordinator seat has no worktree.
 Use Git only to keep the role file and the fleet file under version control.
 
 ## 1. Write the role and the fleet
@@ -114,9 +119,12 @@ selects another queue root or that names no root.
 
 ## 5. Create each team (owner terminal)
 
-Run this in the hub folder:
+Run this in the hub folder. The first time, run `amq-board sync --init` once:
+a new hub has no board yet, and `amq-board sync` alone stops with
+`board directory missing; recovery required`.
 
 ```sh
+amq-board sync --init   # first use only
 amq-board sync
 amq team new --repo <name>
 ```
@@ -134,7 +142,7 @@ roster: the role name is wrong, the board has not seen the launch yet, or the
 command runs in the wrong folder. Fix that first. A stale board refuses with
 `update first: the published view is stale`; run `amq-board sync`. If the
 route changes after the preview, creation stops with `coordinator route
-changed` before launch.
+changed` before it writes anything. Run `amq team new` again.
 
 ## How work flows
 
@@ -149,9 +157,11 @@ changed` before launch.
   instructions, decisions, approvals and standing orders. Leads also reply to
   the coordinator's messages.
 - **Daily digest:** set `daily_digest` and keep
-  `amq-board sync --watch --as <observer>` running in the hub folder, in an
-  owner terminal or a login service. It sends one digest per day to the
-  published coordinator. With no running watch, no digest is sent. See
+  `amq-board sync --watch --session <session> --as <observer>` running in the
+  hub folder. The observer must be registered in that session and must not be
+  the coordinator. Without `--session`, the watch reads the hub queue, which
+  has no session, and the digest is off. A day with no problems sends no
+  digest, and with no running watch no digest is sent. See
   [Board daily digest](configuration.md#board-daily-digest).
 - **Standing orders:** they live in the hub queue's owner mailbox and address
   all seats, one role or one session. See
@@ -178,10 +188,14 @@ Preserve OWNER SAID. Do not forward questions, status checks or chat. When unsur
 RULE
 ```
 
-When the coordinator gets another handle or session, send the same message
-with the new `--to` and `--session` values to every lead. A lead keeps the
-route from its brief, and its relays on the old route do not reach the new
-coordinator.
+When the coordinator gets another handle or session, remove the old one first.
+Its identity record stays after the seat exits, so with both records two
+coordinators are published, and `amq team new` refuses. Stop the old seat, run
+`amq session remove <old session>` in the hub folder in an owner terminal, then
+start the new seat.
+Send the same message with the new `--to` and `--session` values to every
+lead. A lead keeps the route from its brief, and its relays on the old route
+do not reach the new coordinator.
 
 `amq team new` and team defaults are not supported on native Windows; see
 [#891](https://github.com/avivsinai/agent-message-queue/issues/891).
