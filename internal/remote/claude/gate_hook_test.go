@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/actiongate"
 	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
@@ -382,10 +383,58 @@ func TestGateHookEmptyBashCommandKeepsInvalidInputAudit(t *testing.T) {
 	}
 }
 
+// Field report: Claude saw a PreToolUse denial after an Edit returned the original file.
+func TestGateHookCompletesCallsWithLargeResponses(t *testing.T) {
+	response := `"tool_response":{"originalFile":"` + strings.Repeat("x", 1<<20) + `"}`
+	for _, test := range []struct {
+		event string
+		want  actiongate.Status
+	}{
+		{gatePostHookType, actiongate.Spent},
+		{gateFailureHookType, actiongate.Approved},
+	} {
+		t.Run(test.event, func(t *testing.T) {
+			home, cwd := t.TempDir(), t.TempDir()
+			enableGateForTest(t, home)
+			call := `"session_id":"fixture-session","tool_use_id":"edit-1","cwd":` + mustJSON(cwd) +
+				`,"permission_mode":"default","tool_name":"Edit","tool_input":{"file_path":".git/config","old_string":"a","new_string":"b"}`
+			var output bytes.Buffer
+			pre := `{"hook_event_name":"PreToolUse",` + call + `}`
+			if code := RunGateHook(home, strings.NewReader(pre), &output); code != 0 {
+				t.Fatalf("reserve edit: exit %d", code)
+			}
+			if _, decision, _ := gateResponse(t, output.String()); decision != "ask" {
+				t.Fatalf("expected an approval request, got %q", decision)
+			}
+			output.Reset()
+			// Exercise both orders. The event name can follow the entire response.
+			fields := `"hook_event_name":` + mustJSON(test.event) + `,` + call
+			input := `{` + fields + `,` + response + `}`
+			if test.event == gateFailureHookType {
+				input = `{` + response + `,` + fields + `}`
+			}
+			if code := RunGateHook(home, strings.NewReader(input), &output); code != 0 || output.Len() != 0 {
+				t.Fatalf("completion exit = %d, output = %q", code, output.String())
+			}
+			if log := gateDecisionsForTest(t, home); len(log) != 1 || log[0]["decision"] != "ask" {
+				t.Fatalf("expected only the original decision, got %v", log)
+			}
+			requests := pendingGateRequests(t, home)
+			if len(requests) != 1 || requests[0].Status != test.want || requests[0].ActiveAttempt != "" {
+				t.Fatalf("expected a completed %s request, got %+v", test.want, requests)
+			}
+		})
+	}
+}
+
 func TestGateHookDeniesMalformedInputAndInvalidRootPolicy(t *testing.T) {
 	home, cwd := t.TempDir(), t.TempDir()
 	enableGateForTest(t, home)
-	for _, input := range []string{"not JSON", `{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{}}`} {
+	for _, input := range []string{
+		"not JSON",
+		`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{}}`,
+		gatePayload(cwd, strings.Repeat("x", 1<<20)),
+	} {
 		var output bytes.Buffer
 		if code := RunGateHook(home, strings.NewReader(input), &output); code != 0 {
 			t.Fatalf("malformed input exit = %d", code)
