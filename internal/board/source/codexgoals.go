@@ -24,11 +24,11 @@ type CodexGoals struct{ Home string }
 
 func (CodexGoals) Name() string { return "codex-goals" }
 
-func (CodexGoals) Discover(env board.Env) (bool, string) {
+func (CodexGoals) Discover(env board.Env) (bool, board.Result) {
 	if _, err := env.LookPath("sqlite3"); err != nil {
-		return false, board.SQLite3Missing
+		return false, board.Result{Detail: board.SQLite3Missing}
 	}
-	return true, ""
+	return true, board.Result{}
 }
 
 var codexGoalsFeeds = []board.Column{board.ColumnInFlight, board.ColumnBlocked}

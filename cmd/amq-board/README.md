@@ -337,6 +337,7 @@ Canvas and List. Desktop List is a flat server-rendered table of the
 coordinator, team agents, and non-team stations, with state, current owned
 work, last recorded activity, and filters. Team rows open the original article;
 non-team rows say Not on a team. A non-team row shows its unread messages.
+Rows that share an agent name also show the AMQ session of each agent.
 Its panel gives a wake check and one way to message the seat: the message
 form for a base-root seat on the live page, else the command with a Copy
 button. Such a seat has no second Not on a team card. With no team chart,

@@ -137,7 +137,7 @@ func statusFromModel(m Model, problems []Problem) StatusView {
 	v.Missing = append(v.Missing, statusMissingLocalFacts, statusMissingAskLink)
 	v.Coverage = append(v.Coverage, m.Sources...)
 	v.CoverageIncomplete = !hasEnabledSources(m.Sources) || slices.ContainsFunc(m.Sources, func(src SourceView) bool {
-		return !statusAbsentTool(src) && sourceReadIncomplete(src, m.Config, m.GeneratedAt)
+		return sourceReadIncomplete(src, m.Config, m.GeneratedAt)
 	})
 	for _, st := range m.Stations {
 		seat := StatusSeat{Station: st, ProblemKinds: []ProblemKind{}, Asks: []Ask{}}
@@ -320,8 +320,8 @@ func hasEnabledSources(sources []SourceView) bool {
 	return slices.ContainsFunc(sources, func(src SourceView) bool { return src.Status != StatusDisabled })
 }
 
-// A typed not-installed tool home is not a read gap for someone without
-// that tool. Legacy snapshots without the fact and failed reads stay alerts.
+// A source that is typed as not set up is not a read gap for someone who
+// does not use it. Legacy snapshots without the fact and failed reads stay alerts.
 func statusAbsentTool(src SourceView) bool {
 	return src.HomeAbsent && src.Status == StatusUnavailable && !src.ReadFailed
 }
@@ -400,13 +400,13 @@ func statusViewPage(page *pageData, m Model) any {
 		p.Wake.Partial = live < len(m.Stations)
 	}
 	for _, src := range v.Coverage {
-		if src.Status != StatusDisabled {
+		absentTool := statusAbsentTool(src)
+		if src.Status != StatusDisabled && !absentTool {
 			p.SourcesTotal++
 		}
 		if src.Status == StatusOK && !src.Partial && !src.ReadFailed {
 			p.SourcesFull++
 		}
-		absentTool := statusAbsentTool(src)
 		alert := !absentTool && (src.Status == StatusDegraded || src.Status == StatusUnavailable || src.ReadFailed)
 		sourceWords := sourceGap(src)
 		gap := ""
@@ -568,7 +568,7 @@ func statusSourceWords(row statusSource, disabled, absentTool, failed, stale boo
 	case disabled:
 		return "off", "Turned off in the board settings."
 	case absentTool:
-		return "not set up", "Not set up on this computer. Nothing failed."
+		return "not set up", "Not set up. Nothing failed."
 	case failed:
 		return "failed", "The board could not read this source."
 	case row.Partial:
@@ -664,9 +664,6 @@ func writeStatus(b *strings.Builder, m Model) {
 		b.WriteByte('\n')
 	}
 	for _, src := range v.Coverage {
-		if statusAbsentTool(src) {
-			continue
-		}
 		if sourceReadIncomplete(src, m.Config, m.GeneratedAt) {
 			fmt.Fprintf(b, "Coverage %s: %s; %s\n", clean(src.Name), src.Status, sourceGap(src))
 		}

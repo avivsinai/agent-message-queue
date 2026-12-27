@@ -210,7 +210,7 @@ func healthNeedsLook(m Model, status StatusView) bool {
 		return true
 	}
 	for _, source := range m.Sources {
-		if source.Partial && source.Status != StatusDisabled {
+		if source.Partial && source.Status != StatusDisabled && !statusAbsentTool(source) {
 			return true
 		}
 	}

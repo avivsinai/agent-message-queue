@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -28,9 +30,9 @@ type Beads struct {
 
 func (Beads) Name() string { return "beads" }
 
-func (Beads) Discover(env board.Env) (bool, string) {
+func (Beads) Discover(env board.Env) (bool, board.Result) {
 	if _, err := env.LookPath("bd"); err != nil {
-		return false, "bd not on PATH"
+		return false, board.Result{Detail: "bd not on PATH"}
 	}
 	// bd owns database discovery: a sibling worktree and its main checkout
 	// answer the same way, and an unrelated ancestor .beads is not ours to find.
@@ -40,15 +42,26 @@ func (Beads) Discover(env board.Env) (bool, string) {
 	defer cancel()
 	raw, err := env.Run.Run(ctx, env.Dir, []string{"bd", "--readonly", "--sandbox", "where", "--json"})
 	if err == nil {
-		return true, ""
+		return true, board.Result{}
 	}
 	var answer struct {
 		Error string `json:"error"`
 	}
 	if json.Unmarshal(raw, &answer) == nil && answer.Error == "no_beads_directory" {
-		return false, "no beads home in this project"
+		return false, board.Result{Detail: "no beads home in this project", HomeAbsent: !namesBeadsHome(env.Dir)}
 	}
-	return true, ""
+	return true, board.Result{}
+}
+
+// namesBeadsHome says whether BEADS_DIR or the project's own .beads names a
+// home. bd gives the same no-database answer when that home is broken, such
+// as a redirect to a folder that is gone, and that is a failure.
+func namesBeadsHome(dir string) bool {
+	if os.Getenv("BEADS_DIR") != "" {
+		return true
+	}
+	_, err := os.Lstat(filepath.Join(dir, ".beads"))
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
 // Read lists every bead, closed included, bound to the database bd reports

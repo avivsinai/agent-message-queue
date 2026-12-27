@@ -52,9 +52,20 @@ func TestBeadsDiscoverWithoutBeadsHomeIsUnavailable(t *testing.T) {
 		out: []byte(`{ "error": "no_beads_directory", "message": "No active beads workspace found." }`),
 		err: fmt.Errorf("exit 1"),
 	})
-	ok, detail := (source.Beads{}).Discover(env)
-	if ok || detail != "no beads home in this project" {
-		t.Fatalf("Discover = (%v, %q), want unavailable for bd's no-home answer", ok, detail)
+	read := func(env board.Env) board.Result {
+		return board.Acquire(context.Background(), env, []board.Source{source.Beads{}}, board.DefaultConfig(), "test").Results[0].Result
+	}
+	// A project without beads is not set up: nothing failed.
+	if got := read(env); got.Status != board.StatusUnavailable || !got.HomeAbsent || got.Detail != "no beads home in this project" {
+		t.Fatalf("project without beads = %+v, want unavailable and not set up", got)
+	}
+	// bd gives the same answer for a project whose .beads redirect is broken.
+	env.Dir = t.TempDir()
+	if err := os.Mkdir(filepath.Join(env.Dir, ".beads"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(env); got.Status != board.StatusUnavailable || got.HomeAbsent {
+		t.Fatalf("project with a broken .beads = %+v, want unavailable and not absent", got)
 	}
 }
 
@@ -87,8 +98,8 @@ func TestBeadsDiscoverUsesLinkedWorktreeDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := discoverEnv(discoverRunner{out: []byte(`{"database_path":"/checkout/.beads/embeddeddolt"}`), dir: worktree})
-	if ok, detail := (source.Beads{}).Discover(env); !ok {
-		t.Fatalf("linked worktree unavailable: %s", detail)
+	if ok, why := (source.Beads{}).Discover(env); !ok {
+		t.Fatalf("linked worktree unavailable: %s", why.Detail)
 	}
 }
 

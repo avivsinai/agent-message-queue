@@ -16,6 +16,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/boardcontract"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
@@ -55,26 +56,37 @@ type GitHub struct {
 
 func (GitHub) Name() string { return "github" }
 
-func (GitHub) Discover(env board.Env) (bool, string) {
+func (GitHub) Discover(env board.Env) (bool, board.Result) {
 	if _, err := env.LookPath("gh"); err != nil {
-		return false, "gh not on PATH"
+		return false, board.Result{Detail: "gh not on PATH"}
 	}
-	return true, ""
+	return true, board.Result{}
 }
 
 var githubFeeds = []board.Column{board.ColumnWaiting, board.ColumnInFlight, board.ColumnUnclaimed}
 
+// gitNoSuchRemote is the exit code of `git remote get-url` for a remote the
+// repository does not have.
+const gitNoSuchRemote = 2
+
 // GitHubRepoSet is the repo set a read uses: the origin remote when it is on
 // github.com, plus the configured repos, normalized and sorted.
 func (g GitHub) RepoSet(ctx context.Context, env board.Env) []string {
-	repos, _ := g.repositorySet(ctx, env)
+	repos, _, _ := g.repositorySet(ctx, env)
 	return repos
 }
 
-func (g GitHub) repositorySet(ctx context.Context, env board.Env) ([]string, map[string]string) {
+// repositorySet also says whether the project names no GitHub repository at
+// all. A git command that failed, and an origin on a GitHub host that the
+// board refuses, such as one that holds credentials, are not that.
+func (g GitHub) repositorySet(ctx context.Context, env board.Env) (_ []string, _ map[string]string, absent bool) {
 	repos := append([]string(nil), g.Repos...)
 	roots := map[string]string{}
-	if out, err := env.Run.Run(ctx, env.Dir, []string{"git", "remote", "get-url", "origin"}); err == nil {
+	out, err := env.Run.Run(ctx, env.Dir, []string{"git", "remote", "get-url", "origin"})
+	if err != nil {
+		absent = len(g.Repos) == 0 && ctx.Err() == nil && (exitcode.GetExitCode(err) == gitNoSuchRemote || OutsideGit(err))
+	} else {
+		absent = len(g.Repos) == 0 && !strings.Contains(strings.ToLower(string(out)), "github")
 		if repo, ok := GitHubRemoteRepo(strings.TrimSpace(string(out))); ok {
 			repo = strings.ToLower(repo)
 			repos = append(repos, repo)
@@ -86,7 +98,7 @@ func (g GitHub) repositorySet(ctx context.Context, env board.Env) ([]string, map
 			}
 		}
 	}
-	return board.NormalizeRepos(repos), roots
+	return board.NormalizeRepos(repos), roots, absent
 }
 
 func (g GitHub) Read(ctx context.Context, env board.Env) (res board.Result) {
@@ -95,10 +107,10 @@ func (g GitHub) Read(ctx context.Context, env board.Env) (res board.Result) {
 		ctx, cancel = context.WithTimeout(ctx, g.Timeout)
 		defer cancel()
 	}
-	repos, repositoryRoots := g.repositorySet(ctx, env)
+	repos, repositoryRoots, absent := g.repositorySet(ctx, env)
 	defer func() { res.RepositoryRoots = repositoryRoots }()
 	if len(repos) == 0 {
-		return board.Result{Status: board.StatusUnavailable, Detail: "no github.com origin remote and no forges.github.repos"}
+		return board.Result{Status: board.StatusUnavailable, HomeAbsent: absent, Detail: "no github.com origin remote and no forges.github.repos"}
 	}
 	if len(repos) > maxGitHubRepos {
 		return board.Result{Status: board.StatusDegraded, ReadFailed: true, Detail: fmt.Sprintf("%d repos configured; at most %d", len(repos), maxGitHubRepos), ObservedAt: env.Now(), Feeds: githubFeeds}
