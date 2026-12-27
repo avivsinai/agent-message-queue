@@ -154,7 +154,9 @@ func (w *synchronizedTestWriter) Write(p []byte) (int, error) {
 // The test holds its own interrupt subscription while it stops the serve, so
 // an interrupt that reaches no serve (one still starting, or one already
 // returning) is not the runtime's default exit; it repeats the interrupt
-// until the serve returns.
+// until the serve returns. It takes each interrupt from its own subscription
+// before it goes on: one that arrives after the subscription ends would stop
+// the test program.
 func stopServe(t *testing.T, done <-chan int) {
 	t.Helper()
 	held := make(chan os.Signal, 1)
@@ -176,6 +178,12 @@ func stopServe(t *testing.T, done <-chan int) {
 		}
 		if err := process.Signal(os.Interrupt); err != nil {
 			t.Errorf("interrupt serve: %v", err)
+			return
+		}
+		select {
+		case <-held:
+		case <-deadline:
+			t.Error("the interrupt did not arrive")
 			return
 		}
 		select {
