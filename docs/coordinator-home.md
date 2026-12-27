@@ -189,12 +189,16 @@ RULE
 ```
 
 When the coordinator gets another handle or session, start the new
-coordinator in a new session, also when only its handle changes. The old
-session holds the old identity record, which stays after the seat exits, and
-no command removes the record of one seat. While both records exist, two
-coordinators are published and `amq team new` refuses, so create no team in
-that time. When every seat of the old session has exited, archive it with
-`amq session remove <old session>` in the hub folder, in an owner terminal.
+coordinator in a new session, also when only its handle changes. Change
+`default_session` (and the handle, if it changes) in the fleet file, run the
+setup command of step 2 again with `--default-session <new session>`, then
+`amq launch --session <new session>`. The old session holds the old identity
+record, which stays after the seat exits, and no command removes the record of
+one seat. While both records exist, two coordinators are published and
+`amq team new` refuses, so create no team in that time. When every seat of the
+old session has exited, run `amq launch close --session <old session> --stop`,
+then `amq session remove <old session>`, in the hub folder in an owner
+terminal. Then run `amq-board sync`.
 Send the same message with the new `--to` and `--session` values to every
 lead. A lead keeps the route from its brief, and its relays on the old route
 do not reach the new coordinator.

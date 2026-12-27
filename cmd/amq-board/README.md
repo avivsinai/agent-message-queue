@@ -400,7 +400,8 @@ preview as JSON. Scripted creation uses `--yes --trust sha256:<TrustToken>`.
 The token covers the versioned trust question, plan, executable, wrapper,
 reviewer, terminal-only trust facts, and the coordinator route. When the route
 changes after the preview, creation stops with `coordinator route changed`
-before launch. The question binds the session,
+before it reserves the action or writes anything; run `amq team new` again.
+The question binds the session,
 project, and required-action choices, not the internal subject digest whose
 session identity exists only after session create. `--mission -` requires that
 form because interactive confirmation owns stdin. After confirmation, Ctrl-C
