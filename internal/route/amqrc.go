@@ -229,6 +229,15 @@ func (f AmqrcFile) DispatchLead() (string, error) {
 	return f.Config.Dispatch.Lead, nil
 }
 
+// QueueRoot is the queue root that f selects, or "" when it selects none. A
+// relative root starts at the folder of f.
+func (f AmqrcFile) QueueRoot() string {
+	if f.Config.Root == "" || filepath.IsAbs(f.Config.Root) {
+		return f.Config.Root
+	}
+	return filepath.Join(f.Dir, f.Config.Root)
+}
+
 // Peer resolves the base root of the peer project in f's peers map.
 func (f AmqrcFile) Peer(project string) (string, error) {
 	if len(f.Config.Peers) == 0 {

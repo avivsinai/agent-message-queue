@@ -126,7 +126,7 @@ func runTeamClose(args []string) error {
 
 func runTeamLifecycle(operation string, args []string) error {
 	summary, action, message, write := "Close", "closed", "Closed ", team.CloseDeclaredRecord
-	launched := "A launched record must use amq launch close --session <session>."
+	launched := "A launched team ends with amq launch close --session <session> --stop, then amq session remove <session>."
 	if operation == "open" {
 		summary, action, message, write = "Open", "opened", "Opened ", team.OpenDeclaredRecord
 		launched = "A launched record must use amq launch --session <session> --resume-only."
@@ -169,6 +169,10 @@ func runTeamLifecycle(operation string, args []string) error {
 			"schema": "amq/team-record/v1", "action": action, "session": record.Session,
 			"origin": record.Origin, "state": record.State, "created_utc": record.CreatedUTC, "closed_utc": record.ClosedUTC,
 		})
+	}
+	if operation == "close" && record.Origin != team.OriginDeclared {
+		// Close refuses an open launched team, so its session removal closed this.
+		return writeStdoutLine("Team " + session + " has already ended.")
 	}
 	return writeStdoutLine(message + session + ". Declared model history is unchanged.")
 }

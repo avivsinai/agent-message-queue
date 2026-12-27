@@ -595,6 +595,7 @@ func (c *coopExecRun) selectRoot() error {
 					base = ""
 				}
 			}
+			base = teamProjectBase(base)
 		}
 		if base != "" {
 			*c.rootFlag = filepath.Join(base, *c.sessionFlag)
@@ -625,7 +626,7 @@ func (c *coopExecRun) selectRoot() error {
 				return discoveryErr
 			}
 			if found {
-				c.root = discoveredBase
+				c.root = teamProjectBase(discoveredBase)
 			} else if discoveredBase != "" {
 				c.bootstrapBase = discoveredBase
 			}

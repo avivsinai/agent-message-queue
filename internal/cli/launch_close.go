@@ -168,10 +168,7 @@ func openLaunchCloseSession(session, explicitRoot string) (*fsq.DeliveryRoot, er
 	rc, err := findAndLoadAmqrc()
 	switch {
 	case err == nil && rc.Config.Root != "":
-		base = rc.Config.Root
-		if !filepath.IsAbs(base) {
-			base = filepath.Join(rc.Dir, base)
-		}
+		base = teamProjectBase(rc.QueueRoot())
 	case err != nil && !errors.Is(err, errAmqrcNotFound):
 		return nil, err
 	}

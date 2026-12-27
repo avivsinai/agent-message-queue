@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -32,6 +33,62 @@ func TestCoopExecHonorsDeclaredDefaultSessionSelectorFree(t *testing.T) {
 	requireDeprecationWarningCount(t, stderr, 1)
 	if _, statErr := os.Stat(filepath.Join(wantRoot, "agents", "alice", "inbox", "new")); statErr != nil {
 		t.Fatalf("declared session was not created: %v", statErr)
+	}
+}
+
+// Review of agent-message-queue-lo9s: the .amqrc of a launched team selects its
+// session folder. Coop exec made a session below it, and after the end of the
+// team that folder kept the project from every later team. The first correction
+// also moved a project whose own base lies below .agent-mail to another queue.
+func TestCoopExecFromProjectThatSelectsItsSession(t *testing.T) {
+	for _, tc := range []struct {
+		name, root     string
+		declared       string // default session of launch.json
+		record, closed bool
+		selector       []string
+		want           string
+	}{
+		{"team whose agents ended at once", ".agent-mail/dev", "dev", false, false, nil, ".agent-mail/dev"},
+		{"another session of that queue", ".agent-mail/dev", "dev", false, false, []string{"--session", "other"}, ".agent-mail/other"},
+		{"team with a record", ".agent-mail/dev", "", true, false, []string{"--session", "dev"}, ".agent-mail/dev"},
+		{"ended team without its session folder", ".agent-mail/dev", "", true, true, []string{"--session", "dev"}, ".agent-mail/dev"},
+		{"own base", ".agent-mail/work", "", false, false, nil, ".agent-mail/work/collab"},
+		{"one of two projects in a shared folder", "shared/.agent-mail/a", "collab", false, false, nil, "shared/.agent-mail/a/collab"},
+		{"own base with the name of its session", "shared/.agent-mail/dev", "dev", false, false, nil, "shared/.agent-mail/dev/dev"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := initCoopProjectForTest(t, "alice")
+			project := filepath.Dir(base)
+			if tc.record {
+				if err := fsq.EnsureRootDirs(filepath.Join(base, "dev")); err != nil {
+					t.Fatal(err)
+				}
+				declaredLaunchRecord(t, project, "dev", tc.closed)
+			}
+			if tc.closed {
+				if err := os.RemoveAll(filepath.Join(base, "dev")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			clearCoopSessionPinForTest(t)
+			if tc.declared != "" {
+				writeProjectLaunchJSON(t, tc.declared)
+			}
+			selected, err := json.Marshal(map[string]string{"root": filepath.Join(project, tc.root)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(".amqrc", selected, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			env, _, err := captureCoopExecStderr(t, append(tc.selector, "--no-wake", "--me", "alice", "sh"))
+			if err != nil {
+				t.Fatalf("coop exec: %v", err)
+			}
+			if got := envValue(env, envRoot); !sameTreeIdentity(got, filepath.Join(project, tc.want)) {
+				t.Fatalf("AM_ROOT = %q, want %s", got, tc.want)
+			}
+		})
 	}
 }
 

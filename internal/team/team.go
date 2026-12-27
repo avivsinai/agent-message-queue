@@ -524,7 +524,7 @@ func writeRecordIntent(root *fsq.DeliveryRoot, record Record, reopen bool, outer
 				return fmt.Errorf("%w: file name does not match record name", ErrRecordUnreadable)
 			}
 			if stored.Origin != OriginDeclared {
-				return fmt.Errorf("this team was launched; use amq launch --session %s --resume-only", record.Session)
+				return launchedOpenError(stored)
 			}
 			record = stored
 			record.State, record.ClosedUTC = "open", ""
@@ -577,15 +577,15 @@ func writeRecordIntent(root *fsq.DeliveryRoot, record Record, reopen bool, outer
 					return fmt.Errorf("invalid team record: %w", err)
 				}
 			}
-		case readErr == nil && stored.Origin == OriginDeclared && record.State == "closed":
+		case readErr == nil && record.State == "closed":
 			if !recordsEqual(stored, record) {
 				if stored.State != "open" {
-					return fmt.Errorf("%w: closed declaration is preserved", ErrRecordExists)
+					return fmt.Errorf("%w: closed record is preserved", ErrRecordExists)
 				}
 				reopened := record
 				reopened.State, reopened.ClosedUTC = "open", ""
 				if !recordsEqual(stored, reopened) {
-					return fmt.Errorf("%w: close changes only declaration lifecycle", ErrRecordExists)
+					return fmt.Errorf("%w: close changes only the record lifecycle", ErrRecordExists)
 				}
 				finalData, err = marshal(record)
 			}

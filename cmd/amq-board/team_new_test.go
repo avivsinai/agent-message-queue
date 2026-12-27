@@ -452,6 +452,21 @@ func TestTeamNewPreviewRefusesUnsupportedPrepare(t *testing.T) {
 	})
 }
 
+func TestTeamNewPreviewNamesTheEndedTeamThatItReplaces(t *testing.T) {
+	fixture, repository, request := teamNewPreviewFixture(t)
+	writeTeamRecordForTest(t, fixture.base, fixture.project, "old-team", "closed")
+	writeTeamDeclarationForTest(t, fixture.project, "old-team")
+	cfg, _ := loadConfig(fixture.project)
+	preview, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, repository, fixture.answer.ActionID, fakeTeamNewPrepare(fixture.project))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := printTeamNewPreview(&output, preview); err != nil || !strings.Contains(output.String(), "\nReplaces the declaration of the ended team old-team in this project.\n") {
+		t.Fatalf("preview = %s, %v", output.String(), err)
+	}
+}
+
 func TestTeamNewPreviewPrintsDetailedTrustFacts(t *testing.T) {
 	fixture, repository, request := teamNewPreviewFixture(t)
 	cfg, _ := loadConfig(fixture.project)
@@ -490,6 +505,7 @@ func TestTeamNewPreviewPrintsDetailedTrustFacts(t *testing.T) {
 		{name: "launcher", change: func(facts *teamNewExpectedTrust) { facts.Launcher = "commands" }},
 		{name: "trust requirement", change: func(facts *teamNewExpectedTrust) { facts.TrustRequired = !facts.TrustRequired }},
 		{name: "trust session", change: func(facts *teamNewExpectedTrust) { facts.TrustSession = "changed" }},
+		{name: "replaced declaration", change: func(facts *teamNewExpectedTrust) { facts.ReplacesTeam = "changed" }},
 		{name: "trust project", change: func(facts *teamNewExpectedTrust) { facts.TrustProjectRoot = "changed" }},
 		{name: "trust action kind", change: func(facts *teamNewExpectedTrust) {
 			facts.TrustActions = append(facts.TrustActions, teamNewTrustAction{Kind: "changed", AllowedDecisions: []string{"deny"}})
