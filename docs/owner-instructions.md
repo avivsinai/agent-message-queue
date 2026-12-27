@@ -823,7 +823,8 @@ record's words byte for byte, `refs` holds the record's message ID, and
 of the source queue identity, the message ID, the target queue identity and
 the recipient, with no time or path in it. Without a stable identity of both
 queues, as on native Windows, it builds no relay. The context proves nothing
-by itself. `amq send` and `amq reply` refuse `context.owner_relay`.
+by itself. `amq send`, `amq reply`, `amq-bridge put` and `amq-bridge enqueue`
+refuse `context.owner_relay`.
 
 ## Shared evidence commits
 
