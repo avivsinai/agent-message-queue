@@ -500,11 +500,11 @@ func zapRunPause(args []string, jsonOut bool) int {
 	if err != nil {
 		return rootError(err, jsonOut)
 	}
-	res := slotResult{Root: *root, Control: m.Control, Env: m.Env, Gate: g, Marker: &m}
+	res := slotResult{Root: m.RootPath, Control: m.Control, Env: m.Env, Gate: g, Marker: &m}
 	if jsonOut {
 		return zapPrintJSON(res)
 	}
-	fmt.Printf("paused: root %s state %s reason %s\n", m.RootPath, g.State, g.Reason)
+	fmt.Printf("paused: root %s state %s reason %s\n", res.Root, g.State, g.Reason)
 	return 0
 }
 
@@ -526,11 +526,11 @@ func zapRunResume(args []string, jsonOut bool) int {
 	if err != nil {
 		return rootError(err, jsonOut)
 	}
-	res := slotResult{Root: *root, Control: m.Control, Env: m.Env, Gate: g, Marker: &m}
+	res := slotResult{Root: m.RootPath, Control: m.Control, Env: m.Env, Gate: g, Marker: &m}
 	if jsonOut {
 		return zapPrintJSON(res)
 	}
-	fmt.Printf("resumed: root %s state %s\n", *root, g.State)
+	fmt.Printf("resumed: root %s state %s\n", res.Root, g.State)
 	return 0
 }
 
@@ -539,7 +539,7 @@ func zapRunStatus(root string, jsonOut bool) int {
 	if err != nil {
 		return rootError(err, jsonOut)
 	}
-	res := slotResult{Root: root, Control: m.Control, Env: m.Env, Incarnation: m.Incarnation, Gate: g, Marker: &m}
+	res := slotResult{Root: m.RootPath, Control: m.Control, Env: m.Env, Incarnation: m.Incarnation, Gate: g, Marker: &m}
 	res.Stage, err = zapgate.ReadStage(m, g)
 	if err != nil {
 		return rootError(err, jsonOut)
@@ -551,7 +551,7 @@ func zapRunStatus(root string, jsonOut bool) int {
 	if jsonOut {
 		return zapPrintJSON(res)
 	}
-	fmt.Printf("root %s env %s incarnation %s state %s reason %s generation %d\n", root, m.Env, m.Incarnation, g.State, g.Reason, g.Generation)
+	fmt.Printf("root %s env %s incarnation %s state %s reason %s generation %d\n", res.Root, m.Env, m.Incarnation, g.State, g.Reason, g.Generation)
 	if res.queueMove != nil {
 		fmt.Println(res.queueMove)
 	}

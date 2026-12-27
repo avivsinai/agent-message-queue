@@ -1192,7 +1192,7 @@ func TestInterruptedPaneReplacementNamesItsExactRerun(t *testing.T) {
 	}
 	launch := ReconcileRequest{
 		ProjectRoot: f.req.ProjectRoot, Session: f.req.Session, AMQPath: f.req.AMQPath, Root: f.req.Root, Config: f.req.Config,
-		Launcher: LauncherTMux, Adapters: f.req.Adapters, Backends: f.req.Backends, TrustStore: f.req.TrustStore, HostIdentity: f.req.HostIdentity,
+		Launcher: LauncherTMux, Adapters: f.req.Adapters, Backends: f.req.Backends, TrustStore: f.req.TrustStore, TrustDeclaration: true, HostIdentity: f.req.HostIdentity,
 		ConfirmTrust: func(Plan, string) (bool, error) { return true, nil },
 	}
 	preview := launch
