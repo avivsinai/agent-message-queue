@@ -205,6 +205,8 @@ symlinks; pins compare tree identity, not path strings.
 
 Create named sessions explicitly with `amq session create <name>`. `coop exec`
 uses the declared default session, or `collab` when no default is declared.
+The `.amqrc` of a launched team selects its session folder; `coop exec` and
+`coop join` then use the base of that session and never make a session below it.
 Its missing-session bootstrap is deprecated except for zero-configuration
 `collab`; scripts must use `session create` or `init --root`. Bare repositories
 cannot host implicit bootstrap, and `coop exec --no-init` keeps the refusal.
@@ -241,7 +243,7 @@ The declaration of an ended team does not block its project. The next `amq team
 new` there replaces `.amq/launch.json` and the `.amqrc` root that selects the
 removed session, and the preview says so before the trust step. A declaration
 without a closed team record of this project is never replaced; the refusal
-names the commands or the files that free the project. An `.amqrc` that also has
+names the commands and the files that free the project. An `.amqrc` that also has
 other fields is kept, and the refusal names the change that its root needs.
 
 The result counts dead letters, armed follow-ups, user unread mail, and late

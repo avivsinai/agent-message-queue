@@ -495,9 +495,10 @@ choice when it resumes. An existing declaration without the key keeps recovery
 off; adding the key opts in with one trust confirmation per session. An
 existing declaration for another team is preserved and refused, except the
 declaration of an ended team of this project: its Team record is closed and its
-session folder is gone. The new team replaces that `.amq/launch.json` and the
-`.amqrc` root, the preview names the ended team, and an Undo or Abort removes
-the replacing files and does not restore the old ones. A different prepared
+session folder is gone. The setup preview decides which of `.amq/launch.json`
+and `.amqrc` the new team replaces. The team preview names the ended team, and
+an Undo or Abort removes the replacing files, does not restore the old ones, and
+keeps an `.amqrc` that setup kept. A different prepared
 subject also stops the existing choice before Apply. Only a real
 stale, rebind, capability, or other native launch decision adds a second
 confirmation, with the required action ID and its allowed choices.

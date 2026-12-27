@@ -35,6 +35,31 @@ func TestCoopExecHonorsDeclaredDefaultSessionSelectorFree(t *testing.T) {
 	}
 }
 
+// Review of agent-message-queue-lo9s: the .amqrc of a launched team selects its
+// session folder. Coop exec made a session below it, and after the end of the
+// team that folder kept the project from every later team.
+func TestCoopExecFromProjectThatSelectsItsSession(t *testing.T) {
+	base := initCoopProjectForTest(t, "alice")
+	clearCoopSessionPinForTest(t)
+	writeProjectLaunchJSON(t, "dev")
+	selected, err := json.Marshal(map[string]string{"root": filepath.Join(base, "dev")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(".amqrc", selected, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for session, selector := range map[string][]string{"dev": nil, "other": {"--session", "other"}} {
+		env, _, err := captureCoopExecStderr(t, append(selector, "--no-wake", "--me", "alice", "sh"))
+		if err != nil {
+			t.Fatalf("coop exec: %v", err)
+		}
+		if got := envValue(env, envRoot); !sameTreeIdentity(got, filepath.Join(base, session)) {
+			t.Fatalf("AM_ROOT = %q, want session %s below %q", got, session, base)
+		}
+	}
+}
+
 func TestCoopExecNoWakeReplacesInheritedSeatHostOwner(t *testing.T) {
 	initCoopProjectForTest(t, "alice")
 	clearCoopSessionPinForTest(t)
