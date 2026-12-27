@@ -203,6 +203,7 @@ func TestOfflineExport(t *testing.T) {
 		mustOK(t, xferv3.StorePeer(b, peer))
 		// Release review found that an empty peer pair lock blocked export.
 		put(t, b+"/bridge/exchange/local-peer.lock", nil)
+		put(t, b+"/bridge/pairing/local-peer.lock", nil)
 		mustOK(t, fsq.EnsureRootDirs(b+"/child"))
 		mustOK(t, fsq.EnsureAgentDirs(b+"/child", "empty"))
 		for name, data := range want {

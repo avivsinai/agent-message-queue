@@ -89,6 +89,11 @@ func TestRealCompanionProbe(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if item.root == serverRoot {
+			if err := bridge.WriteTrusted(serverRoot, "client", ed25519.NewKeyFromSeed(bytesRepeat(2)).Public().(ed25519.PublicKey), "1"); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if item.root == clientRoot {
 			handle, err := xferv3.ParseHandle("client")
 			if err != nil {

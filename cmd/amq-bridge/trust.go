@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
+	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
@@ -78,17 +79,21 @@ func runTrustAdd(args []string, stdin io.Reader) error {
 	if effectiveHost == "" {
 		return fmt.Errorf("--host is required: the record carries no host field")
 	}
+	trustedHost, err := xferv3.ParseHost(effectiveHost)
+	if err != nil {
+		return fmt.Errorf("trusted source host: %w", err)
+	}
 	admission, gateErr := zapgate.Admit(*root)
 	if gateErr != nil {
 		return gateErr
 	}
 	defer admission.Release()
-	if *replace {
-		err = bridge.ReplaceTrusted(*root, effectiveHost, pub, generation)
-	} else {
-		err = bridge.WriteTrusted(*root, effectiveHost, pub, generation)
-	}
-	if err != nil {
+	if err := xferv3.WithPairingWrite(*root, trustedHost, func() error {
+		if *replace {
+			return bridge.ReplaceTrusted(*root, effectiveHost, pub, generation)
+		}
+		return bridge.WriteTrusted(*root, effectiveHost, pub, generation)
+	}); err != nil {
 		return err
 	}
 	fmt.Printf("trusted host=%s generation=%s\n", effectiveHost, generation)

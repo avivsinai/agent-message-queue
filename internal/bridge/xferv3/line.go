@@ -79,8 +79,14 @@ func ParseLine(raw string) (Line, error) {
 	return Line{Host: host, Record: record, X25519: xPublic}, nil
 }
 
+// Digest is the full sha256 of the line. Fingerprint prints its first
+// FingerprintLen base32 characters.
+func (l Line) Digest() [sha256.Size]byte {
+	return sha256.Sum256([]byte(l.Host.s + "\n" + l.Record + "\n" + hex.EncodeToString(l.X25519[:])))
+}
+
 func (l Line) Fingerprint() string {
-	sum := sha256.Sum256([]byte(l.Host.s + "\n" + l.Record + "\n" + hex.EncodeToString(l.X25519[:])))
+	sum := l.Digest()
 	text := strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:]))
 	if len(text) < FingerprintLen {
 		return text
