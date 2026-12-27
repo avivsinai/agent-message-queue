@@ -142,8 +142,8 @@ func liveJoinRemedy(request ReconcileRequest, binding BindingRecord) string {
 		return ""
 	}
 	if !joinPlacementSupported(binding, request.Placement) || binding.Backend == LauncherGhostty && len(missing) != 1 {
-		return fmt.Sprintf("the running layout has no seat for %s and cannot open it next to its live seats; close it with amq launch close --session %s and run amq launch --session %s again",
-			strings.Join(missing, ", "), request.Session, request.Session)
+		return fmt.Sprintf("the running layout has no seat for %s and cannot open it next to its live seats; end the other agents of the session, then run amq launch close --session %s && amq launch --session %s --launcher %s",
+			strings.Join(missing, ", "), request.Session, request.Session, binding.Backend)
 	}
 	return fmt.Sprintf("the running layout has no seat for %s; to keep its live seats and open the missing ones, run amq launch --session %s --on-live %s",
 		strings.Join(missing, ", "), request.Session, OnLiveKeep)

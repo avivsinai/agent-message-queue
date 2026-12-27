@@ -721,12 +721,18 @@ func TestReconcilePresentCompatibleAttachesWithoutCreate(t *testing.T) {
 // Review finding on #2997: after a failed replacement was settled, its seat had no
 // terminal, and launch still attached and called it resumed.
 func TestReconcileDoesNotAttachWithoutSettledSeat(t *testing.T) {
-	for _, test := range []struct{ backend, want string }{
-		{LauncherTMux, "the running layout has no seat for codex; to keep its live seats and open the missing ones, run amq launch --session collab --on-live keep"},
-		{LauncherCMux, "the running layout has no seat for codex and cannot open it next to its live seats; close it with amq launch close --session collab and run amq launch --session collab again"},
+	for _, test := range []struct {
+		name, backend, want string
+		ended               map[string]programEnd
+	}{
+		{name: "layout takes a new seat", backend: LauncherTMux, want: "the running layout has no seat for codex; to keep its live seats and open the missing ones, run amq launch --session collab --on-live keep"},
+		{name: "layout takes no new seat", backend: LauncherCMux, want: "the running layout has no seat for codex and cannot open it next to its live seats; end the other agents of the session, then run amq launch close --session collab && amq launch --session collab --launcher cmux"},
+		// Review finding: beside an ended seat the settled one was still called resumed.
+		{name: "another seat ended", backend: LauncherTMux, want: "correct the cause; claude starts with its saved conversation; then run cd PROJECT && amq launch close --session collab && amq launch --session collab --launcher tmux",
+			ended: map[string]programEnd{tmuxPaneResource("%1"): {cause: "pane %1 is gone"}}},
 	} {
-		t.Run(test.backend, func(t *testing.T) {
-			backend := &reconcileBackend{name: test.backend, inspect: InspectPresent}
+		t.Run(test.name, func(t *testing.T) {
+			backend := endedProgramBackend{&reconcileBackend{name: test.backend, inspect: InspectPresent}, test.ended}
 			req := reconcileFixture(t, backend)
 			req.TrustDeclaration = true
 			req.Config.Agents = append(req.Config.Agents, ProjectAgentConfig{Handle: "codex", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: ResumeEnabled})
@@ -734,7 +740,7 @@ func TestReconcileDoesNotAttachWithoutSettledSeat(t *testing.T) {
 				writeReconcileConversation(t, req, ConversationRecord{
 					Version: ConversationVersion, Handle: agent.Handle, State: CaptureReady,
 					Identity: ConversationIdentity{Provider: "claude", ID: testConversationID}, LaunchNonce: testLaunchNonce,
-					ExecutionEvidence: reconcileExecutionEvidence(backend, testLaunchNonce),
+					ExecutionEvidence: reconcileExecutionEvidence(backend.reconcileBackend, testLaunchNonce),
 				})
 			}
 			lease, err := AcquireLease(req.Root, testLaunchNonce)
@@ -759,7 +765,7 @@ func TestReconcileDoesNotAttachWithoutSettledSeat(t *testing.T) {
 					t.Fatal(err)
 				}
 				if result.AggregateCode != 6 || result.Outcome != OutcomeActionRequired || backend.focuses != 0 ||
-					result.Remedy != test.want {
+					result.Remedy != strings.ReplaceAll(test.want, "PROJECT", shellQuote(req.ProjectRoot)) || result.Agents[1].ConversationDisposition != DispositionNotAttempted {
 					t.Errorf("dry-run %v = %+v, focuses=%d", request.DryRun, result, backend.focuses)
 				}
 			}

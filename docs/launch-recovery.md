@@ -277,10 +277,14 @@ ID, also when the provider saved no conversation under it.
   of the replacement's wake.
 - A replacement can confirm its conversation and then end before AMQ records it.
   The rerun then records it as an ended seat, also when its pane is gone, and
-  names the command that starts the seat again.
+  names the command that starts the seat again. When the other agents ended too,
+  that command refuses and names `amq launch`.
 - A settled seat has no terminal in the layout. `amq launch` and its `--dry-run`
   then do not attach: they return exit 6, say that the running layout has no
-  seat for it, and name the launch with `--on-live keep` that starts it.
+  seat for it, and name the launch with `--on-live keep` that starts it. A
+  layout that cannot take a new seat next to its living seats, for example one
+  with a declared `main` layout, needs the end of the other agents first. The
+  text then says so and names `amq launch close` and `amq launch`.
 - A window of the user in the tmux session of the layout keeps that session open
   after the last seat ended. `amq launch close` then leaves the session, and the
   `amq launch` after it refuses because a session with this name exists.
