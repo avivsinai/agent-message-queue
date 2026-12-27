@@ -442,6 +442,9 @@ func checkTeamNewTrust(expected teamNewExpectedTrust, plan teamCreatePlan, prepa
 	if err != nil {
 		return err
 	}
+	// The path half refuses another path to the same folder, such as a
+	// symlink to it, which the folder ID cannot see. No test reaches it
+	// alone: the test setup accepts only the configured path.
 	if expected.TrustProjectRoot != fresh.TrustProjectRoot || expected.RepositoryID != fresh.RepositoryID {
 		return errTeamRepositoryFolderChanged
 	}

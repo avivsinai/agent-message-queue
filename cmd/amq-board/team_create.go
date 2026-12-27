@@ -84,8 +84,8 @@ type teamCreatePlan struct {
 	ReplacesTeam string `json:"replaces_team,omitempty"`
 	// RepositoryID is the physical identity of Repository.ProjectRoot when an
 	// amq team new plan was made. A resume refuses another folder at the same
-	// path. Board page plans and plans saved before this field have none and
-	// resume without the check.
+	// path. Schema-1 plans saved by older releases, and schema-2 plans saved
+	// before this field, have none and resume without the check.
 	RepositoryID string `json:"repository_id,omitempty"`
 }
 
@@ -458,7 +458,8 @@ func makeTeamCreatePlan(request board.TeamCreateRequest, repository board.TeamRe
 	plan := teamCreatePlan{Version: request.SchemaVersion, Request: request, Repository: repository, SessionRoot: sessionRoot,
 		HubConfigSHA256: hex.EncodeToString(sum[:]), Fleet: fleet, FleetData: data,
 		FleetPath: filepath.Join(sessionRoot, "extensions", "teams", "fleet.json"), Created: now.UTC().Truncate(time.Second)}
-	// Board page plans (schema 1) keep the released format.
+	// Schema 1 is the format of plans saved by older releases; it stays the
+	// released one.
 	if request.SchemaVersion == 2 {
 		if plan.RepositoryID, err = fsq.StableTreeIdentity(repository.ProjectRoot); err != nil {
 			return teamCreatePlan{}, errors.New("the repository folder identity is unavailable")
@@ -503,7 +504,7 @@ func decodeTeamCreatePlan(raw json.RawMessage, request board.TeamCreateRequest, 
 	if plan.RepositoryID != "" {
 		live, err := fsq.StableTreeIdentity(plan.Repository.ProjectRoot)
 		if err != nil || !fsq.SamePersistedTreeIdentity(plan.RepositoryID, live) {
-			return plan, fmt.Errorf("the repository folder changed after this team action started: %s is another folder now", plan.Repository.ProjectRoot)
+			return plan, fmt.Errorf("the repository folder changed after this team action started: %s is missing or is another folder now; put the original folder back there, then resume again", plan.Repository.ProjectRoot)
 		}
 	}
 	fleet, data, err := teamFleet(request, plan.Repository)

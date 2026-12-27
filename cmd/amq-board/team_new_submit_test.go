@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -571,7 +572,7 @@ func TestTeamNewScriptedTrustRefusesChangedBinary(t *testing.T) {
 	}
 }
 
-func reserveTeamNewAction(t *testing.T, fixture teamNewCommandFixture, mission string) board.AnswerRequest {
+func reserveTeamNewAction(t *testing.T, fixture teamNewCommandFixture, mission string, edits ...func(*teamCreatePlan)) board.AnswerRequest {
 	t.Helper()
 	defaultsPath, err := teamDefaultsPath()
 	if err != nil {
@@ -590,6 +591,9 @@ func reserveTeamNewAction(t *testing.T, fixture teamNewCommandFixture, mission s
 		t.Fatal(err)
 	}
 	plan.Launcher = "tmux"
+	for _, edit := range edits {
+		edit(&plan)
+	}
 	payload, err := json.Marshal(request)
 	if err != nil {
 		t.Fatal(err)
@@ -897,23 +901,108 @@ func TestTeamNewSubmitRefusesARepositoryFolderReplacedAfterPreview(t *testing.T)
 	}
 }
 
-// Resume read the saved plan without looking at the folder, so a saved
-// action continued in a new folder at the same path.
-func TestTeamNewResumeRefusesARepositoryFolderReplacedAfterSave(t *testing.T) {
-	fixture := newTeamNewCommandFixture(t, "claude", "codex")
-	t.Chdir(t.TempDir())
-	q := reserveTeamNewAction(t, fixture, teamNewDefaultMission)
-	replaceTeamTestFolder(t, fixture.project)
+// resumeTeamNewAction resumes q with amq team new --action-id and a fake
+// submit, and returns the submit calls.
+func resumeTeamNewAction(t *testing.T, fixture teamNewCommandFixture, q board.AnswerRequest) (int, error) {
+	t.Helper()
 	hooks := quietTeamNewHooks(t)
 	hooks.confirm = func(*teamNewInput, io.Writer) (bool, error) { return true, nil }
 	submits := 0
-	hooks.submit = func(context.Context, board.Store, board.Env, teamNewPreview, board.AnswerRequest) board.AnswerResult {
+	hooks.submit = func(_ context.Context, _ board.Store, _ board.Env, preview teamNewPreview, _ board.AnswerRequest) board.AnswerResult {
 		submits++
-		return board.AnswerResult{}
+		return completeTeamNewResult(preview)
 	}
 	err := runTeamNewWithHooks(teamNewOptions{actionID: q.ActionID, coders: -1, mission: teamNewDefaultMission}, strings.NewReader("\n"), &bytes.Buffer{}, fixture.resolve, hooks)
-	if err == nil || !strings.Contains(err.Error(), "repository folder changed") || submits != 0 {
-		t.Fatalf("replaced folder resume error = %v, submit calls = %d", err, submits)
+	return submits, err
+}
+
+// Resume read the saved plan without looking at the folder, so a saved
+// action continued in a new folder at the same path. The refusal names the
+// way back: the original folder at its path resumes again.
+func TestTeamNewResumeRefusesARepositoryFolderReplacedAfterSave(t *testing.T) {
+	for _, row := range []struct {
+		name            string
+		change, restore func(t *testing.T, project string)
+	}{
+		{name: "replaced", change: replaceTeamTestFolder, restore: func(t *testing.T, project string) {
+			if err := os.RemoveAll(project); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(project+".replaced", project); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "missing", change: func(t *testing.T, project string) {
+			if err := os.Rename(project, project+".moved"); err != nil {
+				t.Fatal(err)
+			}
+		}, restore: func(t *testing.T, project string) {
+			if err := os.Rename(project+".moved", project); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fixture := newTeamNewCommandFixture(t, "claude", "codex")
+			t.Chdir(t.TempDir())
+			q := reserveTeamNewAction(t, fixture, teamNewDefaultMission)
+			row.change(t, fixture.project)
+			submits, err := resumeTeamNewAction(t, fixture, q)
+			if err == nil || !strings.Contains(err.Error(), fixture.project+" is missing or is another folder now; put the original folder back there") || submits != 0 {
+				t.Fatalf("%s folder resume error = %v, submit calls = %d", row.name, err, submits)
+			}
+			row.restore(t, fixture.project)
+			if submits, err := resumeTeamNewAction(t, fixture, q); err != nil || submits != 1 {
+				t.Fatalf("resume with the original folder back: error = %v, submit calls = %d", err, submits)
+			}
+		})
+	}
+}
+
+// The same folder resumes: after a restart that gave its disk another device
+// number, from a plan saved before the folder identity, and after new work in
+// the folder.
+func TestTeamNewResumeAcceptsTheSameRepositoryFolder(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		edit   func(t *testing.T, plan *teamCreatePlan)
+		change func(t *testing.T, project string)
+	}{
+		{name: "renumbered device", edit: func(t *testing.T, plan *teamCreatePlan) {
+			parts := strings.Split(plan.RepositoryID, ":")
+			device, err := strconv.ParseUint(parts[2], 16, 64)
+			if len(parts) != 4 || err != nil {
+				t.Fatalf("folder identity = %q", plan.RepositoryID)
+			}
+			parts[2] = strconv.FormatUint(device+1, 16)
+			plan.RepositoryID = strings.Join(parts, ":")
+		}},
+		{name: "no saved identity", edit: func(_ *testing.T, plan *teamCreatePlan) { plan.RepositoryID = "" }},
+		{name: "new file and commit", change: func(t *testing.T, project string) {
+			if err := os.WriteFile(filepath.Join(project, "notes.txt"), []byte("work\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"-C", project, "-c", "user.email=a@b", "-c", "user.name=a", "-c", "maintenance.auto=false", "commit", "-q", "--allow-empty", "-m", "work"}
+			if output, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+				t.Fatalf("git commit: %v: %s", err, output)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fixture := newTeamNewCommandFixture(t, "claude", "codex")
+			t.Chdir(t.TempDir())
+			var edits []func(*teamCreatePlan)
+			if row.edit != nil {
+				edits = append(edits, func(plan *teamCreatePlan) { row.edit(t, plan) })
+			}
+			q := reserveTeamNewAction(t, fixture, teamNewDefaultMission, edits...)
+			if row.change != nil {
+				row.change(t, fixture.project)
+			}
+			if submits, err := resumeTeamNewAction(t, fixture, q); err != nil || submits != 1 {
+				t.Fatalf("%s resume error = %v, submit calls = %d", row.name, err, submits)
+			}
+		})
 	}
 }
 
