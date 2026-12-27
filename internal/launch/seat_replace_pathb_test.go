@@ -613,8 +613,9 @@ func checkInterruptedKeepRemedies(t *testing.T, req SeatReplaceRequest, launch, 
 		Root: req.Root, Session: req.Session, DryRun: true, Backends: req.Backends,
 		CheckRuntime: func(*fsq.DeliveryRoot, []LayoutCloseTarget) (string, string, error) { return "", "", nil },
 	}).Remedy})}
-	for name, request := range map[string]ReconcileRequest{"launch": launch, "preview": preview} {
-		result, err := Reconcile(request)
+	// The preview runs first: a launch records trust in the shared store.
+	for i, name := range []string{"preview", "launch"} {
+		result, err := Reconcile([]ReconcileRequest{preview, launch}[i])
 		if err != nil {
 			t.Fatal(err)
 		}

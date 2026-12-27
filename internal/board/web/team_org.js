@@ -283,15 +283,20 @@
     applyView(p, false);
   }
   function focus(node) { if (node) { node.focus({preventScroll:false}); } }
-  // Closing the details gives focus back to the seat that opened them. A seat
-  // on no team has no node in the chart: the waits pill opened its details.
+  // Closing the details gives focus back to the seat's shown node in the
+  // chart or row in the List. With none shown, such as for a seat on no team
+  // or a row a filter hides, focus goes to the first shown of the waits pill
+  // and the pressed List filter, else to the Teams heading, which always shows.
   function closeDetails(view) {
-    var was = chart.selected, p = parts(view);
+    var was = chart.selected;
     chart.selected = "";
     applySelection(view);
-    var mode = chart.mode === "list" ? view.querySelector("[data-team-list]") : p && p.frame;
-    var opener = mode && Array.prototype.find.call(mode.querySelectorAll("[data-org-open]"), function (b) { return b.getAttribute("data-org-open") === was; });
-    focus(opener || view.querySelector(".waits-pill"));
+    var shown = function (node) { return node && !node.closest("[hidden]"); };
+    var target = Array.prototype.find.call(view.querySelectorAll("[data-org-open]"), function (b) {
+      return b.getAttribute("data-org-open") === was && !b.classList.contains("waits-pill") && shown(b);
+    }) || [view.querySelector(".waits-pill"), view.querySelector('.chip[data-team-list-filter][aria-pressed="true"]')].find(shown);
+    if (!target) { target = view.querySelector("[data-team-org-page] h1"); target.tabIndex = -1; }
+    focus(target);
   }
   // Escape closes the open details, unless it would drop a typed message.
   document.addEventListener("keydown", function (event) {

@@ -181,7 +181,9 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 		id := p.send(t, "s1", "lead", "worker", "todo", "work", "Owner withdrawal")
 		p.send(t, "s2", "lead", "worker", "todo", "work", "Wrong session withdrawal")
 		ask := openWorkAsk{Key: "/base#" + id, Owner: Participant{Session: "s1", Handle: "worker"}, Thread: "work", Requester: "lead", root: filepath.Join(p.base, "s1")}
-		text, command := ownerWithdrawalAction(ask.Key, Station{Session: "s1", Handle: "worker"}, []openWorkAsk{ask})
+		problem := Problem{Request: ask.Key}
+		indexWithdrawals([]openWorkAsk{ask})[ask.Owner].advise(&problem, newProjectIdentityCache())
+		text, command := problem.Text, problem.fix
 		if command == "" || text != "; withdraw (owner): "+command+" ("+projectFolderHint+")" {
 			t.Fatalf("withdrawal text = %q, command = %q", text, command)
 		}

@@ -57,6 +57,24 @@ func TestZapSlotLifecycle(t *testing.T) {
 	if len(listed) != 1 || listed[0].Env != "demo" || listed[0].Root != root || listed[0].PeerHostID != "remote" {
 		t.Fatalf("unexpected slots %+v", listed)
 	}
+	// Review of agent-message-queue-jhy6: the same folder had two spellings in command output.
+	alias := filepath.Join(dir, "QUEUE")
+	if _, err := os.Stat(alias); os.IsNotExist(err) {
+		alias = root + "/."
+	}
+	for _, op := range []string{"pause", "status", "resume"} {
+		code, text := runPrinted(t, op, "--root", alias, "--json")
+		var result slotResult
+		mustOK(t, json.Unmarshal([]byte(text), &result))
+		if code != 0 || result.Root != root {
+			t.Errorf("%s --json: exit %d, root %q, want %q", op, code, result.Root, root)
+		}
+	}
+	for _, op := range []string{"pause", "status", "resume"} {
+		if code, text := runPrinted(t, op, "--root", alias); code != 0 || !strings.Contains(text, "root "+root+" ") {
+			t.Errorf("%s: exit %d, want root %q in %q", op, code, root, text)
+		}
+	}
 	if code := run([]string{"slot", "remove", "demo", "--json"}); code != 0 {
 		t.Fatalf("slot remove: exit %d", code)
 	}
