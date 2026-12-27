@@ -62,9 +62,10 @@ const (
 // WhoProjectScope covers the base queue and the sessions below it.
 func WhoProjectScope() WhoScope { return WhoScope{kind: whoScopeBase} }
 
-// WhoSessionScope covers one session and nothing beside it.
+// WhoSessionScope covers one session and nothing beside it. It refuses a name
+// that an agent list cannot hold.
 func WhoSessionScope(session string) (WhoScope, error) {
-	if !validWhoName(session) {
+	if !validWhoSession(session) {
 		return WhoScope{}, fmt.Errorf("%w: session", ErrName)
 	}
 	return WhoScope{kind: whoScopeSession, session: session}, nil
@@ -74,14 +75,14 @@ func WhoSessionScope(session string) (WhoScope, error) {
 func (s WhoScope) Session() string { return s.session }
 
 func (s WhoScope) valid() bool {
-	return s.kind == whoScopeBase && s.session == "" || s.kind == whoScopeSession && validWhoName(s.session)
+	return s.kind == whoScopeBase && s.session == "" || s.kind == whoScopeSession && validWhoSession(s.session)
 }
 
 func (s WhoScope) covers(session string) bool {
 	if s.kind == whoScopeSession {
 		return session == s.session
 	}
-	return session == "" || validWhoName(session)
+	return session == "" || validWhoSession(session)
 }
 
 // WhoBinding is what both hosts agreed on before the exchange. Neither side
@@ -372,8 +373,13 @@ func whoTime(raw []byte) (time.Time, bool) {
 	return time.UnixMilli(int64(millis)).UTC(), true
 }
 
-// validWhoName is the name of a session, a mailbox or a harness: one folder
-// name, also in the older spellings that a listing still shows.
+// validWhoSession accepts each folder name that a terminal can show on one
+// line, because older sessions have names with spaces and other letters.
+func validWhoSession(s string) bool {
+	return validWhoText(s, maxWhoNameBytes) && s != "." && s != ".." && !strings.ContainsAny(s, `/\`)
+}
+
+// validWhoName is the name of a mailbox or a harness.
 func validWhoName(s string) bool {
 	if len(s) == 0 || len(s) > maxWhoNameBytes || s == "." || s == ".." {
 		return false

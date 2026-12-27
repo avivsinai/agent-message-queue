@@ -79,10 +79,16 @@ func (l whoLocal) scopes() ([]agentInventoryScope, error) {
 	}
 	var scopes []agentInventoryScope
 	for _, scope := range all {
-		if scope.Err == nil {
+		if scope.Kind == inventoryScopeBase {
+			if scope.Err != nil {
+				return nil, scope.Err
+			}
 			scopes = append(scopes, scope)
-		} else if scope.Kind == inventoryScopeBase {
-			return nil, scope.Err
+			continue
+		}
+		// One folder name that a list cannot hold must not hide the others.
+		if _, err := xferv3.WhoSessionScope(scope.Session); err == nil && scope.Err == nil {
+			scopes = append(scopes, scope)
 		}
 	}
 	return scopes, nil

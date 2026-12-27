@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -134,6 +135,45 @@ func TestWhoAllShowsBoundSessionThroughSilenceAndRecovery(t *testing.T) {
 	})
 }
 
+// A project scope lists the base queue and each session. Regression from a
+// review of this change: one old session name that the signed list could not
+// hold made the host refuse the whole list.
+func TestWhoProjectScopeKeepsListWithOldSessionNames(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	base := whoAllTestBase(t, "alpha", "director")
+	for root, handle := range map[string]string{base: "keeper", filepath.Join(base, "Old Plan"): "writer"} {
+		if err := fsq.EnsureAgentDirs(root, handle); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Windows refuses this folder name, and then there is nothing to leave out.
+	_ = fsq.EnsureAgentDirs(filepath.Join(base, "Bad\nName"), "lost")
+	synctest.Test(t, func(t *testing.T) {
+		binding := whoAllTestBinding(t, "box", "alpha")
+		binding.Scope = xferv3.WhoProjectScope()
+		key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x51}, ed25519.SeedSize))
+		link, err := whoAllTestLink(t, t.Context(), whoLocal{Base: base, Binding: binding}, key, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var answer xferv3.WhoAnswer
+		err = link.during(t.Context(), func() (err error) {
+			answer, err = xferv3.QueryWho(link.Session, key.Public().(ed25519.PublicKey), binding)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, agent := range answer.Card.Agents {
+			got = append(got, agent.Session+":"+agent.Handle)
+		}
+		if want := []string{":keeper", "Old Plan:writer", "alpha:director"}; !slices.Equal(got, want) {
+			t.Fatalf("agents = %q, want %q", got, want)
+		}
+	})
+}
+
 func whoAllTestBase(t *testing.T, session string, handles ...string) string {
 	t.Helper()
 	base := filepath.Join(t.TempDir(), ".agent-mail")
@@ -171,6 +211,7 @@ func whoAllTestLink(t *testing.T, ctx context.Context, remote whoLocal, key ed25
 		return whoLink{}, err
 	}
 	left, right := net.Pipe()
+	t.Cleanup(synctest.Wait) // the host can still report its error
 	go func() {
 		session, err := xferv3.Accept(right, answerer, asker.Public(), rand.Reader)
 		if err != nil {
@@ -205,7 +246,7 @@ func whoAllSignedBytes(t *testing.T, home string) []byte {
 	if err := json.Unmarshal(raw, &record); err != nil || !bytes.Contains(record.Signed, []byte("director")) {
 		t.Fatalf("kept list = %s, %v", raw, err)
 	}
-	return append(raw, record.Signed...)
+	return record.Signed
 }
 
 func requireNoWhoAllSecret(t *testing.T, shown, remoteBase string) {
