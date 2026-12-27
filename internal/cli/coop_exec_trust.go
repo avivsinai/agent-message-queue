@@ -435,6 +435,59 @@ type codexLaunchDecision struct {
 	embeddedOnly bool
 	// guard is "codex" when the Codex dialog guard is on, else "".
 	guard string
+	// The resume mode (codexEffectiveResumeCwd) as the daemon and as the
+	// seat's own app-server answer it; resumeArgs pins with the answer of
+	// the backend the seat runs on.
+	daemonChoice, embeddedChoice string
+	// wd is the launch directory, or "" when coop exec does not pin (a
+	// managed launch, or no working directory).
+	wd string
+}
+
+// decideCodexResumeLaunch reads the resume mode of a Codex launch and, when
+// decide is set, decides its startup marker and backend. The mode is asked
+// of the daemon for a selected thread, else of the seat's own app-server.
+func decideCodexResumeLaunch(binaryPath string, args, env []string, wd string, named coopNamedChoice, decide bool) (codexLaunchDecision, error) {
+	choice := "unknown"
+	if codexResumeOrForkAt(args) >= 0 {
+		_, selected, unresolved := codexResumeSelection(args)
+		choice = codexEffectiveResumeCwd(binaryPath, args, wd, selected && !unresolved)
+	}
+	decision := codexLaunchDecision{daemonChoice: choice, embeddedChoice: choice}
+	if decide {
+		var err error
+		if decision, err = decideCodexLaunch(binaryPath, args, env, wd, named, choice); err != nil {
+			return codexLaunchDecision{}, err
+		}
+	}
+	decision.wd = wd
+	return decision, nil
+}
+
+// resumeArgs pins a Codex resume or fork with the resume mode answer of the
+// backend the seat runs on, says so on stderr, and returns the args and
+// whether the seat is recorded on the daemon. A daemon seat uses only the
+// daemon's answer.
+func (d codexLaunchDecision) resumeArgs(binaryPath string, args []string, managedDaemon bool) ([]string, bool) {
+	_, selected, unresolved := codexResumeSelection(args)
+	recorded := launch.ProviderForExecutable(binaryPath) == launch.CodexProvider && selected && !unresolved && !d.embeddedOnly || managedDaemon
+	if d.wd == "" || codexResumeOrForkAt(args) < 0 {
+		return args, recorded
+	}
+	choice, source := d.embeddedChoice, "this seat's own app-server"
+	if recorded {
+		choice, source = d.daemonChoice, "the Codex daemon"
+	}
+	pinned := pinCodexResumeLaunchDir(binaryPath, args, d.wd, recorded, choice)
+	mode, result := choice, "no pin"
+	if mode == "" {
+		mode = "unset"
+	}
+	if len(pinned) > len(args) {
+		result = "pinned " + strings.Join(pinned[:2], " ")
+	}
+	_ = writeStderr("codex resume: tui.resume_cwd from %s is %s; %s\n", source, mode, result)
+	return pinned, recorded
 }
 
 // decideCodexLaunch decides a Codex seat's startup marker before naming and
@@ -446,7 +499,7 @@ type codexLaunchDecision struct {
 // daemon only when no screen can show. Without the Codex dialog guard the
 // seat stays on the daemon and gets no marker.
 func decideCodexLaunch(binaryPath string, args, env []string, wd string, named coopNamedChoice, resumeChoice string) (codexLaunchDecision, error) {
-	decision := codexLaunchDecision{guard: launchDialogGuard(binaryPath)}
+	decision := codexLaunchDecision{guard: launchDialogGuard(binaryPath), daemonChoice: resumeChoice, embeddedChoice: resumeChoice}
 	var err error
 	if decision.guard == "" {
 		decision.decided = true
@@ -466,7 +519,12 @@ func decideCodexLaunch(binaryPath string, args, env []string, wd string, named c
 			return decision, nil
 		}
 	}
-	embeddedArgs := pinCodexShellIdentity(binaryPath, pinCodexResumeLaunchDir(binaryPath, args, wd, false, resumeChoice), env, false)
+	if selected && !unresolved {
+		// resumeChoice is the daemon's answer, and this seat now runs its own
+		// app-server: ask that app-server.
+		decision.embeddedChoice = codexEffectiveResumeCwd(binaryPath, args, wd, false)
+	}
+	embeddedArgs := pinCodexShellIdentity(binaryPath, pinCodexResumeLaunchDir(binaryPath, args, wd, false, decision.embeddedChoice), env, false)
 	if decision.marker, decision.hold, err = decideStartupDialogMarker(binaryPath, embeddedArgs, false, true); err != nil {
 		return codexLaunchDecision{}, err
 	}

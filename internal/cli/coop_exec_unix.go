@@ -1010,15 +1010,11 @@ func (c *coopExecRun) execAgent() error {
 	// syscall.Getwd, not os.Getwd: the TUI's cwd is getcwd, not $PWD.
 	wd, wdErr := syscall.Getwd()
 	named := c.named
-	// The effective resume mode, read once before naming or recording.
-	resumeChoice := "unknown"
-	if codex && c.managedLaunchNonce == "" && wdErr == nil && codexResumeOrForkAt(c.agentArgs) >= 0 {
-		_, selected, unresolved := codexResumeSelection(c.agentArgs)
-		resumeChoice = codexEffectiveResumeCwd(c.binaryPath, c.agentArgs, wd, selected && !unresolved)
-	}
+	// The effective resume mode, read before naming or recording, and the
+	// backend when this launch's wake owns the seat.
 	var launchDecision codexLaunchDecision
-	if codex && c.wakeOwned && c.managedLaunchNonce == "" && wdErr == nil {
-		if launchDecision, err = decideCodexLaunch(c.binaryPath, c.agentArgs, env, wd, named, resumeChoice); err != nil {
+	if codex && c.managedLaunchNonce == "" && wdErr == nil {
+		if launchDecision, err = decideCodexResumeLaunch(c.binaryPath, c.agentArgs, env, wd, named, c.wakeOwned); err != nil {
 			return err
 		}
 	}
@@ -1045,11 +1041,8 @@ func (c *coopExecRun) execAgent() error {
 	// recorded thread lets amq-remote admit turns on it, and its guard
 	// reads that marker. recordResumedCodexThread records exactly the
 	// thread codexResumeSelection selects, or fails the launch.
-	_, selected, unresolved := codexResumeSelection(c.agentArgs)
-	recorded := codex && selected && !unresolved && !embeddedOnly || c.managedCodexDaemon
-	if c.managedLaunchNonce == "" && wdErr == nil {
-		c.agentArgs = pinCodexResumeLaunchDir(c.binaryPath, c.agentArgs, wd, recorded, resumeChoice)
-	}
+	var recorded bool
+	c.agentArgs, recorded = launchDecision.resumeArgs(c.binaryPath, c.agentArgs, c.managedCodexDaemon)
 	// A managed plan carries the identity overrides as its own dynamic
 	// slots, which the launch wrapper fills.
 	if c.managedLaunchNonce == "" {
