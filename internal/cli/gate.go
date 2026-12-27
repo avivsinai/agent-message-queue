@@ -137,7 +137,7 @@ func runGateCheck(args []string, input io.Reader, output io.Writer) error {
 		}
 		gatelog.Log(home, call.ToolName, result)
 	}
-	policy, queueScope, err := loadGatePolicyAndScope(*rootFlag, flagWasVisited(fs, "root"))
+	policy, queueScope, err := loadGatePolicyAndScope(fs, *rootFlag, flagWasVisited(fs, "root"))
 	if err != nil {
 		result := gate.Result{Decision: gate.Deny, Reason: err.Error()}
 		logDecision(result)
@@ -159,11 +159,11 @@ func runGateCheck(args []string, input io.Reader, output io.Writer) error {
 }
 
 func loadGatePolicy(path string, explicit bool) (gate.Policy, error) {
-	policy, _, err := loadGatePolicyAndScope(path, explicit)
+	policy, _, err := loadGatePolicyAndScope(nil, path, explicit)
 	return policy, err
 }
 
-func loadGatePolicyAndScope(path string, explicit bool) (gate.Policy, gatefacts.QueueScope, error) {
+func loadGatePolicyAndScope(fs *flag.FlagSet, path string, explicit bool) (gate.Policy, gatefacts.QueueScope, error) {
 	if path == "" {
 		if err := sessionguard.VerifyEnvPin(""); err != nil {
 			return gate.Policy{}, gatefacts.QueueScope{}, err
@@ -172,7 +172,7 @@ func loadGatePolicyAndScope(path string, explicit bool) (gate.Policy, gatefacts.
 		return policy, gatefacts.QueueScope{}, err
 	}
 	root := resolveRoot(path)
-	if err := guardPinnedSourceContext("gate check", root, false, false, explicit); err != nil {
+	if err := guardPinnedSourceContext(fs, "gate check", root, false, false, explicit); err != nil {
 		return gate.Policy{}, gatefacts.QueueScope{}, err
 	}
 	policy, err := gateconfig.RootAtPath(root, nil)

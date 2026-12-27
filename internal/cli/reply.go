@@ -85,7 +85,12 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	if err := validatePinOverride(common, *ignoreSessionPinFlag, false); err != nil {
 		return err
 	}
-	if err := guardPinnedSourceContext("reply", root, false, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
+	// Pin advice names the options of the command that the user ran.
+	commandFlags := fs
+	if deliver != nil {
+		commandFlags = nil
+	}
+	if err := guardPinnedSourceContext(commandFlags, "reply", root, false, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
 		return err
 	}
 	if me == reservedHumanHandle {

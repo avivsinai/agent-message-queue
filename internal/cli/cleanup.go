@@ -122,7 +122,7 @@ func runCleanup(args []string) error {
 		if err := fsq.ValidateHandle(*launchExecutionFlag); err != nil {
 			return UsageError("--launch-execution: %v", err)
 		}
-		return cleanupLaunchExecution(common.Root, *launchExecutionFlag, common.JSON, *dryRunFlag, *yesFlag, *ignorePinFlag)
+		return cleanupLaunchExecution(fs, common.Root, *launchExecutionFlag, common.JSON, *dryRunFlag, *yesFlag, *ignorePinFlag)
 	}
 	if *ignorePinFlag {
 		return UsageError("--ignore-session-pin requires --launch-execution")

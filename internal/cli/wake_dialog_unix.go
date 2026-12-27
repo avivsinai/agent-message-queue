@@ -494,7 +494,7 @@ func runWakeDialog(args []string, stdin io.Reader) error {
 	if err != nil {
 		return nil
 	}
-	if err := guardMailboxContext("wake dialog", root, false, false, *rootFlag != ""); err != nil {
+	if err := guardMailboxContext(fs, "wake dialog", root, false, false, *rootFlag != ""); err != nil {
 		return nil
 	}
 	agentDir, err := openExistingWakeAgentDir(root, me)

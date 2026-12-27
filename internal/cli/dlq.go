@@ -100,7 +100,7 @@ func runDLQList(args []string) error {
 	if err := validatePinOverride(common, *ignoreSessionPinFlag, routed); err != nil {
 		return err
 	}
-	if err := guardMailboxContext("dlq list", root, routed, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
+	if err := guardMailboxContext(fs, "dlq list", root, routed, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
 		return err
 	}
 
@@ -287,7 +287,7 @@ func runDLQRead(args []string) error {
 	if err := validatePinOverride(common, *ignoreSessionPinFlag, routed); err != nil {
 		return err
 	}
-	if err := guardMailboxContext("dlq read", root, routed, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
+	if err := guardMailboxContext(fs, "dlq read", root, routed, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
 		return err
 	}
 	if me == reservedHumanHandle {
@@ -423,7 +423,7 @@ func runDLQRetry(args []string) error {
 	if err := validatePinOverride(common, *ignoreSessionPinFlag, routed); err != nil {
 		return err
 	}
-	if err := guardMailboxContext("dlq retry", root, routed, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
+	if err := guardMailboxContext(fs, "dlq retry", root, routed, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
 		return err
 	}
 	if me == reservedHumanHandle {
@@ -623,7 +623,7 @@ func runDLQPurge(args []string) error {
 	if err := validatePinOverride(common, *ignoreSessionPinFlag, routed); err != nil {
 		return err
 	}
-	if err := guardMailboxContext("dlq purge", root, routed, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
+	if err := guardMailboxContext(fs, "dlq purge", root, routed, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
 		return err
 	}
 	if me == reservedHumanHandle {
