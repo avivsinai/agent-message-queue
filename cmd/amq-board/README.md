@@ -477,8 +477,8 @@ every launcher for a tmux session, stops on resume with
 `launch_journal_context_mismatch`. Inspect its journal with
 `amq cleanup --launch-journal --root <session root> --dry-run`, then run the
 same command without `--dry-run` to remove it. Cleanup asks first and leaves
-any half-started window or session as it is. An existing declaration without the key keeps recovery
-off; adding the key opts in with one trust confirmation per session. An
+any half-started window or session as it is. An existing declaration without
+the key keeps recovery off; adding the key opts in with one trust confirmation per session. An
 existing declaration for another team is preserved and refused, except the
 declaration of an ended team of this project: its Team record is closed and its
 session folder is gone. The setup preview decides which of `.amq/launch.json`
