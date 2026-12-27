@@ -633,7 +633,9 @@ an unpinned shell, and a pin that does not match its queue are refused. The outp
 `records` holds each capture in that queue whose source seat is this seat,
 with its lifecycle and display alias, in the same row shape as
 `amq instruction list --json`. Use the listed `message_id` to promote the
-capture. Captures of other seats are not listed.
+capture. Captures of other seats are not listed. A capture that was staged
+while a cleanup ran is listed only after the next capture, lifecycle change,
+or cleanup takes it in.
 
 Each row also has `verification`, the source check that `promote` applies, in
 the shape that `amq instruction answer` returns. `promote` refuses a capture
