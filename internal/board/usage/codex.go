@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unsafe"
 
 	"github.com/avivsinai/agent-message-queue/usage"
 )
@@ -178,7 +177,7 @@ type codexAccount struct {
 	unknown string
 }
 
-func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b *budget, cache map[string]transcript[codexFile]) {
+func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b *budget) {
 	acct.LimitObservations = []LimitObservation{}
 	since := now.Add(-span)
 	threads := map[string]*Session{}
@@ -191,8 +190,8 @@ func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b 
 			break
 		}
 		fl := &files[i]
-		data := loadTranscript(cache, fl.path, since, eligible, b, fl.open, func(f *os.File, previous *transcript[codexFile]) transcript[codexFile] {
-			return readRollout(f, since, eligible, b, previous, cache != nil)
+		data := loadTranscript(fl.open, func(f *os.File) transcript[codexFile] {
+			return readRollout(f, since, eligible, b)
 		})
 		read := data.facts
 		acct.Skipped += read.skipped
@@ -331,17 +330,16 @@ type codexFile struct {
 }
 
 // readRollout reads a rollout's contribution before thread rollup.
-func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, previous *transcript[codexFile], caching bool) transcript[codexFile] {
-	data := transcript[codexFile]{window: readWindow{since: since}}
+func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget) transcript[codexFile] {
+	data := transcript[codexFile]{}
 	meta, ok := rolloutMeta(f, b)
 	if !ok || meta.Payload.ID == "" || meta.Payload.Cwd == "" {
 		return data
 	}
-	data.cwd, data.inProject = meta.Payload.Cwd, eligible(meta.Payload.Cwd)
+	data.inProject = eligible(meta.Payload.Cwd)
 	read := &data.facts
 	if !data.inProject {
 		read.outcome = readDone
-		data.cacheable = true
 		return data
 	}
 	read.id, read.version, read.fork = meta.Payload.ID, meta.Payload.CLIVersion, meta.Payload.ForkedFrom
@@ -362,29 +360,21 @@ func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, prev
 		read.unknown = unsupported("Codex", read.version)
 		read.account.unknown = read.unknown
 		read.outcome = readUnverified
-		data.cacheable = true
 		return data
 	}
 	info, err := f.Stat()
 	if err != nil {
 		return data
 	}
-	data.start = seekWindow(f, info.Size(), since, b, &data.window)
-	off, scanFrom := data.start, data.start
-	if previous != nil && previous.cwd == data.cwd && previous.facts.id == read.id &&
-		previous.facts.version == read.version && previous.facts.parent == read.parent && previous.facts.fork == read.fork {
-		scanFrom = data.resumeFrom(f, previous, b)
-		read.samples, read.prompts = slices.Clip(read.samples), slices.Clip(read.prompts)
-	}
+	data.start = seekWindow(f, info.Size(), since, b)
+	off := data.start
 	var intern stringInterner
 	for {
 		baselineMissing := false
-		before := b.bytes
-		end := scan(f, scanFrom, codexScanKeys, b, &read.skipped, func(raw []byte) bool {
+		end := scan(f, off, codexScanKeys, b, &read.skipped, func(raw []byte) bool {
 			if bytes.Contains(raw, codexUserKey) {
 				if p, ok := parseCodexPrompt(raw, since); ok {
 					read.prompts = append(read.prompts, p)
-					data.window.include(p.at)
 				}
 				return true
 			}
@@ -415,9 +405,6 @@ func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, prev
 							prompt:   r.Usage.In,
 							counts:   [4]int64{c.In, c.CacheRead, c.CacheWrite, c.Out},
 						})
-						if !req.Timestamp.Before(since) {
-							data.window.include(req.Timestamp)
-						}
 					}
 					return true
 				}
@@ -433,38 +420,30 @@ func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, prev
 			}
 			if !read.hasTotal && !tc.Timestamp.Before(since) && off > 0 {
 				baselineMissing = true
-				data.window.include(tc.Timestamp)
 				return false
 			}
-			read.count(tc, since, &data.window, &intern)
+			read.count(tc, &intern)
 			return true
 		})
 		if baselineMissing {
 			off = max(0, off-backStep)
-			scanFrom = off
 			read.samples, read.prompts, read.limitObservations, read.hasTotal, read.model, read.turn = nil, nil, nil, false, "", ""
 			continue
 		}
 		read.fromStart = off == 0
 		read.samples = shrinkSlice(read.samples)
 		read.prompts = shrinkSlice(read.prompts)
-		// Checkpointed per-file evidence is bounded independently of the
-		// report count; resumptions merge later observations into it.
+		// Per-file evidence is bounded independently of the report count.
 		read.limitObservations = newestLimitObservations(read.limitObservations)
 		read.outcome = readIncomplete
 		if end.done {
 			read.outcome = readDone
 		}
-		// A growing file can resume only if it never needed to back up
-		// for a baseline. On a rewind, the earlier attempts contribute
-		// to the read budget and belong to this seek result.
-		data.finish(f, end, caching && off == data.start)
-		data.prefixBytes = before - b.bytes + scanFrom - off
 		return data
 	}
 }
 
-func (read *codexFile) count(tc codexTokenCount, since time.Time, window *readWindow, intern *stringInterner) {
+func (read *codexFile) count(tc codexTokenCount, intern *stringInterner) {
 	cur := *tc.Payload.Info.Total
 	if read.hasTotal && cur.Total <= read.last.Total {
 		return
@@ -493,9 +472,6 @@ func (read *codexFile) count(tc codexTokenCount, since time.Time, window *readWi
 		counts:         [4]int64{c.In, c.CacheRead, c.CacheWrite, c.Out},
 		legacy:         &codexLegacy{total: cur, last: last},
 	})
-	if !tc.Timestamp.Before(since) {
-		window.include(tc.Timestamp)
-	}
 }
 
 type codexLegacy struct {
@@ -503,7 +479,7 @@ type codexLegacy struct {
 }
 
 // A sample is either an identified API response or an increase in the
-// legacy thread counters. The raw evidence survives an append checkpoint.
+// legacy thread counters. The raw evidence stays for the reconciliation.
 type codexSample struct {
 	model, owner, response, turn string
 	at                           int64
@@ -526,18 +502,6 @@ func (s codexSample) toEvent() event {
 			Out:                  s.counts[3],
 		},
 	}
-}
-
-func (r codexFile) cacheBytes() int64 {
-	n := int64(cap(r.samples))*int64(unsafe.Sizeof(codexSample{})) +
-		int64(cap(r.prompts))*int64(unsafe.Sizeof(prompt{}))
-	for _, s := range r.samples {
-		n += int64(len(s.response))
-		if s.legacy != nil {
-			n += int64(unsafe.Sizeof(codexLegacy{}))
-		}
-	}
-	return n
 }
 
 func (u codexUsage) counts() Counts {

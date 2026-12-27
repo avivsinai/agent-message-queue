@@ -71,7 +71,13 @@ func historyDue(req Request, attempts []usage.Attempt, store edge.HistoryPersist
 	if last.IsZero() || last.After(now) || now.Sub(last) >= req.Interval {
 		return true
 	}
-	index, err := store.LoadIndex()
+	load := store.LoadIndex
+	if header, ok := store.(interface {
+		LoadIndexMeta() (edge.HistoryIndex, error)
+	}); ok {
+		load = header.LoadIndexMeta
+	}
+	index, err := load()
 	return err != nil || index.More && !index.RetryRecovery
 }
 

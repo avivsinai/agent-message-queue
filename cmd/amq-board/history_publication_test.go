@@ -196,16 +196,24 @@ func (s *countingHistoryStore) SaveHistoryView(data []byte) error {
 	return s.HistoryViewPersistence.SaveHistoryView(data)
 }
 
+func (s *countingHistoryStore) LoadMergeState() ([]byte, bool) {
+	return s.HistoryViewPersistence.(historyStateStore).LoadMergeState()
+}
+
+func (s *countingHistoryStore) SaveMergeState(write func(io.Writer) error) error {
+	return s.HistoryViewPersistence.(historyStateStore).SaveMergeState(write)
+}
+
 func (s *countingHistoryStore) SaveJournal(j edge.Journal) error {
 	s.journalSaves++
 	return s.HistoryViewPersistence.SaveJournal(j)
 }
 
-// Regression for agent-message-queue-2677: dropping retained HistoryBucket
-// slices in historyPublisher must skip redundant record merges when view.json
-// matches its published digest, and still detect and repair missing, corrupt,
-// or externally replaced view.json when index.Revision and prices are unchanged.
-func TestHistoryPublicationVerifiesOnDiskViewWithoutRetainingBuckets(t *testing.T) {
+// Regression for agent-message-queue-2677: a pass must skip redundant record
+// merges when view.json matches the digest the last pass saved, and still
+// detect and repair missing, corrupt, or externally replaced view.json when
+// index.Revision and prices are unchanged.
+func TestHistoryPublicationVerifiesOnDiskView(t *testing.T) {
 	t.Parallel()
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -269,10 +277,9 @@ func TestHistoryPublicationVerifiesOnDiskViewWithoutRetainingBuckets(t *testing.
 		History: boardusage.NewHistoryDecoder(),
 	}
 	cfg := boardusage.Config{Homes: map[string][]string{boardusage.Claude: {source}}}
-	publisher := &historyPublisher{}
 
 	// 1. Initial publish builds and writes view.json (scans records).
-	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+	if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 		t.Fatal(err)
 	}
 	if store.recordLoads == 0 || store.viewSaves != 1 {
@@ -286,7 +293,7 @@ func TestHistoryPublicationVerifiesOnDiskViewWithoutRetainingBuckets(t *testing.
 	// 2. Second publish with unchanged index/prices skips the record rescan.
 	store.recordLoads, store.viewReads, store.viewSaves = 0, 0, 0
 	at = at.Add(time.Minute)
-	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+	if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 		t.Fatal(err)
 	}
 	if store.recordLoads != 0 || store.viewReads != 1 || store.viewSaves != 0 {
@@ -308,7 +315,7 @@ func TestHistoryPublicationVerifiesOnDiskViewWithoutRetainingBuckets(t *testing.
 	}
 	store.recordLoads, store.viewSaves = 0, 0
 	at = at.Add(time.Minute)
-	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+	if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 		t.Fatal(err)
 	}
 	if store.recordLoads == 0 || store.viewSaves != 1 {
@@ -328,14 +335,14 @@ func TestHistoryPublicationVerifiesOnDiskViewWithoutRetainingBuckets(t *testing.
 	store.failSave = true
 	store.recordLoads, store.viewSaves = 0, 0
 	at = at.Add(time.Minute)
-	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err == nil || !strings.Contains(err.Error(), "forced view write failure") {
+	if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, store); err == nil || !strings.Contains(err.Error(), "forced view write failure") {
 		t.Fatalf("failed repair did not surface write error: %v", err)
 	}
 	store.failSave = false
 	store.recordLoads, store.viewSaves = 0, 0
 	at = at.Add(time.Minute)
 	// Previous view.json is still corrupt, so publish surfaces history view invalid while writing the repaired view.
-	_ = publisher.publishHistoryView(context.Background(), cfg, fx, store)
+	_ = (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, store)
 	if store.recordLoads == 0 || store.viewSaves != 1 {
 		t.Fatalf("corrupt view retry did not merge/save: loads=%d saves=%d", store.recordLoads, store.viewSaves)
 	}
@@ -350,7 +357,7 @@ func TestHistoryPublicationVerifiesOnDiskViewWithoutRetainingBuckets(t *testing.
 	}
 	store.recordLoads, store.viewSaves = 0, 0
 	at = at.Add(time.Minute)
-	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+	if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 		t.Fatal(err)
 	}
 	if store.recordLoads == 0 || store.viewSaves != 1 {
@@ -362,10 +369,10 @@ func TestHistoryPublicationVerifiesOnDiskViewWithoutRetainingBuckets(t *testing.
 	}
 }
 
-// TestHistoryPublicationReleasesMergerBuckets protects the bound on a kept
-// merger: after any pass the published view holds the merged buckets, and the
-// merger does not. Rows come from the round-2 review of the incremental merge.
-func TestHistoryPublicationReleasesMergerBuckets(t *testing.T) {
+// TestHistoryPublicationReusesTheVerifiedView protects how a pass builds on
+// the view and the state the last one saved. Rows come from reviews of the
+// incremental merge.
+func TestHistoryPublicationReusesTheVerifiedView(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	record := func(path, session string, hashes int) usagecache.HistoryRecord {
@@ -382,8 +389,8 @@ func TestHistoryPublicationReleasesMergerBuckets(t *testing.T) {
 	cases := []struct {
 		name    string
 		records []usagecache.HistoryRecord
-		// restart publishes once with another publisher, so the measured
-		// publisher starts with an up-to-date view it did not write.
+		// restart loses the saved state, so the measured pass starts with an
+		// up-to-date view and no state for it.
 		restart bool
 		// idle separates the warm and changed publishes. Decoded metadata must
 		// retain enough state for the following incremental splice.
@@ -391,14 +398,10 @@ func TestHistoryPublicationReleasesMergerBuckets(t *testing.T) {
 		changed     bool
 		staleDigest bool
 	}{
-		// Finding 2: a restarted publisher whose merge equals the view on disk
-		// must still treat that view as verified and release the merger.
+		// A pass without state whose merge equals the view on disk must treat
+		// that view as verified, so the next pass reads no record.
 		{name: "restart with an up-to-date view", restart: true,
 			records: []usagecache.HistoryRecord{record("/work/s1.jsonl", "s1", 3)}},
-		// Finding 3: a merge with more repeated rows than the retained limit
-		// keeps no retained state; its buckets must still be released.
-		{name: "duplicate overflow store", records: []usagecache.HistoryRecord{
-			record("/work/a.jsonl", "a", 32769), record("/work/b.jsonl", "b", 32769)}},
 		// PR #2750 review: a decoded idle view has no serialized bucket count,
 		// but the next changed pass must still splice instead of recovering.
 		{name: "idle pass before incremental splice", idle: true, changed: true,
@@ -467,19 +470,22 @@ func TestHistoryPublicationReleasesMergerBuckets(t *testing.T) {
 				if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, publishStore); err != nil {
 					t.Fatal(err)
 				}
+				if err := os.Remove(filepath.Join(home, "usage", "history-v1", "merge.state")); err != nil {
+					t.Fatal(err)
+				}
 				store.viewSaves = 0
 			}
-			publisher := &historyPublisher{}
-			if err := publisher.publishHistoryView(context.Background(), cfg, fx, publishStore); err != nil {
+			first := &historyPublisher{}
+			if err := first.publishHistoryView(context.Background(), cfg, fx, publishStore); err != nil {
 				t.Fatal(err)
 			}
 			if tc.idle {
-				if diskHash, found, err := streamStore.HashHistoryView(); err != nil || !found || diskHash != publisher.lastRawHash {
+				if diskHash, found, err := streamStore.HashHistoryView(); err != nil || !found || diskHash != first.lastRawHash {
 					t.Fatalf("published/disk hash mismatch: found=%t err=%v", found, err)
 				}
 				// Prime a verified unchanged-index view before the idle pass.
 				at = at.Add(time.Hour)
-				if err := publisher.publishHistoryView(context.Background(), cfg, fx, publishStore); err != nil {
+				if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, publishStore); err != nil {
 					t.Fatal(err)
 				}
 				before, found, err := base.LoadHistoryView()
@@ -488,7 +494,7 @@ func TestHistoryPublicationReleasesMergerBuckets(t *testing.T) {
 				}
 				at = at.Add(time.Hour)
 				streamStore.viewLoads = 0
-				if err := publisher.publishHistoryView(context.Background(), cfg, fx, publishStore); err != nil {
+				if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, publishStore); err != nil {
 					t.Fatal(err)
 				}
 				after, found, err := base.LoadHistoryView()
@@ -562,7 +568,7 @@ func TestHistoryPublicationReleasesMergerBuckets(t *testing.T) {
 				if streamStore != nil {
 					streamStore.viewLoads = 0
 				}
-				if err := publisher.publishHistoryView(context.Background(), cfg, fx, publishStore); err != nil {
+				if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, publishStore); err != nil {
 					t.Fatal(err)
 				}
 				view, err := loadHistoryView(publishStore)
@@ -613,21 +619,11 @@ func TestHistoryPublicationReleasesMergerBuckets(t *testing.T) {
 				}
 				store.recordLoads = 0
 				at = at.Add(time.Hour)
-				if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+				if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 					t.Fatal(err)
 				}
 				if store.recordLoads != 0 {
 					t.Fatalf("pass after restart read %d history records; want 0", store.recordLoads)
-				}
-			}
-			// A merger that still holds its buckets answers from its cache.
-			if publisher.merger != nil {
-				merge, err := publisher.merger.MergeListPrices(cfg.Prices)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if merge.Stats.CacheHit {
-					t.Fatal("publisher's merger kept the merged buckets after the pass")
 				}
 			}
 		})
@@ -771,10 +767,9 @@ func TestHistoryPublicationStreamingStoreVerifiesAndRepairsView(t *testing.T) {
 	}
 	store := &journalFailStreamingStore{HistoryStore: rawStore}
 	cfg := boardusage.Config{Homes: map[string][]string{boardusage.Claude: {source}}}
-	pub := &historyPublisher{}
 
 	// 1. Cold publish writes view.json via SaveHistoryViewStream.
-	if err := pub.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+	if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 		t.Fatal(err)
 	}
 	firstView, err := loadHistoryView(base)
@@ -794,7 +789,7 @@ func TestHistoryPublicationStreamingStoreVerifiesAndRepairsView(t *testing.T) {
 		t.Fatal(err)
 	}
 	at = at.Add(15 * time.Minute)
-	if err := pub.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+	if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 		t.Fatal(err)
 	}
 	secondView, err := loadHistoryView(base)
@@ -821,7 +816,7 @@ func TestHistoryPublicationStreamingStoreVerifiesAndRepairsView(t *testing.T) {
 	}
 	store.failJournalLoad = true
 	at = at.Add(15 * time.Minute)
-	if err := pub.publishHistoryView(context.Background(), cfg, fx, store); err == nil || !strings.Contains(err.Error(), "forced journal read failure") {
+	if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, store); err == nil || !strings.Contains(err.Error(), "forced journal read failure") {
 		t.Fatalf("journal failure publish err = %v, want forced journal read failure", err)
 	}
 	store.failJournalLoad = false
@@ -849,7 +844,7 @@ func TestHistoryPublicationStreamingStoreVerifiesAndRepairsView(t *testing.T) {
 		t.Fatal(err)
 	}
 	at = at.Add(15 * time.Minute)
-	if err := pub.publishHistoryView(context.Background(), cfg, fx, store); !errors.Is(err, edge.ErrCorrupt) {
+	if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, store); !errors.Is(err, edge.ErrCorrupt) {
 		t.Fatalf("corrupt view err = %v, want edge.ErrCorrupt", err)
 	}
 	repaired, err := loadHistoryView(base)
@@ -883,9 +878,8 @@ func TestHistoryPublicationUpgradesLegacyViewOnce(t *testing.T) {
 	fx := edge.Effects{Clock: func() time.Time { return at }, Store: root, History: boardusage.NewHistoryDecoder()}
 	cfg := boardusage.Config{Homes: map[string][]string{boardusage.Claude: {filepath.Join(home, "empty")}}}
 	for pass := 0; pass < 2; pass++ {
-		publisher := &historyPublisher{}
 		at = at.Add(time.Hour)
-		if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+		if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 			t.Fatal(err)
 		}
 		raw, found, err := store.LoadHistoryView()
@@ -907,7 +901,7 @@ func TestHistoryPublicationUpgradesLegacyViewOnce(t *testing.T) {
 		}
 		before := append([]byte(nil), raw...)
 		at = at.Add(time.Hour)
-		if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+		if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 			t.Fatal(err)
 		}
 		after, found, err := store.LoadHistoryView()

@@ -1282,6 +1282,7 @@
     "Snapshot.Usage.ModelStops.value[\"/fixture/native/fixture-private-native-session-6388de17.jsonl\"].Detail": false,
     "Snapshot.Usage.ModelStops.value[\"/fixture/native/fixture-private-native-session-6388de17.jsonl\"].Model": false,
     "Snapshot.Usage.ModelStops.value[\"/fixture/native/fixture-private-native-session-6388de17.jsonl\"].SessionID": false,
+    "Snapshot.Usage.NotReadWhy": true,
     "Snapshot.Usage.PricesAsOf": true,
     "Snapshot.Usage.SeatTurns[0].Handle": true,
     "Snapshot.Usage.SeatTurns[0].Session": true,

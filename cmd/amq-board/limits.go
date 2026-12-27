@@ -4,7 +4,6 @@ import (
 	"context"
 	"log"
 	"os/exec"
-	"runtime/debug"
 	"sync"
 	"time"
 
@@ -74,9 +73,7 @@ func oneShotLimits(ctx context.Context, cfg boardusage.Config) usagefacts.Result
 // serveLimits runs one collection pass per sync --watch acquisition; the
 // mutex serializes passes.
 type serveLimits struct {
-	mu        sync.Mutex
-	historyMu sync.Mutex
-	history   *historyPublisher
+	mu sync.Mutex
 }
 
 func (s *serveLimits) run(ctx context.Context, cfg boardusage.Config) usagefacts.Result {
@@ -89,34 +86,6 @@ func (s *serveLimits) run(ctx context.Context, cfg boardusage.Config) usagefacts
 	req := limitsRequest(cfg, serveLimitsDeadline)
 	req.History = collect.History{}
 	return collect.Run(ctx, req, fx)
-}
-
-// collectHistory is called by the event scheduler after its enabled check
-// and facts publication, in one sequential turn before the wait. A history
-// failure never blocks facts.
-func (s *serveLimits) collectHistory(ctx context.Context, cfg boardusage.Config) error {
-	if len(cfg.Homes) == 0 {
-		return nil
-	}
-	fx, err := limitsEffects()
-	if err != nil {
-		return err
-	}
-	store, err := historyViewStore(fx)
-	if err != nil {
-		return err
-	}
-	s.historyMu.Lock()
-	defer s.historyMu.Unlock()
-	if s.history == nil {
-		s.history = &historyPublisher{}
-	}
-	err = s.history.publishHistoryView(ctx, cfg, fx, store)
-	// Periodic history passes transiently decode multi-MB index and view
-	// documents; release dead heap and unscavenged spans once the pass stack
-	// frame has returned so watch idle footprint does not sit near NextGC.
-	debug.FreeOSMemory()
-	return err
 }
 
 func storeFailure(err error) usagefacts.Result {

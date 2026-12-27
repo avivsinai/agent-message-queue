@@ -4,10 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
-	"unsafe"
 )
 
 const agyNoLimits = "limit unknown (agy records no plan limits)"
@@ -61,22 +59,16 @@ type agyFileRead struct {
 	prompts []prompt
 }
 
-func (r agyFileRead) cacheBytes() int64 {
-	return int64(cap(r.counts))*int64(unsafe.Sizeof(agyFileCount{})) +
-		int64(cap(r.prompts))*int64(unsafe.Sizeof(prompt{}))
-}
-
 // readAgy reads agy brain transcripts that are structurally bound to a seat of
 // this fleet (via mapping or a seat-recorded SessionFile). Because agy's
 // transcript.jsonl carries no working directory field, unmapped conversations
 // from other projects are skipped without scanning or guessing project
 // membership.
-func readAgy(acct *Account, files []file, now time.Time, mapping Mapping, b *budget, cache map[string]transcript[agyFileRead]) {
+func readAgy(acct *Account, files []file, now time.Time, mapping Mapping, b *budget) {
 	since := now.Add(-span)
 	sessions := map[string]*Session{}
 	attrs := sessionAttributions{}
 	seenSteps := map[string]map[int]bool{}
-	alwaysEligible := func(string) bool { return true }
 
 	for i := range files {
 		if b.spent() {
@@ -91,8 +83,8 @@ func readAgy(acct *Account, files []file, now time.Time, mapping Mapping, b *bud
 			acct.Read++
 			continue
 		}
-		data := loadTranscript(cache, fl.path, since, alwaysEligible, b, fl.open, func(f *os.File, previous *transcript[agyFileRead]) transcript[agyFileRead] {
-			return readAgySession(f, convID, since, b, previous, cache != nil)
+		data := loadTranscript(fl.open, func(f *os.File) transcript[agyFileRead] {
+			return readAgySession(f, convID, since, b)
 		})
 		read := data.facts
 		acct.Skipped += read.skipped
@@ -135,23 +127,17 @@ func readAgy(acct *Account, files []file, now time.Time, mapping Mapping, b *bud
 	acct.Limits = append(acct.Limits, Limit{Kind: "unknown", Source: "none", Reason: agyNoLimits})
 }
 
-func readAgySession(f *os.File, convID string, since time.Time, b *budget, previous *transcript[agyFileRead], caching bool) transcript[agyFileRead] {
-	data := transcript[agyFileRead]{window: readWindow{since: since}, inProject: true}
+func readAgySession(f *os.File, convID string, since time.Time, b *budget) transcript[agyFileRead] {
+	data := transcript[agyFileRead]{inProject: true}
 	info, err := f.Stat()
 	if err != nil {
 		return data
 	}
 	read := &data.facts
 	read.id = convID
-	data.start = seekWindow(f, info.Size(), since, b, &data.window)
-	off := data.start
-	if previous != nil && previous.facts.id == convID {
-		off = data.resumeFrom(f, previous, b)
-		read.counts = slices.Clip(read.counts)
-		read.prompts = slices.Clip(read.prompts)
-	}
+	data.start = seekWindow(f, info.Size(), since, b)
 	var intern stringInterner
-	end := scan(f, off, agyScanKeys, b, &read.skipped, func(raw []byte) bool {
+	end := scan(f, data.start, agyScanKeys, b, &read.skipped, func(raw []byte) bool {
 		var l agyLine
 		if json.Unmarshal(raw, &l) != nil || l.CreatedAt.IsZero() || l.CreatedAt.Before(since) {
 			return true
@@ -167,14 +153,12 @@ func readAgySession(f *os.File, convID string, since time.Time, b *budget, previ
 				at:     l.CreatedAt.UnixNano(),
 				counts: [3]int64{l.InputTokens, l.CacheReadTokens, l.OutputTokens},
 			})
-			data.window.include(l.CreatedAt)
 		case "USER_INPUT":
 			if l.Source != "USER_EXPLICIT" || l.Content == "" {
 				return true
 			}
 			if class, ok := harnessClass(l.Content); ok {
 				read.prompts = append(read.prompts, prompt{at: l.CreatedAt, class: class})
-				data.window.include(l.CreatedAt)
 			}
 		}
 		return true
@@ -185,6 +169,5 @@ func readAgySession(f *os.File, convID string, since time.Time, b *budget, previ
 	if end.done {
 		read.outcome = readDone
 	}
-	data.finish(f, end, caching)
 	return data
 }

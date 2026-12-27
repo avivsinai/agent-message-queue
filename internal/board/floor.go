@@ -721,7 +721,7 @@ func whyNotMeasured(st Station, a RosterAgent, now time.Time, cfg Config, state 
 	case u == nil:
 		// A snapshot with no usage view and usage not off: the read
 		// failed before it produced anything.
-		why = "The usage read failed in this snapshot."
+		why = usageReadFailed
 	}
 	known := "No mail activity seen."
 	if at := newestEvidence(a); !at.IsZero() {
@@ -749,9 +749,12 @@ func harnessNotMeasuredWhy(a RosterAgent, u *UsageView) string {
 	if u == nil {
 		return ""
 	}
+	if u.NotReadWhy != "" {
+		return u.NotReadWhy
+	}
 	if len(u.Accounts) == 0 {
 		// The read ran and produced no account at all: it failed.
-		return "The usage read failed in this snapshot."
+		return usageReadFailed
 	}
 	provider := a.Harness
 	id := a.ReadySessionID
@@ -798,6 +801,9 @@ func harnessNotMeasuredWhy(a RosterAgent, u *UsageView) string {
 	// facts say.
 	if !anyListed {
 		return ""
+	}
+	if at := u.ReadAt(); !idListed && !at.IsZero() && a.StartedAt.After(at) {
+		return "It started after the last usage read."
 	}
 	if a.HasReadyRecord {
 		// Reason (a): a ready record once mapped a native session file to

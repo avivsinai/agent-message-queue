@@ -38,15 +38,12 @@ func lineTime(line []byte) (time.Time, bool) {
 // since. Transcripts are append-ordered, so a binary search over byte
 // offsets finds it; each probe reads to the next newline and dates the first
 // dated line after it. Below 1 MiB the search stops and reads from there.
-func seekWindow(f *os.File, size int64, since time.Time, b *budget, window *readWindow) int64 {
+func seekWindow(f *os.File, size int64, since time.Time, b *budget) int64 {
 	lo, hi := int64(0), size
 	for hi-lo > 1<<20 {
 		mid := lo + (hi-lo)/2
 		t, ok := firstTimeAfter(f, mid, b)
 		if !ok || !t.Before(since) {
-			if ok {
-				window.include(t)
-			}
 			hi = mid
 		} else {
 			lo = mid
@@ -155,7 +152,7 @@ func scan(f *os.File, off int64, keys [][]byte, b *budget, skipped *int, fn func
 	lastLine, completeOffset := int64(0), off
 	for {
 		if b.spent() {
-			return scanEnd{byteLimited: b.bytes <= 0 && b.clock().Before(b.deadline), offset: completeOffset, lastLine: lastLine}
+			return scanEnd{offset: completeOffset, lastLine: lastLine}
 		}
 		before := b.bytes
 		line, err := readLine(r, b)
@@ -174,7 +171,7 @@ func scan(f *os.File, off int64, keys [][]byte, b *budget, skipped *int, fn func
 		case errors.Is(err, io.EOF):
 			return scanEnd{done: true, offset: off + start - before, lastLine: lastLine, unterminated: before != b.bytes}
 		case errors.Is(err, errBudget):
-			return scanEnd{byteLimited: b.bytes <= 0 && b.clock().Before(b.deadline), offset: completeOffset, lastLine: lastLine}
+			return scanEnd{offset: completeOffset, lastLine: lastLine}
 		case err != nil && !errors.Is(err, errLineTooLong):
 			return scanEnd{}
 		}
@@ -182,7 +179,6 @@ func scan(f *os.File, off int64, keys [][]byte, b *budget, skipped *int, fn func
 }
 
 type scanEnd struct {
-	byteLimited  bool
 	done         bool
 	offset       int64
 	lastLine     int64
