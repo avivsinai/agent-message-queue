@@ -1910,6 +1910,9 @@ func TestSessionRemoveRefusesOpenDispatch(t *testing.T) {
 	if len(args) < 3 || args[0] != "amq" || args[1] != "dispatch" {
 		t.Fatalf("printed command = %q", command)
 	}
+	// The printed finish command auto-detects bd. Its detached metrics
+	// writer can race cleanup of the test home (b1rv).
+	t.Setenv("PATH", t.TempDir())
 	if _, err := captureEnvStdout(t, func() error { return runDispatch(args[2:]) }); err != nil {
 		t.Fatalf("printed command %q: %v", command, err)
 	}
