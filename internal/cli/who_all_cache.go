@@ -89,7 +89,7 @@ func (r whoRecord) after(attempt whoAttempt, now time.Time) whoRecord {
 // cacheName binds a record to the complete pairing, the project and the
 // scope, so a changed pin never finds the rows of the old one.
 func (p whoPeer) cacheName() string {
-	sum := sha256.Sum256(fmt.Appendf(nil, "%x\n%q\n%q\n", p.Pairing, p.Binding.Project, p.Binding.Scope.Session()))
+	sum := sha256.Sum256(fmt.Appendf(nil, "%x\n%q\n%q\n%q\n", p.Pairing, p.Binding.Project, p.Binding.Scope.Session(), p.LinkID))
 	return hex.EncodeToString(sum[:])
 }
 

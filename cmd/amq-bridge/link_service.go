@@ -1,0 +1,123 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/bridge/link"
+	"github.com/avivsinai/agent-message-queue/internal/bridge/linkipc"
+	"github.com/avivsinai/agent-message-queue/internal/inventory"
+)
+
+// The socket is per user and service. The request carries only an opaque
+// local binding and can never choose a path, session or command.
+type linkServices struct {
+	p         *link.Provider
+	ctx       context.Context
+	cancel    context.CancelFunc
+	listeners []*linkipc.Listener
+	slots     chan struct{}
+	failed    chan error
+	workers   sync.WaitGroup
+	once      sync.Once
+}
+
+func listenLink(ctx context.Context, p *link.Provider) (*linkServices, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	s := &linkServices{p: p, ctx: ctx, cancel: cancel, slots: make(chan struct{}, 32), failed: make(chan error, 1)}
+	for _, service := range []linkipc.Service{linkipc.Mail, linkipc.Who} {
+		l, err := linkipc.ListenService(service)
+		if err != nil {
+			s.close()
+			return nil, fmt.Errorf("listen for %s: %w", service, err)
+		}
+		s.listeners = append(s.listeners, l)
+		s.workers.Go(func() { s.serve(service, l) })
+	}
+	return s, nil
+}
+
+func (s *linkServices) close() {
+	s.once.Do(func() {
+		s.cancel()
+		for _, l := range s.listeners {
+			_ = l.Close()
+		}
+		s.workers.Wait()
+	})
+}
+
+func (s *linkServices) serve(service linkipc.Service, l *linkipc.Listener) {
+	for {
+		pending, err := l.Accept()
+		if err != nil {
+			if s.ctx.Err() == nil {
+				select {
+				case s.failed <- fmt.Errorf("accept %s link: %w", service, err):
+				default:
+				}
+			}
+			return
+		}
+		select {
+		case s.slots <- struct{}{}:
+			s.workers.Go(func() {
+				defer func() { <-s.slots }()
+				if err := s.receive(service, pending); err != nil && s.ctx.Err() == nil && !errors.Is(err, errExchangeBusy) {
+					fmt.Fprintf(os.Stderr, "amq-bridge: incoming %s link: %v\n", service, err)
+				}
+			})
+		default:
+			_ = pending.Close()
+		}
+	}
+}
+
+func (s *linkServices) receive(service linkipc.Service, pending *linkipc.Pending) error {
+	limit := defaultExchangeTimeout
+	if service == linkipc.Who {
+		limit = link.Opening
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, limit)
+	defer cancel()
+	var release func()
+	x, err := s.p.Accept(ctx, pending, service, func(opening context.Context, b linkipc.Binding) error {
+		if service != linkipc.Mail {
+			return nil
+		}
+		if err := s.p.VerifyRoot(); err != nil {
+			return err
+		}
+		var err error
+		release, err = admitMail(opening, b.Root, b.Host)
+		return err
+	})
+	if release != nil {
+		defer release()
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = x.Close() }()
+	if service == linkipc.Mail {
+		return exchangeMail(x, false)
+	}
+	project, err := s.p.Project(x.Binding)
+	if err != nil {
+		return err
+	}
+	binding, err := s.p.LocalWho(project)
+	if err != nil {
+		return err
+	}
+	local := inventory.Local{Base: s.p.Base, Binding: binding}
+	if err := local.Answer(x.Session, x.State.LocalKey, time.Now); err != nil {
+		x.Reset()
+		return err
+	}
+	return x.Finish()
+}

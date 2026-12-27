@@ -45,6 +45,8 @@ type upDialPeer struct {
 }
 
 type upDialScheduler struct {
+	// scan reads the configured routes for this transport in one pass.
+	scan           func(report func(string, error)) error
 	root           string
 	peers          map[string]*upDialPeer
 	debounce       time.Duration
@@ -74,6 +76,7 @@ func newUpDialScheduler(cfg upDialSchedulerConfig) *upDialScheduler {
 		cfg.logf = func(format string, args ...any) { fmt.Fprintf(os.Stderr, "amq-bridge: "+format+"\n", args...) }
 	}
 	s := &upDialScheduler{root: cfg.root, peers: map[string]*upDialPeer{}, debounce: cfg.debounce, now: cfg.now, load: cfg.load, dial: cfg.dial, logf: cfg.logf, onPeersChanged: cfg.onPeersChanged, lastRefusals: map[string]string{}}
+	s.scan = s.scanCommands
 	for _, peer := range cfg.peers {
 		s.peers[peer] = &upDialPeer{}
 	}
@@ -279,8 +282,6 @@ func (s *upDialScheduler) rescan() {
 	}
 }
 
-// configuredPeers lists the pinned peers that hold a readable dial record.
-// It never creates the user home: no ~/.amq, no records, no log.
 // recordRefusal and recordRecovery keep tick and rescan on the same raw
 // error key. Callers hold s.mu.
 func (s *upDialScheduler) recordRefusal(name string, err error) {
@@ -298,11 +299,38 @@ func (s *upDialScheduler) recordRecovery(name string) {
 	}
 }
 
+// scanCommands lists pinned peers and loads their dial records without
+// creating the user home. A link courier scans its own service map instead.
+func (s *upDialScheduler) scanCommands(report func(string, error)) error {
+	peers, err := xferv3.ListPeers(s.root)
+	if err != nil {
+		return err
+	}
+	for _, peer := range peers {
+		name := peer.Host().String()
+		_, err := bridge.LoadDialConfig(s.root, name)
+		if !errors.Is(err, bridge.ErrDialNotConfigured) {
+			report(name, err)
+		}
+	}
+	return nil
+}
+
 // configuredPeers separates readable records and per-record refusals. A
 // failed listing is not a successful empty listing and confirms no absence.
 // Callers hold s.mu.
 func (s *upDialScheduler) configuredPeers() ([]string, map[string]bool, bool) {
-	peers, err := xferv3.ListPeers(s.root)
+	var names []string
+	refused := make(map[string]bool)
+	err := s.scan(func(name string, err error) {
+		if err != nil {
+			s.recordRefusal(name, err)
+			refused[name] = true
+			return
+		}
+		s.recordRecovery(name)
+		names = append(names, name)
+	})
 	if err != nil {
 		if text := "dial peers not listed; not dialing: " + err.Error(); text != s.lastPeerErr {
 			s.logf("%s", text)
@@ -311,21 +339,6 @@ func (s *upDialScheduler) configuredPeers() ([]string, map[string]bool, bool) {
 		return nil, nil, false
 	}
 	s.lastPeerErr = ""
-	names := make([]string, 0, len(peers))
-	refused := make(map[string]bool)
-	for _, peer := range peers {
-		name := peer.Host().String()
-		if _, err := bridge.LoadDialConfig(s.root, name); err != nil {
-			if errors.Is(err, bridge.ErrDialNotConfigured) {
-				continue
-			}
-			s.recordRefusal(name, err)
-			refused[name] = true
-			continue
-		}
-		s.recordRecovery(name)
-		names = append(names, name)
-	}
 	return names, refused, true
 }
 

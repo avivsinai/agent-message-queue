@@ -5,6 +5,7 @@
 package zapgate
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -860,7 +861,17 @@ func (l *WriterLease) Release() {
 // A registered root whose gate is not open returns
 // a *Refusal. The lease is held for the process lifetime; the companion
 // does no per-unit gate check in the roots it leases.
-func AcquireWriterLease(root string) (_ *WriterLease, admissionErr error) {
+func AcquireWriterLease(root string) (*WriterLease, error) {
+	return acquireWriterLease(root, lock.LockShared)
+}
+
+// AcquireWriterLeaseContext bounds the wait for a writer lease. Once
+// acquired, the caller keeps it until Release, even if ctx is canceled.
+func AcquireWriterLeaseContext(ctx context.Context, root string) (*WriterLease, error) {
+	return acquireWriterLease(root, func(file *os.File) error { return lock.LockSharedContext(ctx, file) })
+}
+
+func acquireWriterLease(root string, take func(*os.File) error) (_ *WriterLease, admissionErr error) {
 	defer classifyAdmission(&admissionErr)
 	base, err := FamilyBase(root)
 	if err != nil {
@@ -876,7 +887,7 @@ func AcquireWriterLease(root string) (_ *WriterLease, admissionErr error) {
 	if err != nil {
 		return nil, fmt.Errorf("zapgate: open writer lease: %w", err)
 	}
-	if err := lock.LockShared(f); err != nil {
+	if err := take(f); err != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("zapgate: take writer lease: %w", err)
 	}

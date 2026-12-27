@@ -3,29 +3,31 @@ package main
 import (
 	"flag"
 	"fmt"
-	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 func runDial(args []string) error {
 	if len(args) == 0 {
-		return usageError("dial needs set, show, or clear")
+		return usageError("dial needs set, show, clear, link or unlink")
 	}
 	action := args[0]
+	if action == "link" || action == "unlink" {
+		return runDialLink(action, args[1:])
+	}
 	fs := flag.NewFlagSet("amq-bridge dial "+action, flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	root := fs.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
 	peer := fs.String("peer", "", "pinned peer host")
 	remoteRoot := fs.String("remote-root", "", "remote AMQ root")
 	remoteBin := fs.String("remote-bin", "", "absolute remote amq-bridge path")
-	timeout := fs.Duration("timeout", time.Minute, "exchange timeout")
-	interval := fs.Duration("interval", 30*time.Second, "operator exchange interval")
+	timeout := fs.Duration("timeout", defaultExchangeTimeout, "exchange timeout")
+	interval := fs.Duration("interval", defaultExchangeInterval, "operator exchange interval")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -80,6 +82,6 @@ func runDial(args []string) error {
 		defer admission.Release()
 		return bridge.ClearDialConfig(*root, *peer)
 	default:
-		return usageError("dial needs set, show, or clear")
+		return usageError("dial needs set, show, clear, link or unlink")
 	}
 }

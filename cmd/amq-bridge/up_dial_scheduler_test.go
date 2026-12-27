@@ -188,7 +188,7 @@ func TestUpSelfRefreshClosesDialBeforeReplace(t *testing.T) {
 		return now
 	}, logf: func(string, ...any) {}}
 	go func() {
-		_, _ = watchUpPass(ctx, root, time.Hour, driver, 10*time.Millisecond)
+		_, _ = watchUpPass(ctx, root, time.Hour, driver, 10*time.Millisecond, nil)
 	}()
 	select {
 	case <-replaced:
@@ -703,7 +703,7 @@ func TestUpSendingExchangeDoesNotArmSecondDial(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = watchUpPass(ctx, root, time.Hour, nil, time.Hour)
+		_, _ = watchUpPass(ctx, root, time.Hour, nil, time.Hour, nil)
 	}()
 	// A transfer ID file's Create (the remote's delivery or our tx write)
 	// arms the tx dial; wait for the pass to observe it.

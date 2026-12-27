@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/bridge/link"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 )
 
@@ -27,9 +29,11 @@ const (
 
 // whoPeer is a snapshot of one binding with a paired host.
 type whoPeer struct {
-	Pairing [32]byte // the full digest of the pairing
-	Key     ed25519.PublicKey
-	Binding xferv3.WhoBinding // the issuer and what it may show here
+	Unavailable error    // no safe pairing snapshot, so even cached rows are withheld
+	LinkID      string   // also pins the transport key and physical delivery root
+	Pairing     [32]byte // the full digest of the pairing
+	Key         ed25519.PublicKey
+	Binding     xferv3.WhoBinding // the issuer and what it may show here
 	// Open returns a new authenticated connection, or an error when ctx ends.
 	Open func(ctx context.Context) (whoLink, error)
 	// WhileCurrent runs fn once while nothing can change the pairing and it
@@ -70,7 +74,7 @@ type whoRow struct {
 // that does not answer shows its last valid list, or an unknown one, and does
 // not hold up the others.
 func writeWhoAll(ctx context.Context, req whoAllRequest) error {
-	card, err := req.Local.card(req.Now())
+	card, err := req.Local.Card(req.Now())
 	if err != nil {
 		return err
 	}
@@ -124,24 +128,34 @@ type whoResult struct {
 // Nothing is locked while the exchange runs. command is the context of the
 // whole command, and budget ends before it.
 func (p whoPeer) list(budget, command context.Context, now func() time.Time) whoResult {
+	if p.Unavailable != nil {
+		return whoResult{note: p.Unavailable.Error()}
+	}
 	attempt := whoAttempt{asked: now().UTC()}
 	end, _ := budget.Deadline()
 	exchange, cancel := context.WithDeadline(budget, end.Add(whoExchangeBudget-whoAllBudget))
 	defer cancel()
-	if link, err := p.Open(exchange); err == nil {
-		_ = link.during(exchange, func() error {
-			answer, err := xferv3.QueryWho(link.Session, p.Key, p.Binding)
+	opened, miss := p.Open(exchange)
+	if miss == nil {
+		miss = opened.during(exchange, func() error {
+			answer, err := xferv3.QueryWho(opened.Session, p.Key, p.Binding)
 			if err == nil {
 				attempt.answer = &answer
 			}
 			return err
 		})
 	}
+	if miss != nil {
+		attempt.answer = nil
+	}
 	attempt.ended = now().UTC()
 	if command.Err() != nil {
 		return whoResult{}
 	}
 	var result whoResult
+	if errors.Is(miss, link.ErrUnavailable) {
+		result.note = miss.Error()
+	}
 	commit, stop := context.WithTimeout(budget, whoCommitBudget)
 	defer stop()
 	if err := p.WhileCurrent(commit, func() {
