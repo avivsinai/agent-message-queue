@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -419,7 +420,7 @@ func guardCwdLocalContextWithPin(command, target string, pin sessionPin) error {
 	)
 }
 
-func guardMailboxContext(command, target string, routed, ignorePin, explicitRoot bool) error {
+func guardMailboxContext(fs *flag.FlagSet, command, target string, routed, ignorePin, explicitRoot bool) error {
 	if routed {
 		decision := sessionguard.Decide(sessionguard.Input{
 			Kind: sessionguard.KindMailbox,
@@ -496,18 +497,18 @@ func guardMailboxContext(command, target string, routed, ignorePin, explicitRoot
 	if decision.Verdict == sessionguard.Allow {
 		return nil
 	}
-	return ContextMismatchError("refusing %s: %s. Use --session <name> to route deliberately, or explicit --root with --ignore-session-pin", command, mismatch.Error())
+	return ContextMismatchError("refusing %s: %s. Use %s", command, mismatch.Error(), mailboxPinRemedy(fs))
 }
 
-func guardPinnedSourceContext(command, target string, crossProject, ignorePin, explicitRoot bool) error {
-	return guardPinnedSourceContextWithChannel(command, target, crossProject, ignorePin, explicitRoot, sessionguard.ChannelExit5)
+func guardPinnedSourceContext(fs *flag.FlagSet, command, target string, crossProject, ignorePin, explicitRoot bool) error {
+	return guardPinnedSourceContextWithChannel(fs, command, target, crossProject, ignorePin, explicitRoot, sessionguard.ChannelExit5)
 }
 
-func guardPinnedSourceContextJSON(command, target string, crossProject, explicitRoot bool) error {
-	return guardPinnedSourceContextWithChannel(command, target, crossProject, false, explicitRoot, sessionguard.ChannelJSON)
+func guardPinnedSourceContextJSON(fs *flag.FlagSet, command, target string, crossProject, explicitRoot bool) error {
+	return guardPinnedSourceContextWithChannel(fs, command, target, crossProject, false, explicitRoot, sessionguard.ChannelJSON)
 }
 
-func guardPinnedSourceContextWithChannel(command, target string, crossProject, ignorePin, explicitRoot bool, channel sessionguard.Channel) error {
+func guardPinnedSourceContextWithChannel(fs *flag.FlagSet, command, target string, crossProject, ignorePin, explicitRoot bool, channel sessionguard.Channel) error {
 	if ignorePin {
 		decision := sessionguard.Decide(sessionguard.Input{
 			Kind: sessionguard.KindSource,
@@ -573,9 +574,43 @@ func guardPinnedSourceContextWithChannel(command, target string, crossProject, i
 		return nil
 	}
 	if mismatch == nil {
-		return ContextMismatchError("refusing %s: session context did not authorize the source. Target routing does not authorize a mismatched source; use an explicit source route, or explicit --root with --ignore-session-pin", command)
+		return ContextMismatchError("refusing %s: session context did not authorize the source. %s", command, sourcePinRemedy(fs))
 	}
-	return ContextMismatchError("refusing %s: %s. Target routing does not authorize a mismatched source; use an explicit source route, or explicit --root with --ignore-session-pin", command, mismatch.Error())
+	return ContextMismatchError("refusing %s: %s. %s", command, mismatch.Error(), sourcePinRemedy(fs))
+}
+
+const (
+	explicitRootPinRemedy  = "explicit --root with --ignore-session-pin"
+	ownerTerminalPinRemedy = "a separate owner terminal outside this agent session for another queue"
+)
+
+// commandTakes reports whether the command that the user ran registers an
+// option. A nil fs is a step of another command, which has other options than
+// the step, so advice names none.
+func commandTakes(fs *flag.FlagSet, name string) bool {
+	return fs != nil && fs.Lookup(name) != nil
+}
+
+// mailboxPinRemedy completes "Use ..." in a pin refusal with only the options
+// that the command accepts.
+func mailboxPinRemedy(fs *flag.FlagSet) string {
+	remedy := ownerTerminalPinRemedy
+	if commandTakes(fs, "ignore-session-pin") {
+		remedy = explicitRootPinRemedy
+	}
+	if commandTakes(fs, "session") {
+		remedy = "--session <name> to route deliberately, or " + remedy
+	}
+	return remedy
+}
+
+// sourcePinRemedy is mailboxPinRemedy for a command that sends from its queue.
+func sourcePinRemedy(fs *flag.FlagSet) string {
+	remedy := ownerTerminalPinRemedy
+	if commandTakes(fs, "ignore-session-pin") {
+		remedy = "an explicit source route, or " + explicitRootPinRemedy
+	}
+	return "Target routing does not authorize a mismatched source; use " + remedy
 }
 
 func validatePinOverride(common *commonFlags, ignorePin bool, routed bool) error {

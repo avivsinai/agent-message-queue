@@ -239,7 +239,7 @@ func resolvePublicLaunchTarget(common *commonFlags, session string) (launchapi.T
 	if err != nil {
 		return launchapi.TargetV1{}, err
 	}
-	if err := guardMailboxContext("launch", root, routed, false, common.rootExplicit()); err != nil {
+	if err := guardMailboxContext(common.flagSet, "launch", root, routed, false, common.rootExplicit()); err != nil {
 		return launchapi.TargetV1{}, err
 	}
 	root, err = filepath.Abs(root)

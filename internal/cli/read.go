@@ -50,7 +50,7 @@ func runRead(args []string) error {
 	if err := validatePinOverride(common, *ignoreSessionPinFlag, routed); err != nil {
 		return err
 	}
-	if err := guardMailboxContext("read", root, routed, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
+	if err := guardMailboxContext(fs, "read", root, routed, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
 		return err
 	}
 	if me == reservedHumanHandle {

@@ -21,7 +21,7 @@ func openInstructionRoot(common *commonFlags, operation, session string, ignoreP
 	if err := validatePinOverride(common, ignorePin, routed); err != nil {
 		return "", nil, err
 	}
-	if err := guardMailboxContext(operation, root, routed, ignorePin, common.rootExplicit()); err != nil {
+	if err := guardMailboxContext(common.flagSet, operation, root, routed, ignorePin, common.rootExplicit()); err != nil {
 		return "", nil, err
 	}
 	identity, err := snapshotMailboxDeliveryRoot(root, routed, ignorePin)

@@ -110,6 +110,7 @@ func runRouteExplain(args []string) error {
 	defer restore()
 
 	result := explainRoute(routeExplainOptions{
+		Flags:    fs,
 		To:       *toFlag,
 		Project:  *projectFlag,
 		Session:  *sessionFlag,
@@ -120,6 +121,7 @@ func runRouteExplain(args []string) error {
 }
 
 type routeExplainOptions struct {
+	Flags    *flag.FlagSet
 	To       string
 	Project  string
 	Session  string
@@ -181,7 +183,7 @@ func explainRoute(opts routeExplainOptions) routeExplainResult {
 	// a target session never authorizes a mismatched source.
 	explicitRoot := strings.TrimSpace(opts.FromRoot) != ""
 	crossProject := targetProject != ""
-	if err := guardPinnedSourceContextJSON("send", sourceRoot, crossProject, explicitRoot); err != nil {
+	if err := guardPinnedSourceContextJSON(opts.Flags, "send", sourceRoot, crossProject, explicitRoot); err != nil {
 		result.Error = err.Error()
 		return result
 	}

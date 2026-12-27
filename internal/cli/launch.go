@@ -164,7 +164,7 @@ func runLaunchEngine(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := guardMailboxContext("launch", root, routed, false, common.rootExplicit()); err != nil {
+	if err := guardMailboxContext(fs, "launch", root, routed, false, common.rootExplicit()); err != nil {
 		return err
 	}
 	for _, agent := range cfg.Agents {

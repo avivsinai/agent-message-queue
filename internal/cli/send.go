@@ -241,6 +241,11 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 	// Fires only on positive evidence of a different home root (AM_ROOT /
 	// AM_BASE_ROOT); bare-root sends with no session env set are unaffected.
 	routed := targetProject != "" || targetSession != "" || fromSession != ""
+	// Pin advice names the options of the command that the user ran.
+	commandFlags := fs
+	if !readMessageBody {
+		commandFlags = nil
+	}
 	// Validate explicit session evidence before advisory cross-tree classification;
 	// malformed pins must fail closed with the context-mismatch exit status.
 	var pin sessionPin
@@ -252,8 +257,8 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 	if !*ignoreSessionPinFlag {
 		if err := validateLegacySessionPinRoot(pin); err != nil {
 			return ContextMismatchError(
-				"refusing send: %s. Target routing does not authorize a mismatched source; use an explicit source route, or explicit --root with --ignore-session-pin",
-				err,
+				"refusing send: %s. %s",
+				err, sourcePinRemedy(commandFlags),
 			)
 		}
 	}
@@ -265,7 +270,7 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 			return ContextMismatchError("pinned root identity is not current")
 		}
 		if fromSession == "" {
-			if err := guardPinnedSourceContext("send", sourceRoot, targetProject != "", *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
+			if err := guardPinnedSourceContext(commandFlags, "send", sourceRoot, targetProject != "", *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
 				return err
 			}
 		}
@@ -291,7 +296,7 @@ func planSendStep(args []string, afterBodyRead func(), readMessageBody, showCont
 	// Preserve the original lexical source guard after the advisory check. An
 	// identity pin was already validated above; lexical pins still need refusal.
 	if fromSession == "" && (!pin.Present || !pin.IdentityPin) {
-		if err := guardPinnedSourceContext("send", sourceRoot, targetProject != "", *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
+		if err := guardPinnedSourceContext(commandFlags, "send", sourceRoot, targetProject != "", *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
 			return err
 		}
 	}

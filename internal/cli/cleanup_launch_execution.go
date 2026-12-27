@@ -1,14 +1,15 @@
 package cli
 
 import (
+	"flag"
 	"os"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
-func cleanupLaunchExecution(rootPath, handle string, jsonOutput, dryRun, yes, ignorePin bool) error {
-	if err := guardMailboxContext("cleanup --launch-execution", rootPath, false, ignorePin, true); err != nil {
+func cleanupLaunchExecution(fs *flag.FlagSet, rootPath, handle string, jsonOutput, dryRun, yes, ignorePin bool) error {
+	if err := guardMailboxContext(fs, "cleanup --launch-execution", rootPath, false, ignorePin, true); err != nil {
 		return err
 	}
 	identity, err := snapshotMailboxDeliveryRoot(rootPath, false, ignorePin)
@@ -56,7 +57,7 @@ func cleanupLaunchExecution(rootPath, handle string, jsonOutput, dryRun, yes, ig
 			return writeStdoutLine("Aborted.")
 		}
 	}
-	if err := guardMailboxContext("cleanup --launch-execution", rootPath, false, ignorePin, true); err != nil {
+	if err := guardMailboxContext(fs, "cleanup --launch-execution", rootPath, false, ignorePin, true); err != nil {
 		return err
 	}
 	admission, err := admitZapGate(rootPath)
