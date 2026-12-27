@@ -179,7 +179,7 @@ func TestInstructionListMineShowsWhyPromoteRefusesACapture(t *testing.T) {
 	q := newMineQueue(t)
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(filepath.Dir(q.base), link); err != nil {
-		t.Fatal(err)
+		t.Skipf("symlink unavailable: %v", err)
 	}
 	q.root = filepath.Join(link, filepath.Base(q.base), filepath.Base(q.root))
 	q.pinSeat(t, "lead")
