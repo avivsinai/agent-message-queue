@@ -73,7 +73,7 @@ func (b *TmuxBackend) inspect(ctx context.Context, binding BindingRecord) (Inspe
 	}
 	want := withoutTmuxEpoch(binding.Resources.Resources)
 	if len(resources) != len(want) {
-		return InspectResult{Status: InspectUnknown, Evidence: "tmux resource inventory differs from binding", ActionRequired: true}, nil
+		return InspectResult{Status: InspectUnknown, Evidence: "tmux resource inventory differs from binding", ActionRequired: true, tmuxPanesDiffer: true}, nil
 	}
 	live := make(map[string]string, len(resources))
 	for _, resource := range resources {
@@ -81,7 +81,7 @@ func (b *TmuxBackend) inspect(ctx context.Context, binding BindingRecord) (Inspe
 	}
 	for _, expected := range want {
 		if live[expected.OpaqueID] != expected.Agent {
-			return InspectResult{Status: InspectUnknown, Evidence: "tmux resource identity differs from binding", ActionRequired: true}, nil
+			return InspectResult{Status: InspectUnknown, Evidence: "tmux resource identity differs from binding", ActionRequired: true, tmuxPanesDiffer: true}, nil
 		}
 	}
 	if resources[0].OpaqueID != tmuxSessionResource(sessionID, name) {
@@ -144,44 +144,69 @@ func (b *TmuxBackend) endedPrograms(ctx context.Context, binding BindingRecord, 
 	return ended
 }
 
-// restartEndedSeats names the command that starts ended seats again. Next to a
-// living seat only a replacement works, and it refuses a dead pane that only the
-// tmux options of the user keep open. It starts a new conversation, so the advice
-// says how to keep a saved one. Without a living seat, or in a layout placed
-// inside a session of the user, the layout is closed and launched again.
-func restartEndedSeats(request ReconcileRequest, binding BindingRecord, ended []ExecutionSeat) SeatRestart {
-	const cause, endOthers = "correct the cause", "end the other agents of the session"
+// restartEndedSeats names the one command that starts ended seats again. Next to
+// a living seat it replaces each ended seat, after it closes a dead pane that
+// only the tmux options of the user keep open. Without a living seat it closes
+// the layout and launches again. inPlace says that a launch can recover each
+// ended seat in its own pane; it is named only when a replacement would lose a
+// saved conversation.
+func restartEndedSeats(request ReconcileRequest, binding BindingRecord, ended []ExecutionSeat, inPlace bool) SeatRestart {
 	project := "cd " + shellQuote(request.ProjectRoot) + " && "
 	launch := commandLine("", nil, []string{"amq", "launch", "--session", request.Session, "--launcher", LauncherTMux})
 	closeFirst := project + commandLine("", nil, []string{"amq", "launch", "close", "--session", request.Session}) + " && " + launch
+	handles := make([]string, 0, len(ended))
+	for _, seat := range ended {
+		handles = append(handles, seat.Handle)
+	}
 	living := false
 	for _, handle := range tmuxPersistedPaneHandles(binding) {
-		living = living || !slices.ContainsFunc(ended, func(seat ExecutionSeat) bool { return seat.Handle == handle })
+		living = living || !slices.Contains(handles, handle)
 	}
-	if _, _, err := parseTmuxSessionResource(binding); !living {
-		return SeatRestart{cause + ", then", closeFirst}
-	} else if err != nil {
-		return SeatRestart{cause + ", " + endOthers + ", then", closeFirst}
-	}
-	if request.Config.RecoverExitedSeats && !slices.ContainsFunc(ended, func(seat ExecutionSeat) bool { return !seat.saved || seat.notExecuted }) {
-		return SeatRestart{cause + ", then", project + launch}
-	}
-	var steps, saved []string
+	_, _, placed := parseTmuxSessionResource(binding)
+	advice := "correct the cause"
+	var steps []string
+	replaceable, lost := true, false
 	for _, seat := range ended {
-		if pane, ok := parseTmuxPaneResource(seat.Resource); ok && seat.ended.paneOpen && !request.Config.RecoverExitedSeats {
+		retained := request.Config.RecoverExitedSeats
+		if ticket, err := LoadExecutionTicket(request.Root, seat.Handle); err == nil {
+			retained = ticket.RecoverExitedSeat
+		}
+		pane, ok := parseTmuxPaneResource(seat.Resource)
+		// Only a pane that AMQ retained can be filled again in a layout that is
+		// placed inside a session of the user.
+		replaceable = replaceable && (placed == nil || seat.ended.paneOpen && retained)
+		if ok && seat.ended.paneOpen && !retained {
 			steps = append(steps, "tmux -S "+tmuxRemedyArg(strings.TrimPrefix(binding.InstanceIdentity, "tmux-socket:"))+" kill-pane -t "+pane)
 		}
-		steps = append(steps, seatReplaceRecoveryRemedy(request.Session, seat.Handle))
-		if seat.saved {
-			saved = append(saved, seat.Handle)
+		replace := seatReplaceRecoveryRemedy(request.Session, seat.Handle)
+		keep := seat.keepsConversation(request)
+		if keep {
+			replace += " --keep-conversation"
+		}
+		steps = append(steps, replace)
+		lost = lost || seat.saved && !keep
+		switch {
+		case !seat.saved:
+			advice += "; " + seat.Handle + " has no saved conversation and starts a new one"
+		case keep || !living:
+			advice += "; " + seat.Handle + " starts with its saved conversation"
+		default:
+			advice += "; " + seat.Handle + " cannot keep its saved conversation next to a running agent and starts a new one"
 		}
 	}
-	advice := cause + ", then"
-	if len(saved) > 0 {
-		advice = cause + "; to keep the saved conversation of " + strings.Join(saved, ", ") + ", " + endOthers + " and run " + closeFirst +
-			"; to start a new conversation instead,"
+	if living && lost && inPlace {
+		return SeatRestart{Advice: "correct the cause; " + strings.Join(handles, ", ") + " starts with the saved conversation; then", Command: project + launch, Handles: handles}
 	}
-	return SeatRestart{advice, strings.Join(steps, " && ")}
+	if living && replaceable {
+		return SeatRestart{Advice: advice + "; then", Command: strings.Join(steps, " && "), Handles: handles}
+	}
+	if slices.ContainsFunc(ended, func(seat ExecutionSeat) bool { return !seat.saved }) {
+		closeFirst += " --allow-fresh-fallback"
+	}
+	if living {
+		advice = "correct the cause and end the other agents of the session, because this layout is inside a tmux session of yours"
+	}
+	return SeatRestart{Advice: advice + "; then", Command: closeFirst, Handles: handles}
 }
 
 // lastPaneText returns the last text lines of a dead pane on one line, or
@@ -295,7 +320,7 @@ func (b *TmuxBackend) inspectOwnedLayout(ctx context.Context, binding BindingRec
 			}
 		}
 		if status != InspectPresent {
-			return InspectResult{Status: status, Evidence: evidence, ActionRequired: status == InspectUnknown}, nil
+			return InspectResult{Status: status, Evidence: evidence, ActionRequired: status == InspectUnknown, tmuxPanesDiffer: status == InspectUnknown}, nil
 		}
 	} else {
 		launcher := binding.Placement.Effective.LauncherPane
@@ -335,7 +360,7 @@ func (b *TmuxBackend) inspectOwnedLayout(ctx context.Context, binding BindingRec
 			}
 		}
 		if status != InspectPresent {
-			return InspectResult{Status: status, Evidence: evidence, ActionRequired: status == InspectUnknown}, nil
+			return InspectResult{Status: status, Evidence: evidence, ActionRequired: status == InspectUnknown, tmuxPanesDiffer: status == InspectUnknown}, nil
 		}
 	}
 	if launcher := binding.Placement.Effective.LauncherPane; launcher != "" {

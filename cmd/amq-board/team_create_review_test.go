@@ -186,7 +186,7 @@ func TestTeamCreateInFlightMutationDoesNotApplyAgain(t *testing.T) {
 			if hasThread := result.CheckThread != ""; hasThread != (state == teamMissionSending) {
 				t.Fatalf("in-flight check_thread = %q for %s", result.CheckThread, state)
 			}
-			if namesWay := strings.Contains(result.Reason, "amq session remove "+f.plan.Request.Name); namesWay != (state != teamMissionSending) {
+			if namesWay := strings.Contains(result.Reason, "the same amq team new command") && strings.Contains(result.Reason, "amq session remove "+f.plan.Request.Name); namesWay != (state != teamMissionSending) {
 				t.Fatalf("in-flight reason = %q for %s", result.Reason, state)
 			}
 		})

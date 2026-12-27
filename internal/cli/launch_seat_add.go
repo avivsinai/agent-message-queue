@@ -285,6 +285,13 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		reason = seatAddUnavailable(preview, options.handle)
 		unavailable = reason != ""
 	}
+	if alreadyPresent && bound && seatAddOtherSeatEnded(preview, options.handle) {
+		result.Outcome = string(launch.OutcomeNoAction)
+		if options.dry {
+			result.Outcome = "preview"
+		}
+		return result, nil
+	}
 	if reason != "" {
 		result.Detail = preview.Detail
 		result.Evidence = preview.Evidence
@@ -469,8 +476,12 @@ func (result *launchSeatAddResult) staysDeclared() string {
 }
 
 func (result *launchSeatAddResult) restart(restart *launch.SeatRestart) {
-	result.Remedy = result.staysDeclared() + restart.Advice + " run the retry command"
 	result.RetryCommand = restart.Command
+	if seatAddOtherSeatEnded(launch.ReconcileResult{Restart: restart}, result.Handle) {
+		result.Remedy = "another seat ended; " + restart.Advice + " run the retry command and add " + result.Handle + " again"
+		return
+	}
+	result.Remedy = result.staysDeclared() + restart.Advice + " run the retry command"
 }
 
 // seatAddUnavailable says why this machine cannot start handle. A launch leaves
@@ -494,6 +505,12 @@ func seatAddPreviewFailure(preview launch.ReconcileResult, handle string) string
 		}
 	}
 	return ""
+}
+
+// seatAddOtherSeatEnded reports that the only refusal is the end of other seats.
+// It is not a reason to refuse a seat that runs.
+func seatAddOtherSeatEnded(preview launch.ReconcileResult, handle string) bool {
+	return preview.Restart != nil && !slices.Contains(preview.Restart.Handles, handle)
 }
 
 func seatAddPreviewRemedy(preview launch.ReconcileResult, reason string, unavailable bool) string {

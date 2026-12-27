@@ -324,6 +324,8 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 			return r
 		}
 		req.KeepConversationPrevious = &priorTicket
+		// The pane is gone and each recorded process is proven stale.
+		req.keepConversationAllowDeclaredModel = true
 		if err := validateKeepConversationPreflight(&req, priorTicket, plannedTarget); err != nil {
 			r.refuse("keep_conversation_requires_model_only", err.Error())
 			return r

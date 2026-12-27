@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -891,9 +892,21 @@ func (b *TmuxBackend) recoverBoundSeats(in seatRecovery) bool {
 		if in.binding.Backend != in.selected || in.binding.Profile != in.detect.Profile.Identity() || !in.request.Config.RecoverExitedSeats {
 			return false
 		}
+		rows := slices.Clone(in.result.Agents)
 		handled, err := b.recoverExitedSeat(in.request, in.lease, in.planned, in.binding, in.result)
 		if err != nil {
 			recordSeatRefusal(in.result, err)
+			// The refusal says what stopped the recovery in place. A seat that can
+			// never recover in place needs the command that starts it.
+			ended := endedBoundSeats(in.request, b, in.planned, in.binding, rows)
+			if len(ended) > 0 && !hasRecoveryAttempt(in.request, ended) && !recoversInPlace(in.request, in.binding, in.planned, ended) {
+				causes := make([]string, 0, len(ended))
+				for _, seat := range ended {
+					causes = append(causes, "seat "+seat.Handle+": "+seat.ended.cause)
+				}
+				restart := restartEndedSeats(in.request, in.binding, ended, false)
+				in.result.Detail, in.result.Restart, in.result.Remedy = strings.Join(causes, "; "), &restart, restart.remedy()
+			}
 			return true
 		}
 		return handled

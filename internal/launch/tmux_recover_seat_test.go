@@ -484,8 +484,17 @@ func (f *retainedFleet) run(_ context.Context, args ...string) (string, error) {
 		return "", nil
 	case "show-environment":
 		return tmuxNonceEnvironment + "=" + testLaunchNonce, nil
+	case "capture-pane":
+		return "", nil
 	case "list-panes":
 		var rows []string
+		if strings.Contains(args[len(args)-1], "pane_dead_status") {
+			for _, pane := range f.panes {
+				dead := map[bool]string{false: "0", true: "1"}[pane.dead]
+				rows = append(rows, strings.Join([]string{strconv.Itoa(pane.serverPID), pane.epoch, pane.pane, dead, "", ""}, tmuxFieldSeparator))
+			}
+			return strings.Join(rows, "\n"), nil
+		}
 		if f.fault == "unknown layout" {
 			rows = append(rows, "$1|trial|%9|unbound")
 		}
@@ -940,6 +949,25 @@ func TestUnprovenOutstandingAttemptDoesNotOfferSeatReplace(t *testing.T) {
 	if strings.Contains(f.result.Remedy, "seat replace") || strings.Contains(f.result.Reason, "seat replace") ||
 		!strings.Contains(f.result.Reason, "runtime conversation evidence unavailable for grok") || !strings.Contains(f.result.Reason, "retry amq launch --session collab") {
 		t.Fatalf("outstanding attempt remedy = %q, reason = %q", f.result.Remedy, f.result.Reason)
+	}
+}
+
+// Finding agent-message-queue-ty7i: with recover_exited_seats on, the launch
+// refused a seat without a saved conversation and named no command.
+func TestRecoveryWithoutSavedConversationNamesReplacement(t *testing.T) {
+	f := newRetainedFleet(t, []string{"first"}, "")
+	f.agents[0].write = true
+	for _, pane := range f.panes {
+		pane.epoch = "456"
+	}
+	f.binding.Resources.Resources = append(f.binding.Resources.Resources, ResourceIdentity{OpaqueID: tmuxStartPrefix + "456"})
+	_, _, _, proceed, err := chooseReconcileBackend(&f.req, f.lease, f.agents, f.binding, true, false, false, &f.result, new(bool))
+	if proceed || err != nil {
+		t.Fatalf("proceed %v, error %v", proceed, err)
+	}
+	if !strings.Contains(f.result.Reason, "missing bound pane or saved conversation") || !strings.Contains(f.result.Detail, "seat first: the program in pane %0 ended") ||
+		!strings.HasSuffix(f.result.Remedy, "first has no saved conversation and starts a new one; then run amq launch seat replace --session collab --handle first") {
+		t.Fatalf("reason %q, detail %q, remedy %q", f.result.Reason, f.result.Detail, f.result.Remedy)
 	}
 }
 

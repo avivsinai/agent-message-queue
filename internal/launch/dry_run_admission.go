@@ -3,7 +3,6 @@ package launch
 import (
 	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 )
 
@@ -24,6 +23,9 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 		result.AggregateCode, result.Outcome, result.Reason = code, OutcomeActionRequired, err.Error()
 	}
 	if result.AggregateCode != 0 {
+		if binding, bound, err := loadOptionalBinding(request.Root); err == nil && bound && !hasJournal && refuseEndedBinding(request, planned, binding, result) {
+			return
+		}
 		result.Outcome = OutcomeActionRequired
 		result.Reason = firstReconcileReason(result.Agents, result.AggregateCode)
 		return
@@ -187,8 +189,14 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 	}
 	switch layout.Status {
 	case InspectUnknown:
-		refuse("inspect_unknown")
 		result.Evidence = layout.Evidence
+		if binding.Backend == selected && refuseEndedLayout(request, backend, planned, binding, layout, result) {
+			return
+		}
+		refuse("inspect_unknown")
+		if binding.Backend == LauncherTMux {
+			result.Remedy = unknownTmuxRemedy(binding, layout.Evidence)
+		}
 	case InspectPresent:
 		attachSafe := true
 		for _, agent := range planned {
@@ -198,18 +206,20 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 			seats, join, reason := reconcileLiveSeats(request, binding, planned)
 			result.Seats = seats
 			if reason != "" {
-				refuse(reason)
+				if reason != ReasonLiveParticipantRefused || !refuseEndedLayout(request, backend, planned, binding, layout, result) {
+					refuse(reason)
+				}
 				return
 			}
 			if join {
 				result.Outcome = OutcomeWouldCreate
 				return
 			}
-			if ended := endedBoundSeats(request, backend, planned, binding, result); len(ended) > 0 {
-				if request.Config.RecoverExitedSeats && !slices.ContainsFunc(ended, func(seat ExecutionSeat) bool { return !seat.saved }) {
+			if ended := endedBoundSeats(request, backend, planned, binding, result.Agents); len(ended) > 0 {
+				if recoversInPlace(request, binding, planned, ended) {
 					result.Outcome = OutcomeWouldRecover
 				} else {
-					refuseEndedSeats(request, ended, binding, result)
+					refuseEndedSeats(request, planned, ended, binding, result)
 				}
 				return
 			}

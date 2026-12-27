@@ -191,6 +191,8 @@ func (f *pathBSeatFixture) runTmux(_ context.Context, args ...string) (string, e
 	defer f.mu.Unlock()
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
+		case "-V":
+			return "tmux 3.4", nil
 		case "has-session":
 			if !f.sessionUp {
 				return "", errors.New("can't find session")
@@ -251,7 +253,7 @@ func (f *pathBSeatFixture) runTmux(_ context.Context, args ...string) (string, e
 			}
 			var lines []string
 			for _, v := range f.panes {
-				if sessionScope != "" && v.session != sessionScope {
+				if sessionScope != "" && sessionScope != "=trial" && v.session != sessionScope {
 					continue
 				}
 				dead := "0"
@@ -263,6 +265,8 @@ func (f *pathBSeatFixture) runTmux(_ context.Context, args ...string) (string, e
 						v.session, v.window, v.pane, v.handle, v.layout, v.generation,
 						strconv.Itoa(v.serverPID), strconv.Itoa(v.panePID), dead, v.deadTime, v.epoch,
 					}, tmuxFieldSeparator))
+				} else if strings.Contains(format, "session_name") {
+					lines = append(lines, strings.Join([]string{v.session, "trial", v.pane, v.handle}, tmuxFieldSeparator))
 				} else if strings.Contains(format, "pane_dead_status") {
 					lines = append(lines, strings.Join([]string{strconv.Itoa(v.serverPID), v.epoch, v.pane, dead, "", ""}, tmuxFieldSeparator))
 				} else {
@@ -491,6 +495,63 @@ func TestReplaceSeatReportsProgramThatEndsAtOnce(t *testing.T) {
 	}
 }
 
+// Finding agent-message-queue-ty7i: next to a living seat, no command started an
+// ended seat with its saved conversation, and a launch that met a pane that was
+// gone named no command at all.
+func TestLaunchNamesReplacementThatKeepsConversationOfEndedSeat(t *testing.T) {
+	f := newPathBSeatFixture(t, false)
+	f.req.Adapters[ClaudeProvider] = keepConversationTestMintTicket(t, f.req.Root, "coder")
+	prior, err := LoadConversation(f.req.Root, "coder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	if err := os.MkdirAll(filepath.Join(config, "projects", "p"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(config, "projects", "p", prior.Identity.ID+".jsonl"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	launch := ReconcileRequest{
+		ProjectRoot: f.req.ProjectRoot, Session: f.req.Session, AMQPath: f.req.AMQPath, Root: f.req.Root, Config: f.req.Config,
+		Launcher: LauncherTMux, Adapters: f.req.Adapters, Backends: f.req.Backends, TrustStore: f.req.TrustStore, HostIdentity: f.req.HostIdentity,
+		ConfirmTrust: func(Plan, string) (bool, error) { return true, nil },
+	}
+	keep := launch
+	keep.OnLive = map[string]string{"lead": OnLiveKeep, "coder": OnLiveKeep}
+	preview := launch
+	preview.DryRun = true
+	// The first launch confirms the trust that the preview needs.
+	for i, name := range []string{"launch", "keep", "preview"} {
+		result, err := Reconcile([]ReconcileRequest{launch, keep, preview}[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.AggregateCode != 6 || !strings.Contains(result.Detail, "seat coder: pane ") || !strings.HasSuffix(result.Detail, "tmux kept no exit status or text") ||
+			result.Remedy != "correct the cause; coder starts with its saved conversation; then run amq launch seat replace --session collab --handle coder --keep-conversation" {
+			t.Errorf("%s = %q, remedy %q", name, result.Detail, result.Remedy)
+		}
+	}
+	f.req.KeepConversation = true
+	if result := ReplaceSeat(f.req); result.ExitCode != 0 || result.Outcome != "replaced" {
+		t.Fatalf("replacement = %+v remedy=%s", result, seatRemedy(result))
+	}
+	if ticket, err := LoadExecutionTicket(f.req.Root, "coder"); err != nil || ticket.ConversationID != prior.Identity.ID {
+		t.Fatalf("ticket = %+v, %v, want conversation %q", ticket, err, prior.Identity.ID)
+	}
+}
+
+// Finding agent-message-queue-ty7i: with two ended seats, each replacement
+// refused because of the missing pane of the other one.
+func TestReplaceSeatIgnoresSiblingWhosePaneIsGone(t *testing.T) {
+	f := newPathBSeatFixture(t, false)
+	delete(f.panes, "%10")
+	if result := ReplaceSeat(f.req); result.ExitCode != 0 || result.Outcome != "replaced" {
+		t.Fatalf("replacement = %+v remedy=%s", result, seatRemedy(result))
+	}
+}
+
 func TestReplaceSeatPathBTitleTimeoutDoesNotBlockReplacement(t *testing.T) {
 	f := newPathBSeatFixture(t, false)
 	original := f.backend.run
@@ -694,8 +755,8 @@ func TestReplaceSeatPathBCrashRecoveryMatrix(t *testing.T) {
 		if closeRes := CloseLayout(LayoutCloseRequest{
 			Root: f.req.Root, Session: f.req.Session, DryRun: true, Backends: f.req.Backends,
 			CheckRuntime: func(*fsq.DeliveryRoot, []LayoutCloseTarget) (string, string, error) { return "", "", nil },
-		}); closeRes.ExitCode != 6 {
-			t.Fatalf("competing CloseLayout = %+v, want exit 6", closeRes)
+		}); closeRes.ExitCode != 6 || closeRes.Remedy == nil || !strings.Contains(*closeRes.Remedy, "run amq launch seat replace --session collab --handle coder") {
+			t.Fatalf("competing CloseLayout = %+v, want exit 6 and the unfinished replacement", closeRes)
 		}
 		if rebootState := InspectReboot(f.req.Root, f.req.HostIdentity, f.req.Backends); rebootState.Status != "action_required" {
 			t.Fatalf("competing InspectReboot = %+v, want action_required", rebootState)

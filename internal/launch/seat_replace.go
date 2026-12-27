@@ -59,7 +59,7 @@ type SeatReplaceRequest struct {
 	PlanStopSeats        func(StopSeatsRequest) (StopSeatPlan, string, string, error)
 	CheckSeatRuntime     func(ExecutionTicket, SeatRuntimeState) (string, error)
 	// keepConversationAllowDeclaredModel is set only for an already-running
-	// requested model or a proven-exited retained tmux resume.
+	// requested model or for a tmux seat whose program is proven ended.
 	keepConversationAllowDeclaredModel bool
 	GateWarningOutput                  io.Writer
 	AllowExternalCwd                   bool
@@ -430,7 +430,7 @@ func reportReplacementEnd(req SeatReplaceRequest, r SeatReplaceResult) SeatRepla
 		Seats: []ExecutionSeat{{Handle: req.Handle, Nonce: r.SeatGeneration, Layout: binding.LaunchNonce, Resource: r.Target.Resource, saved: req.KeepConversation}},
 	}}
 	req.admission().Release()
-	result.ExecutionReport.observeWith(observer, ReconcileRequest{ProjectRoot: req.ProjectRoot, Session: req.Session, Config: req.Config}, binding)
+	result.ExecutionReport.observeWith(observer, ReconcileRequest{Root: req.Root, ProjectRoot: req.ProjectRoot, Session: req.Session, Config: req.Config}, binding, nil)
 	ReportExecutionOutcomes(req.Context, req.Root, &result, backendHealthTimeout)
 	if result.Restart != nil {
 		r.refuse(ended, result.Detail+"; "+result.Restart.Advice+" run "+result.Restart.Command)
@@ -2559,7 +2559,8 @@ func verifySiblingsPresentInTmux(ctx context.Context, b *TmuxBackend, binding Bi
 	if err := b.validateBindingContext(binding); err != nil {
 		return err
 	}
-	// Check every surviving sibling pane still belongs to this layout and agent.
+	// Check that every sibling pane that still exists belongs to this layout and
+	// agent.
 	paneByHandle := make(map[string]string, len(siblings))
 	for _, res := range binding.Resources.Resources {
 		if res.Agent == "" || res.Agent == targetHandle {
@@ -2578,6 +2579,13 @@ func verifySiblingsPresentInTmux(ctx context.Context, b *TmuxBackend, binding Bi
 		out, err := b.run(qCtx, b.args("display-message", "-p", "-t", pane,
 			tmuxFormat("pane_id", "@amq_pane_agent", tmuxPaneNonceOption, "pid"))...)
 		cancel()
+		if err != nil || !strings.HasPrefix(out, pane+tmuxFieldSeparator) {
+			// A pane that is gone from this tmux server ended with its program. It
+			// does not block the replacement of another ended seat.
+			if present, absentErr := b.verifyPaneAbsentGlobally(ctx, binding, pane); absentErr == nil && !present {
+				continue
+			}
+		}
 		if err != nil {
 			return fmt.Errorf("surviving sibling %s pane %s is missing or unreadable: %w", h, pane, err)
 		}

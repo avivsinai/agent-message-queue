@@ -1313,7 +1313,7 @@ backend cannot join refuse before writing. No team record, worktree, numbered
 consultant, positional identity, or provider argument list is created.
 
 An exact add of an already declared and launched seat is an idempotent
-`no_action` continuation. A different definition for that handle refuses. If
+`no_action` continuation, also when another seat of the session ended. A different definition for that handle refuses. If
 the join fails after the declaration write, the result and text say the file
 was written, request a git commit for it, and print the exact retry command.
 Seat add waits for the new program in the same way as `amq launch`. When that
@@ -1322,6 +1322,8 @@ program does not run, or ends at once, the command returns `action_required`
 seat stays declared and keeps its mailbox. If tmux proves the end,
 `retry_command` names the command that starts the seat again (see
 [managed launch recovery](launch-recovery.md#interrupted-creation)).
+A new seat is not added while another seat of the session is ended: the result
+names the command for that seat, and the add is run again after it.
 If no end is proved, the result names no command. A provider that this machine
 cannot start is refused with its reason before anything is written.
 Retrying the seat add after a failed join does not duplicate the entry or roll back launch
@@ -1368,7 +1370,9 @@ with the cause and the next command in `remedy`.
 
 `amq launch seat replace --keep-conversation` resumes an exited seat's
 validated saved conversation after an adapter-owned model-only declaration
-change. It never mints a fallback ID and never rewrites the saved conversation
+change. For a tmux seat whose program ended, it also accepts an unchanged
+declaration. A living seat without a model change refuses with
+`keep_conversation_requires_model_only`. It never mints a fallback ID and never rewrites the saved conversation
 record. The replacement has fresh execution authority, nonces, ticket, and
 terminal holder; the saved conversation is evidence, not execution authority.
 `resume_policy` says how a normal launch starts the seat, so this explicit

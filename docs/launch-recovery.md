@@ -238,19 +238,29 @@ inside tmux against a healthy bound session on a server with no attached tmux
 clients (`list-clients` empty), it returns `attached` (exit 0) and reports the
 exact `tmux attach-session` command.
 
-A tmux pane whose program ended is
-not a living seat. When the tmux option `remain-on-exit` of the user keeps such
-a pane open, `amq launch` and its `--dry-run` do not attach. They return
-`execution_unconfirmed` (exit 6) with the cause, leave the pane as it is, and
-name the command that starts the seat again. With `recover_exited_seats`, the
-launch resumes the seat in its pane instead.
+A tmux seat whose program ended is not a living seat. AMQ proves the end when
+the bound pane is dead, or when the exact tmux server of the binding no longer
+has the pane. `amq launch`, its `--dry-run`, and `--on-live keep` then do not
+attach. They return exit 6 with the cause for each ended seat, leave the
+terminal as it is, and name one command that starts the ended seats again.
+With `recover_exited_seats`, the launch resumes a seat in its retained pane
+instead, when that seat has a saved conversation.
 
-Next to a living seat that command is `amq launch seat replace`, after a
-`tmux kill-pane` when only the tmux options of the user keep the pane open. It
-starts a new conversation. When the seat has a saved conversation, the text also
-names the way that keeps it: end the other agents of the session, then run
-`amq launch close` and `amq launch`, which resume every seat. Without a living
-seat, close and launch is the only command that the text names.
+- Next to a living seat the command is `amq launch seat replace`, with
+  `--keep-conversation` when the seat has a saved conversation that this option
+  can resume. A `tmux kill-pane` comes first when only the tmux options of the
+  user keep the dead pane open. With more than one ended seat the command
+  replaces each of them.
+- Without a living seat the command is `amq launch close` and `amq launch`,
+  which resume every seat. It has `--allow-fresh-fallback` when an ended seat
+  has no saved conversation.
+- The text says which seats keep their conversation and which start a new one.
+- A layout inside a tmux session of the user cannot replace a seat. Next to a
+  living seat the text says to end the other agents first.
+
+When the end cannot be proved, for example because another tmux server answers
+or a pane moved to another session, the launch refuses with `inspect_unknown`
+or `live_participant_refused` and says which panes to look for.
 
 Rex is a preview backend. A Rex binding records the Rex server generation and,
 when the server reports it, the server's host id, which a restart keeps. Each

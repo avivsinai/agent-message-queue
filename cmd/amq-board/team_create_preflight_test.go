@@ -369,6 +369,11 @@ func TestTeamCreateSavesSessionMutationBeforeCallingCLI(t *testing.T) {
 	if err != nil || !found || saved.State != teamSessionCreating || saved.Terminal {
 		t.Fatalf("session mutation was not saved before the CLI boundary: %+v, found=%t, error=%v", saved, found, err)
 	}
+	// Review finding of PR 2994: the resume named no way out of this state.
+	resumed := submitTeamCreate(t.Context(), f.store, f.env, f.state, q, operations, func(context.Context) bool { return true })
+	if !resumed.Indeterminate || calls != 1 || !strings.Contains(resumed.Reason, "the same amq team new command again") {
+		t.Fatalf("resume = %+v, session creations = %d, want the way out", resumed, calls)
+	}
 }
 
 func TestTeamCreateRefusesTeamRecordCollisionBeforeMutationOpen(t *testing.T) {

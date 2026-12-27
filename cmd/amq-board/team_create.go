@@ -599,16 +599,23 @@ func teamIndeterminate(result board.AnswerResult, store board.Store, request boa
 }
 
 // teamUnconfirmedReason names the way out of a saved step without a confirmed
-// outcome. Before the mission step the lead has no task yet, so a person can
-// end the team and start again. Only the same name works again: the declaration
-// of the team stays in its repository.
+// outcome.
 func teamUnconfirmedReason(state, session string) string {
-	reason := "a prior team mutation did not have a confirmed outcome; "
+	return "a prior team mutation did not have a confirmed outcome; " + teamStartAgain(state, session)
+}
+
+// teamStartAgain names the way out of a team that stopped at state. Before the
+// mission step the lead has no task yet, so a person can end the team and start
+// again. Only the same name works again: the declaration of the team stays in
+// its repository.
+func teamStartAgain(state, session string) string {
 	switch state {
-	case teamSessionCreating, teamSetupApplying, teamLaunchApplying:
-		return reason + fmt.Sprintf("to start again, exit each agent of session %[1]s in its terminal, then run in the project of the base queue: amq launch close --session %[1]s --stop, amq session remove %[1]s, and the same amq team new command with --name %[1]s", session)
+	case teamSessionCreating:
+		return fmt.Sprintf("no agent was started; to start again, run in the project of the base queue the same amq team new command again, with --name %[1]s and without --action-id; if it says that a session uses the name, run amq session remove %[1]s first", session)
+	case teamSetupApplying, teamLaunchApplying:
+		return fmt.Sprintf("to start again, exit each agent of session %[1]s in its terminal, then run in the project of the base queue: amq launch close --session %[1]s --stop, amq session remove %[1]s, and the same amq team new command with --name %[1]s", session)
 	}
-	return reason + "inspect its exact records before retrying"
+	return "inspect its exact records before retrying"
 }
 
 func teamReplay(record board.OwnerActionRecord, request board.TeamCreateRequest) (board.AnswerResult, bool) {
@@ -678,6 +685,9 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 		}
 		if saved.State != board.OwnerActionPending {
 			pinned, err = teamChildEnvironment(ctx, store, pinned, plan)
+			if err != nil && saved.State == teamSessionCreating {
+				return teamIndeterminate(result, store, request, saved.State, teamUnconfirmedReason(saved.State, request.Name), err)
+			}
 			if err != nil {
 				return teamIndeterminate(result, store, request, "action-recovery", "the saved child session identity could not be authenticated", err)
 			}
@@ -1353,7 +1363,7 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 		return undoTeamLaunch(ctx, store, env, record, q, plan, operations, "launch was refused before it was applied")
 	}
 	if err != nil {
-		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "launch Apply outcome is unknown; inspect its journal and session before retrying", err)
+		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "launch Apply outcome is unknown; "+teamStartAgain(teamLaunchApplying, plan.Request.Name), err)
 	}
 	if applied.ResultVersion != launchapi.ResultVersionV1 || applied.SubjectSchema != launchapi.SubjectSchemaV2 ||
 		applied.SubjectDigest != plan.SubjectDigest || applied.Outcome != "applied" || applied.Disposition != launchapi.MutationDispositionCommittedV1 || applied.Backend != plan.Launcher ||
@@ -1367,7 +1377,7 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 			}
 			reason += ": " + strings.Join(lines, " | ")
 		}
-		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, reason+"; inspect its journal and session before retrying", err)
+		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, reason+"; "+teamStartAgain(teamLaunchApplying, plan.Request.Name), err)
 	}
 	if applied.BindingGeneration == "" {
 		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "launch committed without a close generation; inspect its journal and session before continuing", nil)
