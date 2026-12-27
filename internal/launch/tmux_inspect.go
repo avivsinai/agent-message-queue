@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 )
 
@@ -24,7 +26,7 @@ func tmuxResourceForAgent(resources []ResourceIdentity, handle string) *Resource
 	return nil
 }
 
-func (b *TmuxBackend) inspect(ctx context.Context, binding BindingRecord) (InspectResult, error) {
+func (b *TmuxBackend) inspect(ctx context.Context, binding BindingRecord, root *fsq.DeliveryRoot) (InspectResult, error) {
 	if err := binding.Validate(); err != nil {
 		return InspectResult{}, err
 	}
@@ -32,7 +34,7 @@ func (b *TmuxBackend) inspect(ctx context.Context, binding BindingRecord) (Inspe
 		return InspectResult{}, err
 	}
 	if _, _, err := parseTmuxSessionResource(binding); err != nil {
-		return b.inspectOwnedLayout(ctx, binding)
+		return b.inspectOwnedLayout(ctx, binding, root)
 	}
 	sessionID, name, err := parseTmuxSessionResource(binding)
 	if err != nil {
@@ -51,7 +53,7 @@ func (b *TmuxBackend) inspect(ctx context.Context, binding BindingRecord) (Inspe
 			return InspectResult{Status: InspectAbsent, Evidence: "tmux session is absent"}, nil
 		}
 		if err := b.checkBindingEpoch(ctx, binding); err != nil {
-			return InspectResult{Status: InspectUnknown, Evidence: tmuxServerEpochMismatch, ActionRequired: true}, nil
+			return InspectResult{Status: InspectUnknown, Evidence: err.Error(), ActionRequired: true}, nil
 		}
 		if slices.Contains(ids, sessionID) {
 			return InspectResult{Status: InspectUnknown, Evidence: fmt.Sprintf("tmux session %s carries this launch under another name; rename it back to %s or close it", sessionID, name), ActionRequired: true}, nil
@@ -60,7 +62,7 @@ func (b *TmuxBackend) inspect(ctx context.Context, binding BindingRecord) (Inspe
 	}
 	nonce, err := b.sessionNonce(ctx, name)
 	if (err != nil || nonce != binding.LaunchNonce) && errors.Is(b.checkBindingEpoch(ctx, binding), errTmuxServerEpochMismatch) {
-		return InspectResult{Status: InspectUnknown, Evidence: b.serverChangeRemedy(binding, name), ActionRequired: true}, nil
+		return InspectResult{Status: InspectUnknown, Evidence: serverChangeRemedy(binding, ", and a session of the new server has the name of the team; "+b.renameTmuxSession(name)), ActionRequired: true}, nil
 	}
 	if err != nil {
 		return InspectResult{}, err
@@ -69,7 +71,7 @@ func (b *TmuxBackend) inspect(ctx context.Context, binding BindingRecord) (Inspe
 		return InspectResult{Status: InspectUnknown, Evidence: "tmux session nonce differs from binding", ActionRequired: true}, nil
 	}
 	if err := b.checkBindingEpoch(ctx, binding); err != nil {
-		return InspectResult{Status: InspectUnknown, Evidence: tmuxServerEpochMismatch, ActionRequired: true}, nil
+		return InspectResult{Status: InspectUnknown, Evidence: err.Error(), ActionRequired: true}, nil
 	}
 	resources, err := b.liveResources(ctx, name)
 	if err != nil {
@@ -245,9 +247,12 @@ func (b *TmuxBackend) liveResources(ctx context.Context, name string) ([]Resourc
 	return resources, nil
 }
 
-func (b *TmuxBackend) inspectOwnedLayout(ctx context.Context, binding BindingRecord) (InspectResult, error) {
-	if err := b.checkBindingEpoch(ctx, binding); err != nil {
-		return InspectResult{Status: InspectUnknown, Evidence: b.serverChangeRemedy(binding, ""), ActionRequired: true}, nil
+func (b *TmuxBackend) inspectOwnedLayout(ctx context.Context, binding BindingRecord, root *fsq.DeliveryRoot) (InspectResult, error) {
+	if err := b.checkBindingEpoch(ctx, binding); errors.Is(err, errTmuxServerEpochMismatch) {
+		closeTeam := commandLine("", nil, []string{"amq", "launch", "close", "--session", filepath.Base(root.Base())})
+		return InspectResult{Status: InspectUnknown, Evidence: serverChangeRemedy(binding, "; run: "+closeTeam+"; then run amq launch again"), ActionRequired: true}, nil
+	} else if err != nil {
+		return InspectResult{Status: InspectUnknown, Evidence: err.Error(), ActionRequired: true}, nil
 	}
 	for pane, handle := range tmuxPersistedPaneHandles(binding) {
 		exists, err := b.paneExists(ctx, pane)

@@ -168,7 +168,7 @@ func (b *TmuxBackend) Create(req CreateRequest) (CreateResult, error) {
 		return CreateResult{}, err
 	}
 	if present {
-		return CreateResult{}, fmt.Errorf("tmux session %q already exists; journal recovery must classify it", name)
+		return CreateResult{}, b.sessionNameTaken(name)
 	}
 
 	first := req.Plan.Agents[0]
@@ -229,7 +229,9 @@ func (b *TmuxBackend) Create(req CreateRequest) (CreateResult, error) {
 }
 
 func (b *TmuxBackend) Inspect(req InspectRequest) (InspectResult, error) {
-	return inspectBinding(req.Binding, b.inspect)
+	return inspectBinding(req.Binding, func(ctx context.Context, binding BindingRecord) (InspectResult, error) {
+		return b.inspect(ctx, binding, req.Root)
+	})
 }
 
 func (b *TmuxBackend) Close(req CloseRequest) (CloseResult, error) {
@@ -277,7 +279,7 @@ func (b *TmuxBackend) Close(req CloseRequest) (CloseResult, error) {
 					return InspectResult{Status: InspectAbsent}, nil
 				}
 			}
-			inspected, err := b.inspect(ctx, current)
+			inspected, err := b.inspect(ctx, current, req.Root)
 			if err != nil || inspected.ActionRequired || (inspected.Status != InspectPresent && inspected.Status != InspectAbsent) {
 				return inspected, err
 			}
@@ -306,10 +308,7 @@ func (b *TmuxBackend) Close(req CloseRequest) (CloseResult, error) {
 		},
 		verifyAbsent: func(ctx context.Context, owned []string) error {
 			out, err := b.run(ctx, b.args("list-panes", "-a", "-F", tmuxFormat("pid", "start_time", "pane_id"))...)
-			if b.ownedPanesGone(binding, out, err) {
-				return nil
-			}
-			if err != nil {
+			if gone, err := b.ownedPanesGone(binding, out, err); gone || err != nil {
 				return err
 			}
 			seenLauncher := false
@@ -336,7 +335,7 @@ func (b *TmuxBackend) Close(req CloseRequest) (CloseResult, error) {
 func (b *TmuxBackend) Focus(req FocusRequest) (FocusResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
 	defer cancel()
-	inspection, err := b.inspect(ctx, req.Binding)
+	inspection, err := b.inspect(ctx, req.Binding, req.Root)
 	if err != nil || inspection.Status != InspectPresent {
 		if err != nil {
 			return FocusResult{}, err

@@ -317,21 +317,29 @@ and cmux require the bound terminals to have disappeared before AMQ
 can release the binding.
 
 A tmux binding records the process id and the start time of its tmux server.
-When no server runs on the socket, or another server answers and the recorded
-one has ended, the bound panes are gone and the close releases the binding.
-The recorded server has ended when no process has its id, or when the process
-with that id started more than one minute later. The close sends the new server
-only a list command: its panes and sessions stay, also a session with the bound
-name. When the end is not proved, for example because only the socket was
-replaced, the close refuses with `tmux_server_epoch_mismatch` and names the
-process to look at. A live seat process refuses the close in each case. A
-layout that was opened beside a launcher pane keeps its binding after its
-server ends; AMQ cannot check that pane.
+When another server answers on the socket and the recorded one has ended, the
+bound panes are gone and the close releases the binding. The recorded server
+has ended when no process has its id, or when the process with that id started
+more than one minute later. The close sends the new server only a list command:
+its panes and sessions stay, also a session with the bound name.
+
+The close also releases the binding when tmux answers that no server runs on
+the socket. tmux gives the same answer when only the socket file was removed
+and the old server still runs, so this answer does not prove that the server
+ended. A layout that was opened beside a launcher pane is released only with the
+proof, because its close otherwise checks that this pane is still there.
+
+When another server answers and the end is not proved, for example because the
+socket was replaced, the close refuses with `tmux_server_epoch_mismatch` and
+names the process to look at. A live seat process refuses the close in each
+case.
 
 `amq launch` opens the layout again on the new server when the bound session
 name is free. When a session of the new server has that name, the launch
-refuses and prints the `tmux rename-session` command. A layout in its own
-window needs `amq launch close` first.
+refuses and prints a `tmux rename-session` command, before and after a close.
+Any free name works; then run `amq launch` again. A layout in its own window or
+beside a launcher pane needs `amq launch close` first, and the refusal prints
+that command.
 
 `--stop` also asks an idle pi seat with an empty editor to exit through its
 bridge. The bridge refuses a busy turn, a nonempty editor, an open extension

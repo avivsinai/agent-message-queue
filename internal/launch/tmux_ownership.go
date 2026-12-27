@@ -234,7 +234,7 @@ func (b *TmuxBackend) checkBindingEpoch(ctx context.Context, binding BindingReco
 	}
 	got, err := b.serverEpoch(ctx)
 	if err != nil {
-		if tmuxTargetMissing(err) {
+		if tmuxTargetMissing(err) || tmuxNoServer(got, b.socketPath(), err) {
 			return errTmuxServerEpochMismatch
 		}
 		return err
@@ -268,24 +268,28 @@ func tmuxServerEnded(binding BindingRecord) bool {
 }
 
 // ownedPanesGone reads the answer to a list-panes command whose format starts
-// with pid and start_time. It reports proof that no owned pane exists: no
-// server runs on this socket, or another server answers and the server of the
-// binding ended. A layout beside a launcher pane has no such proof, because
-// that pane must still be there after a close.
-func (b *TmuxBackend) ownedPanesGone(binding BindingRecord, out string, err error) bool {
-	if binding.Placement.Effective.LauncherPane != "" {
-		return false
-	}
+// with pid and start_time. It reports that no owned pane exists when another
+// server answers and the server of the binding ended, or when tmux answers that
+// no server runs on this socket. The second answer does not prove that the
+// server ended: it is the same when only the socket file was removed. A layout
+// beside a launcher pane therefore needs the proof there too.
+func (b *TmuxBackend) ownedPanesGone(binding BindingRecord, out string, err error) (bool, error) {
 	if err != nil {
-		return tmuxNoServer(out, b.socketPath(), err)
+		if !tmuxNoServer(out, b.socketPath(), err) {
+			return false, err
+		}
+		if binding.Placement.Effective.LauncherPane != "" && !tmuxServerEnded(binding) {
+			return false, otherTmuxServer(binding)
+		}
+		return true, nil
 	}
 	for _, line := range strings.Fields(out) {
 		f := strings.Split(line, tmuxFieldSeparator)
 		if len(f) < 3 || !positiveTmuxNumber(f[0]) || !positiveTmuxNumber(f[1]) || f[0] == parseTmuxEpoch(binding) && f[1] == tmuxServerStart(binding) {
-			return false
+			return false, nil
 		}
 	}
-	return tmuxServerEnded(binding)
+	return tmuxServerEnded(binding), nil
 }
 
 // otherTmuxServer is the refusal when the server of the binding does not
@@ -295,24 +299,27 @@ func otherTmuxServer(binding BindingRecord) error {
 	if !positiveTmuxNumber(pid) || !positiveTmuxNumber(tmuxServerStart(binding)) {
 		return fmt.Errorf("%w: the launch record does not name the tmux server of this team, so AMQ cannot prove that its panes are gone; look at the panes with: tmux list-panes -a", errTmuxServerEpochMismatch)
 	}
-	if launcher := binding.Placement.Effective.LauncherPane; launcher != "" && tmuxServerEnded(binding) {
-		return fmt.Errorf("%w: the tmux server of this team ended, and AMQ cannot check the pane %s beside which the team ran; look at the panes with: tmux list-panes -a", errTmuxServerEpochMismatch, launcher)
-	}
-	return fmt.Errorf("%w: the tmux server of this team changed, and the old server (process %s) can still run with the panes of the team; look at it with: ps -p %s -o lstart,command; when it has ended, run this command again", errTmuxServerEpochMismatch, pid, pid)
+	return fmt.Errorf("%w: the tmux server of this team changed or does not answer, and the old server (process %s) can still run with the panes of the team; look at it with: ps -p %s -o lstart,command; when it has ended, run this command again", errTmuxServerEpochMismatch, pid, pid)
 }
 
 // serverChangeRemedy says what a person can do before the next launch when the
-// server of the binding does not answer. A window layout has no session name;
-// for a session layout, name is that of a session on the new server.
-func (b *TmuxBackend) serverChangeRemedy(binding BindingRecord, name string) string {
-	if binding.Placement.Effective.LauncherPane != "" || !tmuxServerEnded(binding) {
+// server of the binding does not answer. next is the step when that server
+// ended.
+func serverChangeRemedy(binding BindingRecord, next string) string {
+	if !tmuxServerEnded(binding) {
 		return otherTmuxServer(binding).Error()
 	}
-	if name == "" {
-		return tmuxServerEpochMismatch + ": the tmux server of this team ended; run amq launch close --session with the name of this session, then run amq launch again"
-	}
-	return tmuxServerEpochMismatch + ": the tmux server of this team changed, and a session of the new server has the name of the team; rename it with: tmux " +
-		commandLine("", nil, b.args("rename-session", "-t", name, name+"-old")) + "; then run amq launch again"
+	return tmuxServerEpochMismatch + ": the tmux server of this team ended" + next
+}
+
+// renameTmuxSession names the command that makes the session name of a team
+// free again.
+func (b *TmuxBackend) renameTmuxSession(name string) string {
+	return "rename that session (any free name works) with: tmux " + commandLine("", nil, b.args("rename-session", "-t", name, name+"-old")) + "; then run amq launch again"
+}
+
+func (b *TmuxBackend) sessionNameTaken(name string) error {
+	return fmt.Errorf("tmux session %q already exists; %s", name, b.renameTmuxSession(name))
 }
 
 func (b *TmuxBackend) serverEpoch(ctx context.Context) (string, error) {
@@ -320,7 +327,7 @@ func (b *TmuxBackend) serverEpoch(ctx context.Context) (string, error) {
 	if err != nil {
 		out, err = b.run(ctx, b.args("list-sessions", "-F", "#{pid}")...)
 		if err != nil {
-			return "", err
+			return out, err
 		}
 	}
 	pid := strings.TrimSpace(out)
@@ -380,12 +387,13 @@ type tmuxClosePlacement struct{ field, id string }
 func (b *TmuxBackend) vacantPaneInventory(ctx context.Context, binding BindingRecord, vacant *vacantClose) (BindingRecord, tmuxClosePlacement, error) {
 	var placement tmuxClosePlacement
 	out, err := b.run(ctx, b.args("list-panes", "-a", "-F", tmuxFormat("pid", "start_time", "pane_id", "window_id", "session_id"))...)
-	if b.ownedPanesGone(binding, out, err) {
-		vacant.absent = tmuxOwnedPaneIDs(binding)
-		return binding, placement, nil
-	}
+	gone, err := b.ownedPanesGone(binding, out, err)
 	if err != nil {
 		return binding, placement, err
+	}
+	if gone {
+		vacant.absent = tmuxOwnedPaneIDs(binding)
+		return binding, placement, nil
 	}
 	type location struct{ window, session string }
 	locations := map[string]location{}
