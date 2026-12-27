@@ -283,8 +283,16 @@ func TestCodexAbsentHomeIsUnavailableNotFailed(t *testing.T) {
 	}
 	// A review found that a computer without sqlite3 reported a failed source
 	// also when it had no Codex home. A home that exists still needs sqlite3.
+	// The next review found that a home that is a broken link was called absent.
+	dangling := filepath.Join(t.TempDir(), "dangling")
+	if err := os.Symlink(missing, dangling); err != nil {
+		t.Fatal(err)
+	}
+	if result = (CodexGoals{Home: dangling}).Read(context.Background(), env); !result.ReadFailed || result.HomeAbsent {
+		t.Fatalf("broken home link: readFailed=%v homeAbsent=%v detail=%q", result.ReadFailed, result.HomeAbsent, result.Detail)
+	}
 	env.LookPath = func(string) (string, error) { return "", os.ErrNotExist }
-	for home, absent := range map[string]bool{missing: true, t.TempDir(): false} {
+	for home, absent := range map[string]bool{missing: true, dangling: false, t.TempDir(): false} {
 		if ok, result := (CodexGoals{Home: home}).Discover(env); ok || result.HomeAbsent != absent {
 			t.Fatalf("no sqlite3, home absent %v: ok=%v homeAbsent=%v detail=%q", absent, ok, result.HomeAbsent, result.Detail)
 		}

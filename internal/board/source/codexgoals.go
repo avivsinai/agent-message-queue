@@ -38,6 +38,7 @@ func (source CodexGoals) Discover(env board.Env) (bool, board.Result) {
 
 const codexHomeAbsent = "codex home is absent"
 
+// homeAbsent uses Lstat: a home that is a broken link is a failure, not an absence.
 func (source CodexGoals) homeAbsent() bool {
 	home := source.Home
 	if home == "" {
@@ -47,7 +48,7 @@ func (source CodexGoals) homeAbsent() bool {
 		}
 		home = dir
 	}
-	_, err := os.Stat(home)
+	_, err := os.Lstat(home)
 	return errors.Is(err, fs.ErrNotExist)
 }
 
@@ -76,7 +77,7 @@ func (source CodexGoals) Read(ctx context.Context, env board.Env) board.Result {
 	}
 	home, err = filepath.EvalSymlinks(home)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
+		if errors.Is(err, fs.ErrNotExist) && source.homeAbsent() {
 			// No Codex home on this machine: the source is not present,
 			// not a failed read. Any other home error stays a failed read.
 			res.Status, res.Detail = board.StatusUnavailable, codexHomeAbsent
