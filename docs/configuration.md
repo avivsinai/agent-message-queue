@@ -197,6 +197,13 @@ runs. See [Hook doorbell](wake-operations.md#hook-doorbell).
 Root routing is a separate chain with its own eligibility rules, not a
 per-key overlay. See [Session routing and safety](session-routing.md).
 
+## One-way answers on the board
+
+`one_way_answers` in `~/.amq/board.json` is `"passkey"` (default) or
+`"ordinary"`. With `ordinary`, the live Inbox sends an answer to a
+one-way-door question like any other answer, without a passkey. The project
+file cannot set it. A running board reloads it.
+
 ## Board answer hold
 
 `answer_hold` in `~/.amq/board.json` or `.amq/board.json` sets how long the

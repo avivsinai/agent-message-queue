@@ -77,11 +77,25 @@ type Config struct {
 	// DailyDigest is the optional host-local wall time for one owner digest.
 	// Empty disables it. It is server-only configuration, not a page fact.
 	DailyDigest string `json:"-"`
+	// OneWayAnswers is OneWayPasskey or OneWayOrdinary. Empty means passkey.
+	// It is server-only configuration, not a page fact.
+	OneWayAnswers string `json:"-"`
 	// RetroMail opts in to the scheduled owner notice.
 	RetroMail     bool `json:"-"`
 	OwnerAudit    OwnerAuditSettings
 	Notifications NotificationSettings
 }
+
+// How the page accepts an answer to a one-way-door question: signed with a
+// passkey, or like any other answer.
+const (
+	OneWayPasskey  = "passkey"
+	OneWayOrdinary = "ordinary"
+)
+
+// SignsOneWay reports whether a one-way answer needs a passkey signature.
+// Anything but an explicit OneWayOrdinary needs one.
+func (c Config) SignsOneWay() bool { return c.OneWayAnswers != OneWayOrdinary }
 
 // DialogWaitDefault is how long an open prompt marker must wait before the
 // floor problem and the blocking Inbox row appear; Config.DialogWait

@@ -784,7 +784,7 @@
         }
       } else if (key === "?") {
         event.preventDefault();
-        status(row, row.dataset.door === "one-way" ? "1-9 pick · Enter sign · e own words · j/k move · z undo" : "1-9 pick · Enter send · e own words · j/k move · z undo");
+        status(row, row.dataset.oneWay === "true" ? "1-9 pick · Enter sign · e own words · j/k move · z undo" : "1-9 pick · Enter send · e own words · j/k move · z undo");
       }
     }
     content.addEventListener("keydown", onInboxKey);

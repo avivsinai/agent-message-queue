@@ -71,6 +71,8 @@ type inboxTemplateItem struct {
 	pageInboxItem
 	WriteToken  string
 	BeyondLimit bool
+	// SignOneWay makes the page sign a one-way answer with the passkey.
+	SignOneWay bool
 }
 
 type pageOlderObligations struct {
@@ -93,13 +95,15 @@ func newInboxTemplateItem(it OwnerItem, now time.Time) inboxTemplateItem {
 
 // prepareInboxTemplateItems binds the page's write token to its cards and
 // decided rows: only a page that can write gets answer and overrule controls.
-func prepareInboxTemplateItems(p *pageInbox, writeToken string) {
+func prepareInboxTemplateItems(p *pageInbox, writeToken string, signOneWay bool) {
 	for i := range p.Items {
+		p.Items[i].SignOneWay = signOneWay
 		p.Items[i].WriteToken = writeToken
 	}
 	if p.Older != nil {
 		for i := range p.Older.Owner {
 			p.Older.Owner[i].WriteToken = writeToken
+			p.Older.Owner[i].SignOneWay = signOneWay
 		}
 	}
 	for _, rows := range [][]pageDecided{p.Decided, p.DecidedMore, p.DecidedAway} {
@@ -375,7 +379,7 @@ func buildInboxHTMLPage(m Model, writeToken string, available map[string]bool) p
 		inbox.Older = &older
 	}
 	p := buildInboxPage(inbox, now)
-	prepareInboxTemplateItems(&p, writeToken)
+	prepareInboxTemplateItems(&p, writeToken, m.Config.SignsOneWay())
 	p.HasTeams = available["teams"]
 	// All counts every card it shows: the items and the plain messages.
 	p.Filters = append(p.Filters, pageInboxFilter{Kind: "all", Label: "All", Count: p.Count + len(p.Messages)})

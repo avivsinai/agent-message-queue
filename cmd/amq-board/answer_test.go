@@ -1454,6 +1454,22 @@ func TestOwnerAnswerOneWayRefusesUnsignedRequests(t *testing.T) {
 	}
 }
 
+func TestOwnerAnswerOneWayOrdinaryNeedsNoPasskey(t *testing.T) {
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "one_way")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	if err := os.MkdirAll(filepath.Join(home, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", "board.json"), []byte(`{"one_way_answers":"ordinary"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if response := f.serve(f.request(`{"action":"answer","item":"$ITEM","option":"Later"}`)); response.Code != http.StatusOK || len(f.answers(t)) != 1 {
+		t.Fatalf("ordinary one-way answer: HTTP %d body=%q", response.Code, response.Body.String())
+	}
+}
+
 func TestOwnerAnswerOneWayRequiresCurrentSignoff(t *testing.T) {
 	t.Parallel()
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "one_way", func(f *answerFixture) {

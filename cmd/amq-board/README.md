@@ -172,6 +172,12 @@ save is read back with a fresh five-second context, even after cancellation.
 Keychain and decode errors use fixed sanitized classes. Registration and normal
 removal refuse off macOS.
 
+`"one_way_answers": "ordinary"` in `~/.amq/board.json` turns this off for
+one-way-door questions: the page sends them like any other answer, with the
+`answer_hold` Undo and no passkey. The default is `"passkey"`. The project file cannot set it, and any other value
+keeps the passkey. Then the token URL alone is enough to approve a one-way
+step. Permission approvals and rule writes keep the passkey.
+
 A named option on a one-way-door question needs a passkey assertion and a
 15-second Undo hold. The server verifies the assertion, consumes the challenge,
 and starts the hold after successful verification. The browser sends no answer
@@ -2301,7 +2307,7 @@ include `sources`, `humans`, `forges`, `providers`, `liveness_window`,
 unset), `answer_hold` (default `15s`,
 `0s` sends at once), `obligation_max_age` (default 14 d),
 `decided_window` (default 24 h), and user-only
-`usage`. Sync and serve reload configuration; a refused edit keeps
+`one_way_answers` (default `passkey`) and `usage`. Sync and serve reload configuration; a refused edit keeps
 the last good value. Source identity is restart-only. Usage
 collection can be disabled with `{"usage":{"enabled":false}}`.
 

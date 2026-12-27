@@ -314,6 +314,7 @@
     "Snapshot.Input.Config.LandingView": false,
     "Snapshot.Input.Config.Notifications.Popup": false,
     "Snapshot.Input.Config.ObligationMaxAge": false,
+    "Snapshot.Input.Config.OneWayAnswers": false,
     "Snapshot.Input.Dir": true,
     "Snapshot.Input.Results[0].Name": true,
     "Snapshot.Input.Results[0].Result.AMQ.BaseRoot": false,

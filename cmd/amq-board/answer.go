@@ -253,7 +253,7 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		if err != nil {
 			return refuse(err.Error())
 		}
-		if oneWay {
+		if oneWay && (signedDigest != "" || cfg.Board.SignsOneWay()) {
 			if signedDigest == "" {
 				return refuse("one-way answers require a passkey; use the terminal or phone answer path")
 			}

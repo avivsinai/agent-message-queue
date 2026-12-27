@@ -1039,12 +1039,13 @@ func TestInboxOneWayDoorPage(t *testing.T) {
 // A one-way card has no Acknowledge, since the sign-off path refuses it; a
 // two-way card keeps it.
 func TestInboxAcknowledgeOnlyOnTwoWayCards(t *testing.T) {
+	cfg := DefaultConfig()
 	render := func(door string) string {
 		ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
 		if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"Go"},{"label":"Not yet"}],"door":"`+door+`","blocking":true}}`), &ask.Context); err != nil {
 			t.Fatal(err)
 		}
-		m := requestSnapshot(ask).Project(DefaultConfig(), requestNow, "test")
+		m := requestSnapshot(ask).Project(cfg, requestNow, "test")
 		var page strings.Builder
 		if err := writeLiveHTML(&page, m, "write-token", ""); err != nil {
 			t.Fatal(err)
@@ -1056,6 +1057,10 @@ func TestInboxAcknowledgeOnlyOnTwoWayCards(t *testing.T) {
 	}
 	if page := render("two-way"); !strings.Contains(page, "data-acknowledge") || strings.Contains(page, `data-one-way="true"`) {
 		t.Error("a two-way card lost Acknowledge or took the sign-off path")
+	}
+	cfg.OneWayAnswers = OneWayOrdinary
+	if page := render("one-way"); strings.Contains(page, `data-one-way="true"`) || !strings.Contains(page, `data-door="one-way"`) {
+		t.Error("an unsigned one-way card took the sign-off path or lost its mark")
 	}
 }
 

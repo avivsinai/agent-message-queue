@@ -102,6 +102,7 @@ type rawConfig struct {
 	DialogWait            *string           `json:"dialog_wait"`
 	AnswerHold            *string           `json:"answer_hold"`
 	DailyDigest           *string           `json:"daily_digest"`
+	OneWayAnswers         *string           `json:"one_way_answers"`
 	OwnerQuestionReminder *string           `json:"owner_question_reminder"`
 	ObligationMaxAge      *string           `json:"obligation_max_age"`
 	RetroMail             *bool             `json:"retro_mail"`
@@ -293,6 +294,14 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 			warn("%s: notifications.popup %q is not \"off\" or \"blocking\"; ignored", path, *raw.Notifications.Popup)
 		}
 	}
+	if raw.OneWayAnswers != nil {
+		switch *raw.OneWayAnswers {
+		case OneWayPasskey, OneWayOrdinary:
+			cfg.Board.OneWayAnswers = *raw.OneWayAnswers
+		default:
+			warn("%s: one_way_answers %q is not \"passkey\" or \"ordinary\"; one-way answers need a passkey", path, *raw.OneWayAnswers)
+		}
+	}
 	if audit := raw.OwnerAudit; audit != nil {
 		maxFindings := 5
 		if audit.MaxFindings != nil {
@@ -386,6 +395,9 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 func applyProject(cfg *FileConfig, raw rawConfig, path string, warn func(string, ...any)) {
 	if raw.Title != nil {
 		warn("%s: title may be set only in the user file; ignored", path)
+	}
+	if raw.OneWayAnswers != nil {
+		warn("%s: one_way_answers may be set only in the user file; ignored", path)
 	}
 	if raw.OwnerAudit != nil {
 		warn("%s: owner_audit may be set only in the user file; ignored", path)

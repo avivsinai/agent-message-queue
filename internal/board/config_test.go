@@ -157,6 +157,31 @@ func TestLoadConfigDisplaySettingsAreUserOwned(t *testing.T) {
 	}
 }
 
+func TestLoadConfigOneWayAnswersAreUserOwned(t *testing.T) {
+	for _, tc := range []struct {
+		user, project string
+		signs         bool
+		warning       string
+	}{
+		{`{}`, `{}`, true, ""},
+		{`{"one_way_answers":"ordinary"}`, `{}`, false, ""},
+		{`{}`, `{"one_way_answers":"ordinary"}`, true, "only in the user file"},
+		{`{"one_way_answers":"off"}`, `{}`, true, "need a passkey"},
+	} {
+		dir := t.TempDir()
+		user, project := filepath.Join(dir, "user.json"), filepath.Join(dir, "project.json")
+		for path, body := range map[string]string{user: tc.user, project: tc.project} {
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cfg, warnings := LoadConfig(user, project)
+		if cfg.Board.SignsOneWay() != tc.signs || !strings.Contains(strings.Join(warnings, "\n"), tc.warning) || tc.warning == "" && len(warnings) != 0 {
+			t.Errorf("user %s project %s: signs = %v, warnings = %v", tc.user, tc.project, cfg.Board.SignsOneWay(), warnings)
+		}
+	}
+}
+
 func TestLoadConfigTeamRootsAreUserOwned(t *testing.T) {
 	dir := t.TempDir()
 	user := filepath.Join(dir, "user.json")
