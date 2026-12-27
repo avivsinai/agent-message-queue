@@ -688,9 +688,17 @@ event as missing only when that release supports it.
   delivery attempt a marker blocks, the wake shows a desktop notification
   titled `AMQ: <handle>@<project>[:<session>]`. Its body says how many
   messages of the whole pending cohort wait (`1 message waits.`, `N messages
-  wait.`) and the hold reason, for example `1 message waits. Codex
-  startup screen open; answer it in that terminal; a prompt typed there
-  releases it`. It also
+  wait.`) and the hold reason, for example `1 message waits. Mail waits
+  behind a Claude Code dialog (AskUserQuestion) (3 min)`. A startup marker
+  shows only that a startup screen may be open, so its reason also says what
+  to do when none is: `Mail waits behind the codex startup screen
+  (resume_dir) (7 min). Open the seat's terminal. If no prompt shows, run
+  amq wake check --me codex --root /repo/.agent-mail/main.` The command
+  names the queue root, so it works from any terminal and folder. When the
+  reason does not fit the 240-character notice body, it first says `a
+  startup screen` in place of the screen name and age, then drops the
+  open-the-terminal step, and keeps the command whole for up to about 130
+  characters of root and handle. It also
   writes the terminal attention floor (title, bell, and an OSC 9 or OSC 777
   notice where the terminal supports one) to the wake's attention output. The
   notice repeats once per attention period (30 seconds, doubling to 15

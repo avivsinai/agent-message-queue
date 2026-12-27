@@ -17,9 +17,11 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 
+	"github.com/avivsinai/agent-message-queue/internal/desktopnotice"
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
@@ -358,12 +360,50 @@ func wakeDialogHoldReasonInDir(agentDir *wakeAgentDir) func(time.Time) wakeDialo
 			handle := filepath.Base(agentDir.path)
 			root := filepath.Dir(filepath.Dir(agentDir.path))
 			if hold := inspectWakeDialogEntries(entries, "", root, handle, now, recipientHoldView).delivery; hold != nil {
+				if hold.Kind == "startup" {
+					return wakeStartupHeldReason(hold.description(), root, handle)
+				}
 				return "Mail waits behind " + hold.description()
 			}
 			return wakeDialogGenericHoldReason
 		}
 		return cause
 	}
+}
+
+// wakeHeldNoticeCountRoom is the room wakeHumanHeldNotice needs before a
+// reason, for counts up to 99999.
+const wakeHeldNoticeCountRoom = len("99999 messages wait. ")
+
+// wakeStartupHeldReason is the held-notice reason for a Startup marker of
+// handle in root. The marker shows only that a startup screen may be open, so
+// the reason ends with a step that is true when none is: a wake check with
+// the exact root, which works from any terminal and folder.
+//
+// A desktop notice cuts its body at desktopnotice.MaxBody runes, and Ghostty
+// drops a whole OSC 9 notice (title, " - ", body) over 2048 bytes. The first
+// reason that fits MaxBody runes beside the count wins: it gives up the
+// screen name and age first, then the open-the-terminal step. The body then
+// stays within 960 bytes, which leaves over 1 KB of the OSC 9 limit for the
+// seat address title.
+// SHORTCUT: past about 130 runes of root and handle no reason fits, and the
+// desktop notice cuts the end of the command while OSC 9 keeps it whole.
+// --root comes last so the cut lands in the root, a path that then fails,
+// not in the handle, which could name another seat. If such roots appear,
+// fit the whole body in presentWakeDialogHold with the real count.
+func wakeStartupHeldReason(description, root, handle string) string {
+	check := "If no prompt shows, run " + newWakeRemedy("amq", "wake", "check", "--me", handle, "--root", root).String() + "."
+	reasons := []string{
+		"Mail waits behind " + description + ". Open the seat's terminal. " + check,
+		"Mail waits behind a startup screen. Open the seat's terminal. " + check,
+		"Mail waits behind a startup screen. " + check,
+	}
+	for _, reason := range reasons {
+		if utf8.RuneCountInString(reason) <= desktopnotice.MaxBody-wakeHeldNoticeCountRoom {
+			return reason
+		}
+	}
+	return reasons[len(reasons)-1]
 }
 
 // wakeDialogHoldDetailInDir names the markers that hold input for the wake
