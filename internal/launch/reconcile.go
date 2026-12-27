@@ -1671,7 +1671,7 @@ func plannedExecutionTicket(request ReconcileRequest, agent plannedAgent, amqPat
 		ticketRequest.DeclaredInputs = declaredConversationInputs(declared.InitialInput, declared.ResumeInput)
 	}
 	if agent.plan.PreSpawnAcquire || agent.plan.AdapterMode == AdapterModeMint ||
-		(agent.adapter.Name() == CodexProvider && agent.plan.AdapterMode == AdapterModeCapture) {
+		(agent.plan.AdapterMode == AdapterModeCapture && (agent.adapter.Name() == CodexProvider || agent.adapter.Name() == CursorProvider)) {
 		ticketRequest.Backend, ticketRequest.Profile = backend, profile
 	}
 	ticket, err := NewExecutionTicket(ticketRequest)
@@ -2375,7 +2375,7 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 				*outcomeReported = true
 				return selected, backend, detect, false, nil
 			}
-			if !attachSafe {
+			if !attachSafe || layoutLacksPlannedSeat(result, planned, binding) {
 				result.Outcome, result.Reason = OutcomeActionRequired, "binding_present_without_resumable_conversation"
 				var handles []string
 				for _, agent := range result.Agents {

@@ -172,8 +172,8 @@ func restartEndedSeats(request ReconcileRequest, binding BindingRecord, ended []
 		living = living || !slices.Contains(handles, handle)
 	}
 	_, _, placed := parseTmuxSessionResource(binding)
-	advice, endOthers := "correct the cause", ""
-	var steps []string
+	advice, closeAdvice, endOthers := "correct the cause", "", ""
+	var steps, keptByClose []string
 	lost, fallback := false, false
 	for _, seat := range ended {
 		retained := request.Config.RecoverExitedSeats
@@ -198,15 +198,27 @@ func restartEndedSeats(request ReconcileRequest, binding BindingRecord, ended []
 		steps = append(steps, seatReplaceCommand(request.Session, seat.Handle, keep))
 		lost = lost || !keep && (saved || !known)
 		fallback = fallback || !saved
+		// A close and launch follows resume_policy; a replacement does not.
 		declared, _ := findDeclaredAgent(request.Config, seat.Handle)
+		var closed string
 		switch {
 		case known && !saved:
-			advice += "; " + seat.Handle + " has no saved conversation and starts a new one"
-		case !living && (declared.ResumePolicy == ResumeFresh || declared.ResumePolicy == ResumeDisabled):
-			advice += "; " + seat.Handle + " starts a new conversation, because its resume_policy is " + string(declared.ResumePolicy)
-		case !living && !known:
-			advice += "; " + seat.Handle + " starts a new conversation if AMQ cannot resume the saved one"
-		case keep || !living:
+			closed = "has no saved conversation and starts a new one"
+		case declared.ResumePolicy == ResumeFresh || declared.ResumePolicy == ResumeDisabled:
+			closed = "starts a new conversation, because its resume_policy is " + string(declared.ResumePolicy)
+		case !known:
+			closed = "starts a new conversation if AMQ cannot resume the saved one"
+		default:
+			closed = "starts with its saved conversation"
+			if !keep {
+				keptByClose = append(keptByClose, seat.Handle)
+			}
+		}
+		closeAdvice += "; " + seat.Handle + " " + closed
+		switch {
+		case known && !saved:
+			advice += "; " + seat.Handle + " " + closed
+		case keep:
 			advice += "; " + seat.Handle + " starts with its saved conversation"
 		default:
 			advice += "; " + seat.Handle + " cannot keep its saved conversation next to a running agent and starts a new one"
@@ -215,16 +227,20 @@ func restartEndedSeats(request ReconcileRequest, binding BindingRecord, ended []
 	if living && lost && inPlace {
 		return SeatRestart{Advice: "correct the cause; " + strings.Join(handles, ", ") + " starts with the saved conversation; then", Command: project + launch, Handles: handles}
 	}
-	if living && endOthers == "" {
-		return SeatRestart{Advice: advice + "; then", Command: strings.Join(steps, " && "), Handles: handles}
-	}
 	if fallback {
 		closeFirst += " --allow-fresh-fallback"
 	}
-	if living {
-		advice = "correct the cause and end the other agents of the session, because " + endOthers
+	if living && endOthers == "" {
+		if len(keptByClose) > 0 {
+			advice += " (to keep the conversation of " + strings.Join(keptByClose, ", ") + ", end the other agents of the session and run " + closeFirst + " instead)"
+		}
+		return SeatRestart{Advice: advice + "; then", Command: strings.Join(steps, " && "), Handles: handles}
 	}
-	return SeatRestart{Advice: advice + "; then", Command: closeFirst, Handles: handles}
+	advice = "correct the cause"
+	if living {
+		advice += " and end the other agents of the session, because " + endOthers
+	}
+	return SeatRestart{Advice: advice + closeAdvice + "; then", Command: closeFirst, Handles: handles}
 }
 
 // lastPaneText returns the last text lines of a dead pane on one line, or

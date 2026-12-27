@@ -253,7 +253,10 @@ ID, also when the provider saved no conversation under it.
   `--keep-conversation` when the seat has a saved conversation that this option
   can resume. A `tmux kill-pane` comes first when only the tmux options of the
   user keep the dead pane open. With more than one ended seat the command
-  replaces each of them. `cursor-agent` cannot keep its conversation this way.
+  replaces each of them. `cursor-agent`, and Codex without its app-server
+  daemon, cannot keep their conversation this way. The text then also names the
+  way that keeps it: end the other agents, then `amq launch close` and
+  `amq launch`.
 - Without a living seat the command is `amq launch close` and `amq launch`,
   which resume every seat. It has `--allow-fresh-fallback` when an ended seat
   has no saved conversation.
@@ -272,13 +275,25 @@ ID, also when the provider saved no conversation under it.
   with `fresh` it starts a new conversation. When the settlement refuses with
   `wake_active_or_unverified`, `amq wake check` names the step for a stale lock
   of the replacement's wake.
+- A replacement can confirm its conversation and then end before AMQ records it.
+  The rerun then records it as an ended seat, also when its pane is gone, and
+  names the command that starts the seat again. When the other agents ended too,
+  that command refuses and names `amq launch`.
+- A settled seat has no terminal in the layout. `amq launch` and its `--dry-run`
+  then do not attach: they return exit 6, say that the running layout has no
+  seat for it, and name the launch with `--on-live keep` that starts it. A
+  layout that cannot take a new seat next to its living seats, for example one
+  with a declared `main` layout, needs the end of the other agents first. The
+  text then says so and names `amq launch close` and `amq launch`.
 - A window of the user in the tmux session of the layout keeps that session open
   after the last seat ended. `amq launch close` then leaves the session, and the
   `amq launch` after it refuses because a session with this name exists.
 - A layout inside a tmux session of the user cannot replace a seat. A seat
   replacement also refuses while a declared agent cannot start, for example
   because it is not installed. Next to a living seat the text then says to end
-  the other agents first.
+  the other agents first. AMQ cannot check the saved conversations in the second
+  case, so the command has `--allow-fresh-fallback`, and the text says which
+  ended seat starts a new conversation if AMQ cannot resume the saved one.
 
 When the end cannot be proved, for example because another tmux server answers
 or a pane moved to another session, the launch refuses with `inspect_unknown`
