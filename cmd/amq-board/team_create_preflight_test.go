@@ -152,6 +152,11 @@ func TestTeamCreateRefusesBaseReservationBeforeMutation(t *testing.T) {
 }
 
 func TestTeamCreateRejectsWrongProjectRootBeforeReservation(t *testing.T) {
+	// Each row proves that its refusal changes nothing, so all rows use one queue.
+	f, q, request, operations := realTeamRecoveryFixture(t)
+	writeTeamRecordForTest(t, f.base, f.projects["example"], "old-team", "closed")
+	cfg, _ := loadConfig(f.env.Dir)
+	repository, _ := teamRepository(cfg.Board.TeamRoots, request.Repository)
 	for _, tc := range []struct {
 		name     string
 		declared func(base, project string) map[string]string
@@ -171,16 +176,16 @@ func TestTeamCreateRejectsWrongProjectRootBeforeReservation(t *testing.T) {
 		// The same step with a relative root was refused again: setup needs the exact path.
 		{"relative root of an ended team", func(base, project string) map[string]string {
 			return map[string]string{"project": "example", "root": relativeRoot(t, project, filepath.Join(base, "old-team"))}
-		}, `the selected project .amqrc still names the folder of the ended team old-team, and it is kept because it has other fields; at the end of its "root", change old-team to recovery-team and write the root as an absolute path, or choose another project root for this team`},
+		}, `the selected project .amqrc still names the folder of the ended team old-team, and it is kept because it has other fields; at the end of its "root", change old-team to recovery-team and write the root as the exact absolute path of that session, or choose another project root for this team`},
+		// Review of #2995: a slash at the end hid the ended team and this step.
+		{"ended team with a slash at the end", func(base, _ string) map[string]string {
+			return map[string]string{"project": "example", "root": filepath.Join(base, "old-team") + "/"}
+		}, `the selected project .amqrc still names the folder of the ended team old-team, and it is kept because it has other fields; at the end of its "root", change old-team to recovery-team and write the root as the exact absolute path of that session, or choose another project root for this team`},
 		{"new session with a relative root", func(base, project string) map[string]string {
 			return map[string]string{"project": "example", "root": relativeRoot(t, project, filepath.Join(base, "recovery-team"))}
 		}, `the selected project .amqrc selects the session recovery-team with a path that setup does not accept; write its "root" as the absolute path of that session, or choose another project root for this team`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, q, request, operations := realTeamRecoveryFixture(t)
-			writeTeamRecordForTest(t, f.base, f.projects["example"], "old-team", "closed")
-			cfg, _ := loadConfig(f.env.Dir)
-			repository, _ := teamRepository(cfg.Board.TeamRoots, request.Repository)
 			declared, err := json.Marshal(tc.declared(f.base, repository.ProjectRoot))
 			if err != nil {
 				t.Fatal(err)

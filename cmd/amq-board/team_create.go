@@ -1035,8 +1035,8 @@ func teamProjectRootConflict(plan teamCreatePlan) teamProjectRootRefusal {
 		state = "still names the folder of the ended team " + name + ", and it is kept because it has other fields;"
 	}
 	step := "at the end of its \"root\", change " + name + " to " + plan.Request.Name
-	if !filepath.IsAbs(file.Config.Root) {
-		step += " and write the root as an absolute path"
+	if strings.TrimSuffix(file.Config.Root, name)+plan.Request.Name != plan.SessionRoot {
+		step += " and write the root as the exact absolute path of that session"
 	}
 	if name == plan.Request.Name {
 		state, step = "selects the session "+name+" with a path that setup does not accept;", "write its \"root\" as the absolute path of that session"

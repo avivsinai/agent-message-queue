@@ -580,19 +580,21 @@ func resolveBaseRoot() (string, error) {
 // other root stays as it is, also a base root of its own below .agent-mail.
 //
 // The selected folder is the session of a team when the queue above it has a
-// Team record of that name. A team whose agents ended at once has no record:
-// then the project declares the name as its default session, and the folder
-// holds no session of that name. What cannot be read changes nothing.
+// Team record of that name for this project. A record of another project says
+// nothing about this one. A team whose agents ended at once has no record: then
+// the project declares the name as its default session, and the folder holds no
+// session of that name. What cannot be read changes nothing.
 func teamProjectBase(root string) string {
 	project, err := findAndLoadAmqrc()
 	selected := project.QueueRoot()
-	if err != nil || selected == "" || root != selected {
+	if err != nil || selected == "" || filepath.Clean(root) != selected {
 		return root
 	}
-	base, session := filepath.Dir(filepath.Clean(selected)), filepath.Base(selected)
-	if _, err := team.ReadRecord(base, session); err == nil {
+	base, session := filepath.Dir(selected), filepath.Base(selected)
+	record, err := team.ReadRecord(base, session)
+	if err == nil && record.InProject(project.Dir) {
 		return base
-	} else if !errors.Is(err, os.ErrNotExist) {
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return root
 	}
 	path := filepath.Join(project.Dir, setupConfigPath)

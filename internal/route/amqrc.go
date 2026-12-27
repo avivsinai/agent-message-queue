@@ -230,10 +230,14 @@ func (f AmqrcFile) DispatchLead() (string, error) {
 }
 
 // QueueRoot is the queue root that f selects, or "" when it selects none. A
-// relative root starts at the folder of f.
+// relative root starts at the folder of f. The path is clean: a slash that a
+// person wrote at its end does not make it another folder.
 func (f AmqrcFile) QueueRoot() string {
-	if f.Config.Root == "" || filepath.IsAbs(f.Config.Root) {
-		return f.Config.Root
+	if f.Config.Root == "" {
+		return ""
+	}
+	if filepath.IsAbs(f.Config.Root) {
+		return filepath.Clean(f.Config.Root)
 	}
 	return filepath.Join(f.Dir, f.Config.Root)
 }

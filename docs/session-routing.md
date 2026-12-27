@@ -250,10 +250,12 @@ The declaration of an ended team does not block its project. The next `amq team
 new` there replaces `.amq/launch.json` and the `.amqrc` root that selects the
 removed session, and the preview says so before the trust step. A declaration
 without a closed team record of this project is never replaced. The refusal then
-names another project root and the files that keep the project. It names the
-commands that end the session only when the `.amqrc` of the project selects that
-session. An `.amqrc` that also has other fields is kept, and the refusal names the
-change that its root needs.
+names another project root. When the team has a record in this project, the
+refusal also names the commands that end it. When it has no record, or the record
+belongs to another project, the refusal names the files that keep the project.
+Without a record it names the end commands too, but only when the `.amqrc` of the
+project selects that session. An `.amqrc` that also has other fields is kept, and
+the refusal names the change that its root needs.
 
 The result counts dead letters, armed follow-ups, user unread mail, and late
 activity. A sender whose pinned root moved into the archive gets a typed

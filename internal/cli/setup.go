@@ -1189,8 +1189,10 @@ func endedTeamRoot(fields map[string]json.RawMessage, selected, requested, proje
 	if len(fields) != 1 || !filepath.IsAbs(requested) {
 		return false
 	}
-	base := filepath.Dir(selected)
-	if same, err := sameSetupFolder(base, filepath.Dir(requested)); err != nil || !same {
+	// The file can name the queue folder by a link, and a link need not count as
+	// a base root. The requested root names the same folder.
+	base := filepath.Dir(requested)
+	if same, err := sameSetupFolder(filepath.Dir(selected), base); err != nil || !same {
 		return false
 	}
 	ended, err := team.EndedInProject(base, filepath.Base(selected), projectRoot)

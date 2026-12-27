@@ -44,17 +44,20 @@ func TestCoopExecFromProjectThatSelectsItsSession(t *testing.T) {
 	for _, tc := range []struct {
 		name, root     string
 		declared       string // default session of launch.json
-		record, closed bool
+		record, closed bool   // Team record "dev" of the folder repository
+		dir            string // folder of the .amqrc
 		selector       []string
 		want           string
 	}{
-		{"team whose agents ended at once", ".agent-mail/dev", "dev", false, false, nil, ".agent-mail/dev"},
-		{"another session of that queue", ".agent-mail/dev", "dev", false, false, []string{"--session", "other"}, ".agent-mail/other"},
-		{"team with a record", ".agent-mail/dev", "", true, false, []string{"--session", "dev"}, ".agent-mail/dev"},
-		{"ended team without its session folder", ".agent-mail/dev", "", true, true, []string{"--session", "dev"}, ".agent-mail/dev"},
-		{"own base", ".agent-mail/work", "", false, false, nil, ".agent-mail/work/collab"},
-		{"one of two projects in a shared folder", "shared/.agent-mail/a", "collab", false, false, nil, "shared/.agent-mail/a/collab"},
-		{"own base with the name of its session", "shared/.agent-mail/dev", "dev", false, false, nil, "shared/.agent-mail/dev/dev"},
+		{"team whose agents ended at once", ".agent-mail/dev", "dev", false, false, "", nil, ".agent-mail/dev"},
+		{"another session of that queue", ".agent-mail/dev", "dev", false, false, "", []string{"--session", "other"}, ".agent-mail/other"},
+		{"team with a record", ".agent-mail/dev", "", true, false, "repository", []string{"--session", "dev"}, ".agent-mail/dev"},
+		{"ended team without its session folder", ".agent-mail/dev", "", true, true, "repository", []string{"--session", "dev"}, ".agent-mail/dev"},
+		{"own base", ".agent-mail/work", "", false, false, "", nil, ".agent-mail/work/collab"},
+		// Review of #2995: this start went to the queue above, and send refused there.
+		{"own base with the name of an ended team of another project", ".agent-mail/dev", "", true, true, "", nil, ".agent-mail/dev/collab"},
+		{"one of two projects in a shared folder", "shared/.agent-mail/a", "collab", false, false, "", nil, "shared/.agent-mail/a/collab"},
+		{"own base with the name of its session", "shared/.agent-mail/dev", "dev", false, false, "", nil, "shared/.agent-mail/dev/dev"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := initCoopProjectForTest(t, "alice")
@@ -70,6 +73,7 @@ func TestCoopExecFromProjectThatSelectsItsSession(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			t.Chdir(filepath.Join(project, tc.dir))
 			clearCoopSessionPinForTest(t)
 			if tc.declared != "" {
 				writeProjectLaunchJSON(t, tc.declared)
