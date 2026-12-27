@@ -627,7 +627,7 @@ uses only its pinned queue, base, and handle. It refuses `--me`, `--root`,
 an unpinned shell, and a pin that does not match its queue are refused. The output is one object:
 
 ```json
-{"records": [...], "unattributed": 0}
+{"records": [...], "unattributed": 0, "permission_to_execute": "not_granted"}
 ```
 
 `records` holds each capture in that queue whose source seat is this seat,

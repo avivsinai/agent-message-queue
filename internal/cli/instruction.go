@@ -154,8 +154,9 @@ func runInstructionList(args []string) error {
 		"amq instruction list --mine --json runs in a pinned agent seat. It lists only the captures of this",
 		"seat in its own queue, with their lifecycle and alias, so the seat can promote them. It takes no",
 		"--me, --root, --session, --ignore-session-pin, --state, --include-deviations or --strict. It prints",
-		"{\"records\": [...], \"unattributed\": N}: N counts owner records with an error and no readable",
-		"capture, with no ID or words. The owner terminal sees them with amq instruction list --json.")
+		"{\"records\": [...], \"unattributed\": N, \"permission_to_execute\": \"not_granted\"}: N counts",
+		"owner records with an error and no readable capture, with no ID or words. The owner terminal",
+		"sees them with amq instruction list --json.")
 	handled, err := parseFlagsAllowPositionals(fs, args, usage)
 	if err != nil || handled {
 		return err
@@ -348,5 +349,6 @@ func listMyCaptures(fs *flag.FlagSet, common *commonFlags) error {
 	return writeJSON(os.Stdout, struct {
 		Records      []instruction.Projection `json:"records"`
 		Unattributed int                      `json:"unattributed"`
-	}{mine, unattributed})
+		Permission   string                   `json:"permission_to_execute"`
+	}{mine, unattributed, "not_granted"})
 }

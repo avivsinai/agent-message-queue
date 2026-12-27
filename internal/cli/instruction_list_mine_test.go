@@ -105,6 +105,7 @@ func (q mineQueue) pinSeat(t *testing.T, handle string) {
 type mineList struct {
 	Records      []instruction.Projection `json:"records"`
 	Unattributed int                      `json:"unattributed"`
+	Permission   string                   `json:"permission_to_execute"`
 }
 
 func runInstructionOutput(t *testing.T, args ...string) (string, error) {
@@ -138,6 +139,11 @@ func TestInstructionListMineFindsAndPromotesOwnCapture(t *testing.T) {
 	list, stdout, err := listMine(t)
 	if err != nil || len(list.Records) != 1 || list.Unattributed != 0 {
 		t.Fatalf("list --mine = %q, %v", stdout, err)
+	}
+	// Review finding: PR #3008 review: the --mine object had no
+	// permission_to_execute, which the owner-instructions JSON always returns.
+	if list.Permission != "not_granted" {
+		t.Fatalf("list --mine permission_to_execute = %q, want not_granted", list.Permission)
 	}
 	row := list.Records[0]
 	if row.Record.MessageID != q.leadID || row.Record.Words != mineLeadWords || row.Record.Capture.Source.Seat != "lead" ||
