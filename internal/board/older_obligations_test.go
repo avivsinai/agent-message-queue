@@ -168,7 +168,7 @@ func TestOlderObligationUsesExpiredFactWithoutOpenerCutoff(t *testing.T) {
 	}
 	ob.Last = &thread.Entry{ID: "cross-project-old", RawTime: now.Add(-15 * 24 * time.Hour)}
 	model := Model{obligations: map[string][]*thread.Obligation{"/base#cross-project-old": {ob}}}
-	fold := olderObligations(Snapshot{}, &model, nil, nil, DefaultConfig(), projectIdentityCache{})
+	fold := olderObligations(Snapshot{}, nil, &model, nil, nil, DefaultConfig(), projectIdentityCache{})
 	if fold == nil || fold.Total != 1 || len(fold.Agents) != 1 || fold.Agents[0].Participant.Project != "other" {
 		t.Fatalf("older cross-project fold = %+v", fold)
 	}

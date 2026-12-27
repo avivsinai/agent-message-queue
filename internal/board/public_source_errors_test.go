@@ -55,10 +55,15 @@ func TestBeadCommandDatabaseReasonPublicFaces(t *testing.T) {
 	if err := WriteHTML(&page, model, ""); err != nil {
 		t.Fatal(err)
 	}
+	// Review finding: Health named the failure only in plain words, so the
+	// reason the live page points to was on no page.
 	for face, data := range map[string]string{"json": string(raw), "text": text.String(), "html": page.String()} {
 		if !strings.Contains(data, reason) {
 			t.Errorf("%s does not show the fixed Beads reason", face)
 		}
+	}
+	if !strings.Contains(page.String(), "The board could not read this source.") {
+		t.Error("html lacks the plain failure line")
 	}
 	for _, detail := range []string{reason + ": /private/beads.db", "/private/beads.db"} {
 		if got := PublicSourceDetail("beads", detail); got != genericSourceFailure {

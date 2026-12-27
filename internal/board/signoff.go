@@ -48,18 +48,6 @@ func SignoffChallenge(item, option, bodyDigest, nonce string) []byte {
 	return hash.Sum(nil)
 }
 
-// TeamCreateSignoffDigest binds one registered credential to the exact
-// server-confirmed team creation. Length prefixes keep fields unambiguous.
-func TeamCreateSignoffDigest(credentialID, actionID, confirmationDigest string) string {
-	hash := sha256.New()
-	_, _ = hash.Write([]byte("amq-board/team-create-signoff-v1\x00"))
-	for _, field := range []string{credentialID, actionID, confirmationDigest} {
-		_ = binary.Write(hash, binary.BigEndian, uint32(len(field)))
-		_, _ = hash.Write([]byte(field))
-	}
-	return hex.EncodeToString(hash.Sum(nil))
-}
-
 // signoffDigestDocument is internal hashing input, never a public face.
 type signoffDigestDocument struct {
 	Request      AnswerRequest
@@ -207,8 +195,6 @@ type signoffWire struct {
 	Item          string
 	Option        string
 	Text          string
-	ActionID      string
-	Payload       string
 	Expect        string
 	Nonce         string
 	CredentialID  string
@@ -244,10 +230,6 @@ func (wire *signoffWire) UnmarshalJSON(raw []byte) error {
 			wire.Option = value
 		case "text":
 			wire.Text = value
-		case "action_id":
-			wire.ActionID = value
-		case "payload":
-			wire.Payload = value
 		case "expect":
 			wire.Expect = value
 		case "nonce":
@@ -275,8 +257,7 @@ func (wire *signoffWire) UnmarshalJSON(raw []byte) error {
 }
 
 func (wire signoffWire) request() AnswerRequest {
-	return AnswerRequest{Action: wire.Action, Item: wire.Item, Option: wire.Option, Text: wire.Text,
-		ActionID: wire.ActionID, Payload: wire.Payload, Expect: wire.Expect}
+	return AnswerRequest{Action: wire.Action, Item: wire.Item, Option: wire.Option, Text: wire.Text, Expect: wire.Expect}
 }
 
 // decodeSignoff applies the ordinary answer route's body and text limits; the
@@ -293,27 +274,22 @@ func decodeSignoff(w http.ResponseWriter, r *http.Request, invalid string) (sign
 	}
 	switch wire.Action {
 	case "answer":
-		if wire.Item == "" || (wire.Option == "") == (wire.Text == "") || wire.Expect != "" || wire.ActionID != "" || wire.Payload != "" {
+		if wire.Item == "" || (wire.Option == "") == (wire.Text == "") || wire.Expect != "" {
 			return signoffWire{}, invalid
 		}
 	case ActionPermlearnWrite:
-		if wire.Item == "" || wire.Option == "" || wire.Text != "" || wire.Expect != "" || wire.ActionID != "" || wire.Payload != "" {
+		if wire.Item == "" || wire.Option == "" || wire.Text != "" || wire.Expect != "" {
 			return signoffWire{}, invalid
 		}
 	case ActionDialogAnswer:
-		if wire.Item == "" || wire.Option == "" || wire.Text != "" || !validSHA256Digest(wire.Expect) || wire.ActionID != "" || wire.Payload != "" {
-			return signoffWire{}, invalid
-		}
-	case ActionTeamCreate:
-		start, err := DecodeTeamCreateBrowserStartPayload(wire.Payload)
-		if err != nil || start.ActionID != wire.ActionID || wire.Item != "" || wire.Option != "" || wire.Text != "" || wire.Expect != "" {
+		if wire.Item == "" || wire.Option == "" || wire.Text != "" || !validSHA256Digest(wire.Expect) {
 			return signoffWire{}, invalid
 		}
 	default:
 		return signoffWire{}, invalid
 	}
 	if len(wire.Text) > answerTextMaxBytes {
-		return signoffWire{}, fmt.Sprintf("the answer is %d bytes; the limit is %s", len(wire.Text), answerTextLimit())
+		return signoffWire{}, "the answer is over " + answerTextLimit
 	}
 	return wire, ""
 }
@@ -392,13 +368,6 @@ func writeSignoffError(w http.ResponseWriter, status int, reason string) {
 }
 
 func (l *Live) signoffDigest(ctx context.Context, q AnswerRequest, credentialID string) (DialogSignoffBinding, error) {
-	if q.Action == ActionTeamCreate {
-		if l.TeamCreateDigest == nil {
-			return DialogSignoffBinding{}, errors.New("team creation signoff is unavailable")
-		}
-		digest, err := l.TeamCreateDigest(ctx, q, credentialID)
-		return DialogSignoffBinding{Digest: digest}, err
-	}
 	if q.Action == ActionPermlearnWrite {
 		if l.PermlearnDigest == nil {
 			return DialogSignoffBinding{}, errors.New("permission write signoff is unavailable")
@@ -461,16 +430,7 @@ func (l *Live) handleSignoffChallenge(w http.ResponseWriter, r *http.Request, ho
 		writeSignoffError(w, http.StatusTooManyRequests, "too many live passkey challenges; finish one or wait for expiry")
 		return
 	}
-	item, option := wire.Item, wire.Option
-	if wire.Action == ActionTeamCreate {
-		start, err := DecodeTeamCreateBrowserStartPayload(wire.Payload)
-		if err != nil {
-			writeSignoffError(w, http.StatusBadRequest, "invalid team creation")
-			return
-		}
-		item, option = start.ActionID, start.ConfirmationDigest
-	}
-	challenge := SignoffChallenge(item, option, binding.Digest, nonce)
+	challenge := SignoffChallenge(wire.Item, wire.Option, binding.Digest, nonce)
 	if l.signoff.entries == nil {
 		l.signoff.entries = map[string]signoffEntry{}
 	}

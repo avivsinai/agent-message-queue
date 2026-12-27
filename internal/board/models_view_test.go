@@ -39,11 +39,11 @@ func modelsSection(t *testing.T, model Model) string {
 }
 
 func TestModelsHTMLUsesFrozenJSONContract(t *testing.T) {
-	html := modelsSection(t, modelsFixture(t))
+	fixture := modelsFixture(t)
+	html := modelsSection(t, fixture)
 	for _, wanted := range []string{
 		"Delivery outcomes and cost by model, team and task size",
-		"2 Dec 2026 21:00 UTC", "9 Dec 2026 21:00 UTC",
-		"Coverage: complete", "Unmatched messages: 4%",
+		"Model history is complete.", "Unmatched messages: 4%",
 		"example/large", "team alpha · size all", "n=24 delivered",
 		"20 of 24 confirmed", "4 declared unconfirmed",
 		">58.3%</strong>", "n=24 (0 awaiting review) · 14 passed first", ">1.6 rounds</strong>",
@@ -51,7 +51,7 @@ func TestModelsHTMLUsesFrozenJSONContract(t *testing.T) {
 		"n=24 (0 awaiting review) · 1 false done", ">$1.85</strong>", "lower bound · some turns unpriced",
 		"example/small", ">100%</strong>", ">1 round</strong>", ">0%</strong>", ">$0.42</strong>",
 		"X1</span> Tests missing or weak", "7 findings", "t-example-3",
-		`title="fedcba9876543210fedcba9876543210fedcba98">fedcba987654</code>`,
+		`title="fedcba9876543210fedcba9876543210fedcba98">fedcba987654</span>`,
 		"fix · med severity", "in brief · team alpha · repo example-repo",
 		"not in brief · team alpha · repo example-repo", "repo unavailable",
 		"X6</span> Security or guard gap", "No tagged findings.",
@@ -59,6 +59,12 @@ func TestModelsHTMLUsesFrozenJSONContract(t *testing.T) {
 		if !strings.Contains(html, wanted) {
 			t.Errorf("Models HTML lacks %q", wanted)
 		}
+	}
+	// The window is one grey foot line in page words, never an ISO or UTC stamp.
+	window := fixture.Models.Window
+	foot := `<p class="usage-foot">` + window.Since.Local().Format("Jan 2, 2006") + " – " + window.Until.Local().Format("Jan 2, 2006") + ". Model history is complete. Unmatched messages: 4%.</p>"
+	if !strings.Contains(html, foot) || strings.Contains(html, "UTC") || strings.Contains(html, "usage-models-window") {
+		t.Errorf("Models window is not one plain foot line %q", foot)
 	}
 	if strings.Contains(html, "/path/to/example-repo") {
 		t.Fatal("Models HTML exposes a machine-local repository path")
@@ -168,12 +174,13 @@ func TestModelsReportsCoverageAndMissingData(t *testing.T) {
 	model.Models.Window.Covered = false
 	model.Models.Window.UnknownCode = "history_gap"
 	html := modelsSection(t, model)
-	if !strings.Contains(html, "Coverage: incomplete (history_gap)") {
-		t.Fatal("Models HTML hides the window coverage reason")
+	if !strings.Contains(html, "Some model history is missing.") || strings.Contains(html, "history_gap") {
+		t.Fatal("Models HTML does not say in plain words that history is missing, or shows the raw reason code")
 	}
 
 	html = modelsSection(t, Model{})
-	if !strings.Contains(html, `data-availability="not_recorded">Model metrics are not recorded in this snapshot.`) {
+	// The empty state is the group's grey row, not a padded empty block.
+	if !strings.Contains(html, `<div class="usage-none usage-models-empty" data-availability="not_recorded">Model metrics are not recorded in this snapshot.`) || strings.Contains(html, `class="empty`) {
 		t.Fatal("Models HTML does not distinguish an unattached report")
 	}
 	var text strings.Builder

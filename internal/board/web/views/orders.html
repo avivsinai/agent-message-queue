@@ -1,70 +1,80 @@
 <section class="view" id="{{.Route}}" data-view="{{.Route}}" aria-labelledby="heading-{{.Route}}"{{if .WriteToken}} data-write-token="{{.WriteToken}}"{{end}}>
-  <div class="view-heading"><div><h1 id="heading-{{.Route}}">{{.Title}}</h1><p class="view-description">Standing rules apply all the time. One-time instructions are tracked until they are done.</p></div></div>
-  <h2 class="section">Standing rules <span class="aside">{{len .Data.Orders}}</span></h2>
-  <div class="explain"><div><p class="what">A standing rule is an instruction that every agent it names follows, every time, until you remove it.</p></div><div><p class="ex-label">Example</p><blockquote>“Run the full test suite before you push.”</blockquote></div></div>
-  {{if .WriteToken}}<form class="dispatch-form" data-add-order hidden><label>New standing rule<textarea name="text" rows="3" required></textarea></label> <label>Audience<select name="audience_kind"><option value="">All seats in this project</option><option value="role">Role</option><option value="session">Session</option></select></label> <label>Role or session name<input type="text" name="audience_name" autocomplete="off"></label> <button type="submit" class="btn primary">Add rule</button><p role="status"></p></form>{{end}}
-  <div class="work-list">{{range .Data.Orders}}
-    <article class="strip"><div class="item-main"><p class="order-body">{{.Body}}</p><p class="item-meta"><span>{{.Audience}} · {{.Sender}} · <time datetime="{{.Created}}">{{ageAt .Created $.Model.GeneratedAt}}</time></span></p>
-    {{if $.WriteToken}}<form class="dispatch-form" data-change-order="{{.Key}}" hidden><label>Replacement rule<textarea name="text" rows="3" required>{{.Body}}</textarea></label> <button type="submit" class="btn small">Change rule</button><p role="status"></p></form>
-    <form data-withdraw-order="{{.Key}}" hidden><button type="submit" class="btn small">Remove rule</button><p role="status"></p></form>{{end}}</div></article>
-  {{else}}<div class="empty"><h2>No active standing rules.</h2></div>{{end}}</div>
+  <header><h1 id="heading-{{.Route}}">{{.Title}}</h1><p class="subline">Standing rules apply all the time. One-time instructions are tracked until they are done.</p></header>
+  <label class="sr-only" for="rules-search">Search rules</label><input type="search" class="search view-search" id="rules-search" placeholder="Search rules" autocomplete="off" spellcheck="false" data-view-state>
+  {{- /* Active leaves out the settled one-time instructions. rules.js filters the cards. */}}
+  <div class="chips" role="group" aria-label="Filter"><button type="button" class="chip" data-rules-filter="active" aria-pressed="true">Active {{.Data.ActiveCount}}</button><button type="button" class="chip" data-rules-filter="all" aria-pressed="false">All {{.Data.AllCount}}</button></div>
+  <p class="empty" data-rules-empty hidden>No rule matches the search.</p>
+  <section data-rules-group aria-labelledby="rules-standing-heading">
+    <h2 class="list-heading" id="rules-standing-heading">Standing rules · {{len .Data.Orders}}</h2>
+    <details class="note rules-explain"><summary>What a standing rule is</summary><p>A standing rule is an instruction that every agent it names follows, every time, until you remove it.</p><p class="rules-example">Example: “Run the full test suite before you push.”</p></details>
+    {{if .WriteToken}}<details class="rules-new"><summary class="btn">New standing rule</summary><form class="card rules-add" data-add-order hidden><label class="field">Rule<textarea class="text-input" name="text" rows="3" required></textarea></label>
+      <div class="rules-audience"><label class="field">Audience<select class="text-input" name="audience_kind"><option value="">All seats in this project</option><option value="role">Role</option><option value="session">Session</option></select></label> <label class="field">Role or session name<input class="text-input" type="text" name="audience_name" autocomplete="off"></label></div>
+      <div class="actions"><button type="submit" class="btn primary">Add rule</button></div><p class="rules-status" role="status"></p></form></details>{{end}}
+    {{range .Data.Orders}}{{$added := clockText .Created}}<article class="card" data-rules-card>
+      <div class="meta"><span>{{.Audience}}</span><span class="order-status active">active</span></div>
+      <p class="order-text order-body">{{.Body}}</p>
+      <p class="note">From {{senderWords .Sender}}{{if $added}} · added <time datetime="{{.Created}}">{{$added}}</time>{{end}}</p>
+      {{if $.WriteToken}}<div class="actions rules-actions">
+        <details class="rules-change"><summary class="btn">Change</summary><form class="rules-change-form" data-change-order="{{.Key}}" hidden><label class="field">Replacement rule<textarea class="text-input" name="text" rows="3" required>{{.Body}}</textarea></label> <div class="inline-actions"><button type="submit" class="btn primary">Change rule</button></div><p class="rules-status" role="status"></p></form></details>
+        <form data-withdraw-order="{{.Key}}" hidden><button type="submit" class="btn danger">Remove rule</button><p class="rules-status" role="status"></p></form>
+      </div>{{end}}
+    </article>{{else}}<p class="empty">No active standing rules.</p>{{end}}
+  </section>
 
-  <section data-owner-instructions aria-labelledby="rules-instructions-heading">
-    <h2 id="rules-instructions-heading" class="section">One-time instructions</h2>
-    <div class="explain"><div><p class="what">A one-time instruction is one thing you told a lead to do. The board tracks it until it is done or you drop it. If the lead does something else, it asks you in Inbox.</p></div><div><p class="ex-label">Example</p><blockquote>“Ship the refund check before Friday.”</blockquote></div></div>
+  <section data-rules-group data-owner-instructions aria-labelledby="rules-instructions-heading">
+    <h2 id="rules-instructions-heading" class="list-heading">One-time instructions</h2>
+    <details class="note rules-explain"><summary>What a one-time instruction is</summary><p>A one-time instruction is one thing you told the coordinator or a team lead to do. The board tracks it until it is done or you drop it. If the lead does something else, it asks you in Inbox.</p><p class="rules-example">Example: “Ship the refund check before Friday.”</p></details>
     {{with .Data.Instructions}}
-    <p class="item-meta">{{.UnrecordedText}}</p>
-    {{if .HistoryUnread}}<p class="item-meta">Deviation history not read: it is too large to read.</p>{{end}}
-    {{if .Truncated}}<p class="item-meta">Earlier deviation history truncated: {{.Truncated}} omitted.</p>{{end}}
-    {{if not .Read}}<div class="empty"><h2>Owner instructions not read.</h2><p>The rest of the board is still available.</p></div>{{else}}
-    <div class="work-list">{{range .Rows}}
-      <article class="strip" id="instruction-{{.ID}}"><div class="item-main">
-        <div class="owner-head"><h3 class="title">{{.Title}}</h3>{{if .Overdue}}<span class="flag flag-you">Overdue</span>{{end}}</div>
-        <p class="item-meta"><span>{{.Type}} · {{.State}}{{if .Assignee}} · {{.Assignee}}{{end}}{{if .Imported}} · Imported evidence: {{.Imported.Source}}{{end}} · <time datetime="{{.Created}}">{{.Age}}</time></span></p>
-        {{if .SourceSeat}}<p class="item-meta">Typed in: {{.SourceSeat}}</p>{{end}}
-        {{if .PromotedBy}}<p class="item-meta">Promoted by: {{.PromotedBy}}</p>{{end}}
-        {{if .Clock}}<p class="item-meta">{{.Clock}}</p>{{end}}
-        {{if .ErrorCode}}<p class="item-meta">History error: {{.ErrorCode}}</p>{{end}}
-        {{if .Words}}<details><summary>Exact owner words</summary><pre class="order-body">{{.Words}}</pre></details>{{end}}
-        {{if .Reason}}<p class="item-meta">Resolution reason: {{.Reason}}</p>{{end}}
-        {{if .AcceptedID}}<p class="item-meta">Deviation accepted: {{.AcceptedID}}</p>{{end}}
-        {{if .CanAccept}}<form data-dispatch-form="instruction.accept" data-item="{{.ID}}" data-expect="{{.CurrentID}}">
-          {{if $.WriteToken}}<button type="submit" class="btn primary">Accept this deviation</button>{{end}}
-          <button type="button" class="btn small copy" data-command="{{.AcceptCopy}}">Copy accept command</button>
-          <p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="btn small copy">Copy thread command</button></div>
+    {{with .ReadError}}<p class="read-error">{{.}}</p>{{end}}
+    {{with .Untracked}}<p class="note rules-line">{{.}}</p>{{end}}
+    {{if .Truncated}}<p class="note rules-line">{{if eq .Truncated 1}}1 older change is{{else}}{{.Truncated}} older changes are{{end}} not shown.</p>{{end}}
+    {{if .Read}}
+    {{range .Rows}}<article class="card{{if .Closed}} closed{{end}}" data-rules-card id="instruction-{{.ID}}">
+        <div class="meta"><span>{{.Kind}} · {{.StateWord}}{{if .Assignee}} · {{senderWords .Assignee}}{{end}}{{if .Imported}} · imported{{end}} · <time datetime="{{.Created}}">{{.Age}}</time></span>{{if .Overdue}}<span class="rules-overdue">Overdue</span>{{end}}</div>
+        <h3 class="rules-title">{{.Title}}</h3>
+        {{if .SourceSeat}}<p class="note rules-line">Typed into {{.SourceSeat}}.</p>{{end}}
+        {{if .PromotedBy}}<p class="note rules-line">Recorded by {{senderWords .PromotedBy}}.</p>{{end}}
+        {{if .Clock}}<p class="note rules-line">{{.Clock}}</p>{{end}}
+        {{if .ErrorCode}}<p class="read-error">The history of this instruction could not be read, so it cannot be changed here.</p>{{end}}
+        {{if .Words}}<details class="rules-words"><summary>Your exact words</summary><pre class="order-body">{{.Words}}</pre></details>{{end}}
+        {{if .Reason}}<p class="note rules-line">Reason: {{.Reason}}</p>{{end}}
+        {{if .AcceptedID}}<p class="note rules-line">You accepted the other way.</p>{{end}}
+        {{if .CanAccept}}<form class="rules-accept" data-dispatch-form="instruction.accept" data-item="{{.ID}}" data-expect="{{.CurrentID}}">
+          {{if $.WriteToken}}<button type="submit" class="btn primary">Accept this deviation</button>{{else}}<p class="note rules-line">To accept it, run the command in the project folder. <button type="button" class="btn small copy" data-command="{{.AcceptCopy}}" aria-label="Copy the accept command">Copy command</button></p>{{end}}
+          <p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><input type="hidden"> <button type="button" class="btn copy">Copy command</button></div>
         </form>{{end}}
-        {{range .PromiseRows}}<div class="item-meta">
-          <p>{{if .Overdue}}PROMISE OVERDUE{{else}}Promise{{end}} #{{.Number}} · due {{.Due}} · {{.State}}: {{.Text}}</p>
-          {{if .Trigger}}<p>Trigger: {{.Trigger}}</p>{{end}}
-          {{range .History}}<p>Re-dated from {{.PreviousDue}} at {{.RedatedAt}}: {{.Reason}}{{if .EscalationID}} · escalation {{.EscalationID}}{{end}}</p>{{end}}
-          {{if .ClosedAt}}<p>Closed {{.ClosedAt}}{{if .CloseReason}}: {{.CloseReason}}{{end}}</p>{{end}}
+        {{range .PromiseRows}}<div class="note rules-promise">
+          <p>Promise #{{.Number}}{{if .Overdue}} · <span class="rules-overdue">Overdue</span>{{end}}{{with clockText .Due}} · due {{.}}{{end}} · {{.State}}: {{.Text}}</p>
+          {{if .Trigger}}<p>When: {{.Trigger}}</p>{{end}}
+          {{range .History}}<p>Moved from {{clockText .PreviousDue}} on {{clockText .RedatedAt}}: {{.Reason}}</p>{{end}}
+          {{if .ClosedAt}}<p>Closed {{clockText .ClosedAt}}{{if .CloseReason}}: {{.CloseReason}}{{end}}</p>{{end}}
         </div>{{end}}
-        {{if and $.WriteToken .CanAct}}<div class="owner-actions">
-          <form data-dispatch-form="instruction.done" data-item="{{.ID}}" data-expect="{{.CurrentID}}"><button type="submit" class="btn small">Done</button><p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label><button type="button" class="btn small copy">Copy thread command</button></div></form>
-          <form data-dispatch-form="instruction.drop" data-item="{{.ID}}" data-expect="{{.CurrentID}}"><button type="submit" class="btn small">Drop</button><p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label><button type="button" class="btn small copy">Copy thread command</button></div></form>
-          {{if .CanAgain}}<form data-dispatch-form="instruction.again" data-item="{{.ID}}" data-expect="{{.CurrentID}}"><button type="submit" class="btn small">Ask again</button><p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label><button type="button" class="btn small copy">Copy thread command</button></div></form>{{end}}
+        {{if and $.WriteToken .CanAct}}<div class="actions rules-actions">
+          <form data-dispatch-form="instruction.done" data-item="{{.ID}}" data-expect="{{.CurrentID}}"><button type="submit" class="btn">Done</button><p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><input type="hidden"> <button type="button" class="btn copy">Copy command</button></div></form>
+          <form data-dispatch-form="instruction.drop" data-item="{{.ID}}" data-expect="{{.CurrentID}}"><button type="submit" class="btn">Drop</button><p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><input type="hidden"> <button type="button" class="btn copy">Copy command</button></div></form>
+          {{if .CanAgain}}<form data-dispatch-form="instruction.again" data-item="{{.ID}}" data-expect="{{.CurrentID}}"><button type="submit" class="btn">Ask again</button><p class="dispatch-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><input type="hidden"> <button type="button" class="btn copy">Copy command</button></div></form>{{end}}
         </div>{{end}}
-      </div></article>
-    {{else}}<div class="empty"><h2>No open or deviated promoted owner instructions.</h2></div>{{end}}</div>
+      </article>{{else}}<p class="empty">No one-time instructions are open.</p>{{end}}
     {{end}}
     {{end}}
   </section>
-  {{with .Data.Permissions}}<section aria-labelledby="rules-permissions-heading">
-    <h2 class="section" id="rules-permissions-heading">Tool permissions <span class="aside">{{len .Items}}</span></h2>
-    <div class="explain"><div><p class="what">When an agent asks to run a command, AMQ groups the request into a pattern and asks you once. Your answer applies to later requests that match.</p></div><div><p class="ex-label">Example</p><blockquote>“Push to a Git remote” covers <code class="code-inline">git push origin main</code> and <code class="code-inline">git push origin fix/retry</code>.</blockquote></div></div>
-    {{range .Errors}}<p class="read-error">Permission records for {{.Project}} could not be read ({{.Code}}).</p>{{end}}
-    <div class="filters" role="group" aria-label="Show permissions" data-permission-filters hidden>
-      <button type="button" class="chip" data-permission-filter="all" aria-pressed="false">All <span class="n">{{$.Data.PermissionCount "all"}}</span></button>
-      <button type="button" class="chip" data-permission-filter="rule" aria-pressed="false">Rule written <span class="n">{{$.Data.PermissionCount "rule"}}</span></button>
-      <button type="button" class="chip" data-permission-filter="remembered" aria-pressed="false">Remembered <span class="n">{{$.Data.PermissionCount "remembered"}}</span></button>
-      <button type="button" class="chip" data-permission-filter="blocked" aria-pressed="false">Blocked <span class="n">{{$.Data.PermissionCount "blocked"}}</span></button>
+  {{with .Data.Permissions}}<section data-rules-group aria-labelledby="rules-permissions-heading">
+    <h2 class="list-heading" id="rules-permissions-heading">Tool permissions · {{len .Items}}</h2>
+    <details class="note rules-explain"><summary>How tool permissions work</summary><p>When an agent asks to run a command, AMQ groups the request into a pattern and asks you once. Your answer applies to later requests that match.</p><p class="rules-example">Example: “Push to a Git remote” covers a push of any branch to any remote.</p></details>
+    {{range .Errors}}<p class="read-error">Tool permissions{{with .Project}} for {{.}}{{end}} could not be read.</p>{{end}}
+    <div class="chips" role="group" aria-label="Show permissions" data-permission-filters hidden>
+      <button type="button" class="chip" data-permission-filter="all" aria-pressed="true">All {{$.Data.PermissionCount "all"}}</button>
+      <button type="button" class="chip" data-permission-filter="rule" aria-pressed="false">Rule written {{$.Data.PermissionCount "rule"}}</button>
+      <button type="button" class="chip" data-permission-filter="remembered" aria-pressed="false">Remembered {{$.Data.PermissionCount "remembered"}}</button>
+      <button type="button" class="chip" data-permission-filter="blocked" aria-pressed="false">Blocked {{$.Data.PermissionCount "blocked"}}</button>
     </div>
-    <div class="list" data-permission-empty hidden><div class="empty"><h2>No tool permissions match.</h2><p>Pick All to see every decided pattern.</p></div></div>
-    <div class="list">{{range .Items}}<article class="row" data-permission-kind="{{.Answer}}">
-      <p class="rule-text">{{.Pattern}}</p>
-      <p class="row-meta"><span class="state-tag{{if eq .Answer "blocked"}} is-warn{{else if eq .Answer "rule"}} is-good{{end}}">{{if eq .Answer "rule"}}Rule written{{else if eq .Answer "remembered"}}Remembered{{else}}Blocked{{end}}</span><span class="risk-tag">Risk: {{.Risk}}</span><span>Project: {{.Project}}</span><span>Last seen <time datetime="{{.LastSeenAt}}">{{.LastSeenText}}</time></span></p>
-      {{with .Forget}}<div class="actions"><button type="button" class="btn ghost small copy" data-command="{{.Command}}">Copy forget command</button><details class="more"><summary>Details</summary><div class="more-body">{{template "cmd" .}}</div></details></div>{{end}}
-    </article>{{else}}<div class="empty"><h2>No tool permissions yet.</h2><p>Agents ask in your Inbox the first time they need a kind of command.</p></div>{{end}}</div>
+    <p class="empty" data-permission-empty hidden>No tool permissions match. Pick All to see every decided pattern.</p>
+    {{range .Items}}<article class="card" data-rules-card data-permission-kind="{{.Answer}}">
+      <div class="meta"><span>Project: {{.Project}}</span><span>Last seen <time datetime="{{.LastSeenAt}}">{{.LastSeenText}}</time></span></div>
+      <p class="order-text">{{.Pattern}}</p>
+      <div class="rules-tags"><span class="tag rules-state{{if eq .Answer "blocked"}} is-blocked{{else if eq .Answer "rule"}} is-rule{{end}}">{{if eq .Answer "rule"}}Rule written{{else if eq .Answer "remembered"}}Remembered{{else}}Blocked{{end}}</span><span class="tag">Risk: {{.Risk}}</span></div>
+      {{with .Forget}}<p class="note rules-line">To forget this answer, run the command in the project folder. <button type="button" class="btn small copy" data-command="{{.Command}}" aria-label="Copy the forget command">Copy command</button></p>{{end}}
+    </article>{{else}}<p class="empty">No tool permissions yet. Agents ask in your Inbox the first time they need a kind of command.</p>{{end}}
   </section>{{end}}
-  <p class="muted small">Permission questions that wait on you are in your <a href="#inbox">Inbox</a>.</p>
+  {{if $.HasView "inbox"}}<p class="note rules-foot">Permission questions that wait on you are in your <a href="#inbox">Inbox</a>.</p>{{end}}
 </section>

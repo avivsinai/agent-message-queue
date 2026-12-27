@@ -94,7 +94,56 @@ func TestFlowTextFacePrintsFactLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := out.String()
-	if !strings.Contains(text, "PR #1664") {
-		t.Errorf("the text face has no PR facts line:\n%s", text)
+	if want := "      PR #1664 ● merged ● CI green\n"; !strings.Contains(text, want) {
+		t.Errorf("the text face lacks the facts line %q:\n%s", want, text)
+	}
+}
+
+// cardText renders one card's text fact sheet, the card face the CLI shows.
+func cardText(t *testing.T, m Model, c Card) string {
+	t.Helper()
+	var sheet strings.Builder
+	if err := WriteCardText(&sheet, m, c, ""); err != nil {
+		t.Fatal(err)
+	}
+	return sheet.String()
+}
+
+// flowText renders the CLI flow view, the face that shows flow cards now
+// that the web board has no Work page.
+func flowText(t *testing.T, m Model) string {
+	t.Helper()
+	var text strings.Builder
+	if err := WriteViewText(&text, m, "flow"); err != nil {
+		t.Fatal(err)
+	}
+	return text.String()
+}
+
+// The epic line renders on the faces (bead agent-message-queue-sfci
+// ruling 3): a child card says "Part of: <title> (<d> of <t> done)".
+func TestFlowTextChildCardShowsPartOfLine(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	s := Snapshot{Tasks: map[string]Task{}, Facts: map[string]AliasFact{}, Messages: map[string]Message{}}
+	parentRef := Ref{Kind: RefBead, ID: "x36b"}
+	add := func(task, id string, state State, relations ...Relation) {
+		alias := "beads:/work/.beads:" + id
+		fact := Item{Source: "beads", Namespace: "/work/.beads", Ref: Ref{Kind: RefBead, ID: id},
+			Title: id, State: state, Structural: true,
+			Owner: Owner{Kind: OwnerAgent, Handle: "worker"}, Relations: relations,
+			Reason: Reason{Field: "status", Since: now.Add(-time.Hour)}}
+		if state == StateDone {
+			fact.Evidence = []Evidence{{Field: "closed_at", At: now.Add(-time.Hour)}}
+		}
+		s.Tasks[task] = Task{ID: task, Title: id, Authority: alias, Aliases: []string{alias}}
+		s.Facts[alias] = AliasFact{Alias: alias, Fact: fact, ObservedAt: now}
+	}
+	add("task-child-1", "x36b.10", StateActive, Relation{Kind: RelationRelated, To: parentRef, Basis: "parent-child"})
+	add("task-child-2", "x36b.11", StateDone, Relation{Kind: RelationRelated, To: parentRef, Basis: "parent-child"})
+	add("task-epic", "x36b", StateActive)
+
+	m := s.Project(DefaultConfig(), now, "test")
+	if !strings.Contains(flowText(t, m), `Part of: x36b (1 of 2 done)`) {
+		t.Error("the child card does not say Part of with the epic's progress")
 	}
 }

@@ -1,6 +1,7 @@
 package board
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -55,6 +56,16 @@ func TestAccountUsageCarriesKind(t *testing.T) {
 	undecl := byKey["claude:home-undeclared"]
 	if undecl.Kind != usage.KindUnknown {
 		t.Errorf("undeclared kind = %q, want unknown (carrier never invents)", undecl.Kind)
+	}
+	// The Usage page names the setting that declares the billing kind.
+	var lines []string
+	for _, limit := range accountLimitPages(view.Usage, now) {
+		for _, line := range limit.Lines {
+			lines = append(lines, line.Text)
+		}
+	}
+	if text := strings.Join(lines, "\n"); strings.Count(text, "usage.accounts[") != 1 || !strings.Contains(text, "usage.accounts[claude:home-undeclared]") {
+		t.Errorf("Usage does not name the setting for the undeclared account only:\n%s", text)
 	}
 	// Cost-figure invariant: not declaring the account changes nothing
 	// about the dollars any row reports; KindUnknown is not a metered

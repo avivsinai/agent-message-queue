@@ -1,6 +1,8 @@
 package board
 
 import (
+	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -22,6 +24,8 @@ func TestInboxTabsKeepServerFallbackAndRealRequestStates(t *testing.T) {
 		OldMail:  &OwnerOldMail{Rows: []OwnerMail{{Session: "s2", Unread: 3, OldestAgeSeconds: 120}}},
 	}}
 	m.Inbox.OldMail.Unread = 3
+	// The owner removed the Mail tab: unread mail counts stay in the machine
+	// faces, and the page has no Mail chip, panel or read command.
 	request := func(id string, assessed bool, replies []string) Request {
 		request := inboxBetweenRequest(id, now.Add(-time.Hour))
 		request.Recipients[0].Scoped = assessed
@@ -34,11 +38,8 @@ func TestInboxTabsKeepServerFallbackAndRealRequestStates(t *testing.T) {
 	undated.Message.Created = ""
 	m.Requests.Undated = []Request{undated}
 	page := buildInboxHTMLPage(m, "", map[string]bool{"teams": true, "work": true})
-	if page.Oldest != "4 h" {
-		t.Fatalf("oldest = %q, want the oldest dated item", page.Oldest)
-	}
-	if page.MailUnread != 5 || page.BetweenOpen != 2 || page.BetweenReplied != 1 || page.BetweenUnknown != 1 {
-		t.Fatalf("tab counts = mail %d, open %d, replied %d, unknown %d", page.MailUnread, page.BetweenOpen, page.BetweenReplied, page.BetweenUnknown)
+	if page.BetweenOpen != 2 || page.BetweenReplied != 1 || page.BetweenUnknown != 1 {
+		t.Fatalf("tab counts = open %d, replied %d, unknown %d", page.BetweenOpen, page.BetweenReplied, page.BetweenUnknown)
 	}
 	counts := map[string]int{}
 	for _, filter := range page.Filters {
@@ -55,16 +56,27 @@ func TestInboxTabsKeepServerFallbackAndRealRequestStates(t *testing.T) {
 	}
 	html := withoutEmbeddedAssets(out.String())
 	for _, want := range []string{
-		`href="#inbox"`, `href="#inbox/mail"`, `href="#inbox/answered"`, `href="#inbox/between"`,
-		`data-inbox-panel="waiting"`, `data-inbox-panel="mail"`, `data-inbox-panel="answered"`, `data-inbox-panel="between"`,
+		`data-inbox-filter="all" aria-pressed="false">All 5</button>`,
+		`data-inbox-tab="answered" aria-pressed="false">Answered</button>`, `data-inbox-tab="between" aria-pressed="false">Between agents · 2 open</button>`,
+		`data-inbox-panel="waiting"`, `data-inbox-panel="answered"`, `data-inbox-panel="between"`,
 		`data-inbox-kind="decision"`, `data-inbox-kind="approval"`, `data-inbox-kind="review"`, `data-inbox-kind="question"`,
-		"No reply yet", "Reply observed", "Replies not assessed", "subject undated-between", "time unknown", "amq thread", "5 new", "teams are open",
+		"No reply yet", "Reply observed", "Replies not assessed", "subject undated-between", "time unknown", "amq thread",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("Inbox lacks %q", want)
 		}
 	}
-	for _, panel := range []string{"waiting", "mail", "answered", "between"} {
+	// A live update keeps the typed Inbox search. The page saves and restores
+	// only the shared search box, so the Inbox uses it.
+	if !strings.Contains(html, `<input type="search" class="search view-search" id="inbox-search"`) {
+		t.Error("the Inbox search box is not the shared search box")
+	}
+	for _, gone := range []string{`data-inbox-tab="mail"`, `data-inbox-panel="mail"`, `id="inbox/mail"`, "Mail for you", "Copy read command", "older unread", "obligation age"} {
+		if strings.Contains(html, gone) {
+			t.Errorf("the removed Mail tab remains at %q", gone)
+		}
+	}
+	for _, panel := range []string{"waiting", "answered", "between"} {
 		if strings.Contains(html, `data-inbox-panel="`+panel+`" hidden`) {
 			t.Errorf("server hid the %s panel without JavaScript", panel)
 		}
@@ -85,8 +97,8 @@ func TestInboxFilterCountsCoverItemsBeyondTheRowLimit(t *testing.T) {
 	if len(page.Items) != viewLimit+1 || page.Count != viewLimit+1 {
 		t.Fatalf("rendered rows = %d, Waiting = %d", len(page.Items), page.Count)
 	}
-	if page.More == "" {
-		t.Fatal("default view lost its overflow count")
+	if page.More != "1 more item not shown here. Choose a kind or a team above to see them." {
+		t.Fatalf("default view overflow line = %q", page.More)
 	}
 	// Review finding: a counted kind beyond the default limit appears under its filter.
 	if !page.Items[viewLimit].BeyondLimit || page.Items[viewLimit].FilterKind != "review" {
@@ -138,57 +150,305 @@ func TestInboxFiltersUseProductionItemKinds(t *testing.T) {
 	}
 }
 
-func TestInboxTabScriptRoutesAndFilters(t *testing.T) {
-	block := pageScriptBlock(t, "  var inboxFilter", "\n  // A fragment names a view")
-	harness := `
-const vm = require("vm");
-function panel(name) { return {dataset:{inboxPanel:name}, hidden:false}; }
-function tab(name) { return {dataset:{inboxTab:name}, attrs:{}, setAttribute(k,v){this.attrs[k]=v;}, removeAttribute(k){delete this.attrs[k];}}; }
-const panels = [panel("waiting"), panel("mail"), panel("answered"), panel("between")];
-const tabs = [tab("waiting"), tab("mail"), tab("answered"), tab("between")];
-const rows = [
-  {dataset:{inboxKind:"decision"}, hidden:false},
-  {dataset:{inboxKind:"question"}, hidden:false}
-];
-const filters = [
-  {dataset:{inboxFilter:"all"}, attrs:{}, setAttribute(k,v){this.attrs[k]=v;}},
-  {dataset:{inboxFilter:"decision"}, attrs:{}, setAttribute(k,v){this.attrs[k]=v;}},
-  {dataset:{inboxFilter:"instruction"}, attrs:{}, setAttribute(k,v){this.attrs[k]=v;}}
-];
-const filterBar = {hidden:true};
-const empty = {hidden:true};
-const view = {
-  dataset:{view:"inbox"},
-  querySelectorAll(selector) {
-    if (selector === "[data-inbox-panel]") return panels;
-    if (selector === "[data-inbox-tab]") return tabs;
-    if (selector === "[data-inbox-kind]") return rows;
-    if (selector === "[data-inbox-filter]") return filters;
-    return [];
-  },
-  querySelector(selector) {
-    if (selector === "[data-inbox-filters]") return filterBar;
-    if (selector === "[data-inbox-filter-empty]") return empty;
-    return null;
-  }
-};
-const context = {window:{location:{hash:"#inbox/mail"}}, document:{addEventListener(){}}, inboxFilter:"all"};
-vm.createContext(context);
-vm.runInContext(SOURCE, context);
-context.syncInboxTabs(view);
-if (!panels[0].hidden || panels[1].hidden || tabs[1].attrs["aria-current"] !== "page") throw new Error("mail route did not select its panel");
-[["#inbox",0],["#inbox/mail",1],["#inbox/answered",2],["#inbox/between",3]].forEach(function(route) {
-  context.window.location.hash = route[0]; context.syncInboxTabs(view);
-  panels.forEach(function(panel, index) { if (panel.hidden !== (index !== route[1])) throw new Error("wrong panel for " + route[0]); });
-  tabs.forEach(function(tab, index) { if ((tab.attrs["aria-current"] === "page") !== (index === route[1])) throw new Error("wrong current tab for " + route[0]); });
-});
-context.applyInboxFilter(view, "decision");
-if (rows[0].hidden || !rows[1].hidden || filters[1].attrs["aria-pressed"] !== "true" || !empty.hidden || filterBar.hidden) throw new Error("decision filter did not select its rows: " + JSON.stringify({rows, filters, empty, filterBar}));
-context.applyInboxFilter(view, "instruction");
-if (empty.hidden || !rows[0].hidden || !rows[1].hidden) throw new Error("empty filter state was not shown");
-context.window.location.hash = "#inbox-abc";
-context.syncInboxTabs(view);
-if (panels[0].hidden || !panels[1].hidden) throw new Error("record fragment did not return to Waiting");
-`
-	runPageScript(t, harness, block)
+// The Inbox shows the open items of one AMQ team. The page has one chip row, so a team shows as one removable chip with its full
+// count only while ?team= names it; the server renders every team chip
+// hidden and the page script shows the one that matches.
+// The base root is not a team. It is AMQ bookkeeping: its cards carry no team, it gets no chip, and the Inbox never names it.
+// A team link (?team=) for an open team with nothing waiting finds its chip
+// and does not show every team's cards.
+func TestInboxTeamFiltersUseAMQTeamRecordsAndSessions(t *testing.T) {
+	messages := []Message{
+		requestMessage("collab-question", "question", "p2p/requester__user", "requester", []string{reservedHuman}, "collab", requestNow.Add(-time.Hour)),
+		requestMessage("collab-review", "review_request", "p2p/requester__user", "requester", []string{reservedHuman}, "collab", requestNow.Add(-2*time.Hour)),
+		requestMessage("api-question", "question", "p2p/requester__user", "requester", []string{reservedHuman}, "demo-api", requestNow.Add(-3*time.Hour)),
+		requestMessage("base-question", "question", "p2p/requester__user", "requester", []string{reservedHuman}, "", requestNow.Add(-4*time.Hour)),
+	}
+	state := requestSnapshot(messages...)
+	state.BaseRoot = t.TempDir()
+	writeTeamRecordAt(t, state.BaseRoot, "collab", "", "2026-12-01T09:00:00Z")
+	writeTeamRecordAt(t, state.BaseRoot, "quiet", "", "2026-12-01T09:00:00Z")
+	model := state.Project(DefaultConfig(), requestNow, "test")
+	// The Teams view's prepare step, as the served page runs it.
+	state.fillTeam(&model)
+	var out strings.Builder
+	if err := WriteHTML(&out, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := withoutEmbeddedAssets(out.String())
+	for _, want := range []string{
+		`data-inbox-filter="all" aria-pressed="false">All 4</button>`,
+		// Two or more teams: the team chips are a row of their own.
+		`<div class="chips inbox-teams" role="group" aria-label="Team"><button type="button" class="chip" data-inbox-team-filter data-inbox-team-all aria-pressed="true">All teams</button>`,
+		`data-inbox-team-filter data-inbox-team="collab" aria-pressed="false">collab 2</button>`,
+		`data-inbox-team-filter data-inbox-team="demo-api" aria-pressed="false">demo-api 1</button>`,
+		`data-inbox-team-filter data-inbox-team="quiet" aria-pressed="false">quiet 0</button>`,
+		`data-inbox-kind="question" data-inbox-team="collab"`,
+		`data-inbox-kind="question" id="`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("Inbox lacks %q", want)
+		}
+	}
+	// A kind with nothing waiting has no chip, so the chip row stays short.
+	if strings.Contains(html, `data-inbox-filter="decision"`) || !strings.Contains(html, `data-inbox-filter="review"`) {
+		t.Error("the kind chips do not follow what waits")
+	}
+	inbox := html[strings.Index(html, `id="inbox"`):strings.Index(html, `data-inbox-panel="answered"`)]
+	for _, unwanted := range []string{`data-inbox-team=""`, "base root"} {
+		if strings.Contains(inbox, unwanted) {
+			t.Errorf("Inbox names the base root as a team: %q", unwanted)
+		}
+	}
+	collab := strings.Index(html, `data-inbox-team="collab" aria-pressed`)
+	api := strings.Index(html, `data-inbox-team="demo-api" aria-pressed`)
+	quiet := strings.Index(html, `data-inbox-team="quiet" aria-pressed`)
+	if collab < 0 || api < 0 || quiet < 0 || collab >= api || api >= quiet {
+		t.Errorf("team chips are not sorted by label: collab=%d api=%d quiet=%d", collab, api, quiet)
+	}
+}
+
+// A plain message counts on its own team's chip, and the team chips stay in
+// label order. Here the open team zeta gets its chip first, a question from
+// alpha adds the second, and beta has only a plain message: zeta's message
+// counts on zeta, and beta's chip sorts between alpha and zeta.
+func TestInboxTeamChipsCountPlainMessagesOnTheirOwnTeam(t *testing.T) {
+	state := requestSnapshot(
+		requestMessage("alpha-question", "question", "p2p/requester__user", "requester", []string{reservedHuman}, "alpha", requestNow.Add(-3*time.Hour)),
+		requestMessage("zeta-update", "status", "p2p/lead__user", "lead", []string{reservedHuman}, "zeta", requestNow.Add(-2*time.Hour)),
+		requestMessage("beta-update", "status", "p2p/lead__user", "lead", []string{reservedHuman}, "beta", requestNow.Add(-time.Hour)),
+	)
+	state.BaseRoot = t.TempDir()
+	writeTeamRecordAt(t, state.BaseRoot, "zeta", "", "2026-12-01T09:00:00Z")
+	state.Input.Results[0].Result.AMQ.Gates = []Gate{
+		{Session: "zeta", OpenCount: 1, OldestAgeSeconds: (2 * time.Hour).Seconds()},
+		{Session: "beta", OpenCount: 1, OldestAgeSeconds: time.Hour.Seconds()},
+	}
+	model := state.Project(DefaultConfig(), requestNow, "test")
+	state.fillTeam(&model)
+	var out strings.Builder
+	if err := WriteHTML(&out, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := withoutEmbeddedAssets(out.String())
+	last := -1
+	for _, team := range []string{"alpha", "beta", "zeta"} {
+		chip := `data-inbox-team-filter data-inbox-team="` + team + `" aria-pressed="false">` + team + ` 1</button>`
+		at := strings.Index(html, chip)
+		if at < 0 {
+			t.Errorf("Inbox lacks %q", chip)
+			continue
+		}
+		if at < last {
+			t.Errorf("the %s chip is out of label order", team)
+		}
+		last = at
+	}
+}
+
+func TestInboxTeamFilterCountsCoverItemsBeyondTheRowLimit(t *testing.T) {
+	var messages []Message
+	for i := 0; i < viewLimit+1; i++ {
+		id := "collab-" + strconv.Itoa(i)
+		messages = append(messages, requestMessage(id, "question", "p2p/requester__user", "requester", []string{reservedHuman}, "collab", requestNow.Add(-time.Duration(i)*time.Minute)))
+	}
+	messages = append(messages, requestMessage("api-review", "review_request", "p2p/requester__user", "requester", []string{reservedHuman}, "demo-api", requestNow))
+	model := requestSnapshot(messages...).Project(DefaultConfig(), requestNow.Add(time.Hour), "test")
+	var out strings.Builder
+	if err := WriteHTML(&out, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := withoutEmbeddedAssets(out.String())
+	for _, want := range []string{
+		`data-inbox-team="collab" aria-pressed="false">collab 26</button>`,
+		`data-inbox-team="demo-api" aria-pressed="false">demo-api 1</button>`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("Inbox lacks full team count %q", want)
+		}
+	}
+}
+
+// The Inbox sections are chips at the end of the chip row. The route picks the panel and presses its chip, a kind chip is on only on the
+// Waiting panel, a panel chip moves the route, and a kind chip brings the
+// owner back to Waiting.
+// Kind, team and search text narrow the waiting cards
+// together. The address keeps ?kind= and ?team=, the team row presses the
+// chosen team, pressing it again shows every team, an unknown team shows
+// every team, and search shows matches beyond the default limit.
+// A live update keeps the typed Inbox search, and the search narrows the
+// cards. The box is the shared search box: the shared filter reads
+// it, and a card's text is read once, only for cards the chips let through.
+func TestInboxRoutesAndFiltersOnThePage(t *testing.T) {
+	messages := []Message{
+		requestMessage("collab-review", "review_request", "p2p/requester__user", "requester", []string{reservedHuman}, "collab", requestNow.Add(-3*time.Hour)),
+		requestMessage("api-question", "question", "p2p/requester__user", "requester", []string{reservedHuman}, "demo-api", requestNow.Add(-3*time.Hour+time.Minute)),
+		requestMessage("base-question", "question", "p2p/requester__user", "requester", []string{reservedHuman}, "", requestNow.Add(-3*time.Hour+2*time.Minute)),
+	}
+	// The Inbox shows the longest waiting first: the newest questions fall
+	// beyond the row limit.
+	for i := 0; i < viewLimit; i++ {
+		id := fmt.Sprintf("collab-q-%02d", i)
+		messages = append(messages, requestMessage(id, "question", "p2p/requester__user", "requester", []string{reservedHuman}, "collab", requestNow.Add(-time.Duration(i+1)*time.Minute)))
+	}
+	state := requestSnapshot(messages...)
+	state.BaseRoot = t.TempDir()
+	writeTeamRecordAt(t, state.BaseRoot, "collab", "", "2026-12-01T09:00:00Z")
+	writeTeamRecordAt(t, state.BaseRoot, "quiet", "", "2026-12-01T09:00:00Z")
+	model := state.Project(DefaultConfig(), requestNow, "test")
+	state.fillTeam(&model)
+	var out strings.Builder
+	if err := WriteHTML(&out, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	runServedPage(t, out.String(), `
+  const view = document.getElementById("inbox");
+  const list = view.querySelector("[data-inbox-current]").children;
+  const card = id => list.find(c => c.textContent.includes("subject " + id));
+  const named = ["collab-review", "api-question", "base-question", "collab-q-24"];
+  const visible = () => named.map(id => card(id).hidden ? 0 : 1).join("");
+  const panels = view.querySelectorAll("[data-inbox-panel]");
+  const shownPanel = () => panels.filter(p => !p.hidden).map(p => p.dataset.inboxPanel).join();
+  const tab = panel => view.querySelectorAll("[data-inbox-tab]").find(c => c.dataset.inboxTab === panel);
+  const tabPressed = () => view.querySelectorAll("[data-inbox-tab]").filter(c => c.getAttribute("aria-pressed") === "true").map(c => c.dataset.inboxTab).join();
+  const kindChip = kind => view.querySelectorAll("[data-inbox-filter]").find(c => c.dataset.inboxFilter === kind);
+  const teamChip = team => view.querySelectorAll("[data-inbox-team-filter]").find(c => c.dataset.inboxTeam === team);
+  const pressed = () => view.querySelectorAll("[data-inbox-filter]").filter(c => c.getAttribute("aria-pressed") === "true").map(c => c.dataset.inboxFilter).join();
+  const chips = () => view.querySelectorAll("[data-inbox-team-filter]").filter(c => c.getAttribute("aria-pressed") === "true").map(c => c.dataset.inboxTeam || "all").join();
+  const search = view.querySelector(".view-search");
+  const type = text => { search.value = text; fire("input", search); };
+  const address = query => { window.location.search = query; go("#inbox"); };
+  const empty = view.querySelector("[data-inbox-filter-empty]"), more = view.querySelector("[data-inbox-more]");
+  const late = list.filter(c => c.dataset.inboxBeyondLimit === "true");
+  assert.ok(late.length > 0 && more, "no card is beyond the row limit");
+  // Count how often the filter reads a card's text.
+  list.forEach(c => { c.reads = 0; const all = c.querySelectorAll; c.querySelectorAll = function (s) { if (s.includes(".question-title")) this.reads++; return all.call(this, s); }; });
+
+  assert.strictEqual(shownPanel(), "waiting");
+  assert.strictEqual(pressed(), "all");
+  go("#inbox/answered");
+  assert.strictEqual(pressed(), "", "a kind chip is on outside Waiting");
+  // The owner removed the Mail tab: an old #inbox/mail link opens Waiting.
+  go("#inbox/mail");
+  assert.strictEqual(shownPanel(), "waiting", "the old mail route did not open Waiting");
+  assert.strictEqual(tabPressed(), "", "the old mail route pressed a panel chip");
+  assert.strictEqual(pressed(), "all", "the old mail route did not show every waiting card");
+  [["#inbox", "waiting"], ["#inbox/answered", "answered"], ["#inbox/between", "between"]].forEach(function ([hash, panel]) {
+    go(hash);
+    assert.strictEqual(shownPanel(), panel, "wrong panel for " + hash);
+    assert.strictEqual(tabPressed(), panel === "waiting" ? "" : panel, "wrong chip for " + hash);
+  });
+  fire("click", tab("answered"));
+  assert.strictEqual(window.location.hash, "#inbox/answered", "a panel chip did not move the route");
+  fire("click", kindChip("review"));
+  assert.strictEqual(window.location.hash, "#inbox", "a kind chip did not return to Waiting");
+  assert.strictEqual(shownPanel(), "waiting", "a kind chip did not show Waiting");
+  assert.strictEqual(new URLSearchParams(window.location.search).get("kind"), "review", "the kind is not in the address");
+  assert.strictEqual(visible(), "1000", "the review chip did not select its cards");
+  assert.strictEqual(pressed(), "review", "only the chosen kind chip is on");
+  assert.ok(empty.hidden, "a match showed the empty line");
+  address("?kind=instruction");
+  assert.strictEqual(pressed(), "all", "an unknown kind did not fall back to All");
+
+  address("?token=keep&kind=question&team=collab");
+  assert.strictEqual(visible(), "0001", "the address did not restore the kind and team");
+  assert.strictEqual(pressed(), "question", "the kind chip is not on");
+  assert.strictEqual(chips(), "collab", "the address did not press its team chip");
+  assert.ok(empty.hidden && more.hidden, "empty line or More line is wrong");
+  fire("click", teamChip("demo-api"));
+  assert.strictEqual(visible(), "0100", "a team chip did not narrow to its team and keep the kind");
+  assert.strictEqual(chips(), "demo-api", "the pressed team chip is wrong");
+  assert.strictEqual(new URLSearchParams(window.location.search).get("team"), "demo-api", "the team is not in the address");
+  fire("click", teamChip("demo-api"));
+  assert.strictEqual(visible(), "0111", "pressing the chosen team again did not keep the kind");
+  assert.strictEqual(chips(), "all", "pressing the chosen team again did not press All teams");
+  const params = new URLSearchParams(window.location.search);
+  assert.ok(params.get("token") === "keep" && params.get("kind") === "question" && !params.has("team"), "clearing the team lost the address: " + window.location.search);
+  address("?team=collab");
+  fire("click", teamChip(undefined));
+  assert.strictEqual(chips(), "all", "All teams did not show every team");
+  address("?team=no-such-team");
+  assert.strictEqual(visible(), "1111", "an unknown team hid cards");
+  assert.strictEqual(chips(), "all", "an unknown team pressed a team chip");
+  address("?team=");
+  assert.strictEqual(visible(), "1111", "an empty team selected the cards without a team");
+  address("?team=quiet");
+  assert.strictEqual(chips(), "quiet", "a team with nothing waiting showed no chip");
+  assert.ok(!empty.hidden, "a team with nothing waiting did not say so");
+  address("?token=keep");
+  assert.strictEqual(visible(), "1111", "All did not show every card");
+  assert.ok(late.every(c => c.hidden) && !more.hidden, "All did not keep the row limit and its More line");
+  assert.ok(list.every(c => c.reads === 0), "a card's text was read with no search");
+
+  address("?kind=review");
+  type("collab-review");
+  assert.strictEqual(visible(), "1000", "search and kind did not narrow together");
+  assert.deepStrictEqual(list.filter(c => c.reads).map(c => c.dataset.inboxKind), ["review"], "search read cards the kind chip hides");
+  address("?token=keep");
+  const word = late[0].textContent.match(/subject (\S+)/)[1];
+  type("  " + word.toUpperCase() + " ");
+  assert.ok(!late[0].hidden && visible() === "0000", "search did not match a card beyond the row limit");
+  assert.ok(more.hidden && empty.hidden, "search left the More line or showed the empty line");
+  type("collab");
+  assert.ok(list.every(c => c.reads === 1), "a card's text was read more than once");
+  type("nothing matches");
+  assert.ok(!empty.hidden, "a search with no match did not say so");
+  window.location.search = "?kind=review&team=collab";
+  fire("click", view.querySelector("[data-inbox-filter-reset]"));
+  assert.strictEqual(search.value, "", "Show all kept the search text");
+  assert.strictEqual(window.location.search, "", "Show all kept a filter in the address");
+  assert.strictEqual(visible(), "1111", "Show all did not show every card");
+`)
+}
+
+// No page shows a byte count such as "Free text is limited to 64 KiB (65536
+// bytes)"; the server still enforces the limit.
+func TestInboxShowsNoByteCount(t *testing.T) {
+	ask := requestMessage("ask", "question", "p2p/lead__user", "lead", []string{reservedHuman}, "s1", requestNow.Add(-time.Hour))
+	ask.Body = "The login page fails on Safari. Which scope?"
+	m := requestSnapshot(ask).Project(DefaultConfig(), requestNow, "test")
+	if len(m.Inbox.Items) != 1 {
+		t.Fatalf("Inbox items = %d, want 1", len(m.Inbox.Items))
+	}
+	var out strings.Builder
+	if err := writeLiveHTML(&out, m, "write-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	section := viewHTML(t, out.String(), `<section class="view view-inbox"`)
+	if !strings.Contains(section, "Answer in your own words") {
+		t.Fatal("the answerable card has no free-text answer")
+	}
+	if byteCount := regexp.MustCompile(`(?i)\b\d[\d,.]*\s*(bytes?|KiB|MiB|KB|MB)\b`).FindString(section); byteCount != "" {
+		t.Errorf("the Inbox shows a byte count: %q", byteCount)
+	}
+}
+
+// Card labels are sentence case; For and Against are
+// bold 12px heads, as the reference's h3.
+func TestInboxCardLabelsAreSentenceCase(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	m := Model{GeneratedAt: now, Config: DefaultConfig(), labelKey: testLabelKey, Inbox: Inbox{Items: []OwnerItem{
+		{ID: "question", Kind: "question", Title: "Plain question", Since: now.Add(-time.Hour)},
+		{ID: "review", Kind: "review_request", Title: "Review the change", Since: now.Add(-time.Hour)},
+		{ID: "gate", Kind: "question", Title: "Allow a tool", ToolApproval: &InboxToolApproval{}, toolApprovalID: "gate-1", Since: now.Add(-time.Hour)},
+		{ID: "bead", Kind: "bead", Bead: "am-12", Title: "Close the bead", Since: now.Add(-time.Hour)},
+		{ID: "unknown", Title: "No kind", Since: now.Add(-time.Hour)},
+	}}}
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	section := viewHTML(t, out.String(), `<section class="view view-inbox"`)
+	for _, want := range []string{"Question", "Review request", "Tool approval", "Bead am-12"} {
+		if !strings.Contains(section, `<span class="section-name">`+want+`</span>`) {
+			t.Errorf("card label %q is missing", want)
+		}
+	}
+	for _, unwanted := range []string{">question<", ">review request<", ">tool approval<", ">bead am-12<"} {
+		if strings.Contains(section, unwanted) {
+			t.Errorf("a card label is lowercase: %q", unwanted)
+		}
+	}
+	if !strings.Contains(assetText(t, "page.css"), ".pros-cons-head { display: block; margin: 0; font-size: 12px; font-weight: 700; }") {
+		t.Error("For and Against are not bold")
+	}
 }

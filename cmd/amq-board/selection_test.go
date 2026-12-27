@@ -106,6 +106,8 @@ func TestBoardViewShowsOnlyTheRequestedSection(t *testing.T) {
 		{"history", "\n== History ==", "\n== Flow ==", "historical"},
 		{"sources", "sources: ", "usage: fleet ", "sources"},
 		{"next", "\n== Next ==", "\n== Flow ==", "next cards"},
+		// The New team web page is gone; its CLI view stays.
+		{"newteam", "\n== New team ==\nNo repositories are configured.", "\n== Flow ==", "newteam"},
 	} {
 		t.Run(tc.view, func(t *testing.T) {
 			var out strings.Builder
@@ -142,6 +144,15 @@ func TestBoardViewShowsOnlyTheRequestedSection(t *testing.T) {
 					}
 					if err := json.Unmarshal(val, &selected); err != nil || len(selected.Needs) != 1 || selected.Needs[0].Title != "Choose retry" || len(selected.Flow) != 1 {
 						t.Errorf("home = %s", val)
+					}
+				case "newteam":
+					var selected struct {
+						Available    bool              `json:"available"`
+						Repositories []json.RawMessage `json:"repositories"`
+						SeatTypes    []string          `json:"seat_types"`
+					}
+					if err := json.Unmarshal(val, &selected); err != nil || selected.Available || selected.Repositories == nil || strings.Join(selected.SeatTypes, ",") != "lead,coder" {
+						t.Errorf("newteam = %s", val)
 					}
 				case "cards":
 					var named []struct{ ID, Title string }

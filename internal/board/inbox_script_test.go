@@ -3,7 +3,6 @@ package board
 import (
 	"encoding/json"
 	"maps"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -48,12 +47,14 @@ func TestInboxKeyboardGuardsReachLiveMarkup(t *testing.T) {
 	for _, want := range []string{
 		`data-door="one-way"`,
 		`tabindex="0"`,
-		`class="btn primary recommended-choice" data-option="Deny deploy" data-effect="deny" data-deny`,
+		// Enter and Accept recommendation take no default box on a one-way
+		// door; the server marks none there.
+		`class="option" data-option="Deny deploy" data-effect="deny" data-deny`,
 		`data-option="Keep blocked" data-effect="deny" data-deny`,
 		`data-option="Go" data-effect="allow"`,
-		`data-option="Uppercase" data-effect="" data-deny hidden`,
-		`data-option="Deny." data-effect="deny" data-deny hidden`,
-		`data-option="Denylist" data-effect="allow" hidden`,
+		`data-option="Uppercase" data-effect="" data-deny disabled`,
+		`data-option="Deny." data-effect="deny" data-deny disabled`,
+		`data-option="Denylist" data-effect="allow" disabled`,
 	} {
 		if !strings.Contains(page.String(), want) {
 			t.Errorf("live Inbox markup lacks %s", want)
@@ -118,7 +119,7 @@ func TestInboxKeyboardAnswerFlow(t *testing.T) {
 	if err := writeLiveHTML(&rendered, model, "live-token", ""); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(rendered.String(), `class="btn primary recommended-choice" data-option="Keep blocked" data-effect="" data-deny`) {
+	if !strings.Contains(rendered.String(), `class="option recommended-choice" data-option="Keep blocked" data-effect="" data-deny`) {
 		t.Fatal("published untyped Keep blocked does not require a digit")
 	}
 	decision, ok, err := format.ParseDecision(published.Header.Context)
@@ -135,21 +136,7 @@ func TestInboxKeyboardAnswerFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal("Node.js is required to exercise Inbox keyboard answers")
 	}
-	raw, err := os.ReadFile("web/inbox_keys.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page, err := os.ReadFile("web/page.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	source := string(page)
-	start := strings.Index(source, "  var inbox = document.getElementById(\"inbox\");")
-	end := strings.Index(source[start:], "\n  var liveNode =")
-	if start < 0 || end < 0 {
-		t.Fatal("Inbox answer script block not found")
-	}
-	block := "var restoreReplacedInbox = function () {};\n" + source[start:start+end] + string(raw)
+	block := inboxScriptWith(t, "restoreOption", "requireReselect")
 	harness := `const vm = require("vm");
 const assert = require("assert");
 let now = 0, nextTimer = 1, timers = [], keydown, focusin, pagehide, activeElement, answerClick;
@@ -178,9 +165,9 @@ function node(label) {
 }
 function makeRow(door) {
   controls = node(); result = node(); note = node(); own = node();
-  const checkInput = {value:""}, checkButton = {dataset:{}, textContent:""}, check = node();
+  const checkButton = {dataset:{}, textContent:""}, check = node();
   check.hidden = true;
-  check.querySelector = selector => selector === "input" ? checkInput : selector === "button" ? checkButton : null;
+  check.querySelector = selector => selector === "button" ? checkButton : null;
   const ownText = {value:"wait for CI", focus(){activeElement = this;}};
   own.querySelector = () => ownText;
   row = {dataset:{question:"q-1", door:door}, isConnected:true, tabIndex:-1,
@@ -190,7 +177,9 @@ function makeRow(door) {
       if (selector === ".answer-result") return result;
       if (selector === ".answer-note") return note;
       if (selector === ".check-thread") return check;
-      if (selector === ".recommended-choice[data-option]") return optionButtons[0];
+      if (selector === "[data-acknowledge]") return row.ackButton;
+      // The server marks no default box on a one-way door.
+      if (selector === ".recommended-choice[data-option]") return door === "one-way" ? null : optionButtons[0];
       if (selector === ".own-words") return own;
       if (selector === ".own-words textarea") return ownText;
       return null;
@@ -210,13 +199,18 @@ function makeRow(door) {
     hasAttribute(name){return name === "data-answer";},
     closest(selector){if (selector === "[data-question]") return row; if (selector.includes("[data-answer]")) return this; return null;},
     click(){answerClick({target:this});}};
+  row.ackButton = {dataset:{}, textContent:"Acknowledge", disabled:false,
+    classList:{toggle(){}}, setAttribute(){}, removeAttribute(){},
+    hasAttribute(name){return name === "data-acknowledge";},
+    closest(selector){if (selector === "[data-question]") return row; if (selector.includes("[data-acknowledge]")) return this; return null;},
+    click(){click(this);}};
 }
 let inbox = {dataset:{writeToken:"token"},
   querySelectorAll(){return this.rows;}, contains(candidate){return this.rows.includes(candidate);},
   addEventListener(name, fn){if (name === "keydown") keydown = fn;}};
 const content = {querySelectorAll(){return inbox.rows;},
   addEventListener(name, fn){if (name === "click") clicks.push(fn); if (name === "keydown") keydown = fn; if (name === "focusin") focusin = fn;}};
-const document = {body:{dataset:{answerHoldMs:"15000"}},
+const document = {body:{dataset:{answerHoldMs:"15000"}}, addEventListener(){},
   getElementById(id){if (id === "inbox") return inbox; if (id === "content") return content; return null;},
   createElement(){return node();}, createTextNode(value){return node(value);}};
 const window = {
@@ -228,13 +222,14 @@ makeRow("");
 // Review finding: j/k navigation must skip rows hidden by the type filter.
 const filteredRow = {hidden:true, dataset:{question:"filtered"}, focus(){throw new Error("filtered row received focus");}, closest(){return this;}, querySelector(selector){if (selector === ".answer-controls") return controls; if (selector === ".answer-result") return result; if (selector === ".answer-note") return note; return null;}, querySelectorAll(){return [];}};
 inbox.rows.push(filteredRow);
-const context = {document, window, Map, WeakMap, Number, console, Event:function(type){this.type = type;}, writeToken:"token",
-  confirmedAt:Date.now(), freshnessWindow:60, navigator:{onLine:true}, say(){},
-  validActionId(){return true;}, newActionId(){return "A-01234567-abcdef012345";},
+const page = {token(){return "token";}, confirmedAt:Date.now(), say(){}, fresh(){return Date.now() - this.confirmedAt <= 60000;},
+  validActionId(){return true;}, newActionId(){return "A-01234567-abcdef012345";}};
+const context = {document, window, Map, WeakMap, Number, console, URLSearchParams, Event:function(type){this.type = type;}, navigator:{onLine:true},
   fetch(url, request){
     const payload = JSON.parse(request.body);
     const sent = {label:payload.option, keepalive:request.keepalive === true};
     if (payload.text !== undefined) sent.text = payload.text;
+    if (payload.disposition !== undefined) sent.disposition = payload.disposition;
     if (payload.action !== "answer") sent.action = payload.action;
     sends.push(sent);
     const response = () => {
@@ -246,6 +241,7 @@ const context = {document, window, Map, WeakMap, Number, console, Event:function
   }};
 vm.createContext(context);
 vm.runInContext(SOURCE, context);
+const answers = window.amqInbox.start(page);
 answerClick = clicks.find(fn => fn.toString().includes('action: "answer"') && fn.toString().includes("payload.option"));
 function key(value, target, extra) {
   const event = Object.assign({key:value, target:target || row, preventDefault(){this.defaultPrevented = true;}}, extra || {});
@@ -282,9 +278,9 @@ assert.strictEqual(sends.length, 2, "one-way explicit digit plus Enter did not s
 
 newRow("");
 key("2"); key("Enter");
-assert.strictEqual(window.amqInboxKeys.pending(), true, "hold was not visible to polling");
+assert.strictEqual(window.amqInbox.pending(), true, "hold was not visible to polling");
 key("z");
-assert.strictEqual(window.amqInboxKeys.pending(), false, "cancel did not release polling");
+assert.strictEqual(window.amqInbox.pending(), false, "cancel did not release polling");
 assert.deepStrictEqual(dispatched, ["amq-hold-end"], "cancel did not resume polling");
 tick(15000);
 assert.strictEqual(sends.length, 2, "z did not cancel the hold");
@@ -407,6 +403,28 @@ assert.strictEqual(sends.length, 5, "replacement view lost the keyboard listener
   assert.ok(result.textContent.toLowerCase().includes("pick 1-9 first"), "recommended denial hint is missing");
 }
 
+// One helper picks the recommended box for Accept recommendation and Enter and gives
+// none on a one-way door. Accept is an explicit click, so it answers even a
+// recommended denial that Enter alone refuses.
+{
+  function acceptButton() {
+    return {dataset:{}, disabled:false, closest(selector){if (selector === "[data-accept-recommended]") return this; if (selector === "[data-question]") return row; return null;}};
+  }
+  newRow("");
+  let before = sends.length;
+  click(acceptButton()); tick(15000);
+  assert.strictEqual(sends.length, before + 1, "Accept did not send once");
+  assert.strictEqual(sends[sends.length - 1].label, "Allow deploy", "Accept did not answer with the recommended box");
+  newRow(""); optionButtons.reverse();
+  before = sends.length;
+  click(acceptButton()); tick(15000);
+  assert.strictEqual(sends[sends.length - 1].label, "Deny deploy", "Accept refused a recommended denial");
+  newRow("one-way");
+  before = sends.length;
+  click(acceptButton()); tick(15000);
+  assert.strictEqual(sends.length, before, "Accept answered a one-way door");
+}
+
 // The Undo button cancels before any request.
 {
   newRow(""); key("Enter");
@@ -419,7 +437,7 @@ assert.strictEqual(sends.length, 5, "replacement view lost the keyboard listener
 newRow("");
 const elsewhere = {};
 activeElement = elsewhere;
-window.amqInboxKeys.restoreOption(row, "Deny deploy");
+window.amqInbox.restoreOption(row, "Deny deploy");
 assert.strictEqual(activeElement, elsewhere, "restoring an armed card stole focus");
 assert.strictEqual(row.dataset.armedOption, "2", "the unchanged option was not restored");
 const beforeRestore = sends.length;
@@ -428,7 +446,7 @@ assert.strictEqual(sends.length, beforeRestore + 1, "the restored answer did not
 assert.strictEqual(sends[sends.length - 1].label, "Deny deploy", "restoration changed the armed answer");
 
 newRow("");
-window.amqInboxKeys.restoreOption(row, "No longer offered");
+window.amqInbox.restoreOption(row, "No longer offered");
 const beforeReselect = sends.length;
 key("Enter"); tick(15000);
 assert.strictEqual(sends.length, beforeReselect, "a replaced option fell back to the recommendation");
@@ -436,7 +454,7 @@ assert.strictEqual(row.dataset.reselectRequired, "true", "a missing option did n
 
 newRow("");
 key("2");
-window.amqInboxKeys.requireReselect(row, "Focus moved. Pick 1-9 first.");
+window.amqInbox.requireReselect(row, "Focus moved. Pick 1-9 first.");
 assert.strictEqual(row.dataset.armedOption, undefined, "reselection kept an armed answer");
 assert.strictEqual(result.textContent, "Focus moved. Pick 1-9 first.", "reselection kept the stale armed status");
 const beforePriority = sends.length;
@@ -446,7 +464,7 @@ key("1"); key("Enter"); tick(15000);
 assert.strictEqual(sends[sends.length - 1].label, "Allow deploy", "a new selection did not send");
 
 newRow("");
-window.amqInboxKeys.requireReselect(row, "Focus moved. Pick 1-9 first.");
+window.amqInbox.requireReselect(row, "Focus moved. Pick 1-9 first.");
 const beforeUnarmed = sends.length;
 key("Enter"); tick(15000);
 assert.strictEqual(sends.length, beforeUnarmed, "focus reselection sent the recommendation");
@@ -457,14 +475,14 @@ assert.strictEqual(sends[sends.length - 1].label, "Deny deploy", "unarmed resele
 newRow("");
 row.dataset.delivery = "unconfirmed";
 result.textContent = "Delivery unconfirmed. Check the thread:";
-window.amqInboxKeys.requireReselect(row, "Focus moved. Pick 1-9 first.");
+window.amqInbox.requireReselect(row, "Focus moved. Pick 1-9 first.");
 assert.strictEqual(result.textContent, "Delivery unconfirmed. Check the thread:", "reselection overwrote the delivery receipt");
 assert.strictEqual(row.dataset.reselectRequired, "true", "delivery row lost reselection");
 
 newRow("");
 key("Enter");
 const beforeStale = sends.length;
-context.confirmedAt = Date.now() - 61000;
+page.confirmedAt = Date.now() - 61000;
 tick(15000);
 assert.strictEqual(sends.length, beforeStale, "stale snapshot sent an answer");
 assert.ok(result.textContent.startsWith("Not sent"), "stale send refusal is not visible");
@@ -480,7 +498,7 @@ assert.strictEqual(sends.length, beforeEditable, "editable text triggered a keyb
 
 // Permission Deny needs two clicks on the same live card.
 {
-  context.confirmedAt = Date.now();
+  page.confirmedAt = Date.now();
   newRow("");
   row.dataset.permlearn = "true";
   optionButtons[1].dataset.option = "Keep blocked";
@@ -502,15 +520,43 @@ assert.strictEqual(sends.length, beforeEditable, "editable text triggered a keyb
 }
 
 (async function(){
-  context.confirmedAt = Date.now();
+  page.confirmedAt = Date.now();
+  // Acknowledge uses the existing answer endpoint but leaves the question
+  // and its choices available after the passive status reply.
+  newRow("");
+  const beforeAcknowledge = sends.length;
+  row.ackButton.click(); tick(15000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.strictEqual(sends.length, beforeAcknowledge + 1, "Acknowledge did not post");
+  assert.strictEqual(sends[sends.length - 1].disposition, "acknowledge", "Acknowledge used new answer semantics");
+  assert.strictEqual(sends[sends.length - 1].text, "Acknowledged.", "Acknowledge changed the status body");
+  assert.strictEqual(row.dataset.delivery, undefined, "Acknowledge locked the open question");
+  assert.ok(optionButtons.every(button => !button.disabled), "Acknowledge disabled the choices");
+  assert.notStrictEqual(own.hidden, true, "Acknowledge hid the answer form");
+  assert.strictEqual(row.ackButton.disabled, true, "Acknowledge stayed enabled after success");
+  assert.strictEqual(row.ackButton.textContent, "Acknowledged", "Acknowledge did not show its receipt");
+  // A spent Acknowledge stays disabled across a live update, so a second
+  // press cannot send a second status reply.
+  const acknowledged = answers.capture();
+  makeRow("");
+  answers.restore(acknowledged);
+  assert.strictEqual(row.ackButton.disabled, true, "a live update re-enabled Acknowledge");
+  assert.strictEqual(row.ackButton.textContent, "Acknowledged", "a live update lost the Acknowledged receipt");
+  assert.strictEqual(row.dataset.delivery, undefined, "a live update locked the acknowledged question");
+  assert.ok(optionButtons.every(button => !button.disabled), "a live update disabled the choices of an acknowledged question");
+  const afterAcknowledge = sends.length;
+  row.ackButton.click(); tick(15000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.strictEqual(sends.length, afterAcknowledge, "a second Acknowledge sent a second status reply");
+
   deferAnswers = true;
   newRow("");
   key("1"); key("Enter"); tick(15000);
   const oldRow = row;
-  const inFlight = context.captureAnswerDeliveries([oldRow]);
+  const inFlight = answers.capture();
   makeRow("");
   const liveRow = row;
-  context.restoreReplacedInbox(-1, new Map(), inFlight);
+  answers.restore(inFlight);
   assert.strictEqual(liveRow.dataset.delivery, "sending", "replacement did not restore sending");
   deferredResponse();
   await new Promise(resolve => setImmediate(resolve));
@@ -522,15 +568,15 @@ assert.strictEqual(sends.length, beforeEditable, "editable text triggered a keyb
   row.dataset.question = "q-2";
   key("1"); key("Enter"); tick(15000);
   const removedRow = row;
-  const removedState = context.captureAnswerDeliveries([removedRow]);
+  const removedState = answers.capture();
   inbox.rows = [];
-  context.restoreReplacedInbox(-1, new Map(), removedState);
+  answers.restore(removedState);
   deferredResponse();
   await new Promise(resolve => setImmediate(resolve));
   makeRow("");
   row.dataset.question = "q-2";
   const returnedRow = row;
-  context.restoreReplacedInbox(-1, new Map(), context.captureAnswerDeliveries([]));
+  answers.restore(answers.capture());
   assert.strictEqual(returnedRow.dataset.delivery, "sent", "returned row lost the persistent Sent state");
   assert.ok(result.textContent.startsWith("Sent to agent: Allow deploy."), "returned row lost the Sent receipt");
   assert.ok(optionButtons.every(button => button.disabled), "returned row was re-enabled");
@@ -541,20 +587,19 @@ assert.strictEqual(sends.length, beforeEditable, "editable text triggered a keyb
   newRow("");
   row.dataset.question = "q-3";
   key("1"); key("Enter"); tick(15000);
-  const uncertainState = context.captureAnswerDeliveries([row]);
+  const uncertainState = answers.capture();
   inbox.rows = [];
-  context.restoreReplacedInbox(-1, new Map(), uncertainState);
+  answers.restore(uncertainState);
   deferredOutcome = "unconfirmed";
   deferredResponse();
   await new Promise(resolve => setImmediate(resolve));
   makeRow("");
   row.dataset.question = "q-3";
-  context.restoreReplacedInbox(-1, new Map(), context.captureAnswerDeliveries([]));
+  answers.restore(answers.capture());
   assert.strictEqual(row.dataset.delivery, "unconfirmed", "returned row lost its unconfirmed state");
   assert.strictEqual(result.textContent, "Delivery unconfirmed. Check the thread:", "returned row lost its unconfirmed message");
   const returnedCheck = row.querySelector(".check-thread");
   assert.strictEqual(returnedCheck.hidden, false, "returned unconfirmed row hid Check Thread");
-  assert.strictEqual(returnedCheck.querySelector("input").value, "amq trace --id absent", "returned unconfirmed row lost its command");
   assert.strictEqual(returnedCheck.querySelector("button").dataset.command, "amq trace --id absent", "returned unconfirmed row lost its copy command");
   assert.strictEqual(returnedCheck.querySelector("button").textContent, "Copy thread command (Run from the project folder)", "returned unconfirmed row lost its button text");
   assert.ok(optionButtons.every(button => button.disabled), "returned unconfirmed row was re-enabled");

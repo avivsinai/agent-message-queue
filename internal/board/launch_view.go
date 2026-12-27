@@ -84,7 +84,10 @@ func applyLaunchState(page *sessionLaunchView, launch SessionInfo, conversations
 			page.ResumeAction.Reason = "Every seat needs a ready launch conversation before reopening."
 		}
 	case "action_required":
-		page.LaunchState = "The team is still running"
+		// The close outcome is a preview of a close asked now. Every team with
+		// a live seat previews action_required, so it is not a close request
+		// and the page shows no close status for it. After the owner asks the
+		// team lead to close, the page script says it waits for the team.
 		page.CloseAction = &pageSessionAction{Session: launch.Name, LeadHandle: page.LeadHandle, Reason: "Exit every seat first. Ask requires exactly one published lead."}
 	default:
 		reason := "close preview is unavailable"

@@ -75,6 +75,10 @@ func Fingerprint(key Key) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// DetailUnsupported is the unavailable detail of a computer without the
+// macOS Keychain, so readers can tell it from unreadable metadata.
+const DetailUnsupported = "Passkey requires macOS Keychain."
+
 // Status is the sanitized, non-secret passkey state shown by the CLI and board.
 type Status struct {
 	State        string `json:"state"`
@@ -105,7 +109,7 @@ func ReadStatusWithKey(ctx context.Context, store Store) (Status, *Key) {
 	case errors.Is(err, ErrNoKey):
 		return Status{State: "unregistered", Detail: "No passkey is registered."}, nil
 	case errors.Is(err, ErrUnsupported):
-		return Status{State: "unavailable", Detail: "Passkey requires macOS Keychain."}, nil
+		return Status{State: "unavailable", Detail: DetailUnsupported}, nil
 	default:
 		return Status{State: "unavailable", Detail: "Passkey metadata is unavailable."}, nil
 	}

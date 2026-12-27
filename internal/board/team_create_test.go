@@ -89,34 +89,23 @@ func TestTeamCreateJournalReplaysCanonicalRequestAndRejectsEdits(t *testing.T) {
 	id := fmt.Sprintf("A-%08x-0123456789ab", time.Now().UTC().Unix()/60)
 	q := AnswerRequest{Action: ActionTeamCreate, ActionID: id,
 		Payload: `{"schema_version":1,"name":"demo","repository":"example","mission":"Refine the handoff.","coders":[{"model":"haiku"}]}`}
+	// The board page has no team creation route: amq team new journals the
+	// action in process, and the served action route refuses team.create.
 	encoded, err := json.Marshal(map[string]string{"action": q.Action, "action_id": q.ActionID, "payload": q.Payload})
 	if err != nil {
 		t.Fatal(err)
 	}
-	decoded, ok := decodeAnswer(encoded)
-	if !ok || decoded.Payload != q.Payload {
-		t.Fatalf("action envelope = %#v, %t", decoded, ok)
+	if _, ok := decodeAnswer(encoded); ok {
+		t.Fatal("the served action route accepted team.create")
 	}
-	withGeneration, err := json.Marshal(map[string]string{"action": q.Action, "action_id": q.ActionID, "payload": q.Payload, "generation": "generation-1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := decodeAnswer(withGeneration); ok {
-		t.Fatal("team.create accepted a launch generation")
-	}
-	for _, extra := range []map[string]string{{"item": "native-action"}, {"option": "abort"}} {
-		envelope := map[string]string{"action": q.Action, "action_id": q.ActionID, "payload": q.Payload}
-		for key, value := range extra {
-			envelope[key] = value
-		}
-		raw, err := json.Marshal(envelope)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, ok := decodeAnswer(raw); ok {
-			t.Fatalf("team.create accepted an unpaired launch choice: %s", raw)
+	for _, extra := range []AnswerRequest{{Generation: "generation-1"}, {Item: "native-action"}, {Option: "abort"}} {
+		bad := q
+		bad.Generation, bad.Item, bad.Option = extra.Generation, extra.Item, extra.Option
+		if _, err := teamCreateFingerprint(bad); err == nil {
+			t.Fatalf("team.create accepted a launch generation or an unpaired launch choice: %+v", extra)
 		}
 	}
+	decoded := q
 	if _, found, err := store.ReserveOwnerAction(decoded, "setup-preview"); err != nil || found {
 		t.Fatalf("reserve = %t, %v", found, err)
 	}
@@ -145,7 +134,8 @@ func TestTeamCreateJournalReplaysCanonicalRequestAndRejectsEdits(t *testing.T) {
 	if _, ok := decodeAnswer([]byte(`{"action":"send.handle","action_id":"A-01234567-0123456789ab","handle":"worker","kind":"todo","text":"Do the work.","payload":"{}"}`)); ok {
 		t.Fatal("legacy send accepted an unrelated payload")
 	}
-	if _, ok := decodeAnswer([]byte(`{"action":"dispatch.assign","action_id":"A-01234567-0123456789ab","item":"proj-r1","handle":"agy","payload":"{}"}`)); ok {
-		t.Fatal("dispatch accepted an unrelated team payload")
+	// The page has no work controls. A well-formed work request is refused.
+	if _, ok := decodeAnswer([]byte(`{"action":"dispatch.assign","action_id":"A-01234567-0123456789ab","item":"proj-r1","handle":"agy"}`)); ok {
+		t.Fatal("board accepted a work assignment")
 	}
 }

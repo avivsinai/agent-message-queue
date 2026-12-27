@@ -82,7 +82,7 @@ func TestCardPlainLineOwnerAndDoor(t *testing.T) {
 				if c.Summary != "Every card says what it is, who owns it, and whether it can be undone." {
 					t.Errorf("card summary = %q, want the plain line", c.Summary)
 				}
-				strip := flowStrip(c, now, nil)
+				strip := summarizeFlow(c, now)
 				if strip.Owner != "lead" {
 					t.Errorf("owner word = %q, want the agent handle", strip.Owner)
 				}
@@ -106,8 +106,9 @@ func TestCardPlainLineOwnerAndDoor(t *testing.T) {
 		if !strings.Contains(page.String(), "One-way door") || !strings.Contains(page.String(), `class="mark mark-door"`) {
 			t.Errorf("page lost the door mark")
 		}
-		if !strings.Contains(page.String(), "Every card says what it is, who owns it, and whether it can be undone.") {
-			t.Errorf("page lost the plain line")
+		// The web board has no Work card; the flow text view shows the plain line.
+		if !strings.Contains(flowText(t, m), "Every card says what it is, who owns it, and whether it can be undone.") {
+			t.Errorf("the flow text lost the plain line")
 		}
 		var text strings.Builder
 		if err := WriteText(&text, m); err != nil {

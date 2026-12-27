@@ -151,6 +151,12 @@ type Problem struct {
 	Text     string     `json:"text"`
 	// summary puts the reply deadline and subject ahead of routing detail.
 	summary string
+	// words is Text without its remedy command and fix is that command: the
+	// page shows the words and copies the command, never showing it. Text
+	// keeps both for the terminal and for agents. A fix with a placeholder,
+	// such as <reason>, is never copied: the page shows manual, a plain
+	// sentence, instead.
+	words, fix, manual string
 	// unattributed is typed account state, never inferred from the raw key.
 	unattributed bool
 	// noticeText overrides Text for floor mail notices when check --json
@@ -170,6 +176,14 @@ type Problem struct {
 	// groupedRetryEvidence retains exact original model errors when one
 	// shared incident replaces their notices. It never enters JSON.
 	groupedRetryEvidence []Problem
+}
+
+// plainWords is the problem in words with no command.
+func (p Problem) plainWords() string {
+	if p.words != "" {
+		return p.words
+	}
+	return p.Text
 }
 
 // decisionOwnerItem says a decision task is the owner's to make: a human
@@ -288,7 +302,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 			// disabled has no source error of its own.
 			continue
 		}
-		text := fmt.Sprintf("source %s did not read: %s; the board may miss its cards", src.Name, clean(sourceGap(publicNativeSource(src)).Gap))
+		text := fmt.Sprintf("source %s did not read: %s; the board may miss its cards", src.Name, clean(sourceGap(publicNativeSource(src))))
 		problems = append(problems, Problem{Kind: ProblemSourceFailed, Source: src.Name, Text: text})
 	}
 	problems = append(problems, accountNearCap(m, now)...)
@@ -344,6 +358,8 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 				Session:    st.Session,
 				Handle:     st.Handle,
 				Text:       stopLine + modelErrorAssignments(m, st, cards),
+				words:      stopLine,
+				fix:        modelErrorInspectCommand(m, st, openWorkForSeat(m, st)),
 				noticeText: modelErrorNoticeBody(stopLine, m, st),
 				modelStop:  st.ModelStop,
 			})
@@ -400,10 +416,13 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 			}
 		}
 		for _, silent := range checkSeatSilentOnWork(m, st, seat, dialogSeat, cards, cfg, now) {
-			silent.Text += ownerWithdrawalAction(silent.Request, st, m.openWork)
+			if suffix, fix := ownerWithdrawalAction(silent.Request, st, m.openWork); fix != "" {
+				silent.words, silent.fix, silent.manual = silent.Text, fix, withdrawWords
+				silent.Text += suffix
+			}
 			if silent.CardID != "" && silent.Request == "" {
 				if added := add(st, ProblemSeatSilentOnWork, silent.CardID, silent.Text); added != nil {
-					added.seatNudge = silent.seatNudge
+					added.seatNudge, added.words, added.fix, added.manual = silent.seatNudge, silent.words, silent.fix, silent.manual
 				}
 			} else {
 				problems = append(problems, silent)
@@ -418,15 +437,20 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 				if st.HandleSessions == 0 && st.Session != "" {
 					seat = st.Session + "/" + seat
 				}
-				remedy := claimCommandForSeat(top, st.Handle)
+				fix := claimCommandForSeat(top, st.Handle)
+				remedy := fix
 				if dispatchNext {
-					remedy = "Run `amq dispatch next`"
+					fix = "amq dispatch next"
+					remedy = "Run `" + fix + "`"
 				}
 				stateLabel := st.State.Title()
 				if st.State == StationWorking {
 					stateLabel = "idle"
 				}
-				add(st, ProblemIdleSeatReadyWork, top.ID, fmt.Sprintf("%s is %s with no active work while ready work waits: %s (%s)", seat, stateLabel, cleanTitle(top.Title), remedy))
+				words := fmt.Sprintf("%s is %s with no active work while ready work waits: %s", seat, stateLabel, cleanTitle(top.Title))
+				if p := add(st, ProblemIdleSeatReadyWork, top.ID, words+" ("+remedy+")"); p != nil {
+					p.words, p.fix = words, fix
+				}
 			}
 		} else if beadsSourceHealthy(m.Sources) {
 			slices.Sort(idleLabels)
@@ -697,20 +721,19 @@ func checkDeadWakes(m Model, prior []Problem, cfg Config, now time.Time) []Probl
 		}
 		return st.Handle
 	}
-	remedy := func(st Station) string {
-		cmd := "amq wake check --me " + st.Handle + " --json"
-		if st.Session != "" {
-			cmd = "amq --session " + st.Session + " wake check --me " + st.Handle + " --json"
-		}
-		return "Run `" + cmd + "` and follow its restart/recover-owner remedy (restart_capability=agent_safe only)."
-	}
+	wakeCheck := func(st Station) string { return wakeCheckCommand(st.Session, st.Handle) }
+	remedy := func(st Station) string { return wakeRemedy("Run", wakeCheck(st)) }
 	// A seat whose silence or stall problem already alerts keeps that one
 	// notice, enriched with the wake remedy; the rest aggregate per session.
 	var problems []Problem
 	bySession := map[string][]Station{}
 	for _, st := range dead {
 		if i, ok := silenced[st.Session+"\x00"+st.Handle]; ok {
-			prior[i].Text += " Its wake is dead: the seat cannot drain or act until it is restored. " + remedy(st)
+			dead := " Its wake is dead: the seat cannot drain or act until it is restored."
+			// The page keeps a withdrawal sentence (manual) beside the
+			// wake check it now copies.
+			prior[i].words, prior[i].fix = strings.TrimSuffix(prior[i].plainWords(), ".")+"."+dead, wakeCheck(st)
+			prior[i].Text += dead + " " + remedy(st)
 			continue
 		}
 		bySession[st.Session] = append(bySession[st.Session], st)
@@ -729,12 +752,15 @@ func checkDeadWakes(m Model, prior []Problem, cfg Config, now time.Time) []Probl
 			if !latest.IsZero() {
 				silence = "no activity for " + age(now.Sub(latest))
 			}
+			words := fmt.Sprintf("%s lost its wake and shows %s; %s and cannot drain mail or act until its wake is restored.",
+				seatName(st), silence, deadSeatWork(m, st))
 			problems = append(problems, Problem{
 				Kind:    ProblemSeatWakeDead,
 				Session: session,
 				Handle:  st.Handle,
-				Text: fmt.Sprintf("%s lost its wake and shows %s; %s and cannot drain mail or act until its wake is restored. %s",
-					seatName(st), silence, deadSeatWork(m, st), remedy(st)),
+				Text:    words + " " + remedy(st),
+				words:   words,
+				fix:     wakeCheck(st),
 			})
 			continue
 		}
@@ -743,26 +769,33 @@ func checkDeadWakes(m Model, prior []Problem, cfg Config, now time.Time) []Probl
 			names = append(names, st.Handle)
 		}
 		slices.Sort(names)
+		words := fmt.Sprintf("%s: %d seats lost their wakes together (%s) and show no recent activity; the fleet cannot act until wakes are restored.",
+			session, len(seats), strings.Join(names, ", "))
 		problems = append(problems, Problem{
 			Kind:    ProblemSeatWakeDead,
 			Session: session,
 			Handle:  strings.Join(names, ","),
-			Text: fmt.Sprintf("%s: %d seats lost their wakes together (%s) and show no recent activity; the fleet cannot act until wakes are restored. %s",
-				session, len(seats), strings.Join(names, ", "), sessionRemedy(session)),
+			Text:    words + " " + wakeRemedy("Diagnose each with", wakeCheckCommand(session, "<handle>")),
+			words:   words,
+			fix:     wakeCheckCommand(session, "<handle>"),
+			manual:  "The coordinator checks the wake of each seat.",
 		})
 	}
 	return problems
 }
 
-// sessionRemedy is the wake-check remedy with the optional session scope,
-// shared by the single-seat and fleet-wide texts so a base-session drop
-// never prints an empty --session flag.
-func sessionRemedy(session string) string {
-	cmd := "amq wake check --me <handle> --json"
+// wakeCheckCommand is the wake check for one seat, or for "<handle>" in a
+// session. A base-session seat gets no empty --session flag.
+func wakeCheckCommand(session, handle string) string {
 	if session != "" {
-		cmd = "amq --session " + session + " wake check --me <handle> --json"
+		return "amq --session " + session + " wake check --me " + handle + " --json"
 	}
-	return "Diagnose each with `" + cmd + "` and follow its restart/recover-owner remedy (restart_capability=agent_safe only)."
+	return "amq wake check --me " + handle + " --json"
+}
+
+// wakeRemedy is the terminal sentence that names a wake check command.
+func wakeRemedy(verb, command string) string {
+	return verb + " `" + command + "` and follow its restart/recover-owner remedy (restart_capability=agent_safe only)."
 }
 
 // deadSeatWork describes what the dark seat still owes, so an unread-mail
@@ -955,15 +988,19 @@ func overdueAge(d time.Duration) string {
 	return fmt.Sprintf("overdue %d min", mins)
 }
 
+// withdrawWords is the page sentence for the owner's withdrawal: its command
+// needs the owner's reason, so the page does not copy it.
+const withdrawWords = "You can withdraw the request in the terminal. It needs your reason."
+
 // ownerWithdrawalAction copies the command for the permitted project owner.
 // Silence selects the advice only; the withdrawal itself is named for the
 // original requester and bound to the silent seat on multi-recipient requests.
 // Three or more silent asks select the dry-run-first, all-requester withdrawal.
 // The board does not infer that the seat is dead or run any obligation action
 // on its own.
-func ownerWithdrawalAction(key string, st Station, asks []openWorkAsk) string {
+func ownerWithdrawalAction(key string, st Station, asks []openWorkAsk) (suffix, command string) {
 	if key == "" {
-		return ""
+		return "", ""
 	}
 	count := 0
 	var selected *openWorkAsk
@@ -977,13 +1014,14 @@ func ownerWithdrawalAction(key string, st Station, asks []openWorkAsk) string {
 		}
 	}
 	if selected == nil {
-		return ""
+		return "", ""
 	}
 	if count >= 3 {
-		command := projectCommand(selected.root, selected.Owner.Session, reservedHuman, []string{"amq", "thread", "settle", "--me", "user", "--owed-by", selected.Owner.Handle, "--all-requesters", "--reason", "<reason>"})
-		return "; withdraw all (owner): " + command + " (dry run; append --yes to write)"
+		command = projectCommand(selected.root, selected.Owner.Session, reservedHuman, []string{"amq", "thread", "settle", "--me", "user", "--owed-by", selected.Owner.Handle, "--all-requesters", "--reason", "<reason>"})
+		return "; withdraw all (owner): " + command + " (dry run; append --yes to write)", command
 	}
-	return "; withdraw (owner): " + projectCommand(selected.root, selected.Owner.Session, reservedHuman, []string{"amq", "thread", "settle", "--me", "user", "--requester", selected.Requester, "--thread", selected.Thread, "--owed-by", selected.Owner.Handle, "--older-than", "0", "--reason", "<reason>"}) + " (" + projectFolderHint + ")"
+	command = projectCommand(selected.root, selected.Owner.Session, reservedHuman, []string{"amq", "thread", "settle", "--me", "user", "--requester", selected.Requester, "--thread", selected.Thread, "--owed-by", selected.Owner.Handle, "--older-than", "0", "--reason", "<reason>"})
+	return "; withdraw (owner): " + command + " (" + projectFolderHint + ")", command
 }
 
 func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards map[string]*Card, cfg Config, now time.Time) []Problem {
@@ -1234,13 +1272,19 @@ func mergedPROpenBead(card Card, now time.Time) (Problem, bool) {
 	if !pastGrace {
 		return Problem{}, false
 	}
+	manual := ""
 	if len(candidates) > 1 {
 		slices.Sort(candidates)
 		number = "<accepted-PR-number>"
+		manual = "The coordinator finishes it with the pull request that was accepted."
 	}
-	return Problem{Kind: ProblemMergedPROpenBead, CardID: card.ID, Text: fmt.Sprintf(
-		"%s (%s) is still in progress after a default-branch merge: %s. Verify any pending live acceptance, run `amq dispatch finish %s --pr %s` for the accepted PR, or track a follow-up repair PR.",
-		bead.Ref.ID, cleanTitle(card.Title), strings.Join(candidates, ", "), bead.Ref.ID, number)}, true
+	fix := "amq dispatch finish " + bead.Ref.ID + " --pr " + number
+	head := fmt.Sprintf("%s (%s) is still in progress after a default-branch merge: %s. Verify any pending live acceptance, ", bead.Ref.ID, cleanTitle(card.Title), strings.Join(candidates, ", "))
+	return Problem{Kind: ProblemMergedPROpenBead, CardID: card.ID,
+		Text:   head + "run `" + fix + "` for the accepted PR, or track a follow-up repair PR.",
+		words:  head + "finish it for the accepted PR, or track a follow-up repair PR.",
+		fix:    fix,
+		manual: manual}, true
 }
 
 // mergedReviewProblems turns open exact-head merged review requests into one
@@ -1280,15 +1324,15 @@ func mergedReviewProblems(m Model) []Problem {
 		cmd := projectCommand(first.root, first.Requester.Session, first.Requester.Handle,
 			[]string{"amq", "thread", "settle", "--stale-resolved", "--me", first.Requester.Handle})
 		reqLabel := participantLabel(first.Requester)
-		var text string
+		var words string
 		if len(items) == 1 {
-			text = fmt.Sprintf("Merged %s#%d at %s settles %s's review request to %s (%s); run: %s",
+			words = fmt.Sprintf("Merged %s#%d at %s settles %s's review request to %s (%s)",
 				first.PR.Repo, first.PR.Number, shortCommitOID(first.PR.MergeCommit),
-				reqLabel, participantLabel(first.Owner), first.ID, cmd)
+				reqLabel, participantLabel(first.Owner), first.ID)
 		} else {
-			text = fmt.Sprintf("Merged %s#%d at %s settles %d review requests from %s (%s); run: %s",
+			words = fmt.Sprintf("Merged %s#%d at %s settles %d review requests from %s (%s)",
 				first.PR.Repo, first.PR.Number, shortCommitOID(first.PR.MergeCommit),
-				len(items), reqLabel, strings.Join(ids, ", "), cmd)
+				len(items), reqLabel, strings.Join(ids, ", "))
 		}
 		out = append(out, Problem{
 			Kind:    ProblemMergedPRReviewOpen,
@@ -1296,7 +1340,9 @@ func mergedReviewProblems(m Model) []Problem {
 			Handle:  first.Requester.Handle,
 			CardID:  fmt.Sprintf("%s#%d@%s", first.PR.Repo, first.PR.Number, first.PR.MergeCommit),
 			Request: strings.Join(keys, ","),
-			Text:    text,
+			Text:    words + "; run: " + cmd,
+			words:   words,
+			fix:     cmd,
 		})
 	}
 	return out

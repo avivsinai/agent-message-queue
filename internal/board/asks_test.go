@@ -72,14 +72,14 @@ func TestRequestThatNamesABeadShowsOnItsTask(t *testing.T) {
 		t.Fatalf("card related = %+v, want the one ask", related)
 	}
 	text, page := renderFaces(t, m, "requests")
-	var card strings.Builder
-	if err := WriteCardText(&card, m, cards[0], ""); err != nil {
-		t.Fatal(err)
+	// The web board has no Work card; the text fact sheet is the task face.
+	if card := cardText(t, m, cards[0]); !strings.Contains(card, "1 request names this task") || !strings.Contains(card, "amq thread --id p2p/alpha__user") {
+		t.Error("text card lacks the request count or its thread command")
 	}
-	for face, out := range map[string]string{"text": card.String(), "html": page} {
-		if !strings.Contains(out, "1 request names this task") || !strings.Contains(out, "amq thread --id p2p/alpha__user") {
-			t.Errorf("%s card lacks the request count or its thread command", face)
-		}
+	// On the web the request itself is an Inbox row.
+	inbox := viewHTML(t, page, `<section class="view view-inbox"`)
+	if !strings.Contains(inbox, "Check feat/demo-abc-parser before release") {
+		t.Error("the Inbox does not show the request")
 	}
 	if !strings.Contains(text, "todo · Check feat/demo-abc-parser before release · from alpha") {
 		t.Error("the request row or the page does not name its task")

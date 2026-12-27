@@ -1,104 +1,98 @@
 {{with .Data}}
 <section class="view view-cost" id="{{$.Route}}" data-view="{{$.Route}}" aria-labelledby="heading-{{$.Route}}">
-  <div class="view-heading"><div>
-    <h1 id="heading-{{$.Route}}">{{$.Title}}</h1>
-    <p class="view-description">How much of each plan your agents have used, what they cost, and which models deliver.</p>
-  </div>{{template "machine-history-windows" .Machine}}</div>
-  <p class="lead-sub">Costs are estimates from token counts at list prices. A subscription plan does not charge per token.</p>
-  {{template "machine-history" .Machine}}
-  <h2 class="section">Plan limits</h2>
-  <section class="cost-summary{{if .ProjectSource}} plan-limits-card{{end}}">
-      {{with .WindowNotice}}<p class="cost-note">{{.}}</p>{{end}}
-      {{if .ProjectSource}}<p class="cost-note project-facts-source">{{.ProjectSource}}</p>
-        {{if not (or .HasUsage .WindowNotice)}}<p class="request-note">{{.NoUsage}}</p>{{end}}
-        {{with .Headline}}<p class="cost-headline project-cost-line">{{.}}</p>{{end}}
-        {{range .Notes}}<p class="cost-note">{{.}}</p>{{end}}
-        {{range .Limits}}<section class="plan-limit-account">
-        <div class="plan-limit-account-name">{{.Account}}{{with .Plan}}<span class="plan-limit-plan"> ({{.}})</span>{{end}}</div>
-        {{range .Lines}}<div class="plan-limit-text{{if .Reached}} limit-reached{{end}}">{{.Text}}{{with .Remaining}}<span class="plan-limit-meter">{{template "quota-meter" .}}</span>{{end}}</div>{{end}}
-      </section>{{else}}<p class="cost-note">No account limits reported.</p>{{end}}
-      {{else}}
-        {{with .Quotas}}<ul class="quota-items" aria-label="Remaining allowances">
-          {{range .}}<li{{with .Remaining}} data-quota-state="{{.State}}"{{end}}>
-            <div class="quota-value"><strong>{{.Figure}}</strong>{{with .Remaining}}{{with .State}}<span>{{.}}</span>{{end}}{{end}}</div>
-            <p>{{.Caption}}{{with .Reset}} · resets {{.}}{{end}}</p>
-            <small>{{.Account}}</small>
-            {{with .Remaining}}{{template "quota-meter" .}}{{end}}
-          </li>{{end}}
-        </ul>{{end}}{{if .WindowNotice}}<p class="cost-note">No account limits reported.</p>{{end}}
-      {{end}}
-      {{if not .ProjectSource}}{{if not (or .HasUsage .WindowNotice)}}<p class="request-note">{{.NoUsage}}</p>{{else if not .WindowNotice}}{{with .Headline}}<p class="cost-headline">{{.}}</p>{{end}}{{end}}{{end}}
-      {{with .FleetTokens}}<p class="fleet-tokens">Fleet · {{.}}</p>{{end}}
-      {{if .Kinds}}<table class="cost-kinds" aria-label="Fleet usage by billing kind">
-        <thead><tr><th scope="col">Billing kind</th><th scope="col">5 h</th><th scope="col">7 d</th></tr></thead>
+  <div class="usage-head"><h1 id="heading-{{$.Route}}">{{$.Title}}</h1>{{template "machine-history-windows" .Machine}}</div>
+  <p class="subline">How much of each plan your agents have used, what they cost, and which models deliver. Costs are estimates from token counts at list prices. A subscription plan does not charge per token.</p>
+  <div class="card usage-total">
+    {{template "machine-history" .Machine}}
+    <div class="usage-project">
+      {{with .WindowNotice}}<p class="note">{{.}}</p>{{end}}
+      {{with .ProjectSource}}<p class="note usage-project-source">{{.}}</p>{{end}}
+      {{if not (or .HasUsage .WindowNotice)}}<p class="note">{{.NoUsage}}</p>{{end}}
+      {{with .Headline}}<p class="usage-headline">{{.}}</p>{{end}}
+      {{if not .Machine.ShowTotals}}{{with .Prices}}<p class="usage-tokens">{{.}}</p>{{end}}{{end}}
+      {{with .FleetTokens}}<p class="usage-tokens">Fleet · {{.}}</p>{{end}}
+      {{if .Kinds}}<div class="status-table-wrap"><table class="status-table usage-table" aria-label="Fleet usage by billing kind">
+        <thead><tr><th scope="col">Billing kind</th><th scope="col" class="usage-num">5 h</th><th scope="col" class="usage-num">7 d</th></tr></thead>
         {{range .Kinds}}<tbody><tr><th scope="row">{{.Label}}</th>
-          {{range .Windows}}<td>{{.Figure}}{{with .Tokens}}<span>{{.}}</span>{{end}}</td>{{end}}
-        </tr>{{with .Note}}<tr><td colspan="3" class="kind-note">{{.}}</td></tr>{{end}}</tbody>{{end}}
-      </table>{{end}}
-      {{if not .ProjectSource}}{{range .Notes}}<p class="cost-note">{{.}}</p>{{end}}{{end}}
-      {{if .Fleet}}<details><summary>Fleet usage</summary><div class="detail-content"><p>{{.Fleet}}</p>{{range .OtherSessions}}<p>{{.}}</p>{{end}}</div></details>{{end}}
+          {{range .Windows}}<td class="usage-num">{{.Figure}}{{with .Tokens}}<span class="usage-row-note">{{.}}</span>{{end}}</td>{{end}}
+        </tr>{{with .Note}}<tr><td colspan="3" class="usage-row-note">{{.}}</td></tr>{{end}}</tbody>{{end}}
+      </table></div>{{end}}
+      {{range .Notes}}<p class="note">{{.}}</p>{{end}}
+    </div>
+    {{range .Limits}}<div class="usage-limit{{if .Inactive}} is-inactive{{end}}">
+      <div class="usage-limit-who">{{.Account}}{{with .Plan}} (plan {{.}}){{end}}{{with .State}} <span class="usage-row-note">· {{.}}</span>{{end}}</div>
+      {{range .Lines}}<div class="usage-limit-text{{if .Reached}} alert{{end}}">{{.Text}}{{with .Remaining}}{{with .State}} · <span class="flag-warn">{{.}}</span>{{end}}{{end}}</div>{{with .Remaining}}{{template "usage-meter" .}}{{end}}{{end}}
+    </div>{{end}}
+    {{if .Fleet}}<details class="usage-disclosure"><summary>Fleet usage</summary><p class="note">{{.Fleet}}</p>{{range .OtherSessions}}<p class="note">{{.}}</p>{{end}}</details>{{end}}
+  </div>
+  {{template "machine-history-note" .Machine}}
+  {{if or .Machine.ShowTotals .HasUsage}}<div class="usage-groups">
+    {{template "machine-history-groups" .Machine}}
+    {{if .HasUsage}}<section aria-labelledby="usage-seats-title">
+      <h2 class="usage-h" id="usage-seats-title">By seat, {{.Window}}</h2>
+      {{range .Seats}}<div class="usage-row{{if .Other}} is-other{{end}}" data-usage-seat>
+        <div>
+          <div class="usage-row-label">{{.Name}}</div>
+          {{template "usage-bar" .Share}}
+          <div class="usage-row-note">{{with .Meta}}{{.}} · {{end}}{{if .Share}}{{.Share}} of {{if $.Data.Kinds}}its kind{{else}}spend{{end}}{{else}}share not counted{{end}} · 5 h {{or .Cost5h "none"}}{{if .OrMore5h}} or more{{end}} · context {{or .Context "none"}} · cache reads, 5 h {{or .CacheShare "none"}} · cache writes (5m / 1h) {{or .CacheWrites "none"}}</div>
+        </div>
+        <span class="usage-v">{{.Cost}}{{if .OrMore}}<span class="usage-row-note">or more</span>{{end}}</span>
+      </div>{{else}}<div class="usage-none">{{.SeatsEmpty}}</div>{{end}}
     </section>
-  {{if .HasUsage}}
-  {{if and .Kinds (not .ProjectSource)}}{{template "cost-limits" .}}{{end}}
-  <h2 class="section">Cost by agent, {{.Window}}</h2>
-  <div class="cost-table">{{if .Seats}}<table role="table">
-    <caption>By seat, {{.Window}}</caption>
-    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Seat</th><th role="columnheader" scope="col" class="num">Cost</th><th role="columnheader" scope="col" class="num">{{if .Kinds}}Share within kind{{else}}Share{{end}}</th><th role="columnheader" scope="col" class="num">5 h cost</th><th role="columnheader" scope="col" class="num">Context of latest response</th><th role="columnheader" scope="col" class="num">Cache-read share, 5 h</th><th role="columnheader" scope="col" class="num">Cache writes (5m / 1h)</th></tr></thead>
-    <tbody role="rowgroup">{{range .Seats}}<tr role="row"{{if .Other}} class="is-other"{{end}}><th role="rowheader" scope="row" data-label="Seat"><span class="cell-name">{{.Name}}</span><span class="cell-meta">{{.Meta}}</span></th><td role="cell" class="num" data-label="Cost"><span class="cell-cost">{{.Cost}}</span>{{if .OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="{{if $.Data.Kinds}}Share within kind{{else}}Share{{end}}">{{template "share" .Share}}</td><td role="cell" class="num" data-label="5 h cost">{{or .Cost5h "none"}}{{if .OrMore5h}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Context of latest response">{{or .Context "none"}}</td><td role="cell" class="num" data-label="Cache-read share, 5 h">{{or .CacheShare "none"}}</td><td role="cell" class="num num-wrap" data-label="Cache writes (5m / 1h)">{{or .CacheWrites "none"}}</td></tr>{{end}}</tbody>
-  </table>{{else}}<h2 class="cost-caption">By seat, {{.Window}}</h2><div class="work-list"><div class="empty"><h2>{{.SeatsEmpty}}</h2></div></div>{{end}}</div>
-  {{if not .Kinds}}{{template "cost-turns" .}}{{if not .ProjectSource}}{{template "cost-limits" .}}{{end}}{{end}}
-  {{if not .Machine.ShowTotals}}<div class="cost-table">{{if .Models}}<table role="table">
-    <caption>{{if .Kinds}}By trailing model{{else}}By model{{end}}, {{.Window}}</caption>
-    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Model</th><th role="columnheader" scope="col">Harness</th><th role="columnheader" scope="col" class="num">Cost</th><th role="columnheader" scope="col" class="num">{{if .Kinds}}Share within kind{{else}}Share{{end}}</th><th role="columnheader" scope="col" class="num">Fresh</th><th role="columnheader" scope="col" class="num">Cached</th><th role="columnheader" scope="col" class="num">Output</th></tr></thead>
-    <tbody role="rowgroup">{{range .Models}}<tr role="row"><th role="rowheader" scope="row" data-label="Model"><span class="cell-name">{{.Name}}</span></th><td role="cell" data-label="Harness">{{.Harness}}</td><td role="cell" class="num" data-label="Cost"><span class="cell-cost">{{.Cost}}</span>{{if .OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="{{if $.Data.Kinds}}Share within kind{{else}}Share{{end}}">{{template "share" .Share}}</td><td role="cell" class="num" data-label="Fresh">{{.Fresh}}</td><td role="cell" class="num" data-label="Cached">{{.Cached}}</td><td role="cell" class="num" data-label="Output">{{.Output}}</td></tr>{{end}}</tbody>
-  </table>{{else}}<h2 class="cost-caption">By model, {{.Window}}</h2><div class="work-list"><div class="empty"><h2>{{.ModelsEmpty}}</h2></div></div>{{end}}</div>{{end}}
-  {{if .Kinds}}{{template "cost-turns" .}}{{if not .ProjectSource}}{{template "cost-limits" .}}{{end}}{{end}}
-  {{else if .WindowNotice}}
-  {{else}}<div class="work-list"><div class="empty"><h2>No spend to show.</h2><p>Spend comes from the harness session files a sync reads.{{if $.HasView "health"}} <a href="#health" data-view-link="health">Health</a> says what this snapshot read.{{end}}</p></div></div>{{end}}
+    {{if not .Machine.ShowTotals}}<section aria-labelledby="usage-models-title">
+      <h2 class="usage-h" id="usage-models-title">{{if .Kinds}}By trailing model{{else}}By model{{end}}, {{.Window}}</h2>
+      {{range .Models}}<div class="usage-row" data-usage-model>
+        <div>
+          <div class="usage-row-label">{{.Name}}</div>
+          {{template "usage-bar" .Share}}
+          <div class="usage-row-note">{{.Harness}} · {{if .Share}}{{.Share}} of {{if $.Data.Kinds}}its kind{{else}}spend{{end}}{{else}}share not counted{{end}} · fresh {{.Fresh}} · cached {{.Cached}} · output {{.Output}}</div>
+        </div>
+        <span class="usage-v">{{.Cost}}{{if .OrMore}}<span class="usage-row-note">or more</span>{{end}}</span>
+      </div>{{else}}<div class="usage-none">{{.ModelsEmpty}}</div>{{end}}
+    </section>{{end}}{{end}}
+  </div>{{end}}
+  {{if .HasUsage}}{{template "usage-turns" .}}{{end}}
+  {{template "machine-history-details" .Machine}}
   <section id="usage-models" aria-labelledby="usage-models-heading">
     {{$page := .Outcomes}}
-    <h2 id="usage-models-heading" class="section">Models</h2>
-    <p class="view-description">Delivery outcomes and cost by model, team and task size. Rates use delivered tasks; unavailable is never zero.</p>
+    <h2 id="usage-models-heading" class="list-heading">Models</h2>
+    <p class="note">Delivery outcomes and cost by model, team and task size. Rates count delivered tasks only.</p>
     {{if not $page.Available}}
-    <p class="empty models-empty" data-availability="not_recorded">Model metrics are not recorded in this snapshot.</p>
+    <div class="usage-none usage-models-empty" data-availability="not_recorded">Model metrics are not recorded in this snapshot.</div>
     {{else}}
-    <div class="models-window">
-      <p><time datetime="{{$page.SinceAt}}">{{$page.Since}}</time> – <time datetime="{{$page.UntilAt}}">{{$page.Until}}</time></p>
-      <p>Coverage: {{$page.Coverage}} · Unmatched messages: {{$page.Unmatched}}</p>
-      <p>Generated <time datetime="{{$page.GeneratedAt}}">{{$page.Generated}}</time></p>
-    </div>
-    {{if $page.Notes}}<div class="models-notes">{{range $page.Notes}}<p class="request-note">{{.}}</p>{{end}}</div>{{end}}
-    {{if $page.Empty}}<p class="empty models-empty">{{$page.EmptyText}}</p>{{else}}
-    <div class="models-table-wrap" role="region" aria-labelledby="usage-models-heading" tabindex="0">
-      <table class="models-table">
-        <caption>Outcome quality <span>n = delivered tasks</span></caption>
+    {{range $page.Notes}}<p class="note">{{.}}</p>{{end}}
+    {{if $page.Empty}}<div class="usage-none usage-models-empty">{{$page.EmptyText}}</div>{{else}}
+    <div class="card status-table-wrap" role="region" aria-labelledby="usage-models-heading" tabindex="0">
+      <table class="status-table usage-table usage-models-table">
+        <caption>Outcome quality <span class="usage-row-note">n = delivered tasks</span></caption>
         <thead><tr><th scope="col">Model</th><th scope="col">Confirmed</th><th scope="col">First pass</th><th scope="col">Rework</th><th scope="col">Takeover</th><th scope="col">Escapes</th><th scope="col">False done</th><th scope="col">Cost / accepted</th></tr></thead>
         <tbody>{{range $model := $page.Models}}
-          <tr class="model-row">
-            <th scope="row" data-label="Model"><span class="model-name">{{$model.Name}}</span><span class="model-meta">team {{$model.Team}} · size {{$model.Size}}</span><span class="model-meta">n={{$model.Delivered}} delivered</span></th>
-            <td data-label="Confirmed"><div class="model-metric"><strong>{{$model.Attribution.Value}}</strong><span>{{$model.Attribution.Detail}}</span></div></td>
-            <td data-label="First pass"><div class="model-metric"><strong>{{$model.FirstPass.Value}}</strong><span>{{$model.FirstPass.Detail}}</span></div></td>
-            <td data-label="Rework"><div class="model-metric"><strong>{{$model.Rework.Value}}</strong><span>{{$model.Rework.Detail}}</span></div></td>
-            <td data-label="Takeover"><div class="model-metric"><strong>{{$model.Takeover.Value}}</strong><span>{{$model.Takeover.Detail}}</span></div></td>
-            <td data-label="Escapes"><div class="model-metric"><strong>{{$model.Escapes.Value}}</strong><span>{{$model.Escapes.Detail}}</span></div></td>
-            <td data-label="False done"><div class="model-metric"><strong>{{$model.FalseDone.Value}}</strong><span>{{$model.FalseDone.Detail}}</span></div></td>
-            <td data-label="Cost / accepted"><div class="model-metric"><strong>{{$model.Cost.Value}}</strong>{{with $model.Cost.Detail}}<span>{{.}}</span>{{end}}</div></td>
+          <tr class="usage-model-row">
+            <th scope="row"><span class="usage-row-label">{{$model.Name}}</span><span class="usage-row-note">team {{$model.Team}} · size {{$model.Size}}</span><span class="usage-row-note">n={{$model.Delivered}} delivered</span></th>
+            <td><strong>{{$model.Attribution.Value}}</strong><span class="usage-row-note">{{$model.Attribution.Detail}}</span></td>
+            <td><strong>{{$model.FirstPass.Value}}</strong><span class="usage-row-note">{{$model.FirstPass.Detail}}</span></td>
+            <td><strong>{{$model.Rework.Value}}</strong><span class="usage-row-note">{{$model.Rework.Detail}}</span></td>
+            <td><strong>{{$model.Takeover.Value}}</strong><span class="usage-row-note">{{$model.Takeover.Detail}}</span></td>
+            <td><strong>{{$model.Escapes.Value}}</strong><span class="usage-row-note">{{$model.Escapes.Detail}}</span></td>
+            <td><strong>{{$model.FalseDone.Value}}</strong><span class="usage-row-note">{{$model.FalseDone.Detail}}</span></td>
+            <td><strong>{{$model.Cost.Value}}</strong>{{with $model.Cost.Detail}}<span class="usage-row-note">{{.}}</span>{{end}}</td>
           </tr>
-          <tr class="model-miss-row"><td colspan="8">
-            {{if $model.Misses}}<details class="model-misses"><summary>Top miss types for {{$model.Name}}</summary>
-              <ol class="model-miss-list">{{range $miss := $model.Misses}}
-                <li><h3><span class="model-miss-code">{{$miss.Code}}</span> {{$miss.Label}} <span class="model-miss-count">{{$miss.Count}}</span></h3>
-                  <ul class="model-example-list">{{range $example := $miss.Examples}}
-                    <li><div class="model-example-head"><code>{{$example.Task}}</code><code class="model-sha" title="{{$example.FullSHA}}">{{$example.SHA}}</code><span>{{$example.Verdict}} · {{$example.Severity}} severity</span></div><p>{{$example.Brief}} · team {{$example.Team}} · {{$example.Repo}}</p></li>
+          <tr class="usage-miss-row"><td colspan="8">
+            {{if $model.Misses}}<details class="usage-disclosure"><summary>Top miss types for {{$model.Name}}</summary>
+              <ol class="usage-miss-list">{{range $miss := $model.Misses}}
+                <li><h3 class="usage-miss-title"><span class="usage-miss-code">{{$miss.Code}}</span> {{$miss.Label}} <span class="usage-row-note">{{$miss.Count}}</span></h3>
+                  <ul class="usage-miss-examples">{{range $example := $miss.Examples}}
+                    <li><div class="usage-row-label">{{$example.Task}} · <span title="{{$example.FullSHA}}">{{$example.SHA}}</span> · {{$example.Verdict}} · {{$example.Severity}} severity</div><p class="usage-row-note">{{$example.Brief}} · team {{$example.Team}} · {{$example.Repo}}</p></li>
                   {{end}}</ul>
                 </li>
               {{end}}</ol>
-            </details>{{else}}<p class="model-no-misses">No tagged findings.</p>{{end}}
+            </details>{{else}}<p class="usage-row-note">No tagged findings.</p>{{end}}
           </td></tr>
         {{end}}</tbody>
       </table>
     </div>
     {{end}}
+    <p class="usage-foot">{{$page.Window}}. {{if $page.CoverageNote}}{{$page.CoverageNote}}{{else}}Model history is complete.{{end}} Unmatched messages: {{$page.Unmatched}}.</p>
     {{end}}
   </section>
 </section>

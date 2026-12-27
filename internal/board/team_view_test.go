@@ -102,13 +102,16 @@ func TestTeamViewUsesSharedFactsAndVerifiedEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	// This fixture has no native observation, so the requested label is intentional.
-	for _, expected := range []string{"id=\"team/alpha\"", "Not in the team record.", "The first message from the lead,", "Bootstrap team", "Ready with receipts", "Local checks pass &lt;script&gt;not markup&lt;/script&gt;", "Coder · provider/builder-model requested · not yet reported", "provider/builder-model", "Is this run ready?", "Set a review time", "Marked to discuss", "<a href=\"#inbox\">Answer in the Inbox</a>", "station-waits"} {
+	for _, expected := range []string{"id=\"team/alpha\"", "The first message from the coordinator,", "Bootstrap team", "Ready with receipts", "Local checks pass &lt;script&gt;not markup&lt;/script&gt;", "Coder · builder-model requested · not yet reported", "Is this run ready?", "Set a review time", "Marked to discuss", "<a href=\"#inbox\">Answer in the Inbox</a>", `<div class="team-agent-side"><span class="org-chip s-waits">`} {
 		if !strings.Contains(html.String(), expected) {
 			t.Errorf("Team HTML lacks %q", expected)
 		}
 	}
 	if strings.Contains(html.String(), "Local checks pass <script>") {
 		t.Fatal("message text was interpreted as markup")
+	}
+	if strings.Contains(html.String(), "No mission set yet.") {
+		t.Fatal("a team with a mission says it has none")
 	}
 	if strings.Contains(html.String(), "Model not recorded") || strings.Contains(html.String(), "Folder not recorded") {
 		t.Fatal("missing launch facts must not add unsupported placeholder labels")

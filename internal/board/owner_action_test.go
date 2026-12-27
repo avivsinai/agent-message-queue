@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -81,5 +82,70 @@ func TestOwnerActionCommitStoresActionPayload(t *testing.T) {
 	decodeErr := json.Unmarshal(record.Payload, &decoded)
 	if err != nil || !found || record.State != "prepared" || record.Terminal || decodeErr != nil || decoded.Preview.Digest != "abc123" || record.Result.ActionID != q.ActionID {
 		t.Fatalf("saved action = %+v, found %t, error %v, payload error %v", record, found, err, decodeErr)
+	}
+}
+
+// A work dispatch record written by a released board (v0.290) passes the
+// strict record read, so Teams model requests, coder removal and the prune
+// keep working while such a record is on disk.
+func TestReleasedDispatchRecordKeepsTeamActionsReadable(t *testing.T) {
+	store, _ := acquisitionTestStore(t)
+	dispatchID := ownerSendStoreActionID("d15ba7c40001")
+	item := "gh:owner/repo#142"
+	// The exact shape v0.290 wrote with MarshalIndent for a done work dispatch.
+	released := `{
+  "version": 1,
+  "action_id": "` + dispatchID + `",
+  "fingerprint": "6f1e0c3a9b2d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7",
+  "state": "done",
+  "result": {
+    "recipient": "coder-1",
+    "id": "msg-1700000000000-1",
+    "thread": "work/` + strings.Repeat("ab", 32) + `",
+    "action_id": "` + dispatchID + `",
+    "item": "` + item + `",
+    "assignee": "coder-1",
+    "tracker": "github",
+    "bus_closed": true,
+    "ok": true
+  },
+  "terminal": true
+}
+`
+	dir := filepath.Join(store.Dir, "owner-actions")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, dispatchID+".json"), []byte(released), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := store.readOwnerAction(dispatchID); err != nil || !found {
+		t.Fatalf("released dispatch record: found %v, err %v", found, err)
+	}
+
+	// A model request next to it still reads.
+	q := AnswerRequest{Action: ActionChangeModel, ActionID: ownerSendStoreActionID("0123456789ab"), Session: "team-one", Handle: "coder", Kind: "question", Model: "fast", CurrentModel: "opus"}
+	if _, replay, err := store.ReserveOwnerSend(q, "lead"); err != nil || replay {
+		t.Fatalf("reserve model request: %v %v", replay, err)
+	}
+	if err := store.CompleteOwnerSend(q, AnswerResult{ID: "message-1", Recipient: "lead", Thread: ownerRecipientThread("lead"), ActionID: q.ActionID}); err != nil {
+		t.Fatal(err)
+	}
+	requests, err := store.readModelChanges()
+	if err != nil || len(requests) != 1 || requests[0].Lead != "lead" {
+		t.Fatalf("model requests with a released dispatch record = %+v, %v", requests, err)
+	}
+
+	// Coder removal still checks earlier removals.
+	removal := AnswerRequest{Action: ActionRemoveCoder, ActionID: ownerSendStoreActionID("abc123abc123"), Session: "alpha", Handle: "worker-1", Kind: "question"}
+	scope := OwnerModelChange{Session: removal.Session, Handle: removal.Handle, Lead: "captain", IdentityObservedAt: "2026-12-10T12:00:00.123456789Z", RecordCreatedUTC: "2026-12-10T11:00:00Z"}
+	if _, found, err := store.FindOwnerCoderRemoval(scope); err != nil || found {
+		t.Fatalf("coder removal lookup with a released dispatch record: found %v, err %v", found, err)
+	}
+	if _, replay, err := store.ReserveOwnerCoderRemoval(removal, scope); err != nil || replay {
+		t.Fatalf("reserve coder removal: replay %v, err %v", replay, err)
+	}
+	if pending, found, err := store.FindOwnerCoderRemoval(scope); err != nil || !found || pending.ActionID != removal.ActionID {
+		t.Fatalf("pending coder removal = %+v, found %v, err %v", pending, found, err)
 	}
 }

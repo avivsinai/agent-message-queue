@@ -1,9 +1,7 @@
-{{define "nav-icon"}}
-{{if eq . "new-team"}}<svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v11M2.5 8h11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-{{else if eq . "inbox"}}<svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M3 11.5h4l1.5 2.5h3l1.5-2.5h4"/><path d="M5 4.5h10l2 7v4.5H3v-4.5z"/></svg>
-{{else if eq . "teams"}}<svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7.5" cy="7" r="2.6"/><path d="M2.8 16c.5-2.6 2.4-4 4.7-4s4.2 1.4 4.7 4"/><circle cx="13.8" cy="7.6" r="2.1"/><path d="M13.6 11.6c1.9 0 3.3 1.2 3.7 3.4"/></svg>
-{{else if eq . "work"}}<svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3.5" width="4" height="13" rx="1"/><rect x="8.5" y="3.5" width="4" height="9" rx="1"/><rect x="14" y="3.5" width="3" height="6" rx="1"/></svg>
-{{else if eq . "rules"}}<svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 5.5H17M8.5 10H17M8.5 14.5H17"/><path d="M3 5.4l1.2 1.2L6.3 4.4M3 9.9l1.2 1.2 2.1-2.2M3 14.4l1.2 1.2 2.1-2.2"/></svg>
-{{else if eq . "health"}}<svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 10.5h3.5l2-5 3.5 9 2-4h4"/></svg>
-{{else if eq . "usage"}}<svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3.5 14.5a6.5 6.5 0 1 1 13 0"/><path d="M10 14.5l3-4.5"/></svg>{{end}}
-{{end}}
+{{define "nav-icon"}}<span class="nav-icon" aria-hidden="true">
+{{- if eq . "teams"}}<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2h4v3H6zM2 11h4v3H2zM10 11h4v3h-4zM8 5v3M4 8h8M4 8v3M12 8v3"/></svg>
+{{- else if eq . "inbox"}}<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 9h3.5l1 2h3l1-2H14M3.5 3h9L14 9v4H2V9z"/></svg>
+{{- else if eq . "rules"}}<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M3 3.5h10M3 8h10M3 12.5h6"/></svg>
+{{- else if eq . "usage"}}<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M8 2a6 6 0 1 0 6 6H8z"/></svg>
+{{- else if eq . "health"}}<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2 13V9M6 13V5M10 13V7M14 13V3"/></svg>
+{{- end}}</span>{{end}}

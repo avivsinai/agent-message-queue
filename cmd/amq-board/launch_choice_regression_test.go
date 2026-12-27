@@ -52,19 +52,6 @@ func TestTeamDecisionsRequireExactOptionsAndMergeByAction(t *testing.T) {
 	}
 }
 
-// r7 SF5: only the launch-prepared record created by a signed Start permits
-// a continuation without another passkey.
-func TestTeamNewSignedStartContinuationSkipsSecondPasskey(t *testing.T) {
-	preview := teamNewPreview{browserConfirmationDigest: strings.Repeat("5", 64),
-		Expected: teamNewExpectedTrust{TrustRequired: true}}
-	if teamNewSignedStartRequired(preview, board.OwnerActionRecord{State: teamLaunchPrepared}, true) {
-		t.Fatal("signed Start's launch-prepared continuation required a second passkey")
-	}
-	if !teamNewSignedStartRequired(preview, board.OwnerActionRecord{}, false) {
-		t.Fatal("unsigned Start did not require a passkey")
-	}
-}
-
 func r8MixedTeamNewFixture(t *testing.T) (teamCreateTestEnv, board.AnswerRequest, teamNewPreview, teamCreateOperations, *int, *[]launchapi.DecisionV1) {
 	t.Helper()
 	fixture, repository, request := teamNewPreviewFixture(t)

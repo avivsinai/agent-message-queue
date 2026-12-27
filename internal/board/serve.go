@@ -59,13 +59,9 @@ func (v liveView) copy() liveView {
 }
 
 type Live struct {
-	WriteToken string
-	// StoreDir is the server-owned board state directory used for trusted recents.
-	StoreDir     string
+	WriteToken   string
 	AnswerNotice string
-	// OwnerWriteRefusal applies the server's current owner-write authority.
-	OwnerWriteRefusal func() (string, bool)
-	Submit            SubmitAnswer
+	Submit       SubmitAnswer
 	// Gate handles only strict tool-approval decisions through the server's
 	// authenticated action-gate root and fleet-membership records.
 	Gate SubmitGateDecision
@@ -79,13 +75,8 @@ type Live struct {
 	SignoffReason string
 	Dialog        SubmitDialogAnswer
 	DialogSignoff DialogSignoffBinder
-	// RetroRun runs the scheduler's manual path under the same claim.
-	RetroRun func(context.Context) (bool, error)
 	// PermlearnDigest binds a permission write to typed, fresh learning state.
 	PermlearnDigest func(context.Context, AnswerRequest, string) (string, error)
-	// TeamCreateDigest verifies the confirmed preview and binds this credential
-	// to its action and confirmation digest without reserving the action.
-	TeamCreateDigest func(context.Context, AnswerRequest, string) (string, error)
 	// Load reads the configuration, as LoadConfig does.
 	Load func() (FileConfig, []string)
 	// Build builds the model under the configuration. serve reloads the
@@ -375,7 +366,6 @@ func (l *Live) runWindow(ctx context.Context, window string) liveView {
 		l.Logf("refresh: pane not encoded: %v", err)
 		return l.currentView()
 	}
-	m.RetroRunEnabled = m.RetroRunEnabled && l.retroRunEnabled()
 	var page bytes.Buffer
 	if err := writeLiveHTML(&page, m, l.WriteToken, l.AnswerNotice); err != nil {
 		l.Logf("refresh: page not rendered: %v", err)
@@ -528,16 +518,8 @@ func (l *Live) Handler(token, host string) http.Handler {
 			l.handleSignoffAnswer(w, r, host)
 			return
 		}
-		if rest == "retro/run" && r.URL.EscapedPath() == "/"+token+"/retro/run" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && l.RetroRun != nil {
-			l.handleRetroRun(w, r, r.Host)
-			return
-		}
 		if rest == "actions" && r.URL.EscapedPath() == "/"+token+"/actions" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && (l.Submit != nil || l.Gate != nil || l.Dialog != nil) {
 			l.handleAnswer(w, r, r.Host)
-			return
-		}
-		if rest == "folders" && r.URL.EscapedPath() == "/"+token+"/folders" && l.WriteToken != "" {
-			l.handleFolderBrowser(w, r, r.Host)
 			return
 		}
 		if r.Method != http.MethodGet {

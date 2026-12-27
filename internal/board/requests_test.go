@@ -1,6 +1,7 @@
 package board
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -155,8 +156,10 @@ func TestRequestHeadlineCountsOnlyRequestsToTheOwner(t *testing.T) {
 	toAgent := requestMessage("ask-agent", "review_request", "", "lead", []string{"worker"}, "s1", requestNow.Add(-time.Hour))
 	m := requestSnapshot(toOwner, toAgent).Project(DefaultConfig(), requestNow, "test")
 	text, page := renderFaces(t, m, "requests", "inbox")
-	if !strings.Contains(page, "1 item waits on you in the Inbox") {
-		t.Error("the HTML attention line lacks the counted open ruling")
+	// The web board has no Work attention line; the sidebar count and the
+	// Inbox's All chip carry the owner's count.
+	if !strings.Contains(page, inboxAllChip(1)) || !strings.Contains(page, `aria-label="Inbox, 1 waiting"`) {
+		t.Error("the HTML Inbox lacks the counted open ruling")
 	}
 	due, _ := time.Parse(time.RFC3339, toOwner.ReplyBy)
 	if !strings.Contains(text, "subject ask-owner · from lead in s1 · 1 h · default at "+clockWords(due)) {
@@ -198,18 +201,14 @@ func TestOwnerProgressKeepsQuestionInNeedsYou(t *testing.T) {
 	if !strings.Contains(text, "== Inbox ==") || !strings.Contains(text, "from lead in s1 · 1 h · subject pending") {
 		t.Errorf("open owner question missing from the Inbox rows:\n%s", text)
 	}
-	if !strings.Contains(html, `1 item waits on you in the Inbox`) {
-		t.Errorf("attention line missing:\n%s", cutNeedsYou(html))
+	if !strings.Contains(html, inboxAllChip(1)) || !strings.Contains(html, `aria-label="Inbox, 1 waiting"`) {
+		t.Errorf("Inbox count missing:\n%s", viewHTML(t, html, `<section class="view view-inbox"`))
 	}
 }
 
-func cutNeedsYou(html string) string {
-	_, panel, found := strings.Cut(html, `id="needs-you"`)
-	if !found {
-		return ""
-	}
-	panel, _, _ = strings.Cut(panel, "</section>")
-	return panel
+// inboxAllChip is the Inbox's All filter chip with its item count.
+func inboxAllChip(count int) string {
+	return fmt.Sprintf(`data-inbox-filter="all" aria-pressed="false">All %d</button>`, count)
 }
 
 func renderedOwnerPanels(t *testing.T, m Model) []string {
@@ -220,11 +219,11 @@ func renderedOwnerPanels(t *testing.T, m Model) []string {
 		t.Fatal("missing Inbox text section")
 	}
 	section, _, _ = strings.Cut(section, "\n== ")
-	_, panel, found := strings.Cut(html, `<div class="inbox-decisions">`)
+	_, panel, found := strings.Cut(html, `<section data-inbox-panel="waiting"`)
 	if !found {
-		t.Fatal("missing Inbox decisions panel")
+		t.Fatal("missing Inbox waiting panel")
 	}
-	panel, _, _ = strings.Cut(panel, `<details class="inbox-answered`)
+	panel, _, _ = strings.Cut(panel, `<section data-inbox-panel="answered"`)
 	return []string{section, panel}
 }
 
@@ -345,12 +344,13 @@ func TestInboxPanelsContainTheirOwnContent(t *testing.T) {
 		}
 		return html[start:end]
 	}
-	answered := panel("answered", "mail")
-	if !strings.Contains(answered, "inbox-answered") || !strings.Contains(answered, "inbox-decided") || strings.Contains(answered, "inbox-mail") {
-		t.Fatal("Answered panel lost its history or absorbed Mail")
+	answered := panel("answered", "between")
+	if !strings.Contains(answered, "inbox-answered") || !strings.Contains(answered, "inbox-decided") {
+		t.Fatal("Answered panel lost its history")
 	}
-	if mail := panel("mail", "between"); !strings.Contains(mail, "inbox-mail") || strings.Contains(mail, "inbox-answered") {
-		t.Fatal("Mail panel lost its mail or absorbed Answered")
+	// The owner removed the Mail tab; unread mail counts get no panel.
+	if waiting := panel("waiting", "answered"); strings.Contains(waiting, "inbox-answered") || strings.Contains(html, `data-inbox-panel="mail"`) || strings.Contains(withoutEmbeddedAssets(html), "unread message") {
+		t.Fatal("Waiting absorbed Answered, or the Mail panel remains")
 	}
 }
 

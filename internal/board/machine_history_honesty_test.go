@@ -17,8 +17,8 @@ func renderedMachineHistory(t *testing.T, model Model) string {
 		t.Fatal(err)
 	}
 	html := page.String()
-	start := strings.Index(html, `class="machine-history"`)
-	end := strings.Index(html, `class="cost-summary`)
+	start := strings.Index(html, `id="machine-history"`)
+	end := strings.Index(html, `id="usage-models"`)
 	if start < 0 || end < 0 || end <= start {
 		t.Fatalf("machine section missing from page")
 	}
@@ -86,11 +86,12 @@ func TestMachineHistoryPriceLabels(t *testing.T) {
 		Counts: usage.Counts{In: 20_800, Unpriced: 20_800}}}}, completeHistoryPass(now), now, "7d", nil, TeamView{}, "", testLabelKey)
 
 	page := buildMachineHistoryPage(Model{MachineHistory: &unpriced})
-	if page.Total != "No price" || page.Unpriced != "21k tokens with no price" || strings.Contains(page.Total, "$0.00") {
-		t.Fatalf("unpriced-only headline = %q, no-price note = %q", page.Total, page.Unpriced)
+	// The big figure is a dash, never a word; the sentence beside it names the tokens.
+	if page.Total != "—" || page.TotalText != "21k tokens with no price" || strings.Contains(page.Total, "$0.00") {
+		t.Fatalf("unpriced-only headline = %q, no-price note = %q", page.Total, page.TotalText)
 	}
 	html := renderedMachineHistory(t, Model{MachineHistory: &unpriced})
-	if !strings.Contains(html, `class="machine-price-kind">No price`) {
+	if !strings.Contains(html, `class="usage-price-kind">No price`) {
 		t.Fatal("model with no price and recorded tokens lacks its label")
 	}
 }
@@ -98,7 +99,7 @@ func TestMachineHistoryPriceLabels(t *testing.T) {
 func TestMachineHistoryHeadlineSeparatesNoPriceTokens(t *testing.T) {
 	model, _ := machineHistoryFixtureModel(t)
 	page := buildMachineHistoryPage(model)
-	if page.Total != "$0.86" || page.Unpriced != "21k tokens with no price" || strings.Contains(page.Total, "tokens") {
+	if page.Total != "$0.86" || page.TotalText != "list-price equivalent, 21k tokens with no price" || strings.Contains(page.Total, "tokens") {
 		t.Fatalf("headline mixed dollars and no-price tokens: %+v", page)
 	}
 }

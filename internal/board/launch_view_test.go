@@ -26,7 +26,7 @@ func TestLiveSessionWithoutLaunchBindingIsNotClosedLaunch(t *testing.T) {
 			t.Fatalf("a live session without a launch binding became a managed launch: %+v", launch)
 		}
 	}
-	for _, session := range buildFloorPage(model, time.Now()).Sessions {
+	for _, session := range buildFloorPage(model, time.Now(), model.FlowCards()).Sessions {
 		if len(session.Stations) == 0 {
 			t.Fatalf("launch-only session created an empty Floor group: %+v", session)
 		}
@@ -89,7 +89,7 @@ func TestUnboundSessionKeepsLaunchEvidenceOnlyWithoutLiveSeats(t *testing.T) {
 			if test.wantReopen && (page.ResumeAction == nil || !page.ResumeAction.Enabled) {
 				t.Fatalf("closed team lost saved launch conversations: %+v", page)
 			}
-			for _, session := range buildFloorPage(model, now).Sessions {
+			for _, session := range buildFloorPage(model, now, model.FlowCards()).Sessions {
 				if len(session.Stations) == 0 {
 					t.Fatalf("launch-only session created an empty Floor group: %+v", session)
 				}
@@ -127,7 +127,7 @@ func TestTeamRendersLaunchActionsAndKnownBlockReason(t *testing.T) {
 	if err := writePage(&page, model, data, boardViews, loadPageTemplate()); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"session-launch", `data-session="vacant"`, ">Close team<", "Ask the lead to close team", "waiting for the team to exit", ">Resume team<", "The team is still running", "Ready to close", "Closed", "Ready to reopen after a restart"} {
+	for _, want := range []string{"session-launch", `data-session="vacant"`, ">Close team<", "Ask the team lead to close the team", ">Resume team<", "Ready to close", "Closed", "Ready to reopen after a restart"} {
 		if !strings.Contains(page.String(), want) {
 			t.Errorf("Team does not contain %q", want)
 		}
@@ -146,7 +146,7 @@ func TestTeamRendersLaunchActionsAndKnownBlockReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	markup, _, _ := strings.Cut(page.String(), "<script")
-	if strings.Contains(markup, "Ask the lead to close") || strings.Contains(markup, "data-launch-start") {
+	if strings.Contains(markup, "Ask the team lead to close") || strings.Contains(markup, "data-launch-start") {
 		t.Fatal("read-only Team rendered owner action controls")
 	}
 }

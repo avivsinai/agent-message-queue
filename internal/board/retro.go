@@ -409,7 +409,7 @@ func (s Snapshot) historyGapText() string {
 			if src.Partial {
 				status += " (partial)"
 			}
-			return status + ": " + sourceGap(src).Gap
+			return status + ": " + sourceGap(src)
 		}
 	}
 	return "unavailable: no history source in the snapshot"

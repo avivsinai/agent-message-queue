@@ -29,7 +29,7 @@ func TestTeamLaunchPageClicksCloseAndResumeAndClassifiesResults(t *testing.T) {
 	script := `
 function validActionId(id) { return typeof id === "string" && /^A-[0-9a-f]{8}-[0-9a-f]{12}$/.test(id); }
 function newActionId() { return "A-00000001-0123456789ab"; }
-` + strings.TrimSuffix(source[start:start+end], "\n  }")
+` + freshScript(t) + strings.TrimSuffix(source[start:start+end], "\n  }")
 	harness := `
 const vm = require("vm");
 function button(data) {
@@ -38,14 +38,15 @@ function button(data) {
     setAttribute(){}, removeAttribute(){}, closest(selector) { return selector === "form" ? this : row; }};
 }
 const output = {textContent:"", classList:{toggle(){}}};
+const launchCheck = button({launchCheck:""}); launchCheck.hidden = true;
 const confirm = button(), close = button({"launchStart":"close.session", session:"vacant", generation:"generation-v"}), reopen = button({"launchStart":"resume.session", session:"vacant", generation:"generation-r"}), ask = button({askClose:"", session:"vacant", lead:"leader"});
 close.textContent = "Close team"; reopen.textContent = "Resume team";
 let askAvailable = false;
 const row = {
   dataset:{session:"vacant", closeOutcome:"would_close"},
-  querySelector(selector) { return selector === ".session-launch-result" ? output : selector === "[data-ask-close]" && askAvailable ? ask : null; },
+  querySelector(selector) { return selector === ".session-launch-result" ? output : selector === "[data-launch-check]" ? launchCheck : selector === "[data-ask-close]" && askAvailable ? ask : null; },
   querySelectorAll(selector) {
-    return selector === "[data-launch-start]" ? [close, reopen] : selector === "[data-confirm-close]" ? [confirm] : selector === "button" ? [close, reopen, ask] : [];
+    return selector === "[data-launch-start]" ? [close, reopen] : selector === "[data-confirm-close]" ? [confirm] : selector === "button:not(.copy)" ? [close, reopen, ask] : [];
   }
 };
 const requests = [], saved = [], removed = [], stored = new Map();
@@ -78,6 +79,12 @@ vm.runInContext(SCRIPT, context);
   if (body.action !== "resume.session" || body.generation !== "generation-r") throw new Error("bad Resume payload");
   if (context.checkAutomatic !== false || !/Resume confirmed/.test(context.confirmationMessage) || !/publication arrives/.test(output.textContent)) throw new Error("Resume result used the Close label or skipped the normal update check");
   if (stored.get("test:close-ask:vacant") || removed.length !== startRemovals + 1) throw new Error("confirmed Resume did not clear the saved close request without Ask rendered");
+  // Review finding: an out-of-date page said "Update the published board",
+  // but the page has no such control.
+  context.confirmedAt = 0;
+  await reopen.handlers.click();
+  if (requests.length !== 2 || output.textContent !== "Reload the page before you close or resume this team.") throw new Error("Resume on an out-of-date page says " + JSON.stringify(output.textContent));
+  context.confirmedAt = Date.now();
   stored.set("test:close-ask:vacant", "A-00000003-0123456789ab");
   row.dataset.closeOutcome = "already_closed";
   output.textContent = "";
@@ -89,6 +96,10 @@ vm.runInContext(SCRIPT, context);
   delete row.dataset.waiting;
   vm.runInContext(RENDER_SCRIPT, context);
   if (ask.disabled || row.dataset.waiting || /Waiting for the team to exit/.test(output.textContent)) throw new Error("old close request disabled Ask after Close and Reopen");
+  context.confirmedAt = 0;
+  await ask.handlers.click();
+  if (requests.length !== 2 || output.textContent !== "Reload the page before asking the team lead.") throw new Error("Ask on an out-of-date page says " + JSON.stringify(output.textContent));
+  context.confirmedAt = Date.now();
   context.reply = {reason:"refused"};
   await ask.handlers.click();
   if (saved.length || row.dataset.waiting) throw new Error("refused Ask was saved as a sent handoff");
@@ -101,11 +112,21 @@ vm.runInContext(SCRIPT, context);
   context.reply = {reason:"generation_changed"};
   await close.handlers.click();
   if (!/Not changed: generation_changed/.test(output.textContent) || /unconfirmed/.test(output.textContent)) throw new Error("reported refusal was called uncertain");
-  context.reply = {indeterminate:true, check_thread:"amq session list --json"};
+  context.reply = {indeterminate:true, check_thread:CHECK_COMMAND};
   await close.handlers.click();
   if (!/State is unconfirmed/.test(output.textContent) || !row.dataset.blocked) throw new Error("uncertain execution enabled automatic retry");
+  // The page names no command: the check command the board sent is only on
+  // the Copy button.
+  if (/amq /.test(output.textContent) || launchCheck.hidden || launchCheck.disabled || launchCheck.dataset.command !== CHECK_COMMAND) throw new Error("unconfirmed close showed a command or no usable Copy button: " + output.textContent);
 })().catch(err => { console.error(err); process.exit(1); });
 `
+	// The board answers an unconfirmed close with the session list command
+	// routed to the project, not the bare fallback in the script.
+	check, ok := SessionList("/base", "vacant")
+	if !ok || check.Command == "amq session list --json" {
+		t.Fatalf("session list check = %+v", check)
+	}
+	harness = strings.ReplaceAll(harness, "CHECK_COMMAND", strconv.Quote(check.Command))
 	harness = strings.ReplaceAll(harness, "RENDER_SCRIPT", strconv.Quote(script))
 	harness = strings.Replace(harness, "SCRIPT", strconv.Quote(script), 1)
 	cmd := exec.Command(node, "-")

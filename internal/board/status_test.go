@@ -16,7 +16,7 @@ import (
 func statusFixture(now time.Time) Model {
 	m := Model{
 		Config: DefaultConfig(), GeneratedAt: now, PublishedAt: now, Generation: 1, Version: "v-test",
-		Sources: []SourceView{{Name: "amq", Status: StatusOK}, {Name: "beads", Status: StatusOK, Partial: true, Coverage: Coverage{Scope: "2 of 3 tasks", Detail: "one unreadable task"}}},
+		Sources: []SourceView{{Name: "amq", Status: StatusOK, Coverage: Coverage{Scope: "obligations since 2026-12-01"}}, {Name: "beads", Status: StatusOK, Partial: true, Coverage: Coverage{Skipped: 1, Detail: "1 beads with an invalid id"}}},
 		Stations: []Station{
 			{Session: "s1", Handle: "worker", State: StationWorking, Harness: "claude", Wake: StationWake{Live: true}, Status: "finished", HookActivity: &presence.HookActivity{State: "idle", ObservedAt: now.Add(-time.Minute).Format(time.RFC3339Nano)}},
 			{Session: "s2", Handle: "worker", State: StationQuiet, HandleSessions: 2},
@@ -165,7 +165,8 @@ func TestStatusShowsUnreleasedWorkAndOnlyAMQPublisherLag(t *testing.T) {
 		}
 	}
 	page := statusViewPage(nil, m).(statusPage)
-	if len(page.Releases) != 1 || page.BoardPublisher != v.BoardPublisher {
+	// The page says it in plain words; the text face keeps the short form.
+	if len(page.Releases) != 1 || page.BoardPublisher != "This board runs version 0.249.0. AMQ 0.250.0 is out." {
 		t.Fatalf("Status HTML data = %+v", page)
 	}
 	m.Version = "0.250.0"
@@ -274,7 +275,7 @@ func TestStatusWithholdsAllTilesOnStalePublication(t *testing.T) {
 		t.Fatalf("stale publication retained counts: %+v", v)
 	}
 	page := statusViewPage(&pageData{}, m).(statusPage)
-	if page.Board.State != "STALE" || !page.Board.Alert {
+	if page.Board.State != "out of date" || !page.Board.Alert {
 		t.Errorf("stale board row = %+v", page.Board)
 	}
 	if page.Age != "board 1 h old" {
@@ -371,14 +372,23 @@ func TestStatusViewMatchesFacesAndLeavesMissingDataExplicit(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := html.String()
-	for _, text := range []string{"Problems a lead should fix", "Sources", "This Mac", "seat_silent_on_work", "one unreadable task", "1 of 3 live"} {
+	for _, text := range []string{"Problems the coordinator should fix", "Sources", "This computer", "seat_silent_on_work", "The board read part of this source.", "1 of 3 live"} {
 		if !strings.Contains(page, text) {
 			t.Errorf("Status HTML lacks %q", text)
 		}
 	}
+	// Review finding: Health said "this Mac" on every platform.
+	if strings.Contains(strings.ToLower(page), "this mac") {
+		t.Error("Status HTML says this Mac")
+	}
+	// A source read in part gives its reason under Read details. A read
+	// scope stays off the page.
+	if !strings.Contains(page, "<p>Reason: 1 beads with an invalid id</p>") || strings.Contains(page, "obligations since") {
+		t.Error("Status HTML lacks the reason of a source read in part, or shows its scope")
+	}
 	noChecks := m
 	noChecks.openWork = nil
-	if got := statusViewPage(nil, noChecks).(statusPage).Empty; got != "No check rule fired; coverage is incomplete." {
+	if got := statusViewPage(nil, noChecks).(statusPage).Empty; got != "No problems found. The board could not read every source, so it can miss a problem." {
 		t.Fatalf("partial-read empty state = %q", got)
 	}
 	if got := statusViewPage(nil, m).(statusPage).ProblemCount; got != 1 {
@@ -389,7 +399,7 @@ func TestStatusViewMatchesFacesAndLeavesMissingDataExplicit(t *testing.T) {
 	}
 	var text strings.Builder
 	writeStatus(&text, m)
-	for _, want := range []string{"Needs you: 7", "not measured (no declared team roles)", "seat_silent_on_work: s2/worker", "Coverage beads: ok; one unreadable task", "Lead turns: no turn counts yet."} {
+	for _, want := range []string{"Needs you: 7", "not measured (no declared team roles)", "seat_silent_on_work: s2/worker", "Coverage beads: ok; 1 beads with an invalid id", "Lead turns: no turn counts yet."} {
 		if !strings.Contains(text.String(), want) {
 			t.Errorf("Status text lacks %q:\n%s", want, text.String())
 		}
@@ -439,7 +449,7 @@ func TestStatusOnlyPageSetHasNoCrossViewLinks(t *testing.T) {
 			t.Errorf("Status-only page set retains cross-view link %q", link)
 		}
 	}
-	if !strings.Contains(status, "Problems a lead should fix") {
+	if !strings.Contains(status, "Problems the coordinator should fix") {
 		t.Error("Status problems disappeared with their links")
 	}
 	assertNoDanglingFragments(t, page)
@@ -488,19 +498,39 @@ func TestStatusUnresolvedCardOwnerCannotAttachToBaseRoot(t *testing.T) {
 	}
 }
 
-func TestStatusSourceErrorAppearsOnce(t *testing.T) {
-	cfg := DefaultConfig()
+// Health says a failure in plain words and gives the source's public reason
+// under Read details. The published snapshot turns a reader error with a
+// path into the generic reason, so no path or reader words reach the page.
+func TestStatusSourceErrorStaysOffThePage(t *testing.T) {
 	now := time.Date(2026, 12, 9, 4, 0, 0, 0, time.UTC)
-	src := SourceView{Name: "beads", Status: StatusDegraded, Detail: "bd: database is locked"}
-	if got := statusSourceDetail(src, cfg, now); strings.Count(got, "bd: database is locked") != 1 {
-		t.Fatalf("source detail repeated its error: %q", got)
-	}
-	if got := statusSourceDetail(SourceView{Status: StatusDisabled}, cfg, now); got != "disabled by configuration" {
-		t.Fatalf("disabled read = %q", got)
-	}
-	src = SourceView{Name: "beads", Status: StatusUnavailable, Detail: "optional state is absent", Partial: true, Coverage: Coverage{Detail: "optional state is absent"}}
-	if got := statusSourceDetail(src, cfg, now); strings.Count(got, "optional state is absent") != 1 {
-		t.Fatalf("source detail repeated the same absent fact: %q", got)
+	const failed, partly = "The board could not read this source.", "The board read part of this source."
+	for _, row := range []struct {
+		name               string
+		result             Result
+		fact, reason, note string
+	}{
+		{"beads", Result{Status: StatusDegraded, Detail: "bd: open /home/owner/.beads/db: database is locked"}, "database is locked", genericSourceFailure, failed},
+		{"beads", Result{Status: StatusUnavailable, Detail: "optional state is absent", Coverage: Coverage{Detail: "optional state is absent", Scope: "/home/owner/.beads"}}, "optional state is absent", genericSourceFailure, failed},
+		{"beads", Result{Status: StatusUnavailable, Detail: "bd not on PATH"}, "", "bd not on PATH", failed},
+		// Review finding: a source read in part lost its reason, and history
+		// that skipped one record said the board could not read it at all.
+		{"amq", Result{Status: StatusOK, Coverage: Coverage{Skipped: 1, Detail: "1 unreadable messages"}}, "", "1 unreadable messages", partly},
+		{"amq-history", Result{Status: StatusDegraded, Coverage: Coverage{Unresolved: 1, Detail: "history enumeration skipped 1 records"}}, "", "history enumeration skipped 1 records", partly},
+		// Review finding: a source that was only out of date gave the reason
+		// "not every record assessed", a cause it did not have. It names no
+		// reason; its row says when the board last read it.
+		{"beads", Result{Status: StatusOK, ObservedAt: now.Add(-24 * time.Hour)}, "", "", "The board has not read this source recently."},
+	} {
+		state := Snapshot{Input: Input{Results: []NamedResult{{Name: row.name, Result: row.result}}}}
+		m := publicErrorSnapshot(state).Project(DefaultConfig(), now, "test")
+		health := viewHTML(t, renderClarityPage(t, m), `<section class="view view-status"`)
+		sources, _, _ := strings.Cut(health[strings.Index(health, `<table class="status-table health-sources">`):], "</table>")
+		if row.fact != "" && strings.Contains(health, row.fact) || strings.Contains(health, "/home/owner") {
+			t.Errorf("Health shows reader words or a path:\n%s", sources)
+		}
+		if !strings.Contains(sources, "<p>"+row.note+"</p>") || row.reason != "" && !strings.Contains(sources, "<p>Reason: "+row.reason+"</p>") || row.reason == "" && strings.Contains(sources, "Reason:") {
+			t.Errorf("Health lacks the plain line %q or the reason %q:\n%s", row.note, row.reason, sources)
+		}
 	}
 }
 
@@ -516,11 +546,11 @@ func TestStatusOptionalAbsentToolIsNotAnAlert(t *testing.T) {
 		t.Fatalf("not-installed tool caused coverage failure: %+v", v)
 	}
 	page := statusViewPage(&pageData{}, m).(statusPage)
-	if len(page.Sources) != 2 || page.Sources[1].Alert || !page.Sources[1].Muted || page.Sources[1].State != "not present" {
+	if len(page.Sources) != 2 || page.Sources[1].Alert || !page.Sources[1].Muted || page.Sources[1].State != "not set up" {
 		t.Fatalf("absent optional tool presentation = %+v", page.Sources)
 	}
-	if strings.Contains(page.Sources[1].Detail, "/private/example") {
-		t.Fatalf("absent tool exposed its home: %q", page.Sources[1].Detail)
+	if row := page.Sources[1]; strings.Contains(row.Note+row.Gap, "/private/example") {
+		t.Fatalf("absent tool exposed its home: %+v", row)
 	}
 	var text strings.Builder
 	if err := WriteViewText(&text, m, "status"); err != nil {
@@ -554,7 +584,7 @@ func TestStatusCoverageUsesTextReadRules(t *testing.T) {
 	if !v.CoverageIncomplete {
 		t.Fatal("no source facts cannot mean complete coverage")
 	}
-	if got := statusViewPage(nil, m).(statusPage).Empty; got != "No sources enabled; coverage is incomplete." {
+	if got := statusViewPage(nil, m).(statusPage).Empty; got != "No problems found. No source is turned on, so the board checked nothing." {
 		t.Fatalf("empty coverage verdict = %q", got)
 	}
 	m.Sources = []SourceView{{Name: "beads", Status: StatusDisabled}}
@@ -563,7 +593,7 @@ func TestStatusCoverageUsesTextReadRules(t *testing.T) {
 		t.Fatal("all sources disabled is not complete coverage")
 	}
 	rendered := statusViewPage(nil, m).(statusPage)
-	if rendered.Empty != "No sources enabled; coverage is incomplete." || len(rendered.Sources) != 1 || !rendered.Sources[0].Muted {
+	if rendered.Empty != "No problems found. No source is turned on, so the board checked nothing." || len(rendered.Sources) != 1 || !rendered.Sources[0].Muted {
 		t.Fatalf("disabled source presentation = %+v", rendered)
 	}
 }

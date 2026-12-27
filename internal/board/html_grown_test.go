@@ -41,8 +41,9 @@ func TestWriteHTMLExecutesEveryGrowingShape(t *testing.T) {
 	if !strings.Contains(html, "or more") || !strings.Contains(html, "Lower bounds") {
 		t.Error("the partial cost row lost its or-more mark or the lower-bounds note")
 	}
-	if !strings.Contains(html, `class="limit-detail"`) || !strings.Contains(html, "claude:~/.claude") {
-		t.Error("the limit account's home path is not in its Details")
+	// Owner rule: no path or config key on a page. The account is its provider.
+	if strings.Contains(html, "usage-key") || strings.Contains(html, "claude:~/.claude") || strings.Contains(html, "usage-limit-who\">claude (~") || !strings.Contains(html, `<div class="usage-limit-who">Anthropic`) {
+		t.Error("the limit account shows its key or home path, or lost its provider name")
 	}
 	if !strings.Contains(html, "5 h limit reached") {
 		t.Error("the reached-now limit line is missing from the page")

@@ -186,6 +186,7 @@ func (s Snapshot) fillTeamWithAdmissionSources(m *Model, read execRecordReader, 
 		}
 	}
 	out := TeamViewPage{Sessions: make([]TeamSessionPage, 0, len(seats.Sessions)), recordsPresent: len(records) > 0, coopExecSeats: admission.coopExecSeats, ExecStoreReadError: admission.execStoreUnreadable}
+	out.ownerWaiting, out.ownerReviews = teamOwnerAsks(s, m.Asks)
 	if err != nil {
 		out.RecordReadError = true
 		m.TeamPage = out
@@ -230,14 +231,17 @@ func (s Snapshot) fillTeamWithAdmissionSources(m *Model, read execRecordReader, 
 		agents := teamAgentFaces(teamSeats, m.GeneratedAt, FreshnessWindow(m.Config))
 		for i := range agents {
 			agents[i].Waiting = conversation.waitingFor(group.Session, agents[i].Handle)
+			agents[i].reviews = conversation.reviewsFor(group.Session, agents[i].Handle)
 		}
-		repo := teamRepoLabel(m.Project, s.BaseRoot)
+		// Without a readable record the page names the project folder, as the
+		// page header does. The CLI and JSON keep the queue root's folder name.
+		repo, pageRepo := teamRepoLabel(m.Project, s.BaseRoot), projectLabel(m.Project, m.Dir)
 		if hasRecord && !record.unreadable {
-			repo = record.repo
+			repo, pageRepo = record.repo, record.repo
 		}
 		page := TeamSessionPage{
 			Session: group.Session, ID: teamSessionID(group.Session), Name: SessionLabel(group.Session),
-			Repo: repo, Created: record.created, RecordReadError: record.unreadable,
+			Repo: repo, pageRepo: pageRepo, Created: record.created, RecordReadError: record.unreadable,
 			Agents: agents, Mission: conversation.Mission, Conversation: conversation,
 			Closed: closed, rosterOnly: admission.rosterOnly(group.Session, hasRecord), launchUnreadable: admission.launchUnreadable[group.Session] && !hasRecord, sessionLaunchView: launchView,
 		}
@@ -280,19 +284,20 @@ func (s Snapshot) fillTeamWithAdmissionSources(m *Model, read execRecordReader, 
 		updateSeatModelLabels(&out.Sessions[i], m.UsageState)
 	}
 	// Sessions leaves coordinators out, so the chart root needs its own label.
-	out.coordinatorLabels = map[teamOrgSeatKey]string{}
+	out.coordinatorLabels = map[teamOrgSeatKey]teamAgentFace{}
 	for _, group := range m.Roster {
 		for _, agent := range append(append([]RosterAgent(nil), group.Agents...), group.Quiet...) {
 			if agent.Human || agent.Role != "coordinator" {
 				continue
 			}
-			face := teamAgentFace{Handle: agent.Handle, Model: agent.Model}
+			reported := modelUsage[usage.RosterKey{Session: agent.Session, Handle: agent.Handle}]
+			face := teamAgentFace{Handle: agent.Handle, Model: agent.Model, ModelIDs: reportedCoderModels(reported)}
 			if observed, ok := s.ObservedModel(usage.RosterKey{Session: agent.Session, Handle: agent.Handle}, m.GeneratedAt); ok {
 				face.ObservedModel = &observed
 			}
 			page := TeamSessionPage{RecordReadError: records[agent.Session].unreadable, Agents: []teamAgentFace{face}}
 			updateSeatModelLabels(&page, m.UsageState)
-			out.coordinatorLabels[teamOrgSeatKey{session: agent.Session, handle: agent.Handle}] = page.Agents[0].modelDisplay
+			out.coordinatorLabels[teamOrgSeatKey{session: agent.Session, handle: agent.Handle}] = page.Agents[0]
 		}
 	}
 	m.TeamPage = out
@@ -304,14 +309,25 @@ const teamRecordFallbackNote = "Team record unreadable; showing roster models wi
 func updateSeatModelLabels(page *TeamSessionPage, usageState string) {
 	for i := range page.Agents {
 		agent := &page.Agents[i]
+		// The page names the model the seat reports: the native observation,
+		// else the models its usage reports, in the JSON order.
+		reported := agent.ModelIDs
+		if agent.ObservedModel != nil {
+			reported = []string{agent.ObservedModel.Model}
+		}
 		if page.RecordReadError || usageState == UsageOff {
 			agent.modelDisplay = modelLabelText(agent.Model)
 			if agent.modelDisplay == "" && agent.ObservedModel != nil {
 				agent.modelDisplay = modelLabelText(agent.ObservedModel.Model)
 			}
+			agent.pageModel = plainModelName(agent.Model)
+			if agent.pageModel == "" && len(reported) > 0 {
+				agent.pageModel = plainModelName(reported[0])
+			}
 			continue
 		}
 		agent.modelDisplay = DeclaredModelLabel(agent.Model, agent.ObservedModel)
+		agent.pageModel = pageModelText(agent.Model, reported)
 	}
 }
 

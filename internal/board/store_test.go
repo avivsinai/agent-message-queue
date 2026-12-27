@@ -312,7 +312,12 @@ func TestPublishedTasksKeepIdentityAndOwnerCorrections(t *testing.T) {
 	if cards != 1 || requestCount(model) != 0 {
 		t.Fatalf("cards=%d requests=%d", cards, requestCount(model))
 	}
-	for _, render := range []func(*bytes.Buffer) error{func(b *bytes.Buffer) error { return WriteCardText(b, model, model.FlowCards()[nativeID], "") }, func(b *bytes.Buffer) error { return WriteHTML(b, model, "") }, func(b *bytes.Buffer) error { return json.NewEncoder(b).Encode(model) }} {
+	// The web board has no Work card; the flow text shows one card for the
+	// unified task, with the attachment folded into it.
+	if flow := flowText(t, model); strings.Count(flow, "Deliver feature") != 1 || strings.Contains(flow, "Review feature") {
+		t.Fatalf("flow face split the unified task:\n%s", flow)
+	}
+	for _, render := range []func(*bytes.Buffer) error{func(b *bytes.Buffer) error { return WriteCardText(b, model, model.FlowCards()[nativeID], "") }, func(b *bytes.Buffer) error { return json.NewEncoder(b).Encode(model) }} {
 		var output bytes.Buffer
 		if err = render(&output); err != nil {
 			t.Fatal(err)
@@ -692,12 +697,13 @@ func checkNativeAdmission(t *testing.T, ctx context.Context) {
 			}
 		}
 	}
-	var page bytes.Buffer
-	if err = WriteHTML(&page, model, ""); err != nil {
-		t.Fatal(err)
+	// The web board has no Work card; the text fact sheets are the card faces.
+	var sheet strings.Builder
+	for _, card := range model.FlowCards() {
+		sheet.WriteString(cardText(t, model, card))
 	}
-	if !strings.Contains(page.String(), "source no longer reports this task") || !strings.Contains(page.String(), "No context command available") || strings.Contains(page.String(), "Copy context command") {
-		t.Fatal("native historical/context status missing from rendered face")
+	if !strings.Contains(sheet.String(), "source no longer reports this task") || strings.Contains(sheet.String(), "context command") {
+		t.Fatalf("native historical/context status missing from rendered face:\n%s", sheet.String())
 	}
 	// A home below a symlinked parent remains revocable after it disappears.
 	parent := t.TempDir()

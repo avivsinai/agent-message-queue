@@ -13,8 +13,24 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
+	teamlayer "github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
+
+// recordFixtureTeam declares the "source" session as a team through the
+// production record writer, as amq team declare does for an existing session.
+// The board admits a session as a team only when its AMQ team record exists,
+// and an owner send needs that team.
+func recordFixtureTeam(t *testing.T, f *answerFixture, lead string) {
+	t.Helper()
+	if err := teamlayer.EnsureRecord(f.store.BaseRoot, teamlayer.Record{
+		Schema: teamlayer.SchemaVersion, Origin: teamlayer.OriginDeclared, Name: "source", Repo: "/work/repository",
+		Session: "source", State: "open", CreatedUTC: "2026-12-01T09:00:00Z",
+		Lead: teamlayer.Seat{Handle: lead, Program: "pi", Worktree: "/work/lead"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func publishFixtureLaunchRole(t *testing.T, f *answerFixture, handle, role string) {
 	t.Helper()
@@ -74,6 +90,7 @@ func TestOwnerSendNamedSessionRequiresUniquePublishedLead(t *testing.T) {
 	t.Parallel()
 	// A named send requires a launcher-backed team as well as a unique lead.
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "session_only_roster")
+	recordFixtureTeam(t, f, "worker")
 	publishFixtureLaunchRole(t, f, "worker", "lead")
 	rolePublished := false
 	for _, session := range f.model.Roster {
@@ -108,6 +125,7 @@ func TestOwnerSendNamedSessionRequiresUniquePublishedLead(t *testing.T) {
 // run its real CLI processes outside the parallel set, preserving the runner bound.
 func TestOwnerSendRequiresPublishedLeadThatMatchesLiveTeam(t *testing.T) {
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "session_only_roster")
+	recordFixtureTeam(t, f, "worker")
 	publishFixtureLaunchRole(t, f, "user", "lead")
 	publishFixtureLaunchRole(t, f, "worker", "lead")
 	state := refreshFixtureLaunchSnapshot(t, f)
@@ -137,6 +155,7 @@ func TestOwnerSendRequiresPublishedLeadThatMatchesLiveTeam(t *testing.T) {
 func TestOwnerSendLeadDeclaredOnlyInNamedSession(t *testing.T) {
 	t.Parallel()
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "session_only_roster")
+	recordFixtureTeam(t, f, "worker")
 	publishFixtureLaunchRole(t, f, "worker", "lead")
 	base, session := roster.Read(f.store.BaseRoot), roster.Read(f.rootDir)
 	if base.Err != nil || slices.Contains(base.Agents, "worker") || session.Err != nil || !slices.Contains(session.Agents, "worker") {

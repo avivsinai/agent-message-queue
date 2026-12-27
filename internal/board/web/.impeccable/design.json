@@ -260,14 +260,6 @@
       "css": ".ds-list{font-family:var(--font-ui);border:1px solid var(--divider);border-radius:.75rem;padding:1.25rem 1.5rem;background:var(--surface);color:var(--ink)}.ds-list h2{margin:0;font-size:1.125rem;font-weight:600;line-height:1.4445}.ds-list p{margin:.5rem 0 0;font-size:1rem;line-height:1.5}"
     },
     {
-      "name": "Coverage Disclosure",
-      "kind": "custom",
-      "refersTo": "coverage",
-      "description": "Compact warning with an explanation on demand.",
-      "html": "<details class=\"ds-coverage\"><summary>Incomplete coverage</summary><p>Read Sources for the missing scope.</p></details>",
-      "css": ".ds-coverage{font-family:var(--font-ui);background:var(--warning-bg);color:var(--warning);padding:.875rem 1rem;border-radius:.5rem;font-size:.875rem;line-height:1.5}.ds-coverage summary{cursor:pointer;font-weight:600;min-height:1.5rem;padding-block:.625rem;width:fit-content}.ds-coverage summary:hover{text-decoration:underline}.ds-coverage summary:focus-visible{outline:3px solid var(--accent);outline-offset:3px;}.ds-coverage p{margin:.75rem 0 0}"
-    },
-    {
       "name": "Command Field",
       "kind": "input",
       "refersTo": "command",
@@ -280,7 +272,7 @@
     "northStar": "The Work Navigator",
     "overview": "The Work Navigator uses a fog canvas, white records, a pine sidebar, and restrained teal actions. System UI and local serif stacks support reading; monospace identifies commands. Amber marks blocking work and seats that need a look. Inline disclosures reveal context, and local assets carry the system without external dependencies.",
     "keyCharacteristics": [
-      "Seven routes with New team, grouped Inbox, Teams, Work, Rules, Health, and Usage navigation; a sidebar at 861 px and a menu below it.",
+      "Five pages, Inbox, Teams, Rules, Usage, and Health, in one flat menu; a sidebar at 861 px and above, and a Menu button below it.",
       "Readable titles, body text, and metadata at distinct sizes.",
       "Flat surfaces, fine dividers, pine navigation, and restrained teal selection.",
       "Native inline disclosures and visible keyboard focus."

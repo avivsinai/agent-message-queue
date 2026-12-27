@@ -22,7 +22,7 @@ amq-board --html --out board.html  # static page
 
 Ask for one view with `--view inbox|home|team|decisions|flow|floor|coders|cost|status|requests|orders|history|sources|next`.
 Coders is read-only and keeps declared aliases and harness-reported model IDs distinct. In an authenticated browser, `Change model` on a non-lead coder row in Team → Agents updates the exact declared team seat, restarts an idle supported Pi seat, and resumes its saved conversation. Busy and unsupported seats refuse. A saved request is not proof that the provider model changed.
-The HTML destinations are New team, Inbox, Teams, Work, Rules, Health, and Usage. Inbox contains Waiting, Mail, Answered, and Between agents. Work contains Board, Done, and Retro. Team shows declared seat facts, the bounded direct conversation, and owner messages to the declared team lead. Teams is a main navigation entry; choose a particular session from its index. With live owner authority and one declared lead, an always-open message card below the conversation has its To: lead pill inside the card and no message-kind selector; the lead classifies messages. It uses the existing `send.handle` flow; static pages and seat-pinned boards do not show that form. Decisions is a read-only machine view through `amq-board --view decisions`.
+The HTML destinations are Inbox, Teams, Rules, Health, and Usage. Inbox contains Waiting, Answered, and Between agents. Work (flow) is a CLI view only. Team shows declared seat facts, the bounded direct conversation, and owner messages to the declared team lead. Teams is a main navigation entry; choose a particular session from its index. With live owner authority and one declared lead, an always-open message card below the conversation has its To: lead pill inside the card and no message-kind selector; the lead classifies messages. It uses the existing `send.handle` flow; static pages and seat-pinned boards do not show that form. Decisions is a read-only machine view through `amq-board --view decisions`.
 Add `--json` to read its fields. With `--task`, use an exact task ID or alias. Plain `amq-board` gives the first look at the Inbox, Floor, Flow and cost. Full `amq-board --json` is for tools that need every record, including request bodies.
 
 - On first use, run `amq-board sync --init`.
@@ -34,14 +34,9 @@ Add `--json` to read its fields. With `--task`, use an exact task ID or alias. P
 From a configured Git worktree, run `amq team new` for the owner-terminal
 schema-2 flow. It prints one preview and asks for Enter once. Save reusable
 lead, coder, and launcher choices with `amq team defaults`; scripted creation
-requires `--yes --trust` with the exact preview trust token. The browser's New
-team view uses schema-2 Preview and confirmed Start with per-seat provider and
-full-model choices. Its folder picker selects configured repositories by alias.
-An unconfigured folder only shows the terminal root-add command; browser paths
-never enter the creation payload. The authenticated folder endpoint lists
-folders only and never changes configuration.
+requires `--yes --trust` with the exact preview trust token.
 
-New team is an owner-only Preview and confirmed-Start team/session creation
+New team is an owner-only preview and confirmed team/session creation
 flow requiring user-owned `team.roots` and an unpinned owner terminal (marked
 agent sessions are refused before any mutation). After launch and a fresh
 child-roster check, it sends Mission as `user` once (never re-sent on replay)

@@ -86,7 +86,7 @@ func TestMachineHistoryFixtureFeedsAllFaces(t *testing.T) {
 		}
 	}
 	out := page.String()
-	section := out[strings.Index(out, `class="machine-history"`):strings.Index(out, `class="cost-summary`)]
+	section := out[strings.Index(out, `id="machine-history"`):strings.Index(out, `id="usage-models"`)]
 	for name, body := range map[string]string{"html": section, "text": text.String()} {
 		if strings.Contains(strings.ToLower(body), "not recorded") {
 			t.Errorf("%s contains a missing-value placeholder", name)
@@ -95,10 +95,14 @@ func TestMachineHistoryFixtureFeedsAllFaces(t *testing.T) {
 	if got := strings.Count(section, " input · "); got != 1 {
 		t.Fatalf("History status token-component line count = %d, want 1", got)
 	}
-	for _, want := range []string{"All usage on this machine", "129k tokens", "35k fresh tokens", "$0.86", "List-price equivalent · not billed", "History status", "48 files discovered, 2 read, 46 reused, 96k bytes read", "Teams and sessions", "Seat</th>", "Role</th>", "Program</th>", "Subagent cost</th>", "This project, not a team seat", "Other on this machine", "By model", "By project", "unknown-remote-model", "red-seat", "code reviewer", "blue-seat"} {
+	for _, want := range []string{"All usage on this machine", "129k tokens", "35k fresh tokens", "$0.86", "list-price equivalent, 21k tokens with no price", "History status", "Last read: 48 files found, 2 read, 46 reused.", "Teams and sessions", "Seat</th>", "Role</th>", "Program</th>", "Subagent cost</th>", "This project, not a team seat", "Other on this machine", "By model", "By project", "unknown-remote-model", "red-seat", "code reviewer", "blue-seat"} {
 		if !strings.Contains(section, want) {
 			t.Errorf("fixture HTML lacks %q", want)
 		}
+	}
+	// Owner rule: no byte counts and no ISO stamps on a page.
+	if strings.Contains(section, "bytes") || strings.Contains(section, "T14:30:00Z") {
+		t.Error("the Usage page shows a byte count or an ISO time")
 	}
 	if at, want := strings.Index(section, "$0.86"), strings.Index(section, "129k tokens"); at < 0 || want < 0 || at > want {
 		t.Errorf("the list-price total must lead the token detail: dollars=%d tokens=%d", at, want)
@@ -124,7 +128,7 @@ func TestMachineHistoryFixtureFeedsAllFaces(t *testing.T) {
 	}
 	teamOrder := strings.Index(section, "Teams and sessions")
 	otherOrder := strings.Index(section, "Other on this machine")
-	modelOrder := strings.Index(section, "By model")
+	modelOrder := strings.Index(section, ">By model</h2>")
 	if teamOrder < 0 || otherOrder <= teamOrder || modelOrder <= otherOrder {
 		t.Fatalf("reference section order is wrong: teams=%d other=%d models=%d", teamOrder, otherOrder, modelOrder)
 	}
@@ -150,7 +154,8 @@ func TestMachineHistoryStateFaces(t *testing.T) {
 	t.Run("reading", func(t *testing.T) {
 		m := WithMachineHistoryStatus(Model{labelKey: testLabelKey, UsageState: "ready"}, true, false)
 		page := buildMachineHistoryPage(m)
-		if page.ShowTotals || page.Total != "Reading history" {
+		// The big figure is a dash beside one plain sentence, never a state word.
+		if page.ShowTotals || page.Total != "—" || page.TotalText != "The machine total shows when the first history read finishes." {
 			t.Fatalf("reading page = %+v", page)
 		}
 	})
@@ -169,7 +174,7 @@ func TestMachineHistoryStateFaces(t *testing.T) {
 		view.Merge.Buckets = nil
 		m := WithMachineHistorySnapshot(Model{labelKey: testLabelKey, UsageState: "ready"}, &view)
 		page := buildMachineHistoryPage(m)
-		if page.Total != "No history" || page.ShowTotals {
+		if page.Total != "—" || page.TotalText != "No usage in this window." || page.ShowTotals {
 			t.Fatalf("empty complete history fabricated figures: %+v", page)
 		}
 	})

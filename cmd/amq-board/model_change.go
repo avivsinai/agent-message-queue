@@ -286,7 +286,7 @@ func definiteModelReplacementRefusal(q board.AnswerRequest, reason string) (stri
 	case "seat_waits_on_dialog":
 		return "This seat has an open prompt. Answer it, then retry.", true
 	case "stale_epoch", "generation_mismatch":
-		return "The seat changed after this request. Update the board, then retry.", true
+		return "The seat changed after this request. Reload the page, then retry.", true
 	case "untrusted_config_digest":
 		return "This change needs trust confirmation in a terminal. From the project directory, run `" + modelReplacementRetryCommand(q) + "`", true
 	case "stop_preconditions_unproven":

@@ -7,11 +7,6 @@ function amqSignoffCancelAll() {
 }
 
 function amqSignoffPreserveRows(current, next) {
-  if (current.amqSignoffCancel) {
-    if (current.id && current.id === next.id) { return true; }
-    // freshPage rejects changed view IDs, so this branch is defensive: a removed view cancels its hold.
-    current.amqSignoffCancel();
-  }
   var replacements = new Map();
   next.querySelectorAll(".owner-item").forEach(function (row) { replacements.set(row.id, row); });
   current.querySelectorAll(".owner-item").forEach(function (row) {
@@ -20,7 +15,6 @@ function amqSignoffPreserveRows(current, next) {
     if (replacement) { replacement.replaceWith(row); }
     else { row.amqSignoffCancel(); }
   });
-  return false;
 }
 
 function amqSignoffBytes(value) {
@@ -44,7 +38,6 @@ function amqSignoffFlow(deps) {
     return deps.fetch(path, options);
   }
   return async function (row, payload, report) {
-    var teamCreate = payload.action === "team.create";
     var token = row.closest("[data-write-token]").dataset.writeToken;
     var state = {cancelled: false, nonce: "", finish: null, cancelPromise: null, final: false};
     function sendCancel() {
@@ -80,7 +73,7 @@ function amqSignoffFlow(deps) {
       if (challenge) { state.nonce = challenge.nonce || ""; }
       if (state.cancelled) {
         try { await sendCancel(); } catch (_) {}
-        report(teamCreate ? "Undone. The team was not started." : "Undone. No answer was sent.", false);
+        report("Undone. No answer was sent.", false);
         return null;
       }
       if (!challengeResponse.ok || !challenge) {
@@ -102,7 +95,7 @@ function amqSignoffFlow(deps) {
       }
       if (state.cancelled) {
         try { await sendCancel(); } catch (_) {}
-        report(teamCreate ? "Undone. The team was not started." : "Undone. No answer was sent.", false);
+        report("Undone. No answer was sent.", false);
         return null;
       }
       if (!credential) {
@@ -121,7 +114,6 @@ function amqSignoffFlow(deps) {
         authenticator_data: amqSignoffBase64(credential.response.authenticatorData),
         signature: amqSignoffBase64(credential.response.signature)
       };
-      if (teamCreate) { answer.action_id = payload.action_id; answer.payload = payload.payload; }
       var verification;
       try {
         verification = await post("signoff/verify", answer, token);
@@ -133,7 +125,7 @@ function amqSignoffFlow(deps) {
       if (state.cancelled) {
         // Verify may have completed after the first cancel. Cancel its record too.
         try { await post("signoff/cancel", {nonce: answer.nonce}, token, true); } catch (_) {}
-        report(teamCreate ? "Undone. The team was not started." : "Undone. No answer was sent.", false);
+        report("Undone. No answer was sent.", false);
         return null;
       }
       if (!verification.ok) {
@@ -146,7 +138,7 @@ function amqSignoffFlow(deps) {
       undo.className = "btn small signoff-undo";
       undo.textContent = "Undo";
       controls.appendChild(undo);
-      report(teamCreate ? "Passkey confirmed. Undo for 15 seconds; the team has not started." : "Passkey confirmed. Undo for 15 seconds; no answer has been sent.", false);
+      report("Passkey confirmed. Undo for 15 seconds; no answer has been sent.", false);
       var cancelled = await new Promise(function (resolve) {
         var finished = false;
         function finish(value) {
@@ -164,19 +156,18 @@ function amqSignoffFlow(deps) {
       if (cancelled || state.cancelled) {
         try {
           await sendCancel();
-          report(teamCreate ? "Undone. The team was not started." : "Undone. No answer was sent.", false);
+          report("Undone. No answer was sent.", false);
         } catch (_) {
-          report(teamCreate ? "The team was not started, but the board did not confirm Undo." : "No answer was sent, but the board did not confirm Undo.", true);
+          report("No answer was sent, but the board did not confirm Undo.", true);
         }
         return null;
       }
-      report(teamCreate ? "Starting the confirmed team…" : "Sending the signed one-way answer…", false);
+      report("Sending the signed one-way answer…", false);
       state.final = true;
       amqSignoffActiveRows.delete(row);
       delete row.amqSignoffCancel;
       try {
         var finalAnswer = {action: answer.action, item: answer.item, option: answer.option, text: answer.text, expect: answer.expect, nonce: answer.nonce};
-        if (teamCreate) { finalAnswer.action_id = answer.action_id; finalAnswer.payload = answer.payload; }
         var response = await post("signoff/answer", finalAnswer, token);
         var reply = await response.json().catch(function () { return null; });
         return {response: response, reply: reply};

@@ -1,6 +1,7 @@
 package board
 
 import (
+	"cmp"
 	"slices"
 	"sort"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/picture"
 )
 
@@ -108,10 +110,16 @@ type TeamConversation struct {
 	Questions         []TeamOwnerQuestion `json:"questions"`
 	QuestionsCut      bool                `json:"questions_cut"`
 	waiting           []TeamOwnerQuestion
-	members           map[[2]string]teamMemberRef
-	events            []TeamTimelineEntry
-	missionMessages   []TeamChatMessage
-	missionOwnerCut   bool
+	// reviews are the review requests that wait for the owner. Only the page
+	// counts them; the JSON and text keep waiting to questions.
+	reviews         []TeamOwnerQuestion
+	members         map[[2]string]teamMemberRef
+	events          []TeamTimelineEntry
+	missionMessages []TeamChatMessage
+	missionOwnerCut bool
+	// pageMission is the mission the page shows for a team without one
+	// lead. Mission, in the JSON and text, needs one recorded lead.
+	pageMission *TeamQuote
 }
 
 type teamMessageCandidate struct {
@@ -234,14 +242,18 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 	for _, ask := range asks {
 		member := memberFor(ask.From.Session, ask.From.Handle)
 		timelineMember := member.Role == "lead" || member.Role == "consultant" || teamCoder(member.Role)
-		if !ask.Human || ask.Kind != "question" || ask.From.Project != "" || member.Session != ask.From.Session ||
-			(!timelineMember && member.Role != "coordinator") {
+		if member.Session != ask.From.Session || (!timelineMember && member.Role != "coordinator") {
 			continue
 		}
-		envelope := s.messageEnvelope(ask.Key)
-		question := readTeamOwnerQuestion(envelope, ask)
-		if reply, ok := latestOwnerReply(ownerReplies[envelope.ID]); ok && slices.Contains(reply.Labels, "discuss") {
-			question.State, question.StateLabel, question.Waiting = "discuss", "Marked to discuss", true
+		question, review, ok := teamOwnerAsk(s, ownerReplies, ask)
+		if !ok {
+			continue
+		}
+		if review {
+			if question.Waiting {
+				out.reviews = append(out.reviews, question)
+			}
+			continue
 		}
 		if question.Waiting {
 			out.waiting = append(out.waiting, question)
@@ -341,6 +353,9 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 			}
 		}
 	}
+	if lead == "" {
+		out.pageMission = s.missionWithoutLead(session, coordinator, out.members, memberFor)
+	}
 	if lead != "" && coordinator != "" {
 		for i := len(out.Messages) - 1; i >= 0; i-- {
 			message := out.Messages[i]
@@ -351,6 +366,40 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 		}
 	}
 	return out
+}
+
+// missionWithoutLead is the first direct message the coordinator or the
+// owner sent to one of the leads of a team with more than one lead. A message
+// to a coder or a consultant is not a mission, so a team with no lead has
+// none.
+func (s Snapshot) missionWithoutLead(session, coordinator string, members map[[2]string]teamMemberRef, memberFor func(session, handle string) teamMemberRef) *TeamQuote {
+	var first *teamMessageCandidate
+	for key, message := range s.Messages {
+		if !teamMessageInSession(message, session) || len(message.To) != 1 || message.From != reservedHuman && (coordinator == "" || message.From != coordinator) {
+			continue
+		}
+		seat, ok := members[[2]string{session, message.To[0]}]
+		if !ok || seat.Role != "lead" || message.Thread != teamDirectThread(message.From, seat.Handle) {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, message.Created)
+		message.Key = key
+		candidate := teamMessageCandidate{message: message, at: at, validAt: err == nil}
+		if first == nil || teamMessageBefore(candidate, *first) {
+			first = &candidate
+		}
+	}
+	if first == nil {
+		return nil
+	}
+	message, ok := s.verifiedMessageStatus(first.message.Key)
+	if !ok {
+		message = first.message
+		message.Body = ""
+	}
+	chat := teamChatMessage(message, memberFor(message.Session, message.From))
+	chat.BodyReadError = !ok
+	return &TeamQuote{Message: chat, Text: teamQuoteText(chat)}
 }
 
 func sortTeamChatMessages(messages []TeamChatMessage) {
@@ -365,6 +414,45 @@ func sortTeamChatMessages(messages []TeamChatMessage) {
 		}
 		return messages[i].ID < messages[j].ID
 	})
+}
+
+// teamOwnerAsk reads an ask as a question or a review request to the owner.
+// ok is false for any other ask, and for an ask from another project.
+func teamOwnerAsk(s Snapshot, ownerReplies map[string][]Message, ask Ask) (question TeamOwnerQuestion, review, ok bool) {
+	review = ask.Kind == format.KindReviewRequest
+	if !ask.Human || ask.Kind != "question" && !review || ask.From.Project != "" {
+		return TeamOwnerQuestion{}, false, false
+	}
+	envelope := s.messageEnvelope(ask.Key)
+	question = readTeamOwnerQuestion(envelope, ask)
+	if reply, found := latestOwnerReply(ownerReplies[envelope.ID]); !review && found && slices.Contains(reply.Labels, "discuss") {
+		question.State, question.StateLabel, question.Waiting = "discuss", "Marked to discuss", true
+	}
+	return question, review, true
+}
+
+// teamOwnerAsks are the questions and the review requests that wait for the
+// owner, from every seat. The Teams List gives them to a seat that no chart
+// team shows.
+func teamOwnerAsks(s Snapshot, asks []Ask) (waiting, reviews []TeamOwnerQuestion) {
+	if s.evidence != nil {
+		// As in readTeamConversation: a failed optional read stays out of
+		// the other views.
+		evidence := *s.evidence
+		s.evidence = &evidence
+	}
+	ownerReplies := ownerReplyIndex(s.Messages)
+	for _, ask := range asks {
+		question, review, ok := teamOwnerAsk(s, ownerReplies, ask)
+		switch {
+		case !ok || !question.Waiting:
+		case review:
+			reviews = append(reviews, question)
+		default:
+			waiting = append(waiting, question)
+		}
+	}
+	return waiting, reviews
 }
 
 func readTeamOwnerQuestion(message Message, ask Ask) TeamOwnerQuestion {
@@ -390,13 +478,21 @@ func readTeamOwnerQuestion(message Message, ask Ask) TeamOwnerQuestion {
 }
 
 func (conversation TeamConversation) waitingFor(session, handle string) []TeamOwnerQuestion {
-	var waiting []TeamOwnerQuestion
-	for _, question := range conversation.waiting {
-		if question.FromSession == session && question.By == handle {
-			waiting = append(waiting, question)
+	return seatAsks(conversation.waiting, session, handle)
+}
+
+func (conversation TeamConversation) reviewsFor(session, handle string) []TeamOwnerQuestion {
+	return seatAsks(conversation.reviews, session, handle)
+}
+
+func seatAsks(asks []TeamOwnerQuestion, session, handle string) []TeamOwnerQuestion {
+	var out []TeamOwnerQuestion
+	for _, ask := range asks {
+		if ask.FromSession == session && ask.By == handle {
+			out = append(out, ask)
 		}
 	}
-	return waiting
+	return out
 }
 
 func teamMessageInSession(message Message, session string) bool {
@@ -514,9 +610,13 @@ func (message TeamChatMessage) Long() bool {
 
 // MissionLabel distinguishes the first instruction from the first in a
 // truncated read window.
-func (c TeamConversation) MissionLabel() string {
-	sender := "the lead"
-	if c.Mission != nil && c.Mission.Message.From == reservedHuman {
+func (c TeamConversation) MissionLabel() string { return c.missionLabel("the lead") }
+
+// PageMissionLabel is MissionLabel in the page's words.
+func (c TeamConversation) PageMissionLabel() string { return c.missionLabel("the coordinator") }
+
+func (c TeamConversation) missionLabel(sender string) string {
+	if mission := cmp.Or(c.Mission, c.pageMission); mission != nil && mission.Message.From == reservedHuman {
 		sender = "you"
 	}
 	if c.MissionCut {

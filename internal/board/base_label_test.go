@@ -50,9 +50,11 @@ func TestBaseRootLabelsInMachineTextAndInbox(t *testing.T) {
 	if err := WriteHTML(&page, m, "amq-board --html"); err != nil {
 		t.Fatal(err)
 	}
-	html := page.String()
-	// Inbox mail row + OldMail row.
-	if !strings.Contains(html, `"mail/inbox-`) && !strings.Contains(html, `>base root</`) {
-		t.Errorf("page inbox: mail for the owners must name the base-root session; got no 'base root' label")
+	// The owner removed the Inbox Mail tab: the base-root mail counts stay in
+	// the text face above and get no Inbox row. Teams names a seat's own
+	// unread mail; that is not the owner's mail.
+	inbox := viewHTML(t, withoutEmbeddedAssets(page.String()), `<section class="view view-inbox"`)
+	if strings.Contains(inbox, "unread message") || strings.Contains(inbox, "older unread") || strings.Contains(inbox, `data-inbox-panel="mail"`) {
+		t.Errorf("page inbox still has a mail row")
 	}
 }

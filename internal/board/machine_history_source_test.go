@@ -33,13 +33,14 @@ func TestUsagePageKeepsLocalHistoryAndProjectFactsDistinct(t *testing.T) {
 	}}}
 	model = WithMachineHistorySnapshot(model, &view)
 	html := renderCompleteUsagePage(t, model)
-	if got := strings.Count(html, projectFactsSourceNote(true)); got != 1 {
+	if got := strings.Count(html, pageProjectFactsNote(true)); got != 1 {
 		t.Fatalf("source note count = %d, want one", got)
 	}
-	if note := `<p class="cost-note project-facts-source">` + projectFactsSourceNote(true) + `</p>`; !strings.Contains(html, note) {
+	if note := `<p class="note usage-project-source">` + pageProjectFactsNote(true) + `</p>`; !strings.Contains(html, note) {
 		t.Fatal("source note did not render as one text field")
 	}
-	for _, wanted := range []string{`class="cost-headline project-cost-line"`, `class="cost-summary plan-limits-card"`, ">Plan limits</h2>"} {
+	// One total card holds the machine total, this project's figures and the account limits.
+	for _, wanted := range []string{`class="usage-headline"`, `class="card usage-total"`, `class="usage-project"`} {
 		if !strings.Contains(html, wanted) {
 			t.Errorf("combined page lacks %s", wanted)
 		}
@@ -47,19 +48,19 @@ func TestUsagePageKeepsLocalHistoryAndProjectFactsDistinct(t *testing.T) {
 	if page := costViewPage(&pageData{}, model).(pageCost); !page.Machine.ShowTotals {
 		t.Fatal("combined page retained a second project-facts model table")
 	}
-	if strings.Contains(html, `data-label="Harness"`) {
+	if strings.Contains(html, `data-usage-model`) {
 		t.Fatal("combined page still renders lower account-model rows")
 	}
-	if strings.Contains(html, `class="cost-limits"`) {
+	if strings.Count(html, `class="card usage-total"`) != 1 || strings.Contains(html, "Plan limits</h2>") {
 		t.Fatal("combined page repeats plan limits in a second card")
 	}
-	cardAt := strings.Index(html, `class="machine-card"`)
+	cardAt := strings.Index(html, `class="card usage-total"`)
 	if cardAt < 0 {
 		t.Fatal("combined page has no framed machine card")
 	}
-	for _, outside := range []string{`id="history-status"`, `id="history-projects"`, "Last publication attempt:"} {
+	for _, outside := range []string{`id="history-status"`, `id="history-projects"`, "Last update attempt:"} {
 		at := strings.Index(html, outside)
-		cardEnds := strings.Index(html[cardAt:], `<p class="machine-note"`) + cardAt
+		cardEnds := strings.Index(html[cardAt:], `class="usage-groups"`) + cardAt
 		if cardEnds < cardAt || at < cardEnds {
 			t.Errorf("%s must be below the framed machine card: card=%d end=%d detail=%d", outside, cardAt, cardEnds, at)
 		}
@@ -71,11 +72,11 @@ func TestUsagePageKeepsLocalHistoryAndProjectFactsDistinct(t *testing.T) {
 	}
 
 	legacy := renderCompleteUsagePage(t, Model{GeneratedAt: model.GeneratedAt, Usage: model.Usage})
-	if strings.Contains(legacy, projectFactsSourceNote(false)) || strings.Contains(legacy, `class="cost-headline project-cost-line"`) || !strings.Contains(legacy, `class="cost-headline"`) {
+	if strings.Contains(legacy, pageProjectFactsNote(false)) || strings.Contains(legacy, `class="usage-project-source"`) || !strings.Contains(legacy, `class="usage-headline"`) {
 		t.Fatal("source distinction changed the existing project-only Cost page")
 	}
-	if !strings.Contains(legacy, `class="cost-limits"`) {
-		t.Fatal("project-only Cost lost its account limits table")
+	if !strings.Contains(legacy, `<div class="usage-limit`) {
+		t.Fatal("project-only Cost lost its account limits")
 	}
 }
 
@@ -95,16 +96,16 @@ func TestUsagePageUsesAccountModelsWithoutLocalHistoryTotals(t *testing.T) {
 	if page.Machine.ShowTotals || len(page.Models) != 1 {
 		t.Fatalf("no local-history totals did not retain account-facts models: %+v", page.Models)
 	}
-	if !strings.Contains(html, projectFactsSourceNote(false)) {
+	if !strings.Contains(html, pageProjectFactsNote(false)) {
 		t.Fatal("account-facts fallback lacks its source note")
 	}
-	if got := strings.Count(html, `data-label="Model"`); got != 1 {
+	if got := strings.Count(html, `data-usage-model`); got != 1 {
 		t.Fatalf("account-facts model rows = %d, want one", got)
 	}
-	if !strings.Contains(html, `data-label="Harness"`) {
+	if !strings.Contains(html, `data-usage-model`) {
 		t.Fatal("account-facts fallback hides the model harness")
 	}
-	if strings.Contains(html, `class="cost-limits"`) {
+	if strings.Count(html, `class="card usage-total"`) != 1 || strings.Contains(html, "Plan limits</h2>") {
 		t.Fatal("no-local-history fallback repeats its limits card")
 	}
 	original, err := json.Marshal(model.Usage)

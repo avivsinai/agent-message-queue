@@ -58,15 +58,16 @@ func TestClaudeStatuslineFaceShowsRemaining(t *testing.T) {
 	text.Reset()
 	writeUsage(&text, Model{GeneratedAt: now, Usage: view})
 	page = buildCostPage(view, now)
-	phrase := "No pre-limit quota reading (terminal status line not wired)"
-	if !strings.Contains(text.String(), phrase) || len(page.Limits) != 1 || !strings.Contains(page.Limits[0].Lines[0].Text, phrase) {
+	// The text face keeps its words; the page says it in plain words.
+	phrase, pagePhrase := "No pre-limit quota reading (terminal status line not wired)", "Claude does not send its plan use to the board yet."
+	if !strings.Contains(text.String(), phrase) || len(page.Limits) != 1 || page.Limits[0].Lines[0].Text != pagePhrase {
 		t.Fatalf("missing no-reading phrase; text %q html %+v", text.String(), page.Limits)
 	}
 	view.Accounts[0].Limits = []usage.Limit{{Kind: "unknown", Reason: "limit unknown (status line relay off)"}}
 	text.Reset()
 	writeUsage(&text, Model{GeneratedAt: now, Usage: view})
 	page = buildCostPage(view, now)
-	if !strings.Contains(text.String(), phrase) || len(page.Limits) != 1 || !strings.Contains(page.Limits[0].Lines[0].Text, phrase) {
+	if !strings.Contains(text.String(), phrase) || len(page.Limits) != 1 || page.Limits[0].Lines[0].Text != pagePhrase {
 		t.Fatalf("unknown relay status lacks no-reading phrase; text %q html %+v", text.String(), page.Limits)
 	}
 }
@@ -154,12 +155,16 @@ func TestAccountKindFacesAndRunout(t *testing.T) {
 	page := buildCostPage(view, now)
 	var html string
 	for _, l := range page.Limits {
-		html += l.Account + " " + l.Key + " "
+		html += l.Account + " · " + l.State + " "
 		for _, line := range l.Lines {
 			html += line.Text + " "
 		}
 	}
-	for _, want := range []string{"anthropic:current", "active in .claude", "unattributed", "Inactive", "Estimated list-price equivalent · not billed"} {
+	// The page names accounts without their keys: the key is a config detail.
+	if strings.Contains(html, "anthropic:current") {
+		t.Errorf("html shows an account key: %s", html)
+	}
+	for _, want := range []string{"Team · in use", "Anthropic · not in use", "Anthropic · unattributed", "Estimated list-price equivalent · not billed"} {
 		want = strings.ToLower(want)
 		if !strings.Contains(strings.ToLower(html), want) {
 			t.Errorf("html lacks %q: %s", want, html)

@@ -38,13 +38,30 @@ Configuration reloads on refresh; a refused edit keeps the last good value.
 The project identity is fixed at start. Ctrl-C or SIGTERM stops the view.
 `
 
-func liveOwnerWriteRefusal(store board.Store, env board.Env) func() (string, bool) {
-	return func() (string, bool) {
-		if notice := ownerAnswerNotice(env); notice != "" {
-			return notice, true
+// wireOwnerActions gives the page server every owner write it accepts:
+// answers, permission learning, gates and dialogs. The board has no retro
+// run action: the scheduler runs the retro.
+func wireOwnerActions(ctx context.Context, live *board.Live, store board.Store, pinned board.Env) {
+	live.Submit = ownerAnswer(ctx, store, pinned)
+	live.PermlearnDigest = func(ctx context.Context, q board.AnswerRequest, credentialID string) (string, error) {
+		state, err := store.ReadContext(ctx)
+		if err != nil {
+			return "", errors.New("published board state is unavailable")
 		}
-		return boardOwnerWriteRefusalWithEnv(store, env)
+		return boardPermlearnWriteDigest(state, q, credentialID)
 	}
+	live.Gate = ownerGate(ctx, store, pinned, gateApprovals)
+	live.GateApprovals = gateApprovals
+	live.DialogSignoff = func(model board.Model, q board.AnswerRequest, credentialID string) (board.DialogSignoffBinding, error) {
+		return bindDialogSignoff(model, q, credentialID, openGateApproval)
+	}
+	live.Dialog = ownerDialog(ctx, store, pinned, openGateApproval, func(ctx context.Context, model *board.Model, now time.Time) error {
+		if err := gateApprovals(ctx, model, now); err != nil {
+			return err
+		}
+		return dialogCards(ctx, model, now)
+	})
+	live.Dialogs = dialogCards
 }
 
 func runServe(args []string) int {
@@ -120,8 +137,7 @@ func runServe(args []string) int {
 	host := ""
 	build := serveBuilder(cache, time.Now, logf, stop)
 	live := &board.Live{
-		StoreDir: store.Dir,
-		Load:     func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: logf, Ctx: ctx,
+		Load: func() (board.FileConfig, []string) { return loadConfig(dir) }, Now: time.Now, Logf: logf, Ctx: ctx,
 		Build: func(ctx context.Context, cfg board.FileConfig) board.Model {
 			model := build(ctx, cfg)
 			status := passkeyStatus
@@ -143,40 +159,7 @@ func runServe(args []string) int {
 		_, _ = fmt.Fprintln(log, "amq-board: could not initialize action authority")
 		return exitGeneral
 	}
-	browserTeams := &teamNewBrowserAuthority{}
-	live.Submit = ownerAnswerWithTeamAuthority(ctx, store, pinned, browserTeams)
-	live.TeamCreateDigest = func(ctx context.Context, q board.AnswerRequest, credentialID string) (string, error) {
-		return browserTeams.signoffDigest(ctx, store, pinned, q, credentialID)
-	}
-	live.OwnerWriteRefusal = liveOwnerWriteRefusal(store, pinned)
-	live.RetroRun = func(ctx context.Context) (bool, error) {
-		scheduler := newProductionRetroScheduler(store, dir, execRunner{amqExe: amq})
-		cache.copyRetroConfig(scheduler)
-		_, attempted, err := scheduler.RunNow(ctx, time.Now(), time.Local)
-		cache.mu.Lock()
-		cache.bucket = -1
-		cache.mu.Unlock()
-		return attempted, err
-	}
-	live.PermlearnDigest = func(ctx context.Context, q board.AnswerRequest, credentialID string) (string, error) {
-		state, err := store.ReadContext(ctx)
-		if err != nil {
-			return "", errors.New("published board state is unavailable")
-		}
-		return boardPermlearnWriteDigest(state, q, credentialID)
-	}
-	live.Gate = ownerGate(ctx, store, pinned, gateApprovals)
-	live.GateApprovals = gateApprovals
-	live.DialogSignoff = func(model board.Model, q board.AnswerRequest, credentialID string) (board.DialogSignoffBinding, error) {
-		return bindDialogSignoff(model, q, credentialID, openGateApproval)
-	}
-	live.Dialog = ownerDialog(ctx, store, pinned, openGateApproval, func(ctx context.Context, model *board.Model, now time.Time) error {
-		if err := gateApprovals(ctx, model, now); err != nil {
-			return err
-		}
-		return dialogCards(ctx, model, now)
-	})
-	live.Dialogs = dialogCards
+	wireOwnerActions(ctx, live, store, pinned)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

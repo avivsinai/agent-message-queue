@@ -80,13 +80,8 @@ func TestPiRecordedCostAlsoGetsTablePrice(t *testing.T) {
 	if err := json.Unmarshal(unpricedJSON, &unpricedWire); err != nil {
 		t.Fatal(err)
 	}
-	unpricedChip := usageLine(unpricedModel.Roster[0].Agents[0], now)
-	if unpricedWire.Unpriced != 0 || unpricedWire.ListPriceUnpriced != 1_000_000 || !strings.Contains(unpricedChip, "$1.00 catalog estimate") || strings.Contains(unpricedChip, "unpriced") {
-		t.Errorf("native meaning changed for recorded event without table price: %s; roster %q", unpricedJSON, unpricedChip)
-	}
-	chip := usageLine(m.Roster[0].Agents[0], now)
-	if strings.Count(chip, "$") != 1 || !strings.Contains(chip, "$1.00 catalog estimate") || strings.Contains(chip, "$100.00") {
-		t.Errorf("roster chip must keep one native cost figure: %q", chip)
+	if unpricedWire.Unpriced != 0 || unpricedWire.ListPriceUnpriced != 1_000_000 {
+		t.Errorf("native meaning changed for recorded event without table price: %s", unpricedJSON)
 	}
 	w := m.Usage.Fleet[1]
 	meteredKindRow := fleetWindowFigures([]Usage{w}, false)

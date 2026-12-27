@@ -1,6 +1,7 @@
 package board
 
 import (
+	"cmp"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -321,6 +322,49 @@ func publicMessageRequest(request *Request, labelKey []byte) {
 	for i := range request.Recipients {
 		request.Recipients[i].DirectReplies = publicMessageKeys(request.Recipients[i].DirectReplies, labelKey)
 	}
+}
+
+func publicOwnerQuestionText(model *Model, text string) string {
+	text = picture.RedactBody(text)
+	for _, root := range []string{model.Dir, model.BaseRoot} {
+		if filepath.IsAbs(root) {
+			label := projectLabel(model.Project, root)
+			text = strings.ReplaceAll(text, root, label)
+			// Owner item bodies arrive through teamMaskText, which can hide
+			// a long folder name inside the root, so the masked root goes too.
+			text = strings.ReplaceAll(text, teamMaskText(root), label)
+		}
+	}
+	return text
+}
+
+// pageOwnerMessages gives the message cards the same folder labels as the
+// item cards.
+func pageOwnerMessages(model *Model, messages []OwnerMessage) []OwnerMessage {
+	messages = slices.Clone(messages)
+	for i := range messages {
+		messages[i].Subject = publicOwnerQuestionText(model, messages[i].Subject)
+		messages[i].Body = publicOwnerQuestionText(model, messages[i].Body)
+	}
+	return messages
+}
+
+// pageOwnerItems gives the Inbox page its own words for owner items: local
+// project folders by their labels and senders without base-root words. The
+// text and JSON faces keep the released text.
+func pageOwnerItems(model *Model, items []OwnerItem) []OwnerItem {
+	items = slices.Clone(items)
+	for i := range items {
+		item := &items[i]
+		item.From = cmp.Or(item.pageFrom, item.From)
+		item.Summary = publicOwnerQuestionText(model, item.Summary)
+		item.Body = publicOwnerQuestionText(model, item.Body)
+		item.Thread = slices.Clone(item.Thread)
+		for j := range item.Thread {
+			item.Thread[j].Body = publicOwnerQuestionText(model, item.Thread[j].Body)
+		}
+	}
+	return items
 }
 
 // publicMessageReferences runs after private message and task joins. Private

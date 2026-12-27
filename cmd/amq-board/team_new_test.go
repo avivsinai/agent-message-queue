@@ -43,6 +43,27 @@ func TestTeamNewRepositorySelectsCanonicalGitTopLevel(t *testing.T) {
 	}
 }
 
+func TestTeamNewRepositoryHintSaysWhichPlaceholdersToReplace(t *testing.T) {
+	// The roots add hint says to replace the example path and name, so a user who runs it as shown does not get "name already exists".
+	_, err := teamNewRepository(t.TempDir(), "", nil)
+	if err == nil || !strings.Contains(err.Error(), "add /absolute/path/to/repo --name my-repo") ||
+		!strings.Contains(err.Error(), "(replace /absolute/path/to/repo with your code folder and my-repo with a short name)") {
+		t.Fatalf("folder outside Git: %v", err)
+	}
+	project, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command("git", "init", project).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, output)
+	}
+	_, err = teamNewRepository(project, "", nil)
+	if err == nil || !strings.Contains(err.Error(), "add "+project+" --name my-repo") ||
+		!strings.Contains(err.Error(), "(replace my-repo with a short name)") || strings.Contains(err.Error(), "/absolute/path/to/repo") {
+		t.Fatalf("unconfigured worktree: %v", err)
+	}
+}
+
 // Review finding: the browser could show a merged provider that preview rejected.
 func TestTeamNewRepositoryMergesSameFolderProviders(t *testing.T) {
 	project := t.TempDir()

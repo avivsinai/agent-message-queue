@@ -83,8 +83,9 @@ func TestSnapshotAgingReachesTextJSONPaneAndHTML(t *testing.T) {
 	if err := WriteHTML(&page, m, "regenerate"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(page.String(), wanted) {
-		t.Fatalf("no old publication banner")
+	// The page says the same in plain words and offers the command only as a copy button.
+	if !strings.Contains(page.String(), `<span data-stale-text>This board is out of date: it was last updated 40 h ago. Every number below is from then.`) || strings.Contains(page.String(), "Run amq-board sync") {
+		t.Fatalf("no plain old publication banner")
 	}
 	// The stopped-watch page also needs seconds, not Go's nanosecond duration,
 	// for its existing timer to cross the configured bound in real time.
@@ -103,7 +104,7 @@ func TestUnknownPublicationHTMLKeepsUnknownMastAndAlert(t *testing.T) {
 	if err := WriteHTML(&html, model, ""); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(html.String(), "STALE: published at an unknown time. Every number below is from then. Run amq-board sync.") {
+	if !strings.Contains(html.String(), "This board is out of date: its last update time is not known.") {
 		t.Fatalf("unknown publication alert is missing")
 	}
 	if !strings.Contains(html.String(), `<time id="live-time" class="sr-only">unknown time</time>`) {

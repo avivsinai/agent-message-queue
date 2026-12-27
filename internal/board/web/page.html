@@ -1,5 +1,5 @@
 {{define "page-start"}}<!doctype html>
-<html lang="en"{{if .Live}} data-live{{end}}{{if .Stale}} class="is-stale-snapshot"{{end}}>
+<html lang="en"{{if .Live}} data-live{{end}}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -11,278 +11,35 @@
 <style>{{.CSS}}</style>
 </head>
 <body data-default-view="{{.DefaultView}}" data-answer-hold-ms="{{.AnswerHoldMS}}">
-<p class="snapshot-stale is-stale" role="alert"{{if not .Stale}} hidden{{end}}>{{.StaleText}}</p>
 <script type="application/json" id="freshness-window">{{.FreshnessWindow}}</script>
 <a class="skip" href="#content">Skip to content</a>
-<div class="app" id="app">
-  <aside class="sidebar" id="sidebar" aria-label="Main menu">
-    <a class="brand" href="#{{.BrandView}}" aria-label="AMQ board, Inbox">
-      <svg class="brand-mark" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="7"/><path d="M7 9.5h14M7 14h10M7 18.5h6"/></svg>
-      <span class="brand-name"><strong>AMQ board</strong><span>{{.Project}}</span></span>
-    </a>
-    {{range .PrimaryNav}}{{if eq .ID "new-team"}}<a class="btn-new" href="#new-team" data-view-link="new-team">{{template "nav-icon" "new-team"}}New team</a>{{end}}{{end}}
-    <nav class="navigation" aria-label="Board">
-      <div class="nav-group" role="group" aria-labelledby="nav-needs-you">
-        <p class="nav-label" id="nav-needs-you">Needs you</p>
-        <ul class="nav-list">{{range .PrimaryNav}}{{if eq .ID "inbox"}}<li>{{template "nav-link" .}}</li>{{end}}{{end}}</ul>
-      </div>
-      <div class="nav-group" role="group" aria-labelledby="nav-your-teams">
-        <p class="nav-label" id="nav-your-teams">Your teams</p>
-        <ul class="nav-list">{{range .PrimaryNav}}{{if or (eq .ID "teams") (eq .ID "work") (eq .ID "rules")}}<li>{{template "nav-link" .}}</li>{{end}}{{end}}</ul>
-      </div>
-      <div class="nav-group nav-bottom" role="group" aria-labelledby="nav-this-mac">
-        <p class="nav-label" id="nav-this-mac">This Mac</p>
-        <ul class="nav-list">{{range .PrimaryNav}}{{if or (eq .ID "health") (eq .ID "usage")}}<li>{{template "nav-link" .}}</li>{{end}}{{end}}</ul>
-      </div>
-    </nav>
-  </aside>
-  <button type="button" class="scrim" data-menu-close aria-label="Close menu"></button>
-  <div class="main-col">
-    <header class="topbar">
-      <button type="button" class="btn small menu-btn" id="menu-btn" aria-expanded="false" aria-controls="sidebar" data-menu-toggle{{if .Inbox.Count}} aria-label="Menu, {{.Inbox.Count}} waiting in Inbox"{{end}}>
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12"/></svg><span>Menu</span><span class="mcount" id="menu-count" aria-hidden="true">{{if .Inbox.Count}}{{.Inbox.Count}}{{end}}</span>
-      </button>
-      <a class="top-brand" href="#{{.BrandView}}" aria-label="AMQ board"><svg viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="7"/><path d="M7 9.5h14M7 14h10M7 18.5h6"/></svg><span>AMQ board</span></a>
-      <span class="spacer"></span>
-      <time id="live-time" class="sr-only"{{if .Generated}} datetime="{{.Generated}}"{{if .Confirmed}} data-confirmed="{{.Confirmed}}"{{end}}{{end}}>{{.Clock}}</time>
+<div class="shell" id="app">
+  <aside class="sidebar"><nav id="sidebar" class="sidebar-nav" aria-label="Main">
+    <div class="brand"><span class="project-name">AMQ board</span><span class="kit-name">{{.Project}}</span><button type="button" class="btn menu-toggle" aria-expanded="false" aria-controls="menu-items"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg>Menu<span class="menu-count">{{range .PrimaryNav}}{{if and (eq .ID "inbox") .Count}}<span class="nav-count" aria-hidden="true">{{.Count}}</span><span class="sr-only">, {{.Count}} waiting in Inbox</span>{{end}}{{end}}</span></button></div>
+    <div class="menu-items" id="menu-items"><div class="nav-items">{{range .PrimaryNav}}{{template "nav-link" .}}{{end}}</div>
+    {{if .HasView "teams"}}<div class="team-heading">Teams</div>
+    <div class="team-items">{{range .Teams}}<a class="nav-item team-item" href="#{{.ID}}" data-view-link="teams"><span class="nav-main"><span>{{.Name}}</span></span></a>{{else}}<div class="team-empty">No teams yet</div>{{end}}</div>{{end}}</div>
+    <time id="live-time" class="sr-only"{{if .Generated}} datetime="{{.Generated}}"{{if .Confirmed}} data-confirmed="{{.Confirmed}}"{{end}}{{end}}>{{.Clock}}</time>
+    <div class="sidebar-spacer"></div>
+    {{if or .Live .PasskeyText}}<div class="sidebar-footer">
       {{if .Live}}<p class="live" id="live"><span class="live-dot" aria-hidden="true"></span><span id="live-text">Live</span></p>
-      <p class="live-fail" id="live-fail" hidden><span role="alert" id="live-fail-text"></span><span class="muted" id="live-fail-age"></span><button type="button" class="linkish" data-retry>Try again</button></p>{{end}}
+      <p class="live-fail" id="live-fail" hidden><span class="live-dot" aria-hidden="true"></span><span><span role="alert" id="live-fail-text"></span> <span class="muted" id="live-fail-age"></span> <button type="button" class="linkish" data-retry>Try again</button></span></p>{{end}}
       {{if .PasskeyText}}<p class="answer-note" data-passkey-status>{{.PasskeyText}}</p>{{end}}
-    </header>
-    <main id="content" tabindex="-1">
+    </div>{{end}}
+  </nav></aside>
+  <main id="content" tabindex="-1"{{if .WriteToken}} data-write-token="{{.WriteToken}}"{{end}}><div class="page" id="page">
+      <p class="snapshot-stale is-stale" role="alert"{{if not .Stale}} hidden{{end}}><span data-stale-text>{{.StaleText}}</span> <button type="button" class="btn copy" data-command="amq-board sync" data-project-folder>Copy command</button></p>
       {{if .AnswerNotice}}<p class="answer-note" data-answer-notice>{{.AnswerNotice}}</p>{{end}}
 {{end}}
-{{define "page-end"}}</main>
-  </div>
+{{define "page-end"}}</div></main>
 </div>
-<datalist id="board-tasks">{{range .TaskChoices}}<option value="{{.Label}}" data-task-id="{{.ID}}">{{.Title}}</option>{{end}}</datalist>
 <p class="sr-only" id="announce" aria-live="polite"></p>
 <script type="application/json" id="model">{{.Model}}</script>
 <script>{{.JS}}</script>
 </body>
 </html>
 {{end}}
-{{define "nav-link"}}<a class="nav-link" href="#{{.ID}}"{{if eq .ID "teams"}} data-primary-team{{end}} data-view-link="{{.ID}}"{{if .Count}} aria-label="{{.Title}}, {{.Count}}{{if .Waiting}} waiting{{else if .Warn}}{{if eq .Count 1}} agent needs a look{{else}} agents need a look{{end}}{{end}}"{{end}}>{{template "nav-icon" .ID}}<span>{{.Title}}</span>{{if .Count}}<span class="count{{if .Warn}} is-warn{{end}}">{{.Count}}</span>{{end}}{{if .Dot}}<span class="state-dot" aria-hidden="true"></span><span class="sr-only">Needs a look</span>{{end}}</a>{{end}}
+{{define "nav-link"}}<a class="nav-item" href="#{{.ID}}" data-view-link="{{.ID}}"{{if .Count}} aria-label="{{.Title}}, {{.Count}}{{if .Waiting}} waiting{{else if .Warn}}{{if eq .Count 1}} agent needs a look{{else}} agents need a look{{end}}{{end}}"{{end}}><span class="nav-main">{{template "nav-icon" .ID}}<span>{{.Title}}</span></span>{{if .Count}}<span class="nav-count">{{.Count}}</span>{{end}}{{if .Dot}}<span class="state-dot" aria-hidden="true"></span><span class="sr-only">Needs a look</span>{{end}}</a>{{end}}
 
-{{define "strip"}}
-<article class="strip" data-item-id="{{.S.Key}}" aria-labelledby="{{.ID}}">
-  <div class="item-main">
-    <h2 class="title" id="{{.ID}}">{{template "title" .S}}</h2>
-    {{if .S.Summary}}<p class="item-summary">{{.S.Summary}}</p>{{end}}
-    {{if .S.Why}}<p class="item-reason{{if .S.Summary}} is-secondary{{end}}">{{.S.Why}}</p>{{end}}
-    <div class="item-meta"><span class="item-state">{{.S.State}}</span>{{if .S.Priority}}<span>{{.S.Priority}}</span>{{end}}<span class="c-owner">{{.S.Owner}}</span>{{if .S.AskCount}}<span>{{.S.AskCount}}</span>{{end}}<span>{{.S.AgeLabel}} {{if .S.SinceAt}}<time datetime="{{.S.SinceAt}}">{{.S.Since}} ago</time>{{else}}unknown{{end}}</span></div>
-    <span class="c-ref sr-only">{{.S.Kind}} {{.S.ID}}</span>
-  </div>
-  <div class="item-action">{{if .Shown}}{{range .Shown}}<button type="button" class="btn small copy primary-copy" id="{{$.ID}}-copy" data-command="{{.Command}}">Copy {{.Label}}</button>{{end}}{{else}}<p class="command-unavailable">No context command available. Owner corrections are in Details.</p>{{end}}</div>
-  <details class="item-details" id="{{.ID}}-details"><summary>Details</summary>{{template "detail" .}}</details>
-</article>
-{{end}}
-{{define "detail"}}<div class="detail-content">
-    {{if .S.Description}}<p class="prose">{{.S.Description}}</p>{{end}}
-    <p>{{.S.Reason}}</p>{{range .S.People}}<p>{{.}}</p>{{end}}
-    <dl>{{if .S.TaskID}}<dt>Task ID</dt><dd class="token">{{.S.TaskID}}</dd>{{end}}<dt>Reference</dt><dd class="token">{{.S.Kind}} {{.S.ID}}</dd>{{if .S.Checked}}<dt>Source observation</dt><dd>{{.S.Checked}}</dd>{{end}}</dl>
-    {{if .S.Marks}}<p class="marks">{{range .S.Marks}}<span>{{.}}</span>{{end}}</p>{{end}}
-    {{if .S.Asks}}<p>{{.S.Asks}}</p>{{with .S.AskAction}}{{template "cmd" .}}{{end}}{{end}}
-    {{if .S.Notes}}<details><summary>Notes</summary><p class="prose">{{.S.Notes}}</p></details>{{end}}
-    {{if .S.Related}}<details><summary>Related records</summary><ul>{{range .S.Related}}<li>{{.}}</li>{{end}}</ul></details>{{end}}
-    {{if .S.Evidence}}<details><summary>Source evidence</summary><ul class="evidence">{{range .S.Evidence}}<li><span>{{.Source}}: {{.Field}} = {{if .URL}}<a href="{{.URL}}" rel="noreferrer noopener">{{.Value}}</a>{{else}}{{.Value}}{{end}}{{if .Age}} ({{.Age}}){{end}}</span>{{if .Text}}<p>{{.Text}}</p>{{end}}</li>{{end}}</ul></details>{{end}}
-    {{if .S.AttachKey}}<div class="attach-control" data-message="{{.S.AttachKey}}"><label>Find a task <input type="text" list="board-tasks" autocomplete="off" class="attach-task" placeholder="Search by task title"></label><p class="attach-selection" aria-live="polite">Current, completed, and historical tasks are available.</p><label class="cmd-label">Attach command<textarea readonly rows="2" spellcheck="false"></textarea></label><button type="button" class="btn small copy" disabled>Copy attach command</button></div>{{end}}
-    {{range .S.Actions}}{{template "cmd" .}}{{end}}
-</div>{{end}}
-{{define "card"}}
-<li class="flow-card{{if .S.NeedsYou}} is-flagged{{end}}" data-item-id="{{.S.Key}}">
-<details class="card-sheet" id="{{.ID}}">
-  <summary>
-    <span class="card-title title">{{template "title" .S}}</span>
-    {{if .S.Summary}}<span class="card-summary">{{.S.Summary}}</span>{{end}}
-    <span class="card-meta"><span class="c-owner" title="{{.S.Owner}}">{{template "owners" .S.Owners}}</span><span class="card-age">{{.S.CardAge}}</span>{{if .S.NeedsYou}}<span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>Needs you</span>{{end}}{{if .S.Door}}<span class="flag"><span class="mark mark-door" aria-hidden="true"></span>One-way door</span>{{end}}{{if .S.PR}}<span class="pr">{{.S.PR}} <span class="ci ci-{{.S.CI}}">{{.S.CIText}}</span></span>{{end}}{{if .S.NamesBead}}<span>{{.S.NamesBead}}</span>{{end}}</span>
-    {{if .S.Facts}}<span class="card-facts">{{range .S.Facts}}<span class="card-fact">{{.}}</span>{{end}}</span>{{end}}
-    {{if .S.PartOf}}<span class="card-partof">{{.S.PartOf}}</span>{{end}}
-    <span class="c-ref sr-only">{{.S.Kind}} {{.S.ID}}</span>
-  </summary>
-  <div class="sheet" role="group" aria-labelledby="{{.ID}}-title">
-    <div class="sheet-head"><h2 id="{{.ID}}-title">{{template "title" .S}}</h2><button type="button" class="btn small ghost sheet-close">Close</button></div>
-    <p class="sheet-stage stage-{{.S.StageID}}"><span class="stage-mark" aria-hidden="true"></span><strong>{{.S.Stage}}</strong> <span>{{if eq .S.StageAge "age unknown"}}time in stage unknown{{else}}{{.S.StageAge}} in stage{{end}}</span></p>
-    {{if .S.Summary}}<p class="item-summary">{{.S.Summary}}</p>{{end}}
-    {{if and .S.Why (ne .S.Why .S.Reason)}}<p class="item-reason{{if .S.Summary}} is-secondary{{end}}">{{.S.Why}}</p>{{end}}
-    <div class="item-meta"><span class="c-owner">{{.S.Owner}}</span>{{if .S.Priority}}<span>{{.S.Priority}}</span>{{end}}{{if .S.PR}}<span>{{.S.PR}} {{.S.CIText}}</span>{{end}}{{if .S.Opened}}<span>{{.S.Opened}}</span>{{end}}{{if .S.NeedsYou}}<span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>Needs you</span>{{end}}{{if .S.Door}}<span class="flag"><span class="mark mark-door" aria-hidden="true"></span>One-way door</span>{{end}}</div>
-    {{if .S.MissingBeadFacts}}<p class="bead-minimum-note">Missing from the bead: {{range $i, $f := .S.MissingBeadFacts}}{{if $i}}; {{end}}{{$f}}{{end}}.</p>{{end}}
-    {{if .S.Facts}}<ul class="card-facts">{{range .S.Facts}}<li>{{.}}</li>{{end}}</ul>{{end}}
-    {{if .S.PartOf}}<p class="card-partof">{{.S.PartOf}}</p>{{end}}
-    {{template "detail" .}}
-  </div>
-</details>
-</li>
-{{end}}
-{{define "request"}}
-<article class="strip request{{if not .Full}} request-compact{{end}}" aria-labelledby="{{.ID}}">
-  <div class="item-main">
-    <h3 class="title" id="{{.ID}}">{{template "title" .}}</h3>
-    {{if .Summary}}<p class="item-summary">{{.Summary}}</p>{{end}}
-    <ul class="request-facts" aria-label="Observations">{{range .Facts}}<li class="observed-{{.State}}"><span class="observed-glyph" aria-hidden="true"><span class="mark mark-{{.State}}"></span></span>{{.Text}}</li>{{end}}</ul>
-    {{with .ReplacedBy}}<p>replaced by {{.ID}} · {{.Subject}}{{with .Read}} · <code>{{.Command}}</code>{{end}}</p>{{end}}
-    {{if .Progress}}<ul class="request-progress" aria-label="Latest progress">{{range .Progress}}<li><strong>{{.Seat}}</strong> · {{if .TimeAt}}<time datetime="{{.TimeAt}}">{{.Time}}</time>{{else}}{{.Time}}{{end}}{{if .Deviation}} · deviated: {{.Summary}}{{else if .Summary}}: {{.Summary}}{{else}}{{if .Read}} · <code>{{.Read.Command}}</code>{{else}} · summary and local read unavailable{{end}}{{end}}</li>{{end}}</ul>{{end}}
-    {{if .Tasks}}<ul class="request-tasks" aria-label="Bound tasks">{{range .Tasks}}<li>{{.}}</li>{{end}}</ul>{{end}}
-    <div class="item-meta"><span class="item-state">{{.Kind}}</span>{{if .Obligation}}<span class="item-state">{{.Obligation}}</span>{{end}}<span class="c-owner">from {{.From}} to {{.To}}</span><span>Sent {{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{if .ReplyBy}}<span{{if .Overdue}} class="is-overdue"{{end}}>{{.DeadlineLabel}} <time datetime="{{.ReplyByAt}}">{{.ReplyBy}}</time>{{if .ReplyIn}} ({{.ReplyIn}}){{end}}</span>{{end}}</div>
-    <span class="c-ref sr-only">{{.MessageID}}</span>
-  </div>
-  {{if .Full}}<div class="item-action">{{with .Read}}<button type="button" class="btn small copy primary-copy" data-command="{{.Command}}">Copy thread command</button>{{end}}</div>
-  <details class="item-details" id="{{.ID}}-details"><summary>Details</summary><div class="detail-content">
-    <dl><dt>Message</dt><dd class="token">{{.MessageID}}</dd>{{if .Tasks}}<dt>Bound tasks</dt><dd><ul>{{range .Tasks}}<li>{{.}}</li>{{end}}</ul></dd>{{end}}{{if .Mentions}}<dt>Text mentions</dt><dd><ul>{{range .Mentions}}<li>{{.}}</li>{{end}}</ul></dd>{{end}}</dl>
-    <p>A bound task's state is the tracker's, not the request's. Attaching this request to a task keeps it in this view.</p>
-    {{with .Read}}{{template "cmd" .}}{{end}}
-    <div class="attach-control" data-message="{{.Key}}"><label>Find a task <input type="text" list="board-tasks" autocomplete="off" class="attach-task" placeholder="Search by task title"></label><p class="attach-selection" aria-live="polite">Current, completed, and historical tasks are available.</p><label class="cmd-label">Attach command<textarea readonly rows="2" spellcheck="false"></textarea></label><button type="button" class="btn small copy" disabled>Copy attach command</button></div>
-    {{range .Actions}}{{template "cmd" .}}{{end}}
-  </div></details>{{end}}
-</article>
-{{end}}
-{{define "older"}}
-<article class="strip request-compact request-older">
-  <div class="item-main">
-    <h2 class="title">{{template "title" .}}</h2>
-    <div class="item-meta"><span class="item-state">{{.Kind}}</span><span class="c-owner">from {{.From}} to {{.To}}</span><span>Sent {{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span></div>
-    {{if .Deadline}}<p class="request-note">{{.Deadline}}</p>{{end}}
-    <span class="c-ref sr-only">{{.MessageID}}</span>
-  </div>
-</article>
-{{end}}
-{{define "cost-limits"}}
-<section class="cost-limits" aria-labelledby="cost-limits"><h2 class="cost-caption" id="cost-limits">Limits</h2>
-  <div class="work-list limit-list">{{range .Limits}}
-    {{with .ProviderHeading}}<h3>{{.}}</h3>{{end}}
-    <article{{if .Inactive}} class="is-inactive"{{end}}>
-      <header><h4 class="limit-account">{{.Account}}</h4>{{with .Plan}}<p>{{.}}</p>{{end}}
-        {{if and .Key (not $.Kinds)}}<details class="limit-detail"><summary>Account key</summary><code>{{.Key}}</code></details>{{end}}
-      </header>
-      <div>{{range .Lines}}<p{{if .Reached}} class="limit-reached"{{end}}>{{.Text}}</p>
-        {{with .Remaining}}<div class="limit-remaining" data-quota-state="{{.State}}">
-          <span>{{.Label}}{{with .State}} · {{.}}{{end}}</span>{{template "quota-meter" .}}
-        </div>{{end}}{{end}}</div>
-      {{if and $.Kinds .Key}}<code class="account-key">{{range $i, $part := .KeyParts}}{{if $i}}<wbr>{{end}}<span>{{$part}}</span>{{end}}</code>{{end}}
-    </article>
-  {{else}}<p class="muted">No account limits were read.</p>{{end}}</div>
-</section>
-{{end}}
-{{define "quota-meter"}}<svg class="quota-meter" role="meter" aria-label="Remaining quota" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{.Value}}" aria-valuetext="{{.Label}}{{with .State}} · {{.}}{{end}}" viewBox="0 0 100 4" preserveAspectRatio="none"><rect width="{{.Value}}" height="4"></rect></svg>{{end}}
-{{define "cost-turns"}}
-{{if or .Turns .TurnsEmpty .TurnsNote}}<div class="cost-table">{{if .Turns}}<table role="table">
-    <caption>Turns a mail alert started, {{.Window}}</caption>
-    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Seat</th><th role="columnheader" scope="col" class="num">Alert turns</th><th role="columnheader" scope="col" class="num">Their cost</th><th role="columnheader" scope="col" class="num">Share of the seat's cost</th><th role="columnheader" scope="col" class="num">Median cost of one</th><th role="columnheader" scope="col" class="num">Turns you started</th></tr></thead>
-    <tbody role="rowgroup">{{range .Turns}}<tr role="row"><th role="rowheader" scope="row" data-label="Seat"><span class="cell-name">{{.Name}}</span><span class="cell-meta">{{.Meta}}</span></th><td role="cell" class="num" data-label="Alert turns">{{.Turns}}</td><td role="cell" class="num" data-label="Their cost"><span class="cell-cost">{{.Cost}}</span>{{if .OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Share of the seat's cost">{{.Share}}</td><td role="cell" class="num" data-label="Median cost of one">{{.Median}}</td><td role="cell" class="num" data-label="Turns you started">{{.Owner}}</td></tr>{{end}}{{if .TurnsTotal}}<tr role="row" class="is-total"><th role="rowheader" scope="row" data-label="Seat"><span class="cell-name">All seats</span></th><td role="cell" class="num" data-label="Alert turns">{{.TurnsTotal.Turns}}</td><td role="cell" class="num" data-label="Their cost"><span class="cell-cost">{{.TurnsTotal.Cost}}</span>{{if .TurnsTotal.OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Share of the seat's cost"></td><td role="cell" class="num" data-label="Median cost of one"></td><td role="cell" class="num" data-label="Turns you started">{{.TurnsTotal.Owner}}</td></tr>{{end}}</tbody>
-  </table>{{else}}<h2 class="cost-caption">Turns a mail alert started, {{.Window}}</h2><div class="work-list"><div class="empty"><h2>{{.TurnsEmpty}}</h2></div></div>{{end}}{{if .TurnsNote}}<p class="request-note">{{.TurnsNote}}</p>{{end}}</div>
-  {{end}}
-{{end}}
-{{define "share"}}{{if .}}<span class="share">{{.}}<svg class="share-bar" aria-hidden="true" focusable="false"><rect width="{{if eq . "all"}}100%{{else}}{{.}}{{end}}" height="100%"></rect></svg></span>{{else}}<span class="muted">not counted</span>{{end}}{{end}}
 {{define "title"}}{{if .Prefix}}<span class="cc">{{.Prefix}}</span> {{end}}{{.Title}}{{end}}
-{{define "owners"}}{{range $i, $o := .}}{{if $i}}, {{end}}{{if $o.Unmapped}}<span class="sr-only">not mapped: </span>{{end}}{{$o.Name}}{{end}}{{end}}
-{{define "coverage-body"}}{{if .}}{{range .}}<div class="coverage-gap"><p><span class="gap-name">{{.Name}}</span> {{.Status}}{{if eq .Status "partly read"}}: {{.Gap}}{{end}}.</p>{{range .Steps}}{{with .Command}}{{template "cmd" .}}{{else}}<p>{{.Text}}.</p>{{end}}{{end}}</div>{{end}}{{if .NothingToDo}}<p>Nothing for you to do.</p>{{end}}{{else}}<p>Every source the board reads was read in full.</p>{{end}}{{end}}
-{{define "coverage"}}{{if .Gaps}}<details class="coverage"><summary><span class="coverage-word">Incomplete coverage:</span> {{range $i, $g := .Gaps}}{{if $i}}, {{end}}<span class="gap"><span class="gap-name">{{$g.Name}}</span> {{$g.Status}}</span>{{end}}</summary><div class="coverage-body">{{range .Gaps}}<div class="coverage-gap"><p><span class="gap-name">{{.Name}}</span> {{.Status}}{{if eq .Status "partly read"}}: {{.Gap}}{{end}}.</p>{{range .Steps}}{{with .Command}}{{template "cmd" .}}{{else}}<p>{{.Text}}.</p>{{end}}{{end}}</div>{{end}}{{if .Gaps.NothingToDo}}<p>Nothing for you to do.</p>{{end}}{{if .SourcesLink}}<p><a href="#health" data-view-link="health">Health</a> says why.</p>{{end}}</div></details>{{end}}{{end}}
-{{define "crew"}}
-  <section class="crew"><h2>{{.Name}}</h2>{{if .Agents}}<ul class="crew-list">{{range .Agents}}
-  <li class="agent"><div class="agent-heading"><strong>{{.Handle}}</strong><span>{{if .Human}}Owner{{else if eq .Liveness "live"}}Wake running{{else if eq .Liveness "recent"}}Recent presence{{else}}No recent presence{{end}}{{if .Invalid}} · invalid mailbox{{end}}</span></div>
-  {{if .Counts}}<p>{{.Counts}}</p>{{end}}{{if .Usage}}<details><summary{{if .Limited}} class="limit-reached"{{end}}>Usage{{if .Limited}}: limit reached{{end}}</summary><p>{{.Usage}}</p>{{if .Context}}<p>{{.Context}}</p>{{end}}</details>{{end}}
-  {{if or .Action .Split}}<details><summary>Session details</summary>{{range .Split}}<p>{{.}}</p>{{end}}{{with .Action}}{{template "cmd" .}}{{end}}</details>{{end}}</li>
-  {{end}}</ul>{{else}}<p class="muted">No live wake observed in this session.</p>{{end}}
-  {{if .Quiet}}<details class="quiet"><summary>{{len .Quiet}} without recent presence</summary><ul>{{range .Quiet}}<li>{{.}}</li>{{end}}</ul></details>{{end}}</section>
-{{end}}
-{{define "cmd"}}
-<div class="cmd"><label class="cmd-label">{{.Label}}{{if .ProjectHint}} ({{.ProjectHint}}){{end}}<textarea readonly rows="2" spellcheck="false">{{.Command}}</textarea></label><code class="sr-only">{{.Command}}</code><button type="button" class="btn small copy" data-command="{{.Command}}" aria-label="Copy: {{.Label}}">Copy command</button></div>
-{{end}}
-{{define "dispatch-work"}}
-{{if or .Ready .InProgress}}
-<section class="dispatch-work" aria-labelledby="{{.ViewID}}-dispatch-heading">
-  <h2 class="dispatch-heading" id="{{.ViewID}}-dispatch-heading">Work dispatch</h2>
-  {{if .Ready}}
-  <div class="dispatch-group" aria-labelledby="{{.ViewID}}-dispatch-ready">
-    <h3 class="dispatch-group-head" id="{{.ViewID}}-dispatch-ready">Ready <span class="stage-count">{{len .Ready}}</span></h3>
-    <ul class="dispatch-list">
-      {{range $item := .Ready}}
-      <li class="dispatch-item" data-dispatch-item="{{$item.ID}}">
-        <div class="dispatch-item-head">
-          <span class="dispatch-id token">{{$item.ID}}</span>
-          <strong class="dispatch-title">{{$item.Title}}</strong>
-          <span class="dispatch-meta">{{$item.Stage}}{{if $item.Assignee}} · {{$item.Assignee}}{{end}}</span>
-        </div>
-        {{if $item.Summary}}<p class="dispatch-summary">{{$item.Summary}}</p>{{end}}
-        {{if $.WriteToken}}
-        <div class="dispatch-controls">
-          <details class="dispatch-action item-details">
-            {{$label := "Assign"}}{{if $item.Reopen}}{{$label = "Reopen"}}{{end}}
-            <summary>{{$label}}</summary>
-            <form class="dispatch-form" data-dispatch-form="{{if $item.Reopen}}dispatch.reopen{{else}}dispatch.assign{{end}}" data-item="{{$item.ID}}" data-owner-send-max-bytes="{{$.OwnerSendMaxBytes}}" data-owner-send-limit="{{$.AnswerLimit}}">
-              {{if $item.AssignSeats}}
-              <label>Seat<select name="seat" data-dispatch-seat required>{{range $item.AssignSeats}}<option value="{{.Handle}}" data-session="{{.Session}}"{{if eq .Handle $item.Assignee}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
-              <label>Brief (optional)<textarea name="brief" rows="3" data-dispatch-brief placeholder="Leave empty to use the bead description"></textarea></label>
-              <div class="dispatch-buttons"><button type="submit" class="btn small primary">{{$label}}</button></div>
-              <p class="dispatch-result" role="status" aria-live="polite"></p>
-              {{else}}
-              <p class="dispatch-result is-error" role="status" aria-live="polite">No seats in the published roster.</p>
-              {{end}}
-              <div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="btn small copy">Copy thread command</button></div>
-            </form>
-          </details>
-        </div>
-        {{end}}
-      </li>
-      {{end}}
-    </ul>
-  </div>
-  {{end}}
-  {{if .InProgress}}
-  <div class="dispatch-group" aria-labelledby="{{.ViewID}}-dispatch-active">
-    <h3 class="dispatch-group-head" id="{{.ViewID}}-dispatch-active">In progress <span class="stage-count">{{len .InProgress}}</span></h3>
-    <ul class="dispatch-list">
-      {{range $item := .InProgress}}
-      <li class="dispatch-item" data-dispatch-item="{{$item.ID}}">
-        <div class="dispatch-item-head">
-          <span class="dispatch-id token">{{$item.ID}}</span>
-          <strong class="dispatch-title">{{$item.Title}}</strong>
-          <span class="dispatch-meta">{{$item.Stage}}{{if $item.Assignee}} · {{$item.Assignee}}{{end}}{{if $item.PRLabel}} · {{$item.PRLabel}}{{end}}</span>
-        </div>
-        {{if $item.Summary}}<p class="dispatch-summary">{{$item.Summary}}</p>{{end}}
-        {{if $.WriteToken}}
-        {{if $item.SessionKnown}}
-        {{if $item.MoveNotice}}<p class="dispatch-meta">{{$item.MoveNotice}}</p>{{end}}
-        <div class="dispatch-controls">
-          {{if $item.MoveSeats}}
-          <details class="dispatch-action item-details">
-            <summary>Move</summary>
-            <form class="dispatch-form" data-dispatch-form="dispatch.move" data-item="{{$item.ID}}" data-session="{{$item.Session}}" data-expect="{{$item.Expect}}">
-              <label>Seat<select name="seat" data-dispatch-seat required>{{range $item.MoveSeats}}<option value="{{.Handle}}">{{.Label}}</option>{{end}}</select></label>
-              <label>Reason<input type="text" name="reason" required maxlength="1024" data-dispatch-reason{{if $item.MoveReason}} value="{{$item.MoveReason}}" readonly{{end}} placeholder="Why this item is moving"></label>
-              <div class="dispatch-buttons"><button type="submit" class="btn small primary">Move</button></div>
-              <p class="dispatch-result" role="status" aria-live="polite"></p>
-              <div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="btn small copy">Copy thread command</button></div>
-            </form>
-          </details>
-          {{else if not $item.MoveNotice}}
-          <p class="dispatch-meta">Move unavailable: no other seats in this assignment session.</p>
-          {{end}}
-          {{if $item.AllowFinish}}
-          <details class="dispatch-action item-details">
-            <summary>Finish</summary>
-            <form class="dispatch-form" data-dispatch-form="dispatch.finish" data-item="{{$item.ID}}" data-session="{{$item.Session}}" data-expect="{{$item.Expect}}">
-              <label>PR number (leave blank for disposition)<input type="text" name="pr" inputmode="numeric" value="{{$item.PR}}" data-dispatch-pr placeholder="e.g. 2070"></label>
-              <label>Disposition (instead of PR)<select name="disposition" data-dispatch-disposition><option value="">Merged PR</option><option value="done">done (no PR)</option><option value="wontfix">wontfix</option><option value="withdrawn">withdrawn</option></select></label>
-              <label>Reason (required for disposition)<input type="text" name="reason" maxlength="1024" data-dispatch-reason placeholder="Why this item is finished without a PR"></label>
-              <div class="dispatch-buttons"><button type="submit" class="btn small primary">Finish</button></div>
-              <p class="dispatch-result" role="status" aria-live="polite"></p>
-              <div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="btn small copy">Copy thread command</button></div>
-            </form>
-          </details>
-          {{end}}
-        </div>
-        {{else}}
-        <p class="dispatch-meta">{{$item.UnavailableReason}}</p>
-        {{end}}
-        {{end}}
-      </li>
-      {{end}}
-    </ul>
-  </div>
-  {{end}}
-</section>
-{{end}}
-{{end}}
-
 {{define "queue-mark"}}data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2016%2016%22%3E%3Crect%20width%3D%2216%22%20height%3D%2216%22%20rx%3D%223%22%20fill%3D%22%233455e1%22/%3E%3Cpath%20d%3D%22M3%203h10v2H3zm0%204h8v2H3zm0%204h6v2H3z%22%20fill%3D%22white%22/%3E%3C/svg%3E{{end}}

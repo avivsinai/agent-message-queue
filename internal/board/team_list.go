@@ -1,7 +1,7 @@
 package board
 
 import (
-	"cmp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -20,7 +20,22 @@ type TeamListRow struct {
 	WaitingCount          int
 	Coordinator, Lead     bool
 	PanelID               string
-	StandalonePanel       bool
+	// Node is the seat's chart node. A seat on no team has one too, with
+	// what it waits on the owner for, so its panel lists that.
+	Node TeamOrgNode
+	// NoTeam marks a station outside every team. It has no team page; its
+	// side panel names the session, its unread mail and the message command
+	// and, when the seat has a doorbell state, the wake check to copy.
+	NoTeam      bool
+	SessionName string
+	WakeCheck   *Action
+	// UnreadMail is the seat's unread mail in the chart panel's words;
+	// HasUnread is true when counted mail waits.
+	UnreadMail string
+	HasUnread  bool
+	Message    *Action
+	// OwnerSend marks a base-root seat the live page can message with a form.
+	OwnerSend bool
 }
 
 type TeamListFilter struct {
@@ -28,9 +43,11 @@ type TeamListFilter struct {
 	Count       int
 }
 
-func buildTeamListRows(m Model, org *TeamOrgPage) ([]TeamListRow, []TeamListFilter) {
+// buildTeamListRows reads cards, m.FlowCards() built once by the caller.
+// Without a chart the list still names every seat on no team.
+func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]TeamListRow, []TeamListFilter) {
 	if org == nil {
-		return nil, nil
+		org = &TeamOrgPage{}
 	}
 	stations := make(map[teamOrgSeatKey]Station, len(m.Stations))
 	for _, station := range m.Stations {
@@ -48,9 +65,9 @@ func buildTeamListRows(m Model, org *TeamOrgPage) ([]TeamListRow, []TeamListFilt
 		row := TeamListRow{
 			ID:      "team-list-" + strings.TrimPrefix(stationPlateID(node.Session, node.Handle), "station-"),
 			Session: node.Session, Handle: node.Handle, Team: teamName,
-			Model: cmp.Or(node.ModelLabel, node.Model), State: node.State, StateWord: node.StateWord,
-			WaitingCount: node.WaitingCount, Coordinator: coordinator, Lead: lead,
-			PanelID: teamSessionID(node.Session),
+			Model: node.Label(), State: node.State, StateWord: node.PageWord(),
+			WaitingCount: len(node.questions), Coordinator: coordinator, Lead: lead,
+			PanelID: teamSessionID(node.Session), Node: node,
 		}
 		if coordinator {
 			row.PanelID = "team-coordinator"
@@ -61,10 +78,10 @@ func buildTeamListRows(m Model, org *TeamOrgPage) ([]TeamListRow, []TeamListFilt
 		row.Doing = "not recorded"
 		row.LastActivity = "not recorded"
 		if measured {
-			row.Harness = station.Harness
+			row.Harness = pageHarnessLabel(station.Harness)
 			row.Why = station.StateWhy
 			if len(station.Now) > 0 {
-				row.Doing = strings.Join(station.Now, "; ")
+				row.Doing = doingWords(station.Now, cards)
 			} else {
 				row.Doing = "No task"
 			}
@@ -81,7 +98,7 @@ func buildTeamListRows(m Model, org *TeamOrgPage) ([]TeamListRow, []TeamListFilt
 		if stationNeedsLook(state) {
 			groups = append(groups, "look")
 		}
-		if node.WaitingCount > 0 {
+		if len(node.questions) > 0 {
 			groups = append(groups, "you")
 		}
 		switch state {
@@ -108,27 +125,52 @@ func buildTeamListRows(m Model, org *TeamOrgPage) ([]TeamListRow, []TeamListFilt
 			}
 		}
 	}
-	skip := map[teamOrgSeatKey]bool{}
-	models := map[teamOrgSeatKey]string{}
+	// A base-root compatibility mailbox is not a seat, and a coordinator is
+	// the chart's root, so neither is listed from the stations. A
+	// coordinator the chart has no root for still gets a row while its
+	// question or review waits, also from a team's session. The owner never
+	// gets a row.
+	compatibility := baseCompatibilityMailboxes(m)
+	seats := map[teamOrgSeatKey]RosterAgent{}
 	for _, group := range m.Roster {
 		for _, seat := range append(append([]RosterAgent{}, group.Agents...), group.Quiet...) {
-			models[teamOrgSeatKey{session: seat.Session, handle: seat.Handle}] = seat.Model
-			if seat.Human || seat.Role == "coordinator" {
-				skip[teamOrgSeatKey{session: seat.Session, handle: seat.Handle}] = true
+			key := teamOrgSeatKey{session: seat.Session, handle: seat.Handle}
+			seats[key] = seat
+			if seat.Role == "coordinator" {
+				compatibility[key] = true
 			}
 		}
 	}
-	for _, station := range m.Stations {
-		key := teamOrgSeatKey{session: station.Session, handle: station.Handle}
-		if seen[key] || skip[key] || teamSessions[station.Session] {
-			continue
+	inboxLinks := teamOrgInboxLinks(m)
+	noTeam := func(session, handle string, state StationState) {
+		key := teamOrgSeatKey{session: session, handle: handle}
+		seat, known := seats[key]
+		if seen[key] || seat.Human || teamSessions[session] && seat.Role != "coordinator" {
+			return
 		}
-		node := TeamOrgNode{Session: station.Session, Handle: station.Handle, Model: models[key],
-			State: string(station.State), StateWord: teamStationWord(station.State)}
+		node := TeamOrgNode{Session: session, Handle: handle, Model: seat.Model, State: string(state), StateWord: teamStationWord(state)}
+		node.setAsks(seatAsks(m.TeamPage.ownerWaiting, session, handle), seatAsks(m.TeamPage.ownerReviews, session, handle), inboxLinks)
 		add(node, "Not on a team", false, false)
 		row := &rows[len(rows)-1]
-		row.StandalonePanel = true
+		row.NoTeam = true
 		row.PanelID = row.ID + "-panel"
+		row.SessionName = sessionLabel(session)
+		row.UnreadMail = "not counted"
+		if known {
+			row.UnreadMail = teamOrgSeatMail(seat)
+			row.HasUnread = seat.Counted && seat.CountError == "" && seat.UnreadCount > 0
+		}
+	}
+	for _, station := range m.Stations {
+		if !compatibility[teamOrgSeatKey{session: station.Session, handle: station.Handle}] {
+			noTeam(station.Session, station.Handle, station.State)
+		}
+	}
+	// A seat that asked the owner something keeps its row while the ask
+	// waits, also when it is no station: the floor drops a quiet seat after
+	// the liveness window, and the Inbox still counts its ask.
+	for _, ask := range append(slices.Clip(m.TeamPage.ownerWaiting), m.TeamPage.ownerReviews...) {
+		noTeam(ask.FromSession, ask.By, StationNotMeasured)
 	}
 	counts := map[string]int{"all": len(rows)}
 	for _, row := range rows {
@@ -141,4 +183,61 @@ func buildTeamListRows(m Model, org *TeamOrgPage) ([]TeamListRow, []TeamListFilt
 		filters = append(filters, TeamListFilter{Kind: filter.kind, Label: filter.label, Count: counts[filter.kind]})
 	}
 	return rows, filters
+}
+
+// baseCompatibilityMailboxes are the base-root mailboxes AMQ keeps for
+// older clients: a base-root handle that also exists in a named session
+// (amq who calls it "mailbox only"). Such a mailbox has no launch role, no
+// identity record, no presence and no hook activity. A base-root seat with
+// any of those, or whose handle is in no named session, such as a
+// coordinator or a lead with its own mail, is a real seat and stays on Teams.
+// So does a mailbox that holds counted unread mail: the owner must see it.
+func baseCompatibilityMailboxes(m Model) map[teamOrgSeatKey]bool {
+	out := map[teamOrgSeatKey]bool{}
+	sessionHandles := map[string]bool{}
+	evidence := map[string]bool{}
+	for _, group := range m.Roster {
+		for _, agent := range append(append([]RosterAgent{}, group.Agents...), group.Quiet...) {
+			if group.Session != "" {
+				sessionHandles[agent.Handle] = true
+				continue
+			}
+			presence := agent.PresenceSource != "" || agent.PresenceStatus != "" && agent.PresenceStatus != "unknown"
+			if agent.Role != "" || agent.Model != "" || !agent.StartedAt.IsZero() || presence || agent.HookActivity != nil {
+				evidence[agent.Handle] = true
+			}
+		}
+	}
+	for _, station := range m.Stations {
+		if station.Session != "" {
+			sessionHandles[station.Handle] = true
+		}
+	}
+	for _, station := range m.Stations {
+		if station.Session != "" || evidence[station.Handle] || !sessionHandles[station.Handle] || station.Counted && station.Unread > 0 {
+			continue
+		}
+		if station.Role == "" && station.StartedAt.IsZero() && !station.Wake.Live && station.HookActivity == nil {
+			out[teamOrgSeatKey{handle: station.Handle}] = true
+		}
+	}
+	return out
+}
+
+// doingWords names the cards a seat works on by their titles. A card id is
+// a bead, GitHub or Linear reference, not AMQ words, so it never shows.
+func doingWords(ids []string, cards map[string]Card) string {
+	var titles []string
+	untitled := 0
+	for _, id := range ids {
+		if title := strings.TrimSpace(cards[id].Title); title != "" {
+			titles = append(titles, cleanTitle(clean(title)))
+		} else {
+			untitled++
+		}
+	}
+	if untitled > 0 {
+		titles = append(titles, pluralize(untitled, "task")+" with no title")
+	}
+	return strings.Join(titles, "; ")
 }

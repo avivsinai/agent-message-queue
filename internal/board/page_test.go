@@ -273,7 +273,7 @@ func TestHomeTextSeparatesDecisionsAndNamesEmptyGroups(t *testing.T) {
 	}
 }
 
-func TestHTMLKeepsInboxFirstAndEscapesOwnerText(t *testing.T) {
+func TestHTMLLandsOnInboxAndEscapesOwnerText(t *testing.T) {
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	m := Model{GeneratedAt: now, Config: DefaultConfig(), Inbox: Inbox{
 		Items:   []OwnerItem{{ID: "hostile", Title: `<img src=x onerror="bad">`, Kind: "question", Since: now}},
@@ -285,19 +285,14 @@ func TestHTMLKeepsInboxFirstAndEscapesOwnerText(t *testing.T) {
 	}
 	html := out.String()
 	if !strings.Contains(html, `data-default-view="inbox"`) {
-		t.Fatal("Home changed the Inbox landing view")
+		t.Fatal("the board does not land on the Inbox")
 	}
-	inboxAt := strings.Index(html, `id="inbox"`)
-	flowAt := strings.Index(html, `id="work"`)
-	if inboxAt < 0 || flowAt <= inboxAt {
-		t.Fatalf("view order is not Inbox, Work: %d, %d", inboxAt, flowAt)
-	}
-	inbox := html[inboxAt:flowAt]
+	inbox := viewHTML(t, html, `<section class="view view-inbox"`)
 	if strings.Contains(inbox, `<img src=x`) || !strings.Contains(inbox, `&lt;img src=x`) {
 		t.Fatal("Inbox did not escape projected text")
 	}
-	if !strings.Contains(inbox, `class="inbox-layout"`) {
-		t.Error("Inbox lacks its owner-item layout")
+	if !strings.Contains(inbox, `<article class="card owner-item"`) {
+		t.Error("Inbox lacks its owner-item card")
 	}
 }
 

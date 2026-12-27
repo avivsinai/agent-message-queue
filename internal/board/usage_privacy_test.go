@@ -857,3 +857,28 @@ func TestPrivateSnapshotRetainsNativeSessionIDsForFloor(t *testing.T) {
 		t.Fatalf("Floor lost the private listing after a snapshot round trip: %q", got)
 	}
 }
+
+// Owner rule: a page shows no path and no lowercase key. An account is its
+// provider's name; the folder name tells two of one provider apart.
+func TestAccountPageNameHasNoPath(t *testing.T) {
+	work := AccountUsage{Key: "anthropic@/home/owner/.claude-work", Provider: "anthropic", Harness: usage.Claude}
+	home := AccountUsage{Key: "anthropic@/home/owner/.claude", Provider: "anthropic", Harness: usage.Claude}
+	codex := AccountUsage{Key: "openai@~/.codex", Provider: "openai", Harness: usage.Codex}
+	team := AccountUsage{Key: "openai:team", Provider: "openai", Harness: usage.Codex}
+	all := []AccountUsage{work, home, codex, team}
+	for _, test := range []struct {
+		account AccountUsage
+		want    string
+	}{
+		{work, "Anthropic · claude-work"},
+		{home, "Anthropic · claude"},
+		{codex, "OpenAI · codex"},
+		{team, "OpenAI #team"},
+		{AccountUsage{Key: "agy@/home/owner/.gemini", Provider: "agy", Harness: usage.Agy}, "Gemini"},
+		{AccountUsage{Key: "anthropic@/home/owner/.claude", Label: "Work plan"}, "Work plan"},
+	} {
+		if got := accountPageName(test.account, all); got != test.want || strings.ContainsAny(got, "/~") {
+			t.Errorf("accountPageName(%q) = %q, want %q", test.account.Key, got, test.want)
+		}
+	}
+}

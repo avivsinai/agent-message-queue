@@ -1,19 +1,14 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"io/fs"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
@@ -48,7 +43,7 @@ func teamGuardTreeDigest(t *testing.T, root string) string {
 	return fmt.Sprintf("%x", hash.Sum(nil))
 }
 
-func TestTeamCreateAgentEnvironmentGets403WithoutWrites(t *testing.T) {
+func TestTeamCreateAgentEnvironmentRefusedWithoutWrites(t *testing.T) {
 	for _, marker := range []string{"AM_ME", sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.ClaudeChildSessionEnv, sessionguard.AIAgentEnv, sessionguard.CodexThreadEnv, sessionguard.ClaudeEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv, "AM_ROOT"} {
 		t.Run(marker, func(t *testing.T) {
 			f := newTeamCreateTestEnvWithMode(t, "")
@@ -63,27 +58,8 @@ func TestTeamCreateAgentEnvironmentGets403WithoutWrites(t *testing.T) {
 			}
 			beforeBase, beforeHome := teamGuardTreeDigest(t, f.base), teamGuardTreeDigest(t, home)
 			operations := newTeamTestOperations(t, f.base, false, &f.applyCall)
-			live := board.Live{WriteToken: "fixture-write", Submit: func(ctx context.Context, q board.AnswerRequest) board.AnswerResult {
-				return submitTeamCreate(ctx, f.store, f.env, f.state, q, operations, func(context.Context) bool { return true })
-			}}
-			const host = "127.0.0.1:8080"
-			body, err := json.Marshal(map[string]string{"action": f.answer.Action, "action_id": f.answer.ActionID, "payload": f.answer.Payload})
-			if err != nil {
-				t.Fatal(err)
-			}
-			req := httptest.NewRequest(http.MethodPost, "http://"+host+"/read/actions", bytes.NewReader(body))
-			req.Header.Set("Origin", "http://"+host)
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("X-AMQ-Write-Token", live.WriteToken)
-			response := httptest.NewRecorder()
-			live.Handler("read", host).ServeHTTP(response, req)
-			if response.Code != http.StatusForbidden {
-				t.Fatalf("agent marker HTTP status = %d, body=%s", response.Code, response.Body.String())
-			}
-			var result board.AnswerResult
-			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
-				t.Fatal(err)
-			}
+			// amq team new submits in process; the board page has no team route.
+			result := submitTeamCreate(context.Background(), f.store, f.env, f.state, f.answer, operations, func(context.Context) bool { return true })
 			if result.Outcome != "owner_proof_refused" || result.ID != "" {
 				t.Fatalf("agent marker result = %+v", result)
 			}

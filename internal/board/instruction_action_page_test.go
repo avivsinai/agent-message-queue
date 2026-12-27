@@ -34,7 +34,9 @@ for (const action of actions) {
   }
 }
 const stale = dispatchPayload({dataset:{dispatchForm:"instruction.done", item:"capture-1", expect:""}});
-if (!stale.error) throw new Error("missing current ID did not refuse");
+// The page has no refresh control; a reload renders the button again with
+// its current ID.
+if (stale.error !== "Reload the page before you change this instruction.") throw new Error("missing current ID says " + JSON.stringify(stale.error));
 `
 	cmd := exec.Command(node)
 	cmd.Stdin = strings.NewReader(script)

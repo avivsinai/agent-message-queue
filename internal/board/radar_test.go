@@ -331,7 +331,7 @@ func TestUnreleasedMergeShowsSummaryWithoutReleasePrompt(t *testing.T) {
 	if err := WriteHTML(&html, m, ""); err != nil {
 		t.Fatal(err)
 	}
-	for name, face := range map[string]string{"next": next.String(), "flow": flow.String(), "status": status.String(), "page": html.String()} {
+	for name, face := range map[string]string{"next": next.String(), "flow": flow.String(), "status": status.String()} {
 		for _, want := range []string{"2 min ago", "v1.0.0", "1 merged PR"} {
 			if !strings.Contains(face, want) {
 				t.Errorf("%s misses %q", name, want)
@@ -340,6 +340,15 @@ func TestUnreleasedMergeShowsSummaryWithoutReleasePrompt(t *testing.T) {
 		if strings.Contains(face, "scripts/release.sh") {
 			t.Errorf("%s prompted for a release", name)
 		}
+	}
+	// The web board has no Work page; Health names the unreleased merges
+	// without the merge age and without a release prompt.
+	health := viewHTML(t, html.String(), `<section class="view view-status"`)
+	if !strings.Contains(health, "Unreleased demo/project") || !strings.Contains(health, "since v1.0.0.") {
+		t.Error("Health misses the release summary")
+	}
+	if strings.Contains(html.String(), "scripts/release.sh") {
+		t.Error("page prompted for a release")
 	}
 }
 

@@ -61,10 +61,15 @@ func TestRepeatedWatchFallbackPublishesOneSourceHealthFact(t *testing.T) {
 	if err := board.WriteHTML(&html, model, ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"board-watcher", "repeated full passes: directory watch failed: permission denied"} {
+	// Health names the watcher and its failure in plain words, never by its
+	// source key, and gives the reason under Read details, as main did.
+	for _, want := range []string{">File watcher</th>", "The board could not read this source.", "<p>Reason: repeated full passes: directory watch failed: permission denied</p>"} {
 		if !strings.Contains(html.String(), want) {
 			t.Errorf("Sources page lacks %q", want)
 		}
+	}
+	if strings.Contains(html.String(), "board-watcher") {
+		t.Error("Sources page shows the source key board-watcher")
 	}
 	// An unchanged retained fact stays singular on subsequent passes.
 	if got := run.withWatcherHealth(run.withWatcherHealth(nil)); len(got) != 1 {

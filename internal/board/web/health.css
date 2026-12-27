@@ -1,0 +1,59 @@
+/* Health page: class names start with the page id, values use the shared variables */
+/* The status pattern of the reference Status page: tiles, columns of rows,
+   tables and machine rows. Health owns it. */
+.status-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
+.status-updated { color: var(--muted); font-size: 13px; }
+.status-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.status-tile { padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
+.status-tile-label, .status-tile-note { font-size: 13px; }
+.status-tile-label { color: var(--muted); }
+.status-tile-value { font: 500 32px/1.1 var(--serif); font-variant-numeric: tabular-nums; }
+.status-tile-value.hot { color: var(--accent-text); }
+.status-tile-note { color: var(--body); }
+.status-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); align-items: start; gap: 24px; margin-top: 28px; }
+.status-cols > section { min-width: 0; }
+.status-h { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; margin: 22px 0 8px; color: var(--muted); font-size: 13px; font-weight: 600; }
+.status-cols > section > .status-h:first-child { margin-top: 0; }
+.status-h.needs { color: var(--accent-text); }
+.status-age { font-weight: 400; }
+.status-row { display: block; padding: 10px 0; border-top: 1px solid var(--row-line); color: var(--ink); text-decoration: none; overflow-wrap: anywhere; }
+.status-row-text { display: block; }
+.status-row-meta { color: var(--muted); font-size: 13px; }
+.status-none { margin: 0; padding: 10px 0; border-top: 1px solid var(--row-line); color: var(--muted); font-size: 14px; }
+/* Over the shared row heading rule: the source name is bold and on one line, as the reference team name. */
+.status-table .status-team { font-weight: 600; white-space: nowrap; }
+.status-machine { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--row-line); font-size: 14px; }
+.status-machine-what { min-width: 0; overflow-wrap: anywhere; }
+.status-machine-detail { display: block; color: var(--muted); font-size: 13px; }
+.status-machine-state { flex: none; max-width: 45%; text-align: right; color: var(--good); font-weight: 600; overflow-wrap: anywhere; }
+.status-machine-state.warn { color: var(--wait-ink); }
+.status-machine-state.bad { color: var(--danger); }
+/* Health's own rules. */
+.health-problems { margin: 0; padding: 0; list-style: none; }
+.health-problems .problem-kind { margin-right: 6px; color: var(--wait-ink); font-weight: 600; }
+.problem-detail > summary, .health-detail > summary { min-height: 0; padding: 4px 0 0; color: var(--muted); font-size: 13px; }
+.problem-detail > summary:hover, .health-detail > summary:hover { color: var(--ink); }
+.problem-detail p, .health-detail p { margin: 4px 0 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.problem-detail p { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.health-more > summary { min-height: 0; padding: 10px 0; border-top: 1px solid var(--row-line); color: var(--accent-text); font-size: 14px; }
+.health-foot { margin: 0; padding: 10px 0 0; border-top: 1px solid var(--row-line); }
+.health-sources-h { margin-top: 28px; }
+.health-state { white-space: nowrap; }
+.health-state.bad { color: var(--danger); font-weight: 600; }
+.health-sources td > * { margin: 0; }
+.health-sources td > * + * { margin-top: 4px; }
+.health-sources td:last-child { overflow-wrap: anywhere; }
+.health-note { margin-top: 16px; }
+.health-note > summary { min-height: 0; padding: 4px 0; color: var(--muted); font-size: 14px; }
+.health-note > summary:hover { color: var(--ink); }
+.health-note > p { margin: 8px 0 0; color: var(--body); overflow-wrap: anywhere; }
+.health-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; margin: 8px 0 0; font-size: 14px; }
+.health-copy { display: block; margin-top: 4px; }
+@media (max-width: 520px) {
+  .status-tile-value { font-size: 28px; }
+  .health-facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .health-facts dd + dt { margin-top: 8px; }
+}
+@media print {
+  .status-row { break-inside: avoid; }
+}

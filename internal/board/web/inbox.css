@@ -1,6 +1,80 @@
-/* Keyboard state uses text and an outline, never colour alone. */
-.owner-item[tabindex]:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
-[data-option].is-armed:not(:disabled), [data-option].is-armed:not(:disabled):hover { border-color: var(--accent); background: var(--selected); color: var(--accent); }
-.answer-hold { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; color: var(--ink); }
-.answer-hold button { flex: none; }
+/* Inbox: title, one line, the search box, one chip row, then one card per
+   item. The page column, chips, search box, buttons and textarea come from
+   the shared stylesheet; this file holds only what the Inbox adds. */
+
+/* An option box fills its row. */
+.view-inbox .option { width: 100%; overflow-wrap: anywhere; }
+
+/* The team chips sit just under the kind and panel chips. */
+.chips.inbox-teams { margin-top: -12px; }
+
+/* Message text keeps its line breaks. */
+.view-inbox .question-text { white-space: pre-wrap; }
+.view-inbox .question-body > summary { margin: 0 0 8px; font-size: 14px; }
+
+/* An option box is the answer button. It waits disabled until the live page
+   enables it, and while the board is out of date. Its words keep full ink:
+   the shared faded look of a disabled button does not apply to it. */
+button.option:disabled { color: var(--ink); opacity: 1; }
+.pros-cons-part { display: block; min-width: 0; }
+.option-state { display: block; margin-top: 8px; color: var(--accent-text); font-size: 13px; font-weight: 600; }
+.option-state:empty { display: none; }
+.option-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+
+.view-inbox .own-words .actions { margin-top: 12px; }
+/* Status lines: good news in green, a failure in the danger colour. */
+.view-inbox .answer-result { margin: 10px 0 0; color: var(--good); font-size: 14px; font-weight: 600; }
+.view-inbox .answer-result.answer-error { color: var(--danger); }
+.view-inbox .answer-note { margin: 4px 0 0; font-size: 14px; }
+.answer-hold { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 0; font-size: 14px; }
+.view-inbox .check-thread { margin-top: 10px; }
+
+/* Thread, details and copy buttons: one quiet line at the end of the card.
+   An open disclosure takes the full width below that line. */
+.card-links { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 18px; margin-top: 14px; font-size: 14px; }
+.card-links > details[open] { flex-basis: 100%; }
+.card-links > details > summary { color: var(--muted); font-size: inherit; }
+.card-links > details > summary:hover, .card-links .linkish:hover { color: var(--accent-text); }
+.card-links .linkish { color: var(--muted); text-decoration: none; }
+.card-copy { display: inline-flex; flex-wrap: wrap; gap: 2px 18px; }
+.question-thread-content, .card-links .detail-content { margin: 8px 0 4px; }
+.question-thread-list { display: grid; gap: 12px; padding-left: 20px; }
+.question-thread-list > li { min-width: 0; }
+.question-thread-list .item-meta { gap: 8px; margin-top: 0; }
+.question-thread-list .question-text { margin: 2px 0 0; }
+
+/* Review audit: one disposition per finding. */
+.audit-findings { display: grid; gap: 1rem; margin-top: 1rem; }
+.audit-finding { min-inline-size: 0; margin: 0; padding: .75rem 0 0; border: 0; border-block-start: 1px solid var(--divider); }
+.audit-finding legend { padding: 0; font-weight: 600; }
+.audit-meta { margin: .375rem 0 0; color: var(--muted); font-size: .875rem; }
+.audit-finding-summary { max-inline-size: 65ch; margin: .5rem 0 0; line-height: 1.5; overflow-wrap: anywhere; }
+.audit-source { margin-top: .5rem; font-size: .875rem; }
+.audit-source a, .review-nav a { display: inline-flex; align-items: center; min-height: 2.75rem; }
+.review-nav { margin-bottom: 1.5rem; }
+.audit-choices, .audit-batch-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+.audit-choices .btn[aria-pressed="true"]:not(:disabled) { background: var(--selected); color: var(--accent-text); border-color: var(--accent); }
+.audit-choices .btn[aria-pressed="true"]:disabled { border-color: var(--accent); font-weight: 700; }
+.audit-choice-status { flex-basis: 100%; margin: .25rem 0 0; color: var(--muted); font-size: .875rem; }
+@media (max-width: 600px) {
+  .audit-choices, .audit-choices .btn.small, .audit-batch-actions .btn { width: 100%; min-height: 44px; }
+}
+
+/* Inbox settings: closed under the list unless an away period runs. */
+.inbox-settings { margin-top: 28px; }
+.inbox-settings > summary { color: var(--muted); font-size: 13px; font-weight: 600; }
+.inbox-settings > .btn { margin-top: 12px; }
+.view-inbox .field-head { margin: 16px 0 0; color: var(--ink); font: 600 14px/1.5 var(--font-ui); }
+.away-fields { display: flex; flex-wrap: wrap; gap: 0 12px; }
+.away-fields .field { flex: 1 1 14rem; }
+
+/* Answered panel. */
+.inbox-decided { margin-top: 2rem; }
+.decided-line { margin: .25rem 0 0; }
+
+/* Keyboard state uses text and the shared focus outline, never colour alone. */
 .owner-item kbd { padding: .125rem .375rem; border: 1px solid var(--line); border-radius: .375rem; background: var(--subtle); color: var(--ink); font: .75rem var(--font-code); }
+
+/* One read line under the plain message cards: the words, then the copy. */
+.owner-messages-read { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 4px 0 12px; }
+.owner-messages-read .note { margin: 0; }

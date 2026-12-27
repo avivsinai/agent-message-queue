@@ -196,7 +196,17 @@ func runTeamRootsAdd(args []string, stdout io.Writer) error {
 		if err != nil {
 			return err
 		}
-		_, oldWarnings := board.LoadConfig(path, "")
+		// Compare by the migrated page IDs: a pages entry the reader already
+		// dropped as projects, and drops as flow after the migration, is not
+		// a new warning.
+		var oldWarnings []string
+		if original != nil {
+			migrated, _, err := board.MigrateRetiredPageConfigJSON(original)
+			if err != nil {
+				return err
+			}
+			oldWarnings = board.ConfigWarnings(path, migrated)
+		}
 		validate := func(tempPath string) error {
 			cfg, warnings := board.LoadConfig(tempPath, "")
 			if extra := newTeamRootsWarnings(oldWarnings, warnings, tempPath, path); len(extra) != 0 {

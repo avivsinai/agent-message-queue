@@ -78,7 +78,7 @@ func TestOwnerFastPathNoticeControlRequiresEligibleOwnerPage(t *testing.T) {
 
 func TestOwnerFastPathNoticesOmitRealDerivedHandles(t *testing.T) {
 	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
-	question := ownerItemForAsk(Snapshot{}, Ask{Key: "question", Kind: "question", From: Participant{Session: "s1", Handle: "private-questioner"}}, nil, nil, "", projectIdentityCache{})
+	question := ownerItemForAsk(Snapshot{}, nil, Ask{Key: "question", Kind: "question", From: Participant{Session: "s1", Handle: "private-questioner"}}, nil, nil, "", projectIdentityCache{})
 	question.Blocking = true
 	prompt := dialogOwnerItem("/q/s1", RosterAgent{RosterEntry: RosterEntry{Session: "s1", Handle: "private-seat", Dialog: &RosterDialog{State: "open", OpenedAt: now.Add(-time.Hour).Format(time.RFC3339)}}}, now, DefaultConfig())
 	if prompt == nil || !strings.Contains(question.Title, "private-questioner") || !strings.Contains(prompt.Title, "private-seat") {

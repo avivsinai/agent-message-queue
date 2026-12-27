@@ -60,8 +60,8 @@ func TestTeamOrgModelLabelUsesObservationWithoutDeclaration(t *testing.T) {
 		t.Fatalf("chart model label = %q, want observed model %q", got, want)
 	}
 	// Review finding: PR #2837 review item 6: static Team and List views drop the observed model label.
-	rows, _ := buildTeamListRows(Model{}, org)
-	if len(rows) != 1 || rows[0].Model != "claude-opus-5-5" {
+	rows, _ := buildTeamListRows(Model{}, org, nil)
+	if len(rows) != 1 || rows[0].Model != "Opus 5.5" {
 		t.Errorf("List model label = %+v, want observed model", rows)
 	}
 	var html strings.Builder
@@ -69,8 +69,11 @@ func TestTeamOrgModelLabelUsesObservationWithoutDeclaration(t *testing.T) {
 	if err := WriteHTML(&html, m, ""); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(html.String(), `<span class="team-org-model">claude-opus-5-5</span>`) {
+	if !strings.Contains(html.String(), `<span class="coder-model">Opus 5.5 coder</span>`) {
 		t.Error("static Team chart drops the observed model label")
+	}
+	if !strings.Contains(html.String(), `<span class="detail-key">Model</span><span class="detail-value">Opus 5.5</span>`) {
+		t.Error("static coder details drop the observed model label")
 	}
 }
 
@@ -88,13 +91,11 @@ func TestTeamOrgCoordinatorUsesObservedModel(t *testing.T) {
 			Session: "alpha", Handle: "hub", Provider: usage.Claude, ID: "native-1", State: "ready",
 		}}},
 	}}}}}
-	for _, test := range []struct {
-		name    string
-		session string
-		want    string
-	}{
-		{name: "named session", session: "alpha", want: "Head of the fleet · hub · claude-opus-5-5 · alpha"},
-		{name: "base root", session: "", want: "Head of the fleet · hub · claude-opus-5-5 · base root"},
+	// A coordinator in the base root says "base root" as its session in its
+	// details, never an empty session; one in a named session shows that name.
+	for _, test := range []struct{ name, session, want string }{
+		{name: "named session", session: "alpha", want: "alpha"},
+		{name: "base root", session: "", want: "base root"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			hub.Session = test.session
@@ -104,12 +105,28 @@ func TestTeamOrgCoordinatorUsesObservedModel(t *testing.T) {
 			snapshot.Input.Results[0].Result.Roster[0].Session = test.session
 			m := Model{BaseRoot: root, GeneratedAt: at, Config: DefaultConfig(), Roster: []RosterSession{{Session: test.session, Agents: []RosterAgent{{RosterEntry: hub}}}}}
 			snapshot.fillTeam(&m)
+			if m.TeamPage.Org == nil || m.TeamPage.Org.Root == nil {
+				t.Fatalf("coordinator is missing: %+v", m.TeamPage.Org)
+			}
+			if root := m.TeamPage.Org.Root; root.Model != "" || root.ModelLabel != "claude-opus-5-5" {
+				t.Errorf("coordinator model = %q, label = %q, want only the observed label", root.Model, root.ModelLabel)
+			}
 			var html strings.Builder
 			if err := WriteHTML(&html, m, ""); err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(html.String(), test.want) {
-				t.Errorf("static Coordinator details lack %q", test.want)
+			page := html.String()
+			if !strings.Contains(page, `<span class="lead-note">Opus 5.5</span>`) {
+				t.Error("static coordinator card drops the observed model label")
+			}
+			for _, want := range []string{
+				`<div class="detail-kicker">Head of the fleet</div><h2 class="detail-name">hub</h2>`,
+				`<span class="detail-key">Model</span><span class="detail-value">Opus 5.5</span>`,
+				`<span class="detail-key">AMQ session</span><span class="detail-value">` + test.want + `</span>`,
+			} {
+				if !strings.Contains(page, want) {
+					t.Errorf("static Coordinator details lack %s", want)
+				}
 			}
 		})
 	}
@@ -134,13 +151,14 @@ func TestTeamModelLabelsShareTextAndHTML(t *testing.T) {
 			t.Errorf("Team text lacks %q:\n%s", want, text.String())
 		}
 	}
+	// The page says the same labels with the model in plain words.
 	var html bytes.Buffer
 	if err := WriteHTML(&html, model, ""); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`<span class="team-agent-name">alpha-lead</span><span class="team-model">Team lead · opus requested · not yet reported</span>`,
-		`<span class="team-agent-name">alpha-1</span><span class="team-model">Coder · sonnet requested · not yet reported</span>`,
+		`<span class="team-agent-name">alpha-lead</span><span class="team-model">Team lead · Opus requested · not yet reported</span>`,
+		`<span class="team-agent-name">alpha-1</span><span class="team-model">Coder · Sonnet requested · not yet reported</span>`,
 		`<span class="team-agent-name">alpha-review</span><span class="team-model">Consultant · gpt-5.2? requested · not yet reported</span>`,
 	} {
 		if !strings.Contains(html.String(), want) {

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -246,8 +245,13 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		return exitcode.ActionRequiredError("board sync failed; update the board before team new")
 	}
 	result := hooks.submit(submitCtx, store, env, preview, q)
+	if result.LogStep != "" {
+		log.Printf("team-new action=%s team=%s step=%s cause=%s", preview.ActionID, result.Session, result.LogStep, result.LogCause)
+	}
 	return printTeamNewResult(stdout, result)
 }
+
+const teamNewOlderSetupRefusal = "This setup was started by an older board. Start it again with amq team new."
 
 func previewSavedTeamCreate(ctx context.Context, store board.Store, env board.Env, actionID, mission string,
 	prepare teamNewDetailedPrepareFunc) (teamNewPreview, error) {
@@ -266,6 +270,11 @@ func previewSavedTeamCreate(ctx context.Context, store board.Store, env board.En
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&decoded); err != nil || decoder.Decode(new(any)) != io.EOF {
 		return teamNewPreview{}, errors.New("invalid saved team launch plan")
+	}
+	// Boards before per-seat setups saved schema-1 plans, which only their web
+	// page could continue; the terminal flow starts such a setup again.
+	if decoded.Request.SchemaVersion == 1 {
+		return teamNewPreview{}, exitcode.ActionRequiredError("%s", teamNewOlderSetupRefusal)
 	}
 	plan, err := decodeTeamCreatePlan(record.Payload, decoded.Request, store)
 	if err != nil {
@@ -293,22 +302,12 @@ func submitTeamNewAction(ctx context.Context, store board.Store, env board.Env, 
 	return submitTeamNewActionWithApply(ctx, store, env, preview, q, launchapi.Apply)
 }
 
-func teamNewSignedStartRequired(preview teamNewPreview, saved board.OwnerActionRecord, found bool) bool {
-	return preview.browserConfirmationDigest != "" && preview.Expected.TrustRequired && (!found || saved.State != teamLaunchPrepared)
-}
-
 func submitTeamNewActionWithApply(ctx context.Context, store board.Store, env board.Env, preview teamNewPreview, q board.AnswerRequest,
 	apply func(context.Context, launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error)) board.AnswerResult {
 	if result, done := ownerAnswerPreflight(store, env, q); done {
 		return result
 	}
-	lookupQuery := q
-	if preview.browserConfirmationDigest != "" {
-		if start, err := board.DecodeTeamCreateBrowserStartPayload(q.Payload); err == nil && q.ActionID == start.ActionID {
-			lookupQuery.Payload = start.Request
-		}
-	}
-	saved, found, lookupErr := store.LookupOwnerAction(lookupQuery)
+	_, _, lookupErr := store.LookupOwnerAction(q)
 	if errors.Is(lookupErr, board.ErrOwnerActionConflict) {
 		return board.AnswerResult{ActionID: q.ActionID, Reason: "action id already names another request"}
 	}
@@ -327,8 +326,7 @@ func submitTeamNewActionWithApply(ctx context.Context, store board.Store, env bo
 		if action.Kind != launchapi.RequiredActionTrustConfirmation || action.ActionID != q.Item {
 			return false
 		}
-		// A record created by a signed Start lets every allowed choice
-		// through without a second passkey — Deny must not be harder than Trust.
+		// Every allowed choice passes: Deny must not be harder than Trust.
 		return slices.Contains(action.AllowedDecisions, launchapi.DecisionChoiceV1(q.Option))
 	})
 	operations := teamCreateOperations{prepare: prepare, prepareDetailed: prepareDetailed,
@@ -338,24 +336,6 @@ func submitTeamNewActionWithApply(ctx context.Context, store board.Store, env bo
 	}
 	var result board.AnswerResult
 	err := store.WithAnswerSnapshot(ctx, func(state board.Snapshot) {
-		if err := q.CheckSignoffGuard(ctx); err != nil {
-			result = board.AnswerResult{Reason: err.Error(), PasskeyRequired: preview.browserConfirmationDigest != "" && preview.Expected.TrustRequired}
-			result.MarkOwnerIdentityRefusal()
-			return
-		}
-		if teamNewSignedStartRequired(preview, saved, found) {
-			signedDigest, credential := q.SignoffProof()
-			expected := board.TeamCreateSignoffDigest(credential, q.ActionID, preview.browserConfirmationDigest)
-			if credential == "" || subtle.ConstantTimeCompare([]byte(expected), []byte(signedDigest)) != 1 {
-				result = board.AnswerResult{ActionID: q.ActionID, Reason: teamNewBrowserPasskeyRefusal, PasskeyRequired: true}
-				return
-			}
-			if err := q.CheckSignoffDeadline(env.Now()); err != nil {
-				result = board.AnswerResult{ActionID: q.ActionID, Reason: err.Error(), PasskeyRequired: true}
-				return
-			}
-			operations.confirmedTrust = true
-		}
 		result = submitTeamCreate(ctx, store, env, state, q, operations, versionMatches)
 	})
 	if err != nil {

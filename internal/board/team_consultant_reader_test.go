@@ -11,10 +11,18 @@ import (
 )
 
 func TestTeamCreateSchemaTwoReadsConsultant(t *testing.T) {
-	raw := `{"schema_version":2,"name":"demo","repository":"example","mission":"Read.","seats":[{"type":"lead","harness":"claude","model":"lead-model"},{"type":"consultant","harness":"pi","model":"consultant-model"}],"launcher":"tmux"}`
-	request, err := DecodeTeamCreatePayload(raw)
-	if err != nil || len(request.Seats) != 2 || request.Seats[1].Type != "consultant" {
-		t.Fatalf("consultant request = %+v, %v", request, err)
+	for _, test := range []struct {
+		name, raw, wantSecondType string
+	}{
+		{name: "without consultant", raw: `{"schema_version":2,"name":"demo","repository":"example","mission":"Read.","seats":[{"type":"lead","harness":"claude","model":"lead-model"},{"type":"coder","harness":"codex","model":"coder-model"}],"launcher":"tmux"}`, wantSecondType: "coder"},
+		{name: "with consultant", raw: `{"schema_version":2,"name":"demo","repository":"example","mission":"Read.","seats":[{"type":"lead","harness":"claude","model":"lead-model"},{"type":"consultant","harness":"pi","model":"consultant-model"}],"launcher":"tmux"}`, wantSecondType: "consultant"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request, err := DecodeTeamCreatePayload(test.raw)
+			if err != nil || len(request.Seats) != 2 || request.Seats[1].Type != test.wantSecondType {
+				t.Fatalf("request = %+v, %v", request, err)
+			}
+		})
 	}
 }
 

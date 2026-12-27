@@ -5,8 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,10 +54,6 @@ func TestTeamCreatePreflightLogsSanitizedCause(t *testing.T) {
 	}
 	runner.amqExe = fakeAMQ
 	baseEnv := append([]string(nil), runner.amqEnv...)
-	body, err := json.Marshal(map[string]string{"action": q.Action, "action_id": q.ActionID, "payload": q.Payload})
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, line := range []string{
 		"amq: open /home/John Smith/acme-repo/.amqrc: permission denied",
 		`stat C:\Users\John Smith\acme-repo\.amqrc: The system cannot find the path specified.`,
@@ -69,36 +63,18 @@ func TestTeamCreatePreflightLogsSanitizedCause(t *testing.T) {
 		t.Run(line, func(t *testing.T) {
 			runner.amqEnv = append(append([]string(nil), baseEnv...), "AMQ_TEST_TEAM_SETUP_ERROR="+line)
 			f.env.Run = runner
-			var logs strings.Builder
-			live := board.Live{
-				WriteToken: "fixture-write-authority",
-				Submit: func(ctx context.Context, request board.AnswerRequest) board.AnswerResult {
-					return submitTeamCreate(ctx, f.store, f.env, f.state, request, operations, func(context.Context) bool { return true })
-				},
-				Logf: func(format string, args ...any) { _, _ = fmt.Fprintf(&logs, format+"\n", args...) },
-			}
-			const readToken = "fixture-read-authority"
-			handler := live.Handler(readToken, actionHost)
-			request := httptest.NewRequest(http.MethodPost, "http://"+actionHost+"/"+readToken+"/actions", bytes.NewReader(body))
-			request.Header.Set("Content-Type", "application/json")
-			request.Header.Set("Origin", "http://"+actionHost)
-			request.Header.Set("X-AMQ-Write-Token", live.WriteToken)
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			var result board.AnswerResult
-			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
-				t.Fatal(err)
-			}
+			// amq team new logs LogStep and LogCause; the reply shows Reason.
+			result := submitTeamCreate(t.Context(), f.store, f.env, f.state, q, operations, func(context.Context) bool { return true })
 			for _, private := range []string{"Smith", "acme-repo", f.base, realAMQ} {
-				if strings.Contains(result.Reason, private) || strings.Contains(logs.String(), private) {
-					t.Fatalf("preflight exposed a path part %q: reason=%q log=%q", private, result.Reason, logs.String())
+				if strings.Contains(result.Reason, private) || strings.Contains(result.LogCause, private) {
+					t.Fatalf("preflight exposed a path part %q: reason=%q cause=%q", private, result.Reason, result.LogCause)
 				}
 			}
-			if response.Code != http.StatusConflict || !strings.Contains(result.Reason, "team setup preflight failed") {
-				t.Fatalf("preflight response = HTTP %d, %+v", response.Code, result)
+			if result.OK || result.ID != "" || !strings.Contains(result.Reason, "team setup preflight failed") {
+				t.Fatalf("preflight result = %+v", result)
 			}
-			if !strings.Contains(logs.String(), "team-create action="+q.ActionID) || !strings.Contains(logs.String(), "team=recovery-team") || !strings.Contains(logs.String(), "step=setup-preview") || !strings.Contains(logs.String(), "<path>") {
-				t.Fatalf("preflight diagnostic = %q", logs.String())
+			if result.ActionID != q.ActionID || result.Session != "recovery-team" || result.LogStep != "setup-preview" || !strings.Contains(result.LogCause, "<path>") {
+				t.Fatalf("preflight diagnostic = %+v", result)
 			}
 			if _, found, err := f.store.LookupOwnerAction(q); err != nil || found {
 				t.Fatalf("failed preflight reserved an action: found=%t, error=%v", found, err)

@@ -418,7 +418,7 @@ func writeSources(b *strings.Builder, m Model) {
 	for _, s := range m.Sources {
 		switch {
 		case s.Status == StatusDegraded || s.Status == StatusUnavailable:
-			fmt.Fprintf(b, "  %s %s: %s\n", s.Name, s.Status, sourceGap(s).Gap)
+			fmt.Fprintf(b, "  %s %s: %s\n", s.Name, s.Status, sourceGap(s))
 		case s.Partial && s.Coverage.Detail != "":
 			fmt.Fprintf(b, "  %s not assessed: %s\n", s.Name, clean(s.Coverage.Detail))
 		}
@@ -651,7 +651,7 @@ func writeFlow(b *strings.Builder, m Model, now time.Time) {
 			}
 		}
 		if v.Omitted > 0 {
-			fmt.Fprintf(b, "    +%s · see --json and the page’s History view\n", pluralize(v.Omitted, "older shipped card"))
+			fmt.Fprintf(b, "    +%s · see --json\n", pluralize(v.Omitted, "older shipped card"))
 		}
 	}
 }
@@ -760,7 +760,8 @@ func writeFloor(b *strings.Builder, m Model, now time.Time, overview bool) {
 		}
 		if f.DoorbellLine != "" {
 			line := "doorbell: " + f.DoorbellLine
-			if inspect, ok := WakeCheck(filepath.Join(m.BaseRoot, st.Session), st.Session, st.Handle); ok {
+			// The released doorbell line names no base-root wake check.
+			if inspect, ok := WakeCheck(filepath.Join(m.BaseRoot, st.Session), st.Session, st.Handle); ok && st.Session != "" {
 				line += " · inspect: " + inspect.commandWithHint()
 			}
 			parts = append(parts, line)
@@ -1309,9 +1310,13 @@ func windowForPeople(d time.Duration) string {
 	}
 }
 
+// sourceStale says the source's last read is older than the freshness window.
+func sourceStale(s SourceView, cfg Config, now time.Time) bool {
+	return s.Status != StatusDisabled && !s.ObservedAt.IsZero() && now.Sub(s.ObservedAt) > FreshnessWindow(cfg)
+}
+
 func sourceReadIncomplete(s SourceView, cfg Config, now time.Time) bool {
-	return s.Status != StatusDisabled && !s.ObservedAt.IsZero() && now.Sub(s.ObservedAt) > FreshnessWindow(cfg) ||
-		s.Partial || s.ReadFailed || s.Status == StatusDegraded || s.Status == StatusUnavailable
+	return sourceStale(s, cfg, now) || s.Partial || s.ReadFailed || s.Status == StatusDegraded || s.Status == StatusUnavailable
 }
 
 // WriteViewText uses the same section and coverage lines as the full board.
