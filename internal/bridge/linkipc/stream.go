@@ -100,11 +100,8 @@ func (s *Stream) Read(p []byte) (int, error) {
 	}
 	n, err := s.conn.Read(p[:min(len(p), s.left)])
 	s.left -= n
-	if errors.Is(err, io.EOF) {
-		err = io.ErrUnexpectedEOF
-	}
 	if err != nil {
-		err = s.fail(err)
+		err = s.fail(connError(err))
 	}
 	return n, err
 }
@@ -146,19 +143,25 @@ func (s *Stream) CloseWrite() error {
 	return nil
 }
 
-// Close releases the stream at once and unblocks both directions. Without a
-// preceding CloseWrite the peer sees a failed exchange.
+// Close releases the stream at once and unblocks both directions. Call
+// CloseWrite and read to io.EOF first. Otherwise the peer sees a failed exchange
+// and can lose bytes that were already sent.
 func (s *Stream) Close() error {
 	_ = s.fail(net.ErrClosed)
 	return nil
 }
 
-// Reset abandons the exchange. The peer is told when no Write is in progress
-// and it reads promptly. Otherwise it sees the connection end early.
+// Reset abandons the exchange. The peer's Read returns ErrReset when the stream
+// has not failed, no Write is in progress and the peer reads promptly. Otherwise
+// it sees the connection end early. After CloseWrite the peer's Read still ends
+// with io.EOF, and only its writes fail.
 func (s *Stream) Reset() {
 	if s.writeMu.TryLock() {
 		defer s.writeMu.Unlock()
-		if s.conn.SetWriteDeadline(time.Now().Add(resetWait)) == nil {
+		// A writer records its failure before it releases writeMu. A stream
+		// that has not failed therefore holds no cut frame, and the peer reads
+		// this header as a header.
+		if s.failure() == nil && s.conn.SetWriteDeadline(time.Now().Add(resetWait)) == nil {
 			_, _ = s.writeFrame(kindReset, nil)
 		}
 	}
@@ -175,11 +178,6 @@ func (s *Stream) failure() error {
 // directions and returns the recorded error. The cause is recorded before the
 // close, so a woken call reports it instead of a closed connection.
 func (s *Stream) fail(err error) error {
-	// Only the context's own deadline and the opening limit reach conn, and
-	// each connection type has its own timeout error for them.
-	if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() {
-		err = context.DeadlineExceeded
-	}
 	s.mu.Lock()
 	first := s.err == nil
 	if first {
@@ -239,8 +237,21 @@ func (s *Stream) writeFrame(kind byte, payload []byte) (int, error) {
 			err = io.ErrShortWrite
 		}
 		if err != nil {
-			return max(0, sent-headerSize), err
+			return max(0, sent-headerSize), connError(err)
 		}
 	}
 	return len(payload), nil
+}
+
+// connError gives an error from conn one meaning for every connection type. A
+// connection that ends early is io.ErrUnexpectedEOF, so a lost peer never looks
+// like a finished one. A deadline is context.DeadlineExceeded.
+func connError(err error) error {
+	if errors.Is(err, io.EOF) {
+		return io.ErrUnexpectedEOF
+	}
+	if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() {
+		return context.DeadlineExceeded
+	}
+	return err
 }
