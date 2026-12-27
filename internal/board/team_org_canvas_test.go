@@ -557,6 +557,21 @@ assert.ok(listShown(open(1440, "list")), "the saved List choice lost to the scre
 	runTeamScript(t, harness, map[string]string{"SCRIPT": string(js), "HTML": section, "MODEL": model})
 }
 
+// teamDetailsBootJS runs team_org.js (SCRIPT) on the Teams section (HTML)
+// in the fake DOM, as a wide screen opens it, and leaves the section in view.
+const teamDetailsBootJS = `
+const vm = require("vm"), assert = require("assert");
+const document = {listeners: [], activeElement: null, addEventListener(type, fn) { this.listeners.push({type, fn}); }};
+documentRef = document;
+const window = {amqPage: {storageKey: "amq-board-ui:fixture"}, listeners: [], addEventListener(type, fn) { this.listeners.push({type, fn}); },
+  sessionStorage: {getItem() { return null; }, setItem() {}}};
+class ResizeObserver { observe() {} }
+vm.runInContext(SCRIPT, vm.createContext({document, window, ResizeObserver, WeakSet, Math, JSON, Number, Array, String}));
+const view = parse(HTML);
+(view.querySelector("[data-team-org-frame]") || {}).size = [1200, 600];
+window.amqRenderTeamOrg(view);
+`
+
 // Review finding: when the waits pill opened the details of a seat on no
 // team, Escape closed them and the keyboard focus was lost, since the chart
 // has no node for that seat. Focus now goes back to the pill.
@@ -566,17 +581,7 @@ func TestTeamOrgScriptReturnsFocusToThePillForASeatOnNoTeam(t *testing.T) {
 		t.Fatal(err)
 	}
 	section := teamsHTML(t, noTeamAsksModel(t, time.Minute, nil))
-	harness := `
-const vm = require("vm"), assert = require("assert");
-const document = {listeners: [], activeElement: null, addEventListener(type, fn) { this.listeners.push({type, fn}); }};
-documentRef = document;
-const window = {amqPage: {storageKey: "amq-board-ui:fixture"}, listeners: [], addEventListener(type, fn) { this.listeners.push({type, fn}); },
-  sessionStorage: {getItem() { return null; }, setItem() {}}};
-class ResizeObserver { observe() {} }
-vm.runInContext(SCRIPT, vm.createContext({document, window, ResizeObserver, WeakSet, Math, JSON, Number, Array, String}));
-const view = parse(HTML);
-view.querySelector("[data-team-org-frame]").size = [1200, 600];
-window.amqRenderTeamOrg(view);
+	harness := teamDetailsBootJS + `
 const pill = view.querySelector(".waits-pill"), key = pill.getAttribute("data-org-open");
 const panel = view.querySelector('[data-org-detail="' + key + '"]');
 assert.ok(panel && !view.querySelector('[data-team-org-frame] [data-org-open="' + key + '"]'), "fixture: the pill must open a seat that has no node in the chart");
@@ -593,6 +598,74 @@ for (const close of [
 }
 `
 	runTeamScript(t, harness, map[string]string{"SCRIPT": string(js), "HTML": section})
+}
+
+// Review finding: with no team chart, closing the details that a List row
+// opened lost the keyboard focus, since the script looked for the opener in
+// the chart only. Focus now goes back to the row.
+func TestTeamOrgScriptReturnsFocusToTheListRowWithNoChart(t *testing.T) {
+	js, err := os.ReadFile("web/team_org.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	m := Model{BaseRoot: t.TempDir(), GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(), Roster: []RosterSession{{Session: "solo", Agents: []RosterAgent{
+		{RosterEntry: RosterEntry{Session: "solo", Handle: "helper", ValidHandle: true, Counted: true, LastSentAt: now}},
+	}}}}
+	buildFloor(&m, now, m.Config, now, "")
+	(Snapshot{BaseRoot: m.BaseRoot}).fillTeam(&m)
+	if m.TeamPage.Org != nil {
+		t.Fatalf("fixture built a team chart: %+v", m.TeamPage.Org)
+	}
+	harness := teamDetailsBootJS + `
+const row = view.querySelector('[data-team-list] [data-org-open="solo/helper"]');
+const panel = view.querySelector('[data-org-detail="solo/helper"]');
+assert.ok(row && panel && !view.querySelector("[data-team-org-frame]"), "fixture: a List row opens the details, with no chart");
+for (const close of [
+  () => dispatch(panel.querySelector("[data-org-close]"), "keydown", {key: "Escape"}),
+  () => dispatch(panel.querySelector("[data-org-close]"), "click"),
+]) {
+  dispatch(row, "click");
+  assert.ok(!panel.hidden, "the row did not open the details");
+  document.activeElement = null;
+  close();
+  assert.ok(panel.hidden, "the details did not close");
+  assert.strictEqual(document.activeElement, row, "focus did not go back to the List row");
+}
+`
+	runTeamScript(t, harness, map[string]string{"SCRIPT": string(js), "HTML": teamsHTML(t, m)})
+}
+
+// Review finding: in the List, with a filter that hides the row of the seat
+// the waits pill opened, closing the details gave the keyboard focus to that
+// hidden row. Focus now goes back to the pill.
+func TestTeamOrgScriptReturnsFocusToThePillWhenAFilterHidesTheRow(t *testing.T) {
+	js, err := os.ReadFile("web/team_org.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	harness := teamDetailsBootJS + `
+const pill = view.querySelector(".waits-pill"), key = pill.getAttribute("data-org-open");
+const panel = view.querySelector('[data-org-detail="' + key + '"]');
+dispatch(view.querySelector('.tool-btn[data-team-org-mode="list"]'), "click");
+const row = view.querySelector('[data-team-list] [data-org-open="' + key + '"]');
+const groups = " " + row.closest("[data-team-list-row]").getAttribute("data-team-list-groups") + " ";
+const chip = view.querySelectorAll(".chip[data-team-list-filter]").find(c => c.getAttribute("data-team-list-filter") !== "all" && !groups.includes(" " + c.getAttribute("data-team-list-filter") + " "));
+dispatch(chip, "click");
+assert.ok(row.closest("[hidden]") && !view.querySelector("[data-team-list]").hidden, "fixture: the List shows and the filter hides the row");
+for (const close of [
+  () => dispatch(panel.querySelector("[data-org-close]"), "keydown", {key: "Escape"}),
+  () => dispatch(panel.querySelector("[data-org-close]"), "click"),
+]) {
+  dispatch(pill, "click");
+  assert.ok(!panel.hidden, "the pill did not open the details");
+  document.activeElement = null;
+  close();
+  assert.ok(panel.hidden, "the details did not close");
+  assert.strictEqual(document.activeElement, pill, "focus did not go back to the waits pill");
+}
+`
+	runTeamScript(t, harness, map[string]string{"SCRIPT": string(js), "HTML": teamsHTML(t, noTeamAsksModel(t, time.Minute, nil))})
 }
 
 func TestTeamScriptRoutesTeamsAndKeepsReadingState(t *testing.T) {
