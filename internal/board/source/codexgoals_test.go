@@ -281,6 +281,14 @@ func TestCodexAbsentHomeIsUnavailableNotFailed(t *testing.T) {
 	if result.Detail != "codex home is absent" || strings.Contains(result.Detail, missing) {
 		t.Fatalf("absence detail %q does not name the configured path %q", result.Detail, missing)
 	}
+	// A review found that a computer without sqlite3 reported a failed source
+	// also when it had no Codex home. A home that exists still needs sqlite3.
+	env.LookPath = func(string) (string, error) { return "", os.ErrNotExist }
+	for home, absent := range map[string]bool{missing: true, t.TempDir(): false} {
+		if ok, result := (CodexGoals{Home: home}).Discover(env); ok || result.HomeAbsent != absent {
+			t.Fatalf("no sqlite3, home absent %v: ok=%v homeAbsent=%v detail=%q", absent, ok, result.HomeAbsent, result.Detail)
+		}
+	}
 	locked, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

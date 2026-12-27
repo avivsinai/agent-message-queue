@@ -24,11 +24,31 @@ type CodexGoals struct{ Home string }
 
 func (CodexGoals) Name() string { return "codex-goals" }
 
-func (CodexGoals) Discover(env board.Env) (bool, board.Result) {
+func (source CodexGoals) Discover(env board.Env) (bool, board.Result) {
 	if _, err := env.LookPath("sqlite3"); err != nil {
+		// Without a Codex home there is nothing to read, so the missing
+		// command is not a failure.
+		if source.homeAbsent() {
+			return false, board.Result{Detail: codexHomeAbsent, HomeAbsent: true}
+		}
 		return false, board.Result{Detail: board.SQLite3Missing}
 	}
 	return true, board.Result{}
+}
+
+const codexHomeAbsent = "codex home is absent"
+
+func (source CodexGoals) homeAbsent() bool {
+	home := source.Home
+	if home == "" {
+		dir, err := harness.UserCodexHome()
+		if err != nil {
+			return false
+		}
+		home = dir
+	}
+	_, err := os.Stat(home)
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 var codexGoalsFeeds = []board.Column{board.ColumnInFlight, board.ColumnBlocked}
@@ -59,7 +79,7 @@ func (source CodexGoals) Read(ctx context.Context, env board.Env) board.Result {
 		if errors.Is(err, fs.ErrNotExist) {
 			// No Codex home on this machine: the source is not present,
 			// not a failed read. Any other home error stays a failed read.
-			res.Status, res.Detail = board.StatusUnavailable, "codex home is absent"
+			res.Status, res.Detail = board.StatusUnavailable, codexHomeAbsent
 			res.HomeAbsent = true
 			res.Coverage.Unresolved++
 			return res
