@@ -430,7 +430,8 @@ func TestTeamPreparePreviewPlacesOnEveryManagedLauncher(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+"/usr/bin:/bin")
+	// Only the fakes are on PATH, so a real osascript, cmux or rex never runs.
+	t.Setenv("PATH", fakeBin)
 	for _, name := range []string{"CMUX_BUNDLED_CLI_PATH", "REX_BIN_DIR", "TMUX"} {
 		t.Setenv(name, "")
 	}
