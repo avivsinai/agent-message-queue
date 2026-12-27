@@ -1046,8 +1046,25 @@ func TestTeamNewLaunchRefusesARepositoryFolderReplacedAfterTheActionIsSaved(t *t
 	operations.apply = fakeTeamNewCommittedApply(preview.Plan, &applyCalls)
 	operations.afterSessionCreate = func() { replaceTeamTestFolder(t, fixture.project) }
 	result := continueTeamCreate(t.Context(), fixture.store, fixture.env, board.OwnerActionRecord{State: board.OwnerActionPending}, q, preview.Plan, operations)
-	if !strings.Contains(result.Reason, "repository folder changed") || !strings.Contains(result.Reason, q.ActionID) || applyCalls != 0 {
+	if !strings.Contains(result.Reason, "repository folder changed") || !strings.Contains(result.Reason, "put the original folder back") || !strings.Contains(result.Reason, q.ActionID) || applyCalls != 0 {
 		t.Fatalf("replaced folder launch result = %+v, apply calls = %d", result, applyCalls)
+	}
+	// Setup wrote its files into a folder that took the repository path after
+	// submit. The check before setup keeps the action at session-created, so
+	// a resume with the original folder back sets up that folder and launches.
+	record, found, err := fixture.store.ReadOwnerAction(q.ActionID)
+	if err != nil || !found || record.State != teamSessionCreated {
+		t.Fatalf("saved action state = %q (found=%t, err=%v), want %q: setup ran in the replaced folder", record.State, found, err, teamSessionCreated)
+	}
+	if err := os.RemoveAll(fixture.project); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(fixture.project+".replaced", fixture.project); err != nil {
+		t.Fatal(err)
+	}
+	operations.afterSessionCreate = nil
+	if resumed := submitTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, q, operations, func(context.Context) bool { return true }); applyCalls != 1 {
+		t.Fatalf("resume with the original folder = %+v, apply calls = %d", resumed, applyCalls)
 	}
 }
 

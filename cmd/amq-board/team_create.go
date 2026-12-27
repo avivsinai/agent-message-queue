@@ -93,6 +93,21 @@ type teamCreatePlan struct {
 
 var errTeamRepositoryFolderChanged = errors.New("the repository folder changed after the preview")
 
+// repositoryFolderChanged reports whether the repository folder is missing or
+// is another folder than the one the plan was made for. A plan without the
+// identity has nothing to compare.
+func (plan teamCreatePlan) repositoryFolderChanged() bool {
+	if plan.RepositoryID == "" {
+		return false
+	}
+	live, err := fsq.StableTreeIdentity(plan.Repository.ProjectRoot)
+	return err != nil || !fsq.SamePersistedTreeIdentity(plan.RepositoryID, live)
+}
+
+func teamFolderChangedReason(actionID string) string {
+	return fmt.Sprintf("%s; put the original folder back at its path, then resume with amq team new --action-id %s and confirm again", errTeamRepositoryFolderChanged, actionID)
+}
+
 type teamChoicePolicy uint8
 
 const (
@@ -503,11 +518,8 @@ func decodeTeamCreatePlan(raw json.RawMessage, request board.TeamCreateRequest, 
 	if err != nil || !reflect.DeepEqual(validated, plan.Repository) {
 		return plan, errors.New("team progress repository is invalid")
 	}
-	if plan.RepositoryID != "" {
-		live, err := fsq.StableTreeIdentity(plan.Repository.ProjectRoot)
-		if err != nil || !fsq.SamePersistedTreeIdentity(plan.RepositoryID, live) {
-			return plan, fmt.Errorf("the repository folder changed after this team action started: %s is missing or is another folder now; put the original folder back there, then resume again", plan.Repository.ProjectRoot)
-		}
+	if plan.repositoryFolderChanged() {
+		return plan, fmt.Errorf("the repository folder changed after this team action started: %s is missing or is another folder now; put the original folder back there, then resume again", plan.Repository.ProjectRoot)
 	}
 	fleet, data, err := teamFleet(request, plan.Repository)
 	if err == nil && !bytes.Equal(data, plan.FleetData) {
@@ -1150,6 +1162,13 @@ func runTeamSetup(ctx context.Context, store board.Store, env board.Env, record 
 	replaced, ended, err := teamReplacedDeclaration(plan.Repository.ProjectRoot, preview)
 	if err != nil || ended != plan.ReplacesTeam {
 		result.Reason = "the declaration that this team replaces changed after its preview; inspect the saved team before continuing"
+		return result
+	}
+	// A folder that took the repository path after submit must not get the
+	// setup files. The action keeps its state, so a resume sets up the right
+	// folder.
+	if plan.repositoryFolderChanged() {
+		result.Reason = teamFolderChangedReason(q.ActionID)
 		return result
 	}
 	if record.State == teamSetupPreview && plan.SetupDigest != preview.Digest {
