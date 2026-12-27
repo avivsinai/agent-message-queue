@@ -530,12 +530,18 @@ func TestTeamNewPreviewFromHubFolderNamesThePublishedCoordinator(t *testing.T) {
 	}
 }
 
-// The preview showed a coordinator, but Enter planned again from the live
-// roster, and the trust facts did not cover the route. A coordinator that
-// quit while the owner read the preview gave a team with no upward relay.
-// A coordinator that moves to another session changes the route too. The
-// same coordinator, published again, does not stop creation.
+// Review finding: the preview showed a coordinator route, but Enter planned
+// again from the live roster and checked the route only at launch, after the
+// session and the repository setup were written. The advised resume then kept
+// the saved route and launched the team without the relay rule. A changed role
+// or a coordinator in another session now refuses before any write. A
+// coordinator that quits keeps its identity record, so the route stays; the
+// same coordinator, published again, does not stop creation either.
 func TestTeamNewEnterRefusesOnlyAChangedCoordinatorRoute(t *testing.T) {
+	fixture := newTeamNewCommandFixture(t, "claude", "claude")
+	hubStore := enterHubQueueForTest(t)
+	// The refusals write nothing, so the rows share one hub; the row that
+	// creates the team runs last.
 	for _, test := range []struct {
 		name, session, role, refusal string
 		applies                      int
@@ -545,27 +551,33 @@ func TestTeamNewEnterRefusesOnlyAChangedCoordinatorRoute(t *testing.T) {
 		{name: "unchanged", session: "office", role: "coordinator", applies: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			newTeamNewCommandFixture(t, "claude", "claude")
-			hubStore := enterHubQueueForTest(t)
 			publishHubCoordinatorSeat(t, hubStore, "office", "coordinator")
 			hooks := quietTeamNewHooks(t)
 			hooks.confirm = func(*teamNewInput, io.Writer) (bool, error) {
 				publishHubCoordinatorSeat(t, hubStore, test.session, test.role)
 				return true, nil
 			}
-			applyCalls := 0
+			applyCalls, sessionRoot := 0, ""
 			hooks.submit = func(ctx context.Context, store board.Store, env board.Env, preview teamNewPreview, q board.AnswerRequest) board.AnswerResult {
+				sessionRoot = preview.Plan.SessionRoot
 				return submitTeamNewActionWithApply(ctx, store, env, preview, q, fakeTeamNewCommittedApply(preview.Plan, &applyCalls))
 			}
 			var stdout bytes.Buffer
 			options := teamNewOptions{repo: "alpha", coders: -1, mission: teamNewDefaultMission}
 			err := runTeamNewWithHooks(options, strings.NewReader("\n"), &stdout, resolveTeamNewPreviewContext, hooks)
-			failed := err != nil
-			if test.refusal != "" {
-				failed = err == nil || !strings.Contains(err.Error(), test.refusal)
+			if test.refusal == "" {
+				if err != nil || applyCalls != test.applies {
+					t.Fatalf("err = %v, apply calls = %d, output = %q", err, applyCalls, stdout.String())
+				}
+				return
 			}
-			if failed || applyCalls != test.applies {
+			if err == nil || !strings.Contains(err.Error(), test.refusal) || applyCalls != 0 || sessionRoot == "" {
 				t.Fatalf("err = %v, apply calls = %d, output = %q", err, applyCalls, stdout.String())
+			}
+			for _, path := range []string{sessionRoot, filepath.Join(fixture.project, ".amqrc"), filepath.Join(fixture.project, ".amq", "launch.json")} {
+				if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("refused creation wrote %s: %v", path, err)
+				}
 			}
 		})
 	}

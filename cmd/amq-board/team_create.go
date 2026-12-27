@@ -810,6 +810,13 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 		result.Reason = err.Error()
 		return result
 	}
+	// The lead brief carries the route that the preview showed. This plan read
+	// the roster again, and a resume keeps the saved route, so a changed route
+	// refuses here, before the action is reserved or anything is written.
+	if operations.expectedTrust != nil && operations.expectedTrust.Coordinator != plan.Coordinator {
+		result.Reason = "coordinator route changed since the preview; run amq team new again"
+		return result
+	}
 	if operations.prepare == nil || operations.apply == nil {
 		result.Reason = "the managed launch API is unavailable"
 		return result

@@ -443,9 +443,6 @@ func checkTeamNewTrust(expected teamNewExpectedTrust, plan teamCreatePlan, prepa
 	if expected.Launcher != fresh.Launcher {
 		return errors.New("launch launcher changed")
 	}
-	if expected.Coordinator != fresh.Coordinator {
-		return errors.New("coordinator route changed")
-	}
 	if expected.TrustRequired != fresh.TrustRequired {
 		return errors.New("launch trust requirement changed")
 	}
