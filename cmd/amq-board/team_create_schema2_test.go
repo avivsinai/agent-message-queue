@@ -414,9 +414,9 @@ func TestTeamPrepareRequestPlacesLikeTheTeamDeclaration(t *testing.T) {
 
 func TestTeamPreparePreviewPlacesOnEveryManagedLauncher(t *testing.T) {
 	// The real launch Prepare resolves the team placement for each managed
-	// launcher. Each launcher program here is a fake that reports itself
-	// unavailable, so no terminal or Ghostty window can open; Prepare still
-	// resolves the placement, and only the placement is checked.
+	// launcher. Each launcher program is a fake that starts nothing, so no
+	// terminal or Ghostty window can open; Prepare still resolves the
+	// placement, and only the placement is checked.
 	fakeBin := t.TempDir()
 	scripts := map[string]string{
 		"claude":    "#!/bin/sh\necho '2.1.233 (Claude Code)'\n",
