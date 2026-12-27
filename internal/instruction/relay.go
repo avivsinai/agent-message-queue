@@ -38,6 +38,11 @@ type RelayRoute struct {
 // by suffix, and the recipient can recompute it from its own queue. A queue
 // counts by its reboot-stable key, without the device number that macOS
 // assigns again at each mount.
+// SHORTCUT: the key holds the file ID alone, which two volumes can share. That
+// is safe here because the record ID and the recipient are hashed too, and the
+// reader proves the source queue with the full token, through
+// fsq.SamePersistedTreeIdentity after it matches the path. A suffix used
+// without that check needs the path in the key.
 func RelaySuffix(sourceRootID, messageID, targetRootID, recipient string) string {
 	identity, _ := json.Marshal([]string{"amq-owner-relay-v1",
 		fsq.PersistedTreeKey("", sourceRootID), messageID, fsq.PersistedTreeKey("", targetRootID), recipient})
