@@ -721,42 +721,49 @@ func TestReconcilePresentCompatibleAttachesWithoutCreate(t *testing.T) {
 // Review finding on #2997: after a failed replacement was settled, its seat had no
 // terminal, and launch still attached and called it resumed.
 func TestReconcileDoesNotAttachWithoutSettledSeat(t *testing.T) {
-	backend := &reconcileBackend{name: LauncherTMux, inspect: InspectPresent}
-	req := reconcileFixture(t, backend)
-	req.TrustDeclaration = true
-	req.Config.Agents = append(req.Config.Agents, ProjectAgentConfig{Handle: "codex", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: ResumeEnabled})
-	for _, agent := range req.Config.Agents {
-		writeReconcileConversation(t, req, ConversationRecord{
-			Version: ConversationVersion, Handle: agent.Handle, State: CaptureReady,
-			Identity: ConversationIdentity{Provider: "claude", ID: testConversationID}, LaunchNonce: testLaunchNonce,
-			ExecutionEvidence: reconcileExecutionEvidence(backend, testLaunchNonce),
+	for _, test := range []struct{ backend, want string }{
+		{LauncherTMux, "the running layout has no seat for codex; to keep its live seats and open the missing ones, run amq launch --session collab --on-live keep"},
+		{LauncherCMux, "the running layout has no seat for codex and cannot open it next to its live seats; close it with amq launch close --session collab and run amq launch --session collab again"},
+	} {
+		t.Run(test.backend, func(t *testing.T) {
+			backend := &reconcileBackend{name: test.backend, inspect: InspectPresent}
+			req := reconcileFixture(t, backend)
+			req.TrustDeclaration = true
+			req.Config.Agents = append(req.Config.Agents, ProjectAgentConfig{Handle: "codex", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: ResumeEnabled})
+			for _, agent := range req.Config.Agents {
+				writeReconcileConversation(t, req, ConversationRecord{
+					Version: ConversationVersion, Handle: agent.Handle, State: CaptureReady,
+					Identity: ConversationIdentity{Provider: "claude", ID: testConversationID}, LaunchNonce: testLaunchNonce,
+					ExecutionEvidence: reconcileExecutionEvidence(backend, testLaunchNonce),
+				})
+			}
+			lease, err := AcquireLease(req.Root, testLaunchNonce)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := WriteBinding(req.Root, lease, BindingRecord{
+				Version: BindingVersion, Backend: test.backend, HostIdentity: "host:test", InstanceIdentity: "instance:test",
+				Profile: backend.Detect().Profile.Identity(), LaunchNonce: testLaunchNonce,
+				Resources: ResourceIdentitySet{Version: ResourceSetVersion, Resources: []ResourceIdentity{{OpaqueID: tmuxPaneResource("%1"), Agent: "claude"}}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := lease.Release(); err != nil {
+				t.Fatal(err)
+			}
+			preview := req
+			preview.DryRun = true
+			for _, request := range []ReconcileRequest{req, preview} {
+				result, err := Reconcile(request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if result.AggregateCode != 6 || result.Outcome != OutcomeActionRequired || backend.focuses != 0 ||
+					result.Remedy != test.want {
+					t.Errorf("dry-run %v = %+v, focuses=%d", request.DryRun, result, backend.focuses)
+				}
+			}
 		})
-	}
-	lease, err := AcquireLease(req.Root, testLaunchNonce)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := WriteBinding(req.Root, lease, BindingRecord{
-		Version: BindingVersion, Backend: LauncherTMux, HostIdentity: "host:test", InstanceIdentity: "instance:test",
-		Profile: backend.Detect().Profile.Identity(), LaunchNonce: testLaunchNonce,
-		Resources: ResourceIdentitySet{Version: ResourceSetVersion, Resources: []ResourceIdentity{{OpaqueID: tmuxPaneResource("%1"), Agent: "claude"}}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := lease.Release(); err != nil {
-		t.Fatal(err)
-	}
-	preview := req
-	preview.DryRun = true
-	for _, request := range []ReconcileRequest{req, preview} {
-		result, err := Reconcile(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if result.AggregateCode != 6 || result.Outcome != OutcomeActionRequired || backend.focuses != 0 ||
-			result.Remedy != "the running layout has no seat for codex; to keep its live seats and open the missing ones, run amq launch --session collab --on-live keep" {
-			t.Errorf("dry-run %v = %+v, focuses=%d", request.DryRun, result, backend.focuses)
-		}
 	}
 }
 

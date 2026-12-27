@@ -1377,9 +1377,10 @@ declaration. A dead pane that only the tmux options of the user keep open must
 be removed first with `tmux kill-pane`; the command that `amq launch` names has
 both steps. A living seat refuses with `seat_live_or_unverified`, except for
 the Pi model-only stop below. A `cursor-agent` seat refuses, because it cannot
-confirm the start of a resumed conversation, and so does a Codex seat that ran
-without its app-server daemon. To keep that conversation, end the other agents,
-then run `amq launch close` and `amq launch`. The option never mints a fallback
+confirm the start of a resumed conversation. A Codex seat that ran without its
+app-server daemon refuses too, because its ticket never records a confirmed
+start. To keep such a conversation, end the other agents, then run
+`amq launch close` and `amq launch`. The option never mints a fallback
 ID and never rewrites the saved conversation record. The replacement has fresh
 execution authority, nonces, ticket, and terminal holder; the saved
 conversation is evidence, not execution authority.
