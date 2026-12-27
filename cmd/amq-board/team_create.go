@@ -83,9 +83,11 @@ type teamCreatePlan struct {
 	// its preview reports. The trust token binds it.
 	ReplacesTeam string `json:"replaces_team,omitempty"`
 	// RepositoryID is the physical identity of Repository.ProjectRoot when an
-	// amq team new plan was made. A resume refuses another folder at the same
-	// path. Schema-1 plans saved by older releases, and schema-2 plans saved
-	// before this field, have none and resume without the check.
+	// amq team new plan was made. A resume refuses when the folder is missing,
+	// or was moved away and another folder is at its path. A folder that is
+	// deleted and created again can keep the same identity. Schema-1 plans
+	// saved by older releases, and schema-2 plans saved before this field,
+	// have none and resume without the check.
 	RepositoryID string `json:"repository_id,omitempty"`
 }
 
