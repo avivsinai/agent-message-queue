@@ -261,7 +261,8 @@ func TestInstructionContextKeysAreReservedInSendAndReply(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("AM_ME", "coder")
-	for _, key := range []string{"instruction_lifecycle", "OWNER_INPUT", "Owner_Import", "Owner_Relay"} {
+	reserved := []string{"instruction_lifecycle", "OWNER_INPUT", "Owner_Import", "Owner_Relay"}
+	for _, key := range reserved {
 		err := runSend([]string{"--root", root, "--me", "coder", "--to", "user", "--body", "text", "--context", `{"` + key + `":{}}`})
 		if err == nil || !strings.Contains(err.Error(), "reserved for amq instruction") {
 			t.Fatalf("send context %s error = %v", key, err)
@@ -274,8 +275,11 @@ func TestInstructionContextKeysAreReservedInSendAndReply(t *testing.T) {
 	if err := runReply([]string{"--root", root, "--me", "coder", "--id", original["id"].(string), "--body", "answer", "--context", `{"pictures":[]}`}); err == nil || !strings.Contains(err.Error(), "reserved for --picture") {
 		t.Fatalf("reply picture context error = %v", err)
 	}
-	if err := runReply([]string{"--root", root, "--me", "coder", "--id", original["id"].(string), "--body", "answer", "--context", `{"instruction_lifecycle":{}}`}); err == nil || !strings.Contains(err.Error(), "reserved for amq instruction") {
-		t.Fatalf("reply reserved context error = %v", err)
+	for _, key := range reserved {
+		err := runReply([]string{"--root", root, "--me", "coder", "--id", original["id"].(string), "--body", "answer", "--context", `{"` + key + `":{}}`})
+		if err == nil || !strings.Contains(err.Error(), "reserved for amq instruction") {
+			t.Fatalf("reply context %s error = %v", key, err)
+		}
 	}
 }
 
