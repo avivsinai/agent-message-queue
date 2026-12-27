@@ -310,3 +310,35 @@ func TestUpRefreshStatusAcceptsOldPIDOnlyFile(t *testing.T) {
 		t.Fatalf("status = %q, want %q", line, want)
 	}
 }
+
+// Review found that self-upgrade renewed the waiver after the bridge lost its acknowledgement.
+func TestUpRefreshDoesNotRenewEmptyLedgerWaiver(t *testing.T) {
+	root := t.TempDir()
+	inbox := filepath.Join(root, "agents", "receiver", "inbox", "new")
+	if err := os.MkdirAll(inbox, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(inbox, "mail.md"), []byte("mail"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	args, watch, store := os.Args, startUpWatch, startUpFromStore
+	t.Cleanup(func() { os.Args, startUpWatch, startUpFromStore = args, watch, store })
+	os.Args = []string{"amq-bridge", "up", "--root", root, "--acknowledge-empty-ledger"}
+	startUpFromStore = func(string) error { return nil }
+	var replacement []string
+	startUpWatch = func(_ context.Context, _ string, _ time.Duration, refresh upRefresher) error {
+		replacement = refresh.(*upRefreshDriver).argv
+		return nil
+	}
+	if err := runUp(os.Args[2:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "bridge", "empty-ledger.ack")); err != nil {
+		t.Fatal(err)
+	}
+	os.Args = replacement
+	if err := runUp(os.Args[2:]); !errors.Is(err, xferv3.ErrEmptyLedger) {
+		t.Fatalf("replacement %q returned %v, want ErrEmptyLedger", os.Args, err)
+	}
+}
