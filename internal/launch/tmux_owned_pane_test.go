@@ -4,8 +4,82 @@ package launch
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 )
+
+// Field finding agent-message-queue-i1s8: after a restart of the tmux server
+// the close refused forever, although the recorded server had ended. The new
+// server reuses the pane ids and has a session with the bound name.
+func TestTmuxCloseAfterServerRestart(t *testing.T) {
+	now := strconv.FormatInt(time.Now().Unix(), 10)
+	for _, test := range []struct {
+		name, started string
+		gone, closes  bool
+		launchHint    string
+	}{
+		{name: "server process is gone", started: now, gone: true, closes: true, launchHint: " rename-session -t "},
+		{name: "a later process has its id", started: "1", closes: true, launchHint: " rename-session -t "},
+		{name: "server can still run", started: now, launchHint: "ps -p "},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newRemoveSeatFixture(t, []string{"lead", "target"}, "target", false)
+			binding := f.binding
+			binding.Resources.Resources = append(withoutTmuxEpoch(binding.Resources.Resources),
+				ResourceIdentity{OpaqueID: tmuxEpochPrefix + strconv.Itoa(f.holder.PID)}, ResourceIdentity{OpaqueID: tmuxStartPrefix + test.started})
+			if test.gone {
+				original := inspectProcess
+				inspectProcess = func(pid int) processInfo { return processInfo{PID: pid} }
+				t.Cleanup(func() { inspectProcess = original })
+			}
+			owned := tmuxOwnedPaneIDs(binding)
+			const newServer = 4242
+			var commands []string
+			f.backend.run = func(_ context.Context, args ...string) (string, error) {
+				args = args[2:] // -L and the socket name
+				commands = append(commands, args[0])
+				switch format := args[len(args)-1]; {
+				case args[0] == "list-panes":
+					var lines []string
+					for _, pane := range owned {
+						line := []string{strconv.Itoa(newServer), now, pane}
+						if strings.Contains(format, "window_id") {
+							line = append(line, "@1", "$1")
+						}
+						lines = append(lines, strings.Join(line, tmuxFieldSeparator))
+					}
+					return strings.Join(lines, "\n") + "\n", nil
+				case args[0] == "display-message" && format == "#{pid}":
+					return strconv.Itoa(newServer) + "\n", nil
+				case args[0] == "has-session":
+					return "", nil
+				}
+				return "", fmt.Errorf("tmux %s: refused", args[0])
+			}
+			closed, err := f.backend.Close(CloseRequest{Root: f.req.Root, Binding: binding, vacant: &vacantClose{recheck: func() error { return nil }}})
+			if err != nil || (closed.Outcome == OutcomeClosed) != test.closes {
+				t.Fatalf("close = %+v, %v", closed, err)
+			}
+			if test.closes && !slices.Equal(closed.Absent, owned) {
+				t.Fatalf("absent = %v, want %v", closed.Absent, owned)
+			}
+			if !test.closes && (!strings.HasPrefix(closed.Reason, tmuxServerEpochMismatch+": ") || !strings.Contains(closed.Reason, "ps -p "+strconv.Itoa(f.holder.PID))) {
+				t.Fatalf("refusal = %q", closed.Reason)
+			}
+			if slices.ContainsFunc(commands, func(command string) bool { return command != "list-panes" }) {
+				t.Fatalf("close sent %v to the new server", commands)
+			}
+			state, err := f.backend.Inspect(InspectRequest{Root: f.req.Root, Binding: binding})
+			if err != nil || state.Status != InspectUnknown || !strings.HasPrefix(state.Evidence, tmuxServerEpochMismatch+": ") || !strings.Contains(state.Evidence, test.launchHint) {
+				t.Fatalf("launch inspection = %+v, %v", state, err)
+			}
+		})
+	}
+}
 
 func TestInspectOwnedTmuxPaneProvesRecordedAnchor(t *testing.T) {
 	f := newRemoveSeatFixture(t, []string{"target"}, "target", false)

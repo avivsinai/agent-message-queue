@@ -6,6 +6,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func (b *TmuxBackend) sessionNonce(ctx context.Context, name string) (string, error) {
@@ -244,6 +245,76 @@ func (b *TmuxBackend) checkBindingEpoch(ctx context.Context, binding BindingReco
 	return nil
 }
 
+// tmuxClockSlack covers a small correction of the wall clock between the start
+// that tmux reports and the start that the process table gives.
+const tmuxClockSlack = time.Minute
+
+// tmuxServerEnded reports proof that the tmux server in the binding ended: no
+// process has its id, or the process with that id started later. A server
+// takes its start time after its process starts, so an equal or earlier start
+// proves nothing, and neither does a start that cannot be read.
+func tmuxServerEnded(binding BindingRecord) bool {
+	pid, err := strconv.Atoi(parseTmuxEpoch(binding))
+	recorded, startErr := strconv.ParseInt(tmuxServerStart(binding), 10, 64)
+	if err != nil || startErr != nil || pid <= 0 || recorded <= 0 {
+		return false
+	}
+	live := inspectProcess(pid)
+	if !live.Running {
+		return true
+	}
+	started, err := processStartTime(live.StartToken)
+	return err == nil && started.After(time.Unix(recorded, 0).Add(tmuxClockSlack))
+}
+
+// ownedPanesGone reads the answer to a list-panes command whose format starts
+// with pid and start_time. It reports proof that no owned pane exists: no
+// server runs on this socket, or another server answers and the server of the
+// binding ended. A layout beside a launcher pane has no such proof, because
+// that pane must still be there after a close.
+func (b *TmuxBackend) ownedPanesGone(binding BindingRecord, out string, err error) bool {
+	if binding.Placement.Effective.LauncherPane != "" {
+		return false
+	}
+	if err != nil {
+		return tmuxNoServer(out, b.socketPath(), err)
+	}
+	for _, line := range strings.Fields(out) {
+		f := strings.Split(line, tmuxFieldSeparator)
+		if len(f) < 3 || !positiveTmuxNumber(f[0]) || !positiveTmuxNumber(f[1]) || f[0] == parseTmuxEpoch(binding) && f[1] == tmuxServerStart(binding) {
+			return false
+		}
+	}
+	return tmuxServerEnded(binding)
+}
+
+// otherTmuxServer is the refusal when the server of the binding does not
+// answer and its end is not proved.
+func otherTmuxServer(binding BindingRecord) error {
+	pid := parseTmuxEpoch(binding)
+	if !positiveTmuxNumber(pid) || !positiveTmuxNumber(tmuxServerStart(binding)) {
+		return fmt.Errorf("%w: the launch record does not name the tmux server of this team, so AMQ cannot prove that its panes are gone; look at the panes with: tmux list-panes -a", errTmuxServerEpochMismatch)
+	}
+	if launcher := binding.Placement.Effective.LauncherPane; launcher != "" && tmuxServerEnded(binding) {
+		return fmt.Errorf("%w: the tmux server of this team ended, and AMQ cannot check the pane %s beside which the team ran; look at the panes with: tmux list-panes -a", errTmuxServerEpochMismatch, launcher)
+	}
+	return fmt.Errorf("%w: the tmux server of this team changed, and the old server (process %s) can still run with the panes of the team; look at it with: ps -p %s -o lstart,command; when it has ended, run this command again", errTmuxServerEpochMismatch, pid, pid)
+}
+
+// serverChangeRemedy says what a person can do before the next launch when the
+// server of the binding does not answer. A window layout has no session name;
+// for a session layout, name is that of a session on the new server.
+func (b *TmuxBackend) serverChangeRemedy(binding BindingRecord, name string) string {
+	if binding.Placement.Effective.LauncherPane != "" || !tmuxServerEnded(binding) {
+		return otherTmuxServer(binding).Error()
+	}
+	if name == "" {
+		return tmuxServerEpochMismatch + ": the tmux server of this team ended; run amq launch close --session with the name of this session, then run amq launch again"
+	}
+	return tmuxServerEpochMismatch + ": the tmux server of this team changed, and a session of the new server has the name of the team; rename it with: tmux " +
+		commandLine("", nil, b.args("rename-session", "-t", name, name+"-old")) + "; then run amq launch again"
+}
+
 func (b *TmuxBackend) serverEpoch(ctx context.Context) (string, error) {
 	out, err := b.run(ctx, b.args("display-message", "-p", "#{pid}")...)
 	if err != nil {
@@ -303,17 +374,18 @@ func withoutTmuxEpoch(resources []ResourceIdentity) []ResourceIdentity {
 type tmuxClosePlacement struct{ field, id string }
 
 // vacantPaneInventory removes only panes proven absent across this server
-// generation. Inspect authenticates the remaining layout. The placement ID
-// also fences the native kill if a pane moves after inspection.
+// generation, or all of them when that server ended. Inspect authenticates the
+// remaining layout. The placement ID also fences the native kill if a pane
+// moves after inspection.
 func (b *TmuxBackend) vacantPaneInventory(ctx context.Context, binding BindingRecord, vacant *vacantClose) (BindingRecord, tmuxClosePlacement, error) {
 	var placement tmuxClosePlacement
 	out, err := b.run(ctx, b.args("list-panes", "-a", "-F", tmuxFormat("pid", "start_time", "pane_id", "window_id", "session_id"))...)
-	if err != nil {
-		if !tmuxNoServer(out, b.socketPath(), err) || binding.Placement.Effective.LauncherPane != "" {
-			return binding, placement, err
-		}
+	if b.ownedPanesGone(binding, out, err) {
 		vacant.absent = tmuxOwnedPaneIDs(binding)
 		return binding, placement, nil
+	}
+	if err != nil {
+		return binding, placement, err
 	}
 	type location struct{ window, session string }
 	locations := map[string]location{}
@@ -321,7 +393,7 @@ func (b *TmuxBackend) vacantPaneInventory(ctx context.Context, binding BindingRe
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		f := strings.Split(line, tmuxFieldSeparator)
 		if len(f) != 5 || f[0] != epoch || f[1] != started || !tmuxPaneID(f[2]) || !tmuxObjectID(f[3], '@') || !tmuxObjectID(f[4], '$') {
-			return binding, placement, errTmuxServerEpochMismatch
+			return binding, placement, otherTmuxServer(binding)
 		}
 		if _, seen := locations[f[2]]; seen {
 			return binding, placement, errOwnedPaneIdentityUnavailable

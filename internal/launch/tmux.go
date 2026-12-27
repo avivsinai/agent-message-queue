@@ -255,7 +255,7 @@ func (b *TmuxBackend) Close(req CloseRequest) (CloseResult, error) {
 		},
 		inspect: func(ctx context.Context) (InspectResult, error) {
 			if !validUUID(binding.LaunchNonce) || !positiveTmuxNumber(epoch) || !positiveTmuxNumber(started) {
-				return InspectResult{}, errTmuxServerEpochMismatch
+				return InspectResult{}, otherTmuxServer(binding)
 			}
 			current := binding
 			if req.vacant != nil {
@@ -306,17 +306,17 @@ func (b *TmuxBackend) Close(req CloseRequest) (CloseResult, error) {
 		},
 		verifyAbsent: func(ctx context.Context, owned []string) error {
 			out, err := b.run(ctx, b.args("list-panes", "-a", "-F", tmuxFormat("pid", "start_time", "pane_id"))...)
+			if b.ownedPanesGone(binding, out, err) {
+				return nil
+			}
 			if err != nil {
-				if launcher == "" && tmuxNoServer(out, b.socketPath(), err) {
-					return nil
-				}
 				return err
 			}
 			seenLauncher := false
 			for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 				fields := strings.Split(line, tmuxFieldSeparator)
 				if len(fields) != 3 || fields[0] != epoch || fields[1] != started || !tmuxPaneID(fields[2]) {
-					return errTmuxServerEpochMismatch
+					return otherTmuxServer(binding)
 				}
 				if slices.Contains(owned, fields[2]) {
 					return fmt.Errorf("bound tmux pane %s is still live", fields[2])

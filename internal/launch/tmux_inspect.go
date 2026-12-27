@@ -2,6 +2,7 @@ package launch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -58,6 +59,9 @@ func (b *TmuxBackend) inspect(ctx context.Context, binding BindingRecord) (Inspe
 		return InspectResult{Status: InspectUnknown, Evidence: "tmux session identity is unresolved; marker inventory does not contain the bound session ID", ActionRequired: true}, nil
 	}
 	nonce, err := b.sessionNonce(ctx, name)
+	if (err != nil || nonce != binding.LaunchNonce) && errors.Is(b.checkBindingEpoch(ctx, binding), errTmuxServerEpochMismatch) {
+		return InspectResult{Status: InspectUnknown, Evidence: b.serverChangeRemedy(binding, name), ActionRequired: true}, nil
+	}
 	if err != nil {
 		return InspectResult{}, err
 	}
@@ -243,7 +247,7 @@ func (b *TmuxBackend) liveResources(ctx context.Context, name string) ([]Resourc
 
 func (b *TmuxBackend) inspectOwnedLayout(ctx context.Context, binding BindingRecord) (InspectResult, error) {
 	if err := b.checkBindingEpoch(ctx, binding); err != nil {
-		return InspectResult{Status: InspectUnknown, Evidence: tmuxServerEpochMismatch, ActionRequired: true}, nil
+		return InspectResult{Status: InspectUnknown, Evidence: b.serverChangeRemedy(binding, ""), ActionRequired: true}, nil
 	}
 	for pane, handle := range tmuxPersistedPaneHandles(binding) {
 		exists, err := b.paneExists(ctx, pane)
