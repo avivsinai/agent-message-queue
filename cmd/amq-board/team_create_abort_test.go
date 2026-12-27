@@ -116,7 +116,8 @@ func TestTeamCreateReplacesTheDeclarationOfAnEndedTeam(t *testing.T) {
 }
 
 // Review of agent-message-queue-lo9s: the undo of a team waited for ever for the
-// removal of an .amqrc with other fields, which setup had kept.
+// removal of an .amqrc with other fields, which setup had kept. The next team
+// was then refused without a next step.
 func TestTeamCreateUndoKeepsAnAmqrcThatSetupKept(t *testing.T) {
 	f, q, request, operations := realTeamRecoveryFixture(t)
 	project := f.projects["example"]
@@ -138,6 +139,13 @@ func TestTeamCreateUndoKeepsAnAmqrcThatSetupKept(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(project, ".amq", "launch.json")); !os.IsNotExist(err) {
 		t.Fatalf("the replaced declaration remains: %v", err)
+	}
+	undone := request.Name
+	request.Name = "next-team"
+	q.ActionID, q.Payload = fmt.Sprintf("A-%08x-%012x", time.Now().Unix()/60, 2), string(mustTeamProofJSON(t, request))
+	result = submitTeamCreate(t.Context(), f.store, f.env, f.state, q, operations, func(context.Context) bool { return true })
+	if want := "if this project no longer needs it, at the end of its \"root\", change " + undone + " to next-team, or choose another project root for this team"; !strings.HasSuffix(result.Reason, want) {
+		t.Fatalf("next team = %+v, want %q", result, want)
 	}
 }
 

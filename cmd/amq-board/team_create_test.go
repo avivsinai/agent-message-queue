@@ -1166,6 +1166,7 @@ func TestTeamCreateRefusesDifferentDeclarationBeforeMutation(t *testing.T) {
 	const (
 		remove = "amq session remove another-team"
 		end    = "amq launch close --session another-team --stop, then " + remove
+		ways   = ". To continue, choose another project root for this team (for example a lead worktree) in board config team.roots. Or "
 		reuse  = "run amq team new again with the name another-team and the same seats, or "
 		unused = " if nothing else needs this declaration"
 	)
@@ -1176,13 +1177,15 @@ func TestTeamCreateRefusesDifferentDeclarationBeforeMutation(t *testing.T) {
 		root        string // the session that .amqrc selects, if it exists
 		want        string // LAUNCH and AMQRC stand for the files
 	}{
-		{"no record", "", false, false, "another-team", "project PROJECT already declares team another-team without a Team record. To continue, " + reuse + "remove LAUNCH and AMQRC" + unused},
-		{"no record with a session", "", false, true, "", "without a Team record. First end its session: " + end + ". Then " + reuse + "remove LAUNCH" + unused},
-		{"no record and another queue", "", false, false, "a-queue", "without a Team record. To continue, remove LAUNCH and AMQRC" + unused},
+		{"no record", "", false, false, "another-team", "project PROJECT already declares team another-team without a Team record" + ways + reuse + "remove LAUNCH and AMQRC" + unused},
+		{"no record with a session", "", false, true, "another-team", "without a Team record" + ways + "first end its session: " + end + ". Then " + reuse + "remove LAUNCH and AMQRC" + unused},
+		// The session of that name belonged to the hub, and the refusal told the
+		// person to end it.
+		{"no record and a session of the hub", "", false, true, "a-queue", "without a Team record" + ways + "remove LAUNCH and AMQRC" + unused},
 		{"open record", "open", false, true, "", ", or end that team first: " + end},
 		{"open record of a removed session", "open", false, false, "", ", or end that team first: " + remove},
-		{"open team of another project", "open", true, true, "", "belongs to another project. If nothing else needs this declaration, remove LAUNCH"},
-		{"ended team of another project", "closed", true, false, "", "belongs to another project. If nothing else needs this declaration, remove LAUNCH"},
+		{"open team of another project", "open", true, true, "", "belongs to another project" + ways + "remove LAUNCH" + unused},
+		{"ended team of another project", "closed", true, false, "", "belongs to another project" + ways + "remove LAUNCH" + unused},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newTeamCreateTestEnvWithMode(t, "")

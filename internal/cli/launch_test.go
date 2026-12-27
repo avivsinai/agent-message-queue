@@ -281,21 +281,29 @@ func TestLaunchCloseAcceptsSymlinkedNamedSessionRoot(t *testing.T) {
 // Review of agent-message-queue-lo9s: the .amqrc of a launched team selects its
 // session folder, and launch close then looked for the session below itself.
 func TestLaunchCloseFromProjectThatSelectsItsSession(t *testing.T) {
-	project, _ := launchCLIFixture(t, "collab")
-	root := filepath.Join(project, defaultCoopRoot, "collab")
-	selected, err := json.Marshal(map[string]string{"root": root})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(project, ".amqrc"), selected, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, explicit := range []string{"", root} {
-		pinned, err := openLaunchCloseSession("collab", explicit)
+	project, _ := launchCLIFixture(t, "collab", "work/collab")
+	base := filepath.Join(project, defaultCoopRoot)
+	for selected, root := range map[string]string{
+		"collab": filepath.Join(base, "collab"),
+		"work":   filepath.Join(base, "work", "collab"), // an own base below .agent-mail
+	} {
+		data, err := json.Marshal(map[string]string{"root": filepath.Join(base, selected)})
 		if err != nil {
-			t.Fatalf("session of the project with --root %q: %v", explicit, err)
+			t.Fatal(err)
 		}
-		_ = pinned.Close()
+		if err := os.WriteFile(filepath.Join(project, ".amqrc"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, explicit := range []string{"", root} {
+			pinned, err := openLaunchCloseSession("collab", explicit)
+			if err != nil {
+				t.Fatalf("session of the project that selects %s with --root %q: %v", selected, explicit, err)
+			}
+			if !sameTreeIdentity(pinned.Base(), root) {
+				t.Errorf("project that selects %s closes %s", selected, pinned.Base())
+			}
+			_ = pinned.Close()
+		}
 	}
 }
 

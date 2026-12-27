@@ -1163,7 +1163,7 @@ func setupRoot(requested string, explicit bool, projectRoot string, projectRootE
 				return "", nil, false, setupNoRootRefusal(result.Path, raw, fields, requested, explicit)
 			}
 			if explicit && requested != result.Config.Root {
-				if endedTeamRoot(fields, result.Config.Root, requested, projectRoot) {
+				if endedTeamRoot(fields, result.QueueRoot(), requested, projectRoot) {
 					return requested, nil, false, nil
 				}
 				return "", nil, false, fmt.Errorf(".amqrc already selects root %q", result.Config.Root)
@@ -1188,9 +1188,6 @@ func setupRoot(requested string, explicit bool, projectRoot string, projectRootE
 func endedTeamRoot(fields map[string]json.RawMessage, selected, requested, projectRoot string) bool {
 	if len(fields) != 1 || !filepath.IsAbs(requested) {
 		return false
-	}
-	if !filepath.IsAbs(selected) {
-		selected = filepath.Join(projectRoot, selected)
 	}
 	base := filepath.Dir(selected)
 	if same, err := sameSetupFolder(base, filepath.Dir(requested)); err != nil || !same {

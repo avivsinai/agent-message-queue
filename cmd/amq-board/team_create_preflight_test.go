@@ -154,27 +154,34 @@ func TestTeamCreateRefusesBaseReservationBeforeMutation(t *testing.T) {
 func TestTeamCreateRejectsWrongProjectRootBeforeReservation(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
-		declared func(base string) map[string]string
+		declared func(base, project string) map[string]string
 		refusal  teamProjectRootRefusal
 	}{
-		{"another queue root", func(base string) map[string]string { return map[string]string{"root": base} }, errTeamProjectRootConflict},
+		{"another queue root", func(base, _ string) map[string]string { return map[string]string{"root": base} }, errTeamProjectRootConflict},
 		// Found in the review of agent-message-queue-suiy: setup got a new text for
 		// this file, and the board then named a missing launcher. The review of #2978
 		// found that the first advice, to add the queue folder, was refused too, and
 		// that the refusal of setup came first and named the session as the root.
-		{"no queue root", func(string) map[string]string { return map[string]string{} }, "the selected project .amqrc names no queue root; choose another project root for this team, one that has no .amqrc"},
+		{"no queue root", func(string, string) map[string]string { return map[string]string{} }, "the selected project .amqrc names no queue root; choose another project root for this team, one that has no .amqrc"},
 		// Review of agent-message-queue-lo9s: a file with another field is kept, and
 		// the refusal named no next step.
-		{"ended team beside another field", func(base string) map[string]string {
+		{"ended team beside another field", func(base, _ string) map[string]string {
 			return map[string]string{"project": "example", "root": filepath.Join(base, "old-team")}
 		}, `the selected project .amqrc still names the folder of the ended team old-team, and it is kept because it has other fields; at the end of its "root", change old-team to recovery-team, or choose another project root for this team`},
+		// The same step with a relative root was refused again: setup needs the exact path.
+		{"relative root of an ended team", func(base, project string) map[string]string {
+			return map[string]string{"project": "example", "root": relativeRoot(t, project, filepath.Join(base, "old-team"))}
+		}, `the selected project .amqrc still names the folder of the ended team old-team, and it is kept because it has other fields; at the end of its "root", change old-team to recovery-team and write the root as an absolute path, or choose another project root for this team`},
+		{"new session with a relative root", func(base, project string) map[string]string {
+			return map[string]string{"project": "example", "root": relativeRoot(t, project, filepath.Join(base, "recovery-team"))}
+		}, `the selected project .amqrc selects the session recovery-team with a path that setup does not accept; write its "root" as the absolute path of that session, or choose another project root for this team`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, q, request, operations := realTeamRecoveryFixture(t)
 			writeTeamRecordForTest(t, f.base, f.projects["example"], "old-team", "closed")
 			cfg, _ := loadConfig(f.env.Dir)
 			repository, _ := teamRepository(cfg.Board.TeamRoots, request.Repository)
-			declared, err := json.Marshal(tc.declared(f.base))
+			declared, err := json.Marshal(tc.declared(f.base, repository.ProjectRoot))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -208,6 +215,15 @@ func TestTeamCreateRejectsWrongProjectRootBeforeReservation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func relativeRoot(t *testing.T, project, root string) string {
+	t.Helper()
+	relative, err := filepath.Rel(project, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return relative
 }
 
 func TestTeamCreateRejectsUnavailableLauncherBeforeReservation(t *testing.T) {

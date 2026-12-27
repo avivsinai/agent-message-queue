@@ -595,8 +595,7 @@ func (c *coopExecRun) selectRoot() error {
 					base = ""
 				}
 			}
-			// The .amqrc of a launched team selects the session folder itself.
-			base = baseRootOf(base)
+			base = teamProjectBase(base)
 		}
 		if base != "" {
 			*c.rootFlag = filepath.Join(base, *c.sessionFlag)
@@ -627,7 +626,7 @@ func (c *coopExecRun) selectRoot() error {
 				return discoveryErr
 			}
 			if found {
-				c.root = baseRootOf(discoveredBase)
+				c.root = teamProjectBase(discoveredBase)
 			} else if discoveredBase != "" {
 				c.bootstrapBase = discoveredBase
 			}

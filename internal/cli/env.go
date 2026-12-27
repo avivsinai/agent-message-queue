@@ -8,8 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+	"github.com/avivsinai/agent-message-queue/internal/team"
 )
 
 type (
@@ -571,6 +573,39 @@ func resolveBaseRoot() (string, error) {
 		return base, nil
 	}
 	return defaultCoopRoot, nil
+}
+
+// teamProjectBase returns the base root of the team when root comes from the
+// .amqrc of a team project, which selects the session folder of its team. Each
+// other root stays as it is, also a base root of its own below .agent-mail.
+//
+// The selected folder is the session of a team when the queue above it has a
+// Team record of that name. A team whose agents ended at once has no record:
+// then the project declares the name as its default session, and the folder
+// holds no session of that name. What cannot be read changes nothing.
+func teamProjectBase(root string) string {
+	project, err := findAndLoadAmqrc()
+	selected := project.QueueRoot()
+	if err != nil || selected == "" || root != selected {
+		return root
+	}
+	base, session := filepath.Dir(filepath.Clean(selected)), filepath.Base(selected)
+	if _, err := team.ReadRecord(base, session); err == nil {
+		return base
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return root
+	}
+	path := filepath.Join(project.Dir, setupConfigPath)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return root
+	}
+	declared, err := launch.ParseProjectConfig(path, data)
+	if err != nil || declared.DefaultSession != session ||
+		!dirExists(filepath.Join(base, "agents")) || dirExists(filepath.Join(selected, session)) {
+		return root
+	}
+	return base
 }
 
 // findAndLoadAmqrc searches for .amqrc in the current directory and its

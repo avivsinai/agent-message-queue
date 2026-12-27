@@ -144,14 +144,18 @@ const (
 
 type teamDeclarationConflict struct{ name string }
 
+const teamOtherRootWay = "choose another project root for this team (for example a lead worktree) in board config team.roots"
+
 func (e teamDeclarationConflict) Error() string {
-	return fmt.Sprintf("this repository root already declares team %s; choose another project root for this team (for example a lead worktree) in board config team.roots", e.name)
+	return "this repository root already declares team " + e.name + "; " + teamOtherRootWay
 }
 
-// refusal adds the way that frees the project for the new session root. To end
+// refusal adds the ways that free the project for the new session root. To end
 // the declared team does that only when its Team record names this project:
-// without such a record the declaration stays. The declared name then starts a
-// team only while no record holds it and the project selects its session.
+// without such a record the declaration stays, and a session of that name in
+// this queue can belong to somebody else. So the end steps are named only when
+// the project selects that session. The declared name starts a team only when
+// no record and no session keep it.
 func (e teamDeclarationConflict) refusal(base, project, sessionRoot string) error {
 	record, err := team.ReadRecord(base, e.name)
 	if err == nil && record.InProject(project) {
@@ -160,29 +164,43 @@ func (e teamDeclarationConflict) refusal(base, project, sessionRoot string) erro
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("%w; the Team record of %s cannot be read", e, e.name)
 	}
-	files, reuse := filepath.Join(project, ".amq", "launch.json"), err != nil
-	if raw, readErr := os.ReadFile(filepath.Join(project, ".amqrc")); !errors.Is(readErr, os.ErrNotExist) {
-		var selected route.Amqrc
-		if readErr != nil || json.Unmarshal(raw, &selected) != nil {
-			selected.Root = ""
-		}
-		if selected.Root != sessionRoot {
+	declared := filepath.Join(base, e.name)
+	_, statErr := os.Lstat(declared)
+	exists := !errors.Is(statErr, os.ErrNotExist)
+	files, first, reuse := filepath.Join(project, ".amq", "launch.json"), "", !exists
+	if selected, readErr := teamProjectAmqrc(project); !errors.Is(readErr, os.ErrNotExist) {
+		if selected.Config.Root != sessionRoot {
 			files += " and " + filepath.Join(project, ".amqrc")
 		}
-		reuse = reuse && selected.Root == filepath.Join(base, e.name)
-	}
-	if err == nil {
-		return fmt.Errorf("project %s already declares team %s, but the Team record of that name belongs to another project. If nothing else needs this declaration, remove %s", project, e.name, files)
+		if err != nil && exists && team.SameFolder(selected.QueueRoot(), declared) {
+			first = "first end its session: " + team.EndSteps(base, e.name) + ". Then "
+		}
+		// Setup accepts only the exact path.
+		reuse = selected.Config.Root == declared
 	}
 	ways := "remove " + files + " if nothing else needs this declaration"
-	if reuse {
-		ways = "run amq team new again with the name " + e.name + " and the same seats, or " + ways
+	reason := "but the Team record of that name belongs to another project"
+	if err != nil {
+		reason = "without a Team record"
+		if reuse {
+			ways = "run amq team new again with the name " + e.name + " and the same seats, or " + ways
+		}
 	}
-	first := "To continue, "
-	if _, statErr := os.Lstat(filepath.Join(base, e.name)); statErr == nil {
-		first = "First end its session: " + team.EndSteps(base, e.name) + ". Then "
+	return fmt.Errorf("project %s already declares team %s %s. To continue, %s. Or %s%s", project, e.name, reason, teamOtherRootWay, first, ways)
+}
+
+// teamProjectAmqrc reads the .amqrc in the project folder itself. A file that
+// cannot be read or parsed selects no root.
+func teamProjectAmqrc(project string) (route.AmqrcFile, error) {
+	file := route.AmqrcFile{Dir: project, Path: filepath.Join(project, ".amqrc")}
+	raw, err := os.ReadFile(file.Path)
+	if err == nil {
+		err = json.Unmarshal(raw, &file.Config)
 	}
-	return fmt.Errorf("project %s already declares team %s without a Team record. %s%s", project, e.name, first, ways)
+	if err != nil {
+		file.Config = route.Amqrc{}
+	}
+	return file, err
 }
 
 func teamFleet(request board.TeamCreateRequest, repository board.TeamRepository) (internallaunch.ProjectConfig, []byte, error) {
@@ -1001,29 +1019,36 @@ func teamReplacedDeclaration(project string, preview teamSetupPreviewResult) (ma
 
 // teamProjectRootConflict explains why setup keeps the queue root of the
 // project. Setup replaces the root of an ended team only in a file without
-// other fields, so here a person must change it.
+// other fields, so here a person must change it. The session of a launch that
+// was undone has no record, so the text leaves its use to the person. Setup
+// accepts only the exact path of the new session.
 func teamProjectRootConflict(plan teamCreatePlan) teamProjectRootRefusal {
-	raw, err := os.ReadFile(filepath.Join(plan.Repository.ProjectRoot, ".amqrc"))
-	var selected route.Amqrc
-	if err != nil || json.Unmarshal(raw, &selected) != nil || filepath.Dir(selected.Root) != filepath.Dir(plan.SessionRoot) {
+	project, base := plan.Repository.ProjectRoot, filepath.Dir(plan.SessionRoot)
+	file, err := teamProjectAmqrc(project)
+	selected := file.QueueRoot()
+	if err != nil || selected == "" || !team.SameFolder(filepath.Dir(selected), base) {
 		return errTeamProjectRootConflict
 	}
-	name := filepath.Base(selected.Root)
-	if ended, err := team.EndedInProject(filepath.Dir(plan.SessionRoot), name, plan.Repository.ProjectRoot); err != nil || !ended {
-		return errTeamProjectRootConflict
+	name := filepath.Base(selected)
+	state := "selects the session " + name + " of this queue; if this project no longer needs it,"
+	if ended, err := team.EndedInProject(base, name, project); err == nil && ended {
+		state = "still names the folder of the ended team " + name + ", and it is kept because it has other fields;"
 	}
-	return teamProjectRootRefusal(fmt.Sprintf("the selected project .amqrc still names the folder of the ended team %[1]s, and it is kept because it has other fields; at the end of its \"root\", change %[1]s to %[2]s, or choose another project root for this team", name, plan.Request.Name))
+	step := "at the end of its \"root\", change " + name + " to " + plan.Request.Name
+	if !filepath.IsAbs(file.Config.Root) {
+		step += " and write the root as an absolute path"
+	}
+	if name == plan.Request.Name {
+		state, step = "selects the session "+name+" with a path that setup does not accept;", "write its \"root\" as the absolute path of that session"
+	}
+	return teamProjectRootRefusal("the selected project .amqrc " + state + " " + step + ", or choose another project root for this team")
 }
 
 // teamProjectRootMissing reports whether the project has its own .amqrc and that
 // file names no queue root.
 func teamProjectRootMissing(projectRoot string) bool {
-	raw, err := os.ReadFile(filepath.Join(projectRoot, ".amqrc"))
-	if err != nil {
-		return false
-	}
-	var selected route.Amqrc
-	return json.Unmarshal(raw, &selected) == nil && strings.TrimSpace(selected.Root) == ""
+	file, err := teamProjectAmqrc(projectRoot)
+	return err == nil && strings.TrimSpace(file.Config.Root) == ""
 }
 
 func prepareTeamSetup(ctx context.Context, env board.Env, plan teamCreatePlan) (teamSetupPreviewResult, string, error) {

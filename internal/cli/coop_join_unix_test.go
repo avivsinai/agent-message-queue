@@ -364,6 +364,7 @@ func TestCoopJoinWithoutAHandleTakesTheSessionNameOrClaude(t *testing.T) {
 	if err := os.WriteFile(".amqrc", []byte(`{"root":".agent-mail/collab"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	writeProjectLaunchJSON(t, "collab")
 	if out := join(kept, "Reviewer", "user"); !strings.HasPrefix(out, "Joined as builder (session collab, root ") {
 		t.Fatalf("join from a project that selects its session = %q", out)
 	}

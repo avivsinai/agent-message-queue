@@ -391,7 +391,7 @@ func runCoopJoin(args []string) error {
 	if err := validateSessionName(name); err != nil {
 		return err
 	}
-	base = absPath(baseRootOf(base))
+	base = absPath(teamProjectBase(base))
 	// With a project file, amq session create makes the queue it names;
 	// with none, the project is not set up and only setup helps.
 	if !dirExists(base) {

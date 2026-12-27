@@ -283,10 +283,15 @@ func EndedInProject(rootPath, name, project string) (bool, error) {
 
 // InProject reports whether the record names the project folder.
 func (r Record) InProject(project string) bool {
-	left, err := os.Stat(r.Repo)
+	return SameFolder(r.Repo, project)
+}
+
+// SameFolder reports whether two paths name one existing folder.
+func SameFolder(a, b string) bool {
+	left, err := os.Stat(a)
 	if err != nil {
 		return false
 	}
-	right, err := os.Stat(project)
+	right, err := os.Stat(b)
 	return err == nil && os.SameFile(left, right)
 }
