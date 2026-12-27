@@ -129,30 +129,50 @@ func teamNewRootsAddHint(path string) string {
 }
 
 // teamNewSetup holds the missing setup steps that one team new run found, in
-// the order of its checks, so the owner can fix them all before the next run.
-type teamNewSetup []error
-
-func (s teamNewSetup) Error() string {
-	if len(s) == 1 {
-		return s[0].Error()
-	}
-	lines := make([]string, len(s))
-	for i, step := range s {
-		lines[i] = fmt.Sprintf("  %d. %v", i+1, step)
-	}
-	return fmt.Sprintf("team new needs %d setup steps; fix each one, then run it again:\n%s", len(s), strings.Join(lines, "\n"))
+// the order of its checks, so the owner can fix them all before the next run,
+// and the error that stopped the run after them, if any.
+type teamNewSetup struct {
+	steps []error
+	stop  error
 }
 
-// Unwrap gives the first step, so the exit code is that of the check where a
-// run that stops at the first missing step stops.
-func (s teamNewSetup) Unwrap() error { return s[0] }
+func (s teamNewSetup) Error() string {
+	if len(s.steps) == 1 && s.stop == nil {
+		return s.steps[0].Error()
+	}
+	header := fmt.Sprintf("team new needs %d setup steps; fix each one, then run it again:", len(s.steps))
+	if len(s.steps) == 1 {
+		header = "team new needs 1 setup step; fix it, then run it again:"
+	}
+	lines := []string{header}
+	for i, step := range s.steps {
+		lines = append(lines, fmt.Sprintf("  %d. %v", i+1, step))
+	}
+	if s.stop != nil {
+		lines = append(lines, "Then the run stopped: "+s.stop.Error())
+	}
+	return strings.Join(lines, "\n")
+}
 
-// with adds err after the steps found so far; with no steps it is err alone.
+// Unwrap gives the error that stopped the run, else the first step, for the
+// exit code. A stop keeps its own code: it is not a setup step, and the
+// steps alone would hide it. Steps keep the code of the first one, where a
+// run used to stop.
+func (s teamNewSetup) Unwrap() error {
+	if s.stop != nil {
+		return s.stop
+	}
+	return s.steps[0]
+}
+
+// with returns err as the error that stopped the run after the steps found
+// so far; with no steps it is err alone.
 func (s teamNewSetup) with(err error) error {
-	if len(s) == 0 {
+	if len(s.steps) == 0 {
 		return err
 	}
-	return append(s, err)
+	s.stop = err
+	return s
 }
 
 // teamNewRepository returns the configured repository of the folder. When the
@@ -196,7 +216,7 @@ func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (boar
 		return board.TeamRepository{}, exitcode.UsageError("multiple repositories match this folder (%s); select one with --repo <name>", strings.Join(names, ", "))
 	}
 	return board.TeamRepository{Name: filepath.Base(top), ProjectRoot: top},
-		teamNewSetup{exitcode.UsageError("Git worktree %s is not configured for team new; add it with %s", top, teamNewRootsAddHint(top))}
+		teamNewSetup{steps: []error{exitcode.UsageError("Git worktree %s is not configured for team new; add it with %s", top, teamNewRootsAddHint(top))}}
 }
 
 func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults bool, repository board.TeamRepository) (board.TeamCreateRequest, error) {
@@ -205,7 +225,7 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 	}
 	// A missing lead or coder model is a setup step: the checks go on, and
 	// the request returns every such step together.
-	var missing teamNewSetup
+	var missing []error
 	seats := []board.TeamCreateSeat{{Type: "lead"}}
 	lead := options.lead
 	if lead == "" && haveDefaults {
@@ -278,7 +298,7 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 		}
 	}
 	if len(missing) != 0 {
-		return board.TeamCreateRequest{}, missing
+		return board.TeamCreateRequest{}, teamNewSetup{steps: missing}
 	}
 	seats = append(seats, consultantSeats...)
 	seats = append(seats, coderSeats...)

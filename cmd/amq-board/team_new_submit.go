@@ -118,11 +118,11 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	}
 	// Missing setup steps do not stop the run: it lists every step that the
 	// checks before the preview find. Any other error stops after them.
-	var steps teamNewSetup
+	var setup teamNewSetup
 	var repository board.TeamRepository
 	if options.actionID == "" {
 		repository, err = teamNewRepository(cwd, options.repo, cfg.Board.TeamRoots)
-		if err != nil && !errors.As(err, &steps) {
+		if err != nil && !errors.As(err, &setup) {
 			return err
 		}
 	}
@@ -130,7 +130,7 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	if options.mission == "-" {
 		mission, err := io.ReadAll(io.LimitReader(input.reader, 1<<20))
 		if err != nil {
-			return steps.with(err)
+			return setup.with(err)
 		}
 		options.mission = string(mission)
 	}
@@ -144,19 +144,19 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	if options.actionID == "" {
 		defaultsPath, err = teamDefaultsPath()
 		if err != nil {
-			return steps.with(err)
+			return setup.with(err)
 		}
 		var haveDefaults bool
 		defaults, haveDefaults, err = readTeamDefaults(defaultsPath)
 		if err != nil {
-			return steps.with(err)
+			return setup.with(err)
 		}
 		if options.yes && !haveDefaults && options.lead == "" {
-			return steps.with(exitcode.UsageError("--yes without saved defaults requires --lead or amq-board team defaults"))
+			return setup.with(exitcode.UsageError("--yes without saved defaults requires --lead or amq-board team defaults"))
 		}
 		// The questions run only when no step was found: else the run would
 		// refuse after them.
-		if !haveDefaults && options.lead == "" && !options.dryRun && !options.plan && len(steps) == 0 && resolveErr == nil {
+		if !haveDefaults && options.lead == "" && !options.dryRun && !options.plan && len(setup.steps) == 0 && resolveErr == nil {
 			defaults, err = hooks.questions(input, stdout, cfg.Board.TeamRoots, repository)
 			if err != nil {
 				return err
@@ -168,20 +168,22 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		request, err = teamNewRequest(options, defaults, haveDefaults, repository)
 		var missing teamNewSetup
 		if errors.As(err, &missing) {
-			steps = append(steps, missing...)
-		} else if err != nil && len(steps) == 0 {
+			setup.steps = append(setup.steps, missing.steps...)
+		} else if err != nil && len(setup.steps) == 0 {
 			// Only the repository step comes before this one. Other request
 			// errors can come from its stand-in; they show once it is fixed.
 			return err
 		}
 	}
-	// The queue root and the board steps come after the request steps, in
-	// the order in which a run used to stop at them.
-	if resolveErr != nil {
-		return steps.with(resolveErr)
+	// A missing board is a setup step after the request steps, in the order
+	// in which a run used to stop. Other root or board errors stop the run.
+	if errors.Is(resolveErr, board.ErrBoardDirectoryMissing) {
+		setup.steps = append(setup.steps, resolveErr)
+	} else if resolveErr != nil {
+		return setup.with(resolveErr)
 	}
-	if len(steps) != 0 {
-		return steps
+	if len(setup.steps) != 0 {
+		return setup
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()

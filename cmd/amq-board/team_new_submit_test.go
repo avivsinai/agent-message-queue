@@ -831,27 +831,36 @@ func TestTeamNewListsEveryMissingSetupStep(t *testing.T) {
 		name                 string
 		noConfig, noDefaults bool
 		options              teamNewOptions
-		noBoard              bool
+		board                string // "missing" or "unsafe"
 		exit                 int
-		want                 []string // in this order
+		want                 []string // in this order; a single entry is the whole text
 	}{
 		{"worktree not configured, coder model and board missing", true, true,
-			teamNewOptions{plan: true, lead: "claude:claude-opus-5-5", coders: 1}, true, exitcode.ExitUsage,
+			teamNewOptions{plan: true, lead: "claude:claude-opus-5-5", coders: 1}, "missing", exitcode.ExitUsage,
 			[]string{"team new needs 3 setup steps", "1. Git worktree", "is not configured for team new; add it with amq-board team roots add",
 				"2. coder harness and full model are required; pass --harness and --coder-model", "3. board directory missing", "amq-board sync --init"}},
 		{"coder model and board missing", false, true,
-			teamNewOptions{plan: true, lead: "claude:claude-opus-5-5", coders: 1}, true, exitcode.ExitUsage,
+			teamNewOptions{plan: true, lead: "claude:claude-opus-5-5", coders: 1}, "missing", exitcode.ExitUsage,
 			[]string{"team new needs 2 setup steps", "1. coder harness and full model are required", "2. board directory missing"}},
 		// The questions would be asked, then the run would refuse for the
 		// missing board and drop the answers.
 		{"interactive, no defaults and board missing", false, true,
-			teamNewOptions{coders: -1}, true, exitcode.ExitUsage,
+			teamNewOptions{coders: -1}, "missing", exitcode.ExitUsage,
 			[]string{"team new needs 2 setup steps", "1. no team defaults are saved; pass --lead or run amq team defaults first",
 				"2. board directory missing"}},
 		{"interactive, worktree not configured and no defaults", true, true,
-			teamNewOptions{coders: -1}, false, exitcode.ExitUsage,
+			teamNewOptions{coders: -1}, "", exitcode.ExitUsage,
 			[]string{"team new needs 2 setup steps", "1. Git worktree", "is not configured for team new",
 				"2. no team defaults are saved; pass --lead or run amq team defaults first"}},
+		// An error that is not a setup step is not numbered as one, and its
+		// exit code is kept.
+		{"worktree not configured, then an unsafe board stops the run", true, false,
+			teamNewOptions{plan: true, coders: -1}, "unsafe", exitcode.ExitError,
+			[]string{"team new needs 1 setup step; fix it, then run it again:", "1. Git worktree", "is not configured for team new",
+				"\nThen the run stopped: board directory missing or unsafe; recovery required"}},
+		{"one missing step prints as before", false, false,
+			teamNewOptions{plan: true, coders: -1}, "missing", exitcode.ExitError,
+			[]string{board.ErrBoardDirectoryMissing.Error()}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newTeamNewCommandFixture(t, "claude", "codex")
@@ -861,11 +870,16 @@ func TestTeamNewListsEveryMissingSetupStep(t *testing.T) {
 				t.Fatal(err)
 			}
 			for path, remove := range map[string]bool{path: test.noDefaults,
-				filepath.Join(os.Getenv("HOME"), ".amq", "board.json"): test.noConfig, fixture.store.Dir: test.noBoard} {
+				filepath.Join(os.Getenv("HOME"), ".amq", "board.json"): test.noConfig, fixture.store.Dir: test.board != ""} {
 				if remove {
 					if err := os.RemoveAll(path); err != nil {
 						t.Fatal(err)
 					}
+				}
+			}
+			if test.board == "unsafe" {
+				if err := os.Symlink(t.TempDir(), fixture.store.Dir); err != nil {
+					t.Fatal(err)
 				}
 			}
 			// A stub resolver with the real store read.
@@ -878,6 +892,9 @@ func TestTeamNewListsEveryMissingSetupStep(t *testing.T) {
 			err = runTeamNewWithHooks(test.options, strings.NewReader(""), &stdout, resolve, quietTeamNewHooks(t))
 			if err == nil || exitcode.GetExitCode(err) != test.exit || stdout.Len() != 0 {
 				t.Fatalf("team new = %v (exit %d), stdout %q", err, exitcode.GetExitCode(err), stdout.String())
+			}
+			if len(test.want) == 1 && err.Error() != test.want[0] {
+				t.Fatalf("team new error = %q, want %q", err, test.want[0])
 			}
 			rest := err.Error()
 			for _, want := range test.want {
