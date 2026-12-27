@@ -685,9 +685,10 @@ func quietSeatOnNoTeamModel(t *testing.T, chart bool) Model {
 	return m
 }
 
-// With no waits pill and no shown node or row of the seat, closing its
-// details gives the keyboard focus to the pressed List filter when the List
-// shows, else to the Teams heading.
+// Regression: with no waits pill and no shown node or row of the seat,
+// closing its details lost the keyboard focus, since the pill was the only
+// fallback. Focus now goes to the pressed List filter when the List shows,
+// else to the Teams heading.
 func TestTeamOrgScriptFocusesAShownControlWithNoPillAndNoShownRow(t *testing.T) {
 	js, err := os.ReadFile("web/team_org.js")
 	if err != nil {
