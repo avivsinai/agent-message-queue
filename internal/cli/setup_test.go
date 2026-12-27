@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -248,6 +249,41 @@ func TestSetupRootRefusesAnotherRootThanTheProjectSelects(t *testing.T) {
 	missing := filepath.Join(project, "missing")
 	if root, _, _, err := setupRoot("qb", true, missing, true); err == nil || !strings.Contains(err.Error(), missing) {
 		t.Errorf("setupRoot(missing project) = %q, %v; want a refusal that names %s", root, err, missing)
+	}
+}
+
+// Reviews of #2995: setup kept the root of an ended team that a person had
+// written with a slash at its end or over a link, and the next team was refused.
+func TestSetupRootReplacesTheRootOfAnEndedTeam(t *testing.T) {
+	outer := t.TempDir()
+	if err := fsq.EnsureRootDirs(filepath.Join(outer, defaultCoopRoot, "old-team")); err != nil {
+		t.Fatal(err)
+	}
+	base := declaredLaunchRecord(t, outer, "old-team", true)
+	t.Setenv(envBaseRoot, "")
+	if err := os.RemoveAll(filepath.Join(base, "old-team")); err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(outer, "repository")
+	link := filepath.Join(project, "link") // not beside the queue folder, where it counts as a base root
+	t.Chdir(project)
+	old, next := filepath.Join(base, "old-team"), filepath.Join(base, "next-team")
+	rows := [][2]string{{old, next}, {old + string(filepath.Separator), next}}
+	if err := os.Symlink(base, link); err == nil {
+		rows = append(rows, [2]string{filepath.Join(link, "old-team"), next}, [2]string{old, filepath.Join(link, "next-team")})
+	} else if runtime.GOOS != "windows" {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		selected, next := row[0], row[1]
+		data, err := json.Marshal(map[string]string{"root": selected})
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeSetupFile(t, ".amqrc", string(data))
+		if root, _, keep, err := setupRoot(next, true, project, true); err != nil || root != next || keep {
+			t.Errorf("setupRoot over %s = %q, keep %t, %v; want %s", selected, root, keep, err, next)
+		}
 	}
 }
 
