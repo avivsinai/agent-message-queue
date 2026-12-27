@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"runtime"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"time"
 
@@ -262,9 +263,10 @@ func startTranscriptChild(ctx context.Context, request transcriptRequest, figure
 		cancel()
 	}
 	waitErr := cmd.Wait()
-	// A release without this command, or with another request, exits so.
+	// A release without this command, or with another request, exits so. The
+	// runtime uses the same status for a crash, but not with this name.
 	var exit *exec.ExitError
-	otherUsage := errors.As(waitErr, &exit) && exit.ExitCode() == exitUsage
+	otherUsage := errors.As(waitErr, &exit) && exit.ExitCode() == exitUsage && strings.HasPrefix(stderr.line(), "amq-board: ")
 	switch {
 	case otherUsage || errors.Is(readErr, errNotThisRelease):
 		return errNotThisRelease
