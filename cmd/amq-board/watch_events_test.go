@@ -608,7 +608,8 @@ func TestEventBurstWhilePassRunsCoalesces(t *testing.T) {
 		}
 		return initial, nil
 	}
-	go func() { s.await(ctx) }()
+	done := make(chan int, 1)
+	go func() { done <- s.await(ctx) }()
 	<-started
 	for i := 0; i < 50; i++ {
 		active.Load().changed <- filepath.Join(initial.BaseRoot, "agents")
@@ -620,6 +621,8 @@ func TestEventBurstWhilePassRunsCoalesces(t *testing.T) {
 		t.Fatal("the pending burst did not run exactly one follow-up pass")
 	}
 	cancel()
+	// CI: the last pass still wrote in the folder that the test removes.
+	<-done
 	if got := passes.Load(); got != 2 {
 		t.Fatalf("burst produced %d passes", got)
 	}

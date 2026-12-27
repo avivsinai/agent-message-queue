@@ -6,7 +6,8 @@ package main
 // Both faces build a selfupgrade.Controller from the running invocation and
 // the store's directory, and run the rulings R1/R2 cadence: at a quiet
 // moment Check; when ready Arm; perform the normal stop; Replace with the
-// running argv/env; if Replace returns, keep going on the running image.
+// running argv/env, but the watch without its one-time --init; if Replace
+// returns, keep going on the running image.
 // Settle is reported after the first clean pass on the new image.
 //
 // The watch's safe point is between two acquisition passes and after any
@@ -21,6 +22,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
@@ -199,15 +201,31 @@ func boardStoreStateDir(projectBaseRoot string) string {
 // left running.
 //
 // On Ready: Arm (the durable attempt that bounds one drain per candidate),
-// then Replace with the running os.Args and env. A returned Replace logs
-// once and the loop continues on the running image; the held attempt then
-// refuses retry for AttemptMaxAge.
+// then Replace with nextWatchArgs and the running env. A returned Replace
+// logs once and the loop continues on the running image; the held attempt
+// then refuses retry for AttemptMaxAge.
 func (d *boardRefreshDriver) ready(now time.Time) (selfupgrade.Decision, bool) {
 	dec, fresh := d.tick(now)
 	if !fresh || dec.State != selfupgrade.StateReady || !d.settled {
 		return selfupgrade.Decision{}, false
 	}
 	return dec, true
+}
+
+// nextWatchArgs returns the arguments for the next release of a running watch:
+// argv without --init, which refuses the board that exists now. A metrics file
+// can have any name, so the value of --metrics-out stays.
+func nextWatchArgs(argv []string) []string {
+	next := make([]string, 0, len(argv))
+	for i, arg := range argv {
+		name, _, _ := strings.Cut(arg, "=")
+		isValue := i > 0 && (argv[i-1] == "-metrics-out" || argv[i-1] == "--metrics-out")
+		if (name == "-init" || name == "--init") && !isValue {
+			continue
+		}
+		next = append(next, arg)
+	}
+	return next
 }
 
 func (s *eventScheduler) maybeRefresh(now time.Time) {
@@ -220,7 +238,7 @@ func (s *eventScheduler) maybeRefresh(now time.Time) {
 	}
 	s.run.stopTranscripts()
 	env := os.Environ()
-	if err := s.refresh.replaceWithArmedAttempt(dec, os.Args, env); err != nil {
+	if err := s.refresh.replaceWithArmedAttempt(dec, nextWatchArgs(os.Args), env); err != nil {
 		if s.log != nil {
 			s.log("amq-board: refresh deferred: %v", err)
 		}

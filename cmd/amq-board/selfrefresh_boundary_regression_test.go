@@ -12,6 +12,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 	"net"
 	"net/http"
+	"os"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -38,6 +40,30 @@ func TestWatchReturnedReplaceCannotReuseStaleDecision(t *testing.T) {
 		t.Fatalf("Arm=%d Replace=%d last-candidate-empty=%v", len(ctrl.arms), ctrl.replaces, ctrl.arms[len(ctrl.arms)-1].Size == 0)
 	}
 }
+
+// Seen in review: a watch started with --init gave --init to the next release,
+// which refused the board that existed and ended.
+func TestWatchUpgradeKeepsEveryArgumentButInit(t *testing.T) {
+	argv := os.Args
+	t.Cleanup(func() { os.Args = argv })
+	now := time.Unix(1700000000, 0)
+	for _, c := range []struct{ start, next []string }{
+		{[]string{"amq-board", "sync", "--watch", "--init", "--as", "floor"}, []string{"amq-board", "sync", "--watch", "--as", "floor"}},
+		{[]string{"amq-board", "sync", "-init", "--watch"}, []string{"amq-board", "sync", "--watch"}},
+		{[]string{"amq-board", "sync", "--init=true", "--watch"}, []string{"amq-board", "sync", "--watch"}},
+		{[]string{"amq-board", "sync", "--watch", "--metrics-out", "--init"}, []string{"amq-board", "sync", "--watch", "--metrics-out", "--init"}},
+	} {
+		os.Args = c.start
+		ctrl := &recordingRefreshController{decision: selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate}}
+		d := newServeRefreshDriver(ctrl, t.Logf)
+		d.settle(now)
+		(&eventScheduler{refresh: d}).maybeRefresh(now)
+		if !slices.Equal(ctrl.argv, c.next) {
+			t.Errorf("watch %q upgrades with %q, want %q", c.start, ctrl.argv, c.next)
+		}
+	}
+}
+
 func TestWatchTimerNeverOverridesMinimumCheckGap(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	d := newServeRefreshDriver(&recordingRefreshController{}, nil)

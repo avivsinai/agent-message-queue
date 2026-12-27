@@ -26,8 +26,9 @@ import (
 const (
 	// transcriptCommand is internal: only the watch runs it.
 	transcriptCommand = "transcript-pass"
-	// transcriptInterval is the shortest time between two child starts, so
-	// also the age a usage figure can reach on a busy board.
+	// transcriptInterval is the shortest time between two child starts. A
+	// child starts with a pass and a pass publishes its figures, so on a busy
+	// board a figure gets up to two watchEventGap older than this.
 	transcriptInterval = 5 * time.Minute
 	// transcriptDeadline ends a child that hangs, before the next is due.
 	transcriptDeadline = 4 * time.Minute
@@ -216,7 +217,7 @@ func transcriptProgram() (string, error) {
 // startTranscriptChild runs this program as the child. Its stdin stays open
 // while it works: the child ends when the pipe closes, so it never outlives
 // a watch that was killed.
-func startTranscriptChild(ctx context.Context, request transcriptRequest, figures func(transcriptResult)) error {
+func startTranscriptChild(ctx context.Context, request transcriptRequest, figures func(transcriptResult), logf func(string, ...any)) error {
 	program, err := transcriptProgram()
 	if err != nil {
 		return err
@@ -263,10 +264,20 @@ func startTranscriptChild(ctx context.Context, request transcriptRequest, figure
 		cancel()
 	}
 	waitErr := cmd.Wait()
+	return transcriptOutcome(ctx, readErr, waitErr, historyError, stderr.line(), logf)
+}
+
+// transcriptOutcome returns the error of a child that ended. The first stderr
+// line of a child that ended well goes to logf as it is: the child's own log
+// gave it a time and the name of the program.
+func transcriptOutcome(ctx context.Context, readErr, waitErr error, historyError, stderr string, logf func(string, ...any)) error {
 	// A release without this command, or with another request, exits so. The
 	// runtime uses the same status for a crash, but not with this name.
 	var exit *exec.ExitError
-	otherUsage := errors.As(waitErr, &exit) && exit.ExitCode() == exitUsage && strings.HasPrefix(stderr.line(), "amq-board: ")
+	otherUsage := errors.As(waitErr, &exit) && exit.ExitCode() == exitUsage && strings.HasPrefix(stderr, "amq-board: ")
+	if stderr != "" && readErr == nil && waitErr == nil {
+		logf("%s\n", stderr)
+	}
 	switch {
 	case otherUsage || errors.Is(readErr, errNotThisRelease):
 		return errNotThisRelease
@@ -277,18 +288,18 @@ func startTranscriptChild(ctx context.Context, request transcriptRequest, figure
 	case ctx.Err() != nil:
 		return ctx.Err()
 	}
-	err = waitErr
+	err := waitErr
 	if err == nil || readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
 		err = fmt.Errorf("transcript pass result: %w", readErr)
 	}
-	if cause := stderr.line(); cause != "" {
-		err = fmt.Errorf("%s: %w", cause, err)
+	if stderr != "" {
+		err = fmt.Errorf("%s: %w", stderr, err)
 	}
 	return err
 }
 
 // firstLine keeps the first line of a child's stderr, which names the cause
-// of a crash, so that a failed child is one line in the log of the watch.
+// of a crash, so that the log of the watch gets one line of it and not a dump.
 type firstLine struct{ text []byte }
 
 func (l *firstLine) Write(p []byte) (int, error) {
@@ -335,7 +346,7 @@ func runTranscriptChild(args []string, stdin io.Reader, stdout io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), transcriptHistoryDeadline)
 	defer cancel()
 	historyError := ""
-	if err := publishHistory(ctx, request.Config); err != nil {
+	if err := publishHistory(ctx, request.Config, request.Now); err != nil {
 		historyError = err.Error()
 	}
 	if err := out.Encode(historyError); err != nil {
@@ -354,7 +365,8 @@ func (r transcriptRequest) read() transcriptResult {
 }
 
 // publishHistory runs one history pass with the state the last one saved.
-func publishHistory(ctx context.Context, cfg boardusage.Config) error {
+// started is the start of this child in the watch.
+func publishHistory(ctx context.Context, cfg boardusage.Config, started time.Time) error {
 	fx, err := limitsEffects()
 	if err != nil {
 		return err
@@ -363,5 +375,5 @@ func publishHistory(ctx context.Context, cfg boardusage.Config) error {
 	if err != nil {
 		return err
 	}
-	return (&historyPublisher{}).publishHistoryView(ctx, cfg, fx, store)
+	return (&historyPublisher{started: started}).publishHistoryView(ctx, cfg, fx, store)
 }

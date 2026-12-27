@@ -446,7 +446,7 @@ func UnreadUsage(failed bool) *UsageView {
 	if failed {
 		why = usageReadFailed
 	}
-	return &UsageView{Accounts: []AccountUsage{}, FleetModels: []ModelUsage{}, NotReadWhy: why}
+	return &UsageView{Fleet: []Usage{}, Accounts: []AccountUsage{}, FleetModels: []ModelUsage{}, NotReadWhy: why}
 }
 
 // ReadAt is the clock of the read that measured the view's spend, or zero

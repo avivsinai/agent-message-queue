@@ -1322,16 +1322,18 @@ alert.
 memory goes back to the system after each read. It starts one with a pass when
 the last start is at least five minutes ago, runs one at a time, and publishes
 the figures when the read is done; the child then merges the machine history.
-A usage figure on a busy board is therefore up to five minutes old plus the
-time of one read; on an idle board the ten-minute pass starts the next read. A
-new plan limit also reaches the board with the next read. Before the first read
-is done, the board says that it is not finished yet. A read that fails, or a
-child that takes longer than four minutes, leaves the last figures, writes one
-log line, and is tried again at the next interval. The child ends with its
-watch. Its budget is at least one minute and 4 GiB, or `usage.budget` when that
-is larger; the time has a limit of three minutes. Model stops of Pi seats are
-not part of this: each pass reads them from the new end of the session files.
-One-shot `amq-board sync` reads transcripts itself.
+A usage figure on a busy board can therefore get about five to seven minutes
+old, plus the time of one read: a child starts with a pass, a pass publishes its
+figures, and passes on a busy board are at least one minute apart. On an idle
+board the ten-minute pass starts the next read. A new plan limit also reaches
+the board with the next read. Before the first read is done, the board says that
+it is not finished yet. A read that fails, or a child that takes longer than
+four minutes, leaves the last figures, writes one log line, and is tried again
+at the next interval. The child ends with its watch. Its budget is at least one
+minute and 4 GiB, or `usage.budget` when that is larger; the time has a limit of
+three minutes. Model stops of Pi seats are not part of this: each pass reads
+them from the new end of the session files. One-shot `amq-board sync` reads
+transcripts itself.
 
 The child is the same release as its watch. On Linux it starts from the running
 program, so an upgrade of the file on disk does not matter. When a watch runs
