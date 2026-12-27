@@ -1740,6 +1740,13 @@ Per-record errors use error_code and do not hide other records. No inbox message
 Display aliases come from the base-root index; canonical records remain visible without it.
 The open filter reuses only settled device, inode and ctime identities; recent or replaced files are always read.
 
+amq instruction list --mine --json runs in a pinned agent seat. It lists only the captures of this
+seat in its own queue, with their lifecycle and alias, so the seat can promote them. It takes no
+--me, --root, --session, --ignore-session-pin, --state, --include-deviations or --strict. It prints
+{"records": [...], "unattributed": N, "permission_to_execute": "not_granted"}. Each row adds
+verification, the source check that promote applies. N counts owner records that name no valid seat,
+with no ID or words. The owner terminal sees them with amq instruction list --json.
+
 Options:
   -ignore-session-pin
         With explicit --root, ignore a conflicting AM_SESSION pin
@@ -1749,6 +1756,8 @@ Options:
         Emit JSON output
   -me string
         Agent handle (or AM_ME)
+  -mine
+        From a pinned agent seat: list only the owner words captured in this seat
   -root string
         Root directory for the queue (default ".agent-mail")
   -session string
