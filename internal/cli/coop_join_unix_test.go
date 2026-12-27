@@ -358,6 +358,16 @@ func TestCoopJoinWithoutAHandleTakesTheSessionNameOrClaude(t *testing.T) {
 	if out, err := captureStdout(t, func() error { return runCoopJoin([]string{"--me", "builder"}) }); err != nil || !strings.HasPrefix(out, "Joined as builder ") {
 		t.Fatalf("an explicit --me repairs the binding: %q %v", out, err)
 	}
+
+	// Review of agent-message-queue-lo9s: the .amqrc of a launched team selects
+	// its session folder, and join looked for the session below it.
+	if err := os.WriteFile(".amqrc", []byte(`{"root":".agent-mail/collab"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeProjectLaunchJSON(t, "collab")
+	if out := join(kept, "Reviewer", "user"); !strings.HasPrefix(out, "Joined as builder (session collab, root ") {
+		t.Fatalf("join from a project that selects its session = %q", out)
+	}
 }
 
 func TestAChatKeepsItsHandleWhenClearStartsANewClaudeSession(t *testing.T) {

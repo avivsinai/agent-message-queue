@@ -64,6 +64,7 @@ type teamNewExpectedTrust struct {
 	TrustProjectRoot     string               `json:"trust_project_root"`
 	TrustActions         []teamNewTrustAction `json:"trust_actions"`
 	Seats                []teamNewSeatTrust   `json:"seats"`
+	ReplacesTeam         string               `json:"replaces_team,omitempty"`
 }
 
 func teamNewTrustToken(expected teamNewExpectedTrust) (string, error) {
@@ -84,6 +85,7 @@ type teamNewPreview struct {
 	TrustToken  string                    `json:"trust_token"`
 	Outcome     string                    `json:"outcome"`
 	Reason      string                    `json:"reason,omitempty"`
+	Replaces    string                    `json:"replaces,omitempty"`
 	Seats       []teamNewSeatPreview      `json:"seats"`
 	Plan        teamCreatePlan            `json:"-"`
 	Prepared    launchapi.PrepareResultV1 `json:"-"`
@@ -289,11 +291,10 @@ func previewTeamCreate(ctx context.Context, store board.Store, env board.Env, st
 	if err != nil {
 		return teamNewPreview{}, err
 	}
-	launcher, err := teamSetupPreflight(ctx, pinned, plan)
+	plan, err = teamSetupPreflight(ctx, pinned, plan)
 	if err != nil {
 		return teamNewPreview{}, err
 	}
-	plan.Launcher = launcher
 	prepareRequest, err := teamPrepareRequest(plan, store, pinned)
 	if err != nil {
 		return teamNewPreview{}, err
@@ -334,18 +335,26 @@ func prepareTeamNewPreview(ctx context.Context, plan teamCreatePlan, repository 
 	}
 	preview := teamNewPreview{ActionID: actionID, Request: plan.Request, ProjectRoot: repository.ProjectRoot,
 		Launcher: plan.Launcher, PlanDigest: prepared.PlanDigest, TrustToken: trustToken, Outcome: prepared.Outcome, Reason: prepared.Reason,
-		Plan: plan, Prepared: prepared, Expected: expected, Seats: seats, prepareDetailed: prepare,
+		Replaces: teamReplacesLine(plan.ReplacesTeam),
+		Plan:     plan, Prepared: prepared, Expected: expected, Seats: seats, prepareDetailed: prepare,
 		trustConfirmation: slices.ContainsFunc(prepared.RequiredActions, func(action launchapi.RequiredActionV1) bool {
 			return action.Kind == launchapi.RequiredActionTrustConfirmation
 		})}
 	return preview, nil
 }
 
+func teamReplacesLine(ended string) string {
+	if ended == "" {
+		return ""
+	}
+	return "Replaces the declaration of the ended team " + ended + " in this project."
+}
+
 func teamNewTrustFacts(plan teamCreatePlan, request board.TeamCreateRequest, prepared launchapi.PrepareResultV1,
 	detailed launchapi.PrepareDetails) (teamNewExpectedTrust, []teamNewSeatPreview, error) {
 	expected := teamNewExpectedTrust{PlanDigest: prepared.PlanDigest, Launcher: plan.Launcher,
 		TrustQuestionVersion: 1, TrustSession: plan.Request.Name, TrustProjectRoot: plan.Repository.ProjectRoot,
-		TrustActions: []teamNewTrustAction{}, Seats: []teamNewSeatTrust{}}
+		TrustActions: []teamNewTrustAction{}, Seats: []teamNewSeatTrust{}, ReplacesTeam: plan.ReplacesTeam}
 	for _, action := range prepared.RequiredActions {
 		allowed := make([]string, 0, len(action.AllowedDecisions))
 		for _, decision := range action.AllowedDecisions {
@@ -465,6 +474,11 @@ func printTeamNewPreview(writer io.Writer, preview teamNewPreview) error {
 	if _, err := fmt.Fprintf(writer, "Action: %s\nTeam: %s\nRepository: %s (%s)\nMission: %s\nLauncher: %s\nOutcome: %s\nPlan digest: %s\n",
 		preview.ActionID, preview.Request.Name, preview.Request.Repository, preview.ProjectRoot, preview.Request.Mission, preview.Launcher, preview.Outcome, preview.PlanDigest); err != nil {
 		return err
+	}
+	if preview.Replaces != "" {
+		if _, err := fmt.Fprintln(writer, preview.Replaces); err != nil {
+			return err
+		}
 	}
 	if _, err := fmt.Fprintf(writer, "Trust token: %s\n", preview.TrustToken); err != nil {
 		return err

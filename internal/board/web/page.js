@@ -1032,7 +1032,7 @@
         !Array.isArray(reply.payload.seats)) { return false; }
       prepared = reply.payload;
       previewText("[data-new-team-preview-root]", [prepared.project_root, prepared.launcher, prepared.outcome].filter(Boolean).join(" · "));
-      previewText("[data-new-team-preview-reason]", prepared.reason);
+      previewText("[data-new-team-preview-reason]", [prepared.replaces, prepared.reason].filter(Boolean).join(" "));
       var authority = page.querySelector("[data-new-team-authority]");
       authority.replaceChildren();
       var authorityLines = prepared.authority || [];

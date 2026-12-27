@@ -1354,7 +1354,7 @@ amq session - Named session lifecycle
 
 session create provisions a canonical named session and its roster mailboxes.
 session list reports canonical sessions and safe legacy roots.
-session remove archives a finished session after every seat has exited: it withdraws local requests, moves the queue to the archive, and closes a declared team record.
+session remove archives a finished session after every seat has exited: it withdraws local requests, moves the queue to the archive, and closes its team record.
 
 Subcommands:
   create  Create a named session and its roster mailboxes
@@ -1692,7 +1692,7 @@ Usage:
 
 Close a declared team record without touching harnesses or launch state.
 Only an unpinned owner shell or the reserved user handle may change records. Model history stays unchanged.
-A launched record must use amq launch close --session <session>.
+A launched team ends with amq launch close --session <session> --stop, then amq session remove <session>.
 
 Options:
   -json
@@ -3591,7 +3591,7 @@ $ amq session remove --help
 Usage:
   amq session remove <name> [--dry-run] [--confirm-exited HANDLES] [--json]
 
-Withdraw local requests, archive a finished coop session, and close its declared team record.
+Withdraw local requests, archive a finished coop session, and close its team record.
 Run from an unpinned owner terminal. Every live seat must be exited in its terminal first. Managed layouts use amq launch close. No mail is deleted.
 
 Options:

@@ -255,6 +255,10 @@ func TestTeamCreateFakeCommand(t *testing.T) {
 		preview := teamSetupPreviewResult{Digest: "sha256:" + strings.Repeat("a", 64), ProjectRoot: project, QueueRoot: child,
 			DefaultSession: "alpha", Agents: fleet.Agents, Layout: fleet.Layout, Named: fleet.Named, RecoverExitedSeats: fleet.RecoverExitedSeats,
 			LauncherPreference: []string{"tmux", "commands"}, AvailableLaunchers: []string{"tmux"}}
+		declared, _ := os.ReadFile(filepath.Join(project, ".amq", "launch.json"))
+		if !bytes.Contains(declared, []byte(`"default_session": "alpha"`)) {
+			preview.Changes = append(preview.Changes, struct{ Path, Action string }{".amq/launch.json", "write project declaration"})
+		}
 		if slices.Contains(argv, "--preview") {
 			write(teamSetupResult{Status: "preview", Preview: preview, Written: []string{}})
 			return
@@ -1156,25 +1160,110 @@ func TestTeamCreateRejectsMalformedRequiredActions(t *testing.T) {
 	}
 }
 
+// agent-message-queue-lo9s: only the declaration of an ended team of this
+// project may be replaced.
 func TestTeamCreateRefusesDifferentDeclarationBeforeMutation(t *testing.T) {
-	f := newTeamCreateTestEnvWithMode(t, "")
-	path := filepath.Join(f.project, ".amq", "launch.json")
-	raw := []byte("{\n  \"schema\": 1,\n  \"default_session\": \"another-team\",\n  \"agents\": [{\"handle\": \"another-lead\", \"command\": [\"claude\"]}]\n}\n")
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
+	const (
+		remove = "amq session remove another-team"
+		end    = "amq launch close --session another-team --stop, then " + remove
+		ways   = ". To continue, choose another project root for this team (for example a lead worktree) in board config team.roots. Or "
+		reuse  = "run amq team new again with the name another-team and the same seats, or "
+		unused = " if nothing else needs this declaration"
+	)
+	for _, tc := range []struct {
+		name, state string
+		foreign     bool   // the record names another project
+		session     bool   // the session folder exists
+		root        string // the session that .amqrc selects, if it exists
+		want        string // LAUNCH and AMQRC stand for the files
+	}{
+		{"no record", "", false, false, "another-team", "project PROJECT already declares team another-team without a Team record" + ways + reuse + "remove LAUNCH and AMQRC" + unused},
+		{"no record with a session", "", false, true, "another-team", "without a Team record" + ways + "first end its session: " + end + ". Then " + reuse + "remove LAUNCH and AMQRC" + unused},
+		// The session of that name belonged to the hub, and the refusal told the
+		// person to end it.
+		{"no record and a session of the hub", "", false, true, "a-queue", "without a Team record" + ways + "remove LAUNCH and AMQRC" + unused},
+		{"open record", "open", false, true, "", ", or end that team first: " + end},
+		{"open record of a removed session", "open", false, false, "", ", or end that team first: " + remove},
+		{"open team of another project", "open", true, true, "", "belongs to another project" + ways + "remove LAUNCH" + unused},
+		{"ended team of another project", "closed", true, false, "", "belongs to another project" + ways + "remove LAUNCH" + unused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTeamCreateTestEnvWithMode(t, "")
+			project := f.project
+			if tc.foreign {
+				project = t.TempDir()
+			}
+			if tc.state != "" {
+				writeTeamRecordForTest(t, f.base, project, "another-team", tc.state)
+			}
+			if tc.session {
+				if err := os.Mkdir(filepath.Join(f.base, "another-team"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			raw := writeTeamDeclarationForTest(t, f.project, "another-team")
+			amqrc := filepath.Join(f.project, ".amqrc")
+			if tc.root != "" {
+				if err := os.WriteFile(amqrc, mustTeamProofJSON(t, map[string]string{"root": filepath.Join(f.base, tc.root)}), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := strings.NewReplacer("PROJECT", f.project, "LAUNCH", filepath.Join(f.project, ".amq", "launch.json"), "AMQRC", amqrc).Replace(tc.want)
+			result := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, newTeamTestOperations(t, f.base, false, &f.applyCall), func(context.Context) bool { return true })
+			if result.Indeterminate || !strings.Contains(result.Reason, "already declares team another-team") ||
+				!strings.HasSuffix(result.Reason, want) {
+				t.Fatalf("declaration refusal = %+v", result)
+			}
+			if after, err := os.ReadFile(filepath.Join(f.project, ".amq", "launch.json")); err != nil || !bytes.Equal(raw, after) {
+				t.Fatalf("declaration changed: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(f.base, "alpha")); !os.IsNotExist(err) {
+				t.Fatalf("session was created: %v", err)
+			}
+			if _, _, err := f.store.LookupOwnerAction(f.answer); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func writeTeamDeclarationForTest(t *testing.T, project, name string) []byte {
+	t.Helper()
+	raw := []byte("{\n  \"schema\": 1,\n  \"default_session\": \"" + name + "\",\n  \"agents\": [{\"handle\": \"" + name + "-lead\", \"command\": [\"claude\"]}]\n}\n")
+	if err := os.MkdirAll(filepath.Join(project, ".amq"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	result := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, newTeamTestOperations(t, f.base, false, &f.applyCall), func(context.Context) bool { return true })
-	if !strings.Contains(result.Reason, "already declares team another-team") || result.Indeterminate {
-		t.Fatalf("declaration refusal = %+v", result)
-	}
-	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(raw, after) {
-		t.Fatalf("declaration changed: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(f.base, "alpha")); !os.IsNotExist(err) {
-		t.Fatalf("session was created: %v", err)
-	}
-	if _, _, err := f.store.LookupOwnerAction(f.answer); err != nil {
+	if err := os.WriteFile(filepath.Join(project, ".amq", "launch.json"), raw, 0o600); err != nil {
 		t.Fatal(err)
+	}
+	return raw
+}
+
+// writeTeamRecordForTest records a launched team, open or ended.
+func writeTeamRecordForTest(t *testing.T, base, project, name, state string) {
+	t.Helper()
+	record := team.Record{
+		Schema: team.SchemaVersion, Name: name, Repo: project, Session: name, State: "open",
+		SubjectDigest: "sha256:" + strings.Repeat("a", 64), CreatedUTC: "2026-12-09T20:00:00Z",
+		Lead: team.Seat{Handle: name + "-lead", Program: "claude", Model: "old-model", Worktree: project}, Coders: []team.Seat{},
+	}
+	if err := team.EnsureRecord(base, record); err != nil {
+		t.Fatal(err)
+	}
+	if state != "closed" {
+		return
+	}
+	path := filepath.Join(base, "extensions", "amq-team", "teams", name+".json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = bytes.Replace(data, []byte(`"state": "open"`), []byte(`"state": "closed", "closed_utc": "2026-12-09T21:00:00Z"`), 1)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if record, err := team.ReadRecord(base, name); err != nil || record.State != state {
+		t.Fatalf("test record = %+v, %v", record, err)
 	}
 }
 

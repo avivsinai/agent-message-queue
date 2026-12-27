@@ -1314,7 +1314,8 @@
     "LaunchGeneration": false,
     "Choices": false,
     "Decisions": false,
-    "Mission": false
+    "Mission": false,
+    "ReplacesTeam": false
   },
   "team_defaults": {
     "Seats": false,
@@ -1329,6 +1330,7 @@
     "TrustToken": false,
     "Outcome": false,
     "Reason": false,
+    "Replaces": false,
     "Seats": false,
     "Plan": false,
     "Prepared": false,

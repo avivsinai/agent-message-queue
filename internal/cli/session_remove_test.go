@@ -149,15 +149,23 @@ func (f sessionRemoveTestFixture) addPeerProject(t *testing.T) string {
 
 func (f sessionRemoveTestFixture) declareTeam(t *testing.T) {
 	t.Helper()
-	record, err := team.NewRecord(team.Record{
-		Schema: team.SchemaVersion, Name: filepath.Base(f.root), Repo: f.project,
-		Session: filepath.Base(f.root), State: "open", Origin: team.OriginDeclared,
+	f.recordTeam(t, team.OriginDeclared)
+}
+
+func (f sessionRemoveTestFixture) recordTeam(t *testing.T, origin string) {
+	t.Helper()
+	name := filepath.Base(f.root)
+	record := team.Record{
+		Schema: team.SchemaVersion, Name: name, Repo: f.project,
+		Session: name, State: "open", Origin: origin,
 		Lead:       team.Seat{Handle: "alpha", Program: "claude", Worktree: f.project},
 		Coders:     []team.Seat{{Handle: "beta", Program: "codex", Model: "gpt", Worktree: f.project}},
 		CreatedUTC: time.Now().UTC().Format(time.RFC3339),
-	})
-	if err != nil {
-		t.Fatal(err)
+	}
+	if origin == team.OriginLaunched {
+		record.SubjectDigest = "sha256:" + strings.Repeat("a", 64)
+		record.Lead.Handle, record.Lead.Model = name+"-lead", "claude-example"
+		record.Coders[0].Handle, record.Coders[0].Worktree = name+"-1", filepath.Join(f.project, ".worktrees", name+"-coder-1")
 	}
 	if err := team.EnsureRecord(f.base, record); err != nil {
 		t.Fatal(err)
@@ -219,53 +227,59 @@ func decodeSessionRemoveResult(t *testing.T, raw string) sessionRemoveTestResult
 	return result
 }
 
+// agent-message-queue-lo9s: the removal left the record of a launched team open,
+// and no command could close it.
 func TestSessionRemoveArchivesStoppedTeamAndWithdrawsRequests(t *testing.T) {
-	fixture := newSessionRemoveTestFixture(t, "demo", "alpha", "beta")
-	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
-	fixture.publishExitedSeat(t, "beta", launch.CodexProvider)
-	fixture.declareTeam(t)
-	question := runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "user",
-		"--kind", "question", "--thread", "p2p/alpha__user", "--subject", "Owner decision", "--body", "Choose", "--json")
-	todo := runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "beta",
-		"--kind", "todo", "--thread", "p2p/alpha__beta", "--subject", "Peer work", "--body", "Work", "--json")
-	if _, err := captureEnvStdout(t, func() error {
-		return runDrain([]string{"--root", fixture.root, "--me", "beta", "--json"})
-	}); err != nil {
-		t.Fatal(err)
-	}
+	for _, origin := range []string{team.OriginDeclared, team.OriginLaunched} {
+		t.Run(origin, func(t *testing.T) {
+			fixture := newSessionRemoveTestFixture(t, "demo", "alpha", "beta")
+			fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+			fixture.publishExitedSeat(t, "beta", launch.CodexProvider)
+			fixture.recordTeam(t, origin)
+			question := runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "user",
+				"--kind", "question", "--thread", "p2p/alpha__user", "--subject", "Owner decision", "--body", "Choose", "--json")
+			todo := runSendJSONForTest(t, "--root", fixture.root, "--me", "alpha", "--to", "beta",
+				"--kind", "todo", "--thread", "p2p/alpha__beta", "--subject", "Peer work", "--body", "Work", "--json")
+			if _, err := captureEnvStdout(t, func() error {
+				return runDrain([]string{"--root", fixture.root, "--me", "beta", "--json"})
+			}); err != nil {
+				t.Fatal(err)
+			}
 
-	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
-	if err != nil {
-		t.Fatalf("session remove: %v (%s)", err, out)
-	}
-	result := decodeSessionRemoveResult(t, out)
-	if result.Schema != "amq/session-remove/v1" || result.Outcome != "removed" || result.TeamRecord != "closed" {
-		t.Fatalf("remove result = %+v", result)
-	}
-	if len(result.Seats) != 2 || len(result.Withdrawals) != 2 {
-		t.Fatalf("seats/withdrawals = %+v/%+v", result.Seats, result.Withdrawals)
-	}
-	if _, err := os.Stat(fixture.root); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("active session still exists: %v", err)
-	}
-	for _, id := range []string{question["id"].(string), todo["id"].(string)} {
-		matches, err := filepath.Glob(filepath.Join(result.ArchivePath, "agents", "*", "*", "*", id+".md"))
-		if err != nil || len(matches) == 0 {
-			t.Fatalf("message %s not preserved in archive: %v", id, err)
-		}
-	}
-	_, reduced, err := thread.ScanObligations([]thread.ScanRoot{{Session: "demo", Root: result.ArchivePath}}, time.Time{}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, obligation := range reduced.Obligations {
-		if obligation.Open() {
-			t.Errorf("request remains open: %+v", obligation)
-		}
-	}
-	record, err := team.ReadRecord(fixture.base, "demo")
-	if err != nil || record.State != "closed" {
-		t.Fatalf("team record = %+v, %v", record, err)
+			out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
+			if err != nil {
+				t.Fatalf("session remove: %v (%s)", err, out)
+			}
+			result := decodeSessionRemoveResult(t, out)
+			if result.Schema != "amq/session-remove/v1" || result.Outcome != "removed" || result.TeamRecord != "closed" {
+				t.Fatalf("remove result = %+v", result)
+			}
+			if len(result.Seats) != 2 || len(result.Withdrawals) != 2 {
+				t.Fatalf("seats/withdrawals = %+v/%+v", result.Seats, result.Withdrawals)
+			}
+			if _, err := os.Stat(fixture.root); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("active session still exists: %v", err)
+			}
+			for _, id := range []string{question["id"].(string), todo["id"].(string)} {
+				matches, err := filepath.Glob(filepath.Join(result.ArchivePath, "agents", "*", "*", "*", id+".md"))
+				if err != nil || len(matches) == 0 {
+					t.Fatalf("message %s not preserved in archive: %v", id, err)
+				}
+			}
+			_, reduced, err := thread.ScanObligations([]thread.ScanRoot{{Session: "demo", Root: result.ArchivePath}}, time.Time{}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, obligation := range reduced.Obligations {
+				if obligation.Open() {
+					t.Errorf("request remains open: %+v", obligation)
+				}
+			}
+			record, err := team.ReadRecord(fixture.base, "demo")
+			if err != nil || record.State != "closed" {
+				t.Fatalf("team record = %+v, %v", record, err)
+			}
+		})
 	}
 }
 
@@ -944,31 +958,39 @@ func TestSessionRemoveRetriesAfterArchiveFailure(t *testing.T) {
 }
 
 func TestSessionRemoveRecoversRenameBeforeDeclarationClose(t *testing.T) {
-	fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
-	fixture.declareTeam(t)
-	previous := afterSessionRemoveRename
-	afterSessionRemoveRename = func() { panic("crash before declaration close") }
-	func() {
-		defer func() { _ = recover() }()
-		result := &sessionRemoveResult{Schema: sessionRemoveSchema, TeamRecord: "absent"}
-		_ = runSessionRemoveOperation(result, &commonFlags{Root: fixture.base}, "demo", "")
-	}()
-	afterSessionRemoveRename = previous
-	entries, err := os.ReadDir(filepath.Join(fixture.base, "meta", "session-archive", "demo"))
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("crash archive = %+v, %v", entries, err)
-	}
-	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
-	if err != nil {
-		t.Fatalf("recover archived session: %v (%s)", err, out)
-	}
-	recovered := decodeSessionRemoveResult(t, out)
-	if recovered.Outcome != "removed" || recovered.TeamRecord != "closed" || filepath.Base(recovered.ArchivePath) != entries[0].Name() {
-		t.Fatalf("recovery result = %+v", recovered)
-	}
-	declaration, err := team.ReadRecord(fixture.base, "demo")
-	if err != nil || declaration.State != "closed" {
-		t.Fatalf("recovered declaration = %+v, %v", declaration, err)
+	for _, origin := range []string{team.OriginDeclared, team.OriginLaunched} {
+		t.Run(origin, func(t *testing.T) {
+			fixture := newSessionRemoveTestFixture(t, "demo", "alpha")
+			fixture.recordTeam(t, origin)
+			previous := afterSessionRemoveRename
+			afterSessionRemoveRename = func() { panic("crash before declaration close") }
+			func() {
+				defer func() { _ = recover() }()
+				result := &sessionRemoveResult{Schema: sessionRemoveSchema, TeamRecord: "absent"}
+				_ = runSessionRemoveOperation(result, &commonFlags{Root: fixture.base}, "demo", "")
+			}()
+			afterSessionRemoveRename = previous
+			entries, err := os.ReadDir(filepath.Join(fixture.base, "meta", "session-archive", "demo"))
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("crash archive = %+v, %v", entries, err)
+			}
+			out, err := callSessionRemove("--root", fixture.base, "--json", "--dry-run", "demo")
+			if planned := decodeSessionRemoveResult(t, out); err != nil || planned.TeamRecord != "would_close" {
+				t.Fatalf("recovery dry run = %+v, %v", planned, err)
+			}
+			out, err = callSessionRemove("--root", fixture.base, "--json", "demo")
+			if err != nil {
+				t.Fatalf("recover archived session: %v (%s)", err, out)
+			}
+			recovered := decodeSessionRemoveResult(t, out)
+			if recovered.Outcome != "removed" || recovered.TeamRecord != "closed" || filepath.Base(recovered.ArchivePath) != entries[0].Name() {
+				t.Fatalf("recovery result = %+v", recovered)
+			}
+			declaration, err := team.ReadRecord(fixture.base, "demo")
+			if err != nil || declaration.State != "closed" {
+				t.Fatalf("recovered declaration = %+v, %v", declaration, err)
+			}
+		})
 	}
 }
 
@@ -1970,31 +1992,39 @@ func TestSessionRemoveRealProcessRefusalThenRetry(t *testing.T) {
 }
 
 func TestSessionRemoveArchiveSyncFailureNamesTeamClose(t *testing.T) {
-	fixture := newSessionRemoveTestFixture(t, "demo", "alpha", "beta")
-	fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
-	fixture.publishExitedSeat(t, "beta", launch.CodexProvider)
-	fixture.declareTeam(t)
-	previous := afterSessionRemoveRename
-	var restoreSync func()
-	afterSessionRemoveRename = func() {
-		restoreSync = fsq.SetPackageSyncDirFaultForTest(func(string) error { return errors.New("sync refused") })
-	}
-	t.Cleanup(func() {
-		afterSessionRemoveRename = previous
-		if restoreSync != nil {
-			restoreSync()
-		}
-	})
-	out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
-	if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "archive_sync_failed") || !strings.Contains(err.Error(), "amq team close demo") {
-		t.Fatalf("archive sync failure = %v (%s)", err, out)
-	}
-	result := decodeSessionRemoveResult(t, out)
-	if result.Outcome != "archived" || result.ArchivePath == "" {
-		t.Fatalf("archive sync result = %+v", result)
-	}
-	if _, err := os.Stat(result.ArchivePath); err != nil {
-		t.Fatalf("archive was not preserved: %v", err)
+	for _, origin := range []string{team.OriginDeclared, team.OriginLaunched} {
+		t.Run(origin, func(t *testing.T) {
+			want := "amq team close demo"
+			if origin == team.OriginLaunched {
+				want = "amq session remove demo"
+			}
+			fixture := newSessionRemoveTestFixture(t, "demo", "alpha", "beta")
+			fixture.publishExitedSeat(t, "alpha", launch.ClaudeProvider)
+			fixture.publishExitedSeat(t, "beta", launch.CodexProvider)
+			fixture.recordTeam(t, origin)
+			previous := afterSessionRemoveRename
+			var restoreSync func()
+			afterSessionRemoveRename = func() {
+				restoreSync = fsq.SetPackageSyncDirFaultForTest(func(string) error { return errors.New("sync refused") })
+			}
+			t.Cleanup(func() {
+				afterSessionRemoveRename = previous
+				if restoreSync != nil {
+					restoreSync()
+				}
+			})
+			out, err := callSessionRemove("--root", fixture.base, "--json", "demo")
+			if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "archive_sync_failed") || !strings.Contains(err.Error(), want) {
+				t.Fatalf("archive sync failure = %v (%s)", err, out)
+			}
+			result := decodeSessionRemoveResult(t, out)
+			if result.Outcome != "archived" || result.ArchivePath == "" {
+				t.Fatalf("archive sync result = %+v", result)
+			}
+			if _, err := os.Stat(result.ArchivePath); err != nil {
+				t.Fatalf("archive was not preserved: %v", err)
+			}
+		})
 	}
 }
 

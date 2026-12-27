@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -76,6 +77,9 @@ func CheckLaunchAllowed(rootPath, session string) error {
 				return fmt.Errorf("session %s has a closed declared team record; launch into a new session", session)
 			}
 			return fmt.Errorf("session %s has a declared team record; close it with amq team close %s or launch into a new session", session, session)
+		}
+		if record.State == "closed" {
+			return EndedError(session)
 		}
 		return launch.CheckDeclaredReservation(root, session)
 	}
@@ -173,7 +177,7 @@ func OpenDeclaredRecord(rootPath, session string) (Record, error) {
 			return fmt.Errorf("%w: file name does not match record name", ErrRecordUnreadable)
 		}
 		if stored.Origin != OriginDeclared {
-			return fmt.Errorf("this team was launched; use amq launch --session %s --resume-only", session)
+			return launchedOpenError(stored)
 		}
 		return nil
 	})
@@ -194,6 +198,17 @@ func OpenDeclaredRecord(rootPath, session string) (Record, error) {
 // CloseDeclaredRecord closes only an unconfirmed declaration. It does not
 // touch harnesses or launch state, and never changes its model history.
 func CloseDeclaredRecord(rootPath, session string) (Record, error) {
+	return closeRecord(rootPath, session, false)
+}
+
+// CloseRemovedRecord closes the record of a removed session, declared or
+// launched. Only the session removal calls it: the removal refuses while a
+// managed layout or launch journal exists, so no launch can resume the team.
+func CloseRemovedRecord(rootPath, session string) (Record, error) {
+	return closeRecord(rootPath, session, true)
+}
+
+func closeRecord(rootPath, session string, removed bool) (Record, error) {
 	if err := validName(session); err != nil {
 		return Record{}, err
 	}
@@ -209,13 +224,74 @@ func CloseDeclaredRecord(rootPath, session string) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
-	if record.Origin != OriginDeclared {
-		return Record{}, fmt.Errorf("this team was launched; use amq launch close --session %s", session)
-	}
 	if record.State == "closed" {
 		return record, nil
+	}
+	if record.Origin != OriginDeclared && !removed {
+		return Record{}, fmt.Errorf("this team was launched; to end it, run %s", EndSteps(rootPath, session))
 	}
 	record.State = "closed"
 	record.ClosedUTC = modelHistoryClock().UTC().Format(time.RFC3339)
 	return record, writeRecord(root, record)
+}
+
+// EndedError refuses the name of an ended team. A record keeps its name after
+// its team ends, so no later team takes over its history.
+func EndedError(name string) error {
+	return fmt.Errorf("team %s has ended and its name stays reserved; choose another name", name)
+}
+
+func launchedOpenError(record Record) error {
+	if record.State == "closed" {
+		return EndedError(record.Name)
+	}
+	return fmt.Errorf("this team was launched; use amq launch --session %s --resume-only", record.Session)
+}
+
+// EndSteps names the commands that end the team of a session. A session folder
+// that is gone has no layout to close: only the removal is left, and it closes
+// the record.
+func EndSteps(rootPath, session string) string {
+	remove := "amq session remove " + session
+	if _, err := os.Lstat(filepath.Join(rootPath, session)); errors.Is(err, fs.ErrNotExist) {
+		return remove
+	}
+	return "amq launch close --session " + session + " --stop, then " + remove
+}
+
+// EndedInProject reports whether name is an ended team of this project: its
+// record in this base root is closed and names the project, and its session
+// folder is gone. Only then may a new team replace what the ended team
+// declared in the project. No record means that a person wrote it.
+func EndedInProject(rootPath, name, project string) (bool, error) {
+	record, err := ReadRecord(rootPath, name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if record.State != "closed" || !record.InProject(project) {
+		return false, nil
+	}
+	_, err = os.Lstat(filepath.Join(rootPath, record.Session))
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
+	return false, err
+}
+
+// InProject reports whether the record names the project folder.
+func (r Record) InProject(project string) bool {
+	return SameFolder(r.Repo, project)
+}
+
+// SameFolder reports whether two paths name one existing folder.
+func SameFolder(a, b string) bool {
+	left, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	right, err := os.Stat(b)
+	return err == nil && os.SameFile(left, right)
 }

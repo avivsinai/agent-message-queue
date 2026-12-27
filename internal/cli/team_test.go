@@ -196,7 +196,7 @@ func TestTeamCloseRefusesLaunchedRecordsAndAgentShells(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runTeamClose([]string{"--me", reservedHumanHandle, "alpha"}); err == nil || err.Error() != "this team was launched; use amq launch close --session alpha" {
+	if err := runTeamClose([]string{"--me", reservedHumanHandle, "alpha"}); err == nil || err.Error() != "this team was launched; to end it, run amq launch close --session alpha --stop, then amq session remove alpha" {
 		t.Fatalf("launched close error = %v", err)
 	}
 	for _, test := range []struct {
@@ -230,6 +230,15 @@ func TestTeamCloseRefusesLaunchedRecordsAndAgentShells(t *testing.T) {
 				t.Fatalf("%s modified the launched record: %v", test.name, err)
 			}
 		})
+	}
+	// Review of agent-message-queue-lo9s: for an ended launched team the command
+	// said that it closed the record of a declared team.
+	if _, err := team.CloseRemovedRecord(base, "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := captureStdout(t, func() error { return runTeamClose([]string{"--me", reservedHumanHandle, "alpha"}) })
+	if err != nil || out != "Team alpha has already ended.\n" {
+		t.Fatalf("close of an ended team = %q, %v", out, err)
 	}
 }
 

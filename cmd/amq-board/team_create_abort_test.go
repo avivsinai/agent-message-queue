@@ -47,6 +47,108 @@ func TestTeamCreateAbortRollsBackAndAllowsAnotherTeam(t *testing.T) {
 	}
 }
 
+// agent-message-queue-lo9s: .amqrc and .amq/launch.json of an ended team kept its
+// project from every later team. A new team replaces both, and its Abort leaves
+// the project free again. Review of the same bead: .amqrc alone, also with a
+// relative root, was replaced without the preview guard and then kept.
+func TestTeamCreateReplacesTheDeclarationOfAnEndedTeam(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		abort, amqrcOnly, relative bool
+	}{
+		{name: "start"},
+		{name: "abort", abort: true},
+		{name: "abort with .amqrc alone", abort: true, amqrcOnly: true},
+		{name: "abort with a relative root", abort: true, amqrcOnly: true, relative: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, q, request, _ := realTeamRecoveryFixture(t)
+			abort, project := tc.abort, f.projects["example"]
+			writeTeamRecordForTest(t, f.base, project, "old-team", "closed")
+			if !tc.amqrcOnly {
+				writeTeamDeclarationForTest(t, project, "old-team")
+			}
+			selects := filepath.Join(f.base, "old-team")
+			if tc.relative {
+				var err error
+				if selects, err = filepath.Rel(project, selects); err != nil {
+					t.Fatal(err)
+				}
+			}
+			amqrc := filepath.Join(project, ".amqrc")
+			if err := os.WriteFile(amqrc, mustTeamProofJSON(t, map[string]string{"root": selects}), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			unseen := newTeamTestOperations(t, f.base, abort, new(int))
+			unseen.confirmedTrust = false
+			refused := submitTeamCreate(t.Context(), f.store, f.env, f.state, q, unseen, func(context.Context) bool { return true })
+			if !strings.Contains(refused.Reason, "its replacement needs a preview") {
+				t.Fatalf("replacement without a preview = %+v", refused)
+			}
+			run := func() board.AnswerResult {
+				return submitTeamCreate(t.Context(), f.store, f.env, f.state, q, newTeamTestOperations(t, f.base, abort, new(int)), func(context.Context) bool { return true })
+			}
+			result := run()
+			if !abort {
+				if result.ID == "" || result.Recipient != request.Name+"-lead" {
+					t.Fatalf("team after an ended team = %+v", result)
+				}
+				selected, err := os.ReadFile(amqrc)
+				if err != nil || !bytes.Contains(selected, []byte(filepath.Join(f.base, request.Name))) {
+					t.Fatalf(".amqrc = %s, %v", selected, err)
+				}
+				declared, err := os.ReadFile(filepath.Join(project, ".amq", "launch.json"))
+				if err != nil || !bytes.Contains(declared, []byte(`"default_session": "`+request.Name+`"`)) {
+					t.Fatalf("launch.json = %s, %v", declared, err)
+				}
+				return
+			}
+			if len(result.Choices) != 1 {
+				t.Fatalf("team choices = %+v", result)
+			}
+			q.Item, q.Option = result.Choices[0].ActionID, "abort"
+			result = run()
+			if result.OK || !strings.Contains(result.Reason, "Removed .amqrc, .amq/launch.json") {
+				t.Fatalf("Abort = %+v", result)
+			}
+		})
+	}
+}
+
+// Review of agent-message-queue-lo9s: the undo of a team waited for ever for the
+// removal of an .amqrc with other fields, which setup had kept. The next team
+// was then refused without a next step.
+func TestTeamCreateUndoKeepsAnAmqrcThatSetupKept(t *testing.T) {
+	f, q, request, operations := realTeamRecoveryFixture(t)
+	project := f.projects["example"]
+	writeTeamRecordForTest(t, f.base, project, "old-team", "closed")
+	writeTeamDeclarationForTest(t, project, "old-team")
+	amqrc := filepath.Join(project, ".amqrc")
+	kept := mustTeamProofJSON(t, map[string]string{"project": "example", "root": filepath.Join(f.base, request.Name)})
+	if err := os.WriteFile(amqrc, kept, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	operations = teamOperationsWithoutRealLead(t, f, request, operations)
+	operations.closeRunner = teamCloseFakeRunner(t, request.Name)
+	result := submitTeamCreate(t.Context(), f.store, f.env, f.state, q, operations, func(context.Context) bool { return true })
+	if result.Indeterminate || result.Outcome != "launch undone" {
+		t.Fatalf("undo = %+v", result)
+	}
+	if after, err := os.ReadFile(amqrc); err != nil || !bytes.Equal(after, kept) {
+		t.Fatalf(".amqrc = %s, %v", after, err)
+	}
+	if _, err := os.Stat(filepath.Join(project, ".amq", "launch.json")); !os.IsNotExist(err) {
+		t.Fatalf("the replaced declaration remains: %v", err)
+	}
+	undone := request.Name
+	request.Name = "next-team"
+	q.ActionID, q.Payload = fmt.Sprintf("A-%08x-%012x", time.Now().Unix()/60, 2), string(mustTeamProofJSON(t, request))
+	result = submitTeamCreate(t.Context(), f.store, f.env, f.state, q, operations, func(context.Context) bool { return true })
+	if want := "if this project no longer needs it, at the end of its \"root\", change " + undone + " to next-team, or choose another project root for this team"; !strings.HasSuffix(result.Reason, want) {
+		t.Fatalf("next team = %+v, want %q", result, want)
+	}
+}
+
 func teamDeclarationRollbackFixture(t *testing.T) (teamCreatePlan, string) {
 	t.Helper()
 	project := t.TempDir()
@@ -172,7 +274,7 @@ func TestTeamCreateRollbackConfinesSymlinkedDeclarationDirectory(t *testing.T) {
 // Regression for lead review #2601: rollback preserves user-owned declarations.
 func TestTeamCreateRollbackPreservesSnapshotPreexistingDeclarations(t *testing.T) {
 	plan, project := teamDeclarationRollbackFixture(t)
-	files, created, err := teamDeclarationSnapshot(plan)
+	files, created, err := teamDeclarationSnapshot(plan, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
