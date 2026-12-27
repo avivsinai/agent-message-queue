@@ -848,6 +848,10 @@ func TestTeamNewListsEveryMissingSetupStep(t *testing.T) {
 			teamNewOptions{coders: -1}, true, exitcode.ExitUsage,
 			[]string{"team new needs 2 setup steps", "1. no team defaults are saved; pass --lead or run amq team defaults first",
 				"2. board directory missing"}},
+		{"interactive, worktree not configured and no defaults", true, true,
+			teamNewOptions{coders: -1}, false, exitcode.ExitUsage,
+			[]string{"team new needs 2 setup steps", "1. Git worktree", "is not configured for team new",
+				"2. no team defaults are saved; pass --lead or run amq team defaults first"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newTeamNewCommandFixture(t, "claude", "codex")
