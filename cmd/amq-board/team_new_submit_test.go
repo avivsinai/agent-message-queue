@@ -57,7 +57,9 @@ func newTeamNewCommandFixture(t *testing.T, lead, coder string) teamNewCommandFi
 		t.Fatal(err)
 	}
 	sibling := filepath.Join(filepath.Dir(self), "amq")
-	script := "#!/bin/sh\nexec " + shellTestQuote(self) + " -test.run=^TestTeamCreateFakeCommand$ -- \"$@\"\n"
+	// TestMain clears AMQ_MANAGED_SESSION in every test process, the fake
+	// included, so the script hands it on under a test name for the log.
+	script := "#!/bin/sh\nexport AMQ_TEST_MANAGED_SESSION=\"${AMQ_MANAGED_SESSION-}\"\nexec " + shellTestQuote(self) + " -test.run=^TestTeamCreateFakeCommand$ -- \"$@\"\n"
 	if err := os.WriteFile(sibling, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}

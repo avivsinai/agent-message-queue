@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,7 +32,16 @@ Team name. An explicit --name is never rewritten.
 --harness and --coder-model require at least one coder seat: pass --coders
 greater than 0 when there are no saved coder defaults, saved defaults are
 lead-only, or --coders 0 would remove every coder.
---dry-run and --plan stop after the preview and write nothing.
+--dry-run and --plan stop after the preview, and --plan prints it as JSON.
+They change no team, board or project; like every board read, they can create
+an empty writer.lock in the board folder and ~/.amq/board-label-key when these
+are missing.
+An agent session may run a plain preview: --dry-run or --plan, with every value
+in --NAME=VALUE form, for example:
+  amq team new --dry-run --repo=alpha --name=beta
+Its preview has no trust token. The text names the command the owner runs, and
+the JSON has "preview_context": "agent_session" and no trust_token. Any other
+call from an agent session is refused as before.
 One run lists every missing setup step that it finds before the preview, each
 with its fix: a worktree that is not configured, no lead or coder model, or no
 board for this project on a computer that has a board. An error that stops the
@@ -67,7 +77,8 @@ func runTeamBoardCompanion(command string, args []string) error {
 	if runtime.GOOS == "windows" {
 		return ActionRequiredError("amq team new and team defaults are not supported on Windows")
 	}
-	if err := guardOwnerProofWrite(os.Getenv(envRoot), reservedHumanHandle); err != nil {
+	// An agent session may run a plain team new preview; amq-board decides again.
+	if err := guardOwnerProofWrite(os.Getenv(envRoot), reservedHumanHandle); err != nil && (command != "new" || !teamNewPlainPreview(args)) {
 		return ContextMismatchError("team %s: %v", command, err)
 	}
 	path, err := findTeamBoardCompanion()
@@ -80,6 +91,29 @@ func runTeamBoardCompanion(command string, args []string) error {
 		return err
 	}
 	return execTeamBoardCompanion(path, append([]string{"team", command}, args...))
+}
+
+// teamNewPlainPreview reports whether args are surely a plain preview, which
+// an agent session may run. It has no flag table: each argument is a bare
+// --dry-run or --plan, or one whole --NAME=VALUE that cannot confirm, resume or
+// read stdin. amq-board parses the arguments again and refuses the rest.
+func teamNewPlainPreview(args []string) bool {
+	preview := false
+	for _, arg := range args {
+		name, value, hasValue := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
+		switch {
+		case !strings.HasPrefix(arg, "-") || name == "" || strings.HasPrefix(name, "-"):
+			return false // a separate value, a positional, "-", "--" or "---x"
+		case name == "dry-run" || name == "plan":
+			if hasValue {
+				return false
+			}
+			preview = true
+		case !hasValue || value == "-" || slices.Contains([]string{"yes", "trust", "action-id", "choice", "help", "h"}, name):
+			return false
+		}
+	}
+	return preview
 }
 
 func findTeamBoardCompanion() (string, error) {

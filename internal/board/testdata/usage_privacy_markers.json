@@ -1370,6 +1370,7 @@
     "Plan": false,
     "Prepared": false,
     "Expected": false,
+    "PreviewContext": false,
     "Seat.Type": false,
     "Seat.Handle": false,
     "Seat.Harness": false,
