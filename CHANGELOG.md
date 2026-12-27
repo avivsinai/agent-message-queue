@@ -8,6 +8,18 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.301.0](https://github.com/avivsinai/agent-message-queue/compare/v0.300.0...v0.301.0) (2026-12-27)
+
+
+### Features
+
+* **board:** one page layout for Inbox, Teams, Rules, Usage and Health ([#2933](https://github.com/avivsinai/agent-message-queue/issues/2933)) ([4e305bc](https://github.com/avivsinai/agent-message-queue/commit/4e305bc1aec0e5019f5b371011c568a78f14e416))
+
+
+### Bug Fixes
+
+* **team:** an ended team closes and frees its project for the next team ([#2995](https://github.com/avivsinai/agent-message-queue/issues/2995)) ([e9b2109](https://github.com/avivsinai/agent-message-queue/commit/e9b210989d9848a7c62379c1e2b9691e4cf8b507))
+
 ## [0.300.0](https://github.com/avivsinai/agent-message-queue/compare/v0.299.0...v0.300.0) (2026-12-27)
 
 
