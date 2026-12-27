@@ -90,14 +90,31 @@ func (q mineQueue) pinSeat(t *testing.T, handle string) {
 	t.Setenv(envMe, handle)
 }
 
-func listMine(t *testing.T, args ...string) (string, error) {
+type mineList struct {
+	Records      []instruction.Projection `json:"records"`
+	Unattributed int                      `json:"unattributed"`
+}
+
+func runInstructionOutput(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	var result error
 	stdout, _ := captureOutput(t, func() error {
-		result = runInstruction(append([]string{"list", "--mine", "--json"}, args...))
+		result = runInstruction(args)
 		return nil
 	})
 	return stdout, result
+}
+
+func listMine(t *testing.T, args ...string) (mineList, string, error) {
+	t.Helper()
+	stdout, err := runInstructionOutput(t, append([]string{"list", "--mine", "--json"}, args...)...)
+	var out mineList
+	if err == nil {
+		if decodeErr := json.Unmarshal([]byte(stdout), &out); decodeErr != nil {
+			t.Fatalf("list --mine output %q: %v", stdout, decodeErr)
+		}
+	}
+	return out, stdout, err
 }
 
 // A seat finds its own captured words with their alias, promotes them by that
@@ -106,12 +123,11 @@ func TestInstructionListMineFindsAndPromotesOwnCapture(t *testing.T) {
 	q := newMineQueue(t)
 	q.pinSeat(t, "lead")
 
-	stdout, err := listMine(t)
-	var rows []instruction.Projection
-	if err != nil || json.Unmarshal([]byte(stdout), &rows) != nil || len(rows) != 1 {
+	list, stdout, err := listMine(t)
+	if err != nil || len(list.Records) != 1 || list.Unattributed != 0 {
 		t.Fatalf("list --mine = %q, %v", stdout, err)
 	}
-	row := rows[0]
+	row := list.Records[0]
 	if row.Record.MessageID != q.leadID || row.Record.Words != mineLeadWords || row.Record.Capture.Source.Seat != "lead" ||
 		row.Record.DisplayNumber != q.leadAlias || row.Lifecycle.State == "" || row.Lifecycle.PromotionID != "" {
 		t.Fatalf("own capture row = %#v", row)
@@ -125,29 +141,44 @@ func TestInstructionListMineFindsAndPromotesOwnCapture(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("promote the listed capture: %v", err)
 	}
-	stdout, err = listMine(t)
-	rows = nil
-	if err != nil || json.Unmarshal([]byte(stdout), &rows) != nil || len(rows) != 1 ||
-		rows[0].Lifecycle.PromotionID == "" || rows[0].Lifecycle.PromotedBy != "lead" {
+	list, stdout, err = listMine(t)
+	if err != nil || len(list.Records) != 1 || list.Records[0].Lifecycle.PromotionID == "" || list.Records[0].Lifecycle.PromotedBy != "lead" {
 		t.Fatalf("list --mine after promote = %q, %v", stdout, err)
 	}
 }
 
-// Identity comes only from the pin: a flag cannot read another seat or queue.
+// Identity comes only from the pin: a flag cannot read another seat or queue,
+// the owner pin and an unpinned shell are refused, and the seat pin does not
+// open the owner's full list.
 func TestInstructionListMineTakesIdentityOnlyFromThePin(t *testing.T) {
 	q := newMineQueue(t)
 	q.pinSeat(t, "lead")
 	for _, args := range [][]string{{"--me", "peer"}, {"--root", q.base}, {"--session", "team"}} {
-		stdout, err := listMine(t, args...)
+		_, stdout, err := listMine(t, args...)
 		if err == nil || GetExitCode(err) != ExitUsage || stdout != "" {
 			t.Fatalf("list --mine %v = %q, %v", args, stdout, err)
 		}
 	}
+	if stdout, err := runInstructionOutput(t, "list", "--json"); err == nil || stdout != "" {
+		t.Fatalf("a seat pin opened the owner's full list: %q, %v", stdout, err)
+	}
+	t.Setenv(envMe, thread.HumanHandle)
+	if _, stdout, err := listMine(t); err == nil || GetExitCode(err) != ExitContextMismatch || stdout != "" ||
+		!strings.Contains(err.Error(), "requires a pinned agent seat") {
+		t.Fatalf("list --mine under the owner pin = %q, %v", stdout, err)
+	}
+	t.Setenv(envMe, "lead")
+	t.Setenv(envRoot, "")
+	if _, stdout, err := listMine(t); err == nil || GetExitCode(err) != ExitContextMismatch || stdout != "" ||
+		!strings.Contains(err.Error(), "requires a pinned queue and base") {
+		t.Fatalf("list --mine without a pin = %q, %v", stdout, err)
+	}
 }
 
-// An owner record that cannot be read refuses the list with a count only. It
-// is never skipped, and its file name and words stay hidden.
-func TestInstructionListMineRefusesAnUnreadableRecord(t *testing.T) {
+// A capture of a newer, unknown type cannot be read or tied to a seat. It is
+// counted, never dropped silently, and its ID and words stay hidden, while the
+// seat's own capture still lists.
+func TestInstructionListMineCountsAnUnreadableRecord(t *testing.T) {
 	q := newMineQueue(t)
 	path := filepath.Join(fsq.AgentOutboxSent(q.root, thread.HumanHandle), q.peerID+".md")
 	data, err := os.ReadFile(path)
@@ -162,10 +193,9 @@ func TestInstructionListMineRefusesAnUnreadableRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	q.pinSeat(t, "lead")
-	stdout, err := listMine(t)
-	if err == nil || GetExitCode(err) != ExitActionRequired || stdout != "" ||
-		!strings.Contains(err.Error(), "unreadable owner records (1)") ||
-		strings.Contains(err.Error(), q.peerID) || strings.Contains(err.Error(), minePeerWords) {
+	list, stdout, err := listMine(t)
+	if err != nil || list.Unattributed != 1 || len(list.Records) != 1 || list.Records[0].Record.MessageID != q.leadID ||
+		strings.Contains(stdout, q.peerID) || strings.Contains(stdout, minePeerWords) {
 		t.Fatalf("list --mine with an unreadable record = %q, %v", stdout, err)
 	}
 }

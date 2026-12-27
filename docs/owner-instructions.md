@@ -622,14 +622,25 @@ verification. Reading it leaves mail and receipts in place and returns
 
 Run `amq instruction list --mine --json` from a pinned agent seat. The command
 uses only its pinned queue, base, and handle. It refuses `--me`, `--root`,
-`--session`, and `--state`. It lists each capture in that queue whose source
-seat is this seat, with its lifecycle and display alias. Use the listed
-`message_id` to promote the capture. Captures of other seats are not listed.
+`--session`, and `--state`. A pinned owner terminal and an unpinned shell are
+refused. The output is one object:
 
-When an owner record in the queue cannot be read, the command cannot tell
-whose record it is. It then lists nothing, exits with code 6, and gives only
-the number of such records. The owner terminal sees the cause with
-`amq instruction list --json`. Reading leaves mail and receipts in place.
+```json
+{"records": [...], "unattributed": 0}
+```
+
+`records` holds each capture in that queue whose source seat is this seat,
+with its lifecycle and display alias, in the same row shape as
+`amq instruction list --json`. Use the listed `message_id` to promote the
+capture. Captures of other seats are not listed.
+
+`unattributed` counts the owner records in the queue that cannot be read or
+tied to a seat, for example a capture type that a newer release writes. They
+may belong to any seat, so the command gives only their number, never their
+ID or words, and still lists this seat's readable captures. The owner terminal
+sees them with `amq instruction list --json`. When the owner history of the
+queue cannot be read at all, the command lists nothing and exits with code 6.
+Reading leaves mail and receipts in place.
 
 ## Promote and resolve
 

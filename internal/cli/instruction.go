@@ -153,8 +153,9 @@ func runInstructionList(args []string) error {
 		"",
 		"amq instruction list --mine --json runs in a pinned agent seat. It lists only the captures of this",
 		"seat in its own queue, with their lifecycle and alias, so the seat can promote them. It takes no",
-		"--me, --root, --session or --state. When an owner record in the queue cannot be read, it refuses",
-		"and names only the count; the owner terminal sees the cause with amq instruction list --json.")
+		"--me, --root, --session or --state. It prints {\"records\": [...], \"unattributed\": N}: N counts owner",
+		"records that cannot be read or tied to a seat, with no ID or words. The owner terminal sees them with",
+		"amq instruction list --json.")
 	handled, err := parseFlagsAllowPositionals(fs, args, usage)
 	if err != nil || handled {
 		return err
@@ -308,9 +309,9 @@ func runInstructionShow(args []string) error {
 }
 
 // listMyCaptures lists the captures whose source seat is this pinned seat, in
-// its own queue. A record that cannot be attributed to a seat refuses the
-// list, so no capture of this seat is dropped and no other seat's words or
-// file names are shown.
+// its own queue. A record that cannot be read or attributed to a seat is
+// counted, never dropped silently and never shown: it may belong to another
+// seat, and an unknown future capture type must not block this seat's list.
 func listMyCaptures(fs *flag.FlagSet, common *commonFlags) error {
 	for _, name := range []string{"me", "root", "session", "ignore-session-pin", "state"} {
 		if flagWasVisited(fs, name) {
@@ -330,22 +331,22 @@ func listMyCaptures(fs *flag.FlagSet, common *commonFlags) error {
 	if err != nil {
 		return ActionRequiredError("instruction list --mine: the owner history of this queue cannot be read; the owner terminal sees the cause with amq instruction list --json")
 	}
-	mine, unreadable := []instruction.Projection{}, 0
+	mine, unattributed := []instruction.Projection{}, 0
 	for _, projection := range projections {
 		if capture := projection.Record.Capture; capture != nil {
 			if capture.Source.Seat == seat.Me {
 				mine = append(mine, projection)
 			}
 		} else if projection.ErrorCode != "" {
-			unreadable++
+			unattributed++
 		}
-	}
-	if unreadable > 0 {
-		return ActionRequiredError("instruction list --mine: this queue has unreadable owner records (%d), so this list may be incomplete; the owner terminal sees them with amq instruction list --json", unreadable)
 	}
 	display := loadInstructionDisplay(seat.Root, common)
 	for i := range mine {
 		display.apply(&mine[i].Record)
 	}
-	return writeJSON(os.Stdout, mine)
+	return writeJSON(os.Stdout, struct {
+		Records      []instruction.Projection `json:"records"`
+		Unattributed int                      `json:"unattributed"`
+	}{mine, unattributed})
 }
