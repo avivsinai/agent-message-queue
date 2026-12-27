@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -103,7 +104,11 @@ func (p whoPeer) keep(ctx context.Context, attempt whoAttempt, now func() time.T
 	}
 	defer func() { _ = home.Close() }()
 	name := p.cacheName()
-	record := p.stored(home, name).after(attempt, now())
+	prior, err := p.stored(home, name)
+	record := prior.after(attempt, now())
+	if err != nil {
+		return record, err
+	}
 	file, err := home.OpenLockFile(whoCacheDir, name+".lock", 0o600)
 	if err != nil {
 		return record, err
@@ -111,7 +116,11 @@ func (p whoPeer) keep(ctx context.Context, attempt whoAttempt, now func() time.T
 	defer func() { _ = file.Close() }()
 	stopped := func() bool { return ctx.Err() != nil }
 	err = lock.WithExclusiveFileLockUntilFile(file, stopped, func() error {
-		record = p.stored(home, name).after(attempt, now())
+		latest, err := p.stored(home, name)
+		if err != nil {
+			return err
+		}
+		record = latest.after(attempt, now())
 		record.Schema = whoCacheSchema
 		raw, err := json.Marshal(record)
 		if err != nil {
@@ -123,18 +132,13 @@ func (p whoPeer) keep(ctx context.Context, attempt whoAttempt, now func() time.T
 	return record, err
 }
 
-// stored reads the record of the binding. A missing, damaged or foreign one
-// is the zero record, which knows nothing until the next valid answer.
-func (p whoPeer) stored(home *fsq.DeliveryRoot, name string) whoRecord {
-	record, err := p.readStored(home, name)
-	if err != nil {
-		return whoRecord{}
-	}
-	return record
-}
-
-func (p whoPeer) readStored(home *fsq.DeliveryRoot, name string) (whoRecord, error) {
+// A missing, damaged or foreign record has no usable history. If a read
+// fails, the file could still contain a valid list. Preserve it.
+func (p whoPeer) stored(home *fsq.DeliveryRoot, name string) (whoRecord, error) {
 	file, _, err := home.OpenRegularNoFollow(filepath.Join(whoCacheDir, name+".json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return whoRecord{}, nil
+	}
 	if err != nil {
 		return whoRecord{}, err
 	}
@@ -144,19 +148,16 @@ func (p whoPeer) readStored(home *fsq.DeliveryRoot, name string) (whoRecord, err
 		return whoRecord{}, err
 	}
 	var record whoRecord
-	if len(raw) > maxWhoCacheBytes {
-		return whoRecord{}, errors.New("agent list record is too large")
-	}
-	if err := json.Unmarshal(raw, &record); err != nil {
-		return whoRecord{}, err
+	if len(raw) > maxWhoCacheBytes || json.Unmarshal(raw, &record) != nil {
+		return whoRecord{}, nil
 	}
 	if record.Schema != whoCacheSchema || record.hasCard() == record.Asked.IsZero() || record.hasCard() == record.Contact.IsZero() {
-		return whoRecord{}, errors.New("agent list record is not valid")
+		return whoRecord{}, nil
 	}
 	if record.hasCard() {
 		answer, err := xferv3.OpenWho(record.Signed, p.Key, p.Binding)
 		if err != nil {
-			return whoRecord{}, err
+			return whoRecord{}, nil
 		}
 		record.card = answer.Card
 	}

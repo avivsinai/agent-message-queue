@@ -10,7 +10,6 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
-	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 )
 
@@ -47,7 +46,7 @@ func (l whoLocal) card(now time.Time) (xferv3.WhoCard, error) {
 				continue
 			}
 			agent := xferv3.WhoAgent{Session: scope.Session, Handle: row.Handle, Harness: whoHarness(declared[row.Handle], row)}
-			agent.State, agent.Since = whoActivity(row.Presence, now)
+			agent.State, agent.Since = whoActivity(scope.Root, row, now)
 			if l.SameGroup && l.TaskTitle != nil {
 				if title := l.TaskTitle(scope.Session, row.Handle); xferv3.ValidWhoTask(title) {
 					agent.Task = title
@@ -129,20 +128,24 @@ func whoHarness(program string, row inventoryAgent) string {
 
 // whoActivity reads only what a hook of the harness observed. LastSeen moves
 // with each wake and says nothing about work.
-func whoActivity(p *presence.Presence, now time.Time) (xferv3.WhoState, time.Time) {
-	if p == nil || p.HookActivity == nil {
+func whoActivity(root string, row inventoryAgent, now time.Time) (xferv3.WhoState, time.Time) {
+	if row.Presence == nil {
+		return xferv3.WhoUnknown, time.Time{}
+	}
+	activity := currentHookActivity(root, row.Handle, row.Presence.HookActivity)
+	if activity == nil {
 		return xferv3.WhoUnknown, time.Time{}
 	}
 	state := xferv3.WhoUnknown
 	switch {
-	case p.HookActivity.BackgroundActive, p.HookActivity.State == "running":
+	case activity.BackgroundActive, activity.State == "running":
 		state = xferv3.WhoWorking
-	case p.HookActivity.State == "idle":
+	case activity.State == "idle":
 		state = xferv3.WhoIdle
 	default:
 		return state, time.Time{}
 	}
-	since, err := time.Parse(time.RFC3339Nano, p.HookActivity.ObservedAt)
+	since, err := time.Parse(time.RFC3339Nano, activity.ObservedAt)
 	if err != nil || since.After(now) || since.Before(time.UnixMilli(1)) {
 		return state, time.Time{}
 	}
