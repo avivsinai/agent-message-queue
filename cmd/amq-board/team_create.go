@@ -792,7 +792,7 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 		}
 		plan, err := decodeTeamCreatePlan(saved.Payload, request, store)
 		if err != nil || operations.prepare == nil || operations.apply == nil {
-			return teamIndeterminate(result, store, request, "action-recovery", "the saved team action cannot be continued; inspect its progress record", err)
+			return teamIndeterminate(result, store, request, "action-recovery", "the saved team action cannot be continued; inspect its progress record", teamCreatePathFreeError(err, plan.Repository.ProjectRoot))
 		}
 		pinned, err := teamBaseEnvironment(ctx, store, env)
 		if err != nil || saved.State != teamCompensating && !teamHubUnchanged(plan, store) {
