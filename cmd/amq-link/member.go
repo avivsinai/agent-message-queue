@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/transport"
@@ -80,13 +81,25 @@ type exchange struct {
 }
 
 func runMember(ctx context.Context, say *reporter) error {
+	dir, err := linkipc.Dir()
+	if err != nil {
+		return err
+	}
+	key, _, err := loadIdentity(filepath.Join(dir, identityName))
+	if err != nil {
+		return err
+	}
+	settings, err := loadMember()
+	if err != nil {
+		return err
+	}
 	listener, err := linkipc.ListenCompanion()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = listener.Close() }()
-	c := &companion{say: say, exchanges: map[*exchange]struct{}{}, listening: map[string]ma.Multiaddr{}, said: map[string]string{}}
-	if err := c.start(); err != nil {
+	c, err := newCompanion(key, settings, say)
+	if err != nil {
 		return err
 	}
 	defer func() { _ = c.node.Close() }()
@@ -105,23 +118,12 @@ func runMember(ctx context.Context, say *reporter) error {
 	return err
 }
 
-// start builds the network side with the settings of this moment.
-func (c *companion) start() error {
-	dir, err := linkipc.Dir()
-	if err != nil {
-		return err
-	}
-	key, _, err := loadIdentity(filepath.Join(dir, identityName))
-	if err != nil {
-		return err
-	}
-	settings, err := loadMember()
-	if err != nil {
-		return err
-	}
+// newCompanion starts the network side. The caller closes its node.
+func newCompanion(key crypto.PrivKey, settings *member, say *reporter) (_ *companion, err error) {
+	c := &companion{say: say, exchanges: map[*exchange]struct{}{}, listening: map[string]ma.Multiaddr{}, said: map[string]string{}}
 	c.registry, err = linkipc.OpenRegistry(func(err error) { c.say.linef("warning: %v", err) })
 	if err != nil {
-		return err
+		return nil, err
 	}
 	c.rules.Store(&rules{})
 	c.gate = &gate{
@@ -147,18 +149,18 @@ func (c *companion) start() error {
 	}
 	c.node, err = newNode(key, c.gate, memberLimits(), 4*maxPerPeer)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := c.connectors(); err != nil {
 		_ = c.node.Close()
-		return err
+		return nil, err
 	}
 	c.apply(settings)
 	if err := c.listen(); err != nil {
 		_ = c.node.Close()
-		return err
+		return nil, err
 	}
-	return nil
+	return c, nil
 }
 
 func (c *companion) connectors() (err error) {
