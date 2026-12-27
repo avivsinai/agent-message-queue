@@ -246,12 +246,7 @@ func (s *Stream) restoreDeadline(ctx context.Context) error {
 	return s.conn.SetDeadline(end)
 }
 
-// readFull reports a connection that ends early as io.ErrUnexpectedEOF, so a
-// lost peer never looks like a finished one.
 func (s *Stream) readFull(p []byte) error {
 	_, err := io.ReadFull(s.conn, p)
-	if errors.Is(err, io.EOF) {
-		return io.ErrUnexpectedEOF
-	}
-	return err
+	return connError(err)
 }
