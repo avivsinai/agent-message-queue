@@ -19,7 +19,6 @@ import (
 	ma "github.com/multiformats/go-multiaddr"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge/linkipc"
-	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 // An adapter reaches the adapter of a paired host through both companions:
@@ -27,7 +26,7 @@ import (
 // One home serves both ends, because the calling side uses the companion
 // socket and the answering side uses the socket of the service.
 func TestAdaptersExchangeBytesThroughTwoCompanions(t *testing.T) {
-	home := testenv.ShortSocketDir(t, "link")
+	home := socketHome(t)
 	t.Setenv("HOME", home)
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
@@ -106,6 +105,21 @@ func TestAdaptersExchangeBytesThroughTwoCompanions(t *testing.T) {
 	if err := <-serving; err != nil {
 		t.Fatal(err)
 	}
+}
+
+// socketHome is short enough for a Unix socket path under any TMPDIR.
+func socketHome(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "link")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 func transportIdentity(t *testing.T) (crypto.PrivKey, peer.ID) {
