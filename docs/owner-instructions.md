@@ -635,6 +635,13 @@ with its lifecycle and display alias, in the same row shape as
 `amq instruction list --json`. Use the listed `message_id` to promote the
 capture. Captures of other seats are not listed.
 
+Each row also has `verification`, the source check that `promote` applies, in
+the shape that `amq instruction answer` returns. `promote` refuses a capture
+whose `verification.state` is not `verified_terminal`, and
+`verification.reason` says why. Examples are a capture whose words no longer
+match their digest, or a capture stored under the physical path of a queue
+that the seat reaches through a symlink.
+
 `unattributed` counts the owner records in the queue with an error and no
 readable capture, for example a capture type that a newer release writes, an
 import with an invalid proof, or an owner message whose lifecycle cannot be

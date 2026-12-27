@@ -103,9 +103,12 @@ func (q mineQueue) pinSeat(t *testing.T, handle string) {
 }
 
 type mineList struct {
-	Records      []instruction.Projection `json:"records"`
-	Unattributed int                      `json:"unattributed"`
-	Permission   string                   `json:"permission_to_execute"`
+	Records []struct {
+		instruction.Projection
+		Verification instruction.Verification `json:"verification"`
+	} `json:"records"`
+	Unattributed int    `json:"unattributed"`
+	Permission   string `json:"permission_to_execute"`
 }
 
 func runInstructionOutput(t *testing.T, args ...string) (string, error) {
@@ -147,7 +150,8 @@ func TestInstructionListMineFindsAndPromotesOwnCapture(t *testing.T) {
 	}
 	row := list.Records[0]
 	if row.Record.MessageID != q.leadID || row.Record.Words != mineLeadWords || row.Record.Capture.Source.Seat != "lead" ||
-		row.Record.DisplayNumber != q.leadAlias || row.Lifecycle.State == "" || row.Lifecycle.PromotionID != "" {
+		row.Record.DisplayNumber != q.leadAlias || row.Lifecycle.State == "" || row.Lifecycle.PromotionID != "" ||
+		!row.Verification.OwnerVerified || row.Verification.State != "verified_terminal" {
 		t.Fatalf("own capture row = %#v", row)
 	}
 	for _, hidden := range []string{q.peerID, minePeerWords, q.ownerMsgID, mineOwnerWords} {
@@ -164,6 +168,34 @@ func TestInstructionListMineFindsAndPromotesOwnCapture(t *testing.T) {
 	list, stdout, err = listMine(t)
 	if err != nil || len(list.Records) != 1 || list.Records[0].Lifecycle.PromotionID == "" || list.Records[0].Lifecycle.PromotedBy != "lead" {
 		t.Fatalf("list --mine after promote = %q, %v", stdout, err)
+	}
+}
+
+// Review finding: PR #3008 review: a listed capture that promote refuses, such
+// as one captured under the physical path of a queue that the seat reaches
+// through a symlink, said only "unpromoted". The row must say why promote
+// refuses it.
+func TestInstructionListMineShowsWhyPromoteRefusesACapture(t *testing.T) {
+	q := newMineQueue(t)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(filepath.Dir(q.base), link); err != nil {
+		t.Fatal(err)
+	}
+	q.root = filepath.Join(link, filepath.Base(q.base), filepath.Base(q.root))
+	q.pinSeat(t, "lead")
+
+	list, stdout, err := listMine(t)
+	if err != nil || len(list.Records) != 1 {
+		t.Fatalf("list --mine through a symlink = %q, %v", stdout, err)
+	}
+	if v := list.Records[0].Verification; v.OwnerVerified || v.State != "invalid_provenance" ||
+		v.Reason != "source root does not match the instruction namespace" {
+		t.Fatalf("verification of a capture that promote refuses = %#v", v)
+	}
+	if _, _, err := captureEnvOutput(t, func() error {
+		return runInstruction([]string{"promote", q.leadID, "--json"})
+	}); err == nil || !strings.Contains(err.Error(), "invalid or divergent promotion") {
+		t.Fatalf("promote of a capture whose source root does not match = %v", err)
 	}
 }
 

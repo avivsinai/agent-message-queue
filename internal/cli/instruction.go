@@ -154,9 +154,9 @@ func runInstructionList(args []string) error {
 		"amq instruction list --mine --json runs in a pinned agent seat. It lists only the captures of this",
 		"seat in its own queue, with their lifecycle and alias, so the seat can promote them. It takes no",
 		"--me, --root, --session, --ignore-session-pin, --state, --include-deviations or --strict. It prints",
-		"{\"records\": [...], \"unattributed\": N, \"permission_to_execute\": \"not_granted\"}: N counts",
-		"owner records with an error and no readable capture, with no ID or words. The owner terminal",
-		"sees them with amq instruction list --json.")
+		"{\"records\": [...], \"unattributed\": N, \"permission_to_execute\": \"not_granted\"}. Each row adds",
+		"verification, the source check that promote applies. N counts owner records with an error and",
+		"no readable capture, with no ID or words. The owner terminal sees them with amq instruction list --json.")
 	handled, err := parseFlagsAllowPositionals(fs, args, usage)
 	if err != nil || handled {
 		return err
@@ -332,23 +332,27 @@ func listMyCaptures(fs *flag.FlagSet, common *commonFlags) error {
 	if err != nil {
 		return ActionRequiredError("instruction list --mine: the owner history of this queue cannot be read; the owner terminal sees the cause with amq instruction list --json")
 	}
-	mine, unattributed := []instruction.Projection{}, 0
+	// Each row carries the source check that promote applies, so a capture
+	// that promote refuses says why.
+	type row struct {
+		instruction.Projection
+		Verification instruction.Verification `json:"verification"`
+	}
+	display := loadInstructionDisplay(seat.Root, common)
+	mine, unattributed := []row{}, 0
 	for _, projection := range projections {
 		if capture := projection.Record.Capture; capture != nil {
 			if capture.Source.Seat == seat.Me {
-				mine = append(mine, projection)
+				display.apply(&projection.Record)
+				mine = append(mine, row{projection, projection.Record.Verify()})
 			}
 		} else if projection.ErrorCode != "" {
 			unattributed++
 		}
 	}
-	display := loadInstructionDisplay(seat.Root, common)
-	for i := range mine {
-		display.apply(&mine[i].Record)
-	}
 	return writeJSON(os.Stdout, struct {
-		Records      []instruction.Projection `json:"records"`
-		Unattributed int                      `json:"unattributed"`
-		Permission   string                   `json:"permission_to_execute"`
+		Records      []row  `json:"records"`
+		Unattributed int    `json:"unattributed"`
+		Permission   string `json:"permission_to_execute"`
 	}{mine, unattributed, "not_granted"})
 }
