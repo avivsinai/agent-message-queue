@@ -21,7 +21,7 @@ var layerMembers = map[string]string{
 		internal/receipt internal/roster internal/route internal/sessionpin internal/thread`,
 	"runtime": `
 		internal/acp internal/acp/acpwire internal/acp/host internal/actiongate internal/backoff internal/bridge
-		internal/bridge/xferv3 internal/bridge/xferv3/internal/canon internal/chatwatch internal/commanddial
+		internal/bridge/linkipc internal/bridge/xferv3 internal/bridge/xferv3/internal/canon internal/chatwatch internal/commanddial
 		internal/claudepeer internal/codexlaunch
 		internal/desktopnotice internal/dialogguard internal/displayid
 		internal/gate internal/gateconfig internal/gatefacts internal/gatelog

@@ -1,0 +1,257 @@
+// Package linkipc carries one exchange between an adapter and the link
+// companion over a local connection that the caller has already authenticated
+// as belonging to the same user.
+//
+// Every frame is a version byte (1), a kind byte, a big-endian uint32 payload
+// length and exactly that many payload bytes. The opening side sends one open
+// frame and receives opened or refused. After opened, each direction carries
+// data frames and ends with one finish frame. A connection that ends in any
+// other way is a failed exchange, never a clean end of stream.
+package linkipc
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"time"
+)
+
+// openLimit bounds opening only. The opened exchange has no limit of its own.
+const openLimit = 5 * time.Second
+
+// Service is the wire code of one fixed link service.
+type Service byte
+
+const (
+	Mail Service = 1 // amq/mail/1
+	Zap  Service = 2 // amq/zap/1
+	Who  Service = 3 // amq/who/1
+)
+
+// maxBinding is the longest local binding id in bytes.
+const maxBinding = 128
+
+// openFixed is the service byte and the uint32 budget before the binding id.
+const openFixed = 1 + 4
+
+// Request names what the opening side asks for.
+type Request struct {
+	Service Service
+	// Binding is an opaque local id of 1 to 128 ASCII letters, digits,
+	// hyphens or underscores.
+	Binding string
+	// Budget is the time left to open the exchange. The wire carries whole
+	// milliseconds, and no opening takes longer than five seconds.
+	Budget time.Duration
+}
+
+// Refusal is the closed set of codes that can answer an open request.
+type Refusal byte
+
+const (
+	RefusalVersion     Refusal = 1
+	RefusalMalformed   Refusal = 2
+	RefusalService     Refusal = 3
+	RefusalBinding     Refusal = 4
+	RefusalExpired     Refusal = 5
+	RefusalUnavailable Refusal = 6
+)
+
+func (r Refusal) known() bool { return r >= RefusalVersion && r <= RefusalUnavailable }
+
+func (r Refusal) Error() string {
+	switch r {
+	case RefusalVersion:
+		return "link refused: unsupported protocol version"
+	case RefusalMalformed:
+		return "link refused: malformed open request"
+	case RefusalService:
+		return "link refused: unsupported service"
+	case RefusalBinding:
+		return "link refused: unknown binding"
+	case RefusalExpired:
+		return "link refused: open request expired"
+	case RefusalUnavailable:
+		return "link refused: service unavailable"
+	default:
+		return fmt.Sprintf("link refused: code %d", byte(r))
+	}
+}
+
+// Open asks the peer for one exchange and returns its stream once the peer has
+// admitted the request. It takes over conn and its deadlines, and closes conn
+// on failure. Opening ends at the earliest of the ctx deadline, the request's
+// budget and five seconds. After that only ctx bounds the stream. A refusal by
+// the peer is returned as a Refusal.
+func Open(ctx context.Context, conn net.Conn, req Request) (*Stream, error) {
+	s := newStream(ctx, conn)
+	if err := s.open(ctx, req); err != nil {
+		return nil, fmt.Errorf("open link: %w", s.fail(err))
+	}
+	return s, nil
+}
+
+func (s *Stream) open(ctx context.Context, req Request) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if code := req.check(); code != 0 {
+		return fmt.Errorf("invalid request (%s)", code.Error())
+	}
+	deadline := openDeadline(ctx, req.Budget)
+	budget := time.Until(deadline).Milliseconds()
+	if budget <= 0 {
+		return context.DeadlineExceeded
+	}
+	if err := s.conn.SetDeadline(deadline); err != nil {
+		return err
+	}
+	payload := make([]byte, 0, openFixed+len(req.Binding))
+	payload = append(payload, byte(req.Service))
+	payload = binary.BigEndian.AppendUint32(payload, uint32(budget))
+	payload = append(payload, req.Binding...)
+	if _, err := s.writeFrame(kindOpen, payload); err != nil {
+		return err
+	}
+	kind, _, err := s.readHeader()
+	if err != nil {
+		return err
+	}
+	switch kind {
+	case kindOpened:
+		return s.restoreDeadline(ctx)
+	case kindRefused:
+		var code [1]byte
+		if err := s.readFull(code[:]); err != nil {
+			return err
+		}
+		if !Refusal(code[0]).known() {
+			return fmt.Errorf("%w: unknown refusal code %d", ErrProtocol, code[0])
+		}
+		return Refusal(code[0])
+	default:
+		return fmt.Errorf("%w: frame kind %d answers an open request", ErrProtocol, kind)
+	}
+}
+
+// Accept reads one open request, validates it and calls admit once. The stream
+// is returned after admit has succeeded and the peer has been told. A Refusal
+// in admit's error is sent as its code, and any other error is sent as
+// RefusalUnavailable without its text. The context passed to admit ends with
+// the opening. Accept takes over conn and its deadlines as Open does.
+func Accept(ctx context.Context, conn net.Conn, admit func(context.Context, Request) error) (*Stream, error) {
+	s := newStream(ctx, conn)
+	if err := s.accept(ctx, admit); err != nil {
+		return nil, fmt.Errorf("accept link: %w", s.fail(err))
+	}
+	return s, nil
+}
+
+func (s *Stream) accept(ctx context.Context, admit func(context.Context, Request) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	deadline := openDeadline(ctx, openLimit)
+	if err := s.conn.SetDeadline(deadline); err != nil {
+		return err
+	}
+	kind, size, err := s.readHeader()
+	switch {
+	case errors.Is(err, errVersion):
+		return s.refuse(RefusalVersion, err)
+	case errors.Is(err, ErrProtocol):
+		return s.refuse(RefusalMalformed, err)
+	case err != nil:
+		return err
+	case kind != kindOpen:
+		return s.refuse(RefusalMalformed, fmt.Errorf("%w: frame kind %d before open", ErrProtocol, kind))
+	}
+	payload := make([]byte, size)
+	if err := s.readFull(payload); err != nil {
+		return err
+	}
+	req := Request{
+		Service: Service(payload[0]),
+		Binding: string(payload[openFixed:]),
+		Budget:  time.Duration(binary.BigEndian.Uint32(payload[1:openFixed])) * time.Millisecond,
+	}
+	if code := req.check(); code != 0 {
+		return s.refuse(code, code)
+	}
+	if budgetEnd := openDeadline(ctx, req.Budget); budgetEnd.Before(deadline) {
+		deadline = budgetEnd
+		if err := s.conn.SetDeadline(deadline); err != nil {
+			return err
+		}
+	}
+	admitCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	if err := admit(admitCtx, req); err != nil {
+		var code Refusal
+		if !errors.As(err, &code) || !code.known() {
+			code = RefusalUnavailable
+		}
+		return s.refuse(code, err)
+	}
+	if err := admitCtx.Err(); err != nil {
+		return err
+	}
+	if _, err := s.writeFrame(kindOpened, nil); err != nil {
+		return err
+	}
+	return s.restoreDeadline(ctx)
+}
+
+// refuse sends code within the opening deadline and returns cause, which stays
+// on this side.
+func (s *Stream) refuse(code Refusal, cause error) error {
+	_, _ = s.writeFrame(kindRefused, []byte{byte(code)})
+	return cause
+}
+
+// check returns the code that refuses an invalid request, or zero.
+func (r Request) check() Refusal {
+	if r.Service < Mail || r.Service > Who {
+		return RefusalService
+	}
+	if len(r.Binding) < 1 || len(r.Binding) > maxBinding {
+		return RefusalMalformed
+	}
+	for i := range len(r.Binding) {
+		c := r.Binding[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' && c != '_' {
+			return RefusalMalformed
+		}
+	}
+	if r.Budget <= 0 {
+		return RefusalExpired
+	}
+	return 0
+}
+
+func openDeadline(ctx context.Context, budget time.Duration) time.Time {
+	deadline := time.Now().Add(min(budget, openLimit))
+	if end, ok := ctx.Deadline(); ok && end.Before(deadline) {
+		return end
+	}
+	return deadline
+}
+
+// restoreDeadline replaces the opening deadline with the one of the exchange.
+func (s *Stream) restoreDeadline(ctx context.Context) error {
+	end, _ := ctx.Deadline()
+	return s.conn.SetDeadline(end)
+}
+
+// readFull reports a connection that ends early as io.ErrUnexpectedEOF, so a
+// lost peer never looks like a finished one.
+func (s *Stream) readFull(p []byte) error {
+	_, err := io.ReadFull(s.conn, p)
+	if errors.Is(err, io.EOF) {
+		return io.ErrUnexpectedEOF
+	}
+	return err
+}
