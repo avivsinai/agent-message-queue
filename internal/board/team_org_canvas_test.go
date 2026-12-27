@@ -608,15 +608,7 @@ func TestTeamOrgScriptReturnsFocusToTheListRowWithNoChart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
-	m := Model{BaseRoot: t.TempDir(), GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(), Roster: []RosterSession{{Session: "solo", Agents: []RosterAgent{
-		{RosterEntry: RosterEntry{Session: "solo", Handle: "helper", ValidHandle: true, Counted: true, LastSentAt: now}},
-	}}}}
-	buildFloor(&m, now, m.Config, now, "")
-	(Snapshot{BaseRoot: m.BaseRoot}).fillTeam(&m)
-	if m.TeamPage.Org != nil {
-		t.Fatalf("fixture built a team chart: %+v", m.TeamPage.Org)
-	}
+	m := quietSeatOnNoTeamModel(t, false)
 	harness := teamDetailsBootJS + `
 const row = view.querySelector('[data-team-list] [data-org-open="solo/helper"]');
 const panel = view.querySelector('[data-org-detail="solo/helper"]');
@@ -666,6 +658,78 @@ for (const close of [
 }
 `
 	runTeamScript(t, harness, map[string]string{"SCRIPT": string(js), "HTML": teamsHTML(t, noTeamAsksModel(t, time.Minute, nil))})
+}
+
+// quietSeatOnNoTeamModel builds Teams with the seat solo/helper on no team
+// and no waits pill: nothing waits on the owner. With chart, the team alpha
+// and its lead give the page a team chart.
+func quietSeatOnNoTeamModel(t *testing.T, chart bool) Model {
+	t.Helper()
+	root := t.TempDir()
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	roster := []RosterSession{{Session: "solo", Agents: []RosterAgent{
+		{RosterEntry: RosterEntry{Session: "solo", Handle: "helper", ValidHandle: true, Counted: true, LastSentAt: now}},
+	}}}
+	if chart {
+		writeTeamRecordAt(t, root, "alpha", "", "2026-12-01T09:00:00Z")
+		roster = append(roster, RosterSession{Session: "alpha", Agents: []RosterAgent{
+			{RosterEntry: RosterEntry{Session: "alpha", Handle: "alpha-lead", Role: "lead", ValidHandle: true}},
+		}})
+	}
+	m := Model{BaseRoot: root, GeneratedAt: now, PublishedAt: now, Config: DefaultConfig(), Roster: roster}
+	buildFloor(&m, now, m.Config, now, "")
+	(Snapshot{BaseRoot: root}).fillTeam(&m)
+	if (m.TeamPage.Org != nil) != chart {
+		t.Fatalf("team chart = %+v, want chart %t", m.TeamPage.Org, chart)
+	}
+	return m
+}
+
+// With no waits pill and no shown node or row of the seat, closing its
+// details gives the keyboard focus to the pressed List filter when the List
+// shows, else to the Teams heading.
+func TestTeamOrgScriptFocusesAShownControlWithNoPillAndNoShownRow(t *testing.T) {
+	js, err := os.ReadFile("web/team_org.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := `
+const row = view.querySelector('[data-team-list] [data-org-open="solo/helper"]');
+const panel = view.querySelector('[data-org-detail="solo/helper"]');
+assert.ok(row && panel && !view.querySelector(".waits-pill"), "fixture: a List row opens the details, with no waits pill");
+`
+	closed := `
+const close = panel.querySelector("[data-org-close]");
+close.focus();
+dispatch(close, "keydown", {key: "Escape"});
+assert.ok(panel.hidden, "Escape did not close the details");
+`
+	t.Run("a filter hides the row", func(t *testing.T) {
+		harness := teamDetailsBootJS + open + `
+dispatch(row, "click");
+const groups = " " + row.closest("[data-team-list-row]").getAttribute("data-team-list-groups") + " ";
+const chip = view.querySelectorAll(".chip[data-team-list-filter]").find(c => c.getAttribute("data-team-list-filter") !== "all" && !groups.includes(" " + c.getAttribute("data-team-list-filter") + " "));
+dispatch(chip, "click");
+assert.ok(!panel.hidden && row.closest("[hidden]"), "fixture: the details stay open and the filter hides the row");
+` + closed + `
+// A DOM node in an assertion diff takes minutes to print: compare identity.
+assert.ok(document.activeElement === chip, "focus did not go to the pressed List filter");
+`
+		runTeamScript(t, harness, map[string]string{"SCRIPT": string(js), "HTML": teamsHTML(t, quietSeatOnNoTeamModel(t, false))})
+	})
+	t.Run("the chart shows and the List does not", func(t *testing.T) {
+		harness := teamDetailsBootJS + open + `
+dispatch(view.querySelector('.tool-btn[data-team-org-mode="list"]'), "click");
+dispatch(row, "click");
+dispatch(view.querySelector('[data-team-list] [data-team-org-mode="canvas"]'), "click");
+assert.ok(!panel.hidden && view.querySelector("[data-team-list]").hidden, "fixture: the details stay open and the chart replaces the List");
+` + closed + `
+const heading = view.querySelector("[data-team-org-page] h1");
+assert.ok(document.activeElement === heading, "focus did not go to the Teams heading");
+assert.strictEqual(heading.tabIndex, -1, "the heading cannot take focus");
+`
+		runTeamScript(t, harness, map[string]string{"SCRIPT": string(js), "HTML": teamsHTML(t, quietSeatOnNoTeamModel(t, true))})
+	})
 }
 
 func TestTeamScriptRoutesTeamsAndKeepsReadingState(t *testing.T) {
