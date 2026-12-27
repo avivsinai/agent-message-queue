@@ -2,10 +2,12 @@ package source_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,9 +19,16 @@ type discoverRunner struct {
 	out []byte
 	err error
 	dir string
+	git []string // the worktrees git lists; empty: the project is in no repository
 }
 
 func (r discoverRunner) Run(_ context.Context, dir string, argv []string) ([]byte, error) {
+	if argv[0] == "git" {
+		if len(r.git) == 0 {
+			return nil, errors.New("git: fatal: not a git repository (or any of the parent directories): .git")
+		}
+		return []byte("worktree " + strings.Join(r.git, "\x00\x00worktree ") + "\x00\x00"), nil
+	}
 	if len(argv) != 5 || argv[0] != "bd" || argv[1] != "--readonly" || argv[3] != "where" {
 		return nil, fmt.Errorf("unexpected discovery argv: %v", argv)
 	}
@@ -44,28 +53,57 @@ func discoverEnv(run board.Runner) board.Env {
 
 // Bead agent-message-queue-8m79: the source no longer invents beads
 // discovery; bd's answer covers linked worktrees and project boundaries.
+// A project without beads is not set up: nothing failed. bd gives the same
+// answer when a home that the project names is broken, and review of bead
+// agent-message-queue-olnb found that hidden below the project's top folder
+// and in a linked worktree.
 func TestBeadsDiscoverWithoutBeadsHomeIsUnavailable(t *testing.T) {
-	if os.Getenv("BEADS_DIR") != "" {
-		t.Skip("an inherited BEADS_DIR changes what bd reports")
-	}
-	env := discoverEnv(discoverRunner{
-		out: []byte(`{ "error": "no_beads_directory", "message": "No active beads workspace found." }`),
-		err: fmt.Errorf("exit 1"),
-	})
-	read := func(env board.Env) board.Result {
-		return board.Acquire(context.Background(), env, []board.Source{source.Beads{}}, board.DefaultConfig(), "test").Results[0].Result
-	}
-	// A project without beads is not set up: nothing failed.
-	if got := read(env); got.Status != board.StatusUnavailable || !got.HomeAbsent || got.Detail != "no beads home in this project" {
-		t.Fatalf("project without beads = %+v, want unavailable and not set up", got)
-	}
-	// bd gives the same answer for a project whose .beads redirect is broken.
-	env.Dir = t.TempDir()
-	if err := os.Mkdir(filepath.Join(env.Dir, ".beads"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if got := read(env); got.Status != board.StatusUnavailable || got.HomeAbsent {
-		t.Fatalf("project with a broken .beads = %+v, want unavailable and not absent", got)
+	t.Setenv("BEADS_DIR", "")
+	for _, test := range []struct {
+		name, dir, broken string
+		noBD, noGit       bool
+		absent            bool
+	}{
+		{name: "no beads", dir: "main", absent: true},
+		{name: "no beads and no bd", dir: "main", noBD: true, absent: true},
+		{name: "broken home", dir: "main", broken: "main"},
+		{name: "broken home and no bd", dir: "main", broken: "main", noBD: true},
+		{name: "broken home above a subfolder", dir: "main/sub", broken: "main"},
+		{name: "broken home above a subfolder outside git", dir: "main/sub", broken: "main", noGit: true},
+		{name: "broken home of a linked worktree", dir: "linked", broken: "main"},
+		{name: "home of an unrelated folder above", dir: "main/sub", broken: ".", absent: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			for _, dir := range []string{"main/.git", "main/sub", "linked"} {
+				if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.broken != "" {
+				if err := os.Mkdir(filepath.Join(root, test.broken, ".beads"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run := discoverRunner{
+				out: []byte(`{ "error": "no_beads_directory", "message": "No active beads workspace found." }`),
+				err: fmt.Errorf("exit 1"),
+			}
+			if !test.noGit {
+				run.git = []string{filepath.Join(root, "main"), filepath.Join(root, "linked")}
+			}
+			env := discoverEnv(run)
+			env.Dir = filepath.Join(root, test.dir)
+			detail := "no beads home in this project"
+			if test.noBD {
+				detail = "bd not on PATH"
+				env.LookPath = func(string) (string, error) { return "", os.ErrNotExist }
+			}
+			got := board.Acquire(context.Background(), env, []board.Source{source.Beads{}}, board.DefaultConfig(), "test").Results[0].Result
+			if got.Status != board.StatusUnavailable || got.HomeAbsent != test.absent || got.Detail != detail {
+				t.Fatalf("beads source = %+v, want unavailable with %q and absent %v", got, detail, test.absent)
+			}
+		})
 	}
 }
 

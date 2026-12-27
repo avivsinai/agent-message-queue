@@ -56,9 +56,12 @@ type GitHub struct {
 
 func (GitHub) Name() string { return "github" }
 
-func (GitHub) Discover(env board.Env) (bool, board.Result) {
+func (g GitHub) Discover(env board.Env) (bool, board.Result) {
 	if _, err := env.LookPath("gh"); err != nil {
-		return false, board.Result{Detail: "gh not on PATH"}
+		ctx, cancel := context.WithTimeout(context.Background(), board.SourceTimeout)
+		defer cancel()
+		_, _, absent := g.repositorySet(ctx, env)
+		return false, board.Result{Detail: "gh not on PATH", HomeAbsent: absent}
 	}
 	return true, board.Result{}
 }

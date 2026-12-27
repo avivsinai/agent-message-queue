@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,15 +32,15 @@ type Beads struct {
 func (Beads) Name() string { return "beads" }
 
 func (Beads) Discover(env board.Env) (bool, board.Result) {
+	ctx, cancel := context.WithTimeout(context.Background(), board.SourceTimeout)
+	defer cancel()
 	if _, err := env.LookPath("bd"); err != nil {
-		return false, board.Result{Detail: "bd not on PATH"}
+		return false, board.Result{Detail: "bd not on PATH", HomeAbsent: !namesBeadsHome(ctx, env)}
 	}
 	// bd owns database discovery: a sibling worktree and its main checkout
 	// answer the same way, and an unrelated ancestor .beads is not ours to find.
 	// Its structured no-database answer makes the unknown-directory exit distinct
 	// from a database that exists but cannot be read.
-	ctx, cancel := context.WithTimeout(context.Background(), board.SourceTimeout)
-	defer cancel()
 	raw, err := env.Run.Run(ctx, env.Dir, []string{"bd", "--readonly", "--sandbox", "where", "--json"})
 	if err == nil {
 		return true, board.Result{}
@@ -48,20 +49,57 @@ func (Beads) Discover(env board.Env) (bool, board.Result) {
 		Error string `json:"error"`
 	}
 	if json.Unmarshal(raw, &answer) == nil && answer.Error == "no_beads_directory" {
-		return false, board.Result{Detail: "no beads home in this project", HomeAbsent: !namesBeadsHome(env.Dir)}
+		return false, board.Result{Detail: "no beads home in this project", HomeAbsent: !namesBeadsHome(ctx, env)}
 	}
 	return true, board.Result{}
 }
 
-// namesBeadsHome says whether BEADS_DIR or the project's own .beads names a
-// home. bd gives the same no-database answer when that home is broken, such
-// as a redirect to a folder that is gone, and that is a failure.
-func namesBeadsHome(dir string) bool {
+// namesBeadsHome says whether BEADS_DIR or a .beads entry names a home for the
+// project. bd gives the same no-database answer when that home is broken, such
+// as a redirect to a folder that is gone, and that is a failure. It looks where
+// bd looks: from the project folder up to the root of its worktree, or through
+// every parent folder outside Git, then in the main checkout. A git command
+// that fails leaves the answer open, so it is not "no home".
+func namesBeadsHome(ctx context.Context, env board.Env) bool {
 	if os.Getenv("BEADS_DIR") != "" {
 		return true
 	}
-	_, err := os.Lstat(filepath.Join(dir, ".beads"))
-	return !errors.Is(err, fs.ErrNotExist)
+	worktrees, err := listedWorktrees(ctx, env)
+	if err != nil && !OutsideGit(err) {
+		return true
+	}
+	resolve := func(path string) string {
+		if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			return resolved
+		}
+		return path
+	}
+	home, _ := os.UserHomeDir()
+	home = resolve(home)
+	roots := map[string]bool{}
+	for _, path := range worktrees {
+		roots[resolve(path)] = true
+	}
+	dir := resolve(env.Dir)
+	dirs := []string{dir}
+	// bd keeps its own state in ~/.beads, so the user's home folder above a
+	// project names no home for it.
+	for parent := filepath.Dir(dir); !roots[dir] && parent != dir && parent != home; parent = filepath.Dir(dir) {
+		dir = parent
+		dirs = append(dirs, dir)
+	}
+	if len(worktrees) > 0 {
+		main := resolve(worktrees[0])
+		dirs = append(dirs, main)
+		// A bare repository has no .git entry. Its home can lie beside it.
+		if _, err := os.Lstat(filepath.Join(main, ".git")); errors.Is(err, fs.ErrNotExist) {
+			dirs = append(dirs, filepath.Dir(main))
+		}
+	}
+	return slices.ContainsFunc(dirs, func(dir string) bool {
+		_, err := os.Lstat(filepath.Join(dir, ".beads"))
+		return !errors.Is(err, fs.ErrNotExist)
+	})
 }
 
 // Read lists every bead, closed included, bound to the database bd reports

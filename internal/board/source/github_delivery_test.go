@@ -156,6 +156,11 @@ func TestGitHubRepositorySetCanonicalizesAndValidatesRemotes(t *testing.T) {
 				if got := (GitHub{}).Read(t.Context(), env); got.Status != board.StatusUnavailable || got.HomeAbsent != test.absent {
 					t.Fatalf("GitHub source = %+v, want unavailable with absent %v", got, test.absent)
 				}
+				// The same project on a computer without gh.
+				env.LookPath = func(string) (string, error) { return "", os.ErrNotExist }
+				if ok, got := (GitHub{}).Discover(env); ok || got.HomeAbsent != test.absent {
+					t.Fatalf("GitHub source without gh = %+v, want unavailable with absent %v", got, test.absent)
+				}
 				return
 			}
 			if len(repos) != 1 || repos[0] != test.want {
