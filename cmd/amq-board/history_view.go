@@ -146,8 +146,8 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	req := limitsRequest(cfg, transcriptHistoryDeadline/2)
 	req.Claude, req.Codex = collect.Claude{}, collect.Codex{}
 	// Both the attempt and the watch's interval count from the start of a
-	// child, so every child of one watch is due, however long its usage read
-	// takes.
+	// child, so a slow usage read does not make the next child skip its turn.
+	// A child skips it when another board on this machine collected in between.
 	req.Interval = transcriptInterval
 	req.History.Started = p.started
 	collect.Run(ctx, req, fx)

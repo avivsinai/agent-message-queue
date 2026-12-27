@@ -71,13 +71,19 @@ func TestHistoryPublicationRecordsFailedWriteAndRecovery(t *testing.T) {
 		Store: root, History: boardusage.NewHistoryDecoder(),
 	}
 	cfg := boardusage.Config{Homes: map[string][]string{boardusage.Claude: {source}}}
-	publisher := &historyPublisher{}
+	started := at.Add(-90 * time.Second)
+	publisher := &historyPublisher{started: started}
 	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err == nil || !strings.Contains(err.Error(), "forced view write failure") {
 		t.Fatalf("forced view write did not surface its error: %v", err)
 	}
 	journal, err := store.LoadJournal()
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Review of #2992: an attempt dated after a slow usage read made the next
+	// child skip its turn.
+	if len(journal.Attempts) != 1 || !journal.Attempts[0].ReservedAt.Equal(started) {
+		t.Fatalf("attempts = %+v, want one dated at the start of the child", journal.Attempts)
 	}
 	if journal.HistoryPublish == nil || !journal.HistoryPublish.At.Equal(at) || journal.HistoryPublish.ErrorCode != "history_write" {
 		t.Fatalf("failed publication was not recorded: %+v", journal.HistoryPublish)

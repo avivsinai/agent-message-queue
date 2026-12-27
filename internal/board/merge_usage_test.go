@@ -122,8 +122,9 @@ func TestMergePublishedUsageWholeView(t *testing.T) {
 		}
 	})
 
-	// Seen in review: a one-shot sync with a small budget published a newer
-	// partial read, and the watch kept it over its own complete figures.
+	// Review of #2992: a one-shot sync with a small budget published a newer
+	// partial read, and the watch kept it over its own complete figures. This
+	// holds for reads that name the same accounts.
 	t.Run("newer but less complete published figures end with the next read", func(t *testing.T) {
 		read := func(at time.Time, partial bool) *UsageView {
 			return &UsageView{Fleet: []Usage{{WindowTo: at}}, Accounts: []AccountUsage{{Key: "claude:home-a", Partial: partial}}}

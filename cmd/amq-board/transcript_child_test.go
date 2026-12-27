@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -59,6 +62,23 @@ func TestWatchPassPublishesTheTranscriptChildsFigures(t *testing.T) {
 	}
 	if got := starts.Load(); got != 1 {
 		t.Fatalf("children after two passes = %d, want 1", got)
+	}
+}
+
+// Review of #2992: a child that ended well wrote why it did not save the
+// merge state, and the watch dropped the line.
+func TestTranscriptChildThatEndsWellLogsItsFirstStderrLine(t *testing.T) {
+	t.Parallel()
+	const line = "2026/12/27 06:45:18 amq-board: history merge state not saved: disk full"
+	var stderr firstLine
+	_, _ = io.WriteString(&stderr, line+"\nmore\n")
+	var logged strings.Builder
+	logf := func(format string, args ...any) { _, _ = fmt.Fprintf(&logged, format, args...) }
+	if err := transcriptOutcome(context.Background(), nil, nil, "", stderr.line(), logf); err != nil {
+		t.Fatal(err)
+	}
+	if got := logged.String(); got != line+"\n" {
+		t.Fatalf("log = %q, want the first line of the child", got)
 	}
 }
 

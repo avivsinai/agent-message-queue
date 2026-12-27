@@ -6,7 +6,8 @@ package main
 // Both faces build a selfupgrade.Controller from the running invocation and
 // the store's directory, and run the rulings R1/R2 cadence: at a quiet
 // moment Check; when ready Arm; perform the normal stop; Replace with the
-// running argv/env; if Replace returns, keep going on the running image.
+// running argv/env, but the watch without its one-time --init; if Replace
+// returns, keep going on the running image.
 // Settle is reported after the first clean pass on the new image.
 //
 // The watch's safe point is between two acquisition passes and after any
