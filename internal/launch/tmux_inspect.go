@@ -3,7 +3,6 @@ package launch
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -145,35 +144,44 @@ func (b *TmuxBackend) endedPrograms(ctx context.Context, binding BindingRecord, 
 	return ended
 }
 
-// restartEndedSeats names the command that starts ended seats again, and what to
-// do before it. Next to a living seat only a replacement works, and it refuses
-// a dead pane that only the tmux options of the user keep open. Without a living
-// seat, or in a layout placed inside a session of the user, the layout is closed
-// and launched again.
-func restartEndedSeats(request ReconcileRequest, binding BindingRecord, ended map[string]programEnd) (advice, command string) {
-	handles, living := slices.Sorted(maps.Keys(ended)), false
+// restartEndedSeats names the command that starts ended seats again. Next to a
+// living seat only a replacement works, and it refuses a dead pane that only the
+// tmux options of the user keep open. It starts a new conversation, so the advice
+// says how to keep a saved one. Without a living seat, or in a layout placed
+// inside a session of the user, the layout is closed and launched again.
+func restartEndedSeats(request ReconcileRequest, binding BindingRecord, ended []ExecutionSeat) SeatRestart {
+	const cause, endOthers = "correct the cause", "end the other agents of the session"
+	project := "cd " + shellQuote(request.ProjectRoot) + " && "
+	launch := commandLine("", nil, []string{"amq", "launch", "--session", request.Session, "--launcher", LauncherTMux})
+	closeFirst := project + commandLine("", nil, []string{"amq", "launch", "close", "--session", request.Session}) + " && " + launch
+	living := false
 	for _, handle := range tmuxPersistedPaneHandles(binding) {
-		_, dead := ended[handle]
-		living = living || !dead
+		living = living || !slices.ContainsFunc(ended, func(seat ExecutionSeat) bool { return seat.Handle == handle })
 	}
-	advice = "correct the cause"
-	if _, _, err := parseTmuxSessionResource(binding); !living || err != nil {
-		if living {
-			advice += ", end the other agents of the session"
-		}
-		return advice, "cd " + shellQuote(request.ProjectRoot) + " && " +
-			commandLine("", nil, []string{"amq", "launch", "close", "--session", request.Session}) + " && " +
-			commandLine("", nil, []string{"amq", "launch", "--session", request.Session, "--launcher", LauncherTMux})
+	if _, _, err := parseTmuxSessionResource(binding); !living {
+		return SeatRestart{cause + ", then", closeFirst}
+	} else if err != nil {
+		return SeatRestart{cause + ", " + endOthers + ", then", closeFirst}
 	}
-	var steps []string
-	for _, handle := range handles {
-		resource, _ := findBoundResource(binding, handle)
-		if pane, ok := parseTmuxPaneResource(resource.OpaqueID); ok && ended[handle].paneOpen && !request.Config.RecoverExitedSeats {
+	if request.Config.RecoverExitedSeats && !slices.ContainsFunc(ended, func(seat ExecutionSeat) bool { return !seat.saved || seat.notExecuted }) {
+		return SeatRestart{cause + ", then", project + launch}
+	}
+	var steps, saved []string
+	for _, seat := range ended {
+		if pane, ok := parseTmuxPaneResource(seat.Resource); ok && seat.ended.paneOpen && !request.Config.RecoverExitedSeats {
 			steps = append(steps, "tmux -S "+tmuxRemedyArg(strings.TrimPrefix(binding.InstanceIdentity, "tmux-socket:"))+" kill-pane -t "+pane)
 		}
-		steps = append(steps, seatReplaceRecoveryRemedy(request.Session, handle))
+		steps = append(steps, seatReplaceRecoveryRemedy(request.Session, seat.Handle))
+		if seat.saved {
+			saved = append(saved, seat.Handle)
+		}
 	}
-	return advice, strings.Join(steps, " && ")
+	advice := cause + ", then"
+	if len(saved) > 0 {
+		advice = cause + "; to keep the saved conversation of " + strings.Join(saved, ", ") + ", " + endOthers + " and run " + closeFirst +
+			"; to start a new conversation instead,"
+	}
+	return SeatRestart{advice, strings.Join(steps, " && ")}
 }
 
 // lastPaneText returns the last text lines of a dead pane on one line, or

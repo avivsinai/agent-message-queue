@@ -360,8 +360,8 @@ func TestLaunchReportsEndedPaneProgram(t *testing.T) {
 			}
 			// Seat add prints this command.
 			want := "cd " + shellQuote(req.ProjectRoot) + " && amq launch close --session collab && amq launch --session collab --launcher tmux"
-			if advice, command := result.ExecutionReport.RestartEnded(); advice == "" || command != want {
-				t.Errorf("restart = %q, %q, want command %q", advice, command, want)
+			if result.Restart == nil || result.Restart.Command != want {
+				t.Errorf("restart = %+v, want command %q", result.Restart, want)
 			}
 			if after, err := LoadExecutionTicket(req.Root, "claude"); err != nil || !reflect.DeepEqual(after, before) {
 				t.Errorf("the launch changed the ticket: %+v, %v", after, err)
@@ -386,13 +386,15 @@ func TestLaunchDoesNotAttachToEndedProgram(t *testing.T) {
 	for _, test := range []struct {
 		name  string
 		ended []string
-		want  func(project string) string
+		want  func(closeAndLaunch string) string
 	}{
-		{name: "beside a living seat", ended: []string{"%2"}, want: func(string) string {
-			return "tmux -S instance:test kill-pane -t %2 && amq launch seat replace --session collab --handle codex"
+		// Review finding: the replacement dropped the saved conversation without a word.
+		{name: "beside a living seat", ended: []string{"%2"}, want: func(closeAndLaunch string) string {
+			return "correct the cause; to keep the saved conversation of codex, end the other agents of the session and run " + closeAndLaunch +
+				"; to start a new conversation instead, run tmux -S instance:test kill-pane -t %2 && amq launch seat replace --session collab --handle codex"
 		}},
-		{name: "no living seat", ended: []string{"%1", "%2"}, want: func(project string) string {
-			return "cd " + shellQuote(project) + " && amq launch close --session collab && amq launch --session collab --launcher tmux"
+		{name: "no living seat", ended: []string{"%1", "%2"}, want: func(closeAndLaunch string) string {
+			return "correct the cause, then run " + closeAndLaunch
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -432,10 +434,21 @@ func TestLaunchDoesNotAttachToEndedProgram(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// Review finding: the preview said that the launch would attach.
+			preview := req
+			preview.DryRun = true
+			previewed, err := Reconcile(preview)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if previewed.Outcome != result.Outcome || previewed.Detail != result.Detail || previewed.Remedy != result.Remedy {
+				t.Errorf("preview = %+v, want the refusal of the launch", previewed)
+			}
 			if result.AggregateCode != 6 || result.Outcome != OutcomeActionRequired || !strings.Contains(result.Detail, "seat codex: "+cause) || backend.focuses+backend.creates+backend.closes != 0 {
 				t.Errorf("launch = %+v, focuses=%d creates=%d closes=%d", result, backend.focuses, backend.creates, backend.closes)
 			}
-			if want := "correct the cause, then run " + test.want(req.ProjectRoot); result.Remedy != want {
+			closeAndLaunch := "cd " + shellQuote(req.ProjectRoot) + " && amq launch close --session collab && amq launch --session collab --launcher tmux"
+			if want := test.want(closeAndLaunch); result.Remedy != want {
 				t.Errorf("remedy = %q, want %q", result.Remedy, want)
 			}
 			for i, agent := range result.Agents {
@@ -473,9 +486,11 @@ func TestLaunchNamesEachUnconfirmedSeatWhenOneProgramEnded(t *testing.T) {
 }
 
 // fakeProgram is the program of one seat. It runs the provider from starts on
-// and is gone from ends on; zero ends means that it lives.
+// and is gone from ends on; zero ends means that it lives. AMQ could not execute
+// a program with notExecuted.
 type fakeProgram struct {
 	handle       string
+	notExecuted  bool
 	starts, ends time.Duration
 }
 
@@ -515,6 +530,9 @@ func startedPrograms(t *testing.T, programs []fakeProgram) (*fsq.DeliveryRoot, R
 		holder := base
 		holder.PID += i
 		ticket.ExecutionProcess, ticket.LauncherExecutableIdentity, ticket.ProviderExecutableIdentity = &holder, "launcher", "provider"
+		if programs[i].notExecuted {
+			ticket.State, ticket.Reason, ticket.ExecutionProcess = ExecutionPending, "spawn_failed", nil
+		}
 		if err := WriteExecutionTicket(root, lease, ticket); err != nil {
 			t.Fatal(err)
 		}
@@ -561,6 +579,32 @@ func TestLaunchNamesCauseWhenStartedProviderEnded(t *testing.T) {
 	}
 	if result.Agents[0].Code != 0 || result.Agents[1].Code != 6 || result.Agents[1].DebugDetail != cause || result.Detail != "seat codex: "+cause {
 		t.Errorf("result = %+v", result)
+	}
+}
+
+// Review finding: the launch did not ask the backend about a pane whose program
+// could not execute, so seat add named a command that did not help.
+func TestLaunchNamesRestartWhenProgramDidNotExecute(t *testing.T) {
+	root, result := startedPrograms(t, []fakeProgram{{handle: "claude"}, {handle: "codex", notExecuted: true}})
+	result.ExecutionReport.endedPrograms = func(_ context.Context, resources []string) map[string]programEnd {
+		if !slices.Equal(resources, []string{"tmux:v1:pane:%2"}) {
+			t.Errorf("asked the backend about %q", resources)
+		}
+		return map[string]programEnd{"tmux:v1:pane:%2": {cause: "ended", paneOpen: true}}
+	}
+	var ended []ExecutionSeat
+	result.ExecutionReport.restartEnded = func(seats []ExecutionSeat) SeatRestart {
+		ended = seats
+		return SeatRestart{Command: "replace codex"}
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ReportExecutionOutcomes(t.Context(), root, &result, ExecutionOutcomeDeadline)
+	})
+	if len(ended) != 1 || ended[0].Handle != "codex" || result.Restart == nil || result.Restart.Command != "replace codex" {
+		t.Errorf("ended = %+v, restart = %+v", ended, result.Restart)
+	}
+	if agent := result.Agents[1]; agent.Code != 1 || agent.Reason != "spawn_failed" {
+		t.Errorf("seat = %+v, want spawn_failed", agent)
 	}
 }
 

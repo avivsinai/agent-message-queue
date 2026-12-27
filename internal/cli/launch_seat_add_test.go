@@ -122,13 +122,53 @@ func TestLaunchSeatAddReportsProgramThatDoesNotRun(t *testing.T) {
 	if GetExitCode(err) != ExitActionRequired || strings.Contains(stdout, "Added worker") {
 		t.Fatalf("seat add = %v, want exit 6 without success text\n%s", err, stdout)
 	}
-	for _, want := range []string{"Declaration written: yes.", "execution_unconfirmed", "Detail: pane tmux:v1:pane:%2 reported that the provider could not execute", "Retry: "} {
+	for _, want := range []string{"Declaration written: yes.", "execution_unconfirmed", "Detail: pane tmux:v1:pane:%2 reported that the provider could not execute", "worker stays declared in .amq/launch.json"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("output does not contain %q\n%s", want, stdout)
 		}
 	}
+	// Review finding: the text named a second seat add, which cannot start it.
+	if strings.Contains(stdout, "Retry: ") {
+		t.Errorf("output names a command although no end is proved\n%s", stdout)
+	}
 	if data, readErr := os.ReadFile(declaration); readErr != nil || !strings.Contains(string(data), `"worker"`) {
 		t.Errorf("declaration lost the seat: %s, %v", data, readErr)
+	}
+}
+
+// Review finding: seat add on a declared seat with a dead pane gave the command
+// only inside the remedy text, followed by a full stop.
+func TestSeatAddGivesRestartOfDeclaredSeatAsRetryCommand(t *testing.T) {
+	result := newLaunchSeatAddResult(launchSeatAddOptions{handle: "worker"})
+	result.applyLaunchOutcome(launch.ReconcileResult{
+		Outcome: launch.OutcomeActionRequired, AggregateCode: ExitActionRequired, Remedy: "correct the cause, then run replace worker",
+		Restart: &launch.SeatRestart{Advice: "correct the cause, then", Command: "replace worker"},
+	})
+	if result.RetryCommand != "replace worker" || !strings.HasSuffix(result.Remedy, "correct the cause, then run the retry command") {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+// Review finding: seat add said "Added" with exit 0 for a provider that this
+// machine cannot start, although it wrote no declaration and opened no pane.
+func TestLaunchSeatAddRefusesProviderThatCannotStart(t *testing.T) {
+	_, declaration := prepareSeatAddCLI(t)
+	before, err := os.ReadFile(declaration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapters := launchAdapters
+	launchAdapters = func(cfg launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+		known, err := adapters(cfg)
+		return map[string]launch.HarnessAdapter{"claude": known["claude"], "codex": launchFixtureAdapter{name: "codex", reason: "version_probe_failed"}}, err
+	}
+	t.Cleanup(func() { launchAdapters = adapters })
+	result, err := executeLaunchSeatAdd(launchSeatAddOptions{session: "collab", handle: "worker", adapter: "codex"})
+	if err != nil || result.ExitCode != ExitActionRequired || result.Reason != "version_probe_failed" || result.DeclarationWritten {
+		t.Fatalf("seat add = %+v, %v", result, err)
+	}
+	if after, err := os.ReadFile(declaration); err != nil || !bytes.Equal(after, before) {
+		t.Errorf("declaration changed: %s, %v", after, err)
 	}
 }
 

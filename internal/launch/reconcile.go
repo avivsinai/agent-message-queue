@@ -206,6 +206,8 @@ type ReconcileResult struct {
 	// ExecutionReport is in-memory reporting context for the newly opened
 	// seats. It is deliberately not part of the JSON launch result.
 	ExecutionReport *ExecutionReport `json:"-"`
+	// Restart is set when the backend proved that the program of a seat ended.
+	Restart *SeatRestart `json:"-"`
 	// Remedy carries an operator command on an action-required outcome.
 	// Reason stays the stable machine code.
 	Remedy string `json:"remedy,omitempty"`
@@ -1185,13 +1187,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	}
 	if create.Outcome == OutcomeCreated && candidate != nil && result.ExecutionReport != nil {
 		if observer, ok := backend.(BackendExitObserver); ok {
-			bound := *candidate
-			result.ExecutionReport.endedPrograms = func(ctx context.Context, resources []string) map[string]programEnd {
-				return observer.endedPrograms(ctx, bound, resources)
-			}
-			result.ExecutionReport.restartEnded = func(ended map[string]programEnd) (string, string) {
-				return restartEndedSeats(request, bound, ended)
-			}
+			result.ExecutionReport.observeWith(observer, request, *candidate)
 		}
 		for _, agent := range ticketAgents {
 			resource, count := findBoundResource(*candidate, agent.plan.Handle)
@@ -1200,6 +1196,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			}
 			result.ExecutionReport.Seats = append(result.ExecutionReport.Seats, ExecutionSeat{
 				Handle: agent.plan.Handle, Nonce: agent.plan.LaunchNonce, Layout: candidate.LaunchNonce, Resource: resource.OpaqueID,
+				saved: result.Agents[agent.index].ConversationDisposition == DispositionResumed,
 			})
 		}
 	}
@@ -2353,7 +2350,8 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 			return selected, backend, detect, false, nil
 		}
 		if binding.Backend == selected && binding.Profile == detect.Profile.Identity() {
-			if refuseEndedSeats(*request, backend, planned, binding, result) {
+			if ended := endedBoundSeats(*request, backend, planned, binding, result); len(ended) > 0 {
+				refuseEndedSeats(*request, ended, binding, result)
 				*outcomeReported = true
 				return selected, backend, detect, false, nil
 			}

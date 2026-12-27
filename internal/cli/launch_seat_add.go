@@ -278,10 +278,20 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		return result, err
 	}
 	result.DeclarationDigest = preview.SemanticDigest
-	if reason := seatAddPreviewFailure(preview, options.handle); reason != "" {
+	reason := seatAddPreviewFailure(preview, options.handle)
+	bound := slices.ContainsFunc(binding.Resources.Resources, func(resource launch.ResourceIdentity) bool { return resource.Agent == options.handle })
+	unavailable := false
+	if reason == "" && !bound {
+		reason = seatAddUnavailable(preview, options.handle)
+		unavailable = reason != ""
+	}
+	if reason != "" {
 		result.Detail = preview.Detail
 		result.Evidence = preview.Evidence
-		result.refuse(ExitActionRequired, reason, seatAddPreviewRemedy(preview, reason))
+		result.refuse(ExitActionRequired, reason, seatAddPreviewRemedy(preview, reason, unavailable))
+		if preview.Restart != nil {
+			result.restart(preview.Restart)
+		}
 		return result, nil
 	}
 	if options.dry {
@@ -437,18 +447,41 @@ func (result *launchSeatAddResult) applyLaunchOutcome(launched launch.ReconcileR
 	}
 	result.ExitCode = launched.AggregateCode
 	result.ActionRequired = launched.AggregateCode == ExitActionRequired
-	if launched.Outcome != launch.OutcomeCreated || result.ExitCode == 0 {
+	if result.ExitCode == 0 || launched.Outcome != launch.OutcomeCreated && launched.Restart == nil {
 		return
 	}
-	// The pane was opened, but its program is not known to run.
+	// The seat has a pane, but its program is not known to run.
 	result.Outcome = "error"
 	if result.ActionRequired {
 		result.Outcome = "action_required"
 	}
-	if advice, command := launched.ExecutionReport.RestartEnded(); command != "" {
-		result.Remedy = result.Handle + " stays declared in " + setupConfigPath + " and keeps its mailbox; " + advice + ", then run the retry command"
-		result.RetryCommand = command
+	if launched.Restart != nil {
+		result.restart(launched.Restart)
+		return
 	}
+	// No command is certain while the program can still run.
+	result.RetryCommand = ""
+	result.Remedy = result.staysDeclared() + "inspect its terminal"
+}
+
+func (result *launchSeatAddResult) staysDeclared() string {
+	return result.Handle + " stays declared in " + setupConfigPath + " and keeps its mailbox; "
+}
+
+func (result *launchSeatAddResult) restart(restart *launch.SeatRestart) {
+	result.Remedy = result.staysDeclared() + restart.Advice + " run the retry command"
+	result.RetryCommand = restart.Command
+}
+
+// seatAddUnavailable says why this machine cannot start handle. A launch leaves
+// such a seat out, but seat add is asked for exactly this one.
+func seatAddUnavailable(preview launch.ReconcileResult, handle string) string {
+	for _, agent := range preview.Agents {
+		if agent.Handle == handle && agent.ConversationDisposition == launch.DispositionUnsupported {
+			return agent.Reason
+		}
+	}
+	return ""
 }
 
 func seatAddPreviewFailure(preview launch.ReconcileResult, handle string) string {
@@ -463,9 +496,12 @@ func seatAddPreviewFailure(preview launch.ReconcileResult, handle string) string
 	return ""
 }
 
-func seatAddPreviewRemedy(preview launch.ReconcileResult, reason string) string {
+func seatAddPreviewRemedy(preview launch.ReconcileResult, reason string, unavailable bool) string {
 	if reason == "adapter_not_registered" {
 		return "use a supported managed adapter; --adapter takes one executable name without provider arguments"
+	}
+	if unavailable {
+		return "this machine cannot start the provider; correct the cause, then add the seat again"
 	}
 	return preview.Remedy
 }
