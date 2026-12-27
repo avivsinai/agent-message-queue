@@ -126,7 +126,7 @@ func runTeamClose(args []string) error {
 
 func runTeamLifecycle(operation string, args []string) error {
 	summary, action, message, write := "Close", "closed", "Closed ", team.CloseDeclaredRecord
-	launched := "A launched record must use amq launch close --session <session>."
+	launched := "A launched team ends with amq launch close --session <session> --stop, then amq session remove <session>."
 	if operation == "open" {
 		summary, action, message, write = "Open", "opened", "Opened ", team.OpenDeclaredRecord
 		launched = "A launched record must use amq launch --session <session> --resume-only."

@@ -95,7 +95,7 @@ func runSessionRemove(args []string) error {
 	dryRun := fs.Bool("dry-run", false, "Inspect without withdrawing requests or archiving")
 	confirmExited := fs.String("confirm-exited", "", "Comma-separated unknown seats the owner confirms exited (no 'all')")
 	usage := usageWithFlags(fs, "amq session remove <name> [--dry-run] [--confirm-exited HANDLES] [--json]",
-		"Withdraw local requests, archive a finished coop session, and close its declared team record.",
+		"Withdraw local requests, archive a finished coop session, and close its team record.",
 		"Run from an unpinned owner terminal. Every live seat must be exited in its terminal first. Managed layouts use amq launch close. No mail is deleted.")
 	name, flagArgs, peelErr := peelSessionCreateName(fs, args)
 	if peelErr != nil {
@@ -261,7 +261,7 @@ func runSessionRemoveAtBase(result *sessionRemoveResult, baseRoot *fsq.DeliveryR
 	}
 	if result.DryRun {
 		result.Outcome = "would_remove"
-		if declaration.State == "open" && declaration.Origin == team.OriginDeclared {
+		if declaration.State == "open" {
 			result.TeamRecord = "would_close"
 		}
 		return nil
@@ -311,14 +311,14 @@ func runSessionRemoveAtBase(result *sessionRemoveResult, baseRoot *fsq.DeliveryR
 	afterSessionRemoveRename()
 	if err := baseRoot.SyncDirChain(filepath.Dir(archiveRel)); err != nil {
 		remedy := fmt.Sprintf("Session %q is archived at %s, but directory sync failed: %v", name, result.ArchivePath, err)
-		if declaration.State == "open" && declaration.Origin == team.OriginDeclared {
-			remedy += fmt.Sprintf(" Close its declaration with: amq team close %s.", name)
+		if declaration.State == "open" {
+			remedy += " " + closeTeamRecordRemedy(declaration) + "."
 		}
 		return sessionRemoveRefuse(ExitActionRequired, "archive_sync_failed", "%s", remedy)
 	}
-	if declaration.State == "open" && declaration.Origin == team.OriginDeclared {
-		if _, err := team.CloseDeclaredRecord(base, name); err != nil {
-			return sessionRemoveRefuse(ExitActionRequired, "team_record_close_failed", "Session %q is archived at %s. Close its declaration with: amq team close %s (%v)", name, result.ArchivePath, name, err)
+	if declaration.State == "open" {
+		if _, err := team.CloseRemovedRecord(base, name); err != nil {
+			return sessionRemoveRefuse(ExitActionRequired, "team_record_close_failed", "Session %q is archived at %s. %s (%v)", name, result.ArchivePath, closeTeamRecordRemedy(declaration), err)
 		}
 		result.TeamRecord = "closed"
 	}
@@ -850,6 +850,16 @@ func checkSessionRemoveCompanions(root, name string) error {
 	return nil
 }
 
+// closeTeamRecordRemedy names the command that closes the record after the
+// archive rename. The removal closes the record of an archived session when it
+// runs again; amq team close accepts only a declared team.
+func closeTeamRecordRemedy(record team.Record) string {
+	if record.Origin == team.OriginDeclared {
+		return "Close its declaration with: amq team close " + record.Session
+	}
+	return "Close its team record with: amq session remove " + record.Session
+}
+
 func recoverSessionRemove(result *sessionRemoveResult, baseRoot *fsq.DeliveryRoot, base, name string) error {
 	declaration, declarationErr := team.ReadRecord(base, name)
 	if declarationErr != nil && !errors.Is(declarationErr, fs.ErrNotExist) {
@@ -890,9 +900,9 @@ func recoverSessionRemove(result *sessionRemoveResult, baseRoot *fsq.DeliveryRoo
 	if declarationErr == nil {
 		result.TeamRecord = declaration.State
 	}
-	if !result.DryRun && declaration.State == "open" && declaration.Origin == team.OriginDeclared {
-		if _, err := team.CloseDeclaredRecord(base, name); err != nil {
-			return sessionRemoveRefuse(ExitActionRequired, "team_record_close_failed", "Session %q is archived at %s. Close its declaration with: amq team close %s (%v)", name, result.ArchivePath, name, err)
+	if !result.DryRun && declaration.State == "open" {
+		if _, err := team.CloseRemovedRecord(base, name); err != nil {
+			return sessionRemoveRefuse(ExitActionRequired, "team_record_close_failed", "Session %q is archived at %s. %s (%v)", name, result.ArchivePath, closeTeamRecordRemedy(declaration), err)
 		}
 		result.TeamRecord = "closed"
 	}

@@ -83,8 +83,12 @@ func testTeamCreateRefusesTeamRecordCollisionBeforeMutation(t *testing.T, states
 				missionCalls++
 				return execPinnedOwnerAMQ(ctx, env, dir, argv, stdin)
 			}
+			want := "already used by"
+			if state == "closed" {
+				want = "team " + request.Name + " has ended and its name stays reserved; choose another name"
+			}
 			result := submitTeamCreate(t.Context(), f.store, f.env, f.state, q, operations, func(context.Context) bool { return true })
-			if result.Indeterminate || !strings.Contains(result.Reason, "already used by") || result.ID != "" {
+			if result.Indeterminate || !strings.Contains(result.Reason, want) || result.ID != "" {
 				t.Fatalf("record collision result = %+v", result)
 			}
 			if _, found, err := f.store.LookupOwnerAction(q); err != nil || found {

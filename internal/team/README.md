@@ -87,13 +87,23 @@ it.
 and leaves harness and launch processes alone. Close still serializes with the
 session lease when the session folder exists. If that folder is absent, close
 writes the closed team record and keeps the base name reservation. Closing a
-launched record refers the owner
-to `amq launch close --session <session>`.
+launched record names the two steps that end the team: `amq launch close
+--session <session> --stop`, then `amq session remove <session>`.
+`CloseRemovedRecord` closes a record of either origin. Only the session removal
+calls it, after the archive rename; the removal refuses while a managed layout
+or a launch journal exists, so no launch can resume the team. `amq launch close`
+alone keeps the record open, because the layout can be resumed.
+The name of an ended team stays reserved: a launch, a reopen, and a new team
+with that name are refused. `EndedInProject` reports that a record is closed,
+names the project, and has no session folder. Only then may `amq team new`
+replace the declaration that the ended team left in the project, and `amq
+setup` the root that its `.amqrc` selects.
 `OpenDeclaredRecord` reopens a closed declaration through the same creation
 lock, child lease, binding and recovery checks, reservation, and declaration
 fact path as declaration. It changes only state and closure time under the
 records lock and preserves unknown schema-1 fields. Opening a launched record
-refers the owner to `amq launch --session <session> --resume-only`.
+refers the owner to `amq launch --session <session> --resume-only`, until the
+team has ended.
 Every declared write also stores a launch-owned name reservation in the base
 root under `WithSessionCreationLock`. The reservation survives child removal,
 keeps open and closed names unavailable for launch, and is written before the

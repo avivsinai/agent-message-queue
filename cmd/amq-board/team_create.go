@@ -79,6 +79,9 @@ type teamCreatePlan struct {
 	Choices               []board.TeamCreateChoice     `json:"choices,omitempty"`
 	Decisions             []launchapi.DecisionV1       `json:"decisions,omitempty"`
 	Mission               board.AnswerResult           `json:"mission,omitempty"`
+	// ReplacesTeam names the ended team whose project declaration this plan
+	// replaces. The trust token binds it.
+	ReplacesTeam string `json:"replaces_team,omitempty"`
 }
 
 type teamChoicePolicy uint8
@@ -142,7 +145,7 @@ const (
 type teamDeclarationConflict struct{ name string }
 
 func (e teamDeclarationConflict) Error() string {
-	return fmt.Sprintf("this repository root already declares team %s; choose another project root for this team (for example a lead worktree) in board config team.roots", e.name)
+	return fmt.Sprintf("this repository root already declares team %[1]s; choose another project root for this team (for example a lead worktree) in board config team.roots, or end that team first: amq launch close --session %[1]s --stop, then amq session remove %[1]s", e.name)
 }
 
 func teamFleet(request board.TeamCreateRequest, repository board.TeamRepository) (internallaunch.ProjectConfig, []byte, error) {
@@ -354,7 +357,17 @@ func makeTeamCreatePlan(request board.TeamCreateRequest, repository board.TeamRe
 	if !hasManagedLauncher {
 		return teamCreatePlan{}, errors.New("repository configuration requires a managed launcher, not commands")
 	}
+	if err := teamNameFree(store.BaseRoot, request.Name); err != nil {
+		return teamCreatePlan{}, err
+	}
 	legacy, err := teamDeclarationCheck(repository.ProjectRoot, request, fleet)
+	replaces := ""
+	var conflict teamDeclarationConflict
+	if errors.As(err, &conflict) {
+		if ended, endedErr := team.EndedInProject(store.BaseRoot, conflict.name, repository.ProjectRoot); endedErr == nil && ended {
+			replaces, err = conflict.name, nil
+		}
+	}
 	if err != nil {
 		return teamCreatePlan{}, err
 	}
@@ -362,13 +375,6 @@ func makeTeamCreatePlan(request board.TeamCreateRequest, repository board.TeamRe
 		if fleet, data, err = legacyTeamFleet(request, repository); err != nil {
 			return teamCreatePlan{}, err
 		}
-	}
-	present, err := team.RecordEntryExists(store.BaseRoot, request.Name)
-	if err != nil {
-		return teamCreatePlan{}, errors.New("the Team-record hub is unavailable")
-	}
-	if present {
-		return teamCreatePlan{}, errors.New("team name is already used by a Team record")
 	}
 	rootID, err := fsq.SnapshotDeliveryRoot(store.BaseRoot)
 	if err != nil {
@@ -388,7 +394,24 @@ func makeTeamCreatePlan(request board.TeamCreateRequest, repository board.TeamRe
 	sessionRoot := filepath.Join(store.BaseRoot, request.Name)
 	return teamCreatePlan{Version: request.SchemaVersion, Request: request, Repository: repository, SessionRoot: sessionRoot,
 		HubConfigSHA256: hex.EncodeToString(sum[:]), Fleet: fleet, FleetData: data,
-		FleetPath: filepath.Join(sessionRoot, "extensions", "teams", "fleet.json"), Created: now.UTC().Truncate(time.Second)}, nil
+		FleetPath: filepath.Join(sessionRoot, "extensions", "teams", "fleet.json"), Created: now.UTC().Truncate(time.Second),
+		ReplacesTeam: replaces}, nil
+}
+
+// teamNameFree refuses the name of any Team record. The name of an ended team
+// stays reserved, and no command frees it.
+func teamNameFree(base, name string) error {
+	present, err := team.RecordEntryExists(base, name)
+	if err != nil {
+		return errors.New("the Team-record hub is unavailable")
+	}
+	if !present {
+		return nil
+	}
+	if record, err := team.ReadRecord(base, name); err == nil && record.State == "closed" {
+		return team.EndedError(name)
+	}
+	return errors.New("team name is already used by a Team record")
 }
 
 func decodeTeamCreatePlan(raw json.RawMessage, request board.TeamCreateRequest, store board.Store) (teamCreatePlan, error) {

@@ -47,6 +47,50 @@ func TestTeamCreateAbortRollsBackAndAllowsAnotherTeam(t *testing.T) {
 	}
 }
 
+// agent-message-queue-lo9s: .amqrc and .amq/launch.json of an ended team kept its
+// project from every later team. A new team replaces both, and its Abort leaves
+// the project free again.
+func TestTeamCreateReplacesTheDeclarationOfAnEndedTeam(t *testing.T) {
+	for _, abort := range []bool{false, true} {
+		t.Run(fmt.Sprintf("abort=%t", abort), func(t *testing.T) {
+			f, q, request, _ := realTeamRecoveryFixture(t)
+			project := f.projects["example"]
+			writeTeamRecordForTest(t, f.base, project, "old-team", "closed")
+			writeTeamDeclarationForTest(t, project, "old-team")
+			amqrc := filepath.Join(project, ".amqrc")
+			if err := os.WriteFile(amqrc, mustTeamProofJSON(t, map[string]string{"root": filepath.Join(f.base, "old-team")}), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			run := func() board.AnswerResult {
+				return submitTeamCreate(t.Context(), f.store, f.env, f.state, q, newTeamTestOperations(t, f.base, abort, new(int)), func(context.Context) bool { return true })
+			}
+			result := run()
+			if !abort {
+				if result.ID == "" || result.Recipient != request.Name+"-lead" {
+					t.Fatalf("team after an ended team = %+v", result)
+				}
+				selected, err := os.ReadFile(amqrc)
+				if err != nil || !bytes.Contains(selected, []byte(filepath.Join(f.base, request.Name))) {
+					t.Fatalf(".amqrc = %s, %v", selected, err)
+				}
+				declared, err := os.ReadFile(filepath.Join(project, ".amq", "launch.json"))
+				if err != nil || !bytes.Contains(declared, []byte(`"default_session": "`+request.Name+`"`)) {
+					t.Fatalf("launch.json = %s, %v", declared, err)
+				}
+				return
+			}
+			if len(result.Choices) != 1 {
+				t.Fatalf("team choices = %+v", result)
+			}
+			q.Item, q.Option = result.Choices[0].ActionID, "abort"
+			result = run()
+			if result.OK || !strings.Contains(result.Reason, "Removed .amqrc, .amq/launch.json") {
+				t.Fatalf("Abort = %+v", result)
+			}
+		})
+	}
+}
+
 func teamDeclarationRollbackFixture(t *testing.T) (teamCreatePlan, string) {
 	t.Helper()
 	project := t.TempDir()

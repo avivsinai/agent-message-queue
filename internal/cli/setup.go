@@ -26,6 +26,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/route"
+	"github.com/avivsinai/agent-message-queue/internal/team"
 	"golang.org/x/term"
 )
 
@@ -572,7 +573,11 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		setupRemovalAction("finalize roster", currentAgents, handles))
 	state.addChange(fileDiffers(setupLocalConfigPath, localData), setupLocalConfigPath, "write local preferences")
 	state.addChange(gitignoreChanged, ".gitignore", "append AMQ ignore entries")
-	state.addChange(!amqrcExists, setupAmqrcPath, "activate project root discovery")
+	amqrcAction := "activate project root discovery"
+	if !amqrcExists && amqrcAtStart != nil {
+		amqrcAction = "replace the root of an ended team"
+	}
+	state.addChange(!amqrcExists, setupAmqrcPath, amqrcAction)
 	return state, nil
 }
 
@@ -1158,6 +1163,9 @@ func setupRoot(requested string, explicit bool, projectRoot string, projectRootE
 				return "", nil, false, setupNoRootRefusal(result.Path, raw, fields, requested, explicit)
 			}
 			if explicit && requested != result.Config.Root {
+				if endedTeamRoot(fields, result.Config.Root, requested, projectRoot) {
+					return requested, nil, false, nil
+				}
 				return "", nil, false, fmt.Errorf(".amqrc already selects root %q", result.Config.Root)
 			}
 			return result.Config.Root, raw, true, nil
@@ -1171,6 +1179,22 @@ func setupRoot(requested string, explicit bool, projectRoot string, projectRootE
 		return "", nil, false, UsageError("--root must not be blank")
 	}
 	return requested, nil, false, nil
+}
+
+// endedTeamRoot reports whether an .amqrc selects only the session folder of a
+// team of this project that has ended, beside the requested root. That folder
+// is gone and its name stays reserved, so the project may select another root.
+// A file with another field also holds a choice of a person and is kept.
+func endedTeamRoot(fields map[string]json.RawMessage, selected, requested, projectRoot string) bool {
+	if len(fields) != 1 || !filepath.IsAbs(selected) || !filepath.IsAbs(requested) {
+		return false
+	}
+	base := filepath.Dir(selected)
+	if same, err := sameSetupFolder(base, filepath.Dir(requested)); err != nil || !same {
+		return false
+	}
+	ended, err := team.EndedInProject(base, filepath.Base(selected), projectRoot)
+	return err == nil && ended
 }
 
 // sameSetupFolder reports whether two paths name the same existing folder. It

@@ -235,7 +235,7 @@ func init() {
 			LongDescription: []string{
 				"session create provisions a canonical named session and its roster mailboxes.",
 				"session list reports canonical sessions and safe legacy roots.",
-				"session remove archives a finished session after every seat has exited: it withdraws local requests, moves the queue to the archive, and closes a declared team record.",
+				"session remove archives a finished session after every seat has exited: it withdraws local requests, moves the queue to the archive, and closes its team record.",
 			},
 			Examples: []string{
 				"amq session create feature-x",

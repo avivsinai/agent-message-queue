@@ -348,6 +348,29 @@ func TestDeclaredCloseRefusesAStaleSnapshot(t *testing.T) {
 	}
 }
 
+// The removal of its session ends a launched team. Its name stays reserved, so
+// neither a launch nor amq team open starts it again.
+func TestCloseRemovedRecordEndsLaunchedTeam(t *testing.T) {
+	root := initializedRoot(t)
+	if err := EnsureRecord(root, testRecord(root, "alpha")); err != nil {
+		t.Fatal(err)
+	}
+	closed, err := CloseRemovedRecord(root, "alpha")
+	if err != nil || closed.State != "closed" || closed.ClosedUTC == "" || closed.Origin != OriginLaunched {
+		t.Fatalf("removed record = %+v, %v", closed, err)
+	}
+	if again, err := CloseRemovedRecord(root, "alpha"); err != nil || !recordsEqual(again, closed) {
+		t.Fatalf("second close = %+v, %v", again, err)
+	}
+	want := EndedError("alpha").Error()
+	if err := CheckLaunchAllowed(root, "alpha"); err == nil || err.Error() != want {
+		t.Fatalf("launch of an ended team = %v, want %q", err, want)
+	}
+	if _, err := OpenDeclaredRecord(root, "alpha"); err == nil || err.Error() != want {
+		t.Fatalf("open of an ended team = %v, want %q", err, want)
+	}
+}
+
 func TestCloseRefusesLaunchedRecordWithoutWriting(t *testing.T) {
 	root := initializedRoot(t)
 	if err := EnsureRecord(root, testRecord(root, "alpha")); err != nil {
@@ -358,7 +381,7 @@ func TestCloseRefusesLaunchedRecordWithoutWriting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CloseDeclaredRecord(root, "alpha"); err == nil || err.Error() != "this team was launched; use amq launch close --session alpha" {
+	if _, err := CloseDeclaredRecord(root, "alpha"); err == nil || err.Error() != "this team was launched; to end it, run amq launch close --session alpha --stop, then amq session remove alpha" {
 		t.Fatalf("launched-record close error = %v", err)
 	}
 	after, err := os.ReadFile(path)

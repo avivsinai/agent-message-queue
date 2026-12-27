@@ -232,8 +232,15 @@ in WSL.
 Removal withdraws local requests before the rename. Open dispatch work and
 open sibling requests must be settled first, and session companions must be
 stopped. The archive is `<base>/meta/session-archive/<name>/<UTC timestamp>`.
-A retry after a crash closes its declared team record without repeating
-completed withdrawals.
+Removal then closes the team record of the session, declared or launched, and a
+retry after a crash closes it without repeating completed withdrawals. The name
+of the ended team stays reserved. `amq launch close` alone keeps a launched team
+open, because its layout can be resumed.
+
+The declaration of an ended team does not block its project. The next `amq team
+new` there replaces `.amq/launch.json` and the `.amqrc` root that selects the
+removed session, and the preview says so before the trust step. A declaration
+without a closed team record is never replaced.
 
 The result counts dead letters, armed follow-ups, user unread mail, and late
 activity. A sender whose pinned root moved into the archive gets a typed

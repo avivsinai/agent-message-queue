@@ -1156,25 +1156,73 @@ func TestTeamCreateRejectsMalformedRequiredActions(t *testing.T) {
 	}
 }
 
+// agent-message-queue-lo9s: only the declaration of an ended team of this
+// project may be replaced.
 func TestTeamCreateRefusesDifferentDeclarationBeforeMutation(t *testing.T) {
-	f := newTeamCreateTestEnvWithMode(t, "")
-	path := filepath.Join(f.project, ".amq", "launch.json")
-	raw := []byte("{\n  \"schema\": 1,\n  \"default_session\": \"another-team\",\n  \"agents\": [{\"handle\": \"another-lead\", \"command\": [\"claude\"]}]\n}\n")
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
+	for _, tc := range []struct{ name, state string }{
+		{"no record", ""}, {"open record", "open"}, {"ended team of another project", "closed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTeamCreateTestEnvWithMode(t, "")
+			if tc.state != "" {
+				writeTeamRecordForTest(t, f.base, t.TempDir(), "another-team", tc.state)
+			}
+			raw := writeTeamDeclarationForTest(t, f.project, "another-team")
+			result := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, newTeamTestOperations(t, f.base, false, &f.applyCall), func(context.Context) bool { return true })
+			if result.Indeterminate || !strings.Contains(result.Reason, "already declares team another-team") ||
+				!strings.Contains(result.Reason, "amq launch close --session another-team --stop, then amq session remove another-team") {
+				t.Fatalf("declaration refusal = %+v", result)
+			}
+			if after, err := os.ReadFile(filepath.Join(f.project, ".amq", "launch.json")); err != nil || !bytes.Equal(raw, after) {
+				t.Fatalf("declaration changed: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(f.base, "alpha")); !os.IsNotExist(err) {
+				t.Fatalf("session was created: %v", err)
+			}
+			if _, _, err := f.store.LookupOwnerAction(f.answer); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func writeTeamDeclarationForTest(t *testing.T, project, name string) []byte {
+	t.Helper()
+	raw := []byte("{\n  \"schema\": 1,\n  \"default_session\": \"" + name + "\",\n  \"agents\": [{\"handle\": \"" + name + "-lead\", \"command\": [\"claude\"]}]\n}\n")
+	if err := os.MkdirAll(filepath.Join(project, ".amq"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	result := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, newTeamTestOperations(t, f.base, false, &f.applyCall), func(context.Context) bool { return true })
-	if !strings.Contains(result.Reason, "already declares team another-team") || result.Indeterminate {
-		t.Fatalf("declaration refusal = %+v", result)
-	}
-	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(raw, after) {
-		t.Fatalf("declaration changed: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(f.base, "alpha")); !os.IsNotExist(err) {
-		t.Fatalf("session was created: %v", err)
-	}
-	if _, _, err := f.store.LookupOwnerAction(f.answer); err != nil {
+	if err := os.WriteFile(filepath.Join(project, ".amq", "launch.json"), raw, 0o600); err != nil {
 		t.Fatal(err)
+	}
+	return raw
+}
+
+// writeTeamRecordForTest records a launched team, open or ended.
+func writeTeamRecordForTest(t *testing.T, base, project, name, state string) {
+	t.Helper()
+	record := team.Record{
+		Schema: team.SchemaVersion, Name: name, Repo: project, Session: name, State: "open",
+		SubjectDigest: "sha256:" + strings.Repeat("a", 64), CreatedUTC: "2026-12-09T20:00:00Z",
+		Lead: team.Seat{Handle: name + "-lead", Program: "claude", Model: "old-model", Worktree: project}, Coders: []team.Seat{},
+	}
+	if err := team.EnsureRecord(base, record); err != nil {
+		t.Fatal(err)
+	}
+	if state != "closed" {
+		return
+	}
+	path := filepath.Join(base, "extensions", "amq-team", "teams", name+".json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = bytes.Replace(data, []byte(`"state": "open"`), []byte(`"state": "closed", "closed_utc": "2026-12-09T21:00:00Z"`), 1)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if record, err := team.ReadRecord(base, name); err != nil || record.State != state {
+		t.Fatalf("test record = %+v, %v", record, err)
 	}
 }
 
