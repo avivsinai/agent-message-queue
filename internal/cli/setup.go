@@ -1189,14 +1189,16 @@ func endedTeamRoot(fields map[string]json.RawMessage, selected, requested, proje
 	if len(fields) != 1 || !filepath.IsAbs(requested) {
 		return false
 	}
-	// The file can name the queue folder by a link, and a link need not count as
-	// a base root. The requested root names the same folder.
-	base := filepath.Dir(requested)
-	if same, err := sameSetupFolder(filepath.Dir(selected), base); err != nil || !same {
+	bases := []string{filepath.Dir(selected), filepath.Dir(requested)}
+	if same, err := sameSetupFolder(bases[0], bases[1]); err != nil || !same {
 		return false
 	}
-	ended, err := team.EndedInProject(base, filepath.Base(selected), projectRoot)
-	return err == nil && ended
+	// Both paths name the queue folder, but one can be a link, and a link need
+	// not count as a base root.
+	return slices.ContainsFunc(bases, func(base string) bool {
+		ended, err := team.EndedInProject(base, filepath.Base(selected), projectRoot)
+		return err == nil && ended
+	})
 }
 
 // sameSetupFolder reports whether two paths name the same existing folder. It

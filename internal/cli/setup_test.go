@@ -267,14 +267,15 @@ func TestSetupRootReplacesTheRootOfAnEndedTeam(t *testing.T) {
 	project := filepath.Join(outer, "repository")
 	link := filepath.Join(project, "link") // not beside the queue folder, where it counts as a base root
 	t.Chdir(project)
-	roots := []string{filepath.Join(base, "old-team"), filepath.Join(base, "old-team") + string(filepath.Separator)}
+	old, next := filepath.Join(base, "old-team"), filepath.Join(base, "next-team")
+	rows := [][2]string{{old, next}, {old + string(filepath.Separator), next}}
 	if err := os.Symlink(base, link); err == nil {
-		roots = append(roots, filepath.Join(link, "old-team"))
+		rows = append(rows, [2]string{filepath.Join(link, "old-team"), next}, [2]string{old, filepath.Join(link, "next-team")})
 	} else if runtime.GOOS != "windows" {
 		t.Fatal(err)
 	}
-	next := filepath.Join(base, "next-team")
-	for _, selected := range roots {
+	for _, row := range rows {
+		selected, next := row[0], row[1]
 		data, err := json.Marshal(map[string]string{"root": selected})
 		if err != nil {
 			t.Fatal(err)
