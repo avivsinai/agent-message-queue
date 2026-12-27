@@ -18,8 +18,8 @@ import (
 // mineQueue is a session queue under a numbered base where the owner enabled
 // capture for two seats and each seat typed one prompt.
 type mineQueue struct {
-	base, root     string
-	leadID, peerID string
+	base, root                string
+	leadID, peerID, leadAlias string
 }
 
 const (
@@ -65,11 +65,12 @@ func newMineQueue(t *testing.T) mineQueue {
 			t.Fatalf("capture %s = %#v, %v", seat.handle, captured, err)
 		}
 		// The capture endpoint numbers each saved capture the same way.
-		if _, err := displayid.AllocateRecord(pinned, displayid.KindOwnerRecord, id); err != nil {
+		alias, err := displayid.AllocateRecord(pinned, displayid.KindOwnerRecord, id)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if seat.handle == "lead" {
-			q.leadID = id
+			q.leadID, q.leadAlias = id, alias
 		} else {
 			q.peerID = id
 		}
@@ -112,7 +113,7 @@ func TestInstructionListMineFindsAndPromotesOwnCapture(t *testing.T) {
 	}
 	row := rows[0]
 	if row.Record.MessageID != q.leadID || row.Record.Words != mineLeadWords || row.Record.Capture.Source.Seat != "lead" ||
-		row.Record.DisplayNumber != "OR-0001" || row.Lifecycle.State == "" || row.Lifecycle.PromotionID != "" {
+		row.Record.DisplayNumber != q.leadAlias || row.Lifecycle.State == "" || row.Lifecycle.PromotionID != "" {
 		t.Fatalf("own capture row = %#v", row)
 	}
 	if strings.Contains(stdout, q.peerID) || strings.Contains(stdout, minePeerWords) {
