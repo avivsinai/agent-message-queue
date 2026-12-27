@@ -1009,9 +1009,11 @@ func TestTeamNewResumeAcceptsTheSameRepositoryFolder(t *testing.T) {
 	}
 }
 
-// The launch compared the trust facts without the repository folder, so a
-// folder replaced while the session and setup were made was launched.
-func TestTeamNewLaunchRefusesARepositoryFolderReplacedAfterTheActionIsSaved(t *testing.T) {
+// savedTeamNewAction previews a team with the real launch Prepare, saves its
+// action, and returns operations that check the previewed trust facts and
+// count the launch applies.
+func savedTeamNewAction(t *testing.T) (teamNewCommandFixture, teamNewPreview, board.AnswerRequest, teamCreateOperations, *int) {
+	t.Helper()
 	fixture := newTeamNewCommandFixture(t, "claude", "codex")
 	defaultsPath, err := teamDefaultsPath()
 	if err != nil {
@@ -1038,20 +1040,26 @@ func TestTeamNewLaunchRefusesARepositoryFolderReplacedAfterTheActionIsSaved(t *t
 	if _, found, err := fixture.store.ReserveOwnerAction(q, board.OwnerActionPending); err != nil || found {
 		t.Fatalf("reserve found=%t err=%v", found, err)
 	}
-	applyCalls := 0
-	operations := newTeamTestOperations(t, fixture.base, false, &applyCalls)
+	applyCalls := new(int)
+	operations := newTeamTestOperations(t, fixture.base, false, applyCalls)
 	operations.expectedTrust = &preview.Expected
 	operations.confirmedTrust = true
 	operations.prepareDetailed = launchapi.PrepareDetailed
-	operations.apply = fakeTeamNewCommittedApply(preview.Plan, &applyCalls)
+	operations.apply = fakeTeamNewCommittedApply(preview.Plan, applyCalls)
+	return fixture, preview, q, operations, applyCalls
+}
+
+// A folder that took the repository path after submit got the setup files
+// and was launched.
+func TestTeamNewSetupRefusesARepositoryFolderReplacedAfterTheActionIsSaved(t *testing.T) {
+	fixture, preview, q, operations, applyCalls := savedTeamNewAction(t)
 	operations.afterSessionCreate = func() { replaceTeamTestFolder(t, fixture.project) }
 	result := continueTeamCreate(t.Context(), fixture.store, fixture.env, board.OwnerActionRecord{State: board.OwnerActionPending}, q, preview.Plan, operations)
-	if !strings.Contains(result.Reason, "repository folder changed") || !strings.Contains(result.Reason, "put the original folder back") || !strings.Contains(result.Reason, q.ActionID) || applyCalls != 0 {
-		t.Fatalf("replaced folder launch result = %+v, apply calls = %d", result, applyCalls)
+	if !strings.Contains(result.Reason, "repository folder changed") || !strings.Contains(result.Reason, "put the original folder back") || !strings.Contains(result.Reason, q.ActionID) || *applyCalls != 0 {
+		t.Fatalf("replaced folder setup result = %+v, apply calls = %d", result, *applyCalls)
 	}
-	// Setup wrote its files into a folder that took the repository path after
-	// submit. The check before setup keeps the action at session-created, so
-	// a resume with the original folder back sets up that folder and launches.
+	// The check before setup keeps the action at session-created, so a resume
+	// with the original folder back sets up that folder and launches.
 	record, found, err := fixture.store.ReadOwnerAction(q.ActionID)
 	if err != nil || !found || record.State != teamSessionCreated {
 		t.Fatalf("saved action state = %q (found=%t, err=%v), want %q: setup ran in the replaced folder", record.State, found, err, teamSessionCreated)
@@ -1063,8 +1071,38 @@ func TestTeamNewLaunchRefusesARepositoryFolderReplacedAfterTheActionIsSaved(t *t
 		t.Fatal(err)
 	}
 	operations.afterSessionCreate = nil
-	if resumed := submitTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, q, operations, func(context.Context) bool { return true }); applyCalls != 1 {
-		t.Fatalf("resume with the original folder = %+v, apply calls = %d", resumed, applyCalls)
+	if resumed := submitTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, q, operations, func(context.Context) bool { return true }); *applyCalls != 1 {
+		t.Fatalf("resume with the original folder = %+v, apply calls = %d", resumed, *applyCalls)
+	}
+}
+
+// Setup wrote its files into a folder that took the repository path while
+// setup ran, and a resume with the original folder back skipped setup.
+func TestTeamNewSetupStopsWhenTheRepositoryFolderIsReplacedWhileItRuns(t *testing.T) {
+	fixture, preview, q, operations, applyCalls := savedTeamNewAction(t)
+	operations.beforeSetupApply = func() { replaceTeamTestFolder(t, fixture.project) }
+	result := continueTeamCreate(t.Context(), fixture.store, fixture.env, board.OwnerActionRecord{State: board.OwnerActionPending}, q, preview.Plan, operations)
+	if !result.Indeterminate || !strings.Contains(result.Reason, "the repository folder changed while setup ran; inspect both folders before continuing") || *applyCalls != 0 {
+		t.Fatalf("folder replaced during setup = %+v, apply calls = %d", result, *applyCalls)
+	}
+	record, found, err := fixture.store.ReadOwnerAction(q.ActionID)
+	if err != nil || !found || record.State != teamSetupApplying {
+		t.Fatalf("saved action state = %q (found=%t, err=%v), want %q", record.State, found, err, teamSetupApplying)
+	}
+}
+
+// The launch compared the trust facts without the repository folder, so a
+// folder replaced after setup was launched.
+func TestTeamNewLaunchRefusesARepositoryFolderReplacedAfterTheActionIsSaved(t *testing.T) {
+	fixture, preview, q, operations, applyCalls := savedTeamNewAction(t)
+	operations.prepareDetailed = func(ctx context.Context, request launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, launchapi.PrepareDetails, error) {
+		replaceTeamTestFolder(t, fixture.project)
+		return launchapi.PrepareDetailed(ctx, request)
+	}
+	result := continueTeamCreate(t.Context(), fixture.store, fixture.env, board.OwnerActionRecord{State: board.OwnerActionPending}, q, preview.Plan, operations)
+	want := "the repository folder changed after the preview; put the original folder back at its path, then resume with amq team new --action-id " + q.ActionID
+	if !strings.HasPrefix(result.Reason, want) || *applyCalls != 0 {
+		t.Fatalf("replaced folder launch result = %+v, apply calls = %d", result, *applyCalls)
 	}
 }
 

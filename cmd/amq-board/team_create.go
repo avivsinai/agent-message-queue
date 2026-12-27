@@ -1199,6 +1199,11 @@ func runTeamSetup(ctx context.Context, store board.Store, env board.Env, record 
 	if err := decodeTeamCommand(raw, runErr, &applied); err != nil || applied.Status != "configured" && applied.Status != "unchanged" || applied.Preview.Digest != plan.SetupDigest {
 		return teamIndeterminate(result, store, plan.Request, teamSetupApplying, "setup apply did not confirm its result; inspect the declaration before retrying", err)
 	}
+	// A folder that took the repository path while setup ran may hold the
+	// setup files now; a person decides which folder to keep.
+	if plan.repositoryFolderChanged() {
+		return teamIndeterminate(result, store, plan.Request, teamSetupApplying, "the repository folder changed while setup ran; inspect both folders before continuing", nil)
+	}
 	if !teamHubUnchanged(plan, store) {
 		return teamIndeterminate(result, store, plan.Request, teamSetupApplying, "setup changed the hub roster; preserve the declaration and inspect the session", nil)
 	}
