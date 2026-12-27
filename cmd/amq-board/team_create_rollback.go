@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -69,7 +68,9 @@ func teamReadDeclaration(root *os.Root, name string) ([]byte, error) {
 	return data, nil
 }
 
-func teamDeclarationSnapshot(plan teamCreatePlan) ([]teamDeclarationFileState, bool, error) {
+// teamDeclarationSnapshot marks the files that a rollback may remove: those that
+// do not exist yet, and those of an ended team that setup replaces.
+func teamDeclarationSnapshot(plan teamCreatePlan, replaced map[string]bool) ([]teamDeclarationFileState, bool, error) {
 	expected, err := teamDeclarationBytes(plan)
 	if err != nil {
 		return nil, false, err
@@ -87,16 +88,12 @@ func teamDeclarationSnapshot(plan teamCreatePlan) ([]teamDeclarationFileState, b
 	}
 	files := make([]teamDeclarationFileState, 0, len(teamDeclarationPaths))
 	for _, name := range teamDeclarationPaths {
-		data, readErr := teamReadDeclaration(root, name)
+		_, readErr := teamReadDeclaration(root, name)
 		state := teamDeclarationFileState{Path: name}
 		switch {
-		case readErr == nil && plan.ReplacesTeam != "" && name != ".amq/launch.local.json" && !bytes.Equal(data, expected[name]):
-			// Setup replaces the declaration of the ended team. A rollback
-			// removes the new content and leaves the project free.
-			state.SHA256 = fmt.Sprintf("%x", sha256.Sum256(expected[name]))
-		case readErr == nil:
+		case readErr == nil && !replaced[name]:
 			state.Existing = true
-		case errors.Is(readErr, os.ErrNotExist):
+		case readErr == nil, errors.Is(readErr, os.ErrNotExist):
 			state.SHA256 = fmt.Sprintf("%x", sha256.Sum256(expected[name]))
 		default:
 			return nil, false, readErr

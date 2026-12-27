@@ -231,6 +231,15 @@ func TestTeamCloseRefusesLaunchedRecordsAndAgentShells(t *testing.T) {
 			}
 		})
 	}
+	// Review of agent-message-queue-lo9s: for an ended launched team the command
+	// said that it closed the record of a declared team.
+	if _, err := team.CloseRemovedRecord(base, "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := captureStdout(t, func() error { return runTeamClose([]string{"--me", reservedHumanHandle, "alpha"}) })
+	if err != nil || out != "Team alpha has already ended.\n" {
+		t.Fatalf("close of an ended team = %q, %v", out, err)
+	}
 }
 
 func TestTeamOpenReopensDeclaredAndPreservesReservation(t *testing.T) {

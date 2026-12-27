@@ -255,6 +255,10 @@ func TestTeamCreateFakeCommand(t *testing.T) {
 		preview := teamSetupPreviewResult{Digest: "sha256:" + strings.Repeat("a", 64), ProjectRoot: project, QueueRoot: child,
 			DefaultSession: "alpha", Agents: fleet.Agents, Layout: fleet.Layout, Named: fleet.Named, RecoverExitedSeats: fleet.RecoverExitedSeats,
 			LauncherPreference: []string{"tmux", "commands"}, AvailableLaunchers: []string{"tmux"}}
+		declared, _ := os.ReadFile(filepath.Join(project, ".amq", "launch.json"))
+		if !bytes.Contains(declared, []byte(`"default_session": "alpha"`)) {
+			preview.Changes = append(preview.Changes, struct{ Path, Action string }{".amq/launch.json", "write project declaration"})
+		}
 		if slices.Contains(argv, "--preview") {
 			write(teamSetupResult{Status: "preview", Preview: preview, Written: []string{}})
 			return
@@ -1162,20 +1166,23 @@ func TestTeamCreateRefusesDifferentDeclarationBeforeMutation(t *testing.T) {
 	const (
 		remove = "amq session remove another-team"
 		end    = "amq launch close --session another-team --stop, then " + remove
-		files  = "remove .amq/launch.json, and .amqrc if its root names another-team"
+		reuse  = "run amq team new again with the name another-team and the same seats, or "
+		unused = " if nothing else needs this declaration"
 	)
 	for _, tc := range []struct {
 		name, state string
-		foreign     bool // the record names another project
-		session     bool // the session folder exists
-		want        string
+		foreign     bool   // the record names another project
+		session     bool   // the session folder exists
+		root        string // the session that .amqrc selects, if it exists
+		want        string // LAUNCH and AMQRC stand for the files
 	}{
-		{"no record", "", false, false, "If you do not need it, " + files},
-		{"no record with a session", "", false, true, "end its session (" + end + "), then " + files},
-		{"open record", "open", false, true, ", or end that team first: " + end},
-		{"open record of a removed session", "open", false, false, ", or end that team first: " + remove},
-		{"open team of another project", "open", true, true, "If you do not need it, " + files},
-		{"ended team of another project", "closed", true, false, "If you do not need it, " + files},
+		{"no record", "", false, false, "another-team", "project PROJECT already declares team another-team without a Team record. To continue, " + reuse + "remove LAUNCH and AMQRC" + unused},
+		{"no record with a session", "", false, true, "", "without a Team record. First end its session: " + end + ". Then " + reuse + "remove LAUNCH" + unused},
+		{"no record and another queue", "", false, false, "a-queue", "without a Team record. To continue, remove LAUNCH and AMQRC" + unused},
+		{"open record", "open", false, true, "", ", or end that team first: " + end},
+		{"open record of a removed session", "open", false, false, "", ", or end that team first: " + remove},
+		{"open team of another project", "open", true, true, "", "belongs to another project. If nothing else needs this declaration, remove LAUNCH"},
+		{"ended team of another project", "closed", true, false, "", "belongs to another project. If nothing else needs this declaration, remove LAUNCH"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newTeamCreateTestEnvWithMode(t, "")
@@ -1192,9 +1199,16 @@ func TestTeamCreateRefusesDifferentDeclarationBeforeMutation(t *testing.T) {
 				}
 			}
 			raw := writeTeamDeclarationForTest(t, f.project, "another-team")
+			amqrc := filepath.Join(f.project, ".amqrc")
+			if tc.root != "" {
+				if err := os.WriteFile(amqrc, mustTeamProofJSON(t, map[string]string{"root": filepath.Join(f.base, tc.root)}), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := strings.NewReplacer("PROJECT", f.project, "LAUNCH", filepath.Join(f.project, ".amq", "launch.json"), "AMQRC", amqrc).Replace(tc.want)
 			result := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, newTeamTestOperations(t, f.base, false, &f.applyCall), func(context.Context) bool { return true })
 			if result.Indeterminate || !strings.Contains(result.Reason, "already declares team another-team") ||
-				!strings.HasSuffix(result.Reason, tc.want) {
+				!strings.HasSuffix(result.Reason, want) {
 				t.Fatalf("declaration refusal = %+v", result)
 			}
 			if after, err := os.ReadFile(filepath.Join(f.project, ".amq", "launch.json")); err != nil || !bytes.Equal(raw, after) {

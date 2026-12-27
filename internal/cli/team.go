@@ -170,6 +170,10 @@ func runTeamLifecycle(operation string, args []string) error {
 			"origin": record.Origin, "state": record.State, "created_utc": record.CreatedUTC, "closed_utc": record.ClosedUTC,
 		})
 	}
+	if operation == "close" && record.Origin != team.OriginDeclared {
+		// Close refuses an open launched team, so its session removal closed this.
+		return writeStdoutLine("Team " + session + " has already ended.")
+	}
 	return writeStdoutLine(message + session + ". Declared model history is unchanged.")
 }
 

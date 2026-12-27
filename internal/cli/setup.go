@@ -1186,8 +1186,11 @@ func setupRoot(requested string, explicit bool, projectRoot string, projectRootE
 // is gone and its name stays reserved, so the project may select another root.
 // A file with another field also holds a choice of a person and is kept.
 func endedTeamRoot(fields map[string]json.RawMessage, selected, requested, projectRoot string) bool {
-	if len(fields) != 1 || !filepath.IsAbs(selected) || !filepath.IsAbs(requested) {
+	if len(fields) != 1 || !filepath.IsAbs(requested) {
 		return false
+	}
+	if !filepath.IsAbs(selected) {
+		selected = filepath.Join(projectRoot, selected)
 	}
 	base := filepath.Dir(selected)
 	if same, err := sameSetupFolder(base, filepath.Dir(requested)); err != nil || !same {

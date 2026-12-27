@@ -291,11 +291,10 @@ func previewTeamCreate(ctx context.Context, store board.Store, env board.Env, st
 	if err != nil {
 		return teamNewPreview{}, err
 	}
-	launcher, err := teamSetupPreflight(ctx, pinned, plan)
+	plan, err = teamSetupPreflight(ctx, pinned, plan)
 	if err != nil {
 		return teamNewPreview{}, err
 	}
-	plan.Launcher = launcher
 	prepareRequest, err := teamPrepareRequest(plan, store, pinned)
 	if err != nil {
 		return teamNewPreview{}, err

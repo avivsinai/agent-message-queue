@@ -79,8 +79,8 @@ type teamCreatePlan struct {
 	Choices               []board.TeamCreateChoice     `json:"choices,omitempty"`
 	Decisions             []launchapi.DecisionV1       `json:"decisions,omitempty"`
 	Mission               board.AnswerResult           `json:"mission,omitempty"`
-	// ReplacesTeam names the ended team whose project declaration this plan
-	// replaces. The trust token binds it.
+	// ReplacesTeam names the ended team whose declaration setup replaces, as
+	// its preview reports. The trust token binds it.
 	ReplacesTeam string `json:"replaces_team,omitempty"`
 }
 
@@ -148,10 +148,11 @@ func (e teamDeclarationConflict) Error() string {
 	return fmt.Sprintf("this repository root already declares team %s; choose another project root for this team (for example a lead worktree) in board config team.roots", e.name)
 }
 
-// refusal adds the way that frees the project. To end the declared team does
-// that only when its Team record names this project: without such a record the
-// declaration stays, and a person must remove it.
-func (e teamDeclarationConflict) refusal(base, project string) error {
+// refusal adds the way that frees the project for the new session root. To end
+// the declared team does that only when its Team record names this project:
+// without such a record the declaration stays. The declared name then starts a
+// team only while no record holds it and the project selects its session.
+func (e teamDeclarationConflict) refusal(base, project, sessionRoot string) error {
 	record, err := team.ReadRecord(base, e.name)
 	if err == nil && record.InProject(project) {
 		return fmt.Errorf("%w, or end that team first: %s", e, team.EndSteps(base, e.name))
@@ -159,11 +160,29 @@ func (e teamDeclarationConflict) refusal(base, project string) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("%w; the Team record of %s cannot be read", e, e.name)
 	}
-	steps := ""
-	if _, statErr := os.Lstat(filepath.Join(base, e.name)); err != nil && statErr == nil {
-		steps = "end its session (" + team.EndSteps(base, e.name) + "), then "
+	files, reuse := filepath.Join(project, ".amq", "launch.json"), err != nil
+	if raw, readErr := os.ReadFile(filepath.Join(project, ".amqrc")); !errors.Is(readErr, os.ErrNotExist) {
+		var selected route.Amqrc
+		if readErr != nil || json.Unmarshal(raw, &selected) != nil {
+			selected.Root = ""
+		}
+		if selected.Root != sessionRoot {
+			files += " and " + filepath.Join(project, ".amqrc")
+		}
+		reuse = reuse && selected.Root == filepath.Join(base, e.name)
 	}
-	return fmt.Errorf("%w. No Team record says that this declaration belongs to an ended team of this project, so it is kept. If you do not need it, %sremove .amq/launch.json, and .amqrc if its root names %s", e, steps, e.name)
+	if err == nil {
+		return fmt.Errorf("project %s already declares team %s, but the Team record of that name belongs to another project. If nothing else needs this declaration, remove %s", project, e.name, files)
+	}
+	ways := "remove " + files + " if nothing else needs this declaration"
+	if reuse {
+		ways = "run amq team new again with the name " + e.name + " and the same seats, or " + ways
+	}
+	first := "To continue, "
+	if _, statErr := os.Lstat(filepath.Join(base, e.name)); statErr == nil {
+		first = "First end its session: " + team.EndSteps(base, e.name) + ". Then "
+	}
+	return fmt.Errorf("project %s already declares team %s without a Team record. %s%s", project, e.name, first, ways)
 }
 
 func teamFleet(request board.TeamCreateRequest, repository board.TeamRepository) (internallaunch.ProjectConfig, []byte, error) {
@@ -379,13 +398,13 @@ func makeTeamCreatePlan(request board.TeamCreateRequest, repository board.TeamRe
 		return teamCreatePlan{}, err
 	}
 	legacy, err := teamDeclarationCheck(repository.ProjectRoot, request, fleet)
-	replaces := ""
+	sessionRoot := filepath.Join(store.BaseRoot, request.Name)
 	var conflict teamDeclarationConflict
 	if errors.As(err, &conflict) {
 		if ended, endedErr := team.EndedInProject(store.BaseRoot, conflict.name, repository.ProjectRoot); endedErr == nil && ended {
-			replaces, err = conflict.name, nil
+			err = nil
 		} else {
-			err = conflict.refusal(store.BaseRoot, repository.ProjectRoot)
+			err = conflict.refusal(store.BaseRoot, repository.ProjectRoot, sessionRoot)
 		}
 	}
 	if err != nil {
@@ -411,11 +430,9 @@ func makeTeamCreatePlan(request board.TeamCreateRequest, repository board.TeamRe
 	}
 	sum := sha256.Sum256(configBytes)
 	request.Mission = ""
-	sessionRoot := filepath.Join(store.BaseRoot, request.Name)
 	return teamCreatePlan{Version: request.SchemaVersion, Request: request, Repository: repository, SessionRoot: sessionRoot,
 		HubConfigSHA256: hex.EncodeToString(sum[:]), Fleet: fleet, FleetData: data,
-		FleetPath: filepath.Join(sessionRoot, "extensions", "teams", "fleet.json"), Created: now.UTC().Truncate(time.Second),
-		ReplacesTeam: replaces}, nil
+		FleetPath: filepath.Join(sessionRoot, "extensions", "teams", "fleet.json"), Created: now.UTC().Truncate(time.Second)}, nil
 }
 
 // teamNameFree refuses the name of any Team record. The name of an ended team
@@ -763,15 +780,11 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 		result.Reason = err.Error()
 		return result
 	}
-	if plan.ReplacesTeam != "" && operations.expectedTrust == nil && !operations.confirmedTrust {
-		result.Reason = "this project still declares the ended team " + plan.ReplacesTeam + "; its replacement needs a preview: run amq team new"
-		return result
-	}
 	if operations.prepare == nil || operations.apply == nil {
 		result.Reason = "the managed launch API is unavailable"
 		return result
 	}
-	launcher, err := teamSetupPreflight(ctx, pinned, plan)
+	plan, err = teamSetupPreflight(ctx, pinned, plan)
 	if err != nil {
 		cause := teamCreatePathFreeError(err, store.BaseRoot, plan.SessionRoot, plan.Repository.ProjectRoot, plan.FleetPath, env.Dir, env.Run.(execRunner).amqExe)
 		reason := "team setup preflight failed: no configured managed launcher or usable project root; inspect the board log"
@@ -781,7 +794,10 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 		}
 		return teamCreateFailure(result, teamSetupPreview, reason, cause)
 	}
-	plan.Launcher = launcher
+	if plan.ReplacesTeam != "" && operations.expectedTrust == nil && !operations.confirmedTrust {
+		result.Reason = "this project still declares the ended team " + plan.ReplacesTeam + "; its replacement needs a preview: run amq team new"
+		return result
+	}
 	if _, found, err := store.ReserveOwnerAction(q, board.OwnerActionPending); err != nil {
 		result.Reason = "could not reserve the team action"
 		return result
@@ -924,25 +940,63 @@ func teamSetupArgs(plan teamCreatePlan) []string {
 
 // Preflight uses the real setup preview without creating the queue child.
 // Its temporary declaration is outside every configured repository and queue.
-func teamSetupPreflight(ctx context.Context, env board.Env, plan teamCreatePlan) (string, error) {
+// The returned plan has the launcher and the ended team that setup replaces.
+func teamSetupPreflight(ctx context.Context, env board.Env, plan teamCreatePlan) (teamCreatePlan, error) {
 	dir, err := os.MkdirTemp("", "amq-team-preflight-")
 	if err != nil {
-		return "", errors.New("the team setup preflight could not allocate a private declaration")
+		return plan, errors.New("the team setup preflight could not allocate a private declaration")
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	plan.FleetPath = filepath.Join(dir, "fleet.json")
-	if err := os.WriteFile(plan.FleetPath, plan.FleetData, 0o600); err != nil {
-		return "", errors.New("the team setup preflight could not prepare its declaration")
+	private := plan
+	private.FleetPath = filepath.Join(dir, "fleet.json")
+	if err := os.WriteFile(private.FleetPath, plan.FleetData, 0o600); err != nil {
+		return plan, errors.New("the team setup preflight could not prepare its declaration")
 	}
-	_, launcher, err := prepareTeamSetup(ctx, env, plan)
+	preview, launcher, err := prepareTeamSetup(ctx, env, private)
 	var refusal teamProjectRootRefusal
 	if errors.As(err, &refusal) {
-		return "", refusal
+		return plan, refusal
 	}
 	if err != nil {
-		err = teamCreatePathFreeError(err, plan.FleetPath)
+		return plan, teamCreatePathFreeError(err, private.FleetPath)
 	}
-	return launcher, err
+	plan.Launcher = launcher
+	_, plan.ReplacesTeam, err = teamReplacedDeclaration(plan.Repository.ProjectRoot, preview)
+	return plan, err
+}
+
+// teamReplacedDeclaration reports the existing declaration files that setup
+// replaces, and the ended team that left them. Only the preview of setup
+// decides this: it lists no change for a file that it keeps. The preview line,
+// the guard against a start without a preview and the rollback read this result.
+func teamReplacedDeclaration(project string, preview teamSetupPreviewResult) (map[string]bool, string, error) {
+	root, err := os.OpenRoot(project)
+	if err != nil {
+		return nil, "", errors.New("the selected project root is unavailable")
+	}
+	defer func() { _ = root.Close() }()
+	replaced, ended := map[string]bool{}, ""
+	for _, name := range []string{".amqrc", ".amq/launch.json"} {
+		if !slices.ContainsFunc(preview.Changes, func(change struct{ Path, Action string }) bool { return change.Path == name }) {
+			continue
+		}
+		data, err := teamReadDeclaration(root, name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		var declared struct {
+			Root           string `json:"root"`
+			DefaultSession string `json:"default_session"`
+		}
+		if err != nil || json.Unmarshal(data, &declared) != nil {
+			return nil, "", errors.New("the declaration that setup replaces could not be read")
+		}
+		replaced[name], ended = true, declared.DefaultSession
+		if name == ".amqrc" {
+			ended = filepath.Base(declared.Root)
+		}
+	}
+	return replaced, ended, nil
 }
 
 // teamProjectRootConflict explains why setup keeps the queue root of the
@@ -1029,6 +1083,11 @@ func runTeamSetup(ctx context.Context, store board.Store, env board.Env, record 
 		result.Reason = "the configured managed launcher availability changed after preflight; inspect the saved team before continuing"
 		return result
 	}
+	replaced, ended, err := teamReplacedDeclaration(plan.Repository.ProjectRoot, preview)
+	if err != nil || ended != plan.ReplacesTeam {
+		result.Reason = "the declaration that this team replaces changed after its preview; inspect the saved team before continuing"
+		return result
+	}
 	if record.State == teamSetupPreview && plan.SetupDigest != preview.Digest {
 		return teamIndeterminate(result, store, plan.Request, teamSetupPreview, "setup preview changed after approval; inspect the declaration before continuing", nil)
 	}
@@ -1039,7 +1098,7 @@ func runTeamSetup(ctx context.Context, store board.Store, env board.Env, record 
 		}
 		record.State = teamSetupPreview
 	}
-	declarationFiles, declarationDirCreated, err := teamDeclarationSnapshot(plan)
+	declarationFiles, declarationDirCreated, err := teamDeclarationSnapshot(plan, replaced)
 	if err != nil {
 		return teamCreateFailure(result, teamSetupApplying, "setup rollback state could not be validated; inspect the board log", err)
 	}
