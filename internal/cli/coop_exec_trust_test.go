@@ -890,7 +890,7 @@ func TestCodexResumeWithAStartupScreenLaunchesEmbedded(t *testing.T) {
 	writeCodexConfigForTest(t, config, untrusted)
 	args := []string{"resume", "01a165af-5f6d-7270-bb60-671490b46ea1"}
 	env := []string{"AM_ME=codex", "AM_ROOT=/q"}
-	decision, err := decideCodexLaunch("/usr/local/bin/codex", args, env, real, coopNamedChoice{}, "", false)
+	decision, err := decideCodexLaunch("/usr/local/bin/codex", args, env, real, coopNamedChoice{}, "", codexResumeFromAppServer)
 	if err != nil {
 		t.Fatal(err)
 	}

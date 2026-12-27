@@ -436,29 +436,35 @@ type codexLaunchDecision struct {
 	embeddedOnly bool
 	// guard is "codex" when the Codex dialog guard is on, else "".
 	guard string
-	// resumeChoice is the resume mode (codexEffectiveResumeCwd) that the
-	// backend asked last read, and resumeFromDaemon is whether that backend
-	// was the Codex daemon. resumeArgs pins with it.
-	resumeChoice     string
-	resumeFromDaemon bool
+	// resumeChoice is the last resume mode codexEffectiveResumeCwd read,
+	// and resumeSource is where it came from. resumeArgs pins with it.
+	resumeChoice, resumeSource string
 	// wd is the launch directory of a resume or fork, or "" when coop exec
 	// does not pin it.
 	wd string
 }
 
+// Where a resume mode came from, as the coop exec stderr line names it.
+const (
+	codexResumeFromDaemon    = "the Codex daemon"
+	codexResumeFromAppServer = "this seat's own app-server"
+	codexResumeFromCd        = "the -C/--cd option"
+	codexResumeFromNothing   = "no backend (none could be asked)"
+)
+
 // decideCodexResumeLaunch reads the resume mode of a Codex launch and, when
 // decide is set, decides its startup marker and backend. The mode is asked
 // of the daemon for a selected thread, else of the seat's own app-server.
 func decideCodexResumeLaunch(binaryPath string, args, env []string, wd string, named coopNamedChoice, decide bool) (codexLaunchDecision, error) {
-	choice, fromDaemon, at := "unknown", false, codexResumeOrForkAt(args)
+	choice, source, at := "unknown", codexResumeFromNothing, codexResumeOrForkAt(args)
 	if at >= 0 {
 		_, selected, unresolved := codexResumeSelection(args)
-		choice, fromDaemon = codexEffectiveResumeCwd(binaryPath, args, wd, selected && !unresolved)
+		choice, source = codexEffectiveResumeCwd(binaryPath, args, wd, selected && !unresolved)
 	}
-	decision := codexLaunchDecision{resumeChoice: choice, resumeFromDaemon: fromDaemon}
+	decision := codexLaunchDecision{resumeChoice: choice, resumeSource: source}
 	if decide {
 		var err error
-		if decision, err = decideCodexLaunch(binaryPath, args, env, wd, named, choice, fromDaemon); err != nil {
+		if decision, err = decideCodexLaunch(binaryPath, args, env, wd, named, choice, source); err != nil {
 			return codexLaunchDecision{}, err
 		}
 	}
@@ -475,14 +481,11 @@ func (d codexLaunchDecision) resumeArgs(binaryPath string, args []string, record
 		return args
 	}
 	pinned := pinCodexResumeLaunchDir(binaryPath, args, d.wd, recorded, d.resumeChoice)
-	source, result := "this seat's own app-server", "no pin"
-	if d.resumeFromDaemon {
-		source = "the Codex daemon"
-	}
+	result := "no pin"
 	if len(pinned) > len(args) {
 		result = "pinned " + strings.Join(pinned[:len(pinned)-len(args)], " ")
 	}
-	_ = writeStderr("codex resume: tui.resume_cwd from %s is %s; %s\n", source, cmp.Or(d.resumeChoice, "unset"), result)
+	_ = writeStderr("codex resume: tui.resume_cwd from %s is %s; %s\n", d.resumeSource, cmp.Or(d.resumeChoice, "unset"), result)
 	return pinned
 }
 
@@ -494,8 +497,8 @@ func (d codexLaunchDecision) resumeArgs(binaryPath string, args []string, record
 // children run the dialog hook (startupPromptOfLaunch). A seat stays on the
 // daemon only when no screen can show. Without the Codex dialog guard the
 // seat stays on the daemon and gets no marker.
-func decideCodexLaunch(binaryPath string, args, env []string, wd string, named coopNamedChoice, resumeChoice string, resumeFromDaemon bool) (codexLaunchDecision, error) {
-	decision := codexLaunchDecision{guard: launchDialogGuard(binaryPath), resumeChoice: resumeChoice, resumeFromDaemon: resumeFromDaemon}
+func decideCodexLaunch(binaryPath string, args, env []string, wd string, named coopNamedChoice, resumeChoice, resumeSource string) (codexLaunchDecision, error) {
+	decision := codexLaunchDecision{guard: launchDialogGuard(binaryPath), resumeChoice: resumeChoice, resumeSource: resumeSource}
 	var err error
 	if decision.guard == "" {
 		decision.decided = true
@@ -515,10 +518,13 @@ func decideCodexLaunch(binaryPath string, args, env []string, wd string, named c
 			return decision, nil
 		}
 	}
-	if resumeFromDaemon {
-		// This seat now runs its own app-server, so ask it. This path sets
-		// embeddedOnly, so a seat on the daemon never gets this answer.
-		decision.resumeChoice, decision.resumeFromDaemon = codexEffectiveResumeCwd(binaryPath, args, wd, false)
+	if resumeSource != codexResumeFromAppServer {
+		// This seat now runs its own app-server, so ask it unless it
+		// already answered. The daemon may have answered, or no backend
+		// could be asked (no feature list or login status). This path sets
+		// embeddedOnly for any daemon candidate, so a seat on the daemon
+		// never gets this answer.
+		decision.resumeChoice, decision.resumeSource = codexEffectiveResumeCwd(binaryPath, args, wd, false)
 	}
 	embeddedArgs := pinCodexShellIdentity(binaryPath, pinCodexResumeLaunchDir(binaryPath, args, wd, false, decision.resumeChoice), env, false)
 	// SHORTCUT: startupDialogMarkerFor reads the resume mode of these args
@@ -735,26 +741,29 @@ func pinCodexResumeLaunchDir(binaryPath string, args []string, wd string, record
 // applies in order, the last one winning (config/src/overrides.rs:9-13 and
 // 31-65 at rust-v0.164.0), and merges system, user and trusted project
 // layers. A probe that cannot run or answer, as for a --profile seat,
-// gives "unknown". daemon is true when the probe asked the Codex daemon.
-func codexEffectiveResumeCwd(binaryPath string, args []string, wd string, recorded bool) (choice string, daemon bool) {
+// gives "unknown". source is the codexResumeFrom value for the answer.
+func codexEffectiveResumeCwd(binaryPath string, args []string, wd string, recorded bool) (choice, source string) {
 	if codexArgsHaveCd(args) {
-		return "current", false
+		return "current", codexResumeFromCd
 	}
 	physical, ok := codexPhysicalLaunchDir(args, wd)
 	if !ok {
-		return "unknown", false
+		return "unknown", codexResumeFromNothing
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), codexHooksProbeTimeout)
 	defer cancel()
 	plan, ok := planCodexStartupProbe(ctx, binaryPath, args, wd, physical, recorded)
 	if !ok {
-		return "unknown", false
+		return "unknown", codexResumeFromNothing
 	}
-	probe := runCodexStartupProbe(ctx, plan)
-	if !probe.configRead {
-		return "unknown", plan.Daemon
+	source = codexResumeFromAppServer
+	if plan.Daemon {
+		source = codexResumeFromDaemon
 	}
-	return probe.resumeCwd, plan.Daemon
+	if probe := runCodexStartupProbe(ctx, plan); probe.configRead {
+		return probe.resumeCwd, source
+	}
+	return "unknown", source
 }
 
 // codexArgsHaveCd reports a -C/--cd before the prompt, which makes Codex's
