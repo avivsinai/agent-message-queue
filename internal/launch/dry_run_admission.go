@@ -224,7 +224,7 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 				}
 				return
 			}
-			if !attachSafe {
+			if !attachSafe || layoutLacksPlannedSeat(result, planned, binding) {
 				refuse("binding_present_without_resumable_conversation")
 				result.Remedy = liveJoinRemedy(request, binding)
 				return
