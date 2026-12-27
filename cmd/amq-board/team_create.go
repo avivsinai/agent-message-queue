@@ -82,7 +82,14 @@ type teamCreatePlan struct {
 	// ReplacesTeam names the ended team whose declaration setup replaces, as
 	// its preview reports. The trust token binds it.
 	ReplacesTeam string `json:"replaces_team,omitempty"`
+	// RepositoryID is the physical identity of Repository.ProjectRoot when an
+	// amq team new plan was made. A resume refuses another folder at the same
+	// path. Board page plans and plans saved before this field have none and
+	// resume without the check.
+	RepositoryID string `json:"repository_id,omitempty"`
 }
+
+var errTeamRepositoryFolderChanged = errors.New("the repository folder changed after the preview")
 
 type teamChoicePolicy uint8
 
@@ -448,9 +455,16 @@ func makeTeamCreatePlan(request board.TeamCreateRequest, repository board.TeamRe
 	}
 	sum := sha256.Sum256(configBytes)
 	request.Mission = ""
-	return teamCreatePlan{Version: request.SchemaVersion, Request: request, Repository: repository, SessionRoot: sessionRoot,
+	plan := teamCreatePlan{Version: request.SchemaVersion, Request: request, Repository: repository, SessionRoot: sessionRoot,
 		HubConfigSHA256: hex.EncodeToString(sum[:]), Fleet: fleet, FleetData: data,
-		FleetPath: filepath.Join(sessionRoot, "extensions", "teams", "fleet.json"), Created: now.UTC().Truncate(time.Second)}, nil
+		FleetPath: filepath.Join(sessionRoot, "extensions", "teams", "fleet.json"), Created: now.UTC().Truncate(time.Second)}
+	// Board page plans (schema 1) keep the released format.
+	if request.SchemaVersion == 2 {
+		if plan.RepositoryID, err = fsq.StableTreeIdentity(repository.ProjectRoot); err != nil {
+			return teamCreatePlan{}, errors.New("the repository folder identity is unavailable")
+		}
+	}
+	return plan, nil
 }
 
 // teamNameFree refuses the name of any Team record. The name of an ended team
@@ -485,6 +499,12 @@ func decodeTeamCreatePlan(raw json.RawMessage, request board.TeamCreateRequest, 
 	validated, err := board.ValidateSavedTeamRepository(plan.Repository, request.SchemaVersion)
 	if err != nil || !reflect.DeepEqual(validated, plan.Repository) {
 		return plan, errors.New("team progress repository is invalid")
+	}
+	if plan.RepositoryID != "" {
+		live, err := fsq.StableTreeIdentity(plan.Repository.ProjectRoot)
+		if err != nil || !fsq.SamePersistedTreeIdentity(plan.RepositoryID, live) {
+			return plan, fmt.Errorf("the repository folder changed after this team action started: %s is another folder now", plan.Repository.ProjectRoot)
+		}
 	}
 	fleet, data, err := teamFleet(request, plan.Repository)
 	if err == nil && !bytes.Equal(data, plan.FleetData) {
@@ -808,6 +828,10 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 	plan, pinned, err := teamCreateAdmissionPlan(ctx, store, env, state, cfg, request, repository, true, resolveBoardSelection)
 	if err != nil {
 		result.Reason = err.Error()
+		return result
+	}
+	if operations.expectedTrust != nil && plan.RepositoryID != operations.expectedTrust.RepositoryID {
+		result.Reason = errTeamRepositoryFolderChanged.Error() + "; run amq team new again"
 		return result
 	}
 	if operations.prepare == nil || operations.apply == nil {

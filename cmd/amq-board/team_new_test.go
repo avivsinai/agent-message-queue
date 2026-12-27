@@ -274,10 +274,11 @@ func teamNewTestTree(t *testing.T, root string) string {
 	return strings.Join(lines, "\n")
 }
 
+// writeTeamNewHostID makes the board host identity with its production
+// writer; team new only reads it.
 func writeTeamNewHostID(t *testing.T) {
 	t.Helper()
-	path := filepath.Join(os.Getenv("HOME"), ".amq", "board-host-id")
-	if err := os.WriteFile(path, []byte("0123456789abcdef0123456789abcdef\n"), 0o600); err != nil {
+	if _, err := boardHostID(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 }

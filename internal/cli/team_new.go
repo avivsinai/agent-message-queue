@@ -32,11 +32,14 @@ Team name. An explicit --name is never rewritten.
 greater than 0 when there are no saved coder defaults, saved defaults are
 lead-only, or --coders 0 would remove every coder.
 --dry-run and --plan stop after the preview and write nothing.
---yes requires the exact preview Trust token, covering the plan and trust
-facts. Repeat --consultant to replace saved consultant rows in flag order;
+--yes requires the exact preview Trust token, covering the plan, the trust
+facts and the repository folder. A new folder at the same path changes the
+token, and a restart can change it; a new clone into the same folder does not.
+Repeat --consultant to replace saved consultant rows in flag order;
 --consultant none clears them. --mission - requires --yes --trust.
 Windows is unsupported: https://github.com/avivsinai/agent-message-queue/issues/891.
-Resume fills the default mission; a custom mission must be given again.`
+Resume fills the default mission; a custom mission must be given again.
+Resume refuses a new repository folder at the path the action started in.`
 
 const teamDefaultsHelp = `Usage:
   amq team defaults --lead [harness:]model --coders N:harness:model [--consultant harness:model] --launcher LAUNCHER
