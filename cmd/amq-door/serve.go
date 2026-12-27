@@ -245,6 +245,9 @@ func loadCertificate(cfg *config, origin string) (*tls.Certificate, error) {
 
 func runUp(ctx context.Context, stderr io.Writer, noUpgrade bool) error {
 	logger := log.New(stderr, "amq-door: ", log.LstdFlags)
+	// net/http writes unexpected data of a webhook receiver to the standard
+	// logger, and receiver data must stay out of the log.
+	log.SetOutput(io.Discard)
 	state, err := openState()
 	if err != nil {
 		return err

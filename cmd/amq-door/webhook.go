@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -167,18 +168,35 @@ func callWebhook(ctx context.Context, client *http.Client, address string) error
 	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
 	resp, err := client.Do(req)
 	if err != nil {
-		// The outer error holds the address, which can hold a credential.
-		var outer *url.Error
-		if errors.As(err, &outer) {
-			err = outer.Err
-		}
-		return err
+		return webhookFailure(err)
 	}
 	_ = resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("the receiver answered with status %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// webhookFailure names the class of a failed call. The text of err can hold the
+// address, its credential, or data from the receiver, so it is never logged.
+func webhookFailure(err error) error {
+	var timeout net.Error
+	var lookup *net.DNSError
+	var certificate *tls.CertificateVerificationError
+	var network *net.OpError
+	switch {
+	case errors.Is(err, errNotPublic):
+		return errNotPublic
+	case errors.As(err, &timeout) && timeout.Timeout():
+		return errors.New("the receiver did not answer in time")
+	case errors.As(err, &lookup):
+		return errors.New("the host name was not found")
+	case errors.As(err, &certificate):
+		return errors.New("the certificate of the receiver is not valid")
+	case errors.As(err, &network) && network.Op == "dial":
+		return errors.New("the connection to the receiver failed")
+	}
+	return errors.New("the receiver gave no valid HTTPS answer")
 }
 
 // notPublic are the special ranges that the netip predicates do not cover.

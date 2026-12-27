@@ -199,6 +199,11 @@ func (s *state) writeSeat(record seat) error {
 // updateSeat changes the record of an active seat under its lock. A refused
 // change is not written.
 func (s *state) updateSeat(ctx context.Context, name string, cfg *config, change func(*seat) error) error {
+	// A stranger can present any name. A lock file stays, so only a mailbox
+	// with a record gets one.
+	if _, err := s.readSeat(name); errors.Is(err, errNoSeat) {
+		return errRevoked
+	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	return s.withLock(ctx, name, lockRecord, func() error {

@@ -68,15 +68,18 @@ The mail stays. A later `add` of the same name gives a new login to the same
 mailbox, and the old one stays dead. This is also the way to a new login code
 after a lost or expired login.
 
-A login belongs to one queue root and one address. After a change of `origin`
-or `root`, remove and add each mailbox.
+A login belongs to one queue root and one address. After a change of `origin`,
+remove and add each mailbox. The door knows its own mailboxes only by its
+records. When `root` changes to a queue that already has the mailbox, when a
+record is damaged, or when `add` stops after `amq` made the mailbox, a later
+`add` refuses the name. Choose another name then.
 
 ## Tools
 
 | Tool | Input | Effect |
 | --- | --- | --- |
 | `who` | none | Lists the agents of the local project with agent, project and state. |
-| `send` | `to`, `kind`, `notify`, `text`, optional `subject` | Sends one new message to one agent. `HOST/AGENT` names an agent on a paired machine. |
+| `send` | `to`, `kind`, `notify`, `text`, optional `subject` | Sends one new message to one agent. `HOST/AGENT` names an agent on a paired machine. `amq` also accepts a name that no agent uses yet, so take a local name from `who`. |
 | `read` | optional `offset` | Shows up to 20 waiting messages with their text. It changes nothing. `next_offset` is present when more can wait. Start at 0 again after `reply` or `done`. |
 | `reply` | `id`, `text`, optional `progress` | Sends the final answer and closes the message. With `progress: true` it sends an update and the message stays. |
 | `done` | `id` | Closes one message that needs no answer. It refuses an open request, and a message that `amq thread open` reports as ambiguous, unresolved or skipped. `reply` closes those. |
@@ -87,15 +90,17 @@ receipt from that machine.
 
 ### Repeated calls
 
-A repeated `reply` or `done` with the same input returns the first result and
-sends nothing. A different final answer for the same message is refused. The
-door keeps a result, without the message text, for 30 days. After that the
-answer is `not waiting`. A repeated `send` sends a second message.
+After a success, a repeated `reply` or `done` with the same input returns the
+first result and sends nothing. A different final answer for the same message
+is refused. The door keeps a result, without the message text, for 30 days.
+After that the answer is `not waiting`. A repeated `send` sends a second
+message.
 
 If the server stops after sending a reply and before saving the result, a retry can send a second reply on the same thread for the same incoming ID.
 
-When `amq` does not finish, the tool says that the delivery is not certain,
-and the door does not send the message again.
+When `amq` fails or does not finish, the tool can say that the delivery is not
+certain. The door then saves no result and does not send the message again by
+itself. If the agent repeats the call, the message can arrive a second time.
 
 ### Limits
 

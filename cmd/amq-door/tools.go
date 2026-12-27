@@ -75,7 +75,7 @@ func (d *door) mcpServer() *mcp.Server {
 	addTool(d, s, "who", "List the agents that you can write to.", true, d.who)
 	addTool(d, s, "send", "Send one new message to one agent. To answer a waiting message use reply.", false, d.send)
 	addTool(d, s, "read", "Show the waiting messages with their text, 20 at a time. It changes nothing.", true, d.read)
-	addTool(d, s, "reply", "Answer one waiting message. The final reply closes it. A repeated call gives the first result again.", false, d.reply)
+	addTool(d, s, "reply", "Answer one waiting message. The final reply closes it. After a success, a repeated call gives the first result again.", false, d.reply)
 	addTool(d, s, "done", "Close one waiting message that needs no answer. An open request needs reply.", false, d.done)
 	return s
 }

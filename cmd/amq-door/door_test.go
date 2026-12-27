@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -33,16 +34,22 @@ func (p inProcess) RoundTrip(r *http.Request) (*http.Response, error) {
 	return w.Result(), nil
 }
 
-// TestHostedAgentReadsAndAnswersOnce covers the main path of a hosted agent:
-// it reads one question, answers it, repeats the call, and loses its access
-// when the operator removes the login.
-func TestHostedAgentReadsAndAnswersOnce(t *testing.T) {
+func testState(t *testing.T) *state {
+	t.Helper()
 	st := &state{dir: t.TempDir()}
 	for _, dir := range []string{"seats", "locks", "results"} {
 		if err := os.Mkdir(filepath.Join(st.dir, dir), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
+	return st
+}
+
+// TestHostedAgentReadsAndAnswersOnce covers the main path of a hosted agent:
+// it reads one question, answers it, repeats the call, and loses its access
+// when the operator removes the login.
+func TestHostedAgentReadsAndAnswersOnce(t *testing.T) {
+	st := testState(t)
 	cfg := &config{Origin: "https://door.example.com", Root: "/queue", RequestsPerMinute: 100}
 	token := newSecret("writer")
 	if err := st.writeSeat(seat{Name: "writer", Root: cfg.Root, Resource: cfg.resource(), Active: true, Token: hashSecret(token)}); err != nil {
@@ -116,5 +123,51 @@ func TestHostedAgentReadsAndAnswersOnce(t *testing.T) {
 	}
 	if _, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "read"}); err == nil {
 		t.Fatal("read worked after the login was removed")
+	}
+}
+
+// Review finding: each invented name in a token request left one lock file.
+func TestUnknownMailboxLeavesNoLockFile(t *testing.T) {
+	st := testState(t)
+	err := st.updateSeat(t.Context(), "nobody", &config{}, func(*seat) error { return nil })
+	if !errors.Is(err, errRevoked) {
+		t.Fatalf("error = %v, want %v", err, errRevoked)
+	}
+	if left, err := os.ReadDir(filepath.Join(st.dir, "locks")); err != nil || len(left) != 0 {
+		t.Fatalf("lock files = %v, %v", left, err)
+	}
+}
+
+// Review finding: after a failed add, a second add gave a login for a mailbox
+// that another program had made in between.
+func TestAddAfterFailedAddRefusesMailboxOfAnother(t *testing.T) {
+	st, cfg := testState(t), &config{Origin: "https://door.example.com", Root: "/queue"}
+	who, initCode := `[]`, 1
+	amq := &amqCLI{config: func() *config { return cfg }, run: func(_ context.Context, _ string, _ int, args ...string) (output, error) {
+		if args[0] == "init" {
+			return output{code: initCode}, nil
+		}
+		return output{stdout: []byte(who)}, nil
+	}}
+	if _, err := st.add(t.Context(), cfg, amq, "bob", "", true); err == nil {
+		t.Fatal("add worked although amq init failed")
+	}
+	who, initCode = `[{"scope":"base","agents":[{"handle":"bob"}]}]`, 0
+	if shown, err := st.add(t.Context(), cfg, amq, "bob", "", true); err == nil {
+		t.Fatalf("add took the mailbox of another: %q", shown)
+	}
+}
+
+type badRedirect struct{}
+
+func (badRedirect) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"http://%zz" + r.URL.Path}}, Body: http.NoBody, Request: r}, nil
+}
+
+// Review finding: a receiver could put the webhook address in the log.
+func TestWebhookFailureHidesTheAddress(t *testing.T) {
+	err := callWebhook(t.Context(), &http.Client{Transport: badRedirect{}}, "https://hook.example.com/private-path")
+	if err == nil || strings.Contains(err.Error(), "private-path") {
+		t.Fatalf("error = %v, want a failure without the address", err)
 	}
 }

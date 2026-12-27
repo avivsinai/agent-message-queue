@@ -159,8 +159,19 @@ func runAdd(ctx context.Context, stdout io.Writer, name, webhook string, token b
 	if _, err := amq.project(ctx); err != nil {
 		return err
 	}
-	return state.withLock(ctx, name, lockRecord, func() error {
-		previous, err := state.readSeat(name)
+	shown, err := state.add(ctx, cfg, amq, name, webhook, token)
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(stdout, shown)
+	return err
+}
+
+// add makes the mailbox and its login, and returns the text for the operator.
+func (s *state) add(ctx context.Context, cfg *config, amq *amqCLI, name, webhook string, token bool) (string, error) {
+	var shown string
+	err := s.withLock(ctx, name, lockRecord, func() error {
+		previous, err := s.readSeat(name)
 		switch {
 		case err == nil && previous.Active:
 			return fmt.Errorf("%s has a login; run amq-door remove %s first", name, name)
@@ -173,34 +184,28 @@ func runAdd(ctx context.Context, stdout io.Writer, name, webhook string, token b
 				return err
 			}
 			if taken {
-				return fmt.Errorf("mailbox %s exists and the door did not make it; choose another name", name)
+				return fmt.Errorf("mailbox %s exists and the door has no record that it made it; choose another name", name)
 			}
 		}
-		// The inactive record comes first: it marks the mailbox as the door's
-		// own when the program stops before the login is ready.
-		if err := state.writeSeat(seat{Name: name, Root: cfg.Root}); err != nil {
-			return err
-		}
+		// A record claims the mailbox for the door, so it is written only after
+		// amq made the mailbox.
 		if err := amq.addMailbox(ctx, name); err != nil {
 			return err
 		}
-		s := seat{Name: name, Root: cfg.Root, Resource: cfg.resource(), Active: true, Webhook: webhook}
-		var shown string
+		record := seat{Name: name, Root: cfg.Root, Resource: cfg.resource(), Active: true, Webhook: webhook}
 		if token {
 			secret := newSecret(name)
-			s.Token = hashSecret(secret)
+			record.Token = hashSecret(secret)
 			shown = "Token: " + secret + "\n"
 		} else {
 			code := newLoginCode(name)
-			s.LoginCode = &expiring{Hash: hashSecret(code), Expires: time.Now().Add(loginCodeLife)}
+			record.LoginCode = &expiring{Hash: hashSecret(code), Expires: time.Now().Add(loginCodeLife)}
 			shown = fmt.Sprintf("Login code: %s\nType it on the login page. It works once, for %d minutes.\n", code, int(loginCodeLife.Minutes()))
 		}
-		if err := state.writeSeat(s); err != nil {
-			return err
-		}
-		_, err = fmt.Fprintf(stdout, "Mailbox: %s\nAddress: %s\n%s", name, cfg.resource(), shown)
-		return err
+		shown = fmt.Sprintf("Mailbox: %s\nAddress: %s\n%s", name, cfg.resource(), shown)
+		return s.writeSeat(record)
 	})
+	return shown, err
 }
 
 // runRemove ends every credential first and then waits for a call or a webhook
