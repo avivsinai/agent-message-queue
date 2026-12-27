@@ -47,6 +47,8 @@ syntax comes from the [generated CLI reference](cli.md).
 - [Board guide](../cmd/amq-board/README.md) — publish a fleet board, read its
   views, and run the owner's local corrections.
 - [Zap guide](../cmd/amq-zap/README.md#move-a-project-to-another-host) — move a queue and Git worktrees between hosts.
+- [Link companion](../cmd/amq-link/README.md) — carry exchanges between paired hosts
+  directly or through a private relay.
 - [Team records](../internal/team/README.md) — persist completed launch
   declarations for board team views.
 - [Chat watch companion](../cmd/amq-chatwatch/README.md) — deliver selected conversation

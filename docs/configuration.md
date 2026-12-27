@@ -8,7 +8,7 @@ lives in the narrowest scope that owns it.
 | Agent | `<root>/agents/<me>/` | `.wake.settings` |
 | Root | `<root>/meta/` | `config.json` |
 | Project | the project directory | `.amqrc`, `.amq/launch.json`, `.amq/roles/`, `.amq/launch.local.json` (`launcher_preference`, local only) |
-| User and host | `~/.amq/` | `wake.settings`, `roles/`, `remote/binding.json`, `remote/bindings/`, `remote/machine/`, `codex-threads/`, `claude-sessions/`, `launch-roots/`, `setup-locks/`, `state/` |
+| User and host | `~/.amq/` | `wake.settings`, `roles/`, `remote/binding.json`, `remote/bindings/`, `remote/machine/`, `codex-threads/`, `claude-sessions/`, `launch-roots/`, `link/`, `setup-locks/`, `state/` |
 
 The user scope belongs to one user on one machine. It never travels with a
 root: a root on shared storage meets each host's own user scope.
@@ -286,6 +286,11 @@ least one record is scheduled. `amq-chatwatch run` reads subscriptions and confi
 each pass. Subscription changes take effect on that pass; reader command,
 alert route and rooted identity changes still need a restart. A refused
 configuration keeps the last good value. See [Chat watch](../cmd/amq-chatwatch/README.md).
+`amq-link up` follows `link.json`, `bindings.json` and the relay's CA file, and
+`amq-link relay` follows its configuration and its certificate, each within a
+second. A malformed edit keeps the last good value, a missing or untrusted file
+allows nothing, and the transport identity applies at the next start. See
+[amq-link](../cmd/amq-link/README.md).
 For owner-terminal capture, `amq-remote serve` reads the seat directory and
 `extensions/instructions/capture.json` on each native prompt report. More than
 512 entries refuses capture for every seat. Exactly one enabled configuration
@@ -351,6 +356,7 @@ replace them in the background.
 | `amq-remote mcp` | The parent harness or IDE owns the stdio pipes and negotiated MCP session; `amq-remote serve` can refresh behind it. |
 | `amq coop exec` and `amq __terminal-relay` | They are short-lived before `exec`, except a relay that owns terminal raw mode and the child harness PTY. |
 | `amq coop hook wait` and `codex-wait` | The harness owns the async hook lifecycle and exit-code doorbell; the next turn uses the new binary. |
+| `amq-link up` and `amq-link relay` | A replacement would cut every open exchange, and each circuit through the relay. No installer owns the optional binary; its service manager restarts it. |
 
 ## The per-user home
 

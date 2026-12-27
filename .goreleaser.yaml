@@ -160,6 +160,27 @@ builds:
       post:
         - '{{ envOrDefault "AMQ_CODESIGN_SCRIPT" "./scripts/codesign-macos.sh" }} "{{ .Path }}" "io.github.avivsinai.amq-zap" "{{ .Os }}"'
 
+  # A module of its own: dir is where go build runs. The hooks run in the
+  # repository, as they do for every other build.
+  - id: amq-link
+    dir: cmd/amq-link
+    main: .
+    binary: amq-link
+    env:
+      - CGO_ENABLED=0
+      - GOWORK=off
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    hooks:
+      post:
+        - '{{ envOrDefault "AMQ_CODESIGN_SCRIPT" "./scripts/codesign-macos.sh" }} "{{ .Path }}" "io.github.avivsinai.amq-link" "{{ .Os }}"'
+
 archives:
   - id: amq
     ids: [amq, amq-acp, amq-remote, amq-owner-sign, amq-bridge, amq-board, amq-chatwatch, amq-zap]
@@ -239,6 +260,12 @@ archives:
     ids: [amq-zap]
     formats: [tar.gz]
     name_template: "amq-zap_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+
+  # Optional: no other archive and no package manager carries it.
+  - id: amq-link
+    ids: [amq-link]
+    formats: [tar.gz]
+    name_template: "amq-link_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
 
 checksum:
   name_template: "checksums.txt"

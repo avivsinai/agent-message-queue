@@ -35,6 +35,7 @@ __pycache__/
 /amq-owner-sign
 /amq-board
 /amq-chatwatch
+/amq-link
 .pi/
 .beads.gate.lock
 
