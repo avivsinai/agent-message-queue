@@ -1,12 +1,14 @@
 package main
 
 import (
+	"crypto/ed25519"
 	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
 	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
@@ -37,6 +39,34 @@ func runPeer(args []string) error {
 }
 
 func runPeerAdd(args []string) error {
+	pin, err := parsePeerAdd(args)
+	if err != nil {
+		return err
+	}
+	admission, gateErr := zapgate.Admit(pin.root)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer admission.Release()
+	if err := xferv3.WithPairingWrite(pin.root, pin.peer.Host(), pin.store); err != nil {
+		return err
+	}
+	pin.print()
+	return nil
+}
+
+// peerPin is one confirmed pairing that peer add stores.
+type peerPin struct {
+	root        string
+	peer        xferv3.Peer
+	generation  string
+	signingKey  ed25519.PublicKey
+	replace     bool
+	allowIn     string
+	fingerprint string
+}
+
+func parsePeerAdd(args []string) (peerPin, error) {
 	fs := flag.NewFlagSet("amq-bridge peer add", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	root := fs.String("root", os.Getenv(sessionpin.EnvRoot), "local AMQ root")
@@ -47,13 +77,13 @@ func runPeerAdd(args []string) error {
 	confirm := fs.String("confirm-fingerprint", "", "26-character fingerprint that must match before the pin is written")
 	replace := fs.Bool("replace", false, "rotate an existing trusted host")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return peerPin{}, err
 	}
 	if fs.NArg() != 0 {
-		return fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
+		return peerPin{}, fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
 	}
 	if strings.TrimSpace(*root) == "" {
-		return fmt.Errorf("bridge root is required")
+		return peerPin{}, fmt.Errorf("bridge root is required")
 	}
 	var (
 		data     []byte
@@ -64,7 +94,7 @@ func runPeerAdd(args []string) error {
 	if strings.TrimSpace(*fromLine) != "" {
 		parsed, err := xferv3.ParseLine(*fromLine)
 		if err != nil {
-			return err
+			return peerPin{}, err
 		}
 		data = []byte(parsed.Record)
 		xPublic = parsed.X25519
@@ -74,83 +104,88 @@ func runPeerAdd(args []string) error {
 		var err error
 		data, err = readTrustInput(*from, nil)
 		if err != nil {
-			return err
+			return peerPin{}, err
 		}
 		raw, err := hex.DecodeString(*x25519)
 		if err != nil || len(raw) != 32 || *x25519 != hex.EncodeToString(raw) {
-			return fmt.Errorf("--x25519 must be 64 lowercase hex characters")
+			return peerPin{}, fmt.Errorf("--x25519 must be 64 lowercase hex characters")
 		}
 		copy(xPublic[:], raw)
 	}
 	recordHost, generation, pub, err := bridge.ParsePublicIdentity(data)
 	if err != nil {
-		return err
+		return peerPin{}, err
 	}
 	if recordHost == "" {
-		return fmt.Errorf("identity record carries no host field")
+		return peerPin{}, fmt.Errorf("identity record carries no host field")
 	}
 	host, err := xferv3.ParseHost(recordHost)
 	if err != nil {
-		return err
+		return peerPin{}, err
 	}
 	if lineFP == "" {
 		encoded, encErr := xferv3.FormatLine(host, strings.TrimSpace(string(data)), "", xPublic)
 		if encErr != nil {
-			return encErr
+			return peerPin{}, encErr
 		}
 		parsed, parseErr := xferv3.ParseLine(encoded)
 		if parseErr != nil {
-			return parseErr
+			return peerPin{}, parseErr
 		}
 		lineFP = parsed.Fingerprint()
 	}
 	if lineHost != "" && lineHost != recordHost {
-		return fmt.Errorf("line host %s does not match identity host %s", lineHost, recordHost)
+		return peerPin{}, fmt.Errorf("line host %s does not match identity host %s", lineHost, recordHost)
 	}
 	if strings.TrimSpace(*confirm) == "" || *confirm != lineFP {
-		return fmt.Errorf("pin is not written until --confirm-fingerprint matches the line")
+		return peerPin{}, fmt.Errorf("pin is not written until --confirm-fingerprint matches the line")
 	}
 	var allow []xferv3.Handle
 	if strings.TrimSpace(*allowIn) != "" {
 		for _, name := range strings.Split(*allowIn, ",") {
 			handle, err := xferv3.ParseHandle(strings.TrimSpace(name))
 			if err != nil {
-				return err
+				return peerPin{}, err
 			}
 			allow = append(allow, handle)
 		}
 	}
 	peer, err := xferv3.NewPeer(host, allow, xPublic)
 	if err != nil {
+		return peerPin{}, err
+	}
+	return peerPin{
+		root: *root, peer: peer, generation: generation, signingKey: pub,
+		replace: *replace, allowIn: *allowIn, fingerprint: lineFP,
+	}, nil
+}
+
+// store writes both halves of the pairing, or restores the first when the
+// second fails. The caller holds root admission and the pairing lock.
+func (p peerPin) store() error {
+	host := p.peer.Host().String()
+	trustPath := bridge.TrustedPath(p.root, host)
+	oldTrust, oldErr := os.ReadFile(trustPath)
+	write := bridge.WriteTrusted
+	if p.replace {
+		write = bridge.ReplaceTrusted
+	}
+	if err := write(p.root, host, p.signingKey, p.generation); err != nil {
 		return err
 	}
-	admission, gateErr := zapgate.Admit(*root)
-	if gateErr != nil {
-		return gateErr
-	}
-	defer admission.Release()
-	trustPath := bridge.TrustedPath(*root, recordHost)
-	oldTrust, _ := os.ReadFile(trustPath)
-	wroteTrust := false
-	if *replace {
-		err = bridge.ReplaceTrusted(*root, recordHost, pub, generation)
-	} else {
-		err = bridge.WriteTrusted(*root, recordHost, pub, generation)
-		wroteTrust = err == nil
-	}
-	if err != nil {
-		return err
-	}
-	if err := xferv3.StorePeer(*root, peer); err != nil {
-		if *replace && len(oldTrust) > 0 {
+	if err := xferv3.StorePeer(p.root, p.peer); err != nil {
+		if len(oldTrust) > 0 {
 			_ = os.WriteFile(trustPath, oldTrust, 0o600)
-		} else if wroteTrust {
-			_ = bridge.DeleteTrusted(*root, recordHost)
+		} else if errors.Is(oldErr, os.ErrNotExist) {
+			_ = bridge.DeleteTrusted(p.root, host)
 		}
 		return err
 	}
-	fmt.Printf("peer host=%s allow_in=%s fingerprint=%s\n", host.String(), *allowIn, lineFP)
 	return nil
+}
+
+func (p peerPin) print() {
+	fmt.Printf("peer host=%s allow_in=%s fingerprint=%s\n", p.peer.Host(), p.allowIn, p.fingerprint)
 }
 
 func runPeerList(args []string) error {
@@ -170,22 +205,37 @@ func runPeerList(args []string) error {
 	if err != nil {
 		return err
 	}
-	for _, peer := range peers {
+	for _, listed := range peers {
+		var (
+			peer       xferv3.Peer
+			trusted    []byte
+			generation string
+		)
+		err := xferv3.WithPairingRead(*root, listed.Host(), func() (err error) {
+			if peer, err = xferv3.LoadPeer(*root, listed.Host()); err != nil {
+				return err
+			}
+			// The trusted record is the signing half of the pin: list it next
+			// to the peer entry so a rerun can compare complete trust, not just
+			// the allow list and x25519. A peer file without its trusted record
+			// prints empty fields and never matches.
+			trusted, generation, err = bridge.LoadTrusted(*root, listed.Host().String())
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		})
+		if errors.Is(err, xferv3.ErrNoPeer) {
+			continue // Removed after the list was read.
+		}
+		if err != nil {
+			return err
+		}
 		allow := make([]string, 0, len(peer.AllowIn()))
 		for _, handle := range peer.AllowIn() {
 			allow = append(allow, handle.String())
 		}
 		xPublic := peer.X25519Public()
-		// The trusted record is the signing half of the pin: list it next
-		// to the peer entry so a rerun can compare complete trust, not just
-		// the allow list and x25519. A peer file without its trusted record
-		// prints empty fields and never matches.
-		trusted, generation, err := bridge.LoadTrusted(*root, peer.Host().String())
-		if errors.Is(err, os.ErrNotExist) {
-			trusted, generation = nil, ""
-		} else if err != nil {
-			return err
-		}
 		fmt.Printf("host=%s allow_in=%s x25519=%s trusted=%x generation=%s\n", peer.Host().String(), strings.Join(allow, ","), hex.EncodeToString(xPublic[:]), trusted, generation)
 	}
 	return nil
@@ -262,13 +312,24 @@ func runPeerRemove(args []string) error {
 		return gateErr
 	}
 	defer admission.Release()
-	if err := xferv3.RemovePeer(*root, host); err != nil && !errors.Is(err, xferv3.ErrNoPeer) {
-		return err
-	}
-	if err := bridge.DeleteTrusted(*root, host.String()); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	// A root without a bridge folder has nothing to remove and gets no lock.
+	if _, err := os.Stat(filepath.Join(*root, "bridge")); !errors.Is(err, os.ErrNotExist) {
+		if err := xferv3.WithPairingWrite(*root, host, func() error { return removePairing(*root, host) }); err != nil {
+			return err
+		}
 	}
 	fmt.Printf("removed peer host=%s (v2 trust pin deleted)\n", host.String())
+	return nil
+}
+
+// removePairing deletes both halves. The caller holds the pairing lock.
+func removePairing(root string, host xferv3.Host) error {
+	if err := xferv3.RemovePeer(root, host); err != nil && !errors.Is(err, xferv3.ErrNoPeer) {
+		return err
+	}
+	if err := bridge.DeleteTrusted(root, host.String()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	return nil
 }
 

@@ -71,6 +71,16 @@ amq-bridge dial set --root "$AM_ROOT" --peer <host> \
 Ordinary `sync --dial` still requires a pinned peer. Pairing and sync use
 the same per-peer exchange lock and bounded child lifetime.
 
+A pairing is two files: `bridge/trusted/<host>` (the signing key) and
+`bridge/peers/<host>.json` (the exchange key and the allowed handles). `peer
+add`, `peer remove`, `peer pair` and `trust add` change them while they hold
+`bridge/pairing/<host>.lock`, and an exchange or an `amq-zap` transfer reads
+both files under the same lock before it opens the connection. The lock does
+not protect against a crash between the two files. An exchange or a transfer
+refuses a pairing with only one file, names the missing half, and prints the
+`peer add --replace` command that repairs it. A trusted record alone stays
+valid for `apply-file`.
+
 `amq-bridge up` is the singleton supervisor: it refuses an empty v3 ledger
 beside a non-empty Maildir, holds `bridge/up.pid`, watches `bridge/tx/`,
 and reprints `status` on a jittered timer. `--ensure` prints the launchd

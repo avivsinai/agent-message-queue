@@ -71,11 +71,8 @@ func Dial(ctx context.Context, cfg commanddial.Config, remoteArgs []string, loca
 	if err != nil {
 		return err
 	}
-	peer, err := xferv3.LoadPeer(localRoot, peerHost)
+	pairing, err := loadPairing(localRoot, peerHost)
 	if err != nil {
-		if errors.Is(err, xferv3.ErrNoPeer) {
-			return errors.New("PEER_NOT_PINNED: run amq-bridge peer add --root ROOT --from-line LINE --confirm-fingerprint FINGERPRINT")
-		}
 		return err
 	}
 	key, err := bridge.LoadIdentity(localRoot)
@@ -87,12 +84,24 @@ func Dial(ctx context.Context, cfg commanddial.Config, remoteArgs []string, loca
 		return err
 	}
 	return commanddial.Exchange(ctx, cfg, remoteArgs, commanddial.Options{IdleTimeout: FrameIdleTimeout, PreserveChildExit: true}, func(ctx context.Context, rw io.ReadWriter) error {
-		session, err := xferv3.Dial(rw, static, peer.X25519Public(), rand.Reader)
+		session, err := xferv3.Dial(rw, static, pairing.X25519, rand.Reader)
 		if err != nil {
 			return fmt.Errorf("zap pinned-peer handshake: %w", err)
 		}
 		return exchange(ctx, NewConn(session))
 	})
+}
+
+func loadPairing(root string, host xferv3.Host) (xferv3.Pairing, error) {
+	pairing, err := xferv3.LoadPairing(root, host)
+	var half *xferv3.HalfPairingError
+	switch {
+	case errors.As(err, &half):
+		return xferv3.Pairing{}, errors.New("PEER_NOT_PINNED: " + half.Reason())
+	case errors.Is(err, xferv3.ErrNoPeer):
+		return xferv3.Pairing{}, errors.New("PEER_NOT_PINNED: run amq-bridge peer add --root ROOT --from-line LINE --confirm-fingerprint FINGERPRINT")
+	}
+	return pairing, err
 }
 
 // Accept performs the server half of the pinned-peer handshake. The caller
@@ -110,20 +119,17 @@ func Accept(ctx context.Context, root, peerName string, rw io.ReadWriter) (*Conn
 	if err != nil {
 		return nil, xferv3.Host{}, err
 	}
-	peer, err := xferv3.LoadPeer(root, peerHost)
+	pairing, err := loadPairing(root, peerHost)
 	if err != nil {
-		if errors.Is(err, xferv3.ErrNoPeer) {
-			return nil, xferv3.Host{}, errors.New("PEER_NOT_PINNED: run amq-bridge peer add --root ROOT --from-line LINE --confirm-fingerprint FINGERPRINT")
-		}
 		return nil, xferv3.Host{}, err
 	}
 	static, err := xferv3.StaticFromSeed(key.Private.Seed())
 	if err != nil {
 		return nil, xferv3.Host{}, err
 	}
-	session, err := xferv3.Accept(rw, static, peer.X25519Public(), rand.Reader)
+	session, err := xferv3.Accept(rw, static, pairing.X25519, rand.Reader)
 	if err != nil {
 		return nil, xferv3.Host{}, fmt.Errorf("zap pinned-peer handshake: %w", err)
 	}
-	return NewConn(session), peer.Host(), nil
+	return NewConn(session), pairing.Host, nil
 }

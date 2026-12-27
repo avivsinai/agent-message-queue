@@ -261,6 +261,15 @@ func pairBothEnds(t *testing.T, local, remote, bin string) {
 	if err := os.WriteFile(transport, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if err := runPairWithTransport(t, local, remote, bin, transport); err != nil {
+		t.Fatalf("peer pair: %v", err)
+	}
+}
+
+// runPairWithTransport runs one first-time pairing and answers its question
+// with yes.
+func runPairWithTransport(t *testing.T, local, remote, bin, transport string) error {
+	t.Helper()
 	oldStdin, oldStdout := os.Stdin, os.Stdout
 	stdinReader, stdinWriter, err := os.Pipe()
 	if err != nil {
@@ -290,8 +299,9 @@ func pairBothEnds(t *testing.T, local, remote, bin string) {
 	_ = stdinReader.Close()
 	_ = stdoutReader.Close()
 	if pairErr != nil {
-		t.Fatalf("peer pair: %v\n%s", pairErr, printed.String())
+		return fmt.Errorf("%w\n%s", pairErr, printed.String())
 	}
+	return nil
 }
 
 func TestPeerPairRerunAfterRemoteFailureFinishesPins(t *testing.T) {
@@ -371,6 +381,33 @@ func TestPeerPairRerunWithSamePinsSucceedsAsNoOp(t *testing.T) {
 	assertPaired(t, remote, "mac", "claude", localKey.Public())
 	// Rerun over an already-paired pair: both pin steps are no-ops.
 	pairBothEnds(t, local, remote, bin)
+}
+
+// Bead agent-message-queue-jgyj.1: a rerun reported "paired" after another
+// command removed the local pairing while the rerun waited for the other host.
+func TestPeerPairRerunRefusesALocalPairingRemovedMeanwhile(t *testing.T) {
+	bin := buildBridgeBinary(t)
+	local := newBridgeRoot(t, "local")
+	remote := newBridgeRoot(t, "remote")
+	ensureHostID(t, local, "mac")
+	ensureHostID(t, remote, "linux")
+	if err := bridge.WriteIdentity(local, testHostKey("mac", "1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := bridge.WriteIdentity(remote, testHostKey("linux", "1")); err != nil {
+		t.Fatal(err)
+	}
+	pairBothEnds(t, local, remote, bin)
+	transport := filepath.Join(t.TempDir(), "fake-transport")
+	body := fmt.Sprintf("#!/bin/sh\nif [ \"$3\" = show ]; then %q peer remove --root %q --host linux --confirm-host linux >/dev/null || exit 9; fi\nexec \"$@\"\n", bin, local)
+	if err := os.WriteFile(transport, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err := runPairWithTransport(t, local, remote, bin, transport)
+	if err == nil || !strings.Contains(err.Error(), "changed while this command waited") {
+		t.Fatalf("error = %v, want a refusal that names the change", err)
+	}
+	assertNoPeerPin(t, local, "linux")
 }
 
 func TestPeerPairRefusesDifferentExistingLocalPin(t *testing.T) {

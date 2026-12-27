@@ -57,7 +57,7 @@ func runIdentityInit(args []string) error {
 	if err := bridge.WriteIdentity(*root, key); err != nil {
 		return err
 	}
-	fmt.Printf("host=%s generation=%s public=%x\n", hostID, key.Generation, key.Public())
+	fmt.Println(bridge.PublicRecord(hostID, key.Generation, key.Public()))
 	return nil
 }
 
@@ -82,6 +82,6 @@ func runIdentityPublic(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("host=%s generation=%s public=%x\n", hostID, key.Generation, key.Public())
+	fmt.Println(bridge.PublicRecord(hostID, key.Generation, key.Public()))
 	return nil
 }
