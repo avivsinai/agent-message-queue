@@ -56,6 +56,7 @@ func fakeResumeCodexForTest(t *testing.T, config, launchDir, features string) st
 // wake owns it: the backend decision, then the resume pin. Every caller
 // selects a thread, and for a selected thread coop exec's recorded rule
 // (selected && !unresolved && !embeddedOnly) is !embeddedOnly.
+// TestCoopExecRunsTheResumeWithItsBackendsPin runs coop exec itself.
 func resumeLaunchForTest(t *testing.T, bin string, args []string, wd string) (codexLaunchDecision, []string, string) {
 	t.Helper()
 	var decision codexLaunchDecision
