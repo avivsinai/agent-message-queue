@@ -95,6 +95,9 @@ func putPinned(cfg bridge.EnqueueConfig, dest xferv3.Dest, message []byte) error
 	if format.HasContextKeyFold(parsed.Header.Context, instruction.ImportContext) {
 		return usageError("context.%s is reserved for amq instruction import", instruction.ImportContext)
 	}
+	if format.HasContextKeyFold(parsed.Header.Context, instruction.RelayContext) {
+		return usageError("context.%s is reserved for amq instruction", instruction.RelayContext)
+	}
 	if err := picture.Authorize(dest.Alias(), parsed.Body, picture.ContextCount(parsed.Header.Context)); err != nil {
 		return usageError("%v", err)
 	}

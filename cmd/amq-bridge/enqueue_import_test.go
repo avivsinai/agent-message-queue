@@ -10,7 +10,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
-func TestRunPutRefusesImportedOwnerContext(t *testing.T) {
+func TestRunPutRefusesOwnerInstructionContext(t *testing.T) {
 	clearPutPin(t)
 	clearAgentSession(t)
 	t.Setenv("AM_ME", "codex")
@@ -24,19 +24,24 @@ func TestRunPutRefusesImportedOwnerContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	writePutPeer(t, root)
-	message, err := format.ParseMessage(testPutMessage(t, "put-owner-import", "codex", "mac/claude"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	message.Header.Context = map[string]any{"Owner_Import": map[string]any{"schema": 1}}
-	data, err := message.Marshal()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := runPutWithMessage(t, root, data); err == nil || !strings.Contains(err.Error(), "reserved for amq instruction import") {
-		t.Fatalf("owner_import put error = %v", err)
-	}
-	if _, err := os.Lstat(filepath.Join(root, "bridge", "tx", "mac")); !os.IsNotExist(err) {
-		t.Fatalf("refused owner_import put created transfer state: %v", err)
+	for _, reserved := range []struct{ key, want string }{
+		{"Owner_Import", "context.owner_import is reserved for amq instruction import"},
+		{"Owner_Relay", "context.owner_relay is reserved for amq instruction"},
+	} {
+		message, err := format.ParseMessage(testPutMessage(t, "put-"+strings.ToLower(reserved.key), "codex", "mac/claude"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		message.Header.Context = map[string]any{reserved.key: map[string]any{"schema": 1}}
+		data, err := message.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runPutWithMessage(t, root, data); err == nil || !strings.Contains(err.Error(), reserved.want) {
+			t.Fatalf("%s put error = %v", reserved.key, err)
+		}
+		if _, err := os.Lstat(filepath.Join(root, "bridge", "tx", "mac")); !os.IsNotExist(err) {
+			t.Fatalf("refused %s put created transfer state: %v", reserved.key, err)
+		}
 	}
 }
