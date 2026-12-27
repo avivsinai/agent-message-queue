@@ -472,13 +472,8 @@ Prepare/Apply API. The declaration and prepared request both enable
 `recover_exited_seats`, so new board seats record holder and conversation
 evidence for later in-place recovery on tmux, Ghostty and Rex. Cmux seats use
 `amq launch seat replace`. A saved team action keeps its original recovery
-choice when it resumes. A team launch interrupted on an older AMQ, which asked
-every launcher for a tmux session, stops on resume with
-`launch_journal_context_mismatch`. Inspect its journal with
-`amq cleanup --launch-journal --root <session root> --dry-run`, then run the
-same command without `--dry-run` to remove it. Cleanup asks first and leaves
-any half-started window or session as it is. An existing declaration without
-the key keeps recovery off; adding the key opts in with one trust confirmation per session. An
+choice when it resumes. An existing declaration without the key keeps recovery
+off; adding the key opts in with one trust confirmation per session. An
 existing declaration for another team is preserved and refused, except the
 declaration of an ended team of this project: its Team record is closed and its
 session folder is gone. The setup preview decides which of `.amq/launch.json`
@@ -488,6 +483,12 @@ keeps an `.amqrc` that setup kept. A different prepared
 subject also stops the existing choice before Apply. Only a real
 stale, rebind, capability, or other native launch decision adds a second
 confirmation, with the required action ID and its allowed choices.
+
+A team launch interrupted on an older AMQ, which asked every launcher for a
+tmux session, stops on resume with `launch_journal_context_mismatch`. Inspect
+its journal with `amq cleanup --launch-journal --root <session root> --dry-run`,
+then run the same command without `--dry-run` to remove it. Cleanup asks first
+and leaves any half-started window or session as it is.
 
 After committed launch, the owner handle `user` sends Mission once directly
 to `<team>-lead` in the authenticated child session created by that action,
