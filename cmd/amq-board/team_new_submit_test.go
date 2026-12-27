@@ -535,13 +535,12 @@ func TestTeamNewPreviewFromHubFolderNamesThePublishedCoordinator(t *testing.T) {
 // session and the repository setup were written. The advised resume then kept
 // the saved route and launched the team without the relay rule. A changed role
 // or a coordinator in another session now refuses before any write. A
-// coordinator that quits keeps its identity record, so the route stays; the
-// same coordinator, published again, does not stop creation either.
+// coordinator that quits keeps its identity record, so the route stays.
 func TestTeamNewEnterRefusesOnlyAChangedCoordinatorRoute(t *testing.T) {
 	fixture := newTeamNewCommandFixture(t, "claude", "claude")
 	hubStore := enterHubQueueForTest(t)
-	// The refusals write nothing, so the rows share one hub; the row that
-	// creates the team runs last. sessionRoot is set by the first submit.
+	// The refusals write nothing, so the rows share one hub. sessionRoot is
+	// set by the first submit.
 	sessionRoot := ""
 	leftState := func() string {
 		for _, path := range []string{sessionRoot, filepath.Join(fixture.project, ".amqrc"), filepath.Join(fixture.project, ".amq", "launch.json")} {
@@ -551,13 +550,9 @@ func TestTeamNewEnterRefusesOnlyAChangedCoordinatorRoute(t *testing.T) {
 		}
 		return ""
 	}
-	for _, test := range []struct {
-		name, session, role, refusal string
-		applies                      int
-	}{
-		{name: "role", session: "office", role: "coord", refusal: "coordinator route changed"},
-		{name: "session", session: "desk", role: "coordinator", refusal: "coordinator route changed"},
-		{name: "unchanged", session: "office", role: "coordinator", applies: 1},
+	for _, test := range []struct{ name, session, role string }{
+		{name: "role", session: "office", role: "coord"},
+		{name: "session", session: "desk", role: "coordinator"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			// On wrong code a refused row writes the session, and
@@ -579,13 +574,7 @@ func TestTeamNewEnterRefusesOnlyAChangedCoordinatorRoute(t *testing.T) {
 			var stdout bytes.Buffer
 			options := teamNewOptions{repo: "alpha", coders: -1, mission: teamNewDefaultMission}
 			err := runTeamNewWithHooks(options, strings.NewReader("\n"), &stdout, resolveTeamNewPreviewContext, hooks)
-			if test.refusal == "" {
-				if err != nil || applyCalls != test.applies {
-					t.Fatalf("err = %v, apply calls = %d, output = %q", err, applyCalls, stdout.String())
-				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), test.refusal) || applyCalls != 0 || actionID == "" {
+			if err == nil || !strings.Contains(err.Error(), "coordinator route changed") || applyCalls != 0 || actionID == "" {
 				t.Fatalf("err = %v, apply calls = %d, output = %q", err, applyCalls, stdout.String())
 			}
 			if path := leftState(); path != "" {
@@ -596,6 +585,28 @@ func TestTeamNewEnterRefusesOnlyAChangedCoordinatorRoute(t *testing.T) {
 				t.Fatalf("refused creation reserved action %s: found %v, err %v", actionID, found, err)
 			}
 		})
+	}
+}
+
+// The only Enter-path row that publishes a coordinator and expects creation
+// to go on: the same coordinator, published again, keeps the route.
+func TestTeamNewEnterGoesOnWithAnUnchangedCoordinatorRoute(t *testing.T) {
+	newTeamNewCommandFixture(t, "claude", "claude")
+	hubStore := enterHubQueueForTest(t)
+	publishHubCoordinatorSeat(t, hubStore, "office", "coordinator")
+	hooks := quietTeamNewHooks(t)
+	hooks.confirm = func(*teamNewInput, io.Writer) (bool, error) {
+		publishHubCoordinatorSeat(t, hubStore, "office", "coordinator")
+		return true, nil
+	}
+	applyCalls := 0
+	hooks.submit = func(ctx context.Context, store board.Store, env board.Env, preview teamNewPreview, q board.AnswerRequest) board.AnswerResult {
+		return submitTeamNewActionWithApply(ctx, store, env, preview, q, fakeTeamNewCommittedApply(preview.Plan, &applyCalls))
+	}
+	var stdout bytes.Buffer
+	options := teamNewOptions{repo: "alpha", coders: -1, mission: teamNewDefaultMission}
+	if err := runTeamNewWithHooks(options, strings.NewReader("\n"), &stdout, resolveTeamNewPreviewContext, hooks); err != nil || applyCalls != 1 {
+		t.Fatalf("err = %v, apply calls = %d, output = %q", err, applyCalls, stdout.String())
 	}
 }
 
