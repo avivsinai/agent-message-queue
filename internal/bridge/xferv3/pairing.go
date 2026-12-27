@@ -7,12 +7,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
-const pairingLockDirName = "pairing"
+const (
+	pairingLockDirName = "pairing"
+	pairingLockRetry   = 20 * time.Millisecond
+)
 
 // Pairing is one snapshot of both stored halves of a pairing: the trusted
 // signing key, and the peer file with the exchange key and the allowed names.
@@ -96,7 +100,20 @@ func WithPairingRead(root string, host Host, read func() error) error {
 		return fmt.Errorf("open pairing lock: %w", err)
 	}
 	defer func() { _ = file.Close() }()
-	return lock.WithExclusiveFileLockUntilFile(file, neverStop, read)
+	// A shared lock works on a file that is open only for reading, so a root
+	// that this process cannot write stays readable.
+	for {
+		ok, err := lock.TryLockShared(file)
+		if err != nil {
+			return fmt.Errorf("acquire pairing lock: %w", err)
+		}
+		if ok {
+			break
+		}
+		time.Sleep(pairingLockRetry)
+	}
+	defer func() { _ = lock.Unlock(file) }()
+	return read()
 }
 
 // WithPairingWrite runs write while it holds the lock of the pairing of host
