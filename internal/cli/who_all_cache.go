@@ -33,6 +33,7 @@ type whoRecord struct {
 	Asked       time.Time `json:"asked,omitzero"`        // start of the exchange that gave Signed
 	Contact     time.Time `json:"contact,omitzero"`      // last valid answer
 	SilentSince time.Time `json:"silent_since,omitzero"` // first miss after Contact
+	Missed      time.Time `json:"missed,omitzero"`       // last miss after Contact
 
 	card xferv3.WhoCard
 }
@@ -58,6 +59,9 @@ func (r whoRecord) after(attempt whoAttempt, now time.Time) whoRecord {
 		if r.SilentSince.IsZero() || attempt.asked.Before(r.SilentSince) {
 			r.SilentSince = attempt.asked
 		}
+		if r.Missed.Before(attempt.asked) || r.Missed.After(now) {
+			r.Missed = attempt.asked
+		}
 		return r
 	}
 	card := attempt.answer.Card
@@ -70,6 +74,13 @@ func (r whoRecord) after(attempt whoAttempt, now time.Time) whoRecord {
 	}
 	if !r.SilentSince.After(attempt.ended) || r.SilentSince.After(now) {
 		r.SilentSince = time.Time{}
+	}
+	// A later miss can be stored before this answer. It starts a new silence.
+	if r.SilentSince.IsZero() && r.Missed.After(r.Contact) && !r.Missed.After(now) {
+		r.SilentSince = r.Missed
+	}
+	if r.SilentSince.IsZero() {
+		r.Missed = time.Time{}
 	}
 	return r
 }

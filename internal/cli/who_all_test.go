@@ -174,6 +174,23 @@ func TestWhoProjectScopeKeepsListWithOldSessionNames(t *testing.T) {
 	})
 }
 
+// Regression from a review of this change: an answer that was stored after a
+// later miss ended the old silence and lost the new one.
+func TestWhoRecordKeepsMissStoredBeforeAnEarlierAnswer(t *testing.T) {
+	at := func(second int64) time.Time { return time.Unix(second, 0).UTC() }
+	record := whoRecord{}
+	for _, attempt := range []whoAttempt{
+		{asked: at(10), ended: at(15)},
+		{asked: at(50), ended: at(55)},
+		{asked: at(40), ended: at(42), answer: &xferv3.WhoAnswer{Card: xferv3.WhoCard{Observed: at(41)}}},
+	} {
+		record = record.after(attempt, at(60))
+	}
+	if !record.Contact.Equal(at(42)) || !record.SilentSince.Equal(at(50)) {
+		t.Fatalf("contact %v, silent since %v", record.Contact, record.SilentSince)
+	}
+}
+
 func whoAllTestBase(t *testing.T, session string, handles ...string) string {
 	t.Helper()
 	base := filepath.Join(t.TempDir(), ".agent-mail")
