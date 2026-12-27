@@ -8,6 +8,14 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.302.0](https://github.com/avivsinai/agent-message-queue/compare/v0.301.0...v0.302.0) (2026-12-27)
+
+
+### Bug Fixes
+
+* **launch:** start an ended agent again with one named command ([#2997](https://github.com/avivsinai/agent-message-queue/issues/2997)) ([6c220ec](https://github.com/avivsinai/agent-message-queue/commit/6c220ec637bacd0cd83fc2094da64fb00bd76b24))
+* **team:** replace a queue root that ends with a slash after its team ended ([#3002](https://github.com/avivsinai/agent-message-queue/issues/3002)) ([3323ca5](https://github.com/avivsinai/agent-message-queue/commit/3323ca57e15b6efd54817ee2c84cde262d1c147a))
+
 ## [0.301.0](https://github.com/avivsinai/agent-message-queue/compare/v0.300.0...v0.301.0) (2026-12-27)
 
 
