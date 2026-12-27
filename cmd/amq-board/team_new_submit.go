@@ -101,10 +101,13 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	if cfg.ReadFailed {
 		return exitcode.ActionRequiredError("board configuration could not be read: %s", strings.Join(warnings, "; "))
 	}
+	// Missing setup steps do not stop the run: it lists every step that the
+	// checks before the preview find. Any other error stops after them.
+	var steps teamNewSetup
 	var repository board.TeamRepository
 	if options.actionID == "" {
 		repository, err = teamNewRepository(cwd, options.repo, cfg.Board.TeamRoots)
-		if err != nil {
+		if err != nil && !errors.As(err, &steps) {
 			return err
 		}
 	}
@@ -112,7 +115,7 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	if options.mission == "-" {
 		mission, err := io.ReadAll(io.LimitReader(input.reader, 1<<20))
 		if err != nil {
-			return err
+			return steps.with(err)
 		}
 		options.mission = string(mission)
 	}
@@ -123,17 +126,18 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	if options.actionID == "" {
 		defaultsPath, err = teamDefaultsPath()
 		if err != nil {
-			return err
+			return steps.with(err)
 		}
 		var haveDefaults bool
 		defaults, haveDefaults, err = readTeamDefaults(defaultsPath)
 		if err != nil {
-			return err
+			return steps.with(err)
 		}
 		if options.yes && !haveDefaults && options.lead == "" {
-			return exitcode.UsageError("--yes without saved defaults requires --lead or amq-board team defaults")
+			return steps.with(exitcode.UsageError("--yes without saved defaults requires --lead or amq-board team defaults"))
 		}
-		if !haveDefaults && options.lead == "" && !options.dryRun && !options.plan {
+		// The questions would end in a refusal when the repository is missing.
+		if !haveDefaults && options.lead == "" && !options.dryRun && !options.plan && len(steps) == 0 {
 			defaults, err = hooks.questions(input, stdout, cfg.Board.TeamRoots, repository)
 			if err != nil {
 				return err
@@ -141,22 +145,31 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 			haveDefaults, saveDefaults = true, true
 		}
 		request, err = teamNewRequest(options, defaults, haveDefaults, repository)
-		if err != nil {
+		var missing teamNewSetup
+		if errors.As(err, &missing) {
+			steps = append(steps, missing...)
+		} else if err != nil && len(steps) == 0 {
+			// Only the repository step comes before this one. Other request
+			// errors can come from its stand-in; they show once it is fixed.
 			return err
 		}
 	}
 	amqExecutable, err := teamNewSiblingExecutable("amq")
 	if err != nil {
-		return err
+		return steps.with(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	if err := validateTeamNewSiblingVersion(ctx, amqExecutable); err != nil {
-		return err
+		return steps.with(err)
 	}
+	// The queue root and the board are the last setup steps.
 	store, env, state, err := resolve(ctx, cwd, amqExecutable)
 	if err != nil {
-		return err
+		return steps.with(err)
+	}
+	if len(steps) != 0 {
+		return steps
 	}
 	var preview teamNewPreview
 	if options.actionID == "" {

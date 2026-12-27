@@ -128,6 +128,36 @@ func teamNewRootsAddHint(path string) string {
 	return fmt.Sprintf("amq-board team roots add %s --name my-repo --harness claude --launcher tmux --model opus=claude-opus-5-5 --default-coder opus (replace %s)", path, replace)
 }
 
+// teamNewSetup holds the missing setup steps that one team new run found, in
+// the order of its checks, so the owner can fix them all before the next run.
+type teamNewSetup []error
+
+func (s teamNewSetup) Error() string {
+	if len(s) == 1 {
+		return s[0].Error()
+	}
+	lines := make([]string, len(s))
+	for i, step := range s {
+		lines[i] = fmt.Sprintf("  %d. %v", i+1, step)
+	}
+	return fmt.Sprintf("team new needs %d setup steps; fix each one, then run it again:\n%s", len(s), strings.Join(lines, "\n"))
+}
+
+// Unwrap gives the first step, so the exit code is that of the check where a
+// run that stops at the first missing step stops.
+func (s teamNewSetup) Unwrap() error { return s[0] }
+
+// with adds err after the steps found so far; with no steps it is err alone.
+func (s teamNewSetup) with(err error) error {
+	if len(s) == 0 {
+		return err
+	}
+	return append(s, err)
+}
+
+// teamNewRepository returns the configured repository of the folder. When the
+// Git worktree is not configured, it returns a setup step and a stand-in
+// repository with the worktree path and name, so later checks still run.
 func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (board.TeamRepository, error) {
 	merged := board.MergeNewTeamRepositories(roots)
 	if selected != "" {
@@ -165,25 +195,31 @@ func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (boar
 		}
 		return board.TeamRepository{}, exitcode.UsageError("multiple repositories match this folder (%s); select one with --repo <name>", strings.Join(names, ", "))
 	}
-	return board.TeamRepository{}, exitcode.UsageError("Git worktree %s is not configured for team new; add it with %s", top, teamNewRootsAddHint(top))
+	return board.TeamRepository{Name: filepath.Base(top), ProjectRoot: top},
+		teamNewSetup{exitcode.UsageError("Git worktree %s is not configured for team new; add it with %s", top, teamNewRootsAddHint(top))}
 }
 
 func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults bool, repository board.TeamRepository) (board.TeamCreateRequest, error) {
 	if options.coders < -1 {
 		return board.TeamCreateRequest{}, exitcode.UsageError("--coders cannot be negative")
 	}
-	if !haveDefaults && options.lead == "" {
-		return board.TeamCreateRequest{}, exitcode.UsageError("no team defaults are saved; pass --lead or run amq team defaults first")
-	}
+	// A missing lead or coder model is a setup step: the checks go on, and
+	// the request returns every such step together.
+	var missing teamNewSetup
+	seats := []board.TeamCreateSeat{{Type: "lead"}}
 	lead := options.lead
-	if lead == "" {
+	if lead == "" && haveDefaults {
 		lead = defaults.Seats[0].Harness + ":" + defaults.Seats[0].Model
 	}
-	leadHarness, leadModel, err := parseTeamHarnessModel(lead, launch.ClaudeProvider)
-	if err != nil {
-		return board.TeamCreateRequest{}, exitcode.UsageError("invalid --lead: %v", err)
+	if lead == "" {
+		missing = append(missing, exitcode.UsageError("no team defaults are saved; pass --lead or run amq team defaults first"))
+	} else {
+		leadHarness, leadModel, err := parseTeamHarnessModel(lead, launch.ClaudeProvider)
+		if err != nil {
+			return board.TeamCreateRequest{}, exitcode.UsageError("invalid --lead: %v", err)
+		}
+		seats[0].Harness, seats[0].Model = leadHarness, leadModel
 	}
-	seats := []board.TeamCreateSeat{{Type: "lead", Harness: leadHarness, Model: leadModel}}
 	var coderSeats, consultantSeats []board.TeamCreateSeat
 	if haveDefaults {
 		for _, seat := range defaults.Seats[1:] {
@@ -237,8 +273,12 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 			coderSeats[i].Model = options.coderModel
 		}
 		if coderSeats[i].Harness == "" || coderSeats[i].Model == "" {
-			return board.TeamCreateRequest{}, exitcode.UsageError("coder harness and full model are required; pass --harness and --coder-model or save defaults")
+			missing = append(missing, exitcode.UsageError("coder harness and full model are required; pass --harness and --coder-model or save defaults"))
+			break
 		}
+	}
+	if len(missing) != 0 {
+		return board.TeamCreateRequest{}, missing
 	}
 	seats = append(seats, consultantSeats...)
 	seats = append(seats, coderSeats...)
@@ -263,6 +303,7 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 	}
 	name := options.name
 	if name == "" {
+		var err error
 		name, err = board.NormalizeTeamName(repository.Name)
 		if err != nil {
 			return board.TeamCreateRequest{}, exitcode.UsageError("%v; pass --name", err)

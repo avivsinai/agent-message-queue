@@ -821,3 +821,54 @@ func TestTeamNewActionIDRefusesAnOlderBoardSetup(t *testing.T) {
 		t.Fatalf("schema-1 resume error = %v, prepare calls = %d", err, prepareCalls)
 	}
 }
+
+// One run lists every missing setup step that team new can find, each with its
+// fix, instead of stopping at the first one. The exit code stays that of the
+// first step, and --plan prints nothing.
+func TestTeamNewListsEveryMissingSetupStep(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		unconfigured bool
+		want         []string
+	}{
+		{"worktree not configured, coder model and board missing", true, []string{"team new needs 3 setup steps",
+			"is not configured for team new; add it with amq-board team roots add", "pass --harness and --coder-model", "amq-board sync --init"}},
+		{"coder model and board missing", false, []string{"team new needs 2 setup steps",
+			"pass --harness and --coder-model", "amq-board sync --init"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newTeamNewCommandFixture(t, "claude", "codex")
+			t.Chdir(fixture.project)
+			path, err := teamDefaultsPath()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if test.unconfigured {
+				if err := os.Remove(filepath.Join(os.Getenv("HOME"), ".amq", "board.json")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.RemoveAll(fixture.store.Dir); err != nil {
+				t.Fatal(err)
+			}
+			resolve := func(ctx context.Context, _, _ string) (board.Store, board.Env, board.Snapshot, error) {
+				state, err := fixture.store.ReadContext(ctx)
+				return fixture.store, fixture.env, state, err
+			}
+			var stdout bytes.Buffer
+			err = runTeamNewWithHooks(teamNewOptions{plan: true, lead: "claude:claude-opus-5-5", coders: 1, mission: teamNewDefaultMission},
+				strings.NewReader(""), &stdout, resolve, quietTeamNewHooks(t))
+			if exitcode.GetExitCode(err) != exitcode.ExitUsage || stdout.Len() != 0 {
+				t.Fatalf("team new = %v (exit %d), stdout %q", err, exitcode.GetExitCode(err), stdout.String())
+			}
+			for _, want := range test.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("team new error lacks %q:\n%v", want, err)
+				}
+			}
+		})
+	}
+}

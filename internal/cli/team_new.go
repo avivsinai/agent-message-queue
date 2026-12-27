@@ -32,6 +32,9 @@ Team name. An explicit --name is never rewritten.
 greater than 0 when there are no saved coder defaults, saved defaults are
 lead-only, or --coders 0 would remove every coder.
 --dry-run and --plan stop after the preview and write nothing.
+One run lists every missing setup step that it finds before the preview, each
+with its fix: a worktree that is not configured, no lead or coder model, no
+queue root, or no board.
 --yes requires the exact preview Trust token, covering the plan and trust
 facts. Repeat --consultant to replace saved consultant rows in flag order;
 --consultant none clears them. --mission - requires --yes --trust.
