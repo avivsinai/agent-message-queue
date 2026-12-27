@@ -336,3 +336,75 @@ func TestTeamFleetSchemaTwoUsesTrustedLauncherAndConfiguredFallback(t *testing.T
 		t.Fatalf("schema-2 launcher preference = %v", resolved.LauncherPreference)
 	}
 }
+
+type teamPlacementCase struct {
+	launcher string
+	plan     teamCreatePlan
+	request  launchapi.PrepareRequestV1
+}
+
+// teamPlacementCases builds, with the production builders, one schema-2 plan
+// and its launch request for each managed launcher.
+func teamPlacementCases(t *testing.T) []teamPlacementCase {
+	t.Helper()
+	fixture := newTeamCreateTestEnvWithProbe(t, "", false)
+	launchers := []string{internallaunch.LauncherTMux, internallaunch.LauncherGhostty, internallaunch.LauncherCMux, internallaunch.LauncherRex}
+	repository := board.TeamRepository{Name: "demo", ProjectRoot: fixture.project, Base: "HEAD", Harness: "claude",
+		Models: map[string]string{"opus": "claude-opus-5-5"}, LauncherPreference: append(launchers, internallaunch.LauncherCommands)}
+	cases := make([]teamPlacementCase, 0, len(launchers))
+	for _, launcher := range launchers {
+		request := board.TeamCreateRequest{SchemaVersion: 2, Name: "alpha", Repository: "demo", Mission: "Read.", Launcher: launcher,
+			Seats: []board.TeamCreateSeat{{Type: "lead", Harness: "claude", Model: "claude-opus-5-5"}, {Type: "coder", Harness: "claude", Model: "claude-opus-5-5"}}}
+		plan, err := makeTeamCreatePlan(request, repository, fixture.store, fixture.env.Now())
+		if err != nil {
+			t.Fatalf("%s plan: %v", launcher, err)
+		}
+		prepare, err := teamPrepareRequest(plan, fixture.store, fixture.env)
+		if err != nil {
+			t.Fatalf("%s request: %v", launcher, err)
+		}
+		cases = append(cases, teamPlacementCase{launcher: launcher, plan: plan, request: prepare})
+	}
+	return cases
+}
+
+func TestTeamPrepareRequestPlacesOnEveryManagedLauncher(t *testing.T) {
+	// Regression: team creation asked every launcher for a tmux session, so
+	// `amq team new --launcher ghostty` (and cmux and rex) stopped at the
+	// preview with placement_unsupported.
+	want := map[string]internallaunch.Placement{
+		internallaunch.LauncherTMux:    {Target: internallaunch.PlacementTargetSession, Layout: internallaunch.PlacementLayoutMain},
+		internallaunch.LauncherGhostty: {Target: internallaunch.PlacementTargetNewWindow, Layout: internallaunch.PlacementLayoutMain},
+		internallaunch.LauncherCMux:    {Target: internallaunch.PlacementTargetCurrentWindow, Layout: internallaunch.PlacementLayoutColumns},
+		internallaunch.LauncherRex:     {Target: internallaunch.PlacementTargetNewWindow, Layout: internallaunch.PlacementLayoutMain},
+	}
+	for _, c := range teamPlacementCases(t) {
+		launcher, placement := c.launcher, c.request.Placement
+		if placement == nil {
+			t.Fatalf("%s request has no placement", launcher)
+		}
+		// Prepare resolves the request through launchapi.toInternalPlacement,
+		// which is unexported, so the public fields are copied here by hand.
+		resolved, err := internallaunch.ResolvePlacement(launcher, &internallaunch.Placement{Target: string(placement.Target),
+			Layout: string(placement.Layout), StaggerMS: placement.StaggerMS, LauncherPane: placement.LauncherPane})
+		if err != nil || !resolved.Supported || resolved.Effective.Target != want[launcher].Target || resolved.Effective.Layout != want[launcher].Layout {
+			t.Errorf("%s: requested %+v resolves to %+v (reason %q, err %v), want supported %+v", launcher, *placement, resolved.Effective, resolved.ReasonCode, err, want[launcher])
+		}
+	}
+}
+
+func TestTeamPrepareRequestPlacesLikeTheTeamDeclaration(t *testing.T) {
+	// Regression: the create request pinned target "session" while the team
+	// declaration leaves the target to the launcher, so team creation and a
+	// later amq launch of the same team asked for different placements.
+	for _, c := range teamPlacementCases(t) {
+		fleet, _, err := teamFleetSchema2(c.plan.Request, c.plan.Repository)
+		if err != nil {
+			t.Fatalf("%s fleet: %v", c.launcher, err)
+		}
+		placement := c.request.Placement
+		if placement == nil || string(placement.Target) != fleet.Layout.Target || placement.Layout != launchapi.PlacementMain || fleet.Layout.Type != internallaunch.LayoutMain {
+			t.Errorf("%s: request placement %+v, declaration layout %+v; want the declaration target with layout main", c.launcher, placement, fleet.Layout)
+		}
+	}
+}

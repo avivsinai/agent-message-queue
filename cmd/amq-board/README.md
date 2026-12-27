@@ -448,6 +448,16 @@ on both the base and the new session root before any lookup, reservation, or
 write. A marked agent session or conflicting root pin is refused before
 mutation.
 
+The team request leaves the placement target to the launcher, as the team
+declaration does, so every managed launcher can start a team with the `main`
+layout. tmux starts a detached session. Ghostty and Rex open one new window
+with the lead on top and the coders below; Rex works only inside a Rex pane,
+and there a team with a consultant opens with columns. Cmux opens a new
+workspace with columns. A Ghostty team ends when Ghostty quits; a tmux team
+keeps running. The board server drives Ghostty through `osascript`. If macOS
+refuses that, Start refuses before any change; start Ghostty teams with
+`amq team new` instead.
+
 A schema-2 team
 starts only with exact preview trust from `amq team new`. Any other schema-2
 request refuses before reservation, and a
@@ -462,7 +472,12 @@ Prepare/Apply API. The declaration and prepared request both enable
 `recover_exited_seats`, so new board seats record holder and conversation
 evidence for later in-place recovery on tmux, Ghostty and Rex. Cmux seats use
 `amq launch seat replace`. A saved team action keeps its original recovery
-choice when it resumes. An existing declaration without the key keeps recovery
+choice when it resumes. A team launch interrupted on an older AMQ, which asked
+every launcher for a tmux session, stops on resume with
+`launch_journal_context_mismatch`. Inspect its journal with
+`amq cleanup --launch-journal --root <session root> --dry-run`, then run the
+same command without `--dry-run` to remove it. Cleanup asks first and leaves
+any half-started window or session as it is. An existing declaration without the key keeps recovery
 off; adding the key opts in with one trust confirmation per session. An
 existing declaration for another team is preserved and refused, except the
 declaration of an ended team of this project: its Team record is closed and its
