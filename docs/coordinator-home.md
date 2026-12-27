@@ -188,11 +188,13 @@ Preserve OWNER SAID. Do not forward questions, status checks or chat. When unsur
 RULE
 ```
 
-When the coordinator gets another handle or session, remove the old one first.
-Its identity record stays after the seat exits, so with both records two
-coordinators are published, and `amq team new` refuses. Stop the old seat, run
-`amq session remove <old session>` in the hub folder in an owner terminal, then
-start the new seat.
+When the coordinator gets another handle or session, start the new
+coordinator in a new session, also when only its handle changes. The old
+session holds the old identity record, which stays after the seat exits, and
+no command removes the record of one seat. While both records exist, two
+coordinators are published and `amq team new` refuses, so create no team in
+that time. When every seat of the old session has exited, archive it with
+`amq session remove <old session>` in the hub folder, in an owner terminal.
 Send the same message with the new `--to` and `--session` values to every
 lead. A lead keeps the route from its brief, and its relays on the old route
 do not reach the new coordinator.
