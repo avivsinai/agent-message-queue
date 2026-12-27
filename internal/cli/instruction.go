@@ -155,8 +155,8 @@ func runInstructionList(args []string) error {
 		"seat in its own queue, with their lifecycle and alias, so the seat can promote them. It takes no",
 		"--me, --root, --session, --ignore-session-pin, --state, --include-deviations or --strict. It prints",
 		"{\"records\": [...], \"unattributed\": N, \"permission_to_execute\": \"not_granted\"}. Each row adds",
-		"verification, the source check that promote applies. N counts owner records with an error and",
-		"no readable capture, with no ID or words. The owner terminal sees them with amq instruction list --json.")
+		"verification, the source check that promote applies. N counts owner records that name no seat,",
+		"with no ID or words. The owner terminal sees them with amq instruction list --json.")
 	handled, err := parseFlagsAllowPositionals(fs, args, usage)
 	if err != nil || handled {
 		return err
@@ -310,9 +310,10 @@ func runInstructionShow(args []string) error {
 }
 
 // listMyCaptures lists the captures whose source seat is this pinned seat, in
-// its own queue. A record with an error and no readable capture is counted,
-// never dropped silently and never shown: it may belong to another seat, and
-// an unknown future capture type must not block this seat's list.
+// its own queue, and leaves out the captures of other seats. A record that
+// names no seat, one with an error and no readable capture or a capture with
+// an empty source seat, is counted and never shown: it may belong to any seat,
+// and an unknown future capture type must not block this seat's list.
 func listMyCaptures(fs *flag.FlagSet, common *commonFlags) error {
 	for _, name := range []string{"me", "root", "session", "ignore-session-pin", "state", "include-deviations", "strict"} {
 		if flagWasVisited(fs, name) {
@@ -341,12 +342,12 @@ func listMyCaptures(fs *flag.FlagSet, common *commonFlags) error {
 	display := loadInstructionDisplay(seat.Root, common)
 	mine, unattributed := []row{}, 0
 	for _, projection := range projections {
-		if capture := projection.Record.Capture; capture != nil {
-			if capture.Source.Seat == seat.Me {
-				display.apply(&projection.Record)
-				mine = append(mine, row{projection, projection.Record.Verify()})
-			}
-		} else if projection.ErrorCode != "" {
+		capture := projection.Record.Capture
+		switch {
+		case capture != nil && capture.Source.Seat == seat.Me:
+			display.apply(&projection.Record)
+			mine = append(mine, row{projection, projection.Record.Verify()})
+		case capture == nil && projection.ErrorCode != "", capture != nil && capture.Source.Seat == "":
 			unattributed++
 		}
 	}

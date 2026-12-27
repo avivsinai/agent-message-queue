@@ -239,28 +239,35 @@ func TestInstructionListMineTakesIdentityOnlyFromThePin(t *testing.T) {
 	}
 }
 
-// A capture of a newer, unknown type cannot be read or tied to a seat. It is
-// counted, never dropped silently, and its ID and words stay hidden, while the
-// seat's own capture still lists.
-func TestInstructionListMineCountsAnUnreadableRecord(t *testing.T) {
-	q := newMineQueue(t)
-	path := filepath.Join(fsq.AgentOutboxSent(q.root, thread.HumanHandle), q.peerID+".md")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	broken := strings.Replace(string(data), `"type": "terminal_prompt"`, `"type": "terminal_prompt_v9"`, 1)
-	if broken == string(data) {
-		t.Fatalf("capture type not found in %s", data)
-	}
-	if err := os.WriteFile(path, []byte(broken), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	q.pinSeat(t, "lead")
-	list, stdout, err := listMine(t)
-	if err != nil || list.Unattributed != 1 || len(list.Records) != 1 || list.Records[0].Record.MessageID != q.leadID ||
-		strings.Contains(stdout, q.peerID) || strings.Contains(stdout, minePeerWords) {
-		t.Fatalf("list --mine with an unreadable record = %q, %v", stdout, err)
+// A record that names no seat cannot be tied to one. It is counted, its ID
+// and words stay hidden, and the seat's own capture still lists.
+func TestInstructionListMineCountsARecordWithNoSeat(t *testing.T) {
+	for _, edit := range []struct{ name, from, to string }{
+		{"capture of a newer unknown type", `"type": "terminal_prompt"`, `"type": "terminal_prompt_v9"`},
+		// Review finding: PR #3008 review: a readable capture with an empty
+		// source.seat was neither listed nor counted.
+		{"readable capture with an empty seat", `"seat": "peer"`, `"seat": ""`},
+	} {
+		t.Run(edit.name, func(t *testing.T) {
+			q := newMineQueue(t)
+			path := filepath.Join(fsq.AgentOutboxSent(q.root, thread.HumanHandle), q.peerID+".md")
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Count(string(data), edit.from) != 1 {
+				t.Fatalf("%s not found once in %s", edit.from, data)
+			}
+			if err := os.WriteFile(path, []byte(strings.Replace(string(data), edit.from, edit.to, 1)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			q.pinSeat(t, "lead")
+			list, stdout, err := listMine(t)
+			if err != nil || list.Unattributed != 1 || len(list.Records) != 1 || list.Records[0].Record.MessageID != q.leadID ||
+				strings.Contains(stdout, q.peerID) || strings.Contains(stdout, minePeerWords) {
+				t.Fatalf("list --mine with a record that names no seat = %q, %v", stdout, err)
+			}
+		})
 	}
 }
 
