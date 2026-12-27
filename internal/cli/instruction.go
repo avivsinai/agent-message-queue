@@ -154,8 +154,8 @@ func runInstructionList(args []string) error {
 		"amq instruction list --mine --json runs in a pinned agent seat. It lists only the captures of this",
 		"seat in its own queue, with their lifecycle and alias, so the seat can promote them. It takes no",
 		"--me, --root, --session, --ignore-session-pin or --state. It prints {\"records\": [...],",
-		"\"unattributed\": N}: N counts owner records that cannot be read or tied to a seat, with no ID or",
-		"words. The owner terminal sees them with amq instruction list --json.")
+		"\"unattributed\": N}: N counts owner records with an error and no readable capture, with no ID",
+		"or words. The owner terminal sees them with amq instruction list --json.")
 	handled, err := parseFlagsAllowPositionals(fs, args, usage)
 	if err != nil || handled {
 		return err
@@ -309,9 +309,9 @@ func runInstructionShow(args []string) error {
 }
 
 // listMyCaptures lists the captures whose source seat is this pinned seat, in
-// its own queue. A record that cannot be read or attributed to a seat is
-// counted, never dropped silently and never shown: it may belong to another
-// seat, and an unknown future capture type must not block this seat's list.
+// its own queue. A record with an error and no readable capture is counted,
+// never dropped silently and never shown: it may belong to another seat, and
+// an unknown future capture type must not block this seat's list.
 func listMyCaptures(fs *flag.FlagSet, common *commonFlags) error {
 	for _, name := range []string{"me", "root", "session", "ignore-session-pin", "state"} {
 		if flagWasVisited(fs, name) {

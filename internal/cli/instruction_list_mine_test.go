@@ -222,3 +222,17 @@ func TestInstructionListMineCountsAnUnreadableRecord(t *testing.T) {
 		t.Fatalf("list --mine with an unreadable record = %q, %v", stdout, err)
 	}
 }
+
+// When the owner history cannot be scanned, no record can be tied to a seat,
+// so the whole list refuses and prints nothing.
+func TestInstructionListMineRefusesAnUnreadableHistory(t *testing.T) {
+	q := newMineQueue(t)
+	path := filepath.Join(fsq.AgentOutboxSent(q.root, thread.HumanHandle), "2026-01-02T03-04-09.000Z_pid123_abcd1239.md")
+	if err := os.WriteFile(path, []byte("no header\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	q.pinSeat(t, "lead")
+	if _, stdout, err := listMine(t); err == nil || GetExitCode(err) != ExitActionRequired || stdout != "" {
+		t.Fatalf("list --mine with an unreadable history = %q, %v", stdout, err)
+	}
+}

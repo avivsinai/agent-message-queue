@@ -1743,8 +1743,8 @@ The open filter reuses only settled device, inode and ctime identities; recent o
 amq instruction list --mine --json runs in a pinned agent seat. It lists only the captures of this
 seat in its own queue, with their lifecycle and alias, so the seat can promote them. It takes no
 --me, --root, --session, --ignore-session-pin or --state. It prints {"records": [...],
-"unattributed": N}: N counts owner records that cannot be read or tied to a seat, with no ID or
-words. The owner terminal sees them with amq instruction list --json.
+"unattributed": N}: N counts owner records with an error and no readable capture, with no ID
+or words. The owner terminal sees them with amq instruction list --json.
 
 Options:
   -ignore-session-pin

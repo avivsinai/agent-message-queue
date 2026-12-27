@@ -634,12 +634,14 @@ with its lifecycle and display alias, in the same row shape as
 `amq instruction list --json`. Use the listed `message_id` to promote the
 capture. Captures of other seats are not listed.
 
-`unattributed` counts the owner records in the queue that cannot be read or
-tied to a seat, for example a capture type that a newer release writes. They
-may belong to any seat, so the command gives only their number, never their
-ID or words, and still lists this seat's readable captures. The owner terminal
-sees them with `amq instruction list --json`. When the owner history of the
-queue cannot be read at all, the command lists nothing and exits with code 6.
+`unattributed` counts the owner records in the queue with an error and no
+readable capture, for example a capture type that a newer release writes, an
+import with an invalid proof, or an owner message whose lifecycle cannot be
+read. They may belong to any seat, so the command gives only their number,
+never their ID or words, and still lists this seat's readable captures. The
+owner terminal sees them with `amq instruction list --json`. When the owner
+history of the queue cannot be read at all, the command lists nothing and
+exits with code 6.
 Reading leaves mail and receipts in place.
 
 ## Promote and resolve
