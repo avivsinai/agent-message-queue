@@ -62,7 +62,7 @@ func runSync(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := requirePeerFile(*root, host); err != nil {
+	if err := requirePairing(*root, host); err != nil {
 		return err
 	}
 	lock, err := acquireExchangeLock(*root, *peerName)
@@ -121,7 +121,7 @@ func runListen(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := requirePeerFile(*root, host); err != nil {
+	if err := requirePairing(*root, host); err != nil {
 		return err
 	}
 	lock, err := acquireExchangeLock(*root, *peerName)
@@ -169,14 +169,11 @@ func syncStdio(root, peerName string, initiator bool, in io.Reader, out io.Write
 	return xferv3.Round(sess, state, initiator)
 }
 
-// requirePeerFile refuses early when the peer file is missing. loadHostState
-// loads the complete pairing for the exchange.
-func requirePeerFile(root string, host xferv3.Host) error {
-	_, err := xferv3.LoadPeer(root, host)
-	if errors.Is(err, xferv3.ErrNoPeer) {
-		// The loader also names a half pairing and its repair.
-		_, err = xferv3.LoadPairing(root, host)
-	}
+// requirePairing refuses a missing or half pairing before a transport starts:
+// a dial that fails later reports how its child ended and not this error.
+// loadHostState loads the pairing again for the exchange.
+func requirePairing(root string, host xferv3.Host) error {
+	_, err := xferv3.LoadPairing(root, host)
 	return err
 }
 

@@ -349,7 +349,7 @@ func runScheduledDialExchange(ctx context.Context, root, peerName string, cfg br
 	if err != nil {
 		return err
 	}
-	if _, err := xferv3.LoadPeer(root, host); err != nil {
+	if err := requirePairing(root, host); err != nil {
 		return err
 	}
 	lock, err := acquireExchangeLock(root, peerName)

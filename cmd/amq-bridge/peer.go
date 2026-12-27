@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
@@ -312,8 +311,9 @@ func runPeerRemove(args []string) error {
 		return gateErr
 	}
 	defer admission.Release()
-	// A root without a bridge folder has nothing to remove and gets no lock.
-	if _, err := os.Stat(filepath.Join(*root, "bridge")); !errors.Is(err, os.ErrNotExist) {
+	// A host with no pairing has nothing to remove and gets no lock file. An
+	// unreadable half is still removed.
+	if state, err := loadPinState(*root, host); err != nil || state != nil {
 		if err := xferv3.WithPairingWrite(*root, host, func() error { return removePairing(*root, host) }); err != nil {
 			return err
 		}

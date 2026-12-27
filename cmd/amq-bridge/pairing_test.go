@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
@@ -119,6 +120,11 @@ func TestOnePairingServesTheMailExchangeAndAmqZap(t *testing.T) {
 }
 
 func TestHalfPairingIsRefusedWithARepairThatWorks(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	transport := filepath.Join(t.TempDir(), "transport")
+	if err := os.WriteFile(transport, []byte("#!/bin/sh\nexec sleep 30\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct{ missing, file string }{
 		{"trusted signing key", "trusted/box"},
 		{"peer file", "peers/box.json"},
@@ -128,11 +134,26 @@ func TestHalfPairingIsRefusedWithARepairThatWorks(t *testing.T) {
 			if err := os.Remove(filepath.Join(mac, "bridge", filepath.FromSlash(tc.file))); err != nil {
 				t.Fatal(err)
 			}
+			dial, err := bridge.NewDialConfig(mac, "box", "/srv/amq", "/opt/amq/amq-bridge", []string{transport}, 5*time.Second, time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := bridge.SaveDialConfig(dial); err != nil {
+				t.Fatal(err)
+			}
 			want := "the pairing with box has no " + tc.missing + "; run amq-bridge peer add --replace "
-			syncErr := runSync([]string{"--root", mac, "--peer", "box", "--stdio"})
-			var half *xferv3.HalfPairingError
-			if !errors.As(syncErr, &half) || !strings.Contains(syncErr.Error(), want) {
-				t.Errorf("sync = %v, want %q", syncErr, want)
+			for name, exchange := range map[string]func() error{
+				"sync --stdio": func() error { return runSync([]string{"--root", mac, "--peer", "box", "--stdio"}) },
+				// Review finding: both dials started the transport and then
+				// reported only "signal: killed".
+				"sync --dial": func() error { return runSync([]string{"--root", mac, "--peer", "box", "--dial"}) },
+				"up":          func() error { return runScheduledDialExchange(context.Background(), mac, "box", dial) },
+			} {
+				err := exchange()
+				var half *xferv3.HalfPairingError
+				if !errors.As(err, &half) || !strings.Contains(err.Error(), want) {
+					t.Errorf("%s = %v, want %q", name, err, want)
+				}
 			}
 			if err := acceptZap(t, mac, "box", box); err == nil || !strings.HasPrefix(err.Error(), "PEER_NOT_PINNED: "+want) {
 				t.Errorf("amq-zap = %v, want PEER_NOT_PINNED and %q", err, want)
