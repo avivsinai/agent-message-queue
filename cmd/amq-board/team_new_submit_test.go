@@ -822,19 +822,32 @@ func TestTeamNewActionIDRefusesAnOlderBoardSetup(t *testing.T) {
 	}
 }
 
-// One run lists every missing setup step that team new can find, each with its
-// fix, instead of stopping at the first one. The exit code stays that of the
-// first step, and --plan prints nothing.
+// One run lists every missing setup step that team new can find, in the order
+// of its checks and each with its fix, instead of stopping at the first one.
+// It never asks the defaults questions when it must refuse, and --plan prints
+// nothing.
 func TestTeamNewListsEveryMissingSetupStep(t *testing.T) {
 	for _, test := range []struct {
-		name         string
-		unconfigured bool
-		want         []string
+		name                 string
+		noConfig, noDefaults bool
+		options              teamNewOptions
+		noBoard              bool
+		exit                 int
+		want                 []string // in this order
 	}{
-		{"worktree not configured, coder model and board missing", true, []string{"team new needs 3 setup steps",
-			"is not configured for team new; add it with amq-board team roots add", "pass --harness and --coder-model", "amq-board sync --init"}},
-		{"coder model and board missing", false, []string{"team new needs 2 setup steps",
-			"pass --harness and --coder-model", "amq-board sync --init"}},
+		{"worktree not configured, coder model and board missing", true, true,
+			teamNewOptions{plan: true, lead: "claude:claude-opus-5-5", coders: 1}, true, exitcode.ExitUsage,
+			[]string{"team new needs 3 setup steps", "1. Git worktree", "is not configured for team new; add it with amq-board team roots add",
+				"2. coder harness and full model are required; pass --harness and --coder-model", "3. board directory missing", "amq-board sync --init"}},
+		{"coder model and board missing", false, true,
+			teamNewOptions{plan: true, lead: "claude:claude-opus-5-5", coders: 1}, true, exitcode.ExitUsage,
+			[]string{"team new needs 2 setup steps", "1. coder harness and full model are required", "2. board directory missing"}},
+		// The questions would be asked, then the run would refuse for the
+		// missing board and drop the answers.
+		{"interactive, no defaults and board missing", false, true,
+			teamNewOptions{coders: -1}, true, exitcode.ExitUsage,
+			[]string{"team new needs 2 setup steps", "1. no team defaults are saved; pass --lead or run amq team defaults first",
+				"2. board directory missing"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newTeamNewCommandFixture(t, "claude", "codex")
@@ -843,31 +856,32 @@ func TestTeamNewListsEveryMissingSetupStep(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Remove(path); err != nil {
-				t.Fatal(err)
-			}
-			if test.unconfigured {
-				if err := os.Remove(filepath.Join(os.Getenv("HOME"), ".amq", "board.json")); err != nil {
-					t.Fatal(err)
+			for path, remove := range map[string]bool{path: test.noDefaults,
+				filepath.Join(os.Getenv("HOME"), ".amq", "board.json"): test.noConfig, fixture.store.Dir: test.noBoard} {
+				if remove {
+					if err := os.RemoveAll(path); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
-			if err := os.RemoveAll(fixture.store.Dir); err != nil {
-				t.Fatal(err)
-			}
+			// A stub resolver with the real store read.
 			resolve := func(ctx context.Context, _, _ string) (board.Store, board.Env, board.Snapshot, error) {
 				state, err := fixture.store.ReadContext(ctx)
 				return fixture.store, fixture.env, state, err
 			}
 			var stdout bytes.Buffer
-			err = runTeamNewWithHooks(teamNewOptions{plan: true, lead: "claude:claude-opus-5-5", coders: 1, mission: teamNewDefaultMission},
-				strings.NewReader(""), &stdout, resolve, quietTeamNewHooks(t))
-			if exitcode.GetExitCode(err) != exitcode.ExitUsage || stdout.Len() != 0 {
+			test.options.mission = teamNewDefaultMission
+			err = runTeamNewWithHooks(test.options, strings.NewReader(""), &stdout, resolve, quietTeamNewHooks(t))
+			if err == nil || exitcode.GetExitCode(err) != test.exit || stdout.Len() != 0 {
 				t.Fatalf("team new = %v (exit %d), stdout %q", err, exitcode.GetExitCode(err), stdout.String())
 			}
+			rest := err.Error()
 			for _, want := range test.want {
-				if !strings.Contains(err.Error(), want) {
-					t.Fatalf("team new error lacks %q:\n%v", want, err)
+				_, after, found := strings.Cut(rest, want)
+				if !found {
+					t.Fatalf("team new error lacks %q after the earlier parts:\n%v", want, err)
 				}
+				rest = after
 			}
 		})
 	}

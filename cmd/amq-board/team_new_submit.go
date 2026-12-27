@@ -58,6 +58,21 @@ func defaultTeamNewHooks() teamNewHooks {
 		protect: protectTeamNewSignals, now: time.Now, saveDefaults: writeTeamDefaults}
 }
 
+// teamNewResolve checks the amq sibling, then finds the queue root and reads
+// the board through it.
+func teamNewResolve(cwd string, resolve func(context.Context, string, string) (board.Store, board.Env, board.Snapshot, error)) (board.Store, board.Env, board.Snapshot, error) {
+	amqExecutable, err := teamNewSiblingExecutable("amq")
+	if err != nil {
+		return board.Store{}, board.Env{}, board.Snapshot{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := validateTeamNewSiblingVersion(ctx, amqExecutable); err != nil {
+		return board.Store{}, board.Env{}, board.Snapshot{}, err
+	}
+	return resolve(ctx, cwd, amqExecutable)
+}
+
 func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writer,
 	resolve func(context.Context, string, string) (board.Store, board.Env, board.Snapshot, error), hooks teamNewHooks) error {
 	if options.dryRun && options.yes || options.plan && options.yes {
@@ -119,6 +134,9 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		}
 		options.mission = string(mission)
 	}
+	// The queue root and the board need only cwd. They are checked before the
+	// defaults questions, so a refusal never throws away the answers.
+	store, env, state, resolveErr := teamNewResolve(cwd, resolve)
 	var request board.TeamCreateRequest
 	var defaults teamDefaults
 	var defaultsPath string
@@ -136,13 +154,16 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		if options.yes && !haveDefaults && options.lead == "" {
 			return steps.with(exitcode.UsageError("--yes without saved defaults requires --lead or amq-board team defaults"))
 		}
-		// The questions would end in a refusal when the repository is missing.
-		if !haveDefaults && options.lead == "" && !options.dryRun && !options.plan && len(steps) == 0 {
+		// The questions run only when no step was found: else the run would
+		// refuse after them.
+		if !haveDefaults && options.lead == "" && !options.dryRun && !options.plan && len(steps) == 0 && resolveErr == nil {
 			defaults, err = hooks.questions(input, stdout, cfg.Board.TeamRoots, repository)
 			if err != nil {
 				return err
 			}
 			haveDefaults, saveDefaults = true, true
+			// The answers can take a while: read the board again for the preview.
+			store, env, state, resolveErr = teamNewResolve(cwd, resolve)
 		}
 		request, err = teamNewRequest(options, defaults, haveDefaults, repository)
 		var missing teamNewSetup
@@ -154,23 +175,16 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 			return err
 		}
 	}
-	amqExecutable, err := teamNewSiblingExecutable("amq")
-	if err != nil {
-		return steps.with(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	if err := validateTeamNewSiblingVersion(ctx, amqExecutable); err != nil {
-		return steps.with(err)
-	}
-	// The queue root and the board are the last setup steps.
-	store, env, state, err := resolve(ctx, cwd, amqExecutable)
-	if err != nil {
-		return steps.with(err)
+	// The queue root and the board steps come after the request steps, in
+	// the order in which a run used to stop at them.
+	if resolveErr != nil {
+		return steps.with(resolveErr)
 	}
 	if len(steps) != 0 {
 		return steps
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
 	var preview teamNewPreview
 	if options.actionID == "" {
 		actionID, err := newBoardActionID(env.Now())
