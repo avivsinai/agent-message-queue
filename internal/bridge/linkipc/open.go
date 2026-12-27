@@ -154,7 +154,8 @@ func (s *Stream) accept(ctx context.Context, admit func(context.Context, Request
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	deadline := openDeadline(ctx, openLimit)
+	start := time.Now()
+	deadline := openDeadlineFrom(ctx, start, openLimit)
 	if err := s.conn.SetDeadline(deadline); err != nil {
 		return err
 	}
@@ -169,26 +170,34 @@ func (s *Stream) accept(ctx context.Context, admit func(context.Context, Request
 	case kind != kindOpen:
 		return s.refuse(RefusalMalformed, fmt.Errorf("%w: frame kind %d before open", ErrProtocol, kind))
 	}
+	// Charge the header and fixed fields to the advertised budget too.
+	// The peer can delay even the first byte of the binding.
 	payload := make([]byte, size)
-	if err := s.readFull(payload); err != nil {
+	if err := s.readFull(payload[:openFixed]); err != nil {
 		return err
 	}
-	req := Request{
-		Service: Service(payload[0]),
-		Binding: string(payload[openFixed:]),
-		Budget:  time.Duration(binary.BigEndian.Uint32(payload[1:openFixed])) * time.Millisecond,
+	budget := time.Duration(binary.BigEndian.Uint32(payload[1:openFixed])) * time.Millisecond
+	if budget == 0 {
+		return s.refuse(RefusalExpired, RefusalExpired)
 	}
-	if code := req.check(); code != 0 {
-		return s.refuse(code, code)
-	}
-	if budgetEnd := openDeadline(ctx, req.Budget); budgetEnd.Before(deadline) {
+	if budgetEnd := start.Add(budget); budgetEnd.Before(deadline) {
 		deadline = budgetEnd
 		if err := s.conn.SetDeadline(deadline); err != nil {
 			return err
 		}
 	}
+	if err := s.readFull(payload[openFixed:]); err != nil {
+		return err
+	}
+	req := Request{Service: Service(payload[0]), Binding: string(payload[openFixed:]), Budget: budget}
+	if code := req.check(); code != 0 {
+		return s.refuse(code, code)
+	}
 	admitCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	if err := admitCtx.Err(); err != nil {
+		return err
+	}
 	if err := admit(admitCtx, req); err != nil {
 		var code Refusal
 		if !errors.As(err, &code) || !code.known() {
@@ -233,7 +242,11 @@ func (r Request) check() Refusal {
 }
 
 func openDeadline(ctx context.Context, budget time.Duration) time.Time {
-	deadline := time.Now().Add(min(budget, openLimit))
+	return openDeadlineFrom(ctx, time.Now(), budget)
+}
+
+func openDeadlineFrom(ctx context.Context, start time.Time, budget time.Duration) time.Time {
+	deadline := start.Add(min(budget, openLimit))
 	if end, ok := ctx.Deadline(); ok && end.Before(deadline) {
 		return end
 	}
@@ -246,12 +259,7 @@ func (s *Stream) restoreDeadline(ctx context.Context) error {
 	return s.conn.SetDeadline(end)
 }
 
-// readFull reports a connection that ends early as io.ErrUnexpectedEOF, so a
-// lost peer never looks like a finished one.
 func (s *Stream) readFull(p []byte) error {
 	_, err := io.ReadFull(s.conn, p)
-	if errors.Is(err, io.EOF) {
-		return io.ErrUnexpectedEOF
-	}
-	return err
+	return connError(err)
 }
