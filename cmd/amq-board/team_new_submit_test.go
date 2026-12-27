@@ -834,16 +834,24 @@ func TestTeamNewActionIDRefusesAnOlderBoardSetup(t *testing.T) {
 
 // One run lists every missing setup step that team new can find, in the order
 // of its checks and each with its fix, instead of stopping at the first one.
-// It never asks the defaults questions when it must refuse, and --plan prints
+// An error that is not a setup step stops the run after the steps. It never
+// asks the defaults questions when it must refuse, and --plan prints
 // nothing.
 func TestTeamNewListsEveryMissingSetupStep(t *testing.T) {
+	fixture := newTeamNewCommandFixture(t, "claude", "codex")
+	t.Chdir(fixture.project)
+	defaultsPath, err := teamDefaultsPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	boardConfig := filepath.Join(os.Getenv("HOME"), ".amq", "board.json")
 	for _, test := range []struct {
 		name                 string
 		noConfig, noDefaults bool
 		options              teamNewOptions
 		board                string // "missing" or "unsafe"
 		exit                 int
-		want                 []string // in this order; a single entry is the whole text
+		want                 []string // in this order from the start; a single entry is the whole text
 	}{
 		{"worktree not configured, coder model and board missing", true, true,
 			teamNewOptions{plan: true, lead: "claude:claude-opus-5-5", coders: 1}, "missing", exitcode.ExitUsage,
@@ -856,12 +864,34 @@ func TestTeamNewListsEveryMissingSetupStep(t *testing.T) {
 		// missing board and drop the answers.
 		{"interactive, no defaults, coder model and board missing", false, true,
 			teamNewOptions{coders: 1}, "missing", exitcode.ExitUsage,
-			[]string{"team new needs 3 setup steps", "1. no team defaults are saved; pass --lead or run amq team defaults first",
+			[]string{"team new needs 3 setup steps", "1. no team defaults are saved; fix the other steps and team new asks for them, or pass --lead",
 				"2. coder harness and full model are required", "3. board directory missing"}},
 		{"interactive, worktree not configured and no defaults", true, true,
 			teamNewOptions{coders: -1}, "", exitcode.ExitUsage,
 			[]string{"team new needs 2 setup steps", "1. Git worktree", "is not configured for team new",
-				"2. no team defaults are saved; pass --lead or run amq team defaults first"}},
+				"2. no team defaults are saved; fix the other steps and team new asks for them, or pass --lead"}},
+		// PR 3020 review found that a later request error hid the steps: a
+		// coder flag without --coders, or an invalid --consultant, printed
+		// only itself. With no defaults the questions supply the coders, so
+		// that coder flag is not an error yet.
+		{"interactive, no defaults, a coder flag without --coders, board missing", false, true,
+			teamNewOptions{coders: -1, harness: "codex", coderModel: "gpt-5.5"}, "missing", exitcode.ExitUsage,
+			[]string{"team new needs 2 setup steps", "1. no team defaults are saved; fix the other steps", "2. board directory missing"}},
+		{"no defaults and board missing, then an invalid consultant stops the run", false, true,
+			teamNewOptions{coders: -1, consultants: teamNewChoiceList{"bad"}, explicit: map[string]bool{"consultant": true}}, "missing", exitcode.ExitUsage,
+			[]string{"team new needs 2 setup steps", "1. no team defaults are saved", "2. board directory missing",
+				"\nThen the run stopped: invalid --consultant: expected harness:full-model-id"}},
+		// PR 3020 review found that --yes with no defaults stopped the run
+		// and dropped the missing board it had found.
+		{"--yes, no defaults and board missing", false, true,
+			teamNewOptions{yes: true, trust: "sha256:" + strings.Repeat("0", 64), coders: -1}, "missing", exitcode.ExitUsage,
+			[]string{"team new needs 2 setup steps", "1. --yes without saved defaults requires --lead", "2. board directory missing"}},
+		// PR 3020 review found a false coder step: the stand-in for the
+		// worktree had no harness. It has the harness that the printed roots
+		// add command sets, so a coder model alone completes the coder.
+		{"worktree not configured, a lead and a coder model", true, true,
+			teamNewOptions{plan: true, lead: "claude:claude-opus-5-5", coders: 1, coderModel: "claude-opus-5-5"}, "", exitcode.ExitUsage,
+			[]string{"Git worktree", "is not configured for team new; add it with amq-board team roots add"}},
 		// An error that is not a setup step is not numbered as one, and its
 		// exit code is kept.
 		{"worktree not configured, then an unsafe board stops the run", true, false,
@@ -873,18 +903,17 @@ func TestTeamNewListsEveryMissingSetupStep(t *testing.T) {
 			[]string{board.ErrBoardDirectoryMissing.Error()}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			fixture := newTeamNewCommandFixture(t, "claude", "codex")
-			t.Chdir(fixture.project)
-			path, err := teamDefaultsPath()
-			if err != nil {
-				t.Fatal(err)
-			}
-			for path, remove := range map[string]bool{path: test.noDefaults,
-				filepath.Join(os.Getenv("HOME"), ".amq", "board.json"): test.noConfig, fixture.store.Dir: test.board != ""} {
+			// Each case moves the parts it lacks aside and puts them back.
+			for path, remove := range map[string]bool{defaultsPath: test.noDefaults, boardConfig: test.noConfig, fixture.store.Dir: test.board != ""} {
 				if remove {
-					if err := os.RemoveAll(path); err != nil {
+					if err := os.Rename(path, path+".off"); err != nil {
 						t.Fatal(err)
 					}
+					t.Cleanup(func() {
+						if err := errors.Join(os.RemoveAll(path), os.Rename(path+".off", path)); err != nil {
+							t.Error(err)
+						}
+					})
 				}
 			}
 			if test.board == "unsafe" {
@@ -899,12 +928,18 @@ func TestTeamNewListsEveryMissingSetupStep(t *testing.T) {
 			}
 			var stdout bytes.Buffer
 			test.options.mission = teamNewDefaultMission
-			err = runTeamNewWithHooks(test.options, strings.NewReader(""), &stdout, resolve, quietTeamNewHooks(t))
+			err := runTeamNewWithHooks(test.options, strings.NewReader(""), &stdout, resolve, quietTeamNewHooks(t))
 			if err == nil || exitcode.GetExitCode(err) != test.exit || stdout.Len() != 0 {
 				t.Fatalf("team new = %v (exit %d), stdout %q", err, exitcode.GetExitCode(err), stdout.String())
 			}
 			if len(test.want) == 1 && err.Error() != test.want[0] {
 				t.Fatalf("team new error = %q, want %q", err, test.want[0])
+			}
+			if !strings.HasPrefix(err.Error(), test.want[0]) {
+				t.Fatalf("team new error does not start with %q:\n%v", test.want[0], err)
+			}
+			if stopped := "Then the run stopped"; strings.Contains(err.Error(), stopped) != strings.Contains(strings.Join(test.want, ""), stopped) {
+				t.Fatalf("team new error and the wanted parts differ on %q:\n%v", stopped, err)
 			}
 			rest := err.Error()
 			for _, want := range test.want {

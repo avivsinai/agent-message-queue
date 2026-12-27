@@ -119,6 +119,7 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 	// Missing setup steps do not stop the run: it lists every step that the
 	// checks before the preview find. Any other error stops after them.
 	var setup teamNewSetup
+	var stop error
 	var repository board.TeamRepository
 	if options.actionID == "" {
 		repository, err = teamNewRepository(cwd, options.repo, cfg.Board.TeamRoots)
@@ -151,12 +152,9 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		if err != nil {
 			return setup.with(err)
 		}
-		if options.yes && !haveDefaults && options.lead == "" {
-			return setup.with(exitcode.UsageError("--yes without saved defaults requires --lead or amq-board team defaults"))
-		}
 		// The questions run only when no step was found: else the run would
 		// refuse after them.
-		if !haveDefaults && options.lead == "" && !options.dryRun && !options.plan && len(setup.steps) == 0 && resolveErr == nil {
+		if !haveDefaults && options.lead == "" && !options.yes && !options.dryRun && !options.plan && len(setup.steps) == 0 && resolveErr == nil {
 			defaults, err = hooks.questions(input, stdout, cfg.Board.TeamRoots, repository)
 			if err != nil {
 				return err
@@ -168,7 +166,7 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		request, err = teamNewRequest(options, defaults, haveDefaults, repository)
 		var missing teamNewSetup
 		if errors.As(err, &missing) {
-			setup.steps = append(setup.steps, missing.steps...)
+			setup.steps, stop = append(setup.steps, missing.steps...), missing.stop
 		} else if err != nil && len(setup.steps) == 0 {
 			// Only the repository step comes before this one. Other request
 			// errors can come from its stand-in; they show once it is fixed.
@@ -176,11 +174,15 @@ func runTeamNewWithHooks(options teamNewOptions, stdin io.Reader, stdout io.Writ
 		}
 	}
 	// A missing board is a setup step after the request steps, in the order
-	// in which a run used to stop. Other root or board errors stop the run.
+	// in which a run used to stop. A request error or another root or board
+	// error stops the run after the steps.
 	if errors.Is(resolveErr, board.ErrBoardDirectoryMissing) {
 		setup.steps = append(setup.steps, resolveErr)
-	} else if resolveErr != nil {
-		return setup.with(resolveErr)
+	} else if stop == nil {
+		stop = resolveErr
+	}
+	if stop != nil {
+		return setup.with(stop)
 	}
 	if len(setup.steps) != 0 {
 		return setup

@@ -215,7 +215,8 @@ func teamNewRepository(cwd, selected string, roots []board.TeamRepository) (boar
 		}
 		return board.TeamRepository{}, exitcode.UsageError("multiple repositories match this folder (%s); select one with --repo <name>", strings.Join(names, ", "))
 	}
-	return board.TeamRepository{Name: filepath.Base(top), ProjectRoot: top},
+	// The stand-in has the harness that the printed roots add command sets.
+	return board.TeamRepository{Name: filepath.Base(top), ProjectRoot: top, Harness: launch.ClaudeProvider},
 		teamNewSetup{steps: []error{exitcode.UsageError("Git worktree %s is not configured for team new; add it with %s", top, teamNewRootsAddHint(top))}}
 }
 
@@ -224,7 +225,8 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 		return board.TeamCreateRequest{}, exitcode.UsageError("--coders cannot be negative")
 	}
 	// A missing lead or coder model is a setup step: the checks go on, and
-	// the request returns every such step together.
+	// the request returns every such step together, and with them any later
+	// error, which stops the run.
 	var missing []error
 	seats := []board.TeamCreateSeat{{Type: "lead"}}
 	lead := options.lead
@@ -232,7 +234,16 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 		lead = defaults.Seats[0].Harness + ":" + defaults.Seats[0].Model
 	}
 	if lead == "" {
-		missing = append(missing, exitcode.UsageError("no team defaults are saved; pass --lead or run amq team defaults first"))
+		switch {
+		case options.yes:
+			missing = append(missing, exitcode.UsageError("--yes without saved defaults requires --lead or amq-board team defaults"))
+		case options.dryRun || options.plan:
+			missing = append(missing, exitcode.UsageError("no team defaults are saved; pass --lead or run amq team defaults first"))
+		default:
+			// An interactive run asks for the defaults once nothing else is
+			// missing.
+			missing = append(missing, exitcode.UsageError("no team defaults are saved; fix the other steps and team new asks for them, or pass --lead"))
+		}
 	} else {
 		leadHarness, leadModel, err := parseTeamHarnessModel(lead, launch.ClaudeProvider)
 		if err != nil {
@@ -249,7 +260,7 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 			case "consultant":
 				consultantSeats = append(consultantSeats, seat)
 			default:
-				return board.TeamCreateRequest{}, exitcode.UsageError("invalid saved follower type %q", seat.Type)
+				return board.TeamCreateRequest{}, teamNewSetup{steps: missing}.with(exitcode.UsageError("invalid saved follower type %q", seat.Type))
 			}
 		}
 	}
@@ -258,12 +269,12 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 			consultantSeats = nil
 		} else {
 			if slices.Contains(options.consultants, "none") {
-				return board.TeamCreateRequest{}, exitcode.UsageError("invalid --consultant: none cannot be combined with another consultant")
+				return board.TeamCreateRequest{}, teamNewSetup{steps: missing}.with(exitcode.UsageError("invalid --consultant: none cannot be combined with another consultant"))
 			}
 			var err error
 			consultantSeats, err = parseTeamConsultants(options.consultants)
 			if err != nil {
-				return board.TeamCreateRequest{}, exitcode.UsageError("invalid --consultant: %v", err)
+				return board.TeamCreateRequest{}, teamNewSetup{steps: missing}.with(exitcode.UsageError("invalid --consultant: %v", err))
 			}
 		}
 	}
@@ -273,7 +284,7 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 			template = coderSeats[0]
 			for _, seat := range coderSeats[1:] {
 				if seat != template && (options.harness == "" || options.coderModel == "") {
-					return board.TeamCreateRequest{}, exitcode.UsageError("mixed coder defaults; pass --harness and --coder-model, or save new defaults with amq team defaults")
+					return board.TeamCreateRequest{}, teamNewSetup{steps: missing}.with(exitcode.UsageError("mixed coder defaults; pass --harness and --coder-model, or save new defaults with amq team defaults"))
 				}
 			}
 		}
@@ -282,7 +293,8 @@ func teamNewRequest(options teamNewOptions, defaults teamDefaults, haveDefaults 
 			coderSeats[i] = template
 		}
 	}
-	if len(coderSeats) == 0 && (options.harness != "" || options.coderModel != "") {
+	// With no lead, the defaults questions supply the coders.
+	if len(missing) == 0 && len(coderSeats) == 0 && (options.harness != "" || options.coderModel != "") {
 		return board.TeamCreateRequest{}, exitcode.UsageError("--harness and --coder-model require at least one coder seat; pass --coders greater than 0")
 	}
 	for i := range coderSeats {
