@@ -16,15 +16,17 @@ import (
 )
 
 // mineQueue is a session queue under a numbered base where the owner enabled
-// capture for two seats and each seat typed one prompt.
+// capture for two seats, each seat typed one prompt, and the owner sent the
+// lead one message.
 type mineQueue struct {
-	base, root                string
-	leadID, peerID, leadAlias string
+	base, root                            string
+	leadID, peerID, leadAlias, ownerMsgID string
 }
 
 const (
-	mineLeadWords = "Ship the release notes today.\nKeep the exact words."
-	minePeerWords = "Peer seat words that the lead must not see."
+	mineLeadWords  = "Ship the release notes today.\nKeep the exact words."
+	minePeerWords  = "Peer seat words that the lead must not see."
+	mineOwnerWords = "An owner message is not a capture."
 )
 
 func newMineQueue(t *testing.T) mineQueue {
@@ -33,10 +35,13 @@ func newMineQueue(t *testing.T) mineQueue {
 	clearInstructionAgentMarkers(t)
 	q := mineQueue{base: filepath.Join(t.TempDir(), ".agent-mail")} // the default co-op layout
 	q.root = filepath.Join(q.base, "team")
-	for _, root := range []string{q.base, q.root} {
-		if err := fsq.EnsureRootDirs(root); err != nil {
-			t.Fatal(err)
-		}
+	if err := fsq.EnsureRootDirs(q.base); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := captureEnvOutput(t, func() error {
+		return runInit([]string{"--root", q.root, "--agents", "lead,peer"})
+	}); err != nil {
+		t.Fatalf("init the session queue: %v", err)
 	}
 	if _, stderr, err := runDisplayInstruction(t, "start-numbering", "--root", q.base, "--json"); err != nil {
 		t.Fatalf("start-numbering: %v, stderr = %q", err, stderr)
@@ -64,30 +69,37 @@ func newMineQueue(t *testing.T) mineQueue {
 		if err != nil || !captured.Captured {
 			t.Fatalf("capture %s = %#v, %v", seat.handle, captured, err)
 		}
-		// The capture endpoint numbers each saved capture the same way.
-		alias, err := displayid.AllocateRecord(pinned, displayid.KindOwnerRecord, id)
-		if err != nil {
-			t.Fatal(err)
-		}
 		if seat.handle == "lead" {
-			q.leadID, q.leadAlias = id, alias
+			q.leadID = id
 		} else {
 			q.peerID = id
 		}
 	}
+	index, err := displayid.Load(openDeliveryRootForCLITest(t, q.base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias, found := index.Lookup(displayid.KindOwnerRecord, displayid.Target{Root: "session/" + filepath.Base(q.root), ID: q.leadID})
+	if !found {
+		t.Fatalf("the capture of lead has no display alias")
+	}
+	q.leadAlias = alias
+	q.ownerMsgID, _ = runSendJSONForTest(t, "--root", q.root, "--me", thread.HumanHandle, "--to", "lead", "--kind", "todo",
+		"--body", mineOwnerWords, "--json")["id"].(string)
+	if q.ownerMsgID == "" {
+		t.Fatal("owner message to lead has no ID")
+	}
 	return q
 }
 
-// pinSeat runs the rest of the test as a seat pinned to the session queue.
+// pinSeat runs the rest of the test as a seat that co-op exec pinned to the
+// session queue.
 func (q mineQueue) pinSeat(t *testing.T, handle string) {
 	t.Helper()
-	rootID, baseID := treeIdentityTokens(q.root, q.base)
-	t.Setenv(envRoot, q.root)
-	t.Setenv(envBaseRoot, q.base)
-	t.Setenv(envRootID, rootID)
-	t.Setenv(envBaseRootID, baseID)
-	t.Setenv(envSession, filepath.Base(q.root))
-	t.Setenv(envMe, handle)
+	for _, pair := range buildCoopExecEnvironment(nil, q.root, handle, filepath.Base(q.root)) {
+		key, value, _ := strings.Cut(pair, "=")
+		t.Setenv(key, value)
+	}
 }
 
 type mineList struct {
@@ -132,8 +144,10 @@ func TestInstructionListMineFindsAndPromotesOwnCapture(t *testing.T) {
 		row.Record.DisplayNumber != q.leadAlias || row.Lifecycle.State == "" || row.Lifecycle.PromotionID != "" {
 		t.Fatalf("own capture row = %#v", row)
 	}
-	if strings.Contains(stdout, q.peerID) || strings.Contains(stdout, minePeerWords) {
-		t.Fatalf("list --mine shows another seat's capture: %s", stdout)
+	for _, hidden := range []string{q.peerID, minePeerWords, q.ownerMsgID, mineOwnerWords} {
+		if strings.Contains(stdout, hidden) {
+			t.Fatalf("list --mine shows %q, which is not a capture of this seat: %s", hidden, stdout)
+		}
 	}
 
 	if _, _, err := captureEnvOutput(t, func() error {
@@ -147,13 +161,13 @@ func TestInstructionListMineFindsAndPromotesOwnCapture(t *testing.T) {
 	}
 }
 
-// Identity comes only from the pin: a flag cannot read another seat or queue,
-// the owner pin and an unpinned shell are refused, and the seat pin does not
-// open the owner's full list.
+// Identity comes only from a verified agent seat pin: a flag cannot read
+// another seat or queue, a bad pin is refused, and the seat pin does not open
+// the owner's full list.
 func TestInstructionListMineTakesIdentityOnlyFromThePin(t *testing.T) {
 	q := newMineQueue(t)
 	q.pinSeat(t, "lead")
-	for _, args := range [][]string{{"--me", "peer"}, {"--root", q.base}, {"--session", "team"}} {
+	for _, args := range [][]string{{"--me", "peer"}, {"--root", q.base}, {"--session", "team"}, {"--state", "open"}, {"--ignore-session-pin"}} {
 		_, stdout, err := listMine(t, args...)
 		if err == nil || GetExitCode(err) != ExitUsage || stdout != "" {
 			t.Fatalf("list --mine %v = %q, %v", args, stdout, err)
@@ -162,16 +176,25 @@ func TestInstructionListMineTakesIdentityOnlyFromThePin(t *testing.T) {
 	if stdout, err := runInstructionOutput(t, "list", "--json"); err == nil || stdout != "" {
 		t.Fatalf("a seat pin opened the owner's full list: %q, %v", stdout, err)
 	}
-	t.Setenv(envMe, thread.HumanHandle)
-	if _, stdout, err := listMine(t); err == nil || GetExitCode(err) != ExitContextMismatch || stdout != "" ||
-		!strings.Contains(err.Error(), "requires a pinned agent seat") {
-		t.Fatalf("list --mine under the owner pin = %q, %v", stdout, err)
-	}
-	t.Setenv(envMe, "lead")
-	t.Setenv(envRoot, "")
-	if _, stdout, err := listMine(t); err == nil || GetExitCode(err) != ExitContextMismatch || stdout != "" ||
-		!strings.Contains(err.Error(), "requires a pinned queue and base") {
-		t.Fatalf("list --mine without a pin = %q, %v", stdout, err)
+	for _, bad := range []struct {
+		name, want string
+		pin        func(t *testing.T)
+	}{
+		{"owner handle", "requires a pinned agent seat", func(t *testing.T) { q.pinSeat(t, thread.HumanHandle) }},
+		{"no pin", "requires a pinned queue and base", func(t *testing.T) {
+			for _, key := range []string{envRoot, envBaseRoot, envRootID, envBaseRootID, envSession, envMe} {
+				setOptionalEnv(t, key, "", false)
+			}
+		}},
+		{"session not of the queue", "is not", func(t *testing.T) { t.Setenv(envSession, "other") }},
+	} {
+		t.Run(bad.name, func(t *testing.T) {
+			bad.pin(t)
+			if _, stdout, err := listMine(t); err == nil || GetExitCode(err) != ExitContextMismatch || stdout != "" ||
+				!strings.Contains(err.Error(), bad.want) {
+				t.Fatalf("list --mine = %q, %v", stdout, err)
+			}
+		})
 	}
 }
 

@@ -622,8 +622,8 @@ verification. Reading it leaves mail and receipts in place and returns
 
 Run `amq instruction list --mine --json` from a pinned agent seat. The command
 uses only its pinned queue, base, and handle. It refuses `--me`, `--root`,
-`--session`, and `--state`. A pinned owner terminal and an unpinned shell are
-refused. The output is one object:
+`--session`, `--ignore-session-pin`, and `--state`. A pinned owner terminal,
+an unpinned shell, and a pin that does not match its queue are refused. The output is one object:
 
 ```json
 {"records": [...], "unattributed": 0}
