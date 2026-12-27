@@ -968,6 +968,40 @@ func TestReplaceSeatPathBCrashRecoveryMatrix(t *testing.T) {
 		}
 	})
 
+	// Review finding on #2997: the rerun only said to inspect the ticket when the
+	// pane of an acknowledged replacement was gone, and no command ended the state.
+	t.Run("acknowledged_replacement_without_its_pane_is_finished_and_replaced", func(t *testing.T) {
+		f := newPathBSeatFixture(t, false)
+		crashReq := f.req
+		crashReq.CrashHook = func(stage string) error {
+			if stage == "seat_pathb_mutated" {
+				return errors.New("crash before the replacement is published")
+			}
+			return nil
+		}
+		if res := ReplaceSeat(crashReq); res.ExitCode != 6 {
+			t.Fatalf("seat_pathb_mutated crash = %+v, want exit 6", res)
+		}
+		f.ackWG.Wait()
+		delete(f.panes, f.created[0])
+		ticket, err := LoadExecutionTicket(f.req.Root, "coder")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dead := HolderIdentity{PID: 2147483647, ProcessStart: "dead-start", BootID: f.holder.BootID, PIDNamespace: f.holder.PIDNamespace}
+		ticket.ProviderProcess, ticket.TmuxPane = &dead, nil
+		if err := writeExecutionTicketForTest(f.req.Root, ticket, false); err != nil {
+			t.Fatal(err)
+		}
+		res := ReplaceSeat(f.req)
+		if res.ExitCode != 6 || res.Reason != "seat_replace_exited_after_ack" || !strings.Contains(seatRemedy(res), "amq launch seat replace --session collab --handle coder") || journalPresent(f.req.Root) {
+			t.Fatalf("rerun = %+v remedy=%s, want the finished replacement and its command", res, seatRemedy(res))
+		}
+		if res := ReplaceSeat(f.req); res.ExitCode != 0 || res.Outcome != "replaced" {
+			t.Fatalf("named command = %+v remedy=%s, want replaced", res, seatRemedy(res))
+		}
+	})
+
 	t.Run("post_publish_retry_allows_active_replacement_wake_and_enforces_cas", func(t *testing.T) {
 		f := newPathBSeatFixture(t, false)
 		crashReq := f.req

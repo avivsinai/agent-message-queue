@@ -791,11 +791,10 @@ func publishPathBSeatReplacement(req SeatReplaceRequest, tmuxBackend *TmuxBacken
 	}
 	titleCtx, titleCancel := titleContext(req.Context)
 	defer titleCancel()
-	windowID, titleErr := tmuxBackend.paneWindowID(titleCtx, newPaneID)
-	if titleErr != nil {
-		log.Printf("tmux replacement window lookup failed; title may change: %v", titleErr)
-	} else {
+	if windowID, titleErr := tmuxBackend.paneWindowID(titleCtx, newPaneID); titleErr == nil {
 		tmuxBackend.protectWindowTitle(titleCtx, windowID)
+	} else if pErr == nil {
+		log.Printf("tmux replacement window lookup failed; title may change: %v", titleErr)
 	}
 	if exitedAfterAck {
 		r.refuse("seat_replace_exited_after_ack",
@@ -1101,27 +1100,23 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its conversation; run "+req.command()+" to finalize")
 			return r
 		}
-		if deadView != nil {
-			if req.DryRun {
-				r.refuse("seat_replace_exited_after_ack", "replacement acknowledged its new conversation and then exited; rerun apply to finalize binding revision and clear the journal")
-				return r
-			}
-			if discoveredFromIntent {
-				promoted, pOk := promoteDiscoveredPathBJournal(req, journal, newPaneID, &r)
-				if !pOk {
-					return r
-				}
-				journal = promoted
-			}
-			pendingConv, convErr := replacementConversation(req, "", op.SeatNonce)
-			if convErr != nil {
-				r.refuse("conversation_unreadable", convErr.Error())
-				return r
-			}
-			return publishPathBSeatReplacement(req, tmuxBackend, journal, newPaneID, pendingConv, true, r)
+		if req.DryRun {
+			r.refuse("seat_replace_exited_after_ack", "replacement acknowledged its new conversation and then exited; rerun apply to finalize binding revision and clear the journal")
+			return r
 		}
-		r.refuse("seat_replace_unfinished", "replacement acknowledged its conversation and its pane vanished; inspect preserved ticket and conversation before reconciling")
-		return r
+		if discoveredFromIntent {
+			promoted, pOk := promoteDiscoveredPathBJournal(req, journal, newPaneID, &r)
+			if !pOk {
+				return r
+			}
+			journal = promoted
+		}
+		pendingConv, convErr := replacementConversation(req, "", op.SeatNonce)
+		if convErr != nil {
+			r.refuse("conversation_unreadable", convErr.Error())
+			return r
+		}
+		return publishPathBSeatReplacement(req, tmuxBackend, journal, newPaneID, pendingConv, true, r)
 	}
 
 	if deadView != nil && !req.AbandonFailed {
