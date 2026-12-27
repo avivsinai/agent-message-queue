@@ -421,7 +421,7 @@ func replaceRexSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplace
 		r.refuse("ticket_unverified", uErr.Error())
 		return r
 	} else if other != "" {
-		r.refuse("seat_replace_unresolved", fmt.Sprintf("unresolved seat replace for %s; rerun amq launch seat replace --session %s --handle %s", other, req.Session, other))
+		r.refuse("seat_replace_unresolved", unresolvedReplaceRemedy(req.Root, req.Session, other))
 		return r
 	}
 
@@ -757,7 +757,7 @@ func replaceRexSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplace
 			r.refuse("seat_state_changed", unchanged.Error())
 			return r
 		}
-		r.refuse("seat_replace_indeterminate", fmt.Sprintf("rex did not confirm replacing pane %s: %v; rerun amq launch seat replace --session %s --handle %s --dry-run", oldBlockID, replaceErr, req.Session, req.Handle))
+		r.refuse("seat_replace_indeterminate", fmt.Sprintf("rex did not confirm replacing pane %s: %v; rerun %s --dry-run", oldBlockID, replaceErr, req.command()))
 		return r
 	}
 
@@ -780,8 +780,8 @@ func replaceRexSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplace
 	if replaceErr != nil {
 		r.Target.Resource = journal.SeatOp.NewResource
 		r.refuse("seat_replace_partial",
-			fmt.Sprintf("rex created replacement pane %s but did not confirm closing old pane %s (%v); close both panes and rerun amq launch seat replace --session %s --handle %s",
-				newBlockID, oldBlockID, replaceErr, req.Session, req.Handle))
+			fmt.Sprintf("rex created replacement pane %s but did not confirm closing old pane %s (%v); close both panes and rerun %s",
+				newBlockID, oldBlockID, replaceErr, req.command()))
 		return r
 	}
 
@@ -880,16 +880,16 @@ func finishRexSeatReplacement(req SeatReplaceRequest, rexBackend *RexBackend, jo
 			} else if pErr != nil {
 				if inv, invErr := rexBackend.inventory(ctx); invErr == nil && inv.Instance == instance && inv.live([]string{newBlockID}) == 0 {
 					r.refuse("seat_replace_exited_unconfirmed",
-						fmt.Sprintf("replacement rex pane %s vanished before acknowledgement (ticket=%s); rerun amq launch seat replace --session %s --handle %s to settle absent",
-							newBlockID, ticket.State, req.Session, op.Handle))
+						fmt.Sprintf("replacement rex pane %s vanished before acknowledgement (ticket=%s); rerun %s to settle absent",
+							newBlockID, ticket.State, req.command()))
 					return r
 				}
 			}
 		}
 		if rexBackend.doSleep(ctx, poll) != nil || ctx.Err() != nil {
 			r.refuse("seat_replace_unconfirmed",
-				fmt.Sprintf("replacement in rex pane %s did not acknowledge within %s; rerun amq launch seat replace --session %s --handle %s",
-					newBlockID, timeout, req.Session, op.Handle))
+				fmt.Sprintf("replacement in rex pane %s did not acknowledge within %s; rerun %s",
+					newBlockID, timeout, req.command()))
 			return r
 		}
 	}
@@ -1111,7 +1111,7 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 	// Row 1: Crash after WriteBinding published CandidateBinding and before ClearJournal.
 	if isPublished {
 		if req.AbandonFailed {
-			r.refuse("seat_replace_progressed_evidence", "replacement binding is already published; rerun without --abandon-failed to finalize")
+			r.refuse("seat_replace_progressed_evidence", "replacement binding is already published; run "+req.command()+" to finalize")
 			return r
 		}
 		newBlockID, ok := parseRexBlockResource(op.NewResource)
@@ -1175,7 +1175,7 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 	// Row 2: Crash after Phase: "intent".
 	if op.Phase == SeatOpPhaseIntent {
 		if req.AbandonFailed {
-			r.refuse("no_failed_replace_to_abandon", "intent journal has no confirmed replacement pane; rerun without --abandon-failed to inspect or roll back")
+			r.refuse("no_failed_replace_to_abandon", "intent journal has no confirmed replacement pane; run "+req.command()+" to inspect or roll back")
 			return r
 		}
 		// Zero backend effect is proven ONLY when:
@@ -1213,14 +1213,14 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 	}
 	if op.OldStillOpen && inv.live([]string{oldBlockID}) > 0 {
 		r.refuse("seat_replace_partial",
-			fmt.Sprintf("rex created replacement pane %s and old pane %s is still open; close both panes and rerun amq launch seat replace --session %s --handle %s to settle absent",
-				newBlockID, oldBlockID, req.Session, op.Handle))
+			fmt.Sprintf("rex created replacement pane %s and old pane %s is still open; close both panes and rerun %s to settle absent",
+				newBlockID, oldBlockID, req.command()))
 		return r
 	}
 	if inv.live([]string{oldBlockID}) > 0 {
 		r.refuse("seat_replace_partial",
-			fmt.Sprintf("old rex pane %s is still live alongside replacement pane %s; close both panes and rerun amq launch seat replace --session %s --handle %s",
-				oldBlockID, newBlockID, req.Session, op.Handle))
+			fmt.Sprintf("old rex pane %s is still live alongside replacement pane %s; close both panes and rerun %s",
+				oldBlockID, newBlockID, req.command()))
 		return r
 	}
 
@@ -1322,8 +1322,8 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 			return enterRexSettlingAbsentFromMutated(req, rexBackend, journal, SeatSettlementAbandon, stopPlan, stopTargets, r)
 		}
 		r.refuse("seat_replace_partial",
-			fmt.Sprintf("rex created replacement pane %s before the replacement ticket was written; close pane %s and rerun amq launch seat replace --session %s --handle %s to settle absent",
-				newBlockID, newBlockID, req.Session, op.Handle))
+			fmt.Sprintf("rex created replacement pane %s before the replacement ticket was written; close pane %s and rerun %s to settle absent",
+				newBlockID, newBlockID, req.command()))
 		return r
 	}
 
@@ -1359,7 +1359,7 @@ func resumeRexSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r SeatR
 	// newBlockID exited inside bound tab.
 	if executionProviderExitedProven(curTicket) {
 		if req.AbandonFailed {
-			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its new conversation; rerun without --abandon-failed to finalize")
+			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its new conversation; run "+req.command()+" to finalize")
 			return r
 		}
 		if req.DryRun {
@@ -1447,7 +1447,7 @@ func rollbackRexIntentUnderLease(req SeatReplaceRequest, rexBackend *RexBackend,
 		r.refuse("journal_clear_failed", err.Error())
 		return r
 	}
-	r.refuse("seat_op_aborted_clean", "previous rex seat replace attempt made no backend mutation and snapshots were restored cleanly; rerun amq launch seat replace")
+	r.refuse("seat_op_aborted_clean", "previous rex seat replace attempt made no backend mutation and snapshots were restored cleanly; rerun "+req.command())
 	return r
 }
 

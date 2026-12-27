@@ -182,7 +182,7 @@ func checkCloseState(root, dir *fsq.DeliveryRoot, lease *Lease, expected binding
 		if err != nil {
 			return err
 		}
-		return errors.New("resolve the launch recovery journal before closing")
+		return unfinishedLaunchError(root)
 	}
 	current, err := readCloseBinding(dir)
 	if err != nil {
@@ -192,6 +192,25 @@ func checkCloseState(root, dir *fsq.DeliveryRoot, lease *Lease, expected binding
 		return errors.New("launch binding changed; preview the current generation")
 	}
 	return dir.VerifyBase()
+}
+
+// unfinishedLaunchError names the command that settles the recovery journal. A
+// journal of one seat is not removed: only its own command knows the seat.
+func unfinishedLaunchError(root *fsq.DeliveryRoot) error {
+	journal, present, err := loadOptionalJournal(root)
+	if err != nil {
+		return err
+	}
+	if present && journal.SeatOp != nil {
+		op := journal.SeatOp
+		return fmt.Errorf("a seat %s for %s did not finish; run %s, then close again", op.Operation, op.Handle, op.command(journal.Session))
+	}
+	if intent := journal.seatIntent(); present && intent != nil {
+		_, remedy := intent.unfinished(journal, root)
+		return errors.New(remedy)
+	}
+	return fmt.Errorf("a launch of this session did not finish and left a recovery journal; run %s, then close again",
+		commandLine("", nil, []string{"amq", "cleanup", "--launch-journal", "--root", root.Base()}))
 }
 
 func CloseLayout(req LayoutCloseRequest) (r LayoutCloseResult) {
@@ -405,7 +424,7 @@ func (req LayoutCloseRequest) checkSeat(b BindingRecord, t LayoutCloseTarget, pl
 		return "ticket_unverified", fmt.Errorf("inspect the execution identity for %s", t.Handle)
 	}
 	if ticket.RecoveryAttempt != nil && ticket.RecoveryAttempt.FreshReplace {
-		return "seat_replace_unresolved", fmt.Errorf("unresolved seat replace for %s; resolve it with amq launch seat replace before closing", t.Handle)
+		return "seat_replace_unresolved", errors.New(unresolvedReplaceRemedy(req.Root, req.Session, t.Handle) + ", then close again")
 	}
 	layout, resource := ticket.SeatLayout()
 	if resource == "" {

@@ -154,8 +154,14 @@ func (b *TmuxBackend) inspectServerPanesForIntent(ctx context.Context, binding B
 			inv.unexpected = append(inv.unexpected, v.pane)
 		}
 	}
-	if len(seenSiblings) != len(siblings) {
-		return inv, fmt.Errorf("tmux server inventory omitted one or more surviving baseline sibling panes in session %s", sessionName)
+	for pane, sibling := range siblings {
+		if seenSiblings[pane] {
+			continue
+		}
+		// A pane that is gone from this tmux server ended with its program.
+		if present, err := b.verifyPaneAbsentGlobally(ctx, binding, pane); err != nil || present {
+			return inv, fmt.Errorf("tmux server inventory omitted the pane %s of %s in session %s", pane, sibling, sessionName)
+		}
 	}
 	return inv, nil
 }
@@ -324,6 +330,8 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 			return r
 		}
 		req.KeepConversationPrevious = &priorTicket
+		// The pane is gone and each recorded process is proven stale.
+		req.keepConversationAllowDeclaredModel = true
 		if err := validateKeepConversationPreflight(&req, priorTicket, plannedTarget); err != nil {
 			r.refuse("keep_conversation_requires_model_only", err.Error())
 			return r
@@ -541,7 +549,7 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 	cmd := agentCommand(CreateRequest{AMQPath: reloadedAMQ, Root: req.Root}, targetPlanned.plan)
 	_, newPaneID, createErr := tmuxBackend.createReplacementWindow(req.Context, binding, sessionID, sessionName, targetPlanned.plan, replacementTitle, seatNonce, cmd, reloadedCfg.RecoverExitedSeats, req.CrashHook)
 	if createErr != nil {
-		r.refuse("seat_replace_indeterminate", fmt.Sprintf("tmux did not confirm replacement window creation for %s: %v; rerun amq launch seat replace --session %s --handle %s --dry-run", req.Handle, createErr, req.Session, req.Handle))
+		r.refuse("seat_replace_indeterminate", fmt.Sprintf("tmux did not confirm replacement window creation for %s: %v; rerun %s --dry-run", req.Handle, createErr, req.command()))
 		return r
 	}
 	if err := callCrashHook(req.CrashHook, "seat_pathb_window_created"); err != nil {
@@ -642,16 +650,16 @@ func finishPathBSeatReplacement(req SeatReplaceRequest, tmuxBackend *TmuxBackend
 			} else if pErr != nil {
 				if moved, absErr := tmuxBackend.verifyPaneAbsentGlobally(ctx, op.Baseline, newPaneID); absErr == nil && !moved {
 					r.refuse("seat_replace_exited_unconfirmed",
-						fmt.Sprintf("replacement pane %s vanished before acknowledgement (ticket=%s); rerun amq launch seat replace --session %s --handle %s to settle absent",
-							newPaneID, ticket.State, req.Session, op.Handle))
+						fmt.Sprintf("replacement pane %s vanished before acknowledgement (ticket=%s); rerun %s to settle absent",
+							newPaneID, ticket.State, req.command()))
 					return r
 				}
 			}
 		}
 		if sleepContext(ctx, backendHealthPoll) != nil {
 			r.refuse("seat_replace_unconfirmed",
-				fmt.Sprintf("replacement in pane %s did not acknowledge within %s; rerun amq launch seat replace --session %s --handle %s",
-					newPaneID, timeout, req.Session, op.Handle))
+				fmt.Sprintf("replacement in pane %s did not acknowledge within %s; rerun %s",
+					newPaneID, timeout, req.command()))
 			return r
 		}
 	}
@@ -886,7 +894,7 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 	// Row 1: Crash after WriteBinding published CandidateBinding and before ClearJournal.
 	if isPublished {
 		if req.AbandonFailed {
-			r.refuse("seat_replace_progressed_evidence", "replacement binding is already published; rerun without --abandon-failed to finalize")
+			r.refuse("seat_replace_progressed_evidence", "replacement binding is already published; run "+req.command()+" to finalize")
 			return r
 		}
 		newPaneID, ok := parseTmuxPaneResource(op.NewResource)
@@ -983,7 +991,7 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 				return r
 			}
 			if req.AbandonFailed {
-				r.refuse("no_failed_replace_to_abandon", "prior attempt created no replacement window; run amq launch seat replace without --abandon-failed to roll back cleanly")
+				r.refuse("no_failed_replace_to_abandon", "prior attempt created no replacement window; run "+req.command()+" to roll back cleanly")
 				return r
 			}
 			if err := verifyPathBIntentRollbackAdmissible(req.Root, op); err != nil {
@@ -1090,7 +1098,7 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 	}
 	if hasTicket && ticket.LaunchNonce == op.SeatNonce && executionProviderExitedProven(ticket) {
 		if req.AbandonFailed {
-			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its conversation; rerun without --abandon-failed to finalize")
+			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its conversation; run "+req.command()+" to finalize")
 			return r
 		}
 		if deadView != nil {
@@ -1118,7 +1126,7 @@ func resumePathBSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Sea
 
 	if deadView != nil && !req.AbandonFailed {
 		remedy := fmt.Sprintf("replacement pane %s exited unconfirmed", newPaneID)
-		if hasTicket && ticket.LaunchNonce == op.SeatNonce && FailedSeatTicketAbandonable(ticket, op.SeatNonce) {
+		if hasTicket && seatTicketAbandonable(ticket, op.SeatNonce) {
 			remedy += fmt.Sprintf("; inspect pane %s and run amq launch seat replace --session %s --handle %s --abandon-failed to settle target only (siblings stay untouched)", newPaneID, req.Session, op.Handle)
 		} else {
 			remedy += "; inspect preserved evidence and conversation before reconciling"
@@ -1222,7 +1230,7 @@ func rollbackPathBIntent(req SeatReplaceRequest, tmuxBackend *TmuxBackend, journ
 		r.refuse("journal_clear_failed", err.Error())
 		return r
 	}
-	r.refuse("seat_op_aborted_clean", "previous seat replace attempt created no replacement window and snapshots were restored cleanly; rerun amq launch seat replace")
+	r.refuse("seat_op_aborted_clean", "previous seat replace attempt created no replacement window and snapshots were restored cleanly; rerun "+req.command())
 	return r
 }
 
@@ -1278,7 +1286,7 @@ func settleFailedPathBSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, jou
 		r.refuse("conversation_unreadable", convErr.Error())
 		return r
 	}
-	if !hasConv || conv.State != CapturePending || conv.LaunchNonce != op.SeatNonce {
+	if !hasConv || !replacementUnprogressed(conv, op.SeatNonce, op.KeepConversation, op.PriorConversation) {
 		reason := "seat_replace_unfinished"
 		if req.AbandonFailed {
 			reason = "seat_replace_progressed_evidence"

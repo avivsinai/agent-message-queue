@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -91,7 +92,17 @@ func ResumeProofSupported(ticket ExecutionTicket) bool {
 }
 
 func seatReplaceRecoveryRemedy(session, handle string) string {
-	return commandLine("", nil, []string{"amq", "launch", "seat", "replace", "--session", session, "--handle", handle})
+	return seatReplaceCommand(session, handle, false)
+}
+
+// seatReplaceCommand names the replacement of a seat. A rerun must repeat the
+// --keep-conversation of the stored replacement, or it refuses.
+func seatReplaceCommand(session, handle string, keep bool) string {
+	command := []string{"amq", "launch", "seat", "replace", "--session", session, "--handle", handle}
+	if keep {
+		command = append(command, "--keep-conversation")
+	}
+	return commandLine("", nil, command)
 }
 
 func seatReplaceRecoveryRemedies(session string, handles []string) string {
@@ -214,7 +225,7 @@ func (b *TmuxBackend) inspectSeat(r ReconcileRequest, binding BindingRecord, age
 	seat.view = v
 	anchor, generation := t.TmuxPane, t.LaunchNonce
 	if a := t.RecoveryAttempt; a != nil && a.FreshReplace {
-		return seat, fmt.Errorf("unresolved seat replace for %s; rerun amq launch seat replace --session %s --handle %s", t.Handle, r.Session, t.Handle)
+		return seat, errors.New(unresolvedReplaceRemedy(r.Root, r.Session, t.Handle))
 	}
 	if a := t.RecoveryAttempt; a != nil && v.generation == a.PreviousGeneration {
 		if !v.dead || v.deadTime != a.ExitedAt || t.TmuxPane != nil || t.State != ExecutionPending {
@@ -891,9 +902,21 @@ func (b *TmuxBackend) recoverBoundSeats(in seatRecovery) bool {
 		if in.binding.Backend != in.selected || in.binding.Profile != in.detect.Profile.Identity() || !in.request.Config.RecoverExitedSeats {
 			return false
 		}
+		rows := slices.Clone(in.result.Agents)
 		handled, err := b.recoverExitedSeat(in.request, in.lease, in.planned, in.binding, in.result)
 		if err != nil {
 			recordSeatRefusal(in.result, err)
+			// The refusal says what stopped the recovery in place. A seat that can
+			// never recover in place needs the command that starts it.
+			ended := endedBoundSeats(in.request, b, in.binding, rows)
+			if len(ended) > 0 && !hasRecoveryAttempt(in.request, ended) && !recoversInPlace(in.request, in.binding, in.planned, ended) {
+				causes := make([]string, 0, len(ended))
+				for _, seat := range ended {
+					causes = append(causes, "seat "+seat.Handle+": "+seat.ended.cause)
+				}
+				restart := restartEndedSeats(in.request, in.binding, ended, false)
+				in.result.Detail, in.result.Restart, in.result.Remedy = strings.Join(causes, "; "), &restart, restart.remedy()
+			}
 			return true
 		}
 		return handled

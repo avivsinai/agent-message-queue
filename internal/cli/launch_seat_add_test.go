@@ -139,13 +139,35 @@ func TestLaunchSeatAddReportsProgramThatDoesNotRun(t *testing.T) {
 // Review finding: seat add on a declared seat with a dead pane gave the command
 // only inside the remedy text, followed by a full stop.
 func TestSeatAddGivesRestartOfDeclaredSeatAsRetryCommand(t *testing.T) {
-	result := newLaunchSeatAddResult(launchSeatAddOptions{handle: "worker"})
-	result.applyLaunchOutcome(launch.ReconcileResult{
-		Outcome: launch.OutcomeActionRequired, AggregateCode: ExitActionRequired, Remedy: "correct the cause, then run replace worker",
-		Restart: &launch.SeatRestart{Advice: "correct the cause, then", Command: "replace worker"},
-	})
-	if result.RetryCommand != "replace worker" || !strings.HasSuffix(result.Remedy, "correct the cause, then run the retry command") {
-		t.Fatalf("result = %+v", result)
+	launched := launch.ReconcileResult{
+		Outcome: launch.OutcomeActionRequired, AggregateCode: ExitActionRequired, Remedy: "correct the cause; then run replace worker",
+		Restart: &launch.SeatRestart{Advice: "correct the cause; then", Command: "replace worker", Handles: []string{"worker"}},
+	}
+	for _, test := range []struct {
+		handle, remedy string
+		otherEnded     bool
+	}{
+		{handle: "worker", remedy: "worker stays declared in .amq/launch.json and keeps its mailbox; correct the cause; then run the retry command"},
+		// Finding agent-message-queue-ty7i: the end of worker refused an exact add
+		// of a living seat, and a new seat was called declared.
+		{handle: "lead", remedy: "another seat ended; correct the cause; then run the retry command and add lead again", otherEnded: true},
+	} {
+		result := newLaunchSeatAddResult(launchSeatAddOptions{handle: test.handle})
+		result.applyLaunchOutcome(launched)
+		if result.RetryCommand != "replace worker" || result.Remedy != test.remedy {
+			t.Errorf("result for %s = %+v", test.handle, result)
+		}
+		if got := seatAddOtherSeatEnded(launched, test.handle); got != test.otherEnded {
+			t.Errorf("another seat ended for %s = %t, want %t", test.handle, got, test.otherEnded)
+		}
+	}
+	// Review finding: the added seat runs, and only the kept worker ended.
+	launched.Outcome = launch.OutcomeCreated
+	launched.Agents = []launch.AgentReconcileResult{{Handle: "worker", Code: ExitActionRequired}, {Handle: "lead"}}
+	result := newLaunchSeatAddResult(launchSeatAddOptions{handle: "lead"})
+	result.applyLaunchOutcome(launched)
+	if result.ExitCode != 0 || result.Remedy != "" || result.RetryCommand != "" {
+		t.Errorf("result of the added seat = %+v", result)
 	}
 }
 

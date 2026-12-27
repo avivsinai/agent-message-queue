@@ -1313,7 +1313,7 @@ backend cannot join refuse before writing. No team record, worktree, numbered
 consultant, positional identity, or provider argument list is created.
 
 An exact add of an already declared and launched seat is an idempotent
-`no_action` continuation. A different definition for that handle refuses. If
+`no_action` continuation, also when another seat of the session ended. A different definition for that handle refuses. If
 the join fails after the declaration write, the result and text say the file
 was written, request a git commit for it, and print the exact retry command.
 Seat add waits for the new program in the same way as `amq launch`. When that
@@ -1322,6 +1322,10 @@ program does not run, or ends at once, the command returns `action_required`
 seat stays declared and keeps its mailbox. If tmux proves the end,
 `retry_command` names the command that starts the seat again (see
 [managed launch recovery](launch-recovery.md#interrupted-creation)).
+A new seat is added also when another seat ended in a pane that is still open;
+the result does not name that ended seat. When the pane of an ended seat is
+gone, the add refuses before it writes the declaration: the result names the
+command for the ended seat, and the add is run again after it.
 If no end is proved, the result names no command. A provider that this machine
 cannot start is refused with its reason before anything is written.
 Retrying the seat add after a failed join does not duplicate the entry or roll back launch
@@ -1368,9 +1372,15 @@ with the cause and the next command in `remedy`.
 
 `amq launch seat replace --keep-conversation` resumes an exited seat's
 validated saved conversation after an adapter-owned model-only declaration
-change. It never mints a fallback ID and never rewrites the saved conversation
-record. The replacement has fresh execution authority, nonces, ticket, and
-terminal holder; the saved conversation is evidence, not execution authority.
+change. For a tmux seat whose program ended, it also accepts an unchanged
+declaration. A dead pane that only the tmux options of the user keep open must
+be removed first with `tmux kill-pane`; the command that `amq launch` names has
+both steps. A living seat refuses with `seat_live_or_unverified`, except for
+the Pi model-only stop below. A `cursor-agent` seat refuses, because it cannot
+confirm the start of a resumed conversation. The option never mints a fallback
+ID and never rewrites the saved conversation record. The replacement has fresh
+execution authority, nonces, ticket, and terminal holder; the saved
+conversation is evidence, not execution authority.
 `resume_policy` says how a normal launch starts the seat, so this explicit
 request resumes a seat that declares `resume` or `fresh` for this one
 replacement, and a seat that declares `disabled` refuses. The declaration keeps
@@ -1399,14 +1409,16 @@ argument and agy reasoning effort may differ. Codex also permits its normal
 `-c model_reasoning_effort=...` argument. Config, permission, wrapper,
 executable, cwd, environment, prompt, initial input, and all other arguments
 must remain identical. `--keep-conversation` is incompatible with
-`--abandon-failed`. Any missing, pending, invalid, or provider-mismatched saved
-identity, unclassifiable old argv, or non-model change requires action and does
-not write trust, wake state, terminal state, tickets, journals, or
-conversations. Legacy execution tickets written before `declared_inputs` was
-recorded remain readable for ordinary operations, but `--keep-conversation`
-refuses them when the provider supports both `initial_input` and `resume_input`
-(or for resumed Grok tickets) because equality of the unrecorded prompt cannot
-be established. Without this opt-in flag, replacement retains the fresh mint,
+`--abandon-failed`, which also settles a failed replacement that was started
+with `--keep-conversation` and leaves its saved conversation unchanged. Any
+missing, pending, invalid, or provider-mismatched saved identity,
+unclassifiable old argv, or non-model change requires action and does not
+write trust, wake state, terminal state, tickets, journals, or conversations.
+Legacy execution tickets written before `declared_inputs` was recorded remain
+readable for ordinary operations, but `--keep-conversation` refuses them when
+the provider supports both `initial_input` and `resume_input` (or for resumed
+Grok tickets) because equality of the unrecorded prompt cannot be established.
+Without this opt-in flag, replacement retains the fresh mint,
 `CapturePending`, and evidence-promotion behavior.
 
 ## CLI

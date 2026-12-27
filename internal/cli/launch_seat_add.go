@@ -280,10 +280,21 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 	result.DeclarationDigest = preview.SemanticDigest
 	reason := seatAddPreviewFailure(preview, options.handle)
 	bound := slices.ContainsFunc(binding.Resources.Resources, func(resource launch.ResourceIdentity) bool { return resource.Agent == options.handle })
+	if !bound && preview.Outcome == launch.OutcomeWouldCreate && seatAddOtherSeatEnded(preview, options.handle) {
+		// The end of another seat in a kept pane does not stop this add.
+		reason = ""
+	}
 	unavailable := false
 	if reason == "" && !bound {
 		reason = seatAddUnavailable(preview, options.handle)
 		unavailable = reason != ""
+	}
+	if alreadyPresent && bound && seatAddOtherSeatEnded(preview, options.handle) {
+		result.Outcome = string(launch.OutcomeNoAction)
+		if options.dry {
+			result.Outcome = "preview"
+		}
+		return result, nil
 	}
 	if reason != "" {
 		result.Detail = preview.Detail
@@ -424,6 +435,15 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 }
 
 func (result *launchSeatAddResult) applyLaunchOutcome(launched launch.ReconcileResult) {
+	if launched.Outcome == launch.OutcomeCreated && seatAddOtherSeatEnded(launched, result.Handle) {
+		// The end of another seat does not count for the seat that was added.
+		launched.Restart = nil
+		if !slices.ContainsFunc(launched.Agents, func(agent launch.AgentReconcileResult) bool {
+			return agent.Handle == result.Handle && agent.Code != 0
+		}) {
+			launched.Agents, launched.AggregateCode, launched.Reason, launched.Remedy, launched.Detail = nil, 0, "", "", ""
+		}
+	}
 	result.Backend = launched.Backend
 	result.Outcome = string(launched.Outcome)
 	result.Reason = launched.Reason
@@ -469,8 +489,12 @@ func (result *launchSeatAddResult) staysDeclared() string {
 }
 
 func (result *launchSeatAddResult) restart(restart *launch.SeatRestart) {
-	result.Remedy = result.staysDeclared() + restart.Advice + " run the retry command"
 	result.RetryCommand = restart.Command
+	if seatAddOtherSeatEnded(launch.ReconcileResult{Restart: restart}, result.Handle) {
+		result.Remedy = "another seat ended; " + restart.Advice + " run the retry command and add " + result.Handle + " again"
+		return
+	}
+	result.Remedy = result.staysDeclared() + restart.Advice + " run the retry command"
 }
 
 // seatAddUnavailable says why this machine cannot start handle. A launch leaves
@@ -494,6 +518,12 @@ func seatAddPreviewFailure(preview launch.ReconcileResult, handle string) string
 		}
 	}
 	return ""
+}
+
+// seatAddOtherSeatEnded reports that the only refusal is the end of other seats.
+// It is not a reason to refuse a seat that runs.
+func seatAddOtherSeatEnded(preview launch.ReconcileResult, handle string) bool {
+	return preview.Restart != nil && !slices.Contains(preview.Restart.Handles, handle)
 }
 
 func seatAddPreviewRemedy(preview launch.ReconcileResult, reason string, unavailable bool) string {

@@ -409,7 +409,7 @@ func replaceCmuxSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplac
 		r.refuse("ticket_unverified", uErr.Error())
 		return r
 	} else if other != "" {
-		r.refuse("seat_replace_unresolved", fmt.Sprintf("unresolved seat replace for %s; rerun amq launch seat replace --session %s --handle %s", other, req.Session, other))
+		r.refuse("seat_replace_unresolved", unresolvedReplaceRemedy(req.Root, req.Session, other))
 		return r
 	}
 
@@ -863,8 +863,8 @@ func proveCmuxSeatReplacement(ctx context.Context, req SeatReplaceRequest, pinne
 	if !executionProviderReadyForState(ticket, dead) {
 		if present, pErr := cmuxSurfacePresentGlobally(ctx, pinned.scoped, newSurfaceID); pErr == nil && !present {
 			return false, false, "seat_replace_exited_unconfirmed",
-				fmt.Errorf("replacement cmux surface %s vanished before acknowledgement (ticket=%s); rerun amq launch seat replace --session %s --handle %s to settle absent",
-					newSurfaceID, ticket.State, req.Session, op.Handle)
+				fmt.Errorf("replacement cmux surface %s vanished before acknowledgement (ticket=%s); rerun %s to settle absent",
+					newSurfaceID, ticket.State, req.command())
 		}
 		return false, false, "", nil
 	}
@@ -932,8 +932,8 @@ func finishCmuxSeatReplacement(req SeatReplaceRequest, cmuxBackend *CmuxBackend,
 		}
 		if cmuxBackend.doSleep(ctx, poll) != nil || ctx.Err() != nil {
 			r.refuse("seat_replace_unconfirmed",
-				fmt.Sprintf("replacement in cmux surface %s did not acknowledge within %s; rerun amq launch seat replace --session %s --handle %s",
-					newSurfaceID, timeout, req.Session, op.Handle))
+				fmt.Sprintf("replacement in cmux surface %s did not acknowledge within %s; rerun %s",
+					newSurfaceID, timeout, req.command()))
 			return r
 		}
 	}
@@ -1161,7 +1161,7 @@ func resumeCmuxSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Seat
 	// Row 1: Crash after WriteBinding published CandidateBinding and before ClearJournal.
 	if isPublished {
 		if req.AbandonFailed {
-			r.refuse("seat_replace_progressed_evidence", "replacement binding is already published; rerun without --abandon-failed to finalize")
+			r.refuse("seat_replace_progressed_evidence", "replacement binding is already published; run "+req.command()+" to finalize")
 			return r
 		}
 		newSurfaceID, err := parseCmuxSurfaceResource(op.NewResource)
@@ -1232,7 +1232,7 @@ func resumeCmuxSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Seat
 	// Row 2: Crash after Phase: "intent".
 	if op.Phase == SeatOpPhaseIntent {
 		if req.AbandonFailed {
-			r.refuse("no_failed_replace_to_abandon", "intent journal has no confirmed replacement surface; rerun without --abandon-failed to inspect or roll back")
+			r.refuse("no_failed_replace_to_abandon", "intent journal has no confirmed replacement surface; run "+req.command()+" to inspect or roll back")
 			return r
 		}
 		oldPresent, oldErr := cmuxSurfacePresentGlobally(req.Context, pinned.scoped, oldSurfaceID)
@@ -1285,8 +1285,8 @@ func resumeCmuxSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Seat
 	}
 	if oldPresent {
 		r.refuse("seat_replace_partial",
-			fmt.Sprintf("old cmux surface %s is still live alongside replacement surface %s; close both surfaces and rerun amq launch seat replace --session %s --handle %s",
-				oldSurfaceID, newSurfaceID, req.Session, op.Handle))
+			fmt.Sprintf("old cmux surface %s is still live alongside replacement surface %s; close both surfaces and rerun %s",
+				oldSurfaceID, newSurfaceID, req.command()))
 		return r
 	}
 
@@ -1371,8 +1371,8 @@ func resumeCmuxSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Seat
 			return r
 		}
 		r.refuse("seat_replace_partial",
-			fmt.Sprintf("cmux created replacement surface %s before the replacement ticket was written; close surface %s in cmux and rerun amq launch seat replace --session %s --handle %s to settle absent",
-				newSurfaceID, newSurfaceID, req.Session, op.Handle))
+			fmt.Sprintf("cmux created replacement surface %s before the replacement ticket was written; close surface %s in cmux and rerun %s to settle absent",
+				newSurfaceID, newSurfaceID, req.command()))
 		return r
 	}
 
@@ -1385,7 +1385,7 @@ func resumeCmuxSeatReplace(req SeatReplaceRequest, journal LaunchJournal, r Seat
 	}
 	if executionProviderReadyForState(curTicket, exitedAfterAck) {
 		if req.AbandonFailed {
-			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its new conversation; rerun without --abandon-failed to finalize")
+			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its new conversation; run "+req.command()+" to finalize")
 			return r
 		}
 		if req.DryRun {
@@ -1489,7 +1489,7 @@ func rollbackCmuxIntentUnderLease(req SeatReplaceRequest, pinned *cmuxPinnedSess
 		r.refuse("journal_clear_failed", err.Error())
 		return r
 	}
-	r.refuse("seat_op_aborted_clean", "previous cmux seat replace attempt made no backend mutation and snapshots were restored cleanly; rerun amq launch seat replace")
+	r.refuse("seat_op_aborted_clean", "previous cmux seat replace attempt made no backend mutation and snapshots were restored cleanly; rerun "+req.command())
 	return r
 }
 

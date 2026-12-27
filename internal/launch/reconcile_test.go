@@ -760,6 +760,56 @@ func TestReconcileOnLiveKeepJoinWritesTicketsUnderLeaseNonce(t *testing.T) {
 	}
 }
 
+// Review finding: a join called a kept seat resumed and exited 0, although the
+// program of that seat had ended.
+func TestReconcileJoinReportsEndedKeptSeat(t *testing.T) {
+	pane := tmuxPaneResource("%1")
+	backend := endedProgramBackend{&reconcileBackend{name: LauncherTMux, inspect: InspectPresent}, map[string]programEnd{pane: {cause: "the program in pane %1 ended"}}}
+	req := reconcileFixture(t, backend)
+	req.Config.Agents = append(req.Config.Agents, ProjectAgentConfig{Handle: "codex", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: ResumeFresh})
+	req.OnLive = map[string]string{"claude": OnLiveKeep, "codex": OnLiveKeep}
+	lease, err := AcquireLease(req.Root, testLaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteBinding(req.Root, lease, BindingRecord{
+		Version: BindingVersion, Backend: LauncherTMux, HostIdentity: "host:test", InstanceIdentity: "instance:test",
+		Profile: backend.Detect().Profile.Identity(), LaunchNonce: testLaunchNonce,
+		Resources: ResourceIdentitySet{Version: ResourceSetVersion, Resources: []ResourceIdentity{{OpaqueID: pane, Agent: "claude"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	preview := req
+	preview.DryRun = true
+	untrusted, err := Reconcile(preview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := req.TrustStore.Replace(TrustRecord{SemanticDigest: untrusted.SemanticDigest}); err != nil {
+		t.Fatal(err)
+	}
+	previewed, err := Reconcile(preview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined, err := Reconcile(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(joined.ExecutionReport.Seats, func(seat ExecutionSeat) bool { return seat.Handle == "claude" && seat.ended.cause != "" }) {
+		t.Errorf("report = %+v, want the end of claude", joined.ExecutionReport.Seats)
+	}
+	if len(joined.Seats) != 2 || joined.Seats[0].Decision != SeatRefused || joined.Seats[1].Decision != SeatCreated {
+		t.Errorf("seats = %+v, want claude refused and codex created", joined.Seats)
+	}
+	if previewed.AggregateCode != 6 || previewed.Outcome != OutcomeWouldCreate || previewed.Restart == nil || !slices.Equal(previewed.Restart.Handles, []string{"claude"}) {
+		t.Errorf("preview = %+v, want exit 6 and the command for claude", previewed)
+	}
+}
+
 func TestReconcileUncertainCloseAndFocusActionRequired(t *testing.T) {
 	for _, operation := range []string{"close", "focus"} {
 		t.Run(operation, func(t *testing.T) {

@@ -380,8 +380,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			result.AggregateCode = 6
 			result.Outcome = OutcomeActionRequired
 			result.Reason = "seat_replace_unresolved"
-			result.Remedy = fmt.Sprintf("unresolved seat %s for %s; rerun amq launch seat %s --session %s --handle %s",
-				journal.SeatOp.Operation, journal.SeatOp.Handle, journal.SeatOp.Operation, request.Session, journal.SeatOp.Handle)
+			result.Remedy = fmt.Sprintf("unresolved seat %s for %s; rerun %s", journal.SeatOp.Operation, journal.SeatOp.Handle, journal.SeatOp.command(request.Session))
 			return result, nil
 		}
 		if intent := journal.seatIntent(); intent != nil {
@@ -469,6 +468,9 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		launcher = ""
 	}
 	if len(planned) == 0 {
+		if binding, bound, bindingErr := loadOptionalBinding(request.Root); bindingErr == nil && bound && !hasJournal && refuseEndedBinding(request, nil, binding, &result) {
+			return result, nil
+		}
 		result.AggregateCode = aggregateReconcileCode(result.Agents)
 		switch result.AggregateCode {
 		case 0:
@@ -697,7 +699,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			result.AggregateCode = 6
 			result.Outcome = OutcomeActionRequired
 			result.Reason = "seat_replace_unresolved"
-			result.Remedy = fmt.Sprintf("unresolved seat replace for %s; rerun amq launch seat replace --session %s --handle %s", pendingHandle, request.Session, pendingHandle)
+			result.Remedy = unresolvedReplaceRemedy(request.Root, request.Session, pendingHandle)
 			return result, nil
 		}
 	}
@@ -830,6 +832,9 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		if hasBinding {
 			seats, join, reason := reconcileLiveSeats(request, binding, planned)
 			result.Seats = seats
+			if reason == ReasonLiveParticipantRefused && refuseEndedBinding(request, planned, binding, &result) {
+				return result, nil
+			}
 			if reason != "" {
 				refusedSeats := 0
 				for _, seat := range seats {
@@ -838,6 +843,9 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 					}
 				}
 				result.Remedy = joinRefusalRemedy(reason, request.Session, binding.Backend, request.Placement, refusedSeats)
+				if result.Remedy == "" && binding.Backend == LauncherTMux && result.Evidence != "" {
+					result.Remedy = unknownTmuxRemedy(binding, result.Evidence)
+				}
 				markPlannedAgents(&result, planned, 6, reason)
 				result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, reason
 				return result, nil
@@ -1187,7 +1195,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	}
 	if create.Outcome == OutcomeCreated && candidate != nil && result.ExecutionReport != nil {
 		if observer, ok := backend.(BackendExitObserver); ok {
-			result.ExecutionReport.observeWith(observer, request, *candidate)
+			result.ExecutionReport.observeWith(observer, request, *candidate, planned)
 		}
 		for _, agent := range ticketAgents {
 			resource, count := findBoundResource(*candidate, agent.plan.Handle)
@@ -1196,8 +1204,14 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			}
 			result.ExecutionReport.Seats = append(result.ExecutionReport.Seats, ExecutionSeat{
 				Handle: agent.plan.Handle, Nonce: agent.plan.LaunchNonce, Layout: candidate.LaunchNonce, Resource: resource.OpaqueID,
-				saved: result.Agents[agent.index].ConversationDisposition == DispositionResumed,
 			})
+		}
+		if joinBinding != nil {
+			// A kept seat whose program ended does not run: the report names its
+			// cause and its command.
+			ended := endedBoundSeats(request, backend, *joinBinding, result.Agents)
+			refuseSeatRows(&result, ended)
+			result.ExecutionReport.Seats = append(result.ExecutionReport.Seats, ended...)
 		}
 	}
 	for i := range planned {
@@ -2319,6 +2333,13 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 	case InspectUnknown:
 		result.Outcome, result.Reason = OutcomeActionRequired, "inspect_unknown"
 		result.Evidence = inspection.Evidence
+		if binding.Backend == selected && refuseEndedLayout(*request, backend, planned, binding, inspection, result) {
+			*outcomeReported = true
+			return selected, backend, detect, false, nil
+		}
+		if binding.Backend == LauncherTMux {
+			result.Remedy = unknownTmuxRemedy(binding, inspection.Evidence)
+		}
 		if boundBackend.Detect().Profile.Backend == LauncherGhostty && len(inspection.MissingSeats) > 0 {
 			result.Remedy = ghosttyMissingSeatRemedy(inspection.MissingSeats, request.ProjectRoot, request.Session)
 		}
@@ -2350,8 +2371,7 @@ func chooseReconcileBackend(request *ReconcileRequest, lease *Lease, planned []p
 			return selected, backend, detect, false, nil
 		}
 		if binding.Backend == selected && binding.Profile == detect.Profile.Identity() {
-			if ended := endedBoundSeats(*request, backend, planned, binding, result); len(ended) > 0 {
-				refuseEndedSeats(*request, ended, binding, result)
+			if refuseEndedLayout(*request, backend, planned, binding, inspection, result) {
 				*outcomeReported = true
 				return selected, backend, detect, false, nil
 			}

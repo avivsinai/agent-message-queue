@@ -186,7 +186,8 @@ func testTeamCreateRollsBackRefusedApply(t *testing.T, mode string) {
 				t.Fatalf("uncertain Apply was rolled back: %+v, closes=%v", result, runner.closes)
 			}
 			if mode == "ended_program" {
-				want := "execution_unconfirmed: seat fleet-1: the program in pane %2 ended with exit status 3; last lines: cannot read <path> | run login; inspect its journal and session before retrying"
+				want := "execution_unconfirmed: seat fleet-1: the program in pane %2 ended with exit status 3; last lines: cannot read <path> | run login; to start again, exit each agent of session " + request.Name + " in its terminal, then run in the project of the base queue: amq launch close --session " +
+					request.Name + " --stop, amq session remove " + request.Name + ", and the same amq team new command with --name " + request.Name
 				if !strings.HasSuffix(result.Reason, want) || !strings.HasSuffix(result.LogCause, want) {
 					t.Errorf("reason = %q, log cause = %q, want both to end with %q", result.Reason, result.LogCause, want)
 				}

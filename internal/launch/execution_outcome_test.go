@@ -359,7 +359,7 @@ func TestLaunchReportsEndedPaneProgram(t *testing.T) {
 				t.Errorf("cause = %q, detail = %q, want %q", agent.DebugDetail, result.Detail, test.want)
 			}
 			// Seat add prints this command.
-			want := "cd " + shellQuote(req.ProjectRoot) + " && amq launch close --session collab && amq launch --session collab --launcher tmux"
+			want := "cd " + shellQuote(req.ProjectRoot) + " && amq launch close --session collab && amq launch --session collab --launcher tmux --allow-fresh-fallback"
 			if result.Restart == nil || result.Restart.Command != want {
 				t.Errorf("restart = %+v, want command %q", result.Restart, want)
 			}
@@ -383,18 +383,49 @@ func (b endedProgramBackend) endedPrograms(context.Context, BindingRecord, []str
 // after its program ended, and called the seat resumed.
 func TestLaunchDoesNotAttachToEndedProgram(t *testing.T) {
 	const cause = "the program in pane %2 ended with exit status 3"
+	closeAndLaunch := func(project string) string {
+		return "cd " + shellQuote(project) + " && amq launch close --session collab && amq launch --session collab --launcher tmux"
+	}
 	for _, test := range []struct {
-		name  string
-		ended []string
-		want  func(closeAndLaunch string) string
+		name    string
+		ended   []string
+		stale   bool
+		missing bool
+		fresh   bool
+		recover bool
+		want    func(project string) string
 	}{
-		// Review finding: the replacement dropped the saved conversation without a word.
-		{name: "beside a living seat", ended: []string{"%2"}, want: func(closeAndLaunch string) string {
-			return "correct the cause; to keep the saved conversation of codex, end the other agents of the session and run " + closeAndLaunch +
-				"; to start a new conversation instead, run tmux -S instance:test kill-pane -t %2 && amq launch seat replace --session collab --handle codex"
+		{name: "beside a living seat", ended: []string{"%2"}, want: func(string) string {
+			return "correct the cause; codex cannot keep its saved conversation next to a running agent and starts a new one; then run tmux -S instance:test kill-pane -t %2 && amq launch seat replace --session collab --handle codex"
 		}},
-		{name: "no living seat", ended: []string{"%1", "%2"}, want: func(closeAndLaunch string) string {
-			return "correct the cause, then run " + closeAndLaunch
+		{name: "no living seat", ended: []string{"%1", "%2"}, want: func(project string) string {
+			return "correct the cause; claude starts with its saved conversation; codex starts with its saved conversation; then run " + closeAndLaunch(project)
+		}},
+		// Finding agent-message-queue-ty7i: a seat without a saved conversation is
+		// not in the resume plan, so its dead pane had no cause and launch attached.
+		{name: "no saved conversation beside a living seat", ended: []string{"%2"}, stale: true, want: func(string) string {
+			return "correct the cause; codex has no saved conversation and starts a new one; then run tmux -S instance:test kill-pane -t %2 && amq launch seat replace --session collab --handle codex"
+		}},
+		{name: "no saved conversation and no living seat", ended: []string{"%1", "%2"}, stale: true, want: func(project string) string {
+			return "correct the cause; claude starts with its saved conversation; codex has no saved conversation and starts a new one; then run " + closeAndLaunch(project) + " --allow-fresh-fallback"
+		}},
+		// Review finding: a fresh resume policy hid the saved conversation, because
+		// the text came from the launch plan.
+		{name: "fresh policy beside a living seat", ended: []string{"%2"}, fresh: true, want: func(string) string {
+			return "correct the cause; codex cannot keep its saved conversation next to a running agent and starts a new one; then run tmux -S instance:test kill-pane -t %2 && amq launch seat replace --session collab --handle codex"
+		}},
+		{name: "fresh policy and no living seat", ended: []string{"%1", "%2"}, fresh: true, want: func(project string) string {
+			return "correct the cause; claude starts with its saved conversation; codex starts a new conversation, because its resume_policy is fresh; then run " + closeAndLaunch(project)
+		}},
+		// Finding agent-message-queue-ty7i: the preview named a command, and the
+		// launch only "missing bound pane or saved conversation".
+		{name: "no saved conversation with recovery on", ended: []string{"%2"}, stale: true, recover: true, want: func(string) string {
+			return "correct the cause; codex has no saved conversation and starts a new one; then run amq launch seat replace --session collab --handle codex"
+		}},
+		// Review finding: the replacement plans each declared agent, so it always
+		// refused beside one that is not installed.
+		{name: "beside an agent that is not installed", ended: []string{"%2"}, missing: true, want: func(project string) string {
+			return "correct the cause and end the other agents of the session, because amq launch seat replace cannot plan each declared agent; then run " + closeAndLaunch(project) + " --allow-fresh-fallback"
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -405,7 +436,19 @@ func TestLaunchDoesNotAttachToEndedProgram(t *testing.T) {
 			req := reconcileFixture(t, backend)
 			req.Config.Agents = append(req.Config.Agents, ProjectAgentConfig{Handle: "codex", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: ResumeEnabled})
 			req.OnLive = map[string]string{"claude": OnLiveKeep, "codex": OnLiveKeep}
+			if test.missing {
+				req.Config.Agents = append(req.Config.Agents, ProjectAgentConfig{Handle: "grok", Adapter: GrokProvider, Command: []string{GrokProvider}, ResumePolicy: ResumeEnabled})
+				req.Adapters[GrokProvider] = reconcileAdapter{name: GrokProvider, mode: AdapterModeMint, reason: "executable_not_found"}
+			}
+			req.Config.RecoverExitedSeats = test.recover
+			if test.fresh {
+				req.Config.Agents[1].ResumePolicy = ResumeFresh
+			}
 			for _, handle := range []string{"claude", "codex"} {
+				if test.stale && handle == "codex" {
+					writeReconcileConversation(t, req, ConversationRecord{Version: ConversationVersion, Handle: handle, State: CaptureStale, Reason: "test", LaunchNonce: testLaunchNonce})
+					continue
+				}
 				writeReconcileConversation(t, req, ConversationRecord{
 					Version: ConversationVersion, Handle: handle, State: CaptureReady,
 					Identity: ConversationIdentity{Provider: "claude", ID: testConversationID}, LaunchNonce: testLaunchNonce,
@@ -447,11 +490,10 @@ func TestLaunchDoesNotAttachToEndedProgram(t *testing.T) {
 			if result.AggregateCode != 6 || result.Outcome != OutcomeActionRequired || !strings.Contains(result.Detail, "seat codex: "+cause) || backend.focuses+backend.creates+backend.closes != 0 {
 				t.Errorf("launch = %+v, focuses=%d creates=%d closes=%d", result, backend.focuses, backend.creates, backend.closes)
 			}
-			closeAndLaunch := "cd " + shellQuote(req.ProjectRoot) + " && amq launch close --session collab && amq launch --session collab --launcher tmux"
-			if want := test.want(closeAndLaunch); result.Remedy != want {
+			if want := test.want(req.ProjectRoot); result.Remedy != want {
 				t.Errorf("remedy = %q, want %q", result.Remedy, want)
 			}
-			for i, agent := range result.Agents {
+			for i, agent := range result.Agents[:2] {
 				code, decision := 0, SeatKept
 				if slices.Contains(test.ended, fmt.Sprintf("%%%d", i+1)) {
 					code, decision = 6, SeatRefused
@@ -585,26 +627,36 @@ func TestLaunchNamesCauseWhenStartedProviderEnded(t *testing.T) {
 // Review finding: the launch did not ask the backend about a pane whose program
 // could not execute, so seat add named a command that did not help.
 func TestLaunchNamesRestartWhenProgramDidNotExecute(t *testing.T) {
-	root, result := startedPrograms(t, []fakeProgram{{handle: "claude"}, {handle: "codex", notExecuted: true}})
-	result.ExecutionReport.endedPrograms = func(_ context.Context, resources []string) map[string]programEnd {
-		if !slices.Equal(resources, []string{"tmux:v1:pane:%2"}) {
-			t.Errorf("asked the backend about %q", resources)
+	for _, test := range []struct {
+		paneOpen bool
+		detail   string
+	}{
+		{paneOpen: true, detail: "inspect that pane for the cause"},
+		// Finding agent-message-queue-ty7i: the text sent the reader to a pane that
+		// did not exist.
+		{detail: "pane %2 reported that the provider could not execute, and the pane is gone; run the provider yourself to see the cause"},
+	} {
+		root, result := startedPrograms(t, []fakeProgram{{handle: "claude"}, {handle: "codex", notExecuted: true}})
+		result.ExecutionReport.endedPrograms = func(_ context.Context, resources []string) map[string]programEnd {
+			if !slices.Equal(resources, []string{"tmux:v1:pane:%2"}) {
+				t.Errorf("asked the backend about %q", resources)
+			}
+			return map[string]programEnd{"tmux:v1:pane:%2": {cause: "ended", paneOpen: test.paneOpen}}
 		}
-		return map[string]programEnd{"tmux:v1:pane:%2": {cause: "ended", paneOpen: true}}
-	}
-	var ended []ExecutionSeat
-	result.ExecutionReport.restartEnded = func(seats []ExecutionSeat) SeatRestart {
-		ended = seats
-		return SeatRestart{Command: "replace codex"}
-	}
-	synctest.Test(t, func(t *testing.T) {
-		ReportExecutionOutcomes(t.Context(), root, &result, ExecutionOutcomeDeadline)
-	})
-	if len(ended) != 1 || ended[0].Handle != "codex" || result.Restart == nil || result.Restart.Command != "replace codex" {
-		t.Errorf("ended = %+v, restart = %+v", ended, result.Restart)
-	}
-	if agent := result.Agents[1]; agent.Code != 1 || agent.Reason != "spawn_failed" {
-		t.Errorf("seat = %+v, want spawn_failed", agent)
+		var ended []ExecutionSeat
+		result.ExecutionReport.restartEnded = func(seats []ExecutionSeat) SeatRestart {
+			ended = seats
+			return SeatRestart{Advice: "correct the cause; then", Command: "replace codex"}
+		}
+		synctest.Test(t, func(t *testing.T) {
+			ReportExecutionOutcomes(t.Context(), root, &result, ExecutionOutcomeDeadline)
+		})
+		if len(ended) != 1 || ended[0].Handle != "codex" || result.Restart == nil || result.Remedy != "correct the cause; then run replace codex" {
+			t.Errorf("ended = %+v, restart = %+v, remedy = %q", ended, result.Restart, result.Remedy)
+		}
+		if agent := result.Agents[1]; agent.Code != 1 || agent.Reason != "spawn_failed" || !strings.HasSuffix(agent.DebugDetail, test.detail) {
+			t.Errorf("seat = %+v, want spawn_failed and %q", agent, test.detail)
+		}
 	}
 }
 

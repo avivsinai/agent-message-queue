@@ -199,7 +199,7 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 		r.refuse("ticket_unverified", uErr.Error())
 		return r
 	} else if other != "" {
-		r.refuse("seat_replace_unresolved", fmt.Sprintf("unresolved seat replace for %s; rerun amq launch seat replace --session %s --handle %s", other, req.Session, other))
+		r.refuse("seat_replace_unresolved", unresolvedReplaceRemedy(req.Root, req.Session, other))
 		return r
 	}
 
@@ -630,7 +630,7 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 		}
 		splitRaw, splitErr := ghosttyBackend.run(req.Context, "split", parent, targetPlanned.plan.Cwd, direction)
 		if splitErr != nil {
-			r.refuse("seat_replace_indeterminate", fmt.Sprintf("ghostty did not confirm creating replacement split: %v; rerun amq launch seat replace --session %s --handle %s --dry-run", splitErr, req.Session, req.Handle))
+			r.refuse("seat_replace_indeterminate", fmt.Sprintf("ghostty did not confirm creating replacement split: %v; rerun %s --dry-run", splitErr, req.command()))
 			return r
 		}
 		parsedID, parseErr := parseGhosttyTerminalID(splitRaw)
@@ -755,8 +755,8 @@ func proveGhosttySeatReplacement(ctx context.Context, req SeatReplaceRequest, gh
 	if !executionProviderReadyForState(ticket, dead) {
 		if cnt, cErr := ghosttyBackend.countLiveTerminals(ctx, []string{newTermID}); cErr == nil && cnt == 0 {
 			return false, false, "seat_replace_exited_unconfirmed",
-				fmt.Errorf("replacement ghostty terminal %s vanished before acknowledgement (ticket=%s); rerun amq launch seat replace --session %s --handle %s to settle absent",
-					newTermID, ticket.State, req.Session, op.Handle)
+				fmt.Errorf("replacement ghostty terminal %s vanished before acknowledgement (ticket=%s); rerun %s to settle absent",
+					newTermID, ticket.State, req.command())
 		}
 		return false, false, "", nil
 	}
@@ -846,8 +846,8 @@ func finishGhosttySeatReplacement(req SeatReplaceRequest, ghosttyBackend *Ghostt
 				}
 			}
 			r.refuse("seat_replace_unconfirmed",
-				fmt.Sprintf("replacement in ghostty terminal %s did not acknowledge within %s; rerun amq launch seat replace --session %s --handle %s",
-					newTermID, timeout, req.Session, op.Handle))
+				fmt.Sprintf("replacement in ghostty terminal %s did not acknowledge within %s; rerun %s",
+					newTermID, timeout, req.command()))
 			return r
 		}
 	}
@@ -1080,7 +1080,7 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 	// Row 1: Crash after WriteBinding published CandidateBinding and before ClearJournal.
 	if isPublished {
 		if req.AbandonFailed {
-			r.refuse("seat_replace_progressed_evidence", "replacement binding is already published; rerun without --abandon-failed to finalize")
+			r.refuse("seat_replace_progressed_evidence", "replacement binding is already published; run "+req.command()+" to finalize")
 			return r
 		}
 		newTermID, err := parseGhosttyTerminalResource(op.NewResource)
@@ -1152,7 +1152,7 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 	preDispatchInPane := op.Phase == SeatOpPhaseMutated && op.NewResource == op.OldResource && !op.Dispatched
 	if op.Phase == SeatOpPhaseIntent || preDispatchInPane {
 		if req.AbandonFailed && op.Phase == SeatOpPhaseIntent {
-			r.refuse("no_failed_replace_to_abandon", "intent journal has no confirmed replacement terminal; rerun without --abandon-failed to inspect or roll back")
+			r.refuse("no_failed_replace_to_abandon", "intent journal has no confirmed replacement terminal; run "+req.command()+" to inspect or roll back")
 			return r
 		}
 		oldLive, oldErr := ghosttyBackend.countLiveTerminals(req.Context, []string{oldTermID})
@@ -1197,7 +1197,7 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 			return enterGhosttySettlingAbsentFromMutated(req, ghosttyBackend, journal, disposition, stopPlan, stopTargets, r)
 		}
 		if req.AbandonFailed {
-			r.refuse("no_failed_replace_to_abandon", "in-pane seat replace never dispatched keys; rerun without --abandon-failed to roll back cleanly")
+			r.refuse("no_failed_replace_to_abandon", "in-pane seat replace never dispatched keys; run "+req.command()+" to roll back cleanly")
 			return r
 		}
 		zeroEffect := !op.Dispatched && ((hasWin && sameStringSet(liveTerms, boundTerms)) ||
@@ -1244,8 +1244,8 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 		}
 		if oldLive > 0 {
 			r.refuse("seat_replace_partial",
-				fmt.Sprintf("old ghostty terminal %s is still live alongside replacement terminal %s; close both terminals and rerun amq launch seat replace --session %s --handle %s",
-					oldTermID, newTermID, req.Session, op.Handle))
+				fmt.Sprintf("old ghostty terminal %s is still live alongside replacement terminal %s; close both terminals and rerun %s",
+					oldTermID, newTermID, req.command()))
 			return r
 		}
 	}
@@ -1366,7 +1366,7 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 	}
 	if executionProviderReadyForState(curTicket, exitedAfterAck) {
 		if req.AbandonFailed {
-			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its new conversation; rerun without --abandon-failed to finalize")
+			r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its new conversation; run "+req.command()+" to finalize")
 			return r
 		}
 		if req.DryRun {
@@ -1507,7 +1507,7 @@ func rollbackGhosttyIntentUnderLease(req SeatReplaceRequest, ghosttyBackend *Gho
 		r.refuse("journal_clear_failed", err.Error())
 		return r
 	}
-	r.refuse("seat_op_aborted_clean", "previous ghostty seat replace attempt made no backend mutation and snapshots were restored cleanly; rerun amq launch seat replace")
+	r.refuse("seat_op_aborted_clean", "previous ghostty seat replace attempt made no backend mutation and snapshots were restored cleanly; rerun "+req.command())
 	return r
 }
 

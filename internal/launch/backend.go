@@ -275,6 +275,10 @@ type InspectResult struct {
 	// subset of the bound fleet resources. Remedies derive only from that
 	// observation; other unknown states leave it empty.
 	MissingSeats []GhosttySeatEvidence `json:"missing_seats,omitempty"`
+	// tmuxPanesDiffer marks an unknown layout whose tmux session or window is
+	// the bound one, while its panes are not. Only then can the end of a missing
+	// pane explain the difference.
+	tmuxPanesDiffer bool
 	// ghosttyUnbound names observed terminals without attributing ownership.
 	ghosttyUnbound []string
 }

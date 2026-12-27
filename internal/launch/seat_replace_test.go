@@ -424,15 +424,19 @@ func (f *seatReplaceFixture) runTmux(_ context.Context, args ...string) (string,
 				return "", errors.New("can't find pane: " + pane)
 			}
 			format := args[len(args)-1]
+			dead := "0"
+			if v.dead {
+				dead = "1"
+			}
+			fields := []string{
+				v.session, v.window, v.pane, v.handle, v.layout, v.generation,
+				strconv.Itoa(v.serverPID), strconv.Itoa(v.panePID), dead, v.deadTime,
+			}
 			if strings.Contains(format, "remain-on-exit") {
-				dead := "0"
-				if v.dead {
-					dead = "1"
-				}
-				return strings.Join([]string{
-					v.session, v.window, v.pane, v.handle, v.layout, v.generation,
-					strconv.Itoa(v.serverPID), strconv.Itoa(v.panePID), dead, v.deadTime, "on", v.epoch, "1",
-				}, tmuxFieldSeparator) + "\n", nil
+				return strings.Join(append(fields, "on", v.epoch, "1"), tmuxFieldSeparator) + "\n", nil
+			}
+			if strings.Contains(format, tmuxSeatGenerationOption) {
+				return strings.Join(append(fields, v.epoch), tmuxFieldSeparator) + "\n", nil
 			}
 			return strings.Join([]string{v.pane, v.handle, v.layout, strconv.Itoa(v.serverPID)}, tmuxFieldSeparator) + "\n", nil
 		case "list-panes":
@@ -1171,6 +1175,29 @@ func TestEnsureSeatReplaceTrustLeavesSharedAgentsUnchanged(t *testing.T) {
 	if got := declaredModelValue(f.req.Config.Agents[1].Command); got != "new" {
 		t.Fatalf("trust derivation mutated shared command model to %q", got)
 	}
+}
+
+// Review finding: the ticket of a replacement in its own pane also stores
+// --keep-conversation, and launch and close named the command without it.
+func TestInterruptedPaneReplacementNamesItsExactRerun(t *testing.T) {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	f.req.Adapters[ClaudeProvider] = keepConversationTestMintTicket(t, f.req.Root, "coder")
+	f.req.KeepConversation = true
+	_, _, digest, _, _, err := buildSeatReplaceFreshPlan(f.req, f.req.Config, f.req.AMQPath, testConversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.req.TrustStore.Replace(TrustRecord{SemanticDigest: digest}); err != nil {
+		t.Fatal(err)
+	}
+	launch := ReconcileRequest{
+		ProjectRoot: f.req.ProjectRoot, Session: f.req.Session, AMQPath: f.req.AMQPath, Root: f.req.Root, Config: f.req.Config,
+		Launcher: LauncherTMux, Adapters: f.req.Adapters, Backends: f.req.Backends, TrustStore: f.req.TrustStore, HostIdentity: f.req.HostIdentity,
+		ConfirmTrust: func(Plan, string) (bool, error) { return true, nil },
+	}
+	preview := launch
+	preview.DryRun = true
+	checkInterruptedKeepRemedies(t, f.req, launch, preview, "seat_conversation_staged")
 }
 
 func TestReplaceSeatRefusesLiveSeatAndSerializesCompetingWriters(t *testing.T) {

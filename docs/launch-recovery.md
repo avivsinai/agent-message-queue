@@ -238,19 +238,51 @@ inside tmux against a healthy bound session on a server with no attached tmux
 clients (`list-clients` empty), it returns `attached` (exit 0) and reports the
 exact `tmux attach-session` command.
 
-A tmux pane whose program ended is
-not a living seat. When the tmux option `remain-on-exit` of the user keeps such
-a pane open, `amq launch` and its `--dry-run` do not attach. They return
-`execution_unconfirmed` (exit 6) with the cause, leave the pane as it is, and
-name the command that starts the seat again. With `recover_exited_seats`, the
-launch resumes the seat in its pane instead.
+A tmux seat whose program ended is not a living seat. AMQ proves the end when
+the bound pane is dead, or when the exact tmux server of the binding no longer
+has the pane. `amq launch`, its `--dry-run`, and `--on-live keep` then do not
+attach. They return exit 6 with the cause for each ended seat, leave the
+terminal as it is, and name one command that starts the ended seats again.
+`--on-live keep` still adds a newly declared seat when each dead pane is open:
+the new seat starts, and the result reports the ended seat in the same way.
+With `recover_exited_seats`, the launch starts the seat again in its retained
+pane instead, when AMQ recorded a conversation ID for that seat. It keeps this
+ID, also when the provider saved no conversation under it.
 
-Next to a living seat that command is `amq launch seat replace`, after a
-`tmux kill-pane` when only the tmux options of the user keep the pane open. It
-starts a new conversation. When the seat has a saved conversation, the text also
-names the way that keeps it: end the other agents of the session, then run
-`amq launch close` and `amq launch`, which resume every seat. Without a living
-seat, close and launch is the only command that the text names.
+- Next to a living seat the command is `amq launch seat replace`, with
+  `--keep-conversation` when the seat has a saved conversation that this option
+  can resume. A `tmux kill-pane` comes first when only the tmux options of the
+  user keep the dead pane open. With more than one ended seat the command
+  replaces each of them. `cursor-agent` cannot keep its conversation this way.
+- Without a living seat the command is `amq launch close` and `amq launch`,
+  which resume every seat. It has `--allow-fresh-fallback` when an ended seat
+  has no saved conversation.
+- The text says which seats keep their conversation and which start a new one.
+  It uses the check of `amq launch seat replace --keep-conversation`, so a
+  `resume_policy` of `fresh` does not hide a saved conversation. When AMQ cannot
+  run this check, the text does not say that no conversation is saved.
+- When a seat replacement was interrupted, the refusals of `amq launch` and
+  `amq launch close` name its exact rerun, with `--keep-conversation` when the
+  replacement was started with it.
+- When the program of a tmux replacement did not start, that rerun settles the
+  seat, or names `--abandon-failed` while the dead pane is still open or when
+  the ticket records that the provider could not execute. Both leave a
+  conversation that the replacement kept as it was, and both name the
+  `amq launch` that starts the seat again. That launch follows `resume_policy`:
+  with `fresh` it starts a new conversation. When the settlement refuses with
+  `wake_active_or_unverified`, `amq wake check` names the step for a stale lock
+  of the replacement's wake.
+- A window of the user in the tmux session of the layout keeps that session open
+  after the last seat ended. `amq launch close` then leaves the session, and the
+  `amq launch` after it refuses because a session with this name exists.
+- A layout inside a tmux session of the user cannot replace a seat. A seat
+  replacement also refuses while a declared agent cannot start, for example
+  because it is not installed. Next to a living seat the text then says to end
+  the other agents first.
+
+When the end cannot be proved, for example because another tmux server answers
+or a pane moved to another session, the launch refuses with `inspect_unknown`
+or `live_participant_refused` and says which panes to look for.
 
 Rex is a preview backend. A Rex binding records the Rex server generation and,
 when the server reports it, the server's host id, which a restart keeps. Each

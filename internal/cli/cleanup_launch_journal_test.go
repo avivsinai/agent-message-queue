@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,6 +62,12 @@ func TestCleanupLaunchJournalReportsExactTargetAndRequiresExplicitRoot(t *testin
 		t.Fatal(err)
 	}
 
+	// Finding agent-message-queue-ty7i: launch close and session remove named each
+	// other, and nothing named this command.
+	closed := launch.CloseLayout(launch.LayoutCloseRequest{Root: root, Session: "collab", DryRun: true})
+	if closed.Reason != "launch_state_unresolved" || closed.Remedy == nil || !strings.Contains(*closed.Remedy, "run amq cleanup --launch-journal --root "+rootPath+",") {
+		t.Fatalf("close = %+v, want the cleanup command", closed)
+	}
 	if err := runCleanup([]string{"--launch-journal", "--dry-run"}); err == nil {
 		t.Fatalf("cleanup without explicit root error = %v", err)
 	}
