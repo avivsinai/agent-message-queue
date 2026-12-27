@@ -815,6 +815,16 @@ whole-history scan failure returns the function error. `ProjectAll` uses
 original instruction IDs, not lifecycle action IDs. Ordinary owner messages with these reserved context keys can only be
 written through the instruction command.
 
+`instruction.BuildRelay(record, route, sender, now)` builds an owner relay:
+an event from `sender` to one recipient in another session. Its body is the
+record's words byte for byte, `refs` holds the record's message ID, and
+`context.owner_relay` is `{"schema": 1, "source_session", "source_root_id",
+"message_id"}`. Its ID is the send time plus `instruction.RelaySuffix`, a hash
+of the source queue identity, the message ID, the target queue identity and
+the recipient, with no time or path in it. Without a stable identity of both
+queues, as on native Windows, it builds no relay. The context proves nothing
+by itself. `amq send` and `amq reply` refuse `context.owner_relay`.
+
 ## Shared evidence commits
 
 `instruction.CaptureThread` names the `owner-instructions` thread used by
