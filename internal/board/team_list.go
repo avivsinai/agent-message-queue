@@ -28,7 +28,10 @@ type TeamListRow struct {
 	// and, when the seat has a doorbell state, the wake check to copy.
 	NoTeam      bool
 	SessionName string
-	WakeCheck   *Action
+	// Repeated marks a handle that more than one row has. Such a row names
+	// its session.
+	Repeated  bool
+	WakeCheck *Action
 	// UnreadMail is the seat's unread mail in the chart panel's words;
 	// HasUnread is true when counted mail waits.
 	UnreadMail string
@@ -67,7 +70,7 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 			Session: node.Session, Handle: node.Handle, Team: teamName,
 			Model: node.Label(), State: node.State, StateWord: node.PageWord(),
 			WaitingCount: len(node.questions), Coordinator: coordinator, Lead: lead,
-			PanelID: teamSessionID(node.Session), Node: node,
+			PanelID: teamSessionID(node.Session), Node: node, SessionName: sessionLabel(node.Session),
 		}
 		if coordinator {
 			row.PanelID = "team-coordinator"
@@ -154,7 +157,6 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 		row := &rows[len(rows)-1]
 		row.NoTeam = true
 		row.PanelID = row.ID + "-panel"
-		row.SessionName = sessionLabel(session)
 		row.UnreadMail = "not counted"
 		if known {
 			row.UnreadMail = teamOrgSeatMail(seat)
@@ -172,8 +174,13 @@ func buildTeamListRows(m Model, org *TeamOrgPage, cards map[string]Card) ([]Team
 	for _, ask := range append(slices.Clip(m.TeamPage.ownerWaiting), m.TeamPage.ownerReviews...) {
 		noTeam(ask.FromSession, ask.By, StationNotMeasured)
 	}
-	counts := map[string]int{"all": len(rows)}
+	handles := map[string]int{}
 	for _, row := range rows {
+		handles[row.Handle]++
+	}
+	counts := map[string]int{"all": len(rows)}
+	for i, row := range rows {
+		rows[i].Repeated = handles[row.Handle] > 1
 		for _, group := range strings.Fields(row.Groups) {
 			counts[group]++
 		}

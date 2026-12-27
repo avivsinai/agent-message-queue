@@ -417,6 +417,8 @@ func writeSources(b *strings.Builder, m Model) {
 	writeSourceLine(b, m)
 	for _, s := range m.Sources {
 		switch {
+		case statusAbsentTool(s):
+			fmt.Fprintf(b, "  %s not present: %s\n", s.Name, sourceGap(s))
 		case s.Status == StatusDegraded || s.Status == StatusUnavailable:
 			fmt.Fprintf(b, "  %s %s: %s\n", s.Name, s.Status, sourceGap(s))
 		case s.Partial && s.Coverage.Detail != "":
@@ -529,7 +531,7 @@ func writeOverviewText(w io.Writer, m Model, columns int, notice string) error {
 	for _, s := range m.Sources {
 		status := string(s.Status)
 		switch {
-		case s.Status == StatusDisabled:
+		case s.Status == StatusDisabled || statusAbsentTool(s):
 			continue
 		case s.ReadFailed:
 			status = "read failed"
@@ -1315,7 +1317,12 @@ func sourceStale(s SourceView, cfg Config, now time.Time) bool {
 	return s.Status != StatusDisabled && !s.ObservedAt.IsZero() && now.Sub(s.ObservedAt) > FreshnessWindow(cfg)
 }
 
+// sourceReadIncomplete says the board misses facts of the source. A source
+// that is not set up has none to miss.
 func sourceReadIncomplete(s SourceView, cfg Config, now time.Time) bool {
+	if statusAbsentTool(s) {
+		return false
+	}
 	return sourceStale(s, cfg, now) || s.Partial || s.ReadFailed || s.Status == StatusDegraded || s.Status == StatusUnavailable
 }
 
@@ -1342,7 +1349,7 @@ func (spec ViewSpec) WriteText(w io.Writer, m Model) error {
 	}
 	writeHeader(&b, m, counts, false, "")
 	if !spec.includesSources && slices.ContainsFunc(m.Sources, func(s SourceView) bool {
-		return sourceReadIncomplete(s, m.Config, m.GeneratedAt)
+		return statusAbsentTool(s) || sourceReadIncomplete(s, m.Config, m.GeneratedAt)
 	}) {
 		writeSourceLine(&b, m)
 	}

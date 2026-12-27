@@ -87,7 +87,7 @@ func TestAcquireStampsEveryResultWithItsPassTime(t *testing.T) {
 type failingBeadResolver struct{ err error }
 
 func (failingBeadResolver) Name() string                { return "beads" }
-func (failingBeadResolver) Discover(Env) (bool, string) { return true, "" }
+func (failingBeadResolver) Discover(Env) (bool, Result) { return true, Result{} }
 func (f failingBeadResolver) Read(_ context.Context, env Env) Result {
 	return Result{Status: StatusOK, ObservedAt: env.Now(), BeadIDs: map[string]string{"demo-open": "open"}, Items: []Item{{Mentions: []Mention{{Token: "demo-closed"}}}}}
 }
@@ -128,7 +128,7 @@ func TestAcquireBeadResolutionErrorsStayOutOfPublicFaces(t *testing.T) {
 type panicSource struct{ value any }
 
 func (panicSource) Name() string                { return "panic" }
-func (panicSource) Discover(Env) (bool, string) { return true, "" }
+func (panicSource) Discover(Env) (bool, Result) { return true, Result{} }
 func (s panicSource) Read(context.Context, Env) Result {
 	panic(s.value)
 }
@@ -152,7 +152,7 @@ func TestReadIsolatedDoesNotPublishPanicText(t *testing.T) {
 type failingSource struct{}
 
 func (failingSource) Name() string                { return "flaky" }
-func (failingSource) Discover(Env) (bool, string) { return true, "" }
+func (failingSource) Discover(Env) (bool, Result) { return true, Result{} }
 func (failingSource) Read(context.Context, Env) Result {
 	return Result{Status: StatusDegraded, ReadFailed: true, Detail: "read failed", ObservedAt: time.Time{}}
 }
