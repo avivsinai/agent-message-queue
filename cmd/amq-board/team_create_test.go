@@ -533,6 +533,14 @@ func provisionTeamTestRoster(sessionRoot string, handles []string) ([]string, er
 	return cfg.Agents, nil
 }
 
+// teamTestRoster is the roster of a committed launch. A real session always has
+// more mailboxes than the seats: user, and one for each handle of the base
+// roster. Fake launches without them hid that team new refused every real team
+// (agent-message-queue-e180).
+func teamTestRoster(desired, present []string) launchapi.RosterDriftV1 {
+	return launchapi.RosterDriftV1{Desired: desired, Present: present, Extra: []string{"claude", "user"}}
+}
+
 func newTeamTestOperations(t *testing.T, base string, capability bool, applyCall *int) teamCreateOperations {
 	t.Helper()
 	operations := newTeamTestOperationsForRecovery(t, base, capability, applyCall, true)
@@ -594,7 +602,7 @@ func newTeamTestOperationsForRecovery(t *testing.T, base string, capability bool
 			}
 			return launchapi.ApplyResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
 				SubjectDigest: request.SubjectDigest, Backend: "tmux", Outcome: "applied", Disposition: launchapi.MutationDispositionCommittedV1,
-				BindingGeneration: "generation-1", Roster: launchapi.RosterDriftV1{Desired: slices.Clone(roster), Present: present}, Observations: observations}, nil
+				BindingGeneration: "generation-1", Roster: teamTestRoster(slices.Clone(roster), present), Observations: observations}, nil
 		},
 	}
 }
@@ -948,7 +956,7 @@ func TestTeamCreateIndependentLaunchDecisionsAndDeny(t *testing.T) {
 		}
 		return launchapi.ApplyResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
 			SubjectDigest: request.SubjectDigest, Backend: "tmux", Outcome: "applied", Disposition: launchapi.MutationDispositionCommittedV1,
-			BindingGeneration: "generation-1", Roster: launchapi.RosterDriftV1{Desired: handles, Present: present}}, nil
+			BindingGeneration: "generation-1", Roster: teamTestRoster(handles, present)}, nil
 	}
 	result := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, ops, func(context.Context) bool { return true })
 	if len(result.Choices) != 2 {

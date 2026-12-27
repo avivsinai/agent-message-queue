@@ -598,6 +598,19 @@ func teamIndeterminate(result board.AnswerResult, store board.Store, request boa
 	return result
 }
 
+// teamUnconfirmedReason names the way out of a saved step without a confirmed
+// outcome. Before the mission step the lead has no task yet, so a person can
+// end the team and start again. Only the same name works again: the declaration
+// of the team stays in its repository.
+func teamUnconfirmedReason(state, session string) string {
+	reason := "a prior team mutation did not have a confirmed outcome; "
+	switch state {
+	case teamSessionCreating, teamSetupApplying, teamLaunchApplying:
+		return reason + fmt.Sprintf("to start again, exit each agent of session %[1]s in its terminal, then run in the project of the base queue: amq launch close --session %[1]s --stop, amq session remove %[1]s, and the same amq team new command with --name %[1]s", session)
+	}
+	return reason + "inspect its exact records before retrying"
+}
+
 func teamReplay(record board.OwnerActionRecord, request board.TeamCreateRequest) (board.AnswerResult, bool) {
 	if record.State == teamRefused && record.Result.Reason != "" {
 		result := record.Result
@@ -761,7 +774,7 @@ func continueTeamCreate(ctx context.Context, store board.Store, env board.Env, r
 		}
 	}
 	if record.State == teamSessionCreating || record.State == teamSetupApplying || record.State == teamLaunchApplying || record.State == teamMissionSending {
-		return teamIndeterminate(result, store, plan.Request, record.State, "a prior team mutation did not have a confirmed outcome; inspect its exact records before retrying", nil)
+		return teamIndeterminate(result, store, plan.Request, record.State, teamUnconfirmedReason(record.State, plan.Request.Name), nil)
 	}
 	if record.State == board.OwnerActionPending {
 		if err := teamSaveProgress(store, q, board.OwnerActionPending, teamSessionCreating, result, plan); err != nil {
@@ -1153,12 +1166,15 @@ func teamLaunchChoices(prepared launchapi.PrepareResultV1) (choices []board.Team
 	return choices, nil
 }
 
+// teamRosterMatches requires exactly the planned seats. Extra mailboxes are
+// observations: every session has the user mailbox and one for each handle of
+// the base roster.
 func teamRosterMatches(plan teamCreatePlan, roster launchapi.RosterDriftV1) bool {
 	expected := map[string]bool{}
 	for _, agent := range plan.Fleet.Agents {
 		expected[agent.Handle] = true
 	}
-	if len(roster.Desired) != len(expected) || len(roster.Present) != len(expected) || len(roster.Missing) != 0 || len(roster.Extra) != 0 {
+	if len(roster.Desired) != len(expected) || len(roster.Present) != len(expected) || len(roster.Missing) != 0 {
 		return false
 	}
 	for _, handle := range append(slices.Clone(roster.Desired), roster.Present...) {

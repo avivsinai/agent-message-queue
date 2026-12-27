@@ -290,7 +290,7 @@ func (authority *teamNewBrowserAuthority) start(ctx context.Context, store board
 		if saved.State != teamLaunchPrepared {
 			reason := saved.Result.Reason
 			if reason == "" {
-				reason = "a prior team mutation did not have a confirmed outcome; inspect its exact records before retrying"
+				reason = teamUnconfirmedReason(saved.State, request.Name)
 			}
 			result := teamIndeterminate(saved.Result, store, request, saved.State, reason, nil)
 			result.ActionID, result.Session, result.Replayed = saved.ActionID, request.Name, true

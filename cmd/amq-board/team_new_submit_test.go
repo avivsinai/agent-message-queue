@@ -98,7 +98,7 @@ func fakeTeamNewCommittedApply(plan teamCreatePlan, calls *int) func(context.Con
 		}
 		return launchapi.ApplyResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
 			Outcome: "applied", Disposition: launchapi.MutationDispositionCommittedV1, SubjectDigest: request.SubjectDigest,
-			Backend: plan.Launcher, BindingGeneration: "generation", Roster: launchapi.RosterDriftV1{Desired: handles, Present: handles}}, nil
+			Backend: plan.Launcher, BindingGeneration: "generation", Roster: teamTestRoster(handles, handles)}, nil
 	}
 }
 
