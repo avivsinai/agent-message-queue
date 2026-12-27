@@ -970,9 +970,12 @@ func TestTeamNewResumeAcceptsTheSameRepositoryFolder(t *testing.T) {
 	}{
 		{name: "renumbered device", edit: func(t *testing.T, plan *teamCreatePlan) {
 			parts := strings.Split(plan.RepositoryID, ":")
-			device, err := strconv.ParseUint(parts[2], 16, 64)
-			if len(parts) != 4 || err != nil {
+			if len(parts) != 4 {
 				t.Fatalf("folder identity = %q", plan.RepositoryID)
+			}
+			device, err := strconv.ParseUint(parts[2], 16, 64)
+			if err != nil {
+				t.Fatalf("folder identity = %q: %v", plan.RepositoryID, err)
 			}
 			parts[2] = strconv.FormatUint(device+1, 16)
 			plan.RepositoryID = strings.Join(parts, ":")
@@ -1045,5 +1048,52 @@ func TestTeamNewLaunchRefusesARepositoryFolderReplacedAfterTheActionIsSaved(t *t
 	result := continueTeamCreate(t.Context(), fixture.store, fixture.env, board.OwnerActionRecord{State: board.OwnerActionPending}, q, preview.Plan, operations)
 	if !strings.Contains(result.Reason, "repository folder changed") || !strings.Contains(result.Reason, q.ActionID) || applyCalls != 0 {
 		t.Fatalf("replaced folder launch result = %+v, apply calls = %d", result, applyCalls)
+	}
+}
+
+// The launch compares the repository path too: a symlink to the same folder
+// has the same folder ID and plan digest, so only the path shows the change.
+func TestTeamNewTrustRefusesASymlinkPathToTheSameFolder(t *testing.T) {
+	fixture := newTeamNewCommandFixture(t, "claude", "codex")
+	defaultsPath, err := teamDefaultsPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaults, found, err := readTeamDefaults(defaultsPath)
+	if err != nil || !found {
+		t.Fatal(err)
+	}
+	request, err := teamNewRequest(teamNewOptions{coders: -1, mission: teamNewDefaultMission}, defaults, true, fixture.repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := loadConfig(fixture.project)
+	preview, err := previewTeamCreate(t.Context(), fixture.store, fixture.env, fixture.state, cfg, request, fixture.repository, fixture.answer.ActionID, launchapi.PrepareDetailed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(fixture.project, alias); err != nil {
+		t.Fatal(err)
+	}
+	plan := preview.Plan
+	plan.Repository.ProjectRoot = alias
+	prepareRequest, err := teamPrepareRequest(plan, fixture.store, fixture.env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, detailed, err := launchapi.PrepareDetailed(t.Context(), prepareRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, _, err := teamNewTrustFacts(plan, plan.Request, prepared, detailed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh.RepositoryID != preview.Expected.RepositoryID || fresh.PlanDigest != preview.Expected.PlanDigest || fresh.TrustProjectRoot == preview.Expected.TrustProjectRoot {
+		t.Fatalf("the symlink must differ from the preview only in its path: preview %+v, symlink %+v", preview.Expected, fresh)
+	}
+	if err := checkTeamNewTrust(preview.Expected, plan, prepared, detailed); !errors.Is(err, errTeamRepositoryFolderChanged) {
+		t.Fatalf("symlink path trust error = %v", err)
 	}
 }
