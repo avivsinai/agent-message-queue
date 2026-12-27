@@ -1064,6 +1064,9 @@ func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards m
 				}
 				return out
 			}
+			if expiredCard == nil {
+				return nil
+			}
 			title := cleanTitle(expiredCard.Title)
 			return []Problem{{
 				Kind:      ProblemSeatSilentOnWork,

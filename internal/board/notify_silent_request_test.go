@@ -251,4 +251,10 @@ func TestReviewBlockedRequestKeepsUnrelatedExpiredLease(t *testing.T) {
 	if p := checkSeatSilentOnWork(m, st, "builder", "builder", cards, cfg, now); len(p) != 1 || p[0].CardID != card.ID {
 		t.Fatalf("blocked request suppressed expired lease: %+v", p)
 	}
+	// With no separate lease, the undrained-mail fallback dereferenced a
+	// missing card when the only request had reported a blocker.
+	st.Now = nil
+	if p := checkSeatSilentOnWork(m, st, "builder", "builder", nil, cfg, now); len(p) != 0 {
+		t.Fatalf("blocked request alone raised a silence notice: %+v", p)
+	}
 }
