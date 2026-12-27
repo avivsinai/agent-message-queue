@@ -560,8 +560,8 @@ func TestTeamNewEnterRefusesOnlyAChangedCoordinatorRoute(t *testing.T) {
 		{name: "unchanged", session: "office", role: "coordinator", applies: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			// Regression: on wrong code a refused row wrote the session, and
-			// the next rows then failed for that state, not for their own case.
+			// On wrong code a refused row writes the session, and
+			// the next rows would then fail for that state, not for their own case.
 			if path := leftState(); path != "" {
 				t.Fatalf("earlier row left state: %s", path)
 			}
@@ -591,7 +591,7 @@ func TestTeamNewEnterRefusesOnlyAChangedCoordinatorRoute(t *testing.T) {
 			if path := leftState(); path != "" {
 				t.Fatalf("refused creation wrote %s", path)
 			}
-			// Regression: the check must run before the action is reserved.
+			// The check must run before the action is reserved.
 			if _, found, err := actionStore.ReadOwnerAction(actionID); err != nil || found {
 				t.Fatalf("refused creation reserved action %s: found %v, err %v", actionID, found, err)
 			}
