@@ -648,10 +648,10 @@ type that a newer release writes, an import with an invalid proof, or an owner
 message whose lifecycle cannot be read, and the readable captures with an
 empty source seat. They may belong to any seat, so the command gives only
 their number, never their ID or words, and still lists this seat's readable
-captures. The owner terminal sees them with `amq instruction list --json`. When the owner
-history of the queue cannot be read at all, the command lists nothing and
-exits with code 6.
-Reading leaves mail and receipts in place.
+captures. The owner terminal sees them with `amq instruction list --json`.
+When any file in the owner history of the queue cannot be scanned, the
+command lists nothing and exits with code 6. Reading leaves mail and receipts
+in place.
 
 ## Promote and resolve
 
