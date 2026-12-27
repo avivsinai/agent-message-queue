@@ -1,0 +1,218 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/presence"
+	"github.com/avivsinai/agent-message-queue/internal/team"
+)
+
+// who --all shows the bound session of a paired host with its observation
+// time, keeps that list with the first silent time while the host does not
+// answer, and replaces it at the next answer. A sibling session, a path, a
+// note and a task title stay on the host, and a wake alone shows no work.
+func TestWhoAllShowsBoundSessionThroughSilenceAndRecovery(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	localBase, remoteBase := whoAllTestBase(t, "here", "me"), whoAllTestBase(t, "alpha", "director", "sleeper")
+	if err := fsq.EnsureAgentDirs(filepath.Join(remoteBase, "beta"), "hidden"); err != nil {
+		t.Fatal(err)
+	}
+	record, err := team.NewRecord(team.Declaration{
+		Schema: team.SchemaVersion, Name: "alpha", Repo: filepath.Dir(remoteBase), Session: "alpha", State: "open", Origin: team.OriginDeclared,
+		Lead:   team.Seat{Handle: "director", Program: "/private-tools/claude", Model: "m", Worktree: filepath.Dir(remoteBase)},
+		Coders: []team.Seat{}, CreatedUTC: "1999-12-31T00:00:00Z",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := team.EnsureRecord(remoteBase, record); err != nil {
+		t.Fatal(err)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now().UTC()
+		alpha := filepath.Join(remoteBase, "alpha")
+		for _, p := range []presence.Presence{
+			{Schema: 1, Handle: "director", LastSeen: start.Format(time.RFC3339Nano), Note: "secret-note",
+				HookActivity: &presence.HookActivity{State: "running", ObservedAt: start.Format(time.RFC3339Nano), SessionID: "secret-id"}},
+			{Schema: 1, Handle: "sleeper", LastSeen: start.Format(time.RFC3339Nano)},
+		} {
+			if err := presence.Write(alpha, p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(time.Minute)
+
+		remote := whoLocal{
+			Base: remoteBase, Binding: whoAllTestBinding(t, "box", "alpha"), Person: "Dana",
+			TaskTitle: func(string, string) string { return "secret-title" },
+		}
+		key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x51}, ed25519.SeedSize))
+		silent := false
+		open := func(ctx context.Context) (whoLink, error) { return whoAllTestLink(t, ctx, remote, key, silent) }
+		current := func(_ context.Context, fn func()) error { fn(); return nil }
+		peer := whoPeer{Pairing: [32]byte{1}, Key: key.Public().(ed25519.PublicKey), Binding: remote.Binding, Open: open, WhileCurrent: current}
+		var text string
+		run := func(peers ...whoPeer) []whoRow {
+			t.Helper()
+			var rows []whoRow
+			for _, asJSON := range []bool{false, true} {
+				var out, notes bytes.Buffer
+				err := writeWhoAll(t.Context(), whoAllRequest{
+					Local: whoLocal{Base: localBase, Binding: whoAllTestBinding(t, "amber", "here")},
+					Peers: peers, JSON: asJSON, Now: time.Now, Out: &out, Notes: &notes,
+				})
+				if err != nil || notes.Len() != 0 {
+					t.Fatalf("who --all: %v; notes %q", err, notes.String())
+				}
+				requireNoWhoAllSecret(t, out.String(), remoteBase)
+				if !asJSON {
+					text = out.String()
+				} else if err := json.Unmarshal(out.Bytes(), &rows); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return rows
+		}
+
+		rows := run(peer)
+		if len(rows) != 3 || *rows[0].Handle != "me" || !rows[0].Local || *rows[1].Handle != "director" || *rows[2].Handle != "sleeper" {
+			t.Fatalf("rows = %+v", rows)
+		}
+		first := start.Add(time.Minute)
+		if d := rows[1]; d.Host != "box" || *d.Person != "Dana" || d.Project != "shop" || *d.Session != "alpha" || d.Harness != "claude" ||
+			d.State != "working" || !d.Since.Equal(start) || !d.AsOf.Equal(first) || d.SilentSince != nil {
+			t.Fatalf("director = %+v", d)
+		}
+		if s := rows[2]; s.State != "unknown" || s.Since != nil || s.Harness != "unknown" {
+			t.Fatalf("a wake alone gave %+v", s)
+		}
+		requireNoWhoAllSecret(t, string(whoAllSignedBytes(t, home)), remoteBase)
+
+		// The host sleeps. A peer with the same name and another pairing never
+		// answered, so it gets none of the kept rows.
+		silent = true
+		time.Sleep(time.Hour)
+		missed := time.Now().UTC()
+		changed := peer
+		changed.Pairing = [32]byte{2}
+		rows = run(peer, changed)
+		if elapsed := time.Since(missed); elapsed > 2*whoAllBudget {
+			t.Fatalf("two runs with silent hosts took %v", elapsed)
+		}
+		if len(rows) != 4 || rows[1].Handle != nil || rows[1].AsOf != nil || *rows[2].Handle != "director" ||
+			!rows[2].AsOf.Equal(first) || rows[2].SilentSince == nil || !rows[2].SilentSince.Equal(missed) {
+			t.Fatalf("rows after a miss = %+v", rows)
+		}
+		if !strings.Contains(text, first.Format(time.RFC3339)) || !strings.Contains(text, missed.Format(time.RFC3339)) {
+			t.Fatalf("text after a miss lacks its times:\n%s", text)
+		}
+
+		silent = false
+		time.Sleep(time.Hour)
+		recovered := time.Now().UTC()
+		rows = run(peer)
+		if len(rows) != 3 || !rows[1].AsOf.Equal(recovered) || rows[1].SilentSince != nil {
+			t.Fatalf("rows after recovery = %+v", rows)
+		}
+	})
+}
+
+func whoAllTestBase(t *testing.T, session string, handles ...string) string {
+	t.Helper()
+	base := filepath.Join(t.TempDir(), ".agent-mail")
+	writeTestRoster(t, base, `{"version":1,"agents":[]}`)
+	for _, handle := range handles {
+		if err := fsq.EnsureAgentDirs(filepath.Join(base, session), handle); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return base
+}
+
+func whoAllTestBinding(t *testing.T, host, session string) xferv3.WhoBinding {
+	t.Helper()
+	issuer, err := xferv3.ParseHost(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err := xferv3.WhoSessionScope(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return xferv3.WhoBinding{Issuer: issuer, Generation: "g1", Project: "shop", Scope: scope}
+}
+
+// whoAllTestLink runs the real handshake and exchange over an in-memory
+// connection. A silent host reads the query and never answers.
+func whoAllTestLink(t *testing.T, ctx context.Context, remote whoLocal, key ed25519.PrivateKey, silent bool) (whoLink, error) {
+	asker, err := xferv3.StaticFromSeed(bytes.Repeat([]byte{0x52}, ed25519.SeedSize))
+	if err != nil {
+		return whoLink{}, err
+	}
+	answerer, err := xferv3.StaticFromSeed(bytes.Repeat([]byte{0x53}, ed25519.SeedSize))
+	if err != nil {
+		return whoLink{}, err
+	}
+	left, right := net.Pipe()
+	go func() {
+		session, err := xferv3.Accept(right, answerer, asker.Public(), rand.Reader)
+		if err != nil {
+			t.Errorf("accept: %v", err)
+			return
+		}
+		if silent {
+			for err == nil {
+				_, _, err = session.Recv()
+			}
+			return
+		}
+		if err := remote.serve(ctx, whoLink{Session: session, Conn: right}, key, time.Now); err != nil {
+			t.Errorf("serve: %v", err)
+		}
+	}()
+	session, err := xferv3.Dial(left, asker, answerer.Public(), rand.Reader)
+	return whoLink{Session: session, Conn: left}, err
+}
+
+func whoAllSignedBytes(t *testing.T, home string) []byte {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(home, ".amq", "who", "*.json"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("kept lists = %v, %v", files, err)
+	}
+	raw, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record whoRecord
+	if err := json.Unmarshal(raw, &record); err != nil || !bytes.Contains(record.Signed, []byte("director")) {
+		t.Fatalf("kept list = %s, %v", raw, err)
+	}
+	return append(raw, record.Signed...)
+}
+
+func requireNoWhoAllSecret(t *testing.T, shown, remoteBase string) {
+	t.Helper()
+	for _, secret := range []string{"beta", "hidden", "secret", "private-tools", remoteBase} {
+		if strings.Contains(shown, secret) {
+			t.Fatalf("%q left the host in:\n%s", secret, shown)
+		}
+	}
+}
