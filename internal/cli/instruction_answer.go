@@ -29,19 +29,10 @@ func runInstructionAnswer(args []string) error {
 	if err != nil {
 		return UsageError("instruction answer: %v", err)
 	}
-	inherited := harnessidentity.IdentityFromEnv(os.Environ())
-	if !filepath.IsAbs(inherited.Root) || !filepath.IsAbs(inherited.BaseRoot) {
-		return ContextMismatchError("instruction answer requires a pinned queue and base")
-	}
-	seat, err := validateRecordedIdentity(inherited, "this seat's")
+	seat, err := pinnedSeat("instruction answer", "recipient seat")
 	if err != nil {
 		return err
 	}
-	if seat.Me == thread.HumanHandle {
-		return ContextMismatchError("instruction answer requires a pinned recipient seat")
-	}
-	seat.Root = filepath.Clean(seat.Root)
-	seat.BaseRoot = filepath.Clean(seat.BaseRoot)
 	if namespace != "" {
 		namespace = filepath.Clean(namespace)
 		if namespace != seat.Root && namespace != seat.BaseRoot {
@@ -77,4 +68,23 @@ func runInstructionAnswer(args []string) error {
 		Verification instruction.Verification `json:"verification"`
 		Permission   string                   `json:"permission_to_execute"`
 	}{record, record.Verify(), "not_granted"})
+}
+
+// pinnedSeat returns this agent seat's recorded identity. Seat readers take
+// identity only from the pin, never from --me or --root.
+func pinnedSeat(command, role string) (harnessidentity.Identity, error) {
+	inherited := harnessidentity.IdentityFromEnv(os.Environ())
+	if !filepath.IsAbs(inherited.Root) || !filepath.IsAbs(inherited.BaseRoot) {
+		return inherited, ContextMismatchError("%s requires a pinned queue and base", command)
+	}
+	seat, err := validateRecordedIdentity(inherited, "this seat's")
+	if err != nil {
+		return seat, err
+	}
+	if seat.Me == thread.HumanHandle {
+		return seat, ContextMismatchError("%s requires a pinned %s", command, role)
+	}
+	seat.Root = filepath.Clean(seat.Root)
+	seat.BaseRoot = filepath.Clean(seat.BaseRoot)
+	return seat, nil
 }

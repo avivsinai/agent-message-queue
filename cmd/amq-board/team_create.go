@@ -849,6 +849,13 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 		result.Reason = errTeamRepositoryFolderChanged.Error() + "; run amq team new again"
 		return result
 	}
+	// The lead brief carries the route that the preview showed. This plan read
+	// the roster again, and a resume keeps the saved route, so a changed route
+	// refuses here, before the action is reserved or anything is written.
+	if operations.expectedTrust != nil && operations.expectedTrust.Coordinator != plan.Coordinator {
+		result.Reason = "coordinator route changed since the preview; run amq team new again"
+		return result
+	}
 	if operations.prepare == nil || operations.apply == nil {
 		result.Reason = "the managed launch API is unavailable"
 		return result
@@ -1741,7 +1748,7 @@ func teamLeadBrief(request board.TeamCreateRequest, coordinator board.TeamCoordi
 	if len(consultantHandles) != 0 {
 		brief += "Consultants: " + strings.Join(consultantHandles, ", ") + ". Send them design questions over AMQ. Do not assign implementation work or file edits. Treat their answers as advice, not approvals.\n\n"
 	}
-	if coordinator.Handle != "" && coordinator.Session != "" {
+	if coordinator.Routed() {
 		target := "--session " + coordinator.Session
 		brief += "Team operating rule:\n"
 		brief += "When the owner writes directly to you with an instruction, decision, approval, or standing order, relay his exact words upward to your coordinator.\n"

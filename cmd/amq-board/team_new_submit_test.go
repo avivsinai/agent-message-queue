@@ -5,17 +5,22 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/roster"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
@@ -499,6 +504,168 @@ func TestTeamNewDocumentedClaudeDefaults(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "alpha-2") {
 		t.Fatalf("documented defaults output = %q", output.String())
+	}
+}
+
+// The owner runs amq team new from a hub folder, outside every repository,
+// and selects the repository with --repo. Before Enter, the preview names the
+// published coordinator that the lead brief relays to. A seat whose role is
+// not exactly "coordinator" is no coordinator, and the preview says so.
+func TestTeamNewPreviewFromHubFolderNamesThePublishedCoordinator(t *testing.T) {
+	newTeamNewCommandFixture(t, "claude", "claude")
+	for _, test := range []struct{ role, want string }{
+		{"coordinator", "\nCoordinator: coordinator in session office; qualifying direct owner messages are relayed upward.\n"},
+		{"coord", "\nNo coordinator is published; the lead brief has no upward relay command.\n"},
+	} {
+		t.Run(test.role, func(t *testing.T) {
+			publishHubCoordinatorSeat(t, enterHubQueueForTest(t), "office", test.role)
+			var output bytes.Buffer
+			options := teamNewOptions{dryRun: true, repo: "alpha", coders: -1, mission: teamNewDefaultMission}
+			if err := runTeamNewWithHooks(options, strings.NewReader(""), &output, resolveTeamNewPreviewContext, quietTeamNewHooks(t)); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(output.String(), test.want) {
+				t.Fatalf("preview = %q; want %q", output.String(), test.want)
+			}
+		})
+	}
+}
+
+// Review finding: the preview showed a coordinator route, but Enter planned
+// again from the live roster and checked the route only at launch, after the
+// session and the repository setup were written. The advised resume then kept
+// the saved route and launched the team without the relay rule. A changed role
+// or a coordinator in another session now refuses before any write. A
+// coordinator that quits keeps its identity record, so the route stays.
+func TestTeamNewEnterRefusesOnlyAChangedCoordinatorRoute(t *testing.T) {
+	fixture := newTeamNewCommandFixture(t, "claude", "claude")
+	hubStore := enterHubQueueForTest(t)
+	// The refusals write nothing, so the rows share one hub. sessionRoot is
+	// set by the first submit.
+	sessionRoot := ""
+	leftState := func() string {
+		for _, path := range []string{sessionRoot, filepath.Join(fixture.project, ".amqrc"), filepath.Join(fixture.project, ".amq", "launch.json")} {
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				return path
+			}
+		}
+		return ""
+	}
+	for _, test := range []struct{ name, session, role string }{
+		{name: "role", session: "office", role: "coord"},
+		{name: "session", session: "desk", role: "coordinator"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// On wrong code a refused row writes the session, and
+			// the next rows would then fail for that state, not for their own case.
+			if path := leftState(); path != "" {
+				t.Fatalf("earlier row left state: %s", path)
+			}
+			publishHubCoordinatorSeat(t, hubStore, "office", "coordinator")
+			hooks := quietTeamNewHooks(t)
+			hooks.confirm = func(*teamNewInput, io.Writer) (bool, error) {
+				publishHubCoordinatorSeat(t, hubStore, test.session, test.role)
+				return true, nil
+			}
+			applyCalls, actionID, actionStore := 0, "", board.Store{}
+			hooks.submit = func(ctx context.Context, store board.Store, env board.Env, preview teamNewPreview, q board.AnswerRequest) board.AnswerResult {
+				sessionRoot, actionID, actionStore = preview.Plan.SessionRoot, q.ActionID, store
+				return submitTeamNewActionWithApply(ctx, store, env, preview, q, fakeTeamNewCommittedApply(preview.Plan, &applyCalls))
+			}
+			var stdout bytes.Buffer
+			options := teamNewOptions{repo: "alpha", coders: -1, mission: teamNewDefaultMission}
+			err := runTeamNewWithHooks(options, strings.NewReader("\n"), &stdout, resolveTeamNewPreviewContext, hooks)
+			if err == nil || !strings.Contains(err.Error(), "coordinator route changed") || applyCalls != 0 || actionID == "" {
+				t.Fatalf("err = %v, apply calls = %d, output = %q", err, applyCalls, stdout.String())
+			}
+			if path := leftState(); path != "" {
+				t.Fatalf("refused creation wrote %s", path)
+			}
+			// The check must run before the action is reserved.
+			if _, found, err := actionStore.ReadOwnerAction(actionID); err != nil || found {
+				t.Fatalf("refused creation reserved action %s: found %v, err %v", actionID, found, err)
+			}
+		})
+	}
+}
+
+// The only Enter-path row that publishes a coordinator and expects creation
+// to go on: the same coordinator, published again, keeps the route.
+func TestTeamNewEnterGoesOnWithAnUnchangedCoordinatorRoute(t *testing.T) {
+	newTeamNewCommandFixture(t, "claude", "claude")
+	hubStore := enterHubQueueForTest(t)
+	publishHubCoordinatorSeat(t, hubStore, "office", "coordinator")
+	hooks := quietTeamNewHooks(t)
+	hooks.confirm = func(*teamNewInput, io.Writer) (bool, error) {
+		publishHubCoordinatorSeat(t, hubStore, "office", "coordinator")
+		return true, nil
+	}
+	applyCalls := 0
+	hooks.submit = func(ctx context.Context, store board.Store, env board.Env, preview teamNewPreview, q board.AnswerRequest) board.AnswerResult {
+		return submitTeamNewActionWithApply(ctx, store, env, preview, q, fakeTeamNewCommittedApply(preview.Plan, &applyCalls))
+	}
+	var stdout bytes.Buffer
+	options := teamNewOptions{repo: "alpha", coders: -1, mission: teamNewDefaultMission}
+	if err := runTeamNewWithHooks(options, strings.NewReader("\n"), &stdout, resolveTeamNewPreviewContext, hooks); err != nil || applyCalls != 1 {
+		t.Fatalf("err = %v, apply calls = %d, output = %q", err, applyCalls, stdout.String())
+	}
+}
+
+// enterHubQueueForTest makes a hub folder with its own queue and board store,
+// selects that queue for the fake amq, and enters the folder.
+func enterHubQueueForTest(t *testing.T) board.Store {
+	t.Helper()
+	hub, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := boardHostIDReadOnly(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := newTeamTestQueue(t, filepath.Join(hub, ".agent-mail"), host)
+	t.Chdir(hub)
+	return store
+}
+
+// publishHubCoordinatorSeat publishes the launched seat "coordinator" with
+// role in one hub session, through the AMQ source reader and the board store,
+// as amq-board sync does.
+func publishHubCoordinatorSeat(t *testing.T, store board.Store, session, role string) {
+	t.Helper()
+	now := time.Now()
+	identity := agentidentity.New("coordinator", "claude", "", now)
+	identity.Launch = &agentidentity.LaunchFacts{Role: role}
+	// An amq who agent row embeds the seat registration in the same way.
+	seat := struct {
+		Handle         string `json:"handle"`
+		Active         bool   `json:"active"`
+		PresenceSource string `json:"presence_source"`
+		roster.RegistrationJSON
+	}{"coordinator", true, "notifier_live", roster.Registration{Handle: "coordinator", Status: roster.Observed, Identity: &identity}.JSON()}
+	env := boardContext{Root: store.BaseRoot, RootID: store.BaseRootID, BaseRoot: store.BaseRoot, BaseRootID: store.BaseRootID, Project: "hub", Me: "user"}
+	name, path := mustTeamProofJSON(t, session), mustTeamProofJSON(t, filepath.Join(store.BaseRoot, session))
+	result := source.BuildAMQ(source.AMQCapture{
+		Env:         mustTeamProofJSON(t, env),
+		SessionList: fmt.Appendf(nil, `{"sessions":[{"name":%s,"path":%s,"kind":"canonical","agents":["coordinator","user"]}]}`, name, path),
+		Who:         fmt.Appendf(nil, `[{"name":%s,"agents":[%s]}]`, name, mustTeamProofJSON(t, seat)),
+		Doctor:      map[string][]byte{session: []byte(`{"ops":{"agents":[{"handle":"coordinator","unread_count":0,"presence_status":"active","presence_source":"notifier_live"}]}}`)},
+		ThreadOpen:  []byte(`{"schema":"amq/thread-open/v1","items":[]}`),
+		ObservedAt:  now,
+	})
+	read := slices.ContainsFunc(result.Roster, func(entry board.RosterEntry) bool {
+		return entry.Session == session && entry.Handle == "coordinator" && entry.Role == role
+	})
+	if result.Status != board.StatusOK || !read {
+		t.Fatalf("hub seat did not read: %+v", result)
+	}
+	initial, err := store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := []board.NamedResult{{Name: "amq", Result: result}, {Name: "amq-history", Result: board.Result{Status: board.StatusOK, ObservedAt: now}}}
+	if _, err := store.CommitState(t.Context(), board.Acquisition{ProjectID: initial.ProjectID, Input: board.Input{Now: now, Results: results}}); err != nil {
+		t.Fatal(err)
 	}
 }
 

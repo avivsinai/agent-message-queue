@@ -40,6 +40,7 @@ again can keep the same identity.
 Repeat --consultant to replace saved consultant rows in flag order;
 --consultant none clears them. --mission - requires --yes --trust.
 Windows is unsupported: https://github.com/avivsinai/agent-message-queue/issues/891.
+For one coordinator over many repositories, see the guide in amq team --help.
 Resume fills the default mission; a custom mission must be given again.
 Resume refuses when the folder is missing, or was moved away and another
 folder is at its path.`
