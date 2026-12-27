@@ -454,9 +454,7 @@ layout. tmux starts a detached session. Ghostty and Rex open one new window
 with the lead on top and the coders below; Rex works only inside a Rex pane,
 and there a team with a consultant opens with columns. Cmux opens a new
 workspace with columns. A Ghostty team ends when Ghostty quits; a tmux team
-keeps running. The board server drives Ghostty through `osascript`. If macOS
-refuses that, Start refuses before any change; start Ghostty teams with
-`amq team new` instead.
+keeps running.
 
 A schema-2 team
 starts only with exact preview trust from `amq team new`. Any other schema-2
@@ -466,9 +464,10 @@ resumes it, and a custom mission is given again with `--mission`. Before
 reserving the action, a read-only setup preview validates the project `.amqrc`
 root and an available managed launcher. An open, closed, or unreadable Team
 record with the requested name also refuses Start. A refusal reserves no action
-and creates no child session. The server then creates the session, previews and
-applies its own fleet through `amq setup`, then uses the typed launch
-Prepare/Apply API. The declaration and prepared request both enable
+and creates no child session. `amq team new` in the owner's terminal then
+creates the session, previews and applies its own fleet through `amq setup`,
+and starts the team with the typed launch Prepare/Apply API. The declaration
+and prepared request both enable
 `recover_exited_seats`, so new board seats record holder and conversation
 evidence for later in-place recovery on tmux, Ghostty and Rex. Cmux seats use
 `amq launch seat replace`. A saved team action keeps its original recovery
