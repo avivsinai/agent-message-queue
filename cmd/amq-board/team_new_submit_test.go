@@ -680,9 +680,16 @@ func TestTeamNewFirstRunSavesDefaultsOnlyAfterConfirmation(t *testing.T) {
 				t.Fatal(err)
 			}
 			hooks := quietTeamNewHooks(t)
-			questions, saves, submits := 0, 0, 0
+			// The board is read before the questions, and again after the
+			// answers for the preview.
+			questions, saves, submits, reads, readsBefore := 0, 0, 0, 0, 0
+			resolve := func(ctx context.Context, cwd, amq string) (board.Store, board.Env, board.Snapshot, error) {
+				reads++
+				return fixture.resolve(ctx, cwd, amq)
+			}
 			hooks.questions = func(*teamNewInput, io.Writer, []board.TeamRepository, board.TeamRepository) (teamDefaults, error) {
 				questions++
+				readsBefore = reads
 				return defaults, nil
 			}
 			hooks.confirm = func(*teamNewInput, io.Writer) (bool, error) { return confirmed, nil }
@@ -695,8 +702,11 @@ func TestTeamNewFirstRunSavesDefaultsOnlyAfterConfirmation(t *testing.T) {
 				return completeTeamNewResult(teamNewPreview{})
 			}
 			var stdout bytes.Buffer
-			if err := runTeamNewWithHooks(teamNewOptions{coders: -1, mission: teamNewDefaultMission}, strings.NewReader("\n"), &stdout, fixture.resolve, hooks); err != nil {
+			if err := runTeamNewWithHooks(teamNewOptions{coders: -1, mission: teamNewDefaultMission}, strings.NewReader("\n"), &stdout, resolve, hooks); err != nil {
 				t.Fatal(err)
+			}
+			if readsBefore != 1 || reads != 2 {
+				t.Fatalf("board reads = %d before the questions, %d in all; want 1 and 2", readsBefore, reads)
 			}
 			_, statErr := os.Stat(path)
 			want := 0
@@ -844,10 +854,10 @@ func TestTeamNewListsEveryMissingSetupStep(t *testing.T) {
 			[]string{"team new needs 2 setup steps", "1. coder harness and full model are required", "2. board directory missing"}},
 		// The questions would be asked, then the run would refuse for the
 		// missing board and drop the answers.
-		{"interactive, no defaults and board missing", false, true,
-			teamNewOptions{coders: -1}, "missing", exitcode.ExitUsage,
-			[]string{"team new needs 2 setup steps", "1. no team defaults are saved; pass --lead or run amq team defaults first",
-				"2. board directory missing"}},
+		{"interactive, no defaults, coder model and board missing", false, true,
+			teamNewOptions{coders: 1}, "missing", exitcode.ExitUsage,
+			[]string{"team new needs 3 setup steps", "1. no team defaults are saved; pass --lead or run amq team defaults first",
+				"2. coder harness and full model are required", "3. board directory missing"}},
 		{"interactive, worktree not configured and no defaults", true, true,
 			teamNewOptions{coders: -1}, "", exitcode.ExitUsage,
 			[]string{"team new needs 2 setup steps", "1. Git worktree", "is not configured for team new",
