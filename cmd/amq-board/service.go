@@ -211,12 +211,14 @@ func service(args []string) int {
 	var notify, observer string
 	var metricsOut *string
 	var serve boardServeOption
+	var network serveNetwork
 	if args[0] == "install" {
 		metricsOut = metricsPathFlag(flags, "metrics-out", validateMetricsOutPath)
 		session = sessionFlag(flags, "AMQ session for the service and its notices")
 		flags.StringVar(&notify, "notify", "", "send floor problems to these handles and override the digest recipient")
 		flags.StringVar(&observer, "as", "", "observer for floor notices and the daily digest")
 		flags.Var(&serve, "serve", "run the board page at each login; --serve=false removes its unit")
+		network.register(flags)
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -235,7 +237,16 @@ func service(args []string) int {
 			fmt.Fprintln(os.Stderr, flags.Name()+":", err)
 			return exitUsage
 		}
-		return runServiceInstall(*session, recipients, observer, serve.choice(), *asJSON, *metricsOut)
+		network.visit(flags)
+		if err := network.validate(); err != nil {
+			fmt.Fprintln(os.Stderr, flags.Name()+":", err)
+			return exitUsage
+		}
+		if network.set() && (serve.choice() == nil || !*serve.choice()) {
+			fmt.Fprintln(os.Stderr, flags.Name()+": --port and --proxy-origin need --serve")
+			return exitUsage
+		}
+		return runServiceInstall(*session, recipients, observer, serve.choice(), *asJSON, *metricsOut, network)
 	case "status":
 		return runServiceStatus(*asJSON)
 	case "restart":
@@ -245,7 +256,7 @@ func service(args []string) int {
 	}
 }
 
-const boardServiceUsage = `usage: amq-board service install [--metrics-out FILE] [--session <name>] [--as <observer> [--notify <handles>]] [--serve[=<bool>]] [--json]
+const boardServiceUsage = `usage: amq-board service install [--metrics-out FILE] [--session <name>] [--as <observer> [--notify <handles>]] [--serve[=<bool>] [--port <n>] [--proxy-origin <https origin>]] [--json]
        amq-board service status [--json]
        amq-board service restart [--json]
        amq-board service uninstall [--json]
@@ -306,7 +317,7 @@ func servicePreflightEnv(dir, path string) (board.Env, error) {
 	return board.Env{}, fmt.Errorf("amq is missing from the service PATH %s; install amq in a directory on that PATH", path)
 }
 
-func runServiceInstall(session string, recipients []string, observer string, serveChoice *bool, asJSON bool, metricsOut string) int {
+func runServiceInstall(session string, recipients []string, observer string, serveChoice *bool, asJSON bool, metricsOut string, network serveNetwork) int {
 	withServe := serveChoice != nil && *serveChoice
 	notify := strings.Join(recipients, ",")
 	dir, err := serviceProject()
@@ -451,6 +462,12 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 			return exitActionRequired
 		}
 		configureServe(&serveUnit, dir, exe, session, filepath.Join(store.Dir, "serve.log"))
+		// A plain reinstall keeps the installed address, like the metrics path.
+		installedNetwork := installedServeNetwork(previousServe.file)
+		if len(installedNetwork) == 0 {
+			installedNetwork = installedServeNetwork(priorServe.file)
+		}
+		serveUnit.Args = append(serveUnit.Args, network.over(installedNetwork)...)
 		serveUnit.PathEnv, serveUnit.HasPathEnv = pathEnv, true
 		content, err := serveUnit.Content()
 		if err != nil {
@@ -1067,6 +1084,7 @@ func inspectBoardServeForStore(runner board.Runner, digest string) (serveService
 		return st, nil
 	}
 	configureServe(&u, st.Dir, exe, st.Session, st.LogPath)
+	u.Args = append(u.Args, installedServeNetwork(inst)...)
 	u.PathEnv, u.HasPathEnv = inst.PathEnv, true
 	content, err := u.Content()
 	if err != nil {

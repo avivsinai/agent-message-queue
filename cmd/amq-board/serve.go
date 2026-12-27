@@ -29,13 +29,16 @@ import (
 	"golang.org/x/term"
 )
 
-const serveUsage = `Usage: amq-board serve [--session <name>] [--no-self-upgrade]
+const serveUsage = `Usage: amq-board serve [--session <name>] [--port <n>] [--proxy-origin <https origin>] [--no-self-upgrade]
 
 Serve the published board on localhost. The token URL protects the page.
 Refresh reloads the snapshot; it never reads sources or starts inference.
 Run amq-board sync --watch separately for source updates.
 Configuration reloads on refresh; a refused edit keeps the last good value.
 The project identity is fixed at start. Ctrl-C or SIGTERM stops the view.
+--port keeps one localhost port across restarts. --proxy-origin also accepts
+the page on one https://host[:port] served by a local HTTPS proxy, such as
+tailscale serve; signed answers still need localhost.
 `
 
 // wireOwnerActions gives the page server every owner write it accepts:
@@ -70,6 +73,8 @@ func runServe(args []string) int {
 	flags.SetOutput(log)
 	session := sessionFlag(flags, "resolve the board in this AMQ session")
 	noSelfUpgrade := flags.Bool("no-self-upgrade", false, "keep the running release until restart")
+	var network serveNetwork
+	network.register(flags)
 	flags.Usage = func() { _, _ = fmt.Fprint(log, serveUsage) }
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -79,6 +84,10 @@ func runServe(args []string) int {
 	}
 	if flags.NArg() != 0 {
 		_, _ = fmt.Fprintf(log, "amq-board serve: unexpected arguments: %s\n", strings.Join(flags.Args(), " "))
+		return exitUsage
+	}
+	if err := network.validate(); err != nil {
+		_, _ = fmt.Fprintln(log, "amq-board serve:", err)
 		return exitUsage
 	}
 	if err := boardRunFromStore(version); err != nil {
@@ -144,7 +153,8 @@ func runServe(args []string) int {
 			model.Passkey = &status
 			return model
 		},
-		ReadyBytes: cache.ready,
+		ReadyBytes:  cache.ready,
+		ProxyOrigin: network.proxyOrigin,
 	}
 	live.AnswerNotice = ownerAnswerNotice(pinned)
 	if live.AnswerNotice != "" {
@@ -161,7 +171,13 @@ func runServe(args []string) int {
 	}
 	wireOwnerActions(ctx, live, store, pinned)
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	// An inherited listener may still hold the fixed port, so that port is
+	// bound only when no listener was handed over or adoption failed.
+	listenPort := network.port
+	if inheritedLn != nil {
+		listenPort = 0
+	}
+	ln, err := listenServe(listenPort)
 	if err != nil {
 		_, _ = fmt.Fprintln(log, "amq-board:", err)
 		return exitGeneral
@@ -198,6 +214,14 @@ func runServe(args []string) int {
 	}
 	if !adopted && inheritedLn != nil {
 		_ = inheritedLn.Close()
+		if network.port != 0 {
+			_ = ln.Close()
+			ln, err = listenServe(network.port)
+			if err != nil {
+				_, _ = fmt.Fprintln(log, "amq-board:", err)
+				return exitGeneral
+			}
+		}
 	}
 	if adopted && adoptReason == "" {
 		// The registry record below publishes through writeServeFile.

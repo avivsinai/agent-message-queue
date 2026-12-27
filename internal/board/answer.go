@@ -377,7 +377,7 @@ const answerRequestMaxBytes = 1 << 20
 // counts, so it is plain words; the server still enforces the exact limit.
 const answerTextLimit = "the length limit"
 
-func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string) {
+func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, origin string) {
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 	w.Header().Set("Content-Type", "application/json")
 	write := func(status int, result AnswerResult) {
@@ -389,7 +389,7 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 		write(http.StatusMethodNotAllowed, AnswerResult{Reason: "use POST"})
 		return
 	}
-	if len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != "http://"+host ||
+	if len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != origin ||
 		len(r.Header.Values("X-AMQ-Write-Token")) != 1 || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-AMQ-Write-Token")), []byte(l.WriteToken)) != 1 {
 		write(http.StatusForbidden, AnswerResult{Reason: "page authority expired or invalid"})
 		return

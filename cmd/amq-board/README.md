@@ -2599,6 +2599,27 @@ read-only error on a command still exits nonzero. The page meanwhile probes the 
 the current view. The panel retains its existing `pane.json` polls and runs
 no acquisition, initialization or worker.
 
+### Private HTTPS proxy
+
+To open the page from another device on a private network, put a local HTTPS
+reverse proxy in front of it and name its exact origin:
+
+```sh
+amq-board serve --port 8765 --proxy-origin https://my-mac.example.ts.net
+tailscale serve --bg 8765
+```
+
+The board still listens on localhost only, and AMQ does not run or configure
+the proxy. The proxy must keep the original `Host` header. `--proxy-origin`
+takes one `https://host[:port]` with a full domain name; every other `Host`
+is still refused against DNS rebinding. `--port` refuses a port in use.
+
+Everyone who can reach the proxy and has the token URL has the authority of
+the page, which includes ordinary answers and owner messages. Keep the proxy
+private: do not publish it with `tailscale funnel`. Answers signed with a
+passkey are refused there and need the page opened on localhost. The token
+changes at each start, so a saved link stops working after a restart.
+
 ### Login service
 
 After initializing the board with `amq-board sync --init`, run the following
@@ -2644,7 +2665,9 @@ directory first and duplicate directories removed. Reinstalling refreshes it.
 working directory and session. A plain reinstall refreshes an existing
 second unit without enabling a missing one; only `--serve=false` removes it.
 Uninstall removes both units. Each process
-start chooses a new loopback port and token. Run `amq-board service status`
+start chooses a new token, and a new loopback port unless `--port` fixes it.
+`--port` and `--proxy-origin` need `--serve`, and a plain reinstall keeps
+them; `--port 0` and `--proxy-origin=` clear them. Run `amq-board service status`
 for the current URL. Install JSON carries `store_digest`; direct serve prints
 the token URL only on a terminal. Service and piped output name the mode-0600
 serve discovery record instead. Self-upgrade keeps the existing URL through
