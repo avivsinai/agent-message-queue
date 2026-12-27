@@ -615,10 +615,11 @@ func TestFloorReportsPiModelErrorUntilNextTurn(t *testing.T) {
 	convs := []Conversation{{Session: "s1", Handle: "worker", Provider: usage.Pi, ID: "seat", State: "ready", SessionFile: file}}
 	mapping := UsageMapping(convs)
 	seat := RosterAgent{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true, Counted: true, PresenceSource: "notifier_live", UnreadCount: 1, OldestUnreadAt: now.Add(-time.Hour)}}
-	reader := new(usage.Reader)
+	var stops usage.PiStops
 	read := func() (Model, []Problem) {
 		t.Helper()
-		report := reader.Read(usage.Config{Homes: map[string][]string{usage.Pi: {dir}}, SessionFiles: UsageSessionFiles(convs)}, now, []string{"/work/demo"}, mapping)
+		report := usage.Read(usage.Config{Homes: map[string][]string{usage.Pi: {dir}}, SessionFiles: UsageSessionFiles(convs)}, now, []string{"/work/demo"}, mapping)
+		report.PiModelStops = stops.Read([]string{file}, []string{"/work/demo"})
 		m := WithUsage(Model{
 			Generation: 1, PublishedAt: now, GeneratedAt: now, Conversations: convs,
 			Roster: []RosterSession{{Session: "s1", Agents: []RosterAgent{seat}}},

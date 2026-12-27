@@ -248,7 +248,7 @@ Use [docs/cli.md](docs/cli.md) or `amq <command> --help` for exact flags.
 
 | Area | Commands |
 | --- | --- |
-| Onboarding & sessions | `setup`, `launch`, `team new\|defaults\|declare\|list\|close\|open`, `session create\|list`, `env`, `who`, `shell-setup` (opt-in; `amx` runs Codex with approvals and sandbox bypassed), `completion` |
+| Onboarding & sessions | `setup`, `launch`, `team new\|defaults\|declare\|list\|close\|open`, `session create\|list\|remove`, `env`, `who`, `shell-setup` (opt-in; `amx` runs Codex with approvals and sandbox bypassed), `completion` |
 | Messaging & threads | `send`, `reply`, `handoff`, `list`, `read`, `drain`, `thread [open\|list\|settle]`, `trace`, `receipts list\|wait`, `monitor`, `instruction [list\|show\|configure\|answer\|promote\|resolve\|accept\|supersede\|promise\|start-numbering\|backfill\|import]` |
 | Work items | `dispatch next\|assign\|move\|finish\|land` |
 | Policy & permissions | `gate check\|status`, `permissions status\|list\|show\|decide\|forget\|reset` |

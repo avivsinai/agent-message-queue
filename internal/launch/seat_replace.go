@@ -405,7 +405,40 @@ func (r SeatReplaceRequest) admission() *zapgate.Handle {
 // ReplaceSeat replaces an exited retained seat. A model-only Pi replacement
 // can first stop an idle retained tmux seat through the native bridge. Path B
 // and other providers keep the live-holder refusal.
+//
+// A replacement whose program ends at once is reported with its cause.
 func ReplaceSeat(req SeatReplaceRequest) SeatReplaceResult {
+	return reportReplacementEnd(req, replaceSeatOrRollBack(req))
+}
+
+// reportReplacementEnd takes the look at a committed replacement that amq launch
+// takes at each new program. It changes only the report.
+func reportReplacementEnd(req SeatReplaceRequest, r SeatReplaceResult) SeatReplaceResult {
+	const ended = "seat_replace_exited_after_ack"
+	if req.DryRun || r.Backend == nil || r.Reason != "replaced" && r.Reason != ended {
+		return r
+	}
+	observer, ok := req.Backends[*r.Backend].(BackendExitObserver)
+	if !ok {
+		return r
+	}
+	binding, err := LoadBinding(req.Root)
+	if err != nil {
+		return r
+	}
+	result := ReconcileResult{Backend: binding.Backend, Outcome: OutcomeCreated, Agents: []AgentReconcileResult{{Handle: req.Handle}}, ExecutionReport: &ExecutionReport{
+		Seats: []ExecutionSeat{{Handle: req.Handle, Nonce: r.SeatGeneration, Layout: binding.LaunchNonce, Resource: r.Target.Resource, saved: req.KeepConversation}},
+	}}
+	req.admission().Release()
+	result.ExecutionReport.observeWith(observer, ReconcileRequest{ProjectRoot: req.ProjectRoot, Session: req.Session, Config: req.Config}, binding)
+	ReportExecutionOutcomes(req.Context, req.Root, &result, backendHealthTimeout)
+	if result.Restart != nil {
+		r.refuse(ended, result.Detail+"; "+result.Restart.Advice+" run "+result.Restart.Command)
+	}
+	return r
+}
+
+func replaceSeatOrRollBack(req SeatReplaceRequest) SeatReplaceResult {
 	r := replaceSeat(req)
 	stateChanged := r.Reason == "seat_state_changed"
 	declarationKept := r.ExitCode == 0

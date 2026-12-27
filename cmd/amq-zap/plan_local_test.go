@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
+	"github.com/avivsinai/agent-message-queue/internal/zapslot"
 	"github.com/avivsinai/agent-message-queue/internal/zapstate"
 )
 
@@ -68,6 +70,58 @@ func TestPlanInspectsOpenFamilyWithoutWrites(t *testing.T) {
 	if report.Source.State != zapgate.StateOpen || !reflect.DeepEqual(before, tree(t, dir)) {
 		t.Fatal("plan did not preserve the open family")
 	}
+}
+
+// A plan refused the buzz mailbox that AMQ Remote made, and the text did not
+// say what to change (agent-message-queue-q1a3). Review of that change found that
+// a refused session was not named.
+func TestPlanMembershipRefusalNamesTheEntry(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	mustOK(t, err)
+	root := filepath.Join(dir, "root")
+	mustOK(t, fsq.EnsureRootDirs(root))
+	mustOK(t, fsq.EnsureAgentDirs(root, "builder"))
+	put(t, filepath.Join(root, "meta", "config.json"), []byte(`{"version":1,"created_utc":"2026-12-01T00:00:00Z","agents":["builder","remote"]}`))
+	child := filepath.Join(root, "work")
+	mustOK(t, fsq.EnsureRootDirs(child))
+	mustOK(t, fsq.EnsureAgentDirs(child, "buzz"))
+	host := planPeer(t, root)
+	mustOK(t, zapgate.SlotAdd(root, filepath.Join(dir, "control"), "demo", "local"))
+	gate, marker, err := zapgate.Status(root)
+	mustOK(t, err)
+	for _, tc := range []struct {
+		name     string
+		sessions []string
+		seats    []string
+		want     string
+	}{
+		{name: "session", sessions: []string{}, want: `MEMBERSHIP: undeclared session "work": add "work" to "sessions" in .amq/zap.json and commit the file, also when the session is not used`},
+		{name: "declared session without a queue", sessions: []string{"work", "old"}, want: `MEMBERSHIP: declared session "old" is not in the queue: remove "old" from "sessions" in .amq/zap.json and commit the file`},
+		{name: "mailbox of a session", seats: []string{"builder", "remote"}, want: `MEMBERSHIP: undeclared mailbox "buzz": add "buzz" to "seats" in .amq/zap.json and commit the file, also when the seat is not used; if no agent uses this mailbox, also give plan and push --no-handoff session/work:buzz`},
+		{name: "roster seat", seats: []string{"builder", "buzz"}, want: `MEMBERSHIP: undeclared roster seat "remote": add "remote" to "seats" in .amq/zap.json and commit the file, also when the seat is not used`},
+		{name: "declared seat without a mailbox", seats: []string{"builder", "buzz", "remote", "old"}, want: `MEMBERSHIP: declared seat "old" is not in the queue: remove "old" from "seats" in .amq/zap.json and commit the file`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.sessions == nil {
+				tc.sessions = []string{"work"}
+			}
+			report := planReport{Scope: planScope{Sessions: tc.sessions, Seats: tc.seats}, Source: gate, Peer: host}
+			if err := nameWaiver(report.inspectQueue(marker)); err == nil || err.Error() != tc.want {
+				t.Fatalf("got  %v\nwant %s", err, tc.want)
+			}
+		})
+	}
+	// Review of #2984: the second check, after a push closed the queue, lost the
+	// option for an unused mailbox.
+	t.Run("mailbox that arrived before a push closed the queue", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		src := resumeFixture(t, zapslot.Slot{Incarnation: strings.Repeat("b", 32)}, "fenced")
+		mustOK(t, os.MkdirAll(filepath.Join(src.slot.Root, "agents", "buzz", "inbox", "new"), 0700))
+		err := src.exchange(t.Context(), nil, nil)
+		if !errors.Is(err, errAbortPending) || !strings.Contains(err.Error(), "; if no agent uses this mailbox, also give plan and push --no-handoff buzz\n") {
+			t.Fatalf("push: %v", err)
+		}
+	})
 }
 
 func TestPlanScopeDestinationAllowsFreshTargets(t *testing.T) {

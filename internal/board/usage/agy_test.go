@@ -52,8 +52,7 @@ func TestReadAgyModelObservationsTurnsAndCheckpointResume(t *testing.T) {
 		Homes:  map[string][]string{Agy: {home}},
 		Prices: shipped,
 	}
-	var reader Reader
-	report := reader.Read(cfg, now, []string{filepath.Join(home, "repo")}, mapping)
+	report := Read(cfg, now, []string{filepath.Join(home, "repo")}, mapping)
 	if len(report.Accounts) != 1 {
 		t.Fatalf("len(Accounts) = %d, want 1", len(report.Accounts))
 	}
@@ -73,8 +72,8 @@ func TestReadAgyModelObservationsTurnsAndCheckpointResume(t *testing.T) {
 		t.Fatalf("Turns = %+v, want 1 doorbell and 1 owner turn", turns)
 	}
 
-	// Append a new step and verify incremental Reader checkpointing picks it up
-	// without duplicating earlier steps.
+	// Append a new step and verify the next read picks it up without
+	// duplicating earlier steps.
 	f, err := os.OpenFile(mappedPath, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -87,12 +86,12 @@ func TestReadAgyModelObservationsTurnsAndCheckpointResume(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	report2 := reader.Read(cfg, now, []string{filepath.Join(home, "repo")}, mapping)
+	report2 := Read(cfg, now, []string{filepath.Join(home, "repo")}, mapping)
 	if report2.Accounts[0].Partial() {
-		t.Fatalf("resumed account is partial: %+v", report2.Accounts[0])
+		t.Fatalf("next account is partial: %+v", report2.Accounts[0])
 	}
 	if got := len(report2.Accounts[0].Sessions[0].events); got != 3 {
-		t.Fatalf("resumed event count = %d, want 3", got)
+		t.Fatalf("next event count = %d, want 3", got)
 	}
 }
 
@@ -126,8 +125,7 @@ func TestReadAgyMissingModelRetiresPriorModelAndPreservesPrompt(t *testing.T) {
 		{Harness: Agy, ID: mappedID}: {Session: "session1", Handle: "agy"},
 	}
 	cfg := Config{Homes: map[string][]string{Agy: {home}}, Prices: shipped}
-	var reader Reader
-	report := reader.Read(cfg, now, []string{filepath.Join(home, "repo")}, mapping)
+	report := Read(cfg, now, []string{filepath.Join(home, "repo")}, mapping)
 	if len(report.Accounts) != 1 || report.Accounts[0].Partial() {
 		t.Fatalf("accounts = %+v", report.Accounts)
 	}

@@ -145,6 +145,8 @@ func pullTransfer(ctx context.Context, env string, peer xferv3.Host) (zaptx.View
 			err = transferFailure(slot.Root, tx, "this computer", retry, err)
 		} else if zaptx.ValidTx(tx) {
 			err = fmt.Errorf("transfer %s: %w\nTo try again, run %s", tx, err, retry)
+		} else if refusal := (*zapwire.Refusal)(nil); errors.As(err, &refusal) && refusal.Code == "MEMBERSHIP" {
+			err = fmt.Errorf("%w\nThe source computer is %s. Settle this there, then run here: %s", err, peer.String(), retry)
 		}
 		return view, err
 	}
@@ -153,6 +155,16 @@ func pullTransfer(ctx context.Context, env string, peer xferv3.Host) (zaptx.View
 		err = zaptx.ErrConflict
 	}
 	return view, err
+}
+
+// namePullHandoff says how a pull takes a mailbox that no agent uses. A pull has
+// no waiver, and its refusal for a missing handoff names the command to send one.
+func namePullHandoff(err error) error {
+	var member *membershipError
+	if !errors.As(err, &member) || member.kind != "mailbox" {
+		return err
+	}
+	return fmt.Errorf("%w; if no agent uses this mailbox, also send its handoff; a later pull prints the amq send command for it", err)
 }
 
 func configurePullSource(ctx context.Context, cfg *zapwire.ServerConfig, slot zapslot.Slot) {
@@ -203,7 +215,7 @@ func configurePullSource(ctx context.Context, cfg *zapwire.ServerConfig, slot za
 			return empty, err
 		}
 		if err := p.inspectLocal(ctx, slot, m, nil); err != nil {
-			return empty, err
+			return empty, namePullHandoff(err)
 		}
 		src, err = prepareSourceHistory(slot, p, history)
 		if err != nil {
@@ -225,7 +237,7 @@ func configurePullSource(ctx context.Context, cfg *zapwire.ServerConfig, slot za
 		if h.Tx != src.hello.Tx || h.Tx == "" {
 			return zaptx.ErrConflict
 		}
-		err := sourceExchange(ctx, conn, slot, src.marker, src.plan, src.hello, nil)
+		err := src.exchange(ctx, conn, nil)
 		if errors.Is(err, errAbortPending) {
 			e, readErr := zaptx.ReadSourceEvidence(slot.Root, h.Tx)
 			if readErr != nil {

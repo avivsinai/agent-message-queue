@@ -2,10 +2,13 @@ package launch
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/permlearn"
 )
 
@@ -23,7 +26,7 @@ func tmuxResourceForAgent(resources []ResourceIdentity, handle string) *Resource
 	return nil
 }
 
-func (b *TmuxBackend) inspect(ctx context.Context, binding BindingRecord) (InspectResult, error) {
+func (b *TmuxBackend) inspect(ctx context.Context, binding BindingRecord, root *fsq.DeliveryRoot) (InspectResult, error) {
 	if err := binding.Validate(); err != nil {
 		return InspectResult{}, err
 	}
@@ -31,7 +34,7 @@ func (b *TmuxBackend) inspect(ctx context.Context, binding BindingRecord) (Inspe
 		return InspectResult{}, err
 	}
 	if _, _, err := parseTmuxSessionResource(binding); err != nil {
-		return b.inspectOwnedLayout(ctx, binding)
+		return b.inspectOwnedLayout(ctx, binding, root)
 	}
 	sessionID, name, err := parseTmuxSessionResource(binding)
 	if err != nil {
@@ -50,7 +53,7 @@ func (b *TmuxBackend) inspect(ctx context.Context, binding BindingRecord) (Inspe
 			return InspectResult{Status: InspectAbsent, Evidence: "tmux session is absent"}, nil
 		}
 		if err := b.checkBindingEpoch(ctx, binding); err != nil {
-			return InspectResult{Status: InspectUnknown, Evidence: tmuxServerEpochMismatch, ActionRequired: true}, nil
+			return InspectResult{Status: InspectUnknown, Evidence: err.Error(), ActionRequired: true}, nil
 		}
 		if slices.Contains(ids, sessionID) {
 			return InspectResult{Status: InspectUnknown, Evidence: fmt.Sprintf("tmux session %s carries this launch under another name; rename it back to %s or close it", sessionID, name), ActionRequired: true}, nil
@@ -58,6 +61,9 @@ func (b *TmuxBackend) inspect(ctx context.Context, binding BindingRecord) (Inspe
 		return InspectResult{Status: InspectUnknown, Evidence: "tmux session identity is unresolved; marker inventory does not contain the bound session ID", ActionRequired: true}, nil
 	}
 	nonce, err := b.sessionNonce(ctx, name)
+	if (err != nil || nonce != binding.LaunchNonce) && errors.Is(b.checkBindingEpoch(ctx, binding), errTmuxServerEpochMismatch) {
+		return InspectResult{Status: InspectUnknown, Evidence: serverChangeRemedy(binding, ", and a session of the new server has the name of the team; "+b.renameTmuxSession(name)), ActionRequired: true}, nil
+	}
 	if err != nil {
 		return InspectResult{}, err
 	}
@@ -65,7 +71,7 @@ func (b *TmuxBackend) inspect(ctx context.Context, binding BindingRecord) (Inspe
 		return InspectResult{Status: InspectUnknown, Evidence: "tmux session nonce differs from binding", ActionRequired: true}, nil
 	}
 	if err := b.checkBindingEpoch(ctx, binding); err != nil {
-		return InspectResult{Status: InspectUnknown, Evidence: tmuxServerEpochMismatch, ActionRequired: true}, nil
+		return InspectResult{Status: InspectUnknown, Evidence: err.Error(), ActionRequired: true}, nil
 	}
 	resources, err := b.liveResources(ctx, name)
 	if err != nil {
@@ -93,7 +99,7 @@ func (b *TmuxBackend) inspect(ctx context.Context, binding BindingRecord) (Inspe
 // endedPrograms reads one inventory of the server. Two answers prove that a
 // pane is dead or gone: an inventory from the server generation of the binding,
 // or the tmux diagnostic that no server runs on this socket.
-func (b *TmuxBackend) endedPrograms(ctx context.Context, binding BindingRecord, resources []string) map[string]string {
+func (b *TmuxBackend) endedPrograms(ctx context.Context, binding BindingRecord, resources []string) map[string]programEnd {
 	epoch, started := parseTmuxEpoch(binding), tmuxServerStart(binding)
 	if !positiveTmuxNumber(epoch) || !positiveTmuxNumber(started) {
 		return nil
@@ -116,7 +122,7 @@ func (b *TmuxBackend) endedPrograms(ctx context.Context, binding BindingRecord, 
 			panes[f[2]] = f[3:]
 		}
 	}
-	ended := map[string]string{}
+	ended := map[string]programEnd{}
 	for _, resource := range resources {
 		pane, ok := parseTmuxPaneResource(resource)
 		if !ok {
@@ -124,7 +130,7 @@ func (b *TmuxBackend) endedPrograms(ctx context.Context, binding BindingRecord, 
 		}
 		state, present := panes[pane]
 		if !present {
-			ended[resource] = fmt.Sprintf("pane %s is gone: its program ended, or the pane was closed, before the launch was confirmed; tmux kept no exit status or text", pane)
+			ended[resource] = programEnd{cause: fmt.Sprintf("pane %s is gone: its program ended, or the pane was closed; tmux kept no exit status or text", pane)}
 			continue
 		}
 		if state[0] != "1" {
@@ -136,13 +142,52 @@ func (b *TmuxBackend) endedPrograms(ctx context.Context, binding BindingRecord, 
 		} else if state[1] != "" {
 			cause += " with exit status " + permlearn.Redact(state[1])
 		}
-		cause += " before the launch was confirmed"
 		if text := b.lastPaneText(ctx, pane); text != "" {
 			cause += "; last lines: " + text
 		}
-		ended[resource] = cause
+		ended[resource] = programEnd{cause: cause, paneOpen: true}
 	}
 	return ended
+}
+
+// restartEndedSeats names the command that starts ended seats again. Next to a
+// living seat only a replacement works, and it refuses a dead pane that only the
+// tmux options of the user keep open. It starts a new conversation, so the advice
+// says how to keep a saved one. Without a living seat, or in a layout placed
+// inside a session of the user, the layout is closed and launched again.
+func restartEndedSeats(request ReconcileRequest, binding BindingRecord, ended []ExecutionSeat) SeatRestart {
+	const cause, endOthers = "correct the cause", "end the other agents of the session"
+	project := "cd " + shellQuote(request.ProjectRoot) + " && "
+	launch := commandLine("", nil, []string{"amq", "launch", "--session", request.Session, "--launcher", LauncherTMux})
+	closeFirst := project + commandLine("", nil, []string{"amq", "launch", "close", "--session", request.Session}) + " && " + launch
+	living := false
+	for _, handle := range tmuxPersistedPaneHandles(binding) {
+		living = living || !slices.ContainsFunc(ended, func(seat ExecutionSeat) bool { return seat.Handle == handle })
+	}
+	if _, _, err := parseTmuxSessionResource(binding); !living {
+		return SeatRestart{cause + ", then", closeFirst}
+	} else if err != nil {
+		return SeatRestart{cause + ", " + endOthers + ", then", closeFirst}
+	}
+	if request.Config.RecoverExitedSeats && !slices.ContainsFunc(ended, func(seat ExecutionSeat) bool { return !seat.saved || seat.notExecuted }) {
+		return SeatRestart{cause + ", then", project + launch}
+	}
+	var steps, saved []string
+	for _, seat := range ended {
+		if pane, ok := parseTmuxPaneResource(seat.Resource); ok && seat.ended.paneOpen && !request.Config.RecoverExitedSeats {
+			steps = append(steps, "tmux -S "+tmuxRemedyArg(strings.TrimPrefix(binding.InstanceIdentity, "tmux-socket:"))+" kill-pane -t "+pane)
+		}
+		steps = append(steps, seatReplaceRecoveryRemedy(request.Session, seat.Handle))
+		if seat.saved {
+			saved = append(saved, seat.Handle)
+		}
+	}
+	advice := cause + ", then"
+	if len(saved) > 0 {
+		advice = cause + "; to keep the saved conversation of " + strings.Join(saved, ", ") + ", " + endOthers + " and run " + closeFirst +
+			"; to start a new conversation instead,"
+	}
+	return SeatRestart{advice, strings.Join(steps, " && ")}
 }
 
 // lastPaneText returns the last text lines of a dead pane on one line, or
@@ -202,9 +247,12 @@ func (b *TmuxBackend) liveResources(ctx context.Context, name string) ([]Resourc
 	return resources, nil
 }
 
-func (b *TmuxBackend) inspectOwnedLayout(ctx context.Context, binding BindingRecord) (InspectResult, error) {
-	if err := b.checkBindingEpoch(ctx, binding); err != nil {
-		return InspectResult{Status: InspectUnknown, Evidence: tmuxServerEpochMismatch, ActionRequired: true}, nil
+func (b *TmuxBackend) inspectOwnedLayout(ctx context.Context, binding BindingRecord, root *fsq.DeliveryRoot) (InspectResult, error) {
+	if err := b.checkBindingEpoch(ctx, binding); errors.Is(err, errTmuxServerEpochMismatch) {
+		closeTeam := commandLine("", nil, []string{"amq", "launch", "close", "--session", filepath.Base(root.Base())})
+		return InspectResult{Status: InspectUnknown, Evidence: serverChangeRemedy(binding, "; run: "+closeTeam+"; then run amq launch again"), ActionRequired: true}, nil
+	} else if err != nil {
+		return InspectResult{Status: InspectUnknown, Evidence: err.Error(), ActionRequired: true}, nil
 	}
 	for pane, handle := range tmuxPersistedPaneHandles(binding) {
 		exists, err := b.paneExists(ctx, pane)

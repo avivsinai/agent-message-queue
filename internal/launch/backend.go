@@ -52,10 +52,10 @@ type BackendRestartAdopter interface {
 
 // BackendExitObserver is implemented by a backend that can prove that the
 // program in a terminal of binding ended. It changes nothing. The answer maps
-// a resource ID to one line that names the cause. A resource whose program is
+// a resource ID to the end of its program. A resource whose program is
 // running, or whose state cannot be read, is absent from the answer.
 type BackendExitObserver interface {
-	endedPrograms(ctx context.Context, binding BindingRecord, resources []string) map[string]string
+	endedPrograms(ctx context.Context, binding BindingRecord, resources []string) map[string]programEnd
 }
 
 type seatRecovery struct {

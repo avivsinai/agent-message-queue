@@ -229,7 +229,7 @@ func List() ([]Slot, error) {
 			continue
 		}
 		if err != nil {
-			refusal := loadRefusal(env, err)
+			refusal := LoadRefusal(env, err)
 			// A recovery that ran during the first Load is complete now.
 			if s, err = Load(env); errors.Is(err, zaptx.ErrSuperseded) {
 				continue
@@ -362,21 +362,28 @@ func nameTaken(s Slot, entry indexEntry) error {
 // nameHolder describes the slot that holds env and the step that frees the
 // name. The slot is empty when its records cannot be loaded.
 func nameHolder(env string, entry indexEntry) (held Slot, owner, free string) {
-	free = "run amq-zap slot remove " + env
 	held, err := Load(env)
 	if err != nil {
 		step, cause := loadFault(env, entry.Control, err)
+		free = removeCommand(env)
 		if errors.Is(cause, errUnfinished) {
 			free = "run the command again" // The recovery can retire the name.
 		}
 		return Slot{}, fmt.Sprintf("the control folder %s, whose slot cannot be loaded (%v)", hookfile.ShellQuote(entry.Control), cause),
 			step + ", then " + free
 	}
-	root := hookfile.ShellQuote(held.Root)
-	if g, _, err := zapgate.Status(held.Root); err == nil && g.State != zapgate.StateOpen {
-		free = "open that queue (amq-zap status --root " + root + " shows its state), then " + free
+	return held, "the queue " + hookfile.ShellQuote(held.Root), RemoveStep(held)
+}
+
+func removeCommand(env string) string { return "run amq-zap slot remove " + env }
+
+// RemoveStep names the step that frees the name of a registered slot. Remove
+// refuses a queue that is not open.
+func RemoveStep(s Slot) string {
+	if g, _, err := zapgate.Status(s.Root); err == nil && g.State != zapgate.StateOpen {
+		return "open that queue (amq-zap status --root " + hookfile.ShellQuote(s.Root) + " shows its state), then " + removeCommand(s.Env)
 	}
-	return held, "the queue " + root, free
+	return removeCommand(s.Env)
 }
 
 // boundStep names the step for a queue that has a binding. The binding stays
@@ -392,8 +399,8 @@ func boundStep(s Slot, m zapgate.Marker) string {
 	}
 	if g, current, err := zapgate.Status(m.RootPath); err == nil {
 		history, err := zaptx.Observe(current, g)
-		if err == nil && history.LastPeer != "" && history.LastPeer != s.PeerHostID {
-			s.PeerHostID = history.LastPeer
+		if err == nil && history.Peer != "" && history.Peer != s.PeerHostID {
+			s.PeerHostID = history.Peer
 			return fmt.Sprintf("the peer stays %s, because the queue moved with that host; %s", s.PeerHostID, boundStep(s, m))
 		}
 	}
@@ -548,8 +555,8 @@ func unfinishedRecovery(root string) (command string, err error) {
 	return command, err
 }
 
-// loadRefusal adds the step to err, the reason that Load refused env.
-func loadRefusal(env string, err error) error {
+// LoadRefusal adds the step to err, the reason that Load refused env.
+func LoadRefusal(env string, err error) error {
 	entry, indexErr := readIndex(env)
 	switch {
 	case errors.Is(indexErr, os.ErrNotExist):
@@ -597,6 +604,10 @@ func resumeRegistration(s Slot, bound error) error {
 	if err := zapgate.VerifyBinding(s.Root, marker); err != nil {
 		return bindingRefusal(s.Root, marker, err)
 	}
+	// The other commands compare the path in the record with the binding.
+	if marker.RootPath != s.Root {
+		return refuse("the queue is registered as %s, not %s; %s", hookfile.ShellQuote(marker.RootPath), hookfile.ShellQuote(s.Root), boundStep(s, marker))
+	}
 	if _, _, err := zapgate.Status(s.Root); err != nil {
 		return refuse("%s", boundStep(s, marker))
 	}
@@ -625,10 +636,10 @@ func resumeRegistration(s Slot, bound error) error {
 			if err != nil {
 				return fmt.Errorf("SLOT_INVALID: the slot record is missing and a transaction is in flight or its journal is unreadable: %w", err)
 			}
-			if history.LastPeer != "" && history.LastPeer != s.PeerHostID {
+			if history.Peer != "" && history.Peer != s.PeerHostID {
 				registered := s
-				registered.PeerHostID = history.LastPeer
-				return refuse("the queue moved with the host %s, not %s; run %s", history.LastPeer, s.PeerHostID, addCommand(registered))
+				registered.PeerHostID = history.Peer
+				return refuse("the queue moved with the host %s, not %s; run %s", history.Peer, s.PeerHostID, addCommand(registered))
 			}
 			// Recovery compares both identity tokens exactly, and a reboot can
 			// change the device number in the live token.
@@ -681,7 +692,7 @@ func Remove(env string) error {
 	return Lock(env, func() error {
 		s, err := Load(env)
 		if err != nil {
-			return loadRefusal(env, err)
+			return LoadRefusal(env, err)
 		}
 		return lock.WithExclusiveFileLock(filepath.Join(s.Control, zapgate.ControlLockName), func() error {
 			current, err := loadControl(s.Control)

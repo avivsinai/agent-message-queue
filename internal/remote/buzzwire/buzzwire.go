@@ -123,15 +123,37 @@ func Typing(channel string, at time.Time) (nostr.Event, error) {
 	return event(KindTyping, nostr.Tags{{"h", channel}}, "", at), nil
 }
 
-// Profile returns the agent's kind 0 profile named name. grant is the
-// owner's NIP-OA tag for the agent key; Buzz Desktop names the owner of an
-// agent from it.
-func Profile(name string, grant nostr.Tag, at time.Time) (nostr.Event, error) {
-	content, err := json.Marshal(map[string]any{"name": name, "display_name": name, "bot": true})
-	if err != nil {
+// Profile returns the agent's kind 0 profile: the fields of the profile
+// content old ("" for none), marked as a bot, and named name when old has no
+// name. A field that it does not set keeps its exact JSON value, and no HTML
+// escape makes the content longer. grant is the owner's NIP-OA tag for the
+// agent key; Buzz Desktop names the owner of an agent from it.
+func Profile(old, name string, grant nostr.Tag, at time.Time) (nostr.Event, error) {
+	var stored map[string]json.RawMessage
+	fields := map[string]any{}
+	if json.Unmarshal([]byte(old), &stored) == nil {
+		for key, value := range stored {
+			fields[key] = value
+		}
+	}
+	if !Named(nostr.Event{Content: old}) {
+		fields["name"], fields["display_name"] = name, name
+	}
+	fields["bot"] = true
+	var content strings.Builder
+	enc := json.NewEncoder(&content)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(fields); err != nil {
 		return nostr.Event{}, err
 	}
-	return event(KindProfile, nostr.Tags{grant}, string(content), at), nil
+	return event(KindProfile, nostr.Tags{grant}, strings.TrimSuffix(content.String(), "\n"), at), nil
+}
+
+// OtherOwner reports whether evt carries the NIP-OA tag of an owner other
+// than the one of grant.
+func OtherOwner(evt nostr.Event, grant nostr.Tag) bool {
+	tag := evt.Tags.Find("auth")
+	return len(tag) > 1 && len(grant) > 1 && !strings.EqualFold(tag[1], grant[1])
 }
 
 // Named reports whether the kind 0 event evt gives its author a name.

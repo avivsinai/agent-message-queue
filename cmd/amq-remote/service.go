@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -86,10 +87,17 @@ func service(args []string, stdout io.Writer, probe ...*jsonProbe) (int, error) 
 }
 
 // serviceRoot is the canonical root the service serves: --root, else the
-// machine root, which install creates. up canonicalizes its root the same
-// way, so one root has one spelling in the unit.
+// machine root, which install creates. Another root must hold a queue. up
+// canonicalizes its root the same way, so one root has one spelling in the
+// unit.
 func serviceRoot(flagRoot string, create bool) (string, error) {
 	root := flagRoot
+	if create && root != "" && isMachineRoot(root) {
+		// status prints this path before the first install makes it.
+		if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) {
+			root = ""
+		}
+	}
 	var err error
 	switch {
 	case root == "" && create:
@@ -100,8 +108,13 @@ func serviceRoot(flagRoot string, create bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if fi, err := os.Stat(root); create && (err != nil || !fi.IsDir()) {
-		return "", fmt.Errorf("root %s is not a directory", root)
+	if create {
+		if err := requireQueue("service install", root); err != nil {
+			return "", err
+		}
+		if fi, err := os.Stat(root); err != nil || !fi.IsDir() {
+			return "", fmt.Errorf("root %s is not a directory", root)
+		}
 	}
 	canonical, err := karegistry.CanonicalRoot(root)
 	if err != nil {

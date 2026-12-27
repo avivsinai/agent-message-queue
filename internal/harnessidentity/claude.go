@@ -3,11 +3,13 @@ package harnessidentity
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
@@ -197,6 +199,48 @@ func ClaudeHolder(root, rootID, me string) (claudeSession string, ok bool, err e
 		return "", false, err
 	}
 	return holder.ClaudeSession, true, nil
+}
+
+// ClaudeHolders returns the records of the sessions that hold handle me in the
+// tree rootID under any spelling of its path: records match by tree identity
+// and handle. A record that cannot be read is an error, as it may hold me.
+func ClaudeHolders(rootID, me string) ([]ClaudeRecord, error) {
+	dir, err := openStoreDir(claudeLayout, false)
+	if err != nil || dir == "" {
+		return nil, err
+	}
+	names, err := os.ReadDir(filepath.Join(dir, "sessions"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	var out []ClaudeRecord
+	for _, name := range names {
+		session, ok := strings.CutSuffix(name.Name(), ".json")
+		if !ok || !ValidClaudeSession(session) {
+			continue
+		}
+		var r ClaudeRecord
+		_, err := readStrictJSON(claudeSessionPath(dir, session), claudeLayout.maxBytes, ErrClaudeNone, &r)
+		if err == nil {
+			if checkErr := r.check(); checkErr != nil {
+				err = fmt.Errorf("%s: %w", claudeSessionPath(dir, session), checkErr)
+			}
+		}
+		if err != nil && !errors.Is(err, ErrClaudeNone) {
+			return nil, fmt.Errorf("the identity record of Claude session %s cannot be read: %w", session, err)
+		}
+		if err != nil || r.Me != me || !fsq.SamePersistedTreeIdentity(r.RootID, rootID) {
+			continue
+		}
+		holder, err := claudeHeldBy(dir, currentMarkerKey(r.Root, r.RootID, r.Me))
+		if err != nil {
+			return nil, err
+		}
+		if holder.ClaudeSession == r.ClaudeSession {
+			out = append(out, holder)
+		}
+	}
+	return out, nil
 }
 
 // ClaudeLookup returns the identity bound to claudeSession under configDir. It

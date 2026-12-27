@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"reflect"
 	"slices"
 	"time"
@@ -17,10 +18,12 @@ import (
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
-// historyPublisher tracks only compact metadata and the SHA-256 digest of the
-// last verified view.json bytes so watch does not retain full HistoryBucket
-// slices between periodic publishes.
+// historyPublisher runs one history pass. Its fields describe the view the
+// last pass published: the digest of the view.json bytes and what the next
+// merge needs to stay incremental. restore and save carry them between
+// processes.
 type historyPublisher struct {
+	started       time.Time // of the child; it dates the collection attempt
 	hasLast       bool
 	lastRawHash   [32]byte
 	lastPriceHash string
@@ -140,8 +143,13 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	if len(cfg.Homes) == 0 {
 		return nil
 	}
-	req := limitsRequest(cfg, serveLimitsDeadline)
+	req := limitsRequest(cfg, transcriptHistoryDeadline/2)
 	req.Claude, req.Codex = collect.Claude{}, collect.Codex{}
+	// Both the attempt and the watch's interval count from the start of a
+	// child, so a slow usage read does not make the next child skip its turn.
+	// A child skips it when another board on this machine collected in between.
+	req.Interval = transcriptInterval
+	req.History.Started = p.started
 	collect.Run(ctx, req, fx)
 	if err := ctx.Err(); err != nil {
 		var previousErr error
@@ -171,15 +179,14 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 			release()
 		}
 	}()
-	// Every pass ends here: the published view holds the merged buckets, so a
-	// merger kept for the next pass never also holds them.
-	defer func() {
-		if p.merger != nil {
-			p.merger.ReleaseBuckets()
-		}
-	}()
+	p.restore(store)
 
 	at := fx.Clock().UTC()
+	if temps, ok := store.(interface{ RemoveStaleTemps(time.Time) error }); ok {
+		if err := temps.RemoveStaleTemps(at); err != nil {
+			log.Printf("amq-board: old temporary history files not removed: %v", err)
+		}
+	}
 	var viewBytes []byte
 	var existingRawHash [32]byte
 	var viewFound bool
@@ -333,6 +340,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 			// hash of the decoded bytes.
 			p.setLast(existingRawHash, priceHash, next)
 			p.commitMerger(next.Merge.Stats.Revision)
+			p.save(store)
 		}
 		attemptErr := recordHistoryPublishAttempt(store, journal, journalErr, at, nil)
 		return errors.Join(previousErr, attemptErr)
@@ -406,6 +414,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	if writeErr == nil && mergeErr == nil && priceErr == nil && !next.Merge.Stats.Pending {
 		p.setLast(writtenHash, priceHash, next)
 		p.commitMerger(next.Merge.Stats.Revision)
+		p.save(store)
 	}
 	return errors.Join(writeErr, attemptErr, previousErr)
 }

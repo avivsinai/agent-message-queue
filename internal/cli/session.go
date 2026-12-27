@@ -25,6 +25,8 @@ func runSession(args []string) error {
 		return runSessionCreate(args[1:])
 	case "list":
 		return runSessionList(args[1:])
+	case "remove":
+		return runSessionRemove(args[1:])
 	default:
 		return formatUnknownSubcommand("session", args[0])
 	}

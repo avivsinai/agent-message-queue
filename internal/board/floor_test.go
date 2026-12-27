@@ -514,6 +514,9 @@ func TestWhyNotMeasuredReadsEvidenceNotNames(t *testing.T) {
 		{Key: "pi:~/.other-pi", Harness: usage.Pi, Listed: true, ListedIDs: []string{}, Unlisted: true},
 	}}
 	noListing := &UsageView{Accounts: []AccountUsage{{Key: "pi:~/.pi", Harness: usage.Pi}}}
+	// The watch publishes a read for some minutes, so a seat can be newer.
+	readAt := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	readEarlier := &UsageView{Fleet: []Usage{{WindowTo: readAt}}, Accounts: listed.Accounts}
 	for _, tc := range []struct {
 		name  string
 		seat  RosterAgent
@@ -524,6 +527,7 @@ func TestWhyNotMeasuredReadsEvidenceNotNames(t *testing.T) {
 		{"off", seat(), UsageOff, listed, "Usage reading is off."},
 		{"failed read", seat(), "", &UsageView{}, "The usage read failed in this snapshot."},
 		{"no usage at all", seat(), "", nil, "The usage read failed in this snapshot."},
+		{"the watch's first read runs", seat(), "", UnreadUsage(false), "The first usage read is not finished yet."},
 		{
 			"a: empty roster harness, ready record names pi, id listed with no rows", piReady, "", listed,
 			"Its session has no usage rows yet.",
@@ -539,6 +543,14 @@ func TestWhyNotMeasuredReadsEvidenceNotNames(t *testing.T) {
 				return a
 			}(), "", listed,
 			"The session this seat recorded is not among the sessions the board read. If its harness keeps sessions in another folder, add that folder under usage.homes.pi in the user board file.",
+		},
+		{
+			"a: the seat started after the read", func() RosterAgent {
+				a := piReady
+				a.ReadySessionID, a.StartedAt = "pi-new", readAt.Add(time.Minute)
+				return a
+			}(), "", readEarlier,
+			"It started after the last usage read.",
 		},
 		{
 			"a hedged: the provider's listing was partial", func() RosterAgent {

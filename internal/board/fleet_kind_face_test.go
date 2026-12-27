@@ -35,7 +35,7 @@ func TestFleetKindHeadlineSeparatesMoneyAndInternalTokens(t *testing.T) {
 	var b strings.Builder
 	writeUsage(&b, Model{GeneratedAt: now, Usage: view})
 	text := b.String()
-	for _, want := range []string{"metered: 7 d $1.00", "internal:", "No dollar total across account kinds", "figures from the last complete read at 11:55; the newest read was partial"} {
+	for _, want := range []string{"metered: 7 d $1.00", "internal:", "No dollar total across account kinds", "figures from the last complete read at 11:55; no newer complete read"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("text lacks %q: %s", want, text)
 		}

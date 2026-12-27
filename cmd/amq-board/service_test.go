@@ -177,8 +177,12 @@ func TestBoardServiceInstallReportsDigestRouteResolutionAndConfigWarnings(t *tes
 		t.Fatalf("invalid config install exit = %d, stderr = %q", code, stderr)
 	}
 	writeConfig("06:30")
+	metricsPath := filepath.Join(project, "metrics out", "board.prom")
+	if err := os.Mkdir(filepath.Dir(metricsPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	stdout, stderr := captureTestOutput(t, func() {
-		code = service([]string{"install", "--session", "sample", "--as", "floor", "--json", "--metrics-out", "board metrics.prom"})
+		code = service([]string{"install", "--session", "sample", "--as", "floor", "--json", "--metrics-out", filepath.Join("metrics out", "board.prom")})
 	})
 	watchUnit := boardServiceUnit(storeDigest(store.Dir))
 	watchPath, pathErr := watchUnit.Path()
@@ -186,7 +190,7 @@ func TestBoardServiceInstallReportsDigestRouteResolutionAndConfigWarnings(t *tes
 		t.Fatal(pathErr)
 	}
 	installed, installErr := watchUnit.Installed(watchPath)
-	if installErr != nil || !slices.Contains(installed.Args, "--metrics-out") || !slices.Contains(installed.Args, filepath.Join(project, "board metrics.prom")) {
+	if installErr != nil || !slices.Contains(installed.Args, "--metrics-out") || !slices.Contains(installed.Args, metricsPath) {
 		t.Fatalf("watch args %q, err %v, stderr %s", installed.Args, installErr, stderr)
 	}
 	var result struct {
@@ -198,9 +202,34 @@ func TestBoardServiceInstallReportsDigestRouteResolutionAndConfigWarnings(t *tes
 	if err := json.Unmarshal([]byte(stdout), &result); err != nil || code != 0 || !result.Installed || !strings.Contains(result.DailyDigest.Error, "published coordinator route is unavailable") {
 		t.Fatalf("unresolved JSON install = %+v, exit = %d, stdout = %s, stderr = %s, err = %v", result, code, stdout, stderr, err)
 	}
+	if err := os.Remove(filepath.Dir(metricsPath)); err != nil {
+		t.Fatal(err)
+	}
+	oldUnit := boardServiceUnit(storeDigest(filepath.Join(project, "previous-store")))
+	configureWatch(&oldUnit, project, exe, "sample", "", "floor", "")
+	oldPath, err := oldUnit.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldRaw, err := oldUnit.Content()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldPath, oldRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	stdout, stderr = captureTestOutput(t, func() { code = runServiceInstall("sample", nil, "floor", nil, false, "") })
 	if code != 0 || !strings.Contains(stdout, "Daily digest route is unresolved: published coordinator route is unavailable:") {
 		t.Fatalf("unresolved text install exit = %d, stdout = %s, stderr = %s", code, stdout, stderr)
+	}
+	// Review findings: a plain reinstall removed the metrics export, also when
+	// only the unit of an earlier store had none, and did not report that the
+	// kept path has no folder.
+	if kept, err := watchUnit.Installed(watchPath); err != nil || installedMetricsOut(kept) != metricsPath {
+		t.Errorf("plain reinstall args %q, err %v", kept.Args, err)
+	}
+	if !strings.Contains(stdout, "Warning: ") || !strings.Contains(stdout, "keeps --metrics-out "+metricsPath+", but cannot write it now: ") {
+		t.Errorf("plain reinstall output without the missing metrics folder: %s", stdout)
 	}
 
 	// Review finding: every service install row replaced the production service-manager runner.
@@ -345,6 +374,7 @@ func TestBoardServiceStatus(t *testing.T) {
 	previous, prevRun, prevOutput := serviceExecutable, loginservice.Run, loginservice.RunOutput
 	t.Cleanup(func() { serviceExecutable, loginservice.Run, loginservice.RunOutput = previous, prevRun, prevOutput })
 	serviceExecutable = func() (string, error) { return exe, nil }
+	metricsPath := filepath.Join(dir, "board.prom")
 	for _, tc := range []struct {
 		name, state, version, session, notices, routeState string
 		running                                            bool
@@ -376,6 +406,9 @@ func TestBoardServiceStatus(t *testing.T) {
 				}
 				u := boardServiceUnit(storeDigest(store))
 				configureWatch(&u, dir, installedExe, tc.session, tc.notices, "floor", filepath.Join(dir, "extensions", "board", "watch.log"))
+				if tc.name == "publish only" {
+					u.Args = append(u.Args, "--metrics-out", metricsPath)
+				}
 				raw, err := u.Content()
 				if err != nil {
 					t.Fatal(err)
@@ -402,6 +435,7 @@ func TestBoardServiceStatus(t *testing.T) {
 			output, stderr := captureTestOutput(t, func() { code = runServiceStatus(true) })
 			var report struct {
 				ServicePath string                                                                `json:"service_path"`
+				MetricsOut  string                                                                `json:"metrics_out"`
 				Routes      []struct{ Repository, Route, State, Fix, Eligibility, Detail string } `json:"review_routes"`
 			}
 			if err := json.Unmarshal([]byte(output), &report); err != nil || code != 0 || len(report.Routes) != 1 {
@@ -419,7 +453,8 @@ func TestBoardServiceStatus(t *testing.T) {
 			}
 			if tc.name == "publish only" {
 				output, _ = captureTestOutput(t, func() { code = runServiceStatus(false) })
-				if code != 0 || !strings.Contains(output, "Observer: --as floor.") {
+				// Review finding: status did not show the metrics path.
+				if code != 0 || report.MetricsOut != metricsPath || !strings.Contains(output, "Metrics: --metrics-out "+metricsPath+"\n") || !strings.Contains(output, "Observer: --as floor.") {
 					t.Fatalf("digest-only status code %d: %s", code, output)
 				}
 			}

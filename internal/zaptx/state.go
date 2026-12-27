@@ -22,7 +22,7 @@ var (
 	ErrConflict   = errors.New("TX_CONFLICT: transaction evidence does not match")
 	ErrBusy       = errors.New("TX_IN_FLIGHT: finish the outstanding transaction first")
 	ErrJournal    = errors.New("UNSETTLED_STATE: inspect the transfer journal before recovery")
-	ErrSuperseded = errors.New("SUPERSEDED: the owning incarnation was retired by reclaim")
+	ErrSuperseded = errors.New("SUPERSEDED: the owning incarnation was retired by a reclaim or a fork")
 )
 
 // Reasons of a source abort.
@@ -135,6 +135,11 @@ func (s *state) closingFence(g zapgate.Gate) bool {
 func (s *state) settledLocally() bool {
 	return s.phase == "aborted" && s.begin.Role == Source && s.records[0].PullHello == "" && s.records[len(s.records)-1].Reason == reasonSettledLocally
 }
+
+// cancelled reports whether this computer has the durable end of a transfer that
+// never got a grant. Such a transfer binds nothing: it does not fix the peer and
+// it is no history of the slot. A stopped or uncertain transfer is not cancelled.
+func (s *state) cancelled() bool { return s.phase == "aborted" }
 
 func (s *state) terminal() bool {
 	return s.phase == "acked" || s.phase == "aborted" || s.phase == "active" || s.phase == "superseded"

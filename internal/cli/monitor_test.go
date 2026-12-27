@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -350,7 +351,8 @@ func TestMonitorRecoveryBoundsIdleScans(t *testing.T) {
 			return monitorSubscription{}, os.ErrInvalid
 		})
 		want := []time.Duration{0, 500 * time.Millisecond, 1500 * time.Millisecond, 3500 * time.Millisecond, 5500 * time.Millisecond, 7500 * time.Millisecond}
-		if !errors.Is(err, context.DeadlineExceeded) || scans != len(want) || len(attempts) != len(want) || time.Since(start) != 8*time.Second {
+		// One scan follows each attempt, and one more precedes the timeout.
+		if !errors.Is(err, context.DeadlineExceeded) || scans != len(want)+1 || len(attempts) != len(want) || time.Since(start) != 8*time.Second {
 			t.Fatalf("attempts %v scans %d err %v", attempts, scans, err)
 		}
 		for i, d := range want {
@@ -383,6 +385,53 @@ func TestMonitorRecoveryRestoresNotifications(t *testing.T) {
 		event, err := monitorWithFsnotifyProbe(ctx, "inbox", func() (bool, error) { scans++; return scans == 4, nil }, func() error { return nil }, time.Second, subscribe)
 		if err != nil || event != "new_message" || opened != 2 || closed != 2 {
 			t.Fatalf("event %q opened %d closed %d err %v", event, opened, closed, err)
+		}
+	})
+}
+
+// Regression (review of PR #2973): the delay kept growing over failures that
+// were hours apart, although the watch worked in between.
+func TestMonitorRecoveryRestartsBackoffAfterHealthyWatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const recoverMax = time.Minute
+		lifetimes := []time.Duration{time.Hour, recoverMax, 0, 0}
+		want := []time.Duration{500 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second}
+		var delays []time.Duration
+		var failedAt time.Time
+		opened := 0
+		subscribe := func(string) (monitorSubscription, error) {
+			if opened > 0 {
+				delays = append(delays, time.Since(failedAt))
+			}
+			failures := make(chan error, 1)
+			if opened < len(lifetimes) {
+				time.AfterFunc(lifetimes[opened], func() {
+					failedAt = time.Now()
+					failures <- fsnotify.ErrEventOverflow
+				})
+			}
+			opened++
+			return monitorSubscription{nil, failures, func() error { return nil }}, nil
+		}
+		event, err := monitorWithFsnotifyProbe(t.Context(), "inbox", func() (bool, error) { return opened > len(lifetimes), nil }, func() error { return nil }, recoverMax, subscribe)
+		if err != nil || event != "existing" || !slices.Equal(delays, want) {
+			t.Fatalf("event %q delays %v want %v err %v", event, delays, want, err)
+		}
+	})
+}
+
+// Regression (review of PR #2973): a message that arrived during the last
+// delay stayed in the inbox while monitor reported a timeout.
+func TestMonitorRecoveryLooksOnceMoreBeforeTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), 14*time.Second)
+		defer cancel()
+		event, err := monitorWithFsnotifyProbe(ctx, "inbox", func() (bool, error) { return time.Since(start) >= 8500*time.Millisecond, nil }, func() error { return nil }, time.Minute, func(string) (monitorSubscription, error) {
+			return monitorSubscription{}, os.ErrInvalid
+		})
+		if err != nil || event != "existing" || time.Since(start) != 14*time.Second {
+			t.Fatalf("event %q elapsed %s err %v", event, time.Since(start), err)
 		}
 	})
 }

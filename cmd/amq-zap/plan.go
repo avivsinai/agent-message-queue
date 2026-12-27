@@ -8,6 +8,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/commanddial"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/avivsinai/agent-message-queue/internal/zapprocess"
 	"github.com/avivsinai/agent-message-queue/internal/zapslot"
@@ -74,6 +75,11 @@ func planTransfer(ctx context.Context, env, peer string, waivers map[zapstate.Ha
 	if err != nil {
 		return p, err
 	}
+	// An older version could register another peer. A push to it can never begin.
+	if history.Peer != "" && history.Peer != peer {
+		return p, fmt.Errorf("%w: the queue moved with the host %s, not %s; run amq-zap slot remove %s; then: %s", zaptx.ErrConflict,
+			history.Peer, peer, env, slotAddCommand(env, slot.Root, hookfile.ShellQuote(slot.Workspace), slot.Control, history.Peer))
+	}
 	if !history.Fenced {
 		if err := zapprocess.CheckWriters(ctx, slot.Root, slot.Created); err != nil {
 			return p, err
@@ -81,7 +87,7 @@ func planTransfer(ctx context.Context, env, peer string, waivers map[zapstate.Ha
 	}
 	if push == nil {
 		if err := p.inspectLocal(ctx, slot, m, waivers); err != nil {
-			return p, err
+			return p, nameWaiver(err)
 		}
 	}
 	probe := zaptx.Probe{Proto: 1, Env: env, SrcSlot: slot.Incarnation, TrackerRemote: p.Scope.Tracker.Remote}
@@ -115,7 +121,7 @@ func planTransfer(ctx context.Context, env, peer string, waivers map[zapstate.Ha
 			return p, err
 		}
 		if err := p.inspectLocal(ctx, slot, m, waivers); err != nil {
-			return p, err
+			return p, nameWaiver(err)
 		}
 	}
 	return p, nil

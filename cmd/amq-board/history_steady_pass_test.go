@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -50,6 +51,14 @@ func (s *steadyCountingStore) SaveHistoryViewStream(w func(io.Writer) error) ([3
 	return [32]byte{}, errors.New("stream save unsupported")
 }
 
+func (s *steadyCountingStore) LoadMergeState() ([]byte, bool) {
+	return s.HistoryViewPersistence.(historyStateStore).LoadMergeState()
+}
+
+func (s *steadyCountingStore) SaveMergeState(write func(io.Writer) error) error {
+	return s.HistoryViewPersistence.(historyStateStore).SaveMergeState(write)
+}
+
 func (s *steadyCountingStore) OpenHistoryView() (io.ReadCloser, error) {
 	type opener interface {
 		OpenHistoryView() (io.ReadCloser, error)
@@ -63,7 +72,9 @@ func (s *steadyCountingStore) OpenHistoryView() (io.ReadCloser, error) {
 // TestHistoryPublicationSteadyPassesAvoidFullMerge: steady passes over a
 // large store — one transcript that grows, and a subagent transcript that
 // repeats a parent row — must arm the incremental merge and load a bounded
-// number of records, not rescan the store.
+// number of records, not rescan the store. Each pass is a new publisher, as
+// each pass of a watch is a new process. A damaged saved state costs one full
+// merge and changes no figure.
 func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 	t.Parallel()
 	home, err := filepath.EvalSymlinks(t.TempDir())
@@ -104,8 +115,7 @@ func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 	collect.Run(context.Background(), req, fx)
 	// The store wrapper models each collection's settle interval without
 	// changing record identities or the merge assertions.
-	publisher := &historyPublisher{}
-	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+	if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 		t.Fatal(err)
 	}
 	// Steady pass: grow one transcript; the collector rewrites its record.
@@ -124,7 +134,7 @@ func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 	}
 	at = at.Add(6 * time.Minute)
 	store.recordLoads = 0
-	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+	if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("steady pass record loads: %d for %d records", store.recordLoads, n)
@@ -145,7 +155,7 @@ func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 	}
 	at = at.Add(6 * time.Minute)
 	store.recordLoads = 0
-	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+	if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("subagent-copy pass record loads: %d for %d records", store.recordLoads, n)
@@ -154,6 +164,27 @@ func TestHistoryPublicationSteadyPassesAvoidFullMerge(t *testing.T) {
 	}
 	view, err := loadHistoryView(base)
 	if err != nil || view == nil || view.Merge.Stats.Rows != n+1 {
-		t.Fatalf("view rows after both passes = %d, %v", view.Merge.Stats.Rows, err)
+		t.Fatalf("view after both passes = %+v, %v", view, err)
+	}
+
+	state := filepath.Join(home, "usage", "history-v1", "merge.state")
+	data, err := os.ReadFile(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[len(data)/2] ^= 0xff
+	if err := os.WriteFile(state, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store.recordLoads = 0
+	if err := (&historyPublisher{}).publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+		t.Fatal(err)
+	}
+	full, err := loadHistoryView(base)
+	if err != nil || full == nil || store.recordLoads < n {
+		t.Fatalf("damaged state: %d record loads, want a full merge of %d; view %+v, %v", store.recordLoads, n, full, err)
+	}
+	if full.Merge.Stats.Rows != view.Merge.Stats.Rows || !reflect.DeepEqual(full.Merge.Buckets, view.Merge.Buckets) {
+		t.Fatalf("damaged state changed the figures:\n%+v\nwant\n%+v", full.Merge.Buckets, view.Merge.Buckets)
 	}
 }

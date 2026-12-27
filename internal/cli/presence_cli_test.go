@@ -196,6 +196,9 @@ func TestRunPresenceSetUserListsAsHuman(t *testing.T) {
 // attributed one agent's activity to the previous agent in the list.
 func TestRunPresenceSetFromHookSeparatesActivity(t *testing.T) {
 	root := t.TempDir()
+	if err := fsq.EnsureAgentDirs(root, "worker"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := presence.SetStatus(root, "worker", "finished", "done"); err != nil {
 		t.Fatal(err)
 	}

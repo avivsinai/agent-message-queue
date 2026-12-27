@@ -19,7 +19,6 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
-	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
@@ -157,7 +156,7 @@ func runSyncWithContext(parent context.Context, args []string) int {
 	flags.SetOutput(log)
 	noSelfUpgrade := flags.Bool("no-self-upgrade", false, "keep the running release until restart")
 	init := flags.Bool("init", false, "initialize the project store for the first time")
-	metricsOut := metricsPathFlag(flags, "metrics-out")
+	metricsOut := metricsPathFlag(flags, "metrics-out", metricsFilePath)
 	watch := flags.Bool("watch", false, "react to queue/read requests; otherwise acquire every ten minutes")
 	session := sessionFlag(flags, "resolve the board and floor notices in this AMQ session")
 	notify := flags.String("notify", "", "send floor problems to these handles and override the digest recipient (with --watch)")
@@ -255,6 +254,9 @@ func runSyncWithContext(parent context.Context, args []string) int {
 	floor := floorStep(run, *as, recipients, log)
 	logf := func(format string, args ...any) { _, _ = fmt.Fprintf(log, format, args...) }
 	if *watch {
+		run.transcripts = newTranscriptWatch(initial, func(ctx context.Context, request transcriptRequest, figures func(transcriptResult)) error {
+			return startTranscriptChild(ctx, request, figures, logf)
+		}, logf)
 		sched := startEventScheduler(run, floor, logf, time.Now)
 		baseRoot := initial.BaseRoot
 		initial = board.Snapshot{}
@@ -313,13 +315,14 @@ type syncRun struct {
 	token      *ghToken
 	memos      map[string]*providerMemo
 	limits     *serveLimits
-	watch      bool
-	notifier   string
-	history    source.WatchHistory
-	held       board.Snapshot
-	usage      boardusage.Reader
-	healthMu   sync.Mutex
-	health     *board.NamedResult
+	// transcripts is the watch's short-lived reader of harness transcripts.
+	transcripts *transcriptWatch
+	watch       bool
+	notifier    string
+	history     source.WatchHistory
+	held        board.Snapshot
+	healthMu    sync.Mutex
+	health      *board.NamedResult
 	// lifecycleGen is the generation whose lifecycle answer lifecycleHas
 	// holds. Quiet watch passes reuse it without loading envelopes again.
 	lifecycleGen           uint64
@@ -330,6 +333,7 @@ type syncRun struct {
 	retro                  *retroScheduler
 	retroRunner            retroScheduleRunner
 	retroWarning           string
+	metricsOmission        string // last omission logged; a repeat is not logged
 }
 
 // sourceOptions bounds a pass by who waits for it. A one-shot sync has a
@@ -338,7 +342,7 @@ type syncRun struct {
 // a result and not a failed read every pass.
 func (r *syncRun) sourceOptions() sourceOptions {
 	if r.watch {
-		return sourceOptions{limits: r.limits.run, usageRead: r.usage.Read}
+		return sourceOptions{limits: r.limits.run, transcripts: r.transcripts}
 	}
 	return sourceOptions{githubTimeout: oneShotGitHubTimeout, limits: oneShotLimits}
 }
@@ -574,14 +578,20 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 		// Watch passes may keep a bodyless state. Hydrate the publication
 		// without asking the source readers to acquire anything.
 		view, exportErr := store.ReadHeldView(ctx, state)
+		omission := ""
 		if exportErr == nil {
-			exportErr = exportMetrics(view, cfg.Board, store.Freshness(), r.loader.Now(), metricsOptions{out: r.metricsOut, since: defaultMetricsWindow, format: "prom"})
+			omission, exportErr = exportMetrics(view, cfg.Board, store.Freshness(), r.loader.Now(), metricsOptions{out: r.metricsOut, since: defaultMetricsWindow, format: "prom"})
 		}
 		if exportErr != nil {
 			if !r.watch {
 				return state, fmt.Errorf("amq-board sync: published generation %d but metrics export failed: %w", state.Generation, exportErr)
 			}
 			r.loader.Logf("amq-board sync: metrics export failed: %v", exportErr)
+		} else if omission != r.metricsOmission {
+			if omission != "" {
+				r.loader.Logf("amq-board sync: %s", omission)
+			}
+			r.metricsOmission = omission
 		}
 	}
 	return state, nil

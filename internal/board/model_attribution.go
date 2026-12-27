@@ -20,6 +20,14 @@ type ModelAttribution struct {
 	RepoLabel string
 }
 
+// usableModel returns the model that may enter rates, or "" when it is unknown.
+func (a ModelAttribution) usableModel() string {
+	if !ModelAttributionUsable(a.Model, a.Status) {
+		return ""
+	}
+	return a.Model
+}
+
 type modelAttributionContext struct {
 	listing     team.ListResult
 	readErr     error

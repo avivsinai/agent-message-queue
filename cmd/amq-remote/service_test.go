@@ -154,7 +154,7 @@ func TestServiceInstallClaimsStartedOnlyWhenItSeesTheJobRun(t *testing.T) {
 // that runs amq-remote up for the root and starts it; uninstall removes it.
 func TestServiceInstallWritesALoginUnitForTheRoot(t *testing.T) {
 	calls := serviceSandbox(t)
-	root := canonicalTempDir(t)
+	root := mkQueue(t, canonicalTempDir(t))
 	var out bytes.Buffer
 	if code := run([]string{"service", "install", "--root", root}, nil, &out, io.Discard); code != 0 {
 		t.Fatalf("service install exit %d: %s", code, out.String())
@@ -222,7 +222,7 @@ func TestServiceStatusDefinitionCompatibilityAndReinstall(t *testing.T) {
 		t.Skip("launchd shape")
 	}
 	serviceSandbox(t)
-	root := canonicalTempDir(t)
+	root := mkQueue(t, canonicalTempDir(t))
 	if code := run([]string{"service", "install", "--root", root}, nil, io.Discard, io.Discard); code != 0 {
 		t.Fatalf("service install exit %d", code)
 	}
@@ -292,7 +292,7 @@ func TestServiceStatusReportsAStoppedLoadedJobAsNotRunning(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := serviceSandbox(t)
-			root := canonicalTempDir(t)
+			root := mkQueue(t, canonicalTempDir(t))
 			if code := run([]string{"service", "install", "--root", root}, nil, io.Discard, io.Discard); code != 0 {
 				t.Fatalf("service install exit %d", code)
 			}

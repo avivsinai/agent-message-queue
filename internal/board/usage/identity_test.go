@@ -360,19 +360,14 @@ func TestClaudeWorkflowSubagentCountsExactlyOnce(t *testing.T) {
 		}
 	}
 	cfg := Config{Homes: map[string][]string{Claude: {home}}}
-	reader := &Reader{claude: map[string]transcript[claudeFile]{}}
-	clock := func() time.Time { return now.Add(2 * time.Second) }
-	for pass := 0; pass < 2; pass++ {
-		a := readWithCheckpoints(cfg, now, []string{"/work"}, nil, clock, reader).Accounts[0]
-		if a.Read != 3 || a.Files != 3 || len(a.Sessions) != 1 || a.Sessions[0].ID != "session" {
-			t.Fatalf("pass %d read %d/%d files, sessions %+v", pass, a.Read, a.Files, a.Sessions)
-		}
-		counts, _ := a.Sessions[0].Totals(now.Add(-span), now)
-		if counts.In != 60 {
-			t.Fatalf("pass %d input = %d, want parent+direct+workflow = 60", pass, counts.In)
-		}
+	a := Read(cfg, now, []string{"/work"}, nil).Accounts[0]
+	if a.Read != 3 || a.Files != 3 || len(a.Sessions) != 1 || a.Sessions[0].ID != "session" {
+		t.Fatalf("read %d/%d files, sessions %+v", a.Read, a.Files, a.Sessions)
 	}
-
+	counts, _ := a.Sessions[0].Totals(now.Add(-span), now)
+	if counts.In != 60 {
+		t.Fatalf("input = %d, want parent+direct+workflow = 60", counts.In)
+	}
 }
 
 // agent-message-queue-jx7u: a child names its parent session, never its own owner.

@@ -141,6 +141,17 @@ func TestResumeSourceAfterCrash(t *testing.T) {
 				if err := nameAbort(root, tx, missing); !strings.HasSuffix(err.Error(), " run amq-zap abort --root "+hookfile.ShellQuote(root)+" "+tx+"; then: "+missing.Error()) {
 					t.Fatalf("recover without a handoff: %v", err)
 				}
+				// Review of #2984: a mailbox that arrived before the queue closed lost
+				// the option for an unused mailbox. A changed scope also needs a new push.
+				buzz := filepath.Join(root, "agents", "buzz")
+				mustOK(t, os.MkdirAll(filepath.Join(buzz, "inbox", "new"), 0700))
+				_, err = recoverSourceDial(ctx, root, tx, func(ctx context.Context, _, _ string, run func(context.Context, zaptx.Peer) error) error {
+					return run(ctx, connect())
+				})
+				if err == nil || !strings.Contains(err.Error(), "so first run amq-zap abort --root "+hookfile.ShellQuote(root)+" "+tx+"; then: MEMBERSHIP: undeclared mailbox ") || !strings.HasSuffix(err.Error(), "also give plan and push --no-handoff buzz") {
+					t.Fatalf("recover beside a new mailbox: %v", err)
+				}
+				mustOK(t, os.RemoveAll(buzz))
 			}
 			v, err := recoverSourceDial(ctx, root, tx, func(ctx context.Context, _, _ string, run func(context.Context, zaptx.Peer) error) error {
 				return run(ctx, connect())
@@ -168,7 +179,7 @@ func TestResumeSourceAfterCrash(t *testing.T) {
 // Review of agent-message-queue-1frk: after the owner settled a push without the
 // other computer, no command ended it there when that computer came back.
 func TestSettledPushEndsWhenOtherComputerReturns(t *testing.T) {
-	for _, point := range []string{"begin", "prepared"} {
+	for _, point := range []string{"begin", "prepared", "moved"} {
 		t.Run(point, func(t *testing.T) {
 			ctx, home := t.Context(), t.TempDir()
 			t.Setenv("HOME", home)
@@ -179,8 +190,11 @@ func TestSettledPushEndsWhenOtherComputerReturns(t *testing.T) {
 			src := resumeFixture(t, dst, "sealed")
 			tx, root := src.hello.Tx, src.slot.Root
 			dials := 0
-			back := func(ctx context.Context, _, _ string, run func(context.Context, zaptx.Peer) error) error {
+			back := func(ctx context.Context, _, peer string, run func(context.Context, zaptx.Peer) error) error {
 				dials++
+				if peer != "" && peer != src.slot.PeerHostID {
+					t.Fatalf("dialed %s", peer)
+				}
 				d := newDestination(ctx, dst)
 				d.withPreparer(&fakePreparer{control: dst.Control})
 				defer func() { _ = d.Close() }()
@@ -189,13 +203,13 @@ func TestSettledPushEndsWhenOtherComputerReturns(t *testing.T) {
 			gone := func(context.Context, string, string, func(context.Context, zaptx.Peer) error) error { return io.EOF }
 			mustOK(t, back(ctx, "", "", func(_ context.Context, p zaptx.Peer) error {
 				stop := "sealed" // The destination stays at begin.
-				if point == "prepared" {
+				if point != "begin" {
 					stop = "prepared"
 				}
 				stopSourceAt(t, stop, src, p.(resumePeer))
 				return nil
 			}))
-			if v, err := zaptx.Read(dst.Root, tx); err != nil || v.Phase != point || v.Gate != zapgate.StateClosed {
+			if v, err := zaptx.Read(dst.Root, tx); err != nil || (v.Phase == "begin") != (point == "begin") || v.Gate != zapgate.StateClosed {
 				t.Fatalf("destination %+v: %v", v, err)
 			}
 			if err := abortSourceDial(ctx, root, tx, gone); !errors.Is(err, io.EOF) {
@@ -242,11 +256,86 @@ func TestSettledPushEndsWhenOtherComputerReturns(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), " --peer "+src.slot.PeerHostID+"; then: amq-zap recover ") {
 				t.Fatalf("recover with another computer in the slot: %v", err)
 			}
-			_, printed, _ := strings.Cut(err.Error(), "To end it there, run ")
-			for _, command := range strings.Split(strings.ReplaceAll(printed, "'", ""), "; then: ")[:2] {
-				if code := run(strings.Fields(command)[1:]); code != 0 {
-					t.Fatalf("%s: exit %d", command, code)
+			// Review of #2976: slot remove refuses a queue that is not open, and
+			// recover did not say so, here and with another queue below.
+			mustOK(t, zapgate.Pause(root))
+			_, paused := recoverSourceDial(ctx, root, tx, back)
+			if paused == nil || paused.Error() != strings.Replace(err.Error(), " there, run ", " there, open that queue (amq-zap status --root "+hookfile.ShellQuote(root)+" shows its state), then run ", 1) {
+				t.Fatalf("recover with a paused queue: %v", paused)
+			}
+			mustOK(t, zapgate.Resume(root))
+			resumed, _, statusErr := zapgate.Status(root)
+			mustOK(t, statusErr)
+			settled = resumed
+			if point == "moved" {
+				// The queue moves to that computer. It then stays in the slot, and the
+				// first one still waits.
+				recordGrant(t, other, true)
+				if code, text := runPrinted(t, "status", "--root", root); code != 0 || !strings.Contains(text, "the project is now on hostc.") || !strings.HasSuffix(text, want+"\n") {
+					t.Fatalf("status after the move: exit %d, %s", code, text)
 				}
+				settled, _, err = zapgate.Status(root)
+				mustOK(t, err)
+			} else {
+				_, printed, _ := strings.Cut(err.Error(), "To end it there, run ")
+				commands := strings.Split(strings.ReplaceAll(printed, "'", ""), "; then: ")
+				if code := run(strings.Fields(commands[0])[1:]); code != 0 {
+					t.Fatalf("%s: exit %d", commands[0], code)
+				}
+				// Review of agent-message-queue-4mm3: without a slot, recover named only
+				// itself.
+				_, err = recoverSourceDial(ctx, root, tx, back)
+				if err == nil {
+					t.Fatal("recover without a slot")
+				}
+				unregistered := err.Error()
+				// Review of agent-message-queue-b250: with another queue under the name,
+				// recover blamed the first computer and named only itself.
+				taken := destinationSlot(t)
+				mustOK(t, zapslot.Add(taken))
+				_, err = recoverSourceDial(ctx, root, tx, back)
+				if err == nil || err.Error() != strings.NewReplacer(" is not registered,", " now belongs to the queue "+hookfile.ShellQuote(taken.Root)+",", " as DIR, run ", " as DIR, run "+commands[0]+"; then: ").Replace(unregistered) {
+					t.Fatalf("recover with another queue under the name: %v", err)
+				}
+				mustOK(t, zapgate.Pause(taken.Root))
+				_, paused = recoverSourceDial(ctx, root, tx, back)
+				if paused == nil || paused.Error() != strings.Replace(err.Error(), " as DIR, run ", " as DIR, open that queue (amq-zap status --root "+hookfile.ShellQuote(taken.Root)+" shows its state), then run ", 1) {
+					t.Fatalf("recover with a paused queue under the name: %v", paused)
+				}
+				mustOK(t, zapgate.Resume(taken.Root))
+				mustOK(t, zapslot.Remove(taken.Env))
+				_, printed, _ = strings.Cut(unregistered, " is not registered, and the transfer was to "+src.slot.PeerHostID+". To end it there, with the project folder as DIR, run ")
+				add, _, _ := strings.Cut(strings.ReplaceAll(printed, "'", ""), "; then: amq-zap recover ")
+				if add != strings.ReplaceAll(commands[1], other.Workspace, "DIR") {
+					t.Fatalf("recover without a slot: %s", unregistered)
+				}
+				if code := run(strings.Fields(commands[1])[1:]); code != 0 {
+					t.Fatalf("%s: exit %d", commands[1], code)
+				}
+				// Review of #2976: after a fork of another queue retired the name,
+				// recover blamed a reclaim.
+				home := os.Getenv("HOME")
+				t.Setenv("HOME", t.TempDir())
+				forked := destinationSlot(t)
+				mustOK(t, zapslot.Add(forked))
+				recordGrant(t, forked, true)
+				evidence, err := zapslot.InspectRecovery(forked.Root, forked.Env, "copy")
+				mustOK(t, err)
+				if code := runConfirmedRecovery([]string{"fork", "--root", forked.Root, forked.Env, "--as", "copy"}, strings.NewReader(evidence.LossText()+"\n"), io.Discard); code != 0 {
+					t.Fatalf("fork: exit %d", code)
+				}
+				if _, err := recoverSourceDial(ctx, root, tx, back); err == nil || !strings.HasPrefix(err.Error(), "SUPERSEDED: a fork of another queue retired the name "+forked.Env+", ") {
+					t.Fatalf("recover after a fork retired the name: %v", err)
+				}
+				t.Setenv("HOME", home)
+				// Review of agent-message-queue-b250: without its record, a registered
+				// slot was called not registered.
+				record := filepath.Join(src.slot.Control, zapslot.SlotFilename)
+				mustOK(t, os.Rename(record, record+".lost"))
+				if _, err := recoverSourceDial(ctx, root, tx, back); err == nil || !strings.Contains(err.Error(), hookfile.ShellQuote(record)+" is missing; ") {
+					t.Fatalf("recover without the slot record: %v", err)
+				}
+				mustOK(t, os.Rename(record+".lost", record))
 			}
 
 			// The second recovery has nothing left to do and needs no peer.

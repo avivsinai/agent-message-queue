@@ -98,9 +98,9 @@ func SettleLocalAbort(root string, want LocalAbort) error {
 }
 
 // unconfirmed reports whether the other computer can still hold this locally
-// settled push. A later grant proves that it ended the push.
+// settled push. A later grant to that computer proves that it ended the push.
 func (idx index) unconfirmed(s state) bool {
-	return s.settledLocally() && s.begin.Epoch == idx.epoch+1
+	return s.settledLocally() && (s.begin.Epoch == idx.epoch+1 || idx.peer != "" && s.begin.Peer != idx.peer)
 }
 
 // ConfirmLocalAbort records that the peer ended a push that the owner settled

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -276,7 +277,8 @@ func (s *SourceSeal) readManifest(c *fsq.DeliveryRoot) error {
 }
 
 type index struct {
-	journals             int
+	journals             int    // Journals that are not cancelled.
+	peer                 string // The one peer of those journals.
 	retiredOwners        []Begin
 	seal                 SourceSeal
 	ackedSeal            string
@@ -291,7 +293,7 @@ type index struct {
 	pending              string
 	epoch                uint64
 	grant                string
-	settled, settledPeer string // Newest push that the owner settled here without the peer.
+	settled              []SettledPush
 }
 
 // Fail closed on torn records or competing attempts. Keep the newest
@@ -329,6 +331,7 @@ func (idx *index) recordAcknowledged(item state) {
 // file parser, then validates the complete set as one lineage. It establishes
 // retirement only from an explicit superseded record binding an old incarnation
 // to its successor; incarnation mismatch alone is never retirement evidence.
+// A cancelled transfer binds neither the peer nor the slot history.
 // It rejects unrelated env/peer lineage, ambiguous commits, unsuperseded pending
 // records of a retired incarnation, and pending records not strictly newer than
 // every consumed record. Successor pending records use the normal current index.
@@ -346,8 +349,6 @@ func validateJournalSet(c *fsq.DeliveryRoot, g zapgate.Gate) (journalSet, error)
 	if err != nil {
 		return journalSet{}, err
 	}
-	var peer string
-	set.idx.journals = len(entries)
 	var retirements []state
 	for _, file := range entries {
 		id, ok := strings.CutSuffix(file.Name(), ".jsonl")
@@ -358,10 +359,13 @@ func validateJournalSet(c *fsq.DeliveryRoot, g zapgate.Gate) (journalSet, error)
 		if err != nil {
 			return journalSet{}, err
 		}
-		if peer == "" {
-			peer = item.begin.Peer
-		} else if item.begin.Peer != peer {
-			return journalSet{}, ErrConflict
+		if !item.cancelled() {
+			set.idx.journals++
+			if set.idx.peer == "" {
+				set.idx.peer = item.begin.Peer
+			} else if item.begin.Peer != set.idx.peer {
+				return journalSet{}, ErrConflict
+			}
 		}
 		if item.phase == "superseded" {
 			retirements = append(retirements, item)
@@ -417,15 +421,12 @@ func validateJournalSet(c *fsq.DeliveryRoot, g zapgate.Gate) (journalSet, error)
 			set.idx.pending = id
 		}
 	}
-	var newest time.Time
 	for id, item := range set.states {
-		if _, retired := set.retired[id]; retired || !set.idx.unconfirmed(item) {
-			continue
-		}
-		if at := item.records[len(item.records)-1].At; set.idx.settled == "" || at.After(newest) {
-			set.idx.settled, set.idx.settledPeer, newest = id, item.begin.Peer, at
+		if _, retired := set.retired[id]; !retired && set.idx.unconfirmed(item) {
+			set.idx.settled = append(set.idx.settled, SettledPush{Tx: id, Peer: item.begin.Peer, at: item.records[len(item.records)-1].At})
 		}
 	}
+	slices.SortFunc(set.idx.settled, func(a, b SettledPush) int { return b.at.Compare(a.at) })
 	if set.idx.pending != "" && set.idx.epoch != 0 {
 		pending := set.states[set.idx.pending]
 		if !pending.terminal() && (consumed[pending.begin.Epoch] || pending.begin.Epoch <= set.idx.epoch) {
@@ -568,6 +569,10 @@ func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, sta
 		if idx.pending != "" && idx.pending != tx {
 			return ErrBusy
 		}
+		// A begin of another peer would make the complete history unreadable.
+		if r.Phase == "begin" && idx.peer != "" && r.Begin.Peer != idx.peer {
+			return ErrConflict
+		}
 		if r.Phase == "begin" && idx.epoch != 0 && (r.Begin.Epoch != idx.epoch+1 || r.Begin.Predecessor != idx.grant) {
 			return ErrConflict
 		}
@@ -606,12 +611,20 @@ func appendStep(root, tx string, r Record, authorize func(*fsq.DeliveryRoot, sta
 	})
 }
 
+// SettledPush is a push that the owner ended here without its peer, which can
+// still be closed for it. The newest comes first.
+type SettledPush struct {
+	Tx, Peer string
+	at       time.Time
+}
+
 // Observation describes durable local evidence without taking control.lock.
 // It cannot substitute for an authorization check at transaction start.
 type Observation struct {
-	Pending                         View // Set only with ErrBusy: the unfinished transaction.
+	Pending                         View   // Set only with ErrBusy: the unfinished transaction.
+	Peer                            string // The only computer that a transfer can name. Empty means any.
 	LastPeer, LastRemote, GrantHash string
-	Settled, SettledPeer            string // Newest push that the owner settled here without the peer.
+	Settled                         []SettledPush
 	Surrendered                     bool
 	Fenced                          bool
 	Activated                       bool
@@ -662,7 +675,7 @@ func Observe(m zapgate.Marker, g zapgate.Gate) (Observation, error) {
 	if idx.pending != "" {
 		return Observation{Pending: set.states[idx.pending].view(g)}, ErrBusy
 	}
-	return Observation{Settled: idx.settled, SettledPeer: idx.settledPeer, GrantHash: idx.grant, LastPeer: idx.lastPeer, LastRemote: idx.lastRemote, Surrendered: idx.acked && g.State == zapgate.StateClosed && g.Reason == zapgate.ReasonSurrendered, Fenced: idx.fenced, Activated: idx.activeEpoch != 0, Epoch: idx.epoch}, nil
+	return Observation{Peer: idx.peer, Settled: idx.settled, GrantHash: idx.grant, LastPeer: idx.lastPeer, LastRemote: idx.lastRemote, Surrendered: idx.acked && g.State == zapgate.StateClosed && g.Reason == zapgate.ReasonSurrendered, Fenced: idx.fenced, Activated: idx.activeEpoch != 0, Epoch: idx.epoch}, nil
 }
 
 var ErrUnknown = errors.New("TX_UNKNOWN: no local transaction record")

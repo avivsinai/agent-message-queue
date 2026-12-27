@@ -182,6 +182,41 @@ func TestSurrenderedCommandsWorkOnCurrentComputer(t *testing.T) {
 	statusShows("run this on b: amq-zap push proj --to a")
 }
 
+// Review of #2971 found that a refused pull named an option that pull does not
+// have, and not the computer where the file must change
+// (agent-message-queue-ze5t).
+func TestPullMembershipRefusalNamesItsOwnSteps(t *testing.T) {
+	a, b, _ := pushBeforeReturn(t)
+	peer, err := xferv3.ParseHost(a.PeerHostID)
+	mustOK(t, err)
+	work := filepath.Join(b.Root, "work")
+	mustOK(t, fsq.EnsureRootDirs(work))
+	mustOK(t, fsq.EnsureAgentDirs(work, "buzz"))
+	const next = "\nThe source computer is b. Settle this there, then run here: amq-zap pull proj --from b"
+	config := filepath.Join(b.Workspace, "tree", "meta", "config.json")
+	for _, tc := range []struct{ sessions, seats, want string }{
+		{`[]`, `["builder"]`, `MEMBERSHIP: on the source computer: undeclared session "work": add "work" to "sessions" in .amq/zap.json and commit the file, also when the session is not used` + next},
+		{`["work","old"]`, `["builder"]`, `MEMBERSHIP: on the source computer: declared session "old" is not in the queue: remove "old" from "sessions" in .amq/zap.json and commit the file` + next},
+		{`["work"]`, `["builder"]`, `MEMBERSHIP: on the source computer: undeclared mailbox "buzz": add "buzz" to "seats" in .amq/zap.json and commit the file, also when the seat is not used; if no agent uses this mailbox, also send its handoff; a later pull prints the amq send command for it` + next},
+		{`["work"]`, `["builder","buzz"]`, `HANDOFF_MISSING: on the source computer, in its project folder: session/work:buzz: send a handoff with amq send --root 'root/work' --me buzz --to buzz --allow-self --kind status --notify passive --labels zap-handoff --body 'Continue the saved work of this seat after the transfer.'`},
+		// Review of #2984: the refusal of an AMQ root in a worktree did not say
+		// what to settle there.
+		{`["work"]`, `["builder","buzz"]`, `MEMBERSHIP: on the source computer: worktree "tree" is an AMQ root, and a queue does not move as a worktree: move the queue out of that worktree` + next},
+	} {
+		if strings.Contains(tc.want, "is an AMQ root") {
+			put(t, config, []byte("{}"))
+			mustOK(t, os.Mkdir(filepath.Join(b.Workspace, "tree", "agents"), 0700))
+		}
+		put(t, filepath.Join(b.Workspace, ".amq", "zap.json"), []byte(`{"version":1,"env":"proj","root":"root","sessions":`+tc.sessions+`,"repositories":[{"id":"app","anchor":".","worktrees":["tree"]}],"seats":`+tc.seats+`,"tracker":{"kind":"none","remote":""}}`))
+		if out, err := zapTestGit("-C", b.Workspace, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", "--allow-empty", "-am", "declare scope"); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		if _, err := pullTransfer(t.Context(), a.Env, peer); err == nil || err.Error() != tc.want {
+			t.Fatalf("got  %v\nwant %s", err, tc.want)
+		}
+	}
+}
+
 func pushPair(t *testing.T) (zapslot.Slot, zapslot.Slot) {
 	t.Helper()
 	aKey, err := bridge.GenerateHostKey("alpha")

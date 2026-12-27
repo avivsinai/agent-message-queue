@@ -467,29 +467,23 @@ func Read(cfg Config, now time.Time, roots []string, mapping Mapping) Report {
 }
 
 func read(cfg Config, now time.Time, roots []string, mapping Mapping, clock func() time.Time) Report {
-	return readWithCheckpoints(cfg, now, roots, mapping, clock, nil)
-}
-
-func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapping, clock func() time.Time, reader *Reader) Report {
 	if cfg.BudgetWall <= 0 {
 		cfg.BudgetWall = DefaultBudgetWall
 	}
 	if cfg.BudgetBytes <= 0 {
 		cfg.BudgetBytes = DefaultBudgetBytes
 	}
-	eligible := projectEligible(roots)
-	if reader != nil {
-		match := eligible
-		matches := map[string]bool{}
-		eligible = func(cwd string) bool {
-			if value, ok := matches[cwd]; ok {
-				return value
-			}
-			value := match(cwd)
+	match := projectEligible(roots)
+	matches := map[string]bool{}
+	eligible := func(cwd string) bool {
+		value, known := matches[cwd]
+		if !known {
+			value = match(cwd)
 			matches[cwd] = value
-			return value
 		}
+		return value
 	}
+
 	type home struct {
 		harness, path, canonical string
 		first                    func(string) bool
@@ -594,14 +588,7 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 			return independent()
 		}
 		for _, p := range recorded {
-			var f *os.File
-			var info os.FileInfo
-			var reason string
-			if reader != nil && reader.hasVersion(harness, p, clock()) {
-				info, reason = recordedPath(p)
-			} else {
-				f, info, reason = openRecordedSessionFile(p)
-			}
+			f, info, reason := openRecordedSessionFile(p)
 			if reason != "" {
 				note := "recorded session_file skipped (" + reason + ")"
 				diagnosticHome := first
@@ -645,28 +632,6 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 			homes[i].files = append(homes[i].files, fl)
 		}
 	}
-	if reader != nil {
-		listed := map[string]bool{}
-		incomplete := map[string]bool{}
-		for _, h := range homes {
-			incomplete[h.harness] = incomplete[h.harness] || h.unlisted
-			for _, f := range h.files {
-				listed[f.path] = true
-			}
-		}
-		if !incomplete[Claude] {
-			dropMissing(reader.claude, listed)
-		}
-		if !incomplete[Codex] {
-			dropMissing(reader.codex, listed)
-		}
-		if !incomplete[Pi] {
-			dropMissing(reader.pi, listed)
-		}
-		if !incomplete[Agy] {
-			dropMissing(reader.agy, listed)
-		}
-	}
 	// Homes with fewer files read first, so the budget a small home leaves
 	// passes on to the large ones.
 	order := make([]int, len(homes))
@@ -682,7 +647,7 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 		h, left := homes[i], len(order)-k
 		b := &budget{deadline: share(deadline, left), bytes: bytesLeft / int64(left), clock: clock}
 		given := b.bytes
-		acct := readHome(h.harness, h.path, h.files, now, eligible, mapping, h.first, b, reader, stops)
+		acct := readHome(h.harness, h.path, h.files, now, eligible, mapping, h.first, b, stops)
 		cfg.Prices.normalizeSessions(acct.Sessions)
 		for i := range acct.Sessions {
 			s := &acct.Sessions[i]
@@ -704,13 +669,10 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 		accounts[i] = withDetail(acct, h.notes)
 		bytesLeft -= given - max(b.bytes, 0)
 	}
-	if reader != nil {
-		reader.trimCacheBytes(transcriptCacheByteLimit)
-	}
 	return Report{Now: now, PiModelStops: stops, Accounts: accounts, Declared: cfg.Accounts, PricesAsOf: cfg.Prices.AsOf}
 }
 
-func readHome(harness, home string, files []file, now time.Time, eligible Eligible, mapping Mapping, first func(string) bool, b *budget, reader *Reader, stops map[string]PiModelStop) Account {
+func readHome(harness, home string, files []file, now time.Time, eligible Eligible, mapping Mapping, first func(string) bool, b *budget, stops map[string]PiModelStop) Account {
 	key := AccountKey(harness, "", home, "")
 	acct := Account{Key: key, Harness: harness, Home: home}
 	acct.Files = len(files)
@@ -734,18 +696,15 @@ func readHome(harness, home string, files []file, now time.Time, eligible Eligib
 	for i, k := range keys {
 		files[i] = k.f
 	}
-	if reader == nil {
-		reader = &Reader{}
-	}
 	switch harness {
 	case Claude:
-		readClaude(&acct, files, now, eligible, b, reader.claude)
+		readClaude(&acct, files, now, eligible, b)
 	case Codex:
-		readCodex(&acct, files, now, eligible, b, reader.codex)
+		readCodex(&acct, files, now, eligible, b)
 	case Pi:
-		readPi(&acct, files, now, eligible, b, reader.pi, stops)
+		readPi(&acct, files, now, eligible, b, stops)
 	case Agy:
-		readAgy(&acct, files, now, mapping, b, reader.agy)
+		readAgy(&acct, files, now, mapping, b)
 	}
 	acct.ListedIDs = fileIDs(harness, files)
 	acct.Listed = true

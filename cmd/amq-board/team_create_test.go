@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -409,11 +410,76 @@ func newTeamCreateTestEnvWithProbe(t *testing.T, mode string, probe bool) teamCr
 		t.Fatal(err)
 	}
 	if probe {
-		if output, err := env.Run.Run(t.Context(), base, []string{"amq", "--version"}); err != nil || string(output) != "test-version\n" {
-			t.Fatalf("fake AMQ fixture: output=%q, err=%v", output, err)
+		if err := probeFakeAMQ(t.Context(), env.Run, base, fakeAMQProbeDeadline); err != nil {
+			t.Fatal(err)
 		}
 	}
 	return teamCreateTestEnv{store: store, env: env, state: state, request: request, answer: answer, plan: plan, base: base, project: project, evidence: evidence}
+}
+
+// fakeAMQProbeDeadline bounds the fixture's fake AMQ probe. t.Context() has
+// no deadline, and a test binary killed from outside runs no cleanup, so a
+// fake AMQ that stalls (a /bin/sh that never starts its program, for
+// example) would hang the test and then outlive it.
+const fakeAMQProbeDeadline = 30 * time.Second
+
+// probeFakeAMQ checks that the fake AMQ answers --version before deadline.
+// At the deadline the runner kills the fake's process group.
+func probeFakeAMQ(ctx context.Context, run board.Runner, dir string, deadline time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, deadline)
+	defer cancel()
+	output, err := run.Run(ctx, dir, []string{"amq", "--version"})
+	if err != nil {
+		return fmt.Errorf("fake AMQ fixture: amq --version: %w", err)
+	}
+	if string(output) != "test-version\n" {
+		return fmt.Errorf("fake AMQ fixture: amq --version printed %q", output)
+	}
+	return nil
+}
+
+// Regression (2026-12-19 07:03Z team create fixture run): this probe hung nine minutes.
+func TestFakeAMQProbeStopsAHungVersion(t *testing.T) {
+	fixture := newTeamCreateTestEnvWithProbe(t, "", false)
+	runner, ok := fixture.env.Run.(execRunner)
+	if !ok {
+		t.Fatalf("fixture runner is %T; want execRunner", fixture.env.Run)
+	}
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	runner.amqExe = filepath.Join(t.TempDir(), "amq")
+	script := "#!/bin/sh\necho $$ > " + shellTestQuote(pidFile) + "\nexec /bin/sleep 30\n"
+	if err := os.WriteFile(runner.amqExe, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	probed := make(chan error, 1)
+	go func() { probed <- probeFakeAMQ(t.Context(), runner, fixture.base, time.Second) }()
+	var err error
+	select {
+	case err = <-probed:
+	case <-time.After(4 * time.Second):
+		t.Fatal("the probe of a hung fake AMQ is still running after 4s")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("probe error = %v; want the deadline", err)
+	}
+	raw, err := os.ReadFile(pidFile)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	text := strings.TrimSpace(string(raw))
+	if text == "" {
+		t.Log("the deadline stopped the fake AMQ before it wrote its pid")
+		return
+	}
+	pid, err := strconv.Atoi(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The fake is the only process in its group, and the runner reaps it
+	// before it returns.
+	if pidAlive(pid) {
+		t.Fatalf("hung fake AMQ %d is alive after the probe failed", pid)
+	}
 }
 
 func TestTeamCreateChildPATHHasNoProviders(t *testing.T) {
@@ -463,6 +529,14 @@ func provisionTeamTestRoster(sessionRoot string, handles []string) ([]string, er
 		return nil, err
 	}
 	return cfg.Agents, nil
+}
+
+// teamTestRoster is the roster of a committed launch. A real session always has
+// more mailboxes than the seats: user, and one for each handle of the base
+// roster. Fake launches without them hid that team new refused every real team
+// (agent-message-queue-e180).
+func teamTestRoster(desired, present []string) launchapi.RosterDriftV1 {
+	return launchapi.RosterDriftV1{Desired: desired, Present: present, Extra: []string{"claude", "user"}}
 }
 
 func newTeamTestOperations(t *testing.T, base string, capability bool, applyCall *int) teamCreateOperations {
@@ -526,7 +600,7 @@ func newTeamTestOperationsForRecovery(t *testing.T, base string, capability bool
 			}
 			return launchapi.ApplyResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
 				SubjectDigest: request.SubjectDigest, Backend: "tmux", Outcome: "applied", Disposition: launchapi.MutationDispositionCommittedV1,
-				BindingGeneration: "generation-1", Roster: launchapi.RosterDriftV1{Desired: slices.Clone(roster), Present: present}, Observations: observations}, nil
+				BindingGeneration: "generation-1", Roster: teamTestRoster(slices.Clone(roster), present), Observations: observations}, nil
 		},
 	}
 }
@@ -754,7 +828,7 @@ func TestTeamCreateIndependentLaunchDecisionsAndDeny(t *testing.T) {
 		}
 		return launchapi.ApplyResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
 			SubjectDigest: request.SubjectDigest, Backend: "tmux", Outcome: "applied", Disposition: launchapi.MutationDispositionCommittedV1,
-			BindingGeneration: "generation-1", Roster: launchapi.RosterDriftV1{Desired: handles, Present: present}}, nil
+			BindingGeneration: "generation-1", Roster: teamTestRoster(handles, present)}, nil
 	}
 	result := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, ops, func(context.Context) bool { return true })
 	if len(result.Choices) != 2 {

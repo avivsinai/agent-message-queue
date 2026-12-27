@@ -857,6 +857,8 @@ func (p privacySweep) commandSpec(name, child string) (privacyCommandSpec, bool)
 		common.exit, common.json, common.jsonOutput = []int{0, exitActionRequired}, true, "schema"
 	case "sync":
 		common.expected, common.allowEmpty = "published generation", false
+	case transcriptCommand:
+		common.exit, common.expected, common.allowEmpty = []int{exitUsage}, "is run by sync --watch only", false
 	case "recover":
 		common.exit, common.expected, common.json, common.jsonOutput, common.allowEmpty = []int{1}, "not_interrupted", true, "not_interrupted", false
 	case "serve":

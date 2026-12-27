@@ -1316,7 +1316,15 @@ An exact add of an already declared and launched seat is an idempotent
 `no_action` continuation. A different definition for that handle refuses. If
 the join fails after the declaration write, the result and text say the file
 was written, request a git commit for it, and print the exact retry command.
-Retrying that command does not duplicate the entry or roll back launch
+Seat add waits for the new program in the same way as `amq launch`. When that
+program does not run, or ends at once, the command returns `action_required`
+(exit 6) with the reason `execution_unconfirmed` and the cause in `detail`. The
+seat stays declared and keeps its mailbox. If tmux proves the end,
+`retry_command` names the command that starts the seat again (see
+[managed launch recovery](launch-recovery.md#interrupted-creation)).
+If no end is proved, the result names no command. A provider that this machine
+cannot start is refused with its reason before anything is written.
+Retrying the seat add after a failed join does not duplicate the entry or roll back launch
 evidence needed by the shared recovery journal. If a crash leaves the seat
 declared but not registered, the printed seat-add retry is the remedy: it
 registers the roster entry and resumes the join.
@@ -1351,6 +1359,10 @@ minimum reader, printed in text and returned as `minimum_reader`:
 Other direct entries add no reader floor beyond their adapter's existing
 launch support. Adapter paths and case variants require v0.66.0, or the
 adapter's later floor when it is higher.
+
+On tmux, `amq launch seat replace` takes the same look at the new program. A
+replacement that ends at once returns `seat_replace_exited_after_ack` (exit 6),
+with the cause and the next command in `remedy`.
 
 ## Seat replacement conversation retention
 

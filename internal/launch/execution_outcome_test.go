@@ -2,14 +2,19 @@ package launch
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 // k58q: only this run's matching ticket may settle a newly opened seat.
@@ -291,8 +296,8 @@ func TestLaunchReportsEndedPaneProgram(t *testing.T) {
 		closed bool
 		want   string
 	}{
-		{name: "retained pane", want: "the program in pane %1 ended with exit status 3 before the launch was confirmed; last lines: claude: unknown option | token=***"},
-		{name: "closed pane", closed: true, want: "pane %1 is gone: its program ended, or the pane was closed, before the launch was confirmed; tmux kept no exit status or text"},
+		{name: "retained pane", want: "the program in pane %1 ended with exit status 3; last lines: claude: unknown option | token=***"},
+		{name: "closed pane", closed: true, want: "pane %1 is gone: its program ended, or the pane was closed; tmux kept no exit status or text"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			binary, err := os.Executable()
@@ -353,8 +358,107 @@ func TestLaunchReportsEndedPaneProgram(t *testing.T) {
 			if agent.DebugDetail != test.want || result.Detail != "seat claude: "+test.want {
 				t.Errorf("cause = %q, detail = %q, want %q", agent.DebugDetail, result.Detail, test.want)
 			}
+			// Seat add prints this command.
+			want := "cd " + shellQuote(req.ProjectRoot) + " && amq launch close --session collab && amq launch --session collab --launcher tmux"
+			if result.Restart == nil || result.Restart.Command != want {
+				t.Errorf("restart = %+v, want command %q", result.Restart, want)
+			}
 			if after, err := LoadExecutionTicket(req.Root, "claude"); err != nil || !reflect.DeepEqual(after, before) {
 				t.Errorf("the launch changed the ticket: %+v, %v", after, err)
+			}
+		})
+	}
+}
+
+type endedProgramBackend struct {
+	*reconcileBackend
+	ended map[string]programEnd
+}
+
+func (b endedProgramBackend) endedPrograms(context.Context, BindingRecord, []string) map[string]programEnd {
+	return b.ended
+}
+
+// Review finding of PR 2979: a second launch attached to a pane that tmux kept
+// after its program ended, and called the seat resumed.
+func TestLaunchDoesNotAttachToEndedProgram(t *testing.T) {
+	const cause = "the program in pane %2 ended with exit status 3"
+	for _, test := range []struct {
+		name  string
+		ended []string
+		want  func(closeAndLaunch string) string
+	}{
+		// Review finding: the replacement dropped the saved conversation without a word.
+		{name: "beside a living seat", ended: []string{"%2"}, want: func(closeAndLaunch string) string {
+			return "correct the cause; to keep the saved conversation of codex, end the other agents of the session and run " + closeAndLaunch +
+				"; to start a new conversation instead, run tmux -S instance:test kill-pane -t %2 && amq launch seat replace --session collab --handle codex"
+		}},
+		{name: "no living seat", ended: []string{"%1", "%2"}, want: func(closeAndLaunch string) string {
+			return "correct the cause, then run " + closeAndLaunch
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			backend := endedProgramBackend{&reconcileBackend{name: LauncherTMux, inspect: InspectPresent}, map[string]programEnd{}}
+			for _, pane := range test.ended {
+				backend.ended[tmuxPaneResource(pane)] = programEnd{cause: cause, paneOpen: true}
+			}
+			req := reconcileFixture(t, backend)
+			req.Config.Agents = append(req.Config.Agents, ProjectAgentConfig{Handle: "codex", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: ResumeEnabled})
+			req.OnLive = map[string]string{"claude": OnLiveKeep, "codex": OnLiveKeep}
+			for _, handle := range []string{"claude", "codex"} {
+				writeReconcileConversation(t, req, ConversationRecord{
+					Version: ConversationVersion, Handle: handle, State: CaptureReady,
+					Identity: ConversationIdentity{Provider: "claude", ID: testConversationID}, LaunchNonce: testLaunchNonce,
+					ExecutionEvidence: reconcileExecutionEvidence(backend.reconcileBackend, testLaunchNonce),
+				})
+			}
+			lease, err := AcquireLease(req.Root, testLaunchNonce)
+			if err != nil {
+				t.Fatal(err)
+			}
+			detected := backend.Detect()
+			if err := WriteBinding(req.Root, lease, BindingRecord{
+				Version: BindingVersion, Backend: LauncherTMux, HostIdentity: detected.HostIdentity, InstanceIdentity: detected.InstanceIdentity,
+				Profile: detected.Profile.Identity(), LaunchNonce: testLaunchNonce,
+				Resources: ResourceIdentitySet{Version: ResourceSetVersion, Resources: []ResourceIdentity{
+					{OpaqueID: tmuxSessionResource("$1", "team")},
+					{OpaqueID: tmuxPaneResource("%1"), Agent: "claude"}, {OpaqueID: tmuxPaneResource("%2"), Agent: "codex"},
+				}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := lease.Release(); err != nil {
+				t.Fatal(err)
+			}
+			result, err := Reconcile(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Review finding: the preview said that the launch would attach.
+			preview := req
+			preview.DryRun = true
+			previewed, err := Reconcile(preview)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if previewed.Outcome != result.Outcome || previewed.Detail != result.Detail || previewed.Remedy != result.Remedy {
+				t.Errorf("preview = %+v, want the refusal of the launch", previewed)
+			}
+			if result.AggregateCode != 6 || result.Outcome != OutcomeActionRequired || !strings.Contains(result.Detail, "seat codex: "+cause) || backend.focuses+backend.creates+backend.closes != 0 {
+				t.Errorf("launch = %+v, focuses=%d creates=%d closes=%d", result, backend.focuses, backend.creates, backend.closes)
+			}
+			closeAndLaunch := "cd " + shellQuote(req.ProjectRoot) + " && amq launch close --session collab && amq launch --session collab --launcher tmux"
+			if want := test.want(closeAndLaunch); result.Remedy != want {
+				t.Errorf("remedy = %q, want %q", result.Remedy, want)
+			}
+			for i, agent := range result.Agents {
+				code, decision := 0, SeatKept
+				if slices.Contains(test.ended, fmt.Sprintf("%%%d", i+1)) {
+					code, decision = 6, SeatRefused
+				}
+				if agent.Code != code || len(result.Seats) != 2 || result.Seats[i].Decision != decision {
+					t.Errorf("seat %s = %+v in %+v, want code %d and %s", agent.Handle, agent, result.Seats, code, decision)
+				}
 			}
 		})
 	}
@@ -369,8 +473,8 @@ func TestLaunchNamesEachUnconfirmedSeatWhenOneProgramEnded(t *testing.T) {
 		Agents: []AgentReconcileResult{{Handle: "claude"}, {Handle: "codex"}},
 		ExecutionReport: &ExecutionReport{
 			Seats: []ExecutionSeat{{Handle: "claude", Resource: "tmux:v1:pane:%1"}, {Handle: "codex", Resource: "tmux:v1:pane:%2"}},
-			endedPrograms: func(context.Context, []string) map[string]string {
-				return map[string]string{"tmux:v1:pane:%2": "the program in pane %2 ended"}
+			endedPrograms: func(context.Context, []string) map[string]programEnd {
+				return map[string]programEnd{"tmux:v1:pane:%2": {cause: "the program in pane %2 ended"}}
 			},
 		},
 	}
@@ -381,10 +485,19 @@ func TestLaunchNamesEachUnconfirmedSeatWhenOneProgramEnded(t *testing.T) {
 	}
 }
 
-// Review findings agent-message-queue-rtwv: when the provider had started and
-// then ended, the launch did not ask the backend and named no cause. The
-// backend can hang, so the launch does not ask it about a confirmed seat.
-func TestLaunchNamesCauseWhenStartedProviderEnded(t *testing.T) {
+// fakeProgram is the program of one seat. It runs the provider from starts on
+// and is gone from ends on; zero ends means that it lives. AMQ could not execute
+// a program with notExecuted.
+type fakeProgram struct {
+	handle       string
+	notExecuted  bool
+	starts, ends time.Duration
+}
+
+// startedPrograms writes an acknowledged ticket for each program, in panes %1,
+// %2 and so on. The clock of the programs starts at the first look.
+func startedPrograms(t *testing.T, programs []fakeProgram) (*fsq.DeliveryRoot, ReconcileResult) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix process proof")
 	}
@@ -393,22 +506,19 @@ func TestLaunchNamesCauseWhenStartedProviderEnded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := lease.LockHandles("claude", "codex"); err != nil {
-		t.Fatal(err)
-	}
-	running, err := HolderOf(os.Getpid())
+	base, err := HolderOf(os.Getpid())
 	if err != nil {
 		t.Fatal(err)
 	}
-	gone := running
-	gone.PID++
-	oldInspect, oldExecutable := inspectProcess, readProcessExecutable
-	t.Cleanup(func() { inspectProcess, readProcessExecutable = oldInspect, oldExecutable })
-	inspectProcess = func(pid int) processInfo {
-		return processInfo{PID: pid, Running: pid == running.PID, StartToken: running.ProcessStart, BootID: running.BootID}
+	var handles []string
+	for _, program := range programs {
+		handles = append(handles, program.handle)
 	}
-	readProcessExecutable = func(int) (string, error) { return "/bin/sleep", nil }
-	for handle, holder := range map[string]HolderIdentity{"claude": running, "codex": gone} {
+	if err := lease.LockHandles(handles...); err != nil {
+		t.Fatal(err)
+	}
+	result := ReconcileResult{Outcome: OutcomeCreated, Backend: LauncherTMux, ExecutionReport: &ExecutionReport{}}
+	for i, handle := range handles {
 		ticket, err := NewExecutionTicket(ExecutionTicketRequest{
 			Handle: handle, LaunchNonce: lease.LaunchNonce(), Mode: AdapterModeMint, Provider: ClaudeProvider,
 			ProjectRoot: dir, SessionRoot: dir, Cwd: dir, ProviderExecutable: "/bin/sh", AMQExecutable: "/bin/sh", TargetArgv: []string{"/bin/sh"},
@@ -417,35 +527,150 @@ func TestLaunchNamesCauseWhenStartedProviderEnded(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		holder := base
+		holder.PID += i
 		ticket.ExecutionProcess, ticket.LauncherExecutableIdentity, ticket.ProviderExecutableIdentity = &holder, "launcher", "provider"
+		if programs[i].notExecuted {
+			ticket.State, ticket.Reason, ticket.ExecutionProcess = ExecutionPending, "spawn_failed", nil
+		}
 		if err := WriteExecutionTicket(root, lease, ticket); err != nil {
 			t.Fatal(err)
 		}
+		result.Agents = append(result.Agents, AgentReconcileResult{Handle: handle})
+		result.ExecutionReport.Seats = append(result.ExecutionReport.Seats, ExecutionSeat{
+			Handle: handle, Nonce: lease.LaunchNonce(), Resource: fmt.Sprintf("tmux:v1:pane:%%%d", i+1),
+		})
 	}
 	if err := lease.Release(); err != nil {
 		t.Fatal(err)
 	}
+	oldInspect, oldExecutable := inspectProcess, readProcessExecutable
+	t.Cleanup(func() { inspectProcess, readProcessExecutable = oldInspect, oldExecutable })
+	firstLook := sync.OnceValue(time.Now)
+	inspectProcess = func(pid int) processInfo {
+		age, ends := time.Since(firstLook()), programs[pid-base.PID].ends
+		return processInfo{PID: pid, Running: ends == 0 || age < ends, StartToken: base.ProcessStart, BootID: base.BootID}
+	}
+	readProcessExecutable = func(pid int) (string, error) {
+		if time.Since(firstLook()) < programs[pid-base.PID].starts {
+			return "/bin/sh", nil
+		}
+		return "/bin/sleep", nil
+	}
+	return root, result
+}
+
+// Review findings agent-message-queue-rtwv: when the provider had started and
+// then ended, the launch did not ask the backend and named no cause. The
+// backend can hang, so the launch does not ask it about a confirmed seat.
+func TestLaunchNamesCauseWhenStartedProviderEnded(t *testing.T) {
+	root, result := startedPrograms(t, []fakeProgram{{handle: "claude"}, {handle: "codex", ends: -1}})
 	const cause = "the program in pane %2 ended with exit status 2"
 	var asked [][]string
-	result := ReconcileResult{
-		Outcome: OutcomeCreated, Backend: LauncherTMux,
-		Agents: []AgentReconcileResult{{Handle: "claude"}, {Handle: "codex"}},
-		ExecutionReport: &ExecutionReport{
-			Seats: []ExecutionSeat{
-				{Handle: "claude", Nonce: lease.LaunchNonce(), Resource: "tmux:v1:pane:%1"},
-				{Handle: "codex", Nonce: lease.LaunchNonce(), Resource: "tmux:v1:pane:%2"},
-			},
-			endedPrograms: func(_ context.Context, resources []string) map[string]string {
-				asked = append(asked, resources)
-				return map[string]string{"tmux:v1:pane:%2": cause}
-			},
-		},
+	result.ExecutionReport.endedPrograms = func(_ context.Context, resources []string) map[string]programEnd {
+		asked = append(asked, resources)
+		return map[string]programEnd{"tmux:v1:pane:%2": {cause: cause}}
 	}
-	ReportExecutionOutcomes(context.Background(), root, &result, 2*time.Second)
+	synctest.Test(t, func(t *testing.T) {
+		ReportExecutionOutcomes(t.Context(), root, &result, 2*time.Second)
+	})
 	if want := [][]string{{"tmux:v1:pane:%2"}}; !reflect.DeepEqual(asked, want) {
 		t.Errorf("asked the backend about %q, want %q", asked, want)
 	}
 	if result.Agents[0].Code != 0 || result.Agents[1].Code != 6 || result.Agents[1].DebugDetail != cause || result.Detail != "seat codex: "+cause {
 		t.Errorf("result = %+v", result)
+	}
+}
+
+// Review finding: the launch did not ask the backend about a pane whose program
+// could not execute, so seat add named a command that did not help.
+func TestLaunchNamesRestartWhenProgramDidNotExecute(t *testing.T) {
+	root, result := startedPrograms(t, []fakeProgram{{handle: "claude"}, {handle: "codex", notExecuted: true}})
+	result.ExecutionReport.endedPrograms = func(_ context.Context, resources []string) map[string]programEnd {
+		if !slices.Equal(resources, []string{"tmux:v1:pane:%2"}) {
+			t.Errorf("asked the backend about %q", resources)
+		}
+		return map[string]programEnd{"tmux:v1:pane:%2": {cause: "ended", paneOpen: true}}
+	}
+	var ended []ExecutionSeat
+	result.ExecutionReport.restartEnded = func(seats []ExecutionSeat) SeatRestart {
+		ended = seats
+		return SeatRestart{Command: "replace codex"}
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ReportExecutionOutcomes(t.Context(), root, &result, ExecutionOutcomeDeadline)
+	})
+	if len(ended) != 1 || ended[0].Handle != "codex" || result.Restart == nil || result.Restart.Command != "replace codex" {
+		t.Errorf("ended = %+v, restart = %+v", ended, result.Restart)
+	}
+	if agent := result.Agents[1]; agent.Code != 1 || agent.Reason != "spawn_failed" {
+		t.Errorf("seat = %+v, want spawn_failed", agent)
+	}
+}
+
+// Field finding agent-message-queue-nsdb: launch saw the provider run once and
+// reported a success, although the provider ended with an error a moment later.
+// Review findings on that fix: the second look at a seat waited for the last
+// seat, and the text without a cause named no pane that tmux knows.
+func TestLaunchReportsProgramThatEndsRightAfterItsStart(t *testing.T) {
+	// The program of pi ended later than one second after its start.
+	mixed := []fakeProgram{
+		{handle: "claude", starts: 2 * time.Second},
+		{handle: "codex", ends: 300 * time.Millisecond},
+		{handle: "pi", ends: 1500 * time.Millisecond},
+	}
+	const cause = "the program in pane %2 ended with exit status 3"
+	for _, test := range []struct {
+		name     string
+		programs []fakeProgram
+		observe  func(context.Context, []string) map[string]programEnd
+		codes    []int
+		detail   string
+		longest  time.Duration
+	}{
+		{
+			name: "backend sees the end", programs: mixed, codes: []int{0, 6, 0}, detail: "seat codex: " + cause, longest: 3 * time.Second,
+			observe: func(_ context.Context, resources []string) map[string]programEnd {
+				if slices.Contains(resources, "tmux:v1:pane:%2") {
+					return map[string]programEnd{"tmux:v1:pane:%2": {cause: cause}}
+				}
+				return nil
+			},
+		},
+		{
+			name: "backend knows no cause", programs: mixed, codes: []int{0, 6, 0}, longest: 3 * time.Second,
+			detail:  "seat codex: the program in pane %2 ended right after its start; inspect that pane",
+			observe: func(context.Context, []string) map[string]programEnd { return nil },
+		},
+		{name: "backend cannot see the end", programs: mixed, codes: []int{0, 0, 0}, longest: 2 * time.Second},
+		{
+			name: "each seat has its own second", codes: []int{0, 0}, longest: 1900 * time.Millisecond,
+			programs: []fakeProgram{
+				{handle: "claude", ends: 1500 * time.Millisecond},
+				{handle: "codex", starts: 900 * time.Millisecond},
+			},
+			observe: func(context.Context, []string) map[string]programEnd { return nil },
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root, result := startedPrograms(t, test.programs)
+			result.ExecutionReport.endedPrograms = test.observe
+			var took time.Duration
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				ReportExecutionOutcomes(t.Context(), root, &result, ExecutionOutcomeDeadline)
+				took = time.Since(start)
+			})
+			var codes []int
+			for _, agent := range result.Agents {
+				codes = append(codes, agent.Code)
+			}
+			if !slices.Equal(codes, test.codes) || result.AggregateCode != slices.Max(test.codes) || result.Detail != test.detail {
+				t.Errorf("result = %+v, want codes %v and detail %q", result, test.codes, test.detail)
+			}
+			if took > test.longest {
+				t.Errorf("the launch took %v, want at most %v", took, test.longest)
+			}
+		})
 	}
 }

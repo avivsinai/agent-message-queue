@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -147,33 +148,55 @@ func TestTeamCreateRefusesBaseReservationBeforeMutation(t *testing.T) {
 }
 
 func TestTeamCreateRejectsWrongProjectRootBeforeReservation(t *testing.T) {
-	f, q, request, operations := realTeamRecoveryFixture(t)
-	cfg, _ := loadConfig(f.env.Dir)
-	repository, _ := teamRepository(cfg.Board.TeamRoots, request.Repository)
-	declared, err := json.Marshal(map[string]string{"root": f.base})
-	if err != nil {
-		t.Fatal(err)
-	}
-	amqrc := filepath.Join(repository.ProjectRoot, ".amqrc")
-	if err := os.WriteFile(amqrc, declared, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	result := submitTeamCreate(t.Context(), f.store, f.env, f.state, q, operations, func(context.Context) bool { return true })
-	if result.Indeterminate || result.Reason != errTeamProjectRootConflict.Error() {
-		t.Fatalf("wrong project root refusal = %+v", result)
-	}
-	if strings.Contains(result.Reason, repository.ProjectRoot) || strings.Contains(result.Reason, "/") {
-		t.Fatalf("wrong project root refusal leaked a command path: %q", result.Reason)
-	}
-	if _, found, err := f.store.LookupOwnerAction(q); err != nil || found {
-		t.Fatalf("refused action was reserved: found=%t, error=%v", found, err)
-	}
-	if _, err := os.Stat(filepath.Join(f.base, request.Name)); !os.IsNotExist(err) {
-		t.Fatalf("refused preflight created a session: %v", err)
-	}
-	after, err := os.ReadFile(amqrc)
-	if err != nil || string(after) != string(declared) {
-		t.Fatalf("project root declaration changed: %s, error=%v", after, err)
+	for _, tc := range []struct {
+		name     string
+		declared func(base string) map[string]string
+		refusal  teamProjectRootRefusal
+	}{
+		{"another queue root", func(base string) map[string]string { return map[string]string{"root": base} }, errTeamProjectRootConflict},
+		// Found in the review of agent-message-queue-suiy: setup got a new text for
+		// this file, and the board then named a missing launcher. The review of #2978
+		// found that the first advice, to add the queue folder, was refused too, and
+		// that the refusal of setup came first and named the session as the root.
+		{"no queue root", func(string) map[string]string { return map[string]string{} }, "the selected project .amqrc names no queue root; choose another project root for this team, one that has no .amqrc"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, q, request, operations := realTeamRecoveryFixture(t)
+			cfg, _ := loadConfig(f.env.Dir)
+			repository, _ := teamRepository(cfg.Board.TeamRoots, request.Repository)
+			declared, err := json.Marshal(tc.declared(f.base))
+			if err != nil {
+				t.Fatal(err)
+			}
+			amqrc := filepath.Join(repository.ProjectRoot, ".amqrc")
+			if err := os.WriteFile(amqrc, declared, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var logs bytes.Buffer
+			previous := log.Writer()
+			log.SetOutput(&logs)
+			t.Cleanup(func() { log.SetOutput(previous) })
+			result := submitTeamCreate(t.Context(), f.store, f.env, f.state, q, operations, func(context.Context) bool { return true })
+			if strings.Contains(logs.String(), request.Name) {
+				t.Errorf("the refusal of setup names the new session as the root: %s", logs.String())
+			}
+			if result.Indeterminate || result.Reason != tc.refusal.Error() || result.LogCause != tc.refusal.Error() {
+				t.Fatalf("wrong project root refusal = %+v", result)
+			}
+			if strings.Contains(result.Reason, repository.ProjectRoot) || strings.Contains(result.Reason, "/") {
+				t.Fatalf("wrong project root refusal leaked a command path: %q", result.Reason)
+			}
+			if _, found, err := f.store.LookupOwnerAction(q); err != nil || found {
+				t.Fatalf("refused action was reserved: found=%t, error=%v", found, err)
+			}
+			if _, err := os.Stat(filepath.Join(f.base, request.Name)); !os.IsNotExist(err) {
+				t.Fatalf("refused preflight created a session: %v", err)
+			}
+			after, err := os.ReadFile(amqrc)
+			if err != nil || string(after) != string(declared) {
+				t.Fatalf("project root declaration changed: %s, error=%v", after, err)
+			}
+		})
 	}
 }
 

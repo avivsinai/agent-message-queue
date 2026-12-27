@@ -161,10 +161,14 @@ func writeLaunchSeatAddText(result launchSeatAddResult) error {
 		if result.DeclarationWritten {
 			commitNote = " Commit .amq/launch.json before retrying."
 		}
-		if result.RetryCommand == "" {
-			return writeStdout("Declaration written: %s.%s %s: %s.%s\n", written, commitNote, result.Reason, result.Remedy, note)
+		text := fmt.Sprintf("Declaration written: %s.%s %s: %s.%s\n", written, commitNote, result.Reason, result.Remedy, note)
+		if result.Detail != "" {
+			text += "Detail: " + sanitizeForTTY(result.Detail) + "\n"
 		}
-		return writeStdout("Declaration written: %s.%s %s: %s.%s\nRetry: %s\n", written, commitNote, result.Reason, result.Remedy, note, result.RetryCommand)
+		if result.RetryCommand != "" {
+			text += "Retry: " + result.RetryCommand + "\n"
+		}
+		return writeStdout("%s", text)
 	}
 	if result.DryRun {
 		return writeStdout("Would add %s to %s. Declaration written: no. Digest: %s.%s\n", result.Handle, result.Session, result.DeclarationDigest, note)
@@ -274,10 +278,20 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		return result, err
 	}
 	result.DeclarationDigest = preview.SemanticDigest
-	if reason := seatAddPreviewFailure(preview, options.handle); reason != "" {
+	reason := seatAddPreviewFailure(preview, options.handle)
+	bound := slices.ContainsFunc(binding.Resources.Resources, func(resource launch.ResourceIdentity) bool { return resource.Agent == options.handle })
+	unavailable := false
+	if reason == "" && !bound {
+		reason = seatAddUnavailable(preview, options.handle)
+		unavailable = reason != ""
+	}
+	if reason != "" {
 		result.Detail = preview.Detail
 		result.Evidence = preview.Evidence
-		result.refuse(ExitActionRequired, reason, seatAddPreviewRemedy(preview, reason))
+		result.refuse(ExitActionRequired, reason, seatAddPreviewRemedy(preview, reason, unavailable))
+		if preview.Restart != nil {
+			result.restart(preview.Restart)
+		}
 		return result, nil
 	}
 	if options.dry {
@@ -397,6 +411,8 @@ func executeLaunchSeatAdd(options launchSeatAddOptions) (launchSeatAddResult, er
 		result.ActionRequired = result.ExitCode == ExitActionRequired
 		return result, err
 	}
+	admission.Release()
+	launch.ReportExecutionOutcomes(request.Context, pinned, &launched, launch.ExecutionOutcomeDeadline)
 	result.applyLaunchOutcome(launched)
 	if alreadyPresent && result.ExitCode == 0 && launched.Outcome == launch.OutcomeAttached {
 		result.Outcome = string(launch.OutcomeNoAction)
@@ -414,13 +430,10 @@ func (result *launchSeatAddResult) applyLaunchOutcome(launched launch.ReconcileR
 	result.Remedy = launched.Remedy
 	result.Detail = launched.Detail
 	result.Evidence = launched.Evidence
-	if result.Reason == "" {
-		for _, agent := range launched.Agents {
-			if agent.Code != 0 && agent.Reason != "" {
-				result.Reason = agent.Reason
-				result.Detail = agent.DebugDetail
-				break
-			}
+	for _, agent := range launched.Agents {
+		if agent.Code != 0 && agent.Reason != "" && (result.Reason == "" || result.Reason == agent.Reason && result.Detail == "") {
+			result.Reason, result.Detail = agent.Reason, agent.DebugDetail
+			break
 		}
 	}
 	if result.Reason == "" && launched.AggregateCode != 0 {
@@ -434,6 +447,41 @@ func (result *launchSeatAddResult) applyLaunchOutcome(launched launch.ReconcileR
 	}
 	result.ExitCode = launched.AggregateCode
 	result.ActionRequired = launched.AggregateCode == ExitActionRequired
+	if result.ExitCode == 0 || launched.Outcome != launch.OutcomeCreated && launched.Restart == nil {
+		return
+	}
+	// The seat has a pane, but its program is not known to run.
+	result.Outcome = "error"
+	if result.ActionRequired {
+		result.Outcome = "action_required"
+	}
+	if launched.Restart != nil {
+		result.restart(launched.Restart)
+		return
+	}
+	// No command is certain while the program can still run.
+	result.RetryCommand = ""
+	result.Remedy = result.staysDeclared() + "inspect its terminal"
+}
+
+func (result *launchSeatAddResult) staysDeclared() string {
+	return result.Handle + " stays declared in " + setupConfigPath + " and keeps its mailbox; "
+}
+
+func (result *launchSeatAddResult) restart(restart *launch.SeatRestart) {
+	result.Remedy = result.staysDeclared() + restart.Advice + " run the retry command"
+	result.RetryCommand = restart.Command
+}
+
+// seatAddUnavailable says why this machine cannot start handle. A launch leaves
+// such a seat out, but seat add is asked for exactly this one.
+func seatAddUnavailable(preview launch.ReconcileResult, handle string) string {
+	for _, agent := range preview.Agents {
+		if agent.Handle == handle && agent.ConversationDisposition == launch.DispositionUnsupported {
+			return agent.Reason
+		}
+	}
+	return ""
 }
 
 func seatAddPreviewFailure(preview launch.ReconcileResult, handle string) string {
@@ -448,9 +496,12 @@ func seatAddPreviewFailure(preview launch.ReconcileResult, handle string) string
 	return ""
 }
 
-func seatAddPreviewRemedy(preview launch.ReconcileResult, reason string) string {
+func seatAddPreviewRemedy(preview launch.ReconcileResult, reason string, unavailable bool) string {
 	if reason == "adapter_not_registered" {
 		return "use a supported managed adapter; --adapter takes one executable name without provider arguments"
+	}
+	if unavailable {
+		return "this machine cannot start the provider; correct the cause, then add the seat again"
 	}
 	return preview.Remedy
 }

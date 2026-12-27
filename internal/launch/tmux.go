@@ -168,7 +168,7 @@ func (b *TmuxBackend) Create(req CreateRequest) (CreateResult, error) {
 		return CreateResult{}, err
 	}
 	if present {
-		return CreateResult{}, fmt.Errorf("tmux session %q already exists; journal recovery must classify it", name)
+		return CreateResult{}, b.sessionNameTaken(name)
 	}
 
 	first := req.Plan.Agents[0]
@@ -229,7 +229,9 @@ func (b *TmuxBackend) Create(req CreateRequest) (CreateResult, error) {
 }
 
 func (b *TmuxBackend) Inspect(req InspectRequest) (InspectResult, error) {
-	return inspectBinding(req.Binding, b.inspect)
+	return inspectBinding(req.Binding, func(ctx context.Context, binding BindingRecord) (InspectResult, error) {
+		return b.inspect(ctx, binding, req.Root)
+	})
 }
 
 func (b *TmuxBackend) Close(req CloseRequest) (CloseResult, error) {
@@ -255,7 +257,7 @@ func (b *TmuxBackend) Close(req CloseRequest) (CloseResult, error) {
 		},
 		inspect: func(ctx context.Context) (InspectResult, error) {
 			if !validUUID(binding.LaunchNonce) || !positiveTmuxNumber(epoch) || !positiveTmuxNumber(started) {
-				return InspectResult{}, errTmuxServerEpochMismatch
+				return InspectResult{}, otherTmuxServer(binding)
 			}
 			current := binding
 			if req.vacant != nil {
@@ -277,7 +279,7 @@ func (b *TmuxBackend) Close(req CloseRequest) (CloseResult, error) {
 					return InspectResult{Status: InspectAbsent}, nil
 				}
 			}
-			inspected, err := b.inspect(ctx, current)
+			inspected, err := b.inspect(ctx, current, req.Root)
 			if err != nil || inspected.ActionRequired || (inspected.Status != InspectPresent && inspected.Status != InspectAbsent) {
 				return inspected, err
 			}
@@ -306,17 +308,14 @@ func (b *TmuxBackend) Close(req CloseRequest) (CloseResult, error) {
 		},
 		verifyAbsent: func(ctx context.Context, owned []string) error {
 			out, err := b.run(ctx, b.args("list-panes", "-a", "-F", tmuxFormat("pid", "start_time", "pane_id"))...)
-			if err != nil {
-				if launcher == "" && tmuxNoServer(out, b.socketPath(), err) {
-					return nil
-				}
+			if gone, err := b.ownedPanesGone(binding, out, err); gone || err != nil {
 				return err
 			}
 			seenLauncher := false
 			for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 				fields := strings.Split(line, tmuxFieldSeparator)
 				if len(fields) != 3 || fields[0] != epoch || fields[1] != started || !tmuxPaneID(fields[2]) {
-					return errTmuxServerEpochMismatch
+					return otherTmuxServer(binding)
 				}
 				if slices.Contains(owned, fields[2]) {
 					return fmt.Errorf("bound tmux pane %s is still live", fields[2])
@@ -336,7 +335,7 @@ func (b *TmuxBackend) Close(req CloseRequest) (CloseResult, error) {
 func (b *TmuxBackend) Focus(req FocusRequest) (FocusResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
 	defer cancel()
-	inspection, err := b.inspect(ctx, req.Binding)
+	inspection, err := b.inspect(ctx, req.Binding, req.Root)
 	if err != nil || inspection.Status != InspectPresent {
 		if err != nil {
 			return FocusResult{}, err

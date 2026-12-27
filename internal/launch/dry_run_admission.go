@@ -3,6 +3,7 @@ package launch
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -202,6 +203,14 @@ func reconcileDryRunAdmission(request ReconcileRequest, journal LaunchJournal, h
 			}
 			if join {
 				result.Outcome = OutcomeWouldCreate
+				return
+			}
+			if ended := endedBoundSeats(request, backend, planned, binding, result); len(ended) > 0 {
+				if request.Config.RecoverExitedSeats && !slices.ContainsFunc(ended, func(seat ExecutionSeat) bool { return !seat.saved }) {
+					result.Outcome = OutcomeWouldRecover
+				} else {
+					refuseEndedSeats(request, ended, binding, result)
+				}
 				return
 			}
 			if !attachSafe {

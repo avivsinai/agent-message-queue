@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -185,7 +186,21 @@ func TestPushAfterReclaim(t *testing.T) {
 	if h.Epoch != retired.Grant.Epoch || h.GrantHash != retired.Grant.GrantHash {
 		t.Fatalf("history after discharge: %+v, want prior grant %+v", h, retired.Grant)
 	}
-	v, err := pushTransfer(zapCommandContext(), a.Env, a.PeerHostID, map[zapstate.Handoff]bool{{Root: "base", Seat: "builder"}: true})
+	waivers := map[zapstate.Handoff]bool{{Root: "base", Seat: "builder"}: true}
+	// Review of agent-message-queue-b250: an older version registered another peer
+	// here, and the push to it gave no reason and no step.
+	record := filepath.Join(a.Control, zapslot.SlotFilename)
+	registered, err := os.ReadFile(record)
+	mustOK(t, err)
+	wrong, err := zapslot.Load(a.Env)
+	mustOK(t, err)
+	wrong.PeerHostID = "hostc"
+	mustOK(t, os.WriteFile(record, reclaimJSON(t, wrong), 0600))
+	if _, err := pushTransfer(zapCommandContext(), a.Env, wrong.PeerHostID, waivers); !errors.Is(err, zaptx.ErrConflict) || !strings.Contains(err.Error(), "the queue moved with the host "+a.PeerHostID+", not hostc; run amq-zap slot remove ") || !strings.HasSuffix(err.Error(), " --peer "+a.PeerHostID) {
+		t.Fatalf("push to another peer: %v", err)
+	}
+	mustOK(t, os.WriteFile(record, registered, 0600))
+	v, err := pushTransfer(zapCommandContext(), a.Env, a.PeerHostID, waivers)
 	mustOK(t, err)
 	got, err := zaptx.Read(b.Root, v.Tx)
 	mustOK(t, err)

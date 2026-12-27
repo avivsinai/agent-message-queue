@@ -432,7 +432,7 @@ func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, string, er
 			return fmt.Errorf("lifecycle action %s was not delivered to the owner inbox; retry the same action to deliver it: %w", id, err)
 		}
 		committedID = id
-		return nil
+		return CheckDelivery(root, id)
 	})
 	if err != nil {
 		return record, Lifecycle{}, "", err

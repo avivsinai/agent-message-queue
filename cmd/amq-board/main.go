@@ -306,7 +306,9 @@ type sourceOptions struct {
 	// limits returns the Codex plan limit facts; nil reads none.
 	limits      limitsFunc
 	claudeLists map[string]board.ClaudeListBinding
-	usageRead   usageRead
+	// transcripts is the watch's usage source; nil reads the transcripts in
+	// this process.
+	transcripts *transcriptWatch
 }
 
 // acquireBoard reads every source cfg enables, under its own deadline, and
@@ -376,7 +378,7 @@ func acquireBoard(ctx context.Context, env board.Env, cfg board.FileConfig, opt 
 	if !cfg.Usage.Enabled {
 		state = board.UsageOff
 	} else {
-		m = withUsage(ctx, m, env, cfg.Usage, limits, opt.usageRead)
+		m = withUsage(ctx, m, env, cfg.Usage, limits, opt.transcripts)
 	}
 	return board.Acquisition{Input: input, Usage: m.Usage,
 		ModelObservations: m.Usage.ModelObservations(), UsageState: state}
@@ -409,8 +411,6 @@ func writePage(m board.Model, out string) error {
 	return os.Rename(tmp.Name(), abs)
 }
 
-type usageRead func(boardusage.Config, time.Time, []string, boardusage.Mapping) boardusage.Report
-
 // withUsage adds what each harness account spent in this project and the
 // limits it reports, as the "usage" key of ~/.amq/board.json configures:
 // off, extra homes, and the run's budget. A session counts for the project
@@ -419,32 +419,45 @@ type usageRead func(boardusage.Config, time.Time, []string, boardusage.Mapping) 
 // under ctx within worktreeTimeout. Spend goes to the worker an AMQ conversation record ties
 // the harness session to; the rest shows under the account's other
 // sessions. A non-nil limits delivers the harness plan facts, which
-// replace the applicable limits for the homes they cover.
-func withUsage(ctx context.Context, m board.Model, env board.Env, st boardusage.Settings, limits <-chan usagefacts.Result, read usageRead) board.Model {
+// replace the applicable limits for the homes they cover. A non-nil watch
+// supplies the figures of its last short-lived read instead of reading here.
+func withUsage(ctx context.Context, m board.Model, env board.Env, st boardusage.Settings, limits <-chan usagefacts.Result, watch *transcriptWatch) board.Model {
 	if !st.Enabled {
 		return m
 	}
-	roots := []string{env.Dir}
-	wctx, cancel := context.WithTimeout(ctx, worktreeTimeout)
-	out, err := env.Run.Run(wctx, env.Dir, []string{"git", "worktree", "list", "--porcelain"})
-	cancel()
-	if err == nil {
-		if wts := boardusage.Worktrees(out); len(wts) > 0 {
-			roots = wts
-		}
-	}
-	mapping := board.UsageMapping(m.Conversations)
 	cfg := st.Config
 	cfg.SessionFiles = board.UsageSessionFiles(m.Conversations)
-	if read == nil {
-		read = boardusage.Read
+	read := transcriptRequest{Roots: projectRoots(ctx, env), Conversations: m.Conversations, Config: cfg, LabelKey: env.LabelKey}
+	read.Now = env.Now()
+	var report boardusage.Report
+	if watch == nil {
+		report = read.report()
 	}
-	rep := read(cfg, env.Now(), roots, mapping)
-	observations := rep.ModelObservations(mapping)
 	if limits != nil {
-		rep = board.WithPlanLimits(env.LabelKey, rep, <-limits, env.Now())
+		facts := <-limits
+		// The facts can be newer than the start of the read.
+		read.Limits, read.Now = &facts, env.Now()
 	}
-	return board.WithUsageModelObservations(m, rep, mapping, observations)
+	if watch != nil {
+		m.Usage = watch.usage(read)
+	} else {
+		m.Usage = read.view(report)
+	}
+	return m
+}
+
+// projectRoots are the working directories whose sessions belong to the
+// project: its Git worktrees, or the directory itself outside Git.
+func projectRoots(ctx context.Context, env board.Env) []string {
+	wctx, cancel := context.WithTimeout(ctx, worktreeTimeout)
+	defer cancel()
+	out, err := env.Run.Run(wctx, env.Dir, []string{"git", "worktree", "list", "--porcelain"})
+	if err == nil {
+		if roots := boardusage.Worktrees(out); len(roots) > 0 {
+			return roots
+		}
+	}
+	return []string{env.Dir}
 }
 
 // worktreeTimeout bounds the one command usage runs, well inside a source's

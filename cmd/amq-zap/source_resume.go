@@ -68,7 +68,7 @@ func resumePreGrant(ctx context.Context, conn zaptx.Peer, root string, e zaptx.S
 		}
 		p.Source.Generation = e.Generation
 		if err := seal.build(ctx, slot, p, tx, waivers); err != nil {
-			return err
+			return nameWaiver(err)
 		}
 	} else if err := seal.reopen(slot, e); err != nil {
 		return err

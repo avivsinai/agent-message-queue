@@ -50,11 +50,10 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	reminderNotifyFlag := fs.String("reminder-notify", "", "Notification intent of the --follow-up and --news-within notices: wake or passive (default wake)")
 	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION source pin")
 
-	usage := usageWithFlags(fs, "amq reply --me <agent> --id <msg_id> [options]",
+	usage := usageWithFlags(fs, "amq reply --me <agent> --id <msg_id> [options]", withAgentRule(agentRuleSend,
 		"Reply to a message with automatic thread/refs handling.",
 		"After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.",
 		"An effective status without --notify is refused before delivery (exit 2), including a status inferred from the original message.",
-		"Will the receiver do something now? yes: wake, no: passive. A non-urgent reply --labels done becomes passive; other status replies are refused without an explicit choice.",
 		"With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.",
 		"Finds the original message, sets to/thread/refs automatically.",
 		"Cross-session replies are routed via reply_to header.",
@@ -67,7 +66,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		"matches more than one stored message, the command fails with a general error (exit 1) naming both",
 		"paths; a missing message exits 3 and names the searched root and handle.",
 		"Use --wait-for drained to block until the recipient ingests the reply,",
-		"mirroring amq send --wait-for.")
+		"mirroring amq send --wait-for.")...)
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
 	} else if handled {

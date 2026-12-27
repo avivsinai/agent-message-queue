@@ -263,6 +263,8 @@ func (f *pathBSeatFixture) runTmux(_ context.Context, args ...string) (string, e
 						v.session, v.window, v.pane, v.handle, v.layout, v.generation,
 						strconv.Itoa(v.serverPID), strconv.Itoa(v.panePID), dead, v.deadTime, v.epoch,
 					}, tmuxFieldSeparator))
+				} else if strings.Contains(format, "pane_dead_status") {
+					lines = append(lines, strings.Join([]string{strconv.Itoa(v.serverPID), v.epoch, v.pane, dead, "", ""}, tmuxFieldSeparator))
 				} else {
 					lines = append(lines, strings.Join([]string{strconv.Itoa(v.serverPID), v.epoch, v.pane}, tmuxFieldSeparator))
 				}
@@ -457,6 +459,35 @@ func TestReplaceSeatPathBVanishedTmuxPaneAndRotatesRevision(t *testing.T) {
 		res2.PreviousGeneration != res.Generation || res2.Generation == res.Generation ||
 		res2.Target.PreviousResource != "tmux:v1:pane:%31" || res2.Target.Resource != "tmux:v1:pane:%32" {
 		t.Fatalf("second Path B apply = %+v", res2)
+	}
+}
+
+// Review finding: a replacement whose program ended right after its start was
+// reported as replaced, and one that ended earlier was refused without a cause.
+func TestReplaceSeatReportsProgramThatEndsAtOnce(t *testing.T) {
+	f := newPathBSeatFixture(t, false)
+	result := ReplaceSeat(f.req)
+	if result.Reason != "replaced" {
+		t.Fatalf("replacement = %+v", result)
+	}
+	inspect := inspectProcess
+	inspectProcess = func(pid int) processInfo {
+		if pid == f.siblingPID {
+			return processInfo{PID: pid}
+		}
+		return inspect(pid)
+	}
+	t.Cleanup(func() { inspectProcess = inspect })
+	f.mu.Lock()
+	delete(f.panes, "%31")
+	f.mu.Unlock()
+	for _, reason := range []string{"replaced", "seat_replace_exited_after_ack"} {
+		result.Reason = reason
+		got := reportReplacementEnd(f.req, result)
+		if got.ExitCode != 6 || got.Reason != "seat_replace_exited_after_ack" || got.Remedy == nil ||
+			!strings.Contains(*got.Remedy, "pane %31 is gone") || !strings.HasSuffix(*got.Remedy, "run amq launch seat replace --session collab --handle coder") {
+			t.Errorf("result after %s = %+v", reason, got)
+		}
 	}
 }
 

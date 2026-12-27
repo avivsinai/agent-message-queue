@@ -45,7 +45,7 @@ func TestLimitsRequestUsesConfiguredHarnessHomes(t *testing.T) {
 	}
 }
 
-func TestWatchHistoryDoesNotRunFactsCommands(t *testing.T) {
+func TestHistoryPassDoesNotRunFactsCommands(t *testing.T) {
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -71,7 +71,7 @@ func TestWatchHistoryDoesNotRunFactsCommands(t *testing.T) {
 	}
 	t.Setenv("PATH", bin)
 	t.Setenv("HOME", home)
-	if err := (&serveLimits{}).collectHistory(context.Background(), boardusage.Config{Homes: map[string][]string{"claude": {transcriptHome}}}); err != nil {
+	if err := publishHistory(context.Background(), boardusage.Config{Homes: map[string][]string{"claude": {transcriptHome}}}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if calls, err := os.ReadFile(marker); !os.IsNotExist(err) {

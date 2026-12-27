@@ -62,9 +62,21 @@ each successful sync, including quiet watch passes. The service resolves the
 output path at installation. Pick a dedicated file in an existing directory.
 The writer replaces it atomically with a private file (0600 on Unix). Run the
 collector with access to that file. Directories, symlinks at the destination
-and special files are refused. A one-shot export failure returns a nonzero
-status even if sync already published. A watcher logs the error and retries
-on the next successful pass.
+and special files are refused. `metrics --out` and
+`service install --metrics-out` check this before they do any work. A one-shot
+sync export failure returns a nonzero status even if sync already published. A
+watcher logs the error and retries on the next successful pass; a missing
+folder does not stop it.
+
+`service status` shows the installed metrics path. A plain reinstall keeps it
+and prints a warning when the folder is missing or the target is not a normal
+file. It does not check write permission. To stop the export, run
+`amq-board service uninstall` until it prints
+`No login service for this project.`, then install without the option. This also
+removes the page service; add `--serve` to install it again. One uninstall is
+not sufficient when the directory also has a service for another board store:
+each run removes one of them, and an install takes the path from the one that
+stays.
 
 The window ends at the last completed pass for this generation. It defaults
 to 14 days and accepts positive durations such as `12h` or `7d`. All series
@@ -87,14 +99,36 @@ are gauges. Even totals can decrease as requests leave the window.
   model observations. Review and model series require covered history.
   `amq_model_cost_per_accepted_usd` requires complete pricing. Current
   snapshots omit the separate usage rows needed to calculate it.
+- `amq_model_unattributed_tasks` (JSON `model_unattributed_tasks`) counts tasks
+  delivered in the window without a known model, for example before a seat was
+  relaunched or by a seat that left the roster. When it is above 0, the ratio,
+  mean and cost rows of all models are left out and the task counts stay. It
+  does not count a task whose event order is unclear, also when the model of
+  that task is not known; see `order_unclear` below.
+- `amq_model_left_out_tasks` (JSON `model_left_out_tasks`) counts other tasks
+  delivered in the window that are in no model row. The `reason` label has two
+  values:
+  - `name_refused`: the export refuses the model name as a label.
+    `amq-board models` shows the name. The rows of other models stay correct.
+  - `order_unclear`: the order of the events of the task is unclear, for example
+    a review before its first recorded delivery. That can hide a failed first
+    review. The ratio, mean and cost rows of the model of the first recorded
+    delivery are left out (of both models when two seats delivered at the same
+    time), or of all models when that model is not known. A review without a
+    recorded delivery in its own session is not counted.
 
 Missing measurements are omitted. The only labels are the generated project
-ID, optional AMQ session, seat, model, verdict and normalized window duration.
-Use public aliases for seats, sessions and models. Human request rows, paths,
-email addresses, UUIDs and identifiers outside the 64-character ASCII name
-policy are excluded. Message text and task identifiers never become labels.
-If seats, reviewing seats or models exceed 256 rows in one export, shorten
-`--since`. The exporter refuses oversized sets before replacing the file.
+ID, optional AMQ session, seat, model, verdict, reason and normalized window
+duration. Use public aliases for seats, sessions and models. Human request rows,
+paths, email addresses, UUIDs and identifiers outside the 64-character ASCII
+name policy are excluded. Model names may also contain `/` and `:`, as in
+`provider/model-a`, but not an absolute path, a URL or `..`. Message text and
+task identifiers never become labels.
+
+A dimension with more than 256 rows is left out and the rest is written. The
+dimensions are `seats`, `reviews` (reviewing seats) and `models`. The log and
+the JSON field `omitted` name the ones that were left out. The tasks of left-out
+`models` rows do not add to `amq_model_left_out_tasks`.
 
 ## Passkey setup
 
@@ -1240,8 +1274,8 @@ Reported kinds are subscription limits, metered dollars, internal tokens,
 and unknown tokens with a labeled estimate. The combined fleet never shows
 one dollar total across kinds; subscription figures explicitly say
 `Estimated list-price equivalent · not billed`. When a new read is less
-complete than the last full read briefly retained for its spend, the Cost
-face names the last complete reading time instead of mixing the two reads.
+complete than the last full read, or the watch's reads fail or are late, the
+Cost face keeps the last complete figures and names their reading time.
 
 Accounts group under their provider. Current logins list first with their
 active harness home; after a login switch the retained account reads
@@ -1260,10 +1294,27 @@ a structural login identity is labeled unattributed instead of being merged
 into the current login, and never alone raises an active-account near-cap
 alert.
 
-The usage watch keeps per-file usage checkpoints in memory (with no user
-setting) and reads only appended lines while the file identity, header and last
-complete line match; otherwise it rereads the transcript within the usage
-window.
+`sync --watch` reads transcripts in a short-lived child process, so their
+memory goes back to the system after each read. It starts one with a pass when
+the last start is at least five minutes ago, runs one at a time, and publishes
+the figures when the read is done; the child then merges the machine history.
+A usage figure on a busy board can therefore get about five to seven minutes
+old, plus the time of one read: a child starts with a pass, a pass publishes its
+figures, and passes on a busy board are at least one minute apart. On an idle
+board the ten-minute pass starts the next read. A new plan limit also reaches
+the board with the next read. Before the first read is done, the board says that
+it is not finished yet. A read that fails, or a child that takes longer than
+four minutes, leaves the last figures, writes one log line, and is tried again
+at the next interval. The child ends with its watch. Its budget is at least one
+minute and 4 GiB, or `usage.budget` when that is larger; the time has a limit of
+three minutes. Model stops of Pi seats are not part of this: each pass reads
+them from the new end of the session files. One-shot `amq-board sync` reads
+transcripts itself.
+
+The child is the same release as its watch. On Linux it starts from the running
+program, so an upgrade of the file on disk does not matter. When a watch runs
+directly from a file that was replaced, on Windows or on macOS without its
+private copy, the log says that the watch must be restarted.
 
 ## Status
 

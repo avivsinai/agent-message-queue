@@ -170,17 +170,17 @@ func (s *upEntryFakeSpawner) releaseProc() {
 func TestUpFreshRootStableIdentityRealEntryPath(t *testing.T) {
 	t.Run("absolute", func(t *testing.T) {
 		base := t.TempDir()
-		testUpFreshRoot(t, base, filepath.Join(base, "link", "fresh-root"))
+		testUpFreshRoot(t, base, filepath.Join(base, "link", ".amq", "remote", "root"))
 	})
 	t.Run("relative", func(t *testing.T) {
 		base := t.TempDir()
 		t.Chdir(base)
-		testUpFreshRoot(t, base, filepath.Join("link", "fresh-root"))
+		testUpFreshRoot(t, base, filepath.Join("link", ".amq", "remote", "root"))
 	})
 }
 
-// testUpFreshRoot runs up with the option --root typed, which names the queue
-// link/fresh-root below base.
+// testUpFreshRoot runs up with the option --root typed, which names the
+// machine root of the home base/link, the one root that up makes itself.
 func testUpFreshRoot(t *testing.T, base, typed string) {
 	// A symlinked fresh path makes the lexical/canonical divergence
 	// deterministic on every platform (on macOS any /tmp path diverges the
@@ -193,8 +193,11 @@ func testUpFreshRoot(t *testing.T, base, typed string) {
 	if err := os.Symlink(filepath.Join(base, "real"), filepath.Join(base, "link")); err != nil {
 		t.Fatal(err)
 	}
+	home := filepath.Join(base, "link")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	// Deliberately NOT created: up must prepare the root itself.
-	root := filepath.Join(base, "link", "fresh-root")
+	root := filepath.Join(home, ".amq", "remote", "root")
 	regPath := filepath.Join(base, "fresh-registry", "registry.json")
 
 	sp := newUpEntryFakeSpawner(0)
@@ -529,10 +532,7 @@ func TestUpTargetOwnedByAnotherRegistryEntryExitsActionRequired(t *testing.T) {
 	if err0 != nil {
 		t.Fatal(err0)
 	}
-	root := filepath.Join(base, "real-root")
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	root := mkQueue(t, filepath.Join(base, "real-root"))
 	canonical, err := registry.CanonicalRoot(root)
 	if err != nil {
 		t.Fatal(err)

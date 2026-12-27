@@ -81,8 +81,19 @@ func TestBusyWriterNamesRemoteAndHowToStopIt(t *testing.T) {
 		t.Fatalf("remote lock: %v", err)
 	}
 	defer release()
+	registered, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Bead agent-message-queue-7qtp: the commands named the folder as the user
+	// typed it. In another upper or lower case they did not find the login
+	// service. A link is another spelling on each file system.
+	other := filepath.Join(t.TempDir(), "other")
+	if err := os.Symlink(base, other); err != nil {
+		t.Fatal(err)
+	}
 	var active *WritersActiveError
-	if err := Pause(base); !errors.As(err, &active) || active.Name != "amq-remote" ||
+	if err := Pause(other); !errors.As(err, &active) || active.Name != "amq-remote" || active.Root != registered || active.Remote != registered ||
 		!strings.Contains(err.Error(), "amq-remote up --root '"+active.Remote+"'") || !strings.Contains(err.Error(), "run amq-remote service status --root '"+active.Remote+"'") || !strings.Contains(err.Error(), "for all sessions") {
 		t.Fatalf("pause: %v", err)
 	}

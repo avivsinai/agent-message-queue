@@ -107,8 +107,16 @@ type pageLimitLine struct {
 	Reached   bool
 }
 
+// noUsageNote says why a face has no token usage to show.
+func noUsageNote(u *UsageView) string {
+	if u != nil && u.NotReadWhy != "" {
+		return u.NotReadWhy
+	}
+	return noTokenUsageNote
+}
+
 func buildCostPage(u *UsageView, now time.Time) pageCost {
-	p := pageCost{Window: windowName(usage.Window7d), Limits: accountLimitPages(u, now), NoUsage: noTokenUsageNote}
+	p := pageCost{Window: windowName(usage.Window7d), Limits: accountLimitPages(u, now), NoUsage: noUsageNote(u)}
 	if splitsUsageKinds(u) && len(u.Fleet) > 0 {
 		p.FleetTokens = tokensOnly(u.Fleet)
 		p.Kinds = fleetKindRows(u.FleetByKind)
@@ -119,7 +127,7 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		return p
 	}
 	if !u.HeldSince.IsZero() {
-		p.Notes = append(p.Notes, "Figures from the last complete read at "+u.HeldSince.Local().Format("15:04")+"; the newest read was partial.")
+		p.Notes = append(p.Notes, "Figures from the last complete read at "+u.HeldSince.Local().Format("15:04")+"; no newer complete read.")
 	}
 	p.HasUsage = true
 	longest := u.Fleet[len(u.Fleet)-1]

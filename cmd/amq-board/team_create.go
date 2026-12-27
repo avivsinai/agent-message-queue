@@ -25,6 +25,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailboxsetup"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
+	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/launchapi"
@@ -127,7 +128,16 @@ type teamCreateOperations struct {
 	afterUndo          func()
 }
 
-var errTeamProjectRootConflict = errors.New("the selected project .amqrc selects a different queue root")
+// teamProjectRootRefusal is a reason, without a path, why the .amqrc of the
+// selected project cannot hold the team.
+type teamProjectRootRefusal string
+
+func (e teamProjectRootRefusal) Error() string { return string(e) }
+
+const (
+	errTeamProjectRootConflict teamProjectRootRefusal = "the selected project .amqrc selects a different queue root"
+	errTeamProjectRootMissing  teamProjectRootRefusal = "the selected project .amqrc names no queue root; choose another project root for this team, one that has no .amqrc"
+)
 
 type teamDeclarationConflict struct{ name string }
 
@@ -590,6 +600,19 @@ func teamIndeterminate(result board.AnswerResult, store board.Store, request boa
 	return result
 }
 
+// teamUnconfirmedReason names the way out of a saved step without a confirmed
+// outcome. Before the mission step the lead has no task yet, so a person can
+// end the team and start again. Only the same name works again: the declaration
+// of the team stays in its repository.
+func teamUnconfirmedReason(state, session string) string {
+	reason := "a prior team mutation did not have a confirmed outcome; "
+	switch state {
+	case teamSessionCreating, teamSetupApplying, teamLaunchApplying:
+		return reason + fmt.Sprintf("to start again, exit each agent of session %[1]s in its terminal, then run in the project of the base queue: amq launch close --session %[1]s --stop, amq session remove %[1]s, and the same amq team new command with --name %[1]s", session)
+	}
+	return reason + "inspect its exact records before retrying"
+}
+
 func teamReplay(record board.OwnerActionRecord, request board.TeamCreateRequest) (board.AnswerResult, bool) {
 	if record.State == teamRefused && record.Result.Reason != "" {
 		result := record.Result
@@ -707,8 +730,9 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 	if err != nil {
 		cause := teamCreatePathFreeError(err, store.BaseRoot, plan.SessionRoot, plan.Repository.ProjectRoot, plan.FleetPath, env.Dir, env.Run.(execRunner).amqExe)
 		reason := "team setup preflight failed: no configured managed launcher or usable project root; inspect the board log"
-		if errors.Is(err, errTeamProjectRootConflict) {
-			reason = errTeamProjectRootConflict.Error()
+		var refusal teamProjectRootRefusal
+		if errors.As(err, &refusal) {
+			reason = refusal.Error()
 		}
 		return teamCreateFailure(result, teamSetupPreview, reason, cause)
 	}
@@ -752,7 +776,7 @@ func continueTeamCreate(ctx context.Context, store board.Store, env board.Env, r
 		}
 	}
 	if record.State == teamSessionCreating || record.State == teamSetupApplying || record.State == teamLaunchApplying || record.State == teamMissionSending {
-		return teamIndeterminate(result, store, plan.Request, record.State, "a prior team mutation did not have a confirmed outcome; inspect its exact records before retrying", nil)
+		return teamIndeterminate(result, store, plan.Request, record.State, teamUnconfirmedReason(record.State, plan.Request.Name), nil)
 	}
 	if record.State == board.OwnerActionPending {
 		if err := teamSaveProgress(store, q, board.OwnerActionPending, teamSessionCreating, result, plan); err != nil {
@@ -866,8 +890,9 @@ func teamSetupPreflight(ctx context.Context, env board.Env, plan teamCreatePlan)
 		return "", errors.New("the team setup preflight could not prepare its declaration")
 	}
 	_, launcher, err := prepareTeamSetup(ctx, env, plan)
-	if errors.Is(err, errTeamProjectRootConflict) {
-		return "", errTeamProjectRootConflict
+	var refusal teamProjectRootRefusal
+	if errors.As(err, &refusal) {
+		return "", refusal
 	}
 	if err != nil {
 		err = teamCreatePathFreeError(err, plan.FleetPath)
@@ -875,7 +900,23 @@ func teamSetupPreflight(ctx context.Context, env board.Env, plan teamCreatePlan)
 	return launcher, err
 }
 
+// teamProjectRootMissing reports whether the project has its own .amqrc and that
+// file names no queue root.
+func teamProjectRootMissing(projectRoot string) bool {
+	raw, err := os.ReadFile(filepath.Join(projectRoot, ".amqrc"))
+	if err != nil {
+		return false
+	}
+	var selected route.Amqrc
+	return json.Unmarshal(raw, &selected) == nil && strings.TrimSpace(selected.Root) == ""
+}
+
 func prepareTeamSetup(ctx context.Context, env board.Env, plan teamCreatePlan) (teamSetupPreviewResult, string, error) {
+	// Setup refuses this file too, but its advice is for a project that chooses
+	// its queue: it would name the session folder of the new team as the root.
+	if teamProjectRootMissing(plan.Repository.ProjectRoot) {
+		return teamSetupPreviewResult{}, "", errTeamProjectRootMissing
+	}
 	args := append(teamSetupArgs(plan), "--preview")
 	raw, runErr := env.Run.Run(ctx, plan.Repository.ProjectRoot, args)
 	var result teamSetupResult
@@ -1127,12 +1168,15 @@ func teamLaunchChoices(prepared launchapi.PrepareResultV1) (choices []board.Team
 	return choices, nil
 }
 
+// teamRosterMatches requires exactly the planned seats. Extra mailboxes are
+// observations: every session has the user mailbox and one for each handle of
+// the base roster.
 func teamRosterMatches(plan teamCreatePlan, roster launchapi.RosterDriftV1) bool {
 	expected := map[string]bool{}
 	for _, agent := range plan.Fleet.Agents {
 		expected[agent.Handle] = true
 	}
-	if len(roster.Desired) != len(expected) || len(roster.Present) != len(expected) || len(roster.Missing) != 0 || len(roster.Extra) != 0 {
+	if len(roster.Desired) != len(expected) || len(roster.Present) != len(expected) || len(roster.Missing) != 0 {
 		return false
 	}
 	for _, handle := range append(slices.Clone(roster.Desired), roster.Present...) {
@@ -1316,7 +1360,16 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 	if applied.ResultVersion != launchapi.ResultVersionV1 || applied.SubjectSchema != launchapi.SubjectSchemaV2 ||
 		applied.SubjectDigest != plan.SubjectDigest || applied.Outcome != "applied" || applied.Disposition != launchapi.MutationDispositionCommittedV1 || applied.Backend != plan.Launcher ||
 		!teamRosterMatches(plan, applied.Roster) {
-		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "launch apply did not confirm a committed result; inspect its journal and session before retrying", err)
+		reason := "launch apply did not confirm a committed result"
+		if applied.FailureDetail != "" {
+			// Hide a path only in its own line of the ended program.
+			lines := strings.Split(applied.FailureDetail, " | ")
+			for i := range lines {
+				lines[i] = teamCreateLogCause(nil, lines[i])
+			}
+			reason += ": " + strings.Join(lines, " | ")
+		}
+		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, reason+"; inspect its journal and session before retrying", err)
 	}
 	if applied.BindingGeneration == "" {
 		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "launch committed without a close generation; inspect its journal and session before continuing", nil)

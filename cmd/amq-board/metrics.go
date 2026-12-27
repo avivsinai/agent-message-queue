@@ -24,8 +24,8 @@ const metricsSchema = "amq/board-metrics/v1"
 
 const defaultMetricsWindow = "14d"
 
-// Refuse an unexpectedly large dimension rather than publish a misleading
-// subset or evict the last good textfile with an unbounded label set.
+// A dimension above this limit is left out whole: a subset would mislead and an
+// unbounded label set would overload the collector. The other dimensions stay.
 const maxMetricsRows = 256
 
 type metricsOptions struct {
@@ -40,7 +40,7 @@ func parseMetricsOptions(args []string) (metricsOptions, int) {
 	flags := flag.NewFlagSet("amq-board metrics", flag.ContinueOnError)
 	flags.StringVar(&opts.since, "since", opts.since, "measure request and model history in this duration")
 	flags.StringVar(&opts.format, "format", opts.format, "output format: prom or json")
-	out := metricsPathFlag(flags, "out")
+	out := metricsPathFlag(flags, "out", validateMetricsOutPath)
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			opts.help = true
@@ -113,7 +113,10 @@ type metricsReviews struct {
 }
 
 // metricsModel is one model's quality in the window. Nil rates and cost mean
-// unavailable; those metrics are omitted.
+// unavailable; those metrics are omitted. Every rate is unavailable while a
+// delivered task in the window has no model, because each denominator could
+// miss that task. A task with an unclear event order does the same to the rates
+// of its own model.
 type metricsModel struct {
 	Model              string   `json:"model"`
 	DeliveredTasks     int      `json:"delivered_tasks"`
@@ -124,8 +127,19 @@ type metricsModel struct {
 	CostPerAcceptedUSD *float64 `json:"cost_per_accepted_usd,omitempty"`
 }
 
+// metricsLeftOut counts the tasks delivered in the window that have no model row
+// and that ModelUnattributedTasks does not count. The fields are the complete
+// list of reasons; a task counts once. The refused name itself never leaves the
+// board.
+type metricsLeftOut struct {
+	NameRefused  int `json:"name_refused"`
+	OrderUnclear int `json:"order_unclear"`
+}
+
 // metricsReport is the complete machine-readable metrics export shared by the
-// CLI and the sync export hook.
+// CLI and the sync export hook. A nil ModelUnattributedTasks or
+// ModelLeftOutTasks means the window is not covered. Omitted names each
+// dimension left out by maxMetricsRows.
 type metricsReport struct {
 	Schema      string             `json:"schema"`
 	GeneratedAt time.Time          `json:"generated_at"`
@@ -136,6 +150,18 @@ type metricsReport struct {
 	Seats       []metricsSeat      `json:"seats"`
 	Reviews     *metricsReviews    `json:"reviews,omitempty"`
 	Models      []metricsModel     `json:"models"`
+
+	ModelUnattributedTasks *int            `json:"model_unattributed_tasks,omitempty"`
+	ModelLeftOutTasks      *metricsLeftOut `json:"model_left_out_tasks,omitempty"`
+	Omitted                []string        `json:"omitted,omitempty"`
+}
+
+// omission describes the dimensions left out, or is empty when all are present.
+func (r metricsReport) omission() string {
+	if len(r.Omitted) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("metrics left out %s: more than %d rows", strings.Join(r.Omitted, ", "), maxMetricsRows)
 }
 
 func runMetrics(args []string) int {
@@ -150,27 +176,33 @@ func runMetrics(args []string) int {
 		fmt.Fprintln(os.Stderr, "amq-board metrics:", err)
 		return exitcode.GetExitCode(err)
 	}
-	if err := exportMetrics(state, cfg.Board, fresh, time.Now(), opts); err != nil {
+	omission, err := exportMetrics(state, cfg.Board, fresh, time.Now(), opts)
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board metrics:", err)
 		return exitGeneral
+	}
+	if omission != "" {
+		fmt.Fprintln(os.Stderr, "amq-board metrics:", omission)
 	}
 	return 0
 }
 
-func exportMetrics(state board.Snapshot, cfg board.Config, fresh board.Freshness, now time.Time, opts metricsOptions) error {
+// exportMetrics writes the export and returns the omission the caller reports.
+func exportMetrics(state board.Snapshot, cfg board.Config, fresh board.Freshness, now time.Time, opts metricsOptions) (string, error) {
 	report, err := buildMetricsReport(state, cfg, fresh, now, opts.since)
 	if err != nil {
-		return err
+		return "", err
 	}
 	data, err := renderMetrics(report, opts.format)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if opts.out != "" {
-		return writeMetricsFile(opts.out, data)
+		err = writeMetricsFile(opts.out, data)
+	} else {
+		_, err = os.Stdout.Write(data)
 	}
-	_, err = os.Stdout.Write(data)
-	return err
+	return report.omission(), err
 }
 
 // buildMetricsReport projects the published snapshot into the metrics export.
@@ -233,11 +265,23 @@ func buildMetricsReport(state board.Snapshot, cfg board.Config, fresh board.Fres
 	}
 	report.Reviews = metricsReviewsFromReport(reviews)
 	if models.Window.Covered {
+		unattributed := 0
+		if models.Unattributed != nil {
+			unattributed = models.Unattributed.DeliveredTasks
+		}
+		report.ModelUnattributedTasks = &unattributed
+		leftOut := metricsLeftOut{OrderUnclear: models.UnclearOrder.DeliveredTasks}
+		report.ModelLeftOutTasks = &leftOut
 		for _, quality := range models.Models {
-			if !safeMetricID(quality.Model) {
+			if !safeMetricModel(quality.Model) {
+				leftOut.NameRefused += quality.Tasks.Delivered
 				continue
 			}
 			row := metricsModel{Model: quality.Model, DeliveredTasks: quality.Tasks.Delivered}
+			if unattributed > 0 || models.UnclearOrder.Hides(quality.Model) {
+				report.Models = append(report.Models, row)
+				continue
+			}
 			row.FirstPassRatio = knownMetric(quality.Rates.FirstPass)
 			row.MeanReworkRounds = knownMetric(quality.Rates.ReworkRoundsMean)
 			row.TakeoverRatio = knownMetric(quality.Rates.Takeover)
@@ -248,18 +292,21 @@ func buildMetricsReport(state board.Snapshot, cfg board.Config, fresh board.Fres
 			report.Models = append(report.Models, row)
 		}
 	}
-	if len(report.Seats) > maxMetricsRows || len(report.Reviews.Seats) > maxMetricsRows || len(report.Models) > maxMetricsRows {
-		return metricsReport{}, fmt.Errorf("metrics exceed %d rows in one dimension; shorten --since", maxMetricsRows)
+	if len(report.Seats) > maxMetricsRows {
+		report.Seats, report.Omitted = []metricsSeat{}, append(report.Omitted, "seats")
+	}
+	if len(report.Reviews.Seats) > maxMetricsRows {
+		report.Reviews.Seats, report.Omitted = []metricsReviewSeat{}, append(report.Omitted, "reviews")
+	}
+	if len(report.Models) > maxMetricsRows {
+		report.Models, report.Omitted = []metricsModel{}, append(report.Omitted, "models")
 	}
 	return report, nil
 }
 
 func metricsReviewsFromReport(reviews board.RetroReviewReport) *metricsReviews {
-	if reviews.Seats == nil {
-		// History coverage is unknown; verdict metrics stay omitted.
-		return &metricsReviews{Covered: false}
-	}
-	converted := &metricsReviews{Covered: true}
+	// Nil seats mean unknown history coverage; verdict metrics stay omitted.
+	converted := &metricsReviews{Covered: reviews.Seats != nil, Seats: []metricsReviewSeat{}}
 	for _, seat := range reviews.Seats {
 		if !validMetricSeat(seat.Session, seat.Handle) {
 			continue
@@ -285,11 +332,18 @@ func knownMetric(rate *float64) *float64 {
 var (
 	projectIDPattern = regexp.MustCompile(`^project-[a-f0-9]{32}$`)
 	metricIDPattern  = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}$`)
+	modelIDPattern   = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.:/-]{0,63}$`)
 	nativeIDPattern  = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{24,}`)
 )
 
 func safeMetricID(id string) bool {
 	return metricIDPattern.MatchString(id) && !nativeIDPattern.MatchString(id)
+}
+
+// safeMetricModel also permits provider/model and model:effort names. It refuses
+// ":/" as well as "..", so a drive path or a URL never becomes a label.
+func safeMetricModel(model string) bool {
+	return modelIDPattern.MatchString(model) && !strings.Contains(model, "..") && !strings.Contains(model, ":/") && !nativeIDPattern.MatchString(model)
 }
 
 func validMetricSeat(session, seat string) bool {
@@ -311,7 +365,7 @@ func renderMetrics(report metricsReport, format string) ([]byte, error) {
 
 // renderPrometheusMetrics writes the Prometheus text exposition. Unknown
 // values (nil pointers, NaN, Inf) are omitted. Labels are
-// limited to the safe whitelist: project, session, seat, model, verdict and window.
+// limited to the safe whitelist: project, session, seat, model, verdict, reason and window.
 func renderPrometheusMetrics(report metricsReport) string {
 	var b strings.Builder
 	var families []*promFamily
@@ -383,6 +437,19 @@ func renderPrometheusMetrics(report metricsReport) string {
 				labels := append(seatLabels(seat.Session, seat.Seat), promLabel{Name: "verdict", Value: verdict.name})
 				verdicts.add(labels, float64(verdict.value))
 			}
+		}
+	}
+	unattributed := newPromFamily("amq_model_unattributed_tasks", "Tasks delivered in the window without a known model; model ratios are omitted when above 0.")
+	if report.ModelUnattributedTasks != nil {
+		unattributed.add(windowLabels, float64(*report.ModelUnattributedTasks))
+	}
+	leftOut := newPromFamily("amq_model_left_out_tasks", "Tasks delivered in the window that are in no model row, by reason=name_refused|order_unclear.")
+	if report.ModelLeftOutTasks != nil {
+		for _, reason := range []struct {
+			name  string
+			value int
+		}{{"name_refused", report.ModelLeftOutTasks.NameRefused}, {"order_unclear", report.ModelLeftOutTasks.OrderUnclear}} {
+			leftOut.add(append(append([]promLabel{}, windowLabels...), promLabel{Name: "reason", Value: reason.name}), float64(reason.value))
 		}
 	}
 	modelDelivered := newPromFamily("amq_model_delivered_tasks", "Tasks delivered by this model in the window.")
@@ -483,11 +550,13 @@ func promEscapeLabel(value string) string {
 }
 
 // Resolve service paths during installation so a login restart cannot
-// reinterpret a relative file name in a different working directory.
-func metricsPathFlag(flags *flag.FlagSet, name string) *string {
+// reinterpret a relative file name in a different working directory. resolve is
+// metricsFilePath where a bad destination must not stop the command, and
+// validateMetricsOutPath where the destination is checked before any work.
+func metricsPathFlag(flags *flag.FlagSet, name string, resolve func(string) (string, error)) *string {
 	var out string
 	flags.Func(name, "write metrics atomically to FILE", func(path string) error {
-		abs, err := validateMetricsOutPath(path)
+		abs, err := resolve(path)
 		if err == nil {
 			out = abs
 		}
@@ -496,11 +565,17 @@ func metricsPathFlag(flags *flag.FlagSet, name string) *string {
 	return &out
 }
 
-func validateMetricsOutPath(path string) (string, error) {
+// metricsFilePath makes path absolute and refuses an empty or folder-shaped
+// argument. It does not read the file system.
+func metricsFilePath(path string) (string, error) {
 	if strings.TrimSpace(path) == "" || strings.ContainsAny(path, "\r\n\x00") || os.IsPathSeparator(path[len(path)-1]) || filepath.Base(path) == "." || filepath.Base(path) == ".." {
 		return "", errors.New("metrics output requires a file path")
 	}
-	abs, err := filepath.Abs(path)
+	return filepath.Abs(path)
+}
+
+func validateMetricsOutPath(path string) (string, error) {
+	abs, err := metricsFilePath(path)
 	if err != nil {
 		return "", err
 	}

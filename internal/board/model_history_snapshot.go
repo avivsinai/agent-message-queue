@@ -219,6 +219,7 @@ type modelTaskProjection struct {
 	task                ModelTask
 	attribution         ModelAttribution
 	deliveries          []modelDelivery
+	firstModels         []string // of each seat with a delivery at the first delivery time
 	fixOf               modelTaskKey
 	claimKeys           map[string]bool
 	reviews             []modelReview
@@ -415,11 +416,13 @@ func (s Snapshot) noteModelDelivery(byID map[modelTaskKey]*modelTaskProjection, 
 		projection.task.Seat = event.seat.Handle
 		projection.task.seatRoot = event.root
 		projection.attribution = s.modelAtWithContext(attribution, event.seat, event.at)
+		projection.firstModels = []string{projection.attribution.usableModel()}
 		projection.claimAttribution()
 	} else if event.at.Equal(projection.deliveries[0].event.at) {
 		first := projection.deliveries[0].event
 		if event.seat != first.seat || event.sha != first.sha {
 			projection.markOrderUnknown("conflicting_deliveries")
+			projection.firstModels = append(projection.firstModels, s.modelAtWithContext(attribution, event.seat, event.at).usableModel())
 		}
 		if !sameModelSize(first.size, event.size) {
 			projection.sizeConflict = true
@@ -522,6 +525,9 @@ func (projection *modelTaskProjection) claimAttribution() {
 
 func (projection *modelTaskProjection) finish(covered bool) {
 	if projection.orderUnknown {
+		if at := projection.task.DeliveredAt; at != nil {
+			projection.task.unclear = &modelUnclearDelivery{at: *at, models: projection.firstModels}
+		}
 		projection.attribution = ModelAttribution{Status: ModelUnknown, Reason: projection.orderReason}
 		projection.claimAttribution()
 		projection.task.Seat, projection.task.Size = "", nil

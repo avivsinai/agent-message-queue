@@ -26,8 +26,10 @@ const (
 	historyIndexFile = "index.json"
 	historyJournal   = "journal.json"
 	historyViewFile  = "view.json"
+	historyStateFile = "merge.state"
 	maxHistoryIndex  = edge.HistoryIndexLimit
 	maxHistoryRecord = 128 << 20
+	maxHistoryState  = 64 << 20
 )
 
 type HistoryCursor = edge.HistoryCursor
@@ -80,6 +82,35 @@ func (s *HistoryStore) TryLock() (func(), bool, error) {
 		return nil, false, err
 	}
 	return (Store{dir: s.dir}).TryLock()
+}
+
+// staleTempAge is far above the time of one write, so a temporary file of this
+// age has no writer any more.
+const staleTempAge = time.Hour
+
+// RemoveStaleTemps removes the temporary files that killed writers left in
+// history-v1. The caller holds the history lock.
+func (s *HistoryStore) RemoveStaleTemps(now time.Time) error {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return err
+	}
+	var failed error
+	for _, entry := range entries {
+		name := entry.Name()
+		cut := strings.LastIndex(name, ".tmp-")
+		if cut < 2 || !fsq.IsAtomicWriteTempName(name, name[1:cut]) || !entry.Type().IsRegular() {
+			continue
+		}
+		info, err := entry.Info()
+		if err == nil && now.Sub(info.ModTime()) > staleTempAge {
+			err = os.Remove(filepath.Join(s.dir, name))
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			failed = errors.Join(failed, err)
+		}
+	}
+	return failed
 }
 
 func (s *HistoryStore) LoadJournal() (edge.Journal, error) {
@@ -258,6 +289,45 @@ func (s *HistoryStore) SaveHistoryViewStream(write func(io.Writer) error) ([32]b
 	return sum, err
 }
 
+// LoadMergeState returns the bytes SaveMergeState stored. The merge state is
+// a cache: a missing or damaged file is not found, never an error.
+func (s *HistoryStore) LoadMergeState() ([]byte, bool) {
+	f, err := os.Open(filepath.Join(s.dir, historyStateFile))
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxHistoryState+1))
+	if err != nil || len(data) < sha256.Size || len(data) > maxHistoryState {
+		return nil, false
+	}
+	body, sum := data[:len(data)-sha256.Size], data[len(data)-sha256.Size:]
+	if got := sha256.Sum256(body); !bytes.Equal(got[:], sum) {
+		return nil, false
+	}
+	return body, true
+}
+
+// SaveMergeState atomically replaces the merge state with what write
+// produces, followed by its digest.
+func (s *HistoryStore) SaveMergeState(write func(io.Writer) error) error {
+	if err := s.ensureDir(); err != nil {
+		return err
+	}
+	_, err := fsq.WriteStateFileStream(s.dir, historyStateFile, 0600, func(w io.Writer) error {
+		buffered := bufio.NewWriterSize(w, 64<<10)
+		h := sha256.New()
+		if err := write(&boundedStreamWriter{name: historyStateFile, limit: maxHistoryState, reserve: sha256.Size, w: buffered, h: h}); err != nil {
+			return err
+		}
+		if _, err := buffered.Write(h.Sum(nil)); err != nil {
+			return err
+		}
+		return buffered.Flush()
+	})
+	return err
+}
+
 type boundedStreamWriter struct {
 	name    string
 	limit   int64
@@ -325,6 +395,7 @@ type historyIndexMeta struct {
 	More           bool                  `json:"more,omitempty"`
 	Full           bool                  `json:"full,omitempty"`
 	UnindexedFiles int                   `json:"unindexed_files,omitempty"`
+	RetryRecovery  bool                  `json:"retry_recovery,omitempty"`
 	Recovery       *edge.HistoryRecovery `json:"recovery,omitempty"`
 }
 
@@ -363,6 +434,7 @@ func (s *HistoryStore) LoadIndexMeta() (HistoryIndex, error) {
 		More:           meta.More,
 		Full:           meta.Full,
 		UnindexedFiles: meta.UnindexedFiles,
+		RetryRecovery:  meta.RetryRecovery,
 		Recovery:       meta.Recovery,
 	}
 	if index.Pending || index.Recovery != nil {

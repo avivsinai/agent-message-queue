@@ -44,3 +44,40 @@ func TestReviewRecutSupersedesSameParticipantsAndRef(t *testing.T) {
 		t.Fatalf("rows = %+v; only bead-x m1 must be closed by m2 for the same pair", rows)
 	}
 }
+
+// A sibling session that was removed leaves a request to two of its handles
+// without inbox copies. Each receiver closes only its own part: an answer
+// closes its sender, and a withdrawal closes the receivers it is addressed to.
+// A progress status from the receivers closes nothing.
+func TestRoutedOpenerClosesOneReceiverAtATime(t *testing.T) {
+	t0 := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	ask := Entry{ID: "ask", Kind: "question", From: "alpha", To: []string{"bob", "carol"}, ReplyTo: "alpha@demo", RawTime: t0,
+		Occurrences: []Occurrence{{Agent: "alpha", Session: "demo", Dir: fsq.MailboxOutboxSent}}}
+	reply := func(kind, from string, at int) Entry {
+		return Entry{ID: kind + "-" + from, Kind: kind, From: from, To: []string{"alpha"}, Refs: []string{"ask"}, ReplyTo: from + "@other", RawTime: t0.Add(time.Duration(at) * time.Second),
+			Occurrences: []Occurrence{{Agent: "alpha", Session: "demo", Dir: fsq.MailboxInboxCur}}}
+	}
+	withdraw := func(to string, at int) Entry {
+		return Entry{ID: "withdraw-" + to, Kind: "status", Labels: []string{"withdrawn"}, From: "alpha", To: []string{to}, Refs: []string{"ask"}, ReplyTo: "alpha@demo", RawTime: t0.Add(time.Duration(at) * time.Second),
+			Occurrences: []Occurrence{{Agent: "alpha", Session: "demo", Dir: fsq.MailboxOutboxSent}}}
+	}
+	for _, closer := range []struct {
+		name       string
+		bob, carol Entry
+		closes     bool
+	}{
+		{"answer", reply("answer", "bob", 1), reply("answer", "carol", 2), true},
+		{"withdrawal", withdraw("bob", 1), withdraw("carol", 2), true},
+		{"progress", reply("status", "bob", 1), reply("status", "carol", 2), false},
+	} {
+		for _, row := range []struct {
+			entries []Entry
+			closed  bool
+		}{{[]Entry{ask, closer.bob}, false}, {[]Entry{ask, closer.bob, closer.carol}, closer.closes}} {
+			routed := ReduceObligations(nil, row.entries, time.Time{}, nil).OutboundOpeners
+			if len(routed) != 1 || routed[0].ID != "ask" || routed[0].Closed != row.closed {
+				t.Fatalf("%s with %d closers: routed = %+v, want closed %v", closer.name, len(row.entries)-1, routed, row.closed)
+			}
+		}
+	}
+}

@@ -274,6 +274,40 @@ func CodexHolder(root, rootID, me string) (thread string, ok bool, err error) {
 	return holder.Thread, true, nil
 }
 
+// CodexHolders is ClaudeHolders for the Codex threads that hold handle me.
+func CodexHolders(rootID, me string) ([]CodexRecord, error) {
+	dir, err := openStoreDir(codexLayout, false)
+	if err != nil || dir == "" {
+		return nil, err
+	}
+	names, err := os.ReadDir(filepath.Join(dir, "threads"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	var out []CodexRecord
+	for _, name := range names {
+		thread, ok := strings.CutSuffix(name.Name(), ".json")
+		if !ok || !ValidCodexThread(thread) {
+			continue
+		}
+		r, err := readCodexThread(dir, thread)
+		if err != nil && !errors.Is(err, ErrCodexNone) {
+			return nil, err
+		}
+		if err != nil || r.Me != me || !fsq.SamePersistedTreeIdentity(r.RootID, rootID) {
+			continue
+		}
+		holder, err := codexHeldBy(dir, r)
+		if err != nil {
+			return nil, err
+		}
+		if holder.Thread == r.Thread {
+			out = append(out, holder)
+		}
+	}
+	return out, nil
+}
+
 // CodexLookup returns the identity recorded for thread under codexHome. It
 // returns ErrCodexNone when AMQ never recorded one or the thread released it,
 // and an error when a record exists but is damaged, belongs to another
@@ -463,10 +497,10 @@ func readCodexThread(dir, thread string) (CodexRecord, error) {
 		return CodexRecord{}, err
 	}
 	if err := r.check(); err != nil {
-		return CodexRecord{}, fmt.Errorf("the identity record of Codex thread %s is invalid: %v", thread, err)
+		return CodexRecord{}, fmt.Errorf("the identity record %s of Codex thread %s is invalid: %v", filepath.Join(dir, "threads", thread+".json"), thread, err)
 	}
 	if r.Thread != thread {
-		return CodexRecord{}, fmt.Errorf("the identity record of Codex thread %s names thread %s", thread, r.Thread)
+		return CodexRecord{}, fmt.Errorf("the identity record %s of Codex thread %s names thread %s", filepath.Join(dir, "threads", thread+".json"), thread, r.Thread)
 	}
 	return r, nil
 }

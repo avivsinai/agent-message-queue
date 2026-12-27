@@ -62,6 +62,28 @@ func TestSetupWithoutProjectRootFlagResolvesParentWorktreeTop(t *testing.T) {
 	}
 }
 
+// Derived from the code (agent-message-queue-36ky): on Windows, two paths never
+// named the same folder, so a first setup refused each Git repository without an
+// .amqrc. The Windows CI job runs this.
+func TestSetupWithoutAnAmqrcUsesTheGitRepository(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is required to find the top of a repository")
+	}
+	project := setupProjectFixture(t, "claude")
+	runGitForTest(t, project, "init")
+	nested := filepath.Join(project, "nested")
+	if err := os.Mkdir(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(nested)
+	if _, err := captureEnvStdout(t, func() error {
+		return runSetup([]string{"-y", "--agents", "claude", "--default-session", "collab", "--launcher-preference", "commands", "--json"})
+	}); err != nil {
+		t.Fatalf("first setup in a Git repository: %v", err)
+	}
+	assertCompleteSetup(t, project, "claude")
+}
+
 // TestSetupProjectRootFlagIgnoresParentAmqrcAndWritesNestedConfig covers the
 // ignore path (issue #648 item 1(a) + review R1): when --project-root names a
 // nested dir but a parent .amqrc exists, setup ignores the parent .amqrc

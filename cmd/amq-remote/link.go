@@ -798,6 +798,8 @@ func linkAdd(args []string, stdin io.Reader, stdout io.Writer, probe *jsonProbe)
 		}
 	} else if _, err := c.stateDir(); err != nil {
 		return nil, protocol.ExitUsage, err
+	} else if err := requireQueue("link add", root); err != nil {
+		return nil, protocol.ExitActionRequired, err
 	}
 	// One name in two roots would be ambiguous for every later command; the
 	// device key's O_EXCL guards only its own root.

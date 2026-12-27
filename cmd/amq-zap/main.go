@@ -504,7 +504,7 @@ func zapRunPause(args []string, jsonOut bool) int {
 	if jsonOut {
 		return zapPrintJSON(res)
 	}
-	fmt.Printf("paused: root %s state %s reason %s\n", *root, g.State, g.Reason)
+	fmt.Printf("paused: root %s state %s reason %s\n", m.RootPath, g.State, g.Reason)
 	return 0
 }
 

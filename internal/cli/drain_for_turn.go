@@ -139,7 +139,7 @@ func drainForTurnItems(deliveryRoot *fsq.DeliveryRoot, root, me string, limit in
 		items, rest, err = drainForTurnPinned(batch, root, me, limit, validator)
 		return err
 	})
-	return items, rest, err
+	return items, rest, auditInboxBatch(deliveryRoot, items, err)
 }
 
 // drainForTurnPinned is drainInboxItemsPinned with the claim set chosen by

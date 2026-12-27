@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,25 +44,19 @@ func TestWithUsageKeepsObservationsThroughPlanEnrichment(t *testing.T) {
 			{Match: "model-alt", Rates: boardusage.Rates{Input: 1, Output: 1}},
 		}},
 	}}
-	limits := make(chan facts.Result, 1)
-	limits <- facts.Result{}
-	env := board.Env{Dir: t.TempDir(), Now: func() time.Time { return now }, Run: noGit{}}
-	model := withUsage(context.Background(), board.Model{Conversations: conversations}, env, settings, limits,
-		func(_ boardusage.Config, _ time.Time, _ []string, _ boardusage.Mapping) boardusage.Report {
-			report := boardusage.Read(settings.Config, now, []string{"/work/demo"}, mapping)
-			if len(report.Accounts) != 1 || report.Accounts[0].Read != 5 {
-				t.Fatalf("physical read = %+v", report.Accounts)
-			}
-			// Localize the unresolved price to one conversation, as the reader
-			// does before plan enrichment creates account groups.
-			report.Accounts[0].Sessions[0].CoveragePartial = true
-			report.Accounts[0].Unresolved = 1
-			if got := len(report.ModelObservations(mapping)); got != 4 {
-				t.Fatalf("physical observations = %d, want 4", got)
-			}
-			return report
-		})
-	if got := len(model.Usage.ModelObservations()); got != 4 {
+	report := boardusage.Read(settings.Config, now, []string{"/work/demo"}, mapping)
+	if len(report.Accounts) != 1 || report.Accounts[0].Read != 5 {
+		t.Fatalf("physical read = %+v", report.Accounts)
+	}
+	// Localize the unresolved price to one conversation, as the reader does
+	// before plan enrichment creates account groups.
+	report.Accounts[0].Sessions[0].CoveragePartial = true
+	report.Accounts[0].Unresolved = 1
+	if got := len(report.ModelObservations(mapping)); got != 4 {
+		t.Fatalf("physical observations = %d, want 4", got)
+	}
+	view := transcriptRequest{Now: now, Conversations: conversations, Limits: &facts.Result{}}.view(report)
+	if got := len(view.ModelObservations()); got != 4 {
 		t.Fatalf("complete observations after plan enrichment = %d, want 4", got)
 	}
 }

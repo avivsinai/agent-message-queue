@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,6 +38,7 @@ type fixture struct {
 	relayKey nostr.SecretKey
 	agentKey nostr.SecretKey
 	agent    string
+	now      time.Time // the port's clock
 }
 
 // setup starts an in-process relay, connects to it as the agent, and
@@ -71,12 +73,14 @@ func setup(t *testing.T) *fixture {
 	}
 	relayKey := nostr.Generate()
 	var live buzzdirect.Conn = conn
-	f := &fixture{relay: lr, out: out, live: &live, relayKey: relayKey, agentKey: body.Secret(), agent: body.PublicKeyHex()}
+	f := &fixture{relay: lr, out: out, live: &live, relayKey: relayKey, agentKey: body.Secret(), agent: body.PublicKeyHex(),
+		now: time.Now().Truncate(time.Second).Add(500 * time.Millisecond)}
 	f.port, err = buzzdirect.New(buzzdirect.Config{
 		Identity:    buzzop.Identity{Agent: body.PublicKeyHex(), RelaySelf: relayKey.Public().Hex()},
 		Secret:      body.Secret(),
 		Conn:        func() buzzdirect.Conn { return *f.live },
 		Outbox:      out,
+		Now:         func() time.Time { return f.now },
 		ReadTimeout: 5 * time.Second,
 	})
 	if err != nil {
@@ -208,24 +212,47 @@ func TestReactionsGroupAuthorsByEmoji(t *testing.T) {
 	}
 }
 
-// EnsureProfile names an agent whose profile has no name, also when that
-// profile is dated later than now, and leaves a name that is there.
-func TestEnsureProfileNamesOnlyANamelessAgent(t *testing.T) {
-	f := setup(t)
-	nameless := nostr.Event{Kind: 0, Content: `{"display_name":" "}`, CreatedAt: nostr.Now() + 60}
-	if err := nameless.Sign(f.agentKey); err != nil {
-		t.Fatal(err)
-	}
-	f.relay.Inject(nameless)
+// EnsureProfile keeps what somebody chose in the agent's profile and adds only
+// what is missing. The first three rows are findings of the review of #2969:
+// a new profile dated in the second of the old one could lose, other fields
+// were lost, and the grant of a former owner stayed. The next three are
+// findings of the review of #2982: a large number was rounded, a number out of
+// the float range dropped every field, and escapes made a text of many & larger
+// than the frame bound.
+func TestEnsureProfileAddsOnlyWhatIsMissing(t *testing.T) {
 	grant := nostr.Tag{"auth", "owner", "", "sig"}
-	for range 2 {
-		if err := f.port.EnsureProfile(context.Background(), "AMQ Remote", grant); err != nil {
-			t.Fatal(err)
-		}
-	}
-	sent := f.relay.Attempts()
-	if len(sent) != 1 || sent[0].Kind != 0 || sent[0].CreatedAt <= nameless.CreatedAt ||
-		sent[0].Content != `{"bot":true,"display_name":"AMQ Remote","name":"AMQ Remote"}` {
-		t.Fatalf("published %v; want one newer profile with the agent's name", sent)
+	long := `{"about":"` + strings.Repeat("&", 10000) + `"`
+	for _, tc := range []struct{ name, stored, owner, want string }{
+		{"no name", `{"display_name":" "}`, "owner", `{"bot":true,"display_name":"AMQ Remote","name":"AMQ Remote"}`},
+		{"other fields", `{"about":"builds"}`, "owner", `{"about":"builds","bot":true,"display_name":"AMQ Remote","name":"AMQ Remote"}`},
+		{"former owner", `{"name":"Chosen"}`, "former", `{"bot":true,"name":"Chosen"}`},
+		{"large number", `{"id":12345678901234567890}`, "owner", `{"bot":true,"display_name":"AMQ Remote","id":12345678901234567890,"name":"AMQ Remote"}`},
+		{"number out of range", `{"far":1e400,"none":null}`, "owner", `{"bot":true,"display_name":"AMQ Remote","far":1e400,"name":"AMQ Remote","none":null}`},
+		{"long text", long + `}`, "owner", long + `,"bot":true,"display_name":"AMQ Remote","name":"AMQ Remote"}`},
+		{"complete", `{"name":"Chosen"}`, "owner", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			old := nostr.Event{Kind: 0, Content: tc.stored, CreatedAt: nostr.Timestamp(f.now.Unix()), Tags: nostr.Tags{{"auth", tc.owner, "", "sig"}}}
+			if err := old.Sign(f.agentKey); err != nil {
+				t.Fatal(err)
+			}
+			f.relay.Inject(old)
+			for range 2 {
+				if err := f.port.EnsureProfile(context.Background(), "AMQ Remote", grant); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sent := f.relay.Attempts()
+			if tc.want == "" {
+				if len(sent) != 0 {
+					t.Fatalf("published %v; want the stored profile kept", sent)
+				}
+				return
+			}
+			if len(sent) != 1 || sent[0].Content != tc.want || sent[0].CreatedAt <= old.CreatedAt || sent[0].Tags.Find("auth")[1] != "owner" {
+				t.Fatalf("published %v; want one newer profile %s with the owner's grant", sent, tc.want)
+			}
+		})
 	}
 }

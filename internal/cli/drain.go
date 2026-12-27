@@ -28,7 +28,7 @@ func runDrain(args []string) error {
 	sessionFlag := fs.String("session", "", "Target session under the resolved base root")
 	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
 
-	usage := usageWithFlags(fs, "amq drain --me <agent> [--session <name>] [options]",
+	usage := usageWithFlags(fs, "amq drain --me <agent> [--session <name>] [options]", withAgentRule(agentRuleReceive,
 		"Drains new messages: reads, moves to cur, emits receipts.",
 		"Designed for hook/script integration. Quiet when empty.",
 		"",
@@ -43,7 +43,7 @@ func runDrain(args []string) error {
 		"in full; each passive message prints as a digest with a preview of at most",
 		"160 characters and the amq read command for the original, which stays in",
 		"inbox/cur. It ends with the counts still unread. Every claimed message,",
-		"passive or not, gets its drained receipt.")
+		"passive or not, gets its drained receipt.")...)
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
 	} else if handled {
@@ -181,6 +181,20 @@ func outputDrainItems(jsonOutput bool, me string, includeBody bool, items []inbo
 	return nil
 }
 
+// closeReplyCommand is the amq reply command that closes request id of
+// openerKind with its completion recipe; route holds the flags before --id.
+func closeReplyCommand(route, id, openerKind string) string {
+	kind, labels := thread.ClosingReply(openerKind)
+	command := "amq reply" + route + " --id " + shellQuoteArg(id) + " --kind " + kind
+	if len(labels) > 0 {
+		command += " --labels " + strings.Join(labels, ",")
+	}
+	if notify := thread.CompletionNotify(labels); notify != "" {
+		command += " --notify " + notify
+	}
+	return command + " --body @<file>"
+}
+
 // writeDrainItemText prints one drained message as plain drain shows it.
 func writeDrainItemText(item inboxItem, includeBody bool) error {
 	if item.ParseError != "" {
@@ -223,16 +237,8 @@ func writeDrainItemText(item inboxItem, includeBody bool) error {
 			return err
 		}
 	}
-	if recipe := item.Completion; recipe != nil {
-		labels := ""
-		if len(recipe.Labels) > 0 {
-			labels = " --labels " + strings.Join(recipe.Labels, ",")
-		}
-		notify := thread.CompletionNotify(recipe.Labels)
-		if notify != "" {
-			notify = " --notify " + notify
-		}
-		if err := writeStdout("  Close with: amq reply --id %s --kind %s%s%s --body @<file>\n", shellQuoteArg(item.ID), recipe.Kind, labels, notify); err != nil {
+	if item.Completion != nil {
+		if err := writeStdout("  Close with: %s\n", closeReplyCommand("", item.ID, item.Kind)); err != nil {
 			return err
 		}
 	}

@@ -31,7 +31,12 @@ func (e *WritersUnresolvedError) Error() string {
 	if subcommand == "" {
 		subcommand = "unknown"
 	}
-	return fmt.Sprintf("WRITERS_UNRESOLVED: pid %d (%s %s) started before slot registration; let it finish or stop it, then try again", e.PID, e.Executable, subcommand)
+	remedy := "let it finish or stop it, then try again"
+	if e.Executable == "amq" && subcommand == "launch" {
+		// The scan cannot tell a launch that waits at a prompt from one that works.
+		remedy = "if it waits for an answer in its terminal, answer it there; let it finish, then try again"
+	}
+	return fmt.Sprintf("WRITERS_UNRESOLVED: pid %d (%s %s) started before slot registration; %s", e.PID, e.Executable, subcommand, remedy)
 }
 
 // CheckWriters refuses when another AMQ-family process could predate created.
@@ -166,6 +171,13 @@ func globalOptionTakesValue(arg string) bool {
 // whole lifetime are deliberately not excluded: the writer lease added after
 // the first scan specification makes an older, unleased copy an unresolved
 // writer. Wake one-shot subcommands and other co-op subcommands are not loops.
+//
+// A Claude permission hook stays open until its question is answered. Its only
+// portable write is the buzz roster entry, which it admits and finishes before
+// it asks. The identity record beside it and the approval state after the
+// answer are never transferred, and an approval write is admitted anew. Its
+// other records are outside the queue. The other Claude hooks of amq-remote
+// are one-shots.
 func longRunningWriter(executable, subcommand string, args []string) bool {
 	switch executable {
 	case "amq":
@@ -178,6 +190,8 @@ func longRunningWriter(executable, subcommand string, args []string) bool {
 		return subcommand == "wake" && (len(args) == 0 || strings.HasPrefix(args[0], "-"))
 	case "amq-board":
 		return subcommand == "serve" || subcommand == "sync" && hasArg(args, "--watch")
+	case "amq-remote":
+		return subcommand == "claude" && len(args) > 0 && args[0] == "permission-hook"
 	}
 	return false
 }

@@ -6,14 +6,12 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 	"unsafe"
 
-	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	topusage "github.com/avivsinai/agent-message-queue/usage"
 )
 
@@ -854,86 +852,6 @@ func TestAliasedHomeCountsOneDirectoryOnce(t *testing.T) {
 	c, _ := a.Sessions[0].Totals(testNow.Add(-span), testNow)
 	if c.Fresh() != 927 {
 		t.Fatalf("fresh = %d, want 927 once", c.Fresh())
-	}
-}
-
-func TestWarmReaderConvergesAcrossBudgetedPasses(t *testing.T) {
-	home := t.TempDir()
-	padding := `{"type":"progress","data":"` + strings.Repeat("x", 510) + `"}`
-	const budgetBytes = int64(64 << 10)
-	for i := 0; i < 3; i++ {
-		path := filepath.Join(home, "projects", "-work-demo", fmt.Sprintf("%016x.jsonl", i))
-		line := strings.Replace(claudeLineJSON("2.1.300", fmt.Sprintf("aaaaaaaa-0000-4000-8000-%012d", i+1)), "msg_a", fmt.Sprintf("msg_%d", i), 1)
-		lines := []string{line}
-		for len(strings.Join(lines, "\n")) < int(budgetBytes) {
-			lines = append(lines, padding)
-		}
-		writeFile(t, path, lines...)
-		if err := os.Chtimes(path, testNow.Add(-time.Minute), testNow.Add(-time.Minute)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	cfg := Config{Homes: map[string][]string{Claude: {home}}, BudgetBytes: budgetBytes}
-	diskNow := time.Now().Add(2 * fsq.FileVersionSettle)
-	clock := func() time.Time { return diskNow }
-	oneShot := read(cfg, testNow, demoRoots, nil, clock)
-	if len(oneShot.Accounts) != 1 || !oneShot.Accounts[0].Partial() {
-		t.Fatalf("cold read partial = %+v", oneShot.Accounts)
-	}
-	reader := &Reader{claude: map[string]transcript[claudeFile]{}, codex: map[string]transcript[codexFile]{}, pi: map[string]transcript[piFileRead]{}}
-	var warm Report
-	for pass := 1; pass <= 4; pass++ {
-		warm = readWithCheckpoints(cfg, testNow, demoRoots, nil, clock, reader)
-		if pass < 4 && !warm.Accounts[0].Partial() {
-			t.Fatalf("pass %d complete too soon", pass)
-		}
-	}
-	if warm.Accounts[0].Partial() {
-		t.Fatalf("fourth warm pass still partial: %+v", warm.Accounts[0])
-	}
-	fresh := Read(Config{Homes: map[string][]string{Claude: {home}}}, testNow, demoRoots, nil)
-	if !reflect.DeepEqual(warm, fresh) {
-		t.Fatalf("warm full read differs from fresh:\nwarm %+v\nfresh %+v", warm, fresh)
-	}
-	var got int64
-	for _, sess := range warm.Accounts[0].Sessions {
-		c, _ := sess.Totals(testNow.Add(-span), testNow)
-		got += c.Fresh()
-	}
-	if want := int64(3 * 927); got != want {
-		t.Fatalf("totals = %d, want %d exactly once", got, want)
-	}
-}
-
-// Regression for agy's gate of 22a8da15: a byte-limited resumed read
-// that completed no new line erased its own resumable boundary.
-func TestBudgetStopBeforeNewLineKeepsByteCutCheckpoint(t *testing.T) {
-	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
-		t.Skip("stable file versions require Darwin or Linux")
-	}
-	home := t.TempDir()
-	path := filepath.Join(home, "projects", "-work-demo", "session.jsonl")
-	header := claudeLineJSON("2.1.300", "msg_a")
-	writeFile(t, path, header, strings.Repeat("x", 2048))
-	clock := func() time.Time { return time.Now().Add(2 * fsq.FileVersionSettle) }
-	r := &Reader{claude: map[string]transcript[claudeFile]{}}
-	base := Config{Homes: map[string][]string{Claude: {home}}}
-	cfg := base
-	cfg.BudgetBytes = int64(len(header) + 128)
-	readWithCheckpoints(cfg, testNow, demoRoots, nil, clock, r)
-	initial := r.claude[path].next
-	if initial == 0 || !r.claude[path].byteLimited {
-		t.Fatalf("priming checkpoint = next %d byteLimited %v", initial, r.claude[path].byteLimited)
-	}
-	cfg.BudgetBytes = int64(len(header) + 1)
-	readWithCheckpoints(cfg, testNow, demoRoots, nil, clock, r)
-	if r.claude[path].next != initial {
-		t.Fatalf("zero-new-line pass changed checkpoint %d to %d", initial, r.claude[path].next)
-	}
-	warm := readWithCheckpoints(base, testNow, demoRoots, nil, clock, r)
-	counts, _ := warm.Accounts[0].Sessions[0].Totals(testNow.Add(-span), testNow)
-	if got := counts.Fresh(); got != 927 {
-		t.Fatalf("completion replayed or lost usage: fresh tokens %d want 927", got)
 	}
 }
 

@@ -10,7 +10,7 @@ import (
 )
 
 func dormantUsage(now, activity time.Time) *UsageView {
-	return &UsageView{Accounts: []AccountUsage{{
+	return &UsageView{Fleet: []Usage{{Window: usage.Window5h, WindowTo: now}}, Accounts: []AccountUsage{{
 		Harness: usage.Pi, Listed: true,
 		Workers: []WorkerUsage{{Session: "s1", Handle: "builder", Usage: []Usage{{Window: usage.Window5h, AsOf: activity}}}},
 	}}}

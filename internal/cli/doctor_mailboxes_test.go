@@ -136,6 +136,17 @@ func TestDoctorExplicitRootRepairRequiresPinMatchOrOverride(t *testing.T) {
 	}
 }
 
+// Derived from the code (agent-message-queue-36ky): on Windows, doctor refused
+// a --base-root that names the same folder as --root. The Windows CI job runs
+// this.
+func TestDoctorAcceptsTheRootAsItsOwnBaseRoot(t *testing.T) {
+	root := healthyDoctorMailboxRoot(t, "healthy")
+	result := runDoctorMailboxJSONArgs(t, root, "--root", root, "--base-root", root, "--json")
+	if got := findDoctorCheck(t, result.Checks, "Mailboxes"); got.Status != "ok" {
+		t.Fatalf("mailbox check = %#v", got)
+	}
+}
+
 func TestDoctorMailboxRepairCreatesOnlyMissingDirsAndIsIdempotent(t *testing.T) {
 	root := secureTempDirForTest(t)
 	if err := fsq.EnsureRootDirs(root); err != nil {

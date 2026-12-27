@@ -37,6 +37,9 @@ type History struct {
 	Homes    map[string][]string
 	Bytes    int64
 	Deadline time.Duration
+	// Started dates the attempt when the caller did other work before the
+	// pass. Zero dates it at the pass.
+	Started time.Time
 }
 
 func (h History) Enabled() bool        { return len(h.Homes) != 0 }
@@ -71,7 +74,13 @@ func historyDue(req Request, attempts []usage.Attempt, store edge.HistoryPersist
 	if last.IsZero() || last.After(now) || now.Sub(last) >= req.Interval {
 		return true
 	}
-	index, err := store.LoadIndex()
+	load := store.LoadIndex
+	if header, ok := store.(interface {
+		LoadIndexMeta() (edge.HistoryIndex, error)
+	}); ok {
+		load = header.LoadIndexMeta
+	}
+	index, err := load()
 	return err != nil || index.More && !index.RetryRecovery
 }
 
@@ -128,6 +137,9 @@ func runHistory(ctx context.Context, req Request, now time.Time, store edge.Hist
 	attempt := usage.Attempt{ID: historyOperation + ":" + strconv.FormatInt(now.UnixNano(), 10),
 		Operation: historyOperation, Key: usage.Account{Provider: historyProvider, Home: historyHome},
 		ReservedAt: now, DeadlineAt: deadline(now, wallCtx), Interval: req.Interval}
+	if started := req.History.Started; !started.IsZero() && started.Before(now) {
+		attempt.ReservedAt = started
+	}
 	journal, err := store.LoadJournal()
 	if err != nil {
 		return infraFailure(usage.FailJournal, errors.New("history journal unavailable"))
@@ -164,7 +176,7 @@ func runHistory(ctx context.Context, req Request, now time.Time, store edge.Hist
 	if stats.skipped > 0 {
 		got = usage.Merge(got, infraFailure(usage.FailMalformed, fmt.Errorf("%d transcript rows exceed the line limit", stats.skipped)))
 	}
-	pass := historyPassSummary(got, stats, attempt.ReservedAt, fx.Clock())
+	pass := historyPassSummary(got, stats, now, fx.Clock())
 	return finishHistory(got, attempt, fx.Clock(), journal, store, pass)
 }
 

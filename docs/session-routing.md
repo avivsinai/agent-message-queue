@@ -218,3 +218,23 @@ session, agent, pending count, and exact inspection command.
 Git worktree diagnostics remain in `doctor --ops`, not the send path. Relative
 and auto-detected roots belong to one worktree; deliberate sharing requires an
 absolute `.amqrc` root or `AMQ_GLOBAL_ROOT`.
+
+## Removal
+
+`amq session remove <name>` archives a finished session from an unpinned
+owner terminal. Every live or unverifiable seat refuses removal. A seat is
+`never_started`, `exited`, or `unknown`; `unknown` needs the owner to repeat
+`--confirm-exited <handles>` after inspecting the evidence. Dry-run writes
+nothing and marks `need_confirmation`. Removal is not supported on native
+Windows, because the seat checks need the tree identity of the session; run it
+in WSL.
+
+Removal withdraws local requests before the rename. Open dispatch work and
+open sibling requests must be settled first, and session companions must be
+stopped. The archive is `<base>/meta/session-archive/<name>/<UTC timestamp>`.
+A retry after a crash closes its declared team record without repeating
+completed withdrawals.
+
+The result counts dead letters, armed follow-ups, user unread mail, and late
+activity. A sender whose pinned root moved into the archive gets a typed
+`DeliveredToArchiveError`, not a false delivery success.
