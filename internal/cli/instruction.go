@@ -143,12 +143,18 @@ func runInstructionList(args []string) error {
 	includeDeviationsFlag := fs.Bool("include-deviations", false, "With --state open, retain deviated records for the owner board")
 	sessionFlag := fs.String("session", "", "Owner session under the resolved base root")
 	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
+	mineFlag := fs.Bool("mine", false, "From a pinned agent seat: list only the owner words captured in this seat")
 	usage := usageWithFlags(fs, "amq instruction list [--state open] [--include-deviations] --json [options]",
 		"List owner records and their lifecycle. --state open selects promoted or imported open records.",
 		"--include-deviations retains deviated records for the owner board.",
 		"Per-record errors use error_code and do not hide other records. No inbox message is claimed or moved.",
 		"Display aliases come from the base-root index; canonical records remain visible without it.",
-		"The open filter reuses only settled device, inode and ctime identities; recent or replaced files are always read.")
+		"The open filter reuses only settled device, inode and ctime identities; recent or replaced files are always read.",
+		"",
+		"amq instruction list --mine --json runs in a pinned agent seat. It lists only the captures of this",
+		"seat in its own queue, with their lifecycle and alias, so the seat can promote them. It takes no",
+		"--me, --root, --session or --state. When an owner record in the queue cannot be read, it refuses",
+		"and names only the count; the owner terminal sees the cause with amq instruction list --json.")
 	handled, err := parseFlagsAllowPositionals(fs, args, usage)
 	if err != nil || handled {
 		return err
@@ -164,6 +170,9 @@ func runInstructionList(args []string) error {
 	}
 	if *includeDeviationsFlag && *stateFlag != instruction.StateOpen {
 		return UsageError("instruction list --include-deviations requires --state open")
+	}
+	if *mineFlag {
+		return listMyCaptures(fs, common)
 	}
 	if err := ownerInstructionFlags(common); err != nil {
 		return err
@@ -296,4 +305,47 @@ func runInstructionShow(args []string) error {
 		return ActionRequiredError("owner verification is %s, not verified_terminal", result.Verification.State)
 	}
 	return nil
+}
+
+// listMyCaptures lists the captures whose source seat is this pinned seat, in
+// its own queue. A record that cannot be attributed to a seat refuses the
+// list, so no capture of this seat is dropped and no other seat's words or
+// file names are shown.
+func listMyCaptures(fs *flag.FlagSet, common *commonFlags) error {
+	for _, name := range []string{"me", "root", "session", "ignore-session-pin", "state"} {
+		if flagWasVisited(fs, name) {
+			return UsageError("instruction list --mine takes no --%s: it reads only this pinned seat's queue", name)
+		}
+	}
+	seat, err := pinnedSeat("instruction list --mine", "agent seat")
+	if err != nil {
+		return err
+	}
+	root, err := openConfigAuthority(seat.Root, seat.RootID)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	projections, err := instruction.ProjectAll(root)
+	if err != nil {
+		return ActionRequiredError("instruction list --mine: the owner history of this queue cannot be read; the owner terminal sees the cause with amq instruction list --json")
+	}
+	mine, unreadable := []instruction.Projection{}, 0
+	for _, projection := range projections {
+		if capture := projection.Record.Capture; capture != nil {
+			if capture.Source.Seat == seat.Me {
+				mine = append(mine, projection)
+			}
+		} else if projection.ErrorCode != "" {
+			unreadable++
+		}
+	}
+	if unreadable > 0 {
+		return ActionRequiredError("instruction list --mine: this queue has unreadable owner records (%d), so this list may be incomplete; the owner terminal sees them with amq instruction list --json", unreadable)
+	}
+	display := loadInstructionDisplay(seat.Root, common)
+	for i := range mine {
+		display.apply(&mine[i].Record)
+	}
+	return writeJSON(os.Stdout, mine)
 }

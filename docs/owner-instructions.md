@@ -618,6 +618,19 @@ An ordinary owner answer has `missing_provenance` for native terminal
 verification. Reading it leaves mail and receipts in place and returns
 `permission_to_execute: "not_granted"`.
 
+## List the words captured at your seat
+
+Run `amq instruction list --mine --json` from a pinned agent seat. The command
+uses only its pinned queue, base, and handle. It refuses `--me`, `--root`,
+`--session`, and `--state`. It lists each capture in that queue whose source
+seat is this seat, with its lifecycle and display alias. Use the listed
+`message_id` to promote the capture. Captures of other seats are not listed.
+
+When an owner record in the queue cannot be read, the command cannot tell
+whose record it is. It then lists nothing, exits with code 6, and gives only
+the number of such records. The owner terminal sees the cause with
+`amq instruction list --json`. Reading leaves mail and receipts in place.
+
 ## Promote and resolve
 
 Mutations require an explicit actor through `--me` or `AM_ME`. Owner changes use
